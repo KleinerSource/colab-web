@@ -21,7 +21,7 @@ struct JasnaCreateTaskSheet: View {
     @State private var inputPath = "/content/input.mp4"
     @State private var inputPaths: [String] = []
     @State private var manualBatchPath = ""
-    @State private var inputDir = "/content"
+    @State private var inputDir = "/content/jasna-inputs"
     @State private var outputPath = ""
     @State private var outputDir = ""
     @State private var outputFormat = "mp4"
@@ -59,18 +59,19 @@ struct JasnaCreateTaskSheet: View {
 
     private var defaultOutputPreview: String {
         if inputSource == "dir" {
-            let trimmedIn = inputDir.trimmingCharacters(in: .whitespacesAndNewlines)
             let trimmedOut = outputDir.trimmingCharacters(in: .whitespacesAndNewlines)
-            let effectiveOutDir = trimmedOut.isEmpty ? trimmedIn : trimmedOut
+            let effectiveOutDir = trimmedOut.isEmpty ? "/content/jasna-jobs/<task>/outputs" : trimmedOut
             return "\(effectiveOutDir)/{original}-LTX.\(outputFormat)"
         }
         if inputSource == "batch" {
             let count = inputPaths.count
+            let trimmedOut = outputDir.trimmingCharacters(in: .whitespacesAndNewlines)
+            let effectiveOutDir = trimmedOut.isEmpty ? "/content/jasna-jobs/<task>/outputs" : trimmedOut
             let sample = inputPaths.first ?? "/content/video.mp4"
             let stem = JasnaHelpers.deriveStem(inputSource: "remote", videoURL: "", inputPath: sample)
             let suffix = mode == "trial" ? "-LTX-trial" : "-LTX"
             return count > 0
-                ? "共 \(count) 个视频，例如 /content/\(stem)\(suffix).\(outputFormat)"
+                ? "共 \(count) 个视频，例如 \(effectiveOutDir)/\(stem)\(suffix).\(outputFormat)"
                 : "请先添加至少 1 个 VM 视频到顺序队列"
         }
         let stem = JasnaHelpers.deriveStem(inputSource: "remote", videoURL: "", inputPath: inputPath)
@@ -159,7 +160,7 @@ struct JasnaCreateTaskSheet: View {
                 } header: {
                     Text("任务预设")
                 } footer: {
-                    Text("仅保存模型、编码与 Google Drive 上传参数，不含单次 VM 视频路径。")
+                    Text("保存模式、目录、模型、编码与 Google Drive 上传参数，不含单次 VM 视频文件。")
                 }
 
                 Section("运行模式与输入源") {
@@ -267,6 +268,18 @@ struct JasnaCreateTaskSheet: View {
                                     }
                                 }
                             }
+
+                            HStack {
+                                TextField("输出目录（留空自动生成）", text: $outputDir)
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled()
+                                Button("浏览") {
+                                    showOutputDirPicker = true
+                                }
+                                .buttonStyle(.bordered)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                            }
                         }
                     } else if inputSource == "dir" {
                         VStack(alignment: .leading, spacing: 10) {
@@ -283,7 +296,7 @@ struct JasnaCreateTaskSheet: View {
                             }
 
                             HStack {
-                                TextField("输出目录（留空同输入目录）", text: $outputDir)
+                                TextField("输出目录（留空自动生成）", text: $outputDir)
                                     .textInputAutocapitalization(.never)
                                     .autocorrectionDisabled()
                                 Button("浏览") {
@@ -375,7 +388,7 @@ struct JasnaCreateTaskSheet: View {
                             Text("H.264").tag("h264")
                             Text("AV1").tag("av1")
                         }
-                        Stepper("画质 CQ：\(cq)", value: $cq, in: 10...40)
+                        Stepper("画质 CQ：\(cq)", value: $cq, in: 1...(codec == "av1" ? 63 : 51))
                         Toggle("LTX Fast 模式", isOn: $ltxFast)
                         Toggle("LTX Large Canvas", isOn: $ltxLargeCanvas)
 
@@ -434,15 +447,31 @@ struct JasnaCreateTaskSheet: View {
                 }
             }
             .onAppear { hydrateFromConfig() }
-            .onChange(of: mode) { _ in scheduleAutoSave() }
+            .onChange(of: mode) { nextMode in
+                if nextMode == "trial" && !model.hasPrefix("ltx") {
+                    model = "ltx-undistilled"
+                }
+                scheduleAutoSave()
+            }
             .onChange(of: inputSource) { _ in scheduleAutoSave() }
             .onChange(of: model) { _ in scheduleAutoSave() }
             .onChange(of: outputFormat) { _ in scheduleAutoSave() }
             .onChange(of: autoUpload) { _ in scheduleAutoSave() }
-            .onChange(of: uploadMode) { _ in scheduleAutoSave() }
+            .onChange(of: uploadMode) { nextUploadMode in
+                if hydrated && !applyingPreset, let cfg = cfgMeta?.config {
+                    driveDest = nextUploadMode == "drive_mount" ? cfg.driveMountDir : cfg.driveDest
+                }
+                scheduleAutoSave()
+            }
             .onChange(of: uploadSuffix) { _ in scheduleAutoSave() }
             .onChange(of: driveDest) { _ in scheduleAutoSave() }
-            .onChange(of: codec) { _ in scheduleAutoSave() }
+            .onChange(of: codec) { nextCodec in
+                let maxCQ = nextCodec == "av1" ? 63 : 51
+                if cq > maxCQ {
+                    cq = maxCQ
+                }
+                scheduleAutoSave()
+            }
             .onChange(of: cq) { _ in scheduleAutoSave() }
             .onChange(of: ltxFast) { _ in scheduleAutoSave() }
             .onChange(of: ltxLargeCanvas) { _ in scheduleAutoSave() }
@@ -524,18 +553,26 @@ struct JasnaCreateTaskSheet: View {
     }
 
     private func applyConfigDefaults(_ cfg: JasnaConfig) {
+        autoSaveTask?.cancel()
         applyingPreset = true
-        defer { applyingPreset = false }
-        mode = cfg.defaultMode ?? "run"
+        let nextMode = cfg.defaultMode == "trial" ? "trial" : "run"
+        mode = nextMode
         if let src = cfg.inputSource, ["remote", "batch", "dir"].contains(src) {
             inputSource = src
         } else {
             inputSource = "remote"
         }
-        model = cfg.defaultModel
+        inputDir = cfg.downloadDir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? "/content/jasna-inputs"
+            : cfg.downloadDir
+        outputDir = ""
+        let rawModel = cfg.defaultModel.isEmpty ? "ltx-undistilled" : cfg.defaultModel
+        model = (nextMode == "trial" && !rawModel.hasPrefix("ltx")) ? "ltx-undistilled" : rawModel
         outputFormat = cfg.outputFormat == "mkv" ? "mkv" : "mp4"
-        codec = cfg.codec
-        cq = cfg.cq
+        let nextCodec = ["hevc", "h264", "av1"].contains(cfg.codec) ? cfg.codec : "hevc"
+        codec = nextCodec
+        let maxCQ = nextCodec == "av1" ? 63 : 51
+        cq = cfg.cq > 0 ? min(maxCQ, max(1, cfg.cq)) : 20
         ltxFast = cfg.ltxFast
         ltxLargeCanvas = cfg.ltxLargeCanvas
         ltxOverlap = [17, 25, 33, 41, 49].contains(cfg.ltxOverlap) ? cfg.ltxOverlap : 17
@@ -550,17 +587,26 @@ struct JasnaCreateTaskSheet: View {
         driveDest = uploadMode == "drive_mount" ? cfg.driveMountDir : cfg.driveDest
         selectedPresetId = ""
         presetNameInput = ""
+        DispatchQueue.main.async { applyingPreset = false }
     }
 
     private func applyPreset(_ preset: JasnaTaskPreset) {
+        autoSaveTask?.cancel()
         applyingPreset = true
-        defer { applyingPreset = false }
-        mode = preset.mode == "trial" ? "trial" : "run"
+        let nextMode = preset.mode == "trial" ? "trial" : "run"
+        mode = nextMode
         inputSource = ["remote", "batch", "dir"].contains(preset.inputSource) ? preset.inputSource : "remote"
-        model = preset.model.isEmpty ? "ltx-undistilled" : preset.model
+        let trimmedInDir = preset.inputDir.trimmingCharacters(in: .whitespacesAndNewlines)
+        let defaultInDir = cfgMeta?.config.downloadDir.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        inputDir = !trimmedInDir.isEmpty ? trimmedInDir : (!defaultInDir.isEmpty ? defaultInDir : "/content/jasna-inputs")
+        outputDir = preset.outputDir.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawModel = preset.model.isEmpty ? "ltx-undistilled" : preset.model
+        model = (nextMode == "trial" && !rawModel.hasPrefix("ltx")) ? "ltx-undistilled" : rawModel
         outputFormat = preset.outputFormat == "mkv" ? "mkv" : "mp4"
-        codec = preset.codec.isEmpty ? "hevc" : preset.codec
-        cq = preset.cq > 0 ? preset.cq : 20
+        let nextCodec = ["hevc", "h264", "av1"].contains(preset.codec) ? preset.codec : "hevc"
+        codec = nextCodec
+        let maxCQ = nextCodec == "av1" ? 63 : 51
+        cq = preset.cq > 0 ? min(maxCQ, max(1, preset.cq)) : 20
         ltxFast = preset.ltxFast
         ltxLargeCanvas = preset.ltxLargeCanvas
         ltxOverlap = [17, 25, 33, 41, 49].contains(preset.ltxOverlap) ? preset.ltxOverlap : 17
@@ -579,6 +625,7 @@ struct JasnaCreateTaskSheet: View {
         }
         selectedPresetId = preset.id
         presetNameInput = preset.name
+        DispatchQueue.main.async { applyingPreset = false }
     }
 
     private func resetToDefaults() {
@@ -587,17 +634,50 @@ struct JasnaCreateTaskSheet: View {
         store.showToast(.info, title: "已恢复默认任务参数")
     }
 
+    private func validatePresetDirs() -> String? {
+        let trimIn = inputDir.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimOut = outputDir.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normTrim: (String) -> String = { s in
+            guard s.count > 1 else { return s }
+            var trimmed = s
+            while trimmed.count > 1 && trimmed.hasSuffix("/") {
+                trimmed.removeLast()
+            }
+            return trimmed
+        }
+        if inputSource == "dir" && !trimIn.isEmpty {
+            if !trimIn.hasPrefix("/") || normTrim(trimIn) == "/" {
+                return "输入目录必须是以 / 开头的有效远端路径且不能为根目录 /"
+            }
+        }
+        if (inputSource == "dir" || inputSource == "batch") && !trimOut.isEmpty {
+            if !trimOut.hasPrefix("/") || normTrim(trimOut) == "/" {
+                return "输出目录必须是以 / 开头的有效远端路径且不能为根目录 /"
+            }
+        }
+        if inputSource == "dir" && !trimIn.isEmpty && !trimOut.isEmpty && normTrim(trimIn) == normTrim(trimOut) {
+            return "输出目录不能与输入目录相同"
+        }
+        return nil
+    }
+
     private func buildPresetFromForm(id: String, name: String) -> JasnaTaskPreset {
         let safeSource = ["remote", "batch", "dir"].contains(inputSource) ? inputSource : "remote"
+        let safeMode = mode == "trial" ? "trial" : "run"
+        let safeModel = (safeMode == "trial" && !model.hasPrefix("ltx")) ? "ltx-undistilled" : model
+        let maxCQ = codec == "av1" ? 63 : 51
+        let safeCQ = min(maxCQ, max(1, cq))
         return JasnaTaskPreset(
             id: id,
             name: name.trimmingCharacters(in: .whitespacesAndNewlines),
-            mode: mode == "trial" ? "trial" : "run",
+            mode: safeMode,
             inputSource: safeSource,
-            model: model,
+            inputDir: safeSource == "dir" ? inputDir.trimmingCharacters(in: .whitespacesAndNewlines) : "",
+            outputDir: (safeSource == "dir" || safeSource == "batch") ? outputDir.trimmingCharacters(in: .whitespacesAndNewlines) : "",
+            model: safeModel,
             outputFormat: outputFormat == "mkv" ? "mkv" : "mp4",
             codec: codec,
-            cq: cq,
+            cq: safeCQ,
             ltxFast: ltxFast,
             ltxLargeCanvas: ltxLargeCanvas,
             ltxOverlap: ltxOverlap,
@@ -613,7 +693,7 @@ struct JasnaCreateTaskSheet: View {
         )
     }
 
-    private func persistPresetsList(_ nextPresets: [JasnaTaskPreset], nextSelectedId: String, toastTitle: String) async {
+    private func persistPresetsList(_ nextPresets: [JasnaTaskPreset], nextSelectedId: String, nextSelectedName: String, toastTitle: String) async {
         autoSaveTask?.cancel()
         savingPreset = true
         defer { savingPreset = false }
@@ -624,7 +704,17 @@ struct JasnaCreateTaskSheet: View {
         do {
             let updated = try await store.api.updateJasnaConfig(next, clearLicenseCode: false, clearRcloneConfig: false)
             cfgMeta = updated
-            selectedPresetId = nextSelectedId
+            let savedList = updated.config.taskPresets
+            var resolvedId = ""
+            if !nextSelectedId.isEmpty {
+                if savedList.contains(where: { $0.id == nextSelectedId }) {
+                    resolvedId = nextSelectedId
+                } else if !nextSelectedName.isEmpty,
+                          let matched = savedList.last(where: { $0.name == nextSelectedName.trimmingCharacters(in: .whitespacesAndNewlines) }) {
+                    resolvedId = matched.id
+                }
+            }
+            selectedPresetId = resolvedId
             store.showToast(.success, title: toastTitle)
         } catch {
             store.showToast(.error, title: "保存预设失败", detail: error.localizedDescription)
@@ -632,16 +722,25 @@ struct JasnaCreateTaskSheet: View {
     }
 
     private func saveNewPreset() async {
+        if let dirErr = validatePresetDirs() {
+            store.showToast(.warning, title: "预设目录无效", detail: dirErr)
+            return
+        }
         let trimmed = presetNameInput.trimmingCharacters(in: .whitespacesAndNewlines)
         let name = trimmed.isEmpty ? "\(model) (\(outputFormat))" : trimmed
-        let id = "p_\(Int(Date().timeIntervalSince1970))"
+        let suffix = String(UUID().uuidString.prefix(4)).lowercased()
+        let id = "p_\(Int(Date().timeIntervalSince1970 * 1000))_\(suffix)"
         let nextPresets = presets + [buildPresetFromForm(id: id, name: name)]
         presetNameInput = name
-        await persistPresetsList(nextPresets, nextSelectedId: id, toastTitle: "已保存新预设「\(name)」")
+        await persistPresetsList(nextPresets, nextSelectedId: id, nextSelectedName: name, toastTitle: "已保存新预设「\(name)」")
     }
 
     private func updateSelectedPreset() async {
         guard !selectedPresetId.isEmpty else { return }
+        if let dirErr = validatePresetDirs() {
+            store.showToast(.warning, title: "预设目录无效", detail: dirErr)
+            return
+        }
         let existing = presets.first(where: { $0.id == selectedPresetId })
         let trimmed = presetNameInput.trimmingCharacters(in: .whitespacesAndNewlines)
         let name = trimmed.isEmpty ? (existing?.name ?? "\(model) (\(outputFormat))") : trimmed
@@ -649,7 +748,7 @@ struct JasnaCreateTaskSheet: View {
             item.id == selectedPresetId ? buildPresetFromForm(id: selectedPresetId, name: name) : item
         }
         presetNameInput = name
-        await persistPresetsList(nextPresets, nextSelectedId: selectedPresetId, toastTitle: "已更新预设「\(name)」")
+        await persistPresetsList(nextPresets, nextSelectedId: selectedPresetId, nextSelectedName: name, toastTitle: "已更新预设「\(name)」")
     }
 
     private func deleteSelectedPreset() async {
@@ -657,7 +756,7 @@ struct JasnaCreateTaskSheet: View {
         let target = presets.first(where: { $0.id == selectedPresetId })
         let nextPresets = presets.filter { $0.id != selectedPresetId }
         presetNameInput = ""
-        await persistPresetsList(nextPresets, nextSelectedId: "", toastTitle: "已删除预设「\(target?.name ?? selectedPresetId)」")
+        await persistPresetsList(nextPresets, nextSelectedId: "", nextSelectedName: "", toastTitle: "已删除预设「\(target?.name ?? selectedPresetId)」")
     }
 
     private func scheduleAutoSave() {
@@ -671,15 +770,17 @@ struct JasnaCreateTaskSheet: View {
     }
 
     private func saveReusableConfig() async {
+        guard !savingPreset else { return }
         var next = cfgMeta?.config ?? JasnaConfig()
         next.licenseCode = ""
         next.rcloneConfig = ""
         next.defaultMode = mode
         next.inputSource = inputSource
-        next.defaultModel = model
+        next.defaultModel = (mode == "trial" && !model.hasPrefix("ltx")) ? "ltx-undistilled" : model
         next.outputFormat = outputFormat
         next.codec = codec
-        next.cq = cq
+        let maxCQ = codec == "av1" ? 63 : 51
+        next.cq = min(maxCQ, max(1, cq))
         next.ltxFast = ltxFast
         next.ltxLargeCanvas = ltxLargeCanvas
         next.ltxOverlap = ltxOverlap
@@ -687,12 +788,19 @@ struct JasnaCreateTaskSheet: View {
         next.ltxVaeDecoder = vaeDecoder
         next.upscale = upscale
         next.upscaleHeight = upscaleHeight
-        next.encoderSettings = encoderSettings
+        next.encoderSettings = encoderSettings.trimmingCharacters(in: .whitespacesAndNewlines)
         next.autoUpload = autoUpload
         next.uploadMode = uploadMode
         next.uploadSuffix = uploadSuffix.trimmingCharacters(in: .whitespacesAndNewlines)
-        next.driveDest = driveDest
-        if let updated = try? await store.api.updateJasnaConfig(next, clearLicenseCode: false, clearRcloneConfig: false) {
+        let trimmedDest = driveDest.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedDest.isEmpty {
+            if uploadMode == "drive_mount" {
+                next.driveMountDir = trimmedDest
+            } else {
+                next.driveDest = trimmedDest
+            }
+        }
+        if let updated = try? await store.api.updateJasnaConfig(next, clearLicenseCode: false, clearRcloneConfig: false, includeTaskPresets: false) {
             cfgMeta = updated
         }
     }
@@ -740,7 +848,7 @@ struct JasnaCreateTaskSheet: View {
             inputPaths: effectiveSource == "batch" ? inputPaths : nil,
             inputDir: effectiveSource == "dir" ? trimmedInDir : nil,
             outputPath: effectiveSource == "remote" && !customOut.isEmpty ? customOut : nil,
-            outputDir: effectiveSource == "dir" && !trimmedOutDir.isEmpty ? trimmedOutDir : nil,
+            outputDir: (effectiveSource == "dir" || effectiveSource == "batch") && !trimmedOutDir.isEmpty ? trimmedOutDir : nil,
             outputPattern: nil,
             outputFormat: outputFormat,
             model: model,
@@ -754,7 +862,7 @@ struct JasnaCreateTaskSheet: View {
             ltxSeed: nil,
             upscale: upscale,
             upscaleHeight: upscaleHeight,
-            encoderSettings: encoderSettings.isEmpty ? nil : encoderSettings,
+            encoderSettings: encoderSettings.trimmingCharacters(in: .whitespacesAndNewlines),
             autoUpload: autoUpload,
             uploadMode: uploadMode,
             uploadSuffix: uploadSuffix.trimmingCharacters(in: .whitespacesAndNewlines),

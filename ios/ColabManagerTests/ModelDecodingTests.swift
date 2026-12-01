@@ -436,6 +436,8 @@ final class ModelDecodingTests: XCTestCase {
                 "name": "G4 高画质 + .bin",
                 "mode": "run",
                 "input_source": "dir",
+                "input_dir": "/content/raw-clips",
+                "output_dir": "/content/fixed-clips",
                 "model": "ltx-undistilled",
                 "output_format": "mkv",
                 "codec": "hevc",
@@ -468,6 +470,8 @@ final class ModelDecodingTests: XCTestCase {
         let preset = res.config.taskPresets[0]
         XCTAssertEqual(preset.id, "p_1")
         XCTAssertEqual(preset.name, "G4 高画质 + .bin")
+        XCTAssertEqual(preset.inputDir, "/content/raw-clips")
+        XCTAssertEqual(preset.outputDir, "/content/fixed-clips")
         XCTAssertEqual(preset.outputFormat, "mkv")
         XCTAssertEqual(preset.upscaleHeight, 2160)
         XCTAssertTrue(preset.ltxLargeCanvas)
@@ -475,8 +479,16 @@ final class ModelDecodingTests: XCTestCase {
         let body = JasnaConfigUpdateBody(config: res.config)
         let encoded = try JSONEncoder().encode(body)
         let encodedObj = try JSONSerialization.jsonObject(with: encoded) as? [String: Any]
-        XCTAssertEqual((encodedObj?["task_presets"] as? [[String: Any]])?.count, 1)
+        let encodedPresets = encodedObj?["task_presets"] as? [[String: Any]]
+        XCTAssertEqual(encodedPresets?.count, 1)
+        XCTAssertEqual(encodedPresets?.first?["input_dir"] as? String, "/content/raw-clips")
+        XCTAssertEqual(encodedPresets?.first?["output_dir"] as? String, "/content/fixed-clips")
         XCTAssertEqual(encodedObj?["download_concurrency"] as? Int, 3)
+
+        let bodyWithoutPresets = JasnaConfigUpdateBody(config: res.config, includeTaskPresets: false)
+        let encodedNoPresets = try JSONEncoder().encode(bodyWithoutPresets)
+        let encodedNoPresetsObj = try JSONSerialization.jsonObject(with: encodedNoPresets) as? [String: Any]
+        XCTAssertNil(encodedNoPresetsObj?["task_presets"])
     }
 
     func testDecodeDownloadBatchAndLogs() throws {

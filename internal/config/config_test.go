@@ -136,41 +136,76 @@ func TestTaskPresetsPersistenceAndNormalization(t *testing.T) {
 		c.Jasna.TaskPresets = []JasnaTaskPreset{
 			{Name: "   "}, // empty name should be dropped
 			{
-				ID:           "",
-				Name:         " 高画质导出 ",
-				Mode:         "invalid",
-				InputSource:  "upload",
-				Model:        "",
-				OutputFormat: "MKV",
-				UploadMode:   "drive_mount",
-				UploadSuffix: "zip",
-				DriveDest:    " /content/drive/MyDrive/Jasna/out ",
+				ID:            "",
+				Name:          " 高画质导出 ",
+				Mode:          "invalid",
+				InputSource:   "upload",
+				InputDir:      " /content/raw/ ",
+				OutputDir:     "relative/path", // invalid relative path -> cleared
+				Model:         "",
+				OutputFormat:  "MKV",
+				Codec:         "AV1",
+				CQ:            60, // valid for av1 (<=63)
+				LTXOverlap:    99, // invalid -> 17
+				LTXVAEEncoder: "FULL",
+				LTXVAEDecoder: "unknown", // invalid -> auto
+				Upscale:       "SPAN",
+				UpscaleHeight: 999, // invalid -> 1080
+				AutoUpload:    false,
+				UploadMode:    "drive_mount",
+				UploadSuffix:  "zip",
+				DriveDest:     " /content/drive/MyDrive/Jasna/out ",
 			},
 			{
 				ID:          "preset_1", // collides with generated preset_1 -> deduplicated
 				Name:        "快速试用",
 				Mode:        "trial",
 				InputSource: "dir",
-				Model:       "ltx-4step",
-				CQ:          22,
+				InputDir:    "/content/in-dir/",
+				OutputDir:   "/content/out-dir/",
+				Model:       "basicvsrpp", // trial + non-ltx -> ltx-undistilled
+				Codec:       "hevc",
+				CQ:          60, // clamped to 51 for hevc
+				AutoUpload:  true,
+				UploadMode:  "rclone",
+				UploadSuffix: "",
+				DriveDest:   "gdrive:Jasna/custom",
+			},
+			{
+				ID:          "same_dir",
+				Name:        "同目录清理",
+				Mode:        "run",
+				InputSource: "dir",
+				InputDir:    "/content/same/",
+				OutputDir:   "/content/same", // same as input_dir in dir mode -> output_dir cleared
 			},
 		}
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(updated.Jasna.TaskPresets) != 2 {
-		t.Fatalf("expected 2 valid presets, got %d", len(updated.Jasna.TaskPresets))
+	if len(updated.Jasna.TaskPresets) != 3 {
+		t.Fatalf("expected 3 valid presets, got %d", len(updated.Jasna.TaskPresets))
 	}
 	p0 := updated.Jasna.TaskPresets[0]
 	if p0.ID != "preset_1" || p0.Name != "高画质导出" || p0.Mode != "run" || p0.InputSource != "remote" ||
-		p0.Model != "ltx-undistilled" || p0.OutputFormat != "mkv" || p0.UploadSuffix != ".zip" ||
-		p0.DriveDest != "/content/drive/MyDrive/Jasna/out" {
+		p0.InputDir != "/content/raw" || p0.OutputDir != "" ||
+		p0.Model != "ltx-undistilled" || p0.OutputFormat != "mkv" || p0.Codec != "av1" || p0.CQ != 60 ||
+		p0.LTXOverlap != 17 || p0.LTXVAEEncoder != "full" || p0.LTXVAEDecoder != "auto" ||
+		p0.Upscale != "span" || p0.UpscaleHeight != 1080 || p0.AutoUpload ||
+		p0.UploadSuffix != ".zip" || p0.DriveDest != "/content/drive/MyDrive/Jasna/out" {
 		t.Fatalf("unexpected normalized first preset: %+v", p0)
 	}
 	p1 := updated.Jasna.TaskPresets[1]
-	if p1.ID == p0.ID || p1.Mode != "trial" || p1.InputSource != "dir" || p1.CQ != 22 {
+	if p1.ID == p0.ID || p1.Mode != "trial" || p1.InputSource != "dir" ||
+		p1.InputDir != "/content/in-dir" || p1.OutputDir != "/content/out-dir" ||
+		p1.Model != "ltx-undistilled" || p1.CQ != 51 || !p1.AutoUpload ||
+		p1.UploadSuffix != "" || p1.DriveDest != "gdrive:Jasna/custom" {
 		t.Fatalf("unexpected normalized second preset: %+v", p1)
+	}
+	p2 := updated.Jasna.TaskPresets[2]
+	if p2.InputDir != "/content/same" || p2.OutputDir != "" {
+		t.Fatalf("expected output_dir cleared when equal to input_dir in dir mode, got %+v", p2)
 	}
 
 	reloaded, err := NewStore(cfgPath, AppOverrides{
@@ -179,8 +214,14 @@ func TestTaskPresetsPersistenceAndNormalization(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(reloaded.Get().Jasna.TaskPresets) != 2 {
-		t.Fatalf("expected 2 persisted presets on reload, got %d", len(reloaded.Get().Jasna.TaskPresets))
+	reloadedPresets := reloaded.Get().Jasna.TaskPresets
+	if len(reloadedPresets) != 3 {
+		t.Fatalf("expected 3 persisted presets on reload, got %d", len(reloadedPresets))
+	}
+	if reloadedPresets[1].InputDir != "/content/in-dir" || reloadedPresets[1].OutputDir != "/content/out-dir" ||
+		reloadedPresets[0].AutoUpload || reloadedPresets[1].UploadSuffix != "" ||
+		reloadedPresets[0].DriveDest != "/content/drive/MyDrive/Jasna/out" {
+		t.Fatalf("unexpected reloaded preset fields: %+v", reloadedPresets)
 	}
 }
 

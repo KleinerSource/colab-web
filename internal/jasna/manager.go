@@ -564,9 +564,9 @@ func (m *Manager) SubmitTask(ctx context.Context, session string, req SubmitTask
 	if upscaleH == 0 {
 		upscaleH = cfg.UpscaleHeight
 	}
-	encSettings := req.EncoderSettings
-	if encSettings == "" {
-		encSettings = cfg.EncoderSettings
+	encSettings := cfg.EncoderSettings
+	if req.EncoderSettings != nil {
+		encSettings = strings.TrimSpace(*req.EncoderSettings)
 	}
 	autoUpload := cfg.AutoUpload
 	if req.AutoUpload != nil {

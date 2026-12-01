@@ -251,8 +251,12 @@ func ValidateSubmitRequest(req *SubmitTaskRequest) error {
 	if req.UpscaleHeight != 0 && req.UpscaleHeight != 1080 && req.UpscaleHeight != 1440 && req.UpscaleHeight != 2160 {
 		return errors.New("超分目标高度仅支持 1080、1440 或 2160")
 	}
-	if req.EncoderSettings != "" && !reEncoderSafe.MatchString(req.EncoderSettings) {
-		return errors.New("EncoderSettings 包含非法字符")
+	if req.EncoderSettings != nil {
+		trimmedEnc := strings.TrimSpace(*req.EncoderSettings)
+		if trimmedEnc != "" && !reEncoderSafe.MatchString(trimmedEnc) {
+			return errors.New("EncoderSettings 包含非法字符")
+		}
+		req.EncoderSettings = &trimmedEnc
 	}
 	if req.OutputPath != "" {
 		op := strings.TrimSpace(req.OutputPath)

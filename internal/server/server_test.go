@@ -237,6 +237,44 @@ func TestServerSecurityAndSessionsRedaction(t *testing.T) {
 		t.Fatalf("expected 400 for invalid upload_suffix, got %d %s", rec.Code, rec.Body.String())
 	}
 
+	// Task presets with input_dir / output_dir / drive_dest round-trip & validation
+	jasnaPutPresets := `{"jasna_root":"/root/jasna-pipeline","default_model":"ltx-undistilled","task_presets":[{"id":"p_dir","name":"目录预设","mode":"run","input_source":"dir","input_dir":"/content/in/","output_dir":"/content/out/","model":"ltx-undistilled","output_format":"mp4","codec":"hevc","cq":20,"ltx_overlap":17,"ltx_vae_encoder":"auto","ltx_vae_decoder":"auto","upscale":"none","upscale_height":1080,"auto_upload":false,"upload_mode":"drive_mount","upload_suffix":"","drive_dest":"/content/drive/MyDrive/CustomDir"}]}`
+	req = httptest.NewRequest(http.MethodPut, "/api/jasna/config", strings.NewReader(jasnaPutPresets))
+	req.Header.Set("Authorization", "Bearer secret-123")
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT /api/jasna/config with presets failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/api/jasna/config", nil)
+	req.Header.Set("Authorization", "Bearer secret-123")
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/jasna/config failed: %d %s", rec.Code, rec.Body.String())
+	}
+	gotPresets := store.Get().Jasna.TaskPresets
+	if len(gotPresets) != 1 || gotPresets[0].InputDir != "/content/in" || gotPresets[0].OutputDir != "/content/out" ||
+		gotPresets[0].DriveDest != "/content/drive/MyDrive/CustomDir" || gotPresets[0].AutoUpload || gotPresets[0].UploadSuffix != "" {
+		t.Fatalf("unexpected persisted presets after GET/PUT: %+v body=%s", gotPresets, rec.Body.String())
+	}
+
+	for _, badPresetBody := range []string{
+		`{"jasna_root":"/root/jasna-pipeline","task_presets":[{"id":"p1","name":"bad-suffix","upload_suffix":"../bad"}]}`,
+		`{"jasna_root":"/root/jasna-pipeline","task_presets":[{"id":"p2","name":"bad-indir","input_source":"dir","input_dir":"relative/dir"}]}`,
+		`{"jasna_root":"/root/jasna-pipeline","task_presets":[{"id":"p3","name":"root-outdir","input_source":"dir","input_dir":"/content/in","output_dir":"/"}]}`,
+		`{"jasna_root":"/root/jasna-pipeline","task_presets":[{"id":"p4","name":"same-dir","input_source":"dir","input_dir":"/content/in","output_dir":"/content/in/"}]}`,
+	} {
+		req = httptest.NewRequest(http.MethodPut, "/api/jasna/config", strings.NewReader(badPresetBody))
+		req.Header.Set("Authorization", "Bearer secret-123")
+		rec = httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for invalid preset payload %s, got %d %s", badPresetBody, rec.Code, rec.Body.String())
+		}
+	}
+
 	// 7. SSH Pool status & disconnect endpoints
 	req = httptest.NewRequest(http.MethodGet, "/api/sessions/dev1/ssh-pool", nil)
 	req.Header.Set("Authorization", "Bearer secret-123")

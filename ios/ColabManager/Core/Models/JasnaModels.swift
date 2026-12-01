@@ -5,6 +5,8 @@ struct JasnaTaskPreset: Codable, Identifiable, Equatable, Hashable {
     var name: String
     var mode: String
     var inputSource: String
+    var inputDir: String
+    var outputDir: String
     var model: String
     var outputFormat: String
     var codec: String
@@ -27,6 +29,8 @@ struct JasnaTaskPreset: Codable, Identifiable, Equatable, Hashable {
         case name
         case mode
         case inputSource = "input_source"
+        case inputDir = "input_dir"
+        case outputDir = "output_dir"
         case model
         case outputFormat = "output_format"
         case codec
@@ -50,6 +54,8 @@ struct JasnaTaskPreset: Codable, Identifiable, Equatable, Hashable {
         name: String,
         mode: String = "run",
         inputSource: String = "remote",
+        inputDir: String = "",
+        outputDir: String = "",
         model: String = "ltx-undistilled",
         outputFormat: String = "mp4",
         codec: String = "hevc",
@@ -71,6 +77,8 @@ struct JasnaTaskPreset: Codable, Identifiable, Equatable, Hashable {
         self.name = name
         self.mode = mode
         self.inputSource = inputSource
+        self.inputDir = inputDir
+        self.outputDir = outputDir
         self.model = model
         self.outputFormat = outputFormat
         self.codec = codec
@@ -95,6 +103,8 @@ struct JasnaTaskPreset: Codable, Identifiable, Equatable, Hashable {
         name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
         mode = try c.decodeIfPresent(String.self, forKey: .mode) ?? "run"
         inputSource = try c.decodeIfPresent(String.self, forKey: .inputSource) ?? "remote"
+        inputDir = try c.decodeIfPresent(String.self, forKey: .inputDir) ?? ""
+        outputDir = try c.decodeIfPresent(String.self, forKey: .outputDir) ?? ""
         model = try c.decodeIfPresent(String.self, forKey: .model) ?? "ltx-undistilled"
         outputFormat = try c.decodeIfPresent(String.self, forKey: .outputFormat) ?? "mp4"
         codec = try c.decodeIfPresent(String.self, forKey: .codec) ?? "hevc"
@@ -314,11 +324,11 @@ struct JasnaConfigUpdateBody: Encodable {
     let maxConcurrent: Int
     let downloadDir: String
     let downloadConcurrency: Int
-    let taskPresets: [JasnaTaskPreset]
+    let taskPresets: [JasnaTaskPreset]?
     let clearLicenseCode: Bool
     let clearRcloneConfig: Bool
 
-    init(config: JasnaConfig, clearLicenseCode: Bool = false, clearRcloneConfig: Bool = false) {
+    init(config: JasnaConfig, clearLicenseCode: Bool = false, clearRcloneConfig: Bool = false, includeTaskPresets: Bool = true) {
         self.scriptDir = config.scriptDir
         self.jasnaRoot = config.jasnaRoot
         self.releaseVersion = config.releaseVersion
@@ -349,7 +359,7 @@ struct JasnaConfigUpdateBody: Encodable {
         self.maxConcurrent = config.maxConcurrent
         self.downloadDir = config.downloadDir
         self.downloadConcurrency = config.downloadConcurrency
-        self.taskPresets = config.taskPresets
+        self.taskPresets = includeTaskPresets ? config.taskPresets : nil
         self.clearLicenseCode = clearLicenseCode
         self.clearRcloneConfig = clearRcloneConfig
     }

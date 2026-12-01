@@ -2,7 +2,9 @@ package server
 
 import (
 	"net/http"
+	"path"
 	"strconv"
+	"strings"
 	"time"
 
 	"colab-web/internal/config"
@@ -40,6 +42,36 @@ func (s *Server) handleUpdateJasnaConfig(w http.ResponseWriter, r *http.Request)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err.Error(), "")
 			return
+		}
+	}
+
+	if body.TaskPresets != nil {
+		for _, p := range *body.TaskPresets {
+			if strings.TrimSpace(p.Name) == "" {
+				continue
+			}
+			if _, err := config.NormalizeUploadSuffix(p.UploadSuffix); err != nil {
+				writeError(w, http.StatusBadRequest, err.Error(), "")
+				return
+			}
+			inDir := strings.TrimSpace(p.InputDir)
+			if inDir != "" {
+				if !strings.HasPrefix(inDir, "/") || strings.ContainsAny(inDir, "\r\n\x00") || path.Clean(inDir) == "/" {
+					writeError(w, http.StatusBadRequest, "预设输入目录必须是以 / 开头的有效远端路径且不能为根目录 /", "")
+					return
+				}
+			}
+			outDir := strings.TrimSpace(p.OutputDir)
+			if outDir != "" {
+				if !strings.HasPrefix(outDir, "/") || strings.ContainsAny(outDir, "\r\n\x00") || path.Clean(outDir) == "/" {
+					writeError(w, http.StatusBadRequest, "预设输出目录必须是以 / 开头的有效远端路径且不能为根目录 /", "")
+					return
+				}
+			}
+			if strings.ToLower(strings.TrimSpace(p.InputSource)) == "dir" && inDir != "" && outDir != "" && path.Clean(inDir) == path.Clean(outDir) {
+				writeError(w, http.StatusBadRequest, "预设的输出目录不能与输入目录相同", "")
+				return
+			}
 		}
 	}
 

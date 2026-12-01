@@ -214,6 +214,8 @@ export interface JasnaTaskPreset {
   name: string;
   mode: 'run' | 'trial';
   input_source: 'remote' | 'batch' | 'dir';
+  input_dir?: string;
+  output_dir?: string;
   model: string;
   output_format: 'mp4' | 'mkv';
   codec: string;

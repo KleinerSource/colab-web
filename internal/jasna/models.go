@@ -207,7 +207,7 @@ type SubmitTaskRequest struct {
 	LTXSeed             int64    `json:"ltx_seed,omitempty"`
 	Upscale             string   `json:"upscale,omitempty"`
 	UpscaleHeight       int      `json:"upscale_height,omitempty"`
-	EncoderSettings     string   `json:"encoder_settings,omitempty"`
+	EncoderSettings     *string  `json:"encoder_settings,omitempty"`
 	AllowUnsupportedLTX *bool    `json:"allow_unsupported_ltx,omitempty"`
 	AutoUpload          *bool    `json:"auto_upload,omitempty"`
 	UploadMode          string   `json:"upload_mode,omitempty"`

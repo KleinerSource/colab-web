@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -101,6 +101,7 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
   const [presetNameInput, setPresetNameInput] = useState('');
   const [savingPreset, setSavingPreset] = useState(false);
   const [savingDefaultCfg, setSavingDefaultCfg] = useState(false);
+  const hydratedRef = useRef(false);
 
   // Submission & helper state
   const [submitting, setSubmitting] = useState(false);
@@ -130,13 +131,20 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
         nextUploadMode === 'drive_mount'
           ? cfgMeta?.config.drive_mount_dir || '/content/drive/MyDrive/Jasna/output'
           : cfgMeta?.config.drive_dest || 'gdrive:Jasna/output';
+      const nextModel = p.model || 'ltx-undistilled';
+      const safeModel = nextMode === 'trial' && !nextModel.startsWith('ltx') ? 'ltx-undistilled' : nextModel;
+      const nextCodec = p.codec === 'h264' || p.codec === 'av1' ? p.codec : 'hevc';
+      const maxCQ = nextCodec === 'av1' ? 63 : 51;
+      const nextCQ = p.cq && p.cq > 0 ? Math.min(maxCQ, Math.max(1, p.cq)) : 20;
 
       setMode(nextMode);
       setInputSource(nextSource);
-      setModel(p.model || 'ltx-undistilled');
+      setInputDir(p.input_dir?.trim() || cfgMeta?.config.download_dir || '/content/jasna-inputs');
+      setOutputDir(p.output_dir?.trim() || '');
+      setModel(safeModel);
       setOutputFormat(p.output_format === 'mkv' ? 'mkv' : 'mp4');
-      setCodec(p.codec || 'hevc');
-      setCq(p.cq || 20);
+      setCodec(nextCodec);
+      setCq(nextCQ);
       setLtxFast(Boolean(p.ltx_fast));
       setLtxLargeCanvas(Boolean(p.ltx_large_canvas));
       setLtxOverlap(p.ltx_overlap || 17);
@@ -145,7 +153,7 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
       setUpscale(p.upscale || 'none');
       setUpscaleHeight(p.upscale_height || 1080);
       setEncoderSettings(p.encoder_settings || '');
-      setAutoUpload(p.auto_upload);
+      setAutoUpload(p.auto_upload ?? true);
       setUploadMode(nextUploadMode);
       setUploadSuffix(p.upload_suffix ?? '');
       setDriveDest(p.drive_dest || fallbackDest);
@@ -161,13 +169,20 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
       cfg.input_source === 'batch' || cfg.input_source === 'dir' ? cfg.input_source : 'remote';
     const nextUploadMode: 'rclone' | 'drive_mount' =
       cfg.upload_mode === 'drive_mount' ? 'drive_mount' : 'rclone';
+    const nextModel = cfg.default_model || 'ltx-undistilled';
+    const safeModel = nextMode === 'trial' && !nextModel.startsWith('ltx') ? 'ltx-undistilled' : nextModel;
+    const nextCodec = cfg.codec === 'h264' || cfg.codec === 'av1' ? cfg.codec : 'hevc';
+    const maxCQ = nextCodec === 'av1' ? 63 : 51;
+    const nextCQ = cfg.cq && cfg.cq > 0 ? Math.min(maxCQ, Math.max(1, cfg.cq)) : 20;
 
     setMode(nextMode);
     setInputSource(nextSource);
-    setModel(cfg.default_model || 'ltx-undistilled');
+    setInputDir(cfg.download_dir || '/content/jasna-inputs');
+    setOutputDir('');
+    setModel(safeModel);
     setOutputFormat(cfg.output_format === 'mkv' ? 'mkv' : 'mp4');
-    setCodec(cfg.codec || 'hevc');
-    setCq(cfg.cq || 20);
+    setCodec(nextCodec);
+    setCq(nextCQ);
     setLtxFast(Boolean(cfg.ltx_fast));
     setLtxLargeCanvas(Boolean(cfg.ltx_large_canvas));
     setLtxOverlap(cfg.ltx_overlap || 17);
@@ -185,7 +200,12 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
   }, []);
 
   useEffect(() => {
-    if (!open || !cfgMeta) return;
+    if (!open) {
+      hydratedRef.current = false;
+      return;
+    }
+    if (!cfgMeta || hydratedRef.current) return;
+    hydratedRef.current = true;
     if (initialPresetId) {
       const target = (cfgMeta.config.task_presets || []).find((p) => p.id === initialPresetId);
       if (target) {
@@ -226,30 +246,62 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
 
   if (!open) return null;
 
-  const buildPresetFromForm = (id: string, name: string): JasnaTaskPreset => ({
-    id,
-    name: name.trim(),
-    mode,
-    input_source: inputSource,
-    model,
-    output_format: outputFormat,
-    codec,
-    cq,
-    ltx_fast: ltxFast,
-    ltx_large_canvas: ltxLargeCanvas,
-    ltx_overlap: ltxOverlap,
-    ltx_vae_encoder: vaeEncoder,
-    ltx_vae_decoder: vaeDecoder,
-    upscale,
-    upscale_height: upscaleHeight,
-    encoder_settings: encoderSettings.trim(),
-    auto_upload: autoUpload,
-    upload_mode: uploadMode,
-    upload_suffix: normalizeUploadSuffix(uploadSuffix),
-    drive_dest: driveDest.trim(),
-  });
+  const buildPresetFromForm = (id: string, name: string): JasnaTaskPreset => {
+    const safeModel = mode === 'trial' && !model.startsWith('ltx') ? 'ltx-undistilled' : model;
+    const maxCQ = codec === 'av1' ? 63 : 51;
+    const safeCQ = Math.min(maxCQ, Math.max(1, cq || 20));
+    return {
+      id,
+      name: name.trim(),
+      mode,
+      input_source: inputSource,
+      input_dir: inputSource === 'dir' ? inputDir.trim() : '',
+      output_dir: inputSource === 'dir' || inputSource === 'batch' ? outputDir.trim() : '',
+      model: safeModel,
+      output_format: outputFormat,
+      codec,
+      cq: safeCQ,
+      ltx_fast: ltxFast,
+      ltx_large_canvas: ltxLargeCanvas,
+      ltx_overlap: ltxOverlap,
+      ltx_vae_encoder: vaeEncoder,
+      ltx_vae_decoder: vaeDecoder,
+      upscale,
+      upscale_height: upscaleHeight,
+      encoder_settings: encoderSettings.trim(),
+      auto_upload: autoUpload,
+      upload_mode: uploadMode,
+      upload_suffix: normalizeUploadSuffix(uploadSuffix),
+      drive_dest: driveDest.trim(),
+    };
+  };
 
-  const persistPresetsList = async (nextPresets: JasnaTaskPreset[], nextSelectedId: string, toastTitle: string) => {
+  const validatePresetDirs = (): string | null => {
+    const trimIn = inputDir.trim();
+    const trimOut = outputDir.trim();
+    const normTrim = (s: string) => (s.length > 1 ? s.replace(/\/+$/, '') : s);
+    if (inputSource === 'dir' && trimIn) {
+      if (!trimIn.startsWith('/') || normTrim(trimIn) === '/') {
+        return '输入目录必须是以 / 开头的有效远端路径且不能为根目录 /';
+      }
+    }
+    if ((inputSource === 'dir' || inputSource === 'batch') && trimOut) {
+      if (!trimOut.startsWith('/') || normTrim(trimOut) === '/') {
+        return '输出目录必须是以 / 开头的有效远端路径且不能为根目录 /';
+      }
+    }
+    if (inputSource === 'dir' && trimIn && trimOut && normTrim(trimIn) === normTrim(trimOut)) {
+      return '输出目录不能与输入目录相同';
+    }
+    return null;
+  };
+
+  const persistPresetsList = async (
+    nextPresets: JasnaTaskPreset[],
+    nextSelectedId: string,
+    nextSelectedName: string,
+    toastTitle: string
+  ) => {
     if (!cfgMeta) return;
     setSavingPreset(true);
     try {
@@ -262,7 +314,17 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
         clear_rclone_config: false,
       });
       onConfigUpdated(updated);
-      setSelectedPresetId(nextSelectedId);
+      const savedList = updated.config.task_presets || [];
+      let resolvedId = '';
+      if (nextSelectedId) {
+        if (savedList.some((p) => p.id === nextSelectedId)) {
+          resolvedId = nextSelectedId;
+        } else if (nextSelectedName) {
+          const matched = [...savedList].reverse().find((p) => p.name === nextSelectedName.trim());
+          resolvedId = matched?.id || '';
+        }
+      }
+      setSelectedPresetId(resolvedId);
       pushToast({ type: 'success', title: toastTitle });
     } catch (err) {
       pushToast({
@@ -280,11 +342,16 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
       pushToast({ type: 'error', title: '上传后缀格式无效', detail: uploadSuffixErr });
       return;
     }
+    const dirErr = validatePresetDirs();
+    if (dirErr) {
+      pushToast({ type: 'error', title: '预设目录无效', detail: dirErr });
+      return;
+    }
     const name = presetNameInput.trim() || `${model} (${outputFormat})`;
-    const id = `p_${Date.now().toString(36)}`;
+    const id = `p_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
     const nextPresets = [...presets, buildPresetFromForm(id, name)];
     setPresetNameInput(name);
-    await persistPresetsList(nextPresets, id, `已保存新预设「${name}」`);
+    await persistPresetsList(nextPresets, id, name, `已保存新预设「${name}」`);
   };
 
   const handleUpdateSelectedPreset = async () => {
@@ -293,12 +360,18 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
       pushToast({ type: 'error', title: '上传后缀格式无效', detail: uploadSuffixErr });
       return;
     }
+    const dirErr = validatePresetDirs();
+    if (dirErr) {
+      pushToast({ type: 'error', title: '预设目录无效', detail: dirErr });
+      return;
+    }
     const existing = presets.find((p) => p.id === selectedPresetId);
     const name = presetNameInput.trim() || existing?.name || `${model} (${outputFormat})`;
     const nextPresets = presets.map((p) =>
       p.id === selectedPresetId ? buildPresetFromForm(selectedPresetId, name) : p
     );
-    await persistPresetsList(nextPresets, selectedPresetId, `已更新预设「${name}」`);
+    setPresetNameInput(name);
+    await persistPresetsList(nextPresets, selectedPresetId, name, `已更新预设「${name}」`);
   };
 
   const handleDeleteSelectedPreset = async () => {
@@ -306,7 +379,7 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
     const target = presets.find((p) => p.id === selectedPresetId);
     const nextPresets = presets.filter((p) => p.id !== selectedPresetId);
     setPresetNameInput('');
-    await persistPresetsList(nextPresets, '', `已删除预设「${target?.name || selectedPresetId}」`);
+    await persistPresetsList(nextPresets, '', '', `已删除预设「${target?.name || selectedPresetId}」`);
   };
 
   const saveFormAsDefaults = async (showToast = false) => {
@@ -489,7 +562,7 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
         ltx_vae_decoder: vaeDecoder,
         upscale,
         upscale_height: upscaleHeight,
-        encoder_settings: encoderSettings.trim() || undefined,
+        encoder_settings: encoderSettings.trim(),
         auto_upload: mode === 'run' ? autoUpload : false,
         upload_mode: uploadMode,
         upload_suffix: normalizeUploadSuffix(uploadSuffix),
@@ -521,7 +594,7 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
         ltx_vae_decoder: vaeDecoder,
         upscale,
         upscale_height: upscaleHeight,
-        encoder_settings: encoderSettings.trim() || undefined,
+        encoder_settings: encoderSettings.trim(),
         auto_upload: mode === 'run' ? autoUpload : false,
         upload_mode: uploadMode,
         upload_suffix: normalizeUploadSuffix(uploadSuffix),
@@ -553,7 +626,7 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
         ltx_vae_decoder: vaeDecoder,
         upscale,
         upscale_height: upscaleHeight,
-        encoder_settings: encoderSettings.trim() || undefined,
+        encoder_settings: encoderSettings.trim(),
         auto_upload: mode === 'run' ? autoUpload : false,
         upload_mode: uploadMode,
         upload_suffix: normalizeUploadSuffix(uploadSuffix),
@@ -637,7 +710,12 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setMode('trial')}
+                  onClick={() => {
+                    setMode('trial');
+                    if (!model.startsWith('ltx')) {
+                      setModel('ltx-undistilled');
+                    }
+                  }}
                   className={`px-2.5 py-1 rounded-lg font-medium cursor-pointer ${
                     mode === 'trial' ? 'bg-amber-500 text-slate-950' : 'text-slate-500'
                   }`}
@@ -663,7 +741,7 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                 <span className="font-semibold flex items-center gap-1.5 text-slate-300">
                   <Bookmark className="w-3.5 h-3.5 text-amber-400" />
-                  任务预设（仅保存模型、编码与上传参数，不含视频路径）
+                  任务预设（保存模式、目录、模型、编码与上传参数，不含单次视频文件）
                 </span>
                 <button
                   type="button"
@@ -684,11 +762,17 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
                 <div className="flex flex-wrap items-center gap-1.5">
                   {presets.map((p) => {
                     const active = selectedPresetId === p.id;
+                    const tooltipParts = [
+                      p.input_dir ? `输入目录: ${p.input_dir}` : '',
+                      p.output_dir ? `输出目录: ${p.output_dir}` : '',
+                      p.drive_dest ? `上传目录: ${p.drive_dest}` : '',
+                    ].filter(Boolean);
                     return (
                       <button
                         key={p.id}
                         type="button"
                         onClick={() => applyPresetFields(p)}
+                        title={tooltipParts.length > 0 ? tooltipParts.join(' | ') : undefined}
                         className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs cursor-pointer transition-colors ${
                           active
                             ? 'border-amber-500/60 bg-amber-500/20 text-amber-300 font-semibold'
@@ -1189,7 +1273,13 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
                     <label className="block text-[11px] text-slate-500 mb-1">视频编码</label>
                     <select
                       value={codec}
-                      onChange={(e) => setCodec(e.target.value)}
+                      onChange={(e) => {
+                        const nextCodec = e.target.value;
+                        setCodec(nextCodec);
+                        if (nextCodec !== 'av1' && cq > 51) {
+                          setCq(51);
+                        }
+                      }}
                       className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 py-1.5"
                     >
                       <option value="hevc">hevc</option>
@@ -1204,7 +1294,15 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
                       min={1}
                       max={codec === 'av1' ? 63 : 51}
                       value={cq}
-                      onChange={(e) => setCq(Number(e.target.value) || 20)}
+                      onChange={(e) => {
+                        const rawVal = Number(e.target.value);
+                        const maxCQ = codec === 'av1' ? 63 : 51;
+                        if (!Number.isFinite(rawVal) || rawVal <= 0) {
+                          setCq(20);
+                        } else {
+                          setCq(Math.min(maxCQ, Math.max(1, Math.round(rawVal))));
+                        }
+                      }}
                       className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 py-1.5"
                     />
                   </div>

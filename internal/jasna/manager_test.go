@@ -771,6 +771,61 @@ func TestPersistTaskDefaultsExcludesPathsAndPreservesSecrets(t *testing.T) {
 	}
 }
 
+func TestValidateAndClearEncoderSettings(t *testing.T) {
+	empty := "   "
+	req := SubmitTaskRequest{
+		Mode:            "run",
+		InputSource:     "remote",
+		InputPath:       "/content/clip.mp4",
+		Model:           "ltx-undistilled",
+		EncoderSettings: &empty,
+	}
+	if err := ValidateSubmitRequest(&req); err != nil {
+		t.Fatalf("expected empty encoder_settings pointer to validate, got %v", err)
+	}
+	if req.EncoderSettings == nil || *req.EncoderSettings != "" {
+		t.Fatalf("expected normalized non-nil empty encoder_settings, got %+v", req.EncoderSettings)
+	}
+
+	unsafe := "preset=p5;rm -rf /"
+	badReq := SubmitTaskRequest{
+		Mode:            "run",
+		InputSource:     "remote",
+		InputPath:       "/content/clip.mp4",
+		Model:           "ltx-undistilled",
+		EncoderSettings: &unsafe,
+	}
+	if err := ValidateSubmitRequest(&badReq); err == nil {
+		t.Fatalf("expected unsafe encoder_settings to fail validation")
+	}
+
+	tmp := t.TempDir()
+	sessFile := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessFile, []byte(`{"g4":{"name":"g4","endpoint":"m-s-1"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "config.json"), config.AppOverrides{
+		SessionConfigPath: sessFile,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Update(func(c *config.AppConfig) {
+		c.Jasna.EncoderSettings = "preset=p5"
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mgr := NewManager(&queueFlowRunner{}, store, nil, nil)
+	defer mgr.Shutdown()
+
+	if _, err := mgr.SubmitTask(t.Context(), "g4", req); err != nil {
+		t.Fatalf("SubmitTask failed: %v", err)
+	}
+	if got := store.Get().Jasna.EncoderSettings; got != "" {
+		t.Fatalf("expected explicit empty encoder_settings to clear persisted default, got %q", got)
+	}
+}
+
 func TestLegacyLicenseCodePurgedOnStoreLoad(t *testing.T) {
 	tmp := t.TempDir()
 	cfgPath := filepath.Join(tmp, "config.json")

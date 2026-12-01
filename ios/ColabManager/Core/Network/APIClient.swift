@@ -835,11 +835,11 @@ final class APIClient {
         try await request("/api/jasna/config")
     }
 
-    func updateJasnaConfig(_ config: JasnaConfig, clearLicenseCode: Bool = false, clearRcloneConfig: Bool = false) async throws -> JasnaConfigResponse {
+    func updateJasnaConfig(_ config: JasnaConfig, clearLicenseCode: Bool = false, clearRcloneConfig: Bool = false, includeTaskPresets: Bool = true) async throws -> JasnaConfigResponse {
         try await request(
             "/api/jasna/config",
             method: "PUT",
-            body: JasnaConfigUpdateBody(config: config, clearLicenseCode: clearLicenseCode, clearRcloneConfig: clearRcloneConfig)
+            body: JasnaConfigUpdateBody(config: config, clearLicenseCode: clearLicenseCode, clearRcloneConfig: clearRcloneConfig, includeTaskPresets: includeTaskPresets)
         )
     }
 

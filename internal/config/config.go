@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -37,12 +38,14 @@ type TelegramConfig struct {
 	NotifyJasnaUploaded bool   `json:"notify_jasna_uploaded"`
 }
 
-// JasnaTaskPreset stores a user-named reusable preset for Jasna LTX video tasks (excluding one-off VM input/output paths).
+// JasnaTaskPreset stores a user-named reusable preset for Jasna LTX video tasks (excluding one-off VM input/output file paths).
 type JasnaTaskPreset struct {
 	ID              string `json:"id"`
 	Name            string `json:"name"`
 	Mode            string `json:"mode"`
 	InputSource     string `json:"input_source"`
+	InputDir        string `json:"input_dir,omitempty"`
+	OutputDir       string `json:"output_dir,omitempty"`
 	Model           string `json:"model"`
 	OutputFormat    string `json:"output_format"`
 	Codec           string `json:"codec"`
@@ -281,6 +284,18 @@ func NormalizeUploadSuffix(raw string) (string, error) {
 	return "." + ext, nil
 }
 
+func cleanPresetRemoteDir(raw string, allowRoot bool) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || !strings.HasPrefix(s, "/") || strings.ContainsAny(s, "\r\n\x00") {
+		return ""
+	}
+	cleaned := path.Clean(s)
+	if !allowRoot && cleaned == "/" {
+		return ""
+	}
+	return cleaned
+}
+
 func normalizeConfig(cfg *AppConfig) {
 	if cfg.AuthMode != "adc" && cfg.AuthMode != "oauth2" {
 		cfg.AuthMode = "oauth2"
@@ -422,37 +437,63 @@ func normalizeConfig(cfg *AppConfig) {
 			if raw.InputSource != "remote" && raw.InputSource != "batch" && raw.InputSource != "dir" {
 				raw.InputSource = "remote"
 			}
+			raw.InputDir = cleanPresetRemoteDir(raw.InputDir, false)
+			raw.OutputDir = cleanPresetRemoteDir(raw.OutputDir, false)
+			if raw.InputSource == "dir" && raw.InputDir != "" && raw.OutputDir == raw.InputDir {
+				raw.OutputDir = ""
+			}
 			raw.Model = strings.TrimSpace(raw.Model)
-			if raw.Model == "" {
+			switch raw.Model {
+			case "ltx", "ltx-basic", "ltx-4step", "ltx-8step", "ltx-undistilled", "basicvsrpp":
+			default:
+				raw.Model = "ltx-undistilled"
+			}
+			if raw.Mode == "trial" && !strings.HasPrefix(raw.Model, "ltx") {
 				raw.Model = "ltx-undistilled"
 			}
 			raw.OutputFormat = strings.ToLower(strings.TrimSpace(raw.OutputFormat))
 			if raw.OutputFormat != "mp4" && raw.OutputFormat != "mkv" {
 				raw.OutputFormat = "mp4"
 			}
-			raw.Codec = strings.TrimSpace(raw.Codec)
-			if raw.Codec == "" {
+			raw.Codec = strings.ToLower(strings.TrimSpace(raw.Codec))
+			if raw.Codec != "hevc" && raw.Codec != "h264" && raw.Codec != "av1" {
 				raw.Codec = "hevc"
+			}
+			maxCQ := 51
+			if raw.Codec == "av1" {
+				maxCQ = 63
 			}
 			if raw.CQ <= 0 {
 				raw.CQ = 20
+			} else if raw.CQ > maxCQ {
+				raw.CQ = maxCQ
 			}
-			if raw.LTXOverlap == 0 {
+			switch raw.LTXOverlap {
+			case 17, 25, 33, 41, 49:
+			default:
 				raw.LTXOverlap = 17
 			}
-			raw.LTXVAEEncoder = strings.TrimSpace(raw.LTXVAEEncoder)
-			if raw.LTXVAEEncoder == "" {
+			raw.LTXVAEEncoder = strings.ToLower(strings.TrimSpace(raw.LTXVAEEncoder))
+			switch raw.LTXVAEEncoder {
+			case "auto", "full", "half", "max":
+			default:
 				raw.LTXVAEEncoder = "auto"
 			}
-			raw.LTXVAEDecoder = strings.TrimSpace(raw.LTXVAEDecoder)
-			if raw.LTXVAEDecoder == "" {
+			raw.LTXVAEDecoder = strings.ToLower(strings.TrimSpace(raw.LTXVAEDecoder))
+			switch raw.LTXVAEDecoder {
+			case "auto", "full", "half", "max":
+			default:
 				raw.LTXVAEDecoder = "auto"
 			}
-			raw.Upscale = strings.TrimSpace(raw.Upscale)
-			if raw.Upscale == "" {
+			raw.Upscale = strings.ToLower(strings.TrimSpace(raw.Upscale))
+			switch raw.Upscale {
+			case "none", "span", "realplksr", "rtx-super-res":
+			default:
 				raw.Upscale = "none"
 			}
-			if raw.UpscaleHeight == 0 {
+			switch raw.UpscaleHeight {
+			case 1080, 1440, 2160:
+			default:
 				raw.UpscaleHeight = 1080
 			}
 			raw.EncoderSettings = strings.TrimSpace(raw.EncoderSettings)

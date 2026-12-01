@@ -34,9 +34,11 @@ struct FileManagerView: View {
     @State private var statResult: FileStat?
 
     @State private var batchMoveMode: String? // "move" | "copy" | "compress"
+    @State private var batchTargetPaths: [String] = []
     @State private var batchDestInput = "/content"
     @State private var confirmDeletePaths: [String] = []
     @State private var showDeleteConfirm = false
+    @State private var downloadingPath: String?
     @State private var shareItem: ShareSheetItem?
 
     private var activeSessions: [SessionInfo] {
@@ -65,35 +67,43 @@ struct FileManagerView: View {
                     breadcrumbBar
                     Divider()
                     List(selection: $selection) {
-                        if currentPath != "/" {
-                            Button {
-                                let parent = (currentPath as NSString).deletingLastPathComponent
-                                Task { await loadDir(parent.isEmpty ? "/" : parent) }
-                            } label: {
-                                Label(".. 返回上一级", systemImage: "arrow.up.doc")
+                        Section {
+                            if currentPath != "/" {
+                                Button {
+                                    let parent = (currentPath as NSString).deletingLastPathComponent
+                                    Task { await loadDir(parent.isEmpty ? "/" : parent) }
+                                } label: {
+                                    Label(".. 返回上一级", systemImage: "arrow.up.doc")
+                                }
                             }
-                        }
 
-                        if uploading {
-                            ProgressView(value: uploadProgress) {
-                                Text("正在上传至 \(currentPath) (\(Int(uploadProgress * 100))%)")
-                                    .font(.caption)
+                            if uploading {
+                                ProgressView(value: uploadProgress) {
+                                    Text("正在上传至 \(currentPath) (\(Int(uploadProgress * 100))%)")
+                                        .font(.caption)
+                                }
                             }
-                        }
 
-                        if loading && entries.isEmpty {
-                            HStack {
-                                ProgressView()
-                                Text("正在加载目录...")
+                            if loading && entries.isEmpty {
+                                HStack {
+                                    ProgressView()
+                                    Text("正在加载目录...")
+                                        .foregroundColor(.secondary)
+                                }
+                            } else if filteredEntries.isEmpty {
+                                Text("目录为空或无匹配项")
                                     .foregroundColor(.secondary)
+                            } else {
+                                ForEach(filteredEntries) { entry in
+                                    fileRow(entry)
+                                        .tag(entry.path)
+                                }
                             }
-                        } else if filteredEntries.isEmpty {
-                            Text("目录为空或无匹配项")
-                                .foregroundColor(.secondary)
-                        } else {
-                            ForEach(filteredEntries) { entry in
-                                fileRow(entry)
-                                    .tag(entry.path)
+                        } footer: {
+                            if !filteredEntries.isEmpty {
+                                Text("点击文件夹进入目录，长按项目打开全部操作菜单")
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary)
                             }
                         }
                     }
@@ -187,7 +197,7 @@ struct FileManagerView: View {
             Button("应用") { Task { await performChmod() } }
             Button("取消", role: .cancel) {}
         }
-        .alert(batchTitle, isPresented: Binding(get: { batchMoveMode != nil }, set: { if !$0 { batchMoveMode = nil } })) {
+        .alert(batchTitle, isPresented: Binding(get: { batchMoveMode != nil }, set: { if !$0 { batchMoveMode = nil; batchTargetPaths = [] } })) {
             TextField("目标路径", text: $batchDestInput)
                 .textInputAutocapitalization(.never)
             Button("执行") { Task { await performBatchTransfer() } }
@@ -253,6 +263,24 @@ struct FileManagerView: View {
     }
 
     private func fileRow(_ entry: FileEntry) -> some View {
+        Group {
+            if entry.isDir {
+                Button {
+                    Task { await loadDir(entry.path) }
+                } label: {
+                    fileRowContent(entry)
+                }
+                .buttonStyle(.plain)
+            } else {
+                fileRowContent(entry)
+            }
+        }
+        .contextMenu {
+            fileContextMenu(entry)
+        }
+    }
+
+    private func fileRowContent(_ entry: FileEntry) -> some View {
         HStack(spacing: 10) {
             Image(systemName: entry.isDir ? "folder.fill" : (entry.isVideo ? "film.fill" : (entry.isArchive ? "doc.zipper" : "doc.text")))
                 .foregroundColor(entry.isDir ? .accentColor : .secondary)
@@ -273,54 +301,33 @@ struct FileManagerView: View {
                 .foregroundColor(.secondary)
             }
             Spacer()
-            if entry.isDir {
+            if downloadingPath == entry.path {
+                ProgressView()
+                    .controlSize(.small)
+            } else if entry.isDir {
                 Image(systemName: "chevron.right")
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
         }
         .contentShape(Rectangle())
-        .onTapGesture {
-            guard editMode == .inactive else { return }
-            if entry.isDir {
-                Task { await loadDir(entry.path) }
-            } else if entry.isLikelyText {
+    }
+
+    @ViewBuilder
+    private func fileContextMenu(_ entry: FileEntry) -> some View {
+        if !entry.isDir {
+            Button {
                 editingFilePath = entry.path
                 showEditor = true
-            } else {
-                Task { await downloadAndShare(entry) }
-            }
-        }
-        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-            Button(role: .destructive) {
-                confirmDeletePaths = [entry.path]
-                showDeleteConfirm = true
             } label: {
-                Label("删除", systemImage: "trash")
+                Label("在线文本编辑", systemImage: "pencil")
             }
-            if !entry.isDir {
-                Button {
-                    Task { await downloadAndShare(entry) }
-                } label: {
-                    Label("下载", systemImage: "square.and.arrow.down")
-                }
-                .tint(.blue)
+            Button {
+                Task { await downloadAndShare(entry) }
+            } label: {
+                Label("下载并分享", systemImage: "square.and.arrow.up")
             }
-        }
-        .contextMenu {
-            if !entry.isDir {
-                Button {
-                    editingFilePath = entry.path
-                    showEditor = true
-                } label: {
-                    Label("在线文本编辑", systemImage: "pencil")
-                }
-                Button {
-                    Task { await downloadAndShare(entry) }
-                } label: {
-                    Label("下载并分享", systemImage: "square.and.arrow.up")
-                }
-            }
+            .disabled(downloadingPath != nil)
             if entry.isArchive {
                 Button {
                     Task { await extractEntry(entry) }
@@ -328,6 +335,34 @@ struct FileManagerView: View {
                     Label("解压到此目录", systemImage: "archivebox")
                 }
             }
+            Divider()
+        }
+
+        Group {
+            Button {
+                batchTargetPaths = [entry.path]
+                batchDestInput = currentPath
+                batchMoveMode = "move"
+            } label: {
+                Label("移动到...", systemImage: "folder")
+            }
+            Button {
+                batchTargetPaths = [entry.path]
+                batchDestInput = currentPath
+                batchMoveMode = "copy"
+            } label: {
+                Label("复制到...", systemImage: "plus.square.on.square")
+            }
+            Button {
+                batchTargetPaths = [entry.path]
+                batchDestInput = (currentPath as NSString).appendingPathComponent("\(entry.name).zip")
+                batchMoveMode = "compress"
+            } label: {
+                Label("压缩为 ZIP", systemImage: "doc.zipper")
+            }
+        }
+
+        Group {
             Button {
                 renameTarget = entry
                 renameText = entry.name
@@ -351,27 +386,32 @@ struct FileManagerView: View {
             } label: {
                 Label("复制路径", systemImage: "doc.on.doc")
             }
-            Divider()
-            Button(role: .destructive) {
-                confirmDeletePaths = [entry.path]
-                showDeleteConfirm = true
-            } label: {
-                Label("删除", systemImage: "trash")
-            }
+        }
+
+        Divider()
+
+        Button(role: .destructive) {
+            confirmDeletePaths = [entry.path]
+            showDeleteConfirm = true
+        } label: {
+            Label("删除", systemImage: "trash")
         }
     }
 
     private var batchActionToolbar: some View {
         HStack(spacing: 14) {
             Button("移动") {
+                batchTargetPaths = Array(selection)
                 batchDestInput = currentPath
                 batchMoveMode = "move"
             }
             Button("复制") {
+                batchTargetPaths = Array(selection)
                 batchDestInput = currentPath
                 batchMoveMode = "copy"
             }
             Button("压缩") {
+                batchTargetPaths = Array(selection)
                 batchDestInput = (currentPath as NSString).appendingPathComponent("archive.zip")
                 batchMoveMode = "compress"
             }
@@ -544,6 +584,9 @@ struct FileManagerView: View {
     }
 
     private func downloadAndShare(_ entry: FileEntry) async {
+        guard !entry.isDir, downloadingPath == nil else { return }
+        downloadingPath = entry.path
+        defer { downloadingPath = nil }
         do {
             store.showToast(.info, title: "正在下载 \(entry.name)...")
             let localURL = try await store.api.downloadRemoteFile(session: selectedSession, remotePath: entry.path, filename: entry.name)
@@ -555,9 +598,10 @@ struct FileManagerView: View {
 
     private func performBatchTransfer() async {
         guard let mode = batchMoveMode else { return }
-        let paths = Array(selection)
+        let paths = batchTargetPaths.isEmpty ? Array(selection) : batchTargetPaths
         let dest = batchDestInput.trimmingCharacters(in: .whitespacesAndNewlines)
         batchMoveMode = nil
+        batchTargetPaths = []
         guard !paths.isEmpty, !dest.isEmpty else { return }
 
         do {
@@ -571,8 +615,10 @@ struct FileManagerView: View {
             default:
                 break
             }
-            selection.removeAll()
-            editMode = .inactive
+            if editMode == .active {
+                selection.removeAll()
+                editMode = .inactive
+            }
             store.showToast(.success, title: "操作完成")
             await loadDir(currentPath)
         } catch {

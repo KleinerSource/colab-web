@@ -786,8 +786,9 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
                       className="accent-amber-500 shrink-0 cursor-pointer"
                     />
                     <button
+                      type="button"
                       onClick={() => (item.is_dir ? loadDir(session, item.path) : openFileEditor(item.path))}
-                      className="flex items-center gap-2 min-w-0 text-left flex-1 cursor-pointer"
+                      className="flex items-center gap-2 min-w-0 text-left flex-1 py-0.5 cursor-pointer"
                     >
                       {item.is_dir ? (
                         <Folder className="w-4 h-4 text-amber-400 shrink-0" />
@@ -807,21 +808,26 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
                     {!item.is_dir && item.size !== undefined && (
                       <span className="font-mono text-[11px]">{formatSize(item.size)}</span>
                     )}
+                    {downloadingPath === item.path && (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400 sm:hidden" />
+                    )}
 
                     <div className="flex items-center gap-0.5 relative">
                       {onSendToTerminal && (
                         <button
+                          type="button"
                           onClick={() => onSendToTerminal(`${shellQuote(item.path)} `)}
                           title={`插入路径到终端: ${item.path}`}
-                          className="p-1 rounded-lg hover:bg-emerald-500/15 text-emerald-400 cursor-pointer"
+                          className="hidden sm:inline-flex items-center justify-center p-1 rounded-lg hover:bg-emerald-500/15 text-emerald-400 cursor-pointer"
                         >
                           <ArrowLeftToLine className="w-3.5 h-3.5" />
                         </button>
                       )}
 
                       {!compact && (
-                        <>
+                        <div className="hidden md:flex items-center gap-0.5">
                           <button
+                            type="button"
                             onClick={() => setModal({ type: 'rename', entry: item, draft: item.name, overwrite: false })}
                             title="重命名"
                             className="p-1 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-300 cursor-pointer"
@@ -829,6 +835,7 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
                             <Pencil className="w-3.5 h-3.5" />
                           </button>
                           <button
+                            type="button"
                             onClick={() => setModal({ type: 'move', paths: [item.path], destDir: cwd, overwrite: false })}
                             title="移动到..."
                             className="p-1 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-300 cursor-pointer"
@@ -836,6 +843,7 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
                             <FolderInput className="w-3.5 h-3.5" />
                           </button>
                           <button
+                            type="button"
                             onClick={() => {
                               setClipboard({ op: 'copy', paths: [item.path] });
                               pushToast({ type: 'info', title: `已复制 ${item.name}` });
@@ -846,6 +854,7 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
                             <Copy className="w-3.5 h-3.5" />
                           </button>
                           <button
+                            type="button"
                             onClick={() => {
                               setClipboard({ op: 'cut', paths: [item.path] });
                               pushToast({ type: 'info', title: `已剪切 ${item.name}` });
@@ -857,6 +866,7 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
                           </button>
                           {isArchive && (
                             <button
+                              type="button"
                               onClick={() => handleExtract(item)}
                               title="解压到当前目录"
                               className="p-1 rounded-lg hover:bg-violet-500/20 text-violet-400 cursor-pointer"
@@ -866,6 +876,7 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
                           )}
                           {isScript && (
                             <button
+                              type="button"
                               onClick={() => handleChmodExec(item)}
                               title="授予执行权限 (chmod 755)"
                               className="p-1 rounded-lg hover:bg-emerald-500/20 text-emerald-400 cursor-pointer"
@@ -873,15 +884,16 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
                               <ShieldCheck className="w-3.5 h-3.5" />
                             </button>
                           )}
-                        </>
+                        </div>
                       )}
 
                       {!item.is_dir && (
                         <button
+                          type="button"
                           onClick={() => handleDownload(item)}
                           disabled={downloadingPath === item.path}
                           title="流式下载到本地"
-                          className="p-1 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-300 disabled:opacity-50 cursor-pointer"
+                          className="hidden sm:inline-flex items-center justify-center p-1 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-300 disabled:opacity-50 cursor-pointer"
                         >
                           {downloadingPath === item.path ? (
                             <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400" />
@@ -892,21 +904,23 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
                       )}
 
                       <button
+                        type="button"
                         onClick={() => handleDeletePaths([item.path])}
                         title="删除"
-                        className="p-1 rounded-lg hover:bg-rose-500/20 text-rose-400 cursor-pointer"
+                        className="hidden sm:inline-flex items-center justify-center p-1 rounded-lg hover:bg-rose-500/20 text-rose-400 cursor-pointer"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
 
-                      {/* Overflow menu for compact mode (or extra actions like Copy Path / Compress / Extract) */}
+                      {/* Overflow menu for mobile / compact mode (and extra actions like Copy Path / Compress / Extract) */}
                       <button
+                        type="button"
                         onClick={(e) => {
                           e.stopPropagation();
                           setRowMenuPath(menuOpen ? null : item.path);
                         }}
                         title="更多操作"
-                        className="p-1 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-400 cursor-pointer"
+                        className="p-1.5 sm:p-1 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-400 cursor-pointer"
                       >
                         <MoreHorizontal className="w-3.5 h-3.5" />
                       </button>
@@ -914,9 +928,40 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
                       {menuOpen && (
                         <div
                           onClick={(e) => e.stopPropagation()}
-                          className="absolute right-0 top-7 z-30 w-40 rounded-xl border border-slate-700 bg-slate-900 shadow-xl py-1 text-xs text-slate-200"
+                          className="absolute right-0 top-7 z-30 w-44 rounded-xl border border-slate-700 bg-slate-900 shadow-xl py-1 text-xs text-slate-200"
                         >
+                          {!item.is_dir && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRowMenuPath(null);
+                                handleDownload(item);
+                              }}
+                              disabled={downloadingPath === item.path}
+                              className="w-full text-left px-3 py-1.5 hover:bg-slate-800 flex items-center gap-2 disabled:opacity-50 cursor-pointer"
+                            >
+                              {downloadingPath === item.path ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400" />
+                              ) : (
+                                <Download className="w-3.5 h-3.5 text-sky-400" />
+                              )}
+                              流式下载到本地
+                            </button>
+                          )}
+                          {onSendToTerminal && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRowMenuPath(null);
+                                onSendToTerminal(`${shellQuote(item.path)} `);
+                              }}
+                              className="w-full text-left px-3 py-1.5 hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+                            >
+                              <ArrowLeftToLine className="w-3.5 h-3.5 text-emerald-400" /> 插入路径到终端
+                            </button>
+                          )}
                           <button
+                            type="button"
                             onClick={() => {
                               setRowMenuPath(null);
                               setModal({ type: 'rename', entry: item, draft: item.name, overwrite: false });
@@ -926,6 +971,7 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
                             <Pencil className="w-3.5 h-3.5 text-amber-400" /> 重命名
                           </button>
                           <button
+                            type="button"
                             onClick={() => {
                               setRowMenuPath(null);
                               setModal({ type: 'move', paths: [item.path], destDir: cwd, overwrite: false });
@@ -935,6 +981,7 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
                             <FolderInput className="w-3.5 h-3.5 text-sky-400" /> 移动到...
                           </button>
                           <button
+                            type="button"
                             onClick={() => {
                               setRowMenuPath(null);
                               setClipboard({ op: 'copy', paths: [item.path] });
@@ -945,6 +992,7 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
                             <Copy className="w-3.5 h-3.5 text-emerald-400" /> 复制
                           </button>
                           <button
+                            type="button"
                             onClick={() => {
                               setRowMenuPath(null);
                               setClipboard({ op: 'cut', paths: [item.path] });
@@ -955,6 +1003,7 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
                             <Scissors className="w-3.5 h-3.5 text-amber-300" /> 剪切
                           </button>
                           <button
+                            type="button"
                             onClick={() => {
                               setRowMenuPath(null);
                               openCompressModal([item.path]);
@@ -965,6 +1014,7 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
                           </button>
                           {isArchive && (
                             <button
+                              type="button"
                               onClick={() => {
                                 setRowMenuPath(null);
                                 handleExtract(item);
@@ -976,6 +1026,7 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
                           )}
                           {isScript && (
                             <button
+                              type="button"
                               onClick={() => {
                                 setRowMenuPath(null);
                                 handleChmodExec(item);
@@ -986,6 +1037,7 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
                             </button>
                           )}
                           <button
+                            type="button"
                             onClick={() => {
                               setRowMenuPath(null);
                               handleCopyPath(item.path);
@@ -993,6 +1045,17 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
                             className="w-full text-left px-3 py-1.5 hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
                           >
                             <Copy className="w-3.5 h-3.5 text-slate-400" /> 复制绝对路径
+                          </button>
+                          <div className="my-1 border-t border-slate-800" />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRowMenuPath(null);
+                              handleDeletePaths([item.path]);
+                            }}
+                            className="w-full text-left px-3 py-1.5 hover:bg-rose-500/15 text-rose-400 flex items-center gap-2 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" /> 删除
                           </button>
                         </div>
                       )}

@@ -4,6 +4,7 @@ struct CreateDeviceSheet: View {
     @EnvironmentObject private var store: AppStore
     @Environment(\.dismiss) private var dismiss
 
+    @State private var targetAccountId = "default"
     @State private var sessionName = "gpu-\(Int.random(in: 100...999))"
     @State private var category: HardwareCategory = .gpu
     @State private var selectedPresetID: String = "T4"
@@ -25,6 +26,23 @@ struct CreateDeviceSheet: View {
     var body: some View {
         NavigationStack {
             Form {
+                if !store.enabledAccounts.isEmpty {
+                    Section("目标 Google 账号") {
+                        Picker("所属账号", selection: $targetAccountId) {
+                            ForEach(store.enabledAccounts) { acc in
+                                HStack {
+                                    Text(acc.name)
+                                    if let bal = acc.balance {
+                                        Text(String(format: "· %.1f CU", bal))
+                                            .foregroundColor(.secondary)
+                                    }
+                                }
+                                .tag(acc.id)
+                            }
+                        }
+                    }
+                }
+
                 Section("设备标识") {
                     TextField("会话名称 (如 gpu-l4)", text: $sessionName)
                         .textInputAutocapitalization(.never)
@@ -126,7 +144,17 @@ struct CreateDeviceSheet: View {
                                 .fontWeight(.semibold)
                         }
                     }
-                    .disabled(submitting || sessionName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(submitting || sessionName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (!store.accounts.isEmpty && store.enabledAccounts.isEmpty))
+                }
+            }
+            .onAppear {
+                let enabled = store.enabledAccounts
+                if store.selectedAccountFilter != "all", enabled.contains(where: { $0.id == store.selectedAccountFilter }) {
+                    targetAccountId = store.selectedAccountFilter
+                } else if enabled.contains(where: { $0.id == store.defaultAccountId }) {
+                    targetAccountId = store.defaultAccountId
+                } else if let first = enabled.first {
+                    targetAccountId = first.id
                 }
             }
             .sheet(item: $createdJob, onDismiss: {
@@ -144,6 +172,7 @@ struct CreateDeviceSheet: View {
 
         let trimmed = sessionName.trimmingCharacters(in: .whitespacesAndNewlines)
         let req = CreateSessionRequest(
+            accountId: store.accounts.isEmpty ? nil : targetAccountId,
             name: trimmed,
             gpu: selectedPreset.gpu,
             tpu: selectedPreset.tpu,

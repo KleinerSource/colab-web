@@ -57,6 +57,7 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		c.HTTPSProxy = body.HTTPSProxy
 		c.NoProxy = body.NoProxy
 		c.AlertLowBalance = body.AlertLowBalance
+		c.RuntimeAlertIntervalHours = body.RuntimeAlertIntervalHours
 		c.AutoRefreshSec = body.AutoRefreshSec
 		c.Language = body.Language
 

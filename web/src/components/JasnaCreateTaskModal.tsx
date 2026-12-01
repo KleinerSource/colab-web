@@ -48,6 +48,7 @@ interface JasnaCreateTaskModalProps {
   onSubmitted: (task: JasnaTaskStatus) => void;
   onConfigUpdated: (updated: JasnaConfigResponse) => void;
   onActivated: () => void;
+  onOpenConfig?: () => void;
 }
 
 export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
@@ -64,6 +65,7 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
   onSubmitted,
   onConfigUpdated,
   onActivated,
+  onOpenConfig,
 }) => {
   const { pushToast } = useToast();
 
@@ -510,7 +512,15 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
     if (!session || !sessionExists) return;
     setTestingUpload(true);
     try {
-      const res = await api.jasnaTestUpload(session);
+      const trimmedDest = driveDest.trim();
+      const res = await api.jasnaTestUpload(session, {
+        upload_mode: uploadMode,
+        drive_dest: uploadMode === 'rclone' ? trimmedDest : undefined,
+        drive_mount_dir: uploadMode === 'drive_mount' ? trimmedDest : undefined,
+      });
+      if (res.ok) {
+        onActivated();
+      }
       pushToast({
         type: res.ok ? 'success' : 'error',
         title: res.ok ? 'Google Drive 上传通道就绪' : 'Google Drive 未就绪',
@@ -1169,6 +1179,15 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
                     <span className="text-xs text-slate-500">trial 模式不上传</span>
                   ) : (
                     <>
+                      {onOpenConfig && (
+                        <button
+                          type="button"
+                          onClick={onOpenConfig}
+                          className="text-[11px] px-2 py-0.5 rounded border border-amber-500/40 text-amber-400 hover:bg-amber-500/15 cursor-pointer"
+                        >
+                          配置 Drive / rclone
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={handleTestUpload}
@@ -1218,6 +1237,25 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
                     className="sm:col-span-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs font-mono"
                   />
                 </div>
+                {((uploadMode === 'rclone' && !overview?.env.rclone_configured) ||
+                  (uploadMode === 'drive_mount' && !overview?.env.drive_mounted)) && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-300">
+                    <span>
+                      {uploadMode === 'rclone'
+                        ? '当前设备尚未检测到 rclone.conf；请先点击「配置 Drive / rclone」填入并同步测试。'
+                        : '当前设备尚未挂载 /content/drive；请在 Colab 网页运行 drive.mount(\'/content/drive\') 或切换为 rclone 无头模式。'}
+                    </span>
+                    {onOpenConfig && (
+                      <button
+                        type="button"
+                        onClick={onOpenConfig}
+                        className="px-2 py-0.5 rounded-lg bg-amber-500 text-slate-950 font-semibold shrink-0 cursor-pointer"
+                      >
+                        去配置
+                      </button>
+                    )}
+                  </div>
+                )}
                 <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 px-3 py-2">
                   <span className="text-xs font-medium text-slate-500 shrink-0">上传前修改后缀</span>
                   <input

@@ -3,7 +3,6 @@ package jobs
 import (
 	"context"
 	"errors"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -26,6 +25,9 @@ type mockRetryRunner struct {
 }
 
 func (m *mockRetryRunner) BuildCommandArgs(args ...string) []string { return args }
+func (m *mockRetryRunner) BuildCommandArgsForAccount(_ string, args ...string) []string {
+	return args
+}
 
 func (m *mockRetryRunner) Run(ctx context.Context, opts colab.RunOptions, args ...string) (colab.RunResult, error) {
 	return m.RunStream(ctx, opts, nil, args...)
@@ -245,47 +247,6 @@ func TestNewSessionMaxRetries(t *testing.T) {
 	}
 }
 
-func TestStartRunAlwaysKeepsAndRejectsDuplicateSession(t *testing.T) {
-	runner := &mockRetryRunner{}
-	mgr, err := NewManager(runner, t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer mgr.Shutdown()
-
-	mgr.SetSessionExistsChecker(func(name string) bool {
-		return name == "g4"
-	})
-
-	// 1. Existing session name must be rejected without calling runner
-	if _, err := mgr.StartRun(RunParams{Session: "g4", Code: "print(1)"}); err == nil || !strings.Contains(err.Error(), "已被现有活跃设备占用") {
-		t.Fatalf("expected duplicate session name error, got %v", err)
-	}
-	if runner.calls != 0 {
-		t.Fatalf("expected 0 runner calls on rejected StartRun, got %d", runner.calls)
-	}
-
-	// 2. Keep=false must STILL unconditionally pass --keep to `colab run`
-	job, err := mgr.StartRun(RunParams{
-		Session: "new-job",
-		GPU:     "T4",
-		Keep:    false,
-		Code:    "print('hello')",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	done := waitJobTerminal(t, mgr, job.ID, 2*time.Second)
-	if done.Status != StatusSucceeded {
-		t.Fatalf("expected StatusSucceeded, got %+v", done)
-	}
-	runner.mu.Lock()
-	defer runner.mu.Unlock()
-	if len(runner.lastArgs) != 1 || !slices.Contains(runner.lastArgs[0], "--keep") {
-		t.Fatalf("expected --keep in colab run args even with Keep=false, got %v", runner.lastArgs)
-	}
-}
-
 func TestStartExecRejectsMissingSession(t *testing.T) {
 	runner := &mockRetryRunner{}
 	mgr, err := NewManager(runner, t.TempDir())
@@ -294,7 +255,7 @@ func TestStartExecRejectsMissingSession(t *testing.T) {
 	}
 	defer mgr.Shutdown()
 
-	mgr.SetSessionExistsChecker(func(name string) bool {
+	mgr.SetSessionExistsChecker(func(accountID, name string) bool {
 		return name == "g4"
 	})
 

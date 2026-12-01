@@ -5,20 +5,26 @@ import "time"
 // SessionInfo merges server assignment, CLI status, and sanitized local metadata.
 // Security: never includes runtime_proxy_token.
 type SessionInfo struct {
-	Name           string          `json:"name"`
-	Endpoint       string          `json:"endpoint"`
-	Hardware       string          `json:"hardware"`
-	Accelerator    string          `json:"accelerator"`
-	Shape          string          `json:"shape"`
-	Variant        string          `json:"variant"`
-	Status         string          `json:"status"` // IDLE, BUSY, ACTIVE, UNKNOWN
-	Running        string          `json:"running,omitempty"`
-	LastExecution  *LastExecution  `json:"last_execution,omitempty"`
-	KernelID       string          `json:"kernel_id,omitempty"`
-	SessionID      string          `json:"session_id,omitempty"`
-	TokenExpiresAt *time.Time      `json:"token_expires_at,omitempty"`
-	IsOrphan       bool            `json:"is_orphan"`
-	ConnectURL     string          `json:"connect_url"`
+	Key            string         `json:"key"`
+	AccountID      string         `json:"account_id"`
+	AccountName    string         `json:"account_name"`
+	AccountEmail   string         `json:"account_email,omitempty"`
+	AccountColor   string         `json:"account_color,omitempty"`
+	Name           string         `json:"name"`
+	Endpoint       string         `json:"endpoint"`
+	Hardware       string         `json:"hardware"`
+	Accelerator    string         `json:"accelerator"`
+	Shape          string         `json:"shape"`
+	Variant        string         `json:"variant"`
+	Status         string         `json:"status"` // IDLE, BUSY, ACTIVE, UNKNOWN
+	Running        string         `json:"running,omitempty"`
+	LastExecution  *LastExecution `json:"last_execution,omitempty"`
+	KernelID       string         `json:"kernel_id,omitempty"`
+	SessionID      string         `json:"session_id,omitempty"`
+	TokenExpiresAt *time.Time     `json:"token_expires_at,omitempty"`
+	CreatedAt      *time.Time     `json:"created_at,omitempty"`
+	IsOrphan       bool           `json:"is_orphan"`
+	ConnectURL     string         `json:"connect_url"`
 }
 
 // LastExecution describes the most recent code execution recorded in sessions.json / status.
@@ -28,18 +34,41 @@ type LastExecution struct {
 	Time string `json:"time"`
 }
 
-// UsageInfo represents account compute-unit balance and consumption rate.
-type UsageInfo struct {
+// AccountUsageItem represents compute-unit balance and rate for a single Colab account.
+type AccountUsageItem struct {
+	AccountID               string   `json:"account_id"`
+	AccountName             string   `json:"account_name"`
+	AccountEmail            string   `json:"account_email,omitempty"`
+	AccountColor            string   `json:"account_color,omitempty"`
 	Balance                 float64  `json:"balance"`
 	UsageRateHourly         float64  `json:"usage_rate_hourly"`
 	ActiveAssignments       int      `json:"active_assignments"`
 	EstimatedHoursRemaining *float64 `json:"estimated_hours_remaining,omitempty"`
 	LowBalanceAlert         bool     `json:"low_balance_alert"`
-	Raw                     string   `json:"raw,omitempty"`
+	Error                   string   `json:"error,omitempty"`
+	UpdatedAt               string   `json:"updated_at,omitempty"`
+}
+
+// UsageInfo represents account compute-unit balance and consumption rate (single account or aggregated across enabled accounts).
+type UsageInfo struct {
+	AccountID               string             `json:"account_id,omitempty"`
+	AccountName             string             `json:"account_name,omitempty"`
+	AccountEmail            string             `json:"account_email,omitempty"`
+	AccountColor            string             `json:"account_color,omitempty"`
+	Balance                 float64            `json:"balance"`
+	UsageRateHourly         float64            `json:"usage_rate_hourly"`
+	ActiveAssignments       int                `json:"active_assignments"`
+	EstimatedHoursRemaining *float64           `json:"estimated_hours_remaining,omitempty"`
+	LowBalanceAlert         bool               `json:"low_balance_alert"`
+	Raw                     string             `json:"raw,omitempty"`
+	Accounts                []AccountUsageItem `json:"accounts,omitempty"`
 }
 
 // WhoAmIInfo represents credential identity and Colab scope health.
 type WhoAmIInfo struct {
+	AccountID     string   `json:"account_id,omitempty"`
+	AccountName   string   `json:"account_name,omitempty"`
+	AccountColor  string   `json:"account_color,omitempty"`
 	AuthProvider  string   `json:"auth_provider"`
 	Email         string   `json:"email"`
 	Audience      string   `json:"audience"`
@@ -99,6 +128,7 @@ type PackageInfo struct {
 
 // CreateSessionRequest specifies parameters for `colab new`.
 type CreateSessionRequest struct {
+	AccountID     string `json:"account_id,omitempty"`
 	Name          string `json:"name"`
 	GPU           string `json:"gpu,omitempty"`
 	TPU           string `json:"tpu,omitempty"`

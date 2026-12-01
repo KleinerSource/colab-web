@@ -1,6 +1,8 @@
 package server
 
 import (
+	"errors"
+	"io"
 	"net/http"
 	"path"
 	"strconv"
@@ -242,7 +244,14 @@ func (s *Server) handleJasnaTestUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	session := r.PathValue("name")
-	ok, msg, err := s.jasna.TestUpload(r.Context(), session)
+	var req jasna.TestUploadRequest
+	if r.Body != nil && r.ContentLength != 0 {
+		if err := decodeJSON(r, &req); err != nil && !errors.Is(err, io.EOF) {
+			writeError(w, http.StatusBadRequest, "无效的上传测试参数", "")
+			return
+		}
+	}
+	ok, msg, err := s.jasna.TestUpload(r.Context(), session, &req)
 	if err != nil {
 		writeCLIError(w, http.StatusBadRequest, err)
 		return

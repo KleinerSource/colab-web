@@ -51,6 +51,7 @@ enum GlobalStreamEvent {
     case sessions([SessionInfo])
     case jobs([Job])
     case usage(UsageInfo)
+    case accounts(AccountsListResponse)
 }
 
 enum JasnaStreamEvent {
@@ -170,6 +171,10 @@ enum SSEClient {
                         case "usage":
                             if let info = try? decoder.decode(UsageInfo.self, from: data) {
                                 continuation.yield(.usage(info))
+                            }
+                        case "accounts":
+                            if let payload = try? decoder.decode(AccountsListResponse.self, from: data) {
+                                continuation.yield(.accounts(payload))
                             }
                         default:
                             break

@@ -27,28 +27,6 @@ struct MoreHubView: View {
                             subtitle: "执行 Python 片段与预览绘图产物"
                         )
                     }
-                    NavigationLink {
-                        EphemeralJobsView()
-                    } label: {
-                        HStack(spacing: 12) {
-                            IconBadgeTile(icon: "play.square.fill", color: .orange, size: 32, cornerRadius: 8)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("一次性任务 (colab run)")
-                                    .font(.subheadline.weight(.medium))
-                                    .foregroundColor(.primary)
-                                    .lineLimit(1)
-                                Text("按需申请算力运行脚本并自动释放")
-                                    .font(.caption2)
-                                    .foregroundColor(.secondary)
-                                    .lineLimit(1)
-                            }
-                            Spacer(minLength: 6)
-                            if store.activeEphemeralJobsCount > 0 {
-                                StatusBadge(text: "\(store.activeEphemeralJobsCount)", color: .orange, compact: true)
-                            }
-                        }
-                        .padding(.vertical, 2)
-                    }
                 }
 
                 Section("环境与历史") {
@@ -75,6 +53,32 @@ struct MoreHubView: View {
                 }
 
                 Section("连接与系统设置") {
+                    NavigationLink {
+                        AccountsView()
+                    } label: {
+                        HStack(spacing: 12) {
+                            IconBadgeTile(icon: "person.2.fill", color: .orange, size: 32, cornerRadius: 8)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Colab 多账号管理")
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundColor(.primary)
+                                    .lineLimit(1)
+                                Text("独立 OAuth/ADC 凭据、代理与 Drive 上传")
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 6)
+                            if !store.accounts.isEmpty {
+                                StatusBadge(
+                                    text: "\(store.enabledAccounts.count)/\(store.accounts.count)",
+                                    color: .orange,
+                                    compact: true
+                                )
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
                     NavigationLink {
                         ServerProfilesView()
                     } label: {

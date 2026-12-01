@@ -54,7 +54,6 @@ func setupMockTelegram(t *testing.T, customHandler http.HandlerFunc) (*TelegramN
 		c.Telegram.APIBaseURL = srv.URL
 		c.Telegram.NotifyDeviceReady = true
 		c.Telegram.NotifyDeviceFail = true
-		c.Telegram.NotifyRunDone = true
 		c.Telegram.NotifyExecDone = false
 		c.Telegram.NotifyInstallDone = false
 		c.Telegram.NotifyRetryProgress = false
@@ -205,5 +204,217 @@ func TestNotifyJasnaEventsRespectToggles(t *testing.T) {
 	defer mu.Unlock()
 	if len(*msgs) != 2 {
 		t.Fatalf("expected exactly 2 Jasna telegram notifications, got %d", len(*msgs))
+	}
+}
+
+func TestMultiAccountLowBalanceAndLabels(t *testing.T) {
+	n, msgs, mu := setupMockTelegram(t, nil)
+	_, err := n.store.AddAccount(config.AccountProfile{
+		ID:       "acc_b",
+		Name:     "备用号B",
+		Email:    "b@example.com",
+		Color:    "sky",
+		Enabled:  true,
+		AuthType: config.AuthTypeOAuthManaged,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Default account triggers low balance -> acc_b must NOT be suppressed by default account's cooldown.
+	n.CheckLowBalanceForAccount("default", colab.UsageInfo{AccountID: "default", AccountName: "默认账号", Balance: 15, LowBalanceAlert: true})
+	waitForMsgCount(t, msgs, mu, 1)
+
+	n.CheckLowBalanceForAccount("acc_b", colab.UsageInfo{AccountID: "acc_b", AccountName: "备用号B", AccountEmail: "b@example.com", Balance: 12, LowBalanceAlert: true})
+	waitForMsgCount(t, msgs, mu, 2)
+
+	// Repeat for acc_b within cooldown must be suppressed.
+	n.CheckLowBalanceForAccount("acc_b", colab.UsageInfo{AccountID: "acc_b", AccountName: "备用号B", Balance: 10, LowBalanceAlert: true})
+	time.Sleep(80 * time.Millisecond)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(*msgs) != 2 {
+		t.Fatalf("expected 2 independent low-balance notifications, got %d", len(*msgs))
+	}
+	text, _ := (*msgs)[1].Body["text"].(string)
+	if !strings.Contains(text, "备用号B") {
+		t.Fatalf("expected second alert to include account label, got %q", text)
+	}
+}
+
+func TestCheckSessionRuntimesMilestonesAndFinalCountdown(t *testing.T) {
+	n, msgs, mu := setupMockTelegram(t, nil)
+	_, err := n.store.Update(func(c *config.AppConfig) {
+		c.RuntimeAlertIntervalHours = 6
+		c.Telegram.NotifyRuntimeAlert = true
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	baseCreated := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	now := baseCreated.Add(5*time.Hour + 59*time.Minute)
+	n.nowFn = func() time.Time { return now }
+
+	sess := colab.SessionInfo{
+		Key:         "g4-666",
+		AccountID:   "default",
+		AccountName: "默认账号",
+		Name:        "g4-666",
+		Endpoint:    "gpu-g4-ep1",
+		Hardware:    "G4",
+		CreatedAt:   &baseCreated,
+	}
+
+	// 5h59m: no alert
+	if evs := n.CheckSessionRuntimes([]colab.SessionInfo{sess}); len(evs) != 0 {
+		t.Fatalf("expected 0 alerts at 5h59m, got %+v", evs)
+	}
+
+	// 6h01m: 6h milestone ("info")
+	now = baseCreated.Add(6*time.Hour + time.Minute)
+	evs := n.CheckSessionRuntimes([]colab.SessionInfo{sess})
+	if len(evs) != 1 || evs[0].AlertKind != "milestone" || evs[0].MilestoneHours != 6 || evs[0].Severity != "info" {
+		t.Fatalf("unexpected 6h alert: %+v", evs)
+	}
+	waitForMsgCount(t, msgs, mu, 1)
+
+	// 6h30m: deduplicated
+	now = baseCreated.Add(6*time.Hour + 30*time.Minute)
+	if evs := n.CheckSessionRuntimes([]colab.SessionInfo{sess}); len(evs) != 0 {
+		t.Fatalf("expected deduplication at 6h30m, got %+v", evs)
+	}
+
+	// Simulate restart: create a new TelegramNotifier sharing the same store dir.
+	nRestarted := NewTelegramNotifier(n.store, nil)
+	nRestarted.httpClientOverride = n.httpClientOverride
+	now = baseCreated.Add(7 * time.Hour)
+	nRestarted.nowFn = func() time.Time { return now }
+	if evs := nRestarted.CheckSessionRuntimes([]colab.SessionInfo{sess}); len(evs) != 0 {
+		t.Fatalf("expected persisted milestone to survive restart, got %+v", evs)
+	}
+
+	// 12h05m: 12h milestone ("warning")
+	now = baseCreated.Add(12*time.Hour + 5*time.Minute)
+	evs = nRestarted.CheckSessionRuntimes([]colab.SessionInfo{sess})
+	if len(evs) != 1 || evs[0].AlertKind != "milestone" || evs[0].MilestoneHours != 12 || evs[0].Severity != "warning" {
+		t.Fatalf("unexpected 12h alert: %+v", evs)
+	}
+	waitForMsgCount(t, msgs, mu, 2)
+
+	// 18h05m: 18h milestone ("critical")
+	now = baseCreated.Add(18*time.Hour + 5*time.Minute)
+	evs = nRestarted.CheckSessionRuntimes([]colab.SessionInfo{sess})
+	if len(evs) != 1 || evs[0].AlertKind != "milestone" || evs[0].MilestoneHours != 18 || evs[0].Severity != "critical" {
+		t.Fatalf("unexpected 18h alert: %+v", evs)
+	}
+	waitForMsgCount(t, msgs, mu, 3)
+
+	// 23h29m: before final 30m window -> no alert
+	now = baseCreated.Add(23*time.Hour + 29*time.Minute)
+	if evs := nRestarted.CheckSessionRuntimes([]colab.SessionInfo{sess}); len(evs) != 0 {
+		t.Fatalf("expected no alert at 23h29m, got %+v", evs)
+	}
+
+	// 23h30m: final 30-minute countdown alert ("final_countdown", "critical")
+	now = baseCreated.Add(23*time.Hour + 30*time.Minute)
+	evs = nRestarted.CheckSessionRuntimes([]colab.SessionInfo{sess})
+	if len(evs) != 1 || evs[0].AlertKind != "final_countdown" || evs[0].FinalLeadMinutes != 30 || evs[0].Severity != "critical" {
+		t.Fatalf("unexpected final 30m alert: %+v", evs)
+	}
+	waitForMsgCount(t, msgs, mu, 4)
+	mu.Lock()
+	finalText, _ := (*msgs)[3].Body["text"].(string)
+	mu.Unlock()
+	if !strings.Contains(finalText, "最后 30 分钟") {
+		t.Fatalf("expected final alert text to mention 最后 30 分钟, got: %s", finalText)
+	}
+
+	// 23h45m, after another restart, and 24h01m: must NOT duplicate or emit 24h milestone
+	nRestarted2 := NewTelegramNotifier(n.store, nil)
+	nRestarted2.httpClientOverride = n.httpClientOverride
+	now = baseCreated.Add(23*time.Hour + 45*time.Minute)
+	nRestarted2.nowFn = func() time.Time { return now }
+	if evs := nRestarted2.CheckSessionRuntimes([]colab.SessionInfo{sess}); len(evs) != 0 {
+		t.Fatalf("expected persisted final_alert_sent to suppress repeat at 23h45m, got %+v", evs)
+	}
+	now = baseCreated.Add(24*time.Hour + time.Minute)
+	if evs := nRestarted2.CheckSessionRuntimes([]colab.SessionInfo{sess}); len(evs) != 0 {
+		t.Fatalf("expected no duplicate 24h milestone after final_countdown, got %+v", evs)
+	}
+
+	// Fresh session first observed inside final 30m window emits only 1 final_countdown alert (no double alert).
+	freshCreated := now.Add(-23*time.Hour - 35*time.Minute)
+	freshSess := colab.SessionInfo{
+		Key:       "g4-fresh",
+		Name:      "g4-fresh",
+		Endpoint:  "gpu-g4-fresh",
+		Hardware:  "G4",
+		CreatedAt: &freshCreated,
+	}
+	evs = nRestarted2.CheckSessionRuntimes([]colab.SessionInfo{sess, freshSess})
+	if len(evs) != 1 || evs[0].AlertKind != "final_countdown" || evs[0].SessionName != "g4-fresh" {
+		t.Fatalf("expected single final_countdown alert for fresh session in final 30m, got %+v", evs)
+	}
+	waitForMsgCount(t, msgs, mu, 5)
+
+	// When NotifyRuntimeAlert=false, SSE event is still returned but Telegram message is NOT sent.
+	if _, err := nRestarted2.store.Update(func(c *config.AppConfig) {
+		c.Telegram.NotifyRuntimeAlert = false
+	}); err != nil {
+		t.Fatal(err)
+	}
+	lateCreated := now.Add(-6*time.Hour - 10*time.Minute)
+	lateSess := colab.SessionInfo{
+		Key:       "t4-quiet",
+		Name:      "t4-quiet",
+		Endpoint:  "gpu-t4-quiet",
+		Hardware:  "T4",
+		CreatedAt: &lateCreated,
+	}
+	evs = nRestarted2.CheckSessionRuntimes([]colab.SessionInfo{sess, freshSess, lateSess})
+	if len(evs) != 1 || evs[0].SessionName != "t4-quiet" {
+		t.Fatalf("expected SSE event even with Telegram toggle off, got %+v", evs)
+	}
+	time.Sleep(80 * time.Millisecond)
+	mu.Lock()
+	msgCountAfterQuiet := len(*msgs)
+	mu.Unlock()
+	if msgCountAfterQuiet != 5 {
+		t.Fatalf("expected no Telegram sent when NotifyRuntimeAlert=false, got %d messages", msgCountAfterQuiet)
+	}
+
+	// When RuntimeAlertIntervalHours=0, no alerts are emitted.
+	if _, err := nRestarted2.store.Update(func(c *config.AppConfig) {
+		c.RuntimeAlertIntervalHours = 0
+	}); err != nil {
+		t.Fatal(err)
+	}
+	veryOld := now.Add(-23*time.Hour - 40*time.Minute)
+	disabledSess := colab.SessionInfo{
+		Key:       "t4-disabled",
+		Name:      "t4-disabled",
+		Endpoint:  "gpu-t4-disabled",
+		Hardware:  "T4",
+		CreatedAt: &veryOld,
+	}
+	if evs := nRestarted2.CheckSessionRuntimes([]colab.SessionInfo{disabledSess}); len(evs) != 0 {
+		t.Fatalf("expected 0 alerts when RuntimeAlertIntervalHours=0, got %+v", evs)
+	}
+
+	// When sessions disappear, pruned state cleans up milestones & final_alert_sent.
+	if _, err := nRestarted2.store.Update(func(c *config.AppConfig) {
+		c.RuntimeAlertIntervalHours = 6
+	}); err != nil {
+		t.Fatal(err)
+	}
+	nRestarted2.CheckSessionRuntimes(nil)
+	nRestarted2.mu.Lock()
+	mLen := len(nRestarted2.lastRuntimeMilestone)
+	fLen := len(nRestarted2.finalRuntimeAlertSent)
+	nRestarted2.mu.Unlock()
+	if mLen != 0 || fLen != 0 {
+		t.Fatalf("expected stale runtime alert state cleaned up, got milestones=%d final=%d", mLen, fLen)
 	}
 }

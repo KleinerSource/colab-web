@@ -76,29 +76,39 @@ struct DeviceDetailView: View {
     }
 
     private var quickActionsSection: some View {
-        Section("快捷操作") {
+        Section {
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
                 quickActionButton(title: "Web 终端", icon: "terminal.fill", color: .green) {
-                    store.openTerminal(session: session.name)
+                    store.openTerminal(session: session.apiKey)
                 }
                 quickActionButton(title: "Jasna LTX", icon: "film.stack.fill", color: .orange) {
-                    store.openJasna(session: session.name)
+                    store.openJasna(session: session.apiKey)
                 }
                 NavigationLink {
-                    FileManagerView(initialSession: session.name)
+                    FileManagerView(initialSession: session.apiKey)
                 } label: {
                     quickActionLabel(title: "远程文件", icon: "folder.fill", color: .blue)
                 }
                 .buttonStyle(.plain)
 
                 NavigationLink {
-                    PackagesView(initialSession: session.name)
+                    PackagesView(initialSession: session.apiKey)
                 } label: {
                     quickActionLabel(title: "包管理 & Drive", icon: "shippingbox.fill", color: .purple)
                 }
                 .buttonStyle(.plain)
             }
             .padding(.vertical, 4)
+
+            if let acctName = session.accountName, !acctName.isEmpty {
+                HStack {
+                    Text("所属账号")
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                    Spacer()
+                    AccountBadgeView(name: acctName, colorKey: session.accountColor, compact: false)
+                }
+            }
 
             Button {
                 Task { await openColabPage() }
@@ -289,10 +299,10 @@ struct DeviceDetailView: View {
         loadingTelemetry = true
         defer { loadingTelemetry = false }
         async let telTask: Result<DeviceTelemetry, Error> = {
-            do { return .success(try await store.api.telemetry(session.name, force: forceTelemetry)) }
+            do { return .success(try await store.api.telemetry(session.apiKey, force: forceTelemetry)) }
             catch { return .failure(error) }
         }()
-        async let poolTask = try? store.api.sshPoolStatus(session.name)
+        async let poolTask = try? store.api.sshPoolStatus(session.apiKey)
         let (tRes, p) = await (telTask, poolTask)
         switch tRes {
         case .success(let t):
@@ -312,10 +322,10 @@ struct DeviceDetailView: View {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 10_000_000_000)
                 if Task.isCancelled { break }
-                if let t = try? await store.api.telemetry(session.name, force: false) {
+                if let t = try? await store.api.telemetry(session.apiKey, force: false) {
                     telemetry = t
                 }
-                if let p = try? await store.api.sshPoolStatus(session.name) {
+                if let p = try? await store.api.sshPoolStatus(session.apiKey) {
                     poolStatus = p
                 }
             }
@@ -324,9 +334,9 @@ struct DeviceDetailView: View {
 
     private func disconnectSSHPool() async {
         do {
-            try await store.api.disconnectSSHPool(session.name)
+            try await store.api.disconnectSSHPool(session.apiKey)
             store.showToast(.success, title: "已释放共享 SSH 隧道")
-            poolStatus = try? await store.api.sshPoolStatus(session.name)
+            poolStatus = try? await store.api.sshPoolStatus(session.apiKey)
         } catch {
             store.showToast(.error, title: "释放失败", detail: error.localizedDescription)
         }
@@ -334,7 +344,7 @@ struct DeviceDetailView: View {
 
     private func loadSSHConfig() async {
         do {
-            sshBundle = try await store.api.sshConfig(session.name)
+            sshBundle = try await store.api.sshConfig(session.apiKey)
             showSSHConfigSheet = true
         } catch {
             store.showToast(.error, title: "获取 SSH 配置失败", detail: error.localizedDescription)
@@ -343,7 +353,7 @@ struct DeviceDetailView: View {
 
     private func openColabPage() async {
         do {
-            let urlStr = try await store.api.sessionURL(session.name)
+            let urlStr = try await store.api.sessionURL(session.apiKey)
             if let url = URL(string: urlStr) {
                 safariURL = url
                 showSafari = true
@@ -355,7 +365,7 @@ struct DeviceDetailView: View {
 
     private func restartKernel() async {
         do {
-            try await store.api.restartKernel(session.name)
+            try await store.api.restartKernel(session.apiKey)
             store.showToast(.success, title: "内核已重启")
         } catch {
             store.showToast(.error, title: "重启失败", detail: error.localizedDescription)
@@ -364,7 +374,7 @@ struct DeviceDetailView: View {
 
     private func stopSession() async {
         do {
-            try await store.api.stopSession(session.name)
+            try await store.api.stopSession(session.apiKey)
             store.showToast(.success, title: "已停止设备", detail: session.name)
             await store.refreshAll()
             dismiss()

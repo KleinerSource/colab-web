@@ -10,7 +10,6 @@ struct TelegramConfig: Codable, Equatable {
     var notifyDeviceReady: Bool
     var notifyDeviceFail: Bool
     var notifyRetryProgress: Bool
-    var notifyRunDone: Bool
     var notifyExecDone: Bool
     var notifyInstallDone: Bool
     var notifyDeviceStop: Bool
@@ -29,7 +28,6 @@ struct TelegramConfig: Codable, Equatable {
         case notifyDeviceReady = "notify_device_ready"
         case notifyDeviceFail = "notify_device_fail"
         case notifyRetryProgress = "notify_retry_progress"
-        case notifyRunDone = "notify_run_done"
         case notifyExecDone = "notify_exec_done"
         case notifyInstallDone = "notify_install_done"
         case notifyDeviceStop = "notify_device_stop"
@@ -49,7 +47,6 @@ struct TelegramConfig: Codable, Equatable {
         notifyDeviceReady: Bool = true,
         notifyDeviceFail: Bool = true,
         notifyRetryProgress: Bool = false,
-        notifyRunDone: Bool = true,
         notifyExecDone: Bool = false,
         notifyInstallDone: Bool = false,
         notifyDeviceStop: Bool = true,
@@ -67,7 +64,6 @@ struct TelegramConfig: Codable, Equatable {
         self.notifyDeviceReady = notifyDeviceReady
         self.notifyDeviceFail = notifyDeviceFail
         self.notifyRetryProgress = notifyRetryProgress
-        self.notifyRunDone = notifyRunDone
         self.notifyExecDone = notifyExecDone
         self.notifyInstallDone = notifyInstallDone
         self.notifyDeviceStop = notifyDeviceStop

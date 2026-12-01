@@ -51,4 +51,17 @@ func TestBuildPersistentShellCommand(t *testing.T) {
 	if strings.Contains(cmdBad, "whoami") {
 		t.Fatalf("malicious tabID leaked into command: %s", cmdBad)
 	}
+
+	for _, taskTab := range []string{"jasna_deploy", "jasna_deadbeef", "dl_03769108"} {
+		tName, tCmd := buildPersistentShellCommand(taskTab, 120, 32)
+		if tName != "cw_"+taskTab {
+			t.Fatalf("expected persistName cw_%s, got %q", taskTab, tName)
+		}
+		if strings.Contains(tCmd, "tmux new-session") {
+			t.Fatalf("task tab %q must not create ghost tmux session when dead, got:\n%s", taskTab, tCmd)
+		}
+		if !strings.Contains(tCmd, `exec tmux attach-session -d -t "=$S"`) {
+			t.Fatalf("task tab %q should attach if tmux session still alive, got:\n%s", taskTab, tCmd)
+		}
+	}
 }

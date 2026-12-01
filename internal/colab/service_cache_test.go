@@ -16,6 +16,9 @@ type cacheMockRunner struct {
 }
 
 func (r *cacheMockRunner) BuildCommandArgs(args ...string) []string { return args }
+func (r *cacheMockRunner) BuildCommandArgsForAccount(_ string, args ...string) []string {
+	return args
+}
 
 func (r *cacheMockRunner) Run(ctx context.Context, opts RunOptions, args ...string) (RunResult, error) {
 	if len(args) > 0 {
@@ -118,5 +121,104 @@ func TestListLocalSessionNamesAndServiceCache(t *testing.T) {
 	}
 	if got := runner.usageCalls.Load(); got != 2 {
 		t.Fatalf("expected forced GetUsage to bypass cache, got %d calls", got)
+	}
+}
+
+type multiAccountMockRunner struct{}
+
+func (r *multiAccountMockRunner) BuildCommandArgs(args ...string) []string { return args }
+func (r *multiAccountMockRunner) BuildCommandArgsForAccount(_ string, args ...string) []string {
+	return args
+}
+
+func (r *multiAccountMockRunner) Run(ctx context.Context, opts RunOptions, args ...string) (RunResult, error) {
+	if len(args) == 0 {
+		return RunResult{}, nil
+	}
+	switch args[0] {
+	case "sessions":
+		if opts.AccountID == "acc_b" {
+			return RunResult{Stdout: "[shared] m-s-b1 | Hardware: L4 | Shape: Standard | Variant: GPU\n"}, nil
+		}
+		return RunResult{Stdout: "[shared] m-s-a1 | Hardware: T4 | Shape: Standard | Variant: GPU\n"}, nil
+	case "status":
+		if opts.AccountID == "acc_b" {
+			return RunResult{Stdout: "[shared] m-s-b1 | Hardware: L4 | Shape: Standard | Variant: GPU | Status: BUSY (train.py)\n"}, nil
+		}
+		return RunResult{Stdout: "[shared] m-s-a1 | Hardware: T4 | Shape: Standard | Variant: GPU | Status: IDLE\n"}, nil
+	case "usage":
+		if opts.AccountID == "acc_b" {
+			return RunResult{Stdout: "Current balance: 20.0 compute units\nUsage rate: 3.00/hr\nActive assignments: 1\n"}, nil
+		}
+		return RunResult{Stdout: "Current balance: 80.0 compute units\nUsage rate: 1.00/hr\nActive assignments: 1\n"}, nil
+	case "whoami":
+		if opts.AccountID == "acc_b" {
+			return RunResult{Stdout: "Auth provider: adc\nEmail: second@example.com\nAudience: aud\nExpires in: 59m\nScopes:\n  - openid\n  - https://www.googleapis.com/auth/cloud-platform\n  - https://www.googleapis.com/auth/userinfo.email\n  - https://www.googleapis.com/auth/colaboratory\n"}, nil
+		}
+		return RunResult{Stdout: "Auth provider: oauth2\nEmail: first@example.com\nAudience: aud\nExpires in: 59m\nScopes:\n  - openid\n  - https://www.googleapis.com/auth/cloud-platform\n  - https://www.googleapis.com/auth/userinfo.email\n  - https://www.googleapis.com/auth/colaboratory\n"}, nil
+	}
+	return RunResult{}, nil
+}
+
+func (r *multiAccountMockRunner) RunStream(ctx context.Context, opts RunOptions, onLine StreamCallback, args ...string) (RunResult, error) {
+	return r.Run(ctx, opts, args...)
+}
+
+func TestMultiAccountAggregationAndSameNameSessions(t *testing.T) {
+	tmp := t.TempDir()
+	store, err := config.NewStore(filepath.Join(tmp, "config.json"), config.AppOverrides{
+		SessionConfigPath: filepath.Join(tmp, "default_sessions.json"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	_, err = store.AddAccount(config.AccountProfile{
+		ID:       "acc_b",
+		Name:     "备用账号",
+		Color:    "sky",
+		Enabled:  true,
+		AuthType: config.AuthTypeOAuthManaged,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	svc := NewService(&multiAccountMockRunner{}, store)
+	defer svc.Shutdown()
+	ctx := context.Background()
+
+	sessions, err := svc.ListSessionsWithOptions(ctx, true)
+	if err != nil {
+		t.Fatalf("ListSessionsWithOptions failed: %v", err)
+	}
+	if len(sessions) != 2 {
+		t.Fatalf("expected 2 sessions across 2 accounts, got %d", len(sessions))
+	}
+	if sessions[0].Key != "shared" || sessions[0].AccountID != "default" {
+		t.Fatalf("unexpected default session: %+v", sessions[0])
+	}
+	if sessions[1].Key != "acc_b::shared" || sessions[1].AccountID != "acc_b" || sessions[1].Hardware != "L4" {
+		t.Fatalf("unexpected second account session: %+v", sessions[1])
+	}
+
+	usage, err := svc.GetUsageWithOptions(ctx, true)
+	if err != nil {
+		t.Fatalf("GetUsageWithOptions failed: %v", err)
+	}
+	if usage.Balance != 100.0 || usage.UsageRateHourly != 4.0 || usage.ActiveAssignments != 2 {
+		t.Fatalf("unexpected aggregated usage: %+v", usage)
+	}
+	if !usage.LowBalanceAlert || len(usage.Accounts) != 2 {
+		t.Fatalf("expected low balance alert from acc_b (20 < 50) and 2 account usage items, got %+v", usage)
+	}
+
+	who := svc.WhoAmIForAccount(ctx, "acc_b", true)
+	if who.Email != "second@example.com" || !who.Healthy {
+		t.Fatalf("unexpected whoami for acc_b: %+v", who)
+	}
+	if acc, ok := store.GetAccount("acc_b"); !ok || acc.Email != "second@example.com" {
+		t.Fatalf("expected whoami to backfill account email, got %+v", acc)
 	}
 }

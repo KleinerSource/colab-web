@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Download, FileUp, Image as ImageIcon, Loader2, Play, Plus, Square, Trash2 } from 'lucide-react';
 import { api, subscribeJobStream } from '../api/client';
 import type { Job, LogLine, SessionInfo } from '../types';
+import { AccountBadge, formatSessionOptionLabel, getSessionKey } from '../components/AccountBadge';
 import { pushRoute } from '../utils/router';
 import { useToast } from '../components/Toast';
 
@@ -55,13 +56,15 @@ export const Workbench: React.FC<WorkbenchProps> = ({ sessions, initialSession }
   const unsubRef = useRef<(() => void) | null>(null);
   const logEndRef = useRef<HTMLDivElement>(null);
 
+  const selectedSession = activeSessions.find((s) => getSessionKey(s) === session) || null;
+
   useEffect(() => {
-    if (initialSession && activeSessions.some((s) => s.name === initialSession)) {
+    if (initialSession && activeSessions.some((s) => getSessionKey(s) === initialSession)) {
       setSession(initialSession);
-    } else if (!session && activeSessions.length > 0) {
-      setSession(activeSessions[0].name);
+    } else if ((!session || !selectedSession) && activeSessions.length > 0) {
+      setSession(getSessionKey(activeSessions[0]));
     }
-  }, [initialSession, activeSessions, session]);
+  }, [initialSession, activeSessions, session, selectedSession]);
 
   useEffect(() => {
     logEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -148,13 +151,25 @@ export const Workbench: React.FC<WorkbenchProps> = ({ sessions, initialSession }
             {activeSessions.length === 0 ? (
               <option value="">无可用活跃设备</option>
             ) : (
-              activeSessions.map((s) => (
-                <option key={s.name} value={s.name}>
-                  {s.name} ({s.hardware} · {s.status})
-                </option>
-              ))
+              activeSessions.map((s) => {
+                const key = getSessionKey(s);
+                return (
+                  <option key={key} value={key}>
+                    {formatSessionOptionLabel(s)}
+                  </option>
+                );
+              })
             )}
           </select>
+
+          {selectedSession?.account_name && (
+            <AccountBadge
+              name={selectedSession.account_name}
+              color={selectedSession.account_color}
+              email={selectedSession.account_email}
+              compact
+            />
+          )}
 
           {isRunning ? (
             <button

@@ -7,8 +7,27 @@ struct LastExecution: Codable, Hashable {
 }
 
 struct SessionInfo: Codable, Identifiable, Hashable {
-    var id: String { name }
+    var apiKey: String {
+        if let key = key, !key.isEmpty {
+            return key
+        }
+        return name
+    }
 
+    var id: String { apiKey }
+
+    var displayWithAccount: String {
+        if let accountName = accountName, !accountName.isEmpty {
+            return "[\(accountName)] \(name) (\(hardware) · \(status))"
+        }
+        return "\(name) (\(hardware) · \(status))"
+    }
+
+    let key: String?
+    let accountId: String?
+    let accountName: String?
+    let accountEmail: String?
+    let accountColor: String?
     let name: String
     let endpoint: String
     let hardware: String
@@ -25,6 +44,11 @@ struct SessionInfo: Codable, Identifiable, Hashable {
     let connectUrl: String
 
     enum CodingKeys: String, CodingKey {
+        case key
+        case accountId = "account_id"
+        case accountName = "account_name"
+        case accountEmail = "account_email"
+        case accountColor = "account_color"
         case name
         case endpoint
         case hardware
@@ -43,6 +67,11 @@ struct SessionInfo: Codable, Identifiable, Hashable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        key = try c.decodeIfPresent(String.self, forKey: .key)
+        accountId = try c.decodeIfPresent(String.self, forKey: .accountId)
+        accountName = try c.decodeIfPresent(String.self, forKey: .accountName)
+        accountEmail = try c.decodeIfPresent(String.self, forKey: .accountEmail)
+        accountColor = try c.decodeIfPresent(String.self, forKey: .accountColor)
         name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
         endpoint = try c.decodeIfPresent(String.self, forKey: .endpoint) ?? ""
         hardware = try c.decodeIfPresent(String.self, forKey: .hardware) ?? ""
@@ -284,6 +313,7 @@ struct HardwarePreset: Identifiable, Hashable {
 }
 
 struct CreateSessionRequest: Encodable {
+    var accountId: String? = nil
     let name: String
     let gpu: String?
     let tpu: String?
@@ -293,6 +323,7 @@ struct CreateSessionRequest: Encodable {
     let maxRetries: Int
 
     enum CodingKeys: String, CodingKey {
+        case accountId = "account_id"
         case name
         case gpu
         case tpu

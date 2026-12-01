@@ -9,21 +9,39 @@ struct DevicesView: View {
     @State private var confirmStopIdle = false
     @State private var busySession: String?
 
+    private var visibleOrphanSessions: [SessionInfo] {
+        store.filteredSessions.filter { $0.isOrphan }
+    }
+
     var body: some View {
         NavigationStack {
             Group {
-                if store.activeSessions.isEmpty && store.orphanSessions.isEmpty && store.activeProvisionJobs.isEmpty {
-                    EmptyStateView(
-                        icon: "server.rack",
-                        title: "暂无 Colab 设备",
-                        message: "点击右上角 + 创建一台 CPU / GPU / TPU 云端实例，支持自动抢卡重试。",
-                        actionTitle: "新建设备",
-                        action: { store.showCreateDeviceSheet = true }
-                    )
+                if store.filteredActiveSessions.isEmpty && visibleOrphanSessions.isEmpty && store.activeProvisionJobs.isEmpty {
+                    VStack(spacing: 12) {
+                        if store.accounts.count > 1 {
+                            accountFilterBar
+                                .padding(.horizontal)
+                                .padding(.top, 8)
+                        }
+                        EmptyStateView(
+                            icon: "server.rack",
+                            title: "暂无 Colab 设备",
+                            message: "点击右上角 + 创建一台 CPU / GPU / TPU 云端实例，支持自动抢卡重试。",
+                            actionTitle: "新建设备",
+                            action: { store.showCreateDeviceSheet = true }
+                        )
+                    }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(AppTheme.canvasBackground)
                 } else {
                     List {
+                        if store.accounts.count > 1 {
+                            Section {
+                                accountFilterBar
+                            }
+                            .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
+                        }
+
                         if !store.activeProvisionJobs.isEmpty {
                             Section("后台设备创建队列 (\(store.activeProvisionJobs.count))") {
                                 ForEach(store.activeProvisionJobs) { job in
@@ -33,10 +51,15 @@ struct DevicesView: View {
                                         let meta = StatusBadge.forJobStatus(job.status)
                                         HStack {
                                             VStack(alignment: .leading, spacing: 4) {
-                                                Text(job.title.isEmpty ? "创建设备" : job.title)
-                                                    .font(.subheadline.weight(.semibold))
-                                                    .foregroundColor(.primary)
-                                                    .lineLimit(1)
+                                                HStack(spacing: 6) {
+                                                    if let acct = job.accountName, !acct.isEmpty {
+                                                        AccountBadgeView(name: acct, compact: true)
+                                                    }
+                                                    Text(job.title.isEmpty ? "创建设备" : job.title)
+                                                        .font(.subheadline.weight(.semibold))
+                                                        .foregroundColor(.primary)
+                                                        .lineLimit(1)
+                                                }
                                                 HStack(spacing: 6) {
                                                     if let attempt = job.attempt, attempt > 0 {
                                                         Text("第 \(attempt) 次尝试")
@@ -58,9 +81,9 @@ struct DevicesView: View {
                             }
                         }
 
-                        if !store.activeSessions.isEmpty {
-                            Section("活跃设备 (\(store.activeSessions.count))") {
-                                ForEach(store.activeSessions) { sess in
+                        if !store.filteredActiveSessions.isEmpty {
+                            Section("活跃设备 (\(store.filteredActiveSessions.count))") {
+                                ForEach(store.filteredActiveSessions) { sess in
                                     NavigationLink {
                                         DeviceDetailView(session: sess)
                                     } label: {
@@ -81,12 +104,12 @@ struct DevicesView: View {
                                     }
                                     .contextMenu {
                                         Button {
-                                            store.openTerminal(session: sess.name)
+                                            store.openTerminal(session: sess.apiKey)
                                         } label: {
                                             Label("打开终端", systemImage: "terminal")
                                         }
                                         Button {
-                                            store.openJasna(session: sess.name)
+                                            store.openJasna(session: sess.apiKey)
                                         } label: {
                                             Label("打开 Jasna LTX", systemImage: "film.stack")
                                         }
@@ -106,9 +129,9 @@ struct DevicesView: View {
                             }
                         }
 
-                        if !store.orphanSessions.isEmpty {
+                        if !visibleOrphanSessions.isEmpty {
                             Section {
-                                ForEach(store.orphanSessions) { sess in
+                                ForEach(visibleOrphanSessions) { sess in
                                     sessionRow(sess)
                                         .swipeActions(edge: .trailing) {
                                             Button(role: .destructive) {
@@ -119,7 +142,7 @@ struct DevicesView: View {
                                         }
                                 }
                             } header: {
-                                Text("孤立会话 (\(store.orphanSessions.count))")
+                                Text("孤立会话 (\(visibleOrphanSessions.count))")
                             } footer: {
                                 Text("服务端存在但本地会话文件缺失的实例，可左滑停止释放以节省配额。")
                             }
@@ -167,7 +190,7 @@ struct DevicesView: View {
             ) {
                 if let sess = confirmStopSession {
                     Button("停止并释放 \(sess.name)", role: .destructive) {
-                        Task { await stopSession(sess.name) }
+                        Task { await stopSession(sess.apiKey, displayName: sess.name) }
                     }
                 }
                 Button("取消", role: .cancel) {}
@@ -184,7 +207,7 @@ struct DevicesView: View {
             ) {
                 if let sess = confirmRestartSession {
                     Button("重启 \(sess.name) 内核") {
-                        Task { await restartKernel(sess.name) }
+                        Task { await restartKernel(sess.apiKey, displayName: sess.name) }
                     }
                 }
                 Button("取消", role: .cancel) {}
@@ -198,6 +221,48 @@ struct DevicesView: View {
                     Task { await stopIdle() }
                 }
                 Button("取消", role: .cancel) {}
+            }
+        }
+    }
+
+    private var accountFilterBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                Button {
+                    store.selectedAccountFilter = "all"
+                } label: {
+                    Text("全部 (\(store.sessions.count))")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .foregroundColor(store.selectedAccountFilter == "all" ? .white : .primary)
+                        .background(store.selectedAccountFilter == "all" ? Color.accentColor : Color.secondary.opacity(0.14))
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+
+                ForEach(store.enabledAccounts) { acc in
+                    let selected = store.selectedAccountFilter == acc.id
+                    let cnt = store.sessionCount(forAccount: acc.id)
+                    Button {
+                        store.selectedAccountFilter = selected ? "all" : acc.id
+                    } label: {
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(AccountColorPalette.color(for: acc.color))
+                                .frame(width: 7, height: 7)
+                            Text("\(acc.name) (\(cnt))")
+                                .font(.caption.weight(.semibold))
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .foregroundColor(selected ? .white : .primary)
+                        .background(selected ? AccountColorPalette.color(for: acc.color) : Color.secondary.opacity(0.14))
+                        .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
             }
         }
     }
@@ -216,6 +281,9 @@ struct DevicesView: View {
                     Text(sess.name)
                         .font(.subheadline.weight(.semibold))
                         .lineLimit(1)
+                    if let acctName = sess.accountName, !acctName.isEmpty {
+                        AccountBadgeView(name: acctName, colorKey: sess.accountColor, compact: true)
+                    }
                     if !sess.accelerator.isEmpty {
                         StatusBadge(text: sess.accelerator, color: .orange, compact: true)
                     }
@@ -237,7 +305,7 @@ struct DevicesView: View {
 
             Spacer(minLength: 6)
 
-            if busySession == sess.name {
+            if busySession == sess.apiKey {
                 ProgressView()
             } else {
                 StatusBadge(
@@ -251,24 +319,24 @@ struct DevicesView: View {
         .padding(.vertical, 3)
     }
 
-    private func stopSession(_ name: String) async {
-        busySession = name
+    private func stopSession(_ apiKey: String, displayName: String) async {
+        busySession = apiKey
         defer { busySession = nil }
         do {
-            try await store.api.stopSession(name)
-            store.showToast(.success, title: "已停止设备", detail: name)
+            try await store.api.stopSession(apiKey)
+            store.showToast(.success, title: "已停止设备", detail: displayName)
             await store.refreshAll()
         } catch {
             store.showToast(.error, title: "停止失败", detail: error.localizedDescription)
         }
     }
 
-    private func restartKernel(_ name: String) async {
-        busySession = name
+    private func restartKernel(_ apiKey: String, displayName: String) async {
+        busySession = apiKey
         defer { busySession = nil }
         do {
-            try await store.api.restartKernel(name)
-            store.showToast(.success, title: "内核已重启", detail: name)
+            try await store.api.restartKernel(apiKey)
+            store.showToast(.success, title: "内核已重启", detail: displayName)
             await store.refreshSessionsOnly()
         } catch {
             store.showToast(.error, title: "重启失败", detail: error.localizedDescription)
@@ -277,7 +345,8 @@ struct DevicesView: View {
 
     private func stopIdle() async {
         do {
-            let res = try await store.api.stopIdleSessions()
+            let scope = store.selectedAccountFilter != "all" ? store.selectedAccountFilter : nil
+            let res = try await store.api.stopIdleSessions(account: scope)
             if res.stopped.isEmpty {
                 store.showToast(.info, title: "没有需要释放的闲置设备")
             } else {

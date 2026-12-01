@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"runtime"
 	"strconv"
+	"strings"
 	"time"
 
 	"colab-web/internal/colab"
@@ -55,39 +56,60 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	ver := s.colabSvc.GetVersion(r.Context())
 	sshStatus := s.store.InspectSSHKeys()
 	cfg := s.store.Get()
+	enabledCount := 0
+	for _, acc := range cfg.Accounts {
+		if acc.Enabled {
+			enabledCount++
+		}
+	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"status":           "ok",
-		"app_version":      version.Version,
-		"go_version":       runtime.Version(),
-		"os":               runtime.GOOS + "/" + runtime.GOARCH,
-		"colab_found":      binErr == nil,
-		"colab_bin":        bin,
-		"cli_version":      ver.CLIVersion,
-		"latest_version":   ver.LatestVersion,
-		"auth_mode":        cfg.AuthMode,
-		"ssh_ready":        sshStatus.Ready,
-		"telegram_enabled": cfg.Telegram.Enabled && cfg.Telegram.BotToken != "" && cfg.Telegram.ChatID != "",
-		"time":             time.Now(),
+		"status":                "ok",
+		"app_version":           version.Version,
+		"go_version":            runtime.Version(),
+		"os":                    runtime.GOOS + "/" + runtime.GOARCH,
+		"colab_found":           binErr == nil,
+		"colab_bin":             bin,
+		"cli_version":           ver.CLIVersion,
+		"latest_version":        ver.LatestVersion,
+		"auth_mode":             cfg.AuthMode,
+		"ssh_ready":             sshStatus.Ready,
+		"telegram_enabled":      cfg.Telegram.Enabled && cfg.Telegram.BotToken != "" && cfg.Telegram.ChatID != "",
+		"account_count":         len(cfg.Accounts),
+		"enabled_account_count": enabledCount,
+		"default_account_id":    cfg.DefaultAccountID,
+		"time":                  time.Now(),
 	})
 }
 
 func (s *Server) handleUsage(w http.ResponseWriter, r *http.Request) {
 	force := r.URL.Query().Get("force") == "1"
-	usage, err := s.colabSvc.GetUsageWithOptions(r.Context(), force)
+	accountID := strings.TrimSpace(r.URL.Query().Get("account"))
+	var (
+		usage colab.UsageInfo
+		err   error
+	)
+	if accountID != "" && accountID != "all" {
+		usage, err = s.colabSvc.GetUsageForAccount(r.Context(), accountID, force)
+	} else {
+		usage, err = s.colabSvc.GetUsageWithOptions(r.Context(), force)
+	}
 	if err != nil {
 		writeCLIError(w, http.StatusBadGateway, err)
 		return
-	}
-	if s.notifier != nil {
-		s.notifier.CheckLowBalance(usage)
 	}
 	writeJSON(w, http.StatusOK, usage)
 }
 
 func (s *Server) handleWhoAmI(w http.ResponseWriter, r *http.Request) {
 	force := r.URL.Query().Get("force") == "1"
-	info := s.colabSvc.WhoAmIWithOptions(r.Context(), force)
+	if r.URL.Query().Get("all") == "1" {
+		list := s.colabSvc.WhoAmIAll(r.Context(), force)
+		writeJSON(w, http.StatusOK, map[string]any{"accounts": list})
+		return
+	}
+	accountID := strings.TrimSpace(r.URL.Query().Get("account"))
+	info := s.colabSvc.WhoAmIForAccount(r.Context(), accountID, force)
 	writeJSON(w, http.StatusOK, info)
 }
 

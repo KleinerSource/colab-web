@@ -167,6 +167,113 @@ func parseEventTime(ts string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
+type historyCreatedProbe struct {
+	Timestamp string `json:"timestamp"`
+	EventType string `json:"event_type"`
+	Endpoint  string `json:"endpoint"`
+}
+
+func findCreatedAtInFile(fullPath, endpoint string) (matched time.Time, matchedOK bool, fallback time.Time, fallbackOK bool) {
+	f, err := os.Open(fullPath)
+	if err != nil {
+		return time.Time{}, false, time.Time{}, false
+	}
+	defer f.Close()
+
+	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
+	for scanner.Scan() {
+		line := scanner.Text()
+		if !strings.Contains(line, `"session_created"`) && !strings.Contains(line, `"session_terminated"`) {
+			continue
+		}
+		var ev historyCreatedProbe
+		if err := json.Unmarshal([]byte(line), &ev); err != nil {
+			continue
+		}
+		switch ev.EventType {
+		case "session_created":
+			ts, ok := parseEventTime(ev.Timestamp)
+			if !ok {
+				continue
+			}
+			if endpoint != "" && ev.Endpoint == endpoint {
+				matched = ts
+				matchedOK = true
+			} else if ev.Endpoint == "" {
+				fallback = ts
+				fallbackOK = true
+			}
+		case "session_terminated":
+			fallback = time.Time{}
+			fallbackOK = false
+		}
+	}
+	return matched, matchedOK, fallback, fallbackOK
+}
+
+// FindSessionCreatedAt looks up the latest session_created timestamp for a session/endpoint in colabConfigDir/history.
+func FindSessionCreatedAt(colabConfigDir, sessionName, endpoint string) (time.Time, bool) {
+	if strings.TrimSpace(colabConfigDir) == "" {
+		return time.Time{}, false
+	}
+	histDir := filepath.Join(colabConfigDir, "history")
+	endpoint = strings.TrimSpace(endpoint)
+	sessionName = strings.TrimSpace(sessionName)
+
+	var (
+		hasNamedFallback bool
+		namedFallback    time.Time
+		namedPath        string
+	)
+	if sessionName != "" && IsValidSessionName(sessionName) {
+		namedPath = filepath.Join(histDir, sessionName+".jsonl")
+		matched, matchedOK, fb, fbOK := findCreatedAtInFile(namedPath, endpoint)
+		if matchedOK {
+			return matched, true
+		}
+		if endpoint == "" && fbOK {
+			return fb, true
+		}
+		if fbOK {
+			hasNamedFallback = true
+			namedFallback = fb
+		}
+	}
+
+	if endpoint != "" {
+		entries, err := os.ReadDir(histDir)
+		if err == nil {
+			var (
+				bestTS time.Time
+				bestOK bool
+			)
+			for _, entry := range entries {
+				if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".jsonl") {
+					continue
+				}
+				fullPath := filepath.Join(histDir, entry.Name())
+				if fullPath == namedPath {
+					continue
+				}
+				matched, matchedOK, _, _ := findCreatedAtInFile(fullPath, endpoint)
+				if matchedOK && (!bestOK || matched.After(bestTS)) {
+					bestTS = matched
+					bestOK = true
+				}
+			}
+			if bestOK {
+				return bestTS, true
+			}
+		}
+	}
+
+	if hasNamedFallback {
+		return namedFallback, true
+	}
+	return time.Time{}, false
+}
+
 // ReadColabLog returns the tail lines of ~/.config/colab-cli/colab.log.
 func ReadColabLog(colabConfigDir string, maxLines int, search string) ([]string, error) {
 	if maxLines <= 0 {

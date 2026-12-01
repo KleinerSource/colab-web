@@ -19,6 +19,9 @@ type spyRunner struct {
 }
 
 func (s *spyRunner) BuildCommandArgs(args ...string) []string { return args }
+func (s *spyRunner) BuildCommandArgsForAccount(_ string, args ...string) []string {
+	return args
+}
 
 func (s *spyRunner) Run(ctx context.Context, opts colab.RunOptions, args ...string) (colab.RunResult, error) {
 	s.mu.Lock()

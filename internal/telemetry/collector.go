@@ -174,8 +174,26 @@ func (c *Collector) SetSSHExecutor(exec colab.SSHExecutor) {
 
 // Invalidate drops any cached telemetry snapshot for session.
 func (c *Collector) Invalidate(session string) {
+	if ref, err := colab.ParseSessionRef(session, config.DefaultSystemAccountID); err == nil {
+		session = ref.StorageKey()
+	}
 	c.mu.Lock()
 	delete(c.cache, session)
+	c.mu.Unlock()
+}
+
+// InvalidateAccount drops all cached telemetry snapshots belonging to accountID.
+func (c *Collector) InvalidateAccount(accountID string) {
+	want := strings.ToLower(strings.TrimSpace(accountID))
+	if want == "" {
+		want = config.DefaultSystemAccountID
+	}
+	c.mu.Lock()
+	for k := range c.cache {
+		if ref, err := colab.ParseSessionRef(k, config.DefaultSystemAccountID); err == nil && ref.AccountID == want {
+			delete(c.cache, k)
+		}
+	}
 	c.mu.Unlock()
 }
 
@@ -213,7 +231,13 @@ func (c *Collector) pollOnlineSessions() {
 	if c.store == nil {
 		return
 	}
-	names := colab.ListLocalSessionNames(c.store.ResolveSessionFilePath())
+	var names []string
+	for _, acc := range c.store.EnabledAccounts() {
+		sessPath := c.store.ResolveAccountSessionFilePath(acc.ID)
+		for _, rawName := range colab.ListLocalSessionNames(sessPath) {
+			names = append(names, colab.FormatSessionRef(acc.ID, rawName))
+		}
+	}
 	onlineSet := make(map[string]struct{}, len(names))
 	for _, n := range names {
 		onlineSet[n] = struct{}{}
@@ -279,11 +303,13 @@ func (c *Collector) executeAndStore(ctx context.Context, session string, call *i
 }
 
 // Collect gathers live hardware metrics for a running session (stale-while-revalidate unless force is true).
-func (c *Collector) Collect(ctx context.Context, session string, force bool) (*DeviceTelemetry, error) {
-	if !colab.IsValidSessionName(session) {
-		return nil, errors.New("无效的会话名称")
+func (c *Collector) Collect(ctx context.Context, rawSession string, force bool) (*DeviceTelemetry, error) {
+	ref, err := colab.ParseSessionRef(rawSession, config.DefaultSystemAccountID)
+	if err != nil {
+		return nil, err
 	}
-	if !colab.HasLocalSession(c.store.ResolveSessionFilePath(), session) {
+	session := ref.StorageKey()
+	if !colab.HasLocalSession(c.store.ResolveAccountSessionFilePath(ref.AccountID), ref.SessionName) {
 		c.Invalidate(session)
 		return nil, fmt.Errorf("会话 %q 不存在或已离线，已拒绝采集遥测（禁止自动创建设备）", session)
 	}
@@ -316,8 +342,13 @@ func (c *Collector) Collect(ctx context.Context, session string, force bool) (*D
 	return c.executeAndStore(ctx, session, call)
 }
 
-func (c *Collector) probe(ctx context.Context, session string) (*DeviceTelemetry, error) {
-	if !colab.HasLocalSession(c.store.ResolveSessionFilePath(), session) {
+func (c *Collector) probe(ctx context.Context, rawSession string) (*DeviceTelemetry, error) {
+	ref, err := colab.ParseSessionRef(rawSession, config.DefaultSystemAccountID)
+	if err != nil {
+		return nil, err
+	}
+	session := ref.StorageKey()
+	if !colab.HasLocalSession(c.store.ResolveAccountSessionFilePath(ref.AccountID), ref.SessionName) {
 		return nil, fmt.Errorf("会话 %q 不存在或已离线，已拒绝采集遥测（禁止自动创建设备）", session)
 	}
 
@@ -336,8 +367,8 @@ func (c *Collector) probe(ctx context.Context, session string) (*DeviceTelemetry
 
 	res, err := c.runner.Run(
 		probeCtx,
-		colab.RunOptions{Stdin: strings.NewReader(probeScript)},
-		"exec", "-s", session, "--timeout", "20",
+		colab.RunOptions{AccountID: ref.AccountID, Stdin: strings.NewReader(probeScript)},
+		"exec", "-s", ref.SessionName, "--timeout", "20",
 	)
 	if err != nil {
 		return nil, fmt.Errorf("采集设备遥测失败: %w", err)

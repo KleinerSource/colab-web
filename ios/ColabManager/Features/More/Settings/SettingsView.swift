@@ -255,7 +255,6 @@ struct SettingsView: View {
                     Toggle("Jasna 任务完成", isOn: cfg.telegram.notifyJasnaDone)
                     Toggle("Jasna 任务失败", isOn: cfg.telegram.notifyJasnaFailed)
                     Toggle("Jasna 上传 GD 完成", isOn: cfg.telegram.notifyJasnaUploaded)
-                    Toggle("一次性任务完成", isOn: cfg.telegram.notifyRunDone)
                     Toggle("工作台执行完成", isOn: cfg.telegram.notifyExecDone)
                     Toggle("包安装完成", isOn: cfg.telegram.notifyInstallDone)
                 }

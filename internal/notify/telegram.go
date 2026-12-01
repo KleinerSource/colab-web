@@ -13,6 +13,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -23,7 +25,37 @@ import (
 	"colab-web/internal/jobs"
 )
 
-const defaultTelegramAPIBase = "https://api.telegram.org"
+const (
+	defaultTelegramAPIBase    = "https://api.telegram.org"
+	MaxColabRuntimeDuration   = 24 * time.Hour
+	FinalRuntimeAlertLeadTime = 30 * time.Minute
+)
+
+// RuntimeAlertEvent describes a triggered runtime milestone alert for an active Colab session.
+type RuntimeAlertEvent struct {
+	SessionKey       string    `json:"session_key"`
+	SessionName      string    `json:"session_name"`
+	AccountID        string    `json:"account_id"`
+	AccountName      string    `json:"account_name"`
+	AccountEmail     string    `json:"account_email,omitempty"`
+	Endpoint         string    `json:"endpoint"`
+	Hardware         string    `json:"hardware"`
+	AlertKind        string    `json:"alert_kind"`                   // "milestone" | "final_countdown"
+	FinalLeadMinutes int       `json:"final_lead_minutes,omitempty"` // 30 when AlertKind == "final_countdown"
+	MilestoneHours   int       `json:"milestone_hours"`
+	ElapsedSec       int64     `json:"elapsed_sec"`
+	RemainingSec     int64     `json:"remaining_sec"`
+	IntervalHours    int       `json:"interval_hours"`
+	CreatedAt        time.Time `json:"created_at"`
+	ExpiresAt        time.Time `json:"expires_at"`
+	Severity         string    `json:"severity"` // "info" | "warning" | "critical"
+	TriggeredAt      time.Time `json:"triggered_at"`
+}
+
+type runtimeAlertStateFile struct {
+	Milestones     map[string]int  `json:"milestones"`
+	FinalAlertSent map[string]bool `json:"final_alert_sent,omitempty"`
+}
 
 // NotificationRecord captures an audit entry for a sent Telegram notification.
 type NotificationRecord struct {
@@ -45,14 +77,18 @@ type DetectedChat struct {
 
 // TelegramNotifier dispatches asynchronous Telegram Bot alerts for selected events.
 type TelegramNotifier struct {
-	store              *config.Store
-	logger             *slog.Logger
-	mu                 sync.Mutex
-	records            []NotificationRecord
-	maxRecords         int
-	lastLowBalanceAt   time.Time
-	lowBalanceCooldown time.Duration
-	httpClientOverride *http.Client
+	store                 *config.Store
+	logger                *slog.Logger
+	mu                    sync.Mutex
+	records               []NotificationRecord
+	maxRecords            int
+	lastLowBalanceAt      map[string]time.Time
+	lowBalanceCooldown    time.Duration
+	lastRuntimeMilestone  map[string]int
+	finalRuntimeAlertSent map[string]bool
+	runtimeStatePath      string
+	nowFn                 func() time.Time
+	httpClientOverride    *http.Client
 }
 
 // NewTelegramNotifier initializes a TelegramNotifier backed by config.Store.
@@ -60,13 +96,52 @@ func NewTelegramNotifier(store *config.Store, logger *slog.Logger) *TelegramNoti
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &TelegramNotifier{
-		store:              store,
-		logger:             logger,
-		records:            make([]NotificationRecord, 0, 20),
-		maxRecords:         20,
-		lowBalanceCooldown: 60 * time.Minute,
+	var statePath string
+	if store != nil {
+		if cfgDir := strings.TrimSpace(store.ConfigDir()); cfgDir != "" {
+			statePath = filepath.Join(cfgDir, "runtime-alerts.json")
+		}
 	}
+	n := &TelegramNotifier{
+		store:                 store,
+		logger:                logger,
+		records:               make([]NotificationRecord, 0, 20),
+		maxRecords:            20,
+		lastLowBalanceAt:      make(map[string]time.Time),
+		lowBalanceCooldown:    60 * time.Minute,
+		lastRuntimeMilestone:  make(map[string]int),
+		finalRuntimeAlertSent: make(map[string]bool),
+		runtimeStatePath:      statePath,
+		nowFn:                 time.Now,
+	}
+	n.loadRuntimeAlertState()
+	return n
+}
+
+func (n *TelegramNotifier) now() time.Time {
+	if n.nowFn != nil {
+		return n.nowFn()
+	}
+	return time.Now()
+}
+
+func (n *TelegramNotifier) accountDisplayLabel(accountID string) string {
+	if n.store == nil {
+		return ""
+	}
+	acc := n.store.ResolveAccount(accountID)
+	if acc.Email != "" && acc.Name != acc.Email {
+		return fmt.Sprintf("%s (%s)", acc.Name, acc.Email)
+	}
+	return acc.Name
+}
+
+func (n *TelegramNotifier) sessionAccountLabel(rawSession string) (accountLabel, displaySession string) {
+	ref, err := colab.ParseSessionRef(rawSession, config.DefaultSystemAccountID)
+	if err != nil {
+		return "", rawSession
+	}
+	return n.accountDisplayLabel(ref.AccountID), ref.SessionName
 }
 
 // Records returns a newest-first copy of recent notification delivery attempts.
@@ -115,6 +190,16 @@ func (n *TelegramNotifier) NotifyJobFinished(job jobs.Job) {
 	)
 	durStr := formatJobDuration(job)
 	escTitle := html.EscapeString(job.Title)
+	accLabel := job.AccountName
+	if accLabel == "" && job.AccountID != "" {
+		accLabel = n.accountDisplayLabel(job.AccountID)
+	} else if accLabel == "" && job.Session != "" {
+		accLabel, _ = n.sessionAccountLabel(job.Session)
+	}
+	accLine := ""
+	if accLabel != "" {
+		accLine = "\n• 账号：" + html.EscapeString(accLabel)
+	}
 
 	switch job.Type {
 	case jobs.JobNew:
@@ -124,14 +209,17 @@ func (n *TelegramNotifier) NotifyJobFinished(job jobs.Job) {
 			sessionStr := job.Session
 			if sessionStr == "" {
 				sessionStr = "自动命名 (请在设备页查看)"
+			} else if _, shortName := n.sessionAccountLabel(job.Session); shortName != "" {
+				sessionStr = shortName
 			}
 			msg = fmt.Sprintf(
-				"🎉 <b>Colab 设备创建成功</b>\n"+
+				"🎉 <b>Colab 设备创建成功</b>%s\n"+
 					"• 任务：<code>%s</code>\n"+
 					"• 会话：<code>%s</code>\n"+
 					"• 尝试次数：第 %d 次\n"+
 					"• 耗时：%s\n"+
 					"• 时间：%s",
+				accLine,
 				escTitle,
 				html.EscapeString(sessionStr),
 				max(1, job.Attempt),
@@ -146,37 +234,15 @@ func (n *TelegramNotifier) NotifyJobFinished(job jobs.Job) {
 				reason = job.Error
 			}
 			msg = fmt.Sprintf(
-				"❌ <b>Colab 设备创建失败</b>\n"+
+				"❌ <b>Colab 设备创建失败</b>%s\n"+
 					"• 任务：<code>%s</code>\n"+
 					"• 已尝试：%d 次\n"+
 					"• 原因：%s",
+				accLine,
 				escTitle,
 				max(1, job.Attempt),
 				html.EscapeString(truncateText(reason, 400)),
 			)
-		}
-
-	case jobs.JobRun:
-		eventType = "run_done"
-		allowed = tg.NotifyRunDone
-		icon := "✅"
-		label := "一次性任务完成"
-		if job.Status == jobs.StatusFailed {
-			icon = "❌"
-			label = "一次性任务失败"
-		}
-		msg = fmt.Sprintf(
-			"%s <b>%s</b>\n• 任务：<code>%s</code>\n• 退出码：<code>%d</code>\n• 耗时：%s",
-			icon, label, escTitle, job.ExitCode, durStr,
-		)
-		if job.Status == jobs.StatusFailed {
-			reason := job.Hint
-			if reason == "" {
-				reason = job.Error
-			}
-			if reason != "" {
-				msg += fmt.Sprintf("\n• 详情：%s", html.EscapeString(truncateText(reason, 350)))
-			}
 		}
 
 	case jobs.JobExec:
@@ -188,9 +254,10 @@ func (n *TelegramNotifier) NotifyJobFinished(job jobs.Job) {
 			icon = "❌"
 			label = "代码执行失败"
 		}
+		_, shortSess := n.sessionAccountLabel(job.Session)
 		msg = fmt.Sprintf(
-			"%s <b>%s</b>\n• 任务：<code>%s</code>\n• 会话：<code>%s</code>\n• 退出码：<code>%d</code>\n• 产物数：%d",
-			icon, label, escTitle, html.EscapeString(job.Session), job.ExitCode, len(job.Artifacts),
+			"%s <b>%s</b>%s\n• 任务：<code>%s</code>\n• 会话：<code>%s</code>\n• 退出码：<code>%d</code>\n• 产物数：%d",
+			icon, label, accLine, escTitle, html.EscapeString(shortSess), job.ExitCode, len(job.Artifacts),
 		)
 
 	case jobs.JobInstall:
@@ -202,9 +269,10 @@ func (n *TelegramNotifier) NotifyJobFinished(job jobs.Job) {
 			icon = "❌"
 			label = "Python 包安装失败"
 		}
+		_, shortSess := n.sessionAccountLabel(job.Session)
 		msg = fmt.Sprintf(
-			"%s <b>%s</b>\n• 任务：<code>%s</code>\n• 会话：<code>%s</code>\n• 退出码：<code>%d</code>",
-			icon, label, escTitle, html.EscapeString(job.Session), job.ExitCode,
+			"%s <b>%s</b>%s\n• 任务：<code>%s</code>\n• 会话：<code>%s</code>\n• 退出码：<code>%d</code>",
+			icon, label, accLine, escTitle, html.EscapeString(shortSess), job.ExitCode,
 		)
 	}
 
@@ -228,15 +296,24 @@ func (n *TelegramNotifier) NotifyRetryProgress(job jobs.Job) {
 		return
 	}
 
+	accLabel := job.AccountName
+	if accLabel == "" && job.AccountID != "" {
+		accLabel = n.accountDisplayLabel(job.AccountID)
+	}
+	accLine := ""
+	if accLabel != "" {
+		accLine = "\n• 账号：" + html.EscapeString(accLabel)
+	}
 	reason := job.LastError
 	if reason == "" {
 		reason = job.Hint
 	}
 	msg := fmt.Sprintf(
-		"⏳ <b>后台抢卡重试中</b>\n"+
+		"⏳ <b>后台抢卡重试中</b>%s\n"+
 			"• 任务：<code>%s</code>\n"+
 			"• 进度：第 %d 次尝试失败，%d 秒后自动重试\n"+
 			"• 最近错误：%s",
+		accLine,
 		html.EscapeString(job.Title),
 		job.Attempt,
 		job.RetryInterval,
@@ -256,24 +333,46 @@ func (n *TelegramNotifier) NotifyDeviceStopped(names []string, isBatch bool) {
 		return
 	}
 
-	title := "释放设备 " + strings.Join(names, ", ")
+	formatted := make([]string, 0, len(names))
+	for _, raw := range names {
+		accLabel, shortName := n.sessionAccountLabel(raw)
+		if accLabel != "" && strings.Contains(raw, "::") {
+			formatted = append(formatted, fmt.Sprintf("[%s] %s", accLabel, shortName))
+		} else {
+			formatted = append(formatted, raw)
+		}
+	}
+	joined := strings.Join(formatted, ", ")
+	title := "释放设备 " + joined
 	header := "🛑 <b>Colab 设备已停止并释放</b>"
 	if isBatch {
 		header = fmt.Sprintf("🛑 <b>已批量释放 %d 台闲置设备</b>", len(names))
 	}
 	msg := fmt.Sprintf("%s\n• 设备：<code>%s</code>\n• 时间：%s",
 		header,
-		html.EscapeString(strings.Join(names, ", ")),
+		html.EscapeString(joined),
 		time.Now().Format("2006-01-02 15:04:05"),
 	)
 	n.dispatchAsync(cfg, "device_stop", title, msg)
 }
 
-// CheckLowBalance triggers a cooldown-throttled low balance alert when usage drops below threshold.
+// CheckLowBalance triggers a cooldown-throttled low balance alert for the default/aggregated account.
 func (n *TelegramNotifier) CheckLowBalance(usage colab.UsageInfo) {
+	n.CheckLowBalanceForAccount(usage.AccountID, usage)
+}
+
+// CheckLowBalanceForAccount triggers an independently cooled-down low balance alert per Colab account.
+func (n *TelegramNotifier) CheckLowBalanceForAccount(accountID string, usage colab.UsageInfo) {
+	accID := strings.ToLower(strings.TrimSpace(accountID))
+	if accID == "" {
+		accID = config.DefaultSystemAccountID
+	}
+
 	if !usage.LowBalanceAlert {
 		n.mu.Lock()
-		n.lastLowBalanceAt = time.Time{}
+		if n.lastLowBalanceAt != nil {
+			delete(n.lastLowBalanceAt, accID)
+		}
 		n.mu.Unlock()
 		return
 	}
@@ -285,24 +384,338 @@ func (n *TelegramNotifier) CheckLowBalance(usage colab.UsageInfo) {
 	}
 
 	n.mu.Lock()
-	if !n.lastLowBalanceAt.IsZero() && time.Since(n.lastLowBalanceAt) < n.lowBalanceCooldown {
+	if n.lastLowBalanceAt == nil {
+		n.lastLowBalanceAt = make(map[string]time.Time)
+	}
+	if last, ok := n.lastLowBalanceAt[accID]; ok && !last.IsZero() && time.Since(last) < n.lowBalanceCooldown {
 		n.mu.Unlock()
 		return
 	}
-	n.lastLowBalanceAt = time.Now()
+	n.lastLowBalanceAt[accID] = time.Now()
 	n.mu.Unlock()
 
+	threshold := n.store.ResolveAccountAlertLowBalance(accID)
+	accLabel := usage.AccountName
+	if accLabel == "" {
+		accLabel = n.accountDisplayLabel(accID)
+	} else if usage.AccountEmail != "" && accLabel != usage.AccountEmail {
+		accLabel = fmt.Sprintf("%s (%s)", accLabel, usage.AccountEmail)
+	}
+	accLine := ""
+	if accLabel != "" {
+		accLine = "\n• 账号：" + html.EscapeString(accLabel)
+	}
+
 	msg := fmt.Sprintf(
-		"⚠️ <b>Colab 计算单元余额低阈值告警</b>\n"+
+		"⚠️ <b>Colab 计算单元余额低阈值告警</b>%s\n"+
 			"• 当前余额：<code>%.2f</code> compute units\n"+
 			"• 预警阈值：<code>%.2f</code>\n"+
 			"• 消耗速率：<code>%.2f/hr</code>（活跃分配 %d 个）",
+		accLine,
 		usage.Balance,
-		cfg.AlertLowBalance,
+		threshold,
 		usage.UsageRateHourly,
 		usage.ActiveAssignments,
 	)
-	n.dispatchAsync(cfg, "low_balance", fmt.Sprintf("余额 %.2f", usage.Balance), msg)
+	title := fmt.Sprintf("余额 %.2f", usage.Balance)
+	if accLabel != "" {
+		title = fmt.Sprintf("%s 余额 %.2f", accLabel, usage.Balance)
+	}
+	n.dispatchAsync(cfg, "low_balance", title, msg)
+}
+
+func (n *TelegramNotifier) loadRuntimeAlertState() {
+	if n.runtimeStatePath == "" {
+		return
+	}
+	data, err := os.ReadFile(n.runtimeStatePath)
+	if err != nil || len(strings.TrimSpace(string(data))) == 0 {
+		return
+	}
+	var parsed runtimeAlertStateFile
+	if err := json.Unmarshal(data, &parsed); err != nil {
+		return
+	}
+	n.mu.Lock()
+	for k, v := range parsed.Milestones {
+		if k != "" && v > 0 {
+			n.lastRuntimeMilestone[k] = v
+		}
+	}
+	for k, sent := range parsed.FinalAlertSent {
+		if k != "" && sent {
+			n.finalRuntimeAlertSent[k] = true
+		}
+	}
+	n.mu.Unlock()
+}
+
+func (n *TelegramNotifier) saveRuntimeAlertState(milestonesSnapshot map[string]int, finalSnapshot map[string]bool) {
+	if n.runtimeStatePath == "" {
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(n.runtimeStatePath), 0o700); err != nil {
+		return
+	}
+	payload, err := json.MarshalIndent(runtimeAlertStateFile{
+		Milestones:     milestonesSnapshot,
+		FinalAlertSent: finalSnapshot,
+	}, "", "  ")
+	if err != nil {
+		return
+	}
+	payload = append(payload, '\n')
+	tmpPath := n.runtimeStatePath + ".tmp"
+	if err := os.WriteFile(tmpPath, payload, 0o600); err != nil {
+		_ = os.WriteFile(n.runtimeStatePath, payload, 0o600)
+		return
+	}
+	if err := os.Rename(tmpPath, n.runtimeStatePath); err != nil {
+		_ = os.Remove(tmpPath)
+		_ = os.WriteFile(n.runtimeStatePath, payload, 0o600)
+	}
+}
+
+func sessionRuntimeTrackKey(sess colab.SessionInfo) string {
+	if ep := strings.TrimSpace(sess.Endpoint); ep != "" {
+		return ep
+	}
+	if key := strings.TrimSpace(sess.Key); key != "" {
+		return key
+	}
+	return strings.TrimSpace(sess.Name)
+}
+
+// CheckSessionRuntimes checks active sessions against RuntimeAlertIntervalHours (e.g. every 6h)
+// and the final 30-minute countdown before Colab's 24h runtime cap, emitting deduplicated alerts.
+func (n *TelegramNotifier) CheckSessionRuntimes(sessions []colab.SessionInfo) []RuntimeAlertEvent {
+	if n.store == nil {
+		return nil
+	}
+	cfg := n.store.Get()
+	intervalHours := cfg.RuntimeAlertIntervalHours
+	if intervalHours <= 0 {
+		return nil
+	}
+	intervalDur := time.Duration(intervalHours) * time.Hour
+	now := n.now()
+
+	activeKeys := make(map[string]struct{}, len(sessions))
+	for _, sess := range sessions {
+		if k := sessionRuntimeTrackKey(sess); k != "" {
+			activeKeys[k] = struct{}{}
+		}
+	}
+
+	var (
+		triggered          []RuntimeAlertEvent
+		dirty              bool
+		milestonesSnapshot map[string]int
+		finalSnapshot      map[string]bool
+	)
+
+	n.mu.Lock()
+	if n.lastRuntimeMilestone == nil {
+		n.lastRuntimeMilestone = make(map[string]int)
+	}
+	if n.finalRuntimeAlertSent == nil {
+		n.finalRuntimeAlertSent = make(map[string]bool)
+	}
+	for k := range n.lastRuntimeMilestone {
+		if _, ok := activeKeys[k]; !ok {
+			delete(n.lastRuntimeMilestone, k)
+			dirty = true
+		}
+	}
+	for k := range n.finalRuntimeAlertSent {
+		if _, ok := activeKeys[k]; !ok {
+			delete(n.finalRuntimeAlertSent, k)
+			dirty = true
+		}
+	}
+
+	for _, sess := range sessions {
+		if sess.CreatedAt == nil || sess.CreatedAt.IsZero() {
+			continue
+		}
+		trackKey := sessionRuntimeTrackKey(sess)
+		if trackKey == "" {
+			continue
+		}
+		elapsed := now.Sub(*sess.CreatedAt)
+		if elapsed <= 0 {
+			continue
+		}
+		expiresAt := sess.CreatedAt.Add(MaxColabRuntimeDuration)
+		remaining := expiresAt.Sub(now)
+		if remaining < 0 {
+			remaining = 0
+		}
+
+		inFinalWindow := remaining <= FinalRuntimeAlertLeadTime
+		currentMilestone := 0
+		if elapsed >= intervalDur {
+			currentMilestone = int(elapsed/intervalDur) * intervalHours
+		}
+
+		sessName := strings.TrimSpace(sess.Name)
+		if sessName == "" || sess.IsOrphan {
+			sessName = sess.Endpoint
+		}
+		sessKey := strings.TrimSpace(sess.Key)
+		if sessKey == "" {
+			sessKey = sessName
+		}
+
+		if inFinalWindow && !n.finalRuntimeAlertSent[trackKey] {
+			n.finalRuntimeAlertSent[trackKey] = true
+			if currentMilestone > n.lastRuntimeMilestone[trackKey] {
+				n.lastRuntimeMilestone[trackKey] = currentMilestone
+			}
+			dirty = true
+
+			triggered = append(triggered, RuntimeAlertEvent{
+				SessionKey:       sessKey,
+				SessionName:      sessName,
+				AccountID:        sess.AccountID,
+				AccountName:      sess.AccountName,
+				AccountEmail:     sess.AccountEmail,
+				Endpoint:         sess.Endpoint,
+				Hardware:         sess.Hardware,
+				AlertKind:        "final_countdown",
+				FinalLeadMinutes: int(FinalRuntimeAlertLeadTime / time.Minute),
+				MilestoneHours:   0,
+				ElapsedSec:       int64(elapsed.Seconds()),
+				RemainingSec:     int64(remaining.Seconds()),
+				IntervalHours:    intervalHours,
+				CreatedAt:        *sess.CreatedAt,
+				ExpiresAt:        expiresAt,
+				Severity:         "critical",
+				TriggeredAt:      now,
+			})
+			continue
+		}
+
+		if !inFinalWindow && currentMilestone > 0 && currentMilestone > n.lastRuntimeMilestone[trackKey] {
+			n.lastRuntimeMilestone[trackKey] = currentMilestone
+			dirty = true
+
+			severity := "info"
+			if remaining <= 6*time.Hour {
+				severity = "critical"
+			} else if remaining <= 12*time.Hour {
+				severity = "warning"
+			}
+
+			triggered = append(triggered, RuntimeAlertEvent{
+				SessionKey:     sessKey,
+				SessionName:    sessName,
+				AccountID:      sess.AccountID,
+				AccountName:    sess.AccountName,
+				AccountEmail:   sess.AccountEmail,
+				Endpoint:       sess.Endpoint,
+				Hardware:       sess.Hardware,
+				AlertKind:      "milestone",
+				MilestoneHours: currentMilestone,
+				ElapsedSec:     int64(elapsed.Seconds()),
+				RemainingSec:   int64(remaining.Seconds()),
+				IntervalHours:  intervalHours,
+				CreatedAt:      *sess.CreatedAt,
+				ExpiresAt:      expiresAt,
+				Severity:       severity,
+				TriggeredAt:    now,
+			})
+		}
+	}
+
+	if dirty {
+		milestonesSnapshot = make(map[string]int, len(n.lastRuntimeMilestone))
+		for k, v := range n.lastRuntimeMilestone {
+			milestonesSnapshot[k] = v
+		}
+		finalSnapshot = make(map[string]bool, len(n.finalRuntimeAlertSent))
+		for k, v := range n.finalRuntimeAlertSent {
+			finalSnapshot[k] = v
+		}
+	}
+	n.mu.Unlock()
+
+	if dirty {
+		n.saveRuntimeAlertState(milestonesSnapshot, finalSnapshot)
+	}
+
+	tg := cfg.Telegram
+	if len(triggered) > 0 && tg.Enabled && tg.NotifyRuntimeAlert && tg.BotToken != "" && tg.ChatID != "" {
+		for _, ev := range triggered {
+			accLabel := ev.AccountName
+			if accLabel == "" && ev.AccountID != "" {
+				accLabel = n.accountDisplayLabel(ev.AccountID)
+			} else if ev.AccountEmail != "" && accLabel != ev.AccountEmail {
+				accLabel = fmt.Sprintf("%s (%s)", accLabel, ev.AccountEmail)
+			}
+			accLine := ""
+			if accLabel != "" {
+				accLine = "\n• 账号：" + html.EscapeString(accLabel)
+			}
+
+			hwPart := ""
+			if strings.TrimSpace(ev.Hardware) != "" {
+				hwPart = fmt.Sprintf(" (%s)", ev.Hardware)
+			}
+			elapsedText := formatHoursMinutes(time.Duration(ev.ElapsedSec) * time.Second)
+			remainingText := "已达 24h 上限，随时可能被回收"
+			if ev.RemainingSec > 0 {
+				remainingText = fmt.Sprintf("约 %s（预计 %s 回收）",
+					formatHoursMinutes(time.Duration(ev.RemainingSec)*time.Second),
+					ev.ExpiresAt.Local().Format("01-02 15:04"),
+				)
+			}
+
+			var (
+				headerLine string
+				advice     string
+				title      string
+			)
+			if ev.AlertKind == "final_countdown" {
+				headerLine = fmt.Sprintf("🚨 <b>Colab 设备即将强制回收（最后 %d 分钟预警）</b>", ev.FinalLeadMinutes)
+				advice = "设备即将在 30 分钟内达到 Google Colab 24 小时强制回收上限并被直接销毁！请立即保存/导出数据、上传 Google Drive 或迁移任务至新设备"
+				title = fmt.Sprintf("%s 最后 %d 分钟预警", ev.SessionName, ev.FinalLeadMinutes)
+			} else {
+				icon := "⏰"
+				advice = "设备持续运行中，Colab 单次运行时上限约 24 小时，请注意合理安排任务"
+				switch ev.Severity {
+				case "critical":
+					icon = "🚨"
+					advice = "已临近 Colab 24 小时强制回收上限，请及时保存数据、导出成品并避免新提交长耗时任务"
+				case "warning":
+					icon = "⚠️"
+					advice = "设备已运行过半，请注意规划后续长任务耗时"
+				}
+				headerLine = fmt.Sprintf("%s <b>Colab 设备运行时长预警（已达 %d 小时）</b>", icon, ev.MilestoneHours)
+				title = fmt.Sprintf("%s 运行满 %dh", ev.SessionName, ev.MilestoneHours)
+			}
+
+			msg := fmt.Sprintf(
+				"%s%s\n"+
+					"• 设备：<code>%s</code>%s\n"+
+					"• 已运行时长：<code>%s</code>\n"+
+					"• 距 24h 上限剩余：<code>%s</code>\n"+
+					"• 创建时间：%s\n"+
+					"• 提示：%s",
+				headerLine,
+				accLine,
+				html.EscapeString(ev.SessionName),
+				html.EscapeString(hwPart),
+				elapsedText,
+				html.EscapeString(remainingText),
+				ev.CreatedAt.Local().Format("2006-01-02 15:04:05"),
+				html.EscapeString(advice),
+			)
+			n.dispatchAsync(cfg, "runtime_alert", title, msg)
+		}
+	}
+
+	return triggered
 }
 
 // NotifyJasnaEvent sends notifications for Jasna LTX task completion, failure, or Drive upload completion.
@@ -338,10 +751,17 @@ func (n *TelegramNotifier) NotifyJasnaEvent(eventKind, session, taskID, modelLab
 		return
 	}
 
+	accLabel, shortSession := n.sessionAccountLabel(session)
+	accLine := ""
+	if accLabel != "" {
+		accLine = "\n• 账号：" + html.EscapeString(accLabel)
+	}
+
 	msg := fmt.Sprintf(
-		"%s\n• 设备：<code>%s</code>\n• 任务：<code>%s</code>\n• 模型：<code>%s</code>",
+		"%s%s\n• 设备：<code>%s</code>\n• 任务：<code>%s</code>\n• 模型：<code>%s</code>",
 		header,
-		html.EscapeString(session),
+		accLine,
+		html.EscapeString(shortSession),
 		html.EscapeString(taskID),
 		html.EscapeString(modelLabel),
 	)
@@ -350,7 +770,7 @@ func (n *TelegramNotifier) NotifyJasnaEvent(eventKind, session, taskID, modelLab
 	}
 	msg += "\n• 时间：" + time.Now().Format("2006-01-02 15:04:05")
 
-	title := fmt.Sprintf("%s (%s)", modelLabel, session)
+	title := fmt.Sprintf("%s (%s)", modelLabel, shortSession)
 	n.dispatchAsync(cfg, eventType, title, msg)
 }
 
@@ -597,6 +1017,22 @@ func formatJobDuration(job jobs.Job) string {
 		return "< 1s"
 	}
 	return d.String()
+}
+
+func formatHoursMinutes(d time.Duration) string {
+	if d <= 0 {
+		return "0m"
+	}
+	if d < time.Minute {
+		return "< 1m"
+	}
+	totalMinutes := int(d / time.Minute)
+	hours := totalMinutes / 60
+	minutes := totalMinutes % 60
+	if hours == 0 {
+		return fmt.Sprintf("%dm", minutes)
+	}
+	return fmt.Sprintf("%dh %dm", hours, minutes)
 }
 
 func truncateText(s string, maxRunes int) string {

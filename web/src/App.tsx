@@ -4,9 +4,9 @@ import { api, saveToken, subscribeGlobalEvents } from './api/client';
 import { CreateDeviceModal } from './components/CreateDeviceModal';
 import { Layout, type NavTab } from './components/Layout';
 import { ToastProvider, useToast } from './components/Toast';
+import { AccountsPage } from './pages/Accounts';
 import { Dashboard } from './pages/Dashboard';
 import { Devices } from './pages/Devices';
-import { EphemeralJobs } from './pages/EphemeralJobs';
 import { Files } from './pages/Files';
 import { HistoryPage } from './pages/History';
 import { JasnaStudio } from './pages/JasnaStudio';
@@ -14,7 +14,8 @@ import { Packages } from './pages/Packages';
 import { SettingsPage } from './pages/Settings';
 import { TerminalPage, type TerminalAttachRequest } from './pages/Terminal';
 import { Workbench } from './pages/Workbench';
-import type { HealthInfo, Job, SessionInfo, UsageInfo } from './types';
+import type { AccountSummary, HealthInfo, Job, RuntimeAlertEvent, SessionInfo, UsageInfo } from './types';
+import { formatDurationShort } from './utils/runtime';
 import { parseRouteFromLocation, pushRoute, TAB_TITLES } from './utils/router';
 
 const AppInner: React.FC = () => {
@@ -29,6 +30,11 @@ const AppInner: React.FC = () => {
   const [dark, setDark] = useState(() => localStorage.getItem('colab_theme') !== 'light');
 
   const [health, setHealth] = useState<HealthInfo | null>(null);
+  const [accounts, setAccounts] = useState<AccountSummary[]>([]);
+  const [defaultAccountId, setDefaultAccountId] = useState<string>('default');
+  const [accountScope, setAccountScope] = useState<string>(() => {
+    return localStorage.getItem('colab_account_scope') || 'all';
+  });
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
   const [usage, setUsage] = useState<UsageInfo | null>(null);
   const [usageError, setUsageError] = useState('');
@@ -36,6 +42,7 @@ const AppInner: React.FC = () => {
   const [refreshing, setRefreshing] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [autoRefreshSec, setAutoRefreshSec] = useState(30);
+  const [runtimeAlertIntervalHours, setRuntimeAlertIntervalHours] = useState(6);
   const [globalStreamConnected, setGlobalStreamConnected] = useState(false);
   const [terminalMounted, setTerminalMounted] = useState(() => initialRoute.tab === 'terminal');
   const [filesMounted, setFilesMounted] = useState(() => initialRoute.tab === 'files');
@@ -105,20 +112,52 @@ const AppInner: React.FC = () => {
     }
   }, []);
 
+  const refreshAccountsOnly = useCallback(async () => {
+    try {
+      const res = await api.listAccounts();
+      setAccounts(res.accounts || []);
+      if (res.default_account_id) {
+        setDefaultAccountId(res.default_account_id);
+      }
+    } catch {
+      // ignore background refresh error
+    }
+  }, []);
+
+  useEffect(() => {
+    localStorage.setItem('colab_account_scope', accountScope);
+  }, [accountScope]);
+
+  useEffect(() => {
+    if (accountScope !== 'all' && accounts.length > 0 && !accounts.some((a) => a.id === accountScope)) {
+      setAccountScope('all');
+    }
+  }, [accounts, accountScope]);
+
   const refreshAll = useCallback(
     async (force = false) => {
       setRefreshing(true);
       try {
-        const [hRes, jRes, cfgRes, sRes, uRes] = await Promise.allSettled([
+        const [hRes, aRes, jRes, cfgRes, sRes, uRes] = await Promise.allSettled([
           api.health(),
+          api.listAccounts(),
           api.listJobs(),
           api.getSettings(),
           api.listSessions(force),
           api.usage(force),
         ]);
         if (hRes.status === 'fulfilled') setHealth(hRes.value);
+        if (aRes.status === 'fulfilled') {
+          setAccounts(aRes.value.accounts || []);
+          if (aRes.value.default_account_id) {
+            setDefaultAccountId(aRes.value.default_account_id);
+          }
+        }
         if (jRes.status === 'fulfilled') syncJobsWithNotify(jRes.value.jobs || []);
-        if (cfgRes.status === 'fulfilled') setAutoRefreshSec(cfgRes.value.config.auto_refresh_sec);
+        if (cfgRes.status === 'fulfilled') {
+          setAutoRefreshSec(cfgRes.value.config.auto_refresh_sec);
+          setRuntimeAlertIntervalHours(cfgRes.value.config.runtime_alert_interval_hours ?? 6);
+        }
         if (sRes.status === 'fulfilled') {
           setSessions(sRes.value.sessions || []);
         }
@@ -176,12 +215,36 @@ const AppInner: React.FC = () => {
         setUsage(nextUsage);
         setUsageError('');
       },
+      onAccounts: (payload) => {
+        setAccounts(payload.accounts || []);
+        if (payload.default_account_id) {
+          setDefaultAccountId(payload.default_account_id);
+        }
+      },
+      onRuntimeAlert: (alert: RuntimeAlertEvent) => {
+        const remainText =
+          alert.remaining_sec > 0 ? formatDurationShort(alert.remaining_sec * 1000) : '已达上限';
+        const accPrefix = alert.account_name ? `[${alert.account_name}] ` : '';
+        if (alert.alert_kind === 'final_countdown') {
+          pushToast({
+            type: 'error',
+            title: `设备 ${accPrefix}${alert.session_name} 即将强制回收（剩余不足 ${alert.final_lead_minutes || 30} 分钟）`,
+            detail: `距 24h 上限仅剩 ${remainText}，请立即保存数据或迁移任务至新设备。`,
+          });
+          return;
+        }
+        pushToast({
+          type: alert.severity === 'critical' ? 'error' : 'info',
+          title: `设备 ${accPrefix}${alert.session_name} 已运行满 ${alert.milestone_hours} 小时`,
+          detail: `距 24h 强制回收上限约剩 ${remainText}，请合理安排长耗时任务。`,
+        });
+      },
       onStateChange: (connected) => {
         setGlobalStreamConnected(connected);
       },
     });
     return unsub;
-  }, [authenticated, syncJobsWithNotify, refreshSessionsOnly]);
+  }, [authenticated, syncJobsWithNotify, refreshSessionsOnly, pushToast]);
 
   useEffect(() => {
     if (!authenticated || autoRefreshSec <= 0 || globalStreamConnected) return;
@@ -239,6 +302,33 @@ const AppInner: React.FC = () => {
     pushRoute(nextTab, nextSess);
   };
 
+  const scopedSessions =
+    accountScope === 'all'
+      ? sessions
+      : sessions.filter((s) => (s.account_id || 'default') === accountScope);
+  const scopedJobs =
+    accountScope === 'all'
+      ? jobs
+      : jobs.filter((j) => (j.account_id || 'default') === accountScope);
+  const scopedUsage: UsageInfo | null = React.useMemo(() => {
+    if (!usage) return null;
+    if (accountScope === 'all') return usage;
+    const matched = usage.accounts?.find((item) => item.account_id === accountScope);
+    if (!matched) return usage;
+    return {
+      balance: matched.balance,
+      usage_rate_hourly: matched.usage_rate_hourly,
+      active_assignments: matched.active_assignments,
+      estimated_hours_remaining: matched.estimated_hours_remaining,
+      low_balance_alert: matched.low_balance_alert,
+      account_id: matched.account_id,
+      account_name: matched.account_name,
+      account_email: matched.account_email,
+      account_color: matched.account_color,
+      accounts: usage.accounts,
+    };
+  }, [usage, accountScope]);
+
   if (!authChecked) {
     return <div className="min-h-screen bg-slate-950 flex items-center justify-center text-sm text-slate-400">正在初始化控制台...</div>;
   }
@@ -272,10 +362,14 @@ const AppInner: React.FC = () => {
       <Layout
         activeTab={tab}
         onSelectTab={(t) => navigate(t)}
-        sessions={sessions}
-        usage={usage}
+        sessions={scopedSessions}
+        allSessions={sessions}
+        accounts={accounts}
+        accountScope={accountScope}
+        onChangeAccountScope={setAccountScope}
+        usage={scopedUsage}
         health={health}
-        jobs={jobs}
+        jobs={scopedJobs}
         dark={dark}
         onToggleTheme={() => setDark((d) => !d)}
         onRefresh={() => void refreshAll(true)}
@@ -288,11 +382,17 @@ const AppInner: React.FC = () => {
       >
         {tab === 'dashboard' && (
           <Dashboard
-            sessions={sessions}
-            usage={usage}
+            sessions={scopedSessions}
+            allSessions={sessions}
+            accounts={accounts}
+            accountScope={accountScope}
+            onChangeAccountScope={setAccountScope}
+            usage={scopedUsage}
+            rawUsage={usage}
             usageError={usageError}
             health={health}
-            jobs={jobs}
+            jobs={scopedJobs}
+            runtimeAlertIntervalHours={runtimeAlertIntervalHours}
             onNavigate={navigate}
             onOpenCreate={() => setCreateOpen(true)}
             onRefresh={() => void refreshAll(true)}
@@ -300,8 +400,13 @@ const AppInner: React.FC = () => {
         )}
         {tab === 'devices' && (
           <Devices
-            sessions={sessions}
-            jobs={jobs}
+            sessions={scopedSessions}
+            allSessions={sessions}
+            accounts={accounts}
+            accountScope={accountScope}
+            onChangeAccountScope={setAccountScope}
+            jobs={scopedJobs}
+            runtimeAlertIntervalHours={runtimeAlertIntervalHours}
             onRefresh={() => void refreshAll(true)}
             onJobsChanged={refreshJobsOnly}
             onOpenCreate={() => setCreateOpen(true)}
@@ -310,7 +415,7 @@ const AppInner: React.FC = () => {
         )}
         {tab === 'jasna' && (
           <JasnaStudio
-            sessions={sessions}
+            sessions={scopedSessions}
             initialSession={targetSession}
             visible={tab === 'jasna'}
             onOpenTerminal={(sess, tabId, title) => {
@@ -319,12 +424,11 @@ const AppInner: React.FC = () => {
             }}
           />
         )}
-        {tab === 'workbench' && <Workbench sessions={sessions} initialSession={targetSession} />}
-        {tab === 'ephemeral' && <EphemeralJobs jobs={jobs} usage={usage} onJobsChanged={refreshAll} />}
+        {tab === 'workbench' && <Workbench sessions={scopedSessions} initialSession={targetSession} />}
         {filesMounted && (
           <div className={tab === 'files' ? 'block' : 'hidden'}>
             <Files
-              sessions={sessions}
+              sessions={scopedSessions}
               initialSession={targetSession}
               visible={tab === 'files'}
               onUploadCountChange={setFilesUploads}
@@ -338,7 +442,7 @@ const AppInner: React.FC = () => {
         {terminalMounted && (
           <div className={tab === 'terminal' ? 'h-full' : 'hidden'}>
             <TerminalPage
-              sessions={sessions}
+              sessions={scopedSessions}
               initialSession={targetSession}
               visible={tab === 'terminal'}
               openSplitSignal={openSplitSignal}
@@ -348,14 +452,28 @@ const AppInner: React.FC = () => {
             />
           </div>
         )}
-        {tab === 'packages' && <Packages sessions={sessions} initialSession={targetSession} />}
+        {tab === 'packages' && <Packages sessions={scopedSessions} initialSession={targetSession} />}
         {tab === 'history' && <HistoryPage />}
+        {tab === 'accounts' && (
+          <AccountsPage
+            accounts={accounts}
+            sessions={sessions}
+            onRefreshAccounts={refreshAccountsOnly}
+            onSelectScopeAndNavigate={(nextScope, nextTab) => {
+              setAccountScope(nextScope);
+              navigate(nextTab);
+            }}
+          />
+        )}
         {tab === 'settings' && <SettingsPage onUpdated={refreshAll} />}
       </Layout>
 
       <CreateDeviceModal
         open={createOpen}
         usage={usage}
+        accounts={accounts}
+        defaultAccountId={defaultAccountId}
+        initialAccountId={accountScope !== 'all' ? accountScope : defaultAccountId}
         onClose={() => setCreateOpen(false)}
         onCreated={(createdJob) => {
           prevJobStatusRef.current[createdJob.id] = createdJob.status;

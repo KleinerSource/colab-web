@@ -704,3 +704,39 @@ func TestParseProcMeminfoAndCPU(t *testing.T) {
 		t.Fatalf("computeCPUDeltaPercent = %.1f, want 50.0", pct)
 	}
 }
+
+func TestParsePaneBusyLine(t *testing.T) {
+	noChild := func(int) bool { return false }
+	hasChild := func(pid int) bool { return pid == 4242 }
+
+	if parsePaneBusyLine("0|bash|1000", noChild) {
+		t.Fatalf("expected idle bash without child processes to not be busy")
+	}
+	if parsePaneBusyLine("0|-bash|1000", noChild) {
+		t.Fatalf("expected idle login shell -bash without child processes to not be busy")
+	}
+	if !parsePaneBusyLine("0|bash|4242", hasChild) {
+		t.Fatalf("expected bash with active child process to be busy")
+	}
+	if !parsePaneBusyLine("0|colab-worker|1001", noChild) {
+		t.Fatalf("expected colab-worker pane to be busy")
+	}
+	if !parsePaneBusyLine("0|python3|1002", noChild) {
+		t.Fatalf("expected python3 pane to be busy")
+	}
+	if parsePaneBusyLine("1|python3|1002", hasChild) {
+		t.Fatalf("expected dead pane to not be busy")
+	}
+	if !isTaskCmdline("/root/.colab-web-jasna/colab-worker task-run --task-id jasna_123") {
+		t.Fatalf("expected colab-worker task-run to match isTaskCmdline")
+	}
+	if !isTaskCmdline("/tmp/colab-web-jasna/colab-worker download-run --batch-id dl_03769108") {
+		t.Fatalf("expected colab-worker download-run to match isTaskCmdline")
+	}
+	if isTaskCmdline("tmux new-session -d -s cw_dl_03769108 -x 120 -y 34 /tmp/colab-web-jasna/colab-worker download-run --batch-id dl_03769108") {
+		t.Fatalf("expected tmux server daemon historical argv NOT to match isTaskCmdline")
+	}
+	if isTaskCmdline("tail -f /var/log/syslog") || isTaskCmdline("-bash") {
+		t.Fatalf("expected non-task shell/utility command not to match isTaskCmdline")
+	}
+}

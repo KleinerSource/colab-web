@@ -28,7 +28,7 @@ struct WorkbenchView: View {
     @State private var showJobLogs = false
 
     private var activeSessions: [SessionInfo] {
-        store.activeSessions
+        store.filteredActiveSessions
     }
 
     var body: some View {
@@ -44,7 +44,7 @@ struct WorkbenchView: View {
                     Section("目标设备") {
                         Picker("设备", selection: $selectedSession) {
                             ForEach(activeSessions) { sess in
-                                Text("\(sess.name) (\(sess.hardware))").tag(sess.name)
+                                Text(sess.displayWithAccount).tag(sess.apiKey)
                             }
                         }
                     }
@@ -136,8 +136,9 @@ struct WorkbenchView: View {
         .navigationTitle("代码工作台")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
-            if selectedSession.isEmpty, let first = activeSessions.first {
-                selectedSession = first.name
+            if (selectedSession.isEmpty || !activeSessions.contains(where: { $0.apiKey == selectedSession })),
+               let first = activeSessions.first {
+                selectedSession = first.apiKey
             }
         }
         .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.pythonScript, .json, .data]) { res in

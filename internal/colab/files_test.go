@@ -39,6 +39,9 @@ type fileOpMockRunner struct {
 }
 
 func (m *fileOpMockRunner) BuildCommandArgs(args ...string) []string { return args }
+func (m *fileOpMockRunner) BuildCommandArgsForAccount(_ string, args ...string) []string {
+	return args
+}
 
 func (m *fileOpMockRunner) Run(ctx context.Context, opts RunOptions, args ...string) (RunResult, error) {
 	m.calls = append(m.calls, append([]string(nil), args...))

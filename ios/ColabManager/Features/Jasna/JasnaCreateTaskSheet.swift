@@ -809,7 +809,13 @@ struct JasnaCreateTaskSheet: View {
         testingUpload = true
         defer { testingUpload = false }
         do {
-            let res = try await store.api.jasnaTestUpload(session: session)
+            let trimmedDest = driveDest.trimmingCharacters(in: .whitespacesAndNewlines)
+            let res = try await store.api.jasnaTestUpload(
+                session: session,
+                uploadMode: uploadMode,
+                driveDest: uploadMode == "rclone" ? trimmedDest : nil,
+                driveMountDir: uploadMode == "drive_mount" ? trimmedDest : nil
+            )
             store.showToast(res.ok ? .success : .warning, title: res.ok ? "上传通道正常" : "上传检查异常", detail: res.message)
         } catch {
             store.showToast(.error, title: "通道检测失败", detail: error.localizedDescription)

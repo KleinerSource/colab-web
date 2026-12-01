@@ -22,7 +22,7 @@ struct PackagesView: View {
     ]
 
     private var activeSessions: [SessionInfo] {
-        store.activeSessions
+        store.filteredActiveSessions
     }
 
     private var filteredPackages: [PackageInfo] {
@@ -43,7 +43,7 @@ struct PackagesView: View {
                     Section("目标设备") {
                         Picker("设备", selection: $selectedSession) {
                             ForEach(activeSessions) { sess in
-                                Text(sess.name).tag(sess.name)
+                                Text(sess.displayWithAccount).tag(sess.apiKey)
                             }
                         }
                         .onChange(of: selectedSession) { _ in
@@ -152,10 +152,11 @@ struct PackagesView: View {
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $searchText, prompt: "搜索已安装的 Python 包")
         .onAppear {
-            if let initS = initialSession, activeSessions.contains(where: { $0.name == initS }) {
+            if let initS = initialSession, activeSessions.contains(where: { $0.apiKey == initS }) {
                 selectedSession = initS
-            } else if selectedSession.isEmpty, let first = activeSessions.first {
-                selectedSession = first.name
+            } else if (selectedSession.isEmpty || !activeSessions.contains(where: { $0.apiKey == selectedSession })),
+                      let first = activeSessions.first {
+                selectedSession = first.apiKey
             }
             if !selectedSession.isEmpty {
                 Task { await loadAll() }

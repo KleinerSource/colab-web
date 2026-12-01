@@ -1,14 +1,89 @@
 export type NavTab =
   | 'dashboard'
   | 'devices'
+  | 'accounts'
   | 'jasna'
   | 'workbench'
-  | 'ephemeral'
   | 'files'
   | 'terminal'
   | 'packages'
   | 'history'
   | 'settings';
+
+export type AccountColor = 'amber' | 'sky' | 'emerald' | 'violet' | 'rose' | 'cyan' | 'indigo' | 'orange';
+
+export interface AccountJasnaOverride {
+  upload_mode?: 'rclone' | 'drive_mount' | '';
+  drive_dest?: string;
+  drive_mount_dir?: string;
+  rclone_config?: string;
+  upload_suffix?: string | null;
+}
+
+export interface AccountSummary {
+  id: string;
+  name: string;
+  color: AccountColor | string;
+  enabled: boolean;
+  auth_type: 'system_default' | 'oauth_managed' | 'adc_file' | string;
+  credentials_path?: string;
+  session_config_path?: string;
+  email?: string;
+  http_proxy?: string;
+  https_proxy?: string;
+  no_proxy?: string;
+  alert_low_balance?: number | null;
+  jasna_override?: AccountJasnaOverride | null;
+  notes?: string;
+  created_at?: string;
+  is_default: boolean;
+  effective_auth_mode: string;
+  session_file_path: string;
+  credentials_set: boolean;
+  rclone_config_set: boolean;
+  effective_alert_low_balance: number;
+  healthy?: boolean;
+  missing_scopes?: string[];
+  balance?: number;
+  usage_rate_hourly?: number;
+  active_assignments?: number;
+  low_balance_alert?: boolean;
+  session_count: number;
+  last_error?: string;
+  last_updated_at?: string;
+}
+
+export interface AccountUsageItem {
+  account_id: string;
+  account_name: string;
+  account_email?: string;
+  account_color?: string;
+  balance: number;
+  usage_rate_hourly: number;
+  active_assignments: number;
+  estimated_hours_remaining?: number;
+  low_balance_alert: boolean;
+  error?: string;
+  updated_at?: string;
+}
+
+export interface OAuthStartResponse {
+  flow_id: string;
+  auth_url: string;
+  redirect_uri: string;
+  scopes: string[];
+  expires_at: string;
+}
+
+export interface OAuthExchangeResponse {
+  account: AccountSummary;
+  oauth: {
+    email: string;
+    scopes: string[];
+    missing_scopes: string[];
+    healthy: boolean;
+  };
+}
 
 export interface LastExecution {
   file: string;
@@ -17,6 +92,11 @@ export interface LastExecution {
 }
 
 export interface SessionInfo {
+  key?: string;
+  account_id?: string;
+  account_name?: string;
+  account_email?: string;
+  account_color?: string;
   name: string;
   endpoint: string;
   hardware: string;
@@ -29,20 +109,29 @@ export interface SessionInfo {
   kernel_id?: string;
   session_id?: string;
   token_expires_at?: string;
+  created_at?: string;
   is_orphan: boolean;
   connect_url: string;
 }
 
 export interface UsageInfo {
+  account_id?: string;
+  account_name?: string;
+  account_email?: string;
+  account_color?: string;
   balance: number;
   usage_rate_hourly: number;
   active_assignments: number;
   estimated_hours_remaining?: number;
   low_balance_alert: boolean;
   raw?: string;
+  accounts?: AccountUsageItem[];
 }
 
 export interface WhoAmIInfo {
+  account_id?: string;
+  account_name?: string;
+  account_color?: string;
   auth_provider: string;
   email: string;
   audience: string;
@@ -67,6 +156,9 @@ export interface HealthInfo {
   auth_mode: string;
   ssh_ready: boolean;
   telegram_enabled?: boolean;
+  account_count?: number;
+  enabled_account_count?: number;
+  default_account_id?: string;
   time: string;
 }
 
@@ -117,7 +209,9 @@ export interface Artifact {
 
 export interface Job {
   id: string;
-  type: 'new' | 'exec' | 'run' | 'install';
+  type: 'new' | 'exec' | 'install';
+  account_id?: string;
+  account_name?: string;
   session?: string;
   title: string;
   status: 'pending' | 'running' | 'retrying' | 'succeeded' | 'failed' | 'cancelled';
@@ -199,11 +293,11 @@ export interface TelegramConfig {
   notify_device_ready: boolean;
   notify_device_fail: boolean;
   notify_retry_progress: boolean;
-  notify_run_done: boolean;
   notify_exec_done: boolean;
   notify_install_done: boolean;
   notify_device_stop: boolean;
   notify_low_balance: boolean;
+  notify_runtime_alert: boolean;
   notify_jasna_done: boolean;
   notify_jasna_failed: boolean;
   notify_jasna_uploaded: boolean;
@@ -554,6 +648,26 @@ export interface DetectedChat {
   username?: string;
 }
 
+export interface RuntimeAlertEvent {
+  session_key: string;
+  session_name: string;
+  account_id: string;
+  account_name: string;
+  account_email?: string;
+  endpoint: string;
+  hardware: string;
+  alert_kind: 'milestone' | 'final_countdown';
+  final_lead_minutes?: number;
+  milestone_hours: number;
+  elapsed_sec: number;
+  remaining_sec: number;
+  interval_hours: number;
+  created_at: string;
+  expires_at: string;
+  severity: 'info' | 'warning' | 'critical';
+  triggered_at: string;
+}
+
 export interface AppConfig {
   colab_bin: string;
   auth_mode: 'oauth2' | 'adc';
@@ -564,6 +678,7 @@ export interface AppConfig {
   https_proxy: string;
   no_proxy: string;
   alert_low_balance: number;
+  runtime_alert_interval_hours: number;
   auto_refresh_sec: number;
   language: string;
   telegram: TelegramConfig;
@@ -601,6 +716,8 @@ export interface SSHKeyStatus {
 
 export interface SSHConfigBundle {
   session: string;
+  account_id?: string;
+  account_name?: string;
   host_alias: string;
   ssh_config_text: string;
   cli_interactive: string;
@@ -618,4 +735,16 @@ export interface DriveGuide {
   vm_auth_command: string;
   notebook_snippet: string;
   note: string;
+}
+
+export interface DriveMountState {
+  id: string;
+  session: string;
+  mount_path: string;
+  stage: 'idle' | 'starting' | 'awaiting_auth' | 'mounting' | 'succeeded' | 'failed' | 'cancelled';
+  auth_url?: string;
+  output?: string;
+  error?: string;
+  mounted: boolean;
+  updated_at: string;
 }

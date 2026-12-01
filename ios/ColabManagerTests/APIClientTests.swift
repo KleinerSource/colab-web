@@ -56,4 +56,27 @@ final class APIClientTests: XCTestCase {
         XCTAssertFalse(URLError(.timedOut).isRequestCancellation)
         XCTAssertFalse(APIError.network("timeout").isRequestCancellation)
     }
+
+    func testMultiAccountSessionRefEncodingAndAccountQuery() throws {
+        let suiteName = "APIClientTests.MultiAccount.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        let store = ServerProfileStore(defaults: defaults)
+        let profile = ServerProfile(name: "Test", baseURL: "https://colab.local:8787")
+        store.upsert(profile, token: "tok", setActive: true)
+
+        let client = APIClient(profileStore: store)
+        let seg = APIClient.encodePathSegment("acc_12ab::gpu-1")
+        let req = try client.buildRequest(
+            path: "/api/sessions/\(seg)/telemetry",
+            query: [URLQueryItem(name: "account", value: "acc_12ab")]
+        )
+        XCTAssertTrue(req.url?.absoluteString.contains("/api/sessions/acc_12ab::gpu-1/telemetry") == true)
+        XCTAssertTrue(req.url?.absoluteString.contains("account=acc_12ab") == true)
+
+        let wsURL = try client.terminalWebSocketURL(session: "acc_12ab::gpu-1", cols: 120, rows: 40)
+        XCTAssertTrue(wsURL.absoluteString.contains("/ws/terminal/acc_12ab::gpu-1") == true)
+
+        store.delete(profile.id)
+        defaults.removePersistentDomain(forName: suiteName)
+    }
 }

@@ -21,6 +21,9 @@ struct HealthInfo: Codable {
     let authMode: String
     let sshReady: Bool
     let telegramEnabled: Bool?
+    let accountCount: Int?
+    let enabledAccountCount: Int?
+    let defaultAccountId: String?
     let time: String
 
     enum CodingKeys: String, CodingKey {
@@ -35,29 +38,71 @@ struct HealthInfo: Codable {
         case authMode = "auth_mode"
         case sshReady = "ssh_ready"
         case telegramEnabled = "telegram_enabled"
+        case accountCount = "account_count"
+        case enabledAccountCount = "enabled_account_count"
+        case defaultAccountId = "default_account_id"
         case time
     }
 }
 
 struct UsageInfo: Codable {
+    let accountId: String?
+    let accountName: String?
+    let accountEmail: String?
+    let accountColor: String?
     let balance: Double
     let usageRateHourly: Double
     let activeAssignments: Int
     let estimatedHoursRemaining: Double?
     let lowBalanceAlert: Bool
     let raw: String?
+    let accounts: [AccountUsageItem]?
 
     enum CodingKeys: String, CodingKey {
+        case accountId = "account_id"
+        case accountName = "account_name"
+        case accountEmail = "account_email"
+        case accountColor = "account_color"
         case balance
         case usageRateHourly = "usage_rate_hourly"
         case activeAssignments = "active_assignments"
         case estimatedHoursRemaining = "estimated_hours_remaining"
         case lowBalanceAlert = "low_balance_alert"
         case raw
+        case accounts
+    }
+
+    init(
+        accountId: String? = nil,
+        accountName: String? = nil,
+        accountEmail: String? = nil,
+        accountColor: String? = nil,
+        balance: Double,
+        usageRateHourly: Double,
+        activeAssignments: Int,
+        estimatedHoursRemaining: Double? = nil,
+        lowBalanceAlert: Bool,
+        raw: String? = nil,
+        accounts: [AccountUsageItem]? = nil
+    ) {
+        self.accountId = accountId
+        self.accountName = accountName
+        self.accountEmail = accountEmail
+        self.accountColor = accountColor
+        self.balance = balance
+        self.usageRateHourly = usageRateHourly
+        self.activeAssignments = activeAssignments
+        self.estimatedHoursRemaining = estimatedHoursRemaining
+        self.lowBalanceAlert = lowBalanceAlert
+        self.raw = raw
+        self.accounts = accounts
     }
 }
 
 struct WhoAmIInfo: Codable {
+    let accountId: String?
+    let accountName: String?
+    let accountColor: String?
     let authProvider: String
     let email: String
     let audience: String
@@ -70,6 +115,9 @@ struct WhoAmIInfo: Codable {
     let fixCommand: String?
 
     enum CodingKeys: String, CodingKey {
+        case accountId = "account_id"
+        case accountName = "account_name"
+        case accountColor = "account_color"
         case authProvider = "auth_provider"
         case email
         case audience
@@ -84,6 +132,9 @@ struct WhoAmIInfo: Codable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        accountId = try c.decodeIfPresent(String.self, forKey: .accountId)
+        accountName = try c.decodeIfPresent(String.self, forKey: .accountName)
+        accountColor = try c.decodeIfPresent(String.self, forKey: .accountColor)
         authProvider = try c.decodeIfPresent(String.self, forKey: .authProvider) ?? ""
         email = try c.decodeIfPresent(String.self, forKey: .email) ?? ""
         audience = try c.decodeIfPresent(String.self, forKey: .audience) ?? ""

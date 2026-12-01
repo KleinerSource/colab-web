@@ -217,6 +217,57 @@ func (m *Manager) watchSession(session string) {
 	m.mu.Unlock()
 }
 
+func (m *Manager) parseSessionRef(rawSession string) (colab.SessionRef, error) {
+	return colab.ParseSessionRef(rawSession, config.DefaultSystemAccountID)
+}
+
+func (m *Manager) sessionJasnaConfig(rawSession string) config.JasnaConfig {
+	if m.store == nil {
+		return config.DefaultConfig().Jasna
+	}
+	if ref, err := m.parseSessionRef(rawSession); err == nil {
+		return m.store.ResolveAccountJasnaConfig(ref.AccountID)
+	}
+	return m.store.Get().Jasna
+}
+
+// InvalidateAccount purges cached Jasna state for all sessions belonging to accountID.
+func (m *Manager) InvalidateAccount(accountID string) {
+	want := strings.ToLower(strings.TrimSpace(accountID))
+	if want == "" {
+		want = config.DefaultSystemAccountID
+	}
+	m.mu.Lock()
+	var keys []string
+	collect := func(k string) {
+		if ref, err := colab.ParseSessionRef(k, config.DefaultSystemAccountID); err == nil && ref.AccountID == want {
+			keys = append(keys, k)
+		}
+	}
+	for k := range m.watchedSessions {
+		collect(k)
+	}
+	for k := range m.overviewCache {
+		collect(k)
+	}
+	for k := range m.downloadsCache {
+		collect(k)
+	}
+	for k := range m.streamHubs {
+		collect(k)
+	}
+	m.mu.Unlock()
+
+	seen := make(map[string]struct{}, len(keys))
+	for _, k := range keys {
+		if _, ok := seen[k]; ok {
+			continue
+		}
+		seen[k] = struct{}{}
+		m.InvalidateSession(k)
+	}
+}
+
 // InvalidateSession purges cached Jasna overview, downloads, worker readiness, and watcher tracking for a stopped session.
 func (m *Manager) InvalidateSession(session string) {
 	m.mu.Lock()
@@ -234,6 +285,11 @@ func (m *Manager) InvalidateSession(session string) {
 	if hub != nil {
 		hub.stop()
 	}
+}
+
+// RefreshOverview invalidates cached overview state for session and triggers an async refresh over SSE.
+func (m *Manager) RefreshOverview(session string) {
+	m.markOverviewStaleAndRefresh(session, nil)
 }
 
 func (m *Manager) markOverviewStaleAndRefresh(session string, optimisticTask *TaskStatus) {
@@ -256,7 +312,7 @@ func (m *Manager) markOverviewStaleAndRefresh(session string, optimisticTask *Ta
 			}
 			maxConc := cloned.MaxConcurrent
 			if maxConc <= 0 && m.store != nil {
-				maxConc = effectiveMaxConcurrent(m.store.Get().Jasna)
+				maxConc = effectiveMaxConcurrent(m.sessionJasnaConfig(session))
 			}
 			recomputeOverviewTaskStats(cloned, maxConc)
 			ce.data = cloned
@@ -274,7 +330,7 @@ func (m *Manager) markOverviewStaleAndRefresh(session string, optimisticTask *Ta
 		hub.nudge()
 	}
 
-	if m.store != nil && colab.HasLocalSession(m.store.ResolveSessionFilePath(), session) {
+	if m.requireOnlineSession(session) == nil {
 		m.refreshOverviewAsync(session)
 	}
 }
@@ -283,7 +339,13 @@ func (m *Manager) pollOnlineSessions() {
 	if m.store == nil {
 		return
 	}
-	online := colab.ListLocalSessionNames(m.store.ResolveSessionFilePath())
+	var online []string
+	for _, acc := range m.store.EnabledAccounts() {
+		sessPath := m.store.ResolveAccountSessionFilePath(acc.ID)
+		for _, rawName := range colab.ListLocalSessionNames(sessPath) {
+			online = append(online, colab.FormatSessionRef(acc.ID, rawName))
+		}
+	}
 	onlineSet := make(map[string]struct{}, len(online))
 	for _, s := range online {
 		onlineSet[s] = struct{}{}
@@ -371,11 +433,12 @@ func (m *Manager) pollOnlineSessions() {
 }
 
 func (m *Manager) requireOnlineSession(session string) error {
-	if !colab.IsValidSessionName(session) {
+	ref, err := m.parseSessionRef(session)
+	if err != nil {
 		return errors.New("无效的设备会话名称")
 	}
-	if !colab.HasLocalSession(m.store.ResolveSessionFilePath(), session) {
-		return fmt.Errorf("设备 %q 不存在或已离线，请先在“设备管理”中手动创建并保持在线（禁止自动创建设备）", session)
+	if m.store == nil || !colab.HasLocalSession(m.store.ResolveAccountSessionFilePath(ref.AccountID), ref.SessionName) {
+		return fmt.Errorf("设备 %q 不存在或已离线，请先在“设备管理”中手动创建并保持在线（禁止自动创建设备）", ref.StorageKey())
 	}
 	return nil
 }
@@ -396,7 +459,7 @@ func (m *Manager) Deploy(ctx context.Context, session string, req DeployRequest)
 		return nil, errors.New("版本号必须符合 vX.Y.Z 格式，例如 v0.12.3")
 	}
 
-	cfg := m.store.Get().Jasna
+	cfg := m.sessionJasnaConfig(session)
 	if ver == "" && cfg.ReleaseVersion != "" && reVersionTag.MatchString(cfg.ReleaseVersion) {
 		ver = cfg.ReleaseVersion
 	}
@@ -444,7 +507,7 @@ func (m *Manager) ActivateOnline(ctx context.Context, session, overrideCode stri
 	if err := m.requireOnlineSession(session); err != nil {
 		return "", err
 	}
-	cfg := m.store.Get().Jasna
+	cfg := m.sessionJasnaConfig(session)
 	code := strings.TrimSpace(overrideCode)
 	if code == "" {
 		return "", errors.New("请输入 Jasna 在线激活码")
@@ -473,18 +536,48 @@ func (m *Manager) ActivateOnline(ctx context.Context, session, overrideCode stri
 	return out, nil
 }
 
+// TestUploadRequest specifies optional overrides when testing Google Drive upload readiness.
+type TestUploadRequest struct {
+	UploadMode    string `json:"upload_mode,omitempty"`
+	DriveDest     string `json:"drive_dest,omitempty"`
+	DriveMountDir string `json:"drive_mount_dir,omitempty"`
+	RcloneConfig  string `json:"rclone_config,omitempty"`
+}
+
 // TestUpload checks Google Drive upload readiness (rclone or mounted /content/drive/MyDrive).
-func (m *Manager) TestUpload(ctx context.Context, session string) (bool, string, error) {
+func (m *Manager) TestUpload(ctx context.Context, session string, override *TestUploadRequest) (bool, string, error) {
 	if err := m.requireOnlineSession(session); err != nil {
 		return false, "", err
 	}
-	cfg := m.store.Get().Jasna
+	cfg := m.sessionJasnaConfig(session)
+	uploadMode := strings.ToLower(strings.TrimSpace(cfg.UploadMode))
+	driveDest := cfg.DriveDest
+	driveMountDir := cfg.DriveMountDir
+	rcloneConfig := cfg.RcloneConfig
+	if override != nil {
+		if v := strings.ToLower(strings.TrimSpace(override.UploadMode)); v != "" {
+			uploadMode = v
+		}
+		if v := strings.TrimSpace(override.DriveDest); v != "" {
+			driveDest = v
+		}
+		if v := strings.TrimSpace(override.DriveMountDir); v != "" {
+			driveMountDir = v
+		}
+		if strings.TrimSpace(override.RcloneConfig) != "" {
+			rcloneConfig = override.RcloneConfig
+		}
+	}
+	if uploadMode != "drive_mount" && uploadMode != "rclone" {
+		uploadMode = "rclone"
+	}
+
 	payload := map[string]string{
 		"jasna_root":      cfg.JasnaRoot,
-		"upload_mode":     cfg.UploadMode,
-		"drive_dest":      cfg.DriveDest,
-		"drive_mount_dir": cfg.DriveMountDir,
-		"rclone_config":   cfg.RcloneConfig,
+		"upload_mode":     uploadMode,
+		"drive_dest":      driveDest,
+		"drive_mount_dir": driveMountDir,
+		"rclone_config":   rcloneConfig,
 	}
 	res, err := m.execWorker(ctx, session, []string{"test-upload"}, payload, 25)
 	if err != nil {
@@ -498,6 +591,9 @@ func (m *Manager) TestUpload(ctx context.Context, session string) (bool, string,
 		line = strings.TrimSpace(line)
 		if strings.HasPrefix(line, "{") {
 			if jErr := json.Unmarshal([]byte(line), &resp); jErr == nil {
+				// Refresh overview cache whenever rclone.conf was synced or upload check completed
+				// so Drive readiness badges (rclone_configured / drive_mounted) reflect live VM state.
+				m.markOverviewStaleAndRefresh(session, nil)
 				return resp.OK, resp.Message, nil
 			}
 		}
@@ -514,7 +610,7 @@ func (m *Manager) SubmitTask(ctx context.Context, session string, req SubmitTask
 		return nil, err
 	}
 
-	cfg := m.store.Get().Jasna
+	cfg := m.sessionJasnaConfig(session)
 	maxConc := effectiveMaxConcurrent(cfg)
 
 	outputFormat := strings.ToLower(strings.TrimSpace(req.OutputFormat))
@@ -739,7 +835,14 @@ func (m *Manager) SubmitTask(ctx context.Context, session string, req SubmitTask
 	if m.taskStore != nil {
 		m.taskStore.Upsert(launched)
 	}
-	m.persistTaskDefaults(req, outputFormat, codec, cq, ltxFast, ltxLarge, overlap, vaeEnc, vaeDec, seed, upscale, upscaleH, encSettings, autoUpload, uploadMode, uploadSuffix, driveDest)
+	hasAccDriveOverride := false
+	if m.store != nil {
+		if ref, rErr := m.parseSessionRef(session); rErr == nil {
+			acc := m.store.ResolveAccount(ref.AccountID)
+			hasAccDriveOverride = acc.JasnaOverride != nil
+		}
+	}
+	m.persistTaskDefaultsWithDriveSkip(req, outputFormat, codec, cq, ltxFast, ltxLarge, overlap, vaeEnc, vaeDec, seed, upscale, upscaleH, encSettings, autoUpload, uploadMode, uploadSuffix, driveDest, hasAccDriveOverride)
 	m.watchSession(session)
 	m.markOverviewStaleAndRefresh(session, &launched)
 	return &launched, nil
@@ -758,6 +861,24 @@ func (m *Manager) persistTaskDefaults(
 	encSettings string,
 	autoUpload bool,
 	uploadMode, uploadSuffix, driveDest string,
+) {
+	m.persistTaskDefaultsWithDriveSkip(req, outputFormat, codec, cq, ltxFast, ltxLarge, overlap, vaeEnc, vaeDec, seed, upscale, upscaleH, encSettings, autoUpload, uploadMode, uploadSuffix, driveDest, false)
+}
+
+func (m *Manager) persistTaskDefaultsWithDriveSkip(
+	req SubmitTaskRequest,
+	outputFormat, codec string,
+	cq int,
+	ltxFast, ltxLarge bool,
+	overlap int,
+	vaeEnc, vaeDec string,
+	seed int64,
+	upscale string,
+	upscaleH int,
+	encSettings string,
+	autoUpload bool,
+	uploadMode, uploadSuffix, driveDest string,
+	skipGlobalDriveDefaults bool,
 ) {
 	if m.store == nil {
 		return
@@ -787,16 +908,20 @@ func (m *Manager) persistTaskDefaults(
 		c.Jasna.EncoderSettings = encSettings
 		if req.Mode == "run" {
 			c.Jasna.AutoUpload = autoUpload
-			c.Jasna.UploadSuffix = uploadSuffix
+			if !skipGlobalDriveDefaults {
+				c.Jasna.UploadSuffix = uploadSuffix
+			}
 		}
-		if uploadMode == "rclone" || uploadMode == "drive_mount" {
-			c.Jasna.UploadMode = uploadMode
-		}
-		if driveDest != "" {
-			if uploadMode == "drive_mount" {
-				c.Jasna.DriveMountDir = driveDest
-			} else {
-				c.Jasna.DriveDest = driveDest
+		if !skipGlobalDriveDefaults {
+			if uploadMode == "rclone" || uploadMode == "drive_mount" {
+				c.Jasna.UploadMode = uploadMode
+			}
+			if driveDest != "" {
+				if uploadMode == "drive_mount" {
+					c.Jasna.DriveMountDir = driveDest
+				} else {
+					c.Jasna.DriveDest = driveDest
+				}
 			}
 		}
 	})
@@ -953,7 +1078,7 @@ func (m *Manager) probeOverview(ctx context.Context, session string) (*DeviceOve
 	if err := m.requireOnlineSession(session); err != nil {
 		return nil, err
 	}
-	cfg := m.store.Get().Jasna
+	cfg := m.sessionJasnaConfig(session)
 	jasnaRoot := strings.TrimRight(cfg.JasnaRoot, "/")
 	maxConc := effectiveMaxConcurrent(cfg)
 
@@ -985,10 +1110,7 @@ func (m *Manager) probeOverview(ctx context.Context, session string) (*DeviceOve
 }
 
 func (m *Manager) hydrateRawOverview(ctx context.Context, session string, raw rawOverviewPayload) *DeviceOverview {
-	cfg := config.DefaultConfig().Jasna
-	if m.store != nil {
-		cfg = m.store.Get().Jasna
-	}
+	cfg := m.sessionJasnaConfig(session)
 	jasnaRoot := strings.TrimRight(cfg.JasnaRoot, "/")
 	maxConc := effectiveMaxConcurrent(cfg)
 
@@ -1353,7 +1475,7 @@ func (m *Manager) StartTask(ctx context.Context, session, taskID string) (*TaskS
 		return nil, errors.New("无效的启动任务 ID")
 	}
 
-	cfg := m.store.Get().Jasna
+	cfg := m.sessionJasnaConfig(session)
 	maxConc := effectiveMaxConcurrent(cfg)
 	res, err := m.execWorker(ctx, session, []string{
 		"queue-start",
@@ -1403,7 +1525,7 @@ func (m *Manager) CancelTask(ctx context.Context, session, taskID string) error 
 	if !reTaskID.MatchString(taskID) || taskID == "deploy" {
 		return errors.New("无效的取消任务 ID")
 	}
-	cfg := m.store.Get().Jasna
+	cfg := m.sessionJasnaConfig(session)
 	maxConc := effectiveMaxConcurrent(cfg)
 	_, err := m.execWorker(ctx, session, []string{
 		"task-cancel",
@@ -1454,7 +1576,7 @@ func (m *Manager) DeleteTask(ctx context.Context, session, taskID string) error 
 		cloned.Tasks = filtered
 		maxConc := cloned.MaxConcurrent
 		if maxConc <= 0 && m.store != nil {
-			maxConc = effectiveMaxConcurrent(m.store.Get().Jasna)
+			maxConc = effectiveMaxConcurrent(m.sessionJasnaConfig(session))
 		}
 		recomputeOverviewTaskStats(cloned, maxConc)
 		ce.data = cloned
@@ -1487,7 +1609,7 @@ func (m *Manager) ResumeTask(ctx context.Context, session, taskID string) (*Task
 		return nil, errors.New("无效的续传任务 ID")
 	}
 
-	cfg := m.store.Get().Jasna
+	cfg := m.sessionJasnaConfig(session)
 	maxConc := effectiveMaxConcurrent(cfg)
 	res, err := m.execWorker(ctx, session, []string{
 		"queue-resume",
@@ -1590,7 +1712,7 @@ func (m *Manager) ReorderWaitingTasks(ctx context.Context, session string, taskI
 		}
 		maxConc := cloned.MaxConcurrent
 		if maxConc <= 0 && m.store != nil {
-			maxConc = effectiveMaxConcurrent(m.store.Get().Jasna)
+			maxConc = effectiveMaxConcurrent(m.sessionJasnaConfig(session))
 		}
 		recomputeOverviewTaskStats(cloned, maxConc)
 		ce.data = cloned
@@ -1624,7 +1746,7 @@ func (m *Manager) RetryUpload(ctx context.Context, session, taskID string) error
 		return errors.New("无效的任务 ID")
 	}
 
-	cfg := m.store.Get().Jasna
+	cfg := m.sessionJasnaConfig(session)
 	maxConc := effectiveMaxConcurrent(cfg)
 	driveDest := cfg.DriveDest
 	if cfg.UploadMode == "drive_mount" {
@@ -1665,7 +1787,7 @@ func (m *Manager) UpgradeWorker(ctx context.Context, session string) (*WorkerUpg
 		return nil, err
 	}
 
-	cfg := m.store.Get().Jasna
+	cfg := m.sessionJasnaConfig(session)
 	res, err := m.execWorker(ctx, session, []string{
 		"upgrade-worker",
 		"--jasna-root", cfg.JasnaRoot,
@@ -1697,7 +1819,7 @@ func (m *Manager) UpgradeWorker(ctx context.Context, session string) (*WorkerUpg
 	m.mu.Unlock()
 
 	if hub != nil {
-		hub.nudge()
+		hub.interruptStream()
 	}
 	m.markOverviewStaleAndRefresh(session, nil)
 	return &out, nil
@@ -1810,10 +1932,12 @@ else:
 	var err error
 	if m.isSSHReady() {
 		stdout, _, err = m.sshPool.Exec(ctx, session, "python3 -", strings.NewReader(py))
-	} else {
+	} else if ref, rErr := m.parseSessionRef(session); rErr == nil {
 		var res colab.RunResult
-		res, err = m.runner.Run(ctx, colab.RunOptions{Stdin: strings.NewReader(py)}, "exec", "-s", session, "--timeout", "20")
+		res, err = m.runner.Run(ctx, colab.RunOptions{AccountID: ref.AccountID, Stdin: strings.NewReader(py)}, "exec", "-s", ref.SessionName, "--timeout", "20")
 		stdout = res.Stdout
+	} else {
+		err = rErr
 	}
 	if err != nil {
 		return "", false, false
@@ -1904,10 +2028,12 @@ print(%q + json.dumps(_res))
 	var err error
 	if m.isSSHReady() {
 		stdout, _, err = m.sshPool.Exec(ctx, session, "python3 -", strings.NewReader(py))
-	} else {
+	} else if ref, rErr := m.parseSessionRef(session); rErr == nil {
 		var res colab.RunResult
-		res, err = m.runner.Run(ctx, colab.RunOptions{Stdin: strings.NewReader(py)}, "exec", "-s", session, "--timeout", "15")
+		res, err = m.runner.Run(ctx, colab.RunOptions{AccountID: ref.AccountID, Stdin: strings.NewReader(py)}, "exec", "-s", ref.SessionName, "--timeout", "15")
 		stdout = res.Stdout
+	} else {
+		err = rErr
 	}
 	if err != nil {
 		return sysMetricsCompatCacheEntry{}, false

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"colab-web/internal/colab"
+	"colab-web/internal/config"
 )
 
 // JobStatus represents the lifecycle state of a background CLI job.
@@ -40,7 +41,6 @@ type JobType string
 const (
 	JobNew     JobType = "new"
 	JobExec    JobType = "exec"
-	JobRun     JobType = "run"
 	JobInstall JobType = "install"
 )
 
@@ -64,6 +64,8 @@ type Artifact struct {
 type Job struct {
 	ID            string     `json:"id"`
 	Type          JobType    `json:"type"`
+	AccountID     string     `json:"account_id,omitempty"`
+	AccountName   string     `json:"account_name,omitempty"`
 	Session       string     `json:"session,omitempty"`
 	Title         string     `json:"title"`
 	Status        JobStatus  `json:"status"`
@@ -113,18 +115,44 @@ type jobRecord struct {
 
 // Manager orchestrates async colab CLI jobs with SSE log streaming and artifact retention.
 type Manager struct {
-	runner     colab.Runner
-	baseDir    string
-	mu         sync.RWMutex
-	jobs       map[string]*jobRecord
-	order      []string
+	runner        colab.Runner
+	store         *config.Store
+	baseDir       string
+	mu            sync.RWMutex
+	jobs          map[string]*jobRecord
+	order         []string
 	maxJobs       int
 	maxLines      int
 	retryScale    time.Duration
 	onFinish      func(Job)
 	onRetry       func(Job)
 	onListChanged func([]Job)
-	sessionExists func(string) bool
+	sessionExists func(accountID, name string) bool
+}
+
+// SetStore attaches an optional config.Store to resolve account metadata and defaults.
+func (m *Manager) SetStore(store *config.Store) {
+	m.mu.Lock()
+	m.store = store
+	m.mu.Unlock()
+}
+
+func (m *Manager) resolveAccount(accountID string) (string, string) {
+	m.mu.RLock()
+	st := m.store
+	m.mu.RUnlock()
+	if st != nil {
+		acc := st.ResolveAccount(accountID)
+		return acc.ID, acc.Name
+	}
+	id := strings.ToLower(strings.TrimSpace(accountID))
+	if id == "" {
+		id = config.DefaultSystemAccountID
+	}
+	if id == config.DefaultSystemAccountID {
+		return id, "默认账号"
+	}
+	return id, id
 }
 
 // SetHooks registers optional lifecycle callbacks invoked outside internal locks.
@@ -151,8 +179,8 @@ func (m *Manager) fireListChanged() {
 	}
 }
 
-// SetSessionExistsChecker registers a predicate to prevent ephemeral `colab run` from overwriting active sessions.
-func (m *Manager) SetSessionExistsChecker(fn func(string) bool) {
+// SetSessionExistsChecker registers a predicate to verify active session existence before launching jobs.
+func (m *Manager) SetSessionExistsChecker(fn func(accountID, name string) bool) {
 	m.mu.Lock()
 	m.sessionExists = fn
 	m.mu.Unlock()
@@ -371,14 +399,15 @@ type ExecParams struct {
 
 // StartExec starts an async `colab exec` job.
 func (m *Manager) StartExec(params ExecParams) (Job, error) {
-	if !colab.IsValidSessionName(params.Session) {
+	ref, err := colab.ParseSessionRef(params.Session, config.DefaultSystemAccountID)
+	if err != nil {
 		return Job{}, errors.New("无效的会话名称")
 	}
 	m.mu.RLock()
 	existsFn := m.sessionExists
 	m.mu.RUnlock()
-	if existsFn != nil && !existsFn(params.Session) {
-		return Job{}, fmt.Errorf("设备 %q 不存在或已离线，请先在“设备管理”中手动创建设备（禁止自动创建）", params.Session)
+	if existsFn != nil && !existsFn(ref.AccountID, ref.SessionName) {
+		return Job{}, fmt.Errorf("设备 %q 不存在或已离线，请先在“设备管理”中手动创建设备（禁止自动创建）", ref.StorageKey())
 	}
 	if len(params.FileBytes) == 0 && strings.TrimSpace(params.Code) == "" {
 		return Job{}, errors.New("请输入要执行的代码或上传 .py/.ipynb 文件")
@@ -389,17 +418,18 @@ func (m *Manager) StartExec(params ExecParams) (Job, error) {
 		}
 	}
 
-	title := fmt.Sprintf("执行代码 (%s)", params.Session)
+	accID, accName := m.resolveAccount(ref.AccountID)
+	title := fmt.Sprintf("执行代码 (%s)", ref.SessionName)
 	if params.Filename != "" {
-		title = fmt.Sprintf("执行文件 %s (%s)", filepath.Base(params.Filename), params.Session)
+		title = fmt.Sprintf("执行文件 %s (%s)", filepath.Base(params.Filename), ref.SessionName)
 	}
 
-	rec, err := m.createRecord(JobExec, params.Session, title)
+	rec, err := m.createRecord(JobExec, accID, accName, ref.StorageKey(), title)
 	if err != nil {
 		return Job{}, err
 	}
 
-	args := []string{"exec", "-s", params.Session}
+	args := []string{"exec", "-s", ref.SessionName}
 	if params.TimeoutSec >= 0 {
 		args = append(args, "--timeout", strconv.FormatFloat(params.TimeoutSec, 'f', -1, 64))
 	}
@@ -422,7 +452,7 @@ func (m *Manager) StartExec(params ExecParams) (Job, error) {
 		args = append(args, "--output-image", plotPath)
 	}
 
-	var runOpts colab.RunOptions
+	runOpts := colab.RunOptions{AccountID: accID}
 	if len(params.FileBytes) > 0 {
 		safeName := filepath.Base(params.Filename)
 		if safeName == "" || safeName == "." {
@@ -484,113 +514,6 @@ func (m *Manager) collectExecArtifacts(rec *jobRecord, plotPath string) {
 	}
 }
 
-// RunParams specifies parameters for `colab run` (ephemeral VM).
-type RunParams struct {
-	Session    string            `json:"session,omitempty"`
-	GPU        string            `json:"gpu,omitempty"`
-	TPU        string            `json:"tpu,omitempty"`
-	HighMem    bool              `json:"high_mem"`
-	Keep       bool              `json:"keep"`
-	TimeoutSec float64           `json:"timeout_sec"`
-	Env        map[string]string `json:"env,omitempty"`
-	Code       string            `json:"code"`
-	Filename   string            `json:"filename,omitempty"`
-	FileBytes  []byte            `json:"-"`
-	ScriptArgs []string          `json:"script_args,omitempty"`
-}
-
-// StartRun starts an async `colab run` job.
-func (m *Manager) StartRun(params RunParams) (Job, error) {
-	if params.Session != "" && !colab.IsValidSessionName(params.Session) {
-		return Job{}, errors.New("无效的会话名称")
-	}
-	if params.Session != "" {
-		m.mu.RLock()
-		existsFn := m.sessionExists
-		m.mu.RUnlock()
-		if existsFn != nil && existsFn(params.Session) {
-			return Job{}, fmt.Errorf("会话名称 %q 已被现有活跃设备占用，请留空自动命名或更换其他名称，避免覆盖原有设备", params.Session)
-		}
-	}
-	if params.GPU != "" && params.TPU != "" {
-		return Job{}, errors.New("GPU 与 TPU 不能同时指定")
-	}
-	if len(params.FileBytes) == 0 && strings.TrimSpace(params.Code) == "" {
-		return Job{}, errors.New("请提供要运行的 Python 脚本内容或文件")
-	}
-	for k, v := range params.Env {
-		if err := colab.ValidateEnvPair(k, v); err != nil {
-			return Job{}, err
-		}
-	}
-
-	hwLabel := "CPU"
-	if params.GPU != "" {
-		hwLabel = "GPU " + strings.ToUpper(params.GPU)
-	} else if params.TPU != "" {
-		hwLabel = "TPU " + strings.ToUpper(params.TPU)
-	}
-	title := fmt.Sprintf("一次性任务 [%s]", hwLabel)
-	if params.Filename != "" {
-		title = fmt.Sprintf("运行 %s [%s]", filepath.Base(params.Filename), hwLabel)
-	}
-
-	rec, err := m.createRecord(JobRun, params.Session, title)
-	if err != nil {
-		return Job{}, err
-	}
-
-	scriptName := "job.py"
-	if params.Filename != "" {
-		base := filepath.Base(params.Filename)
-		if base != "" && base != "." {
-			scriptName = base
-		}
-	}
-	scriptPath := filepath.Join(rec.workDir, scriptName)
-	content := params.FileBytes
-	if len(content) == 0 {
-		content = []byte(params.Code)
-	}
-	if err := os.WriteFile(scriptPath, content, 0o600); err != nil {
-		return Job{}, err
-	}
-
-	args := []string{"run"}
-	if params.Session != "" {
-		args = append(args, "-s", params.Session)
-	}
-	if params.GPU != "" {
-		args = append(args, "--gpu", strings.ToUpper(params.GPU))
-	}
-	if params.TPU != "" {
-		args = append(args, "--tpu", strings.ToUpper(params.TPU))
-	}
-	if params.HighMem {
-		args = append(args, "--high-mem")
-	}
-	// Always pass --keep: never auto-release user devices even for ephemeral tasks.
-	args = append(args, "--keep")
-	if params.TimeoutSec >= 0 {
-		args = append(args, "--timeout", strconv.FormatFloat(params.TimeoutSec, 'f', -1, 64))
-	}
-	if len(params.Env) > 0 {
-		keys := make([]string, 0, len(params.Env))
-		for k := range params.Env {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		for _, k := range keys {
-			args = append(args, "--env", fmt.Sprintf("%s=%s", k, params.Env[k]))
-		}
-	}
-	args = append(args, scriptPath)
-	args = append(args, params.ScriptArgs...)
-
-	m.launch(rec, colab.RunOptions{}, args, nil)
-	return rec.snapshot(), nil
-}
-
 // StartNewSession starts an async `colab new` provisioning job with optional automatic retry.
 func (m *Manager) StartNewSession(req colab.CreateSessionRequest) (Job, error) {
 	if req.Name != "" && !colab.IsValidSessionName(req.Name) {
@@ -599,6 +522,7 @@ func (m *Manager) StartNewSession(req colab.CreateSessionRequest) (Job, error) {
 	if req.GPU != "" && req.TPU != "" {
 		return Job{}, errors.New("GPU 与 TPU 加速器不能同时选择")
 	}
+	accID, accName := m.resolveAccount(req.AccountID)
 
 	retryInterval := req.RetryInterval
 	if req.AutoRetry {
@@ -631,7 +555,11 @@ func (m *Manager) StartNewSession(req colab.CreateSessionRequest) (Job, error) {
 	}
 	title := fmt.Sprintf("创建设备 %s (%s)", nameLabel, hw)
 
-	rec, err := m.createRecord(JobNew, req.Name, title)
+	sessionKey := ""
+	if req.Name != "" {
+		sessionKey = colab.FormatSessionRef(accID, req.Name)
+	}
+	rec, err := m.createRecord(JobNew, accID, accName, sessionKey, title)
 	if err != nil {
 		return Job{}, err
 	}
@@ -656,7 +584,7 @@ func (m *Manager) StartNewSession(req colab.CreateSessionRequest) (Job, error) {
 		args = append(args, "--high-mem")
 	}
 
-	m.launchWithRetry(rec, colab.RunOptions{}, args, req.AutoRetry, retryInterval, maxRetries)
+	m.launchWithRetry(rec, colab.RunOptions{AccountID: accID}, args, req.AutoRetry, retryInterval, maxRetries)
 	return rec.snapshot(), nil
 }
 
@@ -669,7 +597,8 @@ type InstallParams struct {
 
 // StartInstall starts an async `colab install` job.
 func (m *Manager) StartInstall(params InstallParams) (Job, error) {
-	if !colab.IsValidSessionName(params.Session) {
+	ref, err := colab.ParseSessionRef(params.Session, config.DefaultSystemAccountID)
+	if err != nil {
 		return Job{}, errors.New("无效的会话名称")
 	}
 	var cleanPkgs []string
@@ -687,17 +616,18 @@ func (m *Manager) StartInstall(params InstallParams) (Job, error) {
 		return Job{}, errors.New("请至少指定一个 Python 包或提供 requirements.txt 内容")
 	}
 
-	title := fmt.Sprintf("安装依赖 (%s)", params.Session)
+	accID, accName := m.resolveAccount(ref.AccountID)
+	title := fmt.Sprintf("安装依赖 (%s)", ref.SessionName)
 	if len(cleanPkgs) > 0 {
-		title = fmt.Sprintf("安装 %s (%s)", strings.Join(cleanPkgs, ", "), params.Session)
+		title = fmt.Sprintf("安装 %s (%s)", strings.Join(cleanPkgs, ", "), ref.SessionName)
 	}
 
-	rec, err := m.createRecord(JobInstall, params.Session, title)
+	rec, err := m.createRecord(JobInstall, accID, accName, ref.StorageKey(), title)
 	if err != nil {
 		return Job{}, err
 	}
 
-	args := []string{"install", "-s", params.Session}
+	args := []string{"install", "-s", ref.SessionName}
 	if reqTxt != "" {
 		reqPath := filepath.Join(rec.workDir, "requirements.txt")
 		if err := os.WriteFile(reqPath, []byte(reqTxt+"\n"), 0o600); err != nil {
@@ -707,11 +637,11 @@ func (m *Manager) StartInstall(params InstallParams) (Job, error) {
 	}
 	args = append(args, cleanPkgs...)
 
-	m.launch(rec, colab.RunOptions{}, args, nil)
+	m.launch(rec, colab.RunOptions{AccountID: accID}, args, nil)
 	return rec.snapshot(), nil
 }
 
-func (m *Manager) createRecord(jtype JobType, session, title string) (*jobRecord, error) {
+func (m *Manager) createRecord(jtype JobType, accountID, accountName, session, title string) (*jobRecord, error) {
 	id := randomID()
 	workDir := filepath.Join(m.baseDir, id)
 	if err := os.MkdirAll(workDir, 0o700); err != nil {
@@ -719,13 +649,15 @@ func (m *Manager) createRecord(jtype JobType, session, title string) (*jobRecord
 	}
 	rec := &jobRecord{
 		meta: Job{
-			ID:        id,
-			Type:      jtype,
-			Session:   session,
-			Title:     title,
-			Status:    StatusPending,
-			CreatedAt: time.Now(),
-			Artifacts: []Artifact{},
+			ID:          id,
+			Type:        jtype,
+			AccountID:   accountID,
+			AccountName: accountName,
+			Session:     session,
+			Title:       title,
+			Status:      StatusPending,
+			CreatedAt:   time.Now(),
+			Artifacts:   []Artifact{},
 		},
 		logs:       make([]LogLine, 0, 64),
 		workDir:    workDir,

@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Download, FolderOpen, TerminalSquare } from 'lucide-react';
 import type { SessionInfo } from '../types';
+import { AccountBadge, formatSessionOptionLabel, getSessionKey } from '../components/AccountBadge';
 import { FileManagerPanel } from '../components/FileManagerPanel';
 import { VideoDownloadPanel } from '../components/VideoDownloadPanel';
 import { pushRoute } from '../utils/router';
@@ -24,21 +25,22 @@ export const Files: React.FC<FilesProps> = ({
   const [session, setSession] = useState(initialSession || '');
   const [subTab, setSubTab] = useState<'files' | 'downloads'>('files');
   const [activeDownloads, setActiveDownloads] = useState(0);
-  const sessionExists = Boolean(session && activeSessions.some((s) => s.name === session));
+  const selectedSession = activeSessions.find((s) => getSessionKey(s) === session) || null;
+  const sessionExists = Boolean(selectedSession);
   const lastAppliedInitialRef = useRef<string | undefined>(undefined);
 
   useEffect(() => {
     if (visible && initialSession && initialSession !== lastAppliedInitialRef.current) {
-      if (activeSessions.some((s) => s.name === initialSession)) {
+      if (activeSessions.some((s) => getSessionKey(s) === initialSession)) {
         lastAppliedInitialRef.current = initialSession;
         setSession(initialSession);
         return;
       }
     }
-    if (!session && activeSessions.length > 0) {
-      setSession(activeSessions[0].name);
+    if ((!session || !sessionExists) && activeSessions.length > 0) {
+      setSession(getSessionKey(activeSessions[0]));
     }
-  }, [visible, initialSession, activeSessions, session]);
+  }, [visible, initialSession, activeSessions, session, sessionExists]);
 
   return (
     <div className="space-y-5 max-w-7xl mx-auto">
@@ -98,14 +100,26 @@ export const Files: React.FC<FilesProps> = ({
                     {session} (已离线 / 被回收)
                   </option>
                 )}
-                {activeSessions.map((s) => (
-                  <option key={s.name} value={s.name}>
-                    {s.name} ({s.hardware})
-                  </option>
-                ))}
+                {activeSessions.map((s) => {
+                  const key = getSessionKey(s);
+                  return (
+                    <option key={key} value={key}>
+                      {formatSessionOptionLabel(s)}
+                    </option>
+                  );
+                })}
               </>
             )}
           </select>
+
+          {selectedSession?.account_name && (
+            <AccountBadge
+              name={selectedSession.account_name}
+              color={selectedSession.account_color}
+              email={selectedSession.account_email}
+              compact
+            />
+          )}
 
           {onOpenTerminalSplit && (
             <button

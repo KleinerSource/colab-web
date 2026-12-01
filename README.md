@@ -1,6 +1,6 @@
 # Colab Web — Google Colab CLI 全功能 Web 管理控制台
 
-> 当前版本：**v0.4.0** | 更新记录详见 [CHANGELOG.md](./CHANGELOG.md)
+> 当前版本：**v0.5.0** | 更新记录详见 [CHANGELOG.md](./CHANGELOG.md)
 
 基于 **Go 1.27** 与 **React 19 + TypeScript + Tailwind CSS + xterm.js** 构建的单二进制 Google Colab CLI (`google-colab-cli 0.8.0+`) Web 管理平台，方便在浏览器中一站式管理 Colab 设备、算力配额、代码执行、远程文件、独立批量视频下载、交互式 SSH 终端与 Jasna LTX 视频修复工作流。
 
@@ -12,7 +12,6 @@
 - **Jasna LTX 视频修复控制台**：支持一键部署环境、行内 `--online` 一次性在线激活（本地不保存激活码，复用远端凭证）、最多 3 并发 `tmux` 断线保活任务、仅基于设备已有视频路径（单视频 / 多视频队列 / 目录批处理，与文件上传及 URL 下载解耦）、多子阶段平滑进度解析、参数自动保存复用以及 Google Drive（rclone / 挂载盘）自动 `.bin` 重命名上传。
 - **单隧道 SSH 多路复用连接池 (`internal/sshpool`)**：Web 终端、大文件流式传输、硬件遥测与 Jasna 监控共用单条 SSH 隧道，支持一键释放供 VS Code Remote-SSH 使用。
 - **代码 & Notebook 执行工作台 (`colab exec`)**：在线编写 Python/IPython 代码或上传 `.py`/`.ipynb` 文件执行，支持环境变量 (`--env`)、超时设置、实时 SSE 流式日志、Matplotlib 绘图自动捕获预览以及 `*_output.ipynb` 下载。
-- **一次性任务编排 (`colab run`)**：按需租用指定硬件跑脚本并在退出后自动销毁释放，支持 `sys.argv` 参数传递、保活开关与中途取消。
 - **远程文件管理器与在线编辑器**：目录浏览（默认 `/content`）、拖拽批量流式上传、大文件流式下载、新建目录/文件、删除以及在线文本代码编辑回传。
 - **浏览器内置 Web SSH 终端 (`xterm.js`)**：基于 `colab ssh --proxy-mode` + Go 原生 `golang.org/x/crypto/ssh` 实现跨平台（无需 Windows ConPTY）Web 终端，内置快捷指令与 `~/.ssh/config` / VS Code Remote-SSH 配置导出。
 - **Python 包管理与自动化**：支持常用 AI/ML 包一键安装与 `requirements.txt` 安装，列出已安装包，并提供 Google Drive 挂载检测与引导。
@@ -53,7 +52,7 @@ go test -v ./...
 
 ## 配套 iOS 客户端 (iOS 16.0+)
 
-仓库 `ios/` 目录提供了原生 SwiftUI + `SwiftTerm` 编写的配套 iOS 管理端 **Colab Manager**，最低兼容 **iOS 16.0**，完整对接总览配额、设备管理与遥测、Jasna LTX 工作流、原生 SSH 终端（含 iOS 键盘扩展栏）、远程文件管理、代码工作台、一次性任务、包管理、历史导出及系统设置。
+仓库 `ios/` 目录提供了原生 SwiftUI + `SwiftTerm` 编写的配套 iOS 管理端 **Colab Manager**，最低兼容 **iOS 16.0**，完整对接多账号管理、总览配额、设备管理与遥测、Jasna LTX 工作流、原生 SSH 终端（含 iOS 键盘扩展栏）、远程文件管理、代码工作台、包管理、历史导出及系统设置。
 
 ### 1. 服务端开启局域网 / 远程访问
 

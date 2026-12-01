@@ -28,11 +28,11 @@ type TelegramConfig struct {
 	NotifyDeviceReady   bool   `json:"notify_device_ready"`
 	NotifyDeviceFail    bool   `json:"notify_device_fail"`
 	NotifyRetryProgress bool   `json:"notify_retry_progress"`
-	NotifyRunDone       bool   `json:"notify_run_done"`
 	NotifyExecDone      bool   `json:"notify_exec_done"`
 	NotifyInstallDone   bool   `json:"notify_install_done"`
 	NotifyDeviceStop    bool   `json:"notify_device_stop"`
 	NotifyLowBalance    bool   `json:"notify_low_balance"`
+	NotifyRuntimeAlert  bool   `json:"notify_runtime_alert"`
 	NotifyJasnaDone     bool   `json:"notify_jasna_done"`
 	NotifyJasnaFailed   bool   `json:"notify_jasna_failed"`
 	NotifyJasnaUploaded bool   `json:"notify_jasna_uploaded"`
@@ -100,34 +100,40 @@ type JasnaConfig struct {
 
 // AppConfig stores user-configurable runtime settings for colab-web.
 type AppConfig struct {
-	ColabBin          string         `json:"colab_bin"`
-	AuthMode          string         `json:"auth_mode"`
-	OAuthConfigPath   string         `json:"oauth_config_path"`
-	SessionConfigPath string         `json:"session_config_path"`
-	SSHIdentityPath   string         `json:"ssh_identity_path"`
-	HTTPProxy         string         `json:"http_proxy"`
-	HTTPSProxy        string         `json:"https_proxy"`
-	NoProxy           string         `json:"no_proxy"`
-	AlertLowBalance   float64        `json:"alert_low_balance"`
-	AutoRefreshSec    int            `json:"auto_refresh_sec"`
-	Language          string         `json:"language"`
-	Telegram          TelegramConfig `json:"telegram"`
-	Jasna             JasnaConfig    `json:"jasna"`
+	ColabBin          string           `json:"colab_bin"`
+	AuthMode          string           `json:"auth_mode"`
+	OAuthConfigPath   string           `json:"oauth_config_path"`
+	SessionConfigPath string           `json:"session_config_path"`
+	SSHIdentityPath   string           `json:"ssh_identity_path"`
+	HTTPProxy         string           `json:"http_proxy"`
+	HTTPSProxy        string           `json:"https_proxy"`
+	NoProxy           string           `json:"no_proxy"`
+	AlertLowBalance           float64          `json:"alert_low_balance"`
+	RuntimeAlertIntervalHours int              `json:"runtime_alert_interval_hours"`
+	AutoRefreshSec            int              `json:"auto_refresh_sec"`
+	Language          string           `json:"language"`
+	DefaultAccountID  string           `json:"default_account_id,omitempty"`
+	Accounts          []AccountProfile `json:"accounts,omitempty"`
+	Telegram          TelegramConfig   `json:"telegram"`
+	Jasna             JasnaConfig      `json:"jasna"`
 }
 
 // DefaultConfig returns sensible defaults aligned with google-colab-cli 0.8.0.
 func DefaultConfig() AppConfig {
 	return AppConfig{
-		AuthMode:        "oauth2",
-		AlertLowBalance: 50.0,
-		AutoRefreshSec:  30,
-		Language:        "zh-CN",
+		AuthMode:                  "oauth2",
+		AlertLowBalance:           50.0,
+		RuntimeAlertIntervalHours: 6,
+		AutoRefreshSec:            30,
+		Language:                  "zh-CN",
+		DefaultAccountID:          DefaultSystemAccountID,
+		Accounts:                  []AccountProfile{defaultSystemAccount()},
 		Telegram: TelegramConfig{
 			NotifyDeviceReady:   true,
 			NotifyDeviceFail:    true,
-			NotifyRunDone:       true,
 			NotifyDeviceStop:    true,
 			NotifyLowBalance:    true,
+			NotifyRuntimeAlert:  true,
 			NotifyJasnaDone:     true,
 			NotifyJasnaFailed:   true,
 			NotifyJasnaUploaded: true,
@@ -302,6 +308,11 @@ func normalizeConfig(cfg *AppConfig) {
 	}
 	if cfg.AlertLowBalance < 0 {
 		cfg.AlertLowBalance = 0
+	}
+	if cfg.RuntimeAlertIntervalHours < 0 {
+		cfg.RuntimeAlertIntervalHours = 0
+	} else if cfg.RuntimeAlertIntervalHours > 24 {
+		cfg.RuntimeAlertIntervalHours = 24
 	}
 	if cfg.AutoRefreshSec < 0 {
 		cfg.AutoRefreshSec = 0
@@ -514,6 +525,8 @@ func normalizeConfig(cfg *AppConfig) {
 		}
 		j.TaskPresets = cleaned
 	}
+
+	normalizeAccountsConfig(cfg)
 }
 
 // MaskSecret returns a redacted representation of a sensitive token for UI display.
@@ -533,13 +546,37 @@ func Sanitized(cfg AppConfig) AppConfig {
 	cfg.Telegram.BotToken = ""
 	cfg.Jasna.LicenseCode = ""
 	cfg.Jasna.RcloneConfig = ""
+	if cfg.Jasna.TaskPresets != nil {
+		presets := make([]JasnaTaskPreset, len(cfg.Jasna.TaskPresets))
+		copy(presets, cfg.Jasna.TaskPresets)
+		cfg.Jasna.TaskPresets = presets
+	}
+	if cfg.Accounts != nil {
+		accs := cloneAccounts(cfg.Accounts)
+		for i := range accs {
+			if accs[i].JasnaOverride != nil {
+				accs[i].JasnaOverride.RcloneConfig = ""
+			}
+		}
+		cfg.Accounts = accs
+	}
+	return cfg
+}
+
+func cloneAppConfig(cfg AppConfig) AppConfig {
+	if cfg.Jasna.TaskPresets != nil {
+		presets := make([]JasnaTaskPreset, len(cfg.Jasna.TaskPresets))
+		copy(presets, cfg.Jasna.TaskPresets)
+		cfg.Jasna.TaskPresets = presets
+	}
+	cfg.Accounts = cloneAccounts(cfg.Accounts)
 	return cfg
 }
 
 // Get returns the effective configuration (persisted config merged with CLI overrides).
 func (s *Store) Get() AppConfig {
 	s.mu.RLock()
-	cfg := s.cfg
+	cfg := cloneAppConfig(s.cfg)
 	ov := s.override
 	s.mu.RUnlock()
 
@@ -560,7 +597,7 @@ func (s *Store) Get() AppConfig {
 func (s *Store) GetPersisted() AppConfig {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.cfg
+	return cloneAppConfig(s.cfg)
 }
 
 func writeConfigFile(path string, cfg AppConfig) error {
@@ -578,10 +615,9 @@ func writeConfigFile(path string, cfg AppConfig) error {
 // Update validates, updates, and persists the configuration with 0600 permissions.
 func (s *Store) Update(fn func(*AppConfig)) (AppConfig, error) {
 	s.mu.Lock()
-	prevHTTP := s.cfg.HTTPProxy
-	prevHTTPS := s.cfg.HTTPSProxy
+	prevProxies := s.collectActiveProxyURLsLocked(s.cfg)
 
-	next := s.cfg
+	next := cloneAppConfig(s.cfg)
 	fn(&next)
 	normalizeConfig(&next)
 
@@ -590,17 +626,30 @@ func (s *Store) Update(fn func(*AppConfig)) (AppConfig, error) {
 		return AppConfig{}, err
 	}
 	s.cfg = next
+	nextProxies := s.collectActiveProxyURLsLocked(next)
 	res := s.GetLocked()
 	s.mu.Unlock()
 
-	if prevHTTP != next.HTTPProxy || prevHTTPS != next.HTTPSProxy {
-		s.pruneUnusedSOCKSBridges(next.HTTPProxy, next.HTTPSProxy)
+	if !stringSlicesEqual(prevProxies, nextProxies) {
+		s.pruneUnusedSOCKSBridges(nextProxies...)
 	}
 	return res, nil
 }
 
+func stringSlicesEqual(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *Store) GetLocked() AppConfig {
-	cfg := s.cfg
+	cfg := cloneAppConfig(s.cfg)
 	if s.override.ColabBin != "" {
 		cfg.ColabBin = s.override.ColabBin
 	}
@@ -760,89 +809,7 @@ func lookupEnvCaseInsensitive(env []string, keys ...string) string {
 	return ""
 }
 
-// BuildSubprocessEnv constructs a clean UTF-8 environment with optional proxy overrides.
+// BuildSubprocessEnv constructs a clean UTF-8 environment with optional proxy overrides for the default account.
 func (s *Store) BuildSubprocessEnv() []string {
-	cfg := s.Get()
-	env := os.Environ()
-	overrides := map[string]string{
-		"PYTHONUTF8":       "1",
-		"PYTHONIOENCODING": "utf-8",
-		"PYTHONUNBUFFERED": "1",
-		"NO_COLOR":         "1",
-		"TERM":             "dumb",
-	}
-
-	inhHTTP := lookupEnvCaseInsensitive(env, "http_proxy", "HTTP_PROXY")
-	inhHTTPS := lookupEnvCaseInsensitive(env, "https_proxy", "HTTPS_PROXY")
-	inhAll := lookupEnvCaseInsensitive(env, "all_proxy", "ALL_PROXY")
-
-	httpProxy := cfg.HTTPProxy
-	if httpProxy == "" {
-		if isSOCKS5ProxyURL(inhHTTP) {
-			httpProxy = inhHTTP
-		} else if inhHTTP == "" && isSOCKS5ProxyURL(inhAll) {
-			httpProxy = inhAll
-		}
-	}
-
-	httpsProxy := cfg.HTTPSProxy
-	if httpsProxy == "" {
-		if isSOCKS5ProxyURL(inhHTTPS) {
-			httpsProxy = inhHTTPS
-		} else if inhHTTPS == "" && isSOCKS5ProxyURL(inhAll) {
-			httpsProxy = inhAll
-		}
-	}
-
-	bridgedSOCKS := false
-	explicitProxy := cfg.HTTPProxy != "" || cfg.HTTPSProxy != ""
-
-	if httpProxy != "" {
-		if isSOCKS5ProxyURL(httpProxy) {
-			if localURL, err := s.ensureSOCKSBridge(httpProxy); err == nil {
-				httpProxy = localURL
-				bridgedSOCKS = true
-			}
-		}
-		overrides["HTTP_PROXY"] = httpProxy
-		overrides["http_proxy"] = httpProxy
-	}
-	if httpsProxy != "" {
-		if isSOCKS5ProxyURL(httpsProxy) {
-			if localURL, err := s.ensureSOCKSBridge(httpsProxy); err == nil {
-				httpsProxy = localURL
-				bridgedSOCKS = true
-			}
-		}
-		overrides["HTTPS_PROXY"] = httpsProxy
-		overrides["https_proxy"] = httpsProxy
-	}
-	if cfg.NoProxy != "" {
-		overrides["NO_PROXY"] = cfg.NoProxy
-		overrides["no_proxy"] = cfg.NoProxy
-	}
-
-	stripUpper := make(map[string]struct{}, len(overrides)+1)
-	for k := range overrides {
-		stripUpper[strings.ToUpper(k)] = struct{}{}
-	}
-	if bridgedSOCKS || explicitProxy {
-		stripUpper["ALL_PROXY"] = struct{}{}
-	}
-
-	out := make([]string, 0, len(env)+len(overrides))
-	for _, entry := range env {
-		k, _, ok := strings.Cut(entry, "=")
-		if !ok {
-			continue
-		}
-		if _, stripped := stripUpper[strings.ToUpper(k)]; stripped {
-			continue
-		}
-		out = append(out, entry)
-	}
-	for k, v := range overrides {
-		out = append(out, k+"="+v)
-	}
-	return out
+	return s.BuildSubprocessEnvForAccount("")
 }

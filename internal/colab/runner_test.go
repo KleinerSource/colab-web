@@ -41,14 +41,12 @@ func TestExecRunnerValidateSafeArgs(t *testing.T) {
 		t.Fatalf("expected ssh --rm to be rejected, got err=%v", err)
 	}
 
-	// 4. colab run without --keep must be rejected
-	if _, err := runner.Run(context.Background(), RunOptions{}, "run", "script.py"); err == nil || !strings.Contains(err.Error(), "--keep") {
+	// 4. colab run must be unconditionally rejected
+	if _, err := runner.Run(context.Background(), RunOptions{}, "run", "script.py"); err == nil || !strings.Contains(err.Error(), "已禁止调用 colab run") {
 		t.Fatalf("expected colab run without --keep to be rejected, got err=%v", err)
 	}
-
-	// 5. colab run with --keep passes validation (only fails later on nonexistent binary)
-	if err := runner.validateSafeArgs([]string{"run", "--keep", "script.py"}); err != nil {
-		t.Fatalf("expected colab run --keep to pass validateSafeArgs, got %v", err)
+	if err := runner.validateSafeArgs([]string{"run", "--keep", "script.py"}); err == nil || !strings.Contains(err.Error(), "已禁止调用 colab run") {
+		t.Fatalf("expected colab run --keep to also be rejected, got %v", err)
 	}
 
 	// 6. ssh -s dev1 when dev1 exists in sessions.json passes validation

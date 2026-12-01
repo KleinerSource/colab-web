@@ -617,4 +617,115 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertEqual(batch.items.count, 2)
         XCTAssertEqual(JasnaHelpers.downloadItemStageLabel(batch.items[1].stage), "失败")
     }
+
+    func testDecodeMultiAccountListSessionRefAndAggregatedUsage() throws {
+        let accountsJSON = """
+        {
+          "default_account_id": "acc_alpha",
+          "accounts": [
+            {
+              "id": "default",
+              "name": "默认账号",
+              "color": "amber",
+              "enabled": true,
+              "auth_type": "system_default",
+              "email": "main@gmail.com",
+              "is_default": false,
+              "effective_auth_mode": "oauth2",
+              "session_file_path": "/root/.config/colab-cli/sessions.json",
+              "credentials_set": true,
+              "rclone_config_set": false,
+              "effective_alert_low_balance": 10.0,
+              "healthy": true,
+              "balance": 82.5,
+              "usage_rate_hourly": 1.74,
+              "active_assignments": 1,
+              "low_balance_alert": false,
+              "session_count": 1
+            },
+            {
+              "id": "acc_alpha",
+              "name": "Studio B",
+              "color": "emerald",
+              "enabled": true,
+              "auth_type": "oauth_managed",
+              "email": "b@gmail.com",
+              "https_proxy": "http://127.0.0.1:7890",
+              "is_default": true,
+              "effective_auth_mode": "adc",
+              "session_file_path": "/data/accounts/acc_alpha/sessions.json",
+              "credentials_set": true,
+              "rclone_config_set": true,
+              "effective_alert_low_balance": 15.0,
+              "jasna_override": {
+                "upload_mode": "rclone",
+                "drive_dest": "gdrive:team"
+              },
+              "active_assignments": 0,
+              "low_balance_alert": false,
+              "session_count": 2
+            }
+          ]
+        }
+        """.data(using: .utf8)!
+
+        let acctList = try JSONDecoder().decode(AccountsListResponse.self, from: accountsJSON)
+        XCTAssertEqual(acctList.defaultAccountId, "acc_alpha")
+        XCTAssertEqual(acctList.accounts.count, 2)
+        XCTAssertTrue(acctList.accounts[1].isDefault)
+        XCTAssertTrue(acctList.accounts[1].rcloneConfigSet)
+        XCTAssertEqual(acctList.accounts[1].jasnaOverride?.driveDest, "gdrive:team")
+
+        let sessionsJSON = """
+        {
+          "sessions": [
+            {
+              "name": "gpu-1",
+              "key": "acc_alpha::gpu-1",
+              "account_id": "acc_alpha",
+              "account_name": "Studio B",
+              "account_color": "emerald",
+              "hardware": "GPU",
+              "status": "ready"
+            },
+            {
+              "name": "gpu-1",
+              "account_id": "default",
+              "account_name": "默认账号",
+              "hardware": "CPU",
+              "status": "ready"
+            }
+          ]
+        }
+        """.data(using: .utf8)!
+        let sessRes = try JSONDecoder().decode(SessionsListResponse.self, from: sessionsJSON)
+        XCTAssertEqual(sessRes.sessions.count, 2)
+        XCTAssertEqual(sessRes.sessions[0].apiKey, "acc_alpha::gpu-1")
+        XCTAssertEqual(sessRes.sessions[0].id, "acc_alpha::gpu-1")
+        XCTAssertEqual(sessRes.sessions[1].apiKey, "gpu-1")
+        XCTAssertNotEqual(sessRes.sessions[0].id, sessRes.sessions[1].id)
+
+        let aggUsageJSON = """
+        {
+          "balance": 120.5,
+          "usage_rate_hourly": 1.74,
+          "active_assignments": 1,
+          "low_balance_alert": false,
+          "accounts": [
+            {
+              "account_id": "default",
+              "account_name": "默认账号",
+              "account_color": "amber",
+              "balance": 82.5,
+              "usage_rate_hourly": 1.74,
+              "active_assignments": 1,
+              "low_balance_alert": false
+            }
+          ]
+        }
+        """.data(using: .utf8)!
+        let usage = try JSONDecoder().decode(UsageInfo.self, from: aggUsageJSON)
+        XCTAssertEqual(usage.accounts?.count, 1)
+        XCTAssertEqual(usage.accounts?.first?.balance ?? 0, 82.5, accuracy: 0.001)
+    }
 }

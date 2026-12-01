@@ -23,6 +23,9 @@ import (
 type noopRunner struct{}
 
 func (n *noopRunner) BuildCommandArgs(args ...string) []string { return args }
+func (n *noopRunner) BuildCommandArgsForAccount(_ string, args ...string) []string {
+	return args
+}
 func (n *noopRunner) Run(ctx context.Context, opts colab.RunOptions, args ...string) (colab.RunResult, error) {
 	return colab.RunResult{}, nil
 }

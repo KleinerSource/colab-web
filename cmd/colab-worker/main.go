@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -251,6 +252,177 @@ func ensureTmux() error {
 	return nil
 }
 
+func hasChildProcess(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return false
+	}
+	for _, ent := range entries {
+		name := ent.Name()
+		if !ent.IsDir() || len(name) == 0 || name[0] < '0' || name[0] > '9' {
+			continue
+		}
+		raw, err := os.ReadFile("/proc/" + name + "/stat")
+		if err != nil {
+			continue
+		}
+		st := string(raw)
+		rp := strings.LastIndex(st, ")")
+		if rp < 0 || rp+2 >= len(st) {
+			continue
+		}
+		fields := strings.Fields(st[rp+2:])
+		if len(fields) >= 2 {
+			if ppid, err := strconv.Atoi(fields[1]); err == nil && ppid == pid {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func parsePaneBusyLine(line string, hasChildren func(int) bool) bool {
+	parts := strings.Split(strings.TrimSpace(line), "|")
+	if len(parts) < 3 {
+		return true
+	}
+	if parts[0] == "1" {
+		return false
+	}
+	cmd := strings.TrimPrefix(strings.TrimSpace(parts[1]), "-")
+	switch cmd {
+	case "", "bash", "sh", "dash", "zsh", "fish", "ash":
+		if pid, err := strconv.Atoi(strings.TrimSpace(parts[2])); err == nil && hasChildren != nil {
+			return hasChildren(pid)
+		}
+		return false
+	default:
+		return true
+	}
+}
+
+func isTaskCmdline(cmdline string) bool {
+	fields := strings.Fields(cmdline)
+	if len(fields) == 0 {
+		return false
+	}
+	base := filepath.Base(fields[0])
+	if base == "tmux" || strings.HasPrefix(base, "tmux:") {
+		return false
+	}
+	sub := ""
+	if len(fields) > 1 {
+		sub = fields[1]
+	}
+	switch {
+	case base == "colab-worker":
+		return sub == "task-run" || sub == "deploy-run" || sub == "download-run" || sub == "retry-upload-run"
+	case base == "jasna":
+		return sub == "run" || sub == "trial" || sub == ""
+	case base == "sh" || base == "bash" || base == "dash" || base == "zsh" || strings.HasPrefix(base, "python"):
+		for _, pat := range []string{"jasna.sh", "run_task.sh", "run_batch_queue.py", "run_download.py", "run_deploy.sh"} {
+			if strings.Contains(cmdline, pat) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func paneTreeHasTaskProcess(rootPID int) bool {
+	if rootPID <= 0 {
+		return false
+	}
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return false
+	}
+	children := make(map[int][]int)
+	cmdlines := make(map[int]string)
+	for _, ent := range entries {
+		name := ent.Name()
+		if !ent.IsDir() || len(name) == 0 || name[0] < '0' || name[0] > '9' {
+			continue
+		}
+		pid, convErr := strconv.Atoi(name)
+		if convErr != nil || pid <= 0 {
+			continue
+		}
+		if raw, sErr := os.ReadFile("/proc/" + name + "/stat"); sErr == nil {
+			st := string(raw)
+			if rp := strings.LastIndex(st, ")"); rp >= 0 && rp+2 < len(st) {
+				fields := strings.Fields(st[rp+2:])
+				if len(fields) >= 2 {
+					if ppid, pErr := strconv.Atoi(fields[1]); pErr == nil && ppid > 0 {
+						children[ppid] = append(children[ppid], pid)
+					}
+				}
+			}
+		}
+		if rawCmd, cErr := os.ReadFile("/proc/" + name + "/cmdline"); cErr == nil && len(rawCmd) > 0 {
+			cmdlines[pid] = strings.ReplaceAll(strings.TrimRight(string(rawCmd), "\x00"), "\x00", " ")
+		}
+	}
+	visited := map[int]bool{rootPID: true}
+	queue := []int{rootPID}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		if isTaskCmdline(cmdlines[cur]) {
+			return true
+		}
+		for _, ch := range children[cur] {
+			if !visited[ch] {
+				visited[ch] = true
+				queue = append(queue, ch)
+			}
+		}
+	}
+	return false
+}
+
+func isTmuxSessionRunningTask(sessionName string) bool {
+	if !tmuxAlive(sessionName) {
+		return false
+	}
+	out, err := exec.Command("tmux", "list-panes", "-t", "="+sessionName, "-F", "#{pane_dead}|#{pane_current_command}|#{pane_pid}").Output()
+	if err != nil {
+		return false
+	}
+	for _, ln := range strings.Split(strings.ReplaceAll(string(out), "\r\n", "\n"), "\n") {
+		parts := strings.Split(strings.TrimSpace(ln), "|")
+		if len(parts) < 3 || parts[0] == "1" {
+			continue
+		}
+		if pid, pErr := strconv.Atoi(strings.TrimSpace(parts[2])); pErr == nil && paneTreeHasTaskProcess(pid) {
+			return true
+		}
+	}
+	return false
+}
+
+func isTmuxSessionBusy(sessionName string) bool {
+	if !tmuxAlive(sessionName) {
+		return false
+	}
+	out, err := exec.Command("tmux", "list-panes", "-t", "="+sessionName, "-F", "#{pane_dead}|#{pane_current_command}|#{pane_pid}").Output()
+	if err != nil {
+		return true
+	}
+	for _, ln := range strings.Split(strings.ReplaceAll(string(out), "\r\n", "\n"), "\n") {
+		if strings.TrimSpace(ln) == "" {
+			continue
+		}
+		if parsePaneBusyLine(ln, hasChildProcess) {
+			return true
+		}
+	}
+	return false
+}
+
 func listRunningJasna(excludeSession string) []string {
 	if !hasCmd("tmux") {
 		return nil
@@ -266,6 +438,9 @@ func listRunningJasna(excludeSession string) []string {
 			continue
 		}
 		if excludeSession != "" && s == excludeSession {
+			continue
+		}
+		if !isTmuxSessionBusy(s) {
 			continue
 		}
 		res = append(res, s)
@@ -284,7 +459,7 @@ func listRunningDownloadTmux() []string {
 	var res []string
 	for _, row := range strings.Split(strings.ReplaceAll(string(out), "\r\n", "\n"), "\n") {
 		s := strings.TrimSpace(row)
-		if strings.HasPrefix(s, "cw_dl_") {
+		if strings.HasPrefix(s, "cw_dl_") && isTmuxSessionBusy(s) {
 			res = append(res, s)
 		}
 	}
@@ -292,7 +467,7 @@ func listRunningDownloadTmux() []string {
 }
 
 func isDeployRunning() bool {
-	return tmuxAlive(deployTmuxName)
+	return isTmuxSessionBusy(deployTmuxName)
 }
 
 func launchTmux(tmuxName string, historyLimit int, envPairs []string, cmdArgs ...string) error {

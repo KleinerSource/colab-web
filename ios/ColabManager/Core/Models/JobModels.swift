@@ -32,6 +32,8 @@ struct Artifact: Codable, Identifiable, Hashable {
 struct Job: Codable, Identifiable, Hashable {
     let id: String
     let type: String
+    let accountId: String?
+    let accountName: String?
     let session: String?
     let title: String
     let status: String
@@ -53,6 +55,8 @@ struct Job: Codable, Identifiable, Hashable {
     enum CodingKeys: String, CodingKey {
         case id
         case type
+        case accountId = "account_id"
+        case accountName = "account_name"
         case session
         case title
         case status
@@ -76,6 +80,8 @@ struct Job: Codable, Identifiable, Hashable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
         type = try c.decodeIfPresent(String.self, forKey: .type) ?? ""
+        accountId = try c.decodeIfPresent(String.self, forKey: .accountId)
+        accountName = try c.decodeIfPresent(String.self, forKey: .accountName)
         session = try c.decodeIfPresent(String.self, forKey: .session)
         title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
         status = try c.decodeIfPresent(String.self, forKey: .status) ?? "pending"
@@ -140,29 +146,5 @@ struct ExecCodeRequest: Encodable {
         case timeoutSec = "timeout_sec"
         case env
         case capturePlot = "capture_plot"
-    }
-}
-
-struct RunEphemeralRequest: Encodable {
-    let session: String?
-    let gpu: String?
-    let tpu: String?
-    let highMem: Bool
-    let keep: Bool
-    let timeoutSec: Double
-    let env: [String: String]?
-    let code: String
-    let scriptArgs: [String]?
-
-    enum CodingKeys: String, CodingKey {
-        case session
-        case gpu
-        case tpu
-        case highMem = "high_mem"
-        case keep
-        case timeoutSec = "timeout_sec"
-        case env
-        case code
-        case scriptArgs = "script_args"
     }
 }

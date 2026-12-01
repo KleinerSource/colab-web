@@ -1,8 +1,11 @@
 import type {
+  AccountJasnaOverride,
+  AccountSummary,
   AppConfig,
   DetectedChat,
   DeviceTelemetry,
   DriveGuide,
+  DriveMountState,
   DownloadBatchStatus,
   DownloadLogsResponse,
   FileEntry,
@@ -22,7 +25,10 @@ import type {
   JobDetail,
   LogLine,
   NotificationRecord,
+  OAuthExchangeResponse,
+  OAuthStartResponse,
   PackageInfo,
+  RuntimeAlertEvent,
   SessionInfo,
   SettingsResponse,
   SSHConfigBundle,
@@ -97,15 +103,131 @@ export const api = {
     }),
 
   health: () => request<HealthInfo>('/api/health'),
-  usage: (force = false) => request<UsageInfo>(`/api/usage${force ? '?force=1' : ''}`),
-  whoami: (force = false) => request<WhoAmIInfo>(`/api/whoami${force ? '?force=1' : ''}`),
+  usage: (force = false, account?: string) => {
+    const qs = new URLSearchParams();
+    if (force) qs.set('force', '1');
+    if (account && account !== 'all') qs.set('account', account);
+    const suffix = qs.toString();
+    return request<UsageInfo>(`/api/usage${suffix ? `?${suffix}` : ''}`);
+  },
+  whoami: (force = false, account?: string) => {
+    const qs = new URLSearchParams();
+    if (force) qs.set('force', '1');
+    if (account && account !== 'all') qs.set('account', account);
+    const suffix = qs.toString();
+    return request<WhoAmIInfo>(`/api/whoami${suffix ? `?${suffix}` : ''}`);
+  },
   checkUpdate: () => request<{ cli_version: string; latest_version?: string; update_available: boolean; message?: string }>('/api/update/check', { method: 'POST' }),
   systemLogs: (lines = 200, q = '') =>
     request<{ lines: string[]; count: number }>(`/api/system/logs?lines=${lines}&q=${encodeURIComponent(q)}`),
 
-  listSessions: (force = false) =>
-    request<{ sessions: SessionInfo[] }>(`/api/sessions${force ? '?force=1' : ''}`),
+  listAccounts: () =>
+    request<{ accounts: AccountSummary[]; default_account_id: string }>('/api/accounts'),
+  createAccount: (payload: {
+    name: string;
+    color?: string;
+    auth_type?: 'adc_file';
+    credentials_json?: string;
+    credentials_path?: string;
+    email?: string;
+    http_proxy?: string;
+    https_proxy?: string;
+    no_proxy?: string;
+    alert_low_balance?: number | null;
+    jasna_override?: AccountJasnaOverride | null;
+    notes?: string;
+    set_default?: boolean;
+  }) =>
+    request<{ account: AccountSummary }>('/api/accounts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  updateAccount: (
+    id: string,
+    payload: {
+      name?: string;
+      color?: string;
+      enabled?: boolean;
+      email?: string;
+      http_proxy?: string;
+      https_proxy?: string;
+      no_proxy?: string;
+      alert_low_balance?: number | null;
+      clear_alert_low_balance?: boolean;
+      jasna_override?: AccountJasnaOverride | null;
+      clear_jasna_override?: boolean;
+      clear_rclone_config?: boolean;
+      notes?: string;
+      credentials_json?: string;
+      credentials_path?: string;
+    }
+  ) =>
+    request<{ account: AccountSummary }>(`/api/accounts/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  deleteAccount: (id: string) =>
+    request<{ deleted: string; default_account_id: string }>(`/api/accounts/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+  setDefaultAccount: (id: string) =>
+    request<{ default_account_id: string }>(`/api/accounts/${encodeURIComponent(id)}/default`, {
+      method: 'POST',
+    }),
+  refreshAccount: (id: string) =>
+    request<{ account: AccountSummary }>(`/api/accounts/${encodeURIComponent(id)}/refresh`, {
+      method: 'POST',
+    }),
+  startAccountOAuth: (payload?: { account_id?: string; http_proxy?: string; https_proxy?: string }) =>
+    request<OAuthStartResponse>('/api/accounts/oauth/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload || {}),
+    }),
+  exchangeAccountOAuth: (payload: {
+    flow_id: string;
+    code: string;
+    account_id?: string;
+    name?: string;
+    color?: string;
+    http_proxy?: string;
+    https_proxy?: string;
+    no_proxy?: string;
+    alert_low_balance?: number | null;
+    jasna_override?: AccountJasnaOverride | null;
+    notes?: string;
+    set_default?: boolean;
+  }) =>
+    request<OAuthExchangeResponse>('/api/accounts/oauth/exchange', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  testAccountProxy: (id: string, override?: { http_proxy?: string; https_proxy?: string }) =>
+    request<{ ok: boolean; status?: number; latency_ms: number; proxy?: string; error?: string }>(
+      `/api/accounts/${encodeURIComponent(id)}/test-proxy`,
+      {
+        method: 'POST',
+        ...(override
+          ? {
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(override),
+            }
+          : {}),
+      }
+    ),
+
+  listSessions: (force = false, account?: string) => {
+    const qs = new URLSearchParams();
+    if (force) qs.set('force', '1');
+    if (account && account !== 'all') qs.set('account', account);
+    const suffix = qs.toString();
+    return request<{ sessions: SessionInfo[] }>(`/api/sessions${suffix ? `?${suffix}` : ''}`);
+  },
   createSession: (payload: {
+    account_id?: string;
     name: string;
     gpu?: string;
     tpu?: string;
@@ -121,8 +243,10 @@ export const api = {
     }),
   stopSession: (name: string) =>
     request<{ stopped: string; message: string }>(`/api/sessions/${encodeURIComponent(name)}/stop`, { method: 'POST' }),
-  stopIdleSessions: () =>
-    request<{ stopped: string[]; errors: string[] }>('/api/sessions/stop-idle', { method: 'POST' }),
+  stopIdleSessions: (account?: string) => {
+    const qs = account && account !== 'all' ? `?account=${encodeURIComponent(account)}` : '';
+    return request<{ stopped: string[]; errors: string[] }>(`/api/sessions/stop-idle${qs}`, { method: 'POST' });
+  },
   restartKernel: (name: string) =>
     request<{ restarted: string; message: string }>(`/api/sessions/${encodeURIComponent(name)}/restart-kernel`, { method: 'POST' }),
   sessionURL: (name: string) =>
@@ -144,17 +268,6 @@ export const api = {
       return request<{ job: Job }>(url, { method: 'POST', body: formOrJson });
     }
     return request<{ job: Job }>(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(formOrJson),
-    });
-  },
-
-  runEphemeral: (formOrJson: FormData | { session?: string; gpu?: string; tpu?: string; high_mem: boolean; keep: boolean; timeout_sec: number; env?: Record<string, string>; code: string; script_args?: string[] }) => {
-    if (formOrJson instanceof FormData) {
-      return request<{ job: Job }>('/api/jobs/run', { method: 'POST', body: formOrJson });
-    }
-    return request<{ job: Job }>('/api/jobs/run', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(formOrJson),
@@ -313,6 +426,22 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ mount_path: mountPath }),
     }),
+  startDriveMount: (session: string, mountPath = '/content/drive') =>
+    request<{ state: DriveMountState }>(`/api/sessions/${encodeURIComponent(session)}/drivemount/start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mount_path: mountPath }),
+    }),
+  getDriveMountStatus: (session: string) =>
+    request<{ state: DriveMountState }>(`/api/sessions/${encodeURIComponent(session)}/drivemount/status`),
+  confirmDriveMount: (session: string) =>
+    request<{ state: DriveMountState }>(`/api/sessions/${encodeURIComponent(session)}/drivemount/confirm`, {
+      method: 'POST',
+    }),
+  cancelDriveMount: (session: string) =>
+    request<{ state: DriveMountState }>(`/api/sessions/${encodeURIComponent(session)}/drivemount/cancel`, {
+      method: 'POST',
+    }),
 
   listHistory: () => request<{ sessions: HistorySessionSummary[] }>('/api/history'),
   getHistory: (name: string, params?: { type?: string; q?: string; limit?: number }) => {
@@ -428,9 +557,23 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(licenseCode ? { license_code: licenseCode } : {}),
     }),
-  jasnaTestUpload: (session: string) =>
+  jasnaTestUpload: (
+    session: string,
+    payload?: {
+      upload_mode?: 'rclone' | 'drive_mount';
+      drive_dest?: string;
+      drive_mount_dir?: string;
+      rclone_config?: string;
+    }
+  ) =>
     request<{ ok: boolean; message: string }>(`/api/sessions/${encodeURIComponent(session)}/jasna/test-upload`, {
       method: 'POST',
+      ...(payload
+        ? {
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          }
+        : {}),
     }),
   jasnaSubmitTask: (
     session: string,
@@ -809,6 +952,8 @@ export function subscribeGlobalEvents(handlers: {
   onSessions?: (sessions: SessionInfo[]) => void;
   onJobs?: (jobs: Job[]) => void;
   onUsage?: (usage: UsageInfo) => void;
+  onAccounts?: (payload: { accounts: AccountSummary[]; default_account_id: string }) => void;
+  onRuntimeAlert?: (alert: RuntimeAlertEvent) => void;
   onStateChange?: (connected: boolean) => void;
 }): () => void {
   let closed = false;
@@ -851,6 +996,34 @@ export function subscribeGlobalEvents(handlers: {
       try {
         const parsed = JSON.parse((ev as MessageEvent).data) as UsageInfo;
         handlers.onUsage?.(parsed);
+      } catch {
+        // ignore
+      }
+    });
+
+    es.addEventListener('accounts', (ev) => {
+      try {
+        const parsed = JSON.parse((ev as MessageEvent).data) as {
+          accounts?: AccountSummary[];
+          default_account_id?: string;
+        };
+        if (Array.isArray(parsed.accounts)) {
+          handlers.onAccounts?.({
+            accounts: parsed.accounts,
+            default_account_id: parsed.default_account_id || '',
+          });
+        }
+      } catch {
+        // ignore
+      }
+    });
+
+    es.addEventListener('runtime_alert', (ev) => {
+      try {
+        const parsed = JSON.parse((ev as MessageEvent).data) as RuntimeAlertEvent;
+        if (parsed && parsed.session_name) {
+          handlers.onRuntimeAlert?.(parsed);
+        }
       } catch {
         // ignore
       }

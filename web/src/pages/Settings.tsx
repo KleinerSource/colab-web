@@ -40,11 +40,11 @@ type NotifyToggleItem = {
     | 'notify_device_ready'
     | 'notify_device_fail'
     | 'notify_retry_progress'
-    | 'notify_run_done'
     | 'notify_exec_done'
     | 'notify_install_done'
     | 'notify_device_stop'
     | 'notify_low_balance'
+    | 'notify_runtime_alert'
     | 'notify_jasna_done'
     | 'notify_jasna_failed'
     | 'notify_jasna_uploaded'
@@ -73,12 +73,6 @@ const NOTIFY_TYPES: NotifyToggleItem[] = [
     desc: '抢卡第 1 次失败及每重试 5 次推送状态更新（防刷屏）',
   },
   {
-    key: 'notify_run_done',
-    label: '一次性任务完成/失败',
-    desc: 'colab run 临时算力脚本执行结束并释放后推送结果',
-    core: true,
-  },
-  {
     key: 'notify_exec_done',
     label: '代码工作台执行完成',
     desc: 'colab exec 执行代码/Notebook 结束或失败时推送',
@@ -98,6 +92,12 @@ const NOTIFY_TYPES: NotifyToggleItem[] = [
     key: 'notify_low_balance',
     label: '算力低余额告警',
     desc: '计算单元低于预设预警阈值时推送（60 分钟冷却防重）',
+    core: true,
+  },
+  {
+    key: 'notify_runtime_alert',
+    label: '设备运行时长预警',
+    desc: '设备每持续运行满设定间隔（默认 6h / 12h / 18h）及最后剩余 30 分钟时推送 24h 回收倒计时预警',
     core: true,
   },
   {
@@ -371,6 +371,27 @@ export const SettingsPage: React.FC<{ onUpdated: () => void }> = ({ onUpdated })
                   onChange={(e) => setForm({ ...form, alert_low_balance: Number(e.target.value) })}
                   className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2"
                 />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-slate-500 mb-1">设备运行时长预警间隔 (小时, 0=关闭, 最大 24)</label>
+              <input
+                type="number"
+                min={0}
+                max={24}
+                step={1}
+                value={form.runtime_alert_interval_hours ?? 6}
+                onChange={(e) =>
+                  setForm({
+                    ...form,
+                    runtime_alert_interval_hours: Math.max(0, Math.min(24, Math.floor(Number(e.target.value) || 0))),
+                  })
+                }
+                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2"
+              />
+              <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                Colab 单次运行时上限约 24 小时，默认每过 6 小时及最后剩余 30 分钟各预警一次
               </div>
             </div>
 

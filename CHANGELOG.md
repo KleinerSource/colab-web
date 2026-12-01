@@ -2,6 +2,31 @@
 
 本项目所有重要版本变更均记录在此文件中。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，版本号遵循语义化版本规范。
 
+## [0.5.0] - 2026-12-01
+
+### 新增功能
+
+- **多账户管理（Go 后端 + Web 控制台 + SwiftUI iOS 全栈支持）**：
+  - **多账号凭据与状态完全隔离**：零迁移兼容原有单账户配置（保留 `default` 系统默认账号与裸会话名），支持在同一服务实例下同时托管多个 Google Colab 账号；独立账号在 `<config_dir>/accounts/<id>/` 下隔离 `GOOGLE_APPLICATION_CREDENTIALS` 与 `--config sessions.json`，通过复合会话键（`<account_id>::<session_name>`）贯穿设备列表、算力配额并发聚合、SSH 连接池、硬件遥测、Jasna LTX 调度、后台任务、WebSocket 终端与 SSH Config 生成，不同账号下同名设备互不冲突。
+  - **内置 Google OAuth2 远程授权与 JSON 导入**：基于 Go 标准库实现 PKCE (S256) 授权流程与 `tokeninfo` 校验，支持在无桌面浏览器环境通过复制链接/回填回调 URL 或授权码远程绑定与重新授权，并兼容 ADC / Service Account JSON 导入。
+  - **按账号独立覆盖与通知隔离**：每个账号支持独立的代理配置（留空回退全局，提供 `/api/accounts/{id}/test-proxy` 连通性测试）、低配额告警阈值、Jasna Drive 上传通道覆盖（`upload_mode` / `drive_dest` / `drive_mount_dir` / `rclone_config` / `upload_suffix`），以及附带来源账号标识和独立告警冷却时间的 Telegram 通知。
+  - **全端管理与过滤交互**：后端新增 `/api/accounts/*` 全套接口、`?account=` 过滤参数与全局 SSE `accounts` 实时广播；Web 控制台与 iOS 客户端全面接入账号管理页、侧边/顶部全局作用域切换器、来源颜色徽标、创建设备目标账号选择器以及按账号身份与权限诊断。
+- **Jasna LTX 任务详情页与预设目录增强**：
+  - 新增独立的 Jasna 任务详情页并清洗阶段进度文案展示，支持任务预设（`task_presets`）配置默认输入/输出目录并严格归一化字段。
+- **iOS 远程文件管理器交互重构**：
+  - 重构 iOS 文件列表与菜单交互，支持单文件或目录的移动、复制与压缩操作。
+
+### 变更与移除
+
+- **完全移除「一次性任务 (`colab run`)」功能及相关逻辑**：
+  - 移除服务端 `POST /api/jobs/run` 接口、`jobs.Manager.StartRun`/`RunParams`/`JobRun`、`TelegramConfig.notify_run_done` 配置项及对应 Telegram 通知分支，并在 `ExecRunner` 安全策略中无条件拦截直接调用 `colab run`。
+  - 移除 Web 控制台 `EphemeralJobs` 页面、导航入口、路由（`/jobs`、`/ephemeral`）及提示文案，同步清理 iOS 客户端 `EphemeralJobsView`、`RunEphemeralRequest` 与对应设置开关。
+
+### 优化与修复
+
+- **Jasna 任务详情布局优化**：调整任务详情底部操作栏布局并固定导航栏背景，提升小屏与滚动浏览体验。
+- **iOS Swift 编译器类型推断修复**：拆分 `JasnaStudioView.body` 修饰符链，解决 Swift 编译器类型推断超时问题。
+
 ## [0.4.0] - 2026-12-01
 
 ### 新增功能

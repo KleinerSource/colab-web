@@ -175,23 +175,91 @@ func cloneSessions(src []SessionInfo) []SessionInfo {
 	}
 	out := make([]SessionInfo, len(src))
 	copy(out, src)
+	for i := range out {
+		if src[i].CreatedAt != nil {
+			t := *src[i].CreatedAt
+			out[i].CreatedAt = &t
+		}
+	}
 	return out
 }
 
-// Service exposes high-level typed operations over colab CLI and local state.
+type accountCache struct {
+	sessionsCache cachedSlot[[]SessionInfo]
+	usageCache    cachedSlot[UsageInfo]
+	whoamiCache   cachedSlot[WhoAmIInfo]
+
+	errMu          sync.RWMutex
+	lastSessionErr string
+	lastUsageErr   string
+	usageUpdatedAt time.Time
+}
+
+func (a *accountCache) setSessionError(msg string) {
+	a.errMu.Lock()
+	a.lastSessionErr = msg
+	a.errMu.Unlock()
+}
+
+func (a *accountCache) setUsageResult(msg string, ok bool) {
+	a.errMu.Lock()
+	a.lastUsageErr = msg
+	if ok {
+		a.usageUpdatedAt = time.Now().UTC()
+	}
+	a.errMu.Unlock()
+}
+
+func (a *accountCache) errors() (sessErr, usageErr string, usageAt time.Time) {
+	a.errMu.RLock()
+	sessErr = a.lastSessionErr
+	usageErr = a.lastUsageErr
+	usageAt = a.usageUpdatedAt
+	a.errMu.RUnlock()
+	return sessErr, usageErr, usageAt
+}
+
+// AccountCachedSnapshot summarizes non-blocking cached state for a single account.
+type AccountCachedSnapshot struct {
+	SessionCount int
+	HasSessions  bool
+	SessionError string
+	Usage        *UsageInfo
+	UsageError   string
+	UsageAt      time.Time
+	WhoAmI       *WhoAmIInfo
+}
+
+// Service exposes high-level typed operations over colab CLI and local state across one or more accounts.
 type Service struct {
 	runner  Runner
 	store   *config.Store
 	sshExec SSHExecutor
 
-	sessionsCache cachedSlot[[]SessionInfo]
-	usageCache    cachedSlot[UsageInfo]
-	whoamiCache   cachedSlot[WhoAmIInfo]
-	versionCache  cachedSlot[VersionInfo]
+	acctMu        sync.Mutex
+	accountCaches map[string]*accountCache
 
-	hookMu            sync.RWMutex
-	onSessionsChanged func([]SessionInfo)
-	onUsageChanged    func(UsageInfo)
+	aggMu             sync.RWMutex
+	aggSessions       []SessionInfo
+	hasAggSessions    bool
+	aggUsage          UsageInfo
+	hasAggUsage       bool
+	aggInflightMu     sync.Mutex
+	aggSessionsFlight *cachedInflight[[]SessionInfo]
+	aggUsageFlight    *cachedInflight[UsageInfo]
+
+	versionCache cachedSlot[VersionInfo]
+
+	createdMu           sync.RWMutex
+	sessionCreatedCache map[string]time.Time
+
+	driveMu     sync.Mutex
+	driveMounts map[string]*activeDriveMount
+
+	hookMu                sync.RWMutex
+	onSessionsChanged     func([]SessionInfo)
+	onUsageChanged        func(UsageInfo)
+	onAccountUsageChanged func(string, UsageInfo)
 
 	stopCh   chan struct{}
 	stopOnce sync.Once
@@ -205,14 +273,131 @@ func (s *Service) SetChangeHooks(onSessions func([]SessionInfo), onUsage func(Us
 	s.hookMu.Unlock()
 }
 
-// CachedSessions returns the latest cached session list without blocking on CLI execution.
-func (s *Service) CachedSessions() ([]SessionInfo, bool) {
-	return s.sessionsCache.peek(cloneSessions)
+// SetAccountUsageHook registers an optional per-account usage callback (e.g. per-account low-balance alerts).
+func (s *Service) SetAccountUsageHook(fn func(accountID string, usage UsageInfo)) {
+	s.hookMu.Lock()
+	s.onAccountUsageChanged = fn
+	s.hookMu.Unlock()
 }
 
-// CachedUsage returns the latest cached compute-unit usage without blocking on CLI execution.
+func (s *Service) getAccountCache(accountID string) *accountCache {
+	id := strings.ToLower(strings.TrimSpace(accountID))
+	if id == "" {
+		id = config.DefaultSystemAccountID
+	}
+	s.acctMu.Lock()
+	defer s.acctMu.Unlock()
+	if s.accountCaches == nil {
+		s.accountCaches = make(map[string]*accountCache)
+	}
+	c, ok := s.accountCaches[id]
+	if !ok {
+		c = &accountCache{}
+		s.accountCaches[id] = c
+	}
+	return c
+}
+
+func (s *Service) resolveAccount(accountID string) config.AccountProfile {
+	if s.store != nil {
+		return s.store.ResolveAccount(accountID)
+	}
+	return config.AccountProfile{
+		ID:       config.DefaultSystemAccountID,
+		Name:     "默认账号",
+		Color:    "amber",
+		Enabled:  true,
+		AuthType: config.AuthTypeSystemDefault,
+	}
+}
+
+func (s *Service) enabledAccounts() []config.AccountProfile {
+	if s.store != nil {
+		list := s.store.EnabledAccounts()
+		if len(list) > 0 {
+			return list
+		}
+		return []config.AccountProfile{s.store.ResolveAccount("")}
+	}
+	return []config.AccountProfile{s.resolveAccount("")}
+}
+
+func (s *Service) resolveSessionFilePath(accountID string) string {
+	if s.store != nil {
+		return s.store.ResolveAccountSessionFilePath(accountID)
+	}
+	return ""
+}
+
+func (s *Service) resolveAuthMode(accountID string) string {
+	if s.store != nil {
+		return s.store.ResolveAccountAuthMode(accountID)
+	}
+	return "oauth2"
+}
+
+func (s *Service) resolveAlertThreshold(accountID string) float64 {
+	if s.store != nil {
+		return s.store.ResolveAccountAlertLowBalance(accountID)
+	}
+	return 50.0
+}
+
+func (s *Service) parseRef(raw string) (SessionRef, error) {
+	return ParseSessionRef(raw, config.DefaultSystemAccountID)
+}
+
+// CachedSessions returns the latest cached aggregated session list without blocking on CLI execution.
+func (s *Service) CachedSessions() ([]SessionInfo, bool) {
+	s.aggMu.RLock()
+	defer s.aggMu.RUnlock()
+	if !s.hasAggSessions {
+		return nil, false
+	}
+	return cloneSessions(s.aggSessions), true
+}
+
+// CachedUsage returns the latest cached aggregated compute-unit usage without blocking on CLI execution.
 func (s *Service) CachedUsage() (UsageInfo, bool) {
-	return s.usageCache.peek(nil)
+	s.aggMu.RLock()
+	defer s.aggMu.RUnlock()
+	if !s.hasAggUsage {
+		return UsageInfo{}, false
+	}
+	return cloneUsageInfo(s.aggUsage), true
+}
+
+// CachedAccountSnapshot returns non-blocking cached state for one account.
+func (s *Service) CachedAccountSnapshot(accountID string) AccountCachedSnapshot {
+	acc := s.resolveAccount(accountID)
+	c := s.getAccountCache(acc.ID)
+	sessErr, usageErr, usageAt := c.errors()
+	snap := AccountCachedSnapshot{
+		SessionError: sessErr,
+		UsageError:   usageErr,
+		UsageAt:      usageAt,
+	}
+	if list, ok := c.sessionsCache.peek(cloneSessions); ok {
+		snap.HasSessions = true
+		snap.SessionCount = len(list)
+	}
+	if u, ok := c.usageCache.peek(nil); ok {
+		cp := cloneUsageInfo(u)
+		snap.Usage = &cp
+	}
+	if w, ok := c.whoamiCache.peek(nil); ok {
+		snap.WhoAmI = &w
+	}
+	return snap
+}
+
+func cloneUsageInfo(u UsageInfo) UsageInfo {
+	if u.Accounts != nil {
+		items := make([]AccountUsageItem, len(u.Accounts))
+		copy(items, u.Accounts)
+		u.Accounts = items
+	}
+	return u
 }
 
 func (s *Service) notifySessionsChanged(list []SessionInfo) {
@@ -229,17 +414,83 @@ func (s *Service) notifyUsageChanged(u UsageInfo) {
 	fn := s.onUsageChanged
 	s.hookMu.RUnlock()
 	if fn != nil {
-		fn(u)
+		fn(cloneUsageInfo(u))
+	}
+}
+
+func (s *Service) notifyAccountUsageChanged(accountID string, u UsageInfo) {
+	s.hookMu.RLock()
+	fn := s.onAccountUsageChanged
+	s.hookMu.RUnlock()
+	if fn != nil {
+		fn(accountID, cloneUsageInfo(u))
 	}
 }
 
 // NewService creates a Colab Service.
 func NewService(runner Runner, store *config.Store) *Service {
 	return &Service{
-		runner: runner,
-		store:  store,
-		stopCh: make(chan struct{}),
+		runner:              runner,
+		store:               store,
+		accountCaches:       make(map[string]*accountCache),
+		sessionCreatedCache: make(map[string]time.Time),
+		stopCh:              make(chan struct{}),
 	}
+}
+
+func (s *Service) resolveSessionCreatedAt(accountID, sessionName, endpoint string) *time.Time {
+	ep := strings.TrimSpace(endpoint)
+	if ep != "" {
+		s.createdMu.RLock()
+		cached, ok := s.sessionCreatedCache[ep]
+		s.createdMu.RUnlock()
+		if ok && !cached.IsZero() {
+			t := cached
+			return &t
+		}
+	}
+
+	if s.store == nil {
+		return nil
+	}
+
+	dirs := make([]string, 0, 2)
+	seen := make(map[string]struct{}, 2)
+	addDir := func(d string) {
+		d = strings.TrimSpace(d)
+		if d == "" {
+			return
+		}
+		cleaned := filepath.Clean(d)
+		if _, ok := seen[cleaned]; ok {
+			return
+		}
+		seen[cleaned] = struct{}{}
+		dirs = append(dirs, cleaned)
+	}
+	addDir(s.store.ResolveColabConfigDir())
+	if sessPath := s.resolveSessionFilePath(accountID); sessPath != "" {
+		addDir(filepath.Dir(sessPath))
+	}
+
+	for _, dir := range dirs {
+		if ts, ok := FindSessionCreatedAt(dir, sessionName, ep); ok && !ts.IsZero() {
+			if ep != "" {
+				s.createdMu.Lock()
+				if s.sessionCreatedCache == nil {
+					s.sessionCreatedCache = make(map[string]time.Time)
+				}
+				if len(s.sessionCreatedCache) >= 512 {
+					s.sessionCreatedCache = make(map[string]time.Time)
+				}
+				s.sessionCreatedCache[ep] = ts
+				s.createdMu.Unlock()
+			}
+			t := ts
+			return &t
+		}
+	}
+	return nil
 }
 
 // StartBackground warms caches on startup and refreshes sessions/usage periodically
@@ -257,21 +508,21 @@ func (s *Service) StartBackground() {
 		}()
 		go func() {
 			defer wg.Done()
-			ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			_, _ = s.ListSessionsWithOptions(ctx, false)
 		}()
 		go func() {
 			defer wg.Done()
-			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 			defer cancel()
 			_, _ = s.GetUsageWithOptions(ctx, false)
 		}()
 		go func() {
 			defer wg.Done()
-			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 			defer cancel()
-			_ = s.WhoAmIWithOptions(ctx, false)
+			_ = s.WhoAmIAll(ctx, false)
 		}()
 		wg.Wait()
 
@@ -285,11 +536,11 @@ func (s *Service) StartBackground() {
 			case <-s.stopCh:
 				return
 			case <-sessTicker.C:
-				ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 				_, _ = s.ListSessionsWithOptions(ctx, true)
 				cancel()
 			case <-usageTicker.C:
-				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+				ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 				_, _ = s.GetUsageWithOptions(ctx, true)
 				cancel()
 			}
@@ -301,19 +552,75 @@ func (s *Service) StartBackground() {
 func (s *Service) Shutdown() {
 	s.stopOnce.Do(func() {
 		close(s.stopCh)
+		s.cancelAllDriveMounts()
 	})
 }
 
-// InvalidateSessions clears the cached session list.
+// InvalidateSessions clears the cached session list for all accounts.
 func (s *Service) InvalidateSessions() {
-	s.sessionsCache.invalidate()
+	s.acctMu.Lock()
+	for _, c := range s.accountCaches {
+		c.sessionsCache.invalidate()
+	}
+	s.acctMu.Unlock()
+	s.aggMu.Lock()
+	s.hasAggSessions = false
+	s.aggMu.Unlock()
 }
 
-// InvalidateAllCaches clears all cached CLI responses (sessions, usage, whoami, version).
+// InvalidateSessionsForAccount clears the cached session list for one account.
+func (s *Service) InvalidateSessionsForAccount(accountID string) {
+	acc := s.resolveAccount(accountID)
+	c := s.getAccountCache(acc.ID)
+	c.sessionsCache.invalidate()
+	s.aggMu.Lock()
+	s.hasAggSessions = false
+	s.aggMu.Unlock()
+}
+
+// InvalidateAccount clears all cached CLI responses for a specific account.
+func (s *Service) InvalidateAccount(accountID string) {
+	acc := s.resolveAccount(accountID)
+	c := s.getAccountCache(acc.ID)
+	c.sessionsCache.invalidate()
+	c.usageCache.invalidate()
+	c.whoamiCache.invalidate()
+	c.setSessionError("")
+	c.setUsageResult("", false)
+
+	s.aggMu.Lock()
+	s.hasAggSessions = false
+	s.hasAggUsage = false
+	s.aggMu.Unlock()
+}
+
+// RemoveAccountState removes cached buckets for a deleted account.
+func (s *Service) RemoveAccountState(accountID string) {
+	id := strings.ToLower(strings.TrimSpace(accountID))
+	if id != "" {
+		s.acctMu.Lock()
+		delete(s.accountCaches, id)
+		s.acctMu.Unlock()
+	}
+	s.aggMu.Lock()
+	s.hasAggSessions = false
+	s.hasAggUsage = false
+	s.aggMu.Unlock()
+}
+
+// InvalidateAllCaches clears all cached CLI responses across all accounts.
 func (s *Service) InvalidateAllCaches() {
-	s.sessionsCache.invalidate()
-	s.usageCache.invalidate()
-	s.whoamiCache.invalidate()
+	s.acctMu.Lock()
+	for _, c := range s.accountCaches {
+		c.sessionsCache.invalidate()
+		c.usageCache.invalidate()
+		c.whoamiCache.invalidate()
+	}
+	s.acctMu.Unlock()
+	s.aggMu.Lock()
+	s.hasAggSessions = false
+	s.hasAggUsage = false
+	s.aggMu.Unlock()
 	s.versionCache.invalidate()
 }
 
@@ -332,42 +639,161 @@ func (s *Service) Store() *config.Store {
 	return s.store
 }
 
-// ListSessions syncs active server sessions, combines status & sanitized local metadata (using cache unless stale).
+// ListSessions syncs active server sessions across all enabled accounts (using cache unless stale).
 func (s *Service) ListSessions(ctx context.Context) ([]SessionInfo, error) {
 	return s.ListSessionsWithOptions(ctx, false)
 }
 
-// ListSessionsWithOptions returns active sessions, optionally bypassing cache when force is true.
-func (s *Service) ListSessionsWithOptions(ctx context.Context, force bool) ([]SessionInfo, error) {
-	return s.sessionsCache.get(
+// ListSessionsForAccount returns active sessions for a single account (cached unless force=true).
+func (s *Service) ListSessionsForAccount(ctx context.Context, accountID string, force bool) ([]SessionInfo, error) {
+	acc := s.resolveAccount(accountID)
+	c := s.getAccountCache(acc.ID)
+	return c.sessionsCache.get(
 		ctx,
 		force,
 		func([]SessionInfo) time.Duration { return 15 * time.Second },
-		s.fetchSessions,
+		func(fetchCtx context.Context) ([]SessionInfo, error) {
+			return s.fetchSessionsForAccount(fetchCtx, acc, c)
+		},
 		cloneSessions,
 	)
 }
 
-func (s *Service) fetchSessions(ctx context.Context) ([]SessionInfo, error) {
-	res, err := s.runner.Run(ctx, RunOptions{}, "sessions")
+// ListSessionsWithOptions returns aggregated active sessions across all enabled accounts,
+// optionally bypassing cache when force is true.
+func (s *Service) ListSessionsWithOptions(ctx context.Context, force bool) ([]SessionInfo, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if !force {
+		if cached, ok := s.CachedSessions(); ok {
+			// Check whether any enabled account cache is missing or stale; if all warm, return immediately.
+			accounts := s.enabledAccounts()
+			allFresh := true
+			for _, acc := range accounts {
+				c := s.getAccountCache(acc.ID)
+				c.sessionsCache.mu.Lock()
+				fresh := c.sessionsCache.has && time.Since(c.sessionsCache.fetchedAt) < 15*time.Second
+				c.sessionsCache.mu.Unlock()
+				if !fresh {
+					allFresh = false
+					break
+				}
+			}
+			if allFresh {
+				return cached, nil
+			}
+		}
+	}
+
+	s.aggInflightMu.Lock()
+	if !force && s.aggSessionsFlight != nil {
+		flight := s.aggSessionsFlight
+		s.aggInflightMu.Unlock()
+		select {
+		case <-flight.done:
+			return cloneSessions(flight.val), flight.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	flight := &cachedInflight[[]SessionInfo]{done: make(chan struct{})}
+	s.aggSessionsFlight = flight
+	s.aggInflightMu.Unlock()
+
+	accounts := s.enabledAccounts()
+	type acctSessionsRes struct {
+		list []SessionInfo
+		err  error
+	}
+	results := make([]acctSessionsRes, len(accounts))
+	sem := make(chan struct{}, 4)
+	var wg sync.WaitGroup
+	for i, acc := range accounts {
+		wg.Add(1)
+		go func(idx int, account config.AccountProfile) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			list, err := s.ListSessionsForAccount(ctx, account.ID, force)
+			results[idx] = acctSessionsRes{list: list, err: err}
+		}(i, acc)
+	}
+	wg.Wait()
+
+	merged := make([]SessionInfo, 0)
+	var firstErr error
+	anySucceeded := false
+	for _, res := range results {
+		if res.err != nil {
+			if firstErr == nil {
+				firstErr = res.err
+			}
+			continue
+		}
+		anySucceeded = true
+		merged = append(merged, res.list...)
+	}
+
+	var outErr error
+	if !anySucceeded && firstErr != nil {
+		outErr = firstErr
+	} else {
+		s.aggMu.Lock()
+		s.aggSessions = cloneSessions(merged)
+		s.hasAggSessions = true
+		s.aggMu.Unlock()
+		s.notifySessionsChanged(merged)
+	}
+
+	flight.val = cloneSessions(merged)
+	flight.err = outErr
+	close(flight.done)
+
+	s.aggInflightMu.Lock()
+	if s.aggSessionsFlight == flight {
+		s.aggSessionsFlight = nil
+	}
+	s.aggInflightMu.Unlock()
+
+	if outErr != nil {
+		return nil, outErr
+	}
+	return merged, nil
+}
+
+func (s *Service) fetchSessionsForAccount(ctx context.Context, acc config.AccountProfile, cache *accountCache) ([]SessionInfo, error) {
+	res, err := s.runner.Run(ctx, RunOptions{AccountID: acc.ID}, "sessions")
 	if err != nil {
+		cache.setSessionError(err.Error())
 		return nil, err
 	}
+	cache.setSessionError("")
 	serverSessions := ParseSessionsOutput(res.Stdout)
 
 	// Query status for IDLE/BUSY & last execution (also reconciles local state).
 	statusMap := make(map[string]SessionInfo)
-	if stRes, stErr := s.runner.Run(ctx, RunOptions{}, "status"); stErr == nil {
+	if stRes, stErr := s.runner.Run(ctx, RunOptions{AccountID: acc.ID}, "status"); stErr == nil {
 		for _, item := range ParseStatusOutput(stRes.Stdout) {
 			statusMap[item.Name] = item
 		}
 	}
 
 	// Read local sessions.json strictly read-only and strip sensitive token.
-	localMap, _ := loadLocalSessions(s.store.ResolveSessionFilePath())
+	localMap, _ := loadLocalSessions(s.resolveSessionFilePath(acc.ID))
 
 	merged := make([]SessionInfo, 0, len(serverSessions))
 	for _, srv := range serverSessions {
+		srv.AccountID = acc.ID
+		srv.AccountName = acc.Name
+		srv.AccountEmail = acc.Email
+		srv.AccountColor = acc.Color
+		if srv.IsOrphan {
+			srv.Key = FormatOrphanSessionKey(acc.ID, srv.Endpoint)
+		} else {
+			srv.Key = FormatSessionRef(acc.ID, srv.Name)
+		}
+
 		if st, ok := statusMap[srv.Name]; ok {
 			srv.Status = st.Status
 			srv.Running = st.Running
@@ -399,51 +825,70 @@ func (s *Service) fetchSessions(ctx context.Context) ([]SessionInfo, error) {
 				srv.Variant = loc.Variant
 			}
 		}
+		srv.CreatedAt = s.resolveSessionCreatedAt(acc.ID, srv.Name, srv.Endpoint)
 		merged = append(merged, srv)
 	}
-	s.notifySessionsChanged(merged)
 	return merged, nil
 }
 
 // GetSessionStatus queries `colab status -s <name>`.
-func (s *Service) GetSessionStatus(ctx context.Context, name string) (*SessionInfo, error) {
-	if !IsValidSessionName(name) {
-		return nil, errors.New("无效的会话名称")
+func (s *Service) GetSessionStatus(ctx context.Context, rawSession string) (*SessionInfo, error) {
+	ref, err := s.parseRef(rawSession)
+	if err != nil {
+		return nil, err
 	}
-	res, err := s.runner.Run(ctx, RunOptions{}, "status", "-s", name)
+	acc := s.resolveAccount(ref.AccountID)
+	res, err := s.runner.Run(ctx, RunOptions{AccountID: acc.ID}, "status", "-s", ref.SessionName)
 	if err != nil {
 		return nil, err
 	}
 	parsed := ParseStatusOutput(res.Stdout)
 	if len(parsed) == 0 {
-		return nil, fmt.Errorf("未找到会话 %q（可能已被服务端释放）", name)
+		return nil, fmt.Errorf("未找到会话 %q（可能已被服务端释放）", ref.SessionName)
 	}
 	info := parsed[0]
-	localMap, _ := loadLocalSessions(s.store.ResolveSessionFilePath())
-	if loc, ok := localMap[name]; ok {
+	info.Key = ref.StorageKey()
+	info.AccountID = acc.ID
+	info.AccountName = acc.Name
+	info.AccountEmail = acc.Email
+	info.AccountColor = acc.Color
+	localMap, _ := loadLocalSessions(s.resolveSessionFilePath(acc.ID))
+	if loc, ok := localMap[ref.SessionName]; ok {
 		info.KernelID = loc.KernelID
 		info.SessionID = loc.SessionID
 		info.TokenExpiresAt = loc.TokenExpiresAt
 	}
+	info.CreatedAt = s.resolveSessionCreatedAt(acc.ID, info.Name, info.Endpoint)
 	return &info, nil
 }
 
 // StopSession terminates a session and releases the remote VM.
-func (s *Service) StopSession(ctx context.Context, name string) (string, error) {
-	if !IsValidSessionName(name) {
-		return "", errors.New("无效的会话名称")
+func (s *Service) StopSession(ctx context.Context, rawSession string) (string, error) {
+	ref, err := s.parseRef(rawSession)
+	if err != nil {
+		return "", err
 	}
-	res, err := s.runner.Run(ctx, RunOptions{}, "stop", "-s", name)
-	s.InvalidateSessions()
+	res, err := s.runner.Run(ctx, RunOptions{AccountID: ref.AccountID}, "stop", "-s", ref.SessionName)
+	s.InvalidateSessionsForAccount(ref.AccountID)
 	if err != nil {
 		return strings.TrimSpace(res.Stdout + "\n" + res.Stderr), err
 	}
 	return strings.TrimSpace(res.Stdout), nil
 }
 
-// StopIdleSessions stops all locally tracked IDLE sessions and returns stopped names.
-func (s *Service) StopIdleSessions(ctx context.Context) ([]string, []string, error) {
-	sessions, err := s.ListSessionsWithOptions(ctx, true)
+// StopIdleSessions stops all locally tracked IDLE sessions (across all enabled accounts or a specific accountID).
+func (s *Service) StopIdleSessions(ctx context.Context, accountID string) ([]string, []string, error) {
+	var (
+		sessions []SessionInfo
+		err      error
+	)
+	trimmedAcc := strings.TrimSpace(accountID)
+	if trimmedAcc != "" {
+		acc := s.resolveAccount(trimmedAcc)
+		sessions, err = s.ListSessionsForAccount(ctx, acc.ID, true)
+	} else {
+		sessions, err = s.ListSessionsWithOptions(ctx, true)
+	}
 	if err != nil {
 		return nil, nil, err
 	}
@@ -453,23 +898,32 @@ func (s *Service) StopIdleSessions(ctx context.Context) ([]string, []string, err
 		if sess.IsOrphan || sess.Status == "BUSY" {
 			continue
 		}
-		if _, stopErr := s.StopSession(ctx, sess.Name); stopErr != nil {
-			errs = append(errs, fmt.Sprintf("%s: %v", sess.Name, stopErr))
+		targetKey := sess.Key
+		if targetKey == "" {
+			targetKey = FormatSessionRef(sess.AccountID, sess.Name)
+		}
+		if _, stopErr := s.StopSession(ctx, targetKey); stopErr != nil {
+			errs = append(errs, fmt.Sprintf("%s: %v", targetKey, stopErr))
 		} else {
-			stopped = append(stopped, sess.Name)
+			stopped = append(stopped, targetKey)
 		}
 	}
-	s.InvalidateSessions()
+	if trimmedAcc != "" {
+		s.InvalidateSessionsForAccount(trimmedAcc)
+	} else {
+		s.InvalidateSessions()
+	}
 	return stopped, errs, nil
 }
 
 // RestartKernel restarts a session's Jupyter kernel while preserving the VM.
-func (s *Service) RestartKernel(ctx context.Context, name string) (string, error) {
-	if !IsValidSessionName(name) {
-		return "", errors.New("无效的会话名称")
+func (s *Service) RestartKernel(ctx context.Context, rawSession string) (string, error) {
+	ref, err := s.parseRef(rawSession)
+	if err != nil {
+		return "", err
 	}
-	res, err := s.runner.Run(ctx, RunOptions{}, "restart-kernel", "-s", name)
-	s.InvalidateSessions()
+	res, err := s.runner.Run(ctx, RunOptions{AccountID: ref.AccountID}, "restart-kernel", "-s", ref.SessionName)
+	s.InvalidateSessionsForAccount(ref.AccountID)
 	if err != nil {
 		return strings.TrimSpace(res.Stdout + "\n" + res.Stderr), err
 	}
@@ -477,59 +931,216 @@ func (s *Service) RestartKernel(ctx context.Context, name string) (string, error
 }
 
 // GetSessionURL retrieves the browser attachment URL via `colab url`.
-func (s *Service) GetSessionURL(ctx context.Context, name, host string) (string, error) {
-	if !IsValidSessionName(name) {
-		return "", errors.New("无效的会话名称")
+func (s *Service) GetSessionURL(ctx context.Context, rawSession, host string) (string, error) {
+	ref, err := s.parseRef(rawSession)
+	if err != nil {
+		return "", err
 	}
-	args := []string{"url", "-s", name}
+	args := []string{"url", "-s", ref.SessionName}
 	if strings.TrimSpace(host) != "" {
 		args = append(args, "--host", strings.TrimSpace(host))
 	}
-	res, err := s.runner.Run(ctx, RunOptions{}, args...)
+	res, err := s.runner.Run(ctx, RunOptions{AccountID: ref.AccountID}, args...)
 	if err != nil {
 		return "", err
 	}
 	return strings.TrimSpace(res.Stdout), nil
 }
 
-// GetUsage fetches compute-unit balance and usage rate (cached for 60s with stale-while-revalidate).
+// GetUsage fetches aggregated compute-unit balance and rate across all enabled accounts.
 func (s *Service) GetUsage(ctx context.Context) (UsageInfo, error) {
 	return s.GetUsageWithOptions(ctx, false)
 }
 
-// GetUsageWithOptions fetches compute-unit balance, optionally bypassing cache when force is true.
-func (s *Service) GetUsageWithOptions(ctx context.Context, force bool) (UsageInfo, error) {
-	return s.usageCache.get(
+// GetUsageForAccount fetches compute-unit balance and rate for a single account.
+func (s *Service) GetUsageForAccount(ctx context.Context, accountID string, force bool) (UsageInfo, error) {
+	acc := s.resolveAccount(accountID)
+	c := s.getAccountCache(acc.ID)
+	return c.usageCache.get(
 		ctx,
 		force,
 		func(UsageInfo) time.Duration { return 60 * time.Second },
-		s.fetchUsage,
-		nil,
+		func(fetchCtx context.Context) (UsageInfo, error) {
+			return s.fetchUsageForAccount(fetchCtx, acc, c)
+		},
+		cloneUsageInfo,
 	)
 }
 
-func (s *Service) fetchUsage(ctx context.Context) (UsageInfo, error) {
-	res, err := s.runner.Run(ctx, RunOptions{}, "usage")
-	if err != nil {
-		return UsageInfo{}, err
+// GetUsageWithOptions fetches compute-unit balance across all enabled accounts, optionally bypassing cache.
+func (s *Service) GetUsageWithOptions(ctx context.Context, force bool) (UsageInfo, error) {
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	threshold := s.store.Get().AlertLowBalance
-	u, err := ParseUsageOutput(res.Stdout, threshold)
-	if err == nil {
-		s.notifyUsageChanged(u)
+	if !force {
+		if cached, ok := s.CachedUsage(); ok {
+			accounts := s.enabledAccounts()
+			allFresh := true
+			for _, acc := range accounts {
+				c := s.getAccountCache(acc.ID)
+				c.usageCache.mu.Lock()
+				fresh := c.usageCache.has && time.Since(c.usageCache.fetchedAt) < 60*time.Second
+				c.usageCache.mu.Unlock()
+				if !fresh {
+					allFresh = false
+					break
+				}
+			}
+			if allFresh {
+				return cached, nil
+			}
+		}
 	}
-	return u, err
+
+	s.aggInflightMu.Lock()
+	if !force && s.aggUsageFlight != nil {
+		flight := s.aggUsageFlight
+		s.aggInflightMu.Unlock()
+		select {
+		case <-flight.done:
+			return cloneUsageInfo(flight.val), flight.err
+		case <-ctx.Done():
+			return UsageInfo{}, ctx.Err()
+		}
+	}
+	flight := &cachedInflight[UsageInfo]{done: make(chan struct{})}
+	s.aggUsageFlight = flight
+	s.aggInflightMu.Unlock()
+
+	accounts := s.enabledAccounts()
+	type acctUsageRes struct {
+		acc   config.AccountProfile
+		usage UsageInfo
+		err   error
+	}
+	results := make([]acctUsageRes, len(accounts))
+	sem := make(chan struct{}, 4)
+	var wg sync.WaitGroup
+	for i, acc := range accounts {
+		wg.Add(1)
+		go func(idx int, account config.AccountProfile) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			u, err := s.GetUsageForAccount(ctx, account.ID, force)
+			results[idx] = acctUsageRes{acc: account, usage: u, err: err}
+		}(i, acc)
+	}
+	wg.Wait()
+
+	agg := UsageInfo{
+		Accounts: make([]AccountUsageItem, 0, len(results)),
+	}
+	var firstErr error
+	anySucceeded := false
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+
+	for _, res := range results {
+		item := AccountUsageItem{
+			AccountID:    res.acc.ID,
+			AccountName:  res.acc.Name,
+			AccountEmail: res.acc.Email,
+			AccountColor: res.acc.Color,
+		}
+		if res.err != nil {
+			item.Error = res.err.Error()
+			if firstErr == nil {
+				firstErr = res.err
+			}
+		} else {
+			anySucceeded = true
+			item.Balance = res.usage.Balance
+			item.UsageRateHourly = res.usage.UsageRateHourly
+			item.ActiveAssignments = res.usage.ActiveAssignments
+			item.EstimatedHoursRemaining = res.usage.EstimatedHoursRemaining
+			item.LowBalanceAlert = res.usage.LowBalanceAlert
+			item.UpdatedAt = nowStr
+
+			agg.Balance += res.usage.Balance
+			agg.UsageRateHourly += res.usage.UsageRateHourly
+			agg.ActiveAssignments += res.usage.ActiveAssignments
+			if res.usage.LowBalanceAlert {
+				agg.LowBalanceAlert = true
+			}
+		}
+		agg.Accounts = append(agg.Accounts, item)
+	}
+
+	if agg.UsageRateHourly > 0 {
+		rem := agg.Balance / agg.UsageRateHourly
+		agg.EstimatedHoursRemaining = &rem
+	}
+
+	var outErr error
+	if !anySucceeded && firstErr != nil {
+		outErr = firstErr
+	} else {
+		if len(results) == 1 && results[0].err == nil {
+			agg.AccountID = results[0].acc.ID
+			agg.AccountName = results[0].acc.Name
+			agg.AccountEmail = results[0].acc.Email
+			agg.AccountColor = results[0].acc.Color
+			agg.Raw = results[0].usage.Raw
+		}
+		s.aggMu.Lock()
+		s.aggUsage = cloneUsageInfo(agg)
+		s.hasAggUsage = true
+		s.aggMu.Unlock()
+		s.notifyUsageChanged(agg)
+	}
+
+	flight.val = cloneUsageInfo(agg)
+	flight.err = outErr
+	close(flight.done)
+
+	s.aggInflightMu.Lock()
+	if s.aggUsageFlight == flight {
+		s.aggUsageFlight = nil
+	}
+	s.aggInflightMu.Unlock()
+
+	if outErr != nil {
+		return UsageInfo{}, outErr
+	}
+	return agg, nil
 }
 
-// WhoAmI runs `colab whoami` and returns structured auth/scope diagnostics (cached with stale-while-revalidate).
-// Network/tokeninfo failures are returned cleanly inside WhoAmIInfo.Error so the UI can display hints.
+func (s *Service) fetchUsageForAccount(ctx context.Context, acc config.AccountProfile, cache *accountCache) (UsageInfo, error) {
+	res, err := s.runner.Run(ctx, RunOptions{AccountID: acc.ID}, "usage")
+	if err != nil {
+		cache.setUsageResult(err.Error(), false)
+		return UsageInfo{}, err
+	}
+	threshold := s.resolveAlertThreshold(acc.ID)
+	u, err := ParseUsageOutput(res.Stdout, threshold)
+	if err != nil {
+		cache.setUsageResult(err.Error(), false)
+		return UsageInfo{}, err
+	}
+	u.AccountID = acc.ID
+	u.AccountName = acc.Name
+	u.AccountEmail = acc.Email
+	u.AccountColor = acc.Color
+	cache.setUsageResult("", true)
+	s.notifyAccountUsageChanged(acc.ID, u)
+	return u, nil
+}
+
+// WhoAmI runs `colab whoami` for the default account.
 func (s *Service) WhoAmI(ctx context.Context) WhoAmIInfo {
 	return s.WhoAmIWithOptions(ctx, false)
 }
 
-// WhoAmIWithOptions runs `colab whoami`, optionally bypassing cache when force is true.
+// WhoAmIWithOptions runs `colab whoami` for the default account, optionally bypassing cache.
 func (s *Service) WhoAmIWithOptions(ctx context.Context, force bool) WhoAmIInfo {
-	info, err := s.whoamiCache.get(
+	return s.WhoAmIForAccount(ctx, "", force)
+}
+
+// WhoAmIForAccount runs `colab whoami` for a specific account (or default when accountID is empty).
+func (s *Service) WhoAmIForAccount(ctx context.Context, accountID string, force bool) WhoAmIInfo {
+	acc := s.resolveAccount(accountID)
+	c := s.getAccountCache(acc.ID)
+	info, err := c.whoamiCache.get(
 		ctx,
 		force,
 		func(v WhoAmIInfo) time.Duration {
@@ -539,13 +1150,16 @@ func (s *Service) WhoAmIWithOptions(ctx context.Context, force bool) WhoAmIInfo 
 			return 120 * time.Second
 		},
 		func(fetchCtx context.Context) (WhoAmIInfo, error) {
-			return s.fetchWhoAmI(fetchCtx), nil
+			return s.fetchWhoAmIForAccount(fetchCtx, acc), nil
 		},
 		nil,
 	)
 	if err != nil {
 		return WhoAmIInfo{
-			AuthProvider: s.store.Get().AuthMode,
+			AccountID:    acc.ID,
+			AccountName:  acc.Name,
+			AccountColor: acc.Color,
+			AuthProvider: s.resolveAuthMode(acc.ID),
 			Error:        err.Error(),
 			Healthy:      false,
 		}
@@ -553,8 +1167,27 @@ func (s *Service) WhoAmIWithOptions(ctx context.Context, force bool) WhoAmIInfo 
 	return info
 }
 
-func (s *Service) fetchWhoAmI(ctx context.Context) WhoAmIInfo {
-	res, err := s.runner.Run(ctx, RunOptions{}, "whoami")
+// WhoAmIAll runs `colab whoami` across all enabled accounts concurrently.
+func (s *Service) WhoAmIAll(ctx context.Context, force bool) []WhoAmIInfo {
+	accounts := s.enabledAccounts()
+	out := make([]WhoAmIInfo, len(accounts))
+	sem := make(chan struct{}, 4)
+	var wg sync.WaitGroup
+	for i, acc := range accounts {
+		wg.Add(1)
+		go func(idx int, account config.AccountProfile) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			out[idx] = s.WhoAmIForAccount(ctx, account.ID, force)
+		}(i, acc)
+	}
+	wg.Wait()
+	return out
+}
+
+func (s *Service) fetchWhoAmIForAccount(ctx context.Context, acc config.AccountProfile) WhoAmIInfo {
+	res, err := s.runner.Run(ctx, RunOptions{AccountID: acc.ID}, "whoami")
 	if err != nil {
 		out := ParseWhoAmIOutput(res.Stdout)
 		out.Error = strings.TrimSpace(res.Stderr)
@@ -564,11 +1197,26 @@ func (s *Service) fetchWhoAmI(ctx context.Context) WhoAmIInfo {
 		if cliErr, ok := err.(*CLIError); ok && cliErr.Hint != "" {
 			out.Hint = cliErr.Hint
 		}
-		out.AuthProvider = s.store.Get().AuthMode
+		out.AccountID = acc.ID
+		out.AccountName = acc.Name
+		out.AccountColor = acc.Color
+		out.AuthProvider = s.resolveAuthMode(acc.ID)
 		out.Healthy = false
 		return out
 	}
-	return ParseWhoAmIOutput(res.Stdout)
+	out := ParseWhoAmIOutput(res.Stdout)
+	out.AccountID = acc.ID
+	out.AccountName = acc.Name
+	out.AccountColor = acc.Color
+	if out.AuthProvider == "" {
+		out.AuthProvider = s.resolveAuthMode(acc.ID)
+	}
+	if s.store != nil && out.Email != "" && !strings.HasPrefix(out.Email, "<") && out.Email != acc.Email {
+		_, _ = s.store.UpdateAccount(acc.ID, func(a *config.AccountProfile) {
+			a.Email = out.Email
+		})
+	}
+	return out
 }
 
 // GetVersion reads `colab version` and local settings.json update metadata (cached 10m).
@@ -618,18 +1266,19 @@ func (s *Service) CheckUpdate(ctx context.Context) (VersionInfo, error) {
 
 // ListFiles lists directory contents via `colab ls`, optionally enriching file sizes via Python stat.
 func (s *Service) ListFiles(ctx context.Context, session, remotePath string, detail bool) ([]FileEntry, error) {
-	if !IsValidSessionName(session) {
-		return nil, errors.New("无效的会话名称")
+	ref, err := s.parseRef(session)
+	if err != nil {
+		return nil, err
 	}
 	target := NormalizeRemotePath(remotePath)
 
 	if detail {
-		if enriched, ok := s.listFilesDetailed(ctx, session, target); ok {
+		if enriched, ok := s.listFilesDetailed(ctx, ref, target); ok {
 			return enriched, nil
 		}
 	}
 
-	res, err := s.runner.Run(ctx, RunOptions{}, "ls", "-s", session, target)
+	res, err := s.runner.Run(ctx, RunOptions{AccountID: ref.AccountID}, "ls", "-s", ref.SessionName, target)
 	if err != nil {
 		return nil, err
 	}
@@ -659,7 +1308,7 @@ func parseDetailedListOutput(stdout, sentinel string) ([]FileEntry, bool) {
 	return nil, false
 }
 
-func (s *Service) listFilesDetailed(ctx context.Context, session, target string) ([]FileEntry, bool) {
+func (s *Service) listFilesDetailed(ctx context.Context, ref SessionRef, target string) ([]FileEntry, bool) {
 	const sentinel = "__COLAB_WEB_LS__"
 	probe := fmt.Sprintf(`import json, os, datetime
 _target = %q
@@ -686,14 +1335,14 @@ except Exception as _e:
 `, target, sentinel, sentinel)
 
 	if s.sshExec != nil {
-		if stdout, _, sshErr := s.sshExec.Exec(ctx, session, "python3 -", strings.NewReader(probe)); sshErr == nil {
+		if stdout, _, sshErr := s.sshExec.Exec(ctx, ref.StorageKey(), "python3 -", strings.NewReader(probe)); sshErr == nil {
 			if items, ok := parseDetailedListOutput(stdout, sentinel); ok {
 				return items, true
 			}
 		}
 	}
 
-	res, err := s.runner.Run(ctx, RunOptions{Stdin: strings.NewReader(probe)}, "exec", "-s", session, "--timeout", "15")
+	res, err := s.runner.Run(ctx, RunOptions{AccountID: ref.AccountID, Stdin: strings.NewReader(probe)}, "exec", "-s", ref.SessionName, "--timeout", "15")
 	if err != nil {
 		return nil, false
 	}
@@ -703,7 +1352,8 @@ except Exception as _e:
 // UploadFile uploads a local reader stream to a remote path, preferring zero-buffering SSH streaming
 // and falling back to `colab upload` if SSH is unavailable or rejected.
 func (s *Service) UploadFile(ctx context.Context, session, remotePath, filename string, r io.Reader) error {
-	if err := s.requireLocalSession(session); err != nil {
+	ref, err := s.requireLocalSessionRef(session)
+	if err != nil {
 		return err
 	}
 	target := NormalizeRemotePath(remotePath)
@@ -711,7 +1361,7 @@ func (s *Service) UploadFile(ctx context.Context, session, remotePath, filename 
 	if s.sshExec != nil {
 		// Buffer into temp file only if needed so fallback can still read intact bytes if SSH Dial fails?
 		// Wait: OpenWriteStream guarantees it acquires the SSH lease and starts remote `cat` BEFORE reading `r`.
-		if err := s.sshExec.OpenWriteStream(ctx, session, target, r); err == nil {
+		if err := s.sshExec.OpenWriteStream(ctx, ref.StorageKey(), target, r); err == nil {
 			return nil
 		}
 	}
@@ -739,7 +1389,7 @@ func (s *Service) UploadFile(ctx context.Context, session, remotePath, filename 
 		return err
 	}
 
-	_, err = s.runner.Run(ctx, RunOptions{}, "upload", "-s", session, tmpFile, target)
+	_, err = s.runner.Run(ctx, RunOptions{AccountID: ref.AccountID}, "upload", "-s", ref.SessionName, tmpFile, target)
 	return err
 }
 
@@ -749,7 +1399,8 @@ func shellQuoteSingle(s string) string {
 
 // StatFile inspects a remote path quickly (preferring shared SSH, falling back to `colab exec`).
 func (s *Service) StatFile(ctx context.Context, session, remotePath string) (FileStat, error) {
-	if err := s.requireLocalSession(session); err != nil {
+	ref, err := s.requireLocalSessionRef(session)
+	if err != nil {
 		return FileStat{}, err
 	}
 	target := NormalizeRemotePath(remotePath)
@@ -758,7 +1409,7 @@ func (s *Service) StatFile(ctx context.Context, session, remotePath string) (Fil
 	if s.sshExec != nil && s.store != nil && s.store.InspectSSHKeys().Ready {
 		cmd := fmt.Sprintf("if [ ! -e %s ]; then echo 'MISSING'; elif [ -d %s ]; then echo 'DIR|0'; else stat -L -c 'FILE|%%s' -- %s; fi",
 			shellQuoteSingle(target), shellQuoteSingle(target), shellQuoteSingle(target))
-		if out, _, err := s.sshExec.Exec(ctx, session, cmd, nil); err == nil {
+		if out, _, err := s.sshExec.Exec(ctx, ref.StorageKey(), cmd, nil); err == nil {
 			trimmed := strings.TrimSpace(out)
 			if trimmed == "MISSING" {
 				return FileStat{Path: target, Name: base, Exists: false}, nil
@@ -812,7 +1463,8 @@ except Exception as _e:
 // Uses shared SSH `cat` streaming first so multi-GB files begin transferring to the browser immediately;
 // falls back to disk-streamed `colab download` when SSH is unavailable.
 func (s *Service) OpenDownloadStream(ctx context.Context, session, remotePath string) (string, int64, io.ReadCloser, func(), error) {
-	if err := s.requireLocalSession(session); err != nil {
+	ref, err := s.requireLocalSessionRef(session)
+	if err != nil {
 		return "", 0, nil, nil, err
 	}
 	target := NormalizeRemotePath(remotePath)
@@ -822,7 +1474,7 @@ func (s *Service) OpenDownloadStream(ctx context.Context, session, remotePath st
 	}
 
 	if s.sshExec != nil {
-		size, rc, release, err := s.sshExec.OpenReadStream(ctx, session, target)
+		size, rc, release, err := s.sshExec.OpenReadStream(ctx, ref.StorageKey(), target)
 		if err == nil {
 			return base, size, rc, release, nil
 		}
@@ -837,7 +1489,7 @@ func (s *Service) OpenDownloadStream(ctx context.Context, session, remotePath st
 		return "", 0, nil, nil, err
 	}
 	localPath := filepath.Join(tmpDir, base)
-	if _, err := s.runner.Run(ctx, RunOptions{}, "download", "-s", session, target, localPath); err != nil {
+	if _, err := s.runner.Run(ctx, RunOptions{AccountID: ref.AccountID}, "download", "-s", ref.SessionName, target, localPath); err != nil {
 		_ = os.RemoveAll(tmpDir)
 		return "", 0, nil, nil, err
 	}
@@ -898,14 +1550,15 @@ func (s *Service) WriteTextFile(ctx context.Context, session, remotePath, conten
 
 // RemoveFile removes a remote file via `colab rm`, falling back to Python rmtree for non-empty directories.
 func (s *Service) RemoveFile(ctx context.Context, session, remotePath string) error {
-	if err := s.requireLocalSession(session); err != nil {
+	ref, err := s.requireLocalSessionRef(session)
+	if err != nil {
 		return err
 	}
 	target := NormalizeRemotePath(remotePath)
 	if isProtectedPath(target) {
 		return fmt.Errorf("禁止删除受保护的系统目录或根目录 %q", target)
 	}
-	_, err := s.runner.Run(ctx, RunOptions{}, "rm", "-s", session, target)
+	_, err = s.runner.Run(ctx, RunOptions{AccountID: ref.AccountID}, "rm", "-s", ref.SessionName, target)
 	if err == nil {
 		return nil
 	}
@@ -916,14 +1569,20 @@ func (s *Service) RemoveFile(ctx context.Context, session, remotePath string) er
 	return err
 }
 
+func (s *Service) requireLocalSessionRef(session string) (SessionRef, error) {
+	ref, err := s.parseRef(session)
+	if err != nil {
+		return SessionRef{}, err
+	}
+	if s.store != nil && !HasLocalSession(s.resolveSessionFilePath(ref.AccountID), ref.SessionName) {
+		return SessionRef{}, fmt.Errorf("设备 %q 不存在或已离线，请先确认设备在线", ref.StorageKey())
+	}
+	return ref, nil
+}
+
 func (s *Service) requireLocalSession(session string) error {
-	if !IsValidSessionName(session) {
-		return errors.New("无效的会话名称")
-	}
-	if s.store != nil && !HasLocalSession(s.store.ResolveSessionFilePath(), session) {
-		return fmt.Errorf("设备 %q 不存在或已离线，请先确认设备在线", session)
-	}
-	return nil
+	_, err := s.requireLocalSessionRef(session)
+	return err
 }
 
 func isProtectedPath(p string) bool {
@@ -945,13 +1604,14 @@ func sanitizeSingleName(name string) (string, error) {
 }
 
 func (s *Service) runFileOpPython(ctx context.Context, session, pyScript string, timeoutSec int) (map[string]any, error) {
-	if err := s.requireLocalSession(session); err != nil {
+	ref, err := s.requireLocalSessionRef(session)
+	if err != nil {
 		return nil, err
 	}
 	res, err := s.runner.Run(
 		ctx,
-		RunOptions{Stdin: strings.NewReader(pyScript)},
-		"exec", "-s", session, "--timeout", fmt.Sprintf("%d", timeoutSec),
+		RunOptions{AccountID: ref.AccountID, Stdin: strings.NewReader(pyScript)},
+		"exec", "-s", ref.SessionName, "--timeout", fmt.Sprintf("%d", timeoutSec),
 	)
 	if err != nil {
 		return nil, err
@@ -1362,26 +2022,28 @@ func toStringSlice(v any) []string {
 
 // MakeDir creates a directory on the remote VM using Python os.makedirs.
 func (s *Service) MakeDir(ctx context.Context, session, remotePath string) error {
-	if !IsValidSessionName(session) {
-		return errors.New("无效的会话名称")
+	ref, err := s.parseRef(session)
+	if err != nil {
+		return err
 	}
 	target := NormalizeRemotePath(remotePath)
 	code := fmt.Sprintf("import os; os.makedirs(%q, exist_ok=True); print('OK')\n", target)
-	_, err := s.runner.Run(ctx, RunOptions{Stdin: strings.NewReader(code)}, "exec", "-s", session, "--timeout", "15")
+	_, err = s.runner.Run(ctx, RunOptions{AccountID: ref.AccountID, Stdin: strings.NewReader(code)}, "exec", "-s", ref.SessionName, "--timeout", "15")
 	return err
 }
 
 // ListInstalledPackages queries `pip list --format=json` inside the remote VM.
 func (s *Service) ListInstalledPackages(ctx context.Context, session string) ([]PackageInfo, error) {
-	if !IsValidSessionName(session) {
-		return nil, errors.New("无效的会话名称")
+	ref, err := s.parseRef(session)
+	if err != nil {
+		return nil, err
 	}
 	const sentinel = "__COLAB_WEB_PIP__"
 	code := fmt.Sprintf(`import subprocess, sys, json
 _p = subprocess.run([sys.executable, "-m", "pip", "list", "--format=json"], capture_output=True, text=True)
 print(%q + (_p.stdout.strip() or "[]"))
 `, sentinel)
-	res, err := s.runner.Run(ctx, RunOptions{Stdin: strings.NewReader(code)}, "exec", "-s", session, "--timeout", "30")
+	res, err := s.runner.Run(ctx, RunOptions{AccountID: ref.AccountID, Stdin: strings.NewReader(code)}, "exec", "-s", ref.SessionName, "--timeout", "30")
 	if err != nil {
 		return nil, err
 	}
@@ -1399,8 +2061,9 @@ print(%q + (_p.stdout.strip() or "[]"))
 
 // ExportHistory invokes `colab log -s <name> -o <tmp.ext>` to export session history.
 func (s *Service) ExportHistory(ctx context.Context, session, format, eventType string, lines int) ([]byte, string, error) {
-	if !IsValidSessionName(session) {
-		return nil, "", errors.New("无效的会话名称")
+	ref, err := s.parseRef(session)
+	if err != nil {
+		return nil, "", err
 	}
 	ext := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(format), "."))
 	switch ext {
@@ -1415,17 +2078,17 @@ func (s *Service) ExportHistory(ctx context.Context, session, format, eventType 
 	}
 	defer os.RemoveAll(tmpDir)
 
-	filename := fmt.Sprintf("%s.%s", session, ext)
+	filename := fmt.Sprintf("%s.%s", ref.SessionName, ext)
 	outPath := filepath.Join(tmpDir, filename)
 
-	args := []string{"log", "-s", session, "-o", outPath}
+	args := []string{"log", "-s", ref.SessionName, "-o", outPath}
 	if lines > 0 {
 		args = append(args, "-n", fmt.Sprintf("%d", lines))
 	}
 	if strings.TrimSpace(eventType) != "" {
 		args = append(args, "-t", strings.TrimSpace(eventType))
 	}
-	if _, err := s.runner.Run(ctx, RunOptions{}, args...); err != nil {
+	if _, err := s.runner.Run(ctx, RunOptions{AccountID: ref.AccountID}, args...); err != nil {
 		return nil, "", err
 	}
 
@@ -1438,15 +2101,16 @@ func (s *Service) ExportHistory(ctx context.Context, session, format, eventType 
 
 // CheckDriveStatus checks if Google Drive is mounted at /content/drive (or custom path).
 func (s *Service) CheckDriveStatus(ctx context.Context, session, mountPath string) (bool, string, error) {
-	if !IsValidSessionName(session) {
-		return false, "", errors.New("无效的会话名称")
+	ref, err := s.parseRef(session)
+	if err != nil {
+		return false, "", err
 	}
 	p := NormalizeRemotePath(mountPath)
 	if p == "/content" {
 		p = "/content/drive"
 	}
 	code := fmt.Sprintf("import os; print('MOUNTED' if os.path.ismount(%q) or os.path.exists(os.path.join(%q, 'MyDrive')) else 'UNMOUNTED')\n", p, p)
-	res, err := s.runner.Run(ctx, RunOptions{Stdin: strings.NewReader(code)}, "exec", "-s", session, "--timeout", "15")
+	res, err := s.runner.Run(ctx, RunOptions{AccountID: ref.AccountID, Stdin: strings.NewReader(code)}, "exec", "-s", ref.SessionName, "--timeout", "15")
 	if err != nil {
 		return false, p, err
 	}

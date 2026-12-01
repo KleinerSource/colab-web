@@ -17,6 +17,7 @@ import (
 
 // RunOptions configures a single colab CLI invocation.
 type RunOptions struct {
+	AccountID   string
 	Stdin       io.Reader
 	WorkDir     string
 	ExtraArgs   []string
@@ -38,6 +39,7 @@ type Runner interface {
 	Run(ctx context.Context, opts RunOptions, args ...string) (RunResult, error)
 	RunStream(ctx context.Context, opts RunOptions, onLine StreamCallback, args ...string) (RunResult, error)
 	BuildCommandArgs(args ...string) []string
+	BuildCommandArgsForAccount(accountID string, args ...string) []string
 }
 
 // ExecRunner executes the real `colab` binary via os/exec.
@@ -50,23 +52,40 @@ func NewExecRunner(store *config.Store) *ExecRunner {
 	return &ExecRunner{store: store}
 }
 
-// BuildCommandArgs prepends global CLI flags (--auth, -c, --config) before subcommand args.
+// BuildCommandArgs prepends global CLI flags (--auth, -c, --config) for the default account.
 func (r *ExecRunner) BuildCommandArgs(args ...string) []string {
+	return r.BuildCommandArgsForAccount("", args...)
+}
+
+// BuildCommandArgsForAccount prepends account-scoped global CLI flags (--auth, -c, --config) before subcommand args.
+func (r *ExecRunner) BuildCommandArgsForAccount(accountID string, args ...string) []string {
 	cfg := r.store.Get()
+	acc := r.store.ResolveAccount(accountID)
 	global := make([]string, 0, 6)
-	if cfg.AuthMode != "" {
-		global = append(global, "--auth="+cfg.AuthMode)
+	authMode := r.store.ResolveAccountAuthMode(acc.ID)
+	if authMode != "" {
+		global = append(global, "--auth="+authMode)
 	}
-	if cfg.OAuthConfigPath != "" {
-		global = append(global, "-c", config.ExpandPath(cfg.OAuthConfigPath))
-	}
-	if cfg.SessionConfigPath != "" {
-		global = append(global, "--config", config.ExpandPath(cfg.SessionConfigPath))
+	if acc.AuthType == config.AuthTypeSystemDefault {
+		if cfg.OAuthConfigPath != "" {
+			global = append(global, "-c", config.ExpandPath(cfg.OAuthConfigPath))
+		}
+		if cfg.SessionConfigPath != "" {
+			global = append(global, "--config", config.ExpandPath(cfg.SessionConfigPath))
+		}
+	} else {
+		if sessPath := r.store.ResolveAccountSessionFilePath(acc.ID); sessPath != "" {
+			global = append(global, "--config", sessPath)
+		}
 	}
 	return append(global, args...)
 }
 
 func (r *ExecRunner) validateSafeArgs(args []string) error {
+	return r.validateSafeArgsForAccount("", args)
+}
+
+func (r *ExecRunner) validateSafeArgsForAccount(accountID string, args []string) error {
 	if len(args) == 0 {
 		return nil
 	}
@@ -94,29 +113,17 @@ func (r *ExecRunner) validateSafeArgs(args []string) error {
 		if strings.TrimSpace(sessionName) == "" {
 			return errors.New("已禁止无会话名称调用 colab ssh（防止自动创建默认 CPU 设备）")
 		}
-		if !HasLocalSession(r.store.ResolveSessionFilePath(), sessionName) {
+		if !HasLocalSession(r.store.ResolveAccountSessionFilePath(accountID), sessionName) {
 			return fmt.Errorf("会话 %q 不存在于本地活跃列表，已禁止调用 colab ssh（防止自动创建默认 CPU 设备）；请先在“设备管理”中手动创建设备", sessionName)
 		}
 	case "run":
-		hasKeep := false
-		for _, arg := range args[1:] {
-			if arg == "--" {
-				break
-			}
-			if arg == "--keep" {
-				hasKeep = true
-				break
-			}
-		}
-		if !hasKeep {
-			return errors.New("已禁止不带 --keep 调用 colab run（禁止任务结束后自动释放设备）")
-		}
+		return errors.New("已禁止调用 colab run（一次性任务功能已移除）")
 	}
 	return nil
 }
 
 func (r *ExecRunner) Run(ctx context.Context, opts RunOptions, args ...string) (RunResult, error) {
-	if err := r.validateSafeArgs(args); err != nil {
+	if err := r.validateSafeArgsForAccount(opts.AccountID, args); err != nil {
 		return RunResult{ExitCode: -1}, &CLIError{
 			Command:  "colab " + strings.Join(args, " "),
 			ExitCode: -1,
@@ -135,9 +142,9 @@ func (r *ExecRunner) Run(ctx context.Context, opts RunOptions, args ...string) (
 		}
 	}
 
-	fullArgs := r.BuildCommandArgs(args...)
+	fullArgs := r.BuildCommandArgsForAccount(opts.AccountID, args...)
 	cmd := exec.CommandContext(ctx, bin, fullArgs...)
-	cmd.Env = r.store.BuildSubprocessEnv()
+	cmd.Env = r.store.BuildSubprocessEnvForAccount(opts.AccountID)
 	if opts.WorkDir != "" {
 		cmd.Dir = opts.WorkDir
 	}
@@ -176,7 +183,7 @@ func (r *ExecRunner) Run(ctx context.Context, opts RunOptions, args ...string) (
 }
 
 func (r *ExecRunner) RunStream(ctx context.Context, opts RunOptions, onLine StreamCallback, args ...string) (RunResult, error) {
-	if err := r.validateSafeArgs(args); err != nil {
+	if err := r.validateSafeArgsForAccount(opts.AccountID, args); err != nil {
 		return RunResult{ExitCode: -1}, &CLIError{
 			Command:  "colab " + strings.Join(args, " "),
 			ExitCode: -1,
@@ -195,9 +202,9 @@ func (r *ExecRunner) RunStream(ctx context.Context, opts RunOptions, onLine Stre
 		}
 	}
 
-	fullArgs := r.BuildCommandArgs(args...)
+	fullArgs := r.BuildCommandArgsForAccount(opts.AccountID, args...)
 	cmd := exec.CommandContext(ctx, bin, fullArgs...)
-	cmd.Env = r.store.BuildSubprocessEnv()
+	cmd.Env = r.store.BuildSubprocessEnvForAccount(opts.AccountID)
 	if opts.WorkDir != "" {
 		cmd.Dir = opts.WorkDir
 	}

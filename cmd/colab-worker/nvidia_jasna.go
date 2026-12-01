@@ -286,6 +286,10 @@ func cmdDeployStart() error {
 		fmt.Println("__ALREADY_RUNNING__")
 		return nil
 	}
+	// Clear any ghost idle shell left on cw_jasna_deploy from older builds before launching a fresh deploy.
+	if tmuxAlive(deployTmuxName) {
+		_ = exec.Command("tmux", "kill-session", "-t", "="+deployTmuxName).Run()
+	}
 
 	deployDir := filepath.Join(stateBase, "deploy")
 	if err := os.MkdirAll(deployDir, 0o700); err != nil {
@@ -732,13 +736,18 @@ func cmdTestUpload() error {
 		return nil
 	}
 
-	if req.UploadMode == "drive_mount" {
+	uploadMode := strings.ToLower(strings.TrimSpace(req.UploadMode))
+	if uploadMode == "" {
+		uploadMode = "rclone"
+	}
+
+	if uploadMode == "drive_mount" {
 		targetDir := strings.TrimSpace(req.DriveMountDir)
 		if targetDir == "" {
 			targetDir = "/content/drive/MyDrive/Jasna/output"
 		}
 		if !isMountPoint("/content/drive") && !dirExists("/content/drive/MyDrive") {
-			return respond(false, "尚未挂载 /content/drive，请先在 Colab 或“包与自动化”页面挂载 Drive，或切换为 rclone 无头上传模式")
+			return respond(false, "尚未挂载 /content/drive。请点击「凭证与配置」→ 选择「/content/drive 挂载盘」→ 点击「一键挂载 Drive 到当前设备」直接为当前虚拟机挂载，或切换为 rclone 无头上传模式。")
 		}
 		if err := os.MkdirAll(targetDir, 0o755); err != nil {
 			return respond(false, "创建 Drive 挂载目录失败: "+err.Error())
@@ -753,6 +762,12 @@ func cmdTestUpload() error {
 	rcPath, err := syncRcloneConfig(jasnaRoot, req.RcloneConfig)
 	if err != nil {
 		return respond(false, "写入 rclone.conf 失败: "+err.Error())
+	}
+	if rcPath == "" {
+		rcPath = findRcloneConfigPath(jasnaRoot)
+	}
+	if rcPath == "" {
+		return respond(false, "尚未配置 rclone.conf。请点击「凭证与配置」粘贴或导入 rclone.conf（支持本机 rclone authorize \"drive\" 或远端终端 rclone config），保存并测试同步后即可自动上传。")
 	}
 	driveDest := strings.TrimSpace(req.DriveDest)
 	if driveDest == "" {
@@ -772,6 +787,9 @@ func cmdTestUpload() error {
 		msg := strings.TrimSpace(string(out))
 		if msg == "" {
 			msg = "rclone 连接测试失败: " + runErr.Error()
+		}
+		if strings.Contains(msg, "didn't find section in config file") {
+			msg += "\n提示：请检查「Drive 目标目录」冒号前的远程名（如 gdrive:）是否与 rclone.conf 中的 [section] 名称一致。"
 		}
 		return respond(false, msg)
 	}

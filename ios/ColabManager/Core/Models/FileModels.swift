@@ -109,3 +109,27 @@ struct DriveGuide: Codable {
         case note
     }
 }
+
+struct DriveMountState: Codable, Equatable {
+    let id: String
+    let session: String
+    let mountPath: String
+    let stage: String
+    let authUrl: String?
+    let output: String?
+    let error: String?
+    let mounted: Bool
+    let updatedAt: String
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case session
+        case mountPath = "mount_path"
+        case stage
+        case authUrl = "auth_url"
+        case output
+        case error
+        case mounted
+        case updatedAt = "updated_at"
+    }
+}

@@ -27,17 +27,23 @@ type WorkerUpgradeResult struct {
 
 func collectActiveBlockers(jasnaRoot string) []string {
 	var blockers []string
+	var activeJasnaTmux int
 	for _, s := range listRunningJasna("") {
-		blockers = append(blockers, "tmux:"+s)
+		if isTmuxSessionRunningTask(s) {
+			activeJasnaTmux++
+			blockers = append(blockers, "tmux:"+s)
+		}
 	}
-	if isDeployRunning() {
+	if isTmuxSessionRunningTask(deployTmuxName) {
 		blockers = append(blockers, "tmux:"+deployTmuxName)
 	}
 	for _, s := range listRunningDownloadTmux() {
-		blockers = append(blockers, "tmux:"+s)
+		if isTmuxSessionRunningTask(s) {
+			blockers = append(blockers, "tmux:"+s)
+		}
 	}
 	slotCnt := countHeldProcessSlots(jasnaRoot)
-	if slotCnt > len(listRunningJasna("")) {
+	if slotCnt > activeJasnaTmux {
 		blockers = append(blockers, fmt.Sprintf("外部 Jasna 槽位锁占用(%d)", slotCnt))
 	}
 	if isInstallLockHeld(jasnaRoot) {

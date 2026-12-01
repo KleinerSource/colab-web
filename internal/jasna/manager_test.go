@@ -2,6 +2,7 @@ package jasna
 
 import (
 	"context"
+	"encoding/base64"
 	"io"
 	"os"
 	"path/filepath"
@@ -24,6 +25,9 @@ type spyRunner struct {
 }
 
 func (s *spyRunner) BuildCommandArgs(args ...string) []string { return args }
+func (s *spyRunner) BuildCommandArgsForAccount(_ string, args ...string) []string {
+	return args
+}
 
 func (s *spyRunner) Run(ctx context.Context, opts colab.RunOptions, args ...string) (colab.RunResult, error) {
 	script := ""
@@ -1192,6 +1196,9 @@ type overviewCacheRunner struct {
 }
 
 func (r *overviewCacheRunner) BuildCommandArgs(args ...string) []string { return args }
+func (r *overviewCacheRunner) BuildCommandArgsForAccount(_ string, args ...string) []string {
+	return args
+}
 
 func (r *overviewCacheRunner) Run(ctx context.Context, opts colab.RunOptions, args ...string) (colab.RunResult, error) {
 	raw, _ := io.ReadAll(opts.Stdin)
@@ -1366,6 +1373,9 @@ func TestOverviewRecomputeStatsAndQueuePosition(t *testing.T) {
 type queueFlowRunner struct{}
 
 func (r *queueFlowRunner) BuildCommandArgs(args ...string) []string { return args }
+func (r *queueFlowRunner) BuildCommandArgsForAccount(_ string, args ...string) []string {
+	return args
+}
 
 func (r *queueFlowRunner) Run(ctx context.Context, opts colab.RunOptions, args ...string) (colab.RunResult, error) {
 	scriptBytes, _ := io.ReadAll(opts.Stdin)
@@ -1696,14 +1706,24 @@ func TestEnsureWorkerDeploysAtomicallyAndCaches(t *testing.T) {
 	mgr := NewManager(runner, store, nil, nil)
 	defer mgr.Shutdown()
 
-	ok, msg, err := mgr.TestUpload(context.Background(), "g4")
+	ok, msg, err := mgr.TestUpload(context.Background(), "g4", nil)
 	if err != nil || !ok || msg != "ok" {
 		t.Fatalf("TestUpload failed: ok=%v msg=%q err=%v", ok, msg, err)
 	}
-	if len(runner.scripts) != 3 {
-		t.Fatalf("expected 3 calls (sha check, atomic upload, test-upload), got %d", len(runner.scripts))
+	workerAndUploadScripts := func() []string {
+		var out []string
+		for _, sc := range runner.snapshotScripts() {
+			if strings.Contains(sc, workerMissingSentinel) || strings.Contains(sc, "gzip.decompress") || strings.Contains(sc, "test-upload") {
+				out = append(out, sc)
+			}
+		}
+		return out
 	}
-	uploadScript := runner.scripts[1]
+	scripts1 := workerAndUploadScripts()
+	if len(scripts1) != 3 {
+		t.Fatalf("expected 3 calls (sha check, atomic upload, test-upload), got %d", len(scripts1))
+	}
+	uploadScript := scripts1[1]
 	for _, needle := range []string{"tempfile.mkstemp", "os.replace(_tmp, _p)", "gzip.decompress"} {
 		if !strings.Contains(uploadScript, needle) {
 			t.Fatalf("expected worker upload script to contain %q", needle)
@@ -1712,16 +1732,88 @@ func TestEnsureWorkerDeploysAtomicallyAndCaches(t *testing.T) {
 	if strings.Contains(uploadScript, `open(_p, "wb")`) {
 		t.Fatalf("worker upload must not overwrite target in-place via open(_p, \"wb\")")
 	}
-	if !strings.Contains(runner.scripts[2], "test-upload") {
+	if !strings.Contains(scripts1[2], "test-upload") {
 		t.Fatalf("expected 3rd call to invoke test-upload on colab-worker")
 	}
 
 	// Subsequent call must reuse cached workerReady without re-checking or re-uploading.
-	if _, _, err := mgr.TestUpload(context.Background(), "g4"); err != nil {
+	if _, _, err := mgr.TestUpload(context.Background(), "g4", nil); err != nil {
 		t.Fatalf("2nd TestUpload failed: %v", err)
 	}
-	if len(runner.scripts) != 4 {
-		t.Fatalf("expected cached workerReady to skip deploy on 2nd call (total 4 calls), got %d", len(runner.scripts))
+	scripts2 := workerAndUploadScripts()
+	if len(scripts2) != 4 {
+		t.Fatalf("expected cached workerReady to skip deploy on 2nd call (total 4 calls), got %d", len(scripts2))
+	}
+}
+
+func TestTestUploadOverrideAndOverviewInvalidation(t *testing.T) {
+	tmp := t.TempDir()
+	sessionsPath := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessionsPath, []byte(`{"g4":{"name":"g4","endpoint":"m-s-test"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "webcfg.json"), config.AppOverrides{
+		SessionConfigPath: sessionsPath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Update(func(c *config.AppConfig) {
+		c.Jasna.UploadMode = "drive_mount"
+		c.Jasna.DriveDest = "gdrive:Old"
+		c.Jasna.DriveMountDir = "/content/drive/MyDrive/Old"
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var capturedStdin string
+	runner := &spyRunner{
+		onRun: func(args []string, script string) (colab.RunResult, error) {
+			if strings.Contains(script, "test-upload") {
+				capturedStdin = script
+				return colab.RunResult{Stdout: `{"ok":true,"message":"custom ready"}` + "\n"}, nil
+			}
+			return colab.RunResult{Stdout: overviewSentinel + `{"env":{"jasna_installed":true,"rclone_configured":true},"tasks":[]}` + "\n"}, nil
+		},
+	}
+	mgr := NewManager(runner, store, nil, nil)
+	defer mgr.Shutdown()
+
+	mgr.mu.Lock()
+	mgr.workerReady["g4"] = workerbin.SHA256()
+	mgr.overviewCache["g4"] = overviewCacheEntry{
+		data:      &DeviceOverview{Env: EnvStatus{JasnaInstalled: true, RcloneConfigured: false}},
+		fetchedAt: time.Now(),
+	}
+	mgr.mu.Unlock()
+
+	ok, msg, err := mgr.TestUpload(context.Background(), "g4", &TestUploadRequest{
+		UploadMode:   "rclone",
+		DriveDest:    "custom:Jasna/output",
+		RcloneConfig: "[custom]\ntype = drive\n",
+	})
+	if err != nil || !ok || msg != "custom ready" {
+		t.Fatalf("unexpected TestUpload override result: ok=%v msg=%q err=%v", ok, msg, err)
+	}
+	decodedPayload := capturedStdin
+	if _, after, ok := strings.Cut(capturedStdin, `_in = base64.b64decode("`); ok {
+		if b64Str, _, ok2 := strings.Cut(after, `"`); ok2 {
+			if raw, decErr := base64.StdEncoding.DecodeString(b64Str); decErr == nil {
+				decodedPayload = string(raw)
+			}
+		}
+	}
+	for _, want := range []string{`"upload_mode":"rclone"`, `"drive_dest":"custom:Jasna/output"`, `"rclone_config":"[custom]\ntype = drive\n"`} {
+		if !strings.Contains(decodedPayload, want) {
+			t.Fatalf("expected worker stdin payload to contain %s, got %s", want, decodedPayload)
+		}
+	}
+
+	mgr.mu.Lock()
+	staleAt := mgr.overviewCache["g4"].fetchedAt
+	mgr.mu.Unlock()
+	if !staleAt.IsZero() {
+		t.Fatalf("expected overview cache for g4 to be invalidated after TestUpload, got fetchedAt=%v", staleAt)
 	}
 }
 
@@ -1985,5 +2077,49 @@ func TestProbeOverviewSanitizesOldWorkerVersionAndDetectsActivation(t *testing.T
 	}
 	if ov.Env.CPUCores != 24 || ov.Env.RAMTotalGB != 128.0 || ov.Env.DiskTotalGB != 235.8 {
 		t.Fatalf("expected compat system metrics populated, got %+v", ov.Env)
+	}
+}
+
+func TestExtractWorkerBusyDetailAndSurfaceError(t *testing.T) {
+	if busy, detail := extractWorkerBusyDetail(workerOutdatedSentinel + "\n"); busy || detail != "" {
+		t.Fatalf("expected outdated sentinel not to be busy, got busy=%v detail=%q", busy, detail)
+	}
+	if busy, detail := extractWorkerBusyDetail(workerBusySentinel + "\n"); !busy || detail != "" {
+		t.Fatalf("expected bare busy sentinel with empty detail, got busy=%v detail=%q", busy, detail)
+	}
+	if busy, detail := extractWorkerBusyDetail(workerBusySentinel + ":PID 9876: /root/.colab-web-jasna/colab-worker task-run\n"); !busy || !strings.Contains(detail, "PID 9876") {
+		t.Fatalf("expected busy detail with PID 9876, got busy=%v detail=%q", busy, detail)
+	}
+
+	tmp := t.TempDir()
+	sessionsPath := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessionsPath, []byte(`{"g4":{"name":"g4","endpoint":"m-s-test"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "webcfg.json"), config.AppOverrides{
+		SessionConfigPath: sessionsPath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seenProbeScript string
+	runner := &spyRunner{
+		onRun: func(args []string, script string) (colab.RunResult, error) {
+			if strings.Contains(script, workerBusySentinel) {
+				seenProbeScript = script
+				return colab.RunResult{Stdout: workerBusySentinel + ":PID 9876: /root/.colab-web-jasna/colab-worker task-run\n"}, nil
+			}
+			return colab.RunResult{}, nil
+		},
+	}
+	mgr := NewManager(runner, store, nil, nil)
+	defer mgr.Shutdown()
+
+	_, upErr := mgr.UpgradeWorker(context.Background(), "g4")
+	if upErr == nil || !strings.Contains(upErr.Error(), "PID 9876") {
+		t.Fatalf("expected UpgradeWorker error to surface busy PID detail, got %v", upErr)
+	}
+	if !strings.Contains(seenProbeScript, `_base == "tmux"`) {
+		t.Fatalf("expected probe script to skip tmux server daemon argv, got %s", seenProbeScript)
 	}
 }

@@ -65,11 +65,15 @@ struct JasnaStudioView: View {
     @State private var selectedLogTarget: JasnaLogTarget?
 
     private var activeSessions: [SessionInfo] {
-        store.activeSessions
+        store.filteredActiveSessions
+    }
+
+    private var selectedSessionObj: SessionInfo? {
+        activeSessions.first(where: { $0.apiKey == selectedSession })
     }
 
     private var sessionExists: Bool {
-        !selectedSession.isEmpty && activeSessions.contains(where: { $0.name == selectedSession })
+        selectedSessionObj != nil
     }
 
     private var activeTasks: [JasnaTaskStatus] {
@@ -203,6 +207,8 @@ struct JasnaStudioView: View {
                 streamConnected = false
             }
             .onChange(of: selectedSession) { _ in
+                overview = nil
+                downloads = []
                 selectedDetailTarget = nil
                 startStreaming()
             }
@@ -224,7 +230,7 @@ struct JasnaStudioView: View {
                 }
             }
             .onChange(of: store.selectedSessionForJasna) { target in
-                if let target = target, !target.isEmpty, activeSessions.contains(where: { $0.name == target }) {
+                if let target = target, !target.isEmpty, activeSessions.contains(where: { $0.apiKey == target }) {
                     selectedSession = target
                     store.selectedSessionForJasna = nil
                     Task { await loadOverview() }
@@ -261,8 +267,17 @@ struct JasnaStudioView: View {
                 .environmentObject(store)
             }
             .sheet(isPresented: $showConfigSheet) {
-                JasnaConfigSheet(cfgMeta: $cfgMeta)
-                    .environmentObject(store)
+                JasnaConfigSheet(
+                    cfgMeta: $cfgMeta,
+                    session: sessionExists ? selectedSession : nil,
+                    connectUrl: selectedSessionObj?.connectUrl,
+                    rcloneConfigured: overview?.env.rcloneConfigured ?? false,
+                    driveMounted: overview?.env.driveMounted ?? false,
+                    onOverviewUpdated: {
+                        Task { await loadOverview(silent: true) }
+                    }
+                )
+                .environmentObject(store)
             }
             .sheet(item: $selectedDetailTarget) { target in
                 let liveTask = overview?.tasks.first(where: { $0.id == target.id }) ?? target.initialTask
@@ -422,12 +437,12 @@ struct JasnaStudioView: View {
         Menu {
             ForEach(activeSessions) { sess in
                 Button {
-                    selectedSession = sess.name
+                    selectedSession = sess.apiKey
                     Task { await loadOverview() }
                 } label: {
                     HStack {
-                        Text("\(sess.name) (\(sess.accelerator.isEmpty ? sess.hardware : sess.accelerator))")
-                        if sess.name == selectedSession {
+                        Text(sess.displayWithAccount)
+                        if sess.apiKey == selectedSession {
                             Image(systemName: "checkmark")
                         }
                     }
@@ -438,7 +453,8 @@ struct JasnaStudioView: View {
         } label: {
             ToolbarPillLabel(
                 icon: "cpu",
-                text: selectedSession.isEmpty ? "选择设备" : selectedSession
+                text: selectedSessionObj.map { $0.accountName.map { acct in "[\(acct)] \($0.name)" } ?? $0.name }
+                    ?? (selectedSession.isEmpty ? "选择设备" : selectedSession)
             )
         }
         .disabled(activeSessions.isEmpty)
@@ -467,7 +483,9 @@ struct JasnaStudioView: View {
                 },
                 onConfirmDeploy: { ans in
                     Task { await confirmTask("deploy", answer: ans) }
-                }
+                },
+                isLoadingOverview: loading,
+                onConfigureDrive: { showConfigSheet = true }
             )
         } else if loading {
             HStack(spacing: 10) {
@@ -705,14 +723,14 @@ struct JasnaStudioView: View {
     }
 
     private func syncSessionSelection() {
-        if let target = store.selectedSessionForJasna, activeSessions.contains(where: { $0.name == target }) {
+        if let target = store.selectedSessionForJasna, activeSessions.contains(where: { $0.apiKey == target }) {
             selectedSession = target
             store.selectedSessionForJasna = nil
             Task { await loadOverview() }
             return
         }
         if !sessionExists, let first = activeSessions.first {
-            selectedSession = first.name
+            selectedSession = first.apiKey
             Task { await loadOverview() }
         }
     }

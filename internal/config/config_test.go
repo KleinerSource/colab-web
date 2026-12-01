@@ -379,3 +379,181 @@ func envSliceToMap(env []string) map[string]string {
 	}
 	return m
 }
+
+func TestMultiAccountMigrationCRUDAndIsolation(t *testing.T) {
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "config.json")
+	legacyJSON := `{
+  "auth_mode": "oauth2",
+  "http_proxy": "http://127.0.0.1:7890",
+  "https_proxy": "http://127.0.0.1:7890",
+  "alert_low_balance": 50,
+  "jasna": {
+    "upload_mode": "rclone",
+    "drive_dest": "gdrive:Jasna/global",
+    "upload_suffix": ".bin",
+    "rclone_config": "[gdrive]\ntoken=GLOBAL"
+  }
+}`
+	if err := os.WriteFile(cfgPath, []byte(legacyJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := NewStore(cfgPath, AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	accs := store.ListAccounts()
+	if len(accs) != 1 || accs[0].ID != DefaultSystemAccountID || accs[0].AuthType != AuthTypeSystemDefault {
+		t.Fatalf("expected legacy config to synthesize default system account, got %+v", accs)
+	}
+	if store.Get().DefaultAccountID != DefaultSystemAccountID {
+		t.Fatalf("expected default_account_id=%q, got %q", DefaultSystemAccountID, store.Get().DefaultAccountID)
+	}
+	// Last remaining account cannot be deleted.
+	if err := store.DeleteAccount(DefaultSystemAccountID); err == nil {
+		t.Fatalf("expected error deleting last remaining account")
+	}
+
+	// Add second managed OAuth account with per-account proxy & Jasna Drive override.
+	emptySuffix := ""
+	lowBal := 25.0
+	added, err := store.AddAccount(AccountProfile{
+		ID:              "acc_work",
+		Name:            "工作号",
+		Color:           "sky",
+		Enabled:         true,
+		AuthType:        AuthTypeOAuthManaged,
+		Email:           "work@example.com",
+		HTTPSProxy:      "socks5://127.0.0.1:10808",
+		AlertLowBalance: &lowBal,
+		JasnaOverride: &AccountJasnaOverride{
+			DriveDest:    "gdrive:Jasna/work",
+			UploadSuffix: &emptySuffix,
+			RcloneConfig: "[gdrive]\ntoken=WORK_SECRET",
+		},
+	})
+	if err != nil {
+		t.Fatalf("AddAccount failed: %v", err)
+	}
+	if added.CredentialsPath == "" || added.SessionConfigPath == "" {
+		t.Fatalf("expected managed credentials and session config paths, got %+v", added)
+	}
+
+	// Verify Sanitized strips rclone_config on accounts without mutating store.
+	sanitized := Sanitized(store.Get())
+	if sanitized.Accounts[1].JasnaOverride == nil || sanitized.Accounts[1].JasnaOverride.RcloneConfig != "" {
+		t.Fatalf("expected sanitized account rclone_config cleared, got %+v", sanitized.Accounts[1].JasnaOverride)
+	}
+	if got := store.ResolveAccountJasnaConfig("acc_work"); got.DriveDest != "gdrive:Jasna/work" || got.UploadSuffix != "" || !strings.Contains(got.RcloneConfig, "WORK_SECRET") {
+		t.Fatalf("unexpected resolved Jasna override: %+v", got)
+	}
+	if got := store.ResolveAccountJasnaConfig(DefaultSystemAccountID); got.DriveDest != "gdrive:Jasna/global" || got.UploadSuffix != ".bin" {
+		t.Fatalf("default account Jasna config should stay global, got %+v", got)
+	}
+	if got := store.ResolveAccountAlertLowBalance("acc_work"); got != 25.0 {
+		t.Fatalf("expected per-account alert threshold 25, got %v", got)
+	}
+	if got := store.ResolveAccountAuthMode("acc_work"); got != "adc" {
+		t.Fatalf("expected managed account auth mode adc, got %q", got)
+	}
+
+	// Verify subprocess environment injects GOOGLE_APPLICATION_CREDENTIALS and bridged SOCKS5 proxy.
+	envAcc := envSliceToMap(store.BuildSubprocessEnvForAccount("acc_work"))
+	if envAcc["GOOGLE_APPLICATION_CREDENTIALS"] != added.CredentialsPath {
+		t.Fatalf("expected GOOGLE_APPLICATION_CREDENTIALS=%q, got %q", added.CredentialsPath, envAcc["GOOGLE_APPLICATION_CREDENTIALS"])
+	}
+	if !strings.HasPrefix(envAcc["HTTPS_PROXY"], "http://127.0.0.1:") {
+		t.Fatalf("expected per-account socks5 proxy to be bridged, got %q", envAcc["HTTPS_PROXY"])
+	}
+	if envAcc["HTTP_PROXY"] != "http://127.0.0.1:7890" {
+		t.Fatalf("expected unset HTTP_PROXY on account to inherit global, got %q", envAcc["HTTP_PROXY"])
+	}
+	envDef := envSliceToMap(store.BuildSubprocessEnvForAccount(DefaultSystemAccountID))
+	if _, hasCreds := envDef["GOOGLE_APPLICATION_CREDENTIALS"]; hasCreds && os.Getenv("GOOGLE_APPLICATION_CREDENTIALS") == "" {
+		t.Fatalf("default system account should not inject managed GOOGLE_APPLICATION_CREDENTIALS")
+	}
+
+	// Set default account, then delete non-default and verify directory cleanup.
+	if err := store.SetDefaultAccount("acc_work"); err != nil {
+		t.Fatalf("SetDefaultAccount failed: %v", err)
+	}
+	if store.Get().DefaultAccountID != "acc_work" {
+		t.Fatalf("expected default_account_id=acc_work, got %q", store.Get().DefaultAccountID)
+	}
+	if err := os.MkdirAll(store.AccountDir("acc_work"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(added.CredentialsPath, []byte(`{"type":"authorized_user"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.DeleteAccount("acc_work"); err != nil {
+		t.Fatalf("DeleteAccount failed: %v", err)
+	}
+	if _, statErr := os.Stat(store.AccountDir("acc_work")); !os.IsNotExist(statErr) {
+		t.Fatalf("expected managed account dir to be removed on delete, statErr=%v", statErr)
+	}
+	if store.Get().DefaultAccountID != DefaultSystemAccountID {
+		t.Fatalf("expected default_account_id to fall back to default, got %q", store.Get().DefaultAccountID)
+	}
+}
+
+func TestRuntimeAlertConfigDefaultsAndNormalization(t *testing.T) {
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "config.json")
+	legacyJSON := `{"auth_mode":"oauth2","telegram":{"enabled":true,"notify_low_balance":true}}`
+	if err := os.WriteFile(cfgPath, []byte(legacyJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := NewStore(cfgPath, AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	cfg := store.Get()
+	if cfg.RuntimeAlertIntervalHours != 6 {
+		t.Fatalf("expected legacy config to default runtime_alert_interval_hours=6, got %d", cfg.RuntimeAlertIntervalHours)
+	}
+	if !cfg.Telegram.NotifyRuntimeAlert {
+		t.Fatalf("expected legacy config to default notify_runtime_alert=true")
+	}
+
+	// Explicit 0 disables runtime alerts and must persist as 0.
+	updated, err := store.Update(func(c *AppConfig) {
+		c.RuntimeAlertIntervalHours = 0
+		c.Telegram.NotifyRuntimeAlert = false
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.RuntimeAlertIntervalHours != 0 || updated.Telegram.NotifyRuntimeAlert {
+		t.Fatalf("expected explicit disable to stick, got interval=%d notify=%v", updated.RuntimeAlertIntervalHours, updated.Telegram.NotifyRuntimeAlert)
+	}
+
+	reloaded, err := NewStore(cfgPath, AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reloaded.Close()
+	if reloaded.Get().RuntimeAlertIntervalHours != 0 || reloaded.Get().Telegram.NotifyRuntimeAlert {
+		t.Fatalf("expected reloaded runtime alert disable state to persist, got %+v", reloaded.Get())
+	}
+
+	// Negative values clamp to 0, >24 clamp to 24.
+	if _, err := store.Update(func(c *AppConfig) { c.RuntimeAlertIntervalHours = -5 }); err != nil {
+		t.Fatal(err)
+	}
+	if got := store.Get().RuntimeAlertIntervalHours; got != 0 {
+		t.Fatalf("expected negative interval to clamp to 0, got %d", got)
+	}
+	if _, err := store.Update(func(c *AppConfig) { c.RuntimeAlertIntervalHours = 48 }); err != nil {
+		t.Fatal(err)
+	}
+	if got := store.Get().RuntimeAlertIntervalHours; got != 24 {
+		t.Fatalf("expected >24 interval to clamp to 24, got %d", got)
+	}
+}

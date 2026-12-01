@@ -64,59 +64,6 @@ func (s *Server) handleExecJob(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, map[string]any{"job": job})
 }
 
-func (s *Server) handleRunJob(w http.ResponseWriter, r *http.Request) {
-	var params jobs.RunParams
-	params.TimeoutSec = 60
-
-	ct := r.Header.Get("Content-Type")
-	if strings.HasPrefix(ct, "multipart/form-data") {
-		if err := r.ParseMultipartForm(32 << 20); err != nil {
-			writeError(w, http.StatusBadRequest, "解析上传表单失败: "+err.Error(), "")
-			return
-		}
-		params.Session = r.FormValue("session")
-		params.GPU = r.FormValue("gpu")
-		params.TPU = r.FormValue("tpu")
-		params.HighMem = r.FormValue("high_mem") == "1" || r.FormValue("high_mem") == "true"
-		params.Keep = r.FormValue("keep") == "1" || r.FormValue("keep") == "true"
-		params.Code = r.FormValue("code")
-		if tStr := r.FormValue("timeout_sec"); tStr != "" {
-			if v, err := strconv.ParseFloat(tStr, 64); err == nil {
-				params.TimeoutSec = v
-			}
-		}
-		if envRaw := r.FormValue("env"); envRaw != "" {
-			_ = json.Unmarshal([]byte(envRaw), &params.Env)
-		}
-		if argsRaw := r.FormValue("script_args"); argsRaw != "" {
-			_ = json.Unmarshal([]byte(argsRaw), &params.ScriptArgs)
-		}
-		file, hdr, err := r.FormFile("file")
-		if err == nil {
-			defer file.Close()
-			data, readErr := io.ReadAll(io.LimitReader(file, 32<<20))
-			if readErr != nil {
-				writeError(w, http.StatusBadRequest, "读取上传脚本失败", "")
-				return
-			}
-			params.FileBytes = data
-			params.Filename = hdr.Filename
-		}
-	} else {
-		if err := decodeJSON(r, &params); err != nil {
-			writeError(w, http.StatusBadRequest, "无效的任务请求体", "")
-			return
-		}
-	}
-
-	job, err := s.jobs.StartRun(params)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error(), "")
-		return
-	}
-	writeJSON(w, http.StatusAccepted, map[string]any{"job": job})
-}
-
 func (s *Server) handleListJobs(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"jobs": s.jobs.List(),

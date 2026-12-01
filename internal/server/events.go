@@ -78,14 +78,27 @@ func (s *Server) bindEventHooks() {
 		s.colabSvc.SetChangeHooks(
 			func(list []colab.SessionInfo) {
 				s.eventsHub.publish("sessions", map[string]any{"sessions": list})
+				if s.notifier != nil {
+					for _, alert := range s.notifier.CheckSessionRuntimes(list) {
+						s.eventsHub.publish("runtime_alert", alert)
+					}
+				}
+				if s.store != nil {
+					s.broadcastAccountsChanged()
+				}
 			},
 			func(u colab.UsageInfo) {
-				if s.notifier != nil {
-					s.notifier.CheckLowBalance(u)
-				}
 				s.eventsHub.publish("usage", u)
+				if s.store != nil {
+					s.broadcastAccountsChanged()
+				}
 			},
 		)
+		s.colabSvc.SetAccountUsageHook(func(accountID string, u colab.UsageInfo) {
+			if s.notifier != nil {
+				s.notifier.CheckLowBalanceForAccount(accountID, u)
+			}
+		})
 	}
 	if s.jobs != nil {
 		s.jobs.SetListChangeHook(func(list []jobs.Job) {
@@ -163,6 +176,11 @@ func (s *Server) handleGlobalEventsStream(w http.ResponseWriter, r *http.Request
 	}
 	if s.jobs != nil {
 		if !writeSSEEvent(w, flusher, "jobs", map[string]any{"jobs": s.jobs.List()}) {
+			return
+		}
+	}
+	if s.store != nil {
+		if !writeSSEEvent(w, flusher, "accounts", s.buildAccountsPayload()) {
 			return
 		}
 	}

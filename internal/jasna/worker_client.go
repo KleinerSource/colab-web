@@ -105,12 +105,33 @@ func (m *Manager) setWorkerUpgradeDeferred(session, reason string) {
 	m.mu.Unlock()
 }
 
+func extractWorkerBusyDetail(stdout string) (bool, string) {
+	for _, ln := range strings.Split(strings.ReplaceAll(stdout, "\r\n", "\n"), "\n") {
+		idx := strings.Index(ln, workerBusySentinel)
+		if idx < 0 {
+			continue
+		}
+		rest := ln[idx+len(workerBusySentinel):]
+		if strings.HasPrefix(rest, ":") {
+			return true, strings.TrimSpace(rest[1:])
+		}
+		return true, ""
+	}
+	return false, ""
+}
+
 func (m *Manager) checkAndDeployWorker(ctx context.Context, session, wantSHA string, forceUpgradeWhenIdle bool) error {
-	handleBusy := func() error {
+	handleBusy := func(detail string) error {
+		detail = strings.TrimSpace(detail)
 		reason := "检测到运行中任务，已延后升级远端 Worker（任务结束后自动完成，当前任务不受影响）"
+		errMsg := "当前有任务正在执行中，为避免正在运行的 Jasna 任务失控或损毁，已拒绝热替换远端 Worker；请等待任务完成后再试"
+		if detail != "" {
+			reason = fmt.Sprintf("检测到运行中任务（%s），已延后升级远端 Worker（任务结束后自动完成，当前任务不受影响）", detail)
+			errMsg = fmt.Sprintf("当前有任务正在执行中（%s），为避免正在运行的 Jasna 任务失控或损毁，已拒绝热替换远端 Worker；请等待任务完成后再试", detail)
+		}
 		m.setWorkerUpgradeDeferred(session, reason)
 		if forceUpgradeWhenIdle {
-			return errors.New("当前有任务正在执行中，为避免正在运行的 Jasna 任务失控或损毁，已拒绝热替换远端 Worker；请等待任务完成后再试")
+			return errors.New(errMsg)
 		}
 		return nil
 	}
@@ -121,26 +142,43 @@ func (m *Manager) checkAndDeployWorker(ctx context.Context, session, wantSHA str
 				"if [ ! -x \"$P\" ]; then echo %s; "+
 				"elif sha256sum \"$P\" 2>/dev/null | grep -q \"^$WANT \"; then echo %s; "+
 				"else "+
-				"BUSY=0; "+
-				"if command -v tmux >/dev/null 2>&1 && tmux list-sessions -F '#{session_name}' 2>/dev/null | grep -qE '^cw_(jasna_|dl_)'; then BUSY=1; fi; "+
-				"if [ \"$BUSY\" = 0 ] && pgrep -f 'colab-worker (task-run|deploy-run|download-run|retry-upload-run)' >/dev/null 2>&1; then BUSY=1; fi; "+
-				"if [ \"$BUSY\" = 1 ]; then echo %s; else echo %s; fi; "+
+				"BUSY_DETAIL=\"\"; "+
+				"if [ -d /proc ]; then "+
+				"for _cf in /proc/[0-9]*/cmdline; do "+
+				"[ -r \"$_cf\" ] || continue; "+
+				"_pid=\"${_cf#/proc/}\"; _pid=\"${_pid%%/cmdline}\"; "+
+				"[ \"$_pid\" = \"$$\" ] || [ \"$_pid\" = \"$PPID\" ] && continue; "+
+				"_cmd=\"$(tr '\\000\\r\\n' '   ' < \"$_cf\" 2>/dev/null)\"; "+
+				"[ -z \"$_cmd\" ] && continue; "+
+				"case \"$_cmd\" in *%s*) continue ;; esac; "+
+				"_arg0=\"${_cmd%% *}\"; _base=\"${_arg0##*/}\"; "+
+				"case \"$_base\" in "+
+				"tmux|tmux:*) continue ;; "+
+				"colab-worker) case \"$_cmd\" in *\" task-run\"*|*\" deploy-run\"*|*\" download-run\"*|*\" retry-upload-run\"*) BUSY_DETAIL=\"PID $_pid: $(printf '%%.100s' \"$_cmd\")\"; break ;; esac ;; "+
+				"jasna) case \"$_cmd\" in *\" run\"*|*\" trial\"*) BUSY_DETAIL=\"PID $_pid: $(printf '%%.100s' \"$_cmd\")\"; break ;; esac ;; "+
+				"sh|bash|dash|zsh|python|python3|python3.*) case \"$_cmd\" in *\"jasna.sh\"*|*\"run_task.sh\"*|*\"run_batch_queue.py\"*|*\"run_download.py\"*) BUSY_DETAIL=\"PID $_pid: $(printf '%%.100s' \"$_cmd\")\"; break ;; esac ;; "+
+				"esac; "+
+				"done; "+
+				"fi; "+
+				"if [ -n \"$BUSY_DETAIL\" ]; then printf '%%s:%%s\\n' %s \"$BUSY_DETAIL\"; else echo %s; fi; "+
 				"fi",
 			shellQuote(workerRemotePath),
 			shellQuote(wantSHA),
 			workerMissingSentinel,
 			workerReadySentinel,
 			workerBusySentinel,
+			workerBusySentinel,
 			workerOutdatedSentinel,
 		)
 		if stdout, _, err := m.sshPool.Exec(ctx, session, chkCmd, nil); err == nil {
-			switch {
-			case strings.Contains(stdout, workerReadySentinel):
+			if strings.Contains(stdout, workerReadySentinel) {
 				m.setWorkerCachedReady(session, wantSHA)
 				return nil
-			case strings.Contains(stdout, workerBusySentinel):
-				return handleBusy()
-			case strings.Contains(stdout, workerMissingSentinel), strings.Contains(stdout, workerOutdatedSentinel):
+			}
+			if busy, detail := extractWorkerBusyDetail(stdout); busy {
+				return handleBusy(detail)
+			}
+			if strings.Contains(stdout, workerMissingSentinel) || strings.Contains(stdout, workerOutdatedSentinel) {
 				installCmd := fmt.Sprintf(
 					"set -e; mkdir -p %s; TMP=%s/.colab-worker.tmp.$$; trap 'rm -f -- \"$TMP\"' ERR; gzip -dc > \"$TMP\"; chmod 700 \"$TMP\"; mv -f -- \"$TMP\" %s; echo %s",
 					shellQuote(jasnaStateBase),
@@ -160,10 +198,11 @@ func (m *Manager) checkAndDeployWorker(ctx context.Context, session, wantSHA str
 		}
 	}
 
-	// Fallback via `colab exec`: distinguish missing / ok / outdated / busy before replacing an active worker.
-	chkPy := fmt.Sprintf(`import hashlib, os, shutil, subprocess
+	// Fallback via `colab exec`: distinguish missing / ok / outdated / active-task busy via /proc cmdlines.
+	chkPy := fmt.Sprintf(`import hashlib, os
 _p = %q
 _want = %q
+_busy_tag = %q
 if not (os.path.isfile(_p) and os.access(_p, os.X_OK)):
     print(%q)
 else:
@@ -174,31 +213,46 @@ else:
     if _h.hexdigest() == _want:
         print(%q)
     else:
-        _busy = False
-        if shutil.which("tmux"):
-            _ls = subprocess.run(["tmux", "list-sessions", "-F", "#{session_name}"], capture_output=True, text=True)
-            if _ls.returncode == 0:
-                for _row in _ls.stdout.splitlines():
-                    _s = _row.strip()
-                    if _s.startswith("cw_jasna_") or _s.startswith("cw_dl_"):
-                        _busy = True
-                        break
-        if not _busy and os.path.isdir("/proc"):
+        _busy_detail = ""
+        _self_pids = {str(os.getpid()), str(os.getppid())}
+        if os.path.isdir("/proc"):
             for _ent in os.listdir("/proc"):
-                if not _ent.isdigit():
+                if not _ent.isdigit() or _ent in _self_pids:
                     continue
                 try:
                     with open(f"/proc/{_ent}/cmdline", "rb") as _cf:
-                        _cmd = _cf.read().decode("utf-8", errors="ignore").replace("\x00", " ")
-                    if "colab-worker " in _cmd and any(_k in _cmd for _k in ("task-run", "deploy-run", "download-run", "retry-upload-run")):
-                        _busy = True
+                        _raw = _cf.read()
+                    _parts = [x.decode("utf-8", errors="ignore") for x in _raw.rstrip(b"\x00").split(b"\x00") if x]
+                    if not _parts:
+                        continue
+                    _cmd = " ".join(_parts).strip()
+                    if _busy_tag in _cmd:
+                        continue
+                    _base = os.path.basename(_parts[0])
+                    if _base == "tmux" or _base.startswith("tmux:"):
+                        continue
+                    _sub = _parts[1] if len(_parts) > 1 else ""
+                    _matched = (
+                        (_base == "colab-worker" and _sub in ("task-run", "deploy-run", "download-run", "retry-upload-run"))
+                        or (_base == "jasna" and _sub in ("run", "trial"))
+                        or ((_base in ("sh", "bash", "dash", "zsh") or _base.startswith("python")) and any(_k in _cmd for _k in ("jasna.sh", "run_task.sh", "run_batch_queue.py", "run_download.py")))
+                    )
+                    if _matched:
+                        _busy_detail = f"PID {_ent}: {_cmd[:100]}"
                         break
                 except Exception:
                     pass
-        print(%q if _busy else %q)
-`, workerRemotePath, wantSHA, workerMissingSentinel, workerReadySentinel, workerBusySentinel, workerOutdatedSentinel)
+        if _busy_detail:
+            print(f"{_busy_tag}:{_busy_detail}")
+        else:
+            print(%q)
+`, workerRemotePath, wantSHA, workerBusySentinel, workerMissingSentinel, workerReadySentinel, workerOutdatedSentinel)
 
-	res, err := m.runner.Run(ctx, colab.RunOptions{Stdin: strings.NewReader(chkPy)}, "exec", "-s", session, "--timeout", "20")
+	ref, refErr := m.parseSessionRef(session)
+	if refErr != nil {
+		return refErr
+	}
+	res, err := m.runner.Run(ctx, colab.RunOptions{AccountID: ref.AccountID, Stdin: strings.NewReader(chkPy)}, "exec", "-s", ref.SessionName, "--timeout", "20")
 	if err != nil {
 		return err
 	}
@@ -206,8 +260,8 @@ else:
 		m.setWorkerCachedReady(session, wantSHA)
 		return nil
 	}
-	if strings.Contains(res.Stdout, workerBusySentinel) {
-		return handleBusy()
+	if busy, detail := extractWorkerBusyDetail(res.Stdout); busy {
+		return handleBusy(detail)
 	}
 
 	b64Gz := base64.StdEncoding.EncodeToString(workerbin.Compressed())
@@ -231,7 +285,7 @@ except Exception:
 print(%q)
 `, workerRemotePath, b64Gz, workerReadySentinel)
 
-	pushRes, err := m.runner.Run(ctx, colab.RunOptions{Stdin: strings.NewReader(pushPy)}, "exec", "-s", session, "--timeout", "60")
+	pushRes, err := m.runner.Run(ctx, colab.RunOptions{AccountID: ref.AccountID, Stdin: strings.NewReader(pushPy)}, "exec", "-s", ref.SessionName, "--timeout", "60")
 	if err != nil {
 		return err
 	}
@@ -307,6 +361,10 @@ if _p.returncode != 0:
     raise RuntimeError(msg or f"colab-worker exited with {_p.returncode}")
 `, string(cmdJSON), stdinB64)
 
+	ref, refErr := m.parseSessionRef(session)
+	if refErr != nil {
+		return colab.RunResult{}, refErr
+	}
 	tStr := fmt.Sprintf("%d", timeoutSec)
-	return m.runner.Run(ctx, colab.RunOptions{Stdin: strings.NewReader(bridgePy)}, "exec", "-s", session, "--timeout", tStr)
+	return m.runner.Run(ctx, colab.RunOptions{AccountID: ref.AccountID, Stdin: strings.NewReader(bridgePy)}, "exec", "-s", ref.SessionName, "--timeout", tStr)
 }

@@ -10,18 +10,19 @@ import {
   Moon,
   MoreHorizontal,
   Package,
-  Play,
   Plus,
   RefreshCw,
   Server,
   Settings,
   Sun,
   TerminalSquare,
+  Users,
   X,
   Zap,
 } from 'lucide-react';
-import type { HealthInfo, Job, NavTab, SessionInfo, UsageInfo } from '../types';
+import type { AccountSummary, HealthInfo, Job, NavTab, SessionInfo, UsageInfo } from '../types';
 import { TAB_TO_PATH } from '../utils/router';
+import { AccountSwitcher } from './AccountSwitcher';
 
 export type { NavTab };
 
@@ -29,6 +30,10 @@ interface LayoutProps {
   activeTab: NavTab;
   onSelectTab: (tab: NavTab) => void;
   sessions: SessionInfo[];
+  allSessions?: SessionInfo[];
+  accounts: AccountSummary[];
+  accountScope: string;
+  onChangeAccountScope: (scope: string) => void;
   usage: UsageInfo | null;
   health: HealthInfo | null;
   jobs: Job[];
@@ -51,11 +56,11 @@ const NAV_ITEMS: { id: NavTab; label: string; shortLabel: string; icon: React.Co
   { id: 'devices', label: '设备管理', shortLabel: '设备', icon: Server },
   { id: 'jasna', label: 'Jasna LTX', shortLabel: 'Jasna', icon: Film },
   { id: 'workbench', label: '代码工作台', shortLabel: '工作台', icon: Code2 },
-  { id: 'ephemeral', label: '一次性任务', shortLabel: '任务', icon: Play },
   { id: 'files', label: '文件管理', shortLabel: '文件', icon: FolderOpen },
   { id: 'terminal', label: 'Web 终端', shortLabel: '终端', icon: TerminalSquare },
   { id: 'packages', label: '包与自动化', shortLabel: '包管理', icon: Package },
   { id: 'history', label: '历史与导出', shortLabel: '历史', icon: History },
+  { id: 'accounts', label: '账号管理', shortLabel: '账号', icon: Users },
   { id: 'settings', label: '系统设置', shortLabel: '设置', icon: Settings },
 ];
 
@@ -63,6 +68,10 @@ export const Layout: React.FC<LayoutProps> = ({
   activeTab,
   onSelectTab,
   sessions,
+  allSessions,
+  accounts,
+  accountScope,
+  onChangeAccountScope,
   usage,
   health,
   jobs,
@@ -79,9 +88,6 @@ export const Layout: React.FC<LayoutProps> = ({
 }) => {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
-  const runningEphemeralCount = jobs.filter(
-    (j) => j.type === 'run' && (j.status === 'running' || j.status === 'pending' || j.status === 'retrying')
-  ).length;
   const activeProvisionJobs = jobs.filter(
     (j) => j.type === 'new' && (j.status === 'running' || j.status === 'pending' || j.status === 'retrying')
   );
@@ -129,11 +135,6 @@ export const Layout: React.FC<LayoutProps> = ({
               )}
             </span>
           )}
-          {item.id === 'ephemeral' && runningEphemeralCount > 0 && (
-            <span className="text-[11px] px-1.5 py-0.5 rounded-full bg-sky-500/20 text-sky-400 font-semibold animate-pulse">
-              {runningEphemeralCount}
-            </span>
-          )}
           {item.id === 'terminal' && terminalConnected && (
             <span
               title={terminalSession ? `终端保持连接中: ${terminalSession}` : '终端保持连接中'}
@@ -145,6 +146,11 @@ export const Layout: React.FC<LayoutProps> = ({
           {item.id === 'files' && (activeUploadsCount || 0) > 0 && (
             <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-amber-500/20 text-amber-400 font-semibold animate-pulse">
               上传 {activeUploadsCount}
+            </span>
+          )}
+          {item.id === 'accounts' && accounts.length > 0 && (
+            <span className="text-[11px] px-1.5 py-0.5 rounded-full bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-semibold">
+              {accounts.filter((a) => a.enabled).length}/{accounts.length}
             </span>
           )}
         </a>
@@ -189,7 +195,7 @@ export const Layout: React.FC<LayoutProps> = ({
         <div className="flex items-center gap-1.5">
           <span className="font-bold text-sm tracking-tight truncate">Colab Web</span>
           <span className="text-[10px] px-1.5 py-0.5 rounded-md font-mono font-semibold bg-amber-500/15 text-amber-500 shrink-0">
-            v{health?.app_version || '0.4.0'}
+            v{health?.app_version || '0.5.0'}
           </span>
         </div>
         <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
@@ -206,6 +212,13 @@ export const Layout: React.FC<LayoutProps> = ({
         <div className="h-16 px-4 flex items-center border-b border-slate-200 dark:border-slate-800/80">
           {brandBlock}
         </div>
+        <AccountSwitcher
+          accounts={accounts}
+          sessions={allSessions || sessions}
+          scope={accountScope}
+          onChangeScope={onChangeAccountScope}
+          onOpenManage={() => onSelectTab('accounts')}
+        />
         <nav className="flex-1 p-3 space-y-1 overflow-y-auto">{renderNavLinks(false)}</nav>
         {renderStatusFooter(false)}
       </aside>
@@ -229,6 +242,19 @@ export const Layout: React.FC<LayoutProps> = ({
                 <X className="w-5 h-5" />
               </button>
             </div>
+            <AccountSwitcher
+              accounts={accounts}
+              sessions={allSessions || sessions}
+              scope={accountScope}
+              onChangeScope={(nextScope) => {
+                onChangeAccountScope(nextScope);
+                setMobileNavOpen(false);
+              }}
+              onOpenManage={() => {
+                onSelectTab('accounts');
+                setMobileNavOpen(false);
+              }}
+            />
             <nav className="flex-1 p-3 space-y-1 overflow-y-auto">{renderNavLinks(true)}</nav>
             {renderStatusFooter(true)}
           </aside>

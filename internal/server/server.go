@@ -28,6 +28,7 @@ type Server struct {
 	notifier  *notify.TelegramNotifier
 	jasna     *jasna.Manager
 	sshPool   *sshpool.Pool
+	oauth     *colab.OAuthFlowManager
 	eventsHub *globalEventHub
 	authToken string
 	mux       *http.ServeMux
@@ -44,6 +45,7 @@ type Options struct {
 	Notifier  *notify.TelegramNotifier
 	Jasna     *jasna.Manager
 	SSHPool   *sshpool.Pool
+	OAuth     *colab.OAuthFlowManager
 	AuthToken string
 	UIHandler http.Handler
 }
@@ -58,6 +60,10 @@ func New(opts Options) *Server {
 	if ui == nil {
 		ui = webui.Handler()
 	}
+	oauthMgr := opts.OAuth
+	if oauthMgr == nil && opts.Store != nil {
+		oauthMgr = colab.NewOAuthFlowManager(opts.Store)
+	}
 
 	s := &Server{
 		logger:    logger,
@@ -69,6 +75,7 @@ func New(opts Options) *Server {
 		notifier:  opts.Notifier,
 		jasna:     opts.Jasna,
 		sshPool:   opts.SSHPool,
+		oauth:     oauthMgr,
 		eventsHub: newGlobalEventHub(),
 		authToken: opts.AuthToken,
 		mux:       http.NewServeMux(),
@@ -99,6 +106,17 @@ func (s *Server) registerRoutes(ui http.Handler) {
 	s.mux.HandleFunc("GET /api/system/logs", s.handleSystemLogs)
 	s.mux.HandleFunc("GET /api/events/stream", s.handleGlobalEventsStream)
 
+	// Multi-account management
+	s.mux.HandleFunc("GET /api/accounts", s.handleListAccounts)
+	s.mux.HandleFunc("POST /api/accounts", s.handleCreateAccount)
+	s.mux.HandleFunc("POST /api/accounts/oauth/start", s.handleStartAccountOAuth)
+	s.mux.HandleFunc("POST /api/accounts/oauth/exchange", s.handleExchangeAccountOAuth)
+	s.mux.HandleFunc("PUT /api/accounts/{id}", s.handleUpdateAccount)
+	s.mux.HandleFunc("DELETE /api/accounts/{id}", s.handleDeleteAccount)
+	s.mux.HandleFunc("POST /api/accounts/{id}/default", s.handleSetDefaultAccount)
+	s.mux.HandleFunc("POST /api/accounts/{id}/refresh", s.handleRefreshAccount)
+	s.mux.HandleFunc("POST /api/accounts/{id}/test-proxy", s.handleTestAccountProxy)
+
 	// Sessions / Devices
 	s.mux.HandleFunc("GET /api/sessions", s.handleListSessions)
 	s.mux.HandleFunc("POST /api/sessions", s.handleCreateSession)
@@ -114,10 +132,13 @@ func (s *Server) registerRoutes(ui http.Handler) {
 	s.mux.HandleFunc("GET /api/sessions/{name}/packages", s.handleListPackages)
 	s.mux.HandleFunc("POST /api/sessions/{name}/packages/install", s.handleInstallPackages)
 	s.mux.HandleFunc("POST /api/sessions/{name}/drivemount-guide", s.handleDriveMountGuide)
+	s.mux.HandleFunc("POST /api/sessions/{name}/drivemount/start", s.handleDriveMountStart)
+	s.mux.HandleFunc("GET /api/sessions/{name}/drivemount/status", s.handleDriveMountStatus)
+	s.mux.HandleFunc("POST /api/sessions/{name}/drivemount/confirm", s.handleDriveMountConfirm)
+	s.mux.HandleFunc("POST /api/sessions/{name}/drivemount/cancel", s.handleDriveMountCancel)
 
-	// Code execution & ephemeral jobs
+	// Code execution & background jobs
 	s.mux.HandleFunc("POST /api/sessions/{name}/exec", s.handleExecJob)
-	s.mux.HandleFunc("POST /api/jobs/run", s.handleRunJob)
 	s.mux.HandleFunc("GET /api/jobs", s.handleListJobs)
 	s.mux.HandleFunc("GET /api/jobs/{id}", s.handleGetJob)
 	s.mux.HandleFunc("GET /api/jobs/{id}/stream", s.handleStreamJob)

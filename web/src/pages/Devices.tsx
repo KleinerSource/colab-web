@@ -24,14 +24,21 @@ import {
   X,
 } from 'lucide-react';
 import { api, subscribeJobStream } from '../api/client';
-import type { DeviceTelemetry, Job, LogLine, SessionInfo } from '../types';
+import type { AccountSummary, DeviceTelemetry, Job, LogLine, SessionInfo } from '../types';
+import { AccountBadge, getAccountDotClass, getSessionKey } from '../components/AccountBadge';
 import type { NavTab } from '../components/Layout';
 import { SSHConfigModal } from '../components/SSHConfigModal';
 import { useToast } from '../components/Toast';
+import { getSessionRuntimeStats } from '../utils/runtime';
 
 interface DevicesProps {
   sessions: SessionInfo[];
+  allSessions?: SessionInfo[];
+  accounts?: AccountSummary[];
+  accountScope?: string;
+  onChangeAccountScope?: (scope: string) => void;
   jobs: Job[];
+  runtimeAlertIntervalHours?: number;
   onRefresh: () => void;
   onJobsChanged: () => void;
   onOpenCreate: () => void;
@@ -40,14 +47,19 @@ interface DevicesProps {
 
 export const Devices: React.FC<DevicesProps> = ({
   sessions,
+  allSessions,
+  accounts = [],
+  accountScope = 'all',
+  onChangeAccountScope,
   jobs,
+  runtimeAlertIntervalHours = 6,
   onRefresh,
   onJobsChanged,
   onOpenCreate,
   onNavigate,
 }) => {
   const { pushToast } = useToast();
-  const [selectedName, setSelectedName] = useState<string>('');
+  const [selectedKey, setSelectedKey] = useState<string>('');
   const [telemetry, setTelemetry] = useState<DeviceTelemetry | null>(null);
   const [loadingTel, setLoadingTel] = useState(false);
   const [busyAction, setBusyAction] = useState<string>('');
@@ -62,10 +74,11 @@ export const Devices: React.FC<DevicesProps> = ({
   const hasRetrying = provisionJobs.some((j) => j.status === 'retrying');
 
   useEffect(() => {
-    if (!hasRetrying) return;
-    const timer = setInterval(() => setNowMs(Date.now()), 1000);
+    if (!hasRetrying && sessions.length === 0) return;
+    setNowMs(Date.now());
+    const timer = setInterval(() => setNowMs(Date.now()), hasRetrying ? 1000 : 30000);
     return () => clearInterval(timer);
-  }, [hasRetrying]);
+  }, [hasRetrying, sessions.length]);
 
   useEffect(() => {
     return () => logUnsubRef.current?.();
@@ -119,27 +132,27 @@ export const Devices: React.FC<DevicesProps> = ({
   };
 
   useEffect(() => {
-    if (!selectedName && sessions.length > 0) {
+    if (!selectedKey && sessions.length > 0) {
       const firstManaged = sessions.find((s) => !s.is_orphan) || sessions[0];
-      setSelectedName(firstManaged.name);
-    } else if (selectedName && !sessions.some((s) => s.name === selectedName)) {
-      setSelectedName(sessions[0]?.name || '');
+      setSelectedKey(getSessionKey(firstManaged));
+    } else if (selectedKey && !sessions.some((s) => getSessionKey(s) === selectedKey)) {
+      setSelectedKey(sessions[0] ? getSessionKey(sessions[0]) : '');
       setTelemetry(null);
     }
-  }, [sessions, selectedName]);
+  }, [sessions, selectedKey]);
 
-  const selectedSession = sessions.find((s) => s.name === selectedName) || null;
+  const selectedSession = sessions.find((s) => getSessionKey(s) === selectedKey) || null;
 
-  const fetchTelemetry = async (name: string, force = false) => {
-    if (!name || name === '?') return;
+  const fetchTelemetry = async (sessionKey: string, force = false) => {
+    if (!sessionKey || sessionKey === '?' || sessionKey.endsWith('::?')) return;
     setLoadingTel(true);
     try {
-      const data = await api.telemetry(name, force);
+      const data = await api.telemetry(sessionKey, force);
       setTelemetry(data);
     } catch (err) {
       pushToast({
         type: 'error',
-        title: `采集 ${name} 硬件遥测失败`,
+        title: `采集 ${sessionKey} 硬件遥测失败`,
         detail: err instanceof Error ? err.message : String(err),
       });
     } finally {
@@ -147,12 +160,14 @@ export const Devices: React.FC<DevicesProps> = ({
     }
   };
 
-  const handleStop = async (name: string) => {
-    if (!confirm(`确定要停止并释放 Colab 设备 "${name}" 吗？内存与临时数据将被清空。`)) return;
-    setBusyAction(`stop:${name}`);
+  const handleStop = async (session: SessionInfo) => {
+    const key = getSessionKey(session);
+    const label = session.account_name ? `[${session.account_name}] ${session.name}` : session.name;
+    if (!confirm(`确定要停止并释放 Colab 设备 "${label}" 吗？内存与临时数据将被清空。`)) return;
+    setBusyAction(`stop:${key}`);
     try {
-      await api.stopSession(name);
-      pushToast({ type: 'success', title: `设备 ${name} 已停止并释放` });
+      await api.stopSession(key);
+      pushToast({ type: 'success', title: `设备 ${label} 已停止并释放` });
       onRefresh();
     } catch (err) {
       pushToast({ type: 'error', title: '停止设备失败', detail: err instanceof Error ? err.message : String(err) });
@@ -162,10 +177,10 @@ export const Devices: React.FC<DevicesProps> = ({
   };
 
   const handleStopIdle = async () => {
-    if (!confirm('确定要停止当前所有处于 IDLE 状态的设备以节省算力吗？')) return;
+    if (!confirm('确定要停止当前筛选范围内所有处于 IDLE 状态的设备以节省算力吗？')) return;
     setBusyAction('stop-idle');
     try {
-      const res = await api.stopIdleSessions();
+      const res = await api.stopIdleSessions(accountScope !== 'all' ? accountScope : undefined);
       pushToast({
         type: 'success',
         title: `已停止 ${res.stopped?.length || 0} 台闲置设备`,
@@ -179,11 +194,13 @@ export const Devices: React.FC<DevicesProps> = ({
     }
   };
 
-  const handleRestartKernel = async (name: string) => {
-    setBusyAction(`restart:${name}`);
+  const handleRestartKernel = async (session: SessionInfo) => {
+    const key = getSessionKey(session);
+    const label = session.account_name ? `[${session.account_name}] ${session.name}` : session.name;
+    setBusyAction(`restart:${key}`);
     try {
-      await api.restartKernel(name);
-      pushToast({ type: 'success', title: `设备 ${name} 内核已重启` });
+      await api.restartKernel(key);
+      pushToast({ type: 'success', title: `设备 ${label} 内核已重启` });
       onRefresh();
     } catch (err) {
       pushToast({ type: 'error', title: '重启内核失败', detail: err instanceof Error ? err.message : String(err) });
@@ -219,6 +236,45 @@ export const Devices: React.FC<DevicesProps> = ({
         </div>
       </div>
 
+      {/* Quick Account Filter Bar */}
+      {accounts.length > 1 && (
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => onChangeAccountScope?.('all')}
+            className={`px-3 py-1.5 rounded-full text-xs font-medium border transition-colors cursor-pointer ${
+              accountScope === 'all'
+                ? 'border-amber-500 bg-amber-500/15 text-amber-500'
+                : 'border-slate-200 dark:border-slate-800 text-slate-500 hover:text-slate-900 dark:hover:text-slate-100'
+            }`}
+          >
+            全部账号 ({(allSessions || sessions).length})
+          </button>
+          {accounts
+            .filter((a) => a.enabled)
+            .map((acc) => {
+              const cnt = (allSessions || sessions).filter((s) => (s.account_id || 'default') === acc.id).length;
+              const active = accountScope === acc.id;
+              return (
+                <button
+                  key={acc.id}
+                  type="button"
+                  onClick={() => onChangeAccountScope?.(active ? 'all' : acc.id)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium border transition-colors cursor-pointer ${
+                    active
+                      ? 'border-amber-500 bg-amber-500/15 text-amber-500'
+                      : 'border-slate-200 dark:border-slate-800 text-slate-500 hover:text-slate-900 dark:hover:text-slate-100'
+                  }`}
+                >
+                  <span className={`w-2 h-2 rounded-full ${getAccountDotClass(acc.color)}`} />
+                  <span>{acc.name}</span>
+                  <span className="text-[10px] opacity-75">({cnt})</span>
+                </button>
+              );
+            })}
+        </div>
+      )}
+
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
         {/* Background Provisioning Queue */}
         {provisionJobs.length > 0 && (
@@ -249,6 +305,7 @@ export const Devices: React.FC<DevicesProps> = ({
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-2 min-w-0">
+                        {j.account_name && <AccountBadge name={j.account_name} compact />}
                         <span className="text-sm font-semibold">{j.title}</span>
                         <span
                           className={`text-[11px] px-2 py-0.5 rounded-full font-medium inline-flex items-center gap-1 ${
@@ -369,12 +426,14 @@ export const Devices: React.FC<DevicesProps> = ({
           ) : (
             <div className="divide-y divide-slate-200 dark:divide-slate-800">
               {sessions.map((s) => {
-                const active = s.name === selectedName && (!s.is_orphan || selectedSession?.endpoint === s.endpoint);
+                const sessionKey = getSessionKey(s);
+                const active = sessionKey === selectedKey && (!s.is_orphan || selectedSession?.endpoint === s.endpoint);
+                const runtimeStats = getSessionRuntimeStats(s.created_at, nowMs, runtimeAlertIntervalHours);
                 return (
                   <div
-                    key={`${s.name}-${s.endpoint}`}
+                    key={`${sessionKey}-${s.endpoint}`}
                     onClick={() => {
-                      setSelectedName(s.name);
+                      setSelectedKey(sessionKey);
                       setTelemetry(null);
                     }}
                     className={`p-4 cursor-pointer transition-colors ${
@@ -383,10 +442,16 @@ export const Devices: React.FC<DevicesProps> = ({
                   >
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <div className="space-y-1 min-w-0">
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                           <span className="font-semibold text-sm">
                             {s.is_orphan ? '孤立服务端会话 [?]' : s.name}
                           </span>
+                          <AccountBadge
+                            name={s.account_name}
+                            color={s.account_color}
+                            email={s.account_email}
+                            compact
+                          />
                           <span
                             className={`text-[11px] px-2 py-0.5 rounded-full font-medium ${
                               s.status === 'BUSY'
@@ -404,6 +469,42 @@ export const Devices: React.FC<DevicesProps> = ({
                         <div className="text-xs text-slate-500 font-mono">
                           Endpoint: {s.endpoint} {s.kernel_id ? `· Kernel: ${s.kernel_id.slice(0, 8)}...` : ''}
                         </div>
+                        {runtimeStats && (
+                          <div className="pt-1 space-y-1 max-w-md">
+                            <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px]">
+                              <span className="inline-flex items-center gap-1 text-slate-400">
+                                <Clock className="w-3 h-3" />
+                                已运行 <strong className="font-mono text-slate-200">{runtimeStats.elapsedText}</strong>
+                              </span>
+                              <span
+                                className={`font-mono ${
+                                  runtimeStats.inFinalCountdown || runtimeStats.level === 'critical'
+                                    ? 'text-rose-400 font-semibold'
+                                    : runtimeStats.level === 'warning'
+                                    ? 'text-amber-400'
+                                    : 'text-emerald-400'
+                                }`}
+                              >
+                                24h 剩余 {runtimeStats.remainingText}（预计 {runtimeStats.expiresAtText} 回收）
+                              </span>
+                              {runtimeStats.nextAlertLabel && (
+                                <span className="text-slate-500">· {runtimeStats.nextAlertLabel}</span>
+                              )}
+                            </div>
+                            <div className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                              <div
+                                className={`h-full rounded-full transition-all ${
+                                  runtimeStats.inFinalCountdown || runtimeStats.level === 'critical'
+                                    ? 'bg-rose-500'
+                                    : runtimeStats.level === 'warning'
+                                    ? 'bg-amber-500'
+                                    : 'bg-emerald-500'
+                                }`}
+                                style={{ width: `${runtimeStats.percent}%` }}
+                              />
+                            </div>
+                          </div>
+                        )}
                         {s.last_execution && (
                           <div className="text-[11px] text-slate-400">
                             最近执行: <span className="font-mono">{s.last_execution.file}</span>{' '}
@@ -416,40 +517,40 @@ export const Devices: React.FC<DevicesProps> = ({
                         {!s.is_orphan && (
                           <>
                             <button
-                              onClick={() => onNavigate('terminal', s.name)}
+                              onClick={() => onNavigate('terminal', sessionKey)}
                               title="打开 Web 终端"
                               className="p-2 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-emerald-400 cursor-pointer"
                             >
                               <TerminalSquare className="w-4 h-4" />
                             </button>
                             <button
-                              onClick={() => onNavigate('workbench', s.name)}
+                              onClick={() => onNavigate('workbench', sessionKey)}
                               title="在工作台执行代码"
                               className="p-2 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-sky-400 cursor-pointer"
                             >
                               <Code2 className="w-4 h-4" />
                             </button>
                             <button
-                              onClick={() => onNavigate('files', s.name)}
+                              onClick={() => onNavigate('files', sessionKey)}
                               title="管理远程文件"
                               className="p-2 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-amber-400 cursor-pointer"
                             >
                               <FolderOpen className="w-4 h-4" />
                             </button>
                             <button
-                              onClick={() => setSshModalSession(s.name)}
+                              onClick={() => setSshModalSession(sessionKey)}
                               title="SSH 与 VS Code 连接配置"
                               className="p-2 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-violet-400 cursor-pointer"
                             >
                               <KeyRound className="w-4 h-4" />
                             </button>
                             <button
-                              onClick={() => handleRestartKernel(s.name)}
-                              disabled={busyAction === `restart:${s.name}`}
+                              onClick={() => handleRestartKernel(s)}
+                              disabled={busyAction === `restart:${sessionKey}`}
                               title="重启内核 (保留 VM)"
                               className="p-2 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-300 cursor-pointer"
                             >
-                              <RotateCcw className={`w-4 h-4 ${busyAction === `restart:${s.name}` ? 'animate-spin' : ''}`} />
+                              <RotateCcw className={`w-4 h-4 ${busyAction === `restart:${sessionKey}` ? 'animate-spin' : ''}`} />
                             </button>
                           </>
                         )}
@@ -466,8 +567,8 @@ export const Devices: React.FC<DevicesProps> = ({
                         )}
                         {!s.is_orphan && (
                           <button
-                            onClick={() => handleStop(s.name)}
-                            disabled={busyAction === `stop:${s.name}`}
+                            onClick={() => handleStop(s)}
+                            disabled={busyAction === `stop:${sessionKey}`}
                             title="停止并释放设备"
                             className="p-2 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 cursor-pointer"
                           >
@@ -488,13 +589,18 @@ export const Devices: React.FC<DevicesProps> = ({
           <div className="flex items-center justify-between">
             <div>
               <h3 className="text-base font-semibold">设备硬件遥测</h3>
-              <p className="text-xs text-slate-500">
-                {selectedSession ? `目标: ${selectedSession.is_orphan ? '[?]' : selectedSession.name}` : '请先在左侧选择设备'}
+              <p className="text-xs text-slate-500 flex items-center gap-1.5">
+                <span>
+                  {selectedSession ? `目标: ${selectedSession.is_orphan ? '[?]' : selectedSession.name}` : '请先在左侧选择设备'}
+                </span>
+                {selectedSession?.account_name && (
+                  <AccountBadge name={selectedSession.account_name} color={selectedSession.account_color} compact />
+                )}
               </p>
             </div>
             {selectedSession && !selectedSession.is_orphan && (
               <button
-                onClick={() => fetchTelemetry(selectedSession.name, true)}
+                onClick={() => fetchTelemetry(getSessionKey(selectedSession), true)}
                 disabled={loadingTel}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium bg-amber-500/15 text-amber-500 hover:bg-amber-500/25 cursor-pointer"
               >

@@ -42,7 +42,14 @@ struct FileManagerView: View {
     @State private var shareItem: ShareSheetItem?
 
     private var activeSessions: [SessionInfo] {
-        store.activeSessions
+        store.filteredActiveSessions
+    }
+
+    private var selectedSessionDisplayName: String {
+        if let s = activeSessions.first(where: { $0.apiKey == selectedSession }) {
+            return s.accountName.map { "[\($0)] \(s.name)" } ?? s.name
+        }
+        return selectedSession
     }
 
     private var filteredEntries: [FileEntry] {
@@ -150,10 +157,10 @@ struct FileManagerView: View {
                                 Label("新建文本文件", systemImage: "doc.badge.plus")
                             }
                             Divider()
-                            Menu("切换设备: \(selectedSession)") {
+                            Menu("切换设备: \(selectedSessionDisplayName)") {
                                 ForEach(activeSessions) { sess in
-                                    Button(sess.name) {
-                                        selectedSession = sess.name
+                                    Button(sess.displayWithAccount) {
+                                        selectedSession = sess.apiKey
                                         Task { await loadDir("/content") }
                                     }
                                 }
@@ -437,16 +444,16 @@ struct FileManagerView: View {
     }
 
     private func syncSession() {
-        if let initS = initialSession, activeSessions.contains(where: { $0.name == initS }) {
+        if let initS = initialSession, activeSessions.contains(where: { $0.apiKey == initS }) {
             if selectedSession != initS {
                 selectedSession = initS
                 Task { await loadDir("/content") }
             }
             return
         }
-        if selectedSession.isEmpty || !activeSessions.contains(where: { $0.name == selectedSession }),
+        if selectedSession.isEmpty || !activeSessions.contains(where: { $0.apiKey == selectedSession }),
            let first = activeSessions.first {
-            selectedSession = first.name
+            selectedSession = first.apiKey
             Task { await loadDir("/content") }
         }
     }

@@ -8,13 +8,23 @@ import (
 	"time"
 
 	"colab-web/internal/colab"
+	"colab-web/internal/config"
 	"colab-web/internal/jobs"
 	"colab-web/internal/terminal"
 )
 
 func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 	force := r.URL.Query().Get("force") == "1"
-	list, err := s.colabSvc.ListSessionsWithOptions(r.Context(), force)
+	accountID := strings.TrimSpace(r.URL.Query().Get("account"))
+	var (
+		list []colab.SessionInfo
+		err  error
+	)
+	if accountID != "" && accountID != "all" {
+		list, err = s.colabSvc.ListSessionsForAccount(r.Context(), accountID, force)
+	} else {
+		list, err = s.colabSvc.ListSessionsWithOptions(r.Context(), force)
+	}
 	if err != nil {
 		writeCLIError(w, http.StatusBadGateway, err)
 		return
@@ -78,7 +88,11 @@ func (s *Server) handleStopSession(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleStopIdleSessions(w http.ResponseWriter, r *http.Request) {
-	stopped, errs, err := s.colabSvc.StopIdleSessions(r.Context())
+	accountID := strings.TrimSpace(r.URL.Query().Get("account"))
+	if accountID == "all" {
+		accountID = ""
+	}
+	stopped, errs, err := s.colabSvc.StopIdleSessions(r.Context(), accountID)
 	if err != nil {
 		writeCLIError(w, http.StatusBadGateway, err)
 		return
@@ -205,21 +219,68 @@ func (s *Server) handleDriveMountGuide(w http.ResponseWriter, r *http.Request) {
 		errStr = err.Error()
 	}
 
-	cfg := s.store.Get()
+	ref, _ := colab.ParseSessionRef(name, config.DefaultSystemAccountID)
+	authMode := s.store.ResolveAccountAuthMode(ref.AccountID)
 	authFlag := ""
-	if cfg.AuthMode != "" {
-		authFlag = "--auth=" + cfg.AuthMode + " "
+	if authMode != "" {
+		authFlag = "--auth=" + authMode + " "
+	}
+	shortName := ref.SessionName
+	if shortName == "" {
+		shortName = name
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"mounted":          mounted,
 		"mount_path":       resolvedPath,
 		"check_error":      errStr,
-		"cli_command":      fmt.Sprintf("colab %sdrivemount -s %s %s", authFlag, name, resolvedPath),
-		"vm_auth_command":  fmt.Sprintf("colab %sauth -s %s", authFlag, name),
+		"cli_command":      fmt.Sprintf("colab %sdrivemount -s %s %s", authFlag, shortName, resolvedPath),
+		"vm_auth_command":  fmt.Sprintf("colab %sauth -s %s", authFlag, shortName),
 		"notebook_snippet": fmt.Sprintf("from google.colab import drive\ndrive.mount(%q)", resolvedPath),
-		"note":             "colab drivemount 与 colab auth 需要交互式浏览器授权提示，可通过上方命令在本机终端或浏览器附着官方 Colab 页完成授权后在本面板检测挂载状态。",
+		"note":             "请勿在浏览器 scratchpad 新网页执行挂载（那会连到另一台临时虚拟机）；可直接点击「一键挂载 Drive」为当前设备完成交互式挂载与凭证透传。",
 	})
+}
+
+func (s *Server) handleDriveMountStart(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	var req struct {
+		MountPath string `json:"mount_path"`
+	}
+	if r.Body != nil && r.ContentLength != 0 {
+		_ = decodeJSON(r, &req)
+	}
+	st, err := s.colabSvc.StartDriveMount(name, req.MountPath, func() {
+		if s.jasna != nil {
+			s.jasna.RefreshOverview(name)
+		}
+	})
+	if err != nil {
+		writeCLIError(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"state": st})
+}
+
+func (s *Server) handleDriveMountStatus(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	st := s.colabSvc.GetDriveMountStatus(name)
+	writeJSON(w, http.StatusOK, map[string]any{"state": st})
+}
+
+func (s *Server) handleDriveMountConfirm(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	st, err := s.colabSvc.ConfirmDriveMount(name)
+	if err != nil {
+		writeCLIError(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"state": st})
+}
+
+func (s *Server) handleDriveMountCancel(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	st := s.colabSvc.CancelDriveMount(name)
+	writeJSON(w, http.StatusOK, map[string]any{"state": st})
 }
 
 func (s *Server) handleTerminalWS(w http.ResponseWriter, r *http.Request) {

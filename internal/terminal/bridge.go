@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"regexp"
 	"strconv"
+	"strings"
 	"sync"
 
 	"colab-web/internal/colab"
@@ -65,37 +66,57 @@ func buildPersistentShellCommand(rawTabID string, cols, rows int) (string, strin
 		rows = 32
 	}
 	persistName := "cw_" + tabID
-	cmd := fmt.Sprintf(
-		`WORKDIR=/content; [ -d "$WORKDIR" ] || WORKDIR="$HOME"; cd "$WORKDIR" 2>/dev/null || true; `+
-			`S=%q; `+
-			`if ! command -v tmux >/dev/null 2>&1 && ! command -v screen >/dev/null 2>&1; then `+
-			`printf '\033[36m[colab-web]\033[0m 首次连接，正在安装 tmux 以支持断线任务保活...\r\n'; `+
-			`DEBIAN_FRONTEND=noninteractive apt-get update -qq >/dev/null 2>&1 && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq tmux >/dev/null 2>&1 || true; `+
-			`fi; `+
-			`if command -v tmux >/dev/null 2>&1; then `+
-			`if ! tmux has-session -t "=$S" 2>/dev/null; then `+
-			`tmux new-session -d -s "$S" -x %d -y %d -c "$WORKDIR" "${SHELL:-/bin/bash} -l"; `+
-			`tmux set-option -t "=$S" status off >/dev/null 2>&1 || true; `+
-			`tmux set-option -t "=$S" history-limit 50000 >/dev/null 2>&1 || true; `+
-			`tmux set-option -t "=$S" mouse off >/dev/null 2>&1 || true; `+
-			`fi; `+
-			`exec tmux attach-session -d -t "=$S"; `+
-			`elif command -v screen >/dev/null 2>&1; then `+
-			`exec screen -D -R "$S"; `+
-			`else `+
-			`trap '' HUP; shopt -u huponexit 2>/dev/null || true; exec ${SHELL:-/bin/bash} -l; `+
-			`fi`,
-		persistName, cols, rows,
-	)
+	isTaskTab := strings.HasPrefix(tabID, "jasna_") || strings.HasPrefix(tabID, "dl_")
+	var cmd string
+	if isTaskTab {
+		// Never resurrect an idle bash tmux session with a task/deploy/download prefix once it finished,
+		// otherwise dead task sessions look like active background jobs and block worker upgrades.
+		cmd = fmt.Sprintf(
+			`WORKDIR=/content; [ -d "$WORKDIR" ] || WORKDIR="$HOME"; cd "$WORKDIR" 2>/dev/null || true; `+
+				`S=%q; `+
+				`if command -v tmux >/dev/null 2>&1 && tmux has-session -t "=$S" 2>/dev/null; then `+
+				`exec tmux attach-session -d -t "=$S"; `+
+				`else `+
+				`printf '\033[36m[colab-web]\033[0m 后台任务会话 %%s 已结束，已切换到临时交互 Shell。\r\n' "$S"; `+
+				`trap '' HUP; shopt -u huponexit 2>/dev/null || true; exec ${SHELL:-/bin/bash} -l; `+
+				`fi`,
+			persistName,
+		)
+	} else {
+		cmd = fmt.Sprintf(
+			`WORKDIR=/content; [ -d "$WORKDIR" ] || WORKDIR="$HOME"; cd "$WORKDIR" 2>/dev/null || true; `+
+				`S=%q; `+
+				`if ! command -v tmux >/dev/null 2>&1 && ! command -v screen >/dev/null 2>&1; then `+
+				`printf '\033[36m[colab-web]\033[0m 首次连接，正在安装 tmux 以支持断线任务保活...\r\n'; `+
+				`DEBIAN_FRONTEND=noninteractive apt-get update -qq >/dev/null 2>&1 && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq tmux >/dev/null 2>&1 || true; `+
+				`fi; `+
+				`if command -v tmux >/dev/null 2>&1; then `+
+				`if ! tmux has-session -t "=$S" 2>/dev/null; then `+
+				`tmux new-session -d -s "$S" -x %d -y %d -c "$WORKDIR" "${SHELL:-/bin/bash} -l"; `+
+				`tmux set-option -t "=$S" status off >/dev/null 2>&1 || true; `+
+				`tmux set-option -t "=$S" history-limit 50000 >/dev/null 2>&1 || true; `+
+				`tmux set-option -t "=$S" mouse off >/dev/null 2>&1 || true; `+
+				`fi; `+
+				`exec tmux attach-session -d -t "=$S"; `+
+				`elif command -v screen >/dev/null 2>&1; then `+
+				`exec screen -D -R "$S"; `+
+				`else `+
+				`trap '' HUP; shopt -u huponexit 2>/dev/null || true; exec ${SHELL:-/bin/bash} -l; `+
+				`fi`,
+			persistName, cols, rows,
+		)
+	}
 	return persistName, cmd
 }
 
 // HandleWS upgrades to WebSocket and bridges xterm.js <-> x/crypto/ssh <-> `colab ssh --proxy-mode`.
 func (b *Bridge) HandleWS(w http.ResponseWriter, r *http.Request, sessionName string) {
-	if !colab.IsValidSessionName(sessionName) {
+	ref, refErr := colab.ParseSessionRef(sessionName, config.DefaultSystemAccountID)
+	if refErr != nil {
 		http.Error(w, "无效的会话名称", http.StatusBadRequest)
 		return
 	}
+	sessionKey := ref.StorageKey()
 
 	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{
 		InsecureSkipVerify: true, // Protected by optional server auth middleware & host checks
@@ -138,20 +159,20 @@ func (b *Bridge) HandleWS(w http.ResponseWriter, r *http.Request, sessionName st
 	autoKey := r.URL.Query().Get("autoKey") == "1"
 	tabID := r.URL.Query().Get("tab")
 
-	if !colab.HasLocalSession(b.store.ResolveSessionFilePath(), sessionName) {
-		sendErr(fmt.Sprintf("会话 '%s' 已不存在（可能因闲置被 Google Colab 服务端回收或已被停止）。为防止 colab ssh 自动创建默认 CPU 实例，已拦截本次连接；请先在“设备管理”中重新创建所需规格的设备。", sessionName))
+	if !colab.HasLocalSession(b.store.ResolveAccountSessionFilePath(ref.AccountID), ref.SessionName) {
+		sendErr(fmt.Sprintf("会话 '%s' 已不存在（可能因闲置被 Google Colab 服务端回收或已被停止）。为防止 colab ssh 自动创建默认 CPU 实例，已拦截本次连接；请先在“设备管理”中重新创建所需规格的设备。", sessionKey))
 		_ = ws.Close(websocket.StatusNormalClosure, "session not found")
 		return
 	}
 
-	poolStatus := b.pool.Status(sessionName)
+	poolStatus := b.pool.Status(sessionKey)
 	if poolStatus.Active {
-		sendStatus(fmt.Sprintf("正在复用设备 %s 的共享 SSH 管道（当前已复用 %d 个通道）...", sessionName, poolStatus.ActiveChannels))
+		sendStatus(fmt.Sprintf("正在复用设备 %s 的共享 SSH 管道（当前已复用 %d 个通道）...", sessionKey, poolStatus.ActiveChannels))
 	} else {
-		sendStatus(fmt.Sprintf("正在通过 Ed25519/ECDSA 建立设备 %s 共享 SSH 管道...", sessionName))
+		sendStatus(fmt.Sprintf("正在通过 Ed25519/ECDSA 建立设备 %s 共享 SSH 管道...", sessionKey))
 	}
 
-	lease, err := b.pool.Acquire(ctx, sessionName, autoKey)
+	lease, err := b.pool.Acquire(ctx, sessionKey, autoKey)
 	if err != nil {
 		sendErr(err.Error())
 		_ = ws.Close(websocket.StatusNormalClosure, "ssh tunnel failed")

@@ -240,6 +240,9 @@ func detectRunningJasnaProcesses(jasnaRoot string) []string {
 			continue
 		}
 		arg0Base := filepath.Base(parts[0])
+		if arg0Base == "tmux" || strings.HasPrefix(arg0Base, "tmux:") {
+			continue
+		}
 		joined := strings.Join(parts, " ")
 		switch {
 		case arg0Base == "jasna" || strings.Contains(joined, "/current/jasna") || (strings.Contains(joined, "/releases/") && strings.Contains(joined, "/jasna")):

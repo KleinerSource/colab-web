@@ -11,6 +11,7 @@ import {
   CloudUpload,
   Copy,
   Download,
+  ExternalLink,
   Film,
   GripVertical,
   KeyRound,
@@ -26,11 +27,13 @@ import {
   TerminalSquare,
   Trash2,
   Unplug,
+  Upload,
   X,
 } from 'lucide-react';
 import { api, subscribeJasnaLogsStream, subscribeJasnaStream } from '../api/client';
 import type {
   DownloadBatchStatus,
+  DriveMountState,
   JasnaConfig,
   JasnaConfigResponse,
   JasnaOverview,
@@ -41,6 +44,7 @@ import type {
   StreamConnectionState,
 } from '../types';
 import { pushRoute } from '../utils/router';
+import { AccountBadge, formatSessionOptionLabel, getSessionKey } from '../components/AccountBadge';
 import { useToast } from '../components/Toast';
 import { VideoDownloadPanel } from '../components/VideoDownloadPanel';
 import { JasnaTaskDetailModal } from '../components/JasnaTaskDetailModal';
@@ -125,8 +129,8 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
       return '';
     }
   });
-  const sessionExists = Boolean(session && activeSessions.some((s) => s.name === session));
-  const selectedSessInfo = activeSessions.find((s) => s.name === session) || null;
+  const sessionExists = Boolean(session && activeSessions.some((s) => getSessionKey(s) === session));
+  const selectedSessInfo = activeSessions.find((s) => getSessionKey(s) === session) || null;
   const lastInitialRef = useRef<string | undefined>(undefined);
 
   const [overview, setOverview] = useState<JasnaOverview | null>(null);
@@ -206,6 +210,8 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   const [loadingLogs, setLoadingLogs] = useState(false);
 
   useEffect(() => {
+    setOverview(null);
+    setDownloadBatches([]);
     setDetailTaskId('');
     setConfirmDeleteRecord(null);
     setExpandedDownloads({});
@@ -240,14 +246,14 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
 
   useEffect(() => {
     if (visible && initialSession && initialSession !== lastInitialRef.current) {
-      if (activeSessions.some((s) => s.name === initialSession)) {
+      if (activeSessions.some((s) => getSessionKey(s) === initialSession)) {
         lastInitialRef.current = initialSession;
         setSession(initialSession);
         return;
       }
     }
-    if ((!session || !activeSessions.some((s) => s.name === session)) && activeSessions.length > 0) {
-      setSession(activeSessions[0].name);
+    if ((!session || !activeSessions.some((s) => getSessionKey(s) === session)) && activeSessions.length > 0) {
+      setSession(getSessionKey(activeSessions[0]));
     }
   }, [visible, initialSession, activeSessions, session]);
 
@@ -476,6 +482,11 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   const waitingTaskCount = overview?.waiting_task_count ?? waitingTasks.length;
   const concurrencyFull = activeTaskCount >= maxConcurrent;
   const hasRunningTasks = activeTaskCount > 0;
+  const initialProbing = sessionExists && !overview;
+  const isLegacyMigration = Boolean(
+    overview?.env.control_mode === 'hybrid' || (overview?.env.legacy_waiting_tasks?.length || 0) > 0
+  );
+  const workerUpgradeLabel = isLegacyMigration ? '升级为 Worker' : '升级 Worker';
   const anyActiveWork =
     hasRunningTasks ||
     (overview?.env.active_slots || 0) > 0 ||
@@ -603,7 +614,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
     if (anyActiveWork) {
       pushToast({
         type: 'error',
-        title: '无法升级为 Worker 控制',
+        title: isLegacyMigration ? '无法升级为 Worker 控制' : '无法升级 Worker',
         detail: '当前设备有正在运行的任务，为避免运行中的 Jasna 任务失控或损毁，请等待任务完成后再升级',
       });
       return;
@@ -613,14 +624,14 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
       const res = await api.jasnaUpgradeWorker(session);
       pushToast({
         type: 'success',
-        title: '已安全升级为 Worker 控制',
+        title: isLegacyMigration ? '已安全升级为 Worker 控制' : 'Worker 已升级至最新版本',
         detail: res.message || `Worker v${res.worker_version}`,
       });
       await fetchOverview(true);
     } catch (err) {
       pushToast({
         type: 'error',
-        title: '升级迁移失败',
+        title: isLegacyMigration ? '升级迁移失败' : '升级 Worker 失败',
         detail: err instanceof Error ? err.message : String(err),
       });
     } finally {
@@ -1239,13 +1250,25 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
             {activeSessions.length === 0 ? (
               <option value="">无可用在线设备</option>
             ) : (
-              activeSessions.map((s) => (
-                <option key={s.name} value={s.name}>
-                  {s.name} ({s.hardware})
-                </option>
-              ))
+              activeSessions.map((s) => {
+                const key = getSessionKey(s);
+                return (
+                  <option key={key} value={key}>
+                    {formatSessionOptionLabel(s)}
+                  </option>
+                );
+              })
             )}
           </select>
+
+          {selectedSessInfo?.account_name && (
+            <AccountBadge
+              name={selectedSessInfo.account_name}
+              color={selectedSessInfo.account_color}
+              email={selectedSessInfo.account_email}
+              compact
+            />
+          )}
 
           <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs border border-slate-300 dark:border-slate-700 cursor-pointer">
             <input
@@ -1348,7 +1371,9 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
             <button
               type="button"
               onClick={() => openCreateModal(null)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-sm cursor-pointer"
+              disabled={initialProbing}
+              title={initialProbing ? '正在检测设备环境，请稍候...' : undefined}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-sm disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
             >
               <Plus className="w-4 h-4" />
               新建任务
@@ -1372,12 +1397,25 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="min-w-0 flex flex-wrap items-center gap-x-2 gap-y-0.5 flex-1">
                 <h3 className="text-sm sm:text-base font-bold tracking-tight shrink-0">{session}</h3>
-                <span className="text-[10px] px-2 py-0.5 rounded-full font-semibold bg-emerald-500/15 text-emerald-500 shrink-0">
-                  {hasRunningTasks
-                    ? `运行中 ${activeTaskCount}/${maxConcurrent}`
-                    : overview?.deploy?.stage === 'deploying'
-                    ? '部署中'
-                    : '在线就绪'}
+                <span
+                  className={`text-[10px] px-2 py-0.5 rounded-full font-semibold shrink-0 inline-flex items-center gap-1 ${
+                    initialProbing
+                      ? 'bg-sky-500/15 text-sky-400'
+                      : 'bg-emerald-500/15 text-emerald-500'
+                  }`}
+                >
+                  {initialProbing ? (
+                    <>
+                      <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                      环境检测中...
+                    </>
+                  ) : hasRunningTasks ? (
+                    `运行中 ${activeTaskCount}/${maxConcurrent}`
+                  ) : overview?.deploy?.stage === 'deploying' ? (
+                    '部署中'
+                  ) : (
+                    '在线就绪'
+                  )}
                 </span>
                 <span
                   className="text-[11px] text-slate-400 font-mono truncate max-w-full"
@@ -1401,7 +1439,16 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                 >
                   <TerminalSquare className="w-3 h-3 text-emerald-400" /> 终端
                 </button>
-                {overview?.deploy?.stage === 'deploying' ? (
+                {initialProbing ? (
+                  <button
+                    type="button"
+                    disabled
+                    title="正在探测设备是否已安装 Jasna 环境，检测完成前已禁用部署操作"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 sm:px-2 sm:py-1 rounded-lg text-[11px] font-medium border border-slate-300 dark:border-slate-700 text-slate-400 opacity-60 cursor-not-allowed"
+                  >
+                    <Loader2 className="w-3 h-3 animate-spin" /> 环境检测中...
+                  </button>
+                ) : overview?.deploy?.stage === 'deploying' ? (
                   <button
                     type="button"
                     onClick={() => openTaskLogs('deploy')}
@@ -1413,36 +1460,38 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                   <button
                     type="button"
                     onClick={() => void handleDeploy(false)}
-                    disabled={deploying}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 sm:py-1 rounded-lg text-[11px] font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer"
+                    disabled={deploying || loadingOverview}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 sm:py-1 rounded-lg text-[11px] font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                   >
                     {deploying ? <Loader2 className="w-3 h-3 animate-spin" /> : <Rocket className="w-3 h-3" />}
                     一键部署 Jasna LTX
                   </button>
                 ) : (
                   <>
-                    {(overview?.env.worker_upgrade_pending ||
-                      overview?.env.control_mode === 'hybrid' ||
-                      (overview?.env.legacy_waiting_tasks?.length || 0) > 0) && (
+                    {(overview?.env.worker_upgrade_pending || isLegacyMigration) && (
                       <button
                         type="button"
                         onClick={() => void handleUpgradeWorker()}
-                        disabled={upgradingWorker || anyActiveWork}
+                        disabled={upgradingWorker || anyActiveWork || loadingOverview}
                         title={
                           anyActiveWork
-                            ? '当前有任务正在执行，等待全部完成后可安全升级为纯 Worker 控制'
-                            : '在空闲状态下安全迁移遗留脚本任务并升级至纯 Worker 控制模式'
+                            ? isLegacyMigration
+                              ? '当前有任务正在执行，等待全部完成后可安全升级为纯 Worker 控制'
+                              : '当前有任务正在执行，等待全部完成后可升级 Worker 至最新版本'
+                            : isLegacyMigration
+                            ? '在空闲状态下安全迁移遗留脚本任务并升级为纯 Worker 控制模式'
+                            : '更新远端 colab-worker 程序至最新版本'
                         }
                         className="inline-flex items-center gap-1 px-2.5 py-1.5 sm:px-2 sm:py-1 rounded-lg text-[11px] font-medium bg-indigo-500/15 text-indigo-400 border border-indigo-500/30 hover:bg-indigo-500/25 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                       >
                         {upgradingWorker && <Loader2 className="w-3 h-3 animate-spin" />}
-                        升级为 Worker
+                        {workerUpgradeLabel}
                       </button>
                     )}
                     <button
                       type="button"
                       onClick={() => setConfirmUpdateOpen(true)}
-                      disabled={deploying || anyActiveWork}
+                      disabled={deploying || anyActiveWork || loadingOverview}
                       title={
                         anyActiveWork
                           ? '当前设备有正在运行的任务或下载，禁止更新 Jasna 版本'
@@ -1567,38 +1616,58 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
 
               <div className="flex flex-wrap items-center gap-1.5 pt-1.5 border-t border-slate-200/60 dark:border-slate-800/70 text-[11px]">
                 <span
-                  className={`px-2 py-0.5 rounded-full font-medium ${
-                    overview?.env.jasna_installed
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-medium ${
+                    initialProbing
+                      ? 'bg-slate-700/40 text-slate-400'
+                      : overview?.env.jasna_installed
                       ? 'bg-emerald-500/15 text-emerald-400'
                       : 'bg-amber-500/15 text-amber-400'
                   }`}
                 >
-                  {overview?.env.jasna_installed
-                    ? overview.env.jasna_version
-                      ? /^jasna\b/i.test(overview.env.jasna_version)
-                        ? overview.env.jasna_version
-                        : `Jasna ${overview.env.jasna_version}`
-                      : 'Jasna 已部署'
-                    : 'Jasna 未部署'}
+                  {initialProbing ? (
+                    <>
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                      Jasna 检测中...
+                    </>
+                  ) : overview?.env.jasna_installed ? (
+                    overview.env.jasna_version ? (
+                      /^jasna\b/i.test(overview.env.jasna_version) ? (
+                        overview.env.jasna_version
+                      ) : (
+                        `Jasna ${overview.env.jasna_version}`
+                      )
+                    ) : (
+                      'Jasna 已部署'
+                    )
+                  ) : (
+                    'Jasna 未部署'
+                  )}
                 </span>
                 {overview?.env.activated && (
                   <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-medium bg-emerald-500/15 text-emerald-400">
                     <CheckCircle2 className="w-3 h-3" /> 已激活
                   </span>
                 )}
-                <span
-                  className={`px-2 py-0.5 rounded-full font-medium ${
-                    overview?.env.rclone_configured || overview?.env.drive_mounted
-                      ? 'bg-emerald-500/15 text-emerald-400'
-                      : 'bg-slate-700/40 text-slate-400'
+                <button
+                  type="button"
+                  onClick={() => setCfgModalOpen(true)}
+                  title="点击配置 Google Drive / rclone 上传通道"
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-medium cursor-pointer transition-colors ${
+                    initialProbing
+                      ? 'bg-slate-700/40 text-slate-400 hover:bg-slate-700/60'
+                      : overview?.env.rclone_configured || overview?.env.drive_mounted
+                      ? 'bg-emerald-500/15 text-emerald-400 hover:bg-emerald-500/25'
+                      : 'bg-amber-500/15 text-amber-400 border border-amber-500/30 hover:bg-amber-500/25'
                   }`}
                 >
-                  {overview?.env.rclone_configured
+                  {initialProbing
+                    ? 'Drive 检测中...'
+                    : overview?.env.rclone_configured
                     ? 'rclone 就绪'
                     : overview?.env.drive_mounted
                     ? 'Drive 已挂载'
-                    : 'Drive 待配置'}
-                </span>
+                    : 'Drive 待配置 · 点击设置'}
+                </button>
                 <span className="px-2 py-0.5 rounded-full font-mono bg-slate-800/70 text-slate-300">
                   并发 {activeTaskCount}/{maxConcurrent}
                 </span>
@@ -2386,6 +2455,10 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
         }}
         onConfigUpdated={(updated) => setCfgMeta(updated)}
         onActivated={() => void fetchOverview(true, true)}
+        onOpenConfig={() => {
+          setCreateModalOpen(false);
+          setCfgModalOpen(true);
+        }}
       />
 
       {/* Logs Modal Drawer */}
@@ -2795,11 +2868,21 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
       {cfgModalOpen && cfgMeta && (
         <JasnaConfigModal
           initialMeta={cfgMeta}
+          session={session}
+          sessionExists={sessionExists}
+          env={overview?.env}
+          onOpenTerminal={() => {
+            setCfgModalOpen(false);
+            if (session && sessionExists) {
+              onOpenTerminal(session, 'term-1', `终端-${session}`);
+            }
+          }}
+          onOverviewRefresh={() => void fetchOverview(true, true)}
           onClose={() => setCfgModalOpen(false)}
           onSaved={async () => {
             setCfgModalOpen(false);
             await loadConfig();
-            await fetchOverview(true);
+            await fetchOverview(true, true);
           }}
         />
       )}
@@ -2809,22 +2892,158 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
 
 interface JasnaConfigModalProps {
   initialMeta: JasnaConfigResponse;
+  session: string;
+  sessionExists: boolean;
+  env?: JasnaOverview['env'];
+  onOpenTerminal?: () => void;
+  onOverviewRefresh?: () => void;
   onClose: () => void;
   onSaved: () => void;
 }
 
-const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({ initialMeta, onClose, onSaved }) => {
+const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
+  initialMeta,
+  session,
+  sessionExists,
+  env,
+  onOpenTerminal,
+  onOverviewRefresh,
+  onClose,
+  onSaved,
+}) => {
   const { pushToast } = useToast();
   const [form, setForm] = useState<JasnaConfig>({
     ...initialMeta.config,
+    upload_mode: initialMeta.config.upload_mode || 'rclone',
     license_code: '',
     rclone_config: '',
   });
   const [clearRclone, setClearRclone] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [mountState, setMountState] = useState<DriveMountState | null>(null);
+  const [mountBusy, setMountBusy] = useState(false);
+  const mountPollRef = useRef<number | null>(null);
+  const rcloneFileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const handleSave = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const rcloneReady = Boolean(env?.rclone_configured);
+  const driveMounted = Boolean(env?.drive_mounted || mountState?.mounted);
+
+  const stopMountPoll = useCallback(() => {
+    if (mountPollRef.current !== null) {
+      window.clearInterval(mountPollRef.current);
+      mountPollRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => stopMountPoll, [stopMountPoll]);
+
+  const startMountPoll = useCallback(() => {
+    if (!session || !sessionExists) return;
+    stopMountPoll();
+    mountPollRef.current = window.setInterval(async () => {
+      try {
+        const { state } = await api.getDriveMountStatus(session);
+        setMountState(state);
+        if (state.stage === 'succeeded') {
+          stopMountPoll();
+          onOverviewRefresh?.();
+          pushToast({ type: 'success', title: `Google Drive 已成功挂载到 ${state.mount_path}` });
+        } else if (state.stage === 'failed' || state.stage === 'cancelled' || state.stage === 'idle') {
+          stopMountPoll();
+          if (state.stage === 'failed' && state.error) {
+            pushToast({ type: 'error', title: 'Google Drive 挂载失败', detail: state.error });
+          }
+        }
+      } catch {
+        // transient poll error ignored
+      }
+    }, 1200);
+  }, [session, sessionExists, stopMountPoll, onOverviewRefresh, pushToast]);
+
+  const handleStartDriveMount = async () => {
+    if (!session || !sessionExists) return;
+    setMountBusy(true);
+    setTestResult(null);
+    try {
+      const { state } = await api.startDriveMount(session, '/content/drive');
+      setMountState(state);
+      if (state.stage === 'succeeded') {
+        onOverviewRefresh?.();
+        pushToast({ type: 'success', title: `Google Drive 已挂载到 ${state.mount_path}` });
+      } else if (state.stage === 'starting' || state.stage === 'awaiting_auth' || state.stage === 'mounting') {
+        startMountPoll();
+      }
+    } catch (err) {
+      pushToast({
+        type: 'error',
+        title: '启动挂载失败',
+        detail: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setMountBusy(false);
+    }
+  };
+
+  const handleConfirmDriveMount = async () => {
+    if (!session || !sessionExists) return;
+    setMountBusy(true);
+    try {
+      const { state } = await api.confirmDriveMount(session);
+      setMountState(state);
+      startMountPoll();
+    } catch (err) {
+      pushToast({
+        type: 'error',
+        title: '发送确认失败',
+        detail: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setMountBusy(false);
+    }
+  };
+
+  const handleCancelDriveMount = async () => {
+    if (!session || !sessionExists) return;
+    stopMountPoll();
+    try {
+      const { state } = await api.cancelDriveMount(session);
+      setMountState(state);
+    } catch {
+      // ignore
+    }
+  };
+
+  const copySnippet = async (text: string, label: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      pushToast({ type: 'success', title: `已复制 ${label}` });
+    } catch {
+      pushToast({ type: 'info', title: '请手动复制内容', detail: text });
+    }
+  };
+
+  const handleRcloneFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const content = typeof reader.result === 'string' ? reader.result : '';
+      if (!content.trim()) {
+        pushToast({ type: 'error', title: '所选文件为空' });
+        return;
+      }
+      setForm((prev) => ({ ...prev, rclone_config: content }));
+      setClearRclone(false);
+      setTestResult(null);
+      pushToast({ type: 'success', title: `已载入 ${file.name}` });
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
+  const persistConfig = async () => {
     const suffixErr = validateUploadSuffix(form.upload_suffix ?? '');
     if (suffixErr) {
       pushToast({
@@ -2832,19 +3051,54 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({ initialMeta, onClos
         title: '默认上传后缀格式无效',
         detail: suffixErr,
       });
-      return;
+      return null;
     }
+    return api.updateJasnaConfig({
+      ...form,
+      upload_mode: form.upload_mode || 'rclone',
+      upload_suffix: normalizeUploadSuffix(form.upload_suffix ?? ''),
+      task_presets: initialMeta.config.task_presets,
+      license_code: '',
+      clear_license_code: true,
+      clear_rclone_config: clearRclone,
+    });
+  };
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
     setSaving(true);
     try {
-      await api.updateJasnaConfig({
-        ...form,
-        upload_suffix: normalizeUploadSuffix(form.upload_suffix ?? ''),
-        task_presets: initialMeta.config.task_presets,
-        license_code: '',
-        clear_license_code: true,
-        clear_rclone_config: clearRclone,
-      });
-      pushToast({ type: 'success', title: 'Jasna 默认配置与凭证已安全保存' });
+      const updated = await persistConfig();
+      if (!updated) return;
+      const shouldSyncActiveVM =
+        sessionExists &&
+        Boolean(session) &&
+        !clearRclone &&
+        (form.rclone_config.trim() !== '' ||
+          ((form.upload_mode || 'rclone') === 'rclone' && updated.rclone_config_set && !rcloneReady));
+      if (shouldSyncActiveVM) {
+        try {
+          const res = await api.jasnaTestUpload(session, {
+            upload_mode: form.upload_mode || 'rclone',
+            drive_dest: form.drive_dest,
+            drive_mount_dir: form.drive_mount_dir,
+            rclone_config: form.rclone_config.trim() ? form.rclone_config : undefined,
+          });
+          pushToast({
+            type: res.ok ? 'success' : 'info',
+            title: res.ok ? '配置已保存并同步到当前设备' : '配置已保存（当前设备检测提示）',
+            detail: res.message,
+          });
+        } catch (syncErr) {
+          pushToast({
+            type: 'info',
+            title: '配置已保存到本机，但同步当前设备失败',
+            detail: syncErr instanceof Error ? syncErr.message : String(syncErr),
+          });
+        }
+      } else {
+        pushToast({ type: 'success', title: 'Jasna 默认配置与凭证已安全保存' });
+      }
       onSaved();
     } catch (err) {
       pushToast({
@@ -2854,6 +3108,36 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({ initialMeta, onClos
       });
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleSaveAndTest = async () => {
+    if (!sessionExists || !session) return;
+    setTesting(true);
+    setTestResult(null);
+    try {
+      const updated = await persistConfig();
+      if (!updated) return;
+      const mode = (form.upload_mode || 'rclone') as 'rclone' | 'drive_mount';
+      const res = await api.jasnaTestUpload(session, {
+        upload_mode: mode,
+        drive_dest: form.drive_dest,
+        drive_mount_dir: form.drive_mount_dir,
+        rclone_config: !clearRclone && form.rclone_config.trim() ? form.rclone_config : undefined,
+      });
+      setTestResult(res);
+      onOverviewRefresh?.();
+      pushToast({
+        type: res.ok ? 'success' : 'error',
+        title: res.ok ? '配置已同步且 Google Drive 连通' : '配置已保存，Drive 检测未就绪',
+        detail: res.message,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setTestResult({ ok: false, message: msg });
+      pushToast({ type: 'error', title: '同步测试失败', detail: msg });
+    } finally {
+      setTesting(false);
     }
   };
 
@@ -2867,9 +3151,9 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({ initialMeta, onClos
           <div className="flex items-center gap-2">
             <KeyRound className="w-5 h-5 text-amber-400" />
             <div>
-              <h3 className="text-base font-bold">Jasna 环境与安全凭证配置</h3>
+              <h3 className="text-base font-bold">Jasna 环境与 Google Drive 上传配置</h3>
               <p className="text-xs text-slate-500">
-                rclone.conf 仅存于本机 0600 配置文件，界面不回显明文；Jasna 激活码不保存，激活后状态留存在目标设备
+                rclone.conf 仅存于本机 0600 配置文件并按需下发至 VM，界面不回显明文；Jasna 激活码不落盘
               </p>
             </div>
           </div>
@@ -2879,6 +3163,26 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({ initialMeta, onClos
         </div>
 
         <div className="p-4 sm:p-6 overflow-y-auto space-y-4 text-xs">
+          {sessionExists && (
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="text-slate-500">当前设备 ({session}) Drive 状态：</span>
+                <span
+                  className={`px-2 py-0.5 rounded-full font-medium ${
+                    rcloneReady || driveMounted
+                      ? 'bg-emerald-500/15 text-emerald-400'
+                      : 'bg-amber-500/15 text-amber-400'
+                  }`}
+                >
+                  {rcloneReady ? 'rclone 已就绪' : driveMounted ? '/content/drive 已挂载' : '尚未配置'}
+                </span>
+              </div>
+              <span className="text-[11px] text-slate-500">
+                {rcloneReady ? '新任务可无头自动上传至 Google Drive' : '完成下方设置后点击「保存并同步测试」即可生效'}
+              </span>
+            </div>
+          )}
+
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block font-semibold mb-1">JASNA_ROOT</label>
@@ -2899,7 +3203,21 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({ initialMeta, onClos
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+            <div>
+              <label className="block font-semibold mb-1">默认上传通道</label>
+              <select
+                value={form.upload_mode || 'rclone'}
+                onChange={(e) => {
+                  setForm({ ...form, upload_mode: e.target.value as 'rclone' | 'drive_mount' });
+                  setTestResult(null);
+                }}
+                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2"
+              >
+                <option value="rclone">rclone 无头上传（推荐）</option>
+                <option value="drive_mount">/content/drive 挂载盘拷贝</option>
+              </select>
+            </div>
             <div>
               <label className="block font-semibold mb-1">默认输出格式 (后缀)</label>
               <select
@@ -2932,11 +3250,15 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({ initialMeta, onClos
                 className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono"
               />
             </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block font-semibold mb-1">默认 Google Drive (rclone)</label>
               <input
                 value={form.drive_dest}
                 onChange={(e) => setForm({ ...form, drive_dest: e.target.value })}
+                placeholder="gdrive:Jasna/output"
                 className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono"
               />
             </div>
@@ -2945,6 +3267,7 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({ initialMeta, onClos
               <input
                 value={form.drive_mount_dir}
                 onChange={(e) => setForm({ ...form, drive_mount_dir: e.target.value })}
+                placeholder="/content/drive/MyDrive/Jasna/output"
                 className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono"
               />
             </div>
@@ -2981,12 +3304,180 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({ initialMeta, onClos
             </div>
           </div>
 
-          <div>
-            <div className="flex items-center justify-between mb-1">
-              <label className="font-semibold">rclone.conf 内容 (可选，部署时自动下发免重新 OAuth)</label>
-              {initialMeta.rclone_config_set && !clearRclone && (
-                <span className="text-emerald-400">已配置 rclone.conf</span>
+          {/* Mode-specific Drive setup guide */}
+          {(form.upload_mode || 'rclone') === 'rclone' ? (
+            <div className="rounded-xl border border-sky-500/25 bg-sky-500/5 p-3 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-semibold text-sky-400">rclone 无头上传配置方法（推荐，新开设备自动下发免网页）</div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => void copySnippet('rclone authorize "drive"', 'rclone authorize 命令')}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-sky-500/30 text-sky-300 hover:bg-sky-500/15 cursor-pointer"
+                  >
+                    <Copy className="w-3 h-3" /> 复制授权命令
+                  </button>
+                  {sessionExists && onOpenTerminal && (
+                    <button
+                      type="button"
+                      onClick={onOpenTerminal}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-700 text-slate-200 hover:bg-slate-800 cursor-pointer"
+                    >
+                      <TerminalSquare className="w-3 h-3" /> 打开终端运行 rclone config
+                    </button>
+                  )}
+                </div>
+              </div>
+              <ol className="list-decimal list-inside space-y-1 text-[11px] text-slate-400 leading-relaxed">
+                <li>
+                  在有浏览器的本机安装 rclone 后执行{' '}
+                  <code className="px-1 py-0.5 rounded bg-slate-900 text-sky-300 font-mono">
+                    rclone authorize "drive"
+                  </code>
+                  ，完成 Google 登录即可得到 token；或直接粘贴本机 <code className="font-mono">rclone.conf</code> 中完整{' '}
+                  <code className="font-mono">[gdrive]</code> 区块。
+                </li>
+                <li>
+                  确保「默认 Google Drive (rclone)」冒号前的远程名（默认{' '}
+                  <code className="font-mono text-slate-200">gdrive:</code>）与配置中的 <code className="font-mono">[section]</code>{' '}
+                  名称一致。多账号各自独立 Drive 可在顶部「账号管理」里按账号单独覆盖配置。
+                </li>
+                <li>粘贴或导入文件后，点击右下角「保存并同步测试」即可立刻写入当前设备并验证连通性。</li>
+              </ol>
+            </div>
+          ) : (
+            <div className="rounded-xl border border-amber-500/25 bg-amber-500/5 p-3 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-semibold text-amber-400">/content/drive 挂载盘一键直连挂载</div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setForm({ ...form, upload_mode: 'rclone' });
+                    setTestResult(null);
+                  }}
+                  className="px-2 py-1 rounded-lg bg-sky-500/15 text-sky-300 hover:bg-sky-500/25 cursor-pointer"
+                >
+                  切换为 rclone 无头模式（推荐）
+                </button>
+              </div>
+              <p className="text-[11px] text-slate-400 leading-relaxed">
+                注意：不要通过浏览器打开的 Colab <code className="font-mono">scratchpad</code> 网页运行 <code className="font-mono">drive.mount</code>（那往往会连到另一台新的临时虚拟机，不会挂载到当前设备）。请直接点击下方按钮，由本控台通过 CLI 将 Google Drive 挂载到当前设备 <span className="font-mono text-slate-200">{session || '当前设备'}</span>：
+              </p>
+
+              {sessionExists ? (
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={
+                        mountBusy ||
+                        mountState?.stage === 'starting' ||
+                        mountState?.stage === 'awaiting_auth' ||
+                        mountState?.stage === 'mounting'
+                      }
+                      onClick={() => void handleStartDriveMount()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold cursor-pointer disabled:opacity-50"
+                    >
+                      {(mountBusy || mountState?.stage === 'starting' || mountState?.stage === 'mounting') && (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      )}
+                      {driveMounted ? '重新验证 / 挂载 /content/drive' : '一键挂载 Drive 到当前设备'}
+                    </button>
+                    {(mountState?.stage === 'starting' ||
+                      mountState?.stage === 'awaiting_auth' ||
+                      mountState?.stage === 'mounting') && (
+                      <button
+                        type="button"
+                        onClick={() => void handleCancelDriveMount()}
+                        className="px-2.5 py-1.5 rounded-lg border border-slate-700 text-slate-300 hover:bg-slate-800 cursor-pointer"
+                      >
+                        取消挂载
+                      </button>
+                    )}
+                  </div>
+
+                  {mountState?.stage === 'awaiting_auth' && mountState.auth_url && (
+                    <div className="rounded-lg border border-sky-500/35 bg-sky-500/10 p-2.5 space-y-2 text-[11px]">
+                      <div className="font-semibold text-sky-300">需要 Google Drive 授权（两步完成）</div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <a
+                          href={mountState.auth_url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-500 text-slate-950 font-semibold hover:bg-sky-400"
+                        >
+                          <ExternalLink className="w-3 h-3" /> 1. 打开 Google Drive 授权页
+                        </a>
+                        <button
+                          type="button"
+                          onClick={() => void copySnippet(mountState.auth_url || '', 'Google 授权链接')}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-sky-500/30 text-sky-300 hover:bg-sky-500/15 cursor-pointer"
+                        >
+                          <Copy className="w-3 h-3" /> 复制授权链接
+                        </button>
+                        <button
+                          type="button"
+                          disabled={mountBusy}
+                          onClick={() => void handleConfirmDriveMount()}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold cursor-pointer"
+                        >
+                          2. 我已完成授权，继续挂载
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {(mountState?.stage === 'starting' || mountState?.stage === 'mounting') && (
+                    <div className="text-[11px] text-sky-300 flex items-center gap-1.5">
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      {mountState.stage === 'starting'
+                        ? `正在向设备 ${session} 发起 drive.mount('/content/drive')，若需首次授权将在此处弹出链接...`
+                        : '正在将 Google Drive 凭证写入当前虚拟机并完成挂载...'}
+                    </div>
+                  )}
+
+                  {mountState?.stage === 'succeeded' && (
+                    <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] text-emerald-300">
+                      已成功挂载到 <code className="font-mono">{mountState.mount_path}</code>，现在可直接点击「保存并同步测试」或提交任务。
+                    </div>
+                  )}
+
+                  {mountState?.stage === 'failed' && mountState.error && (
+                    <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-300 whitespace-pre-wrap">
+                      挂载失败：{mountState.error}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="text-[11px] text-slate-400">
+                  请先选择或启动一台在线设备后再点击挂载，或在本地终端执行：<code className="font-mono text-amber-300">colab drivemount -s {'<设备名>'} /content/drive</code>
+                </div>
               )}
+            </div>
+          )}
+
+          <div>
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+              <label className="font-semibold">rclone.conf 内容 (保存时按需下发至设备)</label>
+              <div className="flex items-center gap-2">
+                {initialMeta.rclone_config_set && !clearRclone && (
+                  <span className="text-emerald-400">本机已存储默认 rclone.conf</span>
+                )}
+                <input
+                  ref={rcloneFileInputRef}
+                  type="file"
+                  accept=".conf,.txt,text/plain"
+                  className="hidden"
+                  onChange={handleRcloneFileChange}
+                />
+                <button
+                  type="button"
+                  onClick={() => rcloneFileInputRef.current?.click()}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  <Upload className="w-3 h-3" /> 导入 .conf 文件
+                </button>
+              </div>
             </div>
             <textarea
               rows={5}
@@ -2994,11 +3485,12 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({ initialMeta, onClos
               onChange={(e) => {
                 setForm({ ...form, rclone_config: e.target.value });
                 setClearRclone(false);
+                setTestResult(null);
               }}
               placeholder={
                 initialMeta.rclone_config_set
-                  ? '留空表示保留现有 rclone.conf；如需覆盖请粘贴完整 [gdrive] 配置内容'
-                  : '[gdrive]\ntype = drive\ntoken = {...}'
+                  ? '留空表示保留本机已保存的 rclone.conf；如需更换请粘贴或导入完整 [gdrive] 配置区块'
+                  : '[gdrive]\ntype = drive\nscope = drive\ntoken = {"access_token":"...","token_type":"Bearer","refresh_token":"...","expiry":"..."}'
               }
               spellCheck={false}
               className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-950 text-slate-100 p-3 font-mono text-[11px]"
@@ -3014,9 +3506,24 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({ initialMeta, onClos
               </label>
             )}
           </div>
+
+          {testResult && (
+            <div
+              className={`rounded-xl border px-3 py-2.5 text-[11px] whitespace-pre-wrap leading-relaxed ${
+                testResult.ok
+                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                  : 'border-rose-500/30 bg-rose-500/10 text-rose-300'
+              }`}
+            >
+              <div className="font-semibold mb-0.5">
+                {testResult.ok ? 'Google Drive 连通正常' : 'Google Drive 测试未通过'}
+              </div>
+              {testResult.message}
+            </div>
+          )}
         </div>
 
-        <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-t border-slate-200 dark:border-slate-800 flex justify-end gap-2">
+        <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-t border-slate-200 dark:border-slate-800 flex flex-wrap justify-end gap-2">
           <button
             type="button"
             onClick={onClose}
@@ -3024,10 +3531,20 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({ initialMeta, onClos
           >
             取消
           </button>
+          {sessionExists && (
+            <button
+              type="button"
+              disabled={saving || testing}
+              onClick={() => void handleSaveAndTest()}
+              className="px-4 py-2 rounded-xl text-xs font-semibold border border-sky-500/40 bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 cursor-pointer disabled:opacity-50"
+            >
+              {testing ? '同步测试中...' : '保存并同步测试'}
+            </button>
+          )}
           <button
             type="submit"
-            disabled={saving}
-            className="px-4 py-2 rounded-xl text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer"
+            disabled={saving || testing}
+            className="px-4 py-2 rounded-xl text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer disabled:opacity-50"
           >
             {saving ? '保存中...' : '保存配置'}
           </button>

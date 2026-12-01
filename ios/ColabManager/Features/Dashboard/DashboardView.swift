@@ -91,9 +91,59 @@ struct DashboardView: View {
 
     @ViewBuilder
     private var quotaSection: some View {
+        if store.accounts.count > 1 {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    Button {
+                        store.selectedAccountFilter = "all"
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "square.stack.3d.up.fill")
+                                .font(.caption2)
+                            Text("全部账号 (\(store.sessions.count))")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 6)
+                        .foregroundColor(store.selectedAccountFilter == "all" ? .white : .primary)
+                        .background(store.selectedAccountFilter == "all" ? Color.accentColor : AppTheme.cardBackground)
+                        .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+
+                    ForEach(store.enabledAccounts) { acc in
+                        let selected = store.selectedAccountFilter == acc.id
+                        Button {
+                            store.selectedAccountFilter = selected ? "all" : acc.id
+                        } label: {
+                            HStack(spacing: 6) {
+                                Circle()
+                                    .fill(AccountColorPalette.color(for: acc.color))
+                                    .frame(width: 7, height: 7)
+                                Text(acc.name)
+                                    .font(.caption.weight(.semibold))
+                                    .lineLimit(1)
+                                if let bal = acc.balance {
+                                    Text(String(format: "%.1f", bal))
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundColor(selected ? .white.opacity(0.9) : .secondary)
+                                }
+                            }
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 6)
+                            .foregroundColor(selected ? .white : .primary)
+                            .background(selected ? AccountColorPalette.color(for: acc.color) : AppTheme.cardBackground)
+                            .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+
         SectionHeaderRow(title: "算力配额")
 
-        if let usage = store.usage {
+        if let usage = store.filteredUsage {
             let scaleMax = max(100.0, usage.balance * 1.2)
             let progress = scaleMax > 0 ? min(1.0, max(0.0, usage.balance / scaleMax)) : 0
             let accent: Color = usage.lowBalanceAlert ? .red : .accentColor
@@ -262,13 +312,15 @@ struct DashboardView: View {
 
     @ViewBuilder
     private var devicesSection: some View {
-        SectionHeaderRow(title: "活跃设备", count: store.activeSessions.count) {
-            if !store.orphanSessions.isEmpty {
-                StatusBadge(text: "孤立 \(store.orphanSessions.count)", color: .orange, compact: true)
+        let visibleActive = store.filteredActiveSessions
+        let visibleOrphans = store.filteredSessions.filter { $0.isOrphan }
+        SectionHeaderRow(title: "活跃设备", count: visibleActive.count) {
+            if !visibleOrphans.isEmpty {
+                StatusBadge(text: "孤立 \(visibleOrphans.count)", color: .orange, compact: true)
             }
         }
 
-        if store.activeSessions.isEmpty {
+        if visibleActive.isEmpty {
             HStack(spacing: 12) {
                 IconBadgeTile(icon: "server.rack", color: .secondary, size: 36, cornerRadius: 10)
                 Text("当前无活跃 Colab 设备")
@@ -288,7 +340,7 @@ struct DashboardView: View {
             .appCard(padding: 14)
         } else {
             VStack(spacing: 0) {
-                ForEach(Array(store.activeSessions.enumerated()), id: \.element.id) { idx, sess in
+                ForEach(Array(visibleActive.enumerated()), id: \.element.id) { idx, sess in
                     NavigationLink {
                         DeviceDetailView(session: sess)
                     } label: {
@@ -301,6 +353,9 @@ struct DashboardView: View {
                                         .font(.subheadline.weight(.semibold))
                                         .foregroundColor(.primary)
                                         .lineLimit(1)
+                                    if let acctName = sess.accountName, !acctName.isEmpty {
+                                        AccountBadgeView(name: acctName, colorKey: sess.accountColor, compact: true)
+                                    }
                                     if !sess.accelerator.isEmpty {
                                         StatusBadge(text: sess.accelerator, color: .orange, compact: true)
                                     }
@@ -329,7 +384,7 @@ struct DashboardView: View {
                     }
                     .buttonStyle(.plain)
 
-                    if idx < store.activeSessions.count - 1 {
+                    if idx < visibleActive.count - 1 {
                         Divider().padding(.leading, 62)
                     }
                 }
@@ -340,9 +395,10 @@ struct DashboardView: View {
 
     @ViewBuilder
     private var jobsSection: some View {
-        SectionHeaderRow(title: "后台任务队列", count: store.jobs.isEmpty ? nil : store.jobs.count)
+        let scopedJobs = store.filteredJobs
+        SectionHeaderRow(title: "后台任务队列", count: scopedJobs.isEmpty ? nil : scopedJobs.count)
 
-        if store.jobs.isEmpty {
+        if scopedJobs.isEmpty {
             HStack(spacing: 10) {
                 Image(systemName: "tray")
                     .foregroundColor(.secondary)
@@ -353,7 +409,7 @@ struct DashboardView: View {
             }
             .appCard(padding: 14)
         } else {
-            let visibleJobs = Array(store.jobs.prefix(6))
+            let visibleJobs = Array(scopedJobs.prefix(6))
             VStack(spacing: 0) {
                 ForEach(Array(visibleJobs.enumerated()), id: \.element.id) { idx, job in
                     let meta = StatusBadge.forJobStatus(job.status)

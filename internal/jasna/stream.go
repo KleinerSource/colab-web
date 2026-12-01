@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"colab-web/internal/colab"
-	"colab-web/internal/config"
 	"colab-web/internal/sshpool"
 	"colab-web/internal/workerbin"
 )
@@ -75,9 +74,11 @@ type sessionStreamHub struct {
 	subs         map[chan SessionStreamEvent]struct{}
 	stopped      bool
 	idleTimer    *time.Timer
-	lastMode     *StreamModeInfo
-	streamCancel context.CancelFunc
-	pumpCancel   context.CancelFunc
+	lastMode           *StreamModeInfo
+	lastAutoUpgrade    time.Time
+	autoUpgradeRunning bool
+	streamCancel       context.CancelFunc
+	pumpCancel         context.CancelFunc
 
 	wakeCh chan struct{}
 	doneCh chan struct{}
@@ -146,6 +147,40 @@ func (h *sessionStreamHub) nudge() {
 	case h.wakeCh <- struct{}{}:
 	default:
 	}
+}
+
+func (h *sessionStreamHub) maybeTriggerAutoWorkerUpgrade() {
+	h.mu.Lock()
+	if h.stopped || h.autoUpgradeRunning || time.Since(h.lastAutoUpgrade) < 15*time.Second {
+		h.mu.Unlock()
+		return
+	}
+	h.autoUpgradeRunning = true
+	h.lastAutoUpgrade = time.Now()
+	h.mu.Unlock()
+
+	h.mgr.bgWG.Add(1)
+	go func() {
+		defer h.mgr.bgWG.Done()
+		defer func() {
+			h.mu.Lock()
+			h.autoUpgradeRunning = false
+			h.mu.Unlock()
+		}()
+
+		upCtx, cancel := context.WithTimeout(h.mgr.bgCtx, 45*time.Second)
+		defer cancel()
+		if err := h.mgr.ensureWorker(upCtx, h.session); err != nil {
+			return
+		}
+		h.mgr.mu.Lock()
+		readyNow := h.mgr.workerReady[h.session] == workerbin.SHA256()
+		pendingLeft := h.mgr.workerUpgradePending[h.session]
+		h.mgr.mu.Unlock()
+		if readyNow && pendingLeft == "" {
+			h.interruptStream()
+		}
+	}()
 }
 
 func (h *sessionStreamHub) isStopped() bool {
@@ -500,10 +535,7 @@ func (h *sessionStreamHub) runSSHWatchOnce(ctx context.Context) (failReason stri
 		}
 	}
 
-	cfg := config.DefaultConfig().Jasna
-	if h.mgr.store != nil {
-		cfg = h.mgr.store.Get().Jasna
-	}
+	cfg := h.mgr.sessionJasnaConfig(h.session)
 	jasnaRoot := strings.TrimRight(cfg.JasnaRoot, "/")
 	if jasnaRoot == "" {
 		jasnaRoot = "/root/jasna-pipeline"
@@ -559,11 +591,30 @@ func (h *sessionStreamHub) runSSHWatchOnce(ctx context.Context) (failReason stri
 					data:      cloneOverview(ov),
 					fetchedAt: time.Now(),
 				}
+				pendingUpgrade := h.mgr.workerUpgradePending[h.session] != ""
+				hasBusyDL := false
+				if de, ok := h.mgr.downloadsCache[h.session]; ok && de.data != nil {
+					for _, b := range de.data {
+						if b.Stage == "queued" || b.Stage == "downloading" {
+							hasBusyDL = true
+							break
+						}
+					}
+				}
 				h.mgr.mu.Unlock()
 				h.broadcast(SessionStreamEvent{
 					Type:     "overview",
 					Overview: ov,
 				})
+				if pendingUpgrade &&
+					!hasBusyDL &&
+					ov.ActiveTask == nil &&
+					ov.WaitingTaskCount == 0 &&
+					(ov.Deploy == nil || ov.Deploy.Stage != "deploying") &&
+					ov.Env.ActiveSlots == 0 &&
+					!ov.Env.InstallLocked {
+					h.maybeTriggerAutoWorkerUpgrade()
+				}
 			}
 		case "downloads":
 			var batches []DownloadBatchStatus

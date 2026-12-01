@@ -101,21 +101,24 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
 }
 
-func (p *Pool) requireOnlineSession(session string) error {
-	if !colab.IsValidSessionName(session) {
-		return errors.New("无效的会话名称")
+func (p *Pool) requireOnlineSession(rawSession string) (colab.SessionRef, error) {
+	ref, err := colab.ParseSessionRef(rawSession, config.DefaultSystemAccountID)
+	if err != nil {
+		return colab.SessionRef{}, err
 	}
-	if !colab.HasLocalSession(p.store.ResolveSessionFilePath(), session) {
-		return fmt.Errorf("会话 %q 已不存在或已离线，为防止 colab ssh 自动创建默认 CPU 设备，已拦截本次连接；请先在“设备管理”中手动创建设备", session)
+	if !colab.HasLocalSession(p.store.ResolveAccountSessionFilePath(ref.AccountID), ref.SessionName) {
+		return colab.SessionRef{}, fmt.Errorf("会话 %q 已不存在或已离线，为防止 colab ssh 自动创建默认 CPU 设备，已拦截本次连接；请先在“设备管理”中手动创建设备", ref.StorageKey())
 	}
-	return nil
+	return ref, nil
 }
 
 // Acquire returns a Lease on the device's single shared SSH tunnel, coalescing concurrent dials.
-func (p *Pool) Acquire(ctx context.Context, session string, autoKey bool) (*Lease, error) {
-	if err := p.requireOnlineSession(session); err != nil {
+func (p *Pool) Acquire(ctx context.Context, rawSession string, autoKey bool) (*Lease, error) {
+	ref, err := p.requireOnlineSession(rawSession)
+	if err != nil {
 		return nil, err
 	}
+	session := ref.StorageKey()
 
 	for {
 		p.mu.Lock()
@@ -279,7 +282,11 @@ func (p *Pool) evictEntry(session string, ent *poolEntry) {
 }
 
 // Status returns the current tunnel state for a session.
-func (p *Pool) Status(session string) TunnelStatus {
+func (p *Pool) Status(rawSession string) TunnelStatus {
+	session := rawSession
+	if ref, err := colab.ParseSessionRef(rawSession, config.DefaultSystemAccountID); err == nil {
+		session = ref.StorageKey()
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	ent, ok := p.entries[session]
@@ -302,7 +309,11 @@ func (p *Pool) Status(session string) TunnelStatus {
 
 // Disconnect closes the active shared SSH tunnel for a session so external tools (e.g. VS Code)
 // can use Colab's 1/1 SSH slot. Remote tmux processes keep running undisturbed.
-func (p *Pool) Disconnect(session string) bool {
+func (p *Pool) Disconnect(rawSession string) bool {
+	session := rawSession
+	if ref, err := colab.ParseSessionRef(rawSession, config.DefaultSystemAccountID); err == nil {
+		session = ref.StorageKey()
+	}
 	p.mu.Lock()
 	ent, ok := p.entries[session]
 	if !ok || ent.closed {
@@ -321,6 +332,37 @@ func (p *Pool) Disconnect(session string) bool {
 		ent.cleanup()
 	}
 	return true
+}
+
+// DisconnectAccount closes all pooled SSH tunnels belonging to accountID and returns the closed count.
+func (p *Pool) DisconnectAccount(accountID string) int {
+	want := strings.ToLower(strings.TrimSpace(accountID))
+	if want == "" {
+		want = config.DefaultSystemAccountID
+	}
+	p.mu.Lock()
+	var toClose []*poolEntry
+	for k, ent := range p.entries {
+		ref, err := colab.ParseSessionRef(k, config.DefaultSystemAccountID)
+		if err != nil || ref.AccountID != want {
+			continue
+		}
+		if ent.idleTimer != nil {
+			ent.idleTimer.Stop()
+			ent.idleTimer = nil
+		}
+		ent.closed = true
+		delete(p.entries, k)
+		toClose = append(toClose, ent)
+	}
+	p.mu.Unlock()
+
+	for _, ent := range toClose {
+		if ent.cleanup != nil {
+			ent.cleanup()
+		}
+	}
+	return len(toClose)
 }
 
 // Shutdown closes all pooled SSH tunnels on server shutdown.
@@ -345,17 +387,18 @@ func (p *Pool) Shutdown() {
 	}
 }
 
-func (p *Pool) dialReal(ctx context.Context, session string, autoKey bool) (*ssh.Client, func(), error) {
-	if err := p.requireOnlineSession(session); err != nil {
+func (p *Pool) dialReal(ctx context.Context, rawSession string, autoKey bool) (*ssh.Client, func(), error) {
+	ref, err := p.requireOnlineSession(rawSession)
+	if err != nil {
 		return nil, nil, err
 	}
 
 	// Verify live server status right before spawning `colab ssh --proxy-mode` to prevent auto-create.
 	checkCtx, checkCancel := context.WithTimeout(ctx, 15*time.Second)
-	stRes, stErr := p.runner.Run(checkCtx, colab.RunOptions{}, "status", "-s", session)
+	stRes, stErr := p.runner.Run(checkCtx, colab.RunOptions{AccountID: ref.AccountID}, "status", "-s", ref.SessionName)
 	checkCancel()
-	if stErr != nil || len(colab.ParseStatusOutput(stRes.Stdout)) == 0 || !colab.HasLocalSession(p.store.ResolveSessionFilePath(), session) {
-		return nil, nil, fmt.Errorf("会话 %q 在 Colab 服务端已离线或无法确认在线状态，为防止自动创建默认 CPU 实例，已拒绝建立 SSH 管道", session)
+	if stErr != nil || len(colab.ParseStatusOutput(stRes.Stdout)) == 0 || !colab.HasLocalSession(p.store.ResolveAccountSessionFilePath(ref.AccountID), ref.SessionName) {
+		return nil, nil, fmt.Errorf("会话 %q 在 Colab 服务端已离线或无法确认在线状态，为防止自动创建默认 CPU 实例，已拒绝建立 SSH 管道", ref.StorageKey())
 	}
 
 	signer, keyPath, err := p.store.ResolveSSHSigner(autoKey)
@@ -369,9 +412,9 @@ func (p *Pool) dialReal(ctx context.Context, session string, autoKey bool) (*ssh
 
 	// Subprocess lifetime belongs to the shared pool, not any single caller request context.
 	procCtx, procCancel := context.WithCancel(context.Background())
-	args := p.runner.BuildCommandArgs("ssh", "--proxy-mode", "-s", session, "-i", keyPath)
+	args := p.runner.BuildCommandArgsForAccount(ref.AccountID, "ssh", "--proxy-mode", "-s", ref.SessionName, "-i", keyPath)
 	cmd := exec.CommandContext(procCtx, bin, args...)
-	cmd.Env = p.store.BuildSubprocessEnv()
+	cmd.Env = p.store.BuildSubprocessEnvForAccount(ref.AccountID)
 
 	stdoutPipe, err := cmd.StdoutPipe()
 	if err != nil {

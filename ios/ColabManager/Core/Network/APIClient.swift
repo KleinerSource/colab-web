@@ -228,12 +228,26 @@ final class APIClient {
         try await request("/api/health", overrideBaseURL: baseURL, overrideToken: token, timeout: 15)
     }
 
-    func usage() async throws -> UsageInfo {
-        try await request("/api/usage")
+    func usage(force: Bool = false, account: String? = nil) async throws -> UsageInfo {
+        var query: [URLQueryItem] = []
+        if force {
+            query.append(URLQueryItem(name: "force", value: "1"))
+        }
+        if let account = account, !account.isEmpty, account != "all" {
+            query.append(URLQueryItem(name: "account", value: account))
+        }
+        return try await request("/api/usage", query: query)
     }
 
-    func whoami() async throws -> WhoAmIInfo {
-        try await request("/api/whoami")
+    func whoami(force: Bool = false, account: String? = nil) async throws -> WhoAmIInfo {
+        var query: [URLQueryItem] = []
+        if force {
+            query.append(URLQueryItem(name: "force", value: "1"))
+        }
+        if let account = account, !account.isEmpty, account != "all" {
+            query.append(URLQueryItem(name: "account", value: account))
+        }
+        return try await request("/api/whoami", query: query)
     }
 
     func checkUpdate() async throws -> UpdateCheckResponse {
@@ -247,10 +261,63 @@ final class APIClient {
         ])
     }
 
+    // MARK: - Accounts Management
+
+    func listAccounts() async throws -> AccountsListResponse {
+        try await request("/api/accounts")
+    }
+
+    func createAccount(_ payload: CreateAccountRequest) async throws -> AccountSummary {
+        let res: AccountEnvelope = try await request("/api/accounts", method: "POST", body: payload)
+        return res.account
+    }
+
+    func updateAccount(id: String, payload: UpdateAccountRequest) async throws -> AccountSummary {
+        let seg = Self.encodePathSegment(id)
+        let res: AccountEnvelope = try await request("/api/accounts/\(seg)", method: "PUT", body: payload)
+        return res.account
+    }
+
+    func deleteAccount(id: String) async throws -> DeleteAccountResponse {
+        let seg = Self.encodePathSegment(id)
+        return try await request("/api/accounts/\(seg)", method: "DELETE")
+    }
+
+    func setDefaultAccount(id: String) async throws -> SetDefaultAccountResponse {
+        let seg = Self.encodePathSegment(id)
+        return try await request("/api/accounts/\(seg)/default", method: "POST")
+    }
+
+    func refreshAccount(id: String) async throws -> AccountSummary {
+        let seg = Self.encodePathSegment(id)
+        let res: AccountEnvelope = try await request("/api/accounts/\(seg)/refresh", method: "POST", timeout: 30)
+        return res.account
+    }
+
+    func startAccountOAuth(_ payload: OAuthStartRequest) async throws -> OAuthStartResponse {
+        try await request("/api/accounts/oauth/start", method: "POST", body: payload, timeout: 20)
+    }
+
+    func exchangeAccountOAuth(_ payload: OAuthExchangeRequest) async throws -> OAuthExchangeResponse {
+        try await request("/api/accounts/oauth/exchange", method: "POST", body: payload, timeout: 30)
+    }
+
+    func testAccountProxy(id: String, payload: ProxyTestRequest? = nil) async throws -> ProxyTestResponse {
+        let seg = Self.encodePathSegment(id)
+        return try await request("/api/accounts/\(seg)/test-proxy", method: "POST", body: payload, timeout: 20)
+    }
+
     // MARK: - Sessions / Devices
 
-    func listSessions() async throws -> [SessionInfo] {
-        let res: SessionsListResponse = try await request("/api/sessions")
+    func listSessions(force: Bool = false, account: String? = nil) async throws -> [SessionInfo] {
+        var query: [URLQueryItem] = []
+        if force {
+            query.append(URLQueryItem(name: "force", value: "1"))
+        }
+        if let account = account, !account.isEmpty, account != "all" {
+            query.append(URLQueryItem(name: "account", value: account))
+        }
+        let res: SessionsListResponse = try await request("/api/sessions", query: query)
         return res.sessions
     }
 
@@ -264,12 +331,16 @@ final class APIClient {
         let _: [String: String] = try await request("/api/sessions/\(seg)/stop", method: "POST")
     }
 
-    func stopIdleSessions() async throws -> (stopped: [String], errors: [String]) {
+    func stopIdleSessions(account: String? = nil) async throws -> (stopped: [String], errors: [String]) {
         struct Resp: Codable {
             let stopped: [String]?
             let errors: [String]?
         }
-        let res: Resp = try await request("/api/sessions/stop-idle", method: "POST")
+        var query: [URLQueryItem] = []
+        if let account = account, !account.isEmpty, account != "all" {
+            query.append(URLQueryItem(name: "account", value: account))
+        }
+        let res: Resp = try await request("/api/sessions/stop-idle", method: "POST", query: query)
         return (res.stopped ?? [], res.errors ?? [])
     }
 
@@ -354,45 +425,6 @@ final class APIClient {
         }
         let res: JobEnvelope = try await uploadMultipart(
             path: "/api/sessions/\(seg)/exec",
-            fields: fields,
-            fileFieldName: "file",
-            fileURLs: [fileURL]
-        )
-        return res.job
-    }
-
-    func runEphemeral(payload: RunEphemeralRequest) async throws -> Job {
-        let res: JobEnvelope = try await request("/api/jobs/run", method: "POST", body: payload)
-        return res.job
-    }
-
-    func runEphemeralFile(
-        fileURL: URL,
-        session: String?,
-        gpu: String?,
-        tpu: String?,
-        highMem: Bool,
-        keep: Bool,
-        timeoutSec: Double,
-        env: [String: String],
-        scriptArgs: [String]
-    ) async throws -> Job {
-        var fields: [String: String] = [
-            "high_mem": highMem ? "1" : "0",
-            "keep": keep ? "1" : "0",
-            "timeout_sec": String(timeoutSec)
-        ]
-        if let session = session, !session.isEmpty { fields["session"] = session }
-        if let gpu = gpu, !gpu.isEmpty { fields["gpu"] = gpu }
-        if let tpu = tpu, !tpu.isEmpty { fields["tpu"] = tpu }
-        if !env.isEmpty, let d = try? JSONEncoder().encode(env), let s = String(data: d, encoding: .utf8) {
-            fields["env"] = s
-        }
-        if !scriptArgs.isEmpty, let d = try? JSONEncoder().encode(scriptArgs), let s = String(data: d, encoding: .utf8) {
-            fields["script_args"] = s
-        }
-        let res: JobEnvelope = try await uploadMultipart(
-            path: "/api/jobs/run",
             fields: fields,
             fileFieldName: "file",
             fileURLs: [fileURL]
@@ -748,6 +780,34 @@ final class APIClient {
         return try await request("/api/sessions/\(seg)/drivemount-guide", method: "POST", body: ["mount_path": mountPath])
     }
 
+    func startDriveMount(session: String, mountPath: String = "/content/drive") async throws -> DriveMountState {
+        struct Resp: Codable { let state: DriveMountState }
+        let seg = Self.encodePathSegment(session)
+        let res: Resp = try await request("/api/sessions/\(seg)/drivemount/start", method: "POST", body: ["mount_path": mountPath], timeout: 30)
+        return res.state
+    }
+
+    func driveMountStatus(session: String) async throws -> DriveMountState {
+        struct Resp: Codable { let state: DriveMountState }
+        let seg = Self.encodePathSegment(session)
+        let res: Resp = try await request("/api/sessions/\(seg)/drivemount/status", timeout: 15)
+        return res.state
+    }
+
+    func confirmDriveMount(session: String) async throws -> DriveMountState {
+        struct Resp: Codable { let state: DriveMountState }
+        let seg = Self.encodePathSegment(session)
+        let res: Resp = try await request("/api/sessions/\(seg)/drivemount/confirm", method: "POST", timeout: 20)
+        return res.state
+    }
+
+    func cancelDriveMount(session: String) async throws -> DriveMountState {
+        struct Resp: Codable { let state: DriveMountState }
+        let seg = Self.encodePathSegment(session)
+        let res: Resp = try await request("/api/sessions/\(seg)/drivemount/cancel", method: "POST", timeout: 15)
+        return res.state
+    }
+
     // MARK: - History
 
     func listHistory() async throws -> [HistorySessionSummary] {
@@ -907,13 +967,40 @@ final class APIClient {
         return (res.ok, res.output)
     }
 
-    func jasnaTestUpload(session: String) async throws -> (ok: Bool, message: String) {
+    func jasnaTestUpload(
+        session: String,
+        uploadMode: String? = nil,
+        driveDest: String? = nil,
+        driveMountDir: String? = nil,
+        rcloneConfig: String? = nil
+    ) async throws -> (ok: Bool, message: String) {
+        struct ReqBody: Encodable {
+            let upload_mode: String?
+            let drive_dest: String?
+            let drive_mount_dir: String?
+            let rclone_config: String?
+        }
         struct Resp: Codable {
             let ok: Bool
             let message: String
         }
         let seg = Self.encodePathSegment(session)
-        let res: Resp = try await request("/api/sessions/\(seg)/jasna/test-upload", method: "POST", timeout: 45)
+        let hasOverride = (uploadMode?.isEmpty == false) ||
+            (driveDest?.isEmpty == false) ||
+            (driveMountDir?.isEmpty == false) ||
+            (rcloneConfig?.isEmpty == false)
+        let res: Resp
+        if hasOverride {
+            let body = ReqBody(
+                upload_mode: uploadMode?.isEmpty == false ? uploadMode : nil,
+                drive_dest: driveDest?.isEmpty == false ? driveDest : nil,
+                drive_mount_dir: driveMountDir?.isEmpty == false ? driveMountDir : nil,
+                rclone_config: rcloneConfig?.isEmpty == false ? rcloneConfig : nil
+            )
+            res = try await request("/api/sessions/\(seg)/jasna/test-upload", method: "POST", body: body, timeout: 45)
+        } else {
+            res = try await request("/api/sessions/\(seg)/jasna/test-upload", method: "POST", timeout: 45)
+        }
         return (res.ok, res.message)
     }
 

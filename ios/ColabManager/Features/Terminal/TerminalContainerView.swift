@@ -23,7 +23,11 @@ struct TerminalContainerView: View {
     @State private var safariItem: SafariURLItem?
 
     private var activeSessions: [SessionInfo] {
-        store.activeSessions
+        store.filteredActiveSessions
+    }
+
+    private var selectedSessionObj: SessionInfo? {
+        activeSessions.first(where: { $0.apiKey == selectedSession })
     }
 
     private var activeTab: TerminalTabItem? {
@@ -143,11 +147,11 @@ struct TerminalContainerView: View {
         Menu {
             ForEach(activeSessions) { sess in
                 Button {
-                    switchSession(to: sess.name)
+                    switchSession(to: sess.apiKey)
                 } label: {
                     HStack {
-                        Text(sess.name)
-                        if sess.name == selectedSession {
+                        Text(sess.displayWithAccount)
+                        if sess.apiKey == selectedSession {
                             Image(systemName: "checkmark")
                         }
                     }
@@ -156,7 +160,8 @@ struct TerminalContainerView: View {
         } label: {
             ToolbarPillLabel(
                 icon: "cpu",
-                text: selectedSession.isEmpty ? "设备" : selectedSession
+                text: selectedSessionObj.map { $0.accountName.map { acct in "[\(acct)] \($0.name)" } ?? $0.name }
+                    ?? (selectedSession.isEmpty ? "设备" : selectedSession)
             )
         }
         .disabled(activeSessions.isEmpty)
@@ -272,8 +277,8 @@ struct TerminalContainerView: View {
 
     private func syncSessions() {
         guard !activeSessions.isEmpty else { return }
-        if selectedSession.isEmpty || !activeSessions.contains(where: { $0.name == selectedSession }) {
-            switchSession(to: activeSessions[0].name)
+        if selectedSession.isEmpty || !activeSessions.contains(where: { $0.apiKey == selectedSession }) {
+            switchSession(to: activeSessions[0].apiKey)
         }
     }
 

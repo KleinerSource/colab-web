@@ -49,6 +49,13 @@ final class AppStore: ObservableObject {
     @Published var connectionError: String?
 
     @Published var health: HealthInfo?
+    @Published var accounts: [AccountSummary] = []
+    @Published var defaultAccountId: String = "default"
+    @Published var selectedAccountFilter: String = UserDefaults.standard.string(forKey: "colab.selectedAccountFilter") ?? "all" {
+        didSet {
+            UserDefaults.standard.set(selectedAccountFilter, forKey: "colab.selectedAccountFilter")
+        }
+    }
     @Published var usage: UsageInfo?
     @Published var usageError: String?
     @Published var whoami: WhoAmIInfo?
@@ -92,12 +99,51 @@ final class AppStore: ObservableObject {
         sessions.filter { $0.isOrphan }
     }
 
-    var activeProvisionJobs: [Job] {
-        jobs.filter { $0.type == "new" && $0.isActive }
+    var enabledAccounts: [AccountSummary] {
+        accounts.filter { $0.enabled }
     }
 
-    var activeEphemeralJobsCount: Int {
-        jobs.filter { $0.type == "run" && $0.isActive }.count
+    var filteredSessions: [SessionInfo] {
+        guard selectedAccountFilter != "all" else { return sessions }
+        return sessions.filter { ($0.accountId ?? "default") == selectedAccountFilter }
+    }
+
+    var filteredActiveSessions: [SessionInfo] {
+        filteredSessions.filter { !$0.isOrphan }
+    }
+
+    var filteredJobs: [Job] {
+        guard selectedAccountFilter != "all" else { return jobs }
+        return jobs.filter { ($0.accountId ?? "default") == selectedAccountFilter }
+    }
+
+    var filteredUsage: UsageInfo? {
+        guard let usage = usage else { return nil }
+        guard selectedAccountFilter != "all",
+              let matched = usage.accounts?.first(where: { $0.accountId == selectedAccountFilter }) else {
+            return usage
+        }
+        return UsageInfo(
+            accountId: matched.accountId,
+            accountName: matched.accountName,
+            accountEmail: matched.accountEmail,
+            accountColor: matched.accountColor,
+            balance: matched.balance,
+            usageRateHourly: matched.usageRateHourly,
+            activeAssignments: matched.activeAssignments,
+            estimatedHoursRemaining: matched.estimatedHoursRemaining,
+            lowBalanceAlert: matched.lowBalanceAlert,
+            raw: usage.raw,
+            accounts: usage.accounts
+        )
+    }
+
+    func sessionCount(forAccount accountId: String) -> Int {
+        sessions.filter { ($0.accountId ?? "default") == accountId }.count
+    }
+
+    var activeProvisionJobs: [Job] {
+        filteredJobs.filter { $0.type == "new" && $0.isActive }
     }
 
     func bootstrap() async {
@@ -188,6 +234,8 @@ final class AppStore: ObservableObject {
         globalStreamTask?.cancel()
         globalStreamConnected = false
         profileStore.select(profile.id)
+        accounts = []
+        defaultAccountId = "default"
         sessions = []
         jobs = []
         usage = nil
@@ -210,6 +258,7 @@ final class AppStore: ObservableObject {
         defer { isRefreshing = false }
 
         async let hTask: HealthInfo? = try? api.health()
+        async let aTask: AccountsListResponse? = try? api.listAccounts()
         async let jTask: [Job]? = try? api.listJobs()
         async let sTask: Result<[SessionInfo], Error> = {
             do { return .success(try await api.listSessions()) }
@@ -219,10 +268,14 @@ final class AppStore: ObservableObject {
             do { return .success(try await api.usage()) }
             catch { return .failure(error) }
         }()
-        async let wTask: WhoAmIInfo? = try? api.whoami()
+        let diagAcc = selectedAccountFilter != "all" ? selectedAccountFilter : nil
+        async let wTask: WhoAmIInfo? = try? api.whoami(account: diagAcc)
 
-        let (h, j, sRes, uRes, w) = await (hTask, jTask, sTask, uTask, wTask)
+        let (h, a, j, sRes, uRes, w) = await (hTask, aTask, jTask, sTask, uTask, wTask)
         if let h = h { health = h }
+        if let a = a {
+            applyAccountsList(a)
+        }
         if let j = j { syncJobsWithNotifications(j) }
         if case .success(let list) = sRes {
             sessions = list
@@ -243,6 +296,23 @@ final class AppStore: ObservableObject {
             }
         }
         if let w = w { whoami = w }
+    }
+
+    func refreshAccountsOnly() async {
+        guard isAuthenticated else { return }
+        if let res = try? await api.listAccounts() {
+            applyAccountsList(res)
+        }
+    }
+
+    private func applyAccountsList(_ res: AccountsListResponse) {
+        accounts = res.accounts
+        if !res.defaultAccountId.isEmpty {
+            defaultAccountId = res.defaultAccountId
+        }
+        if selectedAccountFilter != "all" && !res.accounts.isEmpty && !res.accounts.contains(where: { $0.id == selectedAccountFilter }) {
+            selectedAccountFilter = "all"
+        }
     }
 
     func refreshSessionsOnly() async {
@@ -302,6 +372,8 @@ final class AppStore: ObservableObject {
                         case .usage(let info):
                             self.usage = info
                             self.usageError = nil
+                        case .accounts(let payload):
+                            self.applyAccountsList(payload)
                         }
                     }
                 } catch {

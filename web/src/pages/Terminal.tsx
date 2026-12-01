@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { api, subscribeJasnaStream } from '../api/client';
 import type { JasnaOverview, SessionInfo, SSHTunnelStatus } from '../types';
+import { AccountBadge, formatSessionOptionLabel, getSessionKey } from '../components/AccountBadge';
 import { FileManagerPanel } from '../components/FileManagerPanel';
 import { SSHConfigModal } from '../components/SSHConfigModal';
 import { TerminalPane, type TerminalPaneHandle, type TerminalStatus } from '../components/TerminalPane';
@@ -194,7 +195,8 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
 
   const activeTab = tabs.find((t) => t.id === activeTabId) || tabs[0];
   const session = activeTab.session;
-  const sessionExists = Boolean(session && activeSessions.some((s) => s.name === session));
+  const activeSessionObj = activeSessions.find((s) => getSessionKey(s) === session) || null;
+  const sessionExists = Boolean(activeSessionObj);
   const connected = activeTab.status === 'connected';
   const connecting = activeTab.status === 'connecting';
 
@@ -208,7 +210,7 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
 
   useEffect(() => {
     if (visible && initialSession && initialSession !== lastAppliedInitialRef.current) {
-      if (activeSessions.some((s) => s.name === initialSession)) {
+      if (activeSessions.some((s) => getSessionKey(s) === initialSession)) {
         lastAppliedInitialRef.current = initialSession;
         const matched = tabs.find((t) => t.session === initialSession);
         if (matched) {
@@ -236,7 +238,7 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
       }
     }
     if (!activeTab.session && activeSessions.length > 0) {
-      const fallback = activeSessions[0].name;
+      const fallback = getSessionKey(activeSessions[0]);
       setTabs((prev) =>
         prev.map((t) => (t.id === activeTab.id && !t.session ? { ...t, session: fallback } : t))
       );
@@ -486,14 +488,26 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
                     {session} (已离线 / 被回收)
                   </option>
                 )}
-                {activeSessions.map((s) => (
-                  <option key={s.name} value={s.name}>
-                    {s.name} ({s.hardware})
-                  </option>
-                ))}
+                {activeSessions.map((s) => {
+                  const key = getSessionKey(s);
+                  return (
+                    <option key={key} value={key}>
+                      {formatSessionOptionLabel(s)}
+                    </option>
+                  );
+                })}
               </>
             )}
           </select>
+
+          {activeSessionObj?.account_name && (
+            <AccountBadge
+              name={activeSessionObj.account_name}
+              color={activeSessionObj.account_color}
+              email={activeSessionObj.account_email}
+              compact
+            />
+          )}
 
           <button
             onClick={() => setShowMonitorBar((v) => !v)}
@@ -731,7 +745,7 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
 
           {/* All terminal sub-tabs mounted concurrently so switching preserves running processes */}
           {tabs.map((tab) => {
-            const tabSessExists = Boolean(tab.session && activeSessions.some((s) => s.name === tab.session));
+            const tabSessExists = Boolean(tab.session && activeSessions.some((s) => getSessionKey(s) === tab.session));
             const isTabActive = visible && tab.id === activeTab.id;
             return (
               <div

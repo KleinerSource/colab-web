@@ -13,6 +13,8 @@ struct JasnaEnvCardView: View {
     let onActivate: () -> Void
     let onOpenDeployLogs: (JasnaDeployStatus) -> Void
     let onConfirmDeploy: (String) -> Void
+    var isLoadingOverview: Bool = false
+    var onConfigureDrive: () -> Void = {}
 
     private var shouldShowDeployBanner: Bool {
         guard let deploy = overview.deploy else { return false }
@@ -64,14 +66,17 @@ struct JasnaEnvCardView: View {
                     icon: overview.env.activated ? "key.fill" : "key",
                     compact: true
                 )
-                StatusBadge(
-                    text: overview.env.rcloneConfigured
-                        ? "rclone Drive 就绪"
-                        : (overview.env.driveMounted ? "Drive 已挂载" : "Drive 待配置"),
-                    color: (overview.env.rcloneConfigured || overview.env.driveMounted) ? .green : .secondary,
-                    icon: (overview.env.rcloneConfigured || overview.env.driveMounted) ? "externaldrive.fill" : "externaldrive",
-                    compact: true
-                )
+                Button(action: onConfigureDrive) {
+                    StatusBadge(
+                        text: overview.env.rcloneConfigured
+                            ? "rclone Drive 就绪"
+                            : (overview.env.driveMounted ? "Drive 已挂载" : "Drive 待配置 · 去设置"),
+                        color: (overview.env.rcloneConfigured || overview.env.driveMounted) ? .green : .orange,
+                        icon: (overview.env.rcloneConfigured || overview.env.driveMounted) ? "externaldrive.fill" : "externaldrive",
+                        compact: true
+                    )
+                }
+                .buttonStyle(.plain)
                 StatusBadge(
                     text: "并发 \(activeTaskCount)/\(maxConcurrent)",
                     color: activeTaskCount >= maxConcurrent ? .orange : .secondary,
@@ -312,7 +317,7 @@ struct JasnaEnvCardView: View {
                     fullWidth: true,
                     action: onDeploy
                 )
-                .disabled(deploying)
+                .disabled(deploying || isLoadingOverview)
             } else {
                 ActionPillButton(
                     title: "更新 Jasna 版本",
@@ -323,7 +328,7 @@ struct JasnaEnvCardView: View {
                     isLoading: deploying,
                     action: onUpdate
                 )
-                .disabled(deploying || activeTaskCount > 0)
+                .disabled(deploying || activeTaskCount > 0 || isLoadingOverview)
 
                 if activeTaskCount > 0 {
                     Text("任务运行中暂不可更新")

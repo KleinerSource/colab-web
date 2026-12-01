@@ -25,6 +25,9 @@ import (
 type mockRunner struct{}
 
 func (m *mockRunner) BuildCommandArgs(args ...string) []string { return args }
+func (m *mockRunner) BuildCommandArgsForAccount(_ string, args ...string) []string {
+	return args
+}
 
 func (m *mockRunner) Run(ctx context.Context, opts colab.RunOptions, args ...string) (colab.RunResult, error) {
 	if len(args) == 0 {
@@ -605,5 +608,287 @@ func TestSSEEndpointsAuthAndStreaming(t *testing.T) {
 	}
 	if !seenPaused {
 		t.Fatalf("expected ssh-paused mode event on /api/sessions/dev1/jasna/stream, err=%v", sc2.Err())
+	}
+}
+
+type multiAcctMockRunner struct{}
+
+func (m *multiAcctMockRunner) BuildCommandArgs(args ...string) []string { return args }
+func (m *multiAcctMockRunner) BuildCommandArgsForAccount(_ string, args ...string) []string {
+	return args
+}
+func (m *multiAcctMockRunner) Run(ctx context.Context, opts colab.RunOptions, args ...string) (colab.RunResult, error) {
+	if len(args) == 0 {
+		return colab.RunResult{}, nil
+	}
+	switch args[0] {
+	case "sessions":
+		if opts.AccountID == "acc_extra" {
+			return colab.RunResult{Stdout: "[dev1] m-s-extra | Hardware: A100 | Shape: Standard | Variant: GPU\n"}, nil
+		}
+		return colab.RunResult{Stdout: "[dev1] m-s-def | Hardware: T4 | Shape: Standard | Variant: GPU\n"}, nil
+	case "status":
+		if opts.AccountID == "acc_extra" {
+			return colab.RunResult{Stdout: "[dev1] m-s-extra | Hardware: A100 | Shape: Standard | Variant: GPU | Status: IDLE\n"}, nil
+		}
+		return colab.RunResult{Stdout: "[dev1] m-s-def | Hardware: T4 | Shape: Standard | Variant: GPU | Status: IDLE\n"}, nil
+	case "usage":
+		if opts.AccountID == "acc_extra" {
+			return colab.RunResult{Stdout: "Current balance: 300.0 compute units\nUsage rate: 5.00/hr\nActive assignments: 1\n"}, nil
+		}
+		return colab.RunResult{Stdout: "Current balance: 100.0 compute units\nUsage rate: 1.00/hr\nActive assignments: 1\n"}, nil
+	case "whoami":
+		if opts.AccountID == "acc_extra" {
+			return colab.RunResult{Stdout: "Auth provider: adc\nEmail: extra@example.com\nAudience: aud\nExpires in: 59m\nScopes:\n  - openid\n  - https://www.googleapis.com/auth/cloud-platform\n  - https://www.googleapis.com/auth/userinfo.email\n  - https://www.googleapis.com/auth/colaboratory\n"}, nil
+		}
+		return colab.RunResult{Stdout: "Auth provider: oauth2\nEmail: main@example.com\nAudience: aud\nExpires in: 59m\nScopes:\n  - openid\n  - https://www.googleapis.com/auth/cloud-platform\n  - https://www.googleapis.com/auth/userinfo.email\n  - https://www.googleapis.com/auth/colaboratory\n"}, nil
+	}
+	return colab.RunResult{}, nil
+}
+func (m *multiAcctMockRunner) RunStream(ctx context.Context, opts colab.RunOptions, onLine colab.StreamCallback, args ...string) (colab.RunResult, error) {
+	return m.Run(ctx, opts, args...)
+}
+
+func TestMultiAccountEndpointsAndAggregation(t *testing.T) {
+	tmp := t.TempDir()
+	store, err := config.NewStore(filepath.Join(tmp, "webcfg.json"), config.AppOverrides{
+		SessionConfigPath: filepath.Join(tmp, "default_sessions.json"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	runner := &multiAcctMockRunner{}
+	svc := colab.NewService(runner, store)
+	defer svc.Shutdown()
+	jm, err := jobs.NewManager(runner, filepath.Join(tmp, "jobs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	jm.SetStore(store)
+	defer jm.Shutdown()
+
+	srv := New(Options{
+		Store:     store,
+		ColabSvc:  svc,
+		Jobs:      jm,
+		Telemetry: telemetry.NewCollector(runner, store),
+		Terminal:  terminal.NewBridge(runner, store, nil),
+		OAuth:     colab.NewOAuthFlowManager(store),
+	})
+
+	// 1. Create second account via POST /api/accounts with ADC credentials JSON
+	createPayload := `{
+		"id": "acc_extra",
+		"name": "备用号",
+		"color": "emerald",
+		"auth_type": "adc_file",
+		"credentials_json": "{\"type\":\"authorized_user\",\"client_id\":\"cid\",\"client_secret\":\"csec\",\"refresh_token\":\"rtok\"}",
+		"jasna_override": {"drive_dest":"gdrive:Extra","rclone_config":"[gdrive]\ntoken=SECRET"}
+	}`
+	req := httptest.NewRequest(http.MethodPost, "/api/accounts", strings.NewReader(createPayload))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 creating account, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "SECRET") || strings.Contains(rec.Body.String(), "rtok") {
+		t.Fatalf("sensitive credential/rclone secret leaked in response: %s", rec.Body.String())
+	}
+
+	// 2. Aggregated sessions returns both accounts with distinct keys
+	req2 := httptest.NewRequest(http.MethodGet, "/api/sessions?force=1", nil)
+	rec2 := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("GET /api/sessions failed: %d %s", rec2.Code, rec2.Body.String())
+	}
+	var sessResp struct {
+		Sessions []colab.SessionInfo `json:"sessions"`
+	}
+	if err := json.Unmarshal(rec2.Body.Bytes(), &sessResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(sessResp.Sessions) != 2 || sessResp.Sessions[0].Key != "dev1" || sessResp.Sessions[1].Key != "acc_extra::dev1" {
+		t.Fatalf("unexpected aggregated sessions: %+v", sessResp.Sessions)
+	}
+
+	// 3. Account-filtered sessions returns only that account
+	req3 := httptest.NewRequest(http.MethodGet, "/api/sessions?account=acc_extra", nil)
+	rec3 := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec3, req3)
+	if rec3.Code != http.StatusOK {
+		t.Fatalf("GET /api/sessions?account=acc_extra failed: %d", rec3.Code)
+	}
+	var filteredResp struct {
+		Sessions []colab.SessionInfo `json:"sessions"`
+	}
+	if err := json.Unmarshal(rec3.Body.Bytes(), &filteredResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(filteredResp.Sessions) != 1 || filteredResp.Sessions[0].AccountID != "acc_extra" {
+		t.Fatalf("unexpected filtered sessions: %+v", filteredResp.Sessions)
+	}
+
+	// 4. Aggregated usage sums both accounts
+	req4 := httptest.NewRequest(http.MethodGet, "/api/usage?force=1", nil)
+	rec4 := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec4, req4)
+	if rec4.Code != http.StatusOK {
+		t.Fatalf("GET /api/usage failed: %d", rec4.Code)
+	}
+	var usageResp colab.UsageInfo
+	if err := json.Unmarshal(rec4.Body.Bytes(), &usageResp); err != nil {
+		t.Fatal(err)
+	}
+	if usageResp.Balance != 400.0 || len(usageResp.Accounts) != 2 {
+		t.Fatalf("unexpected aggregated usage: %+v", usageResp)
+	}
+
+	// 5. OAuth start endpoint returns valid Google auth_url
+	req5 := httptest.NewRequest(http.MethodPost, "/api/accounts/oauth/start", strings.NewReader(`{}`))
+	rec5 := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec5, req5)
+	if rec5.Code != http.StatusOK || !strings.Contains(rec5.Body.String(), "accounts.google.com") {
+		t.Fatalf("oauth/start failed: %d %s", rec5.Code, rec5.Body.String())
+	}
+
+	// 6. Set default + delete account
+	req6 := httptest.NewRequest(http.MethodPost, "/api/accounts/acc_extra/default", nil)
+	rec6 := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec6, req6)
+	if rec6.Code != http.StatusOK {
+		t.Fatalf("set default failed: %d %s", rec6.Code, rec6.Body.String())
+	}
+	req7 := httptest.NewRequest(http.MethodDelete, "/api/accounts/acc_extra", nil)
+	rec7 := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec7, req7)
+	if rec7.Code != http.StatusOK {
+		t.Fatalf("delete account failed: %d %s", rec7.Code, rec7.Body.String())
+	}
+	if store.Get().DefaultAccountID != config.DefaultSystemAccountID {
+		t.Fatalf("expected fallback default account, got %q", store.Get().DefaultAccountID)
+	}
+}
+
+func TestJasnaTestUploadRouteWiring(t *testing.T) {
+	tmp := t.TempDir()
+	store, err := config.NewStore(filepath.Join(tmp, "webcfg.json"), config.AppOverrides{
+		ColabBin:          "nonexistent-colab-binary-for-test",
+		SessionConfigPath: filepath.Join(tmp, "sessions.json"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	runner := &mockRunner{}
+	svc := colab.NewService(runner, store)
+	jm, err := jobs.NewManager(runner, filepath.Join(tmp, "jobs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer jm.Shutdown()
+
+	jasnaMgr := jasna.NewManager(runner, store, nil, nil)
+	defer jasnaMgr.Shutdown()
+
+	srv := New(Options{
+		Store:     store,
+		ColabSvc:  svc,
+		Jobs:      jm,
+		Jasna:     jasnaMgr,
+		Telemetry: telemetry.NewCollector(runner, store),
+		Terminal:  terminal.NewBridge(runner, store, nil),
+		AuthToken: "secret-123",
+	})
+
+	// Empty body POST reaches TestUpload handler (returns 400 missing session, not 400 invalid JSON).
+	req := httptest.NewRequest(http.MethodPost, "/api/sessions/missing-dev/jasna/test-upload", nil)
+	req.Header.Set("Authorization", "Bearer secret-123")
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "不存在") {
+		t.Fatalf("expected empty-body test-upload to reach missing-session check, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// JSON override POST also passes JSON decode validation and reaches missing-session check.
+	req2 := httptest.NewRequest(http.MethodPost, "/api/sessions/missing-dev/jasna/test-upload", strings.NewReader(`{"upload_mode":"rclone","drive_dest":"gdrive:Out"}`))
+	req2.Header.Set("Authorization", "Bearer secret-123")
+	req2.Header.Set("Content-Type", "application/json")
+	rec2 := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusBadRequest || !strings.Contains(rec2.Body.String(), "不存在") {
+		t.Fatalf("expected JSON-override test-upload to reach missing-session check, got %d %s", rec2.Code, rec2.Body.String())
+	}
+
+	// Malformed JSON returns 400 parse error.
+	req3 := httptest.NewRequest(http.MethodPost, "/api/sessions/missing-dev/jasna/test-upload", strings.NewReader(`{bad json`))
+	req3.Header.Set("Authorization", "Bearer secret-123")
+	rec3 := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec3, req3)
+	if rec3.Code != http.StatusBadRequest || !strings.Contains(rec3.Body.String(), "无效的上传测试参数") {
+		t.Fatalf("expected malformed JSON error on test-upload, got %d %s", rec3.Code, rec3.Body.String())
+	}
+}
+
+func TestDriveMountRouteWiring(t *testing.T) {
+	tmp := t.TempDir()
+	store, err := config.NewStore(filepath.Join(tmp, "webcfg.json"), config.AppOverrides{
+		ColabBin:          "nonexistent-colab-binary-for-test",
+		SessionConfigPath: filepath.Join(tmp, "sessions.json"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := &mockRunner{}
+	svc := colab.NewService(runner, store)
+	defer svc.Shutdown()
+	jm, err := jobs.NewManager(runner, filepath.Join(tmp, "jobs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer jm.Shutdown()
+
+	srv := New(Options{
+		Store:     store,
+		ColabSvc:  svc,
+		Jobs:      jm,
+		Telemetry: telemetry.NewCollector(runner, store),
+		Terminal:  terminal.NewBridge(runner, store, nil),
+		AuthToken: "secret-123",
+	})
+
+	req := httptest.NewRequest(http.MethodPost, "/api/sessions/missing-dev/drivemount/start", strings.NewReader(`{}`))
+	req.Header.Set("Authorization", "Bearer secret-123")
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "不存在") {
+		t.Fatalf("expected missing session 400 on drivemount/start, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	req2 := httptest.NewRequest(http.MethodGet, "/api/sessions/missing-dev/drivemount/status", nil)
+	req2.Header.Set("Authorization", "Bearer secret-123")
+	rec2 := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusOK || !strings.Contains(rec2.Body.String(), `"idle"`) {
+		t.Fatalf("expected idle state on drivemount/status, got %d %s", rec2.Code, rec2.Body.String())
+	}
+
+	req3 := httptest.NewRequest(http.MethodPost, "/api/sessions/missing-dev/drivemount/confirm", nil)
+	req3.Header.Set("Authorization", "Bearer secret-123")
+	rec3 := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec3, req3)
+	if rec3.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when confirming non-existent mount, got %d %s", rec3.Code, rec3.Body.String())
+	}
+
+	req4 := httptest.NewRequest(http.MethodPost, "/api/sessions/missing-dev/drivemount/cancel", nil)
+	req4.Header.Set("Authorization", "Bearer secret-123")
+	rec4 := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec4, req4)
+	if rec4.Code != http.StatusOK {
+		t.Fatalf("expected 200 on drivemount/cancel, got %d %s", rec4.Code, rec4.Body.String())
 	}
 }

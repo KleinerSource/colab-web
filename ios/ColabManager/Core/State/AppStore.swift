@@ -1,0 +1,326 @@
+import Combine
+import SwiftUI
+
+enum AppTab: Int, Hashable {
+    case dashboard = 0
+    case devices = 1
+    case jasna = 2
+    case terminal = 3
+    case more = 4
+}
+
+struct TerminalAttachRequest: Identifiable, Equatable {
+    let id = UUID()
+    let session: String
+    let tabId: String
+    let title: String
+}
+
+struct ToastMessage: Identifiable, Equatable {
+    enum Kind {
+        case info
+        case success
+        case warning
+        case error
+    }
+
+    let id = UUID()
+    let kind: Kind
+    let title: String
+    let detail: String?
+
+    init(kind: Kind, title: String, detail: String? = nil) {
+        self.kind = kind
+        self.title = title
+        self.detail = detail
+    }
+}
+
+@MainActor
+final class AppStore: ObservableObject {
+    @Published var profileStore: ServerProfileStore
+    @Published var preferences: AppPreferences
+    let api: APIClient
+
+    @Published var isConnected: Bool = false
+    @Published var isAuthenticated: Bool = false
+    @Published var authRequired: Bool = false
+    @Published var isConnecting: Bool = false
+    @Published var connectionError: String?
+
+    @Published var health: HealthInfo?
+    @Published var usage: UsageInfo?
+    @Published var usageError: String?
+    @Published var whoami: WhoAmIInfo?
+    @Published var sessions: [SessionInfo] = []
+    @Published var jobs: [Job] = []
+    @Published var isRefreshing: Bool = false
+
+    @Published var selectedTab: AppTab = .dashboard
+    @Published var showCreateDeviceSheet: Bool = false
+    @Published var pendingTerminalAttach: TerminalAttachRequest?
+    @Published var selectedSessionForJasna: String?
+    @Published var toast: ToastMessage?
+
+    private var autoRefreshTask: Task<Void, Never>?
+    private var toastDismissTask: Task<Void, Never>?
+    private var prevNewJobStatuses: [String: String] = [:]
+
+    init() {
+        let profiles = ServerProfileStore()
+        let prefs = AppPreferences()
+        self.profileStore = profiles
+        self.preferences = prefs
+        self.api = APIClient(profileStore: profiles)
+        self.preferences.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }.store(in: &cancellables)
+        self.profileStore.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }.store(in: &cancellables)
+    }
+
+    private var cancellables: Set<AnyCancellable> = []
+
+    var activeSessions: [SessionInfo] {
+        sessions.filter { !$0.isOrphan }
+    }
+
+    var orphanSessions: [SessionInfo] {
+        sessions.filter { $0.isOrphan }
+    }
+
+    var activeProvisionJobs: [Job] {
+        jobs.filter { $0.type == "new" && $0.isActive }
+    }
+
+    var activeEphemeralJobsCount: Int {
+        jobs.filter { $0.type == "run" && $0.isActive }.count
+    }
+
+    func bootstrap() async {
+        guard profileStore.activeProfile != nil else {
+            isConnected = false
+            isAuthenticated = false
+            return
+        }
+        await checkAndConnectActiveProfile()
+    }
+
+    func checkAndConnectActiveProfile() async {
+        guard let profile = profileStore.activeProfile else {
+            isConnected = false
+            isAuthenticated = false
+            return
+        }
+        isConnecting = true
+        connectionError = nil
+        defer { isConnecting = false }
+
+        do {
+            let status = try await api.authStatus()
+            authRequired = status.required
+            if status.required && !status.authenticated {
+                isConnected = true
+                isAuthenticated = false
+                connectionError = "需要验证访问令牌 (--token)"
+                return
+            }
+            isConnected = true
+            isAuthenticated = true
+            profileStore.markConnected(profile.id)
+            await refreshAll()
+            startAutoRefreshLoop()
+        } catch {
+            isConnected = false
+            isAuthenticated = false
+            connectionError = error.localizedDescription
+        }
+    }
+
+    func connect(name: String, baseURL: String, token: String, existingProfileID: UUID? = nil) async -> Bool {
+        let normalized = ServerProfile.normalizeBaseURL(baseURL)
+        guard !normalized.isEmpty, URL(string: normalized) != nil else {
+            connectionError = "请输入有效的服务器地址，例如 http://192.168.1.10:8787"
+            return false
+        }
+
+        isConnecting = true
+        connectionError = nil
+        defer { isConnecting = false }
+
+        do {
+            let status = try await api.authStatus(baseURL: normalized, token: token)
+            if status.required && !status.authenticated {
+                let verify = try await api.authVerify(baseURL: normalized, token: token)
+                guard verify.authenticated else {
+                    connectionError = "访问令牌校验失败"
+                    return false
+                }
+            }
+            _ = try await api.health(baseURL: normalized, token: token)
+
+            let profile = ServerProfile(
+                id: existingProfileID ?? UUID(),
+                name: name.trimmingCharacters(in: .whitespacesAndNewlines),
+                baseURL: normalized,
+                lastConnectedAt: Date()
+            )
+            profileStore.upsert(profile, token: token, setActive: true)
+            authRequired = status.required
+            isConnected = true
+            isAuthenticated = true
+            showToast(.success, title: "已连接服务器", detail: profile.name)
+            await refreshAll()
+            startAutoRefreshLoop()
+            return true
+        } catch {
+            connectionError = error.localizedDescription
+            return false
+        }
+    }
+
+    func switchServer(_ profile: ServerProfile) async {
+        profileStore.select(profile.id)
+        sessions = []
+        jobs = []
+        usage = nil
+        whoami = nil
+        health = nil
+        await checkAndConnectActiveProfile()
+    }
+
+    func disconnectToSetup() {
+        autoRefreshTask?.cancel()
+        isConnected = false
+        isAuthenticated = false
+    }
+
+    func refreshAll() async {
+        guard isAuthenticated else { return }
+        isRefreshing = true
+        defer { isRefreshing = false }
+
+        async let hTask: HealthInfo? = try? api.health()
+        async let jTask: [Job]? = try? api.listJobs()
+        async let sTask: Result<[SessionInfo], Error> = {
+            do { return .success(try await api.listSessions()) }
+            catch { return .failure(error) }
+        }()
+        async let uTask: Result<UsageInfo, Error> = {
+            do { return .success(try await api.usage()) }
+            catch { return .failure(error) }
+        }()
+        async let wTask: WhoAmIInfo? = try? api.whoami()
+
+        let (h, j, sRes, uRes, w) = await (hTask, jTask, sTask, uTask, wTask)
+        if let h = h { health = h }
+        if let j = j { syncJobsWithNotifications(j) }
+        if case .success(let list) = sRes {
+            sessions = list
+        }
+        switch uRes {
+        case .success(let info):
+            usage = info
+            usageError = nil
+        case .failure(let err):
+            if case APIError.unauthorized(let msg) = err {
+                isAuthenticated = false
+                connectionError = msg
+            } else {
+                usageError = err.localizedDescription
+            }
+        }
+        if let w = w { whoami = w }
+    }
+
+    func refreshSessionsOnly() async {
+        guard isAuthenticated else { return }
+        if let list = try? await api.listSessions() {
+            sessions = list
+        }
+    }
+
+    func refreshJobsOnly() async {
+        guard isAuthenticated else { return }
+        if let list = try? await api.listJobs() {
+            syncJobsWithNotifications(list)
+        }
+    }
+
+    private func syncJobsWithNotifications(_ nextJobs: [Job]) {
+        var shouldRefreshSessions = false
+        for job in nextJobs {
+            let prev = prevNewJobStatuses[job.id]
+            if job.type == "new", let prev = prev, prev != job.status {
+                if job.status == "succeeded" {
+                    showToast(.success, title: "设备创建成功", detail: job.title)
+                    shouldRefreshSessions = true
+                } else if job.status == "failed" {
+                    showToast(.error, title: "设备创建失败", detail: job.hint ?? job.error ?? "退出码 \(job.exitCode)")
+                }
+            }
+            prevNewJobStatuses[job.id] = job.status
+        }
+        jobs = nextJobs
+        if shouldRefreshSessions {
+            Task { await refreshSessionsOnly() }
+        }
+    }
+
+    func startAutoRefreshLoop() {
+        autoRefreshTask?.cancel()
+        autoRefreshTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self = self else { return }
+                let hasActive = self.jobs.contains { $0.isActive }
+                let interval = hasActive ? 3 : max(5, self.preferences.autoRefreshSec)
+                try? await Task.sleep(nanoseconds: UInt64(interval) * 1_000_000_000)
+                if Task.isCancelled { break }
+                if self.isAuthenticated {
+                    if hasActive {
+                        await self.refreshJobsOnly()
+                    } else if self.preferences.autoRefreshSec > 0 {
+                        await self.refreshAll()
+                    }
+                }
+            }
+        }
+    }
+
+    func openTerminal(session: String, tabId: String = "main", title: String? = nil) {
+        pendingTerminalAttach = TerminalAttachRequest(
+            session: session,
+            tabId: tabId,
+            title: title ?? (tabId == "main" ? "主终端" : tabId)
+        )
+        selectedTab = .terminal
+    }
+
+    func openJasna(session: String) {
+        selectedSessionForJasna = session
+        selectedTab = .jasna
+    }
+
+    func showToast(_ kind: ToastMessage.Kind, title: String, detail: String? = nil) {
+        toastDismissTask?.cancel()
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+            toast = ToastMessage(kind: kind, title: title, detail: detail)
+        }
+        if preferences.hapticsEnabled {
+            switch kind {
+            case .success: HapticManager.notify(.success)
+            case .warning: HapticManager.notify(.warning)
+            case .error: HapticManager.notify(.error)
+            case .info: HapticManager.impact(.light)
+            }
+        }
+        toastDismissTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 3_200_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(.spring(response: 0.3, dampingFraction: 0.9)) {
+                self?.toast = nil
+            }
+        }
+    }
+}

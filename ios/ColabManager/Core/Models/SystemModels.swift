@@ -1,0 +1,180 @@
+import Foundation
+
+struct AuthStatusResponse: Codable {
+    let required: Bool
+    let authenticated: Bool
+}
+
+struct AuthVerifyResponse: Codable {
+    let authenticated: Bool
+}
+
+struct HealthInfo: Codable {
+    let status: String
+    let appVersion: String?
+    let goVersion: String
+    let os: String
+    let colabFound: Bool
+    let colabBin: String
+    let cliVersion: String
+    let latestVersion: String?
+    let authMode: String
+    let sshReady: Bool
+    let telegramEnabled: Bool?
+    let time: String
+
+    enum CodingKeys: String, CodingKey {
+        case status
+        case appVersion = "app_version"
+        case goVersion = "go_version"
+        case os
+        case colabFound = "colab_found"
+        case colabBin = "colab_bin"
+        case cliVersion = "cli_version"
+        case latestVersion = "latest_version"
+        case authMode = "auth_mode"
+        case sshReady = "ssh_ready"
+        case telegramEnabled = "telegram_enabled"
+        case time
+    }
+}
+
+struct UsageInfo: Codable {
+    let balance: Double
+    let usageRateHourly: Double
+    let activeAssignments: Int
+    let estimatedHoursRemaining: Double?
+    let lowBalanceAlert: Bool
+    let raw: String?
+
+    enum CodingKeys: String, CodingKey {
+        case balance
+        case usageRateHourly = "usage_rate_hourly"
+        case activeAssignments = "active_assignments"
+        case estimatedHoursRemaining = "estimated_hours_remaining"
+        case lowBalanceAlert = "low_balance_alert"
+        case raw
+    }
+}
+
+struct WhoAmIInfo: Codable {
+    let authProvider: String
+    let email: String
+    let audience: String
+    let expiresIn: String
+    let scopes: [String]
+    let missingScopes: [String]
+    let healthy: Bool
+    let error: String?
+    let hint: String?
+    let fixCommand: String?
+
+    enum CodingKeys: String, CodingKey {
+        case authProvider = "auth_provider"
+        case email
+        case audience
+        case expiresIn = "expires_in"
+        case scopes
+        case missingScopes = "missing_scopes"
+        case healthy
+        case error
+        case hint
+        case fixCommand = "fix_command"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        authProvider = try c.decodeIfPresent(String.self, forKey: .authProvider) ?? ""
+        email = try c.decodeIfPresent(String.self, forKey: .email) ?? ""
+        audience = try c.decodeIfPresent(String.self, forKey: .audience) ?? ""
+        expiresIn = try c.decodeIfPresent(String.self, forKey: .expiresIn) ?? ""
+        scopes = try c.decodeIfPresent([String].self, forKey: .scopes) ?? []
+        missingScopes = try c.decodeIfPresent([String].self, forKey: .missingScopes) ?? []
+        healthy = try c.decodeIfPresent(Bool.self, forKey: .healthy) ?? false
+        error = try c.decodeIfPresent(String.self, forKey: .error)
+        hint = try c.decodeIfPresent(String.self, forKey: .hint)
+        fixCommand = try c.decodeIfPresent(String.self, forKey: .fixCommand)
+    }
+}
+
+struct UpdateCheckResponse: Codable {
+    let cliVersion: String
+    let latestVersion: String?
+    let updateAvailable: Bool
+    let message: String?
+
+    enum CodingKeys: String, CodingKey {
+        case cliVersion = "cli_version"
+        case latestVersion = "latest_version"
+        case updateAvailable = "update_available"
+        case message
+    }
+}
+
+struct SystemLogsResponse: Codable {
+    let lines: [String]
+    let count: Int
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        lines = try c.decodeIfPresent([String].self, forKey: .lines) ?? []
+        count = try c.decodeIfPresent(Int.self, forKey: .count) ?? lines.count
+    }
+}
+
+enum DateFormatters {
+    private static let isoWithFractional: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+
+    private static let isoBasic: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+
+    private static let shortDisplay: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "MM-dd HH:mm:ss"
+        return f
+    }()
+
+    static func parseISO8601(_ raw: String?) -> Date? {
+        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return nil
+        }
+        return isoWithFractional.date(from: raw) ?? isoBasic.date(from: raw)
+    }
+
+    static func formatShort(_ raw: String?) -> String {
+        guard let d = parseISO8601(raw) else { return "-" }
+        return shortDisplay.string(from: d)
+    }
+
+    static func formatRelative(_ raw: String?) -> String {
+        guard let d = parseISO8601(raw) else { return "-" }
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .short
+        return formatter.localizedString(for: d, relativeTo: Date())
+    }
+
+    static func formatDuration(_ sec: Double?) -> String {
+        guard let sec = sec, sec >= 0 else { return "-" }
+        let whole = Int(sec)
+        if whole < 60 { return "\(whole)s" }
+        let h = whole / 3600
+        let m = (whole % 3600) / 60
+        let s = whole % 60
+        if h > 0 { return "\(h)h \(m)m \(s)s" }
+        return "\(m)m \(s)s"
+    }
+
+    static func formatBytes(_ bytes: Int64?) -> String {
+        guard let bytes = bytes, bytes >= 0 else { return "-" }
+        let bcf = ByteCountFormatter()
+        bcf.countStyle = .file
+        return bcf.string(fromByteCount: bytes)
+    }
+}

@@ -1,0 +1,671 @@
+import Foundation
+
+struct JasnaConfig: Codable, Equatable {
+    var scriptDir: String
+    var jasnaRoot: String
+    var releaseVersion: String
+    var licenseCode: String
+    var defaultMode: String?
+    var inputSource: String?
+    var defaultModel: String
+    var outputFormat: String
+    var codec: String
+    var cq: Int
+    var ltxFast: Bool
+    var ltxLargeCanvas: Bool
+    var ltxOverlap: Int
+    var ltxVaeEncoder: String
+    var ltxVaeDecoder: String
+    var ltxSeed: Int
+    var upscale: String
+    var upscaleHeight: Int
+    var encoderSettings: String
+    var autoUpload: Bool
+    var uploadMode: String
+    var driveDest: String
+    var driveMountDir: String
+    var rcloneConfig: String
+    var driveChunkSize: String
+    var driveTransfers: Int
+    var maxConcurrent: Int
+
+    enum CodingKeys: String, CodingKey {
+        case scriptDir = "script_dir"
+        case jasnaRoot = "jasna_root"
+        case releaseVersion = "release_version"
+        case licenseCode = "license_code"
+        case defaultMode = "default_mode"
+        case inputSource = "input_source"
+        case defaultModel = "default_model"
+        case outputFormat = "output_format"
+        case codec
+        case cq
+        case ltxFast = "ltx_fast"
+        case ltxLargeCanvas = "ltx_large_canvas"
+        case ltxOverlap = "ltx_overlap"
+        case ltxVaeEncoder = "ltx_vae_encoder"
+        case ltxVaeDecoder = "ltx_vae_decoder"
+        case ltxSeed = "ltx_seed"
+        case upscale
+        case upscaleHeight = "upscale_height"
+        case encoderSettings = "encoder_settings"
+        case autoUpload = "auto_upload"
+        case uploadMode = "upload_mode"
+        case driveDest = "drive_dest"
+        case driveMountDir = "drive_mount_dir"
+        case rcloneConfig = "rclone_config"
+        case driveChunkSize = "drive_chunk_size"
+        case driveTransfers = "drive_transfers"
+        case maxConcurrent = "max_concurrent"
+    }
+
+    init(
+        scriptDir: String = "",
+        jasnaRoot: String = "/content/jasna",
+        releaseVersion: String = "latest",
+        licenseCode: String = "",
+        defaultMode: String? = "run",
+        inputSource: String? = "url",
+        defaultModel: String = "ltx-undistilled",
+        outputFormat: String = "mp4",
+        codec: String = "hevc",
+        cq: Int = 20,
+        ltxFast: Bool = false,
+        ltxLargeCanvas: Bool = false,
+        ltxOverlap: Int = 17,
+        ltxVaeEncoder: String = "auto",
+        ltxVaeDecoder: String = "auto",
+        ltxSeed: Int = 0,
+        upscale: String = "none",
+        upscaleHeight: Int = 1080,
+        encoderSettings: String = "",
+        autoUpload: Bool = true,
+        uploadMode: String = "rclone",
+        driveDest: String = "gdrive:Jasna/output",
+        driveMountDir: String = "/content/drive/MyDrive/Jasna/output",
+        rcloneConfig: String = "",
+        driveChunkSize: String = "64M",
+        driveTransfers: Int = 4,
+        maxConcurrent: Int = 3
+    ) {
+        self.scriptDir = scriptDir
+        self.jasnaRoot = jasnaRoot
+        self.releaseVersion = releaseVersion
+        self.licenseCode = licenseCode
+        self.defaultMode = defaultMode
+        self.inputSource = inputSource
+        self.defaultModel = defaultModel
+        self.outputFormat = outputFormat
+        self.codec = codec
+        self.cq = cq
+        self.ltxFast = ltxFast
+        self.ltxLargeCanvas = ltxLargeCanvas
+        self.ltxOverlap = ltxOverlap
+        self.ltxVaeEncoder = ltxVaeEncoder
+        self.ltxVaeDecoder = ltxVaeDecoder
+        self.ltxSeed = ltxSeed
+        self.upscale = upscale
+        self.upscaleHeight = upscaleHeight
+        self.encoderSettings = encoderSettings
+        self.autoUpload = autoUpload
+        self.uploadMode = uploadMode
+        self.driveDest = driveDest
+        self.driveMountDir = driveMountDir
+        self.rcloneConfig = rcloneConfig
+        self.driveChunkSize = driveChunkSize
+        self.driveTransfers = driveTransfers
+        self.maxConcurrent = maxConcurrent
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        scriptDir = try c.decodeIfPresent(String.self, forKey: .scriptDir) ?? ""
+        jasnaRoot = try c.decodeIfPresent(String.self, forKey: .jasnaRoot) ?? "/content/jasna"
+        releaseVersion = try c.decodeIfPresent(String.self, forKey: .releaseVersion) ?? "latest"
+        licenseCode = try c.decodeIfPresent(String.self, forKey: .licenseCode) ?? ""
+        defaultMode = try c.decodeIfPresent(String.self, forKey: .defaultMode)
+        inputSource = try c.decodeIfPresent(String.self, forKey: .inputSource)
+        defaultModel = try c.decodeIfPresent(String.self, forKey: .defaultModel) ?? "ltx-undistilled"
+        outputFormat = try c.decodeIfPresent(String.self, forKey: .outputFormat) ?? "mp4"
+        codec = try c.decodeIfPresent(String.self, forKey: .codec) ?? "hevc"
+        cq = try c.decodeIfPresent(Int.self, forKey: .cq) ?? 20
+        ltxFast = try c.decodeIfPresent(Bool.self, forKey: .ltxFast) ?? false
+        ltxLargeCanvas = try c.decodeIfPresent(Bool.self, forKey: .ltxLargeCanvas) ?? false
+        ltxOverlap = try c.decodeIfPresent(Int.self, forKey: .ltxOverlap) ?? 17
+        ltxVaeEncoder = try c.decodeIfPresent(String.self, forKey: .ltxVaeEncoder) ?? "auto"
+        ltxVaeDecoder = try c.decodeIfPresent(String.self, forKey: .ltxVaeDecoder) ?? "auto"
+        ltxSeed = try c.decodeIfPresent(Int.self, forKey: .ltxSeed) ?? 0
+        upscale = try c.decodeIfPresent(String.self, forKey: .upscale) ?? "none"
+        upscaleHeight = try c.decodeIfPresent(Int.self, forKey: .upscaleHeight) ?? 1080
+        encoderSettings = try c.decodeIfPresent(String.self, forKey: .encoderSettings) ?? ""
+        autoUpload = try c.decodeIfPresent(Bool.self, forKey: .autoUpload) ?? true
+        uploadMode = try c.decodeIfPresent(String.self, forKey: .uploadMode) ?? "rclone"
+        driveDest = try c.decodeIfPresent(String.self, forKey: .driveDest) ?? "gdrive:Jasna/output"
+        driveMountDir = try c.decodeIfPresent(String.self, forKey: .driveMountDir) ?? "/content/drive/MyDrive/Jasna/output"
+        rcloneConfig = try c.decodeIfPresent(String.self, forKey: .rcloneConfig) ?? ""
+        driveChunkSize = try c.decodeIfPresent(String.self, forKey: .driveChunkSize) ?? "64M"
+        driveTransfers = try c.decodeIfPresent(Int.self, forKey: .driveTransfers) ?? 4
+        maxConcurrent = try c.decodeIfPresent(Int.self, forKey: .maxConcurrent) ?? 3
+    }
+}
+
+struct JasnaConfigUpdateBody: Encodable {
+    let scriptDir: String
+    let jasnaRoot: String
+    let releaseVersion: String
+    let licenseCode: String
+    let defaultMode: String?
+    let inputSource: String?
+    let defaultModel: String
+    let outputFormat: String
+    let codec: String
+    let cq: Int
+    let ltxFast: Bool
+    let ltxLargeCanvas: Bool
+    let ltxOverlap: Int
+    let ltxVaeEncoder: String
+    let ltxVaeDecoder: String
+    let ltxSeed: Int
+    let upscale: String
+    let upscaleHeight: Int
+    let encoderSettings: String
+    let autoUpload: Bool
+    let uploadMode: String
+    let driveDest: String
+    let driveMountDir: String
+    let rcloneConfig: String
+    let driveChunkSize: String
+    let driveTransfers: Int
+    let maxConcurrent: Int
+    let clearLicenseCode: Bool
+    let clearRcloneConfig: Bool
+
+    init(config: JasnaConfig, clearLicenseCode: Bool = false, clearRcloneConfig: Bool = false) {
+        self.scriptDir = config.scriptDir
+        self.jasnaRoot = config.jasnaRoot
+        self.releaseVersion = config.releaseVersion
+        self.licenseCode = config.licenseCode
+        self.defaultMode = config.defaultMode
+        self.inputSource = config.inputSource
+        self.defaultModel = config.defaultModel
+        self.outputFormat = config.outputFormat
+        self.codec = config.codec
+        self.cq = config.cq
+        self.ltxFast = config.ltxFast
+        self.ltxLargeCanvas = config.ltxLargeCanvas
+        self.ltxOverlap = config.ltxOverlap
+        self.ltxVaeEncoder = config.ltxVaeEncoder
+        self.ltxVaeDecoder = config.ltxVaeDecoder
+        self.ltxSeed = config.ltxSeed
+        self.upscale = config.upscale
+        self.upscaleHeight = config.upscaleHeight
+        self.encoderSettings = config.encoderSettings
+        self.autoUpload = config.autoUpload
+        self.uploadMode = config.uploadMode
+        self.driveDest = config.driveDest
+        self.driveMountDir = config.driveMountDir
+        self.rcloneConfig = config.rcloneConfig
+        self.driveChunkSize = config.driveChunkSize
+        self.driveTransfers = config.driveTransfers
+        self.maxConcurrent = config.maxConcurrent
+        self.clearLicenseCode = clearLicenseCode
+        self.clearRcloneConfig = clearRcloneConfig
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case scriptDir = "script_dir"
+        case jasnaRoot = "jasna_root"
+        case releaseVersion = "release_version"
+        case licenseCode = "license_code"
+        case defaultMode = "default_mode"
+        case inputSource = "input_source"
+        case defaultModel = "default_model"
+        case outputFormat = "output_format"
+        case codec
+        case cq
+        case ltxFast = "ltx_fast"
+        case ltxLargeCanvas = "ltx_large_canvas"
+        case ltxOverlap = "ltx_overlap"
+        case ltxVaeEncoder = "ltx_vae_encoder"
+        case ltxVaeDecoder = "ltx_vae_decoder"
+        case ltxSeed = "ltx_seed"
+        case upscale
+        case upscaleHeight = "upscale_height"
+        case encoderSettings = "encoder_settings"
+        case autoUpload = "auto_upload"
+        case uploadMode = "upload_mode"
+        case driveDest = "drive_dest"
+        case driveMountDir = "drive_mount_dir"
+        case rcloneConfig = "rclone_config"
+        case driveChunkSize = "drive_chunk_size"
+        case driveTransfers = "drive_transfers"
+        case maxConcurrent = "max_concurrent"
+        case clearLicenseCode = "clear_license_code"
+        case clearRcloneConfig = "clear_rclone_config"
+    }
+}
+
+struct JasnaConfigResponse: Codable {
+    let config: JasnaConfig
+    let licenseSet: Bool
+    let licenseMasked: String
+    let rcloneConfigSet: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case config
+        case licenseSet = "license_set"
+        case licenseMasked = "license_masked"
+        case rcloneConfigSet = "rclone_config_set"
+    }
+}
+
+struct JasnaGPUStatus: Codable {
+    let name: String
+    let driverVersion: String?
+    let utilPercent: Double
+    let memUsedMB: Double
+    let memTotalMB: Double
+    let tempC: Double
+    let powerW: Double
+
+    enum CodingKeys: String, CodingKey {
+        case name
+        case driverVersion = "driver_version"
+        case utilPercent = "util_percent"
+        case memUsedMB = "mem_used_mb"
+        case memTotalMB = "mem_total_mb"
+        case tempC = "temp_c"
+        case powerW = "power_w"
+    }
+}
+
+struct JasnaEnvStatus: Codable {
+    let scriptsReady: Bool
+    let jasnaInstalled: Bool
+    let jasnaVersion: String?
+    let activated: Bool
+    let rcloneInstalled: Bool
+    let rcloneConfigured: Bool
+    let driveMounted: Bool
+    let installLocked: Bool
+    let processLocked: Bool
+    let diskFreeGB: Double
+    let tmuxReady: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case scriptsReady = "scripts_ready"
+        case jasnaInstalled = "jasna_installed"
+        case jasnaVersion = "jasna_version"
+        case activated
+        case rcloneInstalled = "rclone_installed"
+        case rcloneConfigured = "rclone_configured"
+        case driveMounted = "drive_mounted"
+        case installLocked = "install_locked"
+        case processLocked = "process_locked"
+        case diskFreeGB = "disk_free_gb"
+        case tmuxReady = "tmux_ready"
+    }
+}
+
+struct JasnaDeployStatus: Codable {
+    let stage: String
+    let step: String?
+    let tmuxSession: String
+    let tabId: String
+    let tmuxAlive: Bool
+    let progress: Double
+    let progressText: String?
+    let needsConfirm: Bool?
+    let confirmPrompt: String?
+    let error: String?
+    let startedAt: String?
+    let updatedAt: String?
+    let finishedAt: String?
+    let exitCode: Int
+
+    enum CodingKeys: String, CodingKey {
+        case stage
+        case step
+        case tmuxSession = "tmux_session"
+        case tabId = "tab_id"
+        case tmuxAlive = "tmux_alive"
+        case progress
+        case progressText = "progress_text"
+        case needsConfirm = "needs_confirm"
+        case confirmPrompt = "confirm_prompt"
+        case error
+        case startedAt = "started_at"
+        case updatedAt = "updated_at"
+        case finishedAt = "finished_at"
+        case exitCode = "exit_code"
+    }
+}
+
+struct JasnaStageStep: Codable, Identifiable, Hashable {
+    var id: String { key }
+    let key: String
+    let label: String
+    let status: String
+    let progress: Double
+    let detail: String?
+}
+
+struct JasnaTaskStatus: Codable, Identifiable, Hashable {
+    let id: String
+    let tabId: String
+    let tmuxSession: String
+    let session: String
+    let mode: String
+    let model: String
+    let modelLabel: String
+    let inputSource: String
+    let videoURL: String?
+    let inputPath: String?
+    let outputPath: String?
+    let autoUpload: Bool
+    let uploadMode: String
+    let driveDest: String?
+    let remotePath: String?
+    let stage: String
+    let lastStage: String?
+    let stages: [JasnaStageStep]
+    let progress: Double
+    let progressText: String?
+    let needsConfirm: Bool?
+    let confirmPrompt: String?
+    let tmuxAlive: Bool
+    let localOnly: Bool?
+    let createdAt: String?
+    let startedAt: String?
+    let updatedAt: String?
+    let finishedAt: String?
+    let durationSec: Double?
+    let exitCode: Int
+    let error: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case tabId = "tab_id"
+        case tmuxSession = "tmux_session"
+        case session
+        case mode
+        case model
+        case modelLabel = "model_label"
+        case inputSource = "input_source"
+        case videoURL = "video_url"
+        case inputPath = "input_path"
+        case outputPath = "output_path"
+        case autoUpload = "auto_upload"
+        case uploadMode = "upload_mode"
+        case driveDest = "drive_dest"
+        case remotePath = "remote_path"
+        case stage
+        case lastStage = "last_stage"
+        case stages
+        case progress
+        case progressText = "progress_text"
+        case needsConfirm = "needs_confirm"
+        case confirmPrompt = "confirm_prompt"
+        case tmuxAlive = "tmux_alive"
+        case localOnly = "local_only"
+        case createdAt = "created_at"
+        case startedAt = "started_at"
+        case updatedAt = "updated_at"
+        case finishedAt = "finished_at"
+        case durationSec = "duration_sec"
+        case exitCode = "exit_code"
+        case error
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        tabId = try c.decodeIfPresent(String.self, forKey: .tabId) ?? ""
+        tmuxSession = try c.decodeIfPresent(String.self, forKey: .tmuxSession) ?? ""
+        session = try c.decodeIfPresent(String.self, forKey: .session) ?? ""
+        mode = try c.decodeIfPresent(String.self, forKey: .mode) ?? "run"
+        model = try c.decodeIfPresent(String.self, forKey: .model) ?? ""
+        modelLabel = try c.decodeIfPresent(String.self, forKey: .modelLabel) ?? model
+        inputSource = try c.decodeIfPresent(String.self, forKey: .inputSource) ?? "url"
+        videoURL = try c.decodeIfPresent(String.self, forKey: .videoURL)
+        inputPath = try c.decodeIfPresent(String.self, forKey: .inputPath)
+        outputPath = try c.decodeIfPresent(String.self, forKey: .outputPath)
+        autoUpload = try c.decodeIfPresent(Bool.self, forKey: .autoUpload) ?? false
+        uploadMode = try c.decodeIfPresent(String.self, forKey: .uploadMode) ?? "rclone"
+        driveDest = try c.decodeIfPresent(String.self, forKey: .driveDest)
+        remotePath = try c.decodeIfPresent(String.self, forKey: .remotePath)
+        stage = try c.decodeIfPresent(String.self, forKey: .stage) ?? "queued"
+        lastStage = try c.decodeIfPresent(String.self, forKey: .lastStage)
+        stages = try c.decodeIfPresent([JasnaStageStep].self, forKey: .stages) ?? []
+        progress = try c.decodeIfPresent(Double.self, forKey: .progress) ?? 0
+        progressText = try c.decodeIfPresent(String.self, forKey: .progressText)
+        needsConfirm = try c.decodeIfPresent(Bool.self, forKey: .needsConfirm)
+        confirmPrompt = try c.decodeIfPresent(String.self, forKey: .confirmPrompt)
+        tmuxAlive = try c.decodeIfPresent(Bool.self, forKey: .tmuxAlive) ?? false
+        localOnly = try c.decodeIfPresent(Bool.self, forKey: .localOnly)
+        createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt)
+        startedAt = try c.decodeIfPresent(String.self, forKey: .startedAt)
+        updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt)
+        finishedAt = try c.decodeIfPresent(String.self, forKey: .finishedAt)
+        durationSec = try c.decodeIfPresent(Double.self, forKey: .durationSec)
+        exitCode = try c.decodeIfPresent(Int.self, forKey: .exitCode) ?? 0
+        error = try c.decodeIfPresent(String.self, forKey: .error)
+    }
+
+    var isActive: Bool {
+        stage == "queued" || stage == "downloading" || stage == "activating" || stage == "processing" || stage == "uploading"
+    }
+}
+
+struct JasnaTmuxSession: Codable, Identifiable, Hashable {
+    var id: String { name }
+    let name: String
+    let tabId: String
+    let command: String
+    let isJasna: Bool
+    let lastLines: String?
+
+    enum CodingKeys: String, CodingKey {
+        case name
+        case tabId = "tab_id"
+        case command
+        case isJasna = "is_jasna"
+        case lastLines = "last_lines"
+    }
+}
+
+struct JasnaOverview: Codable {
+    let session: String
+    let gpu: JasnaGPUStatus?
+    let env: JasnaEnvStatus
+    let deploy: JasnaDeployStatus?
+    let activeTask: JasnaTaskStatus?
+    let activeTaskCount: Int?
+    let maxConcurrent: Int?
+    let tasks: [JasnaTaskStatus]
+    let tmuxSessions: [JasnaTmuxSession]
+    let sshTunnelActive: Bool
+    let sshChannels: Int
+    let licenseSet: Bool
+    let rcloneSet: Bool
+    let collectedAt: String
+
+    enum CodingKeys: String, CodingKey {
+        case session
+        case gpu
+        case env
+        case deploy
+        case activeTask = "active_task"
+        case activeTaskCount = "active_task_count"
+        case maxConcurrent = "max_concurrent"
+        case tasks
+        case tmuxSessions = "tmux_sessions"
+        case sshTunnelActive = "ssh_tunnel_active"
+        case sshChannels = "ssh_channels"
+        case licenseSet = "license_set"
+        case rcloneSet = "rclone_set"
+        case collectedAt = "collected_at"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        session = try c.decodeIfPresent(String.self, forKey: .session) ?? ""
+        gpu = try c.decodeIfPresent(JasnaGPUStatus.self, forKey: .gpu)
+        env = try c.decode(JasnaEnvStatus.self, forKey: .env)
+        deploy = try c.decodeIfPresent(JasnaDeployStatus.self, forKey: .deploy)
+        activeTask = try c.decodeIfPresent(JasnaTaskStatus.self, forKey: .activeTask)
+        activeTaskCount = try c.decodeIfPresent(Int.self, forKey: .activeTaskCount)
+        maxConcurrent = try c.decodeIfPresent(Int.self, forKey: .maxConcurrent)
+        tasks = try c.decodeIfPresent([JasnaTaskStatus].self, forKey: .tasks) ?? []
+        tmuxSessions = try c.decodeIfPresent([JasnaTmuxSession].self, forKey: .tmuxSessions) ?? []
+        sshTunnelActive = try c.decodeIfPresent(Bool.self, forKey: .sshTunnelActive) ?? false
+        sshChannels = try c.decodeIfPresent(Int.self, forKey: .sshChannels) ?? 0
+        licenseSet = try c.decodeIfPresent(Bool.self, forKey: .licenseSet) ?? false
+        rcloneSet = try c.decodeIfPresent(Bool.self, forKey: .rcloneSet) ?? false
+        collectedAt = try c.decodeIfPresent(String.self, forKey: .collectedAt) ?? ""
+    }
+}
+
+struct JasnaTaskLogs: Codable {
+    let taskId: String
+    let tmuxAlive: Bool
+    let stage: String?
+    let progress: Double
+    let progressText: String?
+    let needsConfirm: Bool?
+    let confirmPrompt: String?
+    let logText: String
+    let paneText: String?
+
+    enum CodingKeys: String, CodingKey {
+        case taskId = "task_id"
+        case tmuxAlive = "tmux_alive"
+        case stage
+        case progress
+        case progressText = "progress_text"
+        case needsConfirm = "needs_confirm"
+        case confirmPrompt = "confirm_prompt"
+        case logText = "log_text"
+        case paneText = "pane_text"
+    }
+}
+
+struct JasnaModelOption: Identifiable, Hashable {
+    var id: String { value }
+    let value: String
+    let label: String
+    let desc: String
+
+    static let all: [JasnaModelOption] = [
+        JasnaModelOption(value: "ltx-undistilled", label: "LTX Top Quality (ltx-undistilled)", desc: "最高画质未蒸馏模型，约 5x 标准耗时，推荐 G4 / H100"),
+        JasnaModelOption(value: "ltx-8step", label: "LTX High Quality (ltx-8step)", desc: "高画质 8 步推理，约 2.5x 标准耗时"),
+        JasnaModelOption(value: "ltx-4step", label: "LTX Good Quality (ltx-4step)", desc: "良好画质 4 步推理，约 1.5x 标准耗时"),
+        JasnaModelOption(value: "ltx", label: "LTX Standard Quality (ltx)", desc: "官方默认推荐平衡档位"),
+        JasnaModelOption(value: "ltx-basic", label: "LTX Basic Quality (ltx-basic)", desc: "基础画质快速模式，约 1.7x 提速"),
+        JasnaModelOption(value: "basicvsrpp", label: "BasicVSR++ (basicvsrpp)", desc: "开源快速修复模型，无需 LTX 在线激活")
+    ]
+}
+
+struct JasnaSubmitTaskRequest: Encodable {
+    let mode: String
+    let inputSource: String
+    let videoURL: String?
+    let inputPath: String?
+    let outputPath: String?
+    let outputFormat: String?
+    let model: String
+    let codec: String?
+    let cq: Int?
+    let ltxFast: Bool?
+    let ltxLargeCanvas: Bool?
+    let ltxOverlap: Int?
+    let ltxVaeEncoder: String?
+    let ltxVaeDecoder: String?
+    let ltxSeed: Int?
+    let upscale: String?
+    let upscaleHeight: Int?
+    let encoderSettings: String?
+    let autoUpload: Bool?
+    let uploadMode: String?
+    let driveDest: String?
+
+    enum CodingKeys: String, CodingKey {
+        case mode
+        case inputSource = "input_source"
+        case videoURL = "video_url"
+        case inputPath = "input_path"
+        case outputPath = "output_path"
+        case outputFormat = "output_format"
+        case model
+        case codec
+        case cq
+        case ltxFast = "ltx_fast"
+        case ltxLargeCanvas = "ltx_large_canvas"
+        case ltxOverlap = "ltx_overlap"
+        case ltxVaeEncoder = "ltx_vae_encoder"
+        case ltxVaeDecoder = "ltx_vae_decoder"
+        case ltxSeed = "ltx_seed"
+        case upscale
+        case upscaleHeight = "upscale_height"
+        case encoderSettings = "encoder_settings"
+        case autoUpload = "auto_upload"
+        case uploadMode = "upload_mode"
+        case driveDest = "drive_dest"
+    }
+}
+
+enum JasnaHelpers {
+    static func formatPct(_ value: Double?) -> String {
+        let clamped = max(0, min(100, value ?? 0))
+        let rounded = (clamped * 10).rounded() / 10
+        if rounded.truncatingRemainder(dividingBy: 1) == 0 {
+            return "\(Int(rounded))%"
+        }
+        return String(format: "%.1f%%", rounded)
+    }
+
+    static func stageLabel(_ stage: String) -> String {
+        switch stage {
+        case "queued": return "排队启动中"
+        case "downloading": return "下载输入视频"
+        case "activating": return "在线激活校验"
+        case "processing": return "LTX 推理修复中"
+        case "uploading": return "上传 Google Drive"
+        case "succeeded": return "已完成"
+        case "failed": return "失败"
+        case "cancelled": return "已取消"
+        default: return stage
+        }
+    }
+
+    static func deriveStem(inputSource: String, videoURL: String, inputPath: String) -> String {
+        var rawBase = ""
+        if inputSource == "url" {
+            if let url = URL(string: videoURL.trimmingCharacters(in: .whitespacesAndNewlines)),
+               let last = url.pathComponents.filter({ $0 != "/" }).last {
+                rawBase = last.removingPercentEncoding ?? last
+            } else {
+                let noQuery = videoURL.trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: CharacterSet(charactersIn: "?#")).first ?? ""
+                rawBase = noQuery.split(separator: "/").last.map(String.init) ?? ""
+            }
+        } else {
+            let normalized = inputPath.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "\\", with: "/")
+            rawBase = normalized.split(separator: "/").last.map(String.init) ?? ""
+        }
+        var clean = rawBase.trimmingCharacters(in: .whitespacesAndNewlines)
+        while clean.hasPrefix(".") {
+            clean.removeFirst()
+        }
+        if clean.isEmpty || clean == "." || clean == ".." {
+            return "video"
+        }
+        if let dotIdx = clean.lastIndex(of: ".") {
+            let ext = String(clean[clean.index(after: dotIdx)...])
+            if !ext.isEmpty && ext.count <= 8 && ext.allSatisfy({ $0.isLetter || $0.isNumber }) {
+                let stem = String(clean[..<dotIdx]).trimmingCharacters(in: .whitespacesAndNewlines)
+                return stem.isEmpty ? "video" : stem
+            }
+        }
+        return clean
+    }
+}

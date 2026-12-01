@@ -1,0 +1,188 @@
+name: Build iOS Unsigned IPA
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - 'ios/**'
+      - '.github/workflows/ios-unsigned-ipa.yml'
+    tags:
+      - 'v*'
+  pull_request:
+    paths:
+      - 'ios/**'
+      - '.github/workflows/ios-unsigned-ipa.yml'
+  workflow_dispatch:
+    inputs:
+      app_version:
+        description: 'App version (e.g. 0.2.0)'
+        required: false
+        default: ''
+      bundle_id:
+        description: 'Optional Bundle ID override'
+        required: false
+        default: 'com.colabweb.manager'
+      run_tests:
+        description: 'Run iOS Simulator unit tests'
+        type: boolean
+        required: false
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-unsigned-ipa:
+    name: Compile Unsigned IPA (iOS 16+)
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Inspect Xcode & Select Latest Available
+        run: |
+          ls -d /Applications/Xcode*.app || true
+          xcodebuild -version
+          xcrun simctl list runtimes
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Resolve Version & Generate Xcode Project
+        id: meta
+        run: |
+          VERSION="${{ github.event.inputs.app_version }}"
+          if [ -z "$VERSION" ]; then
+            if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+              VERSION="${GITHUB_REF_NAME#v}"
+            else
+              VERSION="0.2.0"
+            fi
+          fi
+          BUNDLE_ID="${{ github.event.inputs.bundle_id }}"
+          if [ -z "$BUNDLE_ID" ]; then
+            BUNDLE_ID="com.colabweb.manager"
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "bundle_id=$BUNDLE_ID" >> "$GITHUB_OUTPUT"
+
+          cd ios
+          xcodegen generate
+          echo "Generated ColabManager.xcodeproj (version=$VERSION, bundle_id=$BUNDLE_ID)"
+
+      - name: Cache SwiftPM Dependencies
+        uses: actions/cache@v4
+        with:
+          path: ios/.spm-cache
+          key: ${{ runner.os }}-spm-${{ hashFiles('ios/project.yml') }}
+          restore-keys: |
+            ${{ runner.os }}-spm-
+
+      - name: Resolve Swift Package Dependencies
+        run: |
+          xcodebuild -resolvePackageDependencies \
+            -project ios/ColabManager.xcodeproj \
+            -scheme ColabManager \
+            -clonedSourcePackagesDirPath ios/.spm-cache
+
+      - name: Run Unit Tests on iOS Simulator
+        if: ${{ github.event.inputs.run_tests != 'false' }}
+        run: |
+          SIM_UDID=$(xcrun simctl list devices available iPhone -j | python3 -c "
+          import json, sys
+          data = json.load(sys.stdin)
+          candidates = []
+          for runtime, devices in data.get('devices', {}).items():
+              if 'iOS' not in runtime:
+                  continue
+              for d in devices:
+                  if d.get('isAvailable'):
+                      candidates.append(d)
+          if not candidates:
+              sys.exit(1)
+          print(candidates[-1]['udid'])
+          ")
+          echo "Using Simulator UDID: $SIM_UDID"
+          xcodebuild test \
+            -project ios/ColabManager.xcodeproj \
+            -scheme ColabManager \
+            -destination "platform=iOS Simulator,id=${SIM_UDID}" \
+            -clonedSourcePackagesDirPath ios/.spm-cache \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Build Unsigned Release App (iphoneos)
+        run: |
+          xcodebuild clean build \
+            -project ios/ColabManager.xcodeproj \
+            -scheme ColabManager \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath ios/build/DerivedData \
+            -clonedSourcePackagesDirPath ios/.spm-cache \
+            MARKETING_VERSION="${{ steps.meta.outputs.version }}" \
+            CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
+            PRODUCT_BUNDLE_IDENTIFIER="${{ steps.meta.outputs.bundle_id }}" \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            AD_HOC_CODE_SIGNING_ALLOWED=NO
+
+      - name: Package & Verify Unsigned IPA
+        id: package
+        run: |
+          VERSION="${{ steps.meta.outputs.version }}"
+          APP_PATH="ios/build/DerivedData/Build/Products/Release-iphoneos/ColabManager.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "ERROR: Built app bundle not found at $APP_PATH"
+            exit 1
+          fi
+
+          rm -rf ios/build/Payload
+          mkdir -p ios/build/Payload
+          cp -R "$APP_PATH" ios/build/Payload/
+          rm -rf ios/build/Payload/ColabManager.app/_CodeSignature
+
+          MIN_OS=$(/usr/libexec/PlistBuddy -c "Print :MinimumOSVersion" ios/build/Payload/ColabManager.app/Info.plist)
+          echo "Verified MinimumOSVersion=$MIN_OS"
+          if [ "$MIN_OS" != "16.0" ]; then
+            echo "ERROR: Expected MinimumOSVersion=16.0, got $MIN_OS"
+            exit 1
+          fi
+
+          ARCH_INFO=$(lipo -info ios/build/Payload/ColabManager.app/ColabManager)
+          echo "Binary Architecture: $ARCH_INFO"
+          echo "$ARCH_INFO" | grep -q "arm64"
+
+          IPA_NAME="ColabManager-v${VERSION}-unsigned.ipa"
+          (cd ios/build && zip -qry "$IPA_NAME" Payload)
+          (cd ios/build && shasum -a 256 "$IPA_NAME" > "${IPA_NAME}.sha256")
+          ls -lh "ios/build/$IPA_NAME"
+          cat "ios/build/${IPA_NAME}.sha256"
+
+          echo "ipa_name=$IPA_NAME" >> "$GITHUB_OUTPUT"
+          echo "ipa_path=ios/build/$IPA_NAME" >> "$GITHUB_OUTPUT"
+          echo "sha_path=ios/build/${IPA_NAME}.sha256" >> "$GITHUB_OUTPUT"
+
+      - name: Upload Unsigned IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ColabManager-v${{ steps.meta.outputs.version }}-unsigned-ipa
+          path: |
+            ${{ steps.package.outputs.ipa_path }}
+            ${{ steps.package.outputs.sha_path }}
+          retention-days: 30
+
+      - name: Attach IPA to GitHub Release (on tag push)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            ${{ steps.package.outputs.ipa_path }}
+            ${{ steps.package.outputs.sha_path }}
+          generate_release_notes: true

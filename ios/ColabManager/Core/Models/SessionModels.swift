@@ -1,0 +1,304 @@
+import Foundation
+
+struct LastExecution: Codable, Hashable {
+    let file: String
+    let cell: String?
+    let time: String
+}
+
+struct SessionInfo: Codable, Identifiable, Hashable {
+    var id: String { name }
+
+    let name: String
+    let endpoint: String
+    let hardware: String
+    let accelerator: String
+    let shape: String
+    let variant: String
+    let status: String
+    let running: String?
+    let lastExecution: LastExecution?
+    let kernelId: String?
+    let sessionId: String?
+    let tokenExpiresAt: String?
+    let isOrphan: Bool
+    let connectUrl: String
+
+    enum CodingKeys: String, CodingKey {
+        case name
+        case endpoint
+        case hardware
+        case accelerator
+        case shape
+        case variant
+        case status
+        case running
+        case lastExecution = "last_execution"
+        case kernelId = "kernel_id"
+        case sessionId = "session_id"
+        case tokenExpiresAt = "token_expires_at"
+        case isOrphan = "is_orphan"
+        case connectUrl = "connect_url"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        endpoint = try c.decodeIfPresent(String.self, forKey: .endpoint) ?? ""
+        hardware = try c.decodeIfPresent(String.self, forKey: .hardware) ?? ""
+        accelerator = try c.decodeIfPresent(String.self, forKey: .accelerator) ?? ""
+        shape = try c.decodeIfPresent(String.self, forKey: .shape) ?? ""
+        variant = try c.decodeIfPresent(String.self, forKey: .variant) ?? ""
+        status = try c.decodeIfPresent(String.self, forKey: .status) ?? ""
+        running = try c.decodeIfPresent(String.self, forKey: .running)
+        lastExecution = try c.decodeIfPresent(LastExecution.self, forKey: .lastExecution)
+        kernelId = try c.decodeIfPresent(String.self, forKey: .kernelId)
+        sessionId = try c.decodeIfPresent(String.self, forKey: .sessionId)
+        tokenExpiresAt = try c.decodeIfPresent(String.self, forKey: .tokenExpiresAt)
+        isOrphan = try c.decodeIfPresent(Bool.self, forKey: .isOrphan) ?? false
+        connectUrl = try c.decodeIfPresent(String.self, forKey: .connectUrl) ?? ""
+    }
+}
+
+struct SessionsListResponse: Codable {
+    let sessions: [SessionInfo]
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        sessions = try c.decodeIfPresent([SessionInfo].self, forKey: .sessions) ?? []
+    }
+}
+
+struct GPUInfo: Codable, Identifiable {
+    var id: String { name }
+
+    let name: String
+    let utilPercent: Double
+    let memUsedMB: Double
+    let memTotalMB: Double
+    let tempC: Double
+    let powerW: Double
+
+    enum CodingKeys: String, CodingKey {
+        case name
+        case utilPercent = "util_percent"
+        case memUsedMB = "mem_used_mb"
+        case memTotalMB = "mem_total_mb"
+        case tempC = "temp_c"
+        case powerW = "power_w"
+    }
+}
+
+struct DeviceTelemetry: Codable {
+    let session: String
+    let hostname: String
+    let osInfo: String
+    let uptimeSec: Double
+    let cpuCores: Int
+    let load1m: Double
+    let cpuUsagePercent: Double
+    let ramUsedMB: Double
+    let ramTotalMB: Double
+    let diskUsedGB: Double
+    let diskTotalGB: Double
+    let pythonVersion: String
+    let cudaVersion: String
+    let torchVersion: String
+    let torchCudaAvailable: Bool
+    let driveMounted: Bool
+    let gpus: [GPUInfo]
+    let probeMethod: String
+    let collectedAt: String
+
+    enum CodingKeys: String, CodingKey {
+        case session
+        case hostname
+        case osInfo = "os_info"
+        case uptimeSec = "uptime_sec"
+        case cpuCores = "cpu_cores"
+        case load1m = "load_1m"
+        case cpuUsagePercent = "cpu_usage_percent"
+        case ramUsedMB = "ram_used_mb"
+        case ramTotalMB = "ram_total_mb"
+        case diskUsedGB = "disk_used_gb"
+        case diskTotalGB = "disk_total_gb"
+        case pythonVersion = "python_version"
+        case cudaVersion = "cuda_version"
+        case torchVersion = "torch_version"
+        case torchCudaAvailable = "torch_cuda_available"
+        case driveMounted = "drive_mounted"
+        case gpus
+        case probeMethod = "probe_method"
+        case collectedAt = "collected_at"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        session = try c.decodeIfPresent(String.self, forKey: .session) ?? ""
+        hostname = try c.decodeIfPresent(String.self, forKey: .hostname) ?? ""
+        osInfo = try c.decodeIfPresent(String.self, forKey: .osInfo) ?? ""
+        uptimeSec = try c.decodeIfPresent(Double.self, forKey: .uptimeSec) ?? 0
+        cpuCores = try c.decodeIfPresent(Int.self, forKey: .cpuCores) ?? 0
+        load1m = try c.decodeIfPresent(Double.self, forKey: .load1m) ?? 0
+        cpuUsagePercent = try c.decodeIfPresent(Double.self, forKey: .cpuUsagePercent) ?? 0
+        ramUsedMB = try c.decodeIfPresent(Double.self, forKey: .ramUsedMB) ?? 0
+        ramTotalMB = try c.decodeIfPresent(Double.self, forKey: .ramTotalMB) ?? 0
+        diskUsedGB = try c.decodeIfPresent(Double.self, forKey: .diskUsedGB) ?? 0
+        diskTotalGB = try c.decodeIfPresent(Double.self, forKey: .diskTotalGB) ?? 0
+        pythonVersion = try c.decodeIfPresent(String.self, forKey: .pythonVersion) ?? ""
+        cudaVersion = try c.decodeIfPresent(String.self, forKey: .cudaVersion) ?? ""
+        torchVersion = try c.decodeIfPresent(String.self, forKey: .torchVersion) ?? ""
+        torchCudaAvailable = try c.decodeIfPresent(Bool.self, forKey: .torchCudaAvailable) ?? false
+        driveMounted = try c.decodeIfPresent(Bool.self, forKey: .driveMounted) ?? false
+        gpus = try c.decodeIfPresent([GPUInfo].self, forKey: .gpus) ?? []
+        probeMethod = try c.decodeIfPresent(String.self, forKey: .probeMethod) ?? ""
+        collectedAt = try c.decodeIfPresent(String.self, forKey: .collectedAt) ?? ""
+    }
+}
+
+struct SSHConfigBundle: Codable {
+    let session: String
+    let hostAlias: String
+    let sshConfigText: String
+    let cliInteractive: String
+    let vscodeCommand: String
+    let vscodeURI: String
+    let keyReady: Bool
+    let keyPath: String?
+
+    enum CodingKeys: String, CodingKey {
+        case session
+        case hostAlias = "host_alias"
+        case sshConfigText = "ssh_config_text"
+        case cliInteractive = "cli_interactive"
+        case vscodeCommand = "vscode_command"
+        case vscodeURI = "vscode_uri"
+        case keyReady = "key_ready"
+        case keyPath = "key_path"
+    }
+}
+
+struct SSHTunnelStatus: Codable {
+    let session: String
+    let active: Bool
+    let activeChannels: Int
+    let connectedAt: String?
+    let idleTimeoutSec: Int
+
+    enum CodingKeys: String, CodingKey {
+        case session
+        case active
+        case activeChannels = "active_channels"
+        case connectedAt = "connected_at"
+        case idleTimeoutSec = "idle_timeout_sec"
+    }
+}
+
+enum HardwareCategory: String, CaseIterable, Identifiable {
+    case gpu = "GPU"
+    case cpu = "CPU"
+    case tpu = "TPU"
+
+    var id: String { rawValue }
+}
+
+struct HardwarePreset: Identifiable, Hashable {
+    let id: String
+    let label: String
+    let realModel: String
+    let category: HardwareCategory
+    let gpu: String?
+    let tpu: String?
+    let singleShape: Bool
+    let vramOrMem: String
+    let rateLabel: String
+    let avgCU: Double
+    let priceHint: String
+    let desc: String
+    let badge: String?
+
+    static let pricingDisclaimer = "费用按 Google Colab 动态计算单元参考费率（1 CU ≈ $0.10）估算，实际消耗会随地区与实时负载动态浮动。"
+
+    static let all: [HardwarePreset] = [
+        HardwarePreset(
+            id: "CPU", label: "CPU", realModel: "标准 / 高内存虚拟 CPU (Xeon / EPYC)",
+            category: .cpu, gpu: nil, tpu: nil, singleShape: false,
+            vramOrMem: "Standard: ~2 vCPU · 12.7 GB RAM / High-RAM: ~8 vCPU · 51 GB RAM",
+            rateLabel: "~0.07–0.11 CU/hr", avgCU: 0.08, priceHint: "≈ $0.01/hr",
+            desc: "轻量脚本、数据预处理与文档解析，最省计算单元", badge: "最省算力"
+        ),
+        HardwarePreset(
+            id: "T4", label: "T4", realModel: "NVIDIA Tesla T4 (Turing)",
+            category: .gpu, gpu: "T4", tpu: nil, singleShape: false,
+            vramOrMem: "16 GB GDDR6 VRAM · 12.7 / 51 GB RAM",
+            rateLabel: "~1.07–1.27 CU/hr", avgCU: 1.17, priceHint: "≈ $0.11–$0.13/hr",
+            desc: "入门 GPU，适合中小模型推理、LoRA 微调与常规 CUDA 实验", badge: "性价比"
+        ),
+        HardwarePreset(
+            id: "L4", label: "L4", realModel: "NVIDIA L4 (Ada Lovelace)",
+            category: .gpu, gpu: "L4", tpu: nil, singleShape: true,
+            vramOrMem: "24 GB GDDR6 VRAM · ~53 GB RAM (单规格)",
+            rateLabel: "~1.54–1.94 CU/hr", avgCU: 1.74, priceHint: "≈ $0.15–$0.19/hr",
+            desc: "24GB 显存且支持 BF16/FP8，多模态与 7B-14B 模型推理优选", badge: "推理优选"
+        ),
+        HardwarePreset(
+            id: "A100", label: "A100", realModel: "NVIDIA A100 SXM4 (Ampere)",
+            category: .gpu, gpu: "A100", tpu: nil, singleShape: false,
+            vramOrMem: "40 / 80 GB HBM2e VRAM · 83.5 / 167 GB RAM",
+            rateLabel: "~5.30–6.77 CU/hr", avgCU: 6.0, priceHint: "≈ $0.53–$0.68/hr",
+            desc: "高带宽 HBM2e 显存，大批量训练与全量微调主力卡（需 Pro/Pro+）", badge: "训练主力"
+        ),
+        HardwarePreset(
+            id: "G4", label: "G4", realModel: "NVIDIA RTX PRO 6000 Blackwell",
+            category: .gpu, gpu: "G4", tpu: nil, singleShape: false,
+            vramOrMem: "96 GB GDDR7 VRAM · ~176 GB RAM · 48 vCPU",
+            rateLabel: "~8.90–10.05 CU/hr", avgCU: 9.5, priceHint: "≈ $0.89–$1.01/hr",
+            desc: "96GB 超大显存 Blackwell 工作站架构卡，适合超大上下文与大模型部署", badge: "96GB Blackwell"
+        ),
+        HardwarePreset(
+            id: "H100", label: "H100", realModel: "NVIDIA H100 (Hopper)",
+            category: .gpu, gpu: "H100", tpu: nil, singleShape: false,
+            vramOrMem: "80 GB HBM3 VRAM · ~167 GB RAM",
+            rateLabel: "~18.05 CU/hr", avgCU: 18.05, priceHint: "≈ $1.81/hr",
+            desc: "旗舰 Hopper 架构 + FP8 Transformer Engine，极速训练首选", badge: "旗舰算力"
+        ),
+        HardwarePreset(
+            id: "V5E1", label: "TPU v5e-1", realModel: "Google TPU v5e-1 (v5 Lite)",
+            category: .tpu, gpu: nil, tpu: "V5E1", singleShape: true,
+            vramOrMem: "16 GB HBM · ~47 GB RAM (单规格)",
+            rateLabel: "~2.92 CU/hr", avgCU: 2.92, priceHint: "≈ $0.29/hr",
+            desc: "适合 JAX / Flax / PyTorch XLA 矩阵计算与中小型 TPU 实验", badge: "TPU"
+        ),
+        HardwarePreset(
+            id: "V6E1", label: "TPU v6e-1", realModel: "Google TPU v6e-1 (Trillium)",
+            category: .tpu, gpu: nil, tpu: "V6E1", singleShape: true,
+            vramOrMem: "32 GB HBM · ~170 GB RAM (单规格)",
+            rateLabel: "~4.08 CU/hr", avgCU: 4.08, priceHint: "≈ $0.41/hr",
+            desc: "新一代 Trillium TPU，32GB HBM 与更高张量吞吐", badge: "新一代 TPU"
+        )
+    ]
+
+    static func preset(for id: String) -> HardwarePreset {
+        all.first(where: { $0.id == id }) ?? all[0]
+    }
+}
+
+struct CreateSessionRequest: Encodable {
+    let name: String
+    let gpu: String?
+    let tpu: String?
+    let highMem: Bool
+    let autoRetry: Bool
+    let retryIntervalSec: Int
+    let maxRetries: Int
+
+    enum CodingKeys: String, CodingKey {
+        case name
+        case gpu
+        case tpu
+        case highMem = "high_mem"
+        case autoRetry = "auto_retry"
+        case retryIntervalSec = "retry_interval_sec"
+        case maxRetries = "max_retries"
+    }
+}

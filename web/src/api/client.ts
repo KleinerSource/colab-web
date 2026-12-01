@@ -1,0 +1,517 @@
+import type {
+  AppConfig,
+  DetectedChat,
+  DeviceTelemetry,
+  DriveGuide,
+  FileEntry,
+  FileStat,
+  HealthInfo,
+  HistoryEvent,
+  HistorySessionSummary,
+  JasnaConfig,
+  JasnaConfigResponse,
+  JasnaDeployStatus,
+  JasnaOverview,
+  JasnaTaskLogs,
+  JasnaTaskStatus,
+  Job,
+  JobDetail,
+  LogLine,
+  NotificationRecord,
+  PackageInfo,
+  SessionInfo,
+  SettingsResponse,
+  SSHConfigBundle,
+  SSHKeyStatus,
+  SSHTunnelStatus,
+  TelegramConfig,
+  UsageInfo,
+  WhoAmIInfo,
+} from '../types';
+
+export class ApiError extends Error {
+  status: number;
+  hint?: string;
+  constructor(message: string, status: number, hint?: string) {
+    super(message);
+    this.status = status;
+    this.hint = hint;
+  }
+}
+
+const TOKEN_STORAGE_KEY = 'colab_web_token';
+
+export function getSavedToken(): string {
+  return localStorage.getItem(TOKEN_STORAGE_KEY) || '';
+}
+
+export function saveToken(token: string): void {
+  if (token) {
+    localStorage.setItem(TOKEN_STORAGE_KEY, token);
+  } else {
+    localStorage.removeItem(TOKEN_STORAGE_KEY);
+  }
+}
+
+function buildHeaders(extra?: HeadersInit): Headers {
+  const h = new Headers(extra);
+  const token = getSavedToken();
+  if (token) {
+    h.set('Authorization', `Bearer ${token}`);
+  }
+  return h;
+}
+
+async function request<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    ...init,
+    headers: buildHeaders(init?.headers),
+  });
+  if (!res.ok) {
+    let msg = `HTTP ${res.status}`;
+    let hint: string | undefined;
+    try {
+      const body = await res.json();
+      if (body.error) msg = body.error;
+      if (body.hint) hint = body.hint;
+    } catch {
+      // ignore non-json error
+    }
+    throw new ApiError(msg, res.status, hint);
+  }
+  return res.json() as Promise<T>;
+}
+
+export const api = {
+  authStatus: () => request<{ required: boolean; authenticated: boolean }>('/api/auth/status'),
+  authVerify: (token: string) =>
+    request<{ authenticated: boolean }>('/api/auth/verify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token }),
+    }),
+
+  health: () => request<HealthInfo>('/api/health'),
+  usage: () => request<UsageInfo>('/api/usage'),
+  whoami: () => request<WhoAmIInfo>('/api/whoami'),
+  checkUpdate: () => request<{ cli_version: string; latest_version?: string; update_available: boolean; message?: string }>('/api/update/check', { method: 'POST' }),
+  systemLogs: (lines = 200, q = '') =>
+    request<{ lines: string[]; count: number }>(`/api/system/logs?lines=${lines}&q=${encodeURIComponent(q)}`),
+
+  listSessions: () => request<{ sessions: SessionInfo[] }>('/api/sessions'),
+  createSession: (payload: {
+    name: string;
+    gpu?: string;
+    tpu?: string;
+    high_mem: boolean;
+    auto_retry?: boolean;
+    retry_interval_sec?: number;
+    max_retries?: number;
+  }) =>
+    request<{ job: Job }>('/api/sessions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  stopSession: (name: string) =>
+    request<{ stopped: string; message: string }>(`/api/sessions/${encodeURIComponent(name)}/stop`, { method: 'POST' }),
+  stopIdleSessions: () =>
+    request<{ stopped: string[]; errors: string[] }>('/api/sessions/stop-idle', { method: 'POST' }),
+  restartKernel: (name: string) =>
+    request<{ restarted: string; message: string }>(`/api/sessions/${encodeURIComponent(name)}/restart-kernel`, { method: 'POST' }),
+  sessionURL: (name: string) =>
+    request<{ url: string }>(`/api/sessions/${encodeURIComponent(name)}/url`),
+  telemetry: (name: string, force = false) =>
+    request<DeviceTelemetry>(`/api/sessions/${encodeURIComponent(name)}/telemetry${force ? '?force=1' : ''}`),
+  sshConfig: (name: string) =>
+    request<SSHConfigBundle>(`/api/sessions/${encodeURIComponent(name)}/ssh-config`),
+  sshPoolStatus: (name: string) =>
+    request<SSHTunnelStatus>(`/api/sessions/${encodeURIComponent(name)}/ssh-pool`),
+  disconnectSSHPool: (name: string) =>
+    request<{ session: string; disconnected: boolean }>(`/api/sessions/${encodeURIComponent(name)}/ssh-pool/disconnect`, {
+      method: 'POST',
+    }),
+
+  execCode: (session: string, formOrJson: FormData | { code: string; timeout_sec: number; env?: Record<string, string>; capture_plot: boolean }) => {
+    const url = `/api/sessions/${encodeURIComponent(session)}/exec`;
+    if (formOrJson instanceof FormData) {
+      return request<{ job: Job }>(url, { method: 'POST', body: formOrJson });
+    }
+    return request<{ job: Job }>(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(formOrJson),
+    });
+  },
+
+  runEphemeral: (formOrJson: FormData | { session?: string; gpu?: string; tpu?: string; high_mem: boolean; keep: boolean; timeout_sec: number; env?: Record<string, string>; code: string; script_args?: string[] }) => {
+    if (formOrJson instanceof FormData) {
+      return request<{ job: Job }>('/api/jobs/run', { method: 'POST', body: formOrJson });
+    }
+    return request<{ job: Job }>('/api/jobs/run', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(formOrJson),
+    });
+  },
+
+  listJobs: () => request<{ jobs: Job[] }>('/api/jobs'),
+  getJob: (id: string) => request<JobDetail>(`/api/jobs/${encodeURIComponent(id)}`),
+  cancelJob: (id: string) => request<{ cancelled: string }>(`/api/jobs/${encodeURIComponent(id)}/cancel`, { method: 'POST' }),
+  retryJobNow: (id: string) => request<{ retried: string }>(`/api/jobs/${encodeURIComponent(id)}/retry-now`, { method: 'POST' }),
+
+  listFiles: (session: string, path: string, detail = true) =>
+    request<{ path: string; entries: FileEntry[] }>(
+      `/api/sessions/${encodeURIComponent(session)}/files?path=${encodeURIComponent(path)}&detail=${detail ? '1' : '0'}`
+    ),
+  readFile: (session: string, path: string) =>
+    request<{ path: string; content: string }>(
+      `/api/sessions/${encodeURIComponent(session)}/files/content?path=${encodeURIComponent(path)}`
+    ),
+  writeFile: (session: string, path: string, content: string) =>
+    request<{ saved: string }>(`/api/sessions/${encodeURIComponent(session)}/files/content`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path, content }),
+    }),
+  uploadFiles: (session: string, dir: string, files: File[]) => {
+    const fd = new FormData();
+    fd.append('dir', dir);
+    for (const f of files) {
+      fd.append('files', f);
+    }
+    return request<{ uploaded: string[] }>(`/api/sessions/${encodeURIComponent(session)}/files/upload`, {
+      method: 'POST',
+      body: fd,
+    });
+  },
+  uploadFilesWithProgress: (
+    session: string,
+    dir: string,
+    files: File[],
+    onProgress?: (percent: number, loaded: number, total: number) => void
+  ): Promise<{ uploaded: string[] }> =>
+    new Promise((resolve, reject) => {
+      const fd = new FormData();
+      fd.append('dir', dir);
+      for (const f of files) {
+        fd.append('files', f);
+      }
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', `/api/sessions/${encodeURIComponent(session)}/files/upload`);
+      const token = getSavedToken();
+      if (token) {
+        xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+      }
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable && ev.total > 0) {
+          onProgress?.(Math.min(100, Math.round((ev.loaded / ev.total) * 100)), ev.loaded, ev.total);
+        }
+      };
+      xhr.onload = () => {
+        if (xhr.status >= 200 && xhr.status < 300) {
+          try {
+            resolve(JSON.parse(xhr.responseText) as { uploaded: string[] });
+          } catch {
+            resolve({ uploaded: [] });
+          }
+          return;
+        }
+        let msg = `HTTP ${xhr.status}`;
+        let hint: string | undefined;
+        try {
+          const body = JSON.parse(xhr.responseText);
+          if (body.error) msg = body.error;
+          if (body.hint) hint = body.hint;
+        } catch {
+          // ignore
+        }
+        reject(new ApiError(msg, xhr.status, hint));
+      };
+      xhr.onerror = () => reject(new ApiError('网络错误，上传失败', 0));
+      xhr.onabort = () => reject(new ApiError('上传已取消', 0));
+      xhr.send(fd);
+    }),
+  makeDir: (session: string, path: string) =>
+    request<{ created: string }>(`/api/sessions/${encodeURIComponent(session)}/files/mkdir`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path }),
+    }),
+  deleteFile: (session: string, path: string) =>
+    request<{ deleted: string }>(`/api/sessions/${encodeURIComponent(session)}/files?path=${encodeURIComponent(path)}`, {
+      method: 'DELETE',
+    }),
+  moveFiles: (
+    session: string,
+    payload: { sources?: string[]; source?: string; dest_dir?: string; new_name?: string; overwrite?: boolean }
+  ) =>
+    request<{ paths: string[] }>(`/api/sessions/${encodeURIComponent(session)}/files/move`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  copyFiles: (
+    session: string,
+    payload: { sources?: string[]; source?: string; dest_dir: string; overwrite?: boolean }
+  ) =>
+    request<{ paths: string[] }>(`/api/sessions/${encodeURIComponent(session)}/files/copy`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  batchDeleteFiles: (session: string, paths: string[]) =>
+    request<{ deleted: string[] }>(`/api/sessions/${encodeURIComponent(session)}/files/delete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ paths }),
+    }),
+  extractArchive: (session: string, path: string, destDir?: string) =>
+    request<{ dest_dir: string }>(`/api/sessions/${encodeURIComponent(session)}/files/extract`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path, dest_dir: destDir }),
+    }),
+  compressFiles: (session: string, paths: string[], outputPath: string) =>
+    request<{ output_path: string }>(`/api/sessions/${encodeURIComponent(session)}/files/compress`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ paths, output_path: outputPath }),
+    }),
+  chmodFile: (session: string, path: string, mode: string) =>
+    request<{ ok: boolean }>(`/api/sessions/${encodeURIComponent(session)}/files/chmod`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path, mode }),
+    }),
+  downloadFileUrl: (session: string, path: string) => {
+    const token = getSavedToken();
+    const qs = new URLSearchParams({ path });
+    if (token) qs.set('token', token);
+    return `/api/sessions/${encodeURIComponent(session)}/files/download?${qs.toString()}`;
+  },
+  statFile: (session: string, path: string) =>
+    request<FileStat>(`/api/sessions/${encodeURIComponent(session)}/files/stat?path=${encodeURIComponent(path)}`),
+
+  listPackages: (session: string) =>
+    request<{ packages: PackageInfo[] }>(`/api/sessions/${encodeURIComponent(session)}/packages`),
+  installPackages: (session: string, payload: { packages?: string[]; requirements_txt?: string }) =>
+    request<{ job: Job }>(`/api/sessions/${encodeURIComponent(session)}/packages/install`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  driveGuide: (session: string, mountPath = '/content/drive') =>
+    request<DriveGuide>(`/api/sessions/${encodeURIComponent(session)}/drivemount-guide`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mount_path: mountPath }),
+    }),
+
+  listHistory: () => request<{ sessions: HistorySessionSummary[] }>('/api/history'),
+  getHistory: (name: string, params?: { type?: string; q?: string; limit?: number }) => {
+    const qs = new URLSearchParams();
+    if (params?.type) qs.set('type', params.type);
+    if (params?.q) qs.set('q', params.q);
+    if (params?.limit) qs.set('limit', String(params.limit));
+    return request<{ session: string; events: HistoryEvent[] }>(
+      `/api/history/${encodeURIComponent(name)}?${qs.toString()}`
+    );
+  },
+  exportHistoryUrl: (name: string, format: 'ipynb' | 'md' | 'txt' | 'jsonl', eventType?: string) => {
+    const qs = new URLSearchParams({ format });
+    if (eventType) qs.set('type', eventType);
+    const token = getSavedToken();
+    if (token) qs.set('token', token);
+    return `/api/history/${encodeURIComponent(name)}/export?${qs.toString()}`;
+  },
+
+  getSettings: () => request<SettingsResponse>('/api/settings'),
+  updateSettings: (cfg: AppConfig & { clear_telegram_token?: boolean }) =>
+    request<{
+      config: AppConfig;
+      persisted: AppConfig;
+      telegram_token_set: boolean;
+      telegram_token_masked: string;
+      resolved_bin: string;
+      bin_found: boolean;
+      session_file_path: string;
+    }>('/api/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(cfg),
+    }),
+  listSSHKeys: () => request<SSHKeyStatus>('/api/settings/ssh-keys'),
+  generateSSHKey: (overwrite = false) =>
+    request<{ status: SSHKeyStatus }>('/api/settings/ssh-keys/generate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ overwrite }),
+    }),
+  testProxy: () =>
+    request<{ ok: boolean; status?: number; latency_ms: number; proxy?: string; error?: string }>('/api/settings/test-proxy', {
+      method: 'POST',
+    }),
+  testTelegram: (tg?: Partial<TelegramConfig>) =>
+    request<{ ok: boolean; message: string }>('/api/settings/telegram/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(tg || {}),
+    }),
+  detectTelegramChats: (tg?: Partial<TelegramConfig>) =>
+    request<{ chats: DetectedChat[] }>('/api/settings/telegram/detect-chats', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(tg || {}),
+    }),
+  telegramRecords: () => request<{ records: NotificationRecord[] }>('/api/settings/telegram/records'),
+
+  artifactUrl: (url: string, download = false) => {
+    const token = getSavedToken();
+    const qs = new URLSearchParams();
+    if (download) qs.set('download', '1');
+    if (token) qs.set('token', token);
+    const suffix = qs.toString();
+    return suffix ? `${url}?${suffix}` : url;
+  },
+
+  terminalWsUrl: (session: string, cols: number, rows: number, autoKey = true, tabId = 'main') => {
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const qs = new URLSearchParams({
+      cols: String(cols),
+      rows: String(rows),
+      autoKey: autoKey ? '1' : '0',
+      tab: tabId || 'main',
+    });
+    const token = getSavedToken();
+    if (token) qs.set('token', token);
+    return `${proto}//${window.location.host}/ws/terminal/${encodeURIComponent(session)}?${qs.toString()}`;
+  },
+
+  getJasnaConfig: () => request<JasnaConfigResponse>('/api/jasna/config'),
+  updateJasnaConfig: (cfg: JasnaConfig & { clear_license_code?: boolean; clear_rclone_config?: boolean }) =>
+    request<JasnaConfigResponse>('/api/jasna/config', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(cfg),
+    }),
+  jasnaOverview: (session: string) =>
+    request<JasnaOverview>(`/api/sessions/${encodeURIComponent(session)}/jasna/overview`),
+  jasnaDeploy: (session: string, payload?: { version?: string; update?: boolean }) =>
+    request<{ deploy: JasnaDeployStatus }>(`/api/sessions/${encodeURIComponent(session)}/jasna/deploy`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload || {}),
+    }),
+  jasnaActivate: (session: string, licenseCode?: string) =>
+    request<{ ok: boolean; output: string }>(`/api/sessions/${encodeURIComponent(session)}/jasna/activate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(licenseCode ? { license_code: licenseCode } : {}),
+    }),
+  jasnaTestUpload: (session: string) =>
+    request<{ ok: boolean; message: string }>(`/api/sessions/${encodeURIComponent(session)}/jasna/test-upload`, {
+      method: 'POST',
+    }),
+  jasnaSubmitTask: (
+    session: string,
+    payload: {
+      mode: 'run' | 'trial';
+      input_source: 'url' | 'remote';
+      video_url?: string;
+      input_path?: string;
+      output_path?: string;
+      output_format?: 'mp4' | 'mkv';
+      model: string;
+      codec?: string;
+      cq?: number;
+      ltx_fast?: boolean;
+      ltx_large_canvas?: boolean;
+      ltx_overlap?: number;
+      ltx_vae_encoder?: string;
+      ltx_vae_decoder?: string;
+      ltx_seed?: number;
+      upscale?: string;
+      upscale_height?: number;
+      encoder_settings?: string;
+      auto_upload?: boolean;
+      upload_mode?: 'rclone' | 'drive_mount';
+      drive_dest?: string;
+    }
+  ) =>
+    request<{ task: JasnaTaskStatus }>(`/api/sessions/${encodeURIComponent(session)}/jasna/tasks`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  jasnaTaskLogs: (session: string, taskId: string, tail = 300) =>
+    request<JasnaTaskLogs>(
+      `/api/sessions/${encodeURIComponent(session)}/jasna/tasks/${encodeURIComponent(taskId)}/logs?tail=${tail}`
+    ),
+  jasnaConfirmTask: (session: string, taskId: string, answer = 'y') =>
+    request<{ ok: boolean }>(
+      `/api/sessions/${encodeURIComponent(session)}/jasna/tasks/${encodeURIComponent(taskId)}/confirm`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ answer }),
+      }
+    ),
+  jasnaCancelTask: (session: string, taskId: string) =>
+    request<{ cancelled: string }>(
+      `/api/sessions/${encodeURIComponent(session)}/jasna/tasks/${encodeURIComponent(taskId)}/cancel`,
+      { method: 'POST' }
+    ),
+  jasnaRetryUpload: (session: string, taskId: string) =>
+    request<{ retrying: string }>(
+      `/api/sessions/${encodeURIComponent(session)}/jasna/tasks/${encodeURIComponent(taskId)}/retry-upload`,
+      { method: 'POST' }
+    ),
+};
+
+export function subscribeJobStream(
+  jobId: string,
+  onLog: (line: LogLine) => void,
+  onDone: (job: Job) => void,
+  onError?: (err: unknown) => void,
+  onStatus?: (job: Job) => void
+): () => void {
+  const token = getSavedToken();
+  const qs = token ? `?token=${encodeURIComponent(token)}` : '';
+  const es = new EventSource(`/api/jobs/${encodeURIComponent(jobId)}/stream${qs}`);
+
+  es.addEventListener('log', (ev) => {
+    try {
+      const parsed = JSON.parse((ev as MessageEvent).data) as LogLine;
+      onLog(parsed);
+    } catch {
+      // ignore
+    }
+  });
+
+  es.addEventListener('status', (ev) => {
+    if (!onStatus) return;
+    try {
+      const parsed = JSON.parse((ev as MessageEvent).data) as Job;
+      onStatus(parsed);
+    } catch {
+      // ignore
+    }
+  });
+
+  es.addEventListener('done', (ev) => {
+    try {
+      const parsed = JSON.parse((ev as MessageEvent).data) as Job;
+      onDone(parsed);
+    } finally {
+      es.close();
+    }
+  });
+
+  es.onerror = (err) => {
+    if (onError) onError(err);
+    es.close();
+  };
+
+  return () => es.close();
+}

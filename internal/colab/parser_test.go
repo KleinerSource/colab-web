@@ -1,0 +1,116 @@
+package colab
+
+import (
+	"errors"
+	"strings"
+	"testing"
+)
+
+func TestParseSessionsOutput(t *testing.T) {
+	raw := `
+[gpu-a100] m-s-abc123 | Hardware: A100 | Shape: High-RAM | Variant: GPU
+[?] m-s-orphan9 | Hardware: CPU | Shape: Standard | Variant: DEFAULT
+`
+	got := ParseSessionsOutput(raw)
+	if len(got) != 2 {
+		t.Fatalf("expected 2 sessions, got %d", len(got))
+	}
+	if got[0].Name != "gpu-a100" || got[0].Hardware != "A100" || got[0].IsOrphan {
+		t.Fatalf("unexpected first session: %+v", got[0])
+	}
+	if got[1].Name != "?" || !got[1].IsOrphan || got[1].Accelerator != "NONE" {
+		t.Fatalf("unexpected orphan session: %+v", got[1])
+	}
+	if got[1].ConnectURL == "" {
+		t.Fatalf("expected ConnectURL even for orphan session")
+	}
+}
+
+func TestParseStatusOutput(t *testing.T) {
+	raw := `
+[dev1] m-s-111 | Hardware: T4 | Shape: Standard | Variant: GPU | Status: BUSY (train.py)
+  Last Execution: train.py | Cell: Train Loop at 2026-11-30T10:00:00Z
+[dev2] m-s-222 | Hardware: CPU | Shape: Standard | Variant: DEFAULT | Status: IDLE
+`
+	got := ParseStatusOutput(raw)
+	if len(got) != 2 {
+		t.Fatalf("expected 2 status rows, got %d", len(got))
+	}
+	if got[0].Status != "BUSY" || got[0].Running != "train.py" {
+		t.Fatalf("expected BUSY (train.py), got %+v", got[0])
+	}
+	if got[0].LastExecution == nil || got[0].LastExecution.Cell != "Train Loop" || got[0].LastExecution.File != "train.py" {
+		t.Fatalf("unexpected LastExecution: %+v", got[0].LastExecution)
+	}
+	if got[1].Status != "IDLE" {
+		t.Fatalf("expected IDLE, got %s", got[1].Status)
+	}
+}
+
+func TestParseUsageOutput(t *testing.T) {
+	raw := `Current balance: 45.50 compute units
+Usage rate: 2.50/hr
+Active assignments: 1`
+	u, err := ParseUsageOutput(raw, 50.0)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if u.Balance != 45.50 || u.UsageRateHourly != 2.50 || u.ActiveAssignments != 1 || !u.LowBalanceAlert {
+		t.Fatalf("unexpected usage: %+v", u)
+	}
+	if u.EstimatedHoursRemaining == nil || *u.EstimatedHoursRemaining < 18.1 || *u.EstimatedHoursRemaining > 18.3 {
+		t.Fatalf("unexpected estimated hours: %v", u.EstimatedHoursRemaining)
+	}
+}
+
+func TestParseWhoAmIOutput(t *testing.T) {
+	raw := `Auth provider: adc
+Email:         user@example.com
+Audience:      12345.apps.googleusercontent.com
+Expires in:    54m
+Scopes:
+  - openid
+  - https://www.googleapis.com/auth/cloud-platform
+  - https://www.googleapis.com/auth/userinfo.email
+`
+	info := ParseWhoAmIOutput(raw)
+	if info.Healthy {
+		t.Fatalf("expected unhealthy due to missing colaboratory scope")
+	}
+	if len(info.MissingScopes) != 1 || info.MissingScopes[0] != "https://www.googleapis.com/auth/colaboratory" {
+		t.Fatalf("unexpected missing scopes: %+v", info.MissingScopes)
+	}
+	if info.Email != "user@example.com" {
+		t.Fatalf("unexpected email: %s", info.Email)
+	}
+}
+
+func TestParseLSOutputAndURL(t *testing.T) {
+	entries := ParseLSOutput("content", "sample_data/\ntrain.py\n")
+	if len(entries) != 2 || !entries[0].IsDir || entries[0].Path != "/content/sample_data" || entries[1].IsDir {
+		t.Fatalf("unexpected ls entries: %+v", entries)
+	}
+
+	u := BuildConnectURL("https://colab.research.google.com/", "m-s-xyz")
+	want := "https://colab.research.google.com/notebooks/empty.ipynb?dbu=%2Ftun%2Fm%2Fm-s-xyz#datalabBackendUrl=https://colab.research.google.com/tun/m/m-s-xyz"
+	if u != want {
+		t.Fatalf("got %q, want %q", u, want)
+	}
+}
+
+func TestTranslateErrorAndRetryable(t *testing.T) {
+	hint := TranslateError("503 Service Unavailable", "", 1)
+	if !strings.Contains(hint, "503 Service Unavailable") {
+		t.Fatalf("expected 503 hint, got %q", hint)
+	}
+
+	retryableErr := &CLIError{Stderr: "HTTP 503 Service Unavailable", Hint: hint, Err: errors.New("503")}
+	if !IsRetryableProvisionError(retryableErr) {
+		t.Fatalf("503 should be retryable")
+	}
+
+	fatalErr := &CLIError{Stderr: "HTTP 401 invalid_token", Hint: TranslateError("401 invalid_token", "", 1), Err: errors.New("401")}
+	if IsRetryableProvisionError(fatalErr) {
+		t.Fatalf("401 invalid_token should NOT be retryable")
+	}
+}

@@ -1,0 +1,919 @@
+import Foundation
+
+enum APIError: LocalizedError, Equatable {
+    case invalidURL
+    case unauthorized(String)
+    case serverError(status: Int, message: String, hint: String?)
+    case network(String)
+    case decoding(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidURL:
+            return "服务器地址无效，请检查 URL 格式"
+        case .unauthorized(let msg):
+            return msg.isEmpty ? "访问令牌无效或未授权 (--token)" : msg
+        case .serverError(_, let message, let hint):
+            if let hint = hint, !hint.isEmpty {
+                return "\(message)\n建议：\(hint)"
+            }
+            return message
+        case .network(let msg):
+            return "网络请求失败：\(msg)"
+        case .decoding(let msg):
+            return "响应数据解析失败：\(msg)"
+        }
+    }
+
+    var hintText: String? {
+        if case .serverError(_, _, let hint) = self {
+            return hint
+        }
+        return nil
+    }
+}
+
+private struct ServerErrorPayload: Decodable {
+    let error: String?
+    let hint: String?
+}
+
+struct GenericOKResponse: Codable {
+    let ok: Bool?
+    let message: String?
+}
+
+private final class UploadProgressDelegate: NSObject, URLSessionTaskDelegate {
+    private let onProgress: (Double, Int64, Int64) -> Void
+
+    init(onProgress: @escaping (Double, Int64, Int64) -> Void) {
+        self.onProgress = onProgress
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        didSendBodyData bytesSent: Int64,
+        totalBytesSent: Int64,
+        totalBytesExpectedToSend: Int64
+    ) {
+        guard totalBytesExpectedToSend > 0 else { return }
+        let ratio = min(1.0, max(0.0, Double(totalBytesSent) / Double(totalBytesExpectedToSend)))
+        DispatchQueue.main.async {
+            self.onProgress(ratio, totalBytesSent, totalBytesExpectedToSend)
+        }
+    }
+}
+
+final class APIClient {
+    private let profileStore: ServerProfileStore
+    private let session: URLSession
+    private let decoder: JSONDecoder
+    private let encoder: JSONEncoder
+
+    init(profileStore: ServerProfileStore, session: URLSession = .shared) {
+        self.profileStore = profileStore
+        self.session = session
+        self.decoder = JSONDecoder()
+        self.encoder = JSONEncoder()
+    }
+
+    var currentBaseURL: String {
+        profileStore.activeProfile?.baseURL ?? ""
+    }
+
+    var currentToken: String {
+        profileStore.activeToken
+    }
+
+    static func encodePathSegment(_ value: String) -> String {
+        var allowed = CharacterSet.urlPathAllowed
+        allowed.remove(charactersIn: "/?#")
+        return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
+    }
+
+    func buildURL(
+        path: String,
+        query: [URLQueryItem] = [],
+        overrideBaseURL: String? = nil
+    ) throws -> URL {
+        let base = ServerProfile.normalizeBaseURL(overrideBaseURL ?? currentBaseURL)
+        guard !base.isEmpty, var comps = URLComponents(string: base) else {
+            throw APIError.invalidURL
+        }
+        let cleanPath = path.hasPrefix("/") ? path : "/" + path
+        comps.percentEncodedPath = (comps.percentEncodedPath == "/" ? "" : comps.percentEncodedPath) + cleanPath
+        if !query.isEmpty {
+            comps.queryItems = query
+        }
+        guard let url = comps.url else {
+            throw APIError.invalidURL
+        }
+        return url
+    }
+
+    func buildRequest(
+        path: String,
+        method: String = "GET",
+        query: [URLQueryItem] = [],
+        bodyData: Data? = nil,
+        contentType: String? = nil,
+        overrideBaseURL: String? = nil,
+        overrideToken: String? = nil,
+        timeout: TimeInterval = 45
+    ) throws -> URLRequest {
+        let url = try buildURL(path: path, query: query, overrideBaseURL: overrideBaseURL)
+        var req = URLRequest(url: url, timeoutInterval: timeout)
+        req.httpMethod = method
+        let token = overrideToken ?? currentToken
+        if !token.isEmpty {
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        if let contentType = contentType {
+            req.setValue(contentType, forHTTPHeaderField: "Content-Type")
+        }
+        if let bodyData = bodyData {
+            req.httpBody = bodyData
+        }
+        return req
+    }
+
+    static func parseServerError(status: Int, data: Data) -> APIError {
+        if let payload = try? JSONDecoder().decode(ServerErrorPayload.self, from: data),
+           let msg = payload.error, !msg.isEmpty {
+            if status == 401 {
+                return .unauthorized(msg)
+            }
+            return .serverError(status: status, message: msg, hint: payload.hint)
+        }
+        let rawText = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if status == 401 {
+            return .unauthorized(rawText)
+        }
+        return .serverError(status: status, message: rawText.isEmpty ? "HTTP \(status)" : rawText, hint: nil)
+    }
+
+    func request<T: Decodable>(
+        _ path: String,
+        method: String = "GET",
+        query: [URLQueryItem] = [],
+        body: Encodable? = nil,
+        overrideBaseURL: String? = nil,
+        overrideToken: String? = nil,
+        timeout: TimeInterval = 45
+    ) async throws -> T {
+        var data: Data?
+        var contentType: String?
+        if let body = body {
+            data = try encoder.encode(AnyEncodable(body))
+            contentType = "application/json"
+        }
+        let req = try buildRequest(
+            path: path,
+            method: method,
+            query: query,
+            bodyData: data,
+            contentType: contentType,
+            overrideBaseURL: overrideBaseURL,
+            overrideToken: overrideToken,
+            timeout: timeout
+        )
+        let respData: Data
+        let response: URLResponse
+        do {
+            (respData, response) = try await session.data(for: req)
+        } catch {
+            throw APIError.network(error.localizedDescription)
+        }
+        guard let http = response as? HTTPURLResponse else {
+            throw APIError.network("无效的 HTTP 响应")
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            throw Self.parseServerError(status: http.statusCode, data: respData)
+        }
+        do {
+            return try decoder.decode(T.self, from: respData)
+        } catch {
+            throw APIError.decoding(error.localizedDescription)
+        }
+    }
+
+    // MARK: - Auth & System
+
+    func authStatus(baseURL: String? = nil, token: String? = nil) async throws -> AuthStatusResponse {
+        try await request("/api/auth/status", overrideBaseURL: baseURL, overrideToken: token, timeout: 12)
+    }
+
+    func authVerify(baseURL: String? = nil, token: String) async throws -> AuthVerifyResponse {
+        try await request("/api/auth/verify", method: "POST", body: ["token": token], overrideBaseURL: baseURL, overrideToken: token, timeout: 12)
+    }
+
+    func health(baseURL: String? = nil, token: String? = nil) async throws -> HealthInfo {
+        try await request("/api/health", overrideBaseURL: baseURL, overrideToken: token, timeout: 15)
+    }
+
+    func usage() async throws -> UsageInfo {
+        try await request("/api/usage")
+    }
+
+    func whoami() async throws -> WhoAmIInfo {
+        try await request("/api/whoami")
+    }
+
+    func checkUpdate() async throws -> UpdateCheckResponse {
+        try await request("/api/update/check", method: "POST")
+    }
+
+    func systemLogs(lines: Int = 200, q: String = "") async throws -> SystemLogsResponse {
+        try await request("/api/system/logs", query: [
+            URLQueryItem(name: "lines", value: String(lines)),
+            URLQueryItem(name: "q", value: q)
+        ])
+    }
+
+    // MARK: - Sessions / Devices
+
+    func listSessions() async throws -> [SessionInfo] {
+        let res: SessionsListResponse = try await request("/api/sessions")
+        return res.sessions
+    }
+
+    func createSession(_ payload: CreateSessionRequest) async throws -> Job {
+        let res: JobEnvelope = try await request("/api/sessions", method: "POST", body: payload)
+        return res.job
+    }
+
+    func stopSession(_ name: String) async throws {
+        let seg = Self.encodePathSegment(name)
+        let _: [String: String] = try await request("/api/sessions/\(seg)/stop", method: "POST")
+    }
+
+    func stopIdleSessions() async throws -> (stopped: [String], errors: [String]) {
+        struct Resp: Codable {
+            let stopped: [String]?
+            let errors: [String]?
+        }
+        let res: Resp = try await request("/api/sessions/stop-idle", method: "POST")
+        return (res.stopped ?? [], res.errors ?? [])
+    }
+
+    func restartKernel(_ name: String) async throws {
+        let seg = Self.encodePathSegment(name)
+        let _: [String: String] = try await request("/api/sessions/\(seg)/restart-kernel", method: "POST")
+    }
+
+    func sessionURL(_ name: String) async throws -> String {
+        struct Resp: Codable { let url: String }
+        let seg = Self.encodePathSegment(name)
+        let res: Resp = try await request("/api/sessions/\(seg)/url")
+        return res.url
+    }
+
+    func telemetry(_ name: String, force: Bool = false) async throws -> DeviceTelemetry {
+        let seg = Self.encodePathSegment(name)
+        let q = force ? [URLQueryItem(name: "force", value: "1")] : []
+        return try await request("/api/sessions/\(seg)/telemetry", query: q, timeout: 30)
+    }
+
+    func sshConfig(_ name: String) async throws -> SSHConfigBundle {
+        let seg = Self.encodePathSegment(name)
+        return try await request("/api/sessions/\(seg)/ssh-config")
+    }
+
+    func sshPoolStatus(_ name: String) async throws -> SSHTunnelStatus {
+        let seg = Self.encodePathSegment(name)
+        return try await request("/api/sessions/\(seg)/ssh-pool")
+    }
+
+    func disconnectSSHPool(_ name: String) async throws {
+        struct Resp: Codable { let disconnected: Bool }
+        let seg = Self.encodePathSegment(name)
+        let _: Resp = try await request("/api/sessions/\(seg)/ssh-pool/disconnect", method: "POST")
+    }
+
+    // MARK: - Jobs & Code Execution
+
+    func listJobs() async throws -> [Job] {
+        let res: JobsListResponse = try await request("/api/jobs")
+        return res.jobs
+    }
+
+    func getJob(_ id: String) async throws -> JobDetail {
+        let seg = Self.encodePathSegment(id)
+        return try await request("/api/jobs/\(seg)")
+    }
+
+    func cancelJob(_ id: String) async throws {
+        struct Resp: Codable { let cancelled: String }
+        let seg = Self.encodePathSegment(id)
+        let _: Resp = try await request("/api/jobs/\(seg)/cancel", method: "POST")
+    }
+
+    func retryJobNow(_ id: String) async throws {
+        struct Resp: Codable { let retried: String }
+        let seg = Self.encodePathSegment(id)
+        let _: Resp = try await request("/api/jobs/\(seg)/retry-now", method: "POST")
+    }
+
+    func execCode(session: String, payload: ExecCodeRequest) async throws -> Job {
+        let seg = Self.encodePathSegment(session)
+        let res: JobEnvelope = try await request("/api/sessions/\(seg)/exec", method: "POST", body: payload)
+        return res.job
+    }
+
+    func execCodeFile(
+        session: String,
+        fileURL: URL,
+        timeoutSec: Double,
+        capturePlot: Bool,
+        env: [String: String]
+    ) async throws -> Job {
+        let seg = Self.encodePathSegment(session)
+        var fields: [String: String] = [
+            "timeout_sec": String(timeoutSec),
+            "capture_plot": capturePlot ? "1" : "0"
+        ]
+        if !env.isEmpty, let envData = try? JSONEncoder().encode(env), let envStr = String(data: envData, encoding: .utf8) {
+            fields["env"] = envStr
+        }
+        let res: JobEnvelope = try await uploadMultipart(
+            path: "/api/sessions/\(seg)/exec",
+            fields: fields,
+            fileFieldName: "file",
+            fileURLs: [fileURL]
+        )
+        return res.job
+    }
+
+    func runEphemeral(payload: RunEphemeralRequest) async throws -> Job {
+        let res: JobEnvelope = try await request("/api/jobs/run", method: "POST", body: payload)
+        return res.job
+    }
+
+    func runEphemeralFile(
+        fileURL: URL,
+        session: String?,
+        gpu: String?,
+        tpu: String?,
+        highMem: Bool,
+        keep: Bool,
+        timeoutSec: Double,
+        env: [String: String],
+        scriptArgs: [String]
+    ) async throws -> Job {
+        var fields: [String: String] = [
+            "high_mem": highMem ? "1" : "0",
+            "keep": keep ? "1" : "0",
+            "timeout_sec": String(timeoutSec)
+        ]
+        if let session = session, !session.isEmpty { fields["session"] = session }
+        if let gpu = gpu, !gpu.isEmpty { fields["gpu"] = gpu }
+        if let tpu = tpu, !tpu.isEmpty { fields["tpu"] = tpu }
+        if !env.isEmpty, let d = try? JSONEncoder().encode(env), let s = String(data: d, encoding: .utf8) {
+            fields["env"] = s
+        }
+        if !scriptArgs.isEmpty, let d = try? JSONEncoder().encode(scriptArgs), let s = String(data: d, encoding: .utf8) {
+            fields["script_args"] = s
+        }
+        let res: JobEnvelope = try await uploadMultipart(
+            path: "/api/jobs/run",
+            fields: fields,
+            fileFieldName: "file",
+            fileURLs: [fileURL]
+        )
+        return res.job
+    }
+
+    func jobStreamRequest(jobId: String, after: Int = 0) throws -> URLRequest {
+        let seg = Self.encodePathSegment(jobId)
+        var query: [URLQueryItem] = []
+        if after > 0 {
+            query.append(URLQueryItem(name: "after", value: String(after)))
+        }
+        var req = try buildRequest(path: "/api/jobs/\(seg)/stream", query: query, timeout: 3600)
+        req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        return req
+    }
+
+    func artifactRequest(artifactPath: String, download: Bool = false) throws -> URLRequest {
+        let query = download ? [URLQueryItem(name: "download", value: "1")] : []
+        return try buildRequest(path: artifactPath, query: query, timeout: 120)
+    }
+
+    // MARK: - Files
+
+    func listFiles(session: String, path: String, detail: Bool = true) async throws -> FileListResponse {
+        let seg = Self.encodePathSegment(session)
+        return try await request("/api/sessions/\(seg)/files", query: [
+            URLQueryItem(name: "path", value: path),
+            URLQueryItem(name: "detail", value: detail ? "1" : "0")
+        ], timeout: 60)
+    }
+
+    func readFile(session: String, path: String) async throws -> FileContentResponse {
+        let seg = Self.encodePathSegment(session)
+        return try await request("/api/sessions/\(seg)/files/content", query: [
+            URLQueryItem(name: "path", value: path)
+        ])
+    }
+
+    func writeFile(session: String, path: String, content: String) async throws {
+        struct Resp: Codable { let saved: String }
+        let seg = Self.encodePathSegment(session)
+        let _: Resp = try await request("/api/sessions/\(seg)/files/content", method: "PUT", body: [
+            "path": path,
+            "content": content
+        ])
+    }
+
+    func makeDir(session: String, path: String) async throws {
+        struct Resp: Codable { let created: String }
+        let seg = Self.encodePathSegment(session)
+        let _: Resp = try await request("/api/sessions/\(seg)/files/mkdir", method: "POST", body: ["path": path])
+    }
+
+    func deleteFile(session: String, path: String) async throws {
+        struct Resp: Codable { let deleted: String }
+        let seg = Self.encodePathSegment(session)
+        let _: Resp = try await request("/api/sessions/\(seg)/files", method: "DELETE", query: [
+            URLQueryItem(name: "path", value: path)
+        ])
+    }
+
+    func moveFiles(session: String, sources: [String], destDir: String? = nil, newName: String? = nil, overwrite: Bool = false) async throws {
+        struct Body: Encodable {
+            let sources: [String]
+            let destDir: String?
+            let newName: String?
+            let overwrite: Bool
+            enum CodingKeys: String, CodingKey {
+                case sources
+                case destDir = "dest_dir"
+                case newName = "new_name"
+                case overwrite
+            }
+        }
+        struct Resp: Codable { let paths: [String]? }
+        let seg = Self.encodePathSegment(session)
+        let _: Resp = try await request("/api/sessions/\(seg)/files/move", method: "POST", body: Body(sources: sources, destDir: destDir, newName: newName, overwrite: overwrite))
+    }
+
+    func copyFiles(session: String, sources: [String], destDir: String, overwrite: Bool = false) async throws {
+        struct Body: Encodable {
+            let sources: [String]
+            let destDir: String
+            let overwrite: Bool
+            enum CodingKeys: String, CodingKey {
+                case sources
+                case destDir = "dest_dir"
+                case overwrite
+            }
+        }
+        struct Resp: Codable { let paths: [String]? }
+        let seg = Self.encodePathSegment(session)
+        let _: Resp = try await request("/api/sessions/\(seg)/files/copy", method: "POST", body: Body(sources: sources, destDir: destDir, overwrite: overwrite))
+    }
+
+    func batchDeleteFiles(session: String, paths: [String]) async throws {
+        struct Body: Encodable { let paths: [String] }
+        struct Resp: Codable { let deleted: [String]? }
+        let seg = Self.encodePathSegment(session)
+        let _: Resp = try await request("/api/sessions/\(seg)/files/delete", method: "POST", body: Body(paths: paths))
+    }
+
+    func extractArchive(session: String, path: String, destDir: String? = nil) async throws -> String {
+        struct Body: Encodable {
+            let path: String
+            let destDir: String?
+            enum CodingKeys: String, CodingKey {
+                case path
+                case destDir = "dest_dir"
+            }
+        }
+        struct Resp: Codable {
+            let destDir: String
+            enum CodingKeys: String, CodingKey { case destDir = "dest_dir" }
+        }
+        let seg = Self.encodePathSegment(session)
+        let res: Resp = try await request("/api/sessions/\(seg)/files/extract", method: "POST", body: Body(path: path, destDir: destDir), timeout: 180)
+        return res.destDir
+    }
+
+    func compressFiles(session: String, paths: [String], outputPath: String) async throws -> String {
+        struct Body: Encodable {
+            let paths: [String]
+            let outputPath: String
+            enum CodingKeys: String, CodingKey {
+                case paths
+                case outputPath = "output_path"
+            }
+        }
+        struct Resp: Codable {
+            let outputPath: String
+            enum CodingKeys: String, CodingKey { case outputPath = "output_path" }
+        }
+        let seg = Self.encodePathSegment(session)
+        let res: Resp = try await request("/api/sessions/\(seg)/files/compress", method: "POST", body: Body(paths: paths, outputPath: outputPath), timeout: 180)
+        return res.outputPath
+    }
+
+    func chmodFile(session: String, path: String, mode: String) async throws {
+        struct Resp: Codable { let ok: Bool }
+        let seg = Self.encodePathSegment(session)
+        let _: Resp = try await request("/api/sessions/\(seg)/files/chmod", method: "POST", body: ["path": path, "mode": mode])
+    }
+
+    func statFile(session: String, path: String) async throws -> FileStat {
+        let seg = Self.encodePathSegment(session)
+        return try await request("/api/sessions/\(seg)/files/stat", query: [URLQueryItem(name: "path", value: path)])
+    }
+
+    func uploadFiles(
+        session: String,
+        dir: String,
+        fileURLs: [URL],
+        onProgress: ((Double, Int64, Int64) -> Void)? = nil
+    ) async throws -> [String] {
+        struct Resp: Codable { let uploaded: [String]? }
+        let seg = Self.encodePathSegment(session)
+        let res: Resp = try await uploadMultipart(
+            path: "/api/sessions/\(seg)/files/upload",
+            fields: ["dir": dir],
+            fileFieldName: "files",
+            fileURLs: fileURLs,
+            onProgress: onProgress
+        )
+        return res.uploaded ?? []
+    }
+
+    func downloadRemoteFile(session: String, remotePath: String, filename: String) async throws -> URL {
+        let seg = Self.encodePathSegment(session)
+        let req = try buildRequest(
+            path: "/api/sessions/\(seg)/files/download",
+            query: [URLQueryItem(name: "path", value: remotePath)],
+            timeout: 600
+        )
+        return try await downloadToTemp(request: req, suggestedFilename: filename)
+    }
+
+    func downloadArtifact(artifact: Artifact) async throws -> URL {
+        let req = try artifactRequest(artifactPath: artifact.url, download: true)
+        return try await downloadToTemp(request: req, suggestedFilename: artifact.name)
+    }
+
+    func downloadExportedHistory(session: String, format: String, eventType: String? = nil) async throws -> URL {
+        let seg = Self.encodePathSegment(session)
+        var q = [URLQueryItem(name: "format", value: format)]
+        if let eventType = eventType, !eventType.isEmpty {
+            q.append(URLQueryItem(name: "type", value: eventType))
+        }
+        let req = try buildRequest(path: "/api/history/\(seg)/export", query: q, timeout: 120)
+        return try await downloadToTemp(request: req, suggestedFilename: "\(session).\(format)")
+    }
+
+    private func downloadToTemp(request: URLRequest, suggestedFilename: String) async throws -> URL {
+        let (tempLocation, response): (URL, URLResponse)
+        do {
+            (tempLocation, response) = try await session.download(for: request)
+        } catch {
+            throw APIError.network(error.localizedDescription)
+        }
+        guard let http = response as? HTTPURLResponse else {
+            throw APIError.network("无效的下载响应")
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            let errData = (try? Data(contentsOf: tempLocation)) ?? Data()
+            throw Self.parseServerError(status: http.statusCode, data: errData)
+        }
+        let cleanName = suggestedFilename.replacingOccurrences(of: "/", with: "_")
+        let destDir = FileManager.default.temporaryDirectory.appendingPathComponent("colab_downloads_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: destDir, withIntermediateDirectories: true)
+        let destURL = destDir.appendingPathComponent(cleanName.isEmpty ? "download.bin" : cleanName)
+        if FileManager.default.fileExists(atPath: destURL.path) {
+            try? FileManager.default.removeItem(at: destURL)
+        }
+        try FileManager.default.moveItem(at: tempLocation, to: destURL)
+        return destURL
+    }
+
+    private func uploadMultipart<T: Decodable>(
+        path: String,
+        fields: [String: String],
+        fileFieldName: String,
+        fileURLs: [URL],
+        onProgress: ((Double, Int64, Int64) -> Void)? = nil
+    ) async throws -> T {
+        let boundary = "Boundary-\(UUID().uuidString)"
+        let tempMultipartURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("colab_upload_\(UUID().uuidString).multipart")
+
+        try buildMultipartBodyFile(
+            to: tempMultipartURL,
+            boundary: boundary,
+            fields: fields,
+            fileFieldName: fileFieldName,
+            fileURLs: fileURLs
+        )
+        defer { try? FileManager.default.removeItem(at: tempMultipartURL) }
+
+        let req = try buildRequest(
+            path: path,
+            method: "POST",
+            contentType: "multipart/form-data; boundary=\(boundary)",
+            timeout: 1800
+        )
+
+        let delegate = onProgress.map { UploadProgressDelegate(onProgress: $0) }
+        let uploadSession = delegate != nil
+            ? URLSession(configuration: .default, delegate: delegate, delegateQueue: nil)
+            : session
+        defer {
+            if delegate != nil {
+                uploadSession.finishTasksAndInvalidate()
+            }
+        }
+
+        let respData: Data
+        let response: URLResponse
+        do {
+            (respData, response) = try await uploadSession.upload(for: req, fromFile: tempMultipartURL)
+        } catch {
+            throw APIError.network(error.localizedDescription)
+        }
+        guard let http = response as? HTTPURLResponse else {
+            throw APIError.network("无效的上传响应")
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            throw Self.parseServerError(status: http.statusCode, data: respData)
+        }
+        do {
+            return try decoder.decode(T.self, from: respData)
+        } catch {
+            throw APIError.decoding(error.localizedDescription)
+        }
+    }
+
+    private func buildMultipartBodyFile(
+        to destURL: URL,
+        boundary: String,
+        fields: [String: String],
+        fileFieldName: String,
+        fileURLs: [URL]
+    ) throws {
+        FileManager.default.createFile(atPath: destURL.path, contents: nil)
+        let outHandle = try FileHandle(forWritingTo: destURL)
+        defer { try? outHandle.close() }
+
+        func writeString(_ str: String) throws {
+            if let d = str.data(using: .utf8) {
+                try outHandle.write(contentsOf: d)
+            }
+        }
+
+        for (key, value) in fields {
+            try writeString("--\(boundary)\r\n")
+            try writeString("Content-Disposition: form-data; name=\"\(key)\"\r\n\r\n")
+            try writeString("\(value)\r\n")
+        }
+
+        for fileURL in fileURLs {
+            let scoped = fileURL.startAccessingSecurityScopedResource()
+            defer {
+                if scoped { fileURL.stopAccessingSecurityScopedResource() }
+            }
+            let filename = fileURL.lastPathComponent.replacingOccurrences(of: "\"", with: "_")
+            try writeString("--\(boundary)\r\n")
+            try writeString("Content-Disposition: form-data; name=\"\(fileFieldName)\"; filename=\"\(filename)\"\r\n")
+            try writeString("Content-Type: application/octet-stream\r\n\r\n")
+
+            let inHandle = try FileHandle(forReadingFrom: fileURL)
+            defer { try? inHandle.close() }
+            while true {
+                let chunk = try inHandle.read(upToCount: 256 * 1024) ?? Data()
+                if chunk.isEmpty { break }
+                try outHandle.write(contentsOf: chunk)
+            }
+            try writeString("\r\n")
+        }
+
+        try writeString("--\(boundary)--\r\n")
+    }
+
+    // MARK: - Packages & Drive
+
+    func listPackages(session: String) async throws -> [PackageInfo] {
+        let seg = Self.encodePathSegment(session)
+        let res: PackageListResponse = try await request("/api/sessions/\(seg)/packages", timeout: 60)
+        return res.packages
+    }
+
+    func installPackages(session: String, packages: [String]? = nil, requirementsTxt: String? = nil) async throws -> Job {
+        struct Body: Encodable {
+            let packages: [String]?
+            let requirementsTxt: String?
+            enum CodingKeys: String, CodingKey {
+                case packages
+                case requirementsTxt = "requirements_txt"
+            }
+        }
+        let seg = Self.encodePathSegment(session)
+        let res: JobEnvelope = try await request("/api/sessions/\(seg)/packages/install", method: "POST", body: Body(packages: packages, requirementsTxt: requirementsTxt))
+        return res.job
+    }
+
+    func driveGuide(session: String, mountPath: String = "/content/drive") async throws -> DriveGuide {
+        let seg = Self.encodePathSegment(session)
+        return try await request("/api/sessions/\(seg)/drivemount-guide", method: "POST", body: ["mount_path": mountPath])
+    }
+
+    // MARK: - History
+
+    func listHistory() async throws -> [HistorySessionSummary] {
+        struct Resp: Codable {
+            let sessions: [HistorySessionSummary]?
+        }
+        let res: Resp = try await request("/api/history")
+        return res.sessions ?? []
+    }
+
+    func getHistory(session: String, type: String = "", q: String = "", limit: Int = 200) async throws -> [HistoryEvent] {
+        struct Resp: Codable {
+            let session: String
+            let events: [HistoryEvent]?
+        }
+        let seg = Self.encodePathSegment(session)
+        var query: [URLQueryItem] = []
+        if !type.isEmpty { query.append(URLQueryItem(name: "type", value: type)) }
+        if !q.isEmpty { query.append(URLQueryItem(name: "q", value: q)) }
+        if limit > 0 { query.append(URLQueryItem(name: "limit", value: String(limit))) }
+        let res: Resp = try await request("/api/history/\(seg)", query: query)
+        return res.events ?? []
+    }
+
+    // MARK: - Settings & SSH Keys
+
+    func getSettings() async throws -> SettingsResponse {
+        try await request("/api/settings")
+    }
+
+    func updateSettings(_ config: AppConfig, clearTelegramToken: Bool = false) async throws -> SettingsResponse {
+        try await request("/api/settings", method: "PUT", body: AppConfigUpdateBody(config: config, clearTelegramToken: clearTelegramToken))
+    }
+
+    func listSSHKeys() async throws -> SSHKeyStatus {
+        try await request("/api/settings/ssh-keys")
+    }
+
+    func generateSSHKey(overwrite: Bool = false) async throws -> SSHKeyStatus {
+        struct Resp: Codable { let status: SSHKeyStatus }
+        let res: Resp = try await request("/api/settings/ssh-keys/generate", method: "POST", body: ["overwrite": overwrite])
+        return res.status
+    }
+
+    func testProxy() async throws -> ProxyTestResponse {
+        try await request("/api/settings/test-proxy", method: "POST", timeout: 15)
+    }
+
+    func testTelegram(_ config: TelegramConfig? = nil) async throws -> GenericOKResponse {
+        try await request("/api/settings/telegram/test", method: "POST", body: config, timeout: 20)
+    }
+
+    func detectTelegramChats(_ config: TelegramConfig? = nil) async throws -> [DetectedChat] {
+        struct Resp: Codable { let chats: [DetectedChat]? }
+        let res: Resp = try await request("/api/settings/telegram/detect-chats", method: "POST", body: config, timeout: 20)
+        return res.chats ?? []
+    }
+
+    func telegramRecords() async throws -> [NotificationRecord] {
+        struct Resp: Codable { let records: [NotificationRecord]? }
+        let res: Resp = try await request("/api/settings/telegram/records")
+        return res.records ?? []
+    }
+
+    // MARK: - Jasna LTX
+
+    func getJasnaConfig() async throws -> JasnaConfigResponse {
+        try await request("/api/jasna/config")
+    }
+
+    func updateJasnaConfig(_ config: JasnaConfig, clearLicenseCode: Bool = false, clearRcloneConfig: Bool = false) async throws -> JasnaConfigResponse {
+        try await request(
+            "/api/jasna/config",
+            method: "PUT",
+            body: JasnaConfigUpdateBody(config: config, clearLicenseCode: clearLicenseCode, clearRcloneConfig: clearRcloneConfig)
+        )
+    }
+
+    func jasnaOverview(session: String) async throws -> JasnaOverview {
+        let seg = Self.encodePathSegment(session)
+        return try await request("/api/sessions/\(seg)/jasna/overview", timeout: 30)
+    }
+
+    func jasnaDeploy(session: String, version: String? = nil, update: Bool = false) async throws -> JasnaDeployStatus {
+        struct Body: Encodable {
+            let version: String?
+            let update: Bool
+        }
+        struct Resp: Codable { let deploy: JasnaDeployStatus }
+        let seg = Self.encodePathSegment(session)
+        let res: Resp = try await request("/api/sessions/\(seg)/jasna/deploy", method: "POST", body: Body(version: version, update: update), timeout: 60)
+        return res.deploy
+    }
+
+    func jasnaActivate(session: String, licenseCode: String) async throws -> (ok: Bool, output: String) {
+        struct Resp: Codable {
+            let ok: Bool
+            let output: String
+        }
+        let seg = Self.encodePathSegment(session)
+        let res: Resp = try await request("/api/sessions/\(seg)/jasna/activate", method: "POST", body: ["license_code": licenseCode], timeout: 60)
+        return (res.ok, res.output)
+    }
+
+    func jasnaTestUpload(session: String) async throws -> (ok: Bool, message: String) {
+        struct Resp: Codable {
+            let ok: Bool
+            let message: String
+        }
+        let seg = Self.encodePathSegment(session)
+        let res: Resp = try await request("/api/sessions/\(seg)/jasna/test-upload", method: "POST", timeout: 45)
+        return (res.ok, res.message)
+    }
+
+    func jasnaSubmitTask(session: String, payload: JasnaSubmitTaskRequest) async throws -> JasnaTaskStatus {
+        struct Resp: Codable { let task: JasnaTaskStatus }
+        let seg = Self.encodePathSegment(session)
+        let res: Resp = try await request("/api/sessions/\(seg)/jasna/tasks", method: "POST", body: payload, timeout: 60)
+        return res.task
+    }
+
+    func jasnaTaskLogs(session: String, taskId: String, tail: Int = 300) async throws -> JasnaTaskLogs {
+        let sSeg = Self.encodePathSegment(session)
+        let tSeg = Self.encodePathSegment(taskId)
+        return try await request("/api/sessions/\(sSeg)/jasna/tasks/\(tSeg)/logs", query: [
+            URLQueryItem(name: "tail", value: String(tail))
+        ])
+    }
+
+    func jasnaConfirmTask(session: String, taskId: String, answer: String = "y") async throws {
+        let sSeg = Self.encodePathSegment(session)
+        let tSeg = Self.encodePathSegment(taskId)
+        let _: GenericOKResponse = try await request("/api/sessions/\(sSeg)/jasna/tasks/\(tSeg)/confirm", method: "POST", body: ["answer": answer])
+    }
+
+    func jasnaCancelTask(session: String, taskId: String) async throws {
+        struct Resp: Codable { let cancelled: String }
+        let sSeg = Self.encodePathSegment(session)
+        let tSeg = Self.encodePathSegment(taskId)
+        let _: Resp = try await request("/api/sessions/\(sSeg)/jasna/tasks/\(tSeg)/cancel", method: "POST")
+    }
+
+    func jasnaRetryUpload(session: String, taskId: String) async throws {
+        struct Resp: Codable { let retrying: String }
+        let sSeg = Self.encodePathSegment(session)
+        let tSeg = Self.encodePathSegment(taskId)
+        let _: Resp = try await request("/api/sessions/\(sSeg)/jasna/tasks/\(tSeg)/retry-upload", method: "POST")
+    }
+
+    // MARK: - WebSocket Terminal URL
+
+    func terminalWebSocketURL(session: String, cols: Int, rows: Int, autoKey: Bool = true, tabId: String = "main") throws -> URL {
+        let base = ServerProfile.normalizeBaseURL(currentBaseURL)
+        guard !base.isEmpty, var comps = URLComponents(string: base) else {
+            throw APIError.invalidURL
+        }
+        comps.scheme = (comps.scheme?.lowercased() == "https") ? "wss" : "ws"
+        let seg = Self.encodePathSegment(session)
+        let basePath = comps.percentEncodedPath == "/" ? "" : comps.percentEncodedPath
+        comps.percentEncodedPath = "\(basePath)/ws/terminal/\(seg)"
+
+        var items: [URLQueryItem] = [
+            URLQueryItem(name: "cols", value: String(max(20, cols))),
+            URLQueryItem(name: "rows", value: String(max(10, rows))),
+            URLQueryItem(name: "autoKey", value: autoKey ? "1" : "0"),
+            URLQueryItem(name: "tab", value: tabId.isEmpty ? "main" : tabId)
+        ]
+        if !currentToken.isEmpty {
+            items.append(URLQueryItem(name: "token", value: currentToken))
+        }
+        comps.queryItems = items
+        guard let url = comps.url else {
+            throw APIError.invalidURL
+        }
+        return url
+    }
+}
+
+private struct AnyEncodable: Encodable {
+    private let encodeImpl: (Encoder) throws -> Void
+
+    init(_ wrapped: Encodable) {
+        self.encodeImpl = { encoder in
+            try wrapped.encode(to: encoder)
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        try encodeImpl(encoder)
+    }
+}

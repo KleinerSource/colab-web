@@ -1,0 +1,202 @@
+package colab
+
+import (
+	"bufio"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+)
+
+// ListHistorySessions scans ~/.config/colab-cli/history/*.jsonl and returns summaries sorted by last activity.
+func ListHistorySessions(colabConfigDir string) ([]HistorySessionSummary, error) {
+	histDir := filepath.Join(colabConfigDir, "history")
+	entries, err := os.ReadDir(histDir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return []HistorySessionSummary{}, nil
+		}
+		return nil, err
+	}
+
+	summaries := make([]HistorySessionSummary, 0, len(entries))
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".jsonl") {
+			continue
+		}
+		sessionName := strings.TrimSuffix(entry.Name(), ".jsonl")
+		fullPath := filepath.Join(histDir, entry.Name())
+		info, _ := entry.Info()
+		events, err := readHistoryFile(fullPath)
+		if err != nil {
+			continue
+		}
+
+		sum := HistorySessionSummary{
+			Session:    sessionName,
+			EventCount: len(events),
+		}
+		if info != nil {
+			sum.FileSizeBytes = info.Size()
+		}
+		for i, ev := range events {
+			if ts, ok := parseEventTime(ev.Timestamp); ok {
+				if i == 0 || sum.FirstEventAt == nil || ts.Before(*sum.FirstEventAt) {
+					tCopy := ts
+					sum.FirstEventAt = &tCopy
+				}
+				if sum.LastEventAt == nil || ts.After(*sum.LastEventAt) {
+					tCopy := ts
+					sum.LastEventAt = &tCopy
+				}
+			}
+			if ev.EventType == "session_created" {
+				if acc, ok := ev.Raw["accelerator"].(string); ok {
+					sum.Hardware = hardwareLabel(acc)
+				}
+				if v, ok := ev.Raw["variant"].(string); ok {
+					sum.Variant = v
+				}
+				if ms, ok := ev.Raw["machine_shape"].(string); ok {
+					sum.MachineShape = shapeDisplayLabel(ms)
+				}
+			}
+			if ev.EventType == "session_terminated" {
+				sum.Terminated = true
+			}
+		}
+		summaries = append(summaries, sum)
+	}
+
+	sort.Slice(summaries, func(i, j int) bool {
+		ti, tj := summaries[i].LastEventAt, summaries[j].LastEventAt
+		if ti != nil && tj != nil && !ti.Equal(*tj) {
+			return ti.After(*tj)
+		}
+		if ti != nil && tj == nil {
+			return true
+		}
+		if ti == nil && tj != nil {
+			return false
+		}
+		return summaries[i].Session < summaries[j].Session
+	})
+
+	return summaries, nil
+}
+
+// GetSessionHistory loads and optionally filters events for a given session name.
+func GetSessionHistory(colabConfigDir, session, eventType, search string, limit int) ([]HistoryEvent, error) {
+	if !IsValidSessionName(session) {
+		return nil, errors.New("非法的会话名称")
+	}
+	fullPath := filepath.Join(colabConfigDir, "history", session+".jsonl")
+	events, err := readHistoryFile(fullPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return []HistoryEvent{}, nil
+		}
+		return nil, err
+	}
+
+	filtered := make([]HistoryEvent, 0, len(events))
+	q := strings.ToLower(strings.TrimSpace(search))
+	et := strings.TrimSpace(eventType)
+
+	for _, ev := range events {
+		if et != "" && ev.EventType != et {
+			continue
+		}
+		if q != "" {
+			rawBytes, _ := json.Marshal(ev.Raw)
+			if !strings.Contains(strings.ToLower(string(rawBytes)), q) {
+				continue
+			}
+		}
+		filtered = append(filtered, ev)
+	}
+
+	if limit > 0 && len(filtered) > limit {
+		filtered = filtered[len(filtered)-limit:]
+	}
+	return filtered, nil
+}
+
+func readHistoryFile(path string) ([]HistoryEvent, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	events := make([]HistoryEvent, 0)
+	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		var raw map[string]any
+		if err := json.Unmarshal([]byte(line), &raw); err != nil {
+			continue
+		}
+		ts, _ := raw["timestamp"].(string)
+		et, _ := raw["event_type"].(string)
+		events = append(events, HistoryEvent{
+			Timestamp: ts,
+			EventType: et,
+			Raw:       raw,
+		})
+	}
+	return events, scanner.Err()
+}
+
+func parseEventTime(ts string) (time.Time, bool) {
+	if ts == "" {
+		return time.Time{}, false
+	}
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339} {
+		if t, err := time.Parse(layout, ts); err == nil {
+			return t, true
+		}
+	}
+	return time.Time{}, false
+}
+
+// ReadColabLog returns the tail lines of ~/.config/colab-cli/colab.log.
+func ReadColabLog(colabConfigDir string, maxLines int, search string) ([]string, error) {
+	if maxLines <= 0 {
+		maxLines = 200
+	}
+	logPath := filepath.Join(colabConfigDir, "colab.log")
+	f, err := os.Open(logPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return []string{}, nil
+		}
+		return nil, err
+	}
+	defer f.Close()
+
+	q := strings.ToLower(strings.TrimSpace(search))
+	ring := make([]string, 0, maxLines)
+	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	for scanner.Scan() {
+		line := scanner.Text()
+		if q != "" && !strings.Contains(strings.ToLower(line), q) {
+			continue
+		}
+		if len(ring) < maxLines {
+			ring = append(ring, line)
+		} else {
+			copy(ring, ring[1:])
+			ring[len(ring)-1] = line
+		}
+	}
+	return ring, scanner.Err()
+}

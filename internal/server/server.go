@@ -1,0 +1,211 @@
+package server
+
+import (
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+
+	"colab-web/internal/colab"
+	"colab-web/internal/config"
+	"colab-web/internal/jasna"
+	"colab-web/internal/jobs"
+	"colab-web/internal/notify"
+	"colab-web/internal/sshpool"
+	"colab-web/internal/telemetry"
+	"colab-web/internal/terminal"
+	"colab-web/internal/webui"
+)
+
+// Server wires all HTTP, SSE, WebSocket, and embedded SPA endpoints.
+type Server struct {
+	logger    *slog.Logger
+	store     *config.Store
+	colabSvc  *colab.Service
+	jobs      *jobs.Manager
+	telemetry *telemetry.Collector
+	terminal  *terminal.Bridge
+	notifier  *notify.TelegramNotifier
+	jasna     *jasna.Manager
+	sshPool   *sshpool.Pool
+	authToken string
+	mux       *http.ServeMux
+}
+
+// Options configures a Server instance.
+type Options struct {
+	Logger    *slog.Logger
+	Store     *config.Store
+	ColabSvc  *colab.Service
+	Jobs      *jobs.Manager
+	Telemetry *telemetry.Collector
+	Terminal  *terminal.Bridge
+	Notifier  *notify.TelegramNotifier
+	Jasna     *jasna.Manager
+	SSHPool   *sshpool.Pool
+	AuthToken string
+	UIHandler http.Handler
+}
+
+// New constructs the HTTP Server and registers all routes on Go 1.27 ServeMux.
+func New(opts Options) *Server {
+	logger := opts.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	ui := opts.UIHandler
+	if ui == nil {
+		ui = webui.Handler()
+	}
+
+	s := &Server{
+		logger:    logger,
+		store:     opts.Store,
+		colabSvc:  opts.ColabSvc,
+		jobs:      opts.Jobs,
+		telemetry: opts.Telemetry,
+		terminal:  opts.Terminal,
+		notifier:  opts.Notifier,
+		jasna:     opts.Jasna,
+		sshPool:   opts.SSHPool,
+		authToken: opts.AuthToken,
+		mux:       http.NewServeMux(),
+	}
+	s.registerRoutes(ui)
+	return s
+}
+
+// Handler returns the full middleware-wrapped HTTP handler.
+func (s *Server) Handler() http.Handler {
+	h := authMiddleware(s.authToken, s.mux)
+	h = loggingMiddleware(s.logger, h)
+	h = recoveryMiddleware(s.logger, h)
+	return h
+}
+
+func (s *Server) registerRoutes(ui http.Handler) {
+	// Auth
+	s.mux.HandleFunc("GET /api/auth/status", s.handleAuthStatus)
+	s.mux.HandleFunc("POST /api/auth/verify", s.handleAuthVerify)
+
+	// System & diagnostics
+	s.mux.HandleFunc("GET /api/health", s.handleHealth)
+	s.mux.HandleFunc("GET /api/usage", s.handleUsage)
+	s.mux.HandleFunc("GET /api/whoami", s.handleWhoAmI)
+	s.mux.HandleFunc("POST /api/update/check", s.handleCheckUpdate)
+	s.mux.HandleFunc("GET /api/system/logs", s.handleSystemLogs)
+
+	// Sessions / Devices
+	s.mux.HandleFunc("GET /api/sessions", s.handleListSessions)
+	s.mux.HandleFunc("POST /api/sessions", s.handleCreateSession)
+	s.mux.HandleFunc("POST /api/sessions/stop-idle", s.handleStopIdleSessions)
+	s.mux.HandleFunc("GET /api/sessions/{name}/status", s.handleSessionStatus)
+	s.mux.HandleFunc("POST /api/sessions/{name}/stop", s.handleStopSession)
+	s.mux.HandleFunc("POST /api/sessions/{name}/restart-kernel", s.handleRestartKernel)
+	s.mux.HandleFunc("GET /api/sessions/{name}/url", s.handleSessionURL)
+	s.mux.HandleFunc("GET /api/sessions/{name}/telemetry", s.handleSessionTelemetry)
+	s.mux.HandleFunc("GET /api/sessions/{name}/ssh-config", s.handleSessionSSHConfig)
+	s.mux.HandleFunc("GET /api/sessions/{name}/ssh-pool", s.handleSSHPoolStatus)
+	s.mux.HandleFunc("POST /api/sessions/{name}/ssh-pool/disconnect", s.handleSSHPoolDisconnect)
+	s.mux.HandleFunc("GET /api/sessions/{name}/packages", s.handleListPackages)
+	s.mux.HandleFunc("POST /api/sessions/{name}/packages/install", s.handleInstallPackages)
+	s.mux.HandleFunc("POST /api/sessions/{name}/drivemount-guide", s.handleDriveMountGuide)
+
+	// Code execution & ephemeral jobs
+	s.mux.HandleFunc("POST /api/sessions/{name}/exec", s.handleExecJob)
+	s.mux.HandleFunc("POST /api/jobs/run", s.handleRunJob)
+	s.mux.HandleFunc("GET /api/jobs", s.handleListJobs)
+	s.mux.HandleFunc("GET /api/jobs/{id}", s.handleGetJob)
+	s.mux.HandleFunc("GET /api/jobs/{id}/stream", s.handleStreamJob)
+	s.mux.HandleFunc("POST /api/jobs/{id}/retry-now", s.handleRetryNowJob)
+	s.mux.HandleFunc("POST /api/jobs/{id}/cancel", s.handleCancelJob)
+	s.mux.HandleFunc("GET /api/jobs/{id}/artifacts/{file}", s.handleJobArtifact)
+
+	// Remote files & online editor
+	s.mux.HandleFunc("GET /api/sessions/{name}/files", s.handleListFiles)
+	s.mux.HandleFunc("GET /api/sessions/{name}/files/content", s.handleReadFileContent)
+	s.mux.HandleFunc("PUT /api/sessions/{name}/files/content", s.handleWriteFileContent)
+	s.mux.HandleFunc("POST /api/sessions/{name}/files/upload", s.handleUploadFiles)
+	s.mux.HandleFunc("GET /api/sessions/{name}/files/stat", s.handleStatFile)
+	s.mux.HandleFunc("GET /api/sessions/{name}/files/download", s.handleDownloadFile)
+	s.mux.HandleFunc("POST /api/sessions/{name}/files/mkdir", s.handleMakeDir)
+	s.mux.HandleFunc("POST /api/sessions/{name}/files/move", s.handleMoveFiles)
+	s.mux.HandleFunc("POST /api/sessions/{name}/files/copy", s.handleCopyFiles)
+	s.mux.HandleFunc("POST /api/sessions/{name}/files/delete", s.handleBatchDeleteFiles)
+	s.mux.HandleFunc("POST /api/sessions/{name}/files/extract", s.handleExtractArchive)
+	s.mux.HandleFunc("POST /api/sessions/{name}/files/compress", s.handleCompressFiles)
+	s.mux.HandleFunc("POST /api/sessions/{name}/files/chmod", s.handleChmodFile)
+
+	// Jasna LTX deployment, task orchestration, and telemetry
+	s.mux.HandleFunc("GET /api/jasna/config", s.handleGetJasnaConfig)
+	s.mux.HandleFunc("PUT /api/jasna/config", s.handleUpdateJasnaConfig)
+	s.mux.HandleFunc("GET /api/sessions/{name}/jasna/overview", s.handleJasnaOverview)
+	s.mux.HandleFunc("POST /api/sessions/{name}/jasna/deploy", s.handleJasnaDeploy)
+	s.mux.HandleFunc("POST /api/sessions/{name}/jasna/activate", s.handleJasnaActivate)
+	s.mux.HandleFunc("POST /api/sessions/{name}/jasna/test-upload", s.handleJasnaTestUpload)
+	s.mux.HandleFunc("POST /api/sessions/{name}/jasna/tasks", s.handleJasnaSubmitTask)
+	s.mux.HandleFunc("GET /api/sessions/{name}/jasna/tasks/{taskId}/logs", s.handleJasnaTaskLogs)
+	s.mux.HandleFunc("POST /api/sessions/{name}/jasna/tasks/{taskId}/confirm", s.handleJasnaConfirmTask)
+	s.mux.HandleFunc("POST /api/sessions/{name}/jasna/tasks/{taskId}/cancel", s.handleJasnaCancelTask)
+	s.mux.HandleFunc("POST /api/sessions/{name}/jasna/tasks/{taskId}/retry-upload", s.handleJasnaRetryUpload)
+	s.mux.HandleFunc("DELETE /api/sessions/{name}/files", s.handleDeleteFile)
+
+	// History & export
+	s.mux.HandleFunc("GET /api/history", s.handleListHistory)
+	s.mux.HandleFunc("GET /api/history/{name}", s.handleGetHistory)
+	s.mux.HandleFunc("GET /api/history/{name}/export", s.handleExportHistory)
+
+	// Settings & SSH keys
+	s.mux.HandleFunc("GET /api/settings", s.handleGetSettings)
+	s.mux.HandleFunc("PUT /api/settings", s.handleUpdateSettings)
+	s.mux.HandleFunc("GET /api/settings/ssh-keys", s.handleListSSHKeys)
+	s.mux.HandleFunc("POST /api/settings/ssh-keys/generate", s.handleGenerateSSHKey)
+	s.mux.HandleFunc("POST /api/settings/test-proxy", s.handleTestProxy)
+	s.mux.HandleFunc("POST /api/settings/telegram/test", s.handleTestTelegram)
+	s.mux.HandleFunc("POST /api/settings/telegram/detect-chats", s.handleDetectTelegramChats)
+	s.mux.HandleFunc("GET /api/settings/telegram/records", s.handleTelegramRecords)
+
+	// WebSocket interactive SSH terminal
+	s.mux.HandleFunc("GET /ws/terminal/{name}", s.handleTerminalWS)
+
+	// Embedded SPA frontend
+	s.mux.Handle("/", ui)
+}
+
+func writeJSON(w http.ResponseWriter, status int, data any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(data)
+}
+
+func writeError(w http.ResponseWriter, status int, msg, hint string) {
+	payload := map[string]string{
+		"error": msg,
+	}
+	if hint != "" {
+		payload["hint"] = hint
+	}
+	writeJSON(w, status, payload)
+}
+
+func writeCLIError(w http.ResponseWriter, status int, err error) {
+	var cliErr *colab.CLIError
+	if errors.As(err, &cliErr) {
+		msg := cliErr.Stderr
+		if msg == "" {
+			msg = cliErr.Stdout
+		}
+		if msg == "" {
+			msg = cliErr.Error()
+		}
+		writeError(w, status, msg, cliErr.Hint)
+		return
+	}
+	writeError(w, status, err.Error(), "")
+}
+
+func decodeJSON(r *http.Request, dst any) error {
+	defer r.Body.Close()
+	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 4*1024*1024))
+	return dec.Decode(dst)
+}

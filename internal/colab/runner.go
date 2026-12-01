@@ -1,0 +1,337 @@
+package colab
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"strings"
+	"sync"
+
+	"colab-web/internal/config"
+)
+
+// RunOptions configures a single colab CLI invocation.
+type RunOptions struct {
+	Stdin       io.Reader
+	WorkDir     string
+	ExtraArgs   []string
+	IgnoreState bool
+}
+
+// StreamCallback receives each line produced on stdout or stderr.
+type StreamCallback func(stream string, line string)
+
+// RunResult contains the captured output of a completed CLI command.
+type RunResult struct {
+	Stdout   string
+	Stderr   string
+	ExitCode int
+}
+
+// Runner abstracts executing the `colab` CLI for easy mocking in tests.
+type Runner interface {
+	Run(ctx context.Context, opts RunOptions, args ...string) (RunResult, error)
+	RunStream(ctx context.Context, opts RunOptions, onLine StreamCallback, args ...string) (RunResult, error)
+	BuildCommandArgs(args ...string) []string
+}
+
+// ExecRunner executes the real `colab` binary via os/exec.
+type ExecRunner struct {
+	store *config.Store
+}
+
+// NewExecRunner creates a Runner backed by config.Store.
+func NewExecRunner(store *config.Store) *ExecRunner {
+	return &ExecRunner{store: store}
+}
+
+// BuildCommandArgs prepends global CLI flags (--auth, -c, --config) before subcommand args.
+func (r *ExecRunner) BuildCommandArgs(args ...string) []string {
+	cfg := r.store.Get()
+	global := make([]string, 0, 6)
+	if cfg.AuthMode != "" {
+		global = append(global, "--auth="+cfg.AuthMode)
+	}
+	if cfg.OAuthConfigPath != "" {
+		global = append(global, "-c", config.ExpandPath(cfg.OAuthConfigPath))
+	}
+	if cfg.SessionConfigPath != "" {
+		global = append(global, "--config", config.ExpandPath(cfg.SessionConfigPath))
+	}
+	return append(global, args...)
+}
+
+func (r *ExecRunner) validateSafeArgs(args []string) error {
+	if len(args) == 0 {
+		return nil
+	}
+	switch args[0] {
+	case "ssh":
+		var sessionName string
+		for i := 1; i < len(args); i++ {
+			arg := args[i]
+			if arg == "--" {
+				break
+			}
+			if arg == "--rm" {
+				return errors.New("已禁止使用 colab ssh --rm（禁止自动释放设备）")
+			}
+			switch {
+			case arg == "-s" || arg == "--session":
+				if i+1 < len(args) {
+					sessionName = args[i+1]
+					i++
+				}
+			case strings.HasPrefix(arg, "--session="):
+				sessionName = strings.TrimPrefix(arg, "--session=")
+			}
+		}
+		if strings.TrimSpace(sessionName) == "" {
+			return errors.New("已禁止无会话名称调用 colab ssh（防止自动创建默认 CPU 设备）")
+		}
+		if !HasLocalSession(r.store.ResolveSessionFilePath(), sessionName) {
+			return fmt.Errorf("会话 %q 不存在于本地活跃列表，已禁止调用 colab ssh（防止自动创建默认 CPU 设备）；请先在“设备管理”中手动创建设备", sessionName)
+		}
+	case "run":
+		hasKeep := false
+		for _, arg := range args[1:] {
+			if arg == "--" {
+				break
+			}
+			if arg == "--keep" {
+				hasKeep = true
+				break
+			}
+		}
+		if !hasKeep {
+			return errors.New("已禁止不带 --keep 调用 colab run（禁止任务结束后自动释放设备）")
+		}
+	}
+	return nil
+}
+
+func (r *ExecRunner) Run(ctx context.Context, opts RunOptions, args ...string) (RunResult, error) {
+	if err := r.validateSafeArgs(args); err != nil {
+		return RunResult{ExitCode: -1}, &CLIError{
+			Command:  "colab " + strings.Join(args, " "),
+			ExitCode: -1,
+			Hint:     err.Error(),
+			Err:      err,
+		}
+	}
+
+	bin, err := r.store.ResolveColabBin()
+	if err != nil {
+		return RunResult{ExitCode: -1}, &CLIError{
+			Command:  "colab " + strings.Join(args, " "),
+			ExitCode: -1,
+			Hint:     "未找到 colab 可执行文件，请在“系统设置”中检查或指定 colab 路径（可通过 uv tool install google-colab-cli 安装）。",
+			Err:      err,
+		}
+	}
+
+	fullArgs := r.BuildCommandArgs(args...)
+	cmd := exec.CommandContext(ctx, bin, fullArgs...)
+	cmd.Env = r.store.BuildSubprocessEnv()
+	if opts.WorkDir != "" {
+		cmd.Dir = opts.WorkDir
+	}
+	if opts.Stdin != nil {
+		cmd.Stdin = opts.Stdin
+	}
+
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+
+	runErr := cmd.Run()
+	res := RunResult{
+		Stdout: strings.ReplaceAll(stdout.String(), "\r\n", "\n"),
+		Stderr: strings.ReplaceAll(stderr.String(), "\r\n", "\n"),
+	}
+
+	if runErr != nil {
+		var exitErr *exec.ExitError
+		if errors.As(runErr, &exitErr) {
+			res.ExitCode = exitErr.ExitCode()
+		} else {
+			res.ExitCode = -1
+		}
+		hint := TranslateError(res.Stderr, res.Stdout, res.ExitCode)
+		return res, &CLIError{
+			Command:  "colab " + strings.Join(args, " "),
+			ExitCode: res.ExitCode,
+			Stdout:   strings.TrimSpace(res.Stdout),
+			Stderr:   strings.TrimSpace(res.Stderr),
+			Hint:     hint,
+			Err:      runErr,
+		}
+	}
+	return res, nil
+}
+
+func (r *ExecRunner) RunStream(ctx context.Context, opts RunOptions, onLine StreamCallback, args ...string) (RunResult, error) {
+	if err := r.validateSafeArgs(args); err != nil {
+		return RunResult{ExitCode: -1}, &CLIError{
+			Command:  "colab " + strings.Join(args, " "),
+			ExitCode: -1,
+			Hint:     err.Error(),
+			Err:      err,
+		}
+	}
+
+	bin, err := r.store.ResolveColabBin()
+	if err != nil {
+		return RunResult{ExitCode: -1}, &CLIError{
+			Command:  "colab " + strings.Join(args, " "),
+			ExitCode: -1,
+			Hint:     "未找到 colab 可执行文件，请在“系统设置”中检查或指定 colab 路径。",
+			Err:      err,
+		}
+	}
+
+	fullArgs := r.BuildCommandArgs(args...)
+	cmd := exec.CommandContext(ctx, bin, fullArgs...)
+	cmd.Env = r.store.BuildSubprocessEnv()
+	if opts.WorkDir != "" {
+		cmd.Dir = opts.WorkDir
+	}
+	if opts.Stdin != nil {
+		cmd.Stdin = opts.Stdin
+	}
+
+	stdoutPipe, err := cmd.StdoutPipe()
+	if err != nil {
+		return RunResult{ExitCode: -1}, err
+	}
+	stderrPipe, err := cmd.StderrPipe()
+	if err != nil {
+		return RunResult{ExitCode: -1}, err
+	}
+
+	if err := cmd.Start(); err != nil {
+		return RunResult{ExitCode: -1}, err
+	}
+
+	var outBuf, errBuf bytes.Buffer
+	var wg sync.WaitGroup
+	wg.Add(2)
+
+	readPipe := func(streamName string, rc io.ReadCloser, buf *bytes.Buffer) {
+		defer wg.Done()
+		scanner := bufio.NewScanner(rc)
+		scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+		for scanner.Scan() {
+			line := strings.TrimRight(scanner.Text(), "\r")
+			buf.WriteString(line)
+			buf.WriteByte('\n')
+			if onLine != nil {
+				onLine(streamName, line)
+			}
+		}
+	}
+
+	go readPipe("stdout", stdoutPipe, &outBuf)
+	go readPipe("stderr", stderrPipe, &errBuf)
+
+	wg.Wait()
+	waitErr := cmd.Wait()
+
+	res := RunResult{
+		Stdout: outBuf.String(),
+		Stderr: errBuf.String(),
+	}
+	if waitErr != nil {
+		var exitErr *exec.ExitError
+		if errors.As(waitErr, &exitErr) {
+			res.ExitCode = exitErr.ExitCode()
+		} else {
+			res.ExitCode = -1
+		}
+		return res, &CLIError{
+			Command:  "colab " + strings.Join(args, " "),
+			ExitCode: res.ExitCode,
+			Stdout:   strings.TrimSpace(res.Stdout),
+			Stderr:   strings.TrimSpace(res.Stderr),
+			Hint:     TranslateError(res.Stderr, res.Stdout, res.ExitCode),
+			Err:      waitErr,
+		}
+	}
+	return res, nil
+}
+
+// TranslateError maps common Colab CLI errors to actionable Chinese hints.
+func TranslateError(stderr, stdout string, exitCode int) string {
+	combined := strings.ToLower(stderr + "\n" + stdout)
+	switch {
+	case strings.Contains(combined, "503") || strings.Contains(combined, "service unavailable") || strings.Contains(combined, "temporarily unavailable"):
+		return "服务端资源紧张或暂不可用 (HTTP 503 Service Unavailable)：Colab 算力池繁忙，建议保持自动重试继续排队申请。"
+	case strings.Contains(combined, "502") || strings.Contains(combined, "504") || strings.Contains(combined, "bad gateway") || strings.Contains(combined, "gateway timeout"):
+		return "Colab 网关暂时不可用 (502/504)：服务端短暂波动，可稍后自动重试。"
+	case strings.Contains(combined, "412") || strings.Contains(combined, "allocation refused") || strings.Contains(combined, "too many active"):
+		return "分配被拒绝 (HTTP 412)：当前账号活跃会话数已达上限或该硬件资源暂时紧缺。请先停止闲置设备或切换其他型号。"
+	case strings.Contains(combined, "backend rejected accelerator") || (strings.Contains(combined, "400") && strings.Contains(combined, "accelerator")):
+		return "无该加速器配额或权限 (HTTP 400)：当前账号无法分配所选 GPU/TPU，请改用 T4 或 CPU 运行时。"
+	case strings.Contains(combined, "401") || strings.Contains(combined, "403") || strings.Contains(combined, "invalid_token"):
+		return "身份凭据无效或权限 Scope 缺失 (401/403)：请在仪表盘查看“身份诊断”，或检查是否需要配置代理 / 重新登录。"
+	case strings.Contains(combined, "session not found") || strings.Contains(combined, "404"):
+		return "会话在服务端已不存在或已被回收 (404)：请刷新设备列表后重新创建设备。"
+	case strings.Contains(combined, "429") || strings.Contains(combined, "already-active-session"):
+		return "并发 SSH 会话数已达上限 (429)：请关闭其他占用的 Web 终端或 IDE 连接后重试。"
+	case strings.Contains(combined, "urlopen error") || strings.Contains(combined, "connection") && strings.Contains(combined, "closed"):
+		return "请求 Google 认证或后端超时/连接中断：若处于受限网络环境，请在“系统设置”中配置 HTTP/HTTPS 代理。"
+	case strings.Contains(combined, "unsupported key type"):
+		return "SSH 密钥类型不受支持（Colab 拒绝 RSA 密钥）：请在设置中一键生成 Ed25519 密钥。"
+	case strings.Contains(combined, "timed out") || strings.Contains(combined, "timeout"):
+		return fmt.Sprintf("命令执行超时（退出码 %d）：可在执行参数中调大 Timeout 或设为 0 表示不限制。", exitCode)
+	default:
+		msg := strings.TrimSpace(stderr)
+		if msg == "" {
+			msg = strings.TrimSpace(stdout)
+		}
+		return msg
+	}
+}
+
+// IsRetryableProvisionError determines whether a `colab new` failure should be retried
+// automatically (true for 503 Service Unavailable, 412 capacity limits, 502/504/429, network errors)
+// vs. failing fast (missing colab binary, 401/403 auth/scope errors, invalid CLI flags).
+func IsRetryableProvisionError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	var combined string
+	var cliErr *CLIError
+	if errors.As(err, &cliErr) {
+		combined = strings.ToLower(cliErr.Stderr + "\n" + cliErr.Stdout + "\n" + cliErr.Hint)
+	} else {
+		combined = strings.ToLower(err.Error())
+	}
+
+	nonRetryable := []string{
+		"未找到 colab 可执行文件",
+		"401",
+		"403",
+		"invalid_token",
+		"unauthenticated",
+		"failed to refresh credentials",
+		"missing scope",
+		"no such option",
+		"unsupported value",
+		"usage: colab",
+	}
+	for _, pat := range nonRetryable {
+		if strings.Contains(combined, pat) {
+			return false
+		}
+	}
+	return true
+}

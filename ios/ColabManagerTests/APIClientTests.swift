@@ -1,0 +1,50 @@
+import XCTest
+@testable import ColabManager
+
+final class APIClientTests: XCTestCase {
+    func testServerProfileURLNormalization() {
+        XCTAssertEqual(ServerProfile.normalizeBaseURL("192.168.1.10:8787/"), "http://192.168.1.10:8787")
+        XCTAssertEqual(ServerProfile.normalizeBaseURL(" https://colab.example.com/// "), "https://colab.example.com")
+    }
+
+    func testBuildRequestInjectsBearerAndEncodesSegments() throws {
+        let suiteName = "APIClientTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        let store = ServerProfileStore(defaults: defaults)
+        let profile = ServerProfile(name: "Test", baseURL: "https://colab.local:8787")
+        store.upsert(profile, token: "secret-123", setActive: true)
+
+        let client = APIClient(profileStore: store)
+        let seg = APIClient.encodePathSegment("gpu test")
+        XCTAssertEqual(seg, "gpu%20test")
+
+        let req = try client.buildRequest(
+            path: "/api/sessions/\(seg)/files",
+            query: [URLQueryItem(name: "path", value: "/content/my video.mp4")]
+        )
+        XCTAssertEqual(req.value(forHTTPHeaderField: "Authorization"), "Bearer secret-123")
+        XCTAssertEqual(req.url?.scheme, "https")
+        XCTAssertTrue(req.url?.absoluteString.contains("/api/sessions/gpu%20test/files") == true)
+
+        let wsURL = try client.terminalWebSocketURL(session: "gpu-l4", cols: 100, rows: 30, tabId: "main")
+        XCTAssertEqual(wsURL.scheme, "wss")
+        XCTAssertTrue(wsURL.absoluteString.contains("token=secret-123"))
+
+        store.delete(profile.id)
+        defaults.removePersistentDomain(forName: suiteName)
+    }
+
+    func testParseServerErrorPayload() {
+        let data = #"{"error":"设备不存在","hint":"请先创建设备"}"#.data(using: .utf8)!
+        let err = APIClient.parseServerError(status: 404, data: data)
+        XCTAssertEqual(err, .serverError(status: 404, message: "设备不存在", hint: "请先创建设备"))
+
+        let unauth = APIClient.parseServerError(status: 401, data: #"{"error":"未授权"}"#.data(using: .utf8)!)
+        XCTAssertEqual(unauth, .unauthorized("未授权"))
+    }
+
+    func testJasnaStemDerivation() {
+        XCTAssertEqual(JasnaHelpers.deriveStem(inputSource: "url", videoURL: "https://cdn.test/demo%20clip.mp4?token=1", inputPath: ""), "demo clip")
+        XCTAssertEqual(JasnaHelpers.deriveStem(inputSource: "remote", videoURL: "", inputPath: "/content/raw_video.mkv"), "raw_video")
+    }
+}

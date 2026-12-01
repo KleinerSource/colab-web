@@ -1,0 +1,653 @@
+package sshpool
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os/exec"
+	"path"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"colab-web/internal/colab"
+	"colab-web/internal/config"
+	"golang.org/x/crypto/ssh"
+)
+
+// TunnelStatus summarizes the shared single SSH tunnel state for a Colab session.
+type TunnelStatus struct {
+	Session        string     `json:"session"`
+	Active         bool       `json:"active"`
+	ActiveChannels int        `json:"active_channels"`
+	ConnectedAt    *time.Time `json:"connected_at,omitempty"`
+	IdleTimeoutSec int        `json:"idle_timeout_sec"`
+}
+
+// Lease represents one active multiplexed channel usage on a shared SSH tunnel.
+type Lease struct {
+	client      *ssh.Client
+	releaseOnce sync.Once
+	releaseFn   func()
+}
+
+// Client returns the shared *ssh.Client. Caller may open channels/sessions on it but must NEVER call Close().
+func (l *Lease) Client() *ssh.Client {
+	return l.client
+}
+
+// Release releases this reference on the shared tunnel.
+func (l *Lease) Release() {
+	l.releaseOnce.Do(func() {
+		if l.releaseFn != nil {
+			l.releaseFn()
+		}
+	})
+}
+
+type dialResult struct {
+	client  *ssh.Client
+	cleanup func()
+}
+
+type dialCall struct {
+	done chan struct{}
+	res  *dialResult
+	err  error
+}
+
+type poolEntry struct {
+	session     string
+	client      *ssh.Client
+	cleanup     func()
+	connectedAt time.Time
+	refs        int
+	idleTimer   *time.Timer
+	closed      bool
+}
+
+// Pool enforces at most one underlying `colab ssh --proxy-mode` tunnel per Colab device
+// and multiplexes SSH channels (terminals, streaming files, fast probes) over it.
+type Pool struct {
+	runner    colab.Runner
+	store     *config.Store
+	idleGrace time.Duration
+
+	mu       sync.Mutex
+	entries  map[string]*poolEntry
+	inflight map[string]*dialCall
+
+	dialFn func(ctx context.Context, session string, autoKey bool) (*ssh.Client, func(), error)
+}
+
+// NewPool creates a per-device single-tunnel SSH multiplexing pool.
+func NewPool(runner colab.Runner, store *config.Store) *Pool {
+	p := &Pool{
+		runner:    runner,
+		store:     store,
+		idleGrace: 90 * time.Second,
+		entries:   make(map[string]*poolEntry),
+		inflight:  make(map[string]*dialCall),
+	}
+	p.dialFn = p.dialReal
+	return p
+}
+
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
+}
+
+func (p *Pool) requireOnlineSession(session string) error {
+	if !colab.IsValidSessionName(session) {
+		return errors.New("无效的会话名称")
+	}
+	if !colab.HasLocalSession(p.store.ResolveSessionFilePath(), session) {
+		return fmt.Errorf("会话 %q 已不存在或已离线，为防止 colab ssh 自动创建默认 CPU 设备，已拦截本次连接；请先在“设备管理”中手动创建设备", session)
+	}
+	return nil
+}
+
+// Acquire returns a Lease on the device's single shared SSH tunnel, coalescing concurrent dials.
+func (p *Pool) Acquire(ctx context.Context, session string, autoKey bool) (*Lease, error) {
+	if err := p.requireOnlineSession(session); err != nil {
+		return nil, err
+	}
+
+	for {
+		p.mu.Lock()
+		if ent, ok := p.entries[session]; ok && !ent.closed {
+			if ent.idleTimer != nil {
+				ent.idleTimer.Stop()
+				ent.idleTimer = nil
+			}
+			ent.refs++
+			p.mu.Unlock()
+			return p.newLease(session, ent), nil
+		}
+
+		if call, ok := p.inflight[session]; ok {
+			p.mu.Unlock()
+			select {
+			case <-call.done:
+				if call.err != nil {
+					return nil, call.err
+				}
+				continue
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+
+		call := &dialCall{done: make(chan struct{})}
+		p.inflight[session] = call
+		p.mu.Unlock()
+
+		client, cleanup, err := p.dialFn(ctx, session, autoKey)
+
+		p.mu.Lock()
+		delete(p.inflight, session)
+		if err != nil {
+			call.err = err
+			close(call.done)
+			p.mu.Unlock()
+			return nil, err
+		}
+
+		ent := &poolEntry{
+			session:     session,
+			client:      client,
+			cleanup:     cleanup,
+			connectedAt: time.Now(),
+			refs:        1,
+		}
+		p.entries[session] = ent
+		call.res = &dialResult{client: client, cleanup: cleanup}
+		close(call.done)
+		p.mu.Unlock()
+
+		go p.watchEntry(session, ent)
+		return p.newLease(session, ent), nil
+	}
+}
+
+func (p *Pool) newLease(session string, ent *poolEntry) *Lease {
+	return &Lease{
+		client: ent.client,
+		releaseFn: func() {
+			p.releaseEntry(session, ent)
+		},
+	}
+}
+
+func (p *Pool) releaseEntry(session string, ent *poolEntry) {
+	p.mu.Lock()
+	if ent.closed {
+		p.mu.Unlock()
+		return
+	}
+	if ent.refs > 0 {
+		ent.refs--
+	}
+	if ent.refs == 0 && p.entries[session] == ent {
+		grace := p.idleGrace
+		if grace <= 0 {
+			delete(p.entries, session)
+			ent.closed = true
+			p.mu.Unlock()
+			if ent.cleanup != nil {
+				ent.cleanup()
+			}
+			return
+		}
+		ent.idleTimer = time.AfterFunc(grace, func() {
+			p.closeIfIdle(session, ent)
+		})
+	}
+	p.mu.Unlock()
+}
+
+func (p *Pool) closeIfIdle(session string, ent *poolEntry) {
+	p.mu.Lock()
+	if ent.closed || ent.refs > 0 || p.entries[session] != ent {
+		p.mu.Unlock()
+		return
+	}
+	delete(p.entries, session)
+	ent.closed = true
+	p.mu.Unlock()
+
+	if ent.cleanup != nil {
+		ent.cleanup()
+	}
+}
+
+func (p *Pool) watchEntry(session string, ent *poolEntry) {
+	if ent.client == nil {
+		return
+	}
+	waitDone := make(chan error, 1)
+	go func() {
+		waitDone <- ent.client.Wait()
+	}()
+
+	ticker := time.NewTicker(25 * time.Second)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-waitDone:
+			p.evictEntry(session, ent)
+			return
+		case <-ticker.C:
+			p.mu.Lock()
+			isClosed := ent.closed
+			p.mu.Unlock()
+			if isClosed {
+				return
+			}
+			if _, _, err := ent.client.SendRequest("keepalive@openssh.com", true, nil); err != nil {
+				p.evictEntry(session, ent)
+				return
+			}
+		}
+	}
+}
+
+func (p *Pool) evictEntry(session string, ent *poolEntry) {
+	p.mu.Lock()
+	if ent.closed {
+		p.mu.Unlock()
+		return
+	}
+	if ent.idleTimer != nil {
+		ent.idleTimer.Stop()
+		ent.idleTimer = nil
+	}
+	if p.entries[session] == ent {
+		delete(p.entries, session)
+	}
+	ent.closed = true
+	p.mu.Unlock()
+
+	if ent.cleanup != nil {
+		ent.cleanup()
+	}
+}
+
+// Status returns the current tunnel state for a session.
+func (p *Pool) Status(session string) TunnelStatus {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	ent, ok := p.entries[session]
+	if !ok || ent.closed {
+		return TunnelStatus{
+			Session:        session,
+			Active:         false,
+			IdleTimeoutSec: int(p.idleGrace.Seconds()),
+		}
+	}
+	ts := ent.connectedAt
+	return TunnelStatus{
+		Session:        session,
+		Active:         true,
+		ActiveChannels: ent.refs,
+		ConnectedAt:    &ts,
+		IdleTimeoutSec: int(p.idleGrace.Seconds()),
+	}
+}
+
+// Disconnect closes the active shared SSH tunnel for a session so external tools (e.g. VS Code)
+// can use Colab's 1/1 SSH slot. Remote tmux processes keep running undisturbed.
+func (p *Pool) Disconnect(session string) bool {
+	p.mu.Lock()
+	ent, ok := p.entries[session]
+	if !ok || ent.closed {
+		p.mu.Unlock()
+		return false
+	}
+	if ent.idleTimer != nil {
+		ent.idleTimer.Stop()
+		ent.idleTimer = nil
+	}
+	delete(p.entries, session)
+	ent.closed = true
+	p.mu.Unlock()
+
+	if ent.cleanup != nil {
+		ent.cleanup()
+	}
+	return true
+}
+
+// Shutdown closes all pooled SSH tunnels on server shutdown.
+func (p *Pool) Shutdown() {
+	p.mu.Lock()
+	list := make([]*poolEntry, 0, len(p.entries))
+	for k, ent := range p.entries {
+		if ent.idleTimer != nil {
+			ent.idleTimer.Stop()
+			ent.idleTimer = nil
+		}
+		ent.closed = true
+		delete(p.entries, k)
+		list = append(list, ent)
+	}
+	p.mu.Unlock()
+
+	for _, ent := range list {
+		if ent.cleanup != nil {
+			ent.cleanup()
+		}
+	}
+}
+
+func (p *Pool) dialReal(ctx context.Context, session string, autoKey bool) (*ssh.Client, func(), error) {
+	if err := p.requireOnlineSession(session); err != nil {
+		return nil, nil, err
+	}
+
+	// Verify live server status right before spawning `colab ssh --proxy-mode` to prevent auto-create.
+	checkCtx, checkCancel := context.WithTimeout(ctx, 15*time.Second)
+	stRes, stErr := p.runner.Run(checkCtx, colab.RunOptions{}, "status", "-s", session)
+	checkCancel()
+	if stErr != nil || len(colab.ParseStatusOutput(stRes.Stdout)) == 0 || !colab.HasLocalSession(p.store.ResolveSessionFilePath(), session) {
+		return nil, nil, fmt.Errorf("会话 %q 在 Colab 服务端已离线或无法确认在线状态，为防止自动创建默认 CPU 实例，已拒绝建立 SSH 管道", session)
+	}
+
+	signer, keyPath, err := p.store.ResolveSSHSigner(autoKey)
+	if err != nil {
+		return nil, nil, err
+	}
+	bin, err := p.store.ResolveColabBin()
+	if err != nil {
+		return nil, nil, errors.New("未找到 colab 可执行文件，请检查系统设置")
+	}
+
+	// Subprocess lifetime belongs to the shared pool, not any single caller request context.
+	procCtx, procCancel := context.WithCancel(context.Background())
+	args := p.runner.BuildCommandArgs("ssh", "--proxy-mode", "-s", session, "-i", keyPath)
+	cmd := exec.CommandContext(procCtx, bin, args...)
+	cmd.Env = p.store.BuildSubprocessEnv()
+
+	stdoutPipe, err := cmd.StdoutPipe()
+	if err != nil {
+		procCancel()
+		return nil, nil, fmt.Errorf("创建终端输出管道失败: %w", err)
+	}
+	stdinPipe, err := cmd.StdinPipe()
+	if err != nil {
+		procCancel()
+		return nil, nil, fmt.Errorf("创建终端输入管道失败: %w", err)
+	}
+	stderrPipe, err := cmd.StderrPipe()
+	if err != nil {
+		procCancel()
+		return nil, nil, fmt.Errorf("创建终端错误管道失败: %w", err)
+	}
+
+	if err := cmd.Start(); err != nil {
+		procCancel()
+		return nil, nil, fmt.Errorf("启动 colab ssh 代理失败: %w", err)
+	}
+
+	var stderrMu sync.Mutex
+	var stderrLines []string
+	go func() {
+		scanner := bufio.NewScanner(stderrPipe)
+		for scanner.Scan() {
+			line := strings.TrimSpace(scanner.Text())
+			if line != "" {
+				stderrMu.Lock()
+				stderrLines = append(stderrLines, line)
+				stderrMu.Unlock()
+			}
+		}
+	}()
+
+	var pipeConn *PipeConn
+	var client *ssh.Client
+	var cleanupOnce sync.Once
+	cleanup := func() {
+		cleanupOnce.Do(func() {
+			if client != nil {
+				_ = client.Close()
+			}
+			if pipeConn != nil {
+				_ = pipeConn.Close()
+			}
+			procCancel()
+			if cmd.Process != nil {
+				_ = cmd.Process.Kill()
+			}
+			_ = cmd.Wait()
+		})
+	}
+
+	pipeConn = NewPipeConn(stdoutPipe, stdinPipe, func() {
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+	})
+
+	handshakeDone := make(chan struct{})
+	go func() {
+		select {
+		case <-handshakeDone:
+		case <-ctx.Done():
+			_ = pipeConn.Close()
+		}
+	}()
+
+	sshCfg := &ssh.ClientConfig{
+		User: "root",
+		Auth: []ssh.AuthMethod{
+			ssh.PublicKeys(signer),
+		},
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+		Timeout:         25 * time.Second,
+	}
+
+	sshConn, chans, reqs, err := ssh.NewClientConn(pipeConn, "colab-runtime:22", sshCfg)
+	close(handshakeDone)
+	if err != nil {
+		time.Sleep(120 * time.Millisecond)
+		stderrMu.Lock()
+		errText := strings.Join(stderrLines, "\n")
+		stderrMu.Unlock()
+		cleanup()
+
+		hint := colab.TranslateError(errText, "", 1)
+		if hint != "" && hint != errText {
+			return nil, nil, errors.New(hint)
+		}
+		if errText != "" {
+			return nil, nil, errors.New("SSH 握手失败: " + errText)
+		}
+		return nil, nil, errors.New("SSH 握手失败: " + err.Error())
+	}
+
+	client = ssh.NewClient(sshConn, chans, reqs)
+	return client, cleanup, nil
+}
+
+// Exec runs a short-lived non-PTY command on an ephemeral channel over the session's shared SSH tunnel.
+func (p *Pool) Exec(ctx context.Context, session, command string, stdin io.Reader) (string, string, error) {
+	lease, err := p.Acquire(ctx, session, false)
+	if err != nil {
+		return "", "", err
+	}
+	defer lease.Release()
+
+	sess, err := lease.Client().NewSession()
+	if err != nil {
+		return "", "", err
+	}
+	defer sess.Close()
+
+	var stdout, stderr bytes.Buffer
+	sess.Stdout = &stdout
+	sess.Stderr = &stderr
+	if stdin != nil {
+		sess.Stdin = stdin
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		done <- sess.Run(command)
+	}()
+
+	select {
+	case runErr := <-done:
+		return stdout.String(), stderr.String(), runErr
+	case <-ctx.Done():
+		_ = sess.Close()
+		return stdout.String(), stderr.String(), ctx.Err()
+	}
+}
+
+// OpenReadStream stats a remote file and returns a zero-buffering binary stream with exact byte size.
+func (p *Pool) OpenReadStream(ctx context.Context, session, remotePath string) (int64, io.ReadCloser, func(), error) {
+	lease, err := p.Acquire(ctx, session, false)
+	if err != nil {
+		return 0, nil, nil, err
+	}
+
+	// Step 1: exact stat over multiplexed channel
+	statSess, err := lease.Client().NewSession()
+	if err != nil {
+		lease.Release()
+		return 0, nil, nil, err
+	}
+	var statOut, statErr bytes.Buffer
+	statSess.Stdout = &statOut
+	statSess.Stderr = &statErr
+	statCmd := fmt.Sprintf("stat -L -c '%%F|%%s' -- %s", shellQuote(remotePath))
+	if runErr := statSess.Run(statCmd); runErr != nil {
+		_ = statSess.Close()
+		lease.Release()
+		msg := strings.TrimSpace(statErr.String())
+		if msg == "" {
+			msg = runErr.Error()
+		}
+		return 0, nil, nil, fmt.Errorf("无法读取远端文件 %s: %s", remotePath, msg)
+	}
+	_ = statSess.Close()
+
+	parts := strings.SplitN(strings.TrimSpace(statOut.String()), "|", 2)
+	if len(parts) != 2 {
+		lease.Release()
+		return 0, nil, nil, errors.New("无法解析远端文件大小信息")
+	}
+	if strings.Contains(strings.ToLower(parts[0]), "directory") {
+		lease.Release()
+		return 0, nil, nil, errors.New("暂不支持直接下载整个目录，请先使用「打包 ZIP」后下载")
+	}
+	size, err := strconv.ParseInt(strings.TrimSpace(parts[1]), 10, 64)
+	if err != nil {
+		lease.Release()
+		return 0, nil, nil, fmt.Errorf("解析文件大小失败: %w", err)
+	}
+
+	// Step 2: open streaming binary `cat` channel
+	streamSess, err := lease.Client().NewSession()
+	if err != nil {
+		lease.Release()
+		return 0, nil, nil, err
+	}
+	stdout, err := streamSess.StdoutPipe()
+	if err != nil {
+		_ = streamSess.Close()
+		lease.Release()
+		return 0, nil, nil, err
+	}
+	var errBuf bytes.Buffer
+	streamSess.Stderr = &errBuf
+
+	if err := streamSess.Start("cat -- " + shellQuote(remotePath)); err != nil {
+		_ = streamSess.Close()
+		lease.Release()
+		return 0, nil, nil, err
+	}
+
+	var closeOnce sync.Once
+	releaseFn := func() {
+		closeOnce.Do(func() {
+			_ = streamSess.Close()
+			_ = streamSess.Wait()
+			lease.Release()
+		})
+	}
+	return size, io.NopCloser(stdout), releaseFn, nil
+}
+
+// OpenWriteStream streams data directly into a remote file atomically over the shared SSH tunnel.
+// It acquires the SSH lease and starts the remote write process BEFORE reading any byte from r
+// so callers can safely fall back if SSH setup fails.
+func (p *Pool) OpenWriteStream(ctx context.Context, session, remotePath string, r io.Reader) error {
+	lease, err := p.Acquire(ctx, session, false)
+	if err != nil {
+		return err
+	}
+	defer lease.Release()
+
+	sess, err := lease.Client().NewSession()
+	if err != nil {
+		return err
+	}
+	defer sess.Close()
+
+	stdinPipe, err := sess.StdinPipe()
+	if err != nil {
+		return err
+	}
+	var errBuf bytes.Buffer
+	sess.Stderr = &errBuf
+
+	parent := path.Dir(remotePath)
+	tmpPath := fmt.Sprintf("%s.%d.colabweb.tmp", remotePath, time.Now().UnixNano())
+	remoteCmd := fmt.Sprintf(
+		"set -e; mkdir -p -- %s; trap 'rm -f -- %s' ERR; cat > %s; mv -f -- %s %s",
+		shellQuote(parent),
+		shellQuote(tmpPath),
+		shellQuote(tmpPath),
+		shellQuote(tmpPath),
+		shellQuote(remotePath),
+	)
+	if err := sess.Start(remoteCmd); err != nil {
+		return err
+	}
+
+	if _, copyErr := io.Copy(stdinPipe, r); copyErr != nil {
+		_ = stdinPipe.Close()
+		_ = sess.Wait()
+		return copyErr
+	}
+	if err := stdinPipe.Close(); err != nil {
+		_ = sess.Wait()
+		return err
+	}
+
+	waitCh := make(chan error, 1)
+	go func() {
+		waitCh <- sess.Wait()
+	}()
+
+	select {
+	case waitErr := <-waitCh:
+		if waitErr != nil {
+			msg := strings.TrimSpace(errBuf.String())
+			if msg != "" {
+				return fmt.Errorf("SSH 流式写入失败: %s", msg)
+			}
+			return waitErr
+		}
+		return nil
+	case <-ctx.Done():
+		_ = sess.Close()
+		return ctx.Err()
+	}
+}

@@ -1,0 +1,194 @@
+package server
+
+import (
+	"context"
+	"net/http"
+	"net/url"
+	"time"
+
+	"colab-web/internal/config"
+)
+
+func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
+	bin, binErr := s.store.ResolveColabBin()
+	eff := s.store.Get()
+	persisted := s.store.GetPersisted()
+	token := persisted.Telegram.BotToken
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"config":                config.Sanitized(eff),
+		"persisted":             config.Sanitized(persisted),
+		"telegram_token_set":    token != "",
+		"telegram_token_masked": config.MaskSecret(token),
+		"resolved_bin":          bin,
+		"bin_found":             binErr == nil,
+		"session_file_path":     s.store.ResolveSessionFilePath(),
+		"colab_config_dir":      s.store.ResolveColabConfigDir(),
+	})
+}
+
+func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		config.AppConfig
+		ClearTelegramToken bool `json:"clear_telegram_token"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "无效的配置 JSON", "")
+		return
+	}
+	updated, err := s.store.Update(func(c *config.AppConfig) {
+		c.ColabBin = body.ColabBin
+		c.AuthMode = body.AuthMode
+		c.OAuthConfigPath = body.OAuthConfigPath
+		c.SessionConfigPath = body.SessionConfigPath
+		c.SSHIdentityPath = body.SSHIdentityPath
+		c.HTTPProxy = body.HTTPProxy
+		c.HTTPSProxy = body.HTTPSProxy
+		c.NoProxy = body.NoProxy
+		c.AlertLowBalance = body.AlertLowBalance
+		c.AutoRefreshSec = body.AutoRefreshSec
+		c.Language = body.Language
+
+		prevToken := c.Telegram.BotToken
+		c.Telegram = body.Telegram
+		if body.ClearTelegramToken {
+			c.Telegram.BotToken = ""
+		} else if body.Telegram.BotToken == "" {
+			c.Telegram.BotToken = prevToken
+		}
+		// Keep c.Jasna untouched when saving general/Telegram settings.
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "保存配置失败: "+err.Error(), "")
+		return
+	}
+	bin, binErr := s.store.ResolveColabBin()
+	persisted := s.store.GetPersisted()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"config":                config.Sanitized(updated),
+		"persisted":             config.Sanitized(persisted),
+		"telegram_token_set":    persisted.Telegram.BotToken != "",
+		"telegram_token_masked": config.MaskSecret(persisted.Telegram.BotToken),
+		"resolved_bin":          bin,
+		"bin_found":             binErr == nil,
+		"session_file_path":     s.store.ResolveSessionFilePath(),
+	})
+}
+
+func (s *Server) handleListSSHKeys(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.store.InspectSSHKeys())
+}
+
+func (s *Server) handleGenerateSSHKey(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Overwrite bool `json:"overwrite"`
+	}
+	_ = decodeJSON(r, &body)
+	info, err := s.store.GenerateManagedEd25519Key(body.Overwrite)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "生成 Ed25519 密钥失败: "+err.Error(), "")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"generated": info,
+		"status":    s.store.InspectSSHKeys(),
+	})
+}
+
+func (s *Server) handleTestProxy(w http.ResponseWriter, r *http.Request) {
+	cfg := s.store.Get()
+	proxyURLStr := cfg.HTTPSProxy
+	if proxyURLStr == "" {
+		proxyURLStr = cfg.HTTPProxy
+	}
+	transport := &http.Transport{}
+	if proxyURLStr != "" {
+		parsed, err := url.Parse(proxyURLStr)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "代理地址格式无效: "+err.Error(), "")
+			return
+		}
+		transport.Proxy = http.ProxyURL(parsed)
+	}
+	client := &http.Client{
+		Transport: transport,
+		Timeout:   8 * time.Second,
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodHead, "https://colab.research.google.com/", nil)
+	start := time.Now()
+	resp, err := client.Do(req)
+	latency := time.Since(start).Milliseconds()
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":         false,
+			"latency_ms": latency,
+			"proxy":      proxyURLStr,
+			"error":      err.Error(),
+		})
+		return
+	}
+	resp.Body.Close()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":         true,
+		"status":     resp.StatusCode,
+		"latency_ms": latency,
+		"proxy":      proxyURLStr,
+	})
+}
+
+func (s *Server) handleTestTelegram(w http.ResponseWriter, r *http.Request) {
+	if s.notifier == nil {
+		writeError(w, http.StatusServiceUnavailable, "通知服务未启用", "")
+		return
+	}
+	var override config.TelegramConfig
+	if r.ContentLength > 0 {
+		if err := decodeJSON(r, &override); err != nil {
+			writeError(w, http.StatusBadRequest, "无效的 Telegram 参数", "")
+			return
+		}
+	}
+	if err := s.notifier.SendTest(r.Context(), &override); err != nil {
+		writeError(w, http.StatusBadGateway, err.Error(), "请确认 Bot Token、Chat ID 是否正确，以及代理/反代网络是否可达 api.telegram.org")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"message": "测试通知发送成功，请在 Telegram 查看消息。",
+	})
+}
+
+func (s *Server) handleDetectTelegramChats(w http.ResponseWriter, r *http.Request) {
+	if s.notifier == nil {
+		writeError(w, http.StatusServiceUnavailable, "通知服务未启用", "")
+		return
+	}
+	var override config.TelegramConfig
+	if r.ContentLength > 0 {
+		if err := decodeJSON(r, &override); err != nil {
+			writeError(w, http.StatusBadRequest, "无效的请求体", "")
+			return
+		}
+	}
+	chats, err := s.notifier.DetectChats(r.Context(), &override)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error(), "")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"chats": chats,
+	})
+}
+
+func (s *Server) handleTelegramRecords(w http.ResponseWriter, r *http.Request) {
+	if s.notifier == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"records": []any{}})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"records": s.notifier.Records(),
+	})
+}

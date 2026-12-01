@@ -1,0 +1,97 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { TerminalSquare } from 'lucide-react';
+import type { SessionInfo } from '../types';
+import { FileManagerPanel } from '../components/FileManagerPanel';
+import { pushRoute } from '../utils/router';
+
+interface FilesProps {
+  sessions: SessionInfo[];
+  initialSession?: string;
+  visible?: boolean;
+  onOpenTerminalSplit?: (session: string) => void;
+  onUploadCountChange?: (activeCount: number) => void;
+}
+
+export const Files: React.FC<FilesProps> = ({
+  sessions,
+  initialSession,
+  visible = true,
+  onOpenTerminalSplit,
+  onUploadCountChange,
+}) => {
+  const activeSessions = sessions.filter((s) => !s.is_orphan);
+  const [session, setSession] = useState(initialSession || '');
+  const sessionExists = Boolean(session && activeSessions.some((s) => s.name === session));
+  const lastAppliedInitialRef = useRef<string | undefined>(undefined);
+
+  useEffect(() => {
+    if (visible && initialSession && initialSession !== lastAppliedInitialRef.current) {
+      if (activeSessions.some((s) => s.name === initialSession)) {
+        lastAppliedInitialRef.current = initialSession;
+        setSession(initialSession);
+        return;
+      }
+    }
+    if (!session && activeSessions.length > 0) {
+      setSession(activeSessions[0].name);
+    }
+  }, [visible, initialSession, activeSessions, session]);
+
+  return (
+    <div className="space-y-5 max-w-7xl mx-auto">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-bold">远程文件管理器与在线编辑器</h2>
+          <p className="text-xs text-slate-500">管理 VM 文件（支持进度上传、拖拽上传、在线编辑；切换标签页不中断上传）</p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            value={session}
+            onChange={(e) => {
+              const next = e.target.value;
+              lastAppliedInitialRef.current = next;
+              setSession(next);
+              pushRoute('files', next || undefined, true);
+            }}
+            className="rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs"
+          >
+            {activeSessions.length === 0 ? (
+              <option value="">无可用活跃设备</option>
+            ) : (
+              <>
+                {session && !sessionExists && (
+                  <option value={session} disabled>
+                    {session} (已离线 / 被回收)
+                  </option>
+                )}
+                {activeSessions.map((s) => (
+                  <option key={s.name} value={s.name}>
+                    {s.name} ({s.hardware})
+                  </option>
+                ))}
+              </>
+            )}
+          </select>
+
+          {onOpenTerminalSplit && (
+            <button
+              onClick={() => session && onOpenTerminalSplit(session)}
+              disabled={!session || !sessionExists}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 hover:bg-emerald-500/25 disabled:opacity-40 cursor-pointer"
+            >
+              <TerminalSquare className="w-3.5 h-3.5" /> 同屏终端 + 文件
+            </button>
+          )}
+        </div>
+      </div>
+
+      <FileManagerPanel
+        session={session}
+        sessionExists={sessionExists}
+        compact={false}
+        onUploadCountChange={onUploadCountChange}
+      />
+    </div>
+  );
+};

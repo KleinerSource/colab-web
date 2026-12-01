@@ -1,0 +1,290 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"colab-web/internal/colab"
+	"colab-web/internal/config"
+	"colab-web/internal/jobs"
+	"colab-web/internal/telemetry"
+	"colab-web/internal/terminal"
+	"colab-web/internal/version"
+	"github.com/coder/websocket"
+)
+
+type mockRunner struct{}
+
+func (m *mockRunner) BuildCommandArgs(args ...string) []string { return args }
+
+func (m *mockRunner) Run(ctx context.Context, opts colab.RunOptions, args ...string) (colab.RunResult, error) {
+	if len(args) == 0 {
+		return colab.RunResult{}, nil
+	}
+	switch args[0] {
+	case "sessions":
+		return colab.RunResult{Stdout: "[dev1] m-s-123 | Hardware: T4 | Shape: Standard | Variant: GPU\n"}, nil
+	case "status":
+		return colab.RunResult{Stdout: "[dev1] m-s-123 | Hardware: T4 | Shape: Standard | Variant: GPU | Status: IDLE\n"}, nil
+	case "usage":
+		return colab.RunResult{Stdout: "Current balance: 120.50 compute units\nUsage rate: 1.50/hr\nActive assignments: 1\n"}, nil
+	case "version":
+		return colab.RunResult{Stdout: "Version: 0.8.0\n"}, nil
+	}
+	return colab.RunResult{}, nil
+}
+
+func (m *mockRunner) RunStream(ctx context.Context, opts colab.RunOptions, onLine colab.StreamCallback, args ...string) (colab.RunResult, error) {
+	return m.Run(ctx, opts, args...)
+}
+
+func TestServerSecurityAndSessionsRedaction(t *testing.T) {
+	tmp := t.TempDir()
+	sessFile := filepath.Join(tmp, "sessions.json")
+	rawSessions := `{
+  "dev1": {
+    "name": "dev1",
+    "token": "SUPER_SECRET_PROXY_TOKEN_NEVER_LEAK",
+    "url": "https://colab.example/tun/m/m-s-123",
+    "endpoint": "m-s-123",
+    "variant": "GPU",
+    "accelerator": "T4",
+    "machine_shape": "STANDARD",
+    "kernel_id": "kern-1",
+    "session_id": "sess-1"
+  }
+}`
+	if err := os.WriteFile(sessFile, []byte(rawSessions), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := config.NewStore(filepath.Join(tmp, "webcfg.json"), config.AppOverrides{
+		SessionConfigPath: sessFile,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	runner := &mockRunner{}
+	svc := colab.NewService(runner, store)
+	jm, err := jobs.NewManager(runner, filepath.Join(tmp, "jobs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer jm.Shutdown()
+
+	srv := New(Options{
+		Store:     store,
+		ColabSvc:  svc,
+		Jobs:      jm,
+		Telemetry: telemetry.NewCollector(runner, store),
+		Terminal:  terminal.NewBridge(runner, store, nil),
+		AuthToken: "secret-123",
+	})
+
+	// 1. Unauthenticated request must return 401
+	req := httptest.NewRequest(http.MethodGet, "/api/sessions", nil)
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without token, got %d", rec.Code)
+	}
+
+	// 2. Authenticated /api/sessions must return 200 and NEVER leak token
+	req = httptest.NewRequest(http.MethodGet, "/api/sessions", nil)
+	req.Header.Set("Authorization", "Bearer secret-123")
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 with token, got %d (%s)", rec.Code, rec.Body.String())
+	}
+	bodyStr := rec.Body.String()
+	if strings.Contains(bodyStr, "SUPER_SECRET_PROXY_TOKEN_NEVER_LEAK") {
+		t.Fatalf("token leaked in /api/sessions response!")
+	}
+
+	var parsed struct {
+		Sessions []colab.SessionInfo `json:"sessions"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &parsed); err != nil {
+		t.Fatal(err)
+	}
+	if len(parsed.Sessions) != 1 || parsed.Sessions[0].KernelID != "kern-1" {
+		t.Fatalf("unexpected sessions payload: %+v", parsed.Sessions)
+	}
+
+	// 3. Invalid session name rejected
+	req = httptest.NewRequest(http.MethodPost, "/api/sessions/..bad/stop", nil)
+	req.Header.Set("Authorization", "Bearer secret-123")
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code == http.StatusOK {
+		t.Fatalf("expected invalid session name to fail")
+	}
+
+	// 4. SPA module routes return HTTP 200 HTML (even on direct refresh)
+	for _, route := range []string{"/", "/dashboard", "/devices", "/jasna", "/jobs", "/workbench?session=dev1", "/files", "/terminal", "/packages", "/history", "/settings"} {
+		req = httptest.NewRequest(http.MethodGet, route, nil)
+		rec = httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "<html") {
+			t.Fatalf("expected SPA HTML 200 for route %s, got %d", route, rec.Code)
+		}
+	}
+
+	// 4.5 /api/health returns app_version matching version.Version
+	req = httptest.NewRequest(http.MethodGet, "/api/health", nil)
+	req.Header.Set("Authorization", "Bearer secret-123")
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"app_version":"`+version.Version+`"`) {
+		t.Fatalf("expected /api/health to report app_version %q, got %d %s", version.Version, rec.Code, rec.Body.String())
+	}
+
+	// 5. Telegram Bot Token must NEVER leak in GET /api/settings and must be preserved when omitted on PUT
+	putBody := `{"auth_mode":"oauth2","alert_low_balance":50,"auto_refresh_sec":30,"telegram":{"enabled":true,"bot_token":"123456:SECRET_BOT_TOKEN_XYZ","chat_id":"777","notify_device_ready":true}}`
+	req = httptest.NewRequest(http.MethodPut, "/api/settings", strings.NewReader(putBody))
+	req.Header.Set("Authorization", "Bearer secret-123")
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT /api/settings failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "SECRET_BOT_TOKEN_XYZ") {
+		t.Fatalf("bot token leaked in PUT /api/settings response!")
+	}
+
+	// Subsequent PUT without bot_token must preserve the stored token
+	putBody2 := `{"auth_mode":"oauth2","alert_low_balance":60,"auto_refresh_sec":30,"telegram":{"enabled":true,"bot_token":"","chat_id":"777","notify_device_ready":true}}`
+	req = httptest.NewRequest(http.MethodPut, "/api/settings", strings.NewReader(putBody2))
+	req.Header.Set("Authorization", "Bearer secret-123")
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("second PUT /api/settings failed: %d", rec.Code)
+	}
+	if store.Get().Telegram.BotToken != "123456:SECRET_BOT_TOKEN_XYZ" {
+		t.Fatalf("expected stored bot token to be preserved, got %q", store.Get().Telegram.BotToken)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/api/settings", nil)
+	req.Header.Set("Authorization", "Bearer secret-123")
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if strings.Contains(rec.Body.String(), "SECRET_BOT_TOKEN_XYZ") || !strings.Contains(rec.Body.String(), `"telegram_token_set":true`) {
+		t.Fatalf("GET /api/settings leaked token or missing telegram_token_set: %s", rec.Body.String())
+	}
+
+	// 6. Jasna license code is NEVER persisted; rclone config must NEVER leak and must persist when omitted
+	jasnaPut := `{"script_dir":"/content/jasna-colab","jasna_root":"/root/jasna-pipeline","default_model":"ltx-undistilled","license_code":"JASNA-LIVE-KEY-9876","rclone_config":"[gdrive]\ntoken=RCLONE_SECRET_ABC"}`
+	req = httptest.NewRequest(http.MethodPut, "/api/jasna/config", strings.NewReader(jasnaPut))
+	req.Header.Set("Authorization", "Bearer secret-123")
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT /api/jasna/config failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "JASNA-LIVE-KEY-9876") || strings.Contains(rec.Body.String(), "RCLONE_SECRET_ABC") || !strings.Contains(rec.Body.String(), `"license_set":false`) {
+		t.Fatalf("jasna secret leaked or license_set not false in PUT /api/jasna/config response: %s", rec.Body.String())
+	}
+
+	jasnaPut2 := `{"script_dir":"/content/jasna-colab","jasna_root":"/root/jasna-pipeline","default_model":"ltx-4step","license_code":"","rclone_config":""}`
+	req = httptest.NewRequest(http.MethodPut, "/api/jasna/config", strings.NewReader(jasnaPut2))
+	req.Header.Set("Authorization", "Bearer secret-123")
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("second PUT /api/jasna/config failed: %d", rec.Code)
+	}
+	if store.Get().Jasna.LicenseCode != "" || !strings.Contains(store.Get().Jasna.RcloneConfig, "RCLONE_SECRET_ABC") {
+		t.Fatalf("expected license code never stored and rclone preserved, got %+v", store.Get().Jasna)
+	}
+
+	// 7. SSH Pool status & disconnect endpoints
+	req = httptest.NewRequest(http.MethodGet, "/api/sessions/dev1/ssh-pool", nil)
+	req.Header.Set("Authorization", "Bearer secret-123")
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"active":false`) {
+		t.Fatalf("GET /ssh-pool failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "/api/sessions/dev1/ssh-pool/disconnect", nil)
+	req.Header.Set("Authorization", "Bearer secret-123")
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /ssh-pool/disconnect failed: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestTerminalWebSocketUpgrade(t *testing.T) {
+	tmp := t.TempDir()
+	store, err := config.NewStore(filepath.Join(tmp, "webcfg.json"), config.AppOverrides{
+		ColabBin:          "nonexistent-colab-binary-for-test",
+		SessionConfigPath: filepath.Join(tmp, "sessions.json"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	runner := &mockRunner{}
+	svc := colab.NewService(runner, store)
+	jm, err := jobs.NewManager(runner, filepath.Join(tmp, "jobs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer jm.Shutdown()
+
+	srv := New(Options{
+		Store:     store,
+		ColabSvc:  svc,
+		Jobs:      jm,
+		Telemetry: telemetry.NewCollector(runner, store),
+		Terminal:  terminal.NewBridge(runner, store, nil),
+		AuthToken: "secret-123",
+	})
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	wsBase := "ws" + strings.TrimPrefix(ts.URL, "http")
+
+	// 1. Unauthenticated WebSocket attempt must be rejected with 401
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, respUnauth, err := websocket.Dial(ctx, wsBase+"/ws/terminal/dev1?autoKey=0", nil)
+	if err == nil {
+		t.Fatalf("expected unauthenticated websocket dial to fail")
+	}
+	if respUnauth == nil || respUnauth.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on unauthenticated ws dial, got %+v (err=%v)", respUnauth, err)
+	}
+
+	// 2. Authenticated WebSocket must upgrade with HTTP 101 through loggingMiddleware + authMiddleware
+	conn, resp, err := websocket.Dial(ctx, wsBase+"/ws/terminal/dev1?token=secret-123&autoKey=0", nil)
+	if err != nil {
+		t.Fatalf("expected websocket upgrade to succeed through middleware, got err=%v resp=%+v", err, resp)
+	}
+	defer conn.CloseNow()
+	if resp.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("expected HTTP 101 Switching Protocols, got %d", resp.StatusCode)
+	}
+
+	// Verify we can read the bridge's protection message for missing session without hijack failure
+	_, msg, readErr := conn.Read(ctx)
+	if readErr != nil {
+		t.Fatalf("failed reading initial ws message: %v", readErr)
+	}
+	msgText := string(msg)
+	if !strings.Contains(msgText, "已不存在") || !strings.Contains(msgText, "已拦截本次连接") {
+		t.Fatalf("expected session-missing protection message, got %q", msgText)
+	}
+}

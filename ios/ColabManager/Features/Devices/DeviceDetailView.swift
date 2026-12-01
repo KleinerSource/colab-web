@@ -1,0 +1,407 @@
+import SwiftUI
+
+struct DeviceDetailView: View {
+    @EnvironmentObject private var store: AppStore
+    @Environment(\.dismiss) private var dismiss
+
+    let session: SessionInfo
+
+    @State private var telemetry: DeviceTelemetry?
+    @State private var loadingTelemetry = false
+    @State private var telemetryError: String?
+    @State private var poolStatus: SSHTunnelStatus?
+    @State private var sshBundle: SSHConfigBundle?
+    @State private var showSSHConfigSheet = false
+    @State private var safariURL: URL?
+    @State private var showSafari = false
+    @State private var confirmStop = false
+    @State private var confirmRestart = false
+    @State private var pollTask: Task<Void, Never>?
+
+    var body: some View {
+        List {
+            quickActionsSection
+            gpuSection
+            systemTelemetrySection
+            sshTunnelSection
+            sessionInfoSection
+            dangerZoneSection
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle(session.name)
+        .navigationBarTitleDisplayMode(.large)
+        .refreshable {
+            await loadAll(forceTelemetry: true)
+        }
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button {
+                    Task { await loadAll(forceTelemetry: true) }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .disabled(loadingTelemetry)
+            }
+        }
+        .task {
+            await loadAll(forceTelemetry: false)
+            startTelemetryPolling()
+        }
+        .onDisappear {
+            pollTask?.cancel()
+        }
+        .sheet(isPresented: $showSSHConfigSheet) {
+            if let bundle = sshBundle {
+                SSHConfigSheet(bundle: bundle)
+            }
+        }
+        .sheet(isPresented: $showSafari) {
+            if let url = safariURL {
+                SafariView(url: url)
+                    .ignoresSafeArea()
+            }
+        }
+        .confirmationDialog("确认停止并释放 \(session.name)？", isPresented: $confirmStop, titleVisibility: .visible) {
+            Button("停止释放", role: .destructive) {
+                Task { await stopSession() }
+            }
+            Button("取消", role: .cancel) {}
+        }
+        .confirmationDialog("确认重启 \(session.name) 内核？", isPresented: $confirmRestart, titleVisibility: .visible) {
+            Button("重启内核") {
+                Task { await restartKernel() }
+            }
+            Button("取消", role: .cancel) {}
+        }
+    }
+
+    private var quickActionsSection: some View {
+        Section("快捷操作") {
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
+                quickActionButton(title: "Web 终端", icon: "terminal.fill", color: .green) {
+                    store.openTerminal(session: session.name)
+                }
+                quickActionButton(title: "Jasna LTX", icon: "film.stack.fill", color: .orange) {
+                    store.openJasna(session: session.name)
+                }
+                NavigationLink {
+                    FileManagerView(initialSession: session.name)
+                } label: {
+                    quickActionLabel(title: "远程文件", icon: "folder.fill", color: .blue)
+                }
+                .buttonStyle(.plain)
+
+                NavigationLink {
+                    PackagesView(initialSession: session.name)
+                } label: {
+                    quickActionLabel(title: "包管理 & Drive", icon: "shippingbox.fill", color: .purple)
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.vertical, 4)
+
+            Button {
+                Task { await openColabPage() }
+            } label: {
+                Label("在浏览器中附着官方 Colab 页面", systemImage: "safari")
+            }
+        }
+    }
+
+    private func quickActionButton(title: String, icon: String, color: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            quickActionLabel(title: title, icon: icon, color: color)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func quickActionLabel(title: String, icon: String, color: Color) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: icon)
+                .foregroundColor(color)
+                .font(.subheadline.weight(.semibold))
+            Text(title)
+                .font(.subheadline.weight(.medium))
+                .foregroundColor(.primary)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(color.opacity(0.11))
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
+    private var gpuSection: some View {
+        Section("GPU 实时遥测") {
+            if let tel = telemetry {
+                if tel.gpus.isEmpty {
+                    Text("当前实例无独立 GPU（CPU/TPU 模式）")
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                } else {
+                    ForEach(tel.gpus) { gpu in
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack {
+                                Text(gpu.name)
+                                    .font(.subheadline.weight(.semibold))
+                                Spacer()
+                                Text(String(format: "%.0f°C · %.0fW", gpu.tempC, gpu.powerW))
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundColor(gpu.tempC >= 80 ? .red : .secondary)
+                            }
+                            MetricProgressBar(
+                                label: "核心利用率",
+                                valueText: String(format: "%.0f%%", gpu.utilPercent),
+                                progress: gpu.utilPercent / 100.0,
+                                tint: .green
+                            )
+                            let vramRatio = gpu.memTotalMB > 0 ? gpu.memUsedMB / gpu.memTotalMB : 0
+                            MetricProgressBar(
+                                label: "显存占用",
+                                valueText: String(format: "%.0f / %.0f MB", gpu.memUsedMB, gpu.memTotalMB),
+                                progress: vramRatio,
+                                tint: .orange
+                            )
+                        }
+                        .padding(.vertical, 4)
+                    }
+                }
+            } else if loadingTelemetry {
+                HStack {
+                    ProgressView()
+                    Text("正在采集硬件遥测...")
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                }
+            } else if let err = telemetryError {
+                Text("遥测采集失败：\(err)")
+                    .font(.caption)
+                    .foregroundColor(.red)
+            }
+        }
+    }
+
+    private var systemTelemetrySection: some View {
+        Section("主机资源与环境") {
+            if let tel = telemetry {
+                MetricProgressBar(
+                    label: "CPU (\(tel.cpuCores) 核 · Load \(String(format: "%.2f", tel.load1m)))",
+                    valueText: String(format: "%.1f%%", tel.cpuUsagePercent),
+                    progress: tel.cpuUsagePercent / 100.0,
+                    tint: .blue
+                )
+                let ramRatio = tel.ramTotalMB > 0 ? tel.ramUsedMB / tel.ramTotalMB : 0
+                MetricProgressBar(
+                    label: "内存 (RAM)",
+                    valueText: String(format: "%.1f / %.1f GB", tel.ramUsedMB / 1024.0, tel.ramTotalMB / 1024.0),
+                    progress: ramRatio,
+                    tint: .purple
+                )
+                let diskRatio = tel.diskTotalGB > 0 ? tel.diskUsedGB / tel.diskTotalGB : 0
+                MetricProgressBar(
+                    label: "磁盘空间",
+                    valueText: String(format: "%.1f / %.1f GB", tel.diskUsedGB, tel.diskTotalGB),
+                    progress: diskRatio,
+                    tint: diskRatio > 0.85 ? .red : .teal
+                )
+
+                LabeledContent("主机名", value: tel.hostname)
+                LabeledContent("系统", value: tel.osInfo)
+                LabeledContent("运行时长", value: DateFormatters.formatDuration(tel.uptimeSec))
+                LabeledContent("Python / CUDA", value: "\(tel.pythonVersion) / \(tel.cudaVersion.isEmpty ? "-" : tel.cudaVersion)")
+                LabeledContent("PyTorch", value: "\(tel.torchVersion.isEmpty ? "-" : tel.torchVersion) (CUDA: \(tel.torchCudaAvailable ? "是" : "否"))")
+                LabeledContent("Google Drive", value: tel.driveMounted ? "已挂载" : "未挂载")
+                LabeledContent("采集方式", value: tel.probeMethod)
+            }
+        }
+    }
+
+    private var sshTunnelSection: some View {
+        Section("SSH 连接池与远程配置") {
+            if let pool = poolStatus {
+                HStack {
+                    Text("单隧道多路复用")
+                    Spacer()
+                    StatusBadge(
+                        text: pool.active ? "活跃 (\(pool.activeChannels) 通道)" : "空闲未连接",
+                        color: pool.active ? .green : .secondary
+                    )
+                }
+                if pool.active {
+                    Button(role: .destructive) {
+                        Task { await disconnectSSHPool() }
+                    } label: {
+                        Label("释放 SSH 管道给 VS Code 使用", systemImage: "eject")
+                    }
+                }
+            }
+
+            Button {
+                Task { await loadSSHConfig() }
+            } label: {
+                Label("查看 SSH / VS Code Remote 配置", systemImage: "key.horizontal")
+            }
+        }
+    }
+
+    private var sessionInfoSection: some View {
+        Section("会话元数据") {
+            LabeledContent("硬件", value: "\(session.hardware) \(session.accelerator)")
+            LabeledContent("规格", value: session.shape.isEmpty ? "standard" : session.shape)
+            LabeledContent("状态", value: session.status)
+            if let exp = session.tokenExpiresAt {
+                LabeledContent("Token 过期", value: DateFormatters.formatShort(exp))
+            }
+            if let endpoint = session.endpoint.isEmpty ? nil : session.endpoint {
+                LabeledContent("Endpoint", value: endpoint)
+            }
+        }
+    }
+
+    private var dangerZoneSection: some View {
+        Section("设备生命周期") {
+            Button {
+                confirmRestart = true
+            } label: {
+                Label("重启内核", systemImage: "arrow.triangle.2.circlepath")
+            }
+            Button(role: .destructive) {
+                confirmStop = true
+            } label: {
+                Label("停止并释放设备", systemImage: "stop.circle.fill")
+            }
+        }
+    }
+
+    private func loadAll(forceTelemetry: Bool) async {
+        loadingTelemetry = true
+        defer { loadingTelemetry = false }
+        async let telTask: Result<DeviceTelemetry, Error> = {
+            do { return .success(try await store.api.telemetry(session.name, force: forceTelemetry)) }
+            catch { return .failure(error) }
+        }()
+        async let poolTask = try? store.api.sshPoolStatus(session.name)
+        let (tRes, p) = await (telTask, poolTask)
+        switch tRes {
+        case .success(let t):
+            telemetry = t
+            telemetryError = nil
+        case .failure(let err):
+            telemetryError = err.localizedDescription
+        }
+        if let p = p { poolStatus = p }
+    }
+
+    private func startTelemetryPolling() {
+        pollTask?.cancel()
+        pollTask = Task {
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 10_000_000_000)
+                if Task.isCancelled { break }
+                if let t = try? await store.api.telemetry(session.name, force: false) {
+                    telemetry = t
+                }
+                if let p = try? await store.api.sshPoolStatus(session.name) {
+                    poolStatus = p
+                }
+            }
+        }
+    }
+
+    private func disconnectSSHPool() async {
+        do {
+            try await store.api.disconnectSSHPool(session.name)
+            store.showToast(.success, title: "已释放共享 SSH 隧道")
+            poolStatus = try? await store.api.sshPoolStatus(session.name)
+        } catch {
+            store.showToast(.error, title: "释放失败", detail: error.localizedDescription)
+        }
+    }
+
+    private func loadSSHConfig() async {
+        do {
+            sshBundle = try await store.api.sshConfig(session.name)
+            showSSHConfigSheet = true
+        } catch {
+            store.showToast(.error, title: "获取 SSH 配置失败", detail: error.localizedDescription)
+        }
+    }
+
+    private func openColabPage() async {
+        do {
+            let urlStr = try await store.api.sessionURL(session.name)
+            if let url = URL(string: urlStr) {
+                safariURL = url
+                showSafari = true
+            }
+        } catch {
+            store.showToast(.error, title: "获取 Colab 链接失败", detail: error.localizedDescription)
+        }
+    }
+
+    private func restartKernel() async {
+        do {
+            try await store.api.restartKernel(session.name)
+            store.showToast(.success, title: "内核已重启")
+        } catch {
+            store.showToast(.error, title: "重启失败", detail: error.localizedDescription)
+        }
+    }
+
+    private func stopSession() async {
+        do {
+            try await store.api.stopSession(session.name)
+            store.showToast(.success, title: "已停止设备", detail: session.name)
+            await store.refreshAll()
+            dismiss()
+        } catch {
+            store.showToast(.error, title: "停止失败", detail: error.localizedDescription)
+        }
+    }
+}
+
+struct SSHConfigSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let bundle: SSHConfigBundle
+    @State private var copiedLabel: String?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("密钥状态") {
+                    LabeledContent("SSH 密钥", value: bundle.keyReady ? "已就绪" : "未就绪")
+                    if let kp = bundle.keyPath {
+                        LabeledContent("路径", value: kp)
+                    }
+                }
+                copyableBlock(title: "SSH Config (~/.ssh/config)", text: bundle.sshConfigText)
+                copyableBlock(title: "交互式 CLI 命令", text: bundle.cliInteractive)
+                copyableBlock(title: "VS Code Remote-SSH 命令", text: bundle.vscodeCommand)
+            }
+            .navigationTitle("SSH & VS Code 配置")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private func copyableBlock(title: String, text: String) -> some View {
+        Section {
+            Text(text)
+                .font(.caption.monospaced())
+                .textSelection(.enabled)
+            Button {
+                UIPasteboard.general.string = text
+                HapticManager.notify(.success)
+                copiedLabel = title
+            } label: {
+                Label(copiedLabel == title ? "已复制" : "复制内容", systemImage: copiedLabel == title ? "checkmark" : "doc.on.doc")
+            }
+        } header: {
+            Text(title)
+        }
+    }
+}

@@ -1,0 +1,597 @@
+import PhotosUI
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct FileManagerView: View {
+    @EnvironmentObject private var store: AppStore
+
+    var initialSession: String? = nil
+
+    @State private var selectedSession = ""
+    @State private var currentPath = "/content"
+    @State private var entries: [FileEntry] = []
+    @State private var searchText = ""
+    @State private var loading = false
+    @State private var uploading = false
+    @State private var uploadProgress: Double = 0
+    @State private var selection = Set<String>()
+    @State private var editMode: EditMode = .inactive
+
+    @State private var editingFilePath: String?
+    @State private var showEditor = false
+    @State private var showFileImporter = false
+    @State private var selectedPhotoItems: [PhotosPickerItem] = []
+
+    @State private var showNewFolderAlert = false
+    @State private var newFolderName = ""
+    @State private var showNewFileAlert = false
+    @State private var newFileName = ""
+
+    @State private var renameTarget: FileEntry?
+    @State private var renameText = ""
+    @State private var chmodTarget: FileEntry?
+    @State private var chmodText = "755"
+    @State private var statResult: FileStat?
+
+    @State private var batchMoveMode: String? // "move" | "copy" | "compress"
+    @State private var batchDestInput = "/content"
+    @State private var confirmDeletePaths: [String] = []
+    @State private var showDeleteConfirm = false
+    @State private var shareItem: ShareSheetItem?
+
+    private var activeSessions: [SessionInfo] {
+        store.activeSessions
+    }
+
+    private var filteredEntries: [FileEntry] {
+        let base = entries.sorted { a, b in
+            if a.isDir != b.isDir { return a.isDir }
+            return a.name.localizedStandardCompare(b.name) == .orderedAscending
+        }
+        guard !searchText.isEmpty else { return base }
+        return base.filter { $0.name.localizedCaseInsensitiveContains(searchText) }
+    }
+
+    var body: some View {
+        Group {
+            if activeSessions.isEmpty {
+                EmptyStateView(
+                    icon: "folder",
+                    title: "暂无可用设备",
+                    message: "请先创建并运行至少一台 Colab 设备。"
+                )
+            } else {
+                VStack(spacing: 0) {
+                    breadcrumbBar
+                    Divider()
+                    List(selection: $selection) {
+                        if currentPath != "/" {
+                            Button {
+                                let parent = (currentPath as NSString).deletingLastPathComponent
+                                Task { await loadDir(parent.isEmpty ? "/" : parent) }
+                            } label: {
+                                Label(".. 返回上一级", systemImage: "arrow.up.doc")
+                            }
+                        }
+
+                        if uploading {
+                            ProgressView(value: uploadProgress) {
+                                Text("正在上传至 \(currentPath) (\(Int(uploadProgress * 100))%)")
+                                    .font(.caption)
+                            }
+                        }
+
+                        if loading && entries.isEmpty {
+                            HStack {
+                                ProgressView()
+                                Text("正在加载目录...")
+                                    .foregroundColor(.secondary)
+                            }
+                        } else if filteredEntries.isEmpty {
+                            Text("目录为空或无匹配项")
+                                .foregroundColor(.secondary)
+                        } else {
+                            ForEach(filteredEntries) { entry in
+                                fileRow(entry)
+                                    .tag(entry.path)
+                            }
+                        }
+                    }
+                    .listStyle(.plain)
+                    .environment(\.editMode, $editMode)
+                    .refreshable {
+                        await loadDir(currentPath)
+                    }
+
+                    if editMode == .active && !selection.isEmpty {
+                        batchActionToolbar
+                    }
+                }
+            }
+        }
+        .navigationTitle("远程文件")
+        .navigationBarTitleDisplayMode(.inline)
+        .searchable(text: $searchText, prompt: "筛选文件名")
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                HStack(spacing: 12) {
+                    if !activeSessions.isEmpty {
+                        Button(editMode == .active ? "完成" : "多选") {
+                            withAnimation {
+                                editMode = editMode == .active ? .inactive : .active
+                                selection.removeAll()
+                            }
+                        }
+
+                        Menu {
+                            Button {
+                                showFileImporter = true
+                            } label: {
+                                Label("从文件 App 上传", systemImage: "arrow.up.doc")
+                            }
+                            Button {
+                                showNewFolderAlert = true
+                            } label: {
+                                Label("新建文件夹", systemImage: "folder.badge.plus")
+                            }
+                            Button {
+                                showNewFileAlert = true
+                            } label: {
+                                Label("新建文本文件", systemImage: "doc.badge.plus")
+                            }
+                            Divider()
+                            Menu("切换设备: \(selectedSession)") {
+                                ForEach(activeSessions) { sess in
+                                    Button(sess.name) {
+                                        selectedSession = sess.name
+                                        Task { await loadDir("/content") }
+                                    }
+                                }
+                            }
+                        } label: {
+                            Image(systemName: "plus.circle.fill")
+                        }
+                    }
+                }
+            }
+        }
+        .onAppear {
+            syncSession()
+        }
+        .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.data], allowsMultipleSelection: true) { res in
+            if case .success(let urls) = res {
+                Task { await uploadURLs(urls) }
+            }
+        }
+        .alert("新建文件夹", isPresented: $showNewFolderAlert) {
+            TextField("文件夹名称", text: $newFolderName)
+                .textInputAutocapitalization(.never)
+            Button("创建") { Task { await createFolder() } }
+            Button("取消", role: .cancel) {}
+        }
+        .alert("新建文件", isPresented: $showNewFileAlert) {
+            TextField("文件名 (如 run.py)", text: $newFileName)
+                .textInputAutocapitalization(.never)
+            Button("创建并编辑") { Task { await createEmptyFile() } }
+            Button("取消", role: .cancel) {}
+        }
+        .alert("重命名", isPresented: Binding(get: { renameTarget != nil }, set: { if !$0 { renameTarget = nil } })) {
+            TextField("新名称", text: $renameText)
+                .textInputAutocapitalization(.never)
+            Button("确定") { Task { await performRename() } }
+            Button("取消", role: .cancel) {}
+        }
+        .alert("修改权限 (chmod)", isPresented: Binding(get: { chmodTarget != nil }, set: { if !$0 { chmodTarget = nil } })) {
+            TextField("如 755 或 +x", text: $chmodText)
+                .textInputAutocapitalization(.never)
+            Button("应用") { Task { await performChmod() } }
+            Button("取消", role: .cancel) {}
+        }
+        .alert(batchTitle, isPresented: Binding(get: { batchMoveMode != nil }, set: { if !$0 { batchMoveMode = nil } })) {
+            TextField("目标路径", text: $batchDestInput)
+                .textInputAutocapitalization(.never)
+            Button("执行") { Task { await performBatchTransfer() } }
+            Button("取消", role: .cancel) {}
+        }
+        .alert("文件属性", isPresented: Binding(get: { statResult != nil }, set: { if !$0 { statResult = nil } })) {
+            Button("好", role: .cancel) {}
+        } message: {
+            if let st = statResult {
+                Text("路径：\(st.path)\n大小：\(DateFormatters.formatBytes(st.size))\n类型：\(st.isDir ? "目录" : "文件")")
+            }
+        }
+        .confirmationDialog("确认删除所选项目？", isPresented: $showDeleteConfirm, titleVisibility: .visible) {
+            Button("永久删除 (\(confirmDeletePaths.count) 项)", role: .destructive) {
+                Task { await deletePaths(confirmDeletePaths) }
+            }
+            Button("取消", role: .cancel) {}
+        }
+        .sheet(isPresented: $showEditor) {
+            if let path = editingFilePath {
+                FileEditorView(session: selectedSession, remotePath: path)
+                    .environmentObject(store)
+            }
+        }
+        .sheet(item: $shareItem) { item in
+            ActivityViewController(activityItems: [item.url])
+        }
+    }
+
+    private var breadcrumbBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 4) {
+                Button("/") {
+                    Task { await loadDir("/") }
+                }
+                .font(.caption.monospaced().weight(.semibold))
+                let parts = currentPath.split(separator: "/").map(String.init)
+                ForEach(Array(parts.enumerated()), id: \.offset) { idx, part in
+                    Image(systemName: "chevron.right")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                    Button(part) {
+                        let target = "/" + parts[0...idx].joined(separator: "/")
+                        Task { await loadDir(target) }
+                    }
+                    .font(.caption.monospaced().weight(idx == parts.count - 1 ? .bold : .regular))
+                }
+                Spacer()
+                PhotosPicker(selection: $selectedPhotoItems, matching: .any(of: [.images, .videos])) {
+                    Label("传相册", systemImage: "photo")
+                        .font(.caption)
+                }
+                .onChange(of: selectedPhotoItems) { items in
+                    if !items.isEmpty {
+                        Task { await uploadPhotoItems(items) }
+                    }
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+        }
+        .background(Color(UIColor.secondarySystemBackground))
+    }
+
+    private func fileRow(_ entry: FileEntry) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: entry.isDir ? "folder.fill" : (entry.isVideo ? "film.fill" : (entry.isArchive ? "doc.zipper" : "doc.text")))
+                .foregroundColor(entry.isDir ? .accentColor : .secondary)
+                .frame(width: 24)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(entry.name)
+                    .font(.subheadline)
+                    .lineLimit(1)
+                HStack(spacing: 8) {
+                    if !entry.isDir {
+                        Text(DateFormatters.formatBytes(entry.size))
+                    }
+                    if let mod = entry.modTime {
+                        Text(DateFormatters.formatShort(mod))
+                    }
+                }
+                .font(.caption2)
+                .foregroundColor(.secondary)
+            }
+            Spacer()
+            if entry.isDir {
+                Image(systemName: "chevron.right")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture {
+            guard editMode == .inactive else { return }
+            if entry.isDir {
+                Task { await loadDir(entry.path) }
+            } else if entry.isLikelyText {
+                editingFilePath = entry.path
+                showEditor = true
+            } else {
+                Task { await downloadAndShare(entry) }
+            }
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            Button(role: .destructive) {
+                confirmDeletePaths = [entry.path]
+                showDeleteConfirm = true
+            } label: {
+                Label("删除", systemImage: "trash")
+            }
+            if !entry.isDir {
+                Button {
+                    Task { await downloadAndShare(entry) }
+                } label: {
+                    Label("下载", systemImage: "square.and.arrow.down")
+                }
+                .tint(.blue)
+            }
+        }
+        .contextMenu {
+            if !entry.isDir {
+                Button {
+                    editingFilePath = entry.path
+                    showEditor = true
+                } label: {
+                    Label("在线文本编辑", systemImage: "pencil")
+                }
+                Button {
+                    Task { await downloadAndShare(entry) }
+                } label: {
+                    Label("下载并分享", systemImage: "square.and.arrow.up")
+                }
+            }
+            if entry.isArchive {
+                Button {
+                    Task { await extractEntry(entry) }
+                } label: {
+                    Label("解压到此目录", systemImage: "archivebox")
+                }
+            }
+            Button {
+                renameTarget = entry
+                renameText = entry.name
+            } label: {
+                Label("重命名", systemImage: "pencil.line")
+            }
+            Button {
+                chmodTarget = entry
+                chmodText = "755"
+            } label: {
+                Label("修改权限 (chmod)", systemImage: "lock.shield")
+            }
+            Button {
+                Task { await inspectStat(entry) }
+            } label: {
+                Label("属性详情", systemImage: "info.circle")
+            }
+            Button {
+                UIPasteboard.general.string = entry.path
+                store.showToast(.info, title: "已复制路径")
+            } label: {
+                Label("复制路径", systemImage: "doc.on.doc")
+            }
+            Divider()
+            Button(role: .destructive) {
+                confirmDeletePaths = [entry.path]
+                showDeleteConfirm = true
+            } label: {
+                Label("删除", systemImage: "trash")
+            }
+        }
+    }
+
+    private var batchActionToolbar: some View {
+        HStack(spacing: 14) {
+            Button("移动") {
+                batchDestInput = currentPath
+                batchMoveMode = "move"
+            }
+            Button("复制") {
+                batchDestInput = currentPath
+                batchMoveMode = "copy"
+            }
+            Button("压缩") {
+                batchDestInput = (currentPath as NSString).appendingPathComponent("archive.zip")
+                batchMoveMode = "compress"
+            }
+            Spacer()
+            Button("删除 (\(selection.count))", role: .destructive) {
+                confirmDeletePaths = Array(selection)
+                showDeleteConfirm = true
+            }
+        }
+        .font(.subheadline.weight(.medium))
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(.ultraThinMaterial)
+    }
+
+    private var batchTitle: String {
+        switch batchMoveMode {
+        case "move": return "移动到目标目录"
+        case "copy": return "复制到目标目录"
+        case "compress": return "压缩输出文件路径"
+        default: return ""
+        }
+    }
+
+    private func syncSession() {
+        if let initS = initialSession, activeSessions.contains(where: { $0.name == initS }) {
+            if selectedSession != initS {
+                selectedSession = initS
+                Task { await loadDir("/content") }
+            }
+            return
+        }
+        if selectedSession.isEmpty || !activeSessions.contains(where: { $0.name == selectedSession }),
+           let first = activeSessions.first {
+            selectedSession = first.name
+            Task { await loadDir("/content") }
+        }
+    }
+
+    private func loadDir(_ path: String) async {
+        guard !selectedSession.isEmpty else { return }
+        loading = true
+        defer { loading = false }
+        do {
+            let res = try await store.api.listFiles(session: selectedSession, path: path, detail: true)
+            currentPath = res.path
+            entries = res.entries
+        } catch {
+            store.showToast(.error, title: "读取目录失败", detail: error.localizedDescription)
+        }
+    }
+
+    private func uploadURLs(_ urls: [URL]) async {
+        uploading = true
+        uploadProgress = 0
+        defer { uploading = false }
+        do {
+            let uploaded = try await store.api.uploadFiles(session: selectedSession, dir: currentPath, fileURLs: urls) { pct, _, _ in
+                uploadProgress = pct
+            }
+            store.showToast(.success, title: "已上传 \(uploaded.count) 个文件")
+            await loadDir(currentPath)
+        } catch {
+            store.showToast(.error, title: "上传失败", detail: error.localizedDescription)
+        }
+    }
+
+    private func uploadPhotoItems(_ items: [PhotosPickerItem]) async {
+        uploading = true
+        uploadProgress = 0
+        defer {
+            uploading = false
+            selectedPhotoItems = []
+        }
+        var tempURLs: [URL] = []
+        defer {
+            for u in tempURLs { try? FileManager.default.removeItem(at: u) }
+        }
+        do {
+            for (idx, item) in items.enumerated() {
+                if let data = try await item.loadTransferable(type: Data.self) {
+                    let isVideo = item.supportedContentTypes.contains { $0.conforms(to: .movie) }
+                    let ext = isVideo ? "mp4" : "jpg"
+                    let url = FileManager.default.temporaryDirectory.appendingPathComponent("upload_\(idx)_\(UUID().uuidString.prefix(6)).\(ext)")
+                    try data.write(to: url)
+                    tempURLs.append(url)
+                }
+            }
+            guard !tempURLs.isEmpty else { return }
+            let uploaded = try await store.api.uploadFiles(session: selectedSession, dir: currentPath, fileURLs: tempURLs) { pct, _, _ in
+                uploadProgress = pct
+            }
+            store.showToast(.success, title: "已上传 \(uploaded.count) 个媒体文件")
+            await loadDir(currentPath)
+        } catch {
+            store.showToast(.error, title: "上传失败", detail: error.localizedDescription)
+        }
+    }
+
+    private func createFolder() async {
+        let trimmed = newFolderName.trimmingCharacters(in: .whitespacesAndNewlines)
+        newFolderName = ""
+        guard !trimmed.isEmpty else { return }
+        let target = (currentPath as NSString).appendingPathComponent(trimmed)
+        do {
+            try await store.api.makeDir(session: selectedSession, path: target)
+            await loadDir(currentPath)
+        } catch {
+            store.showToast(.error, title: "创建失败", detail: error.localizedDescription)
+        }
+    }
+
+    private func createEmptyFile() async {
+        let trimmed = newFileName.trimmingCharacters(in: .whitespacesAndNewlines)
+        newFileName = ""
+        guard !trimmed.isEmpty else { return }
+        let target = (currentPath as NSString).appendingPathComponent(trimmed)
+        do {
+            try await store.api.writeFile(session: selectedSession, path: target, content: "")
+            await loadDir(currentPath)
+            editingFilePath = target
+            showEditor = true
+        } catch {
+            store.showToast(.error, title: "新建文件失败", detail: error.localizedDescription)
+        }
+    }
+
+    private func performRename() async {
+        guard let target = renameTarget else { return }
+        let newName = renameText.trimmingCharacters(in: .whitespacesAndNewlines)
+        renameTarget = nil
+        guard !newName.isEmpty else { return }
+        do {
+            try await store.api.moveFiles(session: selectedSession, sources: [target.path], newName: newName)
+            await loadDir(currentPath)
+        } catch {
+            store.showToast(.error, title: "重命名失败", detail: error.localizedDescription)
+        }
+    }
+
+    private func performChmod() async {
+        guard let target = chmodTarget else { return }
+        chmodTarget = nil
+        do {
+            try await store.api.chmodFile(session: selectedSession, path: target.path, mode: chmodText)
+            store.showToast(.success, title: "权限已更新")
+        } catch {
+            store.showToast(.error, title: "修改权限失败", detail: error.localizedDescription)
+        }
+    }
+
+    private func inspectStat(_ entry: FileEntry) async {
+        do {
+            statResult = try await store.api.statFile(session: selectedSession, path: entry.path)
+        } catch {
+            store.showToast(.error, title: "获取属性失败", detail: error.localizedDescription)
+        }
+    }
+
+    private func extractEntry(_ entry: FileEntry) async {
+        do {
+            let dest = try await store.api.extractArchive(session: selectedSession, path: entry.path, destDir: currentPath)
+            store.showToast(.success, title: "解压完成", detail: dest)
+            await loadDir(currentPath)
+        } catch {
+            store.showToast(.error, title: "解压失败", detail: error.localizedDescription)
+        }
+    }
+
+    private func downloadAndShare(_ entry: FileEntry) async {
+        do {
+            store.showToast(.info, title: "正在下载 \(entry.name)...")
+            let localURL = try await store.api.downloadRemoteFile(session: selectedSession, remotePath: entry.path, filename: entry.name)
+            shareItem = ShareSheetItem(url: localURL)
+        } catch {
+            store.showToast(.error, title: "下载失败", detail: error.localizedDescription)
+        }
+    }
+
+    private func performBatchTransfer() async {
+        guard let mode = batchMoveMode else { return }
+        let paths = Array(selection)
+        let dest = batchDestInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        batchMoveMode = nil
+        guard !paths.isEmpty, !dest.isEmpty else { return }
+
+        do {
+            switch mode {
+            case "move":
+                try await store.api.moveFiles(session: selectedSession, sources: paths, destDir: dest)
+            case "copy":
+                try await store.api.copyFiles(session: selectedSession, sources: paths, destDir: dest)
+            case "compress":
+                _ = try await store.api.compressFiles(session: selectedSession, paths: paths, outputPath: dest)
+            default:
+                break
+            }
+            selection.removeAll()
+            editMode = .inactive
+            store.showToast(.success, title: "操作完成")
+            await loadDir(currentPath)
+        } catch {
+            store.showToast(.error, title: "批量操作失败", detail: error.localizedDescription)
+        }
+    }
+
+    private func deletePaths(_ paths: [String]) async {
+        guard !paths.isEmpty else { return }
+        do {
+            if paths.count == 1, let single = paths.first {
+                try await store.api.deleteFile(session: selectedSession, path: single)
+            } else {
+                try await store.api.batchDeleteFiles(session: selectedSession, paths: paths)
+            }
+            selection.removeAll()
+            editMode = .inactive
+            store.showToast(.success, title: "已删除")
+            await loadDir(currentPath)
+        } catch {
+            store.showToast(.error, title: "删除失败", detail: error.localizedDescription)
+        }
+    }
+}

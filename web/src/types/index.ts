@@ -1,0 +1,449 @@
+export type NavTab =
+  | 'dashboard'
+  | 'devices'
+  | 'jasna'
+  | 'workbench'
+  | 'ephemeral'
+  | 'files'
+  | 'terminal'
+  | 'packages'
+  | 'history'
+  | 'settings';
+
+export interface LastExecution {
+  file: string;
+  cell?: string;
+  time: string;
+}
+
+export interface SessionInfo {
+  name: string;
+  endpoint: string;
+  hardware: string;
+  accelerator: string;
+  shape: string;
+  variant: string;
+  status: string;
+  running?: string;
+  last_execution?: LastExecution;
+  kernel_id?: string;
+  session_id?: string;
+  token_expires_at?: string;
+  is_orphan: boolean;
+  connect_url: string;
+}
+
+export interface UsageInfo {
+  balance: number;
+  usage_rate_hourly: number;
+  active_assignments: number;
+  estimated_hours_remaining?: number;
+  low_balance_alert: boolean;
+  raw?: string;
+}
+
+export interface WhoAmIInfo {
+  auth_provider: string;
+  email: string;
+  audience: string;
+  expires_in: string;
+  scopes: string[];
+  missing_scopes: string[];
+  healthy: boolean;
+  error?: string;
+  hint?: string;
+  fix_command?: string;
+}
+
+export interface HealthInfo {
+  status: string;
+  app_version?: string;
+  go_version: string;
+  os: string;
+  colab_found: boolean;
+  colab_bin: string;
+  cli_version: string;
+  latest_version?: string;
+  auth_mode: string;
+  ssh_ready: boolean;
+  telegram_enabled?: boolean;
+  time: string;
+}
+
+export interface GPUInfo {
+  name: string;
+  util_percent: number;
+  mem_used_mb: number;
+  mem_total_mb: number;
+  temp_c: number;
+  power_w: number;
+}
+
+export interface DeviceTelemetry {
+  session: string;
+  hostname: string;
+  os_info: string;
+  uptime_sec: number;
+  cpu_cores: number;
+  load_1m: number;
+  cpu_usage_percent: number;
+  ram_used_mb: number;
+  ram_total_mb: number;
+  disk_used_gb: number;
+  disk_total_gb: number;
+  python_version: string;
+  cuda_version: string;
+  torch_version: string;
+  torch_cuda_available: boolean;
+  drive_mounted: boolean;
+  gpus: GPUInfo[];
+  probe_method: string;
+  collected_at: string;
+}
+
+export interface LogLine {
+  seq: number;
+  stream: 'stdout' | 'stderr' | 'system';
+  text: string;
+  timestamp: string;
+}
+
+export interface Artifact {
+  name: string;
+  content_type: string;
+  size: number;
+  url: string;
+}
+
+export interface Job {
+  id: string;
+  type: 'new' | 'exec' | 'run' | 'install';
+  session?: string;
+  title: string;
+  status: 'pending' | 'running' | 'retrying' | 'succeeded' | 'failed' | 'cancelled';
+  exit_code: number;
+  created_at: string;
+  started_at?: string;
+  finished_at?: string;
+  error?: string;
+  hint?: string;
+  artifacts: Artifact[];
+  line_count: number;
+  attempt?: number;
+  max_retries?: number;
+  auto_retry?: boolean;
+  retry_interval_sec?: number;
+  next_retry_at?: string;
+  last_error?: string;
+}
+
+export interface JobDetail extends Job {
+  logs: LogLine[];
+}
+
+export interface FileEntry {
+  name: string;
+  path: string;
+  is_dir: boolean;
+  size?: number;
+  mod_time?: string;
+}
+
+export interface FileStat {
+  path: string;
+  name: string;
+  exists: boolean;
+  is_dir: boolean;
+  size: number;
+  stream_via_ssh: boolean;
+}
+
+export interface SSHTunnelStatus {
+  session: string;
+  active: boolean;
+  active_channels: number;
+  connected_at?: string;
+  idle_timeout_sec: number;
+}
+
+export interface PackageInfo {
+  name: string;
+  version: string;
+}
+
+export interface HistorySessionSummary {
+  session: string;
+  event_count: number;
+  first_event_at?: string;
+  last_event_at?: string;
+  hardware?: string;
+  variant?: string;
+  machine_shape?: string;
+  terminated: boolean;
+  file_size_bytes: number;
+}
+
+export interface HistoryEvent {
+  timestamp: string;
+  event_type: string;
+  raw: Record<string, unknown>;
+}
+
+export interface TelegramConfig {
+  enabled: boolean;
+  bot_token: string;
+  chat_id: string;
+  message_thread_id: string;
+  api_base_url: string;
+  silent: boolean;
+  notify_device_ready: boolean;
+  notify_device_fail: boolean;
+  notify_retry_progress: boolean;
+  notify_run_done: boolean;
+  notify_exec_done: boolean;
+  notify_install_done: boolean;
+  notify_device_stop: boolean;
+  notify_low_balance: boolean;
+  notify_jasna_done: boolean;
+  notify_jasna_failed: boolean;
+  notify_jasna_uploaded: boolean;
+}
+
+export interface JasnaConfig {
+  script_dir: string;
+  jasna_root: string;
+  release_version: string;
+  license_code: string;
+  default_mode?: 'run' | 'trial';
+  input_source?: 'url' | 'remote' | 'upload';
+  default_model: string;
+  output_format: 'mp4' | 'mkv';
+  codec: string;
+  cq: number;
+  ltx_fast: boolean;
+  ltx_large_canvas: boolean;
+  ltx_overlap: number;
+  ltx_vae_encoder: string;
+  ltx_vae_decoder: string;
+  ltx_seed: number;
+  upscale: string;
+  upscale_height: number;
+  encoder_settings: string;
+  auto_upload: boolean;
+  upload_mode: 'rclone' | 'drive_mount';
+  drive_dest: string;
+  drive_mount_dir: string;
+  rclone_config: string;
+  drive_chunk_size: string;
+  drive_transfers: number;
+  max_concurrent: number;
+}
+
+export interface JasnaConfigResponse {
+  config: JasnaConfig;
+  license_set: boolean;
+  license_masked: string;
+  rclone_config_set: boolean;
+}
+
+export interface JasnaGPUStatus {
+  name: string;
+  driver_version?: string;
+  util_percent: number;
+  mem_used_mb: number;
+  mem_total_mb: number;
+  temp_c: number;
+  power_w: number;
+}
+
+export interface JasnaEnvStatus {
+  scripts_ready: boolean;
+  jasna_installed: boolean;
+  jasna_version?: string;
+  activated: boolean;
+  rclone_installed: boolean;
+  rclone_configured: boolean;
+  drive_mounted: boolean;
+  install_locked: boolean;
+  process_locked: boolean;
+  disk_free_gb: number;
+  tmux_ready: boolean;
+}
+
+export interface JasnaDeployStatus {
+  stage: string;
+  step?: string;
+  tmux_session: string;
+  tab_id: string;
+  tmux_alive: boolean;
+  progress: number;
+  progress_text?: string;
+  needs_confirm?: boolean;
+  confirm_prompt?: string;
+  error?: string;
+  started_at?: string;
+  updated_at?: string;
+  finished_at?: string;
+  exit_code: number;
+}
+
+export interface JasnaStageStep {
+  key: 'downloading' | 'activating' | 'processing' | 'uploading' | string;
+  label: string;
+  status: 'pending' | 'active' | 'done' | 'failed';
+  progress: number;
+  detail?: string;
+}
+
+export interface JasnaTaskStatus {
+  id: string;
+  tab_id: string;
+  tmux_session: string;
+  session: string;
+  mode: 'run' | 'trial';
+  model: string;
+  model_label: string;
+  input_source: 'url' | 'remote';
+  video_url?: string;
+  input_path?: string;
+  output_path?: string;
+  auto_upload: boolean;
+  upload_mode: 'rclone' | 'drive_mount';
+  drive_dest?: string;
+  remote_path?: string;
+  stage: 'queued' | 'downloading' | 'activating' | 'processing' | 'uploading' | 'succeeded' | 'failed' | 'cancelled';
+  last_stage?: string;
+  stages?: JasnaStageStep[];
+  progress: number;
+  progress_text?: string;
+  needs_confirm?: boolean;
+  confirm_prompt?: string;
+  tmux_alive: boolean;
+  local_only?: boolean;
+  created_at?: string;
+  started_at?: string;
+  updated_at?: string;
+  finished_at?: string;
+  duration_sec?: number;
+  exit_code: number;
+  error?: string;
+}
+
+export interface JasnaTmuxSession {
+  name: string;
+  tab_id: string;
+  command: string;
+  is_jasna: boolean;
+  last_lines?: string;
+}
+
+export interface JasnaOverview {
+  session: string;
+  gpu?: JasnaGPUStatus;
+  env: JasnaEnvStatus;
+  deploy?: JasnaDeployStatus;
+  active_task?: JasnaTaskStatus;
+  active_task_count?: number;
+  max_concurrent?: number;
+  tasks: JasnaTaskStatus[];
+  tmux_sessions: JasnaTmuxSession[];
+  ssh_tunnel_active: boolean;
+  ssh_channels: number;
+  license_set: boolean;
+  rclone_set: boolean;
+  collected_at: string;
+}
+
+export interface JasnaTaskLogs {
+  task_id: string;
+  tmux_alive: boolean;
+  stage?: string;
+  progress: number;
+  progress_text?: string;
+  needs_confirm?: boolean;
+  confirm_prompt?: string;
+  log_text: string;
+  pane_text?: string;
+}
+
+export interface NotificationRecord {
+  id: string;
+  event_type: string;
+  title: string;
+  success: boolean;
+  error?: string;
+  sent_at: string;
+}
+
+export interface DetectedChat {
+  chat_id: string;
+  type: string;
+  title: string;
+  username?: string;
+}
+
+export interface AppConfig {
+  colab_bin: string;
+  auth_mode: 'oauth2' | 'adc';
+  oauth_config_path: string;
+  session_config_path: string;
+  ssh_identity_path: string;
+  http_proxy: string;
+  https_proxy: string;
+  no_proxy: string;
+  alert_low_balance: number;
+  auto_refresh_sec: number;
+  language: string;
+  telegram: TelegramConfig;
+}
+
+export interface SettingsResponse {
+  config: AppConfig;
+  persisted: AppConfig;
+  telegram_token_set: boolean;
+  telegram_token_masked: string;
+  resolved_bin: string;
+  bin_found: boolean;
+  session_file_path: string;
+  colab_config_dir: string;
+}
+
+export interface SSHKeyInfo {
+  path: string;
+  pub_path: string;
+  key_type: string;
+  public_key: string;
+  source: string;
+  supported: boolean;
+  note?: string;
+}
+
+export interface SSHKeyStatus {
+  ready: boolean;
+  active_path?: string;
+  active_type?: string;
+  managed_path: string;
+  keys: SSHKeyInfo[];
+  warning?: string;
+}
+
+export interface SSHConfigBundle {
+  session: string;
+  host_alias: string;
+  ssh_config_text: string;
+  cli_interactive: string;
+  vscode_command: string;
+  vscode_uri: string;
+  key_ready: boolean;
+  key_path?: string;
+}
+
+export interface DriveGuide {
+  mounted: boolean;
+  mount_path: string;
+  check_error?: string;
+  cli_command: string;
+  vm_auth_command: string;
+  notebook_snippet: string;
+  note: string;
+}

@@ -243,8 +243,8 @@ struct DevicesView: View {
                 StatusBadge(
                     text: sess.status.isEmpty ? "ready" : sess.status,
                     color: sess.isOrphan ? .orange : .green,
-                    dot: true,
-                    compact: true
+                    compact: true,
+                    dot: true
                 )
             }
         }

@@ -316,8 +316,8 @@ struct DashboardView: View {
                             StatusBadge(
                                 text: sess.status.isEmpty ? "ready" : sess.status,
                                 color: .green,
-                                dot: true,
-                                compact: true
+                                compact: true,
+                                dot: true
                             )
                             Image(systemName: "chevron.right")
                                 .font(.caption2.weight(.semibold))

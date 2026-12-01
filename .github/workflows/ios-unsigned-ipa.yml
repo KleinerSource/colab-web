@@ -111,6 +111,8 @@ jobs:
             -scheme ColabManager \
             -destination "platform=iOS Simulator,id=${SIM_UDID}" \
             -clonedSourcePackagesDirPath ios/.spm-cache \
+            -skipPackagePluginValidation \
+            -skipMacroValidation \
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO
@@ -125,6 +127,8 @@ jobs:
             -destination "generic/platform=iOS" \
             -derivedDataPath ios/build/DerivedData \
             -clonedSourcePackagesDirPath ios/.spm-cache \
+            -skipPackagePluginValidation \
+            -skipMacroValidation \
             MARKETING_VERSION="${{ steps.meta.outputs.version }}" \
             CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
             PRODUCT_BUNDLE_IDENTIFIER="${{ steps.meta.outputs.bundle_id }}" \

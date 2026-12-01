@@ -123,12 +123,17 @@ struct DeviceDetailView: View {
             Text(title)
                 .font(.subheadline.weight(.medium))
                 .foregroundColor(.primary)
+                .lineLimit(1)
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .background(color.opacity(0.11))
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .padding(.vertical, 11)
+        .background(color.opacity(0.12))
+        .clipShape(RoundedRectangle(cornerRadius: AppTheme.innerRadius, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: AppTheme.innerRadius, style: .continuous)
+                .strokeBorder(color.opacity(0.24), lineWidth: 0.6)
+        )
     }
 
     private var gpuSection: some View {
@@ -141,13 +146,20 @@ struct DeviceDetailView: View {
                 } else {
                     ForEach(tel.gpus) { gpu in
                         VStack(alignment: .leading, spacing: 10) {
-                            HStack {
+                            HStack(spacing: 8) {
                                 Text(gpu.name)
                                     .font(.subheadline.weight(.semibold))
-                                Spacer()
+                                    .lineLimit(1)
+                                Spacer(minLength: 6)
+                                let hot = gpu.tempC >= 80
                                 Text(String(format: "%.0f°C · %.0fW", gpu.tempC, gpu.powerW))
-                                    .font(.caption.monospacedDigit())
-                                    .foregroundColor(gpu.tempC >= 80 ? .red : .secondary)
+                                    .font(.caption2.monospacedDigit().weight(.semibold))
+                                    .foregroundColor(hot ? .red : .secondary)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3.5)
+                                    .background((hot ? Color.red : Color.secondary).opacity(0.12))
+                                    .clipShape(Capsule())
+                                    .fixedSize(horizontal: true, vertical: false)
                             }
                             MetricProgressBar(
                                 label: "核心利用率",

@@ -823,4 +823,23 @@ enum JasnaHelpers {
         let cleaned = String(raw[fullRange.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
         return (ratio, cleaned)
     }
+
+    static func cleanErrorMessage(_ raw: String?) -> String {
+        let trimmed = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        var cleaned = trimmed
+        let stagePattern = #"^(?:===\s*\[COLAB_STAGE:[^\]]+\]\s*===\s*)+"#
+        if let regex = try? NSRegularExpression(pattern: stagePattern),
+           let match = regex.firstMatch(in: cleaned, range: NSRange(cleaned.startIndex..., in: cleaned)),
+           let range = Range(match.range(at: 0), in: cleaned) {
+            cleaned = String(cleaned[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let tsPattern = #"^\[\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}:\d{2}[^\]]*\]\s*"#
+        if let regex = try? NSRegularExpression(pattern: tsPattern),
+           let match = regex.firstMatch(in: cleaned, range: NSRange(cleaned.startIndex..., in: cleaned)),
+           let range = Range(match.range(at: 0), in: cleaned) {
+            cleaned = String(cleaned[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return cleaned.isEmpty ? trimmed : cleaned
+    }
 }

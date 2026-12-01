@@ -1,0 +1,455 @@
+import SwiftUI
+
+struct JasnaTaskCardView: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    let task: JasnaTaskStatus
+    let stageColor: Color
+    let concurrencyFull: Bool
+    let isCancelling: Bool
+    let isStarting: Bool
+    let isResuming: Bool
+    let onOpenLogs: () -> Void
+    let onCancel: () -> Void
+    let onStartParallel: () -> Void
+    let onResume: () -> Void
+    let onRetryUpload: () -> Void
+    let onConfirm: (String) -> Void
+
+    private var visibleStages: [JasnaStageStep] {
+        task.stages.filter { $0.key != "downloading" }
+    }
+
+    private var activeStep: JasnaStageStep? {
+        visibleStages.first(where: { $0.status == "active" })
+            ?? visibleStages.first(where: { $0.status == "failed" })
+            ?? visibleStages.last
+    }
+
+    private var parsedSub: (ratio: String, cleaned: String) {
+        let rawDetail = activeStep?.detail ?? task.progressText ?? ""
+        if activeStep?.key == "processing" {
+            return JasnaHelpers.parseSubStage(rawDetail)
+        }
+        return ("", rawDetail)
+    }
+
+    private var modelTitle: String {
+        task.modelLabel.isEmpty ? task.model : task.modelLabel
+    }
+
+    private var targetPath: String? {
+        task.outputPath ?? task.inputPath ?? task.outputDir ?? task.inputDir ?? task.videoURL
+    }
+
+    private var hasSecondaryBadges: Bool {
+        task.isBatch || task.isWaiting || task.resumeCount > 0 || (task.hasResumeCache && !task.isActive) || task.mode == "trial"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            // Tappable body area (separate from bottom action buttons to prevent tap conflicts)
+            VStack(alignment: .leading, spacing: 11) {
+                headerSection
+
+                if !visibleStages.isEmpty {
+                    stageProgressStrip
+                }
+
+                if task.isActive {
+                    activeProgressPanel
+                }
+
+                if let items = task.items, !items.isEmpty {
+                    batchItemsStrip(items)
+                }
+
+                if let err = task.error, !err.isEmpty {
+                    errorBanner(err)
+                }
+            }
+            .contentShape(Rectangle())
+            .onTapGesture(perform: onOpenLogs)
+
+            if task.needsConfirm == true {
+                confirmPromptBox
+            }
+
+            Divider().opacity(0.45)
+
+            footerSection
+        }
+        .appCard(padding: 14, tint: task.stage == "failed" ? .red : (task.isActive ? stageColor : nil))
+        .contextMenu {
+            Button(action: onOpenLogs) {
+                Label("查看实时日志", systemImage: "doc.text")
+            }
+            if task.isWaiting {
+                if !concurrencyFull && !isStarting && task.localOnly != true {
+                    Button(action: onStartParallel) {
+                        Label("并行执行", systemImage: "play.circle")
+                    }
+                }
+                Button(role: .destructive, action: onCancel) {
+                    Label("取消等待", systemImage: "xmark.circle")
+                }
+                .disabled(isCancelling)
+            } else if task.isActive {
+                Button(role: .destructive, action: onCancel) {
+                    Label("停止任务", systemImage: "stop.circle")
+                }
+                .disabled(isCancelling)
+            } else {
+                if task.canResume && !isResuming {
+                    Button(action: onResume) {
+                        Label("断点续传", systemImage: "arrow.clockwise.circle")
+                    }
+                }
+                if task.stage == "failed" && task.lastStage == "uploading" && task.localOnly != true {
+                    Button(action: onRetryUpload) {
+                        Label("重试上传", systemImage: "icloud.and.arrow.up")
+                    }
+                }
+            }
+        }
+    }
+
+    private var headerSection: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(alignment: .center, spacing: 8) {
+                Text(modelTitle)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(.primary)
+                    .lineLimit(1)
+                    .layoutPriority(1)
+                Spacer(minLength: 6)
+                StatusBadge(
+                    text: JasnaHelpers.stageLabel(task.stage, model: task.model, mode: task.mode),
+                    color: stageColor,
+                    dot: task.isActive || task.isWaiting
+                )
+            }
+
+            if hasSecondaryBadges {
+                FlowLayout(horizontalSpacing: 6, verticalSpacing: 5) {
+                    if task.isBatch {
+                        let prefix = task.inputSource == "dir" ? "目录" : "队列"
+                        let countLabel = task.totalItems > 0 ? "\(prefix) \(task.completedItems)/\(task.totalItems)" : prefix
+                        StatusBadge(text: countLabel, color: .indigo, icon: "square.stack.3d.up", compact: true)
+                    }
+                    if task.isWaiting {
+                        StatusBadge(text: "排队 #\(task.queuePosition ?? 1)", color: .orange, icon: "clock", compact: true)
+                    }
+                    if task.resumeCount > 0 {
+                        StatusBadge(text: "续传 \(task.resumeCount) 次", color: .blue, icon: "arrow.clockwise", compact: true)
+                    } else if task.hasResumeCache && !task.isActive {
+                        StatusBadge(text: "可续传缓存", color: .teal, icon: "archivebox", compact: true)
+                    }
+                    if task.mode == "trial" {
+                        StatusBadge(text: "片段试用", color: .purple, compact: true)
+                    }
+                }
+            }
+
+            if let target = targetPath, !target.isEmpty {
+                HStack(spacing: 5) {
+                    Image(systemName: task.inputSource == "dir" ? "folder" : "film")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                    Text(target)
+                        .font(.caption.monospaced())
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            }
+        }
+    }
+
+    private var stageProgressStrip: some View {
+        HStack(spacing: 5) {
+            ForEach(visibleStages) { step in
+                let stepColor = colorForStageStep(step)
+                let stepDetail = step.detail ?? ((step.status == "active" || step.status == "failed") ? task.progressText : nil)
+                let stepRatio = step.key == "processing" ? JasnaHelpers.parseSubStage(stepDetail).ratio : ""
+                let title = stepRatio.isEmpty ? step.label : "\(step.label) \(stepRatio)"
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Capsule()
+                        .fill(step.status == "pending" ? Color.primary.opacity(0.10) : stepColor)
+                        .frame(height: 4)
+                    Text(title)
+                        .font(.system(size: 10, weight: step.status == "active" ? .semibold : .medium))
+                        .foregroundColor(step.status == "pending" ? .secondary : stepColor)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.72)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+
+    private var activeProgressPanel: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 8) {
+                if let curName = task.currentItemName, !curName.isEmpty {
+                    let totalCount = max(task.totalItems, task.items?.count ?? 0)
+                    let curIndex = max(1, task.currentItemIndex + 1)
+                    Text("第 \(curIndex)/\(max(1, totalCount)) 个 · \(curName)")
+                        .font(.caption.weight(.medium))
+                        .foregroundColor(.primary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                } else {
+                    Text(activeStep?.label ?? JasnaHelpers.stageLabel(task.stage, model: task.model, mode: task.mode))
+                        .font(.caption.weight(.medium))
+                        .foregroundColor(.primary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 6)
+
+                Text(JasnaHelpers.formatPct(task.progress))
+                    .font(.subheadline.monospacedDigit().weight(.bold))
+                    .foregroundColor(stageColor)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+
+            LinearProgressTrack(
+                progress: task.progress / 100.0,
+                tint: stageColor,
+                height: 7
+            )
+
+            if !parsedSub.cleaned.isEmpty {
+                Text(parsedSub.cleaned)
+                    .font(.caption2.monospaced())
+                    .foregroundColor(.secondary)
+                    .lineLimit(2)
+            }
+        }
+        .padding(10)
+        .background(AppTheme.insetBackground)
+        .clipShape(RoundedRectangle(cornerRadius: AppTheme.innerRadius, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: AppTheme.innerRadius, style: .continuous)
+                .strokeBorder(AppTheme.hairlineBorder(for: colorScheme), lineWidth: 0.5)
+        )
+    }
+
+    private func batchItemsStrip(_ items: [JasnaTaskItemStatus]) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(items) { item in
+                    let meta = itemVisualMeta(item.stage)
+                    let isCurrent = task.isActive && item.index == task.currentItemIndex
+                    HStack(spacing: 4) {
+                        Image(systemName: meta.icon)
+                            .font(.system(size: 10, weight: .semibold))
+                        Text("\(item.index + 1).\(item.name)")
+                            .font(.caption2.monospaced())
+                            .lineLimit(1)
+                    }
+                    .foregroundColor(meta.color)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(meta.color.opacity(isCurrent ? 0.16 : 0.09))
+                    .clipShape(Capsule())
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(
+                                isCurrent ? meta.color.opacity(0.45) : meta.color.opacity(0.18),
+                                lineWidth: isCurrent ? 0.9 : 0.5
+                            )
+                    )
+                    .fixedSize(horizontal: true, vertical: false)
+                }
+            }
+        }
+    }
+
+    private func errorBanner(_ rawError: String) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "exclamationmark.octagon.fill")
+                .font(.caption.weight(.semibold))
+                .foregroundColor(.red)
+                .padding(.top, 1)
+            Text(JasnaHelpers.cleanErrorMessage(rawError))
+                .font(.caption)
+                .foregroundColor(.red)
+                .lineLimit(3)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(10)
+        .background(Color.red.opacity(colorScheme == .dark ? 0.14 : 0.09))
+        .clipShape(RoundedRectangle(cornerRadius: AppTheme.innerRadius, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: AppTheme.innerRadius, style: .continuous)
+                .strokeBorder(Color.red.opacity(0.28), lineWidth: 0.6)
+        )
+    }
+
+    private var confirmPromptBox: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundColor(.orange)
+                Text("需要交互确认：\(task.confirmPrompt ?? "[y/N]")")
+                    .font(.caption.weight(.medium))
+                    .foregroundColor(.orange)
+                    .lineLimit(2)
+            }
+            HStack(spacing: 8) {
+                ActionPillButton(
+                    title: "确认继续 (Y)",
+                    icon: "checkmark",
+                    tint: .accentColor,
+                    variant: .primary,
+                    size: .compact
+                ) {
+                    onConfirm("y")
+                }
+                ActionPillButton(
+                    title: "拒绝 (N)",
+                    icon: "xmark",
+                    tint: .red,
+                    variant: .destructive,
+                    size: .compact
+                ) {
+                    onConfirm("n")
+                }
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.orange.opacity(0.10))
+        .clipShape(RoundedRectangle(cornerRadius: AppTheme.innerRadius, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: AppTheme.innerRadius, style: .continuous)
+                .strokeBorder(Color.orange.opacity(0.30), lineWidth: 0.6)
+        )
+    }
+
+    private var footerSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                Label("模式: \(task.mode)", systemImage: "slider.horizontal.3")
+                    .lineLimit(1)
+                if task.isWaiting {
+                    Label("等待前序完成（不占名额）", systemImage: "hourglass")
+                        .lineLimit(1)
+                } else if let dur = task.durationSec {
+                    Label("耗时 \(DateFormatters.formatDuration(dur))", systemImage: "clock")
+                        .lineLimit(1)
+                } else if let start = task.startedAt {
+                    Label("开始 \(DateFormatters.formatShort(start))", systemImage: "clock")
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .font(.caption2)
+            .foregroundColor(.secondary)
+
+            HStack(spacing: 8) {
+                if task.isWaiting {
+                    if task.localOnly != true {
+                        ActionPillButton(
+                            title: isStarting ? "启动中..." : "并行执行",
+                            icon: "play.fill",
+                            tint: .green,
+                            variant: .primary,
+                            size: .compact,
+                            isLoading: isStarting,
+                            action: onStartParallel
+                        )
+                        .disabled(isStarting || concurrencyFull)
+                    }
+                    ActionPillButton(
+                        title: isCancelling ? "取消中..." : "取消等待",
+                        icon: "xmark",
+                        variant: .destructive,
+                        size: .compact,
+                        isLoading: isCancelling,
+                        action: onCancel
+                    )
+                    .disabled(isCancelling)
+                } else if task.isActive {
+                    ActionPillButton(
+                        title: isCancelling ? "停止中..." : "停止任务",
+                        icon: "stop.fill",
+                        variant: .destructive,
+                        size: .compact,
+                        isLoading: isCancelling,
+                        action: onCancel
+                    )
+                    .disabled(isCancelling)
+                } else {
+                    if task.canResume {
+                        ActionPillButton(
+                            title: isResuming ? "恢复中..." : "断点续传",
+                            icon: "arrow.clockwise",
+                            tint: .blue,
+                            variant: .tinted,
+                            size: .compact,
+                            isLoading: isResuming,
+                            action: onResume
+                        )
+                        .disabled(isResuming)
+                    }
+                    if task.stage == "failed" && task.lastStage == "uploading" && task.localOnly != true {
+                        ActionPillButton(
+                            title: "重试上传",
+                            icon: "icloud.and.arrow.up",
+                            tint: .indigo,
+                            variant: .tinted,
+                            size: .compact,
+                            action: onRetryUpload
+                        )
+                    }
+                }
+
+                Spacer(minLength: 4)
+
+                ActionPillButton(
+                    title: "查看日志",
+                    icon: "doc.text",
+                    tint: .accentColor,
+                    variant: .neutral,
+                    size: .compact,
+                    action: onOpenLogs
+                )
+            }
+        }
+    }
+
+    private func colorForStageStep(_ step: JasnaStageStep) -> Color {
+        switch step.status {
+        case "done": return .green
+        case "active":
+            switch step.key {
+            case "scanning": return .blue
+            case "encoding": return .purple
+            case "upscaling": return .pink
+            case "exporting": return .cyan
+            case "uploading": return .indigo
+            default: return .accentColor
+            }
+        case "failed": return .red
+        default: return .secondary
+        }
+    }
+
+    private func itemVisualMeta(_ stage: String) -> (color: Color, icon: String) {
+        switch stage {
+        case "succeeded": return (.green, "checkmark.circle.fill")
+        case "failed", "cancelled": return (.red, "xmark.circle.fill")
+        case "scanning": return (.blue, "waveform")
+        case "encoding": return (.purple, "cpu")
+        case "upscaling": return (.pink, "sparkles")
+        case "exporting": return (.cyan, "film")
+        case "denoising", "processing", "uploading": return (.accentColor, "play.circle.fill")
+        default: return (.secondary, "circle")
+        }
+    }
+}

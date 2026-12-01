@@ -56,67 +56,100 @@ struct JasnaTaskLogsSheet: View {
 
                 if let logs = logs {
                     let currentStage = logs.stage ?? target.initialStage
-                    HStack(spacing: 8) {
-                        StatusBadge(
-                            text: JasnaHelpers.stageLabel(currentStage),
-                            color: logs.tmuxAlive ? .green : .secondary
-                        )
-                        Text(JasnaHelpers.formatPct(logs.progress))
-                            .font(.caption.monospacedDigit().weight(.semibold))
-                        Spacer()
-                        if target.taskId != "deploy" {
-                            if logs.tmuxAlive {
-                                Button(role: .destructive) {
-                                    confirmCancel = true
-                                } label: {
-                                    Label(cancelling ? "停止中" : "停止", systemImage: "stop.fill")
-                                        .font(.caption.weight(.semibold))
-                                }
-                                .buttonStyle(.bordered)
-                                .disabled(cancelling)
-                            } else if !target.localOnly && (currentStage == "failed" || currentStage == "cancelled") {
-                                Button {
-                                    Task { await resumeCurrentTask() }
-                                } label: {
-                                    Label(resuming ? "恢复中" : "断点续传", systemImage: "arrow.clockwise.circle")
-                                        .font(.caption.weight(.semibold))
-                                }
-                                .buttonStyle(.bordered)
-                                .tint(.blue)
-                                .disabled(resuming)
-                            }
-                        }
-                        if logs.tmuxAlive {
-                            Button {
-                                dismiss()
-                                let shortTitle = target.taskId == "deploy" ? "Jasna部署" : "Jasna-\(target.taskId.prefix(6))"
-                                store.openTerminal(session: session, tabId: target.tabId, title: shortTitle)
-                            } label: {
-                                Label("附着终端", systemImage: "terminal")
-                                    .font(.caption.weight(.semibold))
-                            }
-                            .buttonStyle(.bordered)
-                        }
-                    }
-                    .padding(.horizontal)
-                    .padding(.bottom, 8)
-
-                    if logs.needsConfirm == true {
-                        HStack {
-                            Text("确认：\(logs.confirmPrompt ?? "[y/N]")")
-                                .font(.caption.weight(.medium))
-                                .foregroundColor(.orange)
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 8) {
+                            StatusBadge(
+                                text: JasnaHelpers.stageLabel(currentStage),
+                                color: logs.tmuxAlive ? .green : .secondary,
+                                dot: logs.tmuxAlive
+                            )
+                            Text(JasnaHelpers.formatPct(logs.progress))
+                                .font(.subheadline.monospacedDigit().weight(.bold))
+                                .foregroundColor(.primary)
                             Spacer()
-                            Button("Y") { Task { await sendConfirm("y") } }
-                                .buttonStyle(.borderedProminent)
-                                .controlSize(.small)
-                            Button("N", role: .destructive) { Task { await sendConfirm("n") } }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
+                            if logs.tmuxAlive {
+                                Text("实时轮询 (3s)")
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary)
+                            }
                         }
-                        .padding(.horizontal)
-                        .padding(.bottom, 8)
+
+                        LinearProgressTrack(
+                            progress: logs.progress / 100.0,
+                            tint: logs.tmuxAlive ? .accentColor : .secondary,
+                            height: 5
+                        )
+
+                        let hasStop = target.taskId != "deploy" && logs.tmuxAlive
+                        let hasResume = target.taskId != "deploy" && !logs.tmuxAlive && !target.localOnly && (currentStage == "failed" || currentStage == "cancelled")
+                        let hasAttach = logs.tmuxAlive
+
+                        if hasStop || hasResume || hasAttach {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 8) {
+                                    if hasStop {
+                                        ActionPillButton(
+                                            title: cancelling ? "停止中..." : "停止任务",
+                                            icon: "stop.fill",
+                                            variant: .destructive,
+                                            size: .compact,
+                                            isLoading: cancelling
+                                        ) {
+                                            confirmCancel = true
+                                        }
+                                        .disabled(cancelling)
+                                    } else if hasResume {
+                                        ActionPillButton(
+                                            title: resuming ? "恢复中..." : "断点续传",
+                                            icon: "arrow.clockwise",
+                                            tint: .blue,
+                                            variant: .tinted,
+                                            size: .compact,
+                                            isLoading: resuming
+                                        ) {
+                                            Task { await resumeCurrentTask() }
+                                        }
+                                        .disabled(resuming)
+                                    }
+
+                                    if hasAttach {
+                                        ActionPillButton(
+                                            title: "附着终端",
+                                            icon: "terminal",
+                                            tint: .accentColor,
+                                            variant: .tinted,
+                                            size: .compact
+                                        ) {
+                                            dismiss()
+                                            let shortTitle = target.taskId == "deploy" ? "Jasna部署" : "Jasna-\(target.taskId.prefix(6))"
+                                            store.openTerminal(session: session, tabId: target.tabId, title: shortTitle)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if logs.needsConfirm == true {
+                            HStack(spacing: 8) {
+                                Text("确认：\(logs.confirmPrompt ?? "[y/N]")")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundColor(.orange)
+                                    .lineLimit(2)
+                                Spacer()
+                                ActionPillButton(title: "确认 (Y)", tint: .accentColor, variant: .primary, size: .compact) {
+                                    Task { await sendConfirm("y") }
+                                }
+                                ActionPillButton(title: "拒绝 (N)", variant: .destructive, size: .compact) {
+                                    Task { await sendConfirm("n") }
+                                }
+                            }
+                            .padding(8)
+                            .background(Color.orange.opacity(0.10))
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
                     }
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 12)
                 }
 
                 Divider()
@@ -139,7 +172,18 @@ struct JasnaTaskLogsSheet: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") { dismiss() }
                 }
-                ToolbarItem(placement: .navigationBarTrailing) {
+                ToolbarItemGroup(placement: .navigationBarTrailing) {
+                    Button {
+                        let text = viewMode == 0 ? (logs?.logText ?? "") : (logs?.paneText ?? "")
+                        if !text.isEmpty {
+                            UIPasteboard.general.string = text
+                            store.showToast(.success, title: "已复制日志内容")
+                        }
+                    } label: {
+                        Image(systemName: "doc.on.doc")
+                    }
+                    .disabled((viewMode == 0 ? logs?.logText : logs?.paneText)?.isEmpty != false)
+
                     Button {
                         Task { await loadLogs() }
                     } label: {

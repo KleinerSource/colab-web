@@ -403,4 +403,16 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertEqual(wt.queuedAt, "2026-12-01T10:00:00Z")
         XCTAssertEqual(JasnaHelpers.stageLabel(wt.stage), "等待排队")
     }
+
+    func testCleanErrorMessage() {
+        let noisy = "=== [COLAB_STAGE:downloading] === [2026-12-01 08:28:08] 错误: 目标文件已存在: /content/jasna-jobs/out.mkv"
+        XCTAssertEqual(
+            JasnaHelpers.cleanErrorMessage(noisy),
+            "错误: 目标文件已存在: /content/jasna-jobs/out.mkv"
+        )
+
+        let plain = "CUDA out of memory"
+        XCTAssertEqual(JasnaHelpers.cleanErrorMessage(plain), "CUDA out of memory")
+        XCTAssertEqual(JasnaHelpers.cleanErrorMessage(nil), "")
+    }
 }

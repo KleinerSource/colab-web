@@ -10,23 +10,44 @@ struct MoreHubView: View {
                     NavigationLink {
                         FileManagerView()
                     } label: {
-                        Label("远程文件管理", systemImage: "folder.fill")
+                        menuRow(
+                            icon: "folder.fill",
+                            color: .blue,
+                            title: "远程文件管理",
+                            subtitle: "浏览、上传与下载 VM 文件"
+                        )
                     }
                     NavigationLink {
                         WorkbenchView()
                     } label: {
-                        Label("代码 & Notebook 工作台", systemImage: "chevron.left.forwardslash.chevron.right")
+                        menuRow(
+                            icon: "chevron.left.forwardslash.chevron.right",
+                            color: .indigo,
+                            title: "代码 & Notebook 工作台",
+                            subtitle: "执行 Python 片段与预览绘图产物"
+                        )
                     }
                     NavigationLink {
                         EphemeralJobsView()
                     } label: {
-                        HStack {
-                            Label("一次性任务 (colab run)", systemImage: "play.square.fill")
-                            Spacer()
+                        HStack(spacing: 12) {
+                            IconBadgeTile(icon: "play.square.fill", color: .orange, size: 32, cornerRadius: 8)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("一次性任务 (colab run)")
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundColor(.primary)
+                                    .lineLimit(1)
+                                Text("按需申请算力运行脚本并自动释放")
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 6)
                             if store.activeEphemeralJobsCount > 0 {
-                                StatusBadge(text: "\(store.activeEphemeralJobsCount)", color: .blue)
+                                StatusBadge(text: "\(store.activeEphemeralJobsCount)", color: .orange, compact: true)
                             }
                         }
+                        .padding(.vertical, 2)
                     }
                 }
 
@@ -34,12 +55,22 @@ struct MoreHubView: View {
                     NavigationLink {
                         PackagesView()
                     } label: {
-                        Label("Python 包与 Google Drive", systemImage: "shippingbox.fill")
+                        menuRow(
+                            icon: "shippingbox.fill",
+                            color: .teal,
+                            title: "Python 包与 Google Drive",
+                            subtitle: "pip 依赖安装与 Drive 挂载指引"
+                        )
                     }
                     NavigationLink {
                         HistoryView()
                     } label: {
-                        Label("会话历史与导出", systemImage: "clock.arrow.circlepath")
+                        menuRow(
+                            icon: "clock.arrow.circlepath",
+                            color: .purple,
+                            title: "会话历史与导出",
+                            subtitle: "审计记录与日志导出"
+                        )
                     }
                 }
 
@@ -47,23 +78,60 @@ struct MoreHubView: View {
                     NavigationLink {
                         ServerProfilesView()
                     } label: {
-                        HStack {
-                            Label("服务器连接管理", systemImage: "network")
-                            Spacer()
-                            Text(store.profileStore.activeProfile?.name ?? "")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
+                        HStack(spacing: 12) {
+                            IconBadgeTile(icon: "network", color: .green, size: 32, cornerRadius: 8)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("服务器连接管理")
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundColor(.primary)
+                                    .lineLimit(1)
+                                Text(store.profileStore.activeProfile?.baseURL ?? "管理多个 colab-web 实例")
+                                    .font(.caption2.monospaced())
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
+                            Spacer(minLength: 6)
+                            if let name = store.profileStore.activeProfile?.name, !name.isEmpty {
+                                Text(name)
+                                    .font(.caption.weight(.medium))
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(1)
+                            }
                         }
+                        .padding(.vertical, 2)
                     }
                     NavigationLink {
                         SettingsView()
                     } label: {
-                        Label("系统设置与偏好", systemImage: "gearshape.fill")
+                        menuRow(
+                            icon: "gearshape.fill",
+                            color: .gray,
+                            title: "系统设置与偏好",
+                            subtitle: "主题外观、代理、SSH 密钥与通知"
+                        )
                     }
                 }
             }
             .listStyle(.insetGrouped)
             .navigationTitle("更多功能")
         }
+    }
+
+    private func menuRow(icon: String, color: Color, title: String, subtitle: String) -> some View {
+        HStack(spacing: 12) {
+            IconBadgeTile(icon: icon, color: color, size: 32, cornerRadius: 8)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundColor(.primary)
+                    .lineLimit(1)
+                Text(subtitle)
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+            }
+        }
+        .padding(.vertical, 2)
     }
 }

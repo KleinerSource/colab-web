@@ -154,19 +154,10 @@ struct TerminalContainerView: View {
                 }
             }
         } label: {
-            HStack(spacing: 4) {
-                Image(systemName: "cpu")
-                    .font(.caption)
-                Text(selectedSession.isEmpty ? "设备" : selectedSession)
-                    .font(.subheadline.weight(.medium))
-                    .lineLimit(1)
-                Image(systemName: "chevron.down")
-                    .font(.caption2)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(Color.secondary.opacity(0.12))
-            .clipShape(Capsule())
+            ToolbarPillLabel(
+                icon: "cpu",
+                text: selectedSession.isEmpty ? "设备" : selectedSession
+            )
         }
         .disabled(activeSessions.isEmpty)
     }
@@ -183,6 +174,7 @@ struct TerminalContainerView: View {
                             Text(tab.title)
                                 .font(.caption.weight(isSelected ? .semibold : .regular))
                                 .foregroundColor(isSelected ? .primary : .secondary)
+                                .lineLimit(1)
                         }
                         if tabs.filter({ $0.session == selectedSession }).count > 1 {
                             Button {
@@ -198,6 +190,11 @@ struct TerminalContainerView: View {
                     .padding(.vertical, 6)
                     .background(isSelected ? Color.accentColor.opacity(0.18) : Color.secondary.opacity(0.1))
                     .clipShape(Capsule())
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(isSelected ? Color.accentColor.opacity(0.35) : Color.clear, lineWidth: 0.6)
+                    )
+                    .fixedSize(horizontal: true, vertical: false)
                 }
 
                 Button {

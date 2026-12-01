@@ -4,19 +4,25 @@ struct StatusBadge: View {
     let text: String
     let color: Color
     var icon: String? = nil
+    var compact: Bool = false
+    var dot: Bool = false
 
     var body: some View {
-        HStack(spacing: 4) {
-            if let icon = icon {
+        HStack(spacing: compact ? 3.5 : 4.5) {
+            if dot {
+                Circle()
+                    .fill(color)
+                    .frame(width: 6, height: 6)
+            } else if let icon = icon {
                 Image(systemName: icon)
-                    .font(.caption2)
+                    .font(compact ? .system(size: 10, weight: .semibold) : .caption2.weight(.semibold))
             }
             Text(text)
-                .font(.caption2.weight(.semibold))
+                .font(compact ? .system(size: 11, weight: .semibold) : .caption2.weight(.semibold))
                 .lineLimit(1)
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 3.5)
+        .padding(.horizontal, compact ? 7 : 8.5)
+        .padding(.vertical, compact ? 3 : 4)
         .foregroundColor(color)
         .background(color.opacity(0.14))
         .overlay(
@@ -24,6 +30,7 @@ struct StatusBadge: View {
                 .strokeBorder(color.opacity(0.28), lineWidth: 0.75)
         )
         .clipShape(Capsule())
+        .fixedSize(horizontal: true, vertical: false)
     }
 
     static func forJobStatus(_ status: String) -> (label: String, color: Color, icon: String) {
@@ -46,17 +53,19 @@ struct MetricProgressBar: View {
     let tint: Color
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
                 Text(label)
                     .font(.caption.weight(.medium))
                     .foregroundColor(.secondary)
-                Spacer()
+                    .lineLimit(1)
+                Spacer(minLength: 4)
                 Text(valueText)
                     .font(.caption.monospacedDigit().weight(.semibold))
+                    .foregroundColor(.primary)
+                    .lineLimit(1)
             }
-            ProgressView(value: min(1.0, max(0.0, progress)))
-                .tint(tint)
+            LinearProgressTrack(progress: progress, tint: tint, height: 6)
         }
     }
 }

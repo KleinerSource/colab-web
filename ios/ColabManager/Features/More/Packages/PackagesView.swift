@@ -94,6 +94,8 @@ struct PackagesView: View {
                             }
                             .buttonStyle(.borderedProminent)
                             .controlSize(.small)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                             .disabled(customPackagesInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         }
 
@@ -106,6 +108,8 @@ struct PackagesView: View {
                                     .font(.caption.monospaced())
                                     .buttonStyle(.bordered)
                                     .controlSize(.small)
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
                                 }
                             }
                             .padding(.vertical, 2)

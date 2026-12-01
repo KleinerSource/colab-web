@@ -1,22 +1,4 @@
-import PhotosUI
 import SwiftUI
-import UniformTypeIdentifiers
-
-struct VideoFileTransferable: Transferable {
-    let url: URL
-
-    static var transferRepresentation: some TransferRepresentation {
-        FileRepresentation(contentType: .movie) { item in
-            SentTransferredFile(item.url)
-        } importing: { received in
-            let ext = received.file.pathExtension.isEmpty ? "mp4" : received.file.pathExtension
-            let dest = FileManager.default.temporaryDirectory
-                .appendingPathComponent("jasna_pick_\(UUID().uuidString).\(ext)")
-            try FileManager.default.copyItem(at: received.file, to: dest)
-            return Self(url: dest)
-        }
-    }
-}
 
 struct JasnaCreateTaskSheet: View {
     @EnvironmentObject private var store: AppStore
@@ -58,15 +40,11 @@ struct JasnaCreateTaskSheet: View {
     @State private var hydrated = false
     @State private var autoSaveTask: Task<Void, Never>?
     @State private var submitting = false
-    @State private var uploading = false
-    @State private var uploadProgress: Double = 0
     @State private var testingUpload = false
     @State private var showVideoPicker = false
     @State private var showMultiVideoPicker = false
     @State private var showInputDirPicker = false
     @State private var showOutputDirPicker = false
-    @State private var showFileImporter = false
-    @State private var selectedPhotoItems: [PhotosPickerItem] = []
 
     private var defaultOutputPreview: String {
         if inputSource == "dir" {
@@ -103,7 +81,6 @@ struct JasnaCreateTaskSheet: View {
                         Text("单视频").tag("remote")
                         Text("队列").tag("batch")
                         Text("目录").tag("dir")
-                        Text("上传").tag("upload")
                     }
                     .pickerStyle(.segmented)
 
@@ -116,6 +93,8 @@ struct JasnaCreateTaskSheet: View {
                                 showVideoPicker = true
                             }
                             .buttonStyle(.bordered)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                         }
                     } else if inputSource == "batch" {
                         VStack(alignment: .leading, spacing: 10) {
@@ -124,14 +103,18 @@ struct JasnaCreateTaskSheet: View {
                                     showMultiVideoPicker = true
                                 } label: {
                                     Label("多选 VM 视频", systemImage: "checklist")
+                                        .lineLimit(1)
                                 }
                                 .buttonStyle(.borderedProminent)
+                                .fixedSize(horizontal: true, vertical: false)
 
                                 if !inputPaths.isEmpty {
                                     Button("清空", role: .destructive) {
                                         inputPaths.removeAll()
                                     }
                                     .buttonStyle(.bordered)
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
                                 }
                             }
 
@@ -144,6 +127,8 @@ struct JasnaCreateTaskSheet: View {
                                     manualBatchPath = ""
                                 }
                                 .buttonStyle(.bordered)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                                 .disabled(manualBatchPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                             }
 
@@ -201,6 +186,8 @@ struct JasnaCreateTaskSheet: View {
                                     showInputDirPicker = true
                                 }
                                 .buttonStyle(.bordered)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                             }
 
                             HStack {
@@ -211,6 +198,8 @@ struct JasnaCreateTaskSheet: View {
                                     showOutputDirPicker = true
                                 }
                                 .buttonStyle(.bordered)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                             }
 
                             Text("原生目录模式仅加载一次模型，逐片导出后触发上传。")
@@ -222,15 +211,19 @@ struct JasnaCreateTaskSheet: View {
                             HStack(spacing: 10) {
                                 PhotosPicker(selection: $selectedPhotoItems, maxSelectionCount: 20, matching: .videos) {
                                     Label("从相册多选视频", systemImage: "photo.on.rectangle")
+                                        .lineLimit(1)
                                 }
                                 .buttonStyle(.bordered)
+                                .fixedSize(horizontal: true, vertical: false)
 
                                 Button {
                                     showFileImporter = true
                                 } label: {
                                     Label("文件 App", systemImage: "folder")
+                                        .lineLimit(1)
                                 }
                                 .buttonStyle(.bordered)
+                                .fixedSize(horizontal: true, vertical: false)
                             }
                             .disabled(uploading)
 
@@ -381,7 +374,7 @@ struct JasnaCreateTaskSheet: View {
                     } label: {
                         if submitting { ProgressView() } else { Text("提交").fontWeight(.semibold) }
                     }
-                    .disabled(submitting || uploading)
+                    .disabled(submitting)
                 }
             }
             .onAppear { hydrateFromConfig() }
@@ -403,20 +396,6 @@ struct JasnaCreateTaskSheet: View {
             .onChange(of: upscale) { _ in scheduleAutoSave() }
             .onChange(of: upscaleHeight) { _ in scheduleAutoSave() }
             .onChange(of: encoderSettings) { _ in scheduleAutoSave() }
-            .onChange(of: selectedPhotoItems) { items in
-                if !items.isEmpty {
-                    Task { await handlePickedPhotos(items) }
-                }
-            }
-            .fileImporter(
-                isPresented: $showFileImporter,
-                allowedContentTypes: [.movie, .video, .data],
-                allowsMultipleSelection: true
-            ) { res in
-                if case .success(let urls) = res, !urls.isEmpty {
-                    Task { await uploadLocalVideoURLs(urls) }
-                }
-            }
             .sheet(isPresented: $showVideoPicker) {
                 RemoteVideoPickerSheet(session: session, mode: .singleFile) { pickedPath in
                     inputPath = pickedPath
@@ -469,7 +448,7 @@ struct JasnaCreateTaskSheet: View {
             return
         }
         mode = cfg.defaultMode ?? "run"
-        if let src = cfg.inputSource, ["remote", "batch", "dir", "upload"].contains(src) {
+        if let src = cfg.inputSource, ["remote", "batch", "dir"].contains(src) {
             inputSource = src
         } else {
             inputSource = "remote"
@@ -528,71 +507,6 @@ struct JasnaCreateTaskSheet: View {
         }
     }
 
-    private func handlePickedPhotos(_ items: [PhotosPickerItem]) async {
-        uploading = true
-        uploadProgress = 0
-        defer {
-            uploading = false
-            selectedPhotoItems = []
-        }
-        var tempURLs: [URL] = []
-        defer {
-            for url in tempURLs {
-                try? FileManager.default.removeItem(at: url)
-            }
-        }
-        do {
-            for item in items {
-                if let movie = try await item.loadTransferable(type: VideoFileTransferable.self) {
-                    tempURLs.append(movie.url)
-                }
-            }
-            guard !tempURLs.isEmpty else {
-                store.showToast(.error, title: "无法读取所选视频")
-                return
-            }
-            try await performUpload(tempURLs)
-        } catch {
-            store.showToast(.error, title: "视频上传失败", detail: error.localizedDescription)
-        }
-    }
-
-    private func uploadLocalVideoURLs(_ urls: [URL]) async {
-        uploading = true
-        uploadProgress = 0
-        defer { uploading = false }
-        var accessed: [URL] = []
-        for url in urls {
-            if url.startAccessingSecurityScopedResource() {
-                accessed.append(url)
-            }
-        }
-        defer {
-            for url in accessed {
-                url.stopAccessingSecurityScopedResource()
-            }
-        }
-        do {
-            try await performUpload(urls)
-        } catch {
-            store.showToast(.error, title: "视频上传失败", detail: error.localizedDescription)
-        }
-    }
-
-    private func performUpload(_ urls: [URL]) async throws {
-        let uploaded = try await store.api.uploadFiles(session: session, dir: "/content", fileURLs: urls) { ratio, _, _ in
-            uploadProgress = ratio
-        }
-        if uploaded.count > 1 {
-            mergeIntoQueue(uploaded)
-            inputSource = "batch"
-            store.showToast(.success, title: "已上传 \(uploaded.count) 个视频", detail: "已加入多视频队列")
-        } else if let first = uploaded.first {
-            inputPath = first
-            store.showToast(.success, title: "视频已上传到 VM", detail: first)
-        }
-    }
-
     private func testUploadChannel() async {
         testingUpload = true
         defer { testingUpload = false }
@@ -610,15 +524,10 @@ struct JasnaCreateTaskSheet: View {
         let trimmedOutDir = outputDir.trimmingCharacters(in: .whitespacesAndNewlines)
         let customOut = outputPath.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        let effectiveSource: String
-        if inputSource == "upload" {
-            effectiveSource = inputPaths.count > 1 ? "batch" : "remote"
-        } else {
-            effectiveSource = inputSource
-        }
+        let effectiveSource = ["remote", "batch", "dir"].contains(inputSource) ? inputSource : "remote"
 
         if effectiveSource == "remote" && trimmedPath.isEmpty {
-            store.showToast(.warning, title: "请先选择或上传 VM 视频")
+            store.showToast(.warning, title: "请先选择 VM 视频")
             return
         }
         if effectiveSource == "batch" && inputPaths.isEmpty {

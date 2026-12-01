@@ -65,9 +65,11 @@ struct RemoteVideoPickerSheet: View {
                         } label: {
                             Label("上一级", systemImage: "arrow.up")
                                 .font(.caption)
+                                .lineLimit(1)
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
+                        .fixedSize(horizontal: true, vertical: false)
                     }
                     if mode == .multiFile && !videoEntries.isEmpty {
                         Button("全选本目录") {
@@ -76,6 +78,8 @@ struct RemoteVideoPickerSheet: View {
                         .font(.caption)
                         .buttonStyle(.bordered)
                         .controlSize(.small)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                     }
                 }
                 .padding(.horizontal)
@@ -129,6 +133,8 @@ struct RemoteVideoPickerSheet: View {
                                         .font(.caption)
                                         .buttonStyle(.bordered)
                                         .controlSize(.mini)
+                                        .lineLimit(1)
+                                        .fixedSize(horizontal: true, vertical: false)
                                     }
                                 }
                             } else if entry.isVideo {

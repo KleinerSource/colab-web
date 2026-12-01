@@ -11,124 +11,127 @@ struct DevicesView: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                if !store.activeProvisionJobs.isEmpty {
-                    Section("后台设备创建队列 (\(store.activeProvisionJobs.count))") {
-                        ForEach(store.activeProvisionJobs) { job in
-                            Button {
-                                selectedJob = job
-                            } label: {
-                                let meta = StatusBadge.forJobStatus(job.status)
-                                HStack {
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text(job.title.isEmpty ? "创建设备" : job.title)
-                                            .font(.subheadline.weight(.semibold))
-                                            .foregroundColor(.primary)
-                                        HStack(spacing: 6) {
-                                            if let attempt = job.attempt, attempt > 0 {
-                                                Text("第 \(attempt) 次尝试")
-                                                    .font(.caption)
-                                                    .foregroundColor(.orange)
+            Group {
+                if store.activeSessions.isEmpty && store.orphanSessions.isEmpty && store.activeProvisionJobs.isEmpty {
+                    EmptyStateView(
+                        icon: "server.rack",
+                        title: "暂无 Colab 设备",
+                        message: "点击右上角 + 创建一台 CPU / GPU / TPU 云端实例，支持自动抢卡重试。",
+                        actionTitle: "新建设备",
+                        action: { store.showCreateDeviceSheet = true }
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(AppTheme.canvasBackground)
+                } else {
+                    List {
+                        if !store.activeProvisionJobs.isEmpty {
+                            Section("后台设备创建队列 (\(store.activeProvisionJobs.count))") {
+                                ForEach(store.activeProvisionJobs) { job in
+                                    Button {
+                                        selectedJob = job
+                                    } label: {
+                                        let meta = StatusBadge.forJobStatus(job.status)
+                                        HStack {
+                                            VStack(alignment: .leading, spacing: 4) {
+                                                Text(job.title.isEmpty ? "创建设备" : job.title)
+                                                    .font(.subheadline.weight(.semibold))
+                                                    .foregroundColor(.primary)
+                                                    .lineLimit(1)
+                                                HStack(spacing: 6) {
+                                                    if let attempt = job.attempt, attempt > 0 {
+                                                        Text("第 \(attempt) 次尝试")
+                                                            .font(.caption)
+                                                            .foregroundColor(.orange)
+                                                    }
+                                                    if let next = job.nextRetryAt, job.status == "retrying" {
+                                                        Text("· 下次 \(DateFormatters.formatRelative(next))")
+                                                            .font(.caption)
+                                                            .foregroundColor(.secondary)
+                                                    }
+                                                }
                                             }
-                                            if let next = job.nextRetryAt, job.status == "retrying" {
-                                                Text("· 下次 \(DateFormatters.formatRelative(next))")
-                                                    .font(.caption)
-                                                    .foregroundColor(.secondary)
-                                            }
+                                            Spacer(minLength: 6)
+                                            StatusBadge(text: meta.label, color: meta.color, icon: meta.icon, compact: true)
                                         }
                                     }
-                                    Spacer()
-                                    StatusBadge(text: meta.label, color: meta.color, icon: meta.icon)
                                 }
                             }
                         }
-                    }
-                }
 
-                if store.activeSessions.isEmpty && store.orphanSessions.isEmpty && store.activeProvisionJobs.isEmpty {
-                    Section {
-                        EmptyStateView(
-                            icon: "server.rack",
-                            title: "暂无 Colab 设备",
-                            message: "点击右上角 + 创建一台 CPU / GPU / TPU 云端实例，支持自动抢卡重试。",
-                            actionTitle: "新建设备",
-                            action: { store.showCreateDeviceSheet = true }
-                        )
-                    }
-                }
-
-                if !store.activeSessions.isEmpty {
-                    Section("活跃设备 (\(store.activeSessions.count))") {
-                        ForEach(store.activeSessions) { sess in
-                            NavigationLink {
-                                DeviceDetailView(session: sess)
-                            } label: {
-                                sessionRow(sess)
-                            }
-                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                Button(role: .destructive) {
-                                    confirmStopSession = sess
-                                } label: {
-                                    Label("停止", systemImage: "stop.circle")
-                                }
-                                Button {
-                                    confirmRestartSession = sess
-                                } label: {
-                                    Label("重启内核", systemImage: "arrow.triangle.2.circlepath")
-                                }
-                                .tint(.orange)
-                            }
-                            .contextMenu {
-                                Button {
-                                    store.openTerminal(session: sess.name)
-                                } label: {
-                                    Label("打开终端", systemImage: "terminal")
-                                }
-                                Button {
-                                    store.openJasna(session: sess.name)
-                                } label: {
-                                    Label("打开 Jasna LTX", systemImage: "film.stack")
-                                }
-                                Divider()
-                                Button {
-                                    confirmRestartSession = sess
-                                } label: {
-                                    Label("重启内核", systemImage: "arrow.triangle.2.circlepath")
-                                }
-                                Button(role: .destructive) {
-                                    confirmStopSession = sess
-                                } label: {
-                                    Label("停止释放设备", systemImage: "trash")
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if !store.orphanSessions.isEmpty {
-                    Section {
-                        ForEach(store.orphanSessions) { sess in
-                            sessionRow(sess)
-                                .swipeActions(edge: .trailing) {
-                                    Button(role: .destructive) {
-                                        confirmStopSession = sess
+                        if !store.activeSessions.isEmpty {
+                            Section("活跃设备 (\(store.activeSessions.count))") {
+                                ForEach(store.activeSessions) { sess in
+                                    NavigationLink {
+                                        DeviceDetailView(session: sess)
                                     } label: {
-                                        Label("停止", systemImage: "trash")
+                                        sessionRow(sess)
+                                    }
+                                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                        Button(role: .destructive) {
+                                            confirmStopSession = sess
+                                        } label: {
+                                            Label("停止", systemImage: "stop.circle")
+                                        }
+                                        Button {
+                                            confirmRestartSession = sess
+                                        } label: {
+                                            Label("重启内核", systemImage: "arrow.triangle.2.circlepath")
+                                        }
+                                        .tint(.orange)
+                                    }
+                                    .contextMenu {
+                                        Button {
+                                            store.openTerminal(session: sess.name)
+                                        } label: {
+                                            Label("打开终端", systemImage: "terminal")
+                                        }
+                                        Button {
+                                            store.openJasna(session: sess.name)
+                                        } label: {
+                                            Label("打开 Jasna LTX", systemImage: "film.stack")
+                                        }
+                                        Divider()
+                                        Button {
+                                            confirmRestartSession = sess
+                                        } label: {
+                                            Label("重启内核", systemImage: "arrow.triangle.2.circlepath")
+                                        }
+                                        Button(role: .destructive) {
+                                            confirmStopSession = sess
+                                        } label: {
+                                            Label("停止释放设备", systemImage: "trash")
+                                        }
                                     }
                                 }
+                            }
                         }
-                    } header: {
-                        Text("孤立会话 [?] (\(store.orphanSessions.count))")
-                    } footer: {
-                        Text("服务端存在但本地会话文件缺失的实例，可左滑停止释放以节省配额。")
+
+                        if !store.orphanSessions.isEmpty {
+                            Section {
+                                ForEach(store.orphanSessions) { sess in
+                                    sessionRow(sess)
+                                        .swipeActions(edge: .trailing) {
+                                            Button(role: .destructive) {
+                                                confirmStopSession = sess
+                                            } label: {
+                                                Label("停止", systemImage: "trash")
+                                            }
+                                        }
+                                }
+                            } header: {
+                                Text("孤立会话 (\(store.orphanSessions.count))")
+                            } footer: {
+                                Text("服务端存在但本地会话文件缺失的实例，可左滑停止释放以节省配额。")
+                            }
+                        }
+                    }
+                    .listStyle(.insetGrouped)
+                    .refreshable {
+                        await store.refreshAll()
                     }
                 }
             }
-            .listStyle(.insetGrouped)
             .navigationTitle("设备")
-            .refreshable {
-                await store.refreshAll()
-            }
             .toolbar {
                 ToolbarItemGroup(placement: .navigationBarTrailing) {
                     if !store.sessions.isEmpty {
@@ -201,28 +204,29 @@ struct DevicesView: View {
 
     private func sessionRow(_ sess: SessionInfo) -> some View {
         HStack(spacing: 12) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill((sess.isOrphan ? Color.orange : Color.accentColor).opacity(0.14))
-                    .frame(width: 40, height: 40)
-                Image(systemName: sess.isOrphan ? "questionmark.diamond" : "cpu.fill")
-                    .foregroundColor(sess.isOrphan ? .orange : .accentColor)
-            }
+            IconBadgeTile(
+                icon: sess.isOrphan ? "questionmark.diamond" : "cpu.fill",
+                color: sess.isOrphan ? .orange : .accentColor,
+                size: 40,
+                cornerRadius: 11
+            )
 
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
                     Text(sess.name)
                         .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
                     if !sess.accelerator.isEmpty {
-                        StatusBadge(text: sess.accelerator, color: .orange)
+                        StatusBadge(text: sess.accelerator, color: .orange, compact: true)
                     }
                     if sess.isOrphan {
-                        StatusBadge(text: "孤立", color: .orange)
+                        StatusBadge(text: "孤立", color: .orange, compact: true)
                     }
                 }
                 Text("\(sess.hardware) · \(sess.shape.isEmpty ? "standard" : sess.shape)")
                     .font(.caption)
                     .foregroundColor(.secondary)
+                    .lineLimit(1)
                 if let last = sess.lastExecution {
                     Text("最近执行：\(last.file) · \(DateFormatters.formatRelative(last.time))")
                         .font(.caption2)
@@ -231,18 +235,20 @@ struct DevicesView: View {
                 }
             }
 
-            Spacer()
+            Spacer(minLength: 6)
 
             if busySession == sess.name {
                 ProgressView()
             } else {
                 StatusBadge(
                     text: sess.status.isEmpty ? "ready" : sess.status,
-                    color: sess.isOrphan ? .orange : .green
+                    color: sess.isOrphan ? .orange : .green,
+                    dot: true,
+                    compact: true
                 )
             }
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, 3)
     }
 
     private func stopSession(_ name: String) async {

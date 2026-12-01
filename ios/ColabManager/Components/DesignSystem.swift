@@ -1,0 +1,388 @@
+import SwiftUI
+import UIKit
+
+// MARK: - Theme Tokens
+
+enum AppTheme {
+    static let cardRadius: CGFloat = 16
+    static let innerRadius: CGFloat = 12
+    static let pillRadius: CGFloat = 10
+
+    static let canvasBackground = Color(UIColor.systemGroupedBackground)
+    static let cardBackground = Color(UIColor.secondarySystemGroupedBackground)
+    static let insetBackground = Color(UIColor.tertiarySystemGroupedBackground)
+
+    static func hairlineBorder(for colorScheme: ColorScheme) -> Color {
+        colorScheme == .dark ? Color.white.opacity(0.09) : Color.black.opacity(0.06)
+    }
+}
+
+// MARK: - Card Container
+
+struct AppCardModifier: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
+    let padding: CGFloat
+    let cornerRadius: CGFloat
+    let tint: Color?
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        content
+            .padding(padding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                ZStack {
+                    shape.fill(AppTheme.cardBackground)
+                    if let tint = tint {
+                        shape.fill(tint.opacity(colorScheme == .dark ? 0.08 : 0.05))
+                    }
+                }
+            )
+            .clipShape(shape)
+            .overlay(
+                shape.strokeBorder(
+                    tint != nil
+                        ? tint!.opacity(colorScheme == .dark ? 0.30 : 0.24)
+                        : AppTheme.hairlineBorder(for: colorScheme),
+                    lineWidth: tint != nil ? 0.75 : 0.5
+                )
+            )
+    }
+}
+
+extension View {
+    func appCard(
+        padding: CGFloat = 14,
+        cornerRadius: CGFloat = AppTheme.cardRadius,
+        tint: Color? = nil
+    ) -> some View {
+        modifier(AppCardModifier(padding: padding, cornerRadius: cornerRadius, tint: tint))
+    }
+}
+
+// MARK: - FlowLayout (iOS 16.0+)
+
+struct FlowLayout: Layout {
+    var horizontalSpacing: CGFloat = 6
+    var verticalSpacing: CGFloat = 6
+
+    func sizeThatFits(
+        proposal: ProposedViewSize,
+        subviews: Subviews,
+        cache: inout ()
+    ) -> CGSize {
+        let maxWidth: CGFloat
+        if let w = proposal.width, w.isFinite, w > 0 {
+            maxWidth = w
+        } else {
+            maxWidth = .greatestFiniteMagnitude
+        }
+
+        var currentX: CGFloat = 0
+        var currentY: CGFloat = 0
+        var lineHeight: CGFloat = 0
+        var usedWidth: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if currentX > 0 && currentX + size.width > maxWidth {
+                usedWidth = max(usedWidth, currentX - horizontalSpacing)
+                currentX = 0
+                currentY += lineHeight + verticalSpacing
+                lineHeight = 0
+            }
+            currentX += size.width + horizontalSpacing
+            lineHeight = max(lineHeight, size.height)
+        }
+
+        if currentX > 0 {
+            usedWidth = max(usedWidth, currentX - horizontalSpacing)
+        }
+        let totalHeight = subviews.isEmpty ? 0 : currentY + lineHeight
+        let finalWidth = maxWidth.isFinite ? maxWidth : usedWidth
+        return CGSize(width: finalWidth, height: totalHeight)
+    }
+
+    func placeSubviews(
+        in bounds: CGRect,
+        proposal: ProposedViewSize,
+        subviews: Subviews,
+        cache: inout ()
+    ) {
+        let maxWidth = bounds.width > 0 ? bounds.width : .greatestFiniteMagnitude
+        var currentX = bounds.minX
+        var currentY = bounds.minY
+        var lineHeight: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if currentX > bounds.minX && currentX + size.width > bounds.minX + maxWidth {
+                currentX = bounds.minX
+                currentY += lineHeight + verticalSpacing
+                lineHeight = 0
+            }
+            subview.place(
+                at: CGPoint(x: currentX, y: currentY),
+                anchor: .topLeading,
+                proposal: .unspecified
+            )
+            currentX += size.width + horizontalSpacing
+            lineHeight = max(lineHeight, size.height)
+        }
+    }
+}
+
+// MARK: - Action Pill Button
+
+struct ScalePillButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.96 : 1.0)
+            .opacity(configuration.isPressed ? 0.84 : 1.0)
+            .animation(.easeOut(duration: 0.14), value: configuration.isPressed)
+    }
+}
+
+struct ActionPillButton: View {
+    enum Variant {
+        case primary
+        case tinted
+        case destructive
+        case neutral
+    }
+
+    enum Size {
+        case compact
+        case regular
+    }
+
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.colorScheme) private var colorScheme
+
+    let title: String
+    var icon: String? = nil
+    var tint: Color = .accentColor
+    var variant: Variant = .tinted
+    var size: Size = .compact
+    var isLoading: Bool = false
+    var fullWidth: Bool = false
+    let action: () -> Void
+
+    private var horizontalPadding: CGFloat {
+        size == .compact ? 11 : 14
+    }
+
+    private var verticalPadding: CGFloat {
+        size == .compact ? 6.5 : 9.5
+    }
+
+    private var font: Font {
+        size == .compact ? .caption.weight(.semibold) : .subheadline.weight(.semibold)
+    }
+
+    private var resolvedTint: Color {
+        variant == .destructive ? .red : tint
+    }
+
+    private var foregroundColor: Color {
+        switch variant {
+        case .primary:
+            return colorScheme == .dark && resolvedTint == .accentColor
+                ? Color(red: 0.08, green: 0.08, blue: 0.10)
+                : .white
+        case .tinted, .destructive:
+            return resolvedTint
+        case .neutral:
+            return .primary
+        }
+    }
+
+    private var backgroundColor: Color {
+        switch variant {
+        case .primary:
+            return resolvedTint
+        case .tinted, .destructive:
+            return resolvedTint.opacity(colorScheme == .dark ? 0.18 : 0.12)
+        case .neutral:
+            return Color.primary.opacity(colorScheme == .dark ? 0.09 : 0.06)
+        }
+    }
+
+    private var borderColor: Color {
+        switch variant {
+        case .primary:
+            return resolvedTint.opacity(0.2)
+        case .tinted, .destructive:
+            return resolvedTint.opacity(colorScheme == .dark ? 0.34 : 0.25)
+        case .neutral:
+            return Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.10)
+        }
+    }
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                if isLoading {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .tint(foregroundColor)
+                } else if let icon = icon {
+                    Image(systemName: icon)
+                        .font(size == .compact ? .caption2.weight(.semibold) : .caption.weight(.semibold))
+                }
+                Text(title)
+                    .font(font)
+                    .lineLimit(1)
+            }
+            .foregroundColor(foregroundColor)
+            .padding(.horizontal, horizontalPadding)
+            .padding(.vertical, verticalPadding)
+            .frame(maxWidth: fullWidth ? .infinity : nil)
+            .background(backgroundColor)
+            .clipShape(Capsule())
+            .overlay(
+                Capsule()
+                    .strokeBorder(borderColor, lineWidth: 0.75)
+            )
+            .contentShape(Capsule())
+        }
+        .buttonStyle(ScalePillButtonStyle())
+        .fixedSize(horizontal: !fullWidth, vertical: true)
+        .opacity(isEnabled ? 1.0 : 0.45)
+    }
+}
+
+// MARK: - Section Header Row
+
+struct SectionHeaderRow<Trailing: View>: View {
+    let title: String
+    var count: Int? = nil
+    @ViewBuilder var trailing: () -> Trailing
+
+    init(
+        title: String,
+        count: Int? = nil,
+        @ViewBuilder trailing: @escaping () -> Trailing = { EmptyView() }
+    ) {
+        self.title = title
+        self.count = count
+        self.trailing = trailing
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .foregroundColor(.secondary)
+            if let count = count {
+                Text("\(count)")
+                    .font(.caption2.monospacedDigit().weight(.semibold))
+                    .foregroundColor(.secondary)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(Color.secondary.opacity(0.14))
+                    .clipShape(Capsule())
+            }
+            Spacer(minLength: 8)
+            trailing()
+        }
+        .padding(.horizontal, 4)
+        .padding(.top, 2)
+    }
+}
+
+// MARK: - Toolbar Pill Label
+
+struct ToolbarPillLabel: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    var icon: String? = nil
+    var dotColor: Color? = nil
+    let text: String
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if let dotColor = dotColor {
+                Circle()
+                    .fill(dotColor)
+                    .frame(width: 7, height: 7)
+            } else if let icon = icon {
+                Image(systemName: icon)
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(.accentColor)
+            }
+            Text(text)
+                .font(.subheadline.weight(.medium))
+                .foregroundColor(.primary)
+                .lineLimit(1)
+            Image(systemName: "chevron.down")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundColor(.secondary)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5.5)
+        .background(AppTheme.cardBackground)
+        .clipShape(Capsule())
+        .overlay(
+            Capsule()
+                .strokeBorder(AppTheme.hairlineBorder(for: colorScheme), lineWidth: 0.75)
+        )
+        .fixedSize(horizontal: true, vertical: false)
+    }
+}
+
+// MARK: - Icon Badge Tile
+
+struct IconBadgeTile: View {
+    let icon: String
+    let color: Color
+    var size: CGFloat = 34
+    var cornerRadius: CGFloat = 9
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .fill(color.opacity(0.15))
+                .frame(width: size, height: size)
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .strokeBorder(color.opacity(0.25), lineWidth: 0.5)
+                .frame(width: size, height: size)
+            Image(systemName: icon)
+                .font(.system(size: size * 0.44, weight: .semibold))
+                .foregroundColor(color)
+        }
+    }
+}
+
+// MARK: - Linear Progress Track
+
+struct LinearProgressTrack: View {
+    let progress: Double
+    var tint: Color = .accentColor
+    var height: CGFloat = 6
+
+    private var clamped: Double {
+        min(1.0, max(0.0, progress.isFinite ? progress : 0))
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let fillWidth = clamped > 0 ? max(height, geo.size.width * clamped) : 0
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Color.primary.opacity(0.09))
+                Capsule()
+                    .fill(
+                        LinearGradient(
+                            colors: [tint.opacity(0.85), tint],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                    )
+                    .frame(width: min(geo.size.width, fillWidth))
+                    .animation(.easeInOut(duration: 0.25), value: clamped)
+            }
+        }
+        .frame(height: height)
+    }
+}

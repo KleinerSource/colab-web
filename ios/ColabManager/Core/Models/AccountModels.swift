@@ -364,19 +364,3 @@ struct ProxyTestRequest: Encodable {
         case httpsProxy = "https_proxy"
     }
 }
-
-struct ProxyTestResponse: Codable {
-    let ok: Bool
-    let status: Int?
-    let latencyMs: Int64
-    let proxy: String?
-    let error: String?
-
-    enum CodingKeys: String, CodingKey {
-        case ok
-        case status
-        case latencyMs = "latency_ms"
-        case proxy
-        case error
-    }
-}

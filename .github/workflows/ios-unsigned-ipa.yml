@@ -37,7 +37,7 @@ permissions:
 jobs:
   build-unsigned-ipa:
     name: Compile Unsigned IPA (iOS 16+)
-    runs-on: macos-15
+    runs-on: macos-15-intel
 
     steps:
       - name: Checkout Repository
@@ -88,9 +88,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ios/.spm-cache
-          key: ${{ runner.os }}-spm-${{ hashFiles('ios/project.yml') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-spm-${{ hashFiles('ios/project.yml') }}
           restore-keys: |
-            ${{ runner.os }}-spm-
+            ${{ runner.os }}-${{ runner.arch }}-spm-
 
       - name: Resolve Swift Package Dependencies
         run: |

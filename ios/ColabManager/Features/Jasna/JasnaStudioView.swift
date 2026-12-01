@@ -1,16 +1,49 @@
 import SwiftUI
 
+private enum JasnaHistoryFilter: String, CaseIterable, Identifiable {
+    case all
+    case inference
+    case download
+
+    var id: String { rawValue }
+}
+
+private enum JasnaHistoryEntry: Identifiable {
+    case inference(JasnaTaskStatus)
+    case download(DownloadBatchStatus)
+
+    var id: String {
+        switch self {
+        case .inference(let task): return "inf_\(task.id)"
+        case .download(let batch): return "dl_\(batch.id)"
+        }
+    }
+
+    var sortTimestamp: String {
+        switch self {
+        case .inference(let task): return task.sortTimestamp
+        case .download(let batch): return batch.sortTimestamp
+        }
+    }
+}
+
 struct JasnaStudioView: View {
     @EnvironmentObject private var store: AppStore
+    @Environment(\.scenePhase) private var scenePhase
 
     @State private var selectedSession: String = ""
     @State private var overview: JasnaOverview?
+    @State private var downloads: [DownloadBatchStatus] = []
     @State private var cfgMeta: JasnaConfigResponse?
     @State private var loading = false
     @State private var autoPoll = true
-    @State private var pollTask: Task<Void, Never>?
+    @State private var streamTask: Task<Void, Never>?
+    @State private var streamMode: JasnaStreamMode?
+    @State private var streamConnected = false
 
     @State private var showCreateTask = false
+    @State private var createTaskPresetId: String? = nil
+    @State private var showCreateDownload = false
     @State private var showConfigSheet = false
     @State private var showActivateSheet = false
     @State private var inlineLicenseCode = ""
@@ -18,9 +51,16 @@ struct JasnaStudioView: View {
     @State private var deploying = false
     @State private var confirmUpdate = false
     @State private var taskPendingCancel: JasnaTaskStatus?
+    @State private var taskPendingDelete: JasnaTaskStatus?
+    @State private var downloadPendingCancel: DownloadBatchStatus?
+    @State private var downloadPendingDelete: DownloadBatchStatus?
     @State private var cancellingTaskIds: Set<String> = []
     @State private var resumingTaskIds: Set<String> = []
     @State private var startingTaskIds: Set<String> = []
+    @State private var deletingTaskIds: Set<String> = []
+    @State private var retryingDownloadIds: Set<String> = []
+    @State private var deletingDownloadIds: Set<String> = []
+    @State private var historyFilter: JasnaHistoryFilter = .all
     @State private var selectedLogTarget: JasnaLogTarget?
 
     private var activeSessions: [SessionInfo] {
@@ -31,12 +71,52 @@ struct JasnaStudioView: View {
         !selectedSession.isEmpty && activeSessions.contains(where: { $0.name == selectedSession })
     }
 
+    private var activeTasks: [JasnaTaskStatus] {
+        (overview?.tasks ?? []).filter { $0.isActive }
+    }
+
+    private var waitingTasks: [JasnaTaskStatus] {
+        (overview?.tasks ?? []).filter { $0.isWaiting }
+    }
+
+    private var finishedInferenceTasks: [JasnaTaskStatus] {
+        (overview?.tasks ?? []).filter { $0.isFinished }
+    }
+
+    private var unifiedHistory: [JasnaHistoryEntry] {
+        let inf = finishedInferenceTasks.map { JasnaHistoryEntry.inference($0) }
+        let dl = downloads.map { JasnaHistoryEntry.download($0) }
+        return (inf + dl).sorted { lhs, rhs in
+            if lhs.sortTimestamp != rhs.sortTimestamp {
+                return lhs.sortTimestamp > rhs.sortTimestamp
+            }
+            return lhs.id > rhs.id
+        }
+    }
+
+    private var filteredHistory: [JasnaHistoryEntry] {
+        switch historyFilter {
+        case .all:
+            return unifiedHistory
+        case .inference:
+            return unifiedHistory.filter {
+                if case .inference = $0 { return true }
+                return false
+            }
+        case .download:
+            return unifiedHistory.filter {
+                if case .download = $0 { return true }
+                return false
+            }
+        }
+    }
+
     private var activeTaskCount: Int {
-        overview?.activeTaskCount ?? overview?.tasks.filter { $0.isActive }.count ?? 0
+        overview?.activeTaskCount ?? activeTasks.count
     }
 
     private var waitingTaskCount: Int {
-        overview?.waitingTaskCount ?? overview?.tasks.filter { $0.isWaiting }.count ?? 0
+        overview?.waitingTaskCount ?? waitingTasks.count
     }
 
     private var maxConcurrent: Int {
@@ -62,9 +142,10 @@ struct JasnaStudioView: View {
                     .background(AppTheme.canvasBackground)
                 } else {
                     ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 14) {
+                        LazyVStack(alignment: .leading, spacing: 12) {
                             deviceAndEnvSection
-                            tasksSection
+                            activeAndWaitingTasksSection
+                            historyAndDownloadsSection
                         }
                         .padding(.horizontal, 16)
                         .padding(.vertical, 12)
@@ -82,11 +163,20 @@ struct JasnaStudioView: View {
                 }
                 ToolbarItemGroup(placement: .navigationBarTrailing) {
                     Button {
+                        showCreateDownload = true
+                    } label: {
+                        Image(systemName: "arrow.down.circle")
+                    }
+                    .disabled(!sessionExists)
+
+                    Button {
                         showConfigSheet = true
                     } label: {
                         Image(systemName: "gearshape")
                     }
+
                     Button {
+                        createTaskPresetId = nil
                         showCreateTask = true
                     } label: {
                         Image(systemName: "plus.circle.fill")
@@ -96,10 +186,31 @@ struct JasnaStudioView: View {
             }
             .onAppear {
                 syncSessionSelection()
-                startPolling()
+                startStreaming()
             }
             .onDisappear {
-                pollTask?.cancel()
+                streamTask?.cancel()
+                streamConnected = false
+            }
+            .onChange(of: selectedSession) { _ in
+                startStreaming()
+            }
+            .onChange(of: autoPoll) { enabled in
+                if enabled {
+                    startStreaming()
+                } else {
+                    streamTask?.cancel()
+                    streamConnected = false
+                    streamMode = nil
+                }
+            }
+            .onChange(of: scenePhase) { phase in
+                if phase == .background {
+                    streamTask?.cancel()
+                    streamConnected = false
+                } else if phase == .active && autoPoll {
+                    startStreaming()
+                }
             }
             .onChange(of: store.selectedSessionForJasna) { target in
                 if let target = target, !target.isEmpty, activeSessions.contains(where: { $0.name == target }) {
@@ -116,8 +227,20 @@ struct JasnaStudioView: View {
                     session: selectedSession,
                     cfgMeta: $cfgMeta,
                     envActivated: overview?.env.activated ?? false,
+                    initialPresetId: createTaskPresetId,
                     onSubmitted: { _ in
                         Task { await loadOverview() }
+                    }
+                )
+                .environmentObject(store)
+            }
+            .sheet(isPresented: $showCreateDownload) {
+                JasnaCreateDownloadSheet(
+                    session: selectedSession,
+                    defaultDir: cfgMeta?.config.downloadDir ?? "/content/jasna-inputs",
+                    defaultConcurrency: cfgMeta?.config.downloadConcurrency ?? 2,
+                    onSubmitted: { _ in
+                        Task { await loadOverview(silent: true) }
                     }
                 )
                 .environmentObject(store)
@@ -140,7 +263,7 @@ struct JasnaStudioView: View {
                 activateLicenseSheet
             }
             .confirmationDialog(
-                "确认更新 Jasna 脚本与版本？",
+                "确认更新 Jasna 版本？",
                 isPresented: $confirmUpdate,
                 titleVisibility: .visible
             ) {
@@ -149,7 +272,7 @@ struct JasnaStudioView: View {
                 }
                 Button("取消", role: .cancel) {}
             } message: {
-                Text("将重新同步最新管理脚本并检查更新当前设备上的 Jasna 版本，不会清除已有在线激活凭证。")
+                Text("将通过 Worker 检查并更新当前设备上的 Jasna 版本，不会清除已有在线激活凭证。")
             }
             .confirmationDialog(
                 taskPendingCancel?.isWaiting == true ? "确认取消等待任务？" : "确认停止该视频任务？",
@@ -175,6 +298,64 @@ struct JasnaStudioView: View {
                     Text("将优雅中断 \(label) (\(task.id))，工作目录与 .jasna-resume 断点缓存会保留，停止后可随时点击「断点续传」原地恢复。")
                 }
             }
+            .confirmationDialog(
+                "确认删除该条推理记录？",
+                isPresented: Binding(
+                    get: { taskPendingDelete != nil },
+                    set: { if !$0 { taskPendingDelete = nil } }
+                ),
+                titleVisibility: .visible,
+                presenting: taskPendingDelete
+            ) { task in
+                Button("确认删除记录", role: .destructive) {
+                    taskPendingDelete = nil
+                    Task { await deleteTask(task.id) }
+                }
+                Button("取消", role: .cancel) {
+                    taskPendingDelete = nil
+                }
+            } message: { task in
+                let label = task.modelLabel.isEmpty ? task.model : task.modelLabel
+                Text("仅删除 \(label) (\(task.id)) 的历史记录与远端状态日志，不会删除磁盘或 Google Drive 上已生成的视频文件。")
+            }
+            .confirmationDialog(
+                "确认停止该批量下载？",
+                isPresented: Binding(
+                    get: { downloadPendingCancel != nil },
+                    set: { if !$0 { downloadPendingCancel = nil } }
+                ),
+                titleVisibility: .visible,
+                presenting: downloadPendingCancel
+            ) { batch in
+                Button("确认停止下载", role: .destructive) {
+                    downloadPendingCancel = nil
+                    Task { await cancelDownload(batch.id) }
+                }
+                Button("取消", role: .cancel) {
+                    downloadPendingCancel = nil
+                }
+            } message: { batch in
+                Text("停止 \(batch.id) 后，已完成的视频与 .part 临时文件将保留，后续可点击「重试失败」继续断点下载。")
+            }
+            .confirmationDialog(
+                "确认删除该条下载记录？",
+                isPresented: Binding(
+                    get: { downloadPendingDelete != nil },
+                    set: { if !$0 { downloadPendingDelete = nil } }
+                ),
+                titleVisibility: .visible,
+                presenting: downloadPendingDelete
+            ) { batch in
+                Button("确认删除记录", role: .destructive) {
+                    downloadPendingDelete = nil
+                    Task { await deleteDownload(batch.id) }
+                }
+                Button("取消", role: .cancel) {
+                    downloadPendingDelete = nil
+                }
+            } message: { batch in
+                Text("仅删除 \(batch.id) 的下载记录与日志，不会删除 \(batch.targetDir) 中已下载的视频文件。")
+            }
         }
     }
 
@@ -194,7 +375,7 @@ struct JasnaStudioView: View {
                 }
             }
             Divider()
-            Toggle("自动轮询 (5s)", isOn: $autoPoll)
+            Toggle("实时监听 (SSE)", isOn: $autoPoll)
         } label: {
             ToolbarPillLabel(
                 icon: "cpu",
@@ -207,15 +388,8 @@ struct JasnaStudioView: View {
     @ViewBuilder
     private var deviceAndEnvSection: some View {
         SectionHeaderRow(title: "运行环境与 GPU") {
-            if autoPoll {
-                HStack(spacing: 4) {
-                    Circle()
-                        .fill(Color.green)
-                        .frame(width: 6, height: 6)
-                    Text("5s 自动刷新")
-                        .font(.caption2)
-                        .foregroundColor(.secondary)
-                }
+            if autoPoll && sessionExists {
+                streamStatusBadge
             }
         }
 
@@ -259,49 +433,165 @@ struct JasnaStudioView: View {
     }
 
     @ViewBuilder
-    private var tasksSection: some View {
-        let tasks = overview?.tasks ?? []
-        SectionHeaderRow(title: "视频任务列表", count: tasks.count)
-
-        if !tasks.isEmpty {
-            ForEach(tasks) { task in
-                JasnaTaskCardView(
-                    task: task,
-                    stageColor: colorForStage(task.stage),
-                    concurrencyFull: concurrencyFull,
-                    isCancelling: cancellingTaskIds.contains(task.id),
-                    isStarting: startingTaskIds.contains(task.id),
-                    isResuming: resumingTaskIds.contains(task.id),
-                    onOpenLogs: {
-                        selectedLogTarget = JasnaLogTarget(task: task)
-                    },
-                    onCancel: {
-                        taskPendingCancel = task
-                    },
-                    onStartParallel: {
-                        Task { await startTask(task.id) }
-                    },
-                    onResume: {
-                        Task { await resumeTask(task.id) }
-                    },
-                    onRetryUpload: {
-                        Task { await retryUpload(task.id) }
-                    },
-                    onConfirm: { answer in
-                        Task { await confirmTask(task.id, answer: answer) }
-                    }
-                )
+    private var activeAndWaitingTasksSection: some View {
+        if !activeTasks.isEmpty {
+            SectionHeaderRow(title: "运行中任务", count: activeTasks.count)
+            ForEach(activeTasks) { task in
+                taskCard(task, showInferenceTag: false)
             }
-        } else if overview != nil {
-            EmptyStateView(
-                icon: "wand.and.stars",
-                title: "暂无视频修复任务",
-                message: "默认单槽位串行排队不占多余激活名额，可随时手动点击「并行执行」最高开启 3 并发；支持单视频/多视频队列/目录批处理、断点续传及 Google Drive 自动上传。",
-                actionTitle: "新建视频任务",
-                action: { showCreateTask = true }
-            )
-            .appCard(padding: 8)
         }
+
+        if !waitingTasks.isEmpty {
+            SectionHeaderRow(title: "等待队列", count: waitingTasks.count)
+            ForEach(waitingTasks) { task in
+                taskCard(task, showInferenceTag: false)
+            }
+        }
+
+        if activeTasks.isEmpty && waitingTasks.isEmpty && overview != nil {
+            SectionHeaderRow(title: "当前推理任务", count: 0)
+            VStack(alignment: .leading, spacing: 10) {
+                Text("当前暂无运行中或排队中的推理任务")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(.primary)
+                Text("默认单槽位串行排队不占多余激活名额，可点击下方「新建任务」或上方预设快速发布，也可发起独立批量视频下载。")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .lineSpacing(2)
+                HStack(spacing: 8) {
+                    ActionPillButton(
+                        title: "新建视频任务",
+                        icon: "plus",
+                        tint: .accentColor,
+                        variant: .primary,
+                        size: .compact
+                    ) {
+                        createTaskPresetId = nil
+                        showCreateTask = true
+                    }
+                    ActionPillButton(
+                        title: "批量视频下载",
+                        icon: "arrow.down.circle",
+                        tint: .blue,
+                        variant: .tinted,
+                        size: .compact
+                    ) {
+                        showCreateDownload = true
+                    }
+                }
+            }
+            .appCard(padding: 14)
+        }
+    }
+
+    @ViewBuilder
+    private var historyAndDownloadsSection: some View {
+        SectionHeaderRow(title: "历史推理与下载记录", count: unifiedHistory.count) {
+            ActionPillButton(
+                title: "批量下载",
+                icon: "arrow.down.circle",
+                tint: .blue,
+                variant: .tinted,
+                size: .compact
+            ) {
+                showCreateDownload = true
+            }
+            .disabled(!sessionExists)
+        }
+
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                historyFilterPill(.all, title: "全部 (\(unifiedHistory.count))")
+                historyFilterPill(.inference, title: "历史推理 (\(finishedInferenceTasks.count))")
+                historyFilterPill(.download, title: "下载任务 (\(downloads.count))")
+            }
+        }
+
+        if filteredHistory.isEmpty {
+            HStack(spacing: 10) {
+                Image(systemName: "clock.arrow.circlepath")
+                    .foregroundColor(.secondary)
+                Text(unifiedHistory.isEmpty ? "当前设备暂无历史推理或下载记录" : "当前筛选分类下暂无记录")
+                    .font(.subheadline)
+                    .foregroundColor(.secondary)
+                Spacer()
+            }
+            .appCard(padding: 16)
+        } else {
+            ForEach(filteredHistory) { entry in
+                switch entry {
+                case .inference(let task):
+                    taskCard(task, showInferenceTag: true)
+                case .download(let batch):
+                    JasnaDownloadCardView(
+                        batch: batch,
+                        isRetrying: retryingDownloadIds.contains(batch.id),
+                        isDeleting: deletingDownloadIds.contains(batch.id),
+                        onOpenLogs: {
+                            selectedLogTarget = JasnaLogTarget(download: batch)
+                        },
+                        onOpenTerminal: {
+                            store.openTerminal(session: selectedSession, tabId: batch.tabId, title: "下载-\(batch.id.suffix(4))")
+                        },
+                        onRetryFailed: {
+                            Task { await retryFailedDownload(batch) }
+                        },
+                        onCancel: {
+                            downloadPendingCancel = batch
+                        },
+                        onDelete: {
+                            downloadPendingDelete = batch
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    private func historyFilterPill(_ filter: JasnaHistoryFilter, title: String) -> some View {
+        let selected = historyFilter == filter
+        return ActionPillButton(
+            title: title,
+            tint: .accentColor,
+            variant: selected ? .primary : .neutral,
+            size: .compact
+        ) {
+            historyFilter = filter
+        }
+    }
+
+    private func taskCard(_ task: JasnaTaskStatus, showInferenceTag: Bool) -> some View {
+        JasnaTaskCardView(
+            task: task,
+            stageColor: colorForStage(task.stage),
+            concurrencyFull: concurrencyFull,
+            isCancelling: cancellingTaskIds.contains(task.id),
+            isStarting: startingTaskIds.contains(task.id),
+            isResuming: resumingTaskIds.contains(task.id),
+            showInferenceTag: showInferenceTag,
+            isDeleting: deletingTaskIds.contains(task.id),
+            onOpenLogs: {
+                selectedLogTarget = JasnaLogTarget(task: task)
+            },
+            onCancel: {
+                taskPendingCancel = task
+            },
+            onStartParallel: {
+                Task { await startTask(task.id) }
+            },
+            onResume: {
+                Task { await resumeTask(task.id) }
+            },
+            onRetryUpload: {
+                Task { await retryUpload(task.id) }
+            },
+            onConfirm: { answer in
+                Task { await confirmTask(task.id, answer: answer) }
+            },
+            onDelete: task.isFinished ? {
+                taskPendingDelete = task
+            } : nil
+        )
     }
 
     private var activateLicenseSheet: some View {
@@ -365,17 +655,81 @@ struct JasnaStudioView: View {
         }
     }
 
-    private func startPolling() {
-        pollTask?.cancel()
-        pollTask = Task {
+    private var streamStatusBadge: some View {
+        let dotColor: Color
+        let label: String
+        if streamMode?.transport == "ssh-paused" {
+            dotColor = .orange
+            label = "SSH 已释放"
+        } else if streamMode?.transport == "poll-fallback" {
+            dotColor = .blue
+            let sec = Double(streamMode?.intervalMs ?? 1500) / 1000.0
+            label = String(format: "兼容推送 %.1fs", sec)
+        } else if streamConnected {
+            dotColor = .green
+            label = "实时流 · 1s"
+        } else {
+            dotColor = .orange
+            label = "连接中..."
+        }
+        return HStack(spacing: 4) {
+            Circle()
+                .fill(dotColor)
+                .frame(width: 6, height: 6)
+            Text(label)
+                .font(.caption2)
+                .foregroundColor(.secondary)
+        }
+    }
+
+    private func startStreaming() {
+        streamTask?.cancel()
+        streamConnected = false
+        streamMode = nil
+        let targetSession = selectedSession
+        guard autoPoll && sessionExists && !targetSession.isEmpty else {
+            streamTask = Task { await loadConfig() }
+            return
+        }
+
+        streamTask = Task {
             await loadConfig()
-            await loadOverview()
+            await loadOverview(silent: overview != nil)
+            var retryDelaySec: UInt64 = 1
+            var consecutiveFailures = 0
+
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 5_000_000_000)
-                if Task.isCancelled { break }
-                if autoPoll && sessionExists {
+                guard autoPoll && sessionExists && selectedSession == targetSession else { break }
+                do {
+                    let req = try store.api.jasnaStreamRequest(session: targetSession)
+                    for try await evt in SSEClient.streamJasna(request: req) {
+                        if Task.isCancelled { return }
+                        streamConnected = true
+                        consecutiveFailures = 0
+                        retryDelaySec = 1
+                        switch evt {
+                        case .overview(let ov):
+                            overview = ov
+                            loading = false
+                        case .downloads(let dls):
+                            downloads = dls
+                        case .mode(let mode):
+                            streamMode = mode
+                        case .error:
+                            break
+                        }
+                    }
+                } catch {
+                    if Task.isCancelled { return }
+                }
+
+                streamConnected = false
+                consecutiveFailures += 1
+                if consecutiveFailures >= 2 {
                     await loadOverview(silent: true)
                 }
+                try? await Task.sleep(nanoseconds: retryDelaySec * 1_000_000_000)
+                retryDelaySec = min(8, retryDelaySec * 2)
             }
         }
     }
@@ -391,8 +745,15 @@ struct JasnaStudioView: View {
         let shouldShowLoading = !silent && !isPullRefresh && overview == nil
         if shouldShowLoading { loading = true }
         defer { if shouldShowLoading { loading = false } }
+        let targetSession = selectedSession
+        async let ovTask: JasnaOverview = store.api.jasnaOverview(session: targetSession, force: isPullRefresh)
+        async let dlTask: [DownloadBatchStatus]? = try? store.api.listDownloads(session: targetSession, force: isPullRefresh)
         do {
-            overview = try await store.api.jasnaOverview(session: selectedSession)
+            let (ov, dl) = try await (ovTask, dlTask)
+            overview = ov
+            if let dl = dl {
+                downloads = dl
+            }
         } catch {
             if error.isRequestCancellation { return }
             if !silent {
@@ -487,6 +848,65 @@ struct JasnaStudioView: View {
             await loadOverview(silent: true)
         } catch {
             store.showToast(.error, title: "断点续传失败", detail: error.localizedDescription)
+        }
+    }
+
+    private func deleteTask(_ taskId: String) async {
+        deletingTaskIds.insert(taskId)
+        defer { deletingTaskIds.remove(taskId) }
+        do {
+            try await store.api.jasnaDeleteTask(session: selectedSession, taskId: taskId)
+            store.showToast(.info, title: "已删除推理记录", detail: "已生成的视频文件未受影响")
+            await loadOverview(silent: true)
+        } catch {
+            store.showToast(.error, title: "删除推理记录失败", detail: error.localizedDescription)
+        }
+    }
+
+    private func retryFailedDownload(_ batch: DownloadBatchStatus) async {
+        let failedItems = batch.items.filter { $0.stage == "failed" || $0.stage == "cancelled" }
+        guard !failedItems.isEmpty else { return }
+        retryingDownloadIds.insert(batch.id)
+        defer { retryingDownloadIds.remove(batch.id) }
+        let req = SubmitDownloadRequest(
+            items: failedItems.map { DownloadItemInput(url: $0.url, fileName: $0.fileName.isEmpty ? nil : $0.fileName) },
+            targetDir: batch.targetDir,
+            concurrency: max(1, min(4, batch.concurrency)),
+            skipExisting: batch.skipExisting,
+            skipProbe: batch.skipProbe
+        )
+        do {
+            let res = try await store.api.submitDownload(session: selectedSession, payload: req)
+            store.showToast(
+                .success,
+                title: res.merged == true ? "已将失败项并入下载队列 \(res.batch.id)" : "已重新发起失败项下载 (\(res.batch.total) 项)",
+                detail: "支持 .part 断点续传 -> \(res.batch.targetDir)"
+            )
+            await loadOverview(silent: true)
+        } catch {
+            store.showToast(.error, title: "重试下载失败", detail: error.localizedDescription)
+        }
+    }
+
+    private func cancelDownload(_ batchId: String) async {
+        do {
+            try await store.api.cancelDownload(session: selectedSession, batchId: batchId)
+            store.showToast(.info, title: "已停止下载批次 \(batchId)")
+            await loadOverview(silent: true)
+        } catch {
+            store.showToast(.error, title: "停止下载失败", detail: error.localizedDescription)
+        }
+    }
+
+    private func deleteDownload(_ batchId: String) async {
+        deletingDownloadIds.insert(batchId)
+        defer { deletingDownloadIds.remove(batchId) }
+        do {
+            try await store.api.deleteDownload(session: selectedSession, batchId: batchId)
+            store.showToast(.info, title: "已删除下载记录 \(batchId)", detail: "已下载的视频文件未受影响")
+            await loadOverview(silent: true)
+        } catch {
+            store.showToast(.error, title: "删除下载记录失败", detail: error.localizedDescription)
         }
     }
 }

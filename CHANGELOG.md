@@ -2,6 +2,25 @@
 
 本项目所有重要版本变更均记录在此文件中。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，版本号遵循语义化版本规范。
 
+## [0.4.0] - 2026-12-01
+
+### 新增功能
+
+- **端到端 SSE 实时流式传输体系（Jasna LTX 与全局控制台）**：
+  - 远端原生 `colab-worker` 升级至 `v1.3.0`，新增 `watch`（活跃 1s / 空闲 3s 推送 NDJSON，`0ms` CPU 差值采样、增量日志线索扫描、活跃期惰性断点缓存检测）与 `logs-watch`（`500ms` 差异推送）子命令，监听 `stdin` EOF 自动退出避免残留进程。
+  - `internal/sshpool` 新增 `OpenCommandStream` 单隧道多路复用长连接流式通道；`internal/jasna` 新增 `SessionStreamHub`，实现单条远端流向多客户端扇出、提交/启动/取消/排序等变更操作乐观即时广播（`<100ms`）、旧版 Worker 或无 SSH 密钥场景无缝自动降级为兼容推送，并在「释放共享 SSH 管道」时联动暂停避让，确保不抢占用户释放给 VS Code 的 Colab 1/1 SSH 槽位。
+  - 服务端新增 4 个实时 SSE 接口：`GET /api/events/stream`（全局 `sessions` / `jobs` / `usage`）、`GET /api/sessions/{name}/jasna/stream`、`GET /api/sessions/{name}/jasna/tasks/{taskId}/logs/stream`、`GET /api/sessions/{name}/downloads/{batchId}/logs/stream`（完整保留既有 REST 接口兼容，活跃缓存 TTL 同步缩短至 `1.5s`）。
+  - Web 前端（`JasnaStudio`、`VideoDownloadPanel`、`Terminal` 监控条、`App` 全局事件流）与 iOS 客户端（`SSEClient`、`AppStore`、`JasnaStudioView`、`JasnaTaskLogsSheet`，支持前后台 `scenePhase` 自动暂停/重连及指数退避重连）全栈接入 SSE 实时流并新增传输状态徽章（`实时流 · 1s` / `兼容推送` / `SSH 已释放` / `重连中`）。
+- **原生 Linux 控制程序 `colab-worker` 与队列管理升级**：
+  - 远端 Jasna 部署、任务队列调度、断点续传、批量下载及主机 CPU/RAM/磁盘/GPU 遥测全面迁移为内嵌交叉编译的原生 Go Linux 二进制 `colab-worker`，支持原子部署、运行中任务延后升级保护及手动触发升级。
+  - 独立批量视频下载支持向活跃队列融合追加任务、同 URL/同路径自动去重与严格并发控制。
+  - 支持可复用 Jasna 任务预设（`task_presets`）、等待队列拖拽调序、历史记录单项删除，以及 iOS 端统一设计系统组件与独立批量下载表单/卡片视图。
+
+### 优化与修复
+
+- **消除多端轮询叠加与缓存截断延迟**：移除 Web 与 iOS 多视图的固定周期轮询（以及终端监控条 6s 重复拉取），显著降低远端 SSH 通道频繁建连与进程 fork 开销，LTX 推理进度条与实时日志刷新更流畅。
+- **优化等待队列拖拽排序交互稳定性**：拖拽调整等待任务顺序期间暂缓实时流覆盖列表状态，避免卡片位置跳动。
+
 ## [0.3.1] - 2026-12-01
 
 ### 优化与修复

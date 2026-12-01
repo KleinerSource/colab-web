@@ -14,9 +14,10 @@ import (
 )
 
 const (
-	downloadsListSentinel = "__COLAB_WEB_DOWNLOADS_LIST__"
-	downloadLogsSentinel  = "__COLAB_WEB_DOWNLOAD_LOGS__"
-	maxDownloadBatchURLs  = 50
+	downloadSubmitSentinel = "__COLAB_WEB_DOWNLOAD_SUBMIT__"
+	downloadsListSentinel  = "__COLAB_WEB_DOWNLOADS_LIST__"
+	downloadLogsSentinel   = "__COLAB_WEB_DOWNLOAD_LOGS__"
+	maxDownloadBatchURLs   = 50
 )
 
 var reBatchID = regexp.MustCompile(`^dl_[a-f0-9]{8}$`)
@@ -179,8 +180,19 @@ func enrichDownloadTiming(b *DownloadBatchStatus, now time.Time) {
 	}
 }
 
-// SubmitDownloadBatch creates an independent persistent tmux batch download job on the target VM via colab-worker.
+// SubmitDownloadBatch submits a batch download or merges items into the active download queue.
 func (m *Manager) SubmitDownloadBatch(ctx context.Context, session string, req SubmitDownloadRequest) (*DownloadBatchStatus, error) {
+	res, err := m.SubmitDownloadBatchWithMeta(ctx, session, req)
+	if err != nil {
+		return nil, err
+	}
+	b := res.Batch
+	return &b, nil
+}
+
+// SubmitDownloadBatchWithMeta creates a download batch or merges into an existing active download queue,
+// returning both the resulting batch status and merge/deduplication metadata.
+func (m *Manager) SubmitDownloadBatchWithMeta(ctx context.Context, session string, req SubmitDownloadRequest) (*DownloadSubmitResult, error) {
 	if err := m.requireOnlineSession(session); err != nil {
 		return nil, err
 	}
@@ -237,9 +249,28 @@ func (m *Manager) SubmitDownloadBatch(ctx context.Context, session string, req S
 	if err != nil {
 		return nil, err
 	}
-	if !strings.Contains(res.Stdout, "__DOWNLOAD_BATCH_LAUNCHED__") {
-		return nil, errors.New("启动远端批量下载任务失败")
+
+	var parsed DownloadSubmitResult
+	foundStructured := false
+	for _, line := range strings.Split(strings.ReplaceAll(res.Stdout, "\r\n", "\n"), "\n") {
+		if idx := strings.Index(line, downloadSubmitSentinel); idx >= 0 {
+			if jErr := json.Unmarshal([]byte(strings.TrimSpace(line[idx+len(downloadSubmitSentinel):])), &parsed); jErr == nil && parsed.Batch.ID != "" {
+				foundStructured = true
+				break
+			}
+		}
 	}
+	if !foundStructured {
+		if !strings.Contains(res.Stdout, "__DOWNLOAD_BATCH_LAUNCHED__") {
+			return nil, errors.New("启动远端批量下载任务失败")
+		}
+		parsed = DownloadSubmitResult{
+			Batch:      status,
+			Merged:     false,
+			AddedCount: len(items),
+		}
+	}
+	enrichDownloadTiming(&parsed.Batch, time.Now())
 
 	if m.store != nil {
 		_, _ = m.store.Update(func(c *config.AppConfig) {
@@ -248,8 +279,8 @@ func (m *Manager) SubmitDownloadBatch(ctx context.Context, session string, req S
 		})
 	}
 
-	m.markDownloadsStaleAndRefresh(session, &status)
-	return &status, nil
+	m.markDownloadsStaleAndRefresh(session, &parsed.Batch)
+	return &parsed, nil
 }
 
 func cloneDownloadBatches(src []DownloadBatchStatus) []DownloadBatchStatus {
@@ -262,6 +293,7 @@ func cloneDownloadBatches(src []DownloadBatchStatus) []DownloadBatchStatus {
 }
 
 func (m *Manager) markDownloadsStaleAndRefresh(session string, optimisticBatch *DownloadBatchStatus) {
+	var broadcastList []DownloadBatchStatus
 	m.mu.Lock()
 	if ce, ok := m.downloadsCache[session]; ok {
 		ce.fetchedAt = time.Time{}
@@ -279,10 +311,19 @@ func (m *Manager) markDownloadsStaleAndRefresh(session string, optimisticBatch *
 				cloned = append([]DownloadBatchStatus{*optimisticBatch}, cloned...)
 			}
 			ce.data = cloned
+			broadcastList = cloneDownloadBatches(cloned)
 		}
 		m.downloadsCache[session] = ce
 	}
+	hub := m.streamHubs[session]
 	m.mu.Unlock()
+
+	if hub != nil {
+		if broadcastList != nil {
+			hub.broadcast(SessionStreamEvent{Type: "downloads", Downloads: broadcastList})
+		}
+		hub.nudge()
+	}
 
 	if m.requireOnlineSession(session) == nil {
 		m.refreshDownloadsAsync(session)
@@ -325,7 +366,12 @@ func (m *Manager) executeAndStoreDownloads(ctx context.Context, session string, 
 			fetchedAt: time.Now(),
 		}
 	}
+	hub := m.streamHubs[session]
 	m.mu.Unlock()
+
+	if err == nil && res != nil && hub != nil {
+		hub.broadcast(SessionStreamEvent{Type: "downloads", Downloads: cloneDownloadBatches(res)})
+	}
 
 	call.res = res
 	call.err = err
@@ -349,12 +395,19 @@ func (m *Manager) ListDownloadBatchesWithOptions(ctx context.Context, session st
 	}
 
 	m.mu.Lock()
-	if !force {
+	if force {
+		if m.sshWatchPaused != nil && m.sshWatchPaused[session] {
+			delete(m.sshWatchPaused, session)
+			if hub := m.streamHubs[session]; hub != nil {
+				hub.nudge()
+			}
+		}
+	} else {
 		if ce, ok := m.downloadsCache[session]; ok {
 			freshTTL := 15 * time.Second
 			for _, b := range ce.data {
 				if b.Stage == "queued" || b.Stage == "downloading" {
-					freshTTL = 3 * time.Second
+					freshTTL = 1500 * time.Millisecond
 					break
 				}
 			}
@@ -481,6 +534,7 @@ func (m *Manager) DeleteDownloadBatch(ctx context.Context, session, batchID stri
 		return errors.New("删除下载记录失败，未收到远端确认")
 	}
 
+	var broadcastList []DownloadBatchStatus
 	m.mu.Lock()
 	if ce, ok := m.downloadsCache[session]; ok {
 		filtered := make([]DownloadBatchStatus, 0, len(ce.data))
@@ -492,8 +546,17 @@ func (m *Manager) DeleteDownloadBatch(ctx context.Context, session, batchID stri
 		ce.data = filtered
 		ce.fetchedAt = time.Time{}
 		m.downloadsCache[session] = ce
+		broadcastList = cloneDownloadBatches(filtered)
 	}
+	hub := m.streamHubs[session]
 	m.mu.Unlock()
+
+	if hub != nil {
+		if broadcastList != nil {
+			hub.broadcast(SessionStreamEvent{Type: "downloads", Downloads: broadcastList})
+		}
+		hub.nudge()
+	}
 
 	if m.requireOnlineSession(session) == nil {
 		m.refreshDownloadsAsync(session)

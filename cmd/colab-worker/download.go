@@ -22,15 +22,34 @@ import (
 )
 
 type DownloadItemStatus struct {
-	Index      int     `json:"index"`
-	URL        string  `json:"url"`
-	FileName   string  `json:"file_name"`
-	OutputPath string  `json:"output_path"`
-	Stage      string  `json:"stage"`
-	Progress   float64 `json:"progress"`
-	Detail     string  `json:"detail,omitempty"`
-	SizeBytes  int64   `json:"size_bytes,omitempty"`
-	Error      string  `json:"error,omitempty"`
+	Index        int     `json:"index"`
+	URL          string  `json:"url"`
+	FileName     string  `json:"file_name"`
+	OutputPath   string  `json:"output_path"`
+	Stage        string  `json:"stage"`
+	Progress     float64 `json:"progress"`
+	Detail       string  `json:"detail,omitempty"`
+	SizeBytes    int64   `json:"size_bytes,omitempty"`
+	Error        string  `json:"error,omitempty"`
+	SkipExisting *bool   `json:"skip_existing,omitempty"`
+	SkipProbe    *bool   `json:"skip_probe,omitempty"`
+}
+
+type DownloadAppendBatch struct {
+	Concurrency int                  `json:"concurrency,omitempty"`
+	Items       []DownloadItemStatus `json:"items"`
+}
+
+type DownloadSubmitResult struct {
+	Batch             DownloadBatchStatus `json:"batch"`
+	Merged            bool                `json:"merged,omitempty"`
+	AddedCount        int                 `json:"added_count"`
+	SkippedDuplicates int                 `json:"skipped_duplicates,omitempty"`
+}
+
+type DownloadSubmitRequest struct {
+	Manifest DownloadManifest    `json:"manifest"`
+	Status   DownloadBatchStatus `json:"status"`
 }
 
 type DownloadBatchStatus struct {
@@ -107,41 +126,307 @@ func fmtETA(sec int) string {
 	return fmt.Sprintf("%02d:%02d:%02d", h, m, s)
 }
 
-func cmdDownloadSubmit() error {
-	var req struct {
-		Manifest DownloadManifest    `json:"manifest"`
-		Status   DownloadBatchStatus `json:"status"`
+func clampDownloadConcurrency(v int) int {
+	if v <= 0 {
+		return 2
 	}
-	if err := json.NewDecoder(os.Stdin).Decode(&req); err != nil {
-		return fmt.Errorf("解析批量下载请求失败: %w", err)
+	if v > 4 {
+		return 4
 	}
+	return v
+}
+
+func withDownloadQueueLock(fn func() error) error {
+	if err := os.MkdirAll(downloadStateBase, 0o700); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(filepath.Join(downloadStateBase, "queue.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if err := flockWait(f, true, 30*time.Second); err != nil {
+		return err
+	}
+	return fn()
+}
+
+func appendFileNameVariant(outPath string, used map[string]bool) string {
+	dir := filepath.Dir(outPath)
+	base := filepath.Base(outPath)
+	ext := filepath.Ext(base)
+	stem := strings.TrimSuffix(base, ext)
+	for i := 2; i < 1000; i++ {
+		cand := filepath.Join(dir, fmt.Sprintf("%s_%d%s", stem, i, ext))
+		if !used[strings.ToLower(cand)] {
+			return cand
+		}
+	}
+	return outPath
+}
+
+func dedupeAndPrepareAppendItems(existing, incoming []DownloadItemStatus, skipExisting, skipProbe bool) (added []DownloadItemStatus, skippedDup int) {
+	type activeKey struct {
+		pathLower string
+		url       string
+	}
+	activeKeys := make(map[activeKey]bool, len(existing))
+	usedPaths := make(map[string]bool, len(existing)+len(incoming))
+	for _, it := range existing {
+		lp := strings.ToLower(it.OutputPath)
+		usedPaths[lp] = true
+		if it.Stage == "" || it.Stage == "pending" || it.Stage == "downloading" {
+			activeKeys[activeKey{pathLower: lp, url: it.URL}] = true
+		}
+	}
+
+	nextIdx := len(existing)
+	for _, raw := range incoming {
+		lp := strings.ToLower(raw.OutputPath)
+		if activeKeys[activeKey{pathLower: lp, url: raw.URL}] {
+			skippedDup++
+			continue
+		}
+		outPath := raw.OutputPath
+		fileName := raw.FileName
+		if usedPaths[lp] {
+			outPath = appendFileNameVariant(outPath, usedPaths)
+			fileName = filepath.Base(outPath)
+		}
+		usedPaths[strings.ToLower(outPath)] = true
+		activeKeys[activeKey{pathLower: strings.ToLower(outPath), url: raw.URL}] = true
+
+		se := skipExisting
+		sp := skipProbe
+		if raw.SkipExisting != nil {
+			se = *raw.SkipExisting
+		}
+		if raw.SkipProbe != nil {
+			sp = *raw.SkipProbe
+		}
+
+		added = append(added, DownloadItemStatus{
+			Index:        nextIdx,
+			URL:          raw.URL,
+			FileName:     fileName,
+			OutputPath:   outPath,
+			Stage:        "pending",
+			Progress:     0,
+			SkipExisting: &se,
+			SkipProbe:    &sp,
+		})
+		nextIdx++
+	}
+	return added, skippedDup
+}
+
+func loadAppendQueue(batchDir string) []DownloadAppendBatch {
+	var q []DownloadAppendBatch
+	_ = loadJSON(filepath.Join(batchDir, "append_queue.json"), &q)
+	return q
+}
+
+func overlayAppendQueueStatus(b *DownloadBatchStatus, batchDir string) {
+	q := loadAppendQueue(batchDir)
+	if len(q) == 0 {
+		return
+	}
+	for _, entry := range q {
+		if entry.Concurrency >= 1 && entry.Concurrency <= 4 {
+			b.Concurrency = entry.Concurrency
+		}
+		added, _ := dedupeAndPrepareAppendItems(b.Items, entry.Items, b.SkipExisting, b.SkipProbe)
+		b.Items = append(b.Items, added...)
+	}
+	recomputeDownloadStatus(&DownloadBatchStatus{}, b, false)
+}
+
+func recomputeDownloadStatus(prev, dst *DownloadBatchStatus, terminal bool) {
+	_ = prev
+	total := len(dst.Items)
+	completed, failed, running := 0, 0, 0
+	var pctSum float64
+	for _, it := range dst.Items {
+		switch it.Stage {
+		case "succeeded":
+			completed++
+			pctSum += 100.0
+		case "failed", "cancelled":
+			failed++
+			pctSum += it.Progress
+		case "downloading":
+			running++
+			pctSum += it.Progress
+		}
+	}
+	dst.Total = total
+	dst.Completed = completed
+	dst.Failed = failed
+	dst.Running = running
+	if total > 0 {
+		dst.Progress = math.Round((pctSum/float64(total))*10) / 10
+	} else {
+		dst.Progress = 0
+	}
+	if !terminal && (dst.Stage == "succeeded" || dst.Stage == "partial" || dst.Stage == "failed" || dst.Stage == "cancelled") {
+		dst.Stage = "downloading"
+		dst.FinishedAt = ""
+	}
+}
+
+func findActiveWorkerDownloadBatchLocked(isAlive func(string) bool) (batchID, batchDir, tmuxName string, st DownloadBatchStatus, found bool) {
+	paths, _ := filepath.Glob(filepath.Join(downloadStateBase, "dl_*", "status.json"))
+	type cand struct {
+		id       string
+		dir      string
+		tmuxName string
+		st       DownloadBatchStatus
+	}
+	var cands []cand
+	for _, stPath := range paths {
+		var b DownloadBatchStatus
+		if loadJSON(stPath, &b) != nil {
+			continue
+		}
+		if b.Stage != "queued" && b.Stage != "downloading" {
+			continue
+		}
+		bdir := filepath.Dir(stPath)
+		if fileExists(filepath.Join(bdir, "run_download.py")) {
+			continue
+		}
+		bid := b.ID
+		if bid == "" {
+			bid = filepath.Base(bdir)
+			b.ID = bid
+		}
+		tname := b.TmuxSession
+		if tname == "" {
+			tname = "cw_" + bid
+		}
+		if !isAlive(tname) {
+			continue
+		}
+		cands = append(cands, cand{id: bid, dir: bdir, tmuxName: tname, st: b})
+	}
+	if len(cands) == 0 {
+		return "", "", "", DownloadBatchStatus{}, false
+	}
+	sort.Slice(cands, func(i, j int) bool {
+		if cands[i].st.CreatedAt != cands[j].st.CreatedAt {
+			return cands[i].st.CreatedAt < cands[j].st.CreatedAt
+		}
+		return cands[i].id < cands[j].id
+	})
+	chosen := cands[0]
+	return chosen.id, chosen.dir, chosen.tmuxName, chosen.st, true
+}
+
+func submitDownloadLocked(
+	req DownloadSubmitRequest,
+	isAlive func(string) bool,
+	launchFn func(tmuxName, bid string) error,
+) (*DownloadSubmitResult, error) {
 	bid := req.Manifest.BatchID
 	if bid == "" {
 		bid = req.Status.ID
 	}
 	if bid == "" {
-		return errors.New("missing batch_id")
+		return nil, errors.New("missing batch_id")
 	}
+
+	reqConc := clampDownloadConcurrency(req.Manifest.Concurrency)
+	req.Manifest.Concurrency = reqConc
+	req.Status.Concurrency = reqConc
+
+	if _, activeDir, _, activeSt, found := findActiveWorkerDownloadBatchLocked(isAlive); found {
+		preview := activeSt
+		existingQueue := loadAppendQueue(activeDir)
+		combinedItems := append([]DownloadItemStatus(nil), activeSt.Items...)
+		for _, qEntry := range existingQueue {
+			if qEntry.Concurrency >= 1 && qEntry.Concurrency <= 4 {
+				preview.Concurrency = qEntry.Concurrency
+			}
+			prevAdded, _ := dedupeAndPrepareAppendItems(combinedItems, qEntry.Items, activeSt.SkipExisting, activeSt.SkipProbe)
+			combinedItems = append(combinedItems, prevAdded...)
+		}
+
+		incoming := req.Status.Items
+		if len(incoming) == 0 {
+			incoming = req.Manifest.Items
+		}
+		added, skipped := dedupeAndPrepareAppendItems(combinedItems, incoming, req.Manifest.SkipExisting, req.Manifest.SkipProbe)
+		if len(added) > 0 || reqConc != preview.Concurrency {
+			newQueue := append(existingQueue, DownloadAppendBatch{
+				Concurrency: reqConc,
+				Items:       added,
+			})
+			if err := saveJSONAtomic(filepath.Join(activeDir, "append_queue.json"), newQueue); err != nil {
+				return nil, err
+			}
+			preview.Concurrency = reqConc
+		}
+		combinedItems = append(combinedItems, added...)
+		preview.Items = combinedItems
+		preview.TmuxAlive = true
+		preview.UpdatedAt = utcNow()
+		recomputeDownloadStatus(nil, &preview, false)
+
+		return &DownloadSubmitResult{
+			Batch:             preview,
+			Merged:            true,
+			AddedCount:        len(added),
+			SkippedDuplicates: skipped,
+		}, nil
+	}
+
 	batchDir := filepath.Join(downloadStateBase, bid)
 	if err := os.MkdirAll(batchDir, 0o700); err != nil {
-		return err
+		return nil, err
 	}
 	if err := saveJSONAtomic(filepath.Join(batchDir, "manifest.json"), req.Manifest); err != nil {
-		return err
+		return nil, err
 	}
 	if err := saveJSONAtomic(filepath.Join(batchDir, "status.json"), req.Status); err != nil {
-		return err
-	}
-	if err := ensureTmux(); err != nil {
-		return err
+		return nil, err
 	}
 	tmuxName := req.Status.TmuxSession
 	if tmuxName == "" {
 		tmuxName = "cw_" + bid
 	}
-	if err := launchTmux(tmuxName, 20000, nil, selfExePath(), "download-run", "--batch-id", bid); err != nil {
+	if err := launchFn(tmuxName, bid); err != nil {
+		return nil, err
+	}
+	req.Status.TmuxAlive = true
+	return &DownloadSubmitResult{
+		Batch:      req.Status,
+		Merged:     false,
+		AddedCount: len(req.Status.Items),
+	}, nil
+}
+
+func cmdDownloadSubmit() error {
+	var req DownloadSubmitRequest
+	if err := json.NewDecoder(os.Stdin).Decode(&req); err != nil {
+		return fmt.Errorf("解析批量下载请求失败: %w", err)
+	}
+
+	var result *DownloadSubmitResult
+	err := withDownloadQueueLock(func() error {
+		var subErr error
+		result, subErr = submitDownloadLocked(req, tmuxAlive, func(tmuxName, bid string) error {
+			if err := ensureTmux(); err != nil {
+				return err
+			}
+			return launchTmux(tmuxName, 20000, nil, selfExePath(), "download-run", "--batch-id", bid)
+		})
+		return subErr
+	})
+	if err != nil {
 		return err
 	}
+	b, _ := json.Marshal(result)
+	fmt.Println(downloadSubmitSentinel + string(b))
 	fmt.Println("__DOWNLOAD_BATCH_LAUNCHED__")
 	return nil
 }
@@ -157,10 +442,31 @@ func cmdDownloadRun(args []string) error {
 	if batchID == "" {
 		return errors.New("missing --batch-id")
 	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	sigCh := make(chan os.Signal, 2)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	go func() {
+		for range sigCh {
+			cancel()
+		}
+	}()
+	defer func() {
+		signal.Stop(sigCh)
+		close(sigCh)
+	}()
+
+	return runDownloadBatch(ctx, batchID)
+}
+
+func runDownloadBatch(ctx context.Context, batchID string) error {
 	batchDir := filepath.Join(downloadStateBase, batchID)
 	manifestPath := filepath.Join(batchDir, "manifest.json")
 	statusPath := filepath.Join(batchDir, "status.json")
 	logPath := filepath.Join(batchDir, "batch.log")
+	appendQueuePath := filepath.Join(batchDir, "append_queue.json")
 
 	var manifest DownloadManifest
 	if err := loadJSON(manifestPath, &manifest); err != nil {
@@ -184,13 +490,16 @@ func cmdDownloadRun(args []string) error {
 		}
 	}
 
-	if err := os.MkdirAll(manifest.TargetDir, 0o755); err != nil {
-		return err
+	if manifest.TargetDir != "" {
+		if err := os.MkdirAll(manifest.TargetDir, 0o755); err != nil {
+			return err
+		}
 	}
 
 	var mu sync.Mutex
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	maxWorkers := clampDownloadConcurrency(manifest.Concurrency)
+	manifest.Concurrency = maxWorkers
+	statusData.Concurrency = maxWorkers
 
 	logLine := func(msg string) {
 		ts := time.Now().Format("2006-01-02 15:04:05")
@@ -200,39 +509,15 @@ func cmdDownloadRun(args []string) error {
 	}
 
 	recomputeLocked := func(terminal bool) {
-		total := len(statusData.Items)
-		completed, failed, running := 0, 0, 0
-		var pctSum float64
-		for _, it := range statusData.Items {
-			switch it.Stage {
-			case "succeeded":
-				completed++
-				pctSum += 100.0
-			case "failed", "cancelled":
-				failed++
-				pctSum += it.Progress
-			case "downloading":
-				running++
-				pctSum += it.Progress
-			}
-		}
-		statusData.Total = total
-		statusData.Completed = completed
-		statusData.Failed = failed
-		statusData.Running = running
-		if total > 0 {
-			statusData.Progress = math.Round((pctSum/float64(total))*10) / 10
-		} else {
-			statusData.Progress = 0
-		}
+		recomputeDownloadStatus(nil, &statusData, terminal)
 		statusData.UpdatedAt = utcNow()
 		if terminal {
 			switch {
 			case ctx.Err() != nil:
 				statusData.Stage = "cancelled"
-			case failed == 0:
+			case statusData.Failed == 0:
 				statusData.Stage = "succeeded"
-			case completed > 0:
+			case statusData.Completed > 0:
 				statusData.Stage = "partial"
 			default:
 				statusData.Stage = "failed"
@@ -245,20 +530,40 @@ func cmdDownloadRun(args []string) error {
 		_ = saveJSONAtomic(statusPath, statusData)
 	}
 
-	sigCh := make(chan os.Signal, 2)
-	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
-	go func() {
-		for sig := range sigCh {
-			mu.Lock()
-			logLine(fmt.Sprintf("收到终止信号 (%v)，正在取消未完成的下载任务...", sig))
-			mu.Unlock()
-			cancel()
+	// drainAppendsLocked MUST be called while holding withDownloadQueueLock AND mu.
+	drainAppendsLocked := func() int {
+		if !fileExists(appendQueuePath) {
+			return 0
 		}
-	}()
-	defer func() {
-		signal.Stop(sigCh)
-		close(sigCh)
-	}()
+		queue := loadAppendQueue(batchDir)
+		_ = os.Remove(appendQueuePath)
+		if len(queue) == 0 {
+			return 0
+		}
+		totalAdded := 0
+		for _, entry := range queue {
+			if entry.Concurrency >= 1 && entry.Concurrency <= 4 {
+				maxWorkers = entry.Concurrency
+				manifest.Concurrency = maxWorkers
+				statusData.Concurrency = maxWorkers
+			}
+			added, _ := dedupeAndPrepareAppendItems(statusData.Items, entry.Items, manifest.SkipExisting, manifest.SkipProbe)
+			if len(added) > 0 {
+				statusData.Items = append(statusData.Items, added...)
+				manifest.Items = append(manifest.Items, added...)
+				totalAdded += len(added)
+			}
+		}
+		_ = saveJSONAtomic(manifestPath, manifest)
+		recomputeLocked(false)
+		writeStatusLocked()
+		if totalAdded > 0 {
+			logLine(fmt.Sprintf("[colab-web] 已融合追加 %d 个下载任务到当前队列 (总计 %d 项, 并发 %d 线程)", totalAdded, len(statusData.Items), maxWorkers))
+		} else {
+			logLine(fmt.Sprintf("[colab-web] 已同步下载队列并发设置: %d 线程", maxWorkers))
+		}
+		return totalAdded
+	}
 
 	mu.Lock()
 	statusData.Stage = "downloading"
@@ -267,47 +572,113 @@ func cmdDownloadRun(args []string) error {
 	}
 	recomputeLocked(false)
 	writeStatusLocked()
-	logLine(fmt.Sprintf("[colab-web] 开始批量下载: 共 %d 项, 并发 %d, 目标目录: %s", len(statusData.Items), manifest.Concurrency, manifest.TargetDir))
+	logLine(fmt.Sprintf("[colab-web] 开始批量下载: 共 %d 项, 并发 %d, 目标目录: %s", len(statusData.Items), maxWorkers, manifest.TargetDir))
 	mu.Unlock()
 
-	workers := manifest.Concurrency
-	if workers < 1 {
-		workers = 1
-	} else if workers > 4 {
-		workers = 4
-	}
+	cancelLogged := false
+	activeWorkers := 0
+	doneCh := make(chan struct{}, 16)
+	ticker := time.NewTicker(400 * time.Millisecond)
+	defer ticker.Stop()
 
-	jobsCh := make(chan int, len(statusData.Items))
-	for i := range statusData.Items {
-		jobsCh <- i
-	}
-	close(jobsCh)
-
-	var wg sync.WaitGroup
-	for w := 0; w < workers; w++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for idx := range jobsCh {
-				runOneDownload(ctx, idx, &manifest, &statusData, &mu, logLine, recomputeLocked, writeStatusLocked)
-			}
-		}()
-	}
-	wg.Wait()
-
-	mu.Lock()
-	if ctx.Err() != nil {
-		for i := range statusData.Items {
-			if statusData.Items[i].Stage == "pending" || statusData.Items[i].Stage == "downloading" {
-				statusData.Items[i].Stage = "cancelled"
-				statusData.Items[i].Detail = "用户手动取消"
-			}
+	for {
+		if ctx.Err() != nil && !cancelLogged {
+			mu.Lock()
+			logLine("[colab-web] 收到终止信号，正在取消未完成的下载任务...")
+			mu.Unlock()
+			cancelLogged = true
 		}
+
+		if ctx.Err() == nil && fileExists(appendQueuePath) {
+			_ = withDownloadQueueLock(func() error {
+				mu.Lock()
+				drainAppendsLocked()
+				mu.Unlock()
+				return nil
+			})
+		}
+
+		// Dispatch pending items up to the strict maxWorkers concurrency cap.
+		for ctx.Err() == nil {
+			mu.Lock()
+			if activeWorkers >= maxWorkers {
+				mu.Unlock()
+				break
+			}
+			nextIdx := -1
+			for i := range statusData.Items {
+				if statusData.Items[i].Stage == "pending" {
+					nextIdx = i
+					break
+				}
+			}
+			if nextIdx < 0 {
+				mu.Unlock()
+				break
+			}
+			// Transition to downloading BEFORE unlocking & spawning goroutine to avoid double-dispatch.
+			statusData.Items[nextIdx].Stage = "downloading"
+			statusData.Items[nextIdx].Progress = 0
+			statusData.Items[nextIdx].Detail = "正在启动下载..."
+			statusData.Items[nextIdx].Error = ""
+			recomputeLocked(false)
+			writeStatusLocked()
+			activeWorkers++
+			mu.Unlock()
+
+			idxCopy := nextIdx
+			go func() {
+				defer func() {
+					doneCh <- struct{}{}
+				}()
+				runOneDownload(ctx, idxCopy, &manifest, &statusData, &mu, logLine, recomputeLocked, writeStatusLocked)
+			}()
+		}
+
+		if activeWorkers > 0 {
+			select {
+			case <-doneCh:
+				activeWorkers--
+			case <-ticker.C:
+			}
+			continue
+		}
+
+		// Zero active workers: check append_queue & finalize atomically under queue.lock to prevent exit race.
+		morePending := false
+		_ = withDownloadQueueLock(func() error {
+			mu.Lock()
+			defer mu.Unlock()
+			if ctx.Err() == nil {
+				drainAppendsLocked()
+				for i := range statusData.Items {
+					if statusData.Items[i].Stage == "pending" {
+						morePending = true
+						break
+					}
+				}
+			}
+			if !morePending {
+				if ctx.Err() != nil {
+					for i := range statusData.Items {
+						if statusData.Items[i].Stage == "pending" || statusData.Items[i].Stage == "downloading" {
+							statusData.Items[i].Stage = "cancelled"
+							statusData.Items[i].Detail = "用户手动取消"
+						}
+					}
+				}
+				recomputeLocked(true)
+				writeStatusLocked()
+				logLine(fmt.Sprintf("[colab-web] 批量下载结束: 状态=%s, 成功=%d/%d, 失败=%d", statusData.Stage, statusData.Completed, statusData.Total, statusData.Failed))
+			}
+			return nil
+		})
+		if morePending {
+			continue
+		}
+		break
 	}
-	recomputeLocked(true)
-	writeStatusLocked()
-	logLine(fmt.Sprintf("[colab-web] 批量下载结束: 状态=%s, 成功=%d/%d, 失败=%d", statusData.Stage, statusData.Completed, statusData.Total, statusData.Failed))
-	mu.Unlock()
+
 	return nil
 }
 
@@ -326,6 +697,14 @@ func runOneDownload(
 	rawURL := it.URL
 	outPath := it.OutputPath
 	fname := it.FileName
+	skipExisting := manifest.SkipExisting
+	if it.SkipExisting != nil {
+		skipExisting = *it.SkipExisting
+	}
+	skipProbe := manifest.SkipProbe
+	if it.SkipProbe != nil {
+		skipProbe = *it.SkipProbe
+	}
 	if ctx.Err() != nil {
 		it.Stage = "cancelled"
 		it.Detail = "已取消"
@@ -334,7 +713,17 @@ func runOneDownload(
 		mu.Unlock()
 		return
 	}
-	if manifest.SkipExisting {
+	if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
+		it.Stage = "failed"
+		it.Error = truncateStr(err.Error(), 240)
+		it.Detail = it.Error
+		recomputeLocked(false)
+		writeStatusLocked()
+		logLine(fmt.Sprintf("[FAIL] #%d %s: %v", idx+1, fname, err))
+		mu.Unlock()
+		return
+	}
+	if skipExisting {
 		if st, err := os.Stat(outPath); err == nil && !st.IsDir() && st.Size() > 0 {
 			it.Stage = "succeeded"
 			it.Progress = 100
@@ -356,7 +745,7 @@ func runOneDownload(
 	logLine(fmt.Sprintf("[START] #%d %s <- %s", idx+1, fname, rawURL))
 	mu.Unlock()
 
-	err := downloadFileHTTP(ctx, rawURL, outPath, manifest.SkipProbe, func(msg string) {
+	err := downloadFileHTTP(ctx, rawURL, outPath, skipProbe, func(msg string) {
 		mu.Lock()
 		logLine(fmt.Sprintf("[#%d %s] %s", idx+1, fname, msg))
 		if strings.Contains(msg, "校验视频流") || strings.Contains(msg, "续传") {
@@ -651,10 +1040,11 @@ func downloadAttempt(
 	return wf.Sync()
 }
 
-func cmdDownloadList() error {
+func collectDownloadBatches() ([]DownloadBatchStatus, bool) {
 	paths, _ := filepath.Glob(filepath.Join(downloadStateBase, "dl_*", "status.json"))
 	sort.Sort(sort.Reverse(sort.StringSlice(paths)))
 	batches := []DownloadBatchStatus{}
+	hasActive := false
 	for _, stPath := range paths {
 		var b DownloadBatchStatus
 		if loadJSON(stPath, &b) != nil {
@@ -666,6 +1056,9 @@ func cmdDownloadList() error {
 		}
 		alive := tmuxAlive(tname)
 		b.TmuxAlive = alive
+		if alive && (b.Stage == "queued" || b.Stage == "downloading") {
+			overlayAppendQueueStatus(&b, filepath.Dir(stPath))
+		}
 		if !alive && (b.Stage == "queued" || b.Stage == "downloading") {
 			b.Stage = "failed"
 			if b.FinishedAt == "" {
@@ -675,34 +1068,27 @@ func cmdDownloadList() error {
 				b.Error = "后台下载进程意外退出，请检查下载日志"
 			}
 		}
+		if b.Stage == "queued" || b.Stage == "downloading" {
+			hasActive = true
+		}
 		batches = append(batches, b)
 	}
 	sort.SliceStable(batches, func(i, j int) bool {
 		return batches[i].CreatedAt > batches[j].CreatedAt
 	})
+	return batches, hasActive
+}
+
+func cmdDownloadList() error {
+	batches, _ := collectDownloadBatches()
 	raw, _ := json.Marshal(batches)
 	fmt.Println(downloadsListSentinel + string(raw))
 	return nil
 }
 
-func cmdDownloadLogs(args []string) error {
-	var batchID string
-	tailLines := 300
-	for i := 0; i < len(args); i++ {
-		switch args[i] {
-		case "--batch-id":
-			if i+1 < len(args) {
-				batchID = args[i+1]
-				i++
-			}
-		case "--tail":
-			if i+1 < len(args) {
-				if n, err := strconv.Atoi(args[i+1]); err == nil && n > 0 {
-					tailLines = n
-				}
-				i++
-			}
-		}
+func collectDownloadLogs(batchID string, tailLines int) (map[string]any, bool, string) {
+	if tailLines <= 0 {
+		tailLines = 300
 	}
 	dir := filepath.Join(downloadStateBase, batchID)
 	var b DownloadBatchStatus
@@ -724,6 +1110,29 @@ func cmdDownloadLogs(args []string) error {
 		"log_text":   logTxt,
 		"pane_text":  paneTxt,
 	}
+	return payload, alive, b.Stage
+}
+
+func cmdDownloadLogs(args []string) error {
+	var batchID string
+	tailLines := 300
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--batch-id":
+			if i+1 < len(args) {
+				batchID = args[i+1]
+				i++
+			}
+		case "--tail":
+			if i+1 < len(args) {
+				if n, err := strconv.Atoi(args[i+1]); err == nil && n > 0 {
+					tailLines = n
+				}
+				i++
+			}
+		}
+	}
+	payload, _, _ := collectDownloadLogs(batchID, tailLines)
 	raw, _ := json.Marshal(payload)
 	fmt.Println(downloadLogsSentinel + string(raw))
 	return nil
@@ -750,6 +1159,9 @@ func cmdDownloadCancel(args []string) error {
 		_ = exec.Command("tmux", "kill-session", "-t", "="+tmuxName).Run()
 	}
 	if stLoaded {
+		bdir := filepath.Dir(stPath)
+		overlayAppendQueueStatus(&b, bdir)
+		_ = os.Remove(filepath.Join(bdir, "append_queue.json"))
 		now := utcNow()
 		for i := range b.Items {
 			if b.Items[i].Stage == "pending" || b.Items[i].Stage == "downloading" {
@@ -757,6 +1169,7 @@ func cmdDownloadCancel(args []string) error {
 				b.Items[i].Detail = "用户手动取消"
 			}
 		}
+		recomputeDownloadStatus(nil, &b, true)
 		b.Stage = "cancelled"
 		b.Running = 0
 		b.UpdatedAt = now

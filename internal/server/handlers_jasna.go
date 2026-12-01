@@ -3,6 +3,7 @@ package server
 import (
 	"net/http"
 	"strconv"
+	"time"
 
 	"colab-web/internal/config"
 	"colab-web/internal/jasna"
@@ -98,6 +99,58 @@ func (s *Server) handleJasnaOverview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, ov)
+}
+
+func (s *Server) handleJasnaStream(w http.ResponseWriter, r *http.Request) {
+	if !s.requireJasna(w) {
+		return
+	}
+	session := r.PathValue("name")
+	sub, err := s.jasna.SubscribeSession(r.Context(), session)
+	if err != nil {
+		writeCLIError(w, http.StatusBadRequest, err)
+		return
+	}
+	defer sub.Unsub()
+
+	flusher, ok := initSSEWriter(w)
+	if !ok {
+		return
+	}
+
+	pingTicker := time.NewTicker(15 * time.Second)
+	defer pingTicker.Stop()
+
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case evt, open := <-sub.Events:
+			if !open {
+				return
+			}
+			var payload any
+			switch evt.Type {
+			case "overview":
+				payload = evt.Overview
+			case "downloads":
+				payload = map[string]any{"downloads": evt.Downloads}
+			case "mode":
+				payload = evt.Mode
+			case "error":
+				payload = map[string]string{"error": evt.Error}
+			default:
+				continue
+			}
+			if !writeSSEEvent(w, flusher, evt.Type, payload) {
+				return
+			}
+		case <-pingTicker.C:
+			if !writeSSEPing(w, flusher) {
+				return
+			}
+		}
+	}
 }
 
 func (s *Server) handleJasnaDeploy(w http.ResponseWriter, r *http.Request) {
@@ -196,6 +249,60 @@ func (s *Server) handleJasnaTaskLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleJasnaTaskLogsStream(w http.ResponseWriter, r *http.Request) {
+	if !s.requireJasna(w) {
+		return
+	}
+	session := r.PathValue("name")
+	taskID := r.PathValue("taskId")
+	tail, _ := strconv.Atoi(r.URL.Query().Get("tail"))
+	ch, err := s.jasna.SubscribeTaskLogs(r.Context(), session, taskID, tail)
+	if err != nil {
+		writeCLIError(w, http.StatusBadRequest, err)
+		return
+	}
+
+	flusher, ok := initSSEWriter(w)
+	if !ok {
+		return
+	}
+
+	pingTicker := time.NewTicker(15 * time.Second)
+	defer pingTicker.Stop()
+
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case evt, open := <-ch:
+			if !open {
+				return
+			}
+			switch evt.Type {
+			case "logs":
+				if evt.TaskLogs != nil {
+					if !writeSSEEvent(w, flusher, "logs", evt.TaskLogs) {
+						return
+					}
+				}
+			case "done":
+				if evt.TaskLogs != nil {
+					_ = writeSSEEvent(w, flusher, "done", evt.TaskLogs)
+				}
+				return
+			case "error":
+				if !writeSSEEvent(w, flusher, "error", map[string]string{"error": evt.Error}) {
+					return
+				}
+			}
+		case <-pingTicker.C:
+			if !writeSSEPing(w, flusher) {
+				return
+			}
+		}
+	}
 }
 
 func (s *Server) handleJasnaConfirmTask(w http.ResponseWriter, r *http.Request) {

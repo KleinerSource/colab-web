@@ -302,9 +302,23 @@ export interface JasnaEnvStatus {
   drive_mounted: boolean;
   install_locked: boolean;
   process_locked: boolean;
+  cpu_cores?: number;
+  cpu_usage_percent?: number;
+  ram_used_gb?: number;
+  ram_total_gb?: number;
+  disk_used_gb?: number;
+  disk_total_gb?: number;
   disk_free_gb: number;
   tmux_ready: boolean;
 }
+
+export interface JasnaStreamMode {
+  transport: 'ssh-stream' | 'poll-fallback' | 'ssh-paused';
+  interval_ms: number;
+  reason?: string;
+}
+
+export type StreamConnectionState = 'connecting' | 'live' | 'reconnecting' | 'fallback' | 'paused';
 
 export interface JasnaWorkerUpgradeResult {
   upgraded: boolean;

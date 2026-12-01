@@ -61,8 +61,10 @@ final class AppStore: ObservableObject {
     @Published var pendingTerminalAttach: TerminalAttachRequest?
     @Published var selectedSessionForJasna: String?
     @Published var toast: ToastMessage?
+    @Published var globalStreamConnected: Bool = false
 
     private var autoRefreshTask: Task<Void, Never>?
+    private var globalStreamTask: Task<Void, Never>?
     private var toastDismissTask: Task<Void, Never>?
     private var prevNewJobStatuses: [String: String] = [:]
 
@@ -130,6 +132,7 @@ final class AppStore: ObservableObject {
             isAuthenticated = true
             profileStore.markConnected(profile.id)
             await refreshAll()
+            startGlobalEventStream()
             startAutoRefreshLoop()
         } catch {
             isConnected = false
@@ -172,6 +175,7 @@ final class AppStore: ObservableObject {
             isAuthenticated = true
             showToast(.success, title: "已连接服务器", detail: profile.name)
             await refreshAll()
+            startGlobalEventStream()
             startAutoRefreshLoop()
             return true
         } catch {
@@ -181,6 +185,8 @@ final class AppStore: ObservableObject {
     }
 
     func switchServer(_ profile: ServerProfile) async {
+        globalStreamTask?.cancel()
+        globalStreamConnected = false
         profileStore.select(profile.id)
         sessions = []
         jobs = []
@@ -192,6 +198,8 @@ final class AppStore: ObservableObject {
 
     func disconnectToSetup() {
         autoRefreshTask?.cancel()
+        globalStreamTask?.cancel()
+        globalStreamConnected = false
         isConnected = false
         isAuthenticated = false
     }
@@ -271,6 +279,41 @@ final class AppStore: ObservableObject {
         }
     }
 
+    func startGlobalEventStream() {
+        globalStreamTask?.cancel()
+        globalStreamConnected = false
+        guard isAuthenticated else { return }
+
+        globalStreamTask = Task { [weak self] in
+            var retryDelaySec: UInt64 = 1
+            while !Task.isCancelled {
+                guard let self = self, self.isAuthenticated else { return }
+                do {
+                    let req = try self.api.globalEventsStreamRequest()
+                    for try await evt in SSEClient.streamGlobalEvents(request: req) {
+                        if Task.isCancelled { return }
+                        self.globalStreamConnected = true
+                        retryDelaySec = 1
+                        switch evt {
+                        case .sessions(let list):
+                            self.sessions = list
+                        case .jobs(let list):
+                            self.syncJobsWithNotifications(list)
+                        case .usage(let info):
+                            self.usage = info
+                            self.usageError = nil
+                        }
+                    }
+                } catch {
+                    if Task.isCancelled { return }
+                }
+                self.globalStreamConnected = false
+                try? await Task.sleep(nanoseconds: retryDelaySec * 1_000_000_000)
+                retryDelaySec = min(10, retryDelaySec * 2)
+            }
+        }
+    }
+
     func startAutoRefreshLoop() {
         autoRefreshTask?.cancel()
         autoRefreshTask = Task { [weak self] in
@@ -280,7 +323,7 @@ final class AppStore: ObservableObject {
                 let interval = hasActive ? 3 : max(5, self.preferences.autoRefreshSec)
                 try? await Task.sleep(nanoseconds: UInt64(interval) * 1_000_000_000)
                 if Task.isCancelled { break }
-                if self.isAuthenticated {
+                if self.isAuthenticated && !self.globalStreamConnected {
                     if hasActive {
                         await self.refreshJobsOnly()
                     } else if self.preferences.autoRefreshSec > 0 {

@@ -14,6 +14,7 @@ import type {
   JasnaConfigResponse,
   JasnaDeployStatus,
   JasnaOverview,
+  JasnaStreamMode,
   JasnaWorkerUpgradeResult,
   JasnaTaskLogs,
   JasnaTaskStatus,
@@ -27,6 +28,7 @@ import type {
   SSHConfigBundle,
   SSHKeyStatus,
   SSHTunnelStatus,
+  StreamConnectionState,
   TelegramConfig,
   UsageInfo,
   WhoAmIInfo,
@@ -527,7 +529,12 @@ export const api = {
       skip_probe?: boolean;
     }
   ) =>
-    request<{ batch: DownloadBatchStatus }>(`/api/sessions/${encodeURIComponent(session)}/downloads`, {
+    request<{
+      batch: DownloadBatchStatus;
+      merged?: boolean;
+      added_count?: number;
+      skipped_duplicates?: number;
+    }>(`/api/sessions/${encodeURIComponent(session)}/downloads`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -593,4 +600,282 @@ export function subscribeJobStream(
   };
 
   return () => es.close();
+}
+
+function buildStreamUrl(path: string): string {
+  const token = getSavedToken();
+  if (!token) return path;
+  const sep = path.includes('?') ? '&' : '?';
+  return `${path}${sep}token=${encodeURIComponent(token)}`;
+}
+
+export function subscribeJasnaStream(
+  session: string,
+  handlers: {
+    onOverview: (ov: JasnaOverview) => void;
+    onDownloads?: (batches: DownloadBatchStatus[]) => void;
+    onMode?: (mode: JasnaStreamMode) => void;
+    onStateChange?: (state: StreamConnectionState) => void;
+    onError?: (msg: string) => void;
+  }
+): () => void {
+  let closed = false;
+  let es: EventSource | null = null;
+  let retryTimer: number | null = null;
+  let retryMs = 1000;
+  let failures = 0;
+
+  const connect = () => {
+    if (closed) return;
+    handlers.onStateChange?.(failures > 0 ? 'reconnecting' : 'connecting');
+    const url = buildStreamUrl(`/api/sessions/${encodeURIComponent(session)}/jasna/stream`);
+    es = new EventSource(url);
+
+    es.onopen = () => {
+      failures = 0;
+      retryMs = 1000;
+      handlers.onStateChange?.('live');
+    };
+
+    es.addEventListener('overview', (ev) => {
+      try {
+        const ov = JSON.parse((ev as MessageEvent).data) as JasnaOverview;
+        handlers.onOverview(ov);
+      } catch {
+        // ignore malformed event
+      }
+    });
+
+    es.addEventListener('downloads', (ev) => {
+      try {
+        const parsed = JSON.parse((ev as MessageEvent).data) as { downloads?: DownloadBatchStatus[] };
+        if (Array.isArray(parsed.downloads)) {
+          handlers.onDownloads?.(parsed.downloads);
+        }
+      } catch {
+        // ignore malformed event
+      }
+    });
+
+    es.addEventListener('mode', (ev) => {
+      try {
+        const mode = JSON.parse((ev as MessageEvent).data) as JasnaStreamMode;
+        handlers.onMode?.(mode);
+        if (mode.transport === 'ssh-paused') {
+          handlers.onStateChange?.('paused');
+        } else if (mode.transport === 'poll-fallback') {
+          handlers.onStateChange?.('fallback');
+        } else {
+          handlers.onStateChange?.('live');
+        }
+      } catch {
+        // ignore malformed event
+      }
+    });
+
+    es.addEventListener('error', (ev) => {
+      const data = (ev as MessageEvent).data;
+      if (typeof data === 'string' && data.trim()) {
+        try {
+          const parsed = JSON.parse(data) as { error?: string };
+          if (parsed.error) handlers.onError?.(parsed.error);
+        } catch {
+          // ignore non-JSON browser error event
+        }
+      }
+    });
+
+    es.onerror = () => {
+      if (closed) return;
+      es?.close();
+      es = null;
+      failures += 1;
+      handlers.onStateChange?.(failures >= 3 ? 'fallback' : 'reconnecting');
+      const delay = retryMs;
+      retryMs = Math.min(8000, retryMs * 2);
+      retryTimer = window.setTimeout(connect, delay);
+    };
+  };
+
+  connect();
+
+  return () => {
+    closed = true;
+    if (retryTimer !== null) {
+      window.clearTimeout(retryTimer);
+      retryTimer = null;
+    }
+    es?.close();
+    es = null;
+  };
+}
+
+export function subscribeJasnaLogsStream(
+  session: string,
+  targetId: string,
+  kind: 'task' | 'download',
+  tail = 300,
+  handlers: {
+    onTaskLogs?: (logs: JasnaTaskLogs) => void;
+    onDownloadLogs?: (logs: DownloadLogsResponse) => void;
+    onDone?: () => void;
+    onError?: (msg: string) => void;
+  }
+): () => void {
+  let closed = false;
+  let es: EventSource | null = null;
+  let retryTimer: number | null = null;
+  let retryMs = 1000;
+
+  const basePath =
+    kind === 'download'
+      ? `/api/sessions/${encodeURIComponent(session)}/downloads/${encodeURIComponent(targetId)}/logs/stream?tail=${tail}`
+      : `/api/sessions/${encodeURIComponent(session)}/jasna/tasks/${encodeURIComponent(targetId)}/logs/stream?tail=${tail}`;
+
+  const handlePayload = (raw: string) => {
+    const parsed = JSON.parse(raw);
+    if (kind === 'download') {
+      handlers.onDownloadLogs?.(parsed as DownloadLogsResponse);
+    } else {
+      handlers.onTaskLogs?.(parsed as JasnaTaskLogs);
+    }
+  };
+
+  const connect = () => {
+    if (closed) return;
+    es = new EventSource(buildStreamUrl(basePath));
+
+    es.onopen = () => {
+      retryMs = 1000;
+    };
+
+    es.addEventListener('logs', (ev) => {
+      try {
+        handlePayload((ev as MessageEvent).data);
+      } catch {
+        // ignore
+      }
+    });
+
+    es.addEventListener('done', (ev) => {
+      try {
+        handlePayload((ev as MessageEvent).data);
+      } catch {
+        // ignore
+      } finally {
+        closed = true;
+        es?.close();
+        es = null;
+        handlers.onDone?.();
+      }
+    });
+
+    es.addEventListener('error', (ev) => {
+      const data = (ev as MessageEvent).data;
+      if (typeof data === 'string' && data.trim()) {
+        try {
+          const parsed = JSON.parse(data) as { error?: string };
+          if (parsed.error) handlers.onError?.(parsed.error);
+        } catch {
+          // ignore
+        }
+      }
+    });
+
+    es.onerror = () => {
+      if (closed) return;
+      es?.close();
+      es = null;
+      const delay = retryMs;
+      retryMs = Math.min(8000, retryMs * 2);
+      retryTimer = window.setTimeout(connect, delay);
+    };
+  };
+
+  connect();
+
+  return () => {
+    closed = true;
+    if (retryTimer !== null) {
+      window.clearTimeout(retryTimer);
+      retryTimer = null;
+    }
+    es?.close();
+    es = null;
+  };
+}
+
+export function subscribeGlobalEvents(handlers: {
+  onSessions?: (sessions: SessionInfo[]) => void;
+  onJobs?: (jobs: Job[]) => void;
+  onUsage?: (usage: UsageInfo) => void;
+  onStateChange?: (connected: boolean) => void;
+}): () => void {
+  let closed = false;
+  let es: EventSource | null = null;
+  let retryTimer: number | null = null;
+  let retryMs = 1500;
+
+  const connect = () => {
+    if (closed) return;
+    es = new EventSource(buildStreamUrl('/api/events/stream'));
+
+    es.onopen = () => {
+      retryMs = 1500;
+      handlers.onStateChange?.(true);
+    };
+
+    es.addEventListener('sessions', (ev) => {
+      try {
+        const parsed = JSON.parse((ev as MessageEvent).data) as { sessions?: SessionInfo[] };
+        if (Array.isArray(parsed.sessions)) {
+          handlers.onSessions?.(parsed.sessions);
+        }
+      } catch {
+        // ignore
+      }
+    });
+
+    es.addEventListener('jobs', (ev) => {
+      try {
+        const parsed = JSON.parse((ev as MessageEvent).data) as { jobs?: Job[] };
+        if (Array.isArray(parsed.jobs)) {
+          handlers.onJobs?.(parsed.jobs);
+        }
+      } catch {
+        // ignore
+      }
+    });
+
+    es.addEventListener('usage', (ev) => {
+      try {
+        const parsed = JSON.parse((ev as MessageEvent).data) as UsageInfo;
+        handlers.onUsage?.(parsed);
+      } catch {
+        // ignore
+      }
+    });
+
+    es.onerror = () => {
+      if (closed) return;
+      handlers.onStateChange?.(false);
+      es?.close();
+      es = null;
+      const delay = retryMs;
+      retryMs = Math.min(10000, retryMs * 2);
+      retryTimer = window.setTimeout(connect, delay);
+    };
+  };
+
+  connect();
+
+  return () => {
+    closed = true;
+    if (retryTimer !== null) {
+      window.clearTimeout(retryTimer);
+      retryTimer = null;
+    }
+    es?.close();
+    es = null;
+  };
 }

@@ -9,12 +9,15 @@ struct JasnaTaskCardView: View {
     let isCancelling: Bool
     let isStarting: Bool
     let isResuming: Bool
+    var showInferenceTag: Bool = false
+    var isDeleting: Bool = false
     let onOpenLogs: () -> Void
     let onCancel: () -> Void
     let onStartParallel: () -> Void
     let onResume: () -> Void
     let onRetryUpload: () -> Void
     let onConfirm: (String) -> Void
+    var onDelete: (() -> Void)? = nil
 
     private var visibleStages: [JasnaStageStep] {
         task.stages.filter { $0.key != "downloading" }
@@ -43,7 +46,13 @@ struct JasnaTaskCardView: View {
     }
 
     private var hasSecondaryBadges: Bool {
-        task.isBatch || task.isWaiting || task.resumeCount > 0 || (task.hasResumeCache && !task.isActive) || task.mode == "trial"
+        showInferenceTag || task.localOnly == true || task.isBatch || task.isWaiting || task.resumeCount > 0 || (task.hasResumeCache && !task.isActive) || task.mode == "trial"
+    }
+
+    private var canTriggerUploadRetry: Bool {
+        guard task.localOnly != true, !task.tmuxAlive else { return false }
+        if task.stage == "failed" && task.lastStage == "uploading" { return true }
+        return task.isFinished && task.mode == "run" && !(task.outputPath ?? "").isEmpty
     }
 
     var body: some View {
@@ -105,10 +114,17 @@ struct JasnaTaskCardView: View {
                         Label("断点续传", systemImage: "arrow.clockwise.circle")
                     }
                 }
-                if task.stage == "failed" && task.lastStage == "uploading" && task.localOnly != true {
+                if canTriggerUploadRetry {
                     Button(action: onRetryUpload) {
-                        Label("重试上传", systemImage: "icloud.and.arrow.up")
+                        Label("传 GD / 重试上传", systemImage: "icloud.and.arrow.up")
                     }
+                }
+                if let onDelete = onDelete {
+                    Divider()
+                    Button(role: .destructive, action: onDelete) {
+                        Label("删除推理记录", systemImage: "trash")
+                    }
+                    .disabled(isDeleting)
                 }
             }
         }
@@ -132,6 +148,12 @@ struct JasnaTaskCardView: View {
 
             if hasSecondaryBadges {
                 FlowLayout(horizontalSpacing: 6, verticalSpacing: 5) {
+                    if showInferenceTag {
+                        StatusBadge(text: "推理", color: .green, icon: "wand.and.stars", compact: true)
+                    }
+                    if task.localOnly == true {
+                        StatusBadge(text: "本地存档", color: .secondary, compact: true)
+                    }
                     if task.isBatch {
                         let prefix = task.inputSource == "dir" ? "目录" : "队列"
                         let countLabel = task.totalItems > 0 ? "\(prefix) \(task.completedItems)/\(task.totalItems)" : prefix
@@ -351,74 +373,87 @@ struct JasnaTaskCardView: View {
             .font(.caption2)
             .foregroundColor(.secondary)
 
-            HStack(spacing: 8) {
-                if task.isWaiting {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    if task.isWaiting {
+                        if task.localOnly != true {
+                            ActionPillButton(
+                                title: isStarting ? "启动中..." : "并行执行",
+                                icon: "play.fill",
+                                tint: .green,
+                                variant: .primary,
+                                size: .compact,
+                                isLoading: isStarting,
+                                action: onStartParallel
+                            )
+                            .disabled(isStarting || concurrencyFull)
+                        }
+                        ActionPillButton(
+                            title: isCancelling ? "取消中..." : "取消等待",
+                            icon: "xmark",
+                            variant: .destructive,
+                            size: .compact,
+                            isLoading: isCancelling,
+                            action: onCancel
+                        )
+                        .disabled(isCancelling)
+                    } else if task.isActive {
+                        ActionPillButton(
+                            title: isCancelling ? "停止中..." : "停止任务",
+                            icon: "stop.fill",
+                            variant: .destructive,
+                            size: .compact,
+                            isLoading: isCancelling,
+                            action: onCancel
+                        )
+                        .disabled(isCancelling)
+                    } else {
+                        if task.canResume {
+                            ActionPillButton(
+                                title: isResuming ? "恢复中..." : "断点续传",
+                                icon: "arrow.clockwise",
+                                tint: .blue,
+                                variant: .tinted,
+                                size: .compact,
+                                isLoading: isResuming,
+                                action: onResume
+                            )
+                            .disabled(isResuming)
+                        }
+                        if canTriggerUploadRetry {
+                            ActionPillButton(
+                                title: task.stage == "failed" && task.lastStage == "uploading" ? "重试上传" : "传 GD",
+                                icon: "icloud.and.arrow.up",
+                                tint: .indigo,
+                                variant: .tinted,
+                                size: .compact,
+                                action: onRetryUpload
+                            )
+                        }
+                        if let onDelete = onDelete {
+                            ActionPillButton(
+                                title: isDeleting ? "删除中..." : "删除",
+                                icon: "trash",
+                                variant: .destructive,
+                                size: .compact,
+                                isLoading: isDeleting,
+                                action: onDelete
+                            )
+                            .disabled(isDeleting)
+                        }
+                    }
+
                     if task.localOnly != true {
                         ActionPillButton(
-                            title: isStarting ? "启动中..." : "并行执行",
-                            icon: "play.fill",
-                            tint: .green,
-                            variant: .primary,
+                            title: "查看日志",
+                            icon: "doc.text",
+                            tint: .accentColor,
+                            variant: .neutral,
                             size: .compact,
-                            isLoading: isStarting,
-                            action: onStartParallel
-                        )
-                        .disabled(isStarting || concurrencyFull)
-                    }
-                    ActionPillButton(
-                        title: isCancelling ? "取消中..." : "取消等待",
-                        icon: "xmark",
-                        variant: .destructive,
-                        size: .compact,
-                        isLoading: isCancelling,
-                        action: onCancel
-                    )
-                    .disabled(isCancelling)
-                } else if task.isActive {
-                    ActionPillButton(
-                        title: isCancelling ? "停止中..." : "停止任务",
-                        icon: "stop.fill",
-                        variant: .destructive,
-                        size: .compact,
-                        isLoading: isCancelling,
-                        action: onCancel
-                    )
-                    .disabled(isCancelling)
-                } else {
-                    if task.canResume {
-                        ActionPillButton(
-                            title: isResuming ? "恢复中..." : "断点续传",
-                            icon: "arrow.clockwise",
-                            tint: .blue,
-                            variant: .tinted,
-                            size: .compact,
-                            isLoading: isResuming,
-                            action: onResume
-                        )
-                        .disabled(isResuming)
-                    }
-                    if task.stage == "failed" && task.lastStage == "uploading" && task.localOnly != true {
-                        ActionPillButton(
-                            title: "重试上传",
-                            icon: "icloud.and.arrow.up",
-                            tint: .indigo,
-                            variant: .tinted,
-                            size: .compact,
-                            action: onRetryUpload
+                            action: onOpenLogs
                         )
                     }
                 }
-
-                Spacer(minLength: 4)
-
-                ActionPillButton(
-                    title: "查看日志",
-                    icon: "doc.text",
-                    tint: .accentColor,
-                    variant: .neutral,
-                    size: .compact,
-                    action: onOpenLogs
-                )
             }
         }
     }

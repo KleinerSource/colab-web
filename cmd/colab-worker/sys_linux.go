@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -42,11 +43,80 @@ func flockWait(f *os.File, exclusive bool, timeout time.Duration) error {
 }
 
 func diskFreeBytes(p string) (uint64, error) {
+	_, _, free, err := diskUsageBytes(p)
+	return free, err
+}
+
+func diskUsageBytes(p string) (total, used, free uint64, err error) {
 	var st syscall.Statfs_t
-	if err := syscall.Statfs(p, &st); err != nil {
-		return 0, err
+	if err = syscall.Statfs(p, &st); err != nil {
+		return 0, 0, 0, err
 	}
-	return st.Bavail * uint64(st.Bsize), nil
+	bsize := uint64(st.Bsize)
+	total = st.Blocks * bsize
+	free = st.Bavail * bsize
+	rawFree := st.Bfree * bsize
+	if total >= rawFree {
+		used = total - rawFree
+	}
+	return total, used, free, nil
+}
+
+func readMemoryGB() (usedGB, totalGB float64) {
+	raw, err := os.ReadFile("/proc/meminfo")
+	if err != nil {
+		return 0, 0
+	}
+	return parseMeminfoGB(string(raw))
+}
+
+func readCPUUsage() (cores int, usagePct float64) {
+	cores = runtime.NumCPU()
+	if raw1, err := os.ReadFile("/proc/stat"); err == nil {
+		if t1, i1, ok1 := parseProcStatCPU(string(raw1)); ok1 {
+			time.Sleep(80 * time.Millisecond)
+			if raw2, err2 := os.ReadFile("/proc/stat"); err2 == nil {
+				if t2, i2, ok2 := parseProcStatCPU(string(raw2)); ok2 && t2 > t1 {
+					return cores, computeCPUDeltaPercent(t1, i1, t2, i2)
+				}
+			}
+		}
+	}
+	if loadRaw, err := os.ReadFile("/proc/loadavg"); err == nil && cores > 0 {
+		fields := strings.Fields(string(loadRaw))
+		if len(fields) > 0 {
+			if load1m, convErr := strconv.ParseFloat(fields[0], 64); convErr == nil {
+				pct := load1m / float64(cores) * 100.0
+				if pct < 0 {
+					pct = 0
+				} else if pct > 100 {
+					pct = 100
+				}
+				return cores, float64(int(pct*10+0.5)) / 10
+			}
+		}
+	}
+	return cores, 0
+}
+
+func readProcStatSample() (cores int, total, idle uint64, ok bool) {
+	cores = runtime.NumCPU()
+	raw, err := os.ReadFile("/proc/stat")
+	if err != nil {
+		return cores, 0, 0, false
+	}
+	total, idle, ok = parseProcStatCPU(string(raw))
+	return cores, total, idle, ok
+}
+
+func fileInode(info os.FileInfo) uint64 {
+	if info == nil {
+		return 0
+	}
+	if st, ok := info.Sys().(*syscall.Stat_t); ok && st != nil {
+		return st.Ino
+	}
+	return 0
 }
 
 func killProcessGroup(pid int, sig syscall.Signal) error {

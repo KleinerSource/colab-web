@@ -1,7 +1,14 @@
 import SwiftUI
 
 struct JasnaLogTarget: Identifiable {
+    enum Kind {
+        case task
+        case deploy
+        case download
+    }
+
     let id: String
+    let kind: Kind
     let taskId: String
     let tabId: String
     let initialStage: String
@@ -10,6 +17,7 @@ struct JasnaLogTarget: Identifiable {
 
     init(task: JasnaTaskStatus) {
         self.id = task.id
+        self.kind = .task
         self.taskId = task.id
         self.tabId = task.tabId
         self.initialStage = task.stage
@@ -19,10 +27,21 @@ struct JasnaLogTarget: Identifiable {
 
     init(deploy: JasnaDeployStatus) {
         self.id = "deploy"
+        self.kind = .deploy
         self.taskId = "deploy"
         self.tabId = deploy.tabId.isEmpty ? "deploy" : deploy.tabId
         self.initialStage = deploy.stage
         self.title = "Jasna 部署日志"
+        self.localOnly = false
+    }
+
+    init(download: DownloadBatchStatus) {
+        self.id = "dl_\(download.id)"
+        self.kind = .download
+        self.taskId = download.id
+        self.tabId = download.tabId
+        self.initialStage = download.stage
+        self.title = "下载日志 (\(download.id))"
         self.localOnly = false
     }
 }
@@ -38,7 +57,8 @@ struct JasnaTaskLogsSheet: View {
     @State private var logs: JasnaTaskLogs?
     @State private var viewMode = 0 // 0 = logs, 1 = tmux pane
     @State private var loading = false
-    @State private var pollTask: Task<Void, Never>?
+    @State private var streamTask: Task<Void, Never>?
+    @State private var streamDone = false
     @State private var confirmCancel = false
     @State private var cancelling = false
     @State private var resuming = false
@@ -56,32 +76,39 @@ struct JasnaTaskLogsSheet: View {
 
                 if let logs = logs {
                     let currentStage = logs.stage ?? target.initialStage
+                    let stageText = target.kind == .download
+                        ? JasnaHelpers.downloadStageLabel(currentStage)
+                        : JasnaHelpers.stageLabel(currentStage)
                     VStack(alignment: .leading, spacing: 10) {
                         HStack(spacing: 8) {
                             StatusBadge(
-                                text: JasnaHelpers.stageLabel(currentStage),
+                                text: stageText,
                                 color: logs.tmuxAlive ? .green : .secondary,
                                 dot: logs.tmuxAlive
                             )
-                            Text(JasnaHelpers.formatPct(logs.progress))
-                                .font(.subheadline.monospacedDigit().weight(.bold))
-                                .foregroundColor(.primary)
+                            if target.kind != .download {
+                                Text(JasnaHelpers.formatPct(logs.progress))
+                                    .font(.subheadline.monospacedDigit().weight(.bold))
+                                    .foregroundColor(.primary)
+                            }
                             Spacer()
                             if logs.tmuxAlive {
-                                Text("实时轮询 (3s)")
+                                Text("实时流 · 0.5s")
                                     .font(.caption2)
-                                    .foregroundColor(.secondary)
+                                    .foregroundColor(.green)
                             }
                         }
 
-                        LinearProgressTrack(
-                            progress: logs.progress / 100.0,
-                            tint: logs.tmuxAlive ? .accentColor : .secondary,
-                            height: 5
-                        )
+                        if target.kind != .download {
+                            LinearProgressTrack(
+                                progress: logs.progress / 100.0,
+                                tint: logs.tmuxAlive ? .accentColor : .secondary,
+                                height: 5
+                            )
+                        }
 
-                        let hasStop = target.taskId != "deploy" && logs.tmuxAlive
-                        let hasResume = target.taskId != "deploy" && !logs.tmuxAlive && !target.localOnly && (currentStage == "failed" || currentStage == "cancelled")
+                        let hasStop = target.kind != .deploy && logs.tmuxAlive
+                        let hasResume = target.kind == .task && !logs.tmuxAlive && !target.localOnly && (currentStage == "failed" || currentStage == "cancelled")
                         let hasAttach = logs.tmuxAlive
 
                         if hasStop || hasResume || hasAttach {
@@ -89,7 +116,7 @@ struct JasnaTaskLogsSheet: View {
                                 HStack(spacing: 8) {
                                     if hasStop {
                                         ActionPillButton(
-                                            title: cancelling ? "停止中..." : "停止任务",
+                                            title: cancelling ? "停止中..." : (target.kind == .download ? "停止下载" : "停止任务"),
                                             icon: "stop.fill",
                                             variant: .destructive,
                                             size: .compact,
@@ -121,7 +148,12 @@ struct JasnaTaskLogsSheet: View {
                                             size: .compact
                                         ) {
                                             dismiss()
-                                            let shortTitle = target.taskId == "deploy" ? "Jasna部署" : "Jasna-\(target.taskId.prefix(6))"
+                                            let shortTitle: String
+                                            switch target.kind {
+                                            case .deploy: shortTitle = "Jasna部署"
+                                            case .download: shortTitle = "下载-\(target.taskId.suffix(4))"
+                                            case .task: shortTitle = "Jasna-\(target.taskId.prefix(6))"
+                                            }
                                             store.openTerminal(session: session, tabId: target.tabId, title: shortTitle)
                                         }
                                     }
@@ -192,30 +224,76 @@ struct JasnaTaskLogsSheet: View {
                 }
             }
             .onAppear { startPolling() }
-            .onDisappear { pollTask?.cancel() }
+            .onDisappear { streamTask?.cancel() }
             .confirmationDialog(
-                "确认停止该视频任务？",
+                target.kind == .download ? "确认停止该批量下载？" : "确认停止该视频任务？",
                 isPresented: $confirmCancel,
                 titleVisibility: .visible
             ) {
-                Button("确认停止任务", role: .destructive) {
+                Button(target.kind == .download ? "确认停止下载" : "确认停止任务", role: .destructive) {
                     Task { await cancelCurrentTask() }
                 }
                 Button("取消", role: .cancel) {}
             } message: {
-                Text("将优雅中断 \(target.title) (\(target.taskId))，工作目录与 .jasna-resume 断点缓存会保留，停止后可随时点击「断点续传」原地恢复。")
+                if target.kind == .download {
+                    Text("停止后已完成的视频和未下完的 .part 临时文件会保留，后续可点击「重试失败」继续断点下载。")
+                } else {
+                    Text("将优雅中断 \(target.title) (\(target.taskId))，工作目录与 .jasna-resume 断点缓存会保留，停止后可随时点击「断点续传」原地恢复。")
+                }
             }
         }
     }
 
     private func startPolling() {
-        pollTask?.cancel()
-        pollTask = Task {
-            await loadLogs()
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 3_000_000_000)
-                if Task.isCancelled { break }
+        streamTask?.cancel()
+        streamDone = false
+        streamTask = Task {
+            if logs == nil { loading = true }
+            var retryDelaySec: UInt64 = 1
+            while !Task.isCancelled && !streamDone {
+                do {
+                    let isDownload = (target.kind == .download)
+                    let req = isDownload
+                        ? try store.api.downloadLogsStreamRequest(session: session, batchId: target.taskId, tail: 300)
+                        : try store.api.jasnaTaskLogsStreamRequest(session: session, taskId: target.taskId, tail: 300)
+
+                    for try await evt in SSEClient.streamJasnaLogs(request: req, isDownload: isDownload) {
+                        if Task.isCancelled { return }
+                        retryDelaySec = 1
+                        switch evt {
+                        case .taskLogs(let res):
+                            logs = res
+                            loading = false
+                        case .downloadLogs(let res):
+                            logs = JasnaTaskLogs(
+                                taskId: res.batchId,
+                                tmuxAlive: res.tmuxAlive,
+                                stage: res.stage,
+                                progress: 0,
+                                progressText: nil,
+                                needsConfirm: nil,
+                                confirmPrompt: nil,
+                                logText: res.logText,
+                                paneText: res.paneText
+                            )
+                            loading = false
+                        case .done:
+                            streamDone = true
+                            loading = false
+                            return
+                        case .error:
+                            loading = false
+                        }
+                    }
+                } catch {
+                    if Task.isCancelled { return }
+                }
+
+                if streamDone { break }
                 await loadLogs(silent: true)
+                loading = false
+                try? await Task.sleep(nanoseconds: retryDelaySec * 1_000_000_000)
+                retryDelaySec = min(6, retryDelaySec * 2)
             }
         }
     }
@@ -223,7 +301,21 @@ struct JasnaTaskLogsSheet: View {
     private func loadLogs(silent: Bool = false) async {
         if !silent { loading = true }
         defer { if !silent { loading = false } }
-        if let res = try? await store.api.jasnaTaskLogs(session: session, taskId: target.taskId, tail: 300) {
+        if target.kind == .download {
+            if let res = try? await store.api.downloadLogs(session: session, batchId: target.taskId, tail: 300) {
+                logs = JasnaTaskLogs(
+                    taskId: res.batchId,
+                    tmuxAlive: res.tmuxAlive,
+                    stage: res.stage,
+                    progress: 0,
+                    progressText: nil,
+                    needsConfirm: nil,
+                    confirmPrompt: nil,
+                    logText: res.logText,
+                    paneText: res.paneText
+                )
+            }
+        } else if let res = try? await store.api.jasnaTaskLogs(session: session, taskId: target.taskId, tail: 300) {
             logs = res
         }
     }
@@ -242,12 +334,17 @@ struct JasnaTaskLogsSheet: View {
         cancelling = true
         defer { cancelling = false }
         do {
-            try await store.api.jasnaCancelTask(session: session, taskId: target.taskId)
-            store.showToast(.info, title: "已停止任务", detail: "工作目录与断点缓存已保留，可随时点击「断点续传」恢复")
+            if target.kind == .download {
+                try await store.api.cancelDownload(session: session, batchId: target.taskId)
+                store.showToast(.info, title: "已停止批量下载", detail: "已完成的视频与 .part 临时文件已保留")
+            } else {
+                try await store.api.jasnaCancelTask(session: session, taskId: target.taskId)
+                store.showToast(.info, title: "已停止任务", detail: "工作目录与断点缓存已保留，可随时点击「断点续传」恢复")
+            }
             await loadLogs()
             onTaskStateChanged?()
         } catch {
-            store.showToast(.error, title: "停止任务失败", detail: error.localizedDescription)
+            store.showToast(.error, title: target.kind == .download ? "停止下载失败" : "停止任务失败", detail: error.localizedDescription)
         }
     }
 

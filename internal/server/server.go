@@ -28,6 +28,7 @@ type Server struct {
 	notifier  *notify.TelegramNotifier
 	jasna     *jasna.Manager
 	sshPool   *sshpool.Pool
+	eventsHub *globalEventHub
 	authToken string
 	mux       *http.ServeMux
 }
@@ -68,9 +69,11 @@ func New(opts Options) *Server {
 		notifier:  opts.Notifier,
 		jasna:     opts.Jasna,
 		sshPool:   opts.SSHPool,
+		eventsHub: newGlobalEventHub(),
 		authToken: opts.AuthToken,
 		mux:       http.NewServeMux(),
 	}
+	s.bindEventHooks()
 	s.registerRoutes(ui)
 	return s
 }
@@ -94,6 +97,7 @@ func (s *Server) registerRoutes(ui http.Handler) {
 	s.mux.HandleFunc("GET /api/whoami", s.handleWhoAmI)
 	s.mux.HandleFunc("POST /api/update/check", s.handleCheckUpdate)
 	s.mux.HandleFunc("GET /api/system/logs", s.handleSystemLogs)
+	s.mux.HandleFunc("GET /api/events/stream", s.handleGlobalEventsStream)
 
 	// Sessions / Devices
 	s.mux.HandleFunc("GET /api/sessions", s.handleListSessions)
@@ -140,6 +144,7 @@ func (s *Server) registerRoutes(ui http.Handler) {
 	s.mux.HandleFunc("GET /api/jasna/config", s.handleGetJasnaConfig)
 	s.mux.HandleFunc("PUT /api/jasna/config", s.handleUpdateJasnaConfig)
 	s.mux.HandleFunc("GET /api/sessions/{name}/jasna/overview", s.handleJasnaOverview)
+	s.mux.HandleFunc("GET /api/sessions/{name}/jasna/stream", s.handleJasnaStream)
 	s.mux.HandleFunc("POST /api/sessions/{name}/jasna/deploy", s.handleJasnaDeploy)
 	s.mux.HandleFunc("POST /api/sessions/{name}/jasna/upgrade-worker", s.handleJasnaUpgradeWorker)
 	s.mux.HandleFunc("POST /api/sessions/{name}/jasna/activate", s.handleJasnaActivate)
@@ -147,6 +152,7 @@ func (s *Server) registerRoutes(ui http.Handler) {
 	s.mux.HandleFunc("POST /api/sessions/{name}/jasna/tasks", s.handleJasnaSubmitTask)
 	s.mux.HandleFunc("POST /api/sessions/{name}/jasna/tasks/reorder", s.handleJasnaReorderTasks)
 	s.mux.HandleFunc("GET /api/sessions/{name}/jasna/tasks/{taskId}/logs", s.handleJasnaTaskLogs)
+	s.mux.HandleFunc("GET /api/sessions/{name}/jasna/tasks/{taskId}/logs/stream", s.handleJasnaTaskLogsStream)
 	s.mux.HandleFunc("POST /api/sessions/{name}/jasna/tasks/{taskId}/confirm", s.handleJasnaConfirmTask)
 	s.mux.HandleFunc("POST /api/sessions/{name}/jasna/tasks/{taskId}/start", s.handleJasnaStartTask)
 	s.mux.HandleFunc("POST /api/sessions/{name}/jasna/tasks/{taskId}/cancel", s.handleJasnaCancelTask)
@@ -156,6 +162,7 @@ func (s *Server) registerRoutes(ui http.Handler) {
 	s.mux.HandleFunc("GET /api/sessions/{name}/downloads", s.handleListDownloads)
 	s.mux.HandleFunc("POST /api/sessions/{name}/downloads", s.handleSubmitDownload)
 	s.mux.HandleFunc("GET /api/sessions/{name}/downloads/{batchId}/logs", s.handleDownloadLogs)
+	s.mux.HandleFunc("GET /api/sessions/{name}/downloads/{batchId}/logs/stream", s.handleDownloadLogsStream)
 	s.mux.HandleFunc("POST /api/sessions/{name}/downloads/{batchId}/cancel", s.handleCancelDownload)
 	s.mux.HandleFunc("DELETE /api/sessions/{name}/downloads/{batchId}", s.handleDeleteDownload)
 	s.mux.HandleFunc("DELETE /api/sessions/{name}/files", s.handleDeleteFile)

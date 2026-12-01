@@ -182,6 +182,9 @@ func (s *Server) handleSSHPoolStatus(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSSHPoolDisconnect(w http.ResponseWriter, r *http.Request) {
 	session := r.PathValue("name")
+	if s.jasna != nil {
+		s.jasna.OnSSHDisconnected(session)
+	}
 	disconnected := false
 	if s.sshPool != nil {
 		disconnected = s.sshPool.Disconnect(session)

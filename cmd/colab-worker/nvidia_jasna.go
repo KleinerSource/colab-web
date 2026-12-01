@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -62,11 +63,18 @@ func resolveJasnaRoot(raw string) string {
 }
 
 func hasStdLibcuda() bool {
-	out, err := exec.Command("ldconfig", "-p").Output()
-	if err != nil {
-		return false
+	if fileExists("/usr/lib64/nvidia/libcuda.so.1") ||
+		fileExists("/usr/lib/x86_64-linux-gnu/libcuda.so.1") ||
+		fileExists("/usr/lib64/libcuda.so.1") {
+		return true
 	}
-	return reStdLibcuda.Match(out)
+	for _, ldBin := range []string{"ldconfig", "/sbin/ldconfig", "/usr/sbin/ldconfig"} {
+		out, err := exec.Command(ldBin, "-p").Output()
+		if err == nil && reStdLibcuda.Match(out) {
+			return true
+		}
+	}
+	return false
 }
 
 func ensureColabNvidiaLibs(logFn func(string)) error {
@@ -152,10 +160,61 @@ func runJasnaBinary(ctx context.Context, jasnaRoot, licenseCode string, clearLic
 	return string(out), err
 }
 
+func runJasnaBinarySplit(ctx context.Context, jasnaRoot, licenseCode string, clearLicense bool, args ...string) (stdout, stderr string, err error) {
+	curDir := filepath.Join(jasnaRoot, "current")
+	binPath := filepath.Join(curDir, "jasna")
+	cmd := exec.CommandContext(ctx, binPath, args...)
+	cmd.Dir = curDir
+	cmd.Env = buildJasnaEnv(jasnaRoot, licenseCode, clearLicense)
+	var outBuf, errBuf bytes.Buffer
+	cmd.Stdout = &outBuf
+	cmd.Stderr = &errBuf
+	err = cmd.Run()
+	return outBuf.String(), errBuf.String(), err
+}
+
+var reSemverLike = regexp.MustCompile(`v?\d+\.\d+\.\d+`)
+
+func parseJasnaVersionOutput(stdout, stderr string) string {
+	pickFrom := func(raw string) string {
+		var fallback string
+		for _, ln := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
+			clean := strings.TrimSpace(ln)
+			if clean == "" {
+				continue
+			}
+			low := strings.ToLower(clean)
+			if strings.Contains(low, "checking the installation") || strings.Contains(low, "checking installation") {
+				continue
+			}
+			for _, prefix := range []string{"jasna:", "jasna "} {
+				if strings.HasPrefix(strings.ToLower(clean), prefix) {
+					clean = strings.TrimSpace(clean[len(prefix):])
+					break
+				}
+			}
+			if clean == "" {
+				continue
+			}
+			if reSemverLike.MatchString(clean) {
+				return truncateStr(clean, 64)
+			}
+			if fallback == "" {
+				fallback = truncateStr(clean, 64)
+			}
+		}
+		return fallback
+	}
+	if v := pickFrom(stdout); v != "" {
+		return v
+	}
+	return pickFrom(stderr)
+}
+
 func checkActivationStatus(jasnaRoot string) bool {
-	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	_, err := runJasnaBinary(ctx, jasnaRoot, "", true, "--activation-status")
+	_, _, err := runJasnaBinarySplit(ctx, jasnaRoot, "", true, "--activation-status")
 	return err == nil
 }
 

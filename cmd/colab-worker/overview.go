@@ -44,8 +44,98 @@ type EnvStatus struct {
 	DriveMounted               bool     `json:"drive_mounted"`
 	InstallLocked              bool     `json:"install_locked"`
 	ProcessLocked              bool     `json:"process_locked"`
+	CPUCores                   int      `json:"cpu_cores,omitempty"`
+	CPUUsagePercent            float64  `json:"cpu_usage_percent,omitempty"`
+	RAMUsedGB                  float64  `json:"ram_used_gb,omitempty"`
+	RAMTotalGB                 float64  `json:"ram_total_gb,omitempty"`
+	DiskUsedGB                 float64  `json:"disk_used_gb,omitempty"`
+	DiskTotalGB                float64  `json:"disk_total_gb,omitempty"`
 	DiskFreeGB                 float64  `json:"disk_free_gb"`
 	TmuxReady                  bool     `json:"tmux_ready"`
+}
+
+func parseMeminfoGB(raw string) (usedGB, totalGB float64) {
+	var memTotalKB, memAvailKB, memFreeKB float64
+	hasAvail := false
+	for _, ln := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
+		k, v, ok := strings.Cut(ln, ":")
+		if !ok {
+			continue
+		}
+		fields := strings.Fields(v)
+		if len(fields) == 0 {
+			continue
+		}
+		kb, err := strconv.ParseFloat(fields[0], 64)
+		if err != nil {
+			continue
+		}
+		switch strings.TrimSpace(k) {
+		case "MemTotal":
+			memTotalKB = kb
+		case "MemAvailable":
+			memAvailKB = kb
+			hasAvail = true
+		case "MemFree":
+			memFreeKB = kb
+		}
+	}
+	if memTotalKB <= 0 {
+		return 0, 0
+	}
+	availKB := memFreeKB
+	if hasAvail {
+		availKB = memAvailKB
+	}
+	usedKB := memTotalKB - availKB
+	if usedKB < 0 {
+		usedKB = 0
+	}
+	totalGB = math.Round((memTotalKB/(1024*1024))*10) / 10
+	usedGB = math.Round((usedKB/(1024*1024))*10) / 10
+	return usedGB, totalGB
+}
+
+func parseProcStatCPU(raw string) (total, idle uint64, ok bool) {
+	for _, ln := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
+		if !strings.HasPrefix(ln, "cpu ") {
+			continue
+		}
+		fields := strings.Fields(ln)
+		if len(fields) < 5 {
+			return 0, 0, false
+		}
+		for i := 1; i < len(fields); i++ {
+			v, err := strconv.ParseUint(fields[i], 10, 64)
+			if err != nil {
+				continue
+			}
+			total += v
+			if i == 4 || i == 5 { // idle + iowait
+				idle += v
+			}
+		}
+		return total, idle, total > 0
+	}
+	return 0, 0, false
+}
+
+func computeCPUDeltaPercent(t1, i1, t2, i2 uint64) float64 {
+	if t2 <= t1 {
+		return 0
+	}
+	dTotal := float64(t2 - t1)
+	var dIdle float64
+	if i2 >= i1 {
+		dIdle = float64(i2 - i1)
+	}
+	pct := (1.0 - dIdle/dTotal) * 100.0
+	if pct < 0 {
+		pct = 0
+	} else if pct > 100 {
+		pct = 100
+	}
+	return math.Round(pct*10) / 10
 }
 
 type TmuxSessionInfo struct {
@@ -57,10 +147,82 @@ type TmuxSessionInfo struct {
 }
 
 type envProbeCache struct {
-	FP           string  `json:"fp"`
-	TS           float64 `json:"ts"`
-	JasnaVersion string  `json:"jasna_version"`
-	Activated    bool    `json:"activated"`
+	FP           json.RawMessage `json:"fp"`
+	TS           float64         `json:"ts"`
+	JasnaVersion string          `json:"jasna_version"`
+	Activated    bool            `json:"activated"`
+}
+
+func fpRawMatches(raw json.RawMessage, want string) bool {
+	if want == "" || len(raw) == 0 {
+		return false
+	}
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return s == want
+	}
+	return false
+}
+
+type logTailState struct {
+	inode  uint64
+	offset int64
+	clues  []string
+}
+
+type watchState struct {
+	prevCPUTotal uint64
+	prevCPUIdle  uint64
+	hasPrevCPU   bool
+	lastCPUPct   float64
+	logClues     map[string]*logTailState
+	resumeCache  map[string]bool
+}
+
+func newWatchState() *watchState {
+	return &watchState{
+		logClues:    make(map[string]*logTailState),
+		resumeCache: make(map[string]bool),
+	}
+}
+
+type overviewPayload struct {
+	GPU          *GPUStatus        `json:"gpu"`
+	Env          EnvStatus         `json:"env"`
+	Deploy       *DeployStatus     `json:"deploy"`
+	DeployTail   string            `json:"deploy_tail"`
+	Tasks        []TaskStatus      `json:"tasks"`
+	TaskTails    map[string]string `json:"task_tails"`
+	TmuxSessions []TmuxSessionInfo `json:"tmux_sessions"`
+}
+
+func (s *watchState) readCPU() (int, float64) {
+	if s == nil {
+		return readCPUUsage()
+	}
+	cores, tot, idle, ok := readProcStatSample()
+	if !ok {
+		return readCPUUsage()
+	}
+	if !s.hasPrevCPU {
+		s.prevCPUTotal = tot
+		s.prevCPUIdle = idle
+		s.hasPrevCPU = true
+		c, pct := readCPUUsage()
+		s.lastCPUPct = pct
+		if c > 0 {
+			cores = c
+		}
+		return cores, pct
+	}
+	if tot > s.prevCPUTotal {
+		pct := computeCPUDeltaPercent(s.prevCPUTotal, s.prevCPUIdle, tot, idle)
+		s.prevCPUTotal = tot
+		s.prevCPUIdle = idle
+		s.lastCPUPct = pct
+		return cores, pct
+	}
+	return cores, s.lastCPUPct
 }
 
 var smartTailKeywords = []string{
@@ -69,19 +231,60 @@ var smartTailKeywords = []string{
 	"视频导出完成", "在线激活", "jasna activated",
 }
 
+func matchSmartClueLine(rawLine string) (string, bool) {
+	if idx := strings.LastIndex(rawLine, "\r"); idx >= 0 {
+		rawLine = rawLine[idx+1:]
+	}
+	ln := strings.TrimSpace(rawLine)
+	if ln == "" {
+		return "", false
+	}
+	low := strings.ToLower(ln)
+	matched := strings.Contains(low, "=== [colab_stage:") || strings.Contains(ln, "100%|")
+	if !matched {
+		for _, kw := range smartTailKeywords {
+			if strings.Contains(low, kw) {
+				matched = true
+				break
+			}
+		}
+	}
+	if !matched {
+		return "", false
+	}
+	return truncateStr(ln, 200), true
+}
+
 func buildSmartTail(logPath, tmuxName string) string {
+	return buildSmartTailCached(logPath, tmuxName, nil)
+}
+
+func buildSmartTailCached(logPath, tmuxName string, state *watchState) string {
 	var parts []string
 	if logPath != "" && fileExists(logPath) {
 		if f, err := os.Open(logPath); err == nil {
 			if info, stErr := f.Stat(); stErr == nil {
 				sz := info.Size()
+				ino := fileInode(info)
 				headCut := sz - 65536
 				if headCut < 0 {
 					headCut = 0
 				}
 				if headCut > 0 {
+					var cached *logTailState
+					if state != nil {
+						cached = state.logClues[logPath]
+					}
 					var clues []string
-					var pos int64
+					var startScan int64
+					if cached != nil && (ino == 0 || cached.inode == ino) && cached.offset <= headCut {
+						clues = append(clues, cached.clues...)
+						startScan = cached.offset
+					}
+					if startScan > 0 {
+						_, _ = f.Seek(startScan, 0)
+					}
+					var pos = startScan
 					scanner := bufio.NewScanner(f)
 					scanner.Buffer(make([]byte, 64*1024), 512*1024)
 					for scanner.Scan() {
@@ -90,33 +293,31 @@ func buildSmartTail(logPath, tmuxName string) string {
 						if pos > headCut {
 							break
 						}
-						if idx := strings.LastIndex(rawLine, "\r"); idx >= 0 {
-							rawLine = rawLine[idx+1:]
-						}
-						ln := strings.TrimSpace(rawLine)
-						if ln == "" {
-							continue
-						}
-						low := strings.ToLower(ln)
-						matched := strings.Contains(low, "=== [colab_stage:") || strings.Contains(ln, "100%|")
-						if !matched {
-							for _, kw := range smartTailKeywords {
-								if strings.Contains(low, kw) {
-									matched = true
-									break
-								}
-							}
-						}
-						if matched {
-							clues = append(clues, truncateStr(ln, 200))
+						if clue, ok := matchSmartClueLine(rawLine); ok {
+							clues = append(clues, clue)
 							if len(clues) > 200 {
 								clues = clues[1:]
 							}
 						}
 					}
+					if state != nil {
+						savedPos := pos
+						if savedPos > headCut {
+							savedPos = headCut
+						}
+						cluesCopy := make([]string, len(clues))
+						copy(cluesCopy, clues)
+						state.logClues[logPath] = &logTailState{
+							inode:  ino,
+							offset: savedPos,
+							clues:  cluesCopy,
+						}
+					}
 					if len(clues) > 0 {
 						parts = append(parts, strings.Join(clues, "\n"))
 					}
+				} else if state != nil {
+					delete(state.logClues, logPath)
 				}
 				if _, seekErr := f.Seek(headCut, 0); seekErr == nil {
 					tailBytes := make([]byte, sz-headCut)
@@ -214,6 +415,13 @@ func cmdOverview(args []string) error {
 			}
 		}
 	}
+	payload, _ := collectOverview(jasnaRoot, maxConc, nil)
+	b, _ := json.Marshal(payload)
+	fmt.Println(overviewSentinel + string(b))
+	return nil
+}
+
+func collectOverview(jasnaRoot string, maxConc int, state *watchState) (overviewPayload, bool) {
 	jasnaRoot = resolveJasnaRoot(jasnaRoot)
 	maxConc = clampMaxConc(maxConc)
 
@@ -244,14 +452,26 @@ func cmdOverview(args []string) error {
 		}
 	}
 
-	var diskFreeGB float64
-	diskTarget := jasnaRoot
+	var diskFreeGB, diskUsedGB, diskTotalGB float64
+	diskTarget := "/content"
 	if _, err := os.Stat(diskTarget); err != nil {
-		diskTarget = "/root"
+		diskTarget = jasnaRoot
+		if _, err2 := os.Stat(diskTarget); err2 != nil {
+			diskTarget = "/root"
+		}
 	}
-	if freeB, err := diskFreeBytes(diskTarget); err == nil && freeB > 0 {
-		diskFreeGB = math.Round(float64(freeB)/float64(1024*1024*1024)*10) / 10
+	if totalB, usedB, freeB, err := diskUsageBytes(diskTarget); err == nil {
+		if totalB > 0 {
+			diskTotalGB = math.Round(float64(totalB)/float64(1024*1024*1024)*10) / 10
+			diskUsedGB = math.Round(float64(usedB)/float64(1024*1024*1024)*10) / 10
+		}
+		if freeB > 0 {
+			diskFreeGB = math.Round(float64(freeB)/float64(1024*1024*1024)*10) / 10
+		}
 	}
+
+	cpuCores, cpuUsagePct := state.readCPU()
+	ramUsedGB, ramTotalGB := readMemoryGB()
 
 	legacyInfo := inspectLegacyState(jasnaRoot)
 	activeSlots := countHeldProcessSlots(jasnaRoot)
@@ -271,6 +491,12 @@ func cmdOverview(args []string) error {
 		RcloneConfigured:      findRcloneConfigPath(jasnaRoot) != "",
 		DriveMounted:          isMountPoint("/content/drive") || dirExists("/content/drive/MyDrive"),
 		InstallLocked:         installBusy,
+		CPUCores:              cpuCores,
+		CPUUsagePercent:       cpuUsagePct,
+		RAMUsedGB:             ramUsedGB,
+		RAMTotalGB:            ramTotalGB,
+		DiskUsedGB:            diskUsedGB,
+		DiskTotalGB:           diskTotalGB,
 		DiskFreeGB:            diskFreeGB,
 		TmuxReady:             hasCmd("tmux"),
 	}
@@ -280,29 +506,31 @@ func cmdOverview(args []string) error {
 		var cache envProbeCache
 		_ = loadJSON(envProbeCachePath(), &cache)
 		age := float64(time.Now().UnixNano())/1e9 - cache.TS
-		fpMatch := cache.FP == fp && fp != ""
-		cacheFresh := fpMatch && ((cache.Activated && age < 120) || (!cache.Activated && age < 20))
+		fpMatch := fpRawMatches(cache.FP, fp)
+		cachedVer := parseJasnaVersionOutput(cache.JasnaVersion, "")
+		cacheFresh := fpMatch && cachedVer != "" && ((cache.Activated && age < 120) || (!cache.Activated && age < 20))
 		if cacheFresh {
-			env.JasnaVersion = cache.JasnaVersion
+			env.JasnaVersion = cachedVer
 			env.Activated = cache.Activated
 		} else {
 			verStr := ""
 			actVal := false
 			if fpMatch {
-				verStr = cache.JasnaVersion
+				verStr = cachedVer
 				actVal = cache.Activated
 			}
-			ctx1, c1 := context.WithTimeout(context.Background(), 12*time.Second)
-			if verOut, vErr := runJasnaBinary(ctx1, jasnaRoot, "", true, "--version"); vErr == nil {
-				lines := strings.Split(strings.TrimSpace(verOut), "\n")
-				if len(lines) > 0 && strings.TrimSpace(lines[0]) != "" {
-					verStr = truncateStr(strings.TrimSpace(lines[0]), 64)
+			ctx1, c1 := context.WithTimeout(context.Background(), 15*time.Second)
+			if verOut, verErrOut, vErr := runJasnaBinarySplit(ctx1, jasnaRoot, "", true, "--version"); vErr == nil {
+				if parsed := parseJasnaVersionOutput(verOut, verErrOut); parsed != "" {
+					verStr = parsed
 				}
+			} else if parsed := parseJasnaVersionOutput(verOut, verErrOut); parsed != "" && verStr == "" {
+				verStr = parsed
 			}
 			c1()
 
-			ctx2, c2 := context.WithTimeout(context.Background(), 12*time.Second)
-			_, aErr := runJasnaBinary(ctx2, jasnaRoot, "", true, "--activation-status")
+			ctx2, c2 := context.WithTimeout(context.Background(), 20*time.Second)
+			_, _, aErr := runJasnaBinarySplit(ctx2, jasnaRoot, "", true, "--activation-status")
 			c2()
 			probeOK := ctx2.Err() == nil
 			if probeOK {
@@ -310,9 +538,10 @@ func cmdOverview(args []string) error {
 			}
 			env.JasnaVersion = verStr
 			env.Activated = actVal
-			if probeOK {
+			if probeOK && verStr != "" {
+				fpJSON, _ := json.Marshal(fp)
 				_ = saveJSONAtomic(envProbeCachePath(), envProbeCache{
-					FP:           fp,
+					FP:           fpJSON,
 					TS:           float64(time.Now().UnixNano()) / 1e9,
 					JasnaVersion: verStr,
 					Activated:    actVal,
@@ -333,7 +562,7 @@ func cmdOverview(args []string) error {
 			}
 			d.TmuxAlive = tmuxAlive(tname)
 			deploy = &d
-			deployTail = buildSmartTail(filepath.Join(stateBase, "deploy", "deploy.log"), tname)
+			deployTail = buildSmartTailCached(filepath.Join(stateBase, "deploy", "deploy.log"), tname, state)
 		}
 	}
 
@@ -389,14 +618,28 @@ func cmdOverview(args []string) error {
 		if alive || isActiveTaskStage(t.Stage) {
 			runningCnt++
 		}
-		t.HasResumeCache = hasResumeCache(&t, tdir)
+		if state != nil && (alive || isActiveTaskStage(t.Stage)) {
+			if cachedResume, ok := state.resumeCache[tid]; ok {
+				t.HasResumeCache = cachedResume
+			} else {
+				res := hasResumeCache(&t, tdir)
+				state.resumeCache[tid] = res
+				t.HasResumeCache = res
+			}
+		} else {
+			res := hasResumeCache(&t, tdir)
+			if state != nil {
+				state.resumeCache[tid] = res
+			}
+			t.HasResumeCache = res
+		}
 		t.Resumable = !alive && (t.Stage == "failed" || t.Stage == "cancelled") && runnerOK
 		tasks = append(tasks, t)
 		livePaneName := ""
 		if alive {
 			livePaneName = tname
 		}
-		taskTails[tid] = buildSmartTail(filepath.Join(tdir, "task.log"), livePaneName)
+		taskTails[tid] = buildSmartTailCached(filepath.Join(tdir, "task.log"), livePaneName, state)
 	}
 
 	if runningCnt == 0 && hasWaiting && env.ActiveSlots == 0 && !env.InstallLocked {
@@ -427,7 +670,7 @@ func cmdOverview(args []string) error {
 				if dt.TmuxAlive {
 					paneName = dtname
 				}
-				taskTails[dispatchedTID] = buildSmartTail(filepath.Join(stateBase, dispatchedTID, "task.log"), paneName)
+				taskTails[dispatchedTID] = buildSmartTailCached(filepath.Join(stateBase, dispatchedTID, "task.log"), paneName, state)
 			}
 		}
 	}
@@ -435,6 +678,20 @@ func cmdOverview(args []string) error {
 	sort.SliceStable(tasks, func(i, j int) bool {
 		return tasks[i].CreatedAt > tasks[j].CreatedAt
 	})
+
+	if env.JasnaInstalled && !env.Activated {
+		for _, t := range tasks {
+			if t.TmuxAlive && t.Mode == "run" && strings.HasPrefix(strings.ToLower(t.Model), "ltx") {
+				switch t.Stage {
+				case "scanning", "encoding", "denoising", "processing", "upscaling", "exporting", "uploading":
+					env.Activated = true
+				}
+			}
+			if env.Activated {
+				break
+			}
+		}
+	}
 
 	tmuxSessions := []TmuxSessionInfo{}
 	if hasCmd("tmux") {
@@ -474,16 +731,15 @@ func cmdOverview(args []string) error {
 		}
 	}
 
-	payload := map[string]any{
-		"gpu":           gpu,
-		"env":           env,
-		"deploy":        deploy,
-		"deploy_tail":   deployTail,
-		"tasks":         tasks,
-		"task_tails":    taskTails,
-		"tmux_sessions": tmuxSessions,
+	payload := overviewPayload{
+		GPU:          gpu,
+		Env:          env,
+		Deploy:       deploy,
+		DeployTail:   deployTail,
+		Tasks:        tasks,
+		TaskTails:    taskTails,
+		TmuxSessions: tmuxSessions,
 	}
-	b, _ := json.Marshal(payload)
-	fmt.Println(overviewSentinel + string(b))
-	return nil
+	hasActive := runningCnt > 0 || (deploy != nil && deploy.Stage == "deploying") || env.ActiveSlots > 0 || env.InstallLocked
+	return payload, hasActive
 }

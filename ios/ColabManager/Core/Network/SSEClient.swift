@@ -47,8 +47,28 @@ enum JobStreamEvent {
     case done(Job)
 }
 
+enum GlobalStreamEvent {
+    case sessions([SessionInfo])
+    case jobs([Job])
+    case usage(UsageInfo)
+}
+
+enum JasnaStreamEvent {
+    case overview(JasnaOverview)
+    case downloads([DownloadBatchStatus])
+    case mode(JasnaStreamMode)
+    case error(String)
+}
+
+enum JasnaLogStreamEvent {
+    case taskLogs(JasnaTaskLogs)
+    case downloadLogs(DownloadLogsResponse)
+    case done
+    case error(String)
+}
+
 enum SSEClient {
-    static func streamJob(request: URLRequest) -> AsyncThrowingStream<JobStreamEvent, Error> {
+    static func streamRawEvents(request: URLRequest) -> AsyncThrowingStream<SSEEvent, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
@@ -63,25 +83,15 @@ enum SSEClient {
                     }
 
                     var parser = SSEParser()
-                    let decoder = JSONDecoder()
                     var lineBuffer = Data()
-
-                    func processLineData(_ data: Data) -> Bool {
-                        let line = String(data: data, encoding: .utf8) ?? ""
-                        if let evt = parser.feedLine(line) {
-                            return handleEvent(evt, decoder: decoder, continuation: continuation)
-                        }
-                        return false
-                    }
 
                     for try await byte in bytes {
                         if Task.isCancelled { break }
                         if byte == 0x0A { // '\n'
-                            let finished = processLineData(lineBuffer)
+                            let line = String(data: lineBuffer, encoding: .utf8) ?? ""
                             lineBuffer.removeAll(keepingCapacity: true)
-                            if finished {
-                                continuation.finish()
-                                return
+                            if let evt = parser.feedLine(line) {
+                                continuation.yield(evt)
                             }
                         } else {
                             lineBuffer.append(byte)
@@ -89,10 +99,13 @@ enum SSEClient {
                     }
 
                     if !lineBuffer.isEmpty {
-                        _ = processLineData(lineBuffer)
+                        let line = String(data: lineBuffer, encoding: .utf8) ?? ""
+                        if let evt = parser.feedLine(line) {
+                            continuation.yield(evt)
+                        }
                     }
                     if let trailing = parser.flush() {
-                        _ = handleEvent(trailing, decoder: decoder, continuation: continuation)
+                        continuation.yield(trailing)
                     }
                     continuation.finish()
                 } catch {
@@ -110,7 +123,182 @@ enum SSEClient {
         }
     }
 
-    private static func handleEvent(
+    static func streamJob(request: URLRequest) -> AsyncThrowingStream<JobStreamEvent, Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                let decoder = JSONDecoder()
+                do {
+                    for try await evt in streamRawEvents(request: request) {
+                        if Task.isCancelled { break }
+                        if handleJobEvent(evt, decoder: decoder, continuation: continuation) {
+                            continuation.finish()
+                            return
+                        }
+                    }
+                    continuation.finish()
+                } catch {
+                    if !Task.isCancelled {
+                        continuation.finish(throwing: error)
+                    } else {
+                        continuation.finish()
+                    }
+                }
+            }
+            continuation.onTermination = { _ in
+                task.cancel()
+            }
+        }
+    }
+
+    static func streamGlobalEvents(request: URLRequest) -> AsyncThrowingStream<GlobalStreamEvent, Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                let decoder = JSONDecoder()
+                do {
+                    for try await evt in streamRawEvents(request: request) {
+                        if Task.isCancelled { break }
+                        guard let data = evt.data.data(using: .utf8) else { continue }
+                        switch evt.event {
+                        case "sessions":
+                            if let res = try? decoder.decode(SessionsListResponse.self, from: data) {
+                                continuation.yield(.sessions(res.sessions))
+                            }
+                        case "jobs":
+                            if let res = try? decoder.decode(JobsListResponse.self, from: data) {
+                                continuation.yield(.jobs(res.jobs))
+                            }
+                        case "usage":
+                            if let info = try? decoder.decode(UsageInfo.self, from: data) {
+                                continuation.yield(.usage(info))
+                            }
+                        default:
+                            break
+                        }
+                    }
+                    continuation.finish()
+                } catch {
+                    if !Task.isCancelled {
+                        continuation.finish(throwing: error)
+                    } else {
+                        continuation.finish()
+                    }
+                }
+            }
+            continuation.onTermination = { _ in
+                task.cancel()
+            }
+        }
+    }
+
+    static func streamJasna(request: URLRequest) -> AsyncThrowingStream<JasnaStreamEvent, Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                let decoder = JSONDecoder()
+                do {
+                    for try await evt in streamRawEvents(request: request) {
+                        if Task.isCancelled { break }
+                        if let parsed = decodeJasnaEvent(evt, decoder: decoder) {
+                            continuation.yield(parsed)
+                        }
+                    }
+                    continuation.finish()
+                } catch {
+                    if !Task.isCancelled {
+                        continuation.finish(throwing: error)
+                    } else {
+                        continuation.finish()
+                    }
+                }
+            }
+            continuation.onTermination = { _ in
+                task.cancel()
+            }
+        }
+    }
+
+    static func streamJasnaLogs(request: URLRequest, isDownload: Bool) -> AsyncThrowingStream<JasnaLogStreamEvent, Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                let decoder = JSONDecoder()
+                do {
+                    for try await evt in streamRawEvents(request: request) {
+                        if Task.isCancelled { break }
+                        guard let data = evt.data.data(using: .utf8) else { continue }
+                        switch evt.event {
+                        case "logs":
+                            if isDownload {
+                                if let res = try? decoder.decode(DownloadLogsResponse.self, from: data) {
+                                    continuation.yield(.downloadLogs(res))
+                                }
+                            } else if let res = try? decoder.decode(JasnaTaskLogs.self, from: data) {
+                                continuation.yield(.taskLogs(res))
+                            }
+                        case "done":
+                            if isDownload {
+                                if let res = try? decoder.decode(DownloadLogsResponse.self, from: data) {
+                                    continuation.yield(.downloadLogs(res))
+                                }
+                            } else if let res = try? decoder.decode(JasnaTaskLogs.self, from: data) {
+                                continuation.yield(.taskLogs(res))
+                            }
+                            continuation.yield(.done)
+                            continuation.finish()
+                            return
+                        case "error":
+                            if let err = decodeErrorPayload(data) {
+                                continuation.yield(.error(err))
+                            }
+                        default:
+                            break
+                        }
+                    }
+                    continuation.finish()
+                } catch {
+                    if !Task.isCancelled {
+                        continuation.finish(throwing: error)
+                    } else {
+                        continuation.finish()
+                    }
+                }
+            }
+            continuation.onTermination = { _ in
+                task.cancel()
+            }
+        }
+    }
+
+    static func decodeJasnaEvent(_ evt: SSEEvent, decoder: JSONDecoder = JSONDecoder()) -> JasnaStreamEvent? {
+        guard let data = evt.data.data(using: .utf8) else { return nil }
+        switch evt.event {
+        case "overview":
+            if let ov = try? decoder.decode(JasnaOverview.self, from: data) {
+                return .overview(ov)
+            }
+        case "downloads":
+            struct Resp: Codable { let downloads: [DownloadBatchStatus]? }
+            if let res = try? decoder.decode(Resp.self, from: data) {
+                return .downloads(res.downloads ?? [])
+            }
+        case "mode":
+            if let mode = try? decoder.decode(JasnaStreamMode.self, from: data) {
+                return .mode(mode)
+            }
+        case "error":
+            if let err = decodeErrorPayload(data) {
+                return .error(err)
+            }
+        default:
+            break
+        }
+        return nil
+    }
+
+    private static func decodeErrorPayload(_ data: Data) -> String? {
+        struct ErrResp: Codable { let error: String? }
+        return try? JSONDecoder().decode(ErrResp.self, from: data).error
+    }
+
+    private static func handleJobEvent(
         _ evt: SSEEvent,
         decoder: JSONDecoder,
         continuation: AsyncThrowingStream<JobStreamEvent, Error>.Continuation

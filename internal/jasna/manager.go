@@ -24,16 +24,18 @@ import (
 )
 
 const (
-	overviewSentinel = "__COLAB_WEB_JASNA_OVERVIEW__"
-	logsSentinel     = "__COLAB_WEB_JASNA_LOGS__"
-	submitSentinel   = "__COLAB_WEB_JASNA_SUBMIT__"
-	startSentinel    = "__COLAB_WEB_JASNA_START__"
-	resumeSentinel   = "__COLAB_WEB_JASNA_RESUME__"
-	reorderSentinel  = "__COLAB_WEB_JASNA_REORDER__"
-	upgradeSentinel  = "__COLAB_WEB_WORKER_UPGRADE__"
-	jasnaStateBase   = "/tmp/colab-web-jasna"
-	deployTabID      = "jasna_deploy"
-	deployTmuxName   = "cw_jasna_deploy"
+	overviewSentinel  = "__COLAB_WEB_JASNA_OVERVIEW__"
+	logsSentinel      = "__COLAB_WEB_JASNA_LOGS__"
+	submitSentinel    = "__COLAB_WEB_JASNA_SUBMIT__"
+	startSentinel     = "__COLAB_WEB_JASNA_START__"
+	resumeSentinel    = "__COLAB_WEB_JASNA_RESUME__"
+	reorderSentinel   = "__COLAB_WEB_JASNA_REORDER__"
+	upgradeSentinel    = "__COLAB_WEB_WORKER_UPGRADE__"
+	envCompatSentinel  = "__COLAB_ENV_COMPAT__"
+	sysMetricsSentinel = "__COLAB_SYS_METRICS__"
+	jasnaStateBase     = "/tmp/colab-web-jasna"
+	deployTabID       = "jasna_deploy"
+	deployTmuxName    = "cw_jasna_deploy"
 )
 
 var reTaskID = regexp.MustCompile(`^(?:deploy|jasna_[a-f0-9]{8})$`)
@@ -60,6 +62,23 @@ type downloadsInflightCall struct {
 	err  error
 }
 
+type envCompatCacheEntry struct {
+	jasnaVersion string
+	activated    bool
+	fetchedAt    time.Time
+}
+
+type sysMetricsCompatCacheEntry struct {
+	cpuCores    int
+	cpuUsagePct float64
+	ramUsedGB   float64
+	ramTotalGB  float64
+	diskUsedGB  float64
+	diskTotalGB float64
+	diskFreeGB  float64
+	fetchedAt   time.Time
+}
+
 // Manager orchestrates Jasna LTX deployment, job execution, live monitoring, and Telegram alerts
 // by deploying and directly invoking the native Linux colab-worker binary over SSH / colab exec.
 type Manager struct {
@@ -76,10 +95,16 @@ type Manager struct {
 	workerReady          map[string]string            // session -> deployed worker sha256
 	workerDeploying      map[string]*workerDeployCall // session -> in-flight deploy
 	workerUpgradePending map[string]string            // session -> deferred upgrade reason
-	overviewCache        map[string]overviewCacheEntry
+	envCompatCache        map[string]envCompatCacheEntry
+	sysMetricsCompatCache map[string]sysMetricsCompatCacheEntry
+	overviewCache         map[string]overviewCacheEntry
 	overviewInflight     map[string]*overviewInflightCall
 	downloadsCache       map[string]downloadsCacheEntry
 	downloadsInflight    map[string]*downloadsInflightCall
+	streamHubs           map[string]*sessionStreamHub
+	sshWatchPaused       map[string]bool
+	openStreamFn         func(ctx context.Context, session, command string) (*sshpool.CommandStream, error)
+	idleGraceOverride    time.Duration
 	bgCtx             context.Context
 	bgCancel          context.CancelFunc
 	bgWG              sync.WaitGroup
@@ -111,10 +136,14 @@ func NewManager(runner colab.Runner, store *config.Store, notifier *notify.Teleg
 		workerReady:          make(map[string]string),
 		workerDeploying:      make(map[string]*workerDeployCall),
 		workerUpgradePending: make(map[string]string),
-		overviewCache:        make(map[string]overviewCacheEntry),
+		envCompatCache:        make(map[string]envCompatCacheEntry),
+		sysMetricsCompatCache: make(map[string]sysMetricsCompatCacheEntry),
+		overviewCache:         make(map[string]overviewCacheEntry),
 		overviewInflight:     make(map[string]*overviewInflightCall),
 		downloadsCache:       make(map[string]downloadsCacheEntry),
 		downloadsInflight:    make(map[string]*downloadsInflightCall),
+		streamHubs:           make(map[string]*sessionStreamHub),
+		sshWatchPaused:       make(map[string]bool),
 		bgCtx:                bgCtx,
 		bgCancel:             bgCancel,
 		stopCh:               make(chan struct{}),
@@ -164,7 +193,15 @@ func (m *Manager) StartWatcher() {
 func (m *Manager) Shutdown() {
 	m.mu.Lock()
 	m.stopped = true
+	hubs := make([]*sessionStreamHub, 0, len(m.streamHubs))
+	for k, h := range m.streamHubs {
+		hubs = append(hubs, h)
+		delete(m.streamHubs, k)
+	}
 	m.mu.Unlock()
+	for _, h := range hubs {
+		h.stop()
+	}
 	m.stopOnce.Do(func() {
 		close(m.stopCh)
 		if m.bgCancel != nil {
@@ -186,12 +223,21 @@ func (m *Manager) InvalidateSession(session string) {
 	delete(m.watchedSessions, session)
 	delete(m.workerReady, session)
 	delete(m.workerUpgradePending, session)
+	delete(m.envCompatCache, session)
+	delete(m.sysMetricsCompatCache, session)
 	delete(m.overviewCache, session)
 	delete(m.downloadsCache, session)
+	delete(m.sshWatchPaused, session)
+	hub := m.streamHubs[session]
+	delete(m.streamHubs, session)
 	m.mu.Unlock()
+	if hub != nil {
+		hub.stop()
+	}
 }
 
 func (m *Manager) markOverviewStaleAndRefresh(session string, optimisticTask *TaskStatus) {
+	var broadcastOv *DeviceOverview
 	m.mu.Lock()
 	if ce, ok := m.overviewCache[session]; ok && ce.data != nil {
 		ce.fetchedAt = time.Time{}
@@ -214,12 +260,21 @@ func (m *Manager) markOverviewStaleAndRefresh(session string, optimisticTask *Ta
 			}
 			recomputeOverviewTaskStats(cloned, maxConc)
 			ce.data = cloned
+			broadcastOv = cloneOverview(cloned)
 		}
 		m.overviewCache[session] = ce
 	}
+	hub := m.streamHubs[session]
 	m.mu.Unlock()
 
-	if colab.HasLocalSession(m.store.ResolveSessionFilePath(), session) {
+	if hub != nil {
+		if broadcastOv != nil {
+			hub.broadcast(SessionStreamEvent{Type: "overview", Overview: broadcastOv})
+		}
+		hub.nudge()
+	}
+
+	if m.store != nil && colab.HasLocalSession(m.store.ResolveSessionFilePath(), session) {
 		m.refreshOverviewAsync(session)
 	}
 }
@@ -252,6 +307,16 @@ func (m *Manager) pollOnlineSessions() {
 	for s := range m.workerUpgradePending {
 		if _, ok := onlineSet[s]; !ok {
 			delete(m.workerUpgradePending, s)
+		}
+	}
+	for s := range m.envCompatCache {
+		if _, ok := onlineSet[s]; !ok {
+			delete(m.envCompatCache, s)
+		}
+	}
+	for s := range m.sysMetricsCompatCache {
+		if _, ok := onlineSet[s]; !ok {
+			delete(m.sysMetricsCompatCache, s)
 		}
 	}
 	for s := range m.overviewCache {
@@ -366,6 +431,9 @@ func (m *Manager) Deploy(ctx context.Context, session string, req DeployRequest)
 		TmuxAlive:   true,
 		StartedAt:   time.Now().UTC().Format(time.RFC3339),
 	}
+	m.mu.Lock()
+	delete(m.envCompatCache, session)
+	m.mu.Unlock()
 	m.watchSession(session)
 	m.markOverviewStaleAndRefresh(session, nil)
 	return &initialStatus, nil
@@ -398,6 +466,9 @@ func (m *Manager) ActivateOnline(ctx context.Context, session, overrideCode stri
 		}
 		return cleanErr, errors.New(cleanErr)
 	}
+	m.mu.Lock()
+	delete(m.envCompatCache, session)
+	m.mu.Unlock()
 	m.markOverviewStaleAndRefresh(session, nil)
 	return out, nil
 }
@@ -798,7 +869,12 @@ func (m *Manager) executeAndStoreOverview(ctx context.Context, session string, c
 			fetchedAt: time.Now(),
 		}
 	}
+	hub := m.streamHubs[session]
 	m.mu.Unlock()
+
+	if err == nil && res != nil && hub != nil {
+		hub.broadcast(SessionStreamEvent{Type: "overview", Overview: cloneOverview(res)})
+	}
 
 	call.res = res
 	call.err = err
@@ -822,11 +898,18 @@ func (m *Manager) GetOverviewWithOptions(ctx context.Context, session string, fo
 	}
 
 	m.mu.Lock()
-	if !force {
+	if force {
+		if m.sshWatchPaused != nil && m.sshWatchPaused[session] {
+			delete(m.sshWatchPaused, session)
+			if hub := m.streamHubs[session]; hub != nil {
+				hub.nudge()
+			}
+		}
+	} else {
 		if ce, ok := m.overviewCache[session]; ok && ce.data != nil {
 			freshTTL := 12 * time.Second
 			if ce.data.ActiveTask != nil || ce.data.WaitingTaskCount > 0 || (ce.data.Deploy != nil && ce.data.Deploy.Stage == "deploying") {
-				freshTTL = 4 * time.Second
+				freshTTL = 1500 * time.Millisecond
 			}
 			stale := time.Since(ce.fetchedAt) >= freshTTL
 			cached := cloneOverview(ce.data)
@@ -856,6 +939,16 @@ func (m *Manager) GetOverviewWithOptions(ctx context.Context, session string, fo
 	return m.executeAndStoreOverview(ctx, session, call)
 }
 
+type rawOverviewPayload struct {
+	GPU          *GPUStatus        `json:"gpu"`
+	Env          EnvStatus         `json:"env"`
+	Deploy       *DeployStatus     `json:"deploy"`
+	DeployTail   string            `json:"deploy_tail"`
+	Tasks        []TaskStatus      `json:"tasks"`
+	TaskTails    map[string]string `json:"task_tails"`
+	TmuxSessions []TmuxSessionInfo `json:"tmux_sessions"`
+}
+
 func (m *Manager) probeOverview(ctx context.Context, session string) (*DeviceOverview, error) {
 	if err := m.requireOnlineSession(session); err != nil {
 		return nil, err
@@ -873,15 +966,7 @@ func (m *Manager) probeOverview(ctx context.Context, session string) (*DeviceOve
 		return nil, err
 	}
 
-	var raw struct {
-		GPU          *GPUStatus        `json:"gpu"`
-		Env          EnvStatus         `json:"env"`
-		Deploy       *DeployStatus     `json:"deploy"`
-		DeployTail   string            `json:"deploy_tail"`
-		Tasks        []TaskStatus      `json:"tasks"`
-		TaskTails    map[string]string `json:"task_tails"`
-		TmuxSessions []TmuxSessionInfo `json:"tmux_sessions"`
-	}
+	var raw rawOverviewPayload
 	found := false
 	for _, line := range strings.Split(strings.ReplaceAll(res.Stdout, "\r\n", "\n"), "\n") {
 		if idx := strings.Index(line, overviewSentinel); idx >= 0 {
@@ -895,6 +980,17 @@ func (m *Manager) probeOverview(ctx context.Context, session string) (*DeviceOve
 	if !found {
 		return nil, errors.New("未收到有效的 Jasna 设备状态响应")
 	}
+
+	return m.hydrateRawOverview(ctx, session, raw), nil
+}
+
+func (m *Manager) hydrateRawOverview(ctx context.Context, session string, raw rawOverviewPayload) *DeviceOverview {
+	cfg := config.DefaultConfig().Jasna
+	if m.store != nil {
+		cfg = m.store.Get().Jasna
+	}
+	jasnaRoot := strings.TrimRight(cfg.JasnaRoot, "/")
+	maxConc := effectiveMaxConcurrent(cfg)
 
 	if raw.Deploy != nil && raw.DeployTail != "" {
 		p, d, nc, cp := ParseProgressFromLog(raw.Deploy.Stage, raw.DeployTail)
@@ -973,6 +1069,40 @@ func (m *Manager) probeOverview(ctx context.Context, session string) (*DeviceOve
 		ov.Env.WorkerUpgradePending = true
 		ov.Env.WorkerUpgradeBlockedReason = pendingReason
 	}
+
+	rawVerDirty := strings.Contains(strings.ToLower(ov.Env.JasnaVersion), "checking")
+	ov.Env.JasnaVersion = sanitizeJasnaVersion(ov.Env.JasnaVersion)
+	hasActiveLTXRun := hasActiveLTXRunTask(ov.Tasks)
+	if ov.Env.JasnaInstalled &&
+		(!ov.Env.Activated || ov.Env.JasnaVersion == "") &&
+		(pendingReason != "" || ov.Env.ControlMode == "hybrid" || hasActiveLTXRun || rawVerDirty) {
+		if compatVer, compatAct, ok := m.probeLegacyEnvCompat(ctx, session, jasnaRoot); ok {
+			if compatVer != "" {
+				ov.Env.JasnaVersion = compatVer
+			}
+			if compatAct {
+				ov.Env.Activated = true
+			}
+		}
+	}
+	if ov.Env.JasnaInstalled && !ov.Env.Activated && hasActiveLTXRun {
+		ov.Env.Activated = true
+	}
+
+	if pendingReason != "" && ov.Env.RAMTotalGB == 0 && ov.Env.DiskTotalGB == 0 {
+		if sm, ok := m.probeSysMetricsCompat(ctx, session, jasnaRoot); ok {
+			ov.Env.CPUCores = sm.cpuCores
+			ov.Env.CPUUsagePercent = sm.cpuUsagePct
+			ov.Env.RAMUsedGB = sm.ramUsedGB
+			ov.Env.RAMTotalGB = sm.ramTotalGB
+			ov.Env.DiskUsedGB = sm.diskUsedGB
+			ov.Env.DiskTotalGB = sm.diskTotalGB
+			if sm.diskFreeGB > 0 {
+				ov.Env.DiskFreeGB = sm.diskFreeGB
+			}
+		}
+	}
+
 	recomputeOverviewTaskStats(ov, maxConc)
 
 	m.checkAndNotifyTransitions(session, ov.Tasks)
@@ -993,7 +1123,7 @@ func (m *Manager) probeOverview(ctx context.Context, session string) (*DeviceOve
 		ov.SSHChannels = st.ActiveChannels
 	}
 
-	return ov, nil
+	return ov
 }
 
 func recomputeOverviewTaskStats(ov *DeviceOverview, maxConc int) {
@@ -1310,6 +1440,7 @@ func (m *Manager) DeleteTask(ctx context.Context, session, taskID string) error 
 		return errors.New("删除任务记录失败，未收到远端确认")
 	}
 
+	var broadcastOv *DeviceOverview
 	m.mu.Lock()
 	delete(m.notified, session+":"+taskID)
 	if ce, ok := m.overviewCache[session]; ok && ce.data != nil {
@@ -1329,11 +1460,19 @@ func (m *Manager) DeleteTask(ctx context.Context, session, taskID string) error 
 		ce.data = cloned
 		ce.fetchedAt = time.Time{}
 		m.overviewCache[session] = ce
+		broadcastOv = cloneOverview(cloned)
 	}
+	hub := m.streamHubs[session]
 	m.mu.Unlock()
 
 	if m.taskStore != nil {
 		m.taskStore.Delete(session, taskID)
+	}
+	if hub != nil {
+		if broadcastOv != nil {
+			hub.broadcast(SessionStreamEvent{Type: "overview", Overview: broadcastOv})
+		}
+		hub.nudge()
 	}
 	m.refreshOverviewAsync(session)
 	return nil
@@ -1438,6 +1577,7 @@ func (m *Manager) ReorderWaitingTasks(ctx context.Context, session string, taskI
 		orderMap[id] = i + 1
 	}
 
+	var broadcastOv *DeviceOverview
 	m.mu.Lock()
 	if ce, ok := m.overviewCache[session]; ok && ce.data != nil {
 		cloned := cloneOverview(ce.data)
@@ -1456,11 +1596,19 @@ func (m *Manager) ReorderWaitingTasks(ctx context.Context, session string, taskI
 		ce.data = cloned
 		ce.fetchedAt = time.Time{}
 		m.overviewCache[session] = ce
+		broadcastOv = cloneOverview(cloned)
 	}
+	hub := m.streamHubs[session]
 	m.mu.Unlock()
 
 	if m.taskStore != nil {
 		m.taskStore.UpdateWaitingOrders(session, orderMap)
+	}
+	if hub != nil {
+		if broadcastOv != nil {
+			hub.broadcast(SessionStreamEvent{Type: "overview", Overview: broadcastOv})
+		}
+		hub.nudge()
 	}
 
 	m.refreshOverviewAsync(session)
@@ -1543,9 +1691,261 @@ func (m *Manager) UpgradeWorker(ctx context.Context, session string) (*WorkerUpg
 
 	m.mu.Lock()
 	delete(m.workerUpgradePending, session)
+	delete(m.envCompatCache, session)
 	m.workerReady[session] = workerbin.SHA256()
+	hub := m.streamHubs[session]
 	m.mu.Unlock()
 
+	if hub != nil {
+		hub.nudge()
+	}
 	m.markOverviewStaleAndRefresh(session, nil)
 	return &out, nil
+}
+
+var reJasnaSemver = regexp.MustCompile(`v?\d+\.\d+\.\d+`)
+
+func sanitizeJasnaVersion(raw string) string {
+	var fallback string
+	for _, ln := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
+		clean := strings.TrimSpace(ln)
+		if clean == "" {
+			continue
+		}
+		low := strings.ToLower(clean)
+		if strings.Contains(low, "checking the installation") || strings.Contains(low, "checking installation") {
+			continue
+		}
+		for _, prefix := range []string{"jasna:", "jasna "} {
+			if strings.HasPrefix(strings.ToLower(clean), prefix) {
+				clean = strings.TrimSpace(clean[len(prefix):])
+				break
+			}
+		}
+		if clean == "" {
+			continue
+		}
+		if len([]rune(clean)) > 64 {
+			clean = string([]rune(clean)[:64])
+		}
+		if reJasnaSemver.MatchString(clean) {
+			return clean
+		}
+		if fallback == "" {
+			fallback = clean
+		}
+	}
+	return fallback
+}
+
+func hasActiveLTXRunTask(tasks []TaskStatus) bool {
+	for _, t := range tasks {
+		if !t.TmuxAlive || t.Mode != "run" || !strings.HasPrefix(strings.ToLower(t.Model), "ltx") {
+			continue
+		}
+		switch t.Stage {
+		case "scanning", "encoding", "denoising", "processing", "upscaling", "exporting", "uploading":
+			return true
+		}
+	}
+	return false
+}
+
+// probeLegacyEnvCompat performs a cached, strictly read-only probe of jasna --version and --activation-status
+// separating stdout from stderr so pre-upgrade / deferred workers accurately display version and activation state.
+func (m *Manager) probeLegacyEnvCompat(ctx context.Context, session, jasnaRoot string) (version string, activated bool, ok bool) {
+	if strings.TrimSpace(jasnaRoot) == "" {
+		jasnaRoot = "/root/jasna-pipeline"
+	}
+	m.mu.Lock()
+	if ce, exists := m.envCompatCache[session]; exists {
+		ttl := 15 * time.Second
+		if ce.activated {
+			ttl = 60 * time.Second
+		}
+		if time.Since(ce.fetchedAt) < ttl {
+			m.mu.Unlock()
+			return ce.jasnaVersion, ce.activated, true
+		}
+	}
+	m.mu.Unlock()
+
+	py := fmt.Sprintf(`import json, os, subprocess
+_root = %q
+_cur = os.path.join(_root, "current")
+_bin = os.path.join(_cur, "jasna")
+if not (os.path.isfile(_bin) and os.access(_bin, os.X_OK)):
+    print(%q + "{}")
+else:
+    _env = dict(os.environ)
+    for _k in ("PYTHONPATH", "PYTHONHOME", "LD_PRELOAD", "JASNA_LICENSE_CODE"):
+        _env.pop(_k, None)
+    if "/usr/lib64-nvidia" in _env.get("LD_LIBRARY_PATH", "") and (
+        os.path.exists("/usr/lib64/nvidia/libcuda.so.1")
+        or os.path.exists("/usr/lib/x86_64-linux-gnu/libcuda.so.1")
+    ):
+        _env.pop("LD_LIBRARY_PATH", None)
+    _env["XDG_CONFIG_HOME"] = os.path.join(_root, "config-online")
+    _ver = ""
+    _act = False
+    try:
+        _vp = subprocess.run([_bin, "--version"], cwd=_cur, env=_env, capture_output=True, text=True, timeout=15)
+        for _ln in ((_vp.stdout or "") + "\n" + (_vp.stderr or "")).splitlines():
+            _s = _ln.strip()
+            if not _s or "checking the installation" in _s.lower() or "checking installation" in _s.lower():
+                continue
+            _ver = _s[:64]
+            break
+    except Exception:
+        pass
+    try:
+        _ap = subprocess.run([_bin, "--activation-status"], cwd=_cur, env=_env, capture_output=True, text=True, timeout=15)
+        _act = (_ap.returncode == 0)
+    except Exception:
+        pass
+    print(%q + json.dumps({"version": _ver, "activated": _act}, ensure_ascii=False))
+`, jasnaRoot, envCompatSentinel, envCompatSentinel)
+
+	var stdout string
+	var err error
+	if m.isSSHReady() {
+		stdout, _, err = m.sshPool.Exec(ctx, session, "python3 -", strings.NewReader(py))
+	} else {
+		var res colab.RunResult
+		res, err = m.runner.Run(ctx, colab.RunOptions{Stdin: strings.NewReader(py)}, "exec", "-s", session, "--timeout", "20")
+		stdout = res.Stdout
+	}
+	if err != nil {
+		return "", false, false
+	}
+
+	var parsed struct {
+		Version   string `json:"version"`
+		Activated bool   `json:"activated"`
+	}
+	found := false
+	for _, line := range strings.Split(strings.ReplaceAll(stdout, "\r\n", "\n"), "\n") {
+		if idx := strings.Index(line, envCompatSentinel); idx >= 0 {
+			if jErr := json.Unmarshal([]byte(strings.TrimSpace(line[idx+len(envCompatSentinel):])), &parsed); jErr == nil {
+				found = true
+				break
+			}
+		}
+	}
+	if !found {
+		return "", false, false
+	}
+	cleanVer := sanitizeJasnaVersion(parsed.Version)
+	m.mu.Lock()
+	m.envCompatCache[session] = envCompatCacheEntry{
+		jasnaVersion: cleanVer,
+		activated:    parsed.Activated,
+		fetchedAt:    time.Now(),
+	}
+	m.mu.Unlock()
+	return cleanVer, parsed.Activated, true
+}
+
+func (m *Manager) probeSysMetricsCompat(ctx context.Context, session, jasnaRoot string) (sysMetricsCompatCacheEntry, bool) {
+	m.mu.Lock()
+	if ce, exists := m.sysMetricsCompatCache[session]; exists && time.Since(ce.fetchedAt) < 5*time.Second {
+		m.mu.Unlock()
+		return ce, true
+	}
+	m.mu.Unlock()
+
+	if strings.TrimSpace(jasnaRoot) == "" {
+		jasnaRoot = "/root"
+	}
+	py := fmt.Sprintf(`import json, os, shutil, time
+_res = {"cpu_cores": os.cpu_count() or 0, "cpu_usage_percent": 0.0, "ram_used_gb": 0.0, "ram_total_gb": 0.0, "disk_used_gb": 0.0, "disk_total_gb": 0.0, "disk_free_gb": 0.0}
+try:
+    def _rd():
+        with open("/proc/stat") as _f:
+            _parts = [int(x) for x in _f.readline().split()[1:]]
+        return sum(_parts), (_parts[3] + (_parts[4] if len(_parts) > 4 else 0))
+    _t1, _i1 = _rd()
+    time.sleep(0.08)
+    _t2, _i2 = _rd()
+    if _t2 > _t1:
+        _res["cpu_usage_percent"] = round(max(0.0, min(100.0, (1.0 - (_i2 - _i1) / (_t2 - _t1)) * 100.0)), 1)
+except Exception:
+    try:
+        if _res["cpu_cores"] > 0:
+            _res["cpu_usage_percent"] = round(min(100.0, os.getloadavg()[0] / _res["cpu_cores"] * 100.0), 1)
+    except Exception:
+        pass
+try:
+    _mem = {}
+    with open("/proc/meminfo") as _f:
+        for _l in _f:
+            if ":" in _l:
+                _k, _v = _l.split(":", 1)
+                _mem[_k.strip()] = int(_v.strip().split()[0])
+    _tot = _mem.get("MemTotal", 0)
+    _avail = _mem.get("MemAvailable", _mem.get("MemFree", 0))
+    if _tot > 0:
+        _res["ram_total_gb"] = round(_tot / (1024 * 1024), 1)
+        _res["ram_used_gb"] = round(max(0, _tot - _avail) / (1024 * 1024), 1)
+except Exception:
+    pass
+try:
+    _tgt = "/content" if os.path.exists("/content") else (%q if os.path.exists(%q) else "/root")
+    _du = shutil.disk_usage(_tgt)
+    _res["disk_total_gb"] = round(_du.total / (1024**3), 1)
+    _res["disk_used_gb"] = round(_du.used / (1024**3), 1)
+    _res["disk_free_gb"] = round(_du.free / (1024**3), 1)
+except Exception:
+    pass
+print(%q + json.dumps(_res))
+`, jasnaRoot, jasnaRoot, sysMetricsSentinel)
+
+	var stdout string
+	var err error
+	if m.isSSHReady() {
+		stdout, _, err = m.sshPool.Exec(ctx, session, "python3 -", strings.NewReader(py))
+	} else {
+		var res colab.RunResult
+		res, err = m.runner.Run(ctx, colab.RunOptions{Stdin: strings.NewReader(py)}, "exec", "-s", session, "--timeout", "15")
+		stdout = res.Stdout
+	}
+	if err != nil {
+		return sysMetricsCompatCacheEntry{}, false
+	}
+
+	var parsed struct {
+		CPUCores        int     `json:"cpu_cores"`
+		CPUUsagePercent float64 `json:"cpu_usage_percent"`
+		RAMUsedGB       float64 `json:"ram_used_gb"`
+		RAMTotalGB      float64 `json:"ram_total_gb"`
+		DiskUsedGB      float64 `json:"disk_used_gb"`
+		DiskTotalGB     float64 `json:"disk_total_gb"`
+		DiskFreeGB      float64 `json:"disk_free_gb"`
+	}
+	found := false
+	for _, line := range strings.Split(strings.ReplaceAll(stdout, "\r\n", "\n"), "\n") {
+		if idx := strings.Index(line, sysMetricsSentinel); idx >= 0 {
+			if jErr := json.Unmarshal([]byte(strings.TrimSpace(line[idx+len(sysMetricsSentinel):])), &parsed); jErr == nil {
+				found = true
+				break
+			}
+		}
+	}
+	if !found {
+		return sysMetricsCompatCacheEntry{}, false
+	}
+	entry := sysMetricsCompatCacheEntry{
+		cpuCores:    parsed.CPUCores,
+		cpuUsagePct: parsed.CPUUsagePercent,
+		ramUsedGB:   parsed.RAMUsedGB,
+		ramTotalGB:  parsed.RAMTotalGB,
+		diskUsedGB:  parsed.DiskUsedGB,
+		diskTotalGB: parsed.DiskTotalGB,
+		diskFreeGB:  parsed.DiskFreeGB,
+		fetchedAt:   time.Now(),
+	}
+	m.mu.Lock()
+	m.sysMetricsCompatCache[session] = entry
+	m.mu.Unlock()
+	return entry, true
 }

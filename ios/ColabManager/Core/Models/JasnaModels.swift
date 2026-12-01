@@ -1,5 +1,119 @@
 import Foundation
 
+struct JasnaTaskPreset: Codable, Identifiable, Equatable, Hashable {
+    var id: String
+    var name: String
+    var mode: String
+    var inputSource: String
+    var model: String
+    var outputFormat: String
+    var codec: String
+    var cq: Int
+    var ltxFast: Bool
+    var ltxLargeCanvas: Bool
+    var ltxOverlap: Int
+    var ltxVaeEncoder: String
+    var ltxVaeDecoder: String
+    var upscale: String
+    var upscaleHeight: Int
+    var encoderSettings: String
+    var autoUpload: Bool
+    var uploadMode: String
+    var uploadSuffix: String
+    var driveDest: String
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case name
+        case mode
+        case inputSource = "input_source"
+        case model
+        case outputFormat = "output_format"
+        case codec
+        case cq
+        case ltxFast = "ltx_fast"
+        case ltxLargeCanvas = "ltx_large_canvas"
+        case ltxOverlap = "ltx_overlap"
+        case ltxVaeEncoder = "ltx_vae_encoder"
+        case ltxVaeDecoder = "ltx_vae_decoder"
+        case upscale
+        case upscaleHeight = "upscale_height"
+        case encoderSettings = "encoder_settings"
+        case autoUpload = "auto_upload"
+        case uploadMode = "upload_mode"
+        case uploadSuffix = "upload_suffix"
+        case driveDest = "drive_dest"
+    }
+
+    init(
+        id: String,
+        name: String,
+        mode: String = "run",
+        inputSource: String = "remote",
+        model: String = "ltx-undistilled",
+        outputFormat: String = "mp4",
+        codec: String = "hevc",
+        cq: Int = 20,
+        ltxFast: Bool = false,
+        ltxLargeCanvas: Bool = false,
+        ltxOverlap: Int = 17,
+        ltxVaeEncoder: String = "auto",
+        ltxVaeDecoder: String = "auto",
+        upscale: String = "none",
+        upscaleHeight: Int = 1080,
+        encoderSettings: String = "",
+        autoUpload: Bool = true,
+        uploadMode: String = "rclone",
+        uploadSuffix: String = ".bin",
+        driveDest: String = "gdrive:Jasna/output"
+    ) {
+        self.id = id
+        self.name = name
+        self.mode = mode
+        self.inputSource = inputSource
+        self.model = model
+        self.outputFormat = outputFormat
+        self.codec = codec
+        self.cq = cq
+        self.ltxFast = ltxFast
+        self.ltxLargeCanvas = ltxLargeCanvas
+        self.ltxOverlap = ltxOverlap
+        self.ltxVaeEncoder = ltxVaeEncoder
+        self.ltxVaeDecoder = ltxVaeDecoder
+        self.upscale = upscale
+        self.upscaleHeight = upscaleHeight
+        self.encoderSettings = encoderSettings
+        self.autoUpload = autoUpload
+        self.uploadMode = uploadMode
+        self.uploadSuffix = uploadSuffix
+        self.driveDest = driveDest
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        mode = try c.decodeIfPresent(String.self, forKey: .mode) ?? "run"
+        inputSource = try c.decodeIfPresent(String.self, forKey: .inputSource) ?? "remote"
+        model = try c.decodeIfPresent(String.self, forKey: .model) ?? "ltx-undistilled"
+        outputFormat = try c.decodeIfPresent(String.self, forKey: .outputFormat) ?? "mp4"
+        codec = try c.decodeIfPresent(String.self, forKey: .codec) ?? "hevc"
+        cq = try c.decodeIfPresent(Int.self, forKey: .cq) ?? 20
+        ltxFast = try c.decodeIfPresent(Bool.self, forKey: .ltxFast) ?? false
+        ltxLargeCanvas = try c.decodeIfPresent(Bool.self, forKey: .ltxLargeCanvas) ?? false
+        ltxOverlap = try c.decodeIfPresent(Int.self, forKey: .ltxOverlap) ?? 17
+        ltxVaeEncoder = try c.decodeIfPresent(String.self, forKey: .ltxVaeEncoder) ?? "auto"
+        ltxVaeDecoder = try c.decodeIfPresent(String.self, forKey: .ltxVaeDecoder) ?? "auto"
+        upscale = try c.decodeIfPresent(String.self, forKey: .upscale) ?? "none"
+        upscaleHeight = try c.decodeIfPresent(Int.self, forKey: .upscaleHeight) ?? 1080
+        encoderSettings = try c.decodeIfPresent(String.self, forKey: .encoderSettings) ?? ""
+        autoUpload = try c.decodeIfPresent(Bool.self, forKey: .autoUpload) ?? true
+        uploadMode = try c.decodeIfPresent(String.self, forKey: .uploadMode) ?? "rclone"
+        uploadSuffix = try c.decodeIfPresent(String.self, forKey: .uploadSuffix) ?? ""
+        driveDest = try c.decodeIfPresent(String.self, forKey: .driveDest) ?? ""
+    }
+}
+
 struct JasnaConfig: Codable, Equatable {
     var scriptDir: String
     var jasnaRoot: String
@@ -29,6 +143,9 @@ struct JasnaConfig: Codable, Equatable {
     var driveChunkSize: String
     var driveTransfers: Int
     var maxConcurrent: Int
+    var downloadDir: String
+    var downloadConcurrency: Int
+    var taskPresets: [JasnaTaskPreset]
 
     enum CodingKeys: String, CodingKey {
         case scriptDir = "script_dir"
@@ -59,6 +176,9 @@ struct JasnaConfig: Codable, Equatable {
         case driveChunkSize = "drive_chunk_size"
         case driveTransfers = "drive_transfers"
         case maxConcurrent = "max_concurrent"
+        case downloadDir = "download_dir"
+        case downloadConcurrency = "download_concurrency"
+        case taskPresets = "task_presets"
     }
 
     init(
@@ -89,7 +209,10 @@ struct JasnaConfig: Codable, Equatable {
         rcloneConfig: String = "",
         driveChunkSize: String = "64M",
         driveTransfers: Int = 4,
-        maxConcurrent: Int = 3
+        maxConcurrent: Int = 3,
+        downloadDir: String = "/content/jasna-inputs",
+        downloadConcurrency: Int = 2,
+        taskPresets: [JasnaTaskPreset] = []
     ) {
         self.scriptDir = scriptDir
         self.jasnaRoot = jasnaRoot
@@ -119,6 +242,9 @@ struct JasnaConfig: Codable, Equatable {
         self.driveChunkSize = driveChunkSize
         self.driveTransfers = driveTransfers
         self.maxConcurrent = maxConcurrent
+        self.downloadDir = downloadDir
+        self.downloadConcurrency = downloadConcurrency
+        self.taskPresets = taskPresets
     }
 
     init(from decoder: Decoder) throws {
@@ -151,6 +277,9 @@ struct JasnaConfig: Codable, Equatable {
         driveChunkSize = try c.decodeIfPresent(String.self, forKey: .driveChunkSize) ?? "64M"
         driveTransfers = try c.decodeIfPresent(Int.self, forKey: .driveTransfers) ?? 4
         maxConcurrent = try c.decodeIfPresent(Int.self, forKey: .maxConcurrent) ?? 3
+        downloadDir = try c.decodeIfPresent(String.self, forKey: .downloadDir) ?? "/content/jasna-inputs"
+        downloadConcurrency = try c.decodeIfPresent(Int.self, forKey: .downloadConcurrency) ?? 2
+        taskPresets = try c.decodeIfPresent([JasnaTaskPreset].self, forKey: .taskPresets) ?? []
     }
 }
 
@@ -183,6 +312,9 @@ struct JasnaConfigUpdateBody: Encodable {
     let driveChunkSize: String
     let driveTransfers: Int
     let maxConcurrent: Int
+    let downloadDir: String
+    let downloadConcurrency: Int
+    let taskPresets: [JasnaTaskPreset]
     let clearLicenseCode: Bool
     let clearRcloneConfig: Bool
 
@@ -215,6 +347,9 @@ struct JasnaConfigUpdateBody: Encodable {
         self.driveChunkSize = config.driveChunkSize
         self.driveTransfers = config.driveTransfers
         self.maxConcurrent = config.maxConcurrent
+        self.downloadDir = config.downloadDir
+        self.downloadConcurrency = config.downloadConcurrency
+        self.taskPresets = config.taskPresets
         self.clearLicenseCode = clearLicenseCode
         self.clearRcloneConfig = clearRcloneConfig
     }
@@ -248,6 +383,9 @@ struct JasnaConfigUpdateBody: Encodable {
         case driveChunkSize = "drive_chunk_size"
         case driveTransfers = "drive_transfers"
         case maxConcurrent = "max_concurrent"
+        case downloadDir = "download_dir"
+        case downloadConcurrency = "download_concurrency"
+        case taskPresets = "task_presets"
         case clearLicenseCode = "clear_license_code"
         case clearRcloneConfig = "clear_rclone_config"
     }
@@ -289,6 +427,11 @@ struct JasnaGPUStatus: Codable {
 
 struct JasnaEnvStatus: Codable {
     let scriptsReady: Bool
+    let workerReady: Bool?
+    let workerVersion: String?
+    let controlMode: String?
+    let workerUpgradePending: Bool?
+    let workerUpgradeBlockedReason: String?
     let jasnaInstalled: Bool
     let jasnaVersion: String?
     let activated: Bool
@@ -297,11 +440,22 @@ struct JasnaEnvStatus: Codable {
     let driveMounted: Bool
     let installLocked: Bool
     let processLocked: Bool
+    let cpuCores: Int?
+    let cpuUsagePercent: Double?
+    let ramUsedGB: Double?
+    let ramTotalGB: Double?
+    let diskUsedGB: Double?
+    let diskTotalGB: Double?
     let diskFreeGB: Double
     let tmuxReady: Bool
 
     enum CodingKeys: String, CodingKey {
         case scriptsReady = "scripts_ready"
+        case workerReady = "worker_ready"
+        case workerVersion = "worker_version"
+        case controlMode = "control_mode"
+        case workerUpgradePending = "worker_upgrade_pending"
+        case workerUpgradeBlockedReason = "worker_upgrade_blocked_reason"
         case jasnaInstalled = "jasna_installed"
         case jasnaVersion = "jasna_version"
         case activated
@@ -310,6 +464,12 @@ struct JasnaEnvStatus: Codable {
         case driveMounted = "drive_mounted"
         case installLocked = "install_locked"
         case processLocked = "process_locked"
+        case cpuCores = "cpu_cores"
+        case cpuUsagePercent = "cpu_usage_percent"
+        case ramUsedGB = "ram_used_gb"
+        case ramTotalGB = "ram_total_gb"
+        case diskUsedGB = "disk_used_gb"
+        case diskTotalGB = "disk_total_gb"
         case diskFreeGB = "disk_free_gb"
         case tmuxReady = "tmux_ready"
     }
@@ -564,6 +724,14 @@ struct JasnaTaskStatus: Codable, Identifiable, Hashable {
 
     var isActive: Bool {
         stage == "queued" || stage == "downloading" || stage == "activating" || stage == "scanning" || stage == "encoding" || stage == "denoising" || stage == "processing" || stage == "upscaling" || stage == "exporting" || stage == "uploading"
+    }
+
+    var isFinished: Bool {
+        !isActive && !isWaiting
+    }
+
+    var sortTimestamp: String {
+        finishedAt ?? updatedAt ?? startedAt ?? createdAt ?? ""
     }
 
     var isBatch: Bool {
@@ -841,5 +1009,224 @@ enum JasnaHelpers {
             cleaned = String(cleaned[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
         }
         return cleaned.isEmpty ? trimmed : cleaned
+    }
+
+    static func downloadStageLabel(_ stage: String) -> String {
+        switch stage {
+        case "queued": return "启动中"
+        case "downloading": return "下载中"
+        case "succeeded": return "全部完成"
+        case "partial": return "部分失败"
+        case "failed": return "失败"
+        case "cancelled": return "已取消"
+        default: return stage
+        }
+    }
+
+    static func downloadItemStageLabel(_ stage: String) -> String {
+        switch stage {
+        case "pending": return "排队"
+        case "downloading": return "下载中"
+        case "succeeded": return "完成"
+        case "failed": return "失败"
+        case "cancelled": return "已取消"
+        default: return stage
+        }
+    }
+}
+
+// MARK: - Independent Batch Downloads
+
+struct DownloadItemInput: Encodable {
+    let url: String
+    let fileName: String?
+
+    enum CodingKeys: String, CodingKey {
+        case url
+        case fileName = "file_name"
+    }
+}
+
+struct SubmitDownloadRequest: Encodable {
+    let items: [DownloadItemInput]
+    let targetDir: String
+    let concurrency: Int
+    let skipExisting: Bool
+    let skipProbe: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case items
+        case targetDir = "target_dir"
+        case concurrency
+        case skipExisting = "skip_existing"
+        case skipProbe = "skip_probe"
+    }
+}
+
+struct DownloadItemStatus: Codable, Identifiable, Hashable {
+    var id: String { "\(index)_\(outputPath)_\(url)" }
+    let index: Int
+    let url: String
+    let fileName: String
+    let outputPath: String
+    let stage: String
+    let progress: Double
+    let detail: String?
+    let sizeBytes: Int64?
+    let error: String?
+
+    enum CodingKeys: String, CodingKey {
+        case index
+        case url
+        case fileName = "file_name"
+        case outputPath = "output_path"
+        case stage
+        case progress
+        case detail
+        case sizeBytes = "size_bytes"
+        case error
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        index = try c.decodeIfPresent(Int.self, forKey: .index) ?? 0
+        url = try c.decodeIfPresent(String.self, forKey: .url) ?? ""
+        fileName = try c.decodeIfPresent(String.self, forKey: .fileName) ?? ""
+        outputPath = try c.decodeIfPresent(String.self, forKey: .outputPath) ?? ""
+        stage = try c.decodeIfPresent(String.self, forKey: .stage) ?? "pending"
+        progress = try c.decodeIfPresent(Double.self, forKey: .progress) ?? 0
+        detail = try c.decodeIfPresent(String.self, forKey: .detail)
+        sizeBytes = try c.decodeIfPresent(Int64.self, forKey: .sizeBytes)
+        error = try c.decodeIfPresent(String.self, forKey: .error)
+    }
+}
+
+struct DownloadBatchStatus: Codable, Identifiable, Hashable {
+    let id: String
+    let tabId: String
+    let tmuxSession: String
+    let session: String
+    let targetDir: String
+    let concurrency: Int
+    let skipExisting: Bool
+    let skipProbe: Bool
+    let stage: String
+    let total: Int
+    let completed: Int
+    let failed: Int
+    let running: Int
+    let progress: Double
+    let tmuxAlive: Bool
+    let createdAt: String?
+    let startedAt: String?
+    let updatedAt: String?
+    let finishedAt: String?
+    let durationSec: Double
+    let error: String?
+    let items: [DownloadItemStatus]
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case tabId = "tab_id"
+        case tmuxSession = "tmux_session"
+        case session
+        case targetDir = "target_dir"
+        case concurrency
+        case skipExisting = "skip_existing"
+        case skipProbe = "skip_probe"
+        case stage
+        case total
+        case completed
+        case failed
+        case running
+        case progress
+        case tmuxAlive = "tmux_alive"
+        case createdAt = "created_at"
+        case startedAt = "started_at"
+        case updatedAt = "updated_at"
+        case finishedAt = "finished_at"
+        case durationSec = "duration_sec"
+        case error
+        case items
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        tabId = try c.decodeIfPresent(String.self, forKey: .tabId) ?? ""
+        tmuxSession = try c.decodeIfPresent(String.self, forKey: .tmuxSession) ?? ""
+        session = try c.decodeIfPresent(String.self, forKey: .session) ?? ""
+        targetDir = try c.decodeIfPresent(String.self, forKey: .targetDir) ?? ""
+        concurrency = try c.decodeIfPresent(Int.self, forKey: .concurrency) ?? 2
+        skipExisting = try c.decodeIfPresent(Bool.self, forKey: .skipExisting) ?? true
+        skipProbe = try c.decodeIfPresent(Bool.self, forKey: .skipProbe) ?? false
+        stage = try c.decodeIfPresent(String.self, forKey: .stage) ?? "queued"
+        total = try c.decodeIfPresent(Int.self, forKey: .total) ?? 0
+        completed = try c.decodeIfPresent(Int.self, forKey: .completed) ?? 0
+        failed = try c.decodeIfPresent(Int.self, forKey: .failed) ?? 0
+        running = try c.decodeIfPresent(Int.self, forKey: .running) ?? 0
+        progress = try c.decodeIfPresent(Double.self, forKey: .progress) ?? 0
+        tmuxAlive = try c.decodeIfPresent(Bool.self, forKey: .tmuxAlive) ?? false
+        createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt)
+        startedAt = try c.decodeIfPresent(String.self, forKey: .startedAt)
+        updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt)
+        finishedAt = try c.decodeIfPresent(String.self, forKey: .finishedAt)
+        durationSec = try c.decodeIfPresent(Double.self, forKey: .durationSec) ?? 0
+        error = try c.decodeIfPresent(String.self, forKey: .error)
+        items = try c.decodeIfPresent([DownloadItemStatus].self, forKey: .items) ?? []
+    }
+
+    var isRunning: Bool {
+        stage == "queued" || stage == "downloading"
+    }
+
+    var hasFailedItems: Bool {
+        items.contains { $0.stage == "failed" || $0.stage == "cancelled" }
+    }
+
+    var sortTimestamp: String {
+        finishedAt ?? updatedAt ?? startedAt ?? createdAt ?? ""
+    }
+}
+
+struct DownloadSubmitResult: Codable {
+    let batch: DownloadBatchStatus
+    let merged: Bool?
+    let addedCount: Int?
+    let skippedDuplicates: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case batch
+        case merged
+        case addedCount = "added_count"
+        case skippedDuplicates = "skipped_duplicates"
+    }
+}
+
+struct DownloadLogsResponse: Codable {
+    let batchId: String
+    let tmuxAlive: Bool
+    let stage: String?
+    let logText: String
+    let paneText: String?
+
+    enum CodingKeys: String, CodingKey {
+        case batchId = "batch_id"
+        case tmuxAlive = "tmux_alive"
+        case stage
+        case logText = "log_text"
+        case paneText = "pane_text"
+    }
+}
+
+struct JasnaStreamMode: Codable, Equatable {
+    let transport: String // "ssh-stream" | "poll-fallback" | "ssh-paused"
+    let intervalMs: Int
+    let reason: String?
+
+    enum CodingKeys: String, CodingKey {
+        case transport
+        case intervalMs = "interval_ms"
+        case reason
     }
 }

@@ -1874,3 +1874,61 @@ func TestEnsureWorkerFirstInstallAllowedWhileLegacyRunning(t *testing.T) {
 		t.Fatalf("expected 1 atomic upload for missing worker, got %d", uploadCalls.Load())
 	}
 }
+
+func TestProbeOverviewSanitizesOldWorkerVersionAndDetectsActivation(t *testing.T) {
+	tmp := t.TempDir()
+	sessionsPath := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessionsPath, []byte(`{"g4":{"name":"g4","endpoint":"m-s-test"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "webcfg.json"), config.AppOverrides{
+		SessionConfigPath: sessionsPath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	runner := &spyRunner{
+		onRun: func(args []string, script string) (colab.RunResult, error) {
+			if strings.Contains(script, workerBusySentinel) {
+				return colab.RunResult{Stdout: workerBusySentinel + "\n"}, nil
+			}
+			if strings.Contains(script, envCompatSentinel) {
+				return colab.RunResult{
+					Stdout: envCompatSentinel + `{"version":"Jasna 0.12.6","activated":true}` + "\n",
+				}, nil
+			}
+			if strings.Contains(script, sysMetricsSentinel) {
+				return colab.RunResult{
+					Stdout: sysMetricsSentinel + `{"cpu_cores":24,"cpu_usage_percent":37.5,"ram_used_gb":28.4,"ram_total_gb":128.0,"disk_used_gb":61.5,"disk_total_gb":235.8,"disk_free_gb":174.3}` + "\n",
+				}, nil
+			}
+			if strings.Contains(script, "overview") {
+				return colab.RunResult{
+					Stdout: overviewSentinel + `{"env":{"scripts_ready":true,"worker_ready":true,"jasna_installed":true,"jasna_version":"Jasna: checking the installation...","activated":false,"control_mode":"hybrid"},"tasks":[{"id":"jasna_639a8cd4","session":"g4","mode":"run","model":"ltx-undistilled","stage":"denoising","tmux_alive":true}]}` + "\n",
+				}, nil
+			}
+			return colab.RunResult{}, nil
+		},
+	}
+
+	mgr := NewManager(runner, store, nil, nil)
+	defer mgr.Shutdown()
+
+	ov, err := mgr.GetOverviewWithOptions(context.Background(), "g4", true)
+	if err != nil {
+		t.Fatalf("GetOverviewWithOptions failed: %v", err)
+	}
+	if ov.Env.JasnaVersion != "0.12.6" {
+		t.Fatalf("expected sanitized jasna_version '0.12.6', got %q", ov.Env.JasnaVersion)
+	}
+	if !ov.Env.Activated {
+		t.Fatalf("expected Activated=true from pre-upgrade compat probe / active LTX run task")
+	}
+	if !ov.Env.WorkerUpgradePending {
+		t.Fatalf("expected WorkerUpgradePending=true when worker busy")
+	}
+	if ov.Env.CPUCores != 24 || ov.Env.RAMTotalGB != 128.0 || ov.Env.DiskTotalGB != 235.8 {
+		t.Fatalf("expected compat system metrics populated, got %+v", ov.Env)
+	}
+}

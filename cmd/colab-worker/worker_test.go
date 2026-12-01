@@ -8,7 +8,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestNormalizeAndRenameSuffix(t *testing.T) {
@@ -450,5 +453,254 @@ func TestLegacyQueueBridgeAndUpgradeWorker(t *testing.T) {
 	// worker_meta.json written
 	if !fileExists(filepath.Join(stateBase, "worker_meta.json")) {
 		t.Fatalf("expected worker_meta.json written")
+	}
+}
+
+func TestDownloadQueueMergesIntoActiveBatchAndEnforcesConcurrency(t *testing.T) {
+	tmp := t.TempDir()
+	prevDlState := downloadStateBase
+	downloadStateBase = filepath.Join(tmp, "dl")
+	defer func() { downloadStateBase = prevDlState }()
+
+	var inFlight atomic.Int32
+	var maxInFlight atomic.Int32
+	var startedCnt atomic.Int32
+	firstGate := make(chan struct{})
+	var gateOnce sync.Once
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cur := inFlight.Add(1)
+		for {
+			prev := maxInFlight.Load()
+			if cur <= prev || maxInFlight.CompareAndSwap(prev, cur) {
+				break
+			}
+		}
+		defer inFlight.Add(-1)
+
+		n := startedCnt.Add(1)
+		if n <= 2 {
+			<-firstGate
+		} else {
+			time.Sleep(40 * time.Millisecond)
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("video-payload-" + r.URL.Path))
+	}))
+	defer srv.Close()
+
+	dirA := filepath.Join(tmp, "dirA")
+	dirB := filepath.Join(tmp, "dirB")
+
+	req1 := DownloadSubmitRequest{
+		Manifest: DownloadManifest{
+			BatchID:      "dl_1111aaaa",
+			Session:      "g4",
+			TargetDir:    dirA,
+			Concurrency:  2,
+			SkipExisting: true,
+			SkipProbe:    true,
+			Items: []DownloadItemStatus{
+				{Index: 0, URL: srv.URL + "/a1", FileName: "v1.mp4", OutputPath: filepath.Join(dirA, "v1.mp4"), Stage: "pending"},
+				{Index: 1, URL: srv.URL + "/a2", FileName: "v2.mp4", OutputPath: filepath.Join(dirA, "v2.mp4"), Stage: "pending"},
+				{Index: 2, URL: srv.URL + "/a3", FileName: "v3.mp4", OutputPath: filepath.Join(dirA, "v3.mp4"), Stage: "pending"},
+			},
+		},
+		Status: DownloadBatchStatus{
+			ID:           "dl_1111aaaa",
+			TabID:        "dl_1111aaaa",
+			TmuxSession:  "cw_dl_1111aaaa",
+			Session:      "g4",
+			TargetDir:    dirA,
+			Concurrency:  2,
+			SkipExisting: true,
+			SkipProbe:    true,
+			Stage:        "queued",
+			Total:        3,
+			CreatedAt:    "2026-12-01T10:00:00Z",
+			StartedAt:    "2026-12-01T10:00:00Z",
+			Items: []DownloadItemStatus{
+				{Index: 0, URL: srv.URL + "/a1", FileName: "v1.mp4", OutputPath: filepath.Join(dirA, "v1.mp4"), Stage: "pending"},
+				{Index: 1, URL: srv.URL + "/a2", FileName: "v2.mp4", OutputPath: filepath.Join(dirA, "v2.mp4"), Stage: "pending"},
+				{Index: 2, URL: srv.URL + "/a3", FileName: "v3.mp4", OutputPath: filepath.Join(dirA, "v3.mp4"), Stage: "pending"},
+			},
+		},
+	}
+
+	aliveTmux := map[string]bool{}
+	var tmuxLaunches atomic.Int32
+	isAlive := func(name string) bool { return aliveTmux[name] }
+
+	res1, err := submitDownloadLocked(req1, isAlive, func(tmuxName, bid string) error {
+		tmuxLaunches.Add(1)
+		aliveTmux[tmuxName] = true
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("submit 1 failed: %v", err)
+	}
+	if res1.Merged || tmuxLaunches.Load() != 1 {
+		t.Fatalf("expected initial batch not merged with 1 tmux launch, got %+v", res1)
+	}
+
+	runErrCh := make(chan error, 1)
+	go func() {
+		runErrCh <- runDownloadBatch(context.Background(), "dl_1111aaaa")
+	}()
+
+	// Wait until 2 workers are blocked at firstGate (strictly bounded at 2).
+	deadline := time.Now().Add(3 * time.Second)
+	for startedCnt.Load() < 2 && time.Now().Before(deadline) {
+		time.Sleep(15 * time.Millisecond)
+	}
+	if startedCnt.Load() != 2 {
+		gateOnce.Do(func() { close(firstGate) })
+		t.Fatalf("expected exactly 2 concurrent downloads started initially, got %d", startedCnt.Load())
+	}
+
+	// Submit batch #2 while batch #1 is actively running:
+	// - same URL + outputPath for v3.mp4 should be deduplicated (skippedDup=1)
+	// - different URL colliding on v1.mp4 in dirA should auto-rename to v1_2.mp4
+	// - different target dir (dirB/b1.mp4) should also work
+	req2 := DownloadSubmitRequest{
+		Manifest: DownloadManifest{
+			BatchID:      "dl_2222bbbb",
+			Session:      "g4",
+			TargetDir:    dirA,
+			Concurrency:  2,
+			SkipExisting: true,
+			SkipProbe:    true,
+			Items: []DownloadItemStatus{
+				{Index: 0, URL: srv.URL + "/a3", FileName: "v3.mp4", OutputPath: filepath.Join(dirA, "v3.mp4"), Stage: "pending"},
+				{Index: 1, URL: srv.URL + "/new1", FileName: "v1.mp4", OutputPath: filepath.Join(dirA, "v1.mp4"), Stage: "pending"},
+				{Index: 2, URL: srv.URL + "/b1", FileName: "b1.mp4", OutputPath: filepath.Join(dirB, "b1.mp4"), Stage: "pending"},
+			},
+		},
+		Status: DownloadBatchStatus{
+			ID:           "dl_2222bbbb",
+			TabID:        "dl_2222bbbb",
+			TmuxSession:  "cw_dl_2222bbbb",
+			Session:      "g4",
+			TargetDir:    dirA,
+			Concurrency:  2,
+			SkipExisting: true,
+			SkipProbe:    true,
+			Stage:        "queued",
+			Total:        3,
+			CreatedAt:    "2026-12-01T10:00:05Z",
+			Items: []DownloadItemStatus{
+				{Index: 0, URL: srv.URL + "/a3", FileName: "v3.mp4", OutputPath: filepath.Join(dirA, "v3.mp4"), Stage: "pending"},
+				{Index: 1, URL: srv.URL + "/new1", FileName: "v1.mp4", OutputPath: filepath.Join(dirA, "v1.mp4"), Stage: "pending"},
+				{Index: 2, URL: srv.URL + "/b1", FileName: "b1.mp4", OutputPath: filepath.Join(dirB, "b1.mp4"), Stage: "pending"},
+			},
+		},
+	}
+
+	res2, err := submitDownloadLocked(req2, isAlive, func(tmuxName, bid string) error {
+		tmuxLaunches.Add(1)
+		return nil
+	})
+	if err != nil {
+		gateOnce.Do(func() { close(firstGate) })
+		t.Fatalf("submit 2 failed: %v", err)
+	}
+	if !res2.Merged || res2.Batch.ID != "dl_1111aaaa" {
+		gateOnce.Do(func() { close(firstGate) })
+		t.Fatalf("expected submit 2 merged into dl_1111aaaa, got %+v", res2)
+	}
+	if tmuxLaunches.Load() != 1 {
+		gateOnce.Do(func() { close(firstGate) })
+		t.Fatalf("expected NO second tmux session launched when merging, total=%d", tmuxLaunches.Load())
+	}
+	if res2.AddedCount != 2 || res2.SkippedDuplicates != 1 || res2.Batch.Total != 5 {
+		gateOnce.Do(func() { close(firstGate) })
+		t.Fatalf("unexpected merge counts: added=%d skipped=%d total=%d", res2.AddedCount, res2.SkippedDuplicates, res2.Batch.Total)
+	}
+	if fileExists(filepath.Join(downloadStateBase, "dl_2222bbbb")) {
+		gateOnce.Do(func() { close(firstGate) })
+		t.Fatalf("expected merged batch dl_2222bbbb NOT to create a separate state dir")
+	}
+
+	// Unblock downloads and wait for unified queue completion
+	gateOnce.Do(func() { close(firstGate) })
+	if err := <-runErrCh; err != nil {
+		t.Fatalf("runDownloadBatch returned error: %v", err)
+	}
+
+	if peak := maxInFlight.Load(); peak > 2 {
+		t.Fatalf("strict concurrency violated: peak inFlight=%d, want <= 2", peak)
+	}
+
+	var finalSt DownloadBatchStatus
+	if err := loadJSON(filepath.Join(downloadStateBase, "dl_1111aaaa", "status.json"), &finalSt); err != nil {
+		t.Fatalf("failed reading final status.json: %v", err)
+	}
+	if finalSt.Stage != "succeeded" || finalSt.Total != 5 || finalSt.Completed != 5 || finalSt.Progress != 100 {
+		t.Fatalf("unexpected final merged status: stage=%s total=%d completed=%d progress=%.1f",
+			finalSt.Stage, finalSt.Total, finalSt.Completed, finalSt.Progress)
+	}
+	for _, wantFile := range []string{
+		filepath.Join(dirA, "v1.mp4"),
+		filepath.Join(dirA, "v2.mp4"),
+		filepath.Join(dirA, "v3.mp4"),
+		filepath.Join(dirA, "v1_2.mp4"),
+		filepath.Join(dirB, "b1.mp4"),
+	} {
+		if !fileExists(wantFile) {
+			t.Fatalf("expected downloaded file missing: %s", wantFile)
+		}
+	}
+}
+
+func TestParseJasnaVersionOutput(t *testing.T) {
+	cases := []struct {
+		name   string
+		stdout string
+		stderr string
+		want   string
+	}{
+		{
+			name:   "stderr checking banner ignored with clean stdout",
+			stdout: "Jasna 0.12.5\n",
+			stderr: "Jasna: checking the installation...\n",
+			want:   "0.12.5",
+		},
+		{
+			name:   "both lines combined with banner first",
+			stdout: "Jasna: checking the installation...\n0.12.5\n",
+			stderr: "",
+			want:   "0.12.5",
+		},
+		{
+			name:   "banner only yields empty",
+			stdout: "",
+			stderr: "Jasna: checking the installation...\n",
+			want:   "",
+		},
+	}
+	for _, tc := range cases {
+		if got := parseJasnaVersionOutput(tc.stdout, tc.stderr); got != tc.want {
+			t.Fatalf("%s: parseJasnaVersionOutput = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestParseProcMeminfoAndCPU(t *testing.T) {
+	memSample := "MemTotal:       134217728 kB\nMemFree:         2097152 kB\nMemAvailable:   100663296 kB\n"
+	usedGB, totalGB := parseMeminfoGB(memSample)
+	if totalGB != 128.0 || usedGB != 32.0 {
+		t.Fatalf("parseMeminfoGB = (used=%.1f, total=%.1f), want (32.0, 128.0)", usedGB, totalGB)
+	}
+
+	s1 := "cpu  1000 0 500 8500 0 0 0 0 0 0\ncpu0 500 0 250 4250\n"
+	s2 := "cpu  1500 0 500 9000 0 0 0 0 0 0\ncpu0 750 0 250 4500\n"
+	t1, i1, ok1 := parseProcStatCPU(s1)
+	t2, i2, ok2 := parseProcStatCPU(s2)
+	if !ok1 || !ok2 {
+		t.Fatalf("expected parseProcStatCPU ok=true, got ok1=%v ok2=%v", ok1, ok2)
+	}
+	pct := computeCPUDeltaPercent(t1, i1, t2, i2)
+	if pct != 50.0 {
+		t.Fatalf("computeCPUDeltaPercent = %.1f, want 50.0", pct)
 	}
 }

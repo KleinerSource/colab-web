@@ -415,4 +415,124 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertEqual(JasnaHelpers.cleanErrorMessage(plain), "CUDA out of memory")
         XCTAssertEqual(JasnaHelpers.cleanErrorMessage(nil), "")
     }
+
+    func testDecodeJasnaConfigWithPresets() throws {
+        let json = """
+        {
+          "config": {
+            "jasna_root": "/content/jasna",
+            "release_version": "latest",
+            "default_mode": "run",
+            "input_source": "batch",
+            "default_model": "ltx-undistilled",
+            "output_format": "mp4",
+            "codec": "hevc",
+            "cq": 20,
+            "download_dir": "/content/jasna-inputs",
+            "download_concurrency": 3,
+            "task_presets": [
+              {
+                "id": "p_1",
+                "name": "G4 高画质 + .bin",
+                "mode": "run",
+                "input_source": "dir",
+                "model": "ltx-undistilled",
+                "output_format": "mkv",
+                "codec": "hevc",
+                "cq": 18,
+                "ltx_fast": false,
+                "ltx_large_canvas": true,
+                "ltx_overlap": 25,
+                "ltx_vae_encoder": "auto",
+                "ltx_vae_decoder": "auto",
+                "upscale": "span",
+                "upscale_height": 2160,
+                "encoder_settings": "",
+                "auto_upload": true,
+                "upload_mode": "rclone",
+                "upload_suffix": ".bin",
+                "drive_dest": "gdrive:Jasna/output"
+              }
+            ]
+          },
+          "license_set": true,
+          "license_masked": "ab****yz",
+          "rclone_config_set": true
+        }
+        """.data(using: .utf8)!
+
+        let res = try JSONDecoder().decode(JasnaConfigResponse.self, from: json)
+        XCTAssertEqual(res.config.downloadDir, "/content/jasna-inputs")
+        XCTAssertEqual(res.config.downloadConcurrency, 3)
+        XCTAssertEqual(res.config.taskPresets.count, 1)
+        let preset = res.config.taskPresets[0]
+        XCTAssertEqual(preset.id, "p_1")
+        XCTAssertEqual(preset.name, "G4 高画质 + .bin")
+        XCTAssertEqual(preset.outputFormat, "mkv")
+        XCTAssertEqual(preset.upscaleHeight, 2160)
+        XCTAssertTrue(preset.ltxLargeCanvas)
+
+        let body = JasnaConfigUpdateBody(config: res.config)
+        let encoded = try JSONEncoder().encode(body)
+        let encodedObj = try JSONSerialization.jsonObject(with: encoded) as? [String: Any]
+        XCTAssertEqual((encodedObj?["task_presets"] as? [[String: Any]])?.count, 1)
+        XCTAssertEqual(encodedObj?["download_concurrency"] as? Int, 3)
+    }
+
+    func testDecodeDownloadBatchAndLogs() throws {
+        let json = """
+        {
+          "downloads": [
+            {
+              "id": "dl_001",
+              "tab_id": "dl_001",
+              "tmux_session": "cw_dl_001",
+              "session": "g4",
+              "target_dir": "/content/jasna-inputs",
+              "concurrency": 2,
+              "skip_existing": true,
+              "skip_probe": false,
+              "stage": "partial",
+              "total": 2,
+              "completed": 1,
+              "failed": 1,
+              "running": 0,
+              "progress": 50.0,
+              "tmux_alive": false,
+              "duration_sec": 35.0,
+              "items": [
+                {
+                  "index": 0,
+                  "url": "https://example.com/a.mp4",
+                  "file_name": "a.mp4",
+                  "output_path": "/content/jasna-inputs/a.mp4",
+                  "stage": "succeeded",
+                  "progress": 100.0,
+                  "size_bytes": 1048576
+                },
+                {
+                  "index": 1,
+                  "url": "https://example.com/b.mp4",
+                  "file_name": "b.mp4",
+                  "output_path": "/content/jasna-inputs/b.mp4",
+                  "stage": "failed",
+                  "progress": 42.5,
+                  "error": "HTTP 403"
+                }
+              ]
+            }
+          ]
+        }
+        """.data(using: .utf8)!
+
+        struct Envelope: Decodable { let downloads: [DownloadBatchStatus] }
+        let res = try JSONDecoder().decode(Envelope.self, from: json)
+        XCTAssertEqual(res.downloads.count, 1)
+        let batch = res.downloads[0]
+        XCTAssertFalse(batch.isRunning)
+        XCTAssertTrue(batch.hasFailedItems)
+        XCTAssertEqual(JasnaHelpers.downloadStageLabel(batch.stage), "部分失败")
+        XCTAssertEqual(batch.items.count, 2)
+        XCTAssertEqual(JasnaHelpers.downloadItemStageLabel(batch.items[1].stage), "失败")
+    }
 }

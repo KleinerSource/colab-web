@@ -33,6 +33,12 @@ type EnvStatus struct {
 	DriveMounted               bool     `json:"drive_mounted"`
 	InstallLocked              bool     `json:"install_locked"`
 	ProcessLocked              bool     `json:"process_locked"`
+	CPUCores                   int      `json:"cpu_cores,omitempty"`
+	CPUUsagePercent            float64  `json:"cpu_usage_percent,omitempty"`
+	RAMUsedGB                  float64  `json:"ram_used_gb,omitempty"`
+	RAMTotalGB                 float64  `json:"ram_total_gb,omitempty"`
+	DiskUsedGB                 float64  `json:"disk_used_gb,omitempty"`
+	DiskTotalGB                float64  `json:"disk_total_gb,omitempty"`
 	DiskFreeGB                 float64  `json:"disk_free_gb"`
 	TmuxReady                  bool     `json:"tmux_ready"`
 }
@@ -240,15 +246,25 @@ type SubmitDownloadRequest struct {
 
 // DownloadItemStatus tracks per-video progress inside a DownloadBatchStatus.
 type DownloadItemStatus struct {
-	Index      int     `json:"index"`
-	URL        string  `json:"url"`
-	FileName   string  `json:"file_name"`
-	OutputPath string  `json:"output_path"`
-	Stage      string  `json:"stage"` // pending | downloading | succeeded | failed | cancelled
-	Progress   float64 `json:"progress"`
-	Detail     string  `json:"detail,omitempty"`
-	SizeBytes  int64   `json:"size_bytes,omitempty"`
-	Error      string  `json:"error,omitempty"`
+	Index        int     `json:"index"`
+	URL          string  `json:"url"`
+	FileName     string  `json:"file_name"`
+	OutputPath   string  `json:"output_path"`
+	Stage        string  `json:"stage"` // pending | downloading | succeeded | failed | cancelled
+	Progress     float64 `json:"progress"`
+	Detail       string  `json:"detail,omitempty"`
+	SizeBytes    int64   `json:"size_bytes,omitempty"`
+	Error        string  `json:"error,omitempty"`
+	SkipExisting *bool   `json:"skip_existing,omitempty"`
+	SkipProbe    *bool   `json:"skip_probe,omitempty"`
+}
+
+// DownloadSubmitResult describes the outcome of submitting a batch download, including whether it merged into an active queue.
+type DownloadSubmitResult struct {
+	Batch             DownloadBatchStatus `json:"batch"`
+	Merged            bool                `json:"merged,omitempty"`
+	AddedCount        int                 `json:"added_count"`
+	SkippedDuplicates int                 `json:"skipped_duplicates,omitempty"`
 }
 
 // DownloadBatchStatus describes an independent remote tmux batch video download job.

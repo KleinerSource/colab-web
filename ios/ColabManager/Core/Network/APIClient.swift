@@ -843,9 +843,47 @@ final class APIClient {
         )
     }
 
-    func jasnaOverview(session: String) async throws -> JasnaOverview {
+    func jasnaOverview(session: String, force: Bool = false) async throws -> JasnaOverview {
         let seg = Self.encodePathSegment(session)
-        return try await request("/api/sessions/\(seg)/jasna/overview", timeout: 30)
+        let query = force ? [URLQueryItem(name: "force", value: "1")] : []
+        return try await request("/api/sessions/\(seg)/jasna/overview", query: query, timeout: 30)
+    }
+
+    func globalEventsStreamRequest() throws -> URLRequest {
+        var req = try buildRequest(path: "/api/events/stream", timeout: 3600)
+        req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        return req
+    }
+
+    func jasnaStreamRequest(session: String) throws -> URLRequest {
+        let seg = Self.encodePathSegment(session)
+        var req = try buildRequest(path: "/api/sessions/\(seg)/jasna/stream", timeout: 3600)
+        req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        return req
+    }
+
+    func jasnaTaskLogsStreamRequest(session: String, taskId: String, tail: Int = 300) throws -> URLRequest {
+        let sSeg = Self.encodePathSegment(session)
+        let tSeg = Self.encodePathSegment(taskId)
+        var req = try buildRequest(
+            path: "/api/sessions/\(sSeg)/jasna/tasks/\(tSeg)/logs/stream",
+            query: [URLQueryItem(name: "tail", value: String(tail))],
+            timeout: 3600
+        )
+        req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        return req
+    }
+
+    func downloadLogsStreamRequest(session: String, batchId: String, tail: Int = 300) throws -> URLRequest {
+        let sSeg = Self.encodePathSegment(session)
+        let bSeg = Self.encodePathSegment(batchId)
+        var req = try buildRequest(
+            path: "/api/sessions/\(sSeg)/downloads/\(bSeg)/logs/stream",
+            query: [URLQueryItem(name: "tail", value: String(tail))],
+            timeout: 3600
+        )
+        req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        return req
     }
 
     func jasnaDeploy(session: String, version: String? = nil, update: Bool = false) async throws -> JasnaDeployStatus {
@@ -928,6 +966,50 @@ final class APIClient {
         let sSeg = Self.encodePathSegment(session)
         let tSeg = Self.encodePathSegment(taskId)
         let _: Resp = try await request("/api/sessions/\(sSeg)/jasna/tasks/\(tSeg)/retry-upload", method: "POST")
+    }
+
+    func jasnaDeleteTask(session: String, taskId: String) async throws {
+        struct Resp: Codable { let deleted: String }
+        let sSeg = Self.encodePathSegment(session)
+        let tSeg = Self.encodePathSegment(taskId)
+        let _: Resp = try await request("/api/sessions/\(sSeg)/jasna/tasks/\(tSeg)", method: "DELETE")
+    }
+
+    // MARK: - Independent Batch Downloads
+
+    func listDownloads(session: String, force: Bool = false) async throws -> [DownloadBatchStatus] {
+        struct Resp: Codable { let downloads: [DownloadBatchStatus]? }
+        let sSeg = Self.encodePathSegment(session)
+        let query = force ? [URLQueryItem(name: "force", value: "1")] : []
+        let res: Resp = try await request("/api/sessions/\(sSeg)/downloads", query: query, timeout: 30)
+        return res.downloads ?? []
+    }
+
+    func submitDownload(session: String, payload: SubmitDownloadRequest) async throws -> DownloadSubmitResult {
+        let sSeg = Self.encodePathSegment(session)
+        return try await request("/api/sessions/\(sSeg)/downloads", method: "POST", body: payload, timeout: 60)
+    }
+
+    func downloadLogs(session: String, batchId: String, tail: Int = 300) async throws -> DownloadLogsResponse {
+        let sSeg = Self.encodePathSegment(session)
+        let bSeg = Self.encodePathSegment(batchId)
+        return try await request("/api/sessions/\(sSeg)/downloads/\(bSeg)/logs", query: [
+            URLQueryItem(name: "tail", value: String(tail))
+        ])
+    }
+
+    func cancelDownload(session: String, batchId: String) async throws {
+        struct Resp: Codable { let cancelled: String }
+        let sSeg = Self.encodePathSegment(session)
+        let bSeg = Self.encodePathSegment(batchId)
+        let _: Resp = try await request("/api/sessions/\(sSeg)/downloads/\(bSeg)/cancel", method: "POST")
+    }
+
+    func deleteDownload(session: String, batchId: String) async throws {
+        struct Resp: Codable { let deleted: String }
+        let sSeg = Self.encodePathSegment(session)
+        let bSeg = Self.encodePathSegment(batchId)
+        let _: Resp = try await request("/api/sessions/\(sSeg)/downloads/\(bSeg)", method: "DELETE")
     }
 
     // MARK: - WebSocket Terminal URL

@@ -975,24 +975,9 @@ func cmdTaskDelete(args []string) error {
 	return nil
 }
 
-func cmdTaskLogs(args []string) error {
-	var taskID string
-	tailLines := 300
-	for i := 0; i < len(args); i++ {
-		switch args[i] {
-		case "--task-id":
-			if i+1 < len(args) {
-				taskID = args[i+1]
-				i++
-			}
-		case "--tail":
-			if i+1 < len(args) {
-				if n, err := strconv.Atoi(args[i+1]); err == nil && n > 0 {
-					tailLines = n
-				}
-				i++
-			}
-		}
+func collectTaskLogs(taskID string, tailLines int) (map[string]any, bool, string) {
+	if tailLines <= 0 {
+		tailLines = 300
 	}
 	dirName := taskID
 	logFile := "task.log"
@@ -1028,6 +1013,29 @@ func cmdTaskLogs(args []string) error {
 		"log_text":   logTxt,
 		"pane_text":  paneTxt,
 	}
+	return payload, alive, st.Stage
+}
+
+func cmdTaskLogs(args []string) error {
+	var taskID string
+	tailLines := 300
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--task-id":
+			if i+1 < len(args) {
+				taskID = args[i+1]
+				i++
+			}
+		case "--tail":
+			if i+1 < len(args) {
+				if n, err := strconv.Atoi(args[i+1]); err == nil && n > 0 {
+					tailLines = n
+				}
+				i++
+			}
+		}
+	}
+	payload, _, _ := collectTaskLogs(taskID, tailLines)
 	b, _ := json.Marshal(payload)
 	fmt.Println(logsSentinel + string(b))
 	return nil

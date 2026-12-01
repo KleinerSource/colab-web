@@ -25,6 +25,22 @@ export const STAGE_LABELS: Record<string, { label: string; cls: string }> = {
   cancelled: { label: '已取消', cls: 'bg-slate-600/25 text-slate-300 border-slate-600/40' },
 };
 
+export const COMPACT_STAGE_LABELS: Record<string, string> = {
+  waiting: '排队中',
+  queued: '启动中',
+  activating: '激活中',
+  scanning: '检测中',
+  encoding: '编码中',
+  denoising: '修复中',
+  processing: '修复中',
+  upscaling: '超分中',
+  exporting: '导出中',
+  uploading: '上传中',
+  succeeded: '已完成',
+  failed: '失败',
+  cancelled: '已取消',
+};
+
 export const ACTIVE_TASK_STAGES = new Set([
   'queued',
   'activating',
@@ -37,8 +53,17 @@ export const ACTIVE_TASK_STAGES = new Set([
   'uploading',
 ]);
 
-export function getTaskStageMeta(task: JasnaTaskStatus): { label: string; cls: string } {
+export function getTaskStageMeta(task: JasnaTaskStatus, compact = false): { label: string; cls: string } {
   const base = STAGE_LABELS[task.stage] || STAGE_LABELS.queued;
+  if (compact) {
+    if (task.stage === 'denoising' && task.mode === 'trial') {
+      return { ...base, label: '试用中' };
+    }
+    if (task.stage === 'processing' && task.mode === 'trial') {
+      return { ...base, label: '测速中' };
+    }
+    return { ...base, label: COMPACT_STAGE_LABELS[task.stage] || base.label };
+  }
   const isLTX = task.model?.toLowerCase().startsWith('ltx');
   if (task.stage === 'exporting' && !isLTX) {
     return { ...base, label: '编码导出中' };

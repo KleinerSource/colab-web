@@ -21,6 +21,26 @@ func diskFreeBytes(_ string) (uint64, error) {
 	return 0, nil
 }
 
+func diskUsageBytes(_ string) (total, used, free uint64, err error) {
+	return 0, 0, 0, nil
+}
+
+func readMemoryGB() (usedGB, totalGB float64) {
+	return 0, 0
+}
+
+func readCPUUsage() (cores int, usagePct float64) {
+	return 0, 0
+}
+
+func readProcStatSample() (cores int, total, idle uint64, ok bool) {
+	return 0, 0, 0, false
+}
+
+func fileInode(_ os.FileInfo) uint64 {
+	return 0
+}
+
 func killProcessGroup(_ int, _ syscall.Signal) error {
 	return nil
 }

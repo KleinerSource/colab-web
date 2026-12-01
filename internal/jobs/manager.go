@@ -123,6 +123,7 @@ type Manager struct {
 	retryScale    time.Duration
 	onFinish      func(Job)
 	onRetry       func(Job)
+	onListChanged func([]Job)
 	sessionExists func(string) bool
 }
 
@@ -132,6 +133,22 @@ func (m *Manager) SetHooks(onFinish, onRetry func(Job)) {
 	m.onFinish = onFinish
 	m.onRetry = onRetry
 	m.mu.Unlock()
+}
+
+// SetListChangeHook registers an optional callback invoked whenever the job list or any job status changes.
+func (m *Manager) SetListChangeHook(fn func([]Job)) {
+	m.mu.Lock()
+	m.onListChanged = fn
+	m.mu.Unlock()
+}
+
+func (m *Manager) fireListChanged() {
+	m.mu.RLock()
+	fn := m.onListChanged
+	m.mu.RUnlock()
+	if fn != nil {
+		fn(m.List())
+	}
 }
 
 // SetSessionExistsChecker registers a predicate to prevent ephemeral `colab run` from overwriting active sessions.
@@ -148,6 +165,7 @@ func (m *Manager) fireFinish(job Job) {
 	if fn != nil {
 		fn(job)
 	}
+	m.fireListChanged()
 }
 
 func (m *Manager) fireRetry(job Job) {
@@ -157,6 +175,7 @@ func (m *Manager) fireRetry(job Job) {
 	if fn != nil {
 		fn(job)
 	}
+	m.fireListChanged()
 }
 
 // NewManager initializes a Manager storing temporary job artifacts under baseDir.
@@ -746,6 +765,7 @@ func (m *Manager) launch(rec *jobRecord, opts colab.RunOptions, args []string, a
 	rec.meta.Status = StatusRunning
 	rec.meta.StartedAt = &now
 	rec.mu.Unlock()
+	m.fireListChanged()
 
 	rec.appendLine(m.maxLines, "system", "$ colab "+strings.Join(args, " "))
 
@@ -803,6 +823,7 @@ func (m *Manager) launchWithRetry(rec *jobRecord, opts colab.RunOptions, args []
 	rec.meta.StartedAt = &now
 	rec.meta.Attempt = 1
 	rec.mu.Unlock()
+	m.fireListChanged()
 
 	go func() {
 		defer cancel()

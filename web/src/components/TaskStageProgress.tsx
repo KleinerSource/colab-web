@@ -141,6 +141,85 @@ function formatPct(pct: number): string {
   return Number.isInteger(clamped) ? `${clamped}%` : `${clamped.toFixed(1)}%`;
 }
 
+export interface TaskStageStepperProps {
+  task: JasnaTaskStatus;
+  compact?: boolean;
+}
+
+function getCompactStepLabel(st: JasnaStageStep, task: JasnaTaskStatus): string {
+  switch (st.key) {
+    case 'activating':
+      return '激活';
+    case 'scanning':
+      return '检测';
+    case 'encoding':
+      return '编码';
+    case 'denoising':
+      return task.mode === 'trial' ? '试用' : '推理';
+    case 'processing':
+      return task.mode === 'trial' ? '测速' : '修复';
+    case 'upscaling':
+      return '超分';
+    case 'exporting':
+      return '导出';
+    case 'uploading':
+      return '上传';
+    default:
+      return st.label;
+  }
+}
+
+export const TaskStageStepper: React.FC<TaskStageStepperProps> = ({ task, compact = false }) => {
+  const providedStages = (task.stages || []).filter((s) => s.key !== 'downloading');
+  const stages = providedStages.length > 0 ? providedStages : buildFallbackStages(task);
+
+  return (
+    <div className="flex flex-wrap items-center gap-1">
+      {stages.map((st, idx) => {
+        const stepTheme = STAGE_THEME[st.key] || STAGE_THEME.processing;
+        let pillCls =
+          'border-slate-200 dark:border-slate-800 bg-slate-100/80 dark:bg-slate-900/80 text-slate-400';
+        if (st.status === 'done') {
+          pillCls = 'border-emerald-500/30 bg-emerald-500/10 text-emerald-500';
+        } else if (st.status === 'active') {
+          pillCls = `${stepTheme.activePill} font-semibold`;
+        } else if (st.status === 'failed') {
+          pillCls = 'border-rose-500/40 bg-rose-500/15 text-rose-400 font-semibold';
+        }
+
+        const stepDetailSource =
+          st.detail || (st.status === 'active' || st.status === 'failed' ? task.progress_text : '');
+        const stepSubRatio = st.key === 'processing' ? parseSubStage(stepDetailSource).ratio : '';
+        const labelText = compact ? getCompactStepLabel(st, task) : st.label;
+
+        return (
+          <React.Fragment key={st.key}>
+            {idx > 0 && (
+              <ChevronRight
+                className={`${compact ? 'w-3 h-3' : 'w-3.5 h-3.5'} text-slate-400 dark:text-slate-600 shrink-0`}
+              />
+            )}
+            <span
+              title={compact ? st.label : undefined}
+              className={`inline-flex items-center gap-1 whitespace-nowrap rounded-lg border ${
+                compact ? 'px-1.5 py-0.5 text-[10px]' : 'px-2 py-0.5 text-[11px]'
+              } ${pillCls}`}
+            >
+              {st.status === 'done' && <CheckCircle2 className={compact ? 'w-2.5 h-2.5' : 'w-3 h-3'} />}
+              {st.status === 'active' && (
+                <Loader2 className={`${compact ? 'w-2.5 h-2.5' : 'w-3 h-3'} animate-spin`} />
+              )}
+              {st.status === 'failed' && <XCircle className={compact ? 'w-2.5 h-2.5' : 'w-3 h-3'} />}
+              {st.status === 'pending' && <Clock className={compact ? 'w-2.5 h-2.5' : 'w-3 h-3'} />}
+              <span>{stepSubRatio ? `${labelText}(${stepSubRatio})` : labelText}</span>
+            </span>
+          </React.Fragment>
+        );
+      })}
+    </div>
+  );
+};
+
 export const TaskStageProgress: React.FC<TaskStageProgressProps> = ({
   task,
   compact = false,
@@ -195,49 +274,7 @@ export const TaskStageProgress: React.FC<TaskStageProgressProps> = ({
   return (
     <div className={compact ? 'space-y-1.5' : 'space-y-2.5'}>
       {/* Stage Stepper */}
-      {showStepper && (
-        <div className="flex flex-wrap items-center gap-1">
-          {stages.map((st, idx) => {
-            const stepTheme = STAGE_THEME[st.key] || STAGE_THEME.processing;
-            let pillCls = 'border-slate-200 dark:border-slate-800 bg-slate-100/80 dark:bg-slate-900/80 text-slate-400';
-            if (st.status === 'done') {
-              pillCls = 'border-emerald-500/30 bg-emerald-500/10 text-emerald-500';
-            } else if (st.status === 'active') {
-              pillCls = `${stepTheme.activePill} font-semibold`;
-            } else if (st.status === 'failed') {
-              pillCls = 'border-rose-500/40 bg-rose-500/15 text-rose-400 font-semibold';
-            }
-
-            const stepDetailSource =
-              st.detail || (st.status === 'active' || st.status === 'failed' ? task.progress_text : '');
-            const stepSubRatio =
-              st.key === 'processing' ? parseSubStage(stepDetailSource).ratio : '';
-
-            return (
-              <React.Fragment key={st.key}>
-                {idx > 0 && (
-                  <ChevronRight
-                    className={`${compact ? 'w-3 h-3' : 'w-3.5 h-3.5'} text-slate-400 dark:text-slate-600 shrink-0`}
-                  />
-                )}
-                <span
-                  className={`inline-flex items-center gap-1 rounded-lg border ${
-                    compact ? 'px-1.5 py-0.5 text-[10px]' : 'px-2 py-0.5 text-[11px]'
-                  } ${pillCls}`}
-                >
-                  {st.status === 'done' && <CheckCircle2 className={compact ? 'w-2.5 h-2.5' : 'w-3 h-3'} />}
-                  {st.status === 'active' && (
-                    <Loader2 className={`${compact ? 'w-2.5 h-2.5' : 'w-3 h-3'} animate-spin`} />
-                  )}
-                  {st.status === 'failed' && <XCircle className={compact ? 'w-2.5 h-2.5' : 'w-3 h-3'} />}
-                  {st.status === 'pending' && <Clock className={compact ? 'w-2.5 h-2.5' : 'w-3 h-3'} />}
-                  <span>{stepSubRatio ? `${st.label}(${stepSubRatio})` : st.label}</span>
-                </span>
-              </React.Fragment>
-            );
-          })}
-        </div>
-      )}
+      {showStepper && <TaskStageStepper task={task} compact={compact} />}
 
       {/* Progress Bar */}
       <div

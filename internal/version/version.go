@@ -1,4 +1,4 @@
 package version
 
 // Version is the semantic version of colab-web.
-var Version = "0.3.1"
+var Version = "0.4.0"

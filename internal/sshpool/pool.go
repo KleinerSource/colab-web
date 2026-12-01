@@ -651,3 +651,144 @@ func (p *Pool) OpenWriteStream(ctx context.Context, session, remotePath string, 
 		return ctx.Err()
 	}
 }
+
+// CommandStream represents a long-lived multiplexed SSH command stream with stdin EOF close notification.
+type CommandStream struct {
+	Stdout         io.ReadCloser
+	StderrSnapshot func() string
+	Wait           func() error
+	Close          func()
+}
+
+type boundedBuffer struct {
+	mu  sync.Mutex
+	max int
+	buf bytes.Buffer
+}
+
+func (b *boundedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.max <= 0 {
+		return len(p), nil
+	}
+	if b.buf.Len()+len(p) > b.max {
+		keep := b.max - len(p)
+		if keep <= 0 {
+			b.buf.Reset()
+			if len(p) > b.max {
+				b.buf.Write(p[len(p)-b.max:])
+			} else {
+				b.buf.Write(p)
+			}
+			return len(p), nil
+		}
+		cur := b.buf.Bytes()
+		b.buf.Reset()
+		b.buf.Write(cur[len(cur)-keep:])
+	}
+	return b.buf.Write(p)
+}
+
+func (b *boundedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// OpenCommandStream starts a long-lived remote command over the shared SSH tunnel.
+// Closing the returned stream closes stdin (signaling EOF to the remote process), tears down the SSH session, and releases the tunnel lease.
+func (p *Pool) OpenCommandStream(ctx context.Context, session, command string) (*CommandStream, error) {
+	lease, err := p.Acquire(ctx, session, false)
+	if err != nil {
+		return nil, err
+	}
+
+	sess, err := lease.Client().NewSession()
+	if err != nil {
+		lease.Release()
+		return nil, err
+	}
+
+	stdinPipe, err := sess.StdinPipe()
+	if err != nil {
+		_ = sess.Close()
+		lease.Release()
+		return nil, err
+	}
+	stdoutPipe, err := sess.StdoutPipe()
+	if err != nil {
+		_ = stdinPipe.Close()
+		_ = sess.Close()
+		lease.Release()
+		return nil, err
+	}
+
+	errBuf := &boundedBuffer{max: 16 * 1024}
+	sess.Stderr = errBuf
+
+	if err := sess.Start(command); err != nil {
+		_ = stdinPipe.Close()
+		_ = sess.Close()
+		lease.Release()
+		return nil, err
+	}
+
+	waitDone := make(chan error, 1)
+	go func() {
+		waitDone <- sess.Wait()
+		close(waitDone)
+	}()
+
+	var waitOnce sync.Once
+	var waitErr error
+	waitFn := func() error {
+		waitOnce.Do(func() {
+			waitErr = <-waitDone
+		})
+		return waitErr
+	}
+
+	var closeOnce sync.Once
+	closeFn := func() {
+		closeOnce.Do(func() {
+			_ = stdinPipe.Close()
+			select {
+			case <-waitDone:
+			case <-time.After(400 * time.Millisecond):
+				_ = sess.Close()
+				select {
+				case <-waitDone:
+				case <-time.After(400 * time.Millisecond):
+				}
+			}
+			_ = sess.Close()
+			lease.Release()
+		})
+	}
+
+	watchCtx, stopWatch := context.WithCancel(context.Background())
+	go func() {
+		select {
+		case <-ctx.Done():
+			closeFn()
+		case <-watchCtx.Done():
+		}
+	}()
+
+	return &CommandStream{
+		Stdout: io.NopCloser(stdoutPipe),
+		StderrSnapshot: func() string {
+			return errBuf.String()
+		},
+		Wait: func() error {
+			err := waitFn()
+			stopWatch()
+			return err
+		},
+		Close: func() {
+			stopWatch()
+			closeFn()
+		},
+	}, nil
+}

@@ -22,32 +22,38 @@ struct JasnaEnvCardView: View {
         return deploy.stage == "failed" && !overview.env.jasnaInstalled
     }
 
+    private var jasnaVersionBadgeText: String {
+        guard overview.env.jasnaInstalled else { return "Jasna 未部署" }
+        let ver = (overview.env.jasnaVersion ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if ver.isEmpty { return "Jasna 已部署" }
+        if ver.lowercased().hasPrefix("jasna") { return ver }
+        return "Jasna \(ver)"
+    }
+
+    private var diskMetrics: (usedGB: Double, totalGB: Double, freeGB: Double, progress: Double, valueText: String, isLow: Bool) {
+        let free = max(0, overview.env.diskFreeGB)
+        let total = max(0, overview.env.diskTotalGB ?? 0)
+        let used = max(0, overview.env.diskUsedGB ?? (total > 0 ? max(0, total - free) : 0))
+        let pct = total > 0 ? min(1.0, used / total) : 0
+        let isLow = free < 10 || (total > 0 && pct >= 0.85)
+        let txt: String
+        if total > 0 {
+            txt = String(format: "%.0f/%.0fG (剩%.0fG)", used, total, free)
+        } else {
+            txt = String(format: "剩 %.1fG", free)
+        }
+        return (used, total, free, pct, txt, isLow)
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 10) {
             gpuHeaderRow
 
-            if let gpu = overview.gpu {
-                HStack(spacing: 10) {
-                    telemetryTile(
-                        label: "GPU 利用率",
-                        valueText: String(format: "%.0f%%", gpu.utilPercent),
-                        progress: gpu.utilPercent / 100.0,
-                        tint: .green
-                    )
-                    telemetryTile(
-                        label: "显存",
-                        valueText: String(format: "%.1f/%.1fG", gpu.memUsedMB / 1024.0, gpu.memTotalMB / 1024.0),
-                        progress: gpu.memTotalMB > 0 ? gpu.memUsedMB / gpu.memTotalMB : 0,
-                        tint: .orange
-                    )
-                }
-            }
+            unifiedMetricsPanel
 
             FlowLayout(horizontalSpacing: 6, verticalSpacing: 6) {
                 StatusBadge(
-                    text: overview.env.jasnaInstalled
-                        ? "Jasna 已部署 \(overview.env.jasnaVersion ?? "")".trimmingCharacters(in: .whitespaces)
-                        : "Jasna 未部署",
+                    text: jasnaVersionBadgeText,
                     color: overview.env.jasnaInstalled ? .green : .orange,
                     icon: overview.env.jasnaInstalled ? "checkmark.circle.fill" : "arrow.down.circle",
                     compact: true
@@ -71,6 +77,13 @@ struct JasnaEnvCardView: View {
                     color: activeTaskCount >= maxConcurrent ? .orange : .secondary,
                     compact: true
                 )
+                if overview.env.workerUpgradePending == true {
+                    StatusBadge(text: "Worker 待升级", color: .orange, compact: true)
+                } else if overview.env.controlMode == "hybrid" {
+                    StatusBadge(text: "兼容模式", color: .orange, compact: true)
+                } else if overview.env.workerReady == true {
+                    StatusBadge(text: "Worker 直控", color: .green, compact: true)
+                }
                 if waitingTaskCount > 0 {
                     StatusBadge(
                         text: "等待 \(waitingTaskCount)",
@@ -89,7 +102,67 @@ struct JasnaEnvCardView: View {
 
             actionBar
         }
-        .appCard(padding: 14)
+        .appCard(padding: 12)
+    }
+
+    private var unifiedMetricsPanel: some View {
+        let cols = [
+            GridItem(.flexible(), spacing: 10),
+            GridItem(.flexible(), spacing: 10)
+        ]
+        let gpu = overview.gpu
+        let cpuPct = min(100.0, max(0.0, overview.env.cpuUsagePercent ?? 0))
+        let cpuCores = overview.env.cpuCores ?? 0
+        let hasCPU = cpuCores > 0 || (overview.env.cpuUsagePercent ?? 0) > 0
+        let ramUsed = max(0.0, overview.env.ramUsedGB ?? 0)
+        let ramTotal = max(0.0, overview.env.ramTotalGB ?? 0)
+        let disk = diskMetrics
+
+        return VStack(alignment: .leading, spacing: 8) {
+            LazyVGrid(columns: cols, spacing: 8) {
+                MetricProgressBar(
+                    label: "GPU",
+                    valueText: gpu != nil ? String(format: "%.0f%%", gpu?.utilPercent ?? 0) : "--",
+                    progress: gpu != nil ? min(1.0, max(0.0, (gpu?.utilPercent ?? 0) / 100.0)) : 0,
+                    tint: .green
+                )
+                MetricProgressBar(
+                    label: "显存",
+                    valueText: gpu != nil
+                        ? String(format: "%.1f/%.0fG", (gpu?.memUsedMB ?? 0) / 1024.0, (gpu?.memTotalMB ?? 0) / 1024.0)
+                        : "--",
+                    progress: (gpu?.memTotalMB ?? 0) > 0 ? min(1.0, (gpu?.memUsedMB ?? 0) / (gpu?.memTotalMB ?? 1)) : 0,
+                    tint: .indigo
+                )
+                MetricProgressBar(
+                    label: cpuCores > 0 ? "CPU (\(cpuCores)C)" : "CPU",
+                    valueText: hasCPU ? String(format: "%.0f%%", cpuPct) : "--",
+                    progress: hasCPU ? cpuPct / 100.0 : 0,
+                    tint: .blue
+                )
+                MetricProgressBar(
+                    label: "内存",
+                    valueText: ramTotal > 0 ? String(format: "%.1f/%.0fG", ramUsed, ramTotal) : "--",
+                    progress: ramTotal > 0 ? min(1.0, ramUsed / ramTotal) : 0,
+                    tint: .purple
+                )
+            }
+
+            MetricProgressBar(
+                label: "硬盘",
+                valueText: disk.valueText,
+                progress: disk.progress,
+                tint: disk.isLow ? .orange : .cyan
+            )
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(AppTheme.insetBackground)
+        .clipShape(RoundedRectangle(cornerRadius: AppTheme.innerRadius, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: AppTheme.innerRadius, style: .continuous)
+                .strokeBorder(AppTheme.hairlineBorder(for: colorScheme), lineWidth: 0.5)
+        )
     }
 
     private var gpuHeaderRow: some View {
@@ -140,28 +213,6 @@ struct JasnaEnvCardView: View {
                     .fixedSize(horizontal: true, vertical: false)
             }
         }
-    }
-
-    private func telemetryTile(
-        label: String,
-        valueText: String,
-        progress: Double,
-        tint: Color
-    ) -> some View {
-        MetricProgressBar(
-            label: label,
-            valueText: valueText,
-            progress: progress,
-            tint: tint
-        )
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(AppTheme.insetBackground)
-        .clipShape(RoundedRectangle(cornerRadius: AppTheme.innerRadius, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: AppTheme.innerRadius, style: .continuous)
-                .strokeBorder(AppTheme.hairlineBorder(for: colorScheme), lineWidth: 0.5)
-        )
     }
 
     private func deployBanner(_ deploy: JasnaDeployStatus) -> some View {
@@ -264,7 +315,7 @@ struct JasnaEnvCardView: View {
                 .disabled(deploying)
             } else {
                 ActionPillButton(
-                    title: "更新脚本/版本",
+                    title: "更新 Jasna 版本",
                     icon: "arrow.triangle.2.circlepath",
                     tint: .accentColor,
                     variant: .neutral,

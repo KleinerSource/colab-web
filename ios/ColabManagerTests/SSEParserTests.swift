@@ -30,4 +30,30 @@ final class SSEParserTests: XCTestCase {
         XCTAssertEqual(evt?.event, "done")
         XCTAssertTrue(evt?.data.contains("succeeded") == true)
     }
+
+    func testDecodeJasnaStreamModeAndDownloadsEvents() {
+        var parser = SSEParser()
+        _ = parser.feedLine("event: mode")
+        _ = parser.feedLine("data: {\"transport\":\"ssh-stream\",\"interval_ms\":1000}")
+        let modeEvt = parser.feedLine("")
+        XCTAssertNotNil(modeEvt)
+        if let modeEvt = modeEvt, case .mode(let mode)? = SSEClient.decodeJasnaEvent(modeEvt) {
+            XCTAssertEqual(mode.transport, "ssh-stream")
+            XCTAssertEqual(mode.intervalMs, 1000)
+        } else {
+            XCTFail("Expected .mode JasnaStreamEvent")
+        }
+
+        _ = parser.feedLine("event: downloads")
+        _ = parser.feedLine("data: {\"downloads\":[{\"id\":\"dl_1111aaaa\",\"stage\":\"downloading\",\"total\":2,\"completed\":1,\"progress\":50.0}]}")
+        let dlEvt = parser.feedLine("")
+        XCTAssertNotNil(dlEvt)
+        if let dlEvt = dlEvt, case .downloads(let list)? = SSEClient.decodeJasnaEvent(dlEvt) {
+            XCTAssertEqual(list.count, 1)
+            XCTAssertEqual(list[0].id, "dl_1111aaaa")
+            XCTAssertEqual(list[0].stage, "downloading")
+        } else {
+            XCTFail("Expected .downloads JasnaStreamEvent")
+        }
+    }
 }

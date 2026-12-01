@@ -16,7 +16,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { api } from '../api/client';
+import { api, subscribeJasnaLogsStream, subscribeJasnaStream } from '../api/client';
 import type { DownloadBatchStatus, DownloadLogsResponse } from '../types';
 import { useToast } from './Toast';
 
@@ -26,8 +26,10 @@ interface VideoDownloadPanelProps {
   visible?: boolean;
   showList?: boolean;
   frameless?: boolean;
+  externalBatches?: DownloadBatchStatus[];
   defaultDir?: string;
   defaultConcurrency?: number;
+  activeBatchId?: string;
   onOpenTerminal?: (session: string, tabId: string, title: string) => void;
   onActiveCountChange?: (count: number) => void;
   onSubmitted?: (batch: DownloadBatchStatus) => void;
@@ -85,8 +87,10 @@ export const VideoDownloadPanel: React.FC<VideoDownloadPanelProps> = ({
   visible = true,
   showList = true,
   frameless = false,
+  externalBatches,
   defaultDir,
   defaultConcurrency,
+  activeBatchId,
   onOpenTerminal,
   onActiveCountChange,
   onSubmitted,
@@ -143,6 +147,11 @@ export const VideoDownloadPanel: React.FC<VideoDownloadPanelProps> = ({
     [batches]
   );
 
+  const effectiveActiveBatchId = useMemo(
+    () => activeBatchId || batches.find((b) => b.stage === 'queued' || b.stage === 'downloading')?.id || '',
+    [activeBatchId, batches]
+  );
+
   useEffect(() => {
     if (showList) {
       onActiveCountChange?.(activeBatchCount);
@@ -175,19 +184,23 @@ export const VideoDownloadPanel: React.FC<VideoDownloadPanelProps> = ({
   );
 
   useEffect(() => {
-    if (showList && visible && session && sessionExists) {
-      void fetchBatches(false);
+    if (externalBatches) {
+      setBatches(externalBatches);
     }
-  }, [showList, visible, session, sessionExists, fetchBatches]);
+  }, [externalBatches]);
 
   useEffect(() => {
-    if (!showList || !visible || !session || !sessionExists) return;
-    const intervalMs = activeBatchCount > 0 ? 2500 : 10000;
-    const timer = window.setInterval(() => {
-      void fetchBatches(true);
-    }, intervalMs);
-    return () => window.clearInterval(timer);
-  }, [showList, visible, session, sessionExists, activeBatchCount, fetchBatches]);
+    if (!showList || !visible || !session || !sessionExists || externalBatches) return;
+    void fetchBatches(false);
+    const unsub = subscribeJasnaStream(session, {
+      onOverview: () => {},
+      onDownloads: (list) => {
+        setBatches(list);
+        setLoading(false);
+      },
+    });
+    return unsub;
+  }, [showList, visible, session, sessionExists, externalBatches, fetchBatches]);
 
   const fetchLogs = useCallback(
     async (batchId: string, silent = false) => {
@@ -213,12 +226,21 @@ export const VideoDownloadPanel: React.FC<VideoDownloadPanelProps> = ({
 
   useEffect(() => {
     if (!showList || !visible || !logsOpen || !logsBatchId || !session || !sessionExists) return;
-    void fetchLogs(logsBatchId, false);
-    const timer = window.setInterval(() => {
-      void fetchLogs(logsBatchId, true);
-    }, 3000);
-    return () => window.clearInterval(timer);
-  }, [showList, visible, logsOpen, logsBatchId, session, sessionExists, fetchLogs]);
+    setLoadingLogs(true);
+    const unsub = subscribeJasnaLogsStream(session, logsBatchId, 'download', 300, {
+      onDownloadLogs: (res) => {
+        setLogsData(res);
+        setLoadingLogs(false);
+      },
+      onDone: () => {
+        setLoadingLogs(false);
+      },
+      onError: () => {
+        setLoadingLogs(false);
+      },
+    });
+    return unsub;
+  }, [showList, visible, logsOpen, logsBatchId, session, sessionExists]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -256,11 +278,32 @@ export const VideoDownloadPanel: React.FC<VideoDownloadPanelProps> = ({
       });
       setRawURLs('');
       setExpandedMap((prev) => ({ ...prev, [res.batch.id]: true }));
-      pushToast({
-        type: 'success',
-        title: `已启动批量下载 (${res.batch.total} 个文件)`,
-        detail: `目标目录: ${res.batch.target_dir} | 会话 ${res.batch.tmux_session}`,
-      });
+      if (res.merged) {
+        const added = res.added_count ?? parsedLines.valid.length;
+        const skipped = res.skipped_duplicates ?? 0;
+        if (added === 0) {
+          pushToast({
+            type: 'info',
+            title: `链接已在当前下载队列 ${res.batch.id} 中`,
+            detail: `已跳过 ${skipped || parsedLines.valid.length} 条重复链接`,
+          });
+        } else {
+          pushToast({
+            type: 'success',
+            title: `已并入当前下载队列 ${res.batch.id}（新增 ${added} 项，队列共 ${res.batch.total} 项）`,
+            detail:
+              skipped > 0
+                ? `已去重 ${skipped} 项 | 当前严格并发 ${res.batch.concurrency} 线程`
+                : `当前严格并发 ${res.batch.concurrency} 线程 | 会话 ${res.batch.tmux_session}`,
+          });
+        }
+      } else {
+        pushToast({
+          type: 'success',
+          title: `已启动批量下载 (${res.batch.total} 个文件)`,
+          detail: `目标目录: ${res.batch.target_dir} | 会话 ${res.batch.tmux_session}`,
+        });
+      }
       onSubmitted?.(res.batch);
       if (showList) {
         await fetchBatches(true);
@@ -288,9 +331,12 @@ export const VideoDownloadPanel: React.FC<VideoDownloadPanelProps> = ({
         skip_probe: batch.skip_probe,
       });
       setExpandedMap((prev) => ({ ...prev, [res.batch.id]: true }));
+      const added = res.added_count ?? failedItems.length;
       pushToast({
         type: 'success',
-        title: `已重新发起失败项下载 (${res.batch.total} 项)`,
+        title: res.merged
+          ? `已将失败项并入当前队列 ${res.batch.id}（新增 ${added} 项）`
+          : `已重新发起失败项下载 (${res.batch.total} 项)`,
         detail: `支持 .part 断点续传 -> ${res.batch.target_dir}`,
       });
       await fetchBatches(true);
@@ -390,6 +436,11 @@ export const VideoDownloadPanel: React.FC<VideoDownloadPanelProps> = ({
         )}
 
         <div className="space-y-1.5">
+          {effectiveActiveBatchId && (
+            <div className="rounded-xl border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-[11px] text-sky-300">
+              当前已有运行中的下载队列 <span className="font-mono font-semibold">{effectiveActiveBatchId}</span>，本次提交的新链接将自动融合进同一队列并严格遵守并发上限。
+            </div>
+          )}
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <label className="font-medium text-slate-500">
               视频下载链接（每行一条，支持 <code className="font-mono text-sky-400">URL | 自定义文件名.mp4</code>）
@@ -656,14 +707,28 @@ export const VideoDownloadPanel: React.FC<VideoDownloadPanelProps> = ({
                                 </div>
                               </div>
 
-                              {it.stage === 'downloading' && (
-                                <div className="h-1 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
-                                  <div
-                                    className="h-full rounded-full bg-sky-500 transition-all duration-300"
-                                    style={{ width: `${Math.max(2, Math.min(100, it.progress))}%` }}
-                                  />
-                                </div>
-                              )}
+                              <div className="h-1 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                                <div
+                                  className={`h-full rounded-full transition-all duration-300 ${
+                                    it.stage === 'succeeded'
+                                      ? 'bg-emerald-500'
+                                      : it.stage === 'failed'
+                                      ? 'bg-rose-500'
+                                      : it.stage === 'cancelled'
+                                      ? 'bg-slate-500'
+                                      : 'bg-sky-500'
+                                  }`}
+                                  style={{
+                                    width: `${
+                                      it.stage === 'succeeded'
+                                        ? 100
+                                        : it.stage === 'downloading'
+                                        ? Math.max(2, Math.min(100, it.progress))
+                                        : Math.max(0, Math.min(100, it.progress))
+                                    }%`,
+                                  }}
+                                />
+                              </div>
 
                               <div className="text-[11px] font-mono text-slate-500 break-all">
                                 {it.output_path}

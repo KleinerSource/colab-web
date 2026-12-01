@@ -12,7 +12,7 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
-import { api } from '../api/client';
+import { api, subscribeJasnaStream } from '../api/client';
 import type { JasnaOverview, SessionInfo, SSHTunnelStatus } from '../types';
 import { FileManagerPanel } from '../components/FileManagerPanel';
 import { SSHConfigModal } from '../components/SSHConfigModal';
@@ -306,9 +306,19 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
 
   useEffect(() => {
     if (!visible || !showMonitorBar || !session || !sessionExists) return;
-    refreshMonitor(false);
-    const timer = window.setInterval(() => refreshMonitor(true), 6000);
-    return () => window.clearInterval(timer);
+    void refreshMonitor(false);
+    const unsub = subscribeJasnaStream(session, {
+      onOverview: (ov) => {
+        setMonitorOverview(ov);
+        setLoadingMonitor(false);
+        setPoolStatus((prev) =>
+          prev
+            ? { ...prev, active: ov.ssh_tunnel_active, active_channels: ov.ssh_channels }
+            : { session, active: ov.ssh_tunnel_active, active_channels: ov.ssh_channels, idle_timeout_sec: 90 }
+        );
+      },
+    });
+    return unsub;
   }, [visible, showMonitorBar, session, sessionExists, refreshMonitor]);
 
   const handleReleaseSharedSSH = async () => {

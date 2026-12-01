@@ -81,7 +81,12 @@ struct JasnaConfigSheet: View {
         saving = true
         defer { saving = false }
         do {
-            let res = try await store.api.updateJasnaConfig(draft, clearLicenseCode: true, clearRcloneConfig: clearRclone)
+            var payload = draft
+            payload.licenseCode = ""
+            if let existingPresets = cfgMeta?.config.taskPresets {
+                payload.taskPresets = existingPresets
+            }
+            let res = try await store.api.updateJasnaConfig(payload, clearLicenseCode: false, clearRcloneConfig: clearRclone)
             cfgMeta = res
             store.showToast(.success, title: "Jasna 配置已保存")
             dismiss()

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Lock } from 'lucide-react';
-import { api, saveToken } from './api/client';
+import { api, saveToken, subscribeGlobalEvents } from './api/client';
 import { CreateDeviceModal } from './components/CreateDeviceModal';
 import { Layout, type NavTab } from './components/Layout';
 import { ToastProvider, useToast } from './components/Toast';
@@ -36,6 +36,7 @@ const AppInner: React.FC = () => {
   const [refreshing, setRefreshing] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [autoRefreshSec, setAutoRefreshSec] = useState(30);
+  const [globalStreamConnected, setGlobalStreamConnected] = useState(false);
   const [terminalMounted, setTerminalMounted] = useState(() => initialRoute.tab === 'terminal');
   const [filesMounted, setFilesMounted] = useState(() => initialRoute.tab === 'files');
   const [terminalConnected, setTerminalConnected] = useState(false);
@@ -160,24 +161,47 @@ const AppInner: React.FC = () => {
   }, [refreshAll]);
 
   useEffect(() => {
-    if (!authenticated || autoRefreshSec <= 0) return;
+    if (!authenticated) {
+      setGlobalStreamConnected(false);
+      return;
+    }
+    const unsub = subscribeGlobalEvents({
+      onSessions: (nextSessions) => {
+        setSessions(nextSessions);
+      },
+      onJobs: (nextJobs) => {
+        syncJobsWithNotify(nextJobs, refreshSessionsOnly);
+      },
+      onUsage: (nextUsage) => {
+        setUsage(nextUsage);
+        setUsageError('');
+      },
+      onStateChange: (connected) => {
+        setGlobalStreamConnected(connected);
+      },
+    });
+    return unsub;
+  }, [authenticated, syncJobsWithNotify, refreshSessionsOnly]);
+
+  useEffect(() => {
+    if (!authenticated || autoRefreshSec <= 0 || globalStreamConnected) return;
     const timer = setInterval(() => {
       refreshAll();
     }, autoRefreshSec * 1000);
     return () => clearInterval(timer);
-  }, [authenticated, autoRefreshSec, refreshAll]);
+  }, [authenticated, autoRefreshSec, globalStreamConnected, refreshAll]);
 
   const hasActiveJobs = jobs.some(
     (j) => j.status === 'pending' || j.status === 'running' || j.status === 'retrying'
   );
 
   useEffect(() => {
-    if (!authenticated || !hasActiveJobs) return;
+    if (!authenticated || !hasActiveJobs || globalStreamConnected) return;
     const fastTimer = setInterval(() => {
       refreshJobsOnly();
     }, 3000);
     return () => clearInterval(fastTimer);
-  }, [authenticated, hasActiveJobs, refreshJobsOnly]);
+  }, [authenticated, hasActiveJobs, globalStreamConnected, refreshJobsOnly]);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();

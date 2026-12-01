@@ -1,9 +1,11 @@
 package server
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"colab-web/internal/colab"
 	"colab-web/internal/jobs"
@@ -64,6 +66,11 @@ func (s *Server) handleStopSession(w http.ResponseWriter, r *http.Request) {
 	if s.notifier != nil {
 		s.notifier.NotifyDeviceStopped([]string{name}, false)
 	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		_, _ = s.colabSvc.ListSessionsWithOptions(ctx, true)
+	}()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"stopped": name,
 		"message": msg,
@@ -87,6 +94,11 @@ func (s *Server) handleStopIdleSessions(w http.ResponseWriter, r *http.Request) 
 	if s.notifier != nil && len(stopped) > 0 {
 		s.notifier.NotifyDeviceStopped(stopped, true)
 	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		_, _ = s.colabSvc.ListSessionsWithOptions(ctx, true)
+	}()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"stopped": stopped,
 		"errors":  errs,

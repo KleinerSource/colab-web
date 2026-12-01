@@ -7,7 +7,14 @@ struct JasnaCreateTaskSheet: View {
     let session: String
     @Binding var cfgMeta: JasnaConfigResponse?
     let envActivated: Bool
+    var initialPresetId: String? = nil
     var onSubmitted: ((JasnaTaskStatus) -> Void)?
+
+    @State private var selectedPresetId = ""
+    @State private var presetNameInput = ""
+    @State private var savingPreset = false
+    @State private var confirmDeletePreset = false
+    @State private var applyingPreset = false
 
     @State private var mode = "run"
     @State private var inputSource = "remote"
@@ -46,6 +53,10 @@ struct JasnaCreateTaskSheet: View {
     @State private var showInputDirPicker = false
     @State private var showOutputDirPicker = false
 
+    private var presets: [JasnaTaskPreset] {
+        cfgMeta?.config.taskPresets ?? []
+    }
+
     private var defaultOutputPreview: String {
         if inputSource == "dir" {
             let trimmedIn = inputDir.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -70,6 +81,87 @@ struct JasnaCreateTaskSheet: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    if !presets.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(presets) { preset in
+                                    let isSelected = selectedPresetId == preset.id
+                                    ActionPillButton(
+                                        title: "\(preset.name) · \(preset.model)",
+                                        icon: isSelected ? "checkmark.circle.fill" : "bookmark",
+                                        tint: .orange,
+                                        variant: isSelected ? .primary : .neutral,
+                                        size: .compact
+                                    ) {
+                                        applyPreset(preset)
+                                    }
+                                }
+                            }
+                            .padding(.vertical, 2)
+                        }
+                    }
+
+                    TextField("输入预设名称（如：G4 高画质 + .bin）", text: $presetNameInput)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ActionPillButton(
+                                title: savingPreset ? "保存中..." : "保存为新预设",
+                                icon: "plus",
+                                tint: .orange,
+                                variant: .tinted,
+                                size: .compact,
+                                isLoading: savingPreset
+                            ) {
+                                Task { await saveNewPreset() }
+                            }
+                            .disabled(savingPreset)
+
+                            if !selectedPresetId.isEmpty {
+                                ActionPillButton(
+                                    title: "更新此预设",
+                                    icon: "checkmark.circle",
+                                    tint: .blue,
+                                    variant: .tinted,
+                                    size: .compact,
+                                    isLoading: savingPreset
+                                ) {
+                                    Task { await updateSelectedPreset() }
+                                }
+                                .disabled(savingPreset)
+
+                                ActionPillButton(
+                                    title: "删除",
+                                    icon: "trash",
+                                    variant: .destructive,
+                                    size: .compact,
+                                    isLoading: savingPreset
+                                ) {
+                                    confirmDeletePreset = true
+                                }
+                                .disabled(savingPreset)
+
+                                ActionPillButton(
+                                    title: "恢复默认",
+                                    icon: "arrow.uturn.backward",
+                                    variant: .neutral,
+                                    size: .compact
+                                ) {
+                                    resetToDefaults()
+                                }
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                } header: {
+                    Text("任务预设")
+                } footer: {
+                    Text("仅保存模型、编码与 Google Drive 上传参数，不含单次 VM 视频路径。")
+                }
+
                 Section("运行模式与输入源") {
                     Picker("运行模式", selection: $mode) {
                         Text("正式修复 (run)").tag("run")
@@ -389,6 +481,16 @@ struct JasnaCreateTaskSheet: View {
                 }
                 .environmentObject(store)
             }
+            .confirmationDialog(
+                "确认删除选中的任务预设？",
+                isPresented: $confirmDeletePreset,
+                titleVisibility: .visible
+            ) {
+                Button("确认删除预设", role: .destructive) {
+                    Task { await deleteSelectedPreset() }
+                }
+                Button("取消", role: .cancel) {}
+            }
         }
     }
 
@@ -411,6 +513,19 @@ struct JasnaCreateTaskSheet: View {
             hydrated = true
             return
         }
+        if let presetId = initialPresetId, !presetId.isEmpty,
+           let target = cfg.taskPresets.first(where: { $0.id == presetId }) {
+            applyPreset(target)
+            hydrated = true
+            return
+        }
+        applyConfigDefaults(cfg)
+        hydrated = true
+    }
+
+    private func applyConfigDefaults(_ cfg: JasnaConfig) {
+        applyingPreset = true
+        defer { applyingPreset = false }
         mode = cfg.defaultMode ?? "run"
         if let src = cfg.inputSource, ["remote", "batch", "dir"].contains(src) {
             inputSource = src
@@ -432,12 +547,121 @@ struct JasnaCreateTaskSheet: View {
         autoUpload = cfg.autoUpload
         uploadMode = cfg.uploadMode == "drive_mount" ? "drive_mount" : "rclone"
         uploadSuffix = cfg.uploadSuffix
-        driveDest = cfg.driveDest
-        hydrated = true
+        driveDest = uploadMode == "drive_mount" ? cfg.driveMountDir : cfg.driveDest
+        selectedPresetId = ""
+        presetNameInput = ""
+    }
+
+    private func applyPreset(_ preset: JasnaTaskPreset) {
+        applyingPreset = true
+        defer { applyingPreset = false }
+        mode = preset.mode == "trial" ? "trial" : "run"
+        inputSource = ["remote", "batch", "dir"].contains(preset.inputSource) ? preset.inputSource : "remote"
+        model = preset.model.isEmpty ? "ltx-undistilled" : preset.model
+        outputFormat = preset.outputFormat == "mkv" ? "mkv" : "mp4"
+        codec = preset.codec.isEmpty ? "hevc" : preset.codec
+        cq = preset.cq > 0 ? preset.cq : 20
+        ltxFast = preset.ltxFast
+        ltxLargeCanvas = preset.ltxLargeCanvas
+        ltxOverlap = [17, 25, 33, 41, 49].contains(preset.ltxOverlap) ? preset.ltxOverlap : 17
+        vaeEncoder = ["auto", "full", "half", "max"].contains(preset.ltxVaeEncoder) ? preset.ltxVaeEncoder : "auto"
+        vaeDecoder = ["auto", "full", "half", "max"].contains(preset.ltxVaeDecoder) ? preset.ltxVaeDecoder : "auto"
+        upscale = ["none", "span", "realplksr", "rtx-super-res"].contains(preset.upscale) ? preset.upscale : "none"
+        upscaleHeight = [1080, 1440, 2160].contains(preset.upscaleHeight) ? preset.upscaleHeight : 1080
+        encoderSettings = preset.encoderSettings
+        autoUpload = preset.autoUpload
+        uploadMode = preset.uploadMode == "drive_mount" ? "drive_mount" : "rclone"
+        uploadSuffix = preset.uploadSuffix
+        if !preset.driveDest.isEmpty {
+            driveDest = preset.driveDest
+        } else if let cfg = cfgMeta?.config {
+            driveDest = uploadMode == "drive_mount" ? cfg.driveMountDir : cfg.driveDest
+        }
+        selectedPresetId = preset.id
+        presetNameInput = preset.name
+    }
+
+    private func resetToDefaults() {
+        guard let cfg = cfgMeta?.config else { return }
+        applyConfigDefaults(cfg)
+        store.showToast(.info, title: "已恢复默认任务参数")
+    }
+
+    private func buildPresetFromForm(id: String, name: String) -> JasnaTaskPreset {
+        let safeSource = ["remote", "batch", "dir"].contains(inputSource) ? inputSource : "remote"
+        return JasnaTaskPreset(
+            id: id,
+            name: name.trimmingCharacters(in: .whitespacesAndNewlines),
+            mode: mode == "trial" ? "trial" : "run",
+            inputSource: safeSource,
+            model: model,
+            outputFormat: outputFormat == "mkv" ? "mkv" : "mp4",
+            codec: codec,
+            cq: cq,
+            ltxFast: ltxFast,
+            ltxLargeCanvas: ltxLargeCanvas,
+            ltxOverlap: ltxOverlap,
+            ltxVaeEncoder: vaeEncoder,
+            ltxVaeDecoder: vaeDecoder,
+            upscale: upscale,
+            upscaleHeight: upscaleHeight,
+            encoderSettings: encoderSettings.trimmingCharacters(in: .whitespacesAndNewlines),
+            autoUpload: autoUpload,
+            uploadMode: uploadMode == "drive_mount" ? "drive_mount" : "rclone",
+            uploadSuffix: uploadSuffix.trimmingCharacters(in: .whitespacesAndNewlines),
+            driveDest: driveDest.trimmingCharacters(in: .whitespacesAndNewlines)
+        )
+    }
+
+    private func persistPresetsList(_ nextPresets: [JasnaTaskPreset], nextSelectedId: String, toastTitle: String) async {
+        autoSaveTask?.cancel()
+        savingPreset = true
+        defer { savingPreset = false }
+        var next = cfgMeta?.config ?? JasnaConfig()
+        next.licenseCode = ""
+        next.rcloneConfig = ""
+        next.taskPresets = nextPresets
+        do {
+            let updated = try await store.api.updateJasnaConfig(next, clearLicenseCode: false, clearRcloneConfig: false)
+            cfgMeta = updated
+            selectedPresetId = nextSelectedId
+            store.showToast(.success, title: toastTitle)
+        } catch {
+            store.showToast(.error, title: "保存预设失败", detail: error.localizedDescription)
+        }
+    }
+
+    private func saveNewPreset() async {
+        let trimmed = presetNameInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = trimmed.isEmpty ? "\(model) (\(outputFormat))" : trimmed
+        let id = "p_\(Int(Date().timeIntervalSince1970))"
+        let nextPresets = presets + [buildPresetFromForm(id: id, name: name)]
+        presetNameInput = name
+        await persistPresetsList(nextPresets, nextSelectedId: id, toastTitle: "已保存新预设「\(name)」")
+    }
+
+    private func updateSelectedPreset() async {
+        guard !selectedPresetId.isEmpty else { return }
+        let existing = presets.first(where: { $0.id == selectedPresetId })
+        let trimmed = presetNameInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = trimmed.isEmpty ? (existing?.name ?? "\(model) (\(outputFormat))") : trimmed
+        let nextPresets = presets.map { item in
+            item.id == selectedPresetId ? buildPresetFromForm(id: selectedPresetId, name: name) : item
+        }
+        presetNameInput = name
+        await persistPresetsList(nextPresets, nextSelectedId: selectedPresetId, toastTitle: "已更新预设「\(name)」")
+    }
+
+    private func deleteSelectedPreset() async {
+        guard !selectedPresetId.isEmpty else { return }
+        let target = presets.first(where: { $0.id == selectedPresetId })
+        let nextPresets = presets.filter { $0.id != selectedPresetId }
+        presetNameInput = ""
+        await persistPresetsList(nextPresets, nextSelectedId: "", toastTitle: "已删除预设「\(target?.name ?? selectedPresetId)」")
     }
 
     private func scheduleAutoSave() {
-        guard hydrated else { return }
+        guard hydrated, !applyingPreset else { return }
         autoSaveTask?.cancel()
         autoSaveTask = Task {
             try? await Task.sleep(nanoseconds: 600_000_000)
@@ -448,6 +672,8 @@ struct JasnaCreateTaskSheet: View {
 
     private func saveReusableConfig() async {
         var next = cfgMeta?.config ?? JasnaConfig()
+        next.licenseCode = ""
+        next.rcloneConfig = ""
         next.defaultMode = mode
         next.inputSource = inputSource
         next.defaultModel = model
@@ -466,7 +692,7 @@ struct JasnaCreateTaskSheet: View {
         next.uploadMode = uploadMode
         next.uploadSuffix = uploadSuffix.trimmingCharacters(in: .whitespacesAndNewlines)
         next.driveDest = driveDest
-        if let updated = try? await store.api.updateJasnaConfig(next) {
+        if let updated = try? await store.api.updateJasnaConfig(next, clearLicenseCode: false, clearRcloneConfig: false) {
             cfgMeta = updated
         }
     }

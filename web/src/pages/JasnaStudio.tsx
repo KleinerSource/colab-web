@@ -4,7 +4,6 @@ import {
   AlertTriangle,
   ArrowDown,
   ArrowUp,
-  Bookmark,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -29,21 +28,24 @@ import {
   Unplug,
   X,
 } from 'lucide-react';
-import { api } from '../api/client';
+import { api, subscribeJasnaLogsStream, subscribeJasnaStream } from '../api/client';
 import type {
   DownloadBatchStatus,
   JasnaConfig,
   JasnaConfigResponse,
   JasnaOverview,
+  JasnaStreamMode,
   JasnaTaskLogs,
   JasnaTaskStatus,
   SessionInfo,
+  StreamConnectionState,
 } from '../types';
 import { pushRoute } from '../utils/router';
 import { useToast } from '../components/Toast';
 import { VideoDownloadPanel } from '../components/VideoDownloadPanel';
 import { JasnaTaskDetailModal } from '../components/JasnaTaskDetailModal';
 import { JasnaCreateTaskModal } from '../components/JasnaCreateTaskModal';
+import { TaskStageStepper } from '../components/TaskStageProgress';
 import {
   ACTIVE_TASK_STAGES,
   formatBytes,
@@ -131,6 +133,8 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   const [cfgMeta, setCfgMeta] = useState<JasnaConfigResponse | null>(null);
   const [loadingOverview, setLoadingOverview] = useState(false);
   const [autoPoll, setAutoPoll] = useState(true);
+  const [streamMode, setStreamMode] = useState<JasnaStreamMode | null>(null);
+  const [streamState, setStreamState] = useState<StreamConnectionState>('connecting');
 
   const [downloadBatches, setDownloadBatches] = useState<DownloadBatchStatus[]>([]);
   const [expandedDownloads, setExpandedDownloads] = useState<Record<string, boolean>>({});
@@ -164,8 +168,35 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   // Waiting queue drag-and-drop state (ONLY waiting tasks are draggable/reorderable)
   const [optimisticQueueOrder, setOptimisticQueueOrder] = useState<string[] | null>(null);
   const [dragTaskId, setDragTaskId] = useState<string | null>(null);
-  const [dragOverTaskId, setDragOverTaskId] = useState<string | null>(null);
+  const [dragDraftOrder, setDragDraftOrder] = useState<string[] | null>(null);
+  const [dragPointerPos, setDragPointerPos] = useState<{ x: number; y: number } | null>(null);
+  const [dragBoxSize, setDragBoxSize] = useState<{
+    width: number;
+    height: number;
+    offsetX: number;
+    offsetY: number;
+  } | null>(null);
   const [reorderingQueue, setReorderingQueue] = useState(false);
+  const dragTaskIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    dragTaskIdRef.current = dragTaskId;
+  }, [dragTaskId]);
+  const waitingCardRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const dragSessionRef = useRef<{
+    taskId: string;
+    initialOrder: string[];
+    draftOrder: string[];
+    startX: number;
+    startY: number;
+    offsetX: number;
+    offsetY: number;
+    width: number;
+    height: number;
+    active: boolean;
+    startedFromHandle: boolean;
+  } | null>(null);
+  const suppressCardClickRef = useRef(false);
+  const cleanupDragListenersRef = useRef<(() => void) | null>(null);
 
   // Logs modal state
   const [logsTargetId, setLogsTargetId] = useState<string>('');
@@ -179,9 +210,24 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
     setConfirmDeleteRecord(null);
     setExpandedDownloads({});
     setOptimisticQueueOrder(null);
+    cleanupDragListenersRef.current?.();
+    cleanupDragListenersRef.current = null;
+    dragSessionRef.current = null;
+    suppressCardClickRef.current = false;
     setDragTaskId(null);
-    setDragOverTaskId(null);
+    setDragDraftOrder(null);
+    setDragPointerPos(null);
+    setDragBoxSize(null);
+    document.body.style.userSelect = '';
   }, [session]);
+
+  useEffect(() => {
+    return () => {
+      cleanupDragListenersRef.current?.();
+      cleanupDragListenersRef.current = null;
+      document.body.style.userSelect = '';
+    };
+  }, []);
 
   useEffect(() => {
     if (!session) return;
@@ -278,32 +324,42 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   }, [visible, session, sessionExists, fetchOverview, fetchDownloads]);
 
   useEffect(() => {
-    if (!visible || !autoPoll || !session || !sessionExists) return;
-    const hasActive = Boolean(
-      overview?.active_task ||
-        (overview?.waiting_task_count || 0) > 0 ||
-        overview?.deploy?.stage === 'deploying' ||
-        activeDownloadCount > 0
-    );
-    const intervalMs = hasActive ? (overview?.ssh_tunnel_active ? 2500 : 3500) : 8000;
+    if (!visible || !autoPoll || !session || !sessionExists) {
+      setStreamMode(null);
+      return;
+    }
+    const unsub = subscribeJasnaStream(session, {
+      onOverview: (ov) => {
+        if (!dragTaskIdRef.current) {
+          setOverview(ov);
+        }
+        setLoadingOverview(false);
+      },
+      onDownloads: (batches) => {
+        setDownloadBatches(batches);
+      },
+      onMode: (mode) => {
+        setStreamMode(mode);
+      },
+      onStateChange: (st) => {
+        setStreamState(st);
+      },
+    });
+    return unsub;
+  }, [visible, autoPoll, session, sessionExists]);
+
+  useEffect(() => {
+    if (!visible || !autoPoll || !session || !sessionExists || streamState !== 'fallback' || streamMode?.transport === 'poll-fallback') {
+      return;
+    }
     const timer = window.setInterval(() => {
-      void fetchOverview(true);
+      if (!dragTaskIdRef.current) {
+        void fetchOverview(true);
+      }
       void fetchDownloads(true);
-    }, intervalMs);
+    }, 5000);
     return () => window.clearInterval(timer);
-  }, [
-    visible,
-    autoPoll,
-    session,
-    sessionExists,
-    overview?.active_task,
-    overview?.waiting_task_count,
-    overview?.deploy?.stage,
-    overview?.ssh_tunnel_active,
-    activeDownloadCount,
-    fetchOverview,
-    fetchDownloads,
-  ]);
+  }, [visible, autoPoll, session, sessionExists, streamState, streamMode?.transport, fetchOverview, fetchDownloads]);
 
   const fetchLogs = useCallback(
     async (targetId: string, kind: 'task' | 'download' = 'task', silent = false) => {
@@ -341,12 +397,32 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
 
   useEffect(() => {
     if (!visible || !logsOpen || !logsTargetId || !session || !sessionExists) return;
-    void fetchLogs(logsTargetId, logsKind, false);
-    const timer = window.setInterval(() => {
-      void fetchLogs(logsTargetId, logsKind, true);
-    }, 3500);
-    return () => window.clearInterval(timer);
-  }, [visible, logsOpen, logsTargetId, logsKind, session, sessionExists, fetchLogs]);
+    setLoadingLogs(true);
+    const unsub = subscribeJasnaLogsStream(session, logsTargetId, logsKind, 300, {
+      onTaskLogs: (res) => {
+        setLogsData(res);
+        setLoadingLogs(false);
+      },
+      onDownloadLogs: (res) => {
+        setLogsData({
+          task_id: res.batch_id,
+          tmux_alive: res.tmux_alive,
+          stage: res.stage,
+          progress: 0,
+          log_text: res.log_text,
+          pane_text: res.pane_text,
+        });
+        setLoadingLogs(false);
+      },
+      onDone: () => {
+        setLoadingLogs(false);
+      },
+      onError: () => {
+        setLoadingLogs(false);
+      },
+    });
+    return unsub;
+  }, [visible, logsOpen, logsTargetId, logsKind, session, sessionExists]);
 
   // Derived task lists
   const activeTasks = useMemo(
@@ -370,17 +446,18 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
     });
   }, [overview?.tasks]);
 
+  const effectiveQueueOrder = dragDraftOrder ?? optimisticQueueOrder;
   const waitingTasks = useMemo(() => {
-    if (!optimisticQueueOrder || optimisticQueueOrder.length === 0) return serverWaitingTasks;
+    if (!effectiveQueueOrder || effectiveQueueOrder.length === 0) return serverWaitingTasks;
     const rank = new Map<string, number>();
-    optimisticQueueOrder.forEach((id, idx) => rank.set(id, idx));
+    effectiveQueueOrder.forEach((id, idx) => rank.set(id, idx));
     return [...serverWaitingTasks].sort((a, b) => {
       const ra = rank.get(a.id) ?? Number.MAX_SAFE_INTEGER;
       const rb = rank.get(b.id) ?? Number.MAX_SAFE_INTEGER;
       if (ra !== rb) return ra - rb;
       return a.id.localeCompare(b.id);
     });
-  }, [serverWaitingTasks, optimisticQueueOrder]);
+  }, [serverWaitingTasks, effectiveQueueOrder]);
 
   const finishedInferenceTasks = useMemo(() => {
     const list = (overview?.tasks || []).filter(
@@ -698,41 +775,183 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   };
 
   // Waiting queue drag-and-drop / arrow reorder persistence
-  const commitWaitingOrder = async (nextIds: string[]) => {
-    if (!session || !sessionExists || nextIds.length < 2) return;
-    setOptimisticQueueOrder(nextIds);
-    setReorderingQueue(true);
-    try {
-      await api.jasnaReorderTasks(session, nextIds);
-      await fetchOverview(true, true);
-    } catch (err) {
-      pushToast({
-        type: 'error',
-        title: '调整队列顺序失败',
-        detail: err instanceof Error ? err.message : String(err),
-      });
-    } finally {
-      setOptimisticQueueOrder(null);
-      setReorderingQueue(false);
+  const commitWaitingOrder = useCallback(
+    async (nextIds: string[]) => {
+      if (!session || !sessionExists || nextIds.length < 2) return;
+      setOptimisticQueueOrder(nextIds);
+      setReorderingQueue(true);
+      try {
+        await api.jasnaReorderTasks(session, nextIds);
+        await fetchOverview(true, true);
+      } catch (err) {
+        pushToast({
+          type: 'error',
+          title: '调整队列顺序失败',
+          detail: err instanceof Error ? err.message : String(err),
+        });
+      } finally {
+        setOptimisticQueueOrder(null);
+        setReorderingQueue(false);
+      }
+    },
+    [session, sessionExists, fetchOverview, pushToast]
+  );
+
+  const commitWaitingOrderRef = useRef(commitWaitingOrder);
+  commitWaitingOrderRef.current = commitWaitingOrder;
+
+  const findHoveredWaitingTaskId = (x: number, y: number, order: string[]): string | null => {
+    for (const id of order) {
+      const el = waitingCardRefs.current[id];
+      if (!el) continue;
+      const rect = el.getBoundingClientRect();
+      if (x >= rect.left - 6 && x <= rect.right + 6 && y >= rect.top - 6 && y <= rect.bottom + 6) {
+        return id;
+      }
     }
+    return null;
   };
 
-  const handleWaitingDrop = (targetId: string) => {
-    if (!dragTaskId || dragTaskId === targetId || reorderingQueue) {
-      setDragTaskId(null);
-      setDragOverTaskId(null);
+  const startWaitingPointerDrag = (
+    e: React.PointerEvent,
+    taskId: string,
+    fromHandle: boolean
+  ) => {
+    if ((e.pointerType === 'mouse' && e.button !== 0) || waitingTasks.length < 2 || reorderingQueue) {
       return;
     }
-    const ids = waitingTasks.map((t) => t.id);
-    const fromIdx = ids.indexOf(dragTaskId);
-    const toIdx = ids.indexOf(targetId);
-    setDragTaskId(null);
-    setDragOverTaskId(null);
-    if (fromIdx < 0 || toIdx < 0) return;
-    const next = [...ids];
-    const [moved] = next.splice(fromIdx, 1);
-    next.splice(toIdx, 0, moved);
-    void commitWaitingOrder(next);
+    if (!fromHandle) {
+      const targetEl = e.target as HTMLElement | null;
+      if (targetEl?.closest('button, a, input, select, textarea, [data-no-drag="true"]')) {
+        return;
+      }
+    }
+    const cardEl = waitingCardRefs.current[taskId];
+    if (!cardEl) return;
+
+    cleanupDragListenersRef.current?.();
+    cleanupDragListenersRef.current = null;
+
+    const rect = cardEl.getBoundingClientRect();
+    const initialOrder = waitingTasks.map((t) => t.id);
+    const offsetX = e.clientX - rect.left;
+    const offsetY = e.clientY - rect.top;
+
+    if (fromHandle) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+
+    const sess = {
+      taskId,
+      initialOrder,
+      draftOrder: initialOrder,
+      startX: e.clientX,
+      startY: e.clientY,
+      offsetX,
+      offsetY,
+      width: rect.width,
+      height: rect.height,
+      active: fromHandle,
+      startedFromHandle: fromHandle,
+    };
+    dragSessionRef.current = sess;
+
+    if (fromHandle) {
+      suppressCardClickRef.current = true;
+      document.body.style.userSelect = 'none';
+      setDragTaskId(taskId);
+      setDragDraftOrder(initialOrder);
+      setDragPointerPos({ x: e.clientX, y: e.clientY });
+      setDragBoxSize({ width: rect.width, height: rect.height, offsetX, offsetY });
+    }
+
+    const finishDrag = (cancelled: boolean) => {
+      const current = dragSessionRef.current;
+      cleanupDragListenersRef.current?.();
+      cleanupDragListenersRef.current = null;
+      dragSessionRef.current = null;
+      document.body.style.userSelect = '';
+      setDragTaskId(null);
+      setDragPointerPos(null);
+      setDragBoxSize(null);
+
+      if (!current || !current.active) {
+        setDragDraftOrder(null);
+        suppressCardClickRef.current = false;
+        return;
+      }
+
+      window.setTimeout(() => {
+        suppressCardClickRef.current = false;
+      }, 0);
+
+      const changed =
+        !cancelled && current.draftOrder.some((id, i) => id !== current.initialOrder[i]);
+      if (changed) {
+        setOptimisticQueueOrder(current.draftOrder);
+        setDragDraftOrder(null);
+        void commitWaitingOrderRef.current(current.draftOrder);
+      } else {
+        setDragDraftOrder(null);
+      }
+    };
+
+    const onPointerMove = (ev: PointerEvent) => {
+      const current = dragSessionRef.current;
+      if (!current) return;
+      if (!current.active) {
+        if (Math.hypot(ev.clientX - current.startX, ev.clientY - current.startY) < 6) {
+          return;
+        }
+        current.active = true;
+        suppressCardClickRef.current = true;
+        document.body.style.userSelect = 'none';
+        setDragTaskId(current.taskId);
+        setDragDraftOrder(current.draftOrder);
+        setDragBoxSize({
+          width: current.width,
+          height: current.height,
+          offsetX: current.offsetX,
+          offsetY: current.offsetY,
+        });
+      }
+
+      setDragPointerPos({ x: ev.clientX, y: ev.clientY });
+
+      const hoveredId = findHoveredWaitingTaskId(ev.clientX, ev.clientY, current.draftOrder);
+      if (hoveredId && hoveredId !== current.taskId) {
+        const fromIdx = current.draftOrder.indexOf(current.taskId);
+        const toIdx = current.draftOrder.indexOf(hoveredId);
+        if (fromIdx >= 0 && toIdx >= 0 && fromIdx !== toIdx) {
+          const next = [...current.draftOrder];
+          const [moved] = next.splice(fromIdx, 1);
+          next.splice(toIdx, 0, moved);
+          current.draftOrder = next;
+          setDragDraftOrder(next);
+        }
+      }
+    };
+
+    const onPointerUp = () => finishDrag(false);
+    const onPointerCancel = () => finishDrag(true);
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        finishDrag(true);
+      }
+    };
+
+    window.addEventListener('pointermove', onPointerMove, { passive: true });
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerCancel);
+    window.addEventListener('keydown', onKeyDown);
+
+    cleanupDragListenersRef.current = () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerCancel);
+      window.removeEventListener('keydown', onKeyDown);
+    };
   };
 
   const moveWaitingTaskBy = (taskId: string, delta: -1 | 1) => {
@@ -744,6 +963,115 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
     const next = [...ids];
     [next[idx], next[target]] = [next[target], next[idx]];
     void commitWaitingOrder(next);
+  };
+
+  const renderWaitingCardContent = (wt: JasnaTaskStatus, idx: number, isOverlay = false) => {
+    const targetLabel = summarizeTaskTarget(wt);
+    return (
+      <>
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 min-w-0">
+            {waitingTasks.length > 1 && (
+              <span
+                role="button"
+                aria-label="拖拽调整等待队列顺序"
+                data-drag-handle="true"
+                title="按住拖拽调整等待队列顺序，松手确认"
+                onPointerDown={
+                  isOverlay ? undefined : (e) => startWaitingPointerDrag(e, wt.id, true)
+                }
+                onClick={(e) => e.stopPropagation()}
+                className={`p-1 -ml-1 rounded-md touch-none select-none transition-colors ${
+                  isOverlay
+                    ? 'text-amber-400 cursor-grabbing'
+                    : 'text-slate-400 hover:text-amber-400 hover:bg-amber-500/10 cursor-grab active:cursor-grabbing'
+                }`}
+              >
+                <GripVertical className="w-4 h-4" />
+              </span>
+            )}
+            <span className="px-1.5 py-0.2 rounded bg-amber-500/20 text-amber-400 font-mono text-[10px] font-bold">
+              #{idx + 1}
+            </span>
+            <span className="font-mono text-[11px] font-semibold text-slate-300 truncate">
+              {wt.id}
+            </span>
+          </div>
+          <span
+            title={getTaskStageMeta(wt).label}
+            className="px-2 py-0.5 rounded-full border border-amber-500/30 bg-amber-500/15 text-amber-400 text-[10px] font-medium whitespace-nowrap shrink-0"
+          >
+            {getTaskStageMeta(wt, true).label}
+          </span>
+        </div>
+
+        <div className="space-y-0.5">
+          <div className="text-sm font-bold truncate">{wt.model_label || wt.model}</div>
+          <div className="text-[11px] font-mono text-slate-400 truncate" title={targetLabel}>
+            {targetLabel}
+          </div>
+        </div>
+
+        <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-200/70 dark:border-slate-800/80 text-[11px]">
+          <span className="font-mono text-slate-500 truncate">
+            入队 {formatTaskTime(wt.queued_at || wt.created_at)}
+          </span>
+          <div
+            className={`flex items-center gap-1 shrink-0 ${isOverlay ? 'pointer-events-none' : ''}`}
+            onClick={(e) => e.stopPropagation()}
+          >
+            {waitingTasks.length > 1 && (
+              <>
+                <button
+                  type="button"
+                  disabled={idx === 0 || reorderingQueue}
+                  onClick={() => moveWaitingTaskBy(wt.id, -1)}
+                  className="p-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 cursor-pointer"
+                  title="前移一位"
+                >
+                  <ArrowUp className="w-3 h-3" />
+                </button>
+                <button
+                  type="button"
+                  disabled={idx === waitingTasks.length - 1 || reorderingQueue}
+                  onClick={() => moveWaitingTaskBy(wt.id, 1)}
+                  className="p-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 cursor-pointer"
+                  title="后移一位"
+                >
+                  <ArrowDown className="w-3 h-3" />
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              disabled={startingTaskId === wt.id || concurrencyFull}
+              onClick={() => void handleStartTask(wt)}
+              title={
+                concurrencyFull
+                  ? `已达最高并发上限 (${activeTaskCount}/${maxConcurrent})`
+                  : '立即并行执行'
+              }
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-emerald-500/20 text-emerald-400 hover:bg-emerald-500/30 disabled:opacity-40 cursor-pointer font-semibold"
+            >
+              {startingTaskId === wt.id ? (
+                <Loader2 className="w-3 h-3 animate-spin" />
+              ) : (
+                <Play className="w-3 h-3 fill-current" />
+              )}
+              并行
+            </button>
+            <button
+              type="button"
+              disabled={cancellingTaskId === wt.id}
+              onClick={() => handleCancelTask(wt)}
+              className="px-2 py-0.5 rounded-lg bg-rose-500/15 text-rose-400 hover:bg-rose-500/25 disabled:opacity-40 cursor-pointer"
+            >
+              取消
+            </button>
+          </div>
+        </div>
+      </>
+    );
   };
 
   const handleRetryFailedDownload = async (batch: DownloadBatchStatus) => {
@@ -761,9 +1089,12 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
         skip_probe: batch.skip_probe,
       });
       setExpandedDownloads((prev) => ({ ...prev, [res.batch.id]: true }));
+      const added = res.added_count ?? failedItems.length;
       pushToast({
         type: 'success',
-        title: `已重新发起失败项下载 (${res.batch.total} 项)`,
+        title: res.merged
+          ? `已将失败项并入当前队列 ${res.batch.id}（新增 ${added} 项）`
+          : `已重新发起失败项下载 (${res.batch.total} 项)`,
         detail: `支持 .part 断点续传 -> ${res.batch.target_dir}`,
       });
       await Promise.all([fetchDownloads(true), fetchOverview(true)]);
@@ -865,11 +1196,21 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   };
 
   const gpu = overview?.gpu;
+  const env = overview?.env;
   const memUsedGB = gpu ? gpu.mem_used_mb / 1024 : 0;
   const memTotalGB = gpu ? gpu.mem_total_mb / 1024 : 0;
   const memPct = memTotalGB > 0 ? Math.min(100, Math.round((memUsedGB / memTotalGB) * 100)) : 0;
   const utilPct = gpu ? Math.min(100, Math.round(gpu.util_percent)) : 0;
-  const presets = cfgMeta?.config.task_presets || [];
+  const cpuCores = env?.cpu_cores || 0;
+  const hasCPU = cpuCores > 0 || (env?.cpu_usage_percent || 0) > 0;
+  const cpuPct = Math.min(100, Math.round(env?.cpu_usage_percent || 0));
+  const ramUsedGB = env?.ram_used_gb || 0;
+  const ramTotalGB = env?.ram_total_gb || 0;
+  const ramPct = ramTotalGB > 0 ? Math.min(100, Math.round((ramUsedGB / ramTotalGB) * 100)) : 0;
+  const diskTotalGB = env?.disk_total_gb || 0;
+  const diskFreeGB = env?.disk_free_gb || 0;
+  const diskUsedGB = env?.disk_used_gb ?? Math.max(0, diskTotalGB - diskFreeGB);
+  const diskPct = diskTotalGB > 0 ? Math.min(100, Math.round((diskUsedGB / diskTotalGB) * 100)) : 0;
 
   return (
     <div className="space-y-4 sm:space-y-5 max-w-7xl mx-auto">
@@ -880,7 +1221,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
             <Film className="w-5 h-5 text-emerald-400" /> Jasna LTX 视频修复控制台
           </h2>
           <p className="text-xs text-slate-500">
-            独立 GPU 遥测、可保存任务预设、多卡片并发监控与等待队列拖拽调序
+            GPU 遥测、多卡片并发监控与等待队列拖拽调序
           </p>
         </div>
 
@@ -914,6 +1255,43 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
               className="accent-emerald-500"
             />
             <span>自动监听</span>
+            {autoPoll && sessionExists && (
+              <span
+                title={streamMode?.reason || 'SSE 实时流'}
+                className={`ml-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-medium border ${
+                  streamState === 'paused' || streamMode?.transport === 'ssh-paused'
+                    ? 'bg-amber-500/15 text-amber-400 border-amber-500/30'
+                    : streamMode?.transport === 'poll-fallback' || streamState === 'fallback'
+                    ? 'bg-sky-500/15 text-sky-400 border-sky-500/30'
+                    : streamState === 'reconnecting' || streamState === 'connecting'
+                    ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                    : 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
+                }`}
+              >
+                <span
+                  className={`w-1.5 h-1.5 rounded-full ${
+                    streamState === 'paused' || streamMode?.transport === 'ssh-paused'
+                      ? 'bg-amber-400'
+                      : streamMode?.transport === 'poll-fallback' || streamState === 'fallback'
+                      ? 'bg-sky-400 animate-pulse'
+                      : streamState === 'reconnecting' || streamState === 'connecting'
+                      ? 'bg-amber-300 animate-pulse'
+                      : 'bg-emerald-400 animate-pulse'
+                  }`}
+                />
+                {streamState === 'paused' || streamMode?.transport === 'ssh-paused'
+                  ? 'SSH 已释放'
+                  : streamMode?.transport === 'poll-fallback'
+                  ? `兼容推送 ${(streamMode.interval_ms / 1000).toFixed(1)}s`
+                  : streamState === 'fallback'
+                  ? '回退轮询'
+                  : streamState === 'reconnecting'
+                  ? '重连中'
+                  : streamState === 'connecting'
+                  ? '连接中'
+                  : '实时流 · 1s'}
+              </span>
+            )}
           </label>
 
           <button
@@ -989,47 +1367,45 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
         </div>
       ) : (
         <>
-          {/* 1. Independent GPU & Environment Card (decoupled from tasks) */}
-          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 p-3.5 sm:p-4 space-y-3 shadow-sm">
+          {/* 1. Unified Compact GPU, System Telemetry & Environment Card */}
+          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 p-2.5 sm:p-3 space-y-2 shadow-sm">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h3 className="text-base sm:text-lg font-bold tracking-tight">{session}</h3>
-                  <span className="text-[11px] px-2 py-0.5 rounded-full font-semibold bg-emerald-500/15 text-emerald-500">
-                    {hasRunningTasks
-                      ? `任务运行中 (${activeTaskCount}/${maxConcurrent})`
-                      : overview?.deploy?.stage === 'deploying'
-                      ? '部署中'
-                      : '在线就绪'}
-                  </span>
-                  {gpu && (
-                    <span className="text-[11px] font-mono text-slate-400">
-                      {gpu.temp_c.toFixed(0)}°C · {gpu.power_w.toFixed(0)}W
-                      {gpu.driver_version ? ` · Driver ${gpu.driver_version}` : ''}
-                    </span>
-                  )}
-                </div>
-                <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              <div className="min-w-0 flex flex-wrap items-center gap-x-2 gap-y-0.5 flex-1">
+                <h3 className="text-sm sm:text-base font-bold tracking-tight shrink-0">{session}</h3>
+                <span className="text-[10px] px-2 py-0.5 rounded-full font-semibold bg-emerald-500/15 text-emerald-500 shrink-0">
+                  {hasRunningTasks
+                    ? `运行中 ${activeTaskCount}/${maxConcurrent}`
+                    : overview?.deploy?.stage === 'deploying'
+                    ? '部署中'
+                    : '在线就绪'}
+                </span>
+                <span
+                  className="text-[11px] text-slate-400 font-mono truncate max-w-full"
+                  title={
+                    gpu
+                      ? `${gpu.name} (${Math.round(memTotalGB)}GB) · ${gpu.temp_c.toFixed(0)}°C · ${gpu.power_w.toFixed(0)}W${gpu.driver_version ? ` · Driver ${gpu.driver_version}` : ''}`
+                      : selectedSessInfo?.hardware || ''
+                  }
+                >
                   {gpu
-                    ? `${gpu.name} (${Math.round(memTotalGB)}GB 显存)`
-                    : selectedSessInfo?.hardware || '正在探测 GPU...'}
-                  {overview?.env ? ` · 剩余磁盘 ${overview.env.disk_free_gb.toFixed(1)} GB` : ''}
-                </div>
+                    ? `${gpu.name} (${Math.round(memTotalGB)}GB) · ${gpu.temp_c.toFixed(0)}°C · ${gpu.power_w.toFixed(0)}W`
+                    : selectedSessInfo?.hardware || '正在探测设备状态...'}
+                </span>
               </div>
 
-              <div className="flex flex-wrap items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5 w-full sm:w-auto justify-end">
                 <button
                   type="button"
                   onClick={() => onOpenTerminal(session, 'term-1', `终端-${session}`)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium cursor-pointer"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 sm:px-2 sm:py-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-medium cursor-pointer"
                 >
-                  <TerminalSquare className="w-3.5 h-3.5 text-emerald-400" /> 远程终端
+                  <TerminalSquare className="w-3 h-3 text-emerald-400" /> 终端
                 </button>
                 {overview?.deploy?.stage === 'deploying' ? (
                   <button
                     type="button"
                     onClick={() => openTaskLogs('deploy')}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-amber-500/15 text-amber-400 cursor-pointer"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 sm:px-2 sm:py-1 rounded-lg text-[11px] font-medium bg-amber-500/15 text-amber-400 cursor-pointer"
                   >
                     <Loader2 className="w-3 h-3 animate-spin" /> 部署日志 ({overview.deploy.step || '安装中'})
                   </button>
@@ -1038,9 +1414,9 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                     type="button"
                     onClick={() => void handleDeploy(false)}
                     disabled={deploying}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 sm:py-1 rounded-lg text-[11px] font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer"
                   >
-                    {deploying ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Rocket className="w-3.5 h-3.5" />}
+                    {deploying ? <Loader2 className="w-3 h-3 animate-spin" /> : <Rocket className="w-3 h-3" />}
                     一键部署 Jasna LTX
                   </button>
                 ) : (
@@ -1057,7 +1433,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                             ? '当前有任务正在执行，等待全部完成后可安全升级为纯 Worker 控制'
                             : '在空闲状态下安全迁移遗留脚本任务并升级至纯 Worker 控制模式'
                         }
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-indigo-500/15 text-indigo-400 border border-indigo-500/30 hover:bg-indigo-500/25 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 sm:px-2 sm:py-1 rounded-lg text-[11px] font-medium bg-indigo-500/15 text-indigo-400 border border-indigo-500/30 hover:bg-indigo-500/25 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                       >
                         {upgradingWorker && <Loader2 className="w-3 h-3 animate-spin" />}
                         升级为 Worker
@@ -1072,7 +1448,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                           ? '当前设备有正在运行的任务或下载，禁止更新 Jasna 版本'
                           : '检查并更新设备上的 Jasna 版本'
                       }
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 sm:px-2 sm:py-1 rounded-lg text-[11px] border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                     >
                       更新 Jasna 版本
                     </button>
@@ -1081,136 +1457,208 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
               </div>
             </div>
 
-            {/* Compact 3-Column GPU & Environment Strip */}
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-              <div className="rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 p-3 space-y-2">
-                <div className="flex items-center justify-between text-xs text-slate-500">
-                  <span>GPU 利用率</span>
-                  <span className="text-lg font-bold text-emerald-500 font-mono">
-                    {gpu ? `${utilPct}%` : '--'}
-                  </span>
-                </div>
-                <div className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
-                  <div
-                    className="h-full rounded-full bg-emerald-500 transition-all duration-500"
-                    style={{ width: `${utilPct}%` }}
-                  />
-                </div>
-              </div>
-
-              <div className="rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 p-3 space-y-2">
-                <div className="flex items-center justify-between text-xs text-slate-500">
-                  <span>显存占用 {gpu ? `(${Math.round(memTotalGB)} GB)` : ''}</span>
-                  <span className="text-lg font-bold font-mono">
-                    {gpu ? `${memUsedGB.toFixed(1)} GB` : '--'}
-                  </span>
-                </div>
-                <div className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
-                  <div
-                    className="h-full rounded-full bg-indigo-500 transition-all duration-500"
-                    style={{ width: `${memPct}%` }}
-                  />
-                </div>
-              </div>
-
-              <div className="rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 p-3 flex flex-col justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                  <span
-                    className={`px-2 py-0.5 rounded-full font-medium ${
-                      overview?.env.jasna_installed
-                        ? 'bg-emerald-500/15 text-emerald-400'
-                        : 'bg-amber-500/15 text-amber-400'
-                    }`}
-                  >
-                    {overview?.env.jasna_installed
-                      ? `Jasna ${overview.env.jasna_version || '已部署'}`
-                      : 'Jasna 未部署'}
-                  </span>
-                  {overview?.env.activated && (
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-medium bg-emerald-500/15 text-emerald-400">
-                      <CheckCircle2 className="w-3 h-3" /> 已激活
+            {/* Single Unified Compact 5-Metric Strip + Environment Badges */}
+            <div className="rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 px-3 py-2 space-y-2">
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-x-3 gap-y-2">
+                {/* GPU Utilization */}
+                <div className="min-w-0 space-y-1">
+                  <div className="flex items-center justify-between gap-1 text-[11px]">
+                    <span className="text-slate-500 shrink-0">GPU</span>
+                    <span className="font-mono font-semibold text-emerald-400 tabular-nums truncate">
+                      {gpu ? `${utilPct}%` : '--'}
                     </span>
-                  )}
-                  <span
-                    className={`px-2 py-0.5 rounded-full font-medium ${
-                      overview?.env.rclone_configured || overview?.env.drive_mounted
-                        ? 'bg-emerald-500/15 text-emerald-400'
-                        : 'bg-slate-700/40 text-slate-400'
-                    }`}
-                  >
-                    {overview?.env.rclone_configured
-                      ? 'rclone 就绪'
-                      : overview?.env.drive_mounted
-                      ? 'Drive 已挂载'
-                      : 'Drive 待配置'}
-                  </span>
-                  <span className="px-2 py-0.5 rounded-full font-mono bg-slate-800/70 text-slate-300">
-                    并发 {activeTaskCount}/{maxConcurrent}
-                  </span>
-                  {overview?.env && (
-                    <span
-                      className={`px-2 py-0.5 rounded-full font-medium ${
-                        overview.env.worker_upgrade_pending || overview.env.control_mode === 'hybrid'
-                          ? 'bg-amber-500/15 text-amber-400'
-                          : 'bg-emerald-500/15 text-emerald-400'
-                      }`}
-                      title={
-                        overview.env.worker_upgrade_blocked_reason ||
-                        (overview.env.control_mode === 'hybrid'
-                          ? '当前设备存在旧脚本任务，正以兼容模式运行，空闲后可升级为纯 Worker'
-                          : `原生 Worker 直控模式${overview.env.worker_version ? ` (v${overview.env.worker_version})` : ''}`)
-                      }
-                    >
-                      {overview.env.worker_upgrade_pending
-                        ? 'Worker 待升级'
-                        : overview.env.control_mode === 'hybrid'
-                        ? '兼容模式（旧脚本任务）'
-                        : 'Worker 直控'}
-                    </span>
-                  )}
-                  {waitingTaskCount > 0 && (
-                    <span className="px-2 py-0.5 rounded-full font-mono bg-amber-500/15 text-amber-400">
-                      等待 {waitingTaskCount}
-                    </span>
-                  )}
-                </div>
-
-                {overview?.env.worker_upgrade_blocked_reason && (
-                  <div className="text-[11px] text-amber-400/90 leading-snug">
-                    {overview.env.worker_upgrade_blocked_reason}
                   </div>
-                )}
-
-                {overview?.env.jasna_installed && !overview?.env.activated && (
-                  <div className="flex items-center gap-1.5">
-                    <input
-                      type="password"
-                      value={inlineLicenseCode}
-                      onChange={(e) => setInlineLicenseCode(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          void handleActivateNow();
-                        }
-                      }}
-                      placeholder="输入激活码 (--online)"
-                      className="flex-1 min-w-0 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-[11px] font-mono"
+                  <div className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-emerald-500 transition-all duration-500"
+                      style={{ width: `${utilPct}%` }}
                     />
-                    <button
-                      type="button"
-                      onClick={() => void handleActivateNow()}
-                      disabled={activating || !inlineLicenseCode.trim()}
-                      className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-[11px] font-semibold disabled:opacity-40 shrink-0 cursor-pointer"
-                    >
-                      {activating ? '激活中...' : '激活'}
-                    </button>
                   </div>
+                </div>
+
+                {/* VRAM */}
+                <div className="min-w-0 space-y-1">
+                  <div className="flex items-center justify-between gap-1 text-[11px]">
+                    <span className="text-slate-500 shrink-0">显存</span>
+                    <span className="font-mono font-semibold text-indigo-400 tabular-nums truncate">
+                      {gpu ? `${memUsedGB.toFixed(1)}/${Math.round(memTotalGB)}G` : '--'}
+                    </span>
+                  </div>
+                  <div className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-indigo-500 transition-all duration-500"
+                      style={{ width: `${memPct}%` }}
+                    />
+                  </div>
+                </div>
+
+                {/* CPU */}
+                <div
+                  className="min-w-0 space-y-1"
+                  title={cpuCores > 0 ? `CPU ${cpuCores} 核 · 当前负载 ${cpuPct}%` : 'CPU 使用率'}
+                >
+                  <div className="flex items-center justify-between gap-1 text-[11px]">
+                    <span className="text-slate-500 shrink-0">
+                      CPU{cpuCores > 0 ? ` (${cpuCores}C)` : ''}
+                    </span>
+                    <span className="font-mono font-semibold text-sky-400 tabular-nums truncate">
+                      {hasCPU ? `${cpuPct}%` : '--'}
+                    </span>
+                  </div>
+                  <div className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-sky-500 transition-all duration-500"
+                      style={{ width: `${cpuPct}%` }}
+                    />
+                  </div>
+                </div>
+
+                {/* System RAM */}
+                <div className="min-w-0 space-y-1">
+                  <div className="flex items-center justify-between gap-1 text-[11px]">
+                    <span className="text-slate-500 shrink-0">内存</span>
+                    <span className="font-mono font-semibold text-violet-400 tabular-nums truncate">
+                      {ramTotalGB > 0 ? `${ramUsedGB.toFixed(1)}/${Math.round(ramTotalGB)}G` : '--'}
+                    </span>
+                  </div>
+                  <div className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-violet-500 transition-all duration-500"
+                      style={{ width: `${ramPct}%` }}
+                    />
+                  </div>
+                </div>
+
+                {/* Disk Storage */}
+                <div
+                  className="min-w-0 space-y-1 col-span-2 sm:col-span-1"
+                  title={
+                    diskTotalGB > 0
+                      ? `已用 ${diskUsedGB.toFixed(1)} GB / 总计 ${diskTotalGB.toFixed(1)} GB · 剩余可用 ${diskFreeGB.toFixed(1)} GB`
+                      : `剩余可用 ${diskFreeGB.toFixed(1)} GB`
+                  }
+                >
+                  <div className="flex items-center justify-between gap-1 text-[11px]">
+                    <span className="text-slate-500 shrink-0">硬盘</span>
+                    <span
+                      className={`font-mono font-semibold tabular-nums truncate ${
+                        diskPct >= 85 || (diskFreeGB > 0 && diskFreeGB < 10)
+                          ? 'text-amber-400'
+                          : 'text-cyan-400'
+                      }`}
+                    >
+                      {diskTotalGB > 0
+                        ? `${Math.round(diskUsedGB)}/${Math.round(diskTotalGB)}G (剩${Math.round(diskFreeGB)}G)`
+                        : env
+                        ? `剩 ${diskFreeGB.toFixed(1)}G`
+                        : '--'}
+                    </span>
+                  </div>
+                  <div className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                    <div
+                      className={`h-full rounded-full transition-all duration-500 ${
+                        diskPct >= 85 || (diskFreeGB > 0 && diskFreeGB < 10) ? 'bg-amber-500' : 'bg-cyan-500'
+                      }`}
+                      style={{ width: `${diskPct}%` }}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5 pt-1.5 border-t border-slate-200/60 dark:border-slate-800/70 text-[11px]">
+                <span
+                  className={`px-2 py-0.5 rounded-full font-medium ${
+                    overview?.env.jasna_installed
+                      ? 'bg-emerald-500/15 text-emerald-400'
+                      : 'bg-amber-500/15 text-amber-400'
+                  }`}
+                >
+                  {overview?.env.jasna_installed
+                    ? overview.env.jasna_version
+                      ? /^jasna\b/i.test(overview.env.jasna_version)
+                        ? overview.env.jasna_version
+                        : `Jasna ${overview.env.jasna_version}`
+                      : 'Jasna 已部署'
+                    : 'Jasna 未部署'}
+                </span>
+                {overview?.env.activated && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-medium bg-emerald-500/15 text-emerald-400">
+                    <CheckCircle2 className="w-3 h-3" /> 已激活
+                  </span>
+                )}
+                <span
+                  className={`px-2 py-0.5 rounded-full font-medium ${
+                    overview?.env.rclone_configured || overview?.env.drive_mounted
+                      ? 'bg-emerald-500/15 text-emerald-400'
+                      : 'bg-slate-700/40 text-slate-400'
+                  }`}
+                >
+                  {overview?.env.rclone_configured
+                    ? 'rclone 就绪'
+                    : overview?.env.drive_mounted
+                    ? 'Drive 已挂载'
+                    : 'Drive 待配置'}
+                </span>
+                <span className="px-2 py-0.5 rounded-full font-mono bg-slate-800/70 text-slate-300">
+                  并发 {activeTaskCount}/{maxConcurrent}
+                </span>
+                {overview?.env && (
+                  <span
+                    className={`px-2 py-0.5 rounded-full font-medium ${
+                      overview.env.worker_upgrade_pending || overview.env.control_mode === 'hybrid'
+                        ? 'bg-amber-500/15 text-amber-400'
+                        : 'bg-emerald-500/15 text-emerald-400'
+                    }`}
+                    title={
+                      overview.env.worker_upgrade_blocked_reason ||
+                      (overview.env.control_mode === 'hybrid'
+                        ? '当前设备存在旧脚本任务，正以兼容模式运行，空闲后可升级为纯 Worker'
+                        : `原生 Worker 直控模式${overview.env.worker_version ? ` (v${overview.env.worker_version})` : ''}`)
+                    }
+                  >
+                    {overview.env.worker_upgrade_pending
+                      ? 'Worker 待升级'
+                      : overview.env.control_mode === 'hybrid'
+                      ? '兼容模式（旧脚本任务）'
+                      : 'Worker 直控'}
+                  </span>
+                )}
+                {waitingTaskCount > 0 && (
+                  <span className="px-2 py-0.5 rounded-full font-mono bg-amber-500/15 text-amber-400">
+                    等待 {waitingTaskCount}
+                  </span>
                 )}
               </div>
             </div>
 
+            {overview?.env.jasna_installed && !overview?.env.activated && (
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="password"
+                  value={inlineLicenseCode}
+                  onChange={(e) => setInlineLicenseCode(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void handleActivateNow();
+                    }
+                  }}
+                  placeholder="输入激活码 (--online)"
+                  className="flex-1 min-w-0 max-w-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 text-[11px] font-mono"
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleActivateNow()}
+                  disabled={activating || !inlineLicenseCode.trim()}
+                  className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-[11px] font-semibold disabled:opacity-40 shrink-0 cursor-pointer"
+                >
+                  {activating ? '激活中...' : '激活'}
+                </button>
+              </div>
+            )}
+
             {overview?.deploy?.stage === 'deploying' && (
-              <div className="space-y-1 pt-1">
+              <div className="space-y-1 pt-0.5">
                 <div className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
                   {(overview.deploy.progress || 0) <= 0 ? (
                     <div className="h-full w-1/3 rounded-full bg-amber-500 animate-pulse" />
@@ -1231,7 +1679,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
             )}
 
             {overview?.deploy?.needs_confirm && (
-              <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-2.5 flex items-center justify-between gap-2 text-xs">
+              <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-2 flex items-center justify-between gap-2 text-xs">
                 <span className="text-amber-300 truncate">{overview.deploy.confirm_prompt}</span>
                 <button
                   type="button"
@@ -1244,43 +1692,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
             )}
           </div>
 
-          {/* 2. Saved Task Presets Quick-Launch Bar */}
-          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 px-3.5 sm:px-4 py-3 flex flex-wrap items-center justify-between gap-2.5 shadow-sm">
-            <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
-              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-400 shrink-0">
-                <Bookmark className="w-3.5 h-3.5 text-amber-400" />
-                任务预设:
-              </span>
-              {presets.length === 0 ? (
-                <span className="text-xs text-slate-500">
-                  暂无已保存预设，可在「新建任务」弹窗内保存常用模型、格式与上传参数
-                </span>
-              ) : (
-                presets.map((p) => (
-                  <button
-                    key={p.id}
-                    type="button"
-                    onClick={() => openCreateModal(p.id)}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950/70 hover:border-amber-500/50 hover:bg-amber-500/10 text-xs cursor-pointer transition-colors"
-                  >
-                    <span className="font-medium text-slate-200">{p.name}</span>
-                    <span className="text-[10px] font-mono text-slate-400">
-                      {p.model} · .{p.output_format}
-                    </span>
-                  </button>
-                ))
-              )}
-            </div>
-            <button
-              type="button"
-              onClick={() => openCreateModal(null)}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-emerald-500/40 bg-emerald-500/10 text-emerald-400 hover:bg-emerald-500/20 text-xs font-medium shrink-0 cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" /> 新建 / 管理预设
-            </button>
-          </div>
-
-          {/* 3. Running Tasks & Draggable Waiting Queue (Compact Cards -> Click for Detail Modal) */}
+          {/* 2. Running Tasks & Draggable Waiting Queue (Compact Cards -> Click for Detail Modal) */}
           <div className="space-y-4">
             {/* Running Tasks (NOT draggable / NOT reorderable) */}
             {activeTasks.length > 0 && (
@@ -1295,7 +1707,8 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
 
                 <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
                   {activeTasks.map((t) => {
-                    const sm = getTaskStageMeta(t);
+                    const fullSm = getTaskStageMeta(t);
+                    const sm = getTaskStageMeta(t, true);
                     const pctText = formatPctValue(t.progress);
                     const pctNum = Math.max(0, Math.min(100, t.progress || 0));
                     const isBatchOrDir =
@@ -1326,7 +1739,10 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                             )}
                           </div>
                           <div className="flex items-center gap-1.5 shrink-0">
-                            <span className={`px-2 py-0.5 rounded-full border text-[10px] font-medium ${sm.cls}`}>
+                            <span
+                              title={fullSm.label}
+                              className={`px-2 py-0.5 rounded-full border text-[10px] font-medium whitespace-nowrap ${sm.cls}`}
+                            >
                               {sm.label}
                             </span>
                             <span className="font-mono text-sm font-bold text-emerald-400">{pctText}</span>
@@ -1339,6 +1755,8 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                             {summarizeTaskTarget(t)}
                           </div>
                         </div>
+
+                        <TaskStageStepper task={t} compact />
 
                         <div className="space-y-1">
                           <div className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
@@ -1414,143 +1832,60 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                     {reorderingQueue && <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400" />}
                   </h3>
                   <span className="text-[11px] text-slate-500">
-                    仅等待队列支持拖拽卡片或点击箭头调整顺序 · 默认不占用并发名额 · 点击卡片查看详情
+                    {waitingTasks.length > 1
+                      ? '按住拉手或卡片拖拽调整顺序，松手确认（Esc 取消）· 点击卡片查看详情'
+                      : '仅等待队列支持调序（队列达到 2 个及以上任务时可拖拽排序）· 点击卡片查看详情'}
                   </span>
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
                   {waitingTasks.map((wt, idx) => {
                     const isDragging = dragTaskId === wt.id;
-                    const isDropTarget = dragOverTaskId === wt.id && dragTaskId && dragTaskId !== wt.id;
-                    const targetLabel = summarizeTaskTarget(wt);
+                    const canReorder = waitingTasks.length > 1 && !reorderingQueue;
                     return (
                       <div
                         key={wt.id}
-                        draggable={waitingTasks.length > 1 && !reorderingQueue}
-                        onDragStart={(e) => {
-                          setDragTaskId(wt.id);
-                          e.dataTransfer.effectAllowed = 'move';
-                          e.dataTransfer.setData('text/plain', wt.id);
+                        ref={(el) => {
+                          waitingCardRefs.current[wt.id] = el;
                         }}
-                        onDragOver={(e) => {
-                          if (!dragTaskId || dragTaskId === wt.id) return;
-                          e.preventDefault();
-                          e.dataTransfer.dropEffect = 'move';
-                          if (dragOverTaskId !== wt.id) setDragOverTaskId(wt.id);
+                        onPointerDown={(e) => startWaitingPointerDrag(e, wt.id, false)}
+                        onClick={() => {
+                          if (suppressCardClickRef.current) return;
+                          setDetailTaskId(wt.id);
                         }}
-                        onDragEnter={(e) => {
-                          if (!dragTaskId || dragTaskId === wt.id) return;
-                          e.preventDefault();
-                          setDragOverTaskId(wt.id);
-                        }}
-                        onDrop={(e) => {
-                          e.preventDefault();
-                          handleWaitingDrop(wt.id);
-                        }}
-                        onDragEnd={() => {
-                          setDragTaskId(null);
-                          setDragOverTaskId(null);
-                        }}
-                        onClick={() => setDetailTaskId(wt.id)}
-                        className={`rounded-2xl border bg-white dark:bg-slate-900/75 p-3.5 space-y-2.5 shadow-sm cursor-pointer transition-all ${
+                        className={`rounded-2xl border bg-white dark:bg-slate-900/75 p-3.5 space-y-2.5 shadow-sm transition-colors ${
+                          canReorder ? 'cursor-pointer select-none' : 'cursor-pointer'
+                        } ${
                           isDragging
-                            ? 'opacity-50 border-amber-500/60'
-                            : isDropTarget
-                            ? 'ring-2 ring-amber-400 border-amber-400/70 bg-amber-500/5'
+                            ? 'border-dashed border-amber-400/80 bg-amber-500/10 opacity-45'
                             : 'border-amber-500/25 hover:border-amber-400/60'
                         }`}
                       >
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-1.5 min-w-0">
-                            <span
-                              title="拖拽调整等待队列顺序"
-                              className={`text-slate-500 ${
-                                waitingTasks.length > 1 ? 'cursor-grab active:cursor-grabbing hover:text-amber-400' : 'opacity-40'
-                              }`}
-                              onClick={(e) => e.stopPropagation()}
-                            >
-                              <GripVertical className="w-4 h-4" />
-                            </span>
-                            <span className="px-1.5 py-0.2 rounded bg-amber-500/20 text-amber-400 font-mono text-[10px] font-bold">
-                              #{idx + 1}
-                            </span>
-                            <span className="font-mono text-[11px] font-semibold text-slate-300 truncate">
-                              {wt.id}
-                            </span>
-                          </div>
-                          <span className="px-2 py-0.5 rounded-full border border-amber-500/30 bg-amber-500/15 text-amber-400 text-[10px] font-medium shrink-0">
-                            等待排队
-                          </span>
-                        </div>
-
-                        <div className="space-y-0.5">
-                          <div className="text-sm font-bold truncate">{wt.model_label || wt.model}</div>
-                          <div className="text-[11px] font-mono text-slate-400 truncate" title={targetLabel}>
-                            {targetLabel}
-                          </div>
-                        </div>
-
-                        <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-200/70 dark:border-slate-800/80 text-[11px]">
-                          <span className="font-mono text-slate-500 truncate">
-                            入队 {formatTaskTime(wt.queued_at || wt.created_at)}
-                          </span>
-                          <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
-                            {waitingTasks.length > 1 && (
-                              <>
-                                <button
-                                  type="button"
-                                  disabled={idx === 0 || reorderingQueue}
-                                  onClick={() => moveWaitingTaskBy(wt.id, -1)}
-                                  className="p-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 cursor-pointer"
-                                  title="前移一位"
-                                >
-                                  <ArrowUp className="w-3 h-3" />
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={idx === waitingTasks.length - 1 || reorderingQueue}
-                                  onClick={() => moveWaitingTaskBy(wt.id, 1)}
-                                  className="p-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 cursor-pointer"
-                                  title="后移一位"
-                                >
-                                  <ArrowDown className="w-3 h-3" />
-                                </button>
-                              </>
-                            )}
-                            <button
-                              type="button"
-                              disabled={startingTaskId === wt.id || concurrencyFull}
-                              onClick={() => void handleStartTask(wt)}
-                              title={
-                                concurrencyFull
-                                  ? `已达最高并发上限 (${activeTaskCount}/${maxConcurrent})`
-                                  : '立即并行执行'
-                              }
-                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-emerald-500/20 text-emerald-400 hover:bg-emerald-500/30 disabled:opacity-40 cursor-pointer font-semibold"
-                            >
-                              {startingTaskId === wt.id ? (
-                                <Loader2 className="w-3 h-3 animate-spin" />
-                              ) : (
-                                <Play className="w-3 h-3 fill-current" />
-                              )}
-                              并行
-                            </button>
-                            <button
-                              type="button"
-                              disabled={cancellingTaskId === wt.id}
-                              onClick={() => handleCancelTask(wt)}
-                              className="px-2 py-0.5 rounded-lg bg-rose-500/15 text-rose-400 hover:bg-rose-500/25 disabled:opacity-40 cursor-pointer"
-                            >
-                              取消
-                            </button>
-                          </div>
-                        </div>
+                        {renderWaitingCardContent(wt, idx, false)}
                       </div>
                     );
                   })}
                 </div>
               </div>
             )}
+
+            {dragTaskId && dragPointerPos && dragBoxSize && (() => {
+              const overlayIdx = waitingTasks.findIndex((t) => t.id === dragTaskId);
+              const overlayTask = overlayIdx >= 0 ? waitingTasks[overlayIdx] : null;
+              if (!overlayTask) return null;
+              return (
+                <div
+                  className="fixed pointer-events-none z-50 rounded-2xl border border-amber-400 bg-white/95 dark:bg-slate-900/95 p-3.5 space-y-2.5 shadow-2xl ring-2 ring-amber-400/60 scale-[1.02]"
+                  style={{
+                    left: dragPointerPos.x - dragBoxSize.offsetX,
+                    top: dragPointerPos.y - dragBoxSize.offsetY,
+                    width: dragBoxSize.width,
+                  }}
+                >
+                  {renderWaitingCardContent(overlayTask, overlayIdx, true)}
+                </div>
+              );
+            })()}
 
             {activeTasks.length === 0 && waitingTasks.length === 0 && (
               <div className="rounded-2xl border border-dashed border-slate-300 dark:border-slate-800 bg-white/50 dark:bg-slate-900/40 p-6 flex flex-col sm:flex-row items-center justify-between gap-3">
@@ -1816,10 +2151,42 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                         </div>
                       </div>
 
+                      {/* Overall Download Batch Progress Bar */}
+                      <div className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                        <div
+                          className={`h-full rounded-full transition-all duration-500 ${
+                            b.stage === 'failed'
+                              ? 'bg-rose-500'
+                              : b.stage === 'partial'
+                              ? 'bg-amber-500'
+                              : b.stage === 'succeeded'
+                              ? 'bg-emerald-500'
+                              : b.stage === 'cancelled'
+                              ? 'bg-slate-500'
+                              : 'bg-sky-500'
+                          }`}
+                          style={{
+                            width: `${
+                              b.stage === 'succeeded'
+                                ? 100
+                                : isRunning
+                                ? Math.max(2, Math.min(100, b.progress || 0))
+                                : Math.max(0, Math.min(100, b.progress || 0))
+                            }%`,
+                          }}
+                        />
+                      </div>
+
                       {expanded && (
                         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 px-3 divide-y divide-slate-200/70 dark:divide-slate-800/80">
                           {(b.items || []).map((it) => {
                             const im = DOWNLOAD_ITEM_STAGE_META[it.stage] || DOWNLOAD_ITEM_STAGE_META.pending;
+                            const itemPct =
+                              it.stage === 'succeeded'
+                                ? 100
+                                : it.stage === 'downloading'
+                                ? Math.max(2, Math.min(100, it.progress || 0))
+                                : Math.max(0, Math.min(100, it.progress || 0));
                             return (
                               <div key={`${b.id}-${it.index}`} className="py-1.5 space-y-1">
                                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1838,6 +2205,20 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                                       </span>
                                     ) : null}
                                   </div>
+                                </div>
+                                <div className="h-1 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                                  <div
+                                    className={`h-full rounded-full transition-all duration-300 ${
+                                      it.stage === 'succeeded'
+                                        ? 'bg-emerald-500'
+                                        : it.stage === 'failed'
+                                        ? 'bg-rose-500'
+                                        : it.stage === 'cancelled'
+                                        ? 'bg-slate-500'
+                                        : 'bg-sky-500'
+                                    }`}
+                                    style={{ width: `${itemPct}%` }}
+                                  />
                                 </div>
                                 <div className="text-[11px] font-mono text-slate-500 break-all">
                                   {it.output_path}
@@ -1889,7 +2270,8 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                     {overview.tmux_sessions.map((ts) => {
                       const matchedTask = ts.is_jasna ? taskByTabId.get(ts.tab_id) : undefined;
                       const matchedDownload = !ts.is_jasna ? downloadByTabId.get(ts.tab_id) : undefined;
-                      const matchedStage = matchedTask ? getTaskStageMeta(matchedTask) : null;
+                      const matchedFullStage = matchedTask ? getTaskStageMeta(matchedTask) : null;
+                      const matchedStage = matchedTask ? getTaskStageMeta(matchedTask, true) : null;
                       const dlStage = matchedDownload
                         ? DOWNLOAD_STAGE_META[matchedDownload.stage] || DOWNLOAD_STAGE_META.queued
                         : null;
@@ -1902,7 +2284,10 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                             <div className="min-w-0 flex items-center gap-1.5">
                               <span className="font-mono font-semibold truncate">{ts.tab_id}</span>
                               {matchedTask && matchedStage && (
-                                <span className={`text-[10px] px-1.5 py-0.5 rounded-full border shrink-0 ${matchedStage.cls}`}>
+                                <span
+                                  title={matchedFullStage?.label}
+                                  className={`text-[10px] px-1.5 py-0.5 rounded-full border whitespace-nowrap shrink-0 ${matchedStage.cls}`}
+                                >
                                   {matchedStage.label} {formatPctValue(matchedTask.progress)}
                                 </span>
                               )}
@@ -2156,8 +2541,12 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                 visible={downloadModalOpen}
                 showList={false}
                 frameless
+                externalBatches={downloadBatches}
                 defaultDir={cfgMeta?.config.download_dir}
                 defaultConcurrency={cfgMeta?.config.download_concurrency}
+                activeBatchId={
+                  downloadBatches.find((b) => b.stage === 'queued' || b.stage === 'downloading')?.id
+                }
                 onSubmitted={(batch) => {
                   setDownloadModalOpen(false);
                   setExpandedDownloads((prev) => ({ ...prev, [batch.id]: true }));

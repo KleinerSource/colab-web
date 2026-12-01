@@ -12,17 +12,18 @@ import (
 )
 
 const (
-	workerVersion = "1.1.0"
+	workerVersion = "1.3.0"
 
-	overviewSentinel      = "__COLAB_WEB_JASNA_OVERVIEW__"
-	logsSentinel          = "__COLAB_WEB_JASNA_LOGS__"
-	submitSentinel        = "__COLAB_WEB_JASNA_SUBMIT__"
-	startSentinel         = "__COLAB_WEB_JASNA_START__"
-	resumeSentinel        = "__COLAB_WEB_JASNA_RESUME__"
-	reorderSentinel       = "__COLAB_WEB_JASNA_REORDER__"
-	upgradeSentinel       = "__COLAB_WEB_WORKER_UPGRADE__"
-	downloadsListSentinel = "__COLAB_WEB_DOWNLOADS_LIST__"
-	downloadLogsSentinel  = "__COLAB_WEB_DOWNLOAD_LOGS__"
+	overviewSentinel       = "__COLAB_WEB_JASNA_OVERVIEW__"
+	logsSentinel           = "__COLAB_WEB_JASNA_LOGS__"
+	submitSentinel         = "__COLAB_WEB_JASNA_SUBMIT__"
+	startSentinel          = "__COLAB_WEB_JASNA_START__"
+	resumeSentinel         = "__COLAB_WEB_JASNA_RESUME__"
+	reorderSentinel        = "__COLAB_WEB_JASNA_REORDER__"
+	upgradeSentinel        = "__COLAB_WEB_WORKER_UPGRADE__"
+	downloadSubmitSentinel = "__COLAB_WEB_DOWNLOAD_SUBMIT__"
+	downloadsListSentinel  = "__COLAB_WEB_DOWNLOADS_LIST__"
+	downloadLogsSentinel   = "__COLAB_WEB_DOWNLOAD_LOGS__"
 
 	deployTmuxName = "cw_jasna_deploy"
 	deployTabID    = "jasna_deploy"
@@ -86,6 +87,10 @@ func main() {
 		err = cmdConfirm(args)
 	case "overview":
 		err = cmdOverview(args)
+	case "watch":
+		err = cmdWatch(args)
+	case "logs-watch":
+		err = cmdLogsWatch(args)
 	case "upgrade-worker":
 		err = cmdUpgradeWorker(args)
 	case "retry-upload-start":

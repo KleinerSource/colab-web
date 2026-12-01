@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -459,5 +460,112 @@ func TestJasnaResumeRouteWiring(t *testing.T) {
 	srv.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "不存在") {
 		t.Fatalf("expected 400 missing-session response from handleJasnaStartTask, got %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestSSEEndpointsAuthAndStreaming(t *testing.T) {
+	tmp := t.TempDir()
+	sessFile := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessFile, []byte(`{"dev1":{"name":"dev1","endpoint":"ep-1"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "webcfg.json"), config.AppOverrides{
+		SessionConfigPath: sessFile,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	runner := &mockRunner{}
+	svc := colab.NewService(runner, store)
+	defer svc.Shutdown()
+	jm, err := jobs.NewManager(runner, filepath.Join(tmp, "jobs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer jm.Shutdown()
+
+	jasnaMgr := jasna.NewManager(runner, store, nil, nil)
+	defer jasnaMgr.Shutdown()
+
+	srv := New(Options{
+		Store:     store,
+		ColabSvc:  svc,
+		Jobs:      jm,
+		Jasna:     jasnaMgr,
+		Telemetry: telemetry.NewCollector(runner, store),
+		Terminal:  terminal.NewBridge(runner, store, nil),
+		AuthToken: "secret-123",
+	})
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// 1. Unauthenticated SSE requests must be rejected with 401
+	for _, path := range []string{
+		"/api/events/stream",
+		"/api/sessions/dev1/jasna/stream",
+		"/api/sessions/dev1/jasna/tasks/jasna_12345678/logs/stream",
+		"/api/sessions/dev1/downloads/dl_12345678/logs/stream",
+	} {
+		resp, reqErr := http.Get(ts.URL + path)
+		if reqErr != nil {
+			t.Fatalf("GET %s failed: %v", path, reqErr)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("expected 401 without token on %s, got %d", path, resp.StatusCode)
+		}
+	}
+
+	// 2. Global /api/events/stream with ?token= returns text/event-stream and emits initial jobs snapshot
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/api/events/stream?token=secret-123", nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("global events stream failed: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream") {
+		t.Fatalf("unexpected global SSE status/header: %d %q", resp.StatusCode, resp.Header.Get("Content-Type"))
+	}
+	sc := bufio.NewScanner(resp.Body)
+	var seenJobs bool
+	for sc.Scan() {
+		if strings.HasPrefix(sc.Text(), "event: jobs") {
+			seenJobs = true
+			break
+		}
+	}
+	if !seenJobs {
+		t.Fatalf("expected initial event: jobs on /api/events/stream, err=%v", sc.Err())
+	}
+	cancel()
+
+	// 3. Jasna session SSE emits initial mode event even when SSH is paused
+	jasnaMgr.OnSSHDisconnected("dev1")
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel2()
+	req2, _ := http.NewRequestWithContext(ctx2, http.MethodGet, ts.URL+"/api/sessions/dev1/jasna/stream?token=secret-123", nil)
+	resp2, err := http.DefaultClient.Do(req2)
+	if err != nil {
+		t.Fatalf("jasna stream failed: %v", err)
+	}
+	defer resp2.Body.Close()
+	if resp2.StatusCode != http.StatusOK || !strings.Contains(resp2.Header.Get("Content-Type"), "text/event-stream") {
+		t.Fatalf("unexpected jasna SSE status/header: %d %q", resp2.StatusCode, resp2.Header.Get("Content-Type"))
+	}
+	sc2 := bufio.NewScanner(resp2.Body)
+	var seenPaused bool
+	for sc2.Scan() {
+		line := sc2.Text()
+		if strings.Contains(line, `"transport":"ssh-paused"`) {
+			seenPaused = true
+			break
+		}
+	}
+	if !seenPaused {
+		t.Fatalf("expected ssh-paused mode event on /api/sessions/dev1/jasna/stream, err=%v", sc2.Err())
 	}
 }

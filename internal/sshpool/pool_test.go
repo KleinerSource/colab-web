@@ -1,7 +1,12 @@
 package sshpool
 
 import (
+	"bufio"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -101,5 +106,131 @@ func TestPoolRejectsMissingSessionAndCoalescesDials(t *testing.T) {
 	}
 	if cleaned.Load() != 1 {
 		t.Fatalf("expected cleanup called once, got %d", cleaned.Load())
+	}
+}
+
+func TestOpenCommandStreamStreamsAndReleasesOnClose(t *testing.T) {
+	_, hostPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostSigner, err := ssh.NewSignerFromKey(hostPriv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvCfg := &ssh.ServerConfig{NoClientAuth: true}
+	srvCfg.AddHostKey(hostSigner)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	var serverSawEOF atomic.Bool
+	go func() {
+		conn, acceptErr := ln.Accept()
+		if acceptErr != nil {
+			return
+		}
+		_, chans, reqs, hsErr := ssh.NewServerConn(conn, srvCfg)
+		if hsErr != nil {
+			_ = conn.Close()
+			return
+		}
+		go ssh.DiscardRequests(reqs)
+		for newChan := range chans {
+			if newChan.ChannelType() != "session" {
+				_ = newChan.Reject(ssh.UnknownChannelType, "unsupported")
+				continue
+			}
+			ch, chReqs, chErr := newChan.Accept()
+			if chErr != nil {
+				continue
+			}
+			go func(ch ssh.Channel, reqs <-chan *ssh.Request) {
+				defer ch.Close()
+				for req := range reqs {
+					if req.Type == "exec" {
+						if req.WantReply {
+							_ = req.Reply(true, nil)
+						}
+						_, _ = io.WriteString(ch, "{\"type\":\"overview\",\"tick\":1}\n")
+						_, _ = io.WriteString(ch.Stderr(), "sample-stderr\n")
+						go func() {
+							_, _ = io.Copy(io.Discard, ch)
+							serverSawEOF.Store(true)
+						}()
+						for !serverSawEOF.Load() {
+							time.Sleep(10 * time.Millisecond)
+						}
+						_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
+						return
+					}
+					if req.WantReply {
+						_ = req.Reply(false, nil)
+					}
+				}
+			}(ch, chReqs)
+		}
+	}()
+
+	tmp := t.TempDir()
+	sessFile := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessFile, []byte(`{"g4":{"name":"g4","endpoint":"gpu-1"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "cfg.json"), config.AppOverrides{
+		SessionConfigPath: sessFile,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pool := NewPool(&noopRunner{}, store)
+	defer pool.Shutdown()
+	pool.dialFn = func(ctx context.Context, session string, autoKey bool) (*ssh.Client, func(), error) {
+		c, dialErr := ssh.Dial("tcp", ln.Addr().String(), &ssh.ClientConfig{
+			User:            "root",
+			HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+			Timeout:         3 * time.Second,
+		})
+		if dialErr != nil {
+			return nil, nil, dialErr
+		}
+		return c, func() { _ = c.Close() }, nil
+	}
+
+	stream, err := pool.OpenCommandStream(context.Background(), "g4", "colab-worker watch")
+	if err != nil {
+		t.Fatalf("OpenCommandStream failed: %v", err)
+	}
+	if st := pool.Status("g4"); !st.Active || st.ActiveChannels != 1 {
+		t.Fatalf("expected ActiveChannels=1 while stream open, got %+v", st)
+	}
+
+	sc := bufio.NewScanner(stream.Stdout)
+	if !sc.Scan() {
+		t.Fatalf("expected one stdout NDJSON line, err=%v", sc.Err())
+	}
+	if !strings.Contains(sc.Text(), `"tick":1`) {
+		t.Fatalf("unexpected line: %q", sc.Text())
+	}
+
+	// Wait briefly for stderr delivery, then close stream and confirm stdin EOF + refcount release.
+	time.Sleep(30 * time.Millisecond)
+	if gotErr := stream.StderrSnapshot(); !strings.Contains(gotErr, "sample-stderr") {
+		t.Fatalf("expected stderr snapshot to contain sample-stderr, got %q", gotErr)
+	}
+
+	stream.Close()
+	if err := stream.Wait(); err != nil {
+		t.Fatalf("expected clean exit on Close, got %v", err)
+	}
+	if !serverSawEOF.Load() {
+		t.Fatalf("expected remote command to observe stdin EOF on Close")
+	}
+	if st := pool.Status("g4"); st.ActiveChannels != 0 {
+		t.Fatalf("expected ActiveChannels=0 after Close, got %+v", st)
 	}
 }

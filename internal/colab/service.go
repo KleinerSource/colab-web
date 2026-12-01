@@ -70,6 +70,20 @@ type cachedSlot[T any] struct {
 	inflight  *cachedInflight[T]
 }
 
+func (s *cachedSlot[T]) peek(clone func(T) T) (T, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.has {
+		var zero T
+		return zero, false
+	}
+	out := s.val
+	if clone != nil {
+		out = clone(s.val)
+	}
+	return out, true
+}
+
 func (s *cachedSlot[T]) invalidate() {
 	s.mu.Lock()
 	s.has = false
@@ -175,8 +189,48 @@ type Service struct {
 	whoamiCache   cachedSlot[WhoAmIInfo]
 	versionCache  cachedSlot[VersionInfo]
 
+	hookMu            sync.RWMutex
+	onSessionsChanged func([]SessionInfo)
+	onUsageChanged    func(UsageInfo)
+
 	stopCh   chan struct{}
 	stopOnce sync.Once
+}
+
+// SetChangeHooks registers optional callbacks invoked when sessions or usage snapshots update.
+func (s *Service) SetChangeHooks(onSessions func([]SessionInfo), onUsage func(UsageInfo)) {
+	s.hookMu.Lock()
+	s.onSessionsChanged = onSessions
+	s.onUsageChanged = onUsage
+	s.hookMu.Unlock()
+}
+
+// CachedSessions returns the latest cached session list without blocking on CLI execution.
+func (s *Service) CachedSessions() ([]SessionInfo, bool) {
+	return s.sessionsCache.peek(cloneSessions)
+}
+
+// CachedUsage returns the latest cached compute-unit usage without blocking on CLI execution.
+func (s *Service) CachedUsage() (UsageInfo, bool) {
+	return s.usageCache.peek(nil)
+}
+
+func (s *Service) notifySessionsChanged(list []SessionInfo) {
+	s.hookMu.RLock()
+	fn := s.onSessionsChanged
+	s.hookMu.RUnlock()
+	if fn != nil {
+		fn(cloneSessions(list))
+	}
+}
+
+func (s *Service) notifyUsageChanged(u UsageInfo) {
+	s.hookMu.RLock()
+	fn := s.onUsageChanged
+	s.hookMu.RUnlock()
+	if fn != nil {
+		fn(u)
+	}
 }
 
 // NewService creates a Colab Service.
@@ -347,6 +401,7 @@ func (s *Service) fetchSessions(ctx context.Context) ([]SessionInfo, error) {
 		}
 		merged = append(merged, srv)
 	}
+	s.notifySessionsChanged(merged)
 	return merged, nil
 }
 
@@ -459,7 +514,11 @@ func (s *Service) fetchUsage(ctx context.Context) (UsageInfo, error) {
 		return UsageInfo{}, err
 	}
 	threshold := s.store.Get().AlertLowBalance
-	return ParseUsageOutput(res.Stdout, threshold)
+	u, err := ParseUsageOutput(res.Stdout, threshold)
+	if err == nil {
+		s.notifyUsageChanged(u)
+	}
+	return u, err
 }
 
 // WhoAmI runs `colab whoami` and returns structured auth/scope diagnostics (cached with stale-while-revalidate).

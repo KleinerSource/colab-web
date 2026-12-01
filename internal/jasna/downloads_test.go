@@ -193,3 +193,63 @@ func TestDeleteDownloadBatch(t *testing.T) {
 		t.Fatalf("expected only dl_bbbb2222 in downloadsCache, got %+v", remaining)
 	}
 }
+
+func TestSubmitDownloadBatchParsesMergedResult(t *testing.T) {
+	tmp := t.TempDir()
+	sessionsPath := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessionsPath, []byte(`{"g4":{"name":"g4","endpoint":"m-s-test"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "webcfg.json"), config.AppOverrides{
+		SessionConfigPath: sessionsPath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	runner := &spyRunner{
+		onRun: func(args []string, script string) (colab.RunResult, error) {
+			if strings.Contains(script, "download-submit") {
+				return colab.RunResult{
+					Stdout: downloadSubmitSentinel + `{"batch":{"id":"dl_existing1","tab_id":"dl_existing1","tmux_session":"cw_dl_existing1","session":"g4","target_dir":"/content/jasna-inputs1","concurrency":2,"skip_existing":true,"skip_probe":false,"stage":"downloading","total":4,"completed":1,"failed":0,"running":2,"progress":35.5,"tmux_alive":true,"items":[]},"merged":true,"added_count":1,"skipped_duplicates":0}` + "\n__DOWNLOAD_BATCH_LAUNCHED__\n",
+				}, nil
+			}
+			if strings.Contains(script, "download-list") {
+				return colab.RunResult{Stdout: downloadsListSentinel + "[]\n"}, nil
+			}
+			return colab.RunResult{}, nil
+		},
+	}
+
+	mgr := NewManager(runner, store, nil, nil)
+	defer mgr.Shutdown()
+
+	mgr.mu.Lock()
+	mgr.workerReady["g4"] = workerbin.SHA256()
+	mgr.downloadsCache["g4"] = downloadsCacheEntry{
+		data: []DownloadBatchStatus{
+			{ID: "dl_existing1", Session: "g4", Stage: "downloading", Total: 3},
+		},
+		fetchedAt: time.Now(),
+	}
+	mgr.mu.Unlock()
+
+	subRes, err := mgr.SubmitDownloadBatchWithMeta(context.Background(), "g4", SubmitDownloadRequest{
+		TargetDir:   "/content/jasna-inputs1",
+		Concurrency: 2,
+		URLs:        []string{"https://example.com/extra.mp4"},
+	})
+	if err != nil {
+		t.Fatalf("SubmitDownloadBatchWithMeta failed: %v", err)
+	}
+	if !subRes.Merged || subRes.Batch.ID != "dl_existing1" || subRes.AddedCount != 1 || subRes.Batch.Total != 4 {
+		t.Fatalf("unexpected merged submit result: %+v", subRes)
+	}
+
+	mgr.mu.Lock()
+	cached := mgr.downloadsCache["g4"].data
+	mgr.mu.Unlock()
+	if len(cached) != 1 || cached[0].ID != "dl_existing1" || cached[0].Total != 4 {
+		t.Fatalf("expected existing batch updated in-place in downloadsCache, got %+v", cached)
+	}
+}

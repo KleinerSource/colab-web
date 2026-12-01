@@ -3,6 +3,7 @@ package server
 import (
 	"net/http"
 	"strconv"
+	"time"
 
 	"colab-web/internal/jasna"
 )
@@ -31,12 +32,17 @@ func (s *Server) handleSubmitDownload(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "无效的批量下载请求体", "")
 		return
 	}
-	batch, err := s.jasna.SubmitDownloadBatch(r.Context(), session, req)
+	res, err := s.jasna.SubmitDownloadBatchWithMeta(r.Context(), session, req)
 	if err != nil {
 		writeCLIError(w, http.StatusBadRequest, err)
 		return
 	}
-	writeJSON(w, http.StatusAccepted, map[string]any{"batch": batch})
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"batch":              &res.Batch,
+		"merged":             res.Merged,
+		"added_count":        res.AddedCount,
+		"skipped_duplicates": res.SkippedDuplicates,
+	})
 }
 
 func (s *Server) handleDownloadLogs(w http.ResponseWriter, r *http.Request) {
@@ -52,6 +58,60 @@ func (s *Server) handleDownloadLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, logs)
+}
+
+func (s *Server) handleDownloadLogsStream(w http.ResponseWriter, r *http.Request) {
+	if !s.requireJasna(w) {
+		return
+	}
+	session := r.PathValue("name")
+	batchID := r.PathValue("batchId")
+	tail, _ := strconv.Atoi(r.URL.Query().Get("tail"))
+	ch, err := s.jasna.SubscribeDownloadLogs(r.Context(), session, batchID, tail)
+	if err != nil {
+		writeCLIError(w, http.StatusBadRequest, err)
+		return
+	}
+
+	flusher, ok := initSSEWriter(w)
+	if !ok {
+		return
+	}
+
+	pingTicker := time.NewTicker(15 * time.Second)
+	defer pingTicker.Stop()
+
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case evt, open := <-ch:
+			if !open {
+				return
+			}
+			switch evt.Type {
+			case "logs":
+				if evt.DownloadLogs != nil {
+					if !writeSSEEvent(w, flusher, "logs", evt.DownloadLogs) {
+						return
+					}
+				}
+			case "done":
+				if evt.DownloadLogs != nil {
+					_ = writeSSEEvent(w, flusher, "done", evt.DownloadLogs)
+				}
+				return
+			case "error":
+				if !writeSSEEvent(w, flusher, "error", map[string]string{"error": evt.Error}) {
+					return
+				}
+			}
+		case <-pingTicker.C:
+			if !writeSSEPing(w, flusher) {
+				return
+			}
+		}
+	}
 }
 
 func (s *Server) handleCancelDownload(w http.ResponseWriter, r *http.Request) {

@@ -104,7 +104,7 @@ func ValidateSubmitRequest(req *SubmitTaskRequest) error {
 		return errors.New("运行模式仅支持 run（正式修复）或 trial（测速试用）")
 	}
 	if req.InputSource == "url" || strings.TrimSpace(req.VideoURL) != "" {
-		return errors.New("新建视频任务仅支持处理已保存在设备上的视频，请先使用「独立视频批量下载」下载到设备后再提交修复")
+		return errors.New("新建视频任务仅支持处理已保存在设备上的视频，请先上传或批量下载到指定目录后再提交修复")
 	}
 	if req.InputSource == "" {
 		switch {

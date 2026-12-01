@@ -14,7 +14,6 @@ import {
   Square,
   TerminalSquare,
   Trash2,
-  Video,
   X,
 } from 'lucide-react';
 import { api } from '../api/client';
@@ -30,7 +29,6 @@ interface VideoDownloadPanelProps {
   defaultDir?: string;
   defaultConcurrency?: number;
   onOpenTerminal?: (session: string, tabId: string, title: string) => void;
-  onUseVideoPath?: (remotePath: string) => void;
   onActiveCountChange?: (count: number) => void;
   onSubmitted?: (batch: DownloadBatchStatus) => void;
 }
@@ -90,7 +88,6 @@ export const VideoDownloadPanel: React.FC<VideoDownloadPanelProps> = ({
   defaultDir,
   defaultConcurrency,
   onOpenTerminal,
-  onUseVideoPath,
   onActiveCountChange,
   onSubmitted,
 }) => {
@@ -333,7 +330,7 @@ export const VideoDownloadPanel: React.FC<VideoDownloadPanelProps> = ({
       >
         {frameless ? (
           <p className="text-xs text-slate-500">
-            在远端持久化 tmux 会话中并发下载直链（不依赖 Jasna 部署，不占用推理名额，支持断点续传）
+            仅将直链下载保存到指定远端目录（独立 tmux 会话，不关联推理任务队列，支持断点续传）
           </p>
         ) : (
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -343,7 +340,7 @@ export const VideoDownloadPanel: React.FC<VideoDownloadPanelProps> = ({
                 独立批量视频下载（支持自定义目标目录）
               </h3>
               <p className="text-xs text-slate-500 mt-0.5">
-                在远端持久化 tmux 会话中并发下载直链（不依赖 Jasna 部署，不占用推理名额，支持断点续传）
+                仅将直链下载保存到指定远端目录（独立 tmux 会话，不关联推理任务队列，支持断点续传）
               </p>
             </div>
             {showList && (
@@ -487,7 +484,7 @@ export const VideoDownloadPanel: React.FC<VideoDownloadPanelProps> = ({
         <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 p-3.5 sm:p-5 space-y-3 shadow-sm">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h4 className="text-sm font-semibold">批量下载任务记录 ({batches.length})</h4>
-            <span className="text-[11px] text-slate-500">支持多链接进度追踪、日志查看与一键设为修复输入</span>
+            <span className="text-[11px] text-slate-500">仅下载保存到指定远端目录，支持多链接进度追踪、日志查看与失败项重试</span>
           </div>
 
           {!session || !sessionExists ? (
@@ -616,16 +613,6 @@ export const VideoDownloadPanel: React.FC<VideoDownloadPanelProps> = ({
                                     </span>
                                   ) : null}
                                 </div>
-
-                                {it.stage === 'succeeded' && onUseVideoPath && (
-                                  <button
-                                    type="button"
-                                    onClick={() => onUseVideoPath(it.output_path)}
-                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-emerald-500/15 text-emerald-400 hover:bg-emerald-500/25 text-[11px] font-medium shrink-0 cursor-pointer"
-                                  >
-                                    <Video className="w-3 h-3" /> 设为修复输入
-                                  </button>
-                                )}
                               </div>
 
                               {it.stage === 'downloading' && (

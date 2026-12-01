@@ -215,7 +215,7 @@ export interface JasnaConfig {
   release_version: string;
   license_code: string;
   default_mode?: 'run' | 'trial';
-  input_source?: 'remote' | 'batch' | 'dir' | 'upload';
+  input_source?: 'remote' | 'batch' | 'dir';
   default_model: string;
   output_format: 'mp4' | 'mkv';
   codec: string;

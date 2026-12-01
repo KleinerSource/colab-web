@@ -83,6 +83,45 @@ func TestUploadSuffixPersistenceAndLegacyDefault(t *testing.T) {
 	}
 }
 
+func TestInputSourceNormalization(t *testing.T) {
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "config.json")
+	legacyJSON := `{"jasna":{"input_source":"upload"}}`
+	if err := os.WriteFile(cfgPath, []byte(legacyJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := NewStore(cfgPath, AppOverrides{
+		SessionConfigPath: filepath.Join(tmp, "sessions.json"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := store.Get().Jasna.InputSource; got != "remote" {
+		t.Fatalf("expected legacy upload input_source to normalize to remote, got %q", got)
+	}
+
+	if _, err := store.Update(func(c *AppConfig) {
+		c.Jasna.InputSource = "url"
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := store.Get().Jasna.InputSource; got != "remote" {
+		t.Fatalf("expected url input_source to normalize to remote, got %q", got)
+	}
+
+	for _, allowed := range []string{"remote", "batch", "dir"} {
+		if _, err := store.Update(func(c *AppConfig) {
+			c.Jasna.InputSource = allowed
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if got := store.Get().Jasna.InputSource; got != allowed {
+			t.Fatalf("expected input_source %q to persist unchanged, got %q", allowed, got)
+		}
+	}
+}
+
 func TestValidateProxyURL(t *testing.T) {
 	validCases := []string{
 		"",

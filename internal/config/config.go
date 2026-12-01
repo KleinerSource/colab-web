@@ -298,7 +298,7 @@ func normalizeConfig(cfg *AppConfig) {
 		j.DefaultMode = "run"
 	}
 	j.InputSource = strings.ToLower(strings.TrimSpace(j.InputSource))
-	if j.InputSource != "remote" && j.InputSource != "batch" && j.InputSource != "dir" && j.InputSource != "upload" {
+	if j.InputSource != "remote" && j.InputSource != "batch" && j.InputSource != "dir" {
 		j.InputSource = "remote"
 	}
 	j.DownloadDir = strings.TrimSpace(j.DownloadDir)

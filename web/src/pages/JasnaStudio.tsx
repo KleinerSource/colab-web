@@ -28,8 +28,6 @@ import {
   TerminalSquare,
   Trash2,
   Unplug,
-  Upload,
-  Video,
   X,
 } from 'lucide-react';
 import { api } from '../api/client';
@@ -251,7 +249,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   const [autoPoll, setAutoPoll] = useState(true);
 
   // Task submission form state
-  const [inputSource, setInputSource] = useState<'remote' | 'batch' | 'dir' | 'upload'>('remote');
+  const [inputSource, setInputSource] = useState<'remote' | 'batch' | 'dir'>('remote');
   const [inputPath, setInputPath] = useState('/content/input.mp4');
   const [batchPaths, setBatchPaths] = useState<string[]>([]);
   const [batchManualInput, setBatchManualInput] = useState('');
@@ -259,8 +257,6 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   const [outputDir, setOutputDir] = useState('');
   const [outputPath, setOutputPath] = useState('');
   const [outputFormat, setOutputFormat] = useState<'mp4' | 'mkv'>('mp4');
-  const [uploadingFile, setUploadingFile] = useState(false);
-  const [uploadPct, setUploadPct] = useState(0);
   const [downloadModalOpen, setDownloadModalOpen] = useState(false);
   const [downloadBatches, setDownloadBatches] = useState<DownloadBatchStatus[]>([]);
   const [expandedDownloads, setExpandedDownloads] = useState<Record<string, boolean>>({});
@@ -268,7 +264,6 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   const [resumingTaskId, setResumingTaskId] = useState<string>('');
   const [startingTaskId, setStartingTaskId] = useState<string>('');
   const [historyFilter, setHistoryFilter] = useState<'all' | 'inference' | 'download'>('all');
-  const formSectionRef = useRef<HTMLFormElement | null>(null);
 
   const [model, setModel] = useState('ltx-undistilled');
   const [mode, setMode] = useState<'run' | 'trial'>('run');
@@ -355,10 +350,8 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
       setCfgMeta(res);
       const c = res.config;
       const nextMode: 'run' | 'trial' = c.default_mode === 'trial' ? 'trial' : 'run';
-      const nextSource: 'remote' | 'batch' | 'dir' | 'upload' =
-        c.input_source === 'upload' || c.input_source === 'batch' || c.input_source === 'dir'
-          ? c.input_source
-          : 'remote';
+      const nextSource: 'remote' | 'batch' | 'dir' =
+        c.input_source === 'batch' || c.input_source === 'dir' ? c.input_source : 'remote';
       const nextModel = c.default_model || 'ltx-undistilled';
       const nextFmt: 'mp4' | 'mkv' = c.output_format === 'mkv' ? 'mkv' : 'mp4';
       const nextCodec = c.codec || 'hevc';
@@ -788,30 +781,6 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
     }
   };
 
-  const handleLocalVideoUpload = async (files: FileList | null) => {
-    if (!files || !files.length || !session || !sessionExists) return;
-    const file = files[0];
-    setUploadingFile(true);
-    setUploadPct(0);
-    try {
-      const res = await api.uploadFilesWithProgress(session, '/content/jasna-inputs', [file], (pct) => {
-        setUploadPct(pct);
-      });
-      const uploadedPath = res.uploaded?.[0] || `/content/jasna-inputs/${file.name}`;
-      setInputPath(uploadedPath);
-      setInputSource('remote');
-      pushToast({ type: 'success', title: '本地视频已上传到 VM', detail: uploadedPath });
-    } catch (err) {
-      pushToast({
-        type: 'error',
-        title: '视频上传失败',
-        detail: err instanceof Error ? err.message : String(err),
-      });
-    } finally {
-      setUploadingFile(false);
-    }
-  };
-
   const addBatchPaths = (paths: string[]) => {
     setBatchPaths((prev) => {
       const next = [...prev];
@@ -851,10 +820,6 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   const handleSubmitTask = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!session || !sessionExists) return;
-    if (uploadingFile) {
-      pushToast({ type: 'error', title: '本地视频仍在上传，请等待上传完成' });
-      return;
-    }
     if (mode === 'run' && autoUpload && uploadSuffixErr) {
       pushToast({
         type: 'error',
@@ -871,7 +836,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
         pushToast({
           type: 'error',
           title: '多视频队列为空',
-          detail: '请点击「多选 VM 视频」或从批量下载记录导入要处理的视频',
+          detail: '请点击「多选 VM 视频」、「选择视频」或手动输入已在设备上的视频路径',
         });
         return;
       }
@@ -934,8 +899,8 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
       if (!cleanInputPath || !cleanInputPath.startsWith('/')) {
         pushToast({
           type: 'error',
-          title: '请先选择或上传设备上的视频',
-          detail: '新建任务仅处理已在设备上的视频，可点击「批量下载」提前下载到设备',
+          title: '请先选择设备上的视频',
+          detail: '新建任务仅处理已在设备上的视频，请先通过「文件管理」上传或「批量下载」保存到指定目录',
         });
         return;
       }
@@ -1176,32 +1141,6 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
     } finally {
       setCancellingDownloadId('');
     }
-  };
-
-  const handleUseDownloadedVideo = (remotePath: string) => {
-    setInputSource('remote');
-    setInputPath(remotePath);
-    pushToast({
-      type: 'success',
-      title: '已填入修复输入视频路径',
-      detail: remotePath,
-    });
-    formSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-  };
-
-  const handleImportDownloadsToQueue = (batch: DownloadBatchStatus) => {
-    const succeededPaths = (batch.items || [])
-      .filter((it) => it.stage === 'succeeded' && it.output_path)
-      .map((it) => it.output_path);
-    if (succeededPaths.length === 0) return;
-    addBatchPaths(succeededPaths);
-    setInputSource('batch');
-    pushToast({
-      type: 'success',
-      title: `已导入 ${succeededPaths.length} 部视频到修复队列`,
-      detail: `来源批次 ${batch.id}`,
-    });
-    formSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   };
 
   const handleReleaseSharedSSH = async () => {
@@ -2045,7 +1984,6 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
 
           {/* Right Column: Publish Video Task Form (matches mockup bottom form) */}
           <form
-            ref={formSectionRef}
             onSubmit={handleSubmitTask}
             className="xl:col-span-6 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 p-3.5 sm:p-5 space-y-4 shadow-sm"
           >
@@ -2109,7 +2047,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
               </div>
             </div>
 
-            {/* Video Source Selector (Single, Sequential Batch, Directory Batch, or Multi-File Upload) */}
+            {/* Video Source Selector (Single, Sequential Batch, or Directory Batch) */}
             <div className="space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -2118,7 +2056,6 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                       { key: 'remote', label: '单视频' },
                       { key: 'batch', label: `多视频队列${batchPaths.length > 0 ? ` (${batchPaths.length})` : ''}` },
                       { key: 'dir', label: '目录批处理' },
-                      { key: 'upload', label: '上传本地视频' },
                     ] as const
                   ).map((tab) => (
                     <button
@@ -2135,13 +2072,6 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                     </button>
                   ))}
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setDownloadModalOpen(true)}
-                  className="inline-flex items-center gap-1 text-[11px] text-sky-400 hover:underline cursor-pointer"
-                >
-                  <Download className="w-3 h-3" /> 需要下载链接？使用独立批量下载
-                </button>
               </div>
 
               {inputSource === 'remote' && (
@@ -2247,7 +2177,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                     </div>
                   ) : (
                     <div className="py-3.5 px-3 text-center text-[11px] text-slate-500 border border-slate-200 dark:border-slate-800 bg-white/60 dark:bg-slate-900/40 rounded-lg">
-                      暂无队列视频（仅支持已在 VM 上的视频），请点击「多选 VM 视频」、「选择视频」追加，或在下方批量下载记录点击「整批加入修复队列」
+                      暂无队列视频（仅支持已在 VM 上的视频），请先通过「文件管理」上传或「批量下载」保存到指定目录，再点击「多选 VM 视频」或「选择视频」加入
                     </div>
                   )}
 
@@ -2353,28 +2283,6 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                     调用官方 Jasna CLI 原生目录批处理（仅加载一次 LTX 模型连续推理，每部完成即自动上传并支持目录断点续传）
                   </p>
                 </div>
-              )}
-
-              {inputSource === 'upload' && (
-                <label className="flex items-center justify-center gap-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-amber-500/5 p-4 text-xs cursor-pointer hover:bg-amber-500/10">
-                  {uploadingFile ? (
-                    <>
-                      <Loader2 className="w-4 h-4 animate-spin text-amber-400" />
-                      <span>正在上传至 /content/jasna-inputs... {uploadPct}%</span>
-                    </>
-                  ) : (
-                    <>
-                      <Upload className="w-4 h-4 text-amber-400" />
-                      <span>点击选择本地单个视频文件上传到 VM (/content/jasna-inputs)</span>
-                    </>
-                  )}
-                  <input
-                    type="file"
-                    accept="video/*,.mkv,.mp4,.mov"
-                    className="hidden"
-                    onChange={(e) => handleLocalVideoUpload(e.target.files)}
-                  />
-                </label>
               )}
             </div>
 
@@ -3158,15 +3066,6 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                               终端接管
                             </button>
                           )}
-                          {!isRunning && (b.items || []).some((it) => it.stage === 'succeeded' && it.output_path) && (
-                            <button
-                              type="button"
-                              onClick={() => handleImportDownloadsToQueue(b)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/15 text-emerald-400 hover:bg-emerald-500/25 cursor-pointer font-medium"
-                            >
-                              <ListOrdered className="w-3.5 h-3.5" /> 整批加入修复队列
-                            </button>
-                          )}
                           {!isRunning && hasFailedItems && (
                             <button
                               type="button"
@@ -3236,16 +3135,6 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                                       </span>
                                     ) : null}
                                   </div>
-
-                                  {it.stage === 'succeeded' && (
-                                    <button
-                                      type="button"
-                                      onClick={() => handleUseDownloadedVideo(it.output_path)}
-                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-emerald-500/15 text-emerald-400 hover:bg-emerald-500/25 text-[11px] font-medium shrink-0 cursor-pointer"
-                                    >
-                                      <Video className="w-3 h-3" /> 设为修复输入
-                                    </button>
-                                  )}
                                 </div>
 
                                 {it.stage === 'downloading' && (
@@ -3420,7 +3309,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
             <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
               <div className="flex items-center gap-2 text-sm sm:text-base font-bold">
                 <Download className="w-4 h-4 text-sky-400" />
-                <span>独立批量视频下载（支持自定义目标目录）</span>
+                <span>独立批量视频下载（仅保存到指定目录）</span>
               </div>
               <button
                 type="button"

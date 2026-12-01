@@ -206,42 +206,6 @@ struct JasnaCreateTaskSheet: View {
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
-                    } else {
-                        VStack(alignment: .leading, spacing: 10) {
-                            HStack(spacing: 10) {
-                                PhotosPicker(selection: $selectedPhotoItems, maxSelectionCount: 20, matching: .videos) {
-                                    Label("从相册多选视频", systemImage: "photo.on.rectangle")
-                                        .lineLimit(1)
-                                }
-                                .buttonStyle(.bordered)
-                                .fixedSize(horizontal: true, vertical: false)
-
-                                Button {
-                                    showFileImporter = true
-                                } label: {
-                                    Label("文件 App", systemImage: "folder")
-                                        .lineLimit(1)
-                                }
-                                .buttonStyle(.bordered)
-                                .fixedSize(horizontal: true, vertical: false)
-                            }
-                            .disabled(uploading)
-
-                            if uploading {
-                                ProgressView(value: uploadProgress) {
-                                    Text("正在流式上传至 /content (\(Int(uploadProgress * 100))%)")
-                                        .font(.caption)
-                                }
-                            } else if inputPaths.count > 1 {
-                                Text("已上传 \(inputPaths.count) 个视频，将按顺序队列提交。")
-                                    .font(.caption)
-                                    .foregroundStyle(.green)
-                            } else if !inputPath.isEmpty {
-                                Text("已就绪：\(inputPath)")
-                                    .font(.caption.monospaced())
-                                    .foregroundStyle(.green)
-                            }
-                        }
                     }
                 }
 

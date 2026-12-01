@@ -857,6 +857,11 @@ func TestValidateSubmitRequestBatchAndDir(t *testing.T) {
 	if err := ValidateSubmitRequest(&SubmitTaskRequest{InputSource: "url", VideoURL: "https://example.com/v.mp4"}); err == nil {
 		t.Fatalf("expected url input_source to stay rejected")
 	}
+
+	// Upload input_source is also rejected; uploads go directly to a target directory.
+	if err := ValidateSubmitRequest(&SubmitTaskRequest{InputSource: "upload", InputPath: "/content/a.mp4"}); err == nil {
+		t.Fatalf("expected upload input_source to be rejected")
+	}
 }
 
 func TestApplyOutputPatternAndBatchProgress(t *testing.T) {

@@ -2,8 +2,11 @@ package server
 
 import (
 	"context"
+	"errors"
+	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"colab-web/internal/config"
@@ -36,6 +39,14 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "无效的配置 JSON", "")
 		return
 	}
+	if err := config.ValidateProxyURL(body.HTTPProxy); err != nil {
+		writeError(w, http.StatusBadRequest, "HTTP 代理配置无效: "+err.Error(), "")
+		return
+	}
+	if err := config.ValidateProxyURL(body.HTTPSProxy); err != nil {
+		writeError(w, http.StatusBadRequest, "HTTPS 代理配置无效: "+err.Error(), "")
+		return
+	}
 	updated, err := s.store.Update(func(c *config.AppConfig) {
 		c.ColabBin = body.ColabBin
 		c.AuthMode = body.AuthMode
@@ -62,6 +73,7 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "保存配置失败: "+err.Error(), "")
 		return
 	}
+	s.colabSvc.InvalidateAllCaches()
 	bin, binErr := s.store.ResolveColabBin()
 	persisted := s.store.GetPersisted()
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -96,12 +108,48 @@ func (s *Server) handleGenerateSSHKey(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleTestProxy(w http.ResponseWriter, r *http.Request) {
-	cfg := s.store.Get()
-	proxyURLStr := cfg.HTTPSProxy
-	if proxyURLStr == "" {
-		proxyURLStr = cfg.HTTPProxy
+	var override struct {
+		HTTPProxy  *string `json:"http_proxy"`
+		HTTPSProxy *string `json:"https_proxy"`
 	}
-	transport := &http.Transport{}
+	hasOverride := false
+	if r.Body != nil {
+		err := decodeJSON(r, &override)
+		if err != nil && !errors.Is(err, io.EOF) {
+			writeError(w, http.StatusBadRequest, "无效的代理测试参数", "")
+			return
+		}
+		if err == nil && (override.HTTPProxy != nil || override.HTTPSProxy != nil) {
+			hasOverride = true
+		}
+	}
+
+	var proxyURLStr string
+	if hasOverride {
+		if override.HTTPSProxy != nil {
+			proxyURLStr = strings.TrimSpace(*override.HTTPSProxy)
+		}
+		if proxyURLStr == "" && override.HTTPProxy != nil {
+			proxyURLStr = strings.TrimSpace(*override.HTTPProxy)
+		}
+	} else {
+		cfg := s.store.Get()
+		proxyURLStr = cfg.HTTPSProxy
+		if proxyURLStr == "" {
+			proxyURLStr = cfg.HTTPProxy
+		}
+	}
+
+	if proxyURLStr != "" {
+		if err := config.ValidateProxyURL(proxyURLStr); err != nil {
+			writeError(w, http.StatusBadRequest, "代理地址格式无效: "+err.Error(), "")
+			return
+		}
+	}
+
+	transport := &http.Transport{
+		Proxy: http.ProxyFromEnvironment,
+	}
 	if proxyURLStr != "" {
 		parsed, err := url.Parse(proxyURLStr)
 		if err != nil {

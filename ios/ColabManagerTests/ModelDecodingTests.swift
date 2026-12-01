@@ -122,15 +122,16 @@ final class ModelDecodingTests: XCTestCase {
               "mode": "run",
               "model": "ltx-undistilled",
               "model_label": "LTX Top Quality (ltx-undistilled)",
-              "input_source": "url",
+              "input_source": "remote",
               "auto_upload": true,
               "upload_mode": "rclone",
-              "stage": "processing",
+              "stage": "exporting",
               "stages": [
-                {"key": "downloading", "label": "下载视频", "status": "done", "progress": 100},
-                {"key": "processing", "label": "推理编码(2/3)", "status": "active", "progress": 42.5}
+                {"key": "processing", "label": "推理修复", "status": "done", "progress": 100},
+                {"key": "exporting", "label": "编码导出", "status": "active", "progress": 22.0},
+                {"key": "uploading", "label": "上传 GD", "status": "pending", "progress": 0}
               ],
-              "progress": 42.5,
+              "progress": 22.0,
               "needs_confirm": true,
               "confirm_prompt": "Overwrite existing file? [y/N]",
               "tmux_alive": true,
@@ -148,7 +149,15 @@ final class ModelDecodingTests: XCTestCase {
         let ov = try JSONDecoder().decode(JasnaOverview.self, from: json)
         XCTAssertTrue(ov.env.activated)
         XCTAssertEqual(ov.tasks.count, 1)
-        XCTAssertEqual(ov.tasks[0].stages.count, 2)
+        XCTAssertEqual(ov.tasks[0].stages.count, 3)
+        XCTAssertTrue(ov.tasks[0].isActive)
+        XCTAssertEqual(JasnaHelpers.stageLabel(ov.tasks[0].stage, model: ov.tasks[0].model, mode: ov.tasks[0].mode), "合成导出中")
+        XCTAssertEqual(JasnaHelpers.stageLabel("exporting"), "编码导出中")
+        XCTAssertEqual(JasnaHelpers.stageLabel("scanning"), "检测扫描中")
+        XCTAssertEqual(JasnaHelpers.stageLabel("encoding"), "VAE 编码中")
+        XCTAssertEqual(JasnaHelpers.stageLabel("denoising"), "AI 推理修复中")
+        XCTAssertEqual(JasnaHelpers.stageLabel("denoising", model: "ltx", mode: "trial"), "试用推理中")
+        XCTAssertEqual(JasnaHelpers.stageLabel("upscaling"), "超分增强中")
         XCTAssertEqual(ov.tasks[0].needsConfirm, true)
         XCTAssertTrue(ov.tmuxSessions.isEmpty)
     }
@@ -194,5 +203,204 @@ final class ModelDecodingTests: XCTestCase {
         let plain = JasnaHelpers.parseSubStage("正在下载模型")
         XCTAssertEqual(plain.ratio, "")
         XCTAssertEqual(plain.cleaned, "正在下载模型")
+    }
+
+    func testDecodeJasnaBatchAndResumableTask() throws {
+        let json = """
+        {
+          "id": "jasna_batch_01",
+          "tab_id": "jasna_jasna_batch_01",
+          "tmux_session": "jasna_jasna_batch_01",
+          "session": "dev",
+          "mode": "run",
+          "model": "ltx-undistilled",
+          "model_label": "LTX (Undistilled)",
+          "input_source": "batch",
+          "input_paths": ["/content/clip1.mp4", "/content/clip2.mp4", "/content/clip3.mp4"],
+          "work_dir": "/root/.jasna-web/tasks/jasna_batch_01",
+          "auto_upload": true,
+          "upload_mode": "rclone",
+          "upload_suffix": ".bin",
+          "stage": "failed",
+          "last_stage": "processing",
+          "stages": [
+            {"key": "processing", "label": "推理修复", "status": "failed", "progress": 45.0, "detail": "第 2/3 个: clip2.mp4"}
+          ],
+          "progress": 45.0,
+          "progress_text": "第 2/3 个: clip2.mp4",
+          "total_items": 3,
+          "completed_items": 1,
+          "failed_items": 1,
+          "current_item_index": 1,
+          "current_item_name": "clip2.mp4",
+          "resume_count": 1,
+          "resumable": true,
+          "has_resume_cache": true,
+          "items": [
+            {
+              "index": 0,
+              "input_path": "/content/clip1.mp4",
+              "output_path": "/content/clip1-LTX.mp4",
+              "remote_path": "gdrive:Jasna/output/clip1-LTX.bin",
+              "stage": "succeeded",
+              "progress": 100
+            },
+            {
+              "index": 1,
+              "input_path": "/content/clip2.mp4",
+              "output_path": "/content/clip2-LTX.mp4",
+              "stage": "failed",
+              "progress": 35,
+              "detail": "推理阶段中断",
+              "error": "tmux exited early"
+            },
+            {
+              "index": 2,
+              "input_path": "/content/clip3.mp4",
+              "output_path": "/content/clip3-LTX.mp4",
+              "stage": "pending",
+              "progress": 0
+            }
+          ],
+          "tmux_alive": false,
+          "exit_code": 1,
+          "error": "clip2 failed"
+        }
+        """.data(using: .utf8)!
+
+        let task = try JSONDecoder().decode(JasnaTaskStatus.self, from: json)
+        XCTAssertEqual(task.id, "jasna_batch_01")
+        XCTAssertEqual(task.inputSource, "batch")
+        XCTAssertTrue(task.isBatch)
+        XCTAssertTrue(task.canResume)
+        XCTAssertTrue(task.resumable)
+        XCTAssertTrue(task.hasResumeCache)
+        XCTAssertEqual(task.resumeCount, 1)
+        XCTAssertEqual(task.uploadSuffix, ".bin")
+        XCTAssertEqual(task.totalItems, 3)
+        XCTAssertEqual(task.completedItems, 1)
+        XCTAssertEqual(task.failedItems, 1)
+        XCTAssertEqual(task.currentItemIndex, 1)
+        XCTAssertEqual(task.currentItemName, "clip2.mp4")
+        XCTAssertEqual(task.items?.count, 3)
+        XCTAssertEqual(task.items?[0].name, "clip1.mp4")
+        XCTAssertEqual(task.items?[0].stage, "succeeded")
+        XCTAssertEqual(task.items?[1].stage, "failed")
+        XCTAssertEqual(task.items?[1].detail, "推理阶段中断")
+        XCTAssertEqual(task.items?[1].error, "tmux exited early")
+        XCTAssertEqual(task.items?[2].stage, "pending")
+    }
+
+    func testJasnaTaskCanResumeConditions() throws {
+        let cancelledRemote = """
+        {
+          "id": "jasna_11112222",
+          "tab_id": "jasna_11112222",
+          "tmux_session": "cw_jasna_11112222",
+          "session": "g4",
+          "mode": "run",
+          "model": "ltx-undistilled",
+          "stage": "cancelled",
+          "tmux_alive": false,
+          "local_only": false,
+          "resumable": true
+        }
+        """.data(using: .utf8)!
+        let decodedCancelled = try JSONDecoder().decode(JasnaTaskStatus.self, from: cancelledRemote)
+        XCTAssertTrue(decodedCancelled.canResume)
+
+        let cancelledLocalOnly = """
+        {
+          "id": "jasna_33334444",
+          "tab_id": "jasna_33334444",
+          "tmux_session": "cw_jasna_33334444",
+          "session": "g4",
+          "mode": "run",
+          "model": "ltx-undistilled",
+          "stage": "cancelled",
+          "tmux_alive": false,
+          "local_only": true,
+          "resumable": false
+        }
+        """.data(using: .utf8)!
+        let decodedLocalOnly = try JSONDecoder().decode(JasnaTaskStatus.self, from: cancelledLocalOnly)
+        XCTAssertFalse(decodedLocalOnly.canResume)
+
+        let runningTask = """
+        {
+          "id": "jasna_55556666",
+          "tab_id": "jasna_55556666",
+          "tmux_session": "cw_jasna_55556666",
+          "session": "g4",
+          "mode": "run",
+          "model": "ltx-undistilled",
+          "stage": "processing",
+          "tmux_alive": true,
+          "local_only": false,
+          "resumable": false
+        }
+        """.data(using: .utf8)!
+        let decodedRunning = try JSONDecoder().decode(JasnaTaskStatus.self, from: runningTask)
+        XCTAssertFalse(decodedRunning.canResume)
+    }
+
+    func testDecodeJasnaWaitingQueueOverview() throws {
+        let json = """
+        {
+          "session": "g4",
+          "env": {
+            "scripts_ready": true,
+            "jasna_installed": true,
+            "activated": true,
+            "rclone_installed": true,
+            "rclone_configured": true,
+            "drive_mounted": false,
+            "install_locked": false,
+            "process_locked": false,
+            "disk_free_gb": 80.0,
+            "tmux_ready": true
+          },
+          "active_task_count": 1,
+          "waiting_task_count": 1,
+          "max_concurrent": 3,
+          "tasks": [
+            {
+              "id": "jasna_wait_01",
+              "tab_id": "jasna_wait_01",
+              "tmux_session": "cw_jasna_wait_01",
+              "session": "g4",
+              "mode": "run",
+              "model": "ltx-undistilled",
+              "model_label": "LTX Top Quality (ltx-undistilled)",
+              "input_source": "remote",
+              "auto_upload": true,
+              "upload_mode": "rclone",
+              "stage": "waiting",
+              "queued_at": "2026-12-01T10:00:00Z",
+              "queue_position": 1,
+              "progress": 0,
+              "tmux_alive": false,
+              "exit_code": 0
+            }
+          ],
+          "tmux_sessions": [],
+          "ssh_tunnel_active": false,
+          "ssh_channels": 0,
+          "license_set": false,
+          "rclone_set": true,
+          "collected_at": "2026-12-01T10:00:05Z"
+        }
+        """.data(using: .utf8)!
+        let ov = try JSONDecoder().decode(JasnaOverview.self, from: json)
+        XCTAssertEqual(ov.activeTaskCount, 1)
+        XCTAssertEqual(ov.waitingTaskCount, 1)
+        XCTAssertEqual(ov.tasks.count, 1)
+        let wt = ov.tasks[0]
+        XCTAssertTrue(wt.isWaiting)
+        XCTAssertFalse(wt.isActive)
+        XCTAssertFalse(wt.canResume)
+        XCTAssertEqual(wt.queuePosition, 1)
+        XCTAssertEqual(wt.queuedAt, "2026-12-01T10:00:00Z")
+        XCTAssertEqual(JasnaHelpers.stageLabel(wt.stage), "等待排队")
     }
 }

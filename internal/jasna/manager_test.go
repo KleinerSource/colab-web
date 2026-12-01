@@ -2,9 +2,11 @@ package jasna
 
 import (
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -13,13 +15,25 @@ import (
 )
 
 type spyRunner struct {
-	calls [][]string
+	calls   [][]string
+	scripts []string
+	onRun   func(args []string, script string) (colab.RunResult, error)
 }
 
 func (s *spyRunner) BuildCommandArgs(args ...string) []string { return args }
 
 func (s *spyRunner) Run(ctx context.Context, opts colab.RunOptions, args ...string) (colab.RunResult, error) {
 	s.calls = append(s.calls, append([]string(nil), args...))
+	script := ""
+	if opts.Stdin != nil {
+		if raw, err := io.ReadAll(opts.Stdin); err == nil {
+			script = string(raw)
+		}
+	}
+	s.scripts = append(s.scripts, script)
+	if s.onRun != nil {
+		return s.onRun(args, script)
+	}
 	return colab.RunResult{}, nil
 }
 
@@ -45,8 +59,8 @@ func TestEmbeddedAssetsNoCRLF(t *testing.T) {
 func TestValidateSubmitRequest(t *testing.T) {
 	valid := SubmitTaskRequest{
 		Mode:         "run",
-		InputSource:  "url",
-		VideoURL:     "https://example.com/demo.mp4",
+		InputSource:  "remote",
+		InputPath:    "/content/jasna-inputs/demo.mp4",
 		OutputFormat: "MKV",
 		Model:        "ltx-undistilled",
 		CQ:           20,
@@ -60,17 +74,44 @@ func TestValidateSubmitRequest(t *testing.T) {
 		t.Fatalf("expected normalized output format mkv, got %q", valid.OutputFormat)
 	}
 
+	customSuffix := "dat"
+	validCustom := valid
+	validCustom.UploadSuffix = &customSuffix
+	if err := ValidateSubmitRequest(&validCustom); err != nil {
+		t.Fatalf("expected custom suffix to pass, got %v", err)
+	}
+	if *validCustom.UploadSuffix != ".dat" {
+		t.Fatalf("expected normalized upload suffix .dat, got %q", *validCustom.UploadSuffix)
+	}
+
+	emptySuffix := "  "
+	validEmpty := valid
+	validEmpty.UploadSuffix = &emptySuffix
+	if err := ValidateSubmitRequest(&validEmpty); err != nil {
+		t.Fatalf("expected empty suffix to pass, got %v", err)
+	}
+	if *validEmpty.UploadSuffix != "" {
+		t.Fatalf("expected normalized empty upload suffix, got %q", *validEmpty.UploadSuffix)
+	}
+
+	badSuffixTraversal := "../bad"
+	badSuffixShell := ".bin;rm"
+
 	invalidCases := []struct {
 		name string
 		req  SubmitTaskRequest
 	}{
-		{"bad url", SubmitTaskRequest{Mode: "run", InputSource: "url", VideoURL: "ftp://example.com/a.mp4", Model: "ltx"}},
-		{"bad model", SubmitTaskRequest{Mode: "run", InputSource: "url", VideoURL: "https://a.b/c.mp4", Model: "rm -rf"}},
-		{"trial basicvsrpp", SubmitTaskRequest{Mode: "trial", InputSource: "url", VideoURL: "https://a.b/c.mp4", Model: "basicvsrpp"}},
+		{"direct url rejected", SubmitTaskRequest{Mode: "run", InputSource: "url", VideoURL: "https://example.com/a.mp4", Model: "ltx"}},
+		{"non-empty video_url rejected", SubmitTaskRequest{Mode: "run", InputSource: "remote", InputPath: "/content/a.mp4", VideoURL: "https://example.com/a.mp4", Model: "ltx"}},
+		{"relative input_path rejected", SubmitTaskRequest{Mode: "run", InputSource: "remote", InputPath: "a.mp4", Model: "ltx"}},
+		{"bad model", SubmitTaskRequest{Mode: "run", InputSource: "remote", InputPath: "/content/a.mp4", Model: "rm -rf"}},
+		{"trial basicvsrpp", SubmitTaskRequest{Mode: "trial", InputSource: "remote", InputPath: "/content/a.mp4", Model: "basicvsrpp"}},
 		{"bad overlap", SubmitTaskRequest{Mode: "run", InputSource: "remote", InputPath: "/content/a.mp4", Model: "ltx", LTXOverlap: 99}},
 		{"bad output ext", SubmitTaskRequest{Mode: "run", InputSource: "remote", InputPath: "/content/a.mp4", Model: "ltx", OutputPath: "/content/out.exe"}},
 		{"bad output format", SubmitTaskRequest{Mode: "run", InputSource: "remote", InputPath: "/content/a.mp4", Model: "ltx", OutputFormat: "avi"}},
 		{"bad rclone remote", SubmitTaskRequest{Mode: "run", InputSource: "remote", InputPath: "/content/a.mp4", Model: "ltx", UploadMode: "rclone", DriveDest: "gdrive:out;rm -rf /"}},
+		{"bad upload suffix traversal", SubmitTaskRequest{Mode: "run", InputSource: "remote", InputPath: "/content/a.mp4", Model: "ltx", UploadSuffix: &badSuffixTraversal}},
+		{"bad upload suffix shell", SubmitTaskRequest{Mode: "run", InputSource: "remote", InputPath: "/content/a.mp4", Model: "ltx", UploadSuffix: &badSuffixShell}},
 	}
 	for _, tc := range invalidCases {
 		if err := ValidateSubmitRequest(&tc.req); err == nil {
@@ -107,7 +148,7 @@ func TestParseProgressFromLog(t *testing.T) {
 	// 1. tqdm/jasna carriage return progress + frame counter (first processing sub-stage 0..15)
 	raw := "loading...\n  12%|██        | 240/2000 [00:30<03:40]\r  68%|██████▊   | 1360/2000 [05:10<02:26, 4.38it/s]\n"
 	pct, detail, needsConfirm, _ := ParseProgressFromLog("processing", raw)
-	if pct != 10.2 || !strings.Contains(detail, "子阶段 1/3") || !strings.Contains(detail, "1360/2000") || needsConfirm {
+	if pct != 10.2 || !strings.Contains(detail, "子阶段 1/2") || !strings.Contains(detail, "1360/2000") || needsConfirm {
 		t.Fatalf("unexpected tqdm parse: pct=%v detail=%q needsConfirm=%v", pct, detail, needsConfirm)
 	}
 
@@ -154,11 +195,11 @@ func TestParseProgressFromLog(t *testing.T) {
 		t.Fatalf("unexpected drive copy parse: pct=%v detail=%q", pct, detail)
 	}
 
-	// 8. ffmpeg encoding stats & wget bar
+	// 8. ffmpeg encoding stats & wget bar (ffmpeg promotes processing -> independent exporting stage)
 	ffmpegRaw := "frame=  420 fps= 18.5 q=-0.0 size=  12345kB time=00:00:17.50 bitrate=5780.1kbits/s speed=0.77x\n"
-	pct, detail, _, _ = ParseProgressFromLog("processing", ffmpegRaw)
-	if pct != 85 || !strings.Contains(detail, "编码导出") || !strings.Contains(detail, "frame 420") || !strings.Contains(detail, "18.5 fps") || !strings.Contains(detail, "0.77x") {
-		t.Fatalf("unexpected ffmpeg parse: pct=%v detail=%q", pct, detail)
+	effStage, pct, detail, _, _ := ParseTaskStageAndProgressFromLog("processing", "run", "none", ffmpegRaw)
+	if effStage != "exporting" || pct != 0 || !strings.Contains(detail, "frame 420") || !strings.Contains(detail, "18.5 fps") || !strings.Contains(detail, "0.77x") {
+		t.Fatalf("unexpected ffmpeg parse: stage=%q pct=%v detail=%q", effStage, pct, detail)
 	}
 	wgetRaw := " 35% [=======>       ] 254,123,008  42.1MB/s    eta 45s\n"
 	pct, detail, _, _ = ParseProgressFromLog("deploying", wgetRaw)
@@ -173,113 +214,162 @@ func TestParseProgressFromLog(t *testing.T) {
 	if pct != 0 || !strings.Contains(detail, "初始化推理") {
 		t.Fatalf("expected processing stage to stay isolated from 100%% download log, got pct=%v detail=%q", pct, detail)
 	}
+
+	// 10. custom pre-upload suffix rename log parsing
+	renameLog := "=== [COLAB_STAGE:uploading] ===\n[colab-web] 上传 Google Drive 前已重命名后缀为 .dat: /content/demo-LTX.dat\n"
+	pct, detail, _, _ = ParseProgressFromLog("uploading", renameLog)
+	if pct != 2 || !strings.Contains(detail, "已重命名为 .dat") {
+		t.Fatalf("unexpected custom suffix rename parse: pct=%v detail=%q", pct, detail)
+	}
 }
 
 func TestParseProcessingMultiStageProgress(t *testing.T) {
 	// 1. Sub-stage 1 at 100% should stop at weight end (15%), NOT 100%.
 	stage1Done := "Detecting: 100%|██████████| 200/200 [00:12<00:00]\n"
-	pct, detail, _, _ := ParseTaskProgressFromLog("processing", "run", "none", stage1Done)
-	if pct != 15 || !strings.Contains(detail, "子阶段 1/3") || !strings.Contains(detail, "准备进入下一阶段") {
-		t.Fatalf("expected stage 1 done -> 15%%, got pct=%v detail=%q", pct, detail)
+	effStage, pct, detail, _, _ := ParseTaskStageAndProgressFromLog("processing", "run", "none", stage1Done)
+	if effStage != "processing" || pct != 15 || !strings.Contains(detail, "子阶段 1/2") || !strings.Contains(detail, "准备进入下一阶段") {
+		t.Fatalf("expected stage 1 done -> 15%%, got stage=%q pct=%v detail=%q", effStage, pct, detail)
 	}
 
-	// 2. Stage 2 starting at 5% after Stage 1 100% should advance smoothly to 18.5% without resetting to 0%.
+	// 2. Stage 2 starting at 5% after Stage 1 100% should advance smoothly to 19.2% without resetting to 0%.
 	stage2Start := stage1Done + "  5%|▌         | 10/200 [00:10<03:10]\n"
-	pct, detail, _, _ = ParseTaskProgressFromLog("processing", "run", "none", stage2Start)
-	if pct != 18.5 || !strings.Contains(detail, "子阶段 2/3") || !strings.Contains(detail, "5%") {
-		t.Fatalf("expected stage 2 5%% -> 18.5%%, got pct=%v detail=%q", pct, detail)
+	effStage, pct, detail, _, _ = ParseTaskStageAndProgressFromLog("processing", "run", "none", stage2Start)
+	if effStage != "processing" || pct != 19.2 || !strings.Contains(detail, "子阶段 2/2") || !strings.Contains(detail, "5%") {
+		t.Fatalf("expected stage 2 5%% -> 19.2%%, got stage=%q pct=%v detail=%q", effStage, pct, detail)
 	}
 
-	// 3. Stage 2 100% -> Stage 3 Exporting 50% -> 92%.
-	stage3Half := stage2Start + "Restoring: 100%|██████████| 200/200\nExporting: 50%|█████     | 100/200\n"
-	pct, detail, _, _ = ParseTaskProgressFromLog("processing", "run", "none", stage3Half)
-	if pct != 92 || !strings.Contains(detail, "子阶段 3/3") || !strings.Contains(detail, "编码导出") {
-		t.Fatalf("expected stage 3 50%% -> 92%%, got pct=%v detail=%q", pct, detail)
+	// 3. Stage 2 100% -> independent Exporting stage at 22% (direct 22%, NOT compressed into processing).
+	export22 := stage2Start + "Restoring: 100%|██████████| 200/200\nExporting: 22%|██▏       | 44/200 [00:12<00:42, 3.70it/s]\n"
+	effStage, pct, detail, _, _ = ParseTaskStageAndProgressFromLog("processing", "run", "none", export22)
+	if effStage != "exporting" || pct != 22 || strings.Contains(detail, "子阶段") || !strings.Contains(detail, "44/200") {
+		t.Fatalf("expected independent exporting 22%%, got stage=%q pct=%v detail=%q", effStage, pct, detail)
 	}
 
-	// 4. Upscale enabled (4 phases) & max cap <= 99% while still in processing.
+	// 4. Independent Exporting stage at 50% -> 50%.
+	export50 := stage2Start + "Restoring: 100%|██████████| 200/200\nExporting: 50%|█████     | 100/200\n"
+	effStage, pct, detail, _, _ = ParseTaskStageAndProgressFromLog("processing", "run", "none", export50)
+	if effStage != "exporting" || pct != 50 || !strings.Contains(detail, "100/200") {
+		t.Fatalf("expected independent exporting 50%%, got stage=%q pct=%v detail=%q", effStage, pct, detail)
+	}
+
+	// 5. Upscale enabled (3 inference sub-stages + independent export) & max cap <= 99% while exporting.
 	upscaleFull := "Detecting: 100%|██| 100/100\nRestoring: 100%|██| 100/100\nUpscaling: 100%|██| 100/100\nExporting: 100%|██| 100/100\n"
-	pct, _, _, _ = ParseTaskProgressFromLog("processing", "run", "span", upscaleFull)
-	if pct != 99 {
-		t.Fatalf("expected processing stage max cap 99%% even when all bars reach 100%%, got %v", pct)
+	effStage, pct, _, _, _ = ParseTaskStageAndProgressFromLog("processing", "run", "span", upscaleFull)
+	if effStage != "exporting" || pct != 99 {
+		t.Fatalf("expected exporting stage max cap 99%% even when export bar reaches 100%%, got stage=%q pct=%v", effStage, pct)
 	}
 
-	// 5. Trial mode (2 phases: 0..20, 20..99).
+	// 6. Trial mode (2 phases: 0..20, 20..99, no independent exporting).
 	trialMid := "Detecting: 100%|██| 50/50\nRestoring: 50%|█████| 25/50\n"
-	pct, detail, _, _ = ParseTaskProgressFromLog("processing", "trial", "none", trialMid)
-	if pct != 59.5 || !strings.Contains(detail, "子阶段 2/2") {
-		t.Fatalf("expected trial stage 2 50%% -> 59.5%%, got pct=%v detail=%q", pct, detail)
+	effStage, pct, detail, _, _ = ParseTaskStageAndProgressFromLog("processing", "trial", "none", trialMid)
+	if effStage != "processing" || pct != 59.5 || !strings.Contains(detail, "子阶段 2/2") {
+		t.Fatalf("expected trial stage 2 50%% -> 59.5%%, got stage=%q pct=%v detail=%q", effStage, pct, detail)
 	}
 
-	// 6. Explicit Stage N/M marker.
+	// 7. Explicit Stage N/M marker.
 	explicitLog := "Stage 2/4: Restoring windows\n  50%|█████     | 20/40\n"
-	pct, detail, _, _ = ParseTaskProgressFromLog("processing", "run", "none", explicitLog)
-	if pct != 37.1 || !strings.Contains(detail, "子阶段 2/4") || !strings.Contains(detail, "AI 推理修复") {
-		t.Fatalf("expected explicit Stage 2/4 50%% -> 37.1%%, got pct=%v detail=%q", pct, detail)
+	effStage, pct, detail, _, _ = ParseTaskStageAndProgressFromLog("processing", "run", "none", explicitLog)
+	if effStage != "processing" || pct != 37.1 || !strings.Contains(detail, "子阶段 2/4") || !strings.Contains(detail, "AI 推理修复") {
+		t.Fatalf("expected explicit Stage 2/4 50%% -> 37.1%%, got stage=%q pct=%v detail=%q", effStage, pct, detail)
 	}
 
-	// 7. Tiny fractional progress (26/26640 with 0% integer tqdm label and step/s).
+	// 8. Tiny fractional progress (26/26640 with 0% integer tqdm label and step/s).
 	tinyStepLog := "  0%|          | 26/26640 [00:25<7:08:19, 1.04step/s, run 7:24:23 left]\n"
-	pct, detail, _, _ = ParseTaskProgressFromLog("processing", "run", "none", tinyStepLog)
-	if pct != 15.1 || !strings.Contains(detail, "子阶段 2/3") || !strings.Contains(detail, "AI 推理修复") || !strings.Contains(detail, "0.1%") {
-		t.Fatalf("expected tiny step/s progress -> 15.1%% in sub-stage 2/3, got pct=%v detail=%q", pct, detail)
+	effStage, pct, detail, _, _ = ParseTaskStageAndProgressFromLog("processing", "run", "none", tinyStepLog)
+	if effStage != "processing" || pct != 15.1 || !strings.Contains(detail, "子阶段 2/2") || !strings.Contains(detail, "AI 推理修复") || !strings.Contains(detail, "0.1%") {
+		t.Fatalf("expected tiny step/s progress -> 15.1%% in sub-stage 2/2, got stage=%q pct=%v detail=%q", effStage, pct, detail)
 	}
 
-	// 8. Initialization config lines mentioning vae_encoder / post-export must NOT falsely switch to export stage.
-	initWithStepLog := "Args: --vae-encoder auto --post-export-video-command touch\nvae_encoder=auto\n" +
+	// 9. Initialization config lines mentioning vae_encoder / post-export / remux.mp4 must NOT falsely switch to export stage.
+	initWithStepLog := "[colab-web] [1/2] 开始处理: /content/remux.mp4 -> /content/remux-LTX.mp4\n" +
+		"Args: --vae-encoder auto --post-export-video-command touch\nvae_encoder=auto\n" +
 		"  4%|▍         | 1109/26640 [16:57<6:50:29, 1.04step/s, run 6:50:29 left]\n"
-	pct, detail, _, _ = ParseTaskProgressFromLog("processing", "run", "none", initWithStepLog)
-	if pct != 17.9 || !strings.Contains(detail, "子阶段 2/3") || !strings.Contains(detail, "AI 推理修复") || !strings.Contains(detail, "4.2%") {
-		t.Fatalf("expected init args + step/s -> 17.9%% in sub-stage 2/3 AI 推理修复, got pct=%v detail=%q", pct, detail)
+	effStage, pct, detail, _, _ = ParseTaskStageAndProgressFromLog("processing", "run", "none", initWithStepLog)
+	if effStage != "processing" || pct != 18.5 || !strings.Contains(detail, "子阶段 2/2") || !strings.Contains(detail, "AI 推理修复") || !strings.Contains(detail, "4.2%") {
+		t.Fatalf("expected init args + remux.mp4 + step/s -> 18.5%% in sub-stage 2/2 AI 推理修复, got stage=%q pct=%v detail=%q", effStage, pct, detail)
 	}
 }
 
 func TestBuildTaskStages(t *testing.T) {
-	// 1. Steady-state already-activated VM: URL + LTX + auto_upload skips activating step -> 3 stages
-	task := &TaskStatus{
+	// 1. Steady-state already-activated LTX VM: even legacy InputSource="url" must NOT show downloading badge;
+	//    LTX run + auto_upload -> 5 stages: scanning, encoding, denoising, exporting (合成导出), uploading (上传 GD).
+	ltxTask := &TaskStatus{
 		ID:           "jasna_12345678",
 		Mode:         "run",
 		Model:        "ltx-undistilled",
 		InputSource:  "url",
 		AutoUpload:   true,
-		Stage:        "processing",
-		LastStage:    "processing",
+		Stage:        "denoising",
+		LastStage:    "denoising",
 		Progress:     55,
-		ProgressText: "进度 1100/2000",
+		ProgressText: "进度 12000/22000 | 1.04step/s",
 	}
-	stages := BuildTaskStages(task, "")
-	if len(stages) != 3 {
-		t.Fatalf("expected 3 stages on already-activated VM, got %d (%+v)", len(stages), stages)
+	stages := BuildTaskStages(ltxTask, "")
+	if len(stages) != 5 {
+		t.Fatalf("expected 5 LTX stages on already-activated VM, got %d (%+v)", len(stages), stages)
 	}
-	if stages[0].Key != "downloading" || stages[0].Status != "done" || stages[0].Progress != 100 {
-		t.Fatalf("unexpected downloading stage: %+v", stages[0])
+	for _, st := range stages {
+		if st.Key == "downloading" {
+			t.Fatalf("unexpected downloading badge in stages: %+v", stages)
+		}
 	}
-	if stages[1].Key != "processing" || stages[1].Status != "active" || stages[1].Progress != 55 {
-		t.Fatalf("unexpected processing stage: %+v", stages[1])
+	if stages[0].Key != "scanning" || stages[0].Status != "done" || stages[1].Key != "encoding" || stages[1].Status != "done" {
+		t.Fatalf("unexpected prior LTX stages: %+v", stages[:2])
 	}
-	if stages[2].Key != "uploading" || stages[2].Status != "pending" || stages[2].Progress != 0 {
-		t.Fatalf("unexpected uploading stage: %+v", stages[2])
+	if stages[2].Key != "denoising" || stages[2].Label != "AI 推理" || stages[2].Status != "active" || stages[2].Progress != 55 {
+		t.Fatalf("unexpected denoising stage: %+v", stages[2])
 	}
-
-	// 2. Legacy/skipped activating marker with empty body must NOT render activating step -> 3 stages
-	emptyActivatingStages := BuildTaskStages(task, "=== [COLAB_STAGE:downloading] ===\n=== [COLAB_STAGE:activating] ===\n=== [COLAB_STAGE:processing] ===\n")
-	if len(emptyActivatingStages) != 3 {
-		t.Fatalf("expected 3 stages when activating slice is empty, got %d (%+v)", len(emptyActivatingStages), emptyActivatingStages)
+	if stages[3].Key != "exporting" || stages[3].Label != "合成导出" || stages[3].Status != "pending" {
+		t.Fatalf("unexpected exporting stage: %+v", stages[3])
 	}
-
-	// 3. First-run task that actually ran online activation includes activating step -> 4 stages
-	firstRunStages := BuildTaskStages(task, "=== [COLAB_STAGE:downloading] ===\n=== [COLAB_STAGE:activating] ===\n正在请求官方在线激活，不申请离线绑定。\n=== [COLAB_STAGE:processing] ===\n")
-	if len(firstRunStages) != 4 {
-		t.Fatalf("expected 4 stages when activating slice has real output, got %d (%+v)", len(firstRunStages), firstRunStages)
-	}
-	if firstRunStages[1].Key != "activating" || firstRunStages[1].Status != "done" || firstRunStages[1].Progress != 100 {
-		t.Fatalf("unexpected activating stage: %+v", firstRunStages[1])
-	}
-	if firstRunStages[2].Key != "processing" || firstRunStages[2].Status != "active" || firstRunStages[2].Progress != 55 {
-		t.Fatalf("unexpected processing stage in first-run flow: %+v", firstRunStages[2])
+	if stages[4].Key != "uploading" || stages[4].Status != "pending" {
+		t.Fatalf("unexpected uploading stage: %+v", stages[4])
 	}
 
-	// Failed during uploading preserves previous steps done and marks uploading failed
+	// 2. Legacy/skipped activating marker with empty body must NOT render activating step -> 5 stages for LTX
+	emptyActivatingStages := BuildTaskStages(ltxTask, "=== [COLAB_STAGE:activating] ===\n=== [COLAB_STAGE:processing] ===\n")
+	if len(emptyActivatingStages) != 5 {
+		t.Fatalf("expected 5 LTX stages when activating slice is empty, got %d (%+v)", len(emptyActivatingStages), emptyActivatingStages)
+	}
+
+	// 3. First-run task that actually ran online activation includes activating step -> 6 stages for LTX
+	firstRunStages := BuildTaskStages(ltxTask, "=== [COLAB_STAGE:activating] ===\n正在请求官方在线激活，不申请离线绑定。\n=== [COLAB_STAGE:processing] ===\n")
+	if len(firstRunStages) != 6 {
+		t.Fatalf("expected 6 LTX stages when activating slice has real output, got %d (%+v)", len(firstRunStages), firstRunStages)
+	}
+	if firstRunStages[0].Key != "activating" || firstRunStages[0].Status != "done" || firstRunStages[0].Progress != 100 {
+		t.Fatalf("unexpected activating stage: %+v", firstRunStages[0])
+	}
+	if firstRunStages[3].Key != "denoising" || firstRunStages[3].Status != "active" || firstRunStages[3].Progress != 55 {
+		t.Fatalf("unexpected denoising stage in first-run flow: %+v", firstRunStages[3])
+	}
+
+	// 4. Non-LTX (BasicVSR++) exporting log promotes processing -> exporting as independent active stage (22%) while processing is done (100%).
+	basicTask := &TaskStatus{
+		ID:          "jasna_basic001",
+		Mode:        "run",
+		Model:       "basicvsrpp",
+		InputSource: "remote",
+		AutoUpload:  true,
+		Stage:       "processing",
+		LastStage:   "processing",
+	}
+	exportTail := "=== [COLAB_STAGE:processing] ===\nRestoring: 100%|██| 200/200\nExporting: 22%|██▏ | 44/200 [00:12<00:42, 3.70it/s]\n"
+	exportStages := BuildTaskStages(basicTask, exportTail)
+	if len(exportStages) != 3 {
+		t.Fatalf("expected 3 stages for basicvsrpp during export, got %d (%+v)", len(exportStages), exportStages)
+	}
+	if exportStages[0].Key != "processing" || exportStages[0].Label != "推理修复" || exportStages[0].Status != "done" || exportStages[0].Progress != 100 {
+		t.Fatalf("expected processing done at 100%% when exporting, got %+v", exportStages[0])
+	}
+	if exportStages[1].Key != "exporting" || exportStages[1].Label != "编码导出" || exportStages[1].Status != "active" || exportStages[1].Progress != 22 {
+		t.Fatalf("expected exporting active at 22%%, got %+v", exportStages[1])
+	}
+	if exportStages[2].Key != "uploading" || exportStages[2].Status != "pending" {
+		t.Fatalf("expected uploading pending when exporting, got %+v", exportStages[2])
+	}
+
+	// 5. Failed during uploading preserves processing & exporting done and marks uploading failed (3 stages for basicvsrpp)
 	failedTask := &TaskStatus{
 		ID:          "jasna_abcdef12",
 		Mode:        "run",
@@ -291,24 +381,60 @@ func TestBuildTaskStages(t *testing.T) {
 		Error:       "rclone error",
 	}
 	failedStages := BuildTaskStages(failedTask, "=== [COLAB_STAGE:uploading] ===\nTransferred: 1.0 GiB / 2.0 GiB, 50%, 10.0 MiB/s, ETA 100s\n")
-	if len(failedStages) != 2 {
-		t.Fatalf("expected 2 stages for remote basicvsrpp + auto_upload, got %d", len(failedStages))
+	if len(failedStages) != 3 {
+		t.Fatalf("expected 3 stages for remote basicvsrpp + auto_upload, got %d (%+v)", len(failedStages), failedStages)
 	}
-	if failedStages[0].Status != "done" || failedStages[1].Status != "failed" || failedStages[1].Progress != 50 {
+	if failedStages[0].Status != "done" || failedStages[1].Status != "done" || failedStages[2].Status != "failed" || failedStages[2].Progress != 50 {
 		t.Fatalf("unexpected failed stages: %+v", failedStages)
 	}
 
-	// Trial skips activating and uploading
-	trialTask := &TaskStatus{
+	// 6. Failed during LTX compose/exporting (even if status.json LastStage was processing) marks scanning/encoding/denoising done and exporting failed
+	failedExportTask := &TaskStatus{
+		ID:          "jasna_expfail1",
+		Mode:        "run",
+		Model:       "ltx-undistilled",
+		InputSource: "remote",
+		AutoUpload:  true,
+		Stage:       "failed",
+		LastStage:   "processing",
+	}
+	ltxExportTail := "=== [COLAB_STAGE:processing] ===\nLTX 3/4 denoise: 100%|██| 200/200\nLTX 4/4 compose: 22%|██▏ | 44/200 [00:12<00:42, 3.70frame/s]\n"
+	failedExportStages := BuildTaskStages(failedExportTask, ltxExportTail)
+	if len(failedExportStages) != 5 ||
+		failedExportStages[0].Status != "done" ||
+		failedExportStages[1].Status != "done" ||
+		failedExportStages[2].Status != "done" ||
+		failedExportStages[3].Key != "exporting" ||
+		failedExportStages[3].Label != "合成导出" ||
+		failedExportStages[3].Status != "failed" ||
+		failedExportStages[3].Progress != 22 {
+		t.Fatalf("unexpected failed LTX export stages: %+v", failedExportStages)
+	}
+
+	// 7. LTX trial skips activating and uploading, uses 4 steps with 试用推理
+	ltxTrialTask := &TaskStatus{
 		Mode:        "trial",
 		Model:       "ltx",
-		InputSource: "url",
+		InputSource: "remote",
 		AutoUpload:  true,
 		Stage:       "succeeded",
 	}
-	trialStages := BuildTaskStages(trialTask, "")
-	if len(trialStages) != 2 || trialStages[0].Status != "done" || trialStages[1].Status != "done" {
-		t.Fatalf("unexpected trial succeeded stages: %+v", trialStages)
+	ltxTrialStages := BuildTaskStages(ltxTrialTask, "")
+	if len(ltxTrialStages) != 4 || ltxTrialStages[2].Key != "denoising" || ltxTrialStages[2].Label != "试用推理" || ltxTrialStages[3].Key != "exporting" || ltxTrialStages[0].Status != "done" {
+		t.Fatalf("unexpected LTX trial succeeded stages: %+v", ltxTrialStages)
+	}
+
+	// 8. Non-LTX trial skips activating, exporting, and uploading -> only 1 step (试用测速)
+	basicTrialTask := &TaskStatus{
+		Mode:        "trial",
+		Model:       "basicvsrpp",
+		InputSource: "remote",
+		AutoUpload:  true,
+		Stage:       "succeeded",
+	}
+	basicTrialStages := BuildTaskStages(basicTrialTask, "")
+	if len(basicTrialStages) != 1 || basicTrialStages[0].Key != "processing" || basicTrialStages[0].Label != "试用测速" || basicTrialStages[0].Status != "done" {
+		t.Fatalf("unexpected non-LTX trial succeeded stages: %+v", basicTrialStages)
 	}
 }
 
@@ -341,7 +467,7 @@ func TestManagerRejectsMissingSessionAndSanitizesSecrets(t *testing.T) {
 		t.Fatalf("expected missing session Deploy to be blocked, got %v", err)
 	}
 	if _, err := mgr.SubmitTask(context.Background(), "missing-g4", SubmitTaskRequest{
-		Mode: "run", InputSource: "url", VideoURL: "https://example.com/a.mp4", Model: "ltx",
+		Mode: "run", InputSource: "remote", InputPath: "/content/a.mp4", Model: "ltx",
 	}); err == nil || !strings.Contains(err.Error(), "不存在") {
 		t.Fatalf("expected missing session SubmitTask to be blocked, got %v", err)
 	}
@@ -358,13 +484,20 @@ func TestUploadAssetRenamesToBin(t *testing.T) {
 	if strings.Contains(txt, "\r") {
 		t.Fatalf("upload.sh contains CR bytes")
 	}
-	for _, needle := range []string{`bin_base="${file_base%.*}.bin"`, `mv -f -- "$file" "$bin_file"`} {
+	for _, needle := range []string{`UPLOAD_SUFFIX='.bin'`, `--no-rename`, `-s|--suffix`, `renamed_base="${file_base%.*}${UPLOAD_SUFFIX}"`, `mv -f -- "$file" "$renamed_file"`} {
 		if !strings.Contains(txt, needle) {
 			t.Fatalf("expected upload.sh to contain %q", needle)
 		}
 	}
-	if !strings.Contains(renameOutputToBinScript, `bin_base="${base%.*}.bin"`) || !strings.Contains(renameOutputToBinScript, `mv -f -- "$OUTPUT_FILE" "$bin_file"`) {
-		t.Fatalf("expected renameOutputToBinScript to contain .bin rename logic")
+	driveConf, err := ReadAsset("drive.conf")
+	if err != nil {
+		t.Fatalf("failed reading drive.conf asset: %v", err)
+	}
+	if !strings.Contains(driveConf, `UPLOAD_SUFFIX='.bin'`) {
+		t.Fatalf("expected drive.conf to contain default UPLOAD_SUFFIX")
+	}
+	if !strings.Contains(renameOutputSuffixScript, `renamed_base="${base%.*}${suffix}"`) || !strings.Contains(renameOutputSuffixScript, `mv -f -- "$OUTPUT_FILE" "$renamed_file"`) {
+		t.Fatalf("expected renameOutputSuffixScript to contain custom suffix rename logic")
 	}
 }
 
@@ -560,6 +693,7 @@ func TestPersistTaskDefaultsExcludesPathsAndPreservesSecrets(t *testing.T) {
 		"preset=p5",
 		false,
 		"drive_mount",
+		".dat",
 		"/content/drive/MyDrive/CustomOut",
 	)
 
@@ -579,7 +713,7 @@ func TestPersistTaskDefaultsExcludesPathsAndPreservesSecrets(t *testing.T) {
 	if got.LTXVAEEncoder != "half" || got.LTXVAEDecoder != "max" || got.LTXSeed != 12345 || got.Upscale != "span" || got.UpscaleHeight != 1440 || got.EncoderSettings != "preset=p5" {
 		t.Fatalf("unexpected upscale/encoder persisted defaults: %+v", got)
 	}
-	if got.AutoUpload || got.UploadMode != "drive_mount" || got.DriveMountDir != "/content/drive/MyDrive/CustomOut" {
+	if got.AutoUpload || got.UploadMode != "drive_mount" || got.UploadSuffix != ".dat" || got.DriveMountDir != "/content/drive/MyDrive/CustomOut" {
 		t.Fatalf("unexpected upload persisted defaults: %+v", got)
 	}
 	if got.DriveDest != "gdrive:Original/Dir" {
@@ -600,19 +734,20 @@ func TestPersistTaskDefaultsExcludesPathsAndPreservesSecrets(t *testing.T) {
 		}
 	}
 
-	// Verify trial mode does not overwrite AutoUpload=true with false.
+	// Verify trial mode does not overwrite AutoUpload=true or UploadSuffix=".dat".
 	if _, err := store.Update(func(c *config.AppConfig) {
 		c.Jasna.AutoUpload = true
+		c.Jasna.UploadSuffix = ".dat"
 	}); err != nil {
 		t.Fatal(err)
 	}
 	mgr.persistTaskDefaults(
 		SubmitTaskRequest{Mode: "trial", InputSource: "url", Model: "ltx"},
 		"mp4", "hevc", 20, false, false, 17, "auto", "auto", 20260923, "none", 1080, "",
-		false, "rclone", "gdrive:Jasna/output",
+		false, "rclone", ".zip", "gdrive:Jasna/output",
 	)
-	if !store.Get().Jasna.AutoUpload {
-		t.Fatalf("expected trial mode submission not to overwrite AutoUpload=true")
+	if !store.Get().Jasna.AutoUpload || store.Get().Jasna.UploadSuffix != ".dat" {
+		t.Fatalf("expected trial mode submission not to overwrite AutoUpload=true or UploadSuffix=.dat, got %+v", store.Get().Jasna)
 	}
 }
 
@@ -649,5 +784,823 @@ func TestLegacyLicenseCodePurgedOnStoreLoad(t *testing.T) {
 	}
 	if strings.Contains(string(diskBytes), "LEGACY-CODE-123") {
 		t.Fatalf("expected legacy license code purged from disk %s", cfgPath)
+	}
+}
+
+func TestValidateSubmitRequestBatchAndDir(t *testing.T) {
+	// Valid multi-file batch deduplicates and cleans paths.
+	batchReq := SubmitTaskRequest{
+		InputSource: "batch",
+		InputPaths:  []string{" /content/a.mp4 ", "/content/b.mp4", "/content/a.mp4"},
+		OutputDir:   "/content/out",
+		Model:       "ltx-undistilled",
+	}
+	if err := ValidateSubmitRequest(&batchReq); err != nil {
+		t.Fatalf("expected valid batch request, got err: %v", err)
+	}
+	if len(batchReq.InputPaths) != 2 || batchReq.InputPaths[0] != "/content/a.mp4" || batchReq.InputPaths[1] != "/content/b.mp4" {
+		t.Fatalf("expected deduplicated clean input_paths, got %+v", batchReq.InputPaths)
+	}
+
+	// Empty batch rejected.
+	if err := ValidateSubmitRequest(&SubmitTaskRequest{InputSource: "batch"}); err == nil {
+		t.Fatalf("expected empty batch request to fail")
+	}
+
+	// Relative path in batch rejected.
+	if err := ValidateSubmitRequest(&SubmitTaskRequest{InputSource: "batch", InputPaths: []string{"relative/a.mp4"}}); err == nil {
+		t.Fatalf("expected relative batch path to fail")
+	}
+
+	// >50 batch items rejected.
+	over50 := make([]string, 51)
+	for i := range over50 {
+		over50[i] = "/content/v_" + strings.Repeat("1", i+1) + ".mp4"
+	}
+	if err := ValidateSubmitRequest(&SubmitTaskRequest{InputSource: "batch", InputPaths: over50}); err == nil {
+		t.Fatalf("expected >50 batch paths to fail")
+	}
+
+	// Valid dir mode with different output dir & safe pattern.
+	dirReq := SubmitTaskRequest{
+		InputSource:   "dir",
+		InputDir:      "/content/raw",
+		OutputDir:     "/content/fixed",
+		OutputPattern: "{original}-LTX",
+		Model:         "ltx-undistilled",
+	}
+	if err := ValidateSubmitRequest(&dirReq); err != nil {
+		t.Fatalf("expected valid dir request, got err: %v", err)
+	}
+
+	// Same output_dir as input_dir rejected.
+	if err := ValidateSubmitRequest(&SubmitTaskRequest{
+		InputSource: "dir",
+		InputDir:    "/content/raw",
+		OutputDir:   "/content/raw",
+	}); err == nil {
+		t.Fatalf("expected output_dir == input_dir to fail")
+	}
+
+	// Unsafe output_pattern with traversal or slash rejected.
+	for _, badPat := range []string{"../escape", "sub/{original}", "{original};rm"} {
+		if err := ValidateSubmitRequest(&SubmitTaskRequest{
+			InputSource:   "dir",
+			InputDir:      "/content/raw",
+			OutputPattern: badPat,
+		}); err == nil {
+			t.Fatalf("expected unsafe output_pattern %q to fail", badPat)
+		}
+	}
+
+	// Legacy url input_source remains rejected.
+	if err := ValidateSubmitRequest(&SubmitTaskRequest{InputSource: "url", VideoURL: "https://example.com/v.mp4"}); err == nil {
+		t.Fatalf("expected url input_source to stay rejected")
+	}
+}
+
+func TestApplyOutputPatternAndBatchProgress(t *testing.T) {
+	if got := ApplyOutputPattern("", "clip", "mp4"); got != "clip-LTX.mp4" {
+		t.Fatalf("unexpected default ApplyOutputPattern output: %q", got)
+	}
+	if got := ApplyOutputPattern("{original}_fixed", "clip", "mkv"); got != "clip_fixed.mkv" {
+		t.Fatalf("unexpected custom ApplyOutputPattern output: %q", got)
+	}
+	if pat := DefaultOutputPattern("trial"); pat != "{original}-LTX" {
+		t.Fatalf("unexpected unified DefaultOutputPattern: %q", pat)
+	}
+
+	items := BuildBatchTaskItems([]string{"/content/a/clip.mp4", "/content/b/clip.mp4"}, "/content/out", "", "mp4", "run")
+	if len(items) != 2 {
+		t.Fatalf("expected 2 built items, got %d", len(items))
+	}
+	if items[0].OutputPath != "/content/out/clip-LTX.mp4" || items[1].OutputPath != "/content/out/clip-LTX_2.mp4" {
+		t.Fatalf("expected collision-free output paths, got %q and %q", items[0].OutputPath, items[1].OutputPath)
+	}
+
+	task := TaskStatus{
+		ID:               "jasna_batch_prog",
+		InputSource:      "batch",
+		Stage:            "processing",
+		TotalItems:       2,
+		CurrentItemIndex: 1,
+		CurrentItemName:  "clip2",
+		Items: []TaskItemStatus{
+			{Index: 0, InputPath: "/content/clip1.mp4", Stage: "succeeded", Progress: 100},
+			{Index: 1, InputPath: "/content/clip2.mp4", Stage: "processing", Progress: 0},
+		},
+	}
+	ComputeBatchProgress(&task, 50, "Sampling stage 1/2")
+	if task.CompletedItems != 1 || task.FailedItems != 0 {
+		t.Fatalf("expected completed=1 failed=0, got %d / %d", task.CompletedItems, task.FailedItems)
+	}
+	if task.Progress <= 50 || task.Progress >= 99 {
+		t.Fatalf("expected weighted batch progress in (50, 99), got %.2f", task.Progress)
+	}
+	if !strings.Contains(task.ProgressText, "批量 2/2") || !strings.Contains(task.ProgressText, "Sampling stage 1/2") {
+		t.Fatalf("unexpected batch progress text: %q", task.ProgressText)
+	}
+}
+
+func TestJasnaAssetDirBatchAndResumeSupport(t *testing.T) {
+	pairs := [][2]string{
+		{filepath.Join("..", "..", "scripts", "jasna-colab", "jasna.sh"), "assets/jasna.sh"},
+		{filepath.Join("..", "..", "scripts", "jasna-colab", "jasna.conf"), "assets/jasna.conf"},
+	}
+	for _, pair := range pairs {
+		diskBytes, err := os.ReadFile(pair[0])
+		if err != nil {
+			t.Fatalf("failed reading %s: %v", pair[0], err)
+		}
+		embeddedBytes, err := embeddedAssets.ReadFile(pair[1])
+		if err != nil {
+			t.Fatalf("failed reading embedded %s: %v", pair[1], err)
+		}
+		if strings.Contains(string(embeddedBytes), "\r") {
+			t.Fatalf("embedded %s contains CRLF", pair[1])
+		}
+		if string(diskBytes) != string(embeddedBytes) {
+			t.Fatalf("%s and embedded %s diverged", pair[0], pair[1])
+		}
+	}
+
+	jasnaBytes, err := embeddedAssets.ReadFile("assets/jasna.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	js := string(jasnaBytes)
+	for _, needle := range []string{
+		"--output-pattern",
+		"JASNA_POST_VIDEO_SCRIPT",
+		`[[ -d $INPUT_FILE ]]`,
+		".jasna-resume",
+		"done.dir",
+	} {
+		if !strings.Contains(js, needle) {
+			t.Fatalf("expected embedded jasna.sh to contain %q", needle)
+		}
+	}
+}
+
+func TestTaskStorePersistsBatchAndResumeFields(t *testing.T) {
+	tmp := t.TempDir()
+	storePath := filepath.Join(tmp, "jasna_tasks.json")
+	ts := NewTaskStore(storePath)
+
+	orig := TaskStatus{
+		ID:            "jasna_batch_store",
+		Session:       "g4",
+		TabID:         "jasna_jasna_batch_store",
+		Mode:          "run",
+		Model:         "ltx-undistilled",
+		InputSource:   "batch",
+		InputPaths:    []string{"/content/a.mp4", "/content/b.mp4"},
+		InputDir:      "",
+		OutputDir:     "/content/out",
+		OutputPattern: "{original}-LTX",
+		WorkDir:       "/root/.jasna-web/tasks/jasna_batch_store",
+		TotalItems:    2,
+		ResumeCount:   2,
+		Stage:         "failed",
+		Progress:      50,
+		CreatedAt:     "2026-12-01T10:00:00Z",
+		StartedAt:     "2026-12-01T10:00:05Z",
+		Items: []TaskItemStatus{
+			{Index: 0, InputPath: "/content/a.mp4", OutputPath: "/content/out/a-LTX.mp4", Stage: "succeeded", Progress: 100},
+			{Index: 1, InputPath: "/content/b.mp4", OutputPath: "/content/out/b-LTX.mp4", Stage: "failed", Progress: 20, Error: "interrupted"},
+		},
+	}
+	ts.Upsert(orig)
+
+	reloaded := NewTaskStore(storePath)
+	merged := reloaded.MergeSessionTasks("g4", []TaskStatus{{
+		ID:       "jasna_batch_store",
+		Session:  "g4",
+		Stage:    "failed",
+		Progress: 50,
+	}}, time.Now())
+	if len(merged) != 1 {
+		t.Fatalf("expected 1 merged task, got %d", len(merged))
+	}
+	got := merged[0]
+	if got.WorkDir != orig.WorkDir || got.ResumeCount != 2 || got.TotalItems != 2 || len(got.Items) != 2 || len(got.InputPaths) != 2 {
+		t.Fatalf("expected batch/resume metadata preserved on merge, got %+v", got)
+	}
+	if got.OutputDir != "/content/out" || got.OutputPattern != "{original}-LTX" {
+		t.Fatalf("expected output_dir and output_pattern preserved, got dir=%q pat=%q", got.OutputDir, got.OutputPattern)
+	}
+}
+
+func TestTaskStoreMarkCancelledSetsResumableAndItems(t *testing.T) {
+	tmp := t.TempDir()
+	storePath := filepath.Join(tmp, "jasna_tasks.json")
+	ts := NewTaskStore(storePath)
+
+	ts.Upsert(TaskStatus{
+		ID:          "jasna_aa11bb22",
+		Session:     "g4",
+		TabID:       "jasna_aa11bb22",
+		Mode:        "run",
+		Model:       "ltx-undistilled",
+		InputSource: "batch",
+		Stage:       "processing",
+		TmuxAlive:   true,
+		TotalItems:  3,
+		CreatedAt:   "2026-12-01T10:00:00Z",
+		StartedAt:   "2026-12-01T10:00:05Z",
+		Items: []TaskItemStatus{
+			{Index: 0, InputPath: "/content/1.mp4", Stage: "succeeded", Progress: 100},
+			{Index: 1, InputPath: "/content/2.mp4", Stage: "processing", Progress: 40},
+			{Index: 2, InputPath: "/content/3.mp4", Stage: "pending", Progress: 0},
+		},
+	})
+	ts.Upsert(TaskStatus{
+		ID:        "jasna_cc33dd44",
+		Session:   "g4",
+		Stage:     "processing",
+		LocalOnly: true,
+		CreatedAt: "2026-12-01T09:00:00Z",
+	})
+
+	now := time.Date(2026, 12, 1, 10, 5, 0, 0, time.UTC)
+	ts.MarkCancelled("g4", "jasna_aa11bb22", now)
+	ts.MarkCancelled("g4", "jasna_cc33dd44", now)
+
+	reloaded := NewTaskStore(storePath)
+	merged := reloaded.MergeSessionTasks("g4", []TaskStatus{
+		{
+			ID:             "jasna_aa11bb22",
+			Session:        "g4",
+			Stage:          "cancelled",
+			Resumable:      true,
+			CompletedItems: 1,
+			FailedItems:    1,
+			Items: []TaskItemStatus{
+				{Index: 0, InputPath: "/content/1.mp4", Stage: "succeeded", Progress: 100},
+				{Index: 1, InputPath: "/content/2.mp4", Stage: "cancelled", Progress: 40, Error: "用户手动取消"},
+				{Index: 2, InputPath: "/content/3.mp4", Stage: "pending", Progress: 0},
+			},
+		},
+	}, now)
+
+	if len(merged) != 2 {
+		t.Fatalf("expected 2 merged tasks, got %d", len(merged))
+	}
+	got := merged[0]
+	if got.ID != "jasna_aa11bb22" || got.Stage != "cancelled" || got.TmuxAlive || !got.Resumable {
+		t.Fatalf("unexpected cancelled task state: %+v", got)
+	}
+	if got.CompletedItems != 1 || got.FailedItems != 1 || got.Items[1].Stage != "cancelled" {
+		t.Fatalf("expected item 1 cancelled and counts 1/1, got completed=%d failed=%d items=%+v", got.CompletedItems, got.FailedItems, got.Items)
+	}
+
+	localArchive := merged[1]
+	if localArchive.ID != "jasna_cc33dd44" || !localArchive.LocalOnly || localArchive.Resumable {
+		t.Fatalf("expected local_only task not resumable after cancel, got %+v", localArchive)
+	}
+}
+
+func TestCancelAndResumeTaskScripts(t *testing.T) {
+	tmp := t.TempDir()
+	sessionsPath := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessionsPath, []byte(`{"g4":{"name":"g4","endpoint":"m-s-test"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "webcfg.json"), config.AppOverrides{
+		SessionConfigPath: sessionsPath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	runner := &spyRunner{
+		onRun: func(args []string, script string) (colab.RunResult, error) {
+			if strings.Contains(script, "__JASNA_PUSH_OK__") {
+				return colab.RunResult{Stdout: "__JASNA_PUSH_OK__\n"}, nil
+			}
+			if strings.Contains(script, resumeSentinel) || (strings.Contains(script, queueDispatchPath) && strings.Contains(script, `"resume"`)) {
+				return colab.RunResult{
+					Stdout: resumeSentinel + `{"id":"jasna_deadbeef","tab_id":"jasna_deadbeef","tmux_session":"cw_jasna_deadbeef","session":"g4","mode":"run","model":"ltx-undistilled","stage":"queued","resume_count":1,"tmux_alive":true,"resumable":false}` + "\n",
+				}, nil
+			}
+			return colab.RunResult{Stdout: "__CANCEL_OK__\n"}, nil
+		},
+	}
+
+	mgr := NewManager(runner, store, nil, nil)
+	defer mgr.Shutdown()
+
+	mgr.taskStore.Upsert(TaskStatus{
+		ID:          "jasna_deadbeef",
+		TabID:       "jasna_deadbeef",
+		TmuxSession: "cw_jasna_deadbeef",
+		Session:     "g4",
+		Mode:        "run",
+		Model:       "ltx-undistilled",
+		Stage:       "processing",
+		TmuxAlive:   true,
+	})
+
+	if err := mgr.CancelTask(context.Background(), "g4", "jasna_deadbeef"); err != nil {
+		t.Fatalf("CancelTask failed: %v", err)
+	}
+	if len(runner.scripts) == 0 {
+		t.Fatal("expected CancelTask to execute remote python script")
+	}
+	cancelScript := runner.scripts[len(runner.scripts)-1]
+	for _, needle := range []string{
+		"list-panes",
+		`"C-c"`,
+		"has-session",
+		"signal.SIGTERM",
+		"kill-session",
+		`_d["stage"] = "cancelled"`,
+		`_d["tmux_alive"] = False`,
+	} {
+		if !strings.Contains(cancelScript, needle) {
+			t.Fatalf("expected cancel script to contain %q", needle)
+		}
+	}
+
+	resumed, err := mgr.ResumeTask(context.Background(), "g4", "jasna_deadbeef")
+	if err != nil {
+		t.Fatalf("ResumeTask failed: %v", err)
+	}
+	if resumed.Stage != "queued" || resumed.ResumeCount != 1 || !resumed.TmuxAlive || resumed.Resumable {
+		t.Fatalf("unexpected resumed task status: %+v", resumed)
+	}
+	resumeScript := runner.scripts[len(runner.scripts)-1]
+	for _, needle := range []string{
+		queueDispatchPath,
+		`"resume"`,
+	} {
+		if !strings.Contains(resumeScript, needle) {
+			t.Fatalf("expected resume script to contain %q", needle)
+		}
+	}
+	for _, needle := range []string{
+		`if st.get("stage") == "succeeded":`,
+		`"failed", "cancelled", "queued", "downloading", "activating", "scanning", "encoding", "denoising", "processing", "upscaling", "exporting", "uploading"`,
+		`st["stage"] = "queued"`,
+		`st["stage"] = "waiting"`,
+		`st["tmux_alive"] = True`,
+		`st["resumable"] = False`,
+	} {
+		if !strings.Contains(queueDispatchPyScript, needle) {
+			t.Fatalf("expected queueDispatchPyScript to contain %q", needle)
+		}
+	}
+}
+
+type overviewCacheRunner struct {
+	calls atomic.Int32
+}
+
+func (r *overviewCacheRunner) BuildCommandArgs(args ...string) []string { return args }
+
+func (r *overviewCacheRunner) Run(ctx context.Context, opts colab.RunOptions, args ...string) (colab.RunResult, error) {
+	r.calls.Add(1)
+	return colab.RunResult{
+		Stdout: overviewSentinel + `{"env":{"activated":true,"jasna_ready":true,"rclone_ready":true},"tasks":[],"tmux_sessions":[]}` + "\n",
+	}, nil
+}
+
+func (r *overviewCacheRunner) RunStream(ctx context.Context, opts colab.RunOptions, onLine colab.StreamCallback, args ...string) (colab.RunResult, error) {
+	return r.Run(ctx, opts, args...)
+}
+
+func TestOverviewCacheAndInvalidateSession(t *testing.T) {
+	tmp := t.TempDir()
+	sessFile := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessFile, []byte(`{"g4":{"name":"g4","endpoint":"m-s-1"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "webcfg.json"), config.AppOverrides{
+		SessionConfigPath: sessFile,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	runner := &overviewCacheRunner{}
+	mgr := NewManager(runner, store, nil, nil)
+	defer mgr.Shutdown()
+
+	ctx := context.Background()
+	ov1, err := mgr.GetOverview(ctx, "g4")
+	if err != nil || !ov1.Env.Activated {
+		t.Fatalf("unexpected initial GetOverview: ov=%+v err=%v", ov1, err)
+	}
+	if runner.calls.Load() != 1 {
+		t.Fatalf("expected 1 probe call on initial GetOverview, got %d", runner.calls.Load())
+	}
+
+	// Second non-forced GetOverview within TTL must return cached snapshot without new probe.
+	ov2, err := mgr.GetOverview(ctx, "g4")
+	if err != nil || !ov2.Env.Activated {
+		t.Fatalf("unexpected cached GetOverview: ov=%+v err=%v", ov2, err)
+	}
+	if runner.calls.Load() != 1 {
+		t.Fatalf("expected cache hit on second GetOverview, got %d calls", runner.calls.Load())
+	}
+
+	// force=true bypasses cache.
+	if _, err := mgr.GetOverviewWithOptions(ctx, "g4", true); err != nil {
+		t.Fatalf("unexpected forced GetOverview error: %v", err)
+	}
+	if runner.calls.Load() != 2 {
+		t.Fatalf("expected forced GetOverview to invoke probe (calls=2), got %d", runner.calls.Load())
+	}
+
+	// InvalidateSession purges cached snapshot.
+	mgr.InvalidateSession("g4")
+	if _, err := mgr.GetOverview(ctx, "g4"); err != nil {
+		t.Fatalf("unexpected GetOverview after InvalidateSession: %v", err)
+	}
+	if runner.calls.Load() != 3 {
+		t.Fatalf("expected GetOverview after InvalidateSession to re-probe (calls=3), got %d", runner.calls.Load())
+	}
+}
+
+func TestWaitingStageParsingAndTiming(t *testing.T) {
+	pct, detail, needsConfirm, _ := ParseTaskProgressFromLog("waiting", "run", "none", "some stale log")
+	if pct != 0 || needsConfirm || !strings.Contains(detail, "等待排队中") {
+		t.Fatalf("unexpected waiting progress parse: pct=%v detail=%q needsConfirm=%v", pct, detail, needsConfirm)
+	}
+
+	task := TaskStatus{
+		ID:          "jasna_wait_01",
+		Session:     "g4",
+		Mode:        "run",
+		Model:       "ltx-undistilled",
+		InputSource: "remote",
+		AutoUpload:  true,
+		Stage:       "waiting",
+		CreatedAt:   "2026-12-01T09:00:00Z",
+		QueuedAt:    "2026-12-01T09:00:00Z",
+	}
+	stages := BuildTaskStages(&task, "")
+	if len(stages) != 5 || stages[0].Status != "pending" || stages[1].Status != "pending" || stages[2].Status != "pending" || stages[3].Status != "pending" || stages[4].Status != "pending" {
+		t.Fatalf("expected 5 pending LTX stages (scanning, encoding, denoising, exporting, uploading) for waiting task, got %+v", stages)
+	}
+
+	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	EnrichTaskTiming(&task, now)
+	if task.StartedAt != "" || task.DurationSec != 0 {
+		t.Fatalf("expected waiting task not to backfill started_at or accrue duration, got started=%q dur=%d", task.StartedAt, task.DurationSec)
+	}
+
+	// Resuming a previously started failed task into waiting must keep StartedAt empty and preserve QueuedAt.
+	ts := NewTaskStore("")
+	ts.Upsert(TaskStatus{
+		ID:        "jasna_wait_02",
+		Session:   "g4",
+		Stage:     "failed",
+		CreatedAt: "2026-12-01T08:00:00Z",
+		StartedAt: "2026-12-01T08:01:00Z",
+	})
+	merged := ts.MergeSessionTasks("g4", []TaskStatus{{
+		ID:        "jasna_wait_02",
+		Session:   "g4",
+		Stage:     "waiting",
+		CreatedAt: "2026-12-01T08:00:00Z",
+		QueuedAt:  "2026-12-01T09:50:00Z",
+	}}, now)
+	if len(merged) != 1 || merged[0].StartedAt != "" || merged[0].DurationSec != 0 || merged[0].QueuedAt != "2026-12-01T09:50:00Z" {
+		t.Fatalf("expected waiting merge to clear started_at and keep duration=0, got %+v", merged)
+	}
+}
+
+func TestOverviewRecomputeStatsAndQueuePosition(t *testing.T) {
+	ov := &DeviceOverview{
+		Tasks: []TaskStatus{
+			{ID: "jasna_done", Stage: "succeeded"},
+			{ID: "jasna_w2", Stage: "waiting", QueuedAt: "2026-12-01T10:02:00Z"},
+			{ID: "jasna_run1", Stage: "processing"},
+			{ID: "jasna_w1", Stage: "waiting", QueuedAt: "2026-12-01T10:01:00Z"},
+			{ID: "jasna_local_w", Stage: "waiting", LocalOnly: true, QueuedAt: "2026-12-01T09:00:00Z"},
+		},
+	}
+	recomputeOverviewTaskStats(ov, 3)
+
+	if ov.ActiveTaskCount != 1 || ov.ActiveTask == nil || ov.ActiveTask.ID != "jasna_run1" {
+		t.Fatalf("expected ActiveTaskCount=1 with jasna_run1, got count=%d active=%+v", ov.ActiveTaskCount, ov.ActiveTask)
+	}
+	if ov.WaitingTaskCount != 2 {
+		t.Fatalf("expected WaitingTaskCount=2 (excluding local_only), got %d", ov.WaitingTaskCount)
+	}
+	if ov.Env.ProcessLocked {
+		t.Fatalf("expected ProcessLocked=false at 1/3")
+	}
+
+	posByID := map[string]int{}
+	for _, tk := range ov.Tasks {
+		posByID[tk.ID] = tk.QueuePosition
+	}
+	if posByID["jasna_w1"] != 1 || posByID["jasna_w2"] != 2 || posByID["jasna_local_w"] != 0 || posByID["jasna_run1"] != 0 {
+		t.Fatalf("unexpected FIFO queue positions: %+v", posByID)
+	}
+
+	// Verify ProcessLocked turns true only when running count reaches maxConc.
+	ov.Tasks = append(ov.Tasks,
+		TaskStatus{ID: "jasna_run2", Stage: "queued"},
+		TaskStatus{ID: "jasna_run3", Stage: "uploading"},
+	)
+	recomputeOverviewTaskStats(ov, 3)
+	if ov.ActiveTaskCount != 3 || !ov.Env.ProcessLocked {
+		t.Fatalf("expected ActiveTaskCount=3 and ProcessLocked=true, got count=%d locked=%v", ov.ActiveTaskCount, ov.Env.ProcessLocked)
+	}
+}
+
+func TestQueueDispatchScriptIntegrity(t *testing.T) {
+	if strings.Contains(queueDispatchPyScript, "\r") {
+		t.Fatalf("queueDispatchPyScript must not contain CR bytes")
+	}
+	for _, needle := range []string{
+		"fcntl.flock",
+		"--exclude-session",
+		"len(list_running_jasna(exclude_session=exclude_session)) > 0",
+		"def cmd_submit(",
+		"def cmd_start(",
+		"def cmd_resume(",
+		"def cmd_dispatch(",
+		submitSentinel,
+		startSentinel,
+		resumeSentinel,
+	} {
+		if !strings.Contains(queueDispatchPyScript, needle) {
+			t.Fatalf("expected queueDispatchPyScript to contain %q", needle)
+		}
+	}
+	if !strings.Contains(runBatchQueuePyScript, "queue_dispatch.py") {
+		t.Fatalf("expected runBatchQueuePyScript to invoke queue_dispatch.py on exit")
+	}
+}
+
+type queueFlowRunner struct{}
+
+func (r *queueFlowRunner) BuildCommandArgs(args ...string) []string { return args }
+
+func (r *queueFlowRunner) Run(ctx context.Context, opts colab.RunOptions, args ...string) (colab.RunResult, error) {
+	scriptBytes, _ := io.ReadAll(opts.Stdin)
+	script := string(scriptBytes)
+	switch {
+	case strings.Contains(script, "__JASNA_PUSH_OK__"):
+		return colab.RunResult{Stdout: "__JASNA_PUSH_OK__\n"}, nil
+	case strings.Contains(script, queueDispatchPath) && strings.Contains(script, `"submit"`):
+		return colab.RunResult{
+			Stdout: submitSentinel + `{"id":"jasna_aaaabbbb","tab_id":"jasna_aaaabbbb","tmux_session":"cw_jasna_aaaabbbb","session":"g4","mode":"run","model":"ltx-undistilled","input_source":"remote","input_path":"/content/a.mp4","stage":"waiting","queued_at":"2026-12-01T10:00:00Z","created_at":"2026-12-01T10:00:00Z","tmux_alive":false}` + "\n",
+		}, nil
+	case strings.Contains(script, queueDispatchPath) && strings.Contains(script, `"start"`):
+		return colab.RunResult{
+			Stdout: startSentinel + `{"id":"jasna_aaaabbbb","tab_id":"jasna_aaaabbbb","tmux_session":"cw_jasna_aaaabbbb","session":"g4","mode":"run","model":"ltx-undistilled","input_source":"remote","input_path":"/content/a.mp4","stage":"queued","started_at":"2026-12-01T10:01:00Z","created_at":"2026-12-01T10:00:00Z","tmux_alive":true}` + "\n",
+		}, nil
+	case strings.Contains(script, overviewSentinel):
+		return colab.RunResult{
+			Stdout: overviewSentinel + `{"env":{"activated":true,"jasna_installed":true,"rclone_configured":true},"tasks":[],"tmux_sessions":[]}` + "\n",
+		}, nil
+	default:
+		return colab.RunResult{}, nil
+	}
+}
+
+func (r *queueFlowRunner) RunStream(ctx context.Context, opts colab.RunOptions, onLine colab.StreamCallback, args ...string) (colab.RunResult, error) {
+	return r.Run(ctx, opts, args...)
+}
+
+func TestSubmitAndStartWaitingTaskFlow(t *testing.T) {
+	tmp := t.TempDir()
+	sessFile := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessFile, []byte(`{"g4":{"name":"g4","endpoint":"m-s-1"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "webcfg.json"), config.AppOverrides{
+		SessionConfigPath: sessFile,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	runner := &queueFlowRunner{}
+	mgr := NewManager(runner, store, nil, nil)
+	defer mgr.Shutdown()
+
+	ctx := context.Background()
+	sub, err := mgr.SubmitTask(ctx, "g4", SubmitTaskRequest{
+		Mode:        "run",
+		InputSource: "remote",
+		InputPath:   "/content/a.mp4",
+		Model:       "ltx-undistilled",
+	})
+	if err != nil {
+		t.Fatalf("SubmitTask failed: %v", err)
+	}
+	if sub.Stage != "waiting" || sub.TmuxAlive || sub.DurationSec != 0 {
+		t.Fatalf("expected busy submit to stay waiting without tmux or duration, got %+v", sub)
+	}
+
+	started, err := mgr.StartTask(ctx, "g4", "jasna_aaaabbbb")
+	if err != nil {
+		t.Fatalf("StartTask failed: %v", err)
+	}
+	if started.Stage != "queued" || !started.TmuxAlive {
+		t.Fatalf("expected StartTask to transition task to queued with tmux_alive=true, got %+v", started)
+	}
+
+	if _, err := mgr.StartTask(ctx, "g4", "bad-id"); err == nil {
+		t.Fatalf("expected invalid task ID to be rejected by StartTask")
+	}
+}
+
+func TestTaskStoreStripsLegacyDownloadingAndBatchExportProgress(t *testing.T) {
+	tmp := t.TempDir()
+	storePath := filepath.Join(tmp, "jasna_legacy.json")
+	ts := NewTaskStore(storePath)
+	ts.Upsert(TaskStatus{
+		ID:      "jasna_legacy01",
+		Session: "g4",
+		Stage:   "succeeded",
+		Stages: []StageStep{
+			{Key: "downloading", Label: "下载视频", Status: "done", Progress: 100},
+			{Key: "processing", Label: "推理修复", Status: "done", Progress: 100},
+			{Key: "exporting", Label: "编码导出", Status: "done", Progress: 100},
+		},
+	})
+
+	reloaded := NewTaskStore(storePath)
+	merged := reloaded.MergeSessionTasks("g4", nil, time.Now())
+	if len(merged) != 1 {
+		t.Fatalf("expected 1 persisted task, got %d", len(merged))
+	}
+	for _, st := range merged[0].Stages {
+		if st.Key == "downloading" {
+			t.Fatalf("expected legacy downloading badge stripped on reload, got %+v", merged[0].Stages)
+		}
+	}
+
+	batch := TaskStatus{
+		ID:               "jasna_batch_exp",
+		InputSource:      "batch",
+		Stage:            "exporting",
+		TotalItems:       1,
+		CurrentItemIndex: 0,
+		Items: []TaskItemStatus{
+			{Index: 0, InputPath: "/content/clip1.mp4", Stage: "processing", Progress: 70},
+		},
+	}
+	ComputeBatchProgress(&batch, 22, "44/200")
+	if batch.Items[0].Stage != "exporting" || batch.Items[0].Progress <= 70 {
+		t.Fatalf("expected batch item promoted to exporting with monotonic progress > 70, got %+v", batch.Items[0])
+	}
+}
+
+func TestComputeBatchProgressPromotesPendingDirItem(t *testing.T) {
+	// 1. Dir task in processing promotes active pending item -> processing, keeping subsequent items pending.
+	dirProc := TaskStatus{
+		ID:               "jasna_dir_proc",
+		InputSource:      "dir",
+		Stage:            "processing",
+		TotalItems:       2,
+		CurrentItemIndex: 0,
+		Items: []TaskItemStatus{
+			{Index: 0, InputPath: "/content/in/a.mp4", Stage: "pending", Progress: 0},
+			{Index: 1, InputPath: "/content/in/b.mp4", Stage: "pending", Progress: 0},
+		},
+	}
+	ComputeBatchProgress(&dirProc, 50, "子阶段 2/2 AI 推理修复 (50%)")
+	if dirProc.Items[0].Stage != "processing" || dirProc.Items[0].Progress != 35 {
+		t.Fatalf("expected item 0 promoted to processing at 35%%, got %+v", dirProc.Items[0])
+	}
+	if dirProc.Items[1].Stage != "pending" || dirProc.Items[1].Progress != 0 {
+		t.Fatalf("expected item 1 to stay pending at 0%%, got %+v", dirProc.Items[1])
+	}
+
+	// 2. Dir task in exporting promotes active pending item -> exporting with monotonic progress > 70.
+	dirExp := TaskStatus{
+		ID:               "jasna_dir_exp",
+		InputSource:      "dir",
+		Stage:            "exporting",
+		TotalItems:       2,
+		CurrentItemIndex: 0,
+		Items: []TaskItemStatus{
+			{Index: 0, InputPath: "/content/in/a.mp4", Stage: "pending", Progress: 0},
+			{Index: 1, InputPath: "/content/in/b.mp4", Stage: "pending", Progress: 0},
+		},
+	}
+	ComputeBatchProgress(&dirExp, 62, "219644/355656")
+	if dirExp.Items[0].Stage != "exporting" || dirExp.Items[0].Progress <= 70 {
+		t.Fatalf("expected item 0 promoted to exporting with progress > 70, got %+v", dirExp.Items[0])
+	}
+	if dirExp.Items[1].Stage != "pending" {
+		t.Fatalf("expected item 1 to stay pending, got %+v", dirExp.Items[1])
+	}
+
+	// 3. Waiting task leaves items pending.
+	dirWait := TaskStatus{
+		ID:               "jasna_dir_wait",
+		InputSource:      "dir",
+		Stage:            "waiting",
+		TotalItems:       1,
+		CurrentItemIndex: 0,
+		Items: []TaskItemStatus{
+			{Index: 0, InputPath: "/content/in/a.mp4", Stage: "pending", Progress: 0},
+		},
+	}
+	ComputeBatchProgress(&dirWait, 0, "")
+	if dirWait.Items[0].Stage != "pending" {
+		t.Fatalf("expected waiting task item to stay pending, got %+v", dirWait.Items[0])
+	}
+}
+
+func TestLTXScreenshotRegressionAndStageLifecycle(t *testing.T) {
+	// 1. Exact screenshot regression: LTX 2/4 encode at 93% must stay in `encoding`, NEVER jump to `exporting`
+	screenshotLog := "=== [COLAB_STAGE:processing] ===\n" +
+		"[2026-12-01 15:40:09] 开始正式处理，日志：/content/jasna-output/.jasna-work/abc/latest.log\n" +
+		"LTX 1/4 scan: 100%|██████████| 355656/355656 [08:10<00:00, 725.10frame/s]\n" +
+		"LTX 2/4 encode: 93%|█████████▎| 330700/355656 [23:48<01:43, 240.93frame/s, run 8:26:12 left]\n"
+
+	effStage, pct, detail, _, _ := ParseTaskStageAndProgressForModel("processing", "run", "ltx-undistilled", "none", screenshotLog)
+	if effStage != "encoding" || pct != 93 || !strings.Contains(detail, "330700/355656") || !strings.Contains(detail, "240.93frame/s") {
+		t.Fatalf("expected LTX 2/4 encode at 93%% in encoding stage, got stage=%q pct=%v detail=%q", effStage, pct, detail)
+	}
+
+	task := &TaskStatus{
+		ID:               "jasna_639a8cd4",
+		Mode:             "run",
+		Model:            "ltx-undistilled",
+		InputSource:      "dir",
+		AutoUpload:       true,
+		Stage:            effStage,
+		LastStage:        effStage,
+		TotalItems:       3,
+		CurrentItemIndex: 0,
+		CurrentItemName:  "YRZ-042.mp4",
+		Items: []TaskItemStatus{
+			{Index: 0, InputPath: "/content/in/YRZ-042.mp4", Stage: "processing", Progress: 0},
+			{Index: 1, InputPath: "/content/in/hmn-242.mp4", Stage: "pending", Progress: 0},
+			{Index: 2, InputPath: "/content/in/sdam-8303.mp4", Stage: "pending", Progress: 0},
+		},
+	}
+	ComputeBatchProgress(task, pct, detail)
+	if task.Items[0].Stage != "encoding" || task.Items[0].Progress != 17.3 {
+		t.Fatalf("expected item 0 stage=encoding progress=17.3%%, got %+v", task.Items[0])
+	}
+	if task.Progress != 5.8 {
+		t.Fatalf("expected 3-item batch progress=5.8%%, got %v", task.Progress)
+	}
+	stages := BuildTaskStages(task, screenshotLog)
+	if len(stages) != 5 ||
+		stages[0].Key != "scanning" || stages[0].Status != "done" ||
+		stages[1].Key != "encoding" || stages[1].Status != "active" ||
+		stages[2].Key != "denoising" || stages[2].Status != "pending" ||
+		stages[3].Key != "exporting" || stages[3].Status != "pending" ||
+		stages[4].Key != "uploading" || stages[4].Status != "pending" {
+		t.Fatalf("unexpected LTX stepper during encoding: %+v", stages)
+	}
+
+	// 2. Full LTX 4-stage lifecycle: scan -> encode -> denoise (both step/s and s/step) -> compose (exporting)
+	denoiseStepPerSec := screenshotLog + "LTX 3/4 denoise: 12%|█▏        | 600/5000 [09:30<1:10:00, 1.04step/s, run 1:05:00 left]\n"
+	effStage, pct, _, _, _ = ParseTaskStageAndProgressForModel("processing", "run", "ltx-undistilled", "none", denoiseStepPerSec)
+	if effStage != "denoising" || pct != 12 {
+		t.Fatalf("expected denoise with step/s at 12%%, got stage=%q pct=%v", effStage, pct)
+	}
+
+	denoiseSecPerStep := screenshotLog + "LTX 3/4 denoise: 50%|█████     | 2536/5072 [1:32:00<1:32:00, 2.19s/step, run 2:55:31 left]\n"
+	effStage, pct, _, _, _ = ParseTaskStageAndProgressForModel("processing", "run", "ltx-undistilled", "none", denoiseSecPerStep)
+	if effStage != "denoising" || pct != 50 {
+		t.Fatalf("expected denoise with s/step at 50%%, got stage=%q pct=%v", effStage, pct)
+	}
+
+	composeLog := denoiseSecPerStep + "LTX 4/4 compose: 39%|███▉      | 91852/235518 [12:10<19:01, 125.80frame/s, run 19:01 left]\n"
+	effStage, pct, detail, _, _ = ParseTaskStageAndProgressForModel("processing", "run", "ltx-undistilled", "none", composeLog)
+	if effStage != "exporting" || pct != 39 || !strings.Contains(detail, "91852/235518") {
+		t.Fatalf("expected LTX 4/4 compose -> exporting 39%%, got stage=%q pct=%v detail=%q", effStage, pct, detail)
+	}
+
+	// 3. Directory batch Video #1 export completion -> Video #2 scan resets cleanly back to scanning
+	dirBatchTransitionLog := composeLog +
+		"LTX 4/4 compose: 100%|██████████| 235518/235518 [31:00<00:00, 126.60frame/s]\n" +
+		"[jasna-batch] 视频导出完成: /content/out/clip1-LTX.mp4\n" +
+		"LTX 1/4 scan: 12%|█▏        | 1200/10000 [00:02<00:15, 550.00frame/s]\n"
+	effStage, pct, detail, _, _ = ParseTaskStageAndProgressForModel("processing", "run", "ltx-undistilled", "none", dirBatchTransitionLog)
+	if effStage != "scanning" || pct != 12 || !strings.Contains(detail, "1200/10000") {
+		t.Fatalf("expected video #2 after [jasna-batch] 视频导出完成 to reset to scanning 12%%, got stage=%q pct=%v detail=%q", effStage, pct, detail)
+	}
+
+	// 4. Generic / BasicVSR++ must NOT blindly jump to exporting on a second unlabeled tqdm bar
+	noBlindJumpLog := "Detecting: 100%|██████████| 100/100 [00:05<00:00]\n" +
+		"Restoring: 100%|██████████| 100/100 [00:40<00:00]\n" +
+		" 10%|█         | 10/100 [00:02<00:18]\n"
+	effStage, _, _, _, _ = ParseTaskStageAndProgressForModel("processing", "run", "basicvsrpp", "none", noBlindJumpLog)
+	if effStage != "processing" {
+		t.Fatalf("expected generic second bar without export keyword to stay in processing, got %q", effStage)
+	}
+
+	// 5. Startup CLI flags / noise must never trigger false exporting or denoising
+	noiseLog := "Args: --restoration-model-name ltx-undistilled --vae-encoder auto --post-export-video-command touch\n" +
+		"[colab-web] 开始处理: /content/remux.mp4 -> /content/remux-LTX.mp4\n"
+	effStage, pct, _, _, _ = ParseTaskStageAndProgressForModel("processing", "run", "ltx-undistilled", "none", noiseLog)
+	if effStage != "processing" || pct != 0 {
+		t.Fatalf("expected noise-only startup log to remain in processing 0%%, got stage=%q pct=%v", effStage, pct)
 	}
 }

@@ -17,6 +17,10 @@ struct JasnaStudioView: View {
     @State private var activating = false
     @State private var deploying = false
     @State private var confirmUpdate = false
+    @State private var taskPendingCancel: JasnaTaskStatus?
+    @State private var cancellingTaskIds: Set<String> = []
+    @State private var resumingTaskIds: Set<String> = []
+    @State private var startingTaskIds: Set<String> = []
     @State private var selectedLogTarget: JasnaLogTarget?
 
     private var activeSessions: [SessionInfo] {
@@ -29,6 +33,18 @@ struct JasnaStudioView: View {
 
     private var activeTaskCount: Int {
         overview?.activeTaskCount ?? overview?.tasks.filter { $0.isActive }.count ?? 0
+    }
+
+    private var waitingTaskCount: Int {
+        overview?.waitingTaskCount ?? overview?.tasks.filter { $0.isWaiting }.count ?? 0
+    }
+
+    private var maxConcurrent: Int {
+        overview?.maxConcurrent ?? cfgMeta?.config.maxConcurrent ?? 3
+    }
+
+    private var concurrencyFull: Bool {
+        activeTaskCount >= (overview?.maxConcurrent ?? 3)
     }
 
     var body: some View {
@@ -105,8 +121,14 @@ struct JasnaStudioView: View {
                     .environmentObject(store)
             }
             .sheet(item: $selectedLogTarget) { target in
-                JasnaTaskLogsSheet(session: selectedSession, target: target)
-                    .environmentObject(store)
+                JasnaTaskLogsSheet(
+                    session: selectedSession,
+                    target: target,
+                    onTaskStateChanged: {
+                        Task { await loadOverview(silent: true) }
+                    }
+                )
+                .environmentObject(store)
             }
             .sheet(isPresented: $showActivateSheet) {
                 activateLicenseSheet
@@ -122,6 +144,30 @@ struct JasnaStudioView: View {
                 Button("取消", role: .cancel) {}
             } message: {
                 Text("将重新同步最新管理脚本并检查更新当前设备上的 Jasna 版本，不会清除已有在线激活凭证。")
+            }
+            .confirmationDialog(
+                taskPendingCancel?.isWaiting == true ? "确认取消等待任务？" : "确认停止该视频任务？",
+                isPresented: Binding(
+                    get: { taskPendingCancel != nil },
+                    set: { if !$0 { taskPendingCancel = nil } }
+                ),
+                titleVisibility: .visible,
+                presenting: taskPendingCancel
+            ) { task in
+                Button(task.isWaiting ? "确认取消等待" : "确认停止任务", role: .destructive) {
+                    taskPendingCancel = nil
+                    Task { await cancelTask(task.id) }
+                }
+                Button("关闭", role: .cancel) {
+                    taskPendingCancel = nil
+                }
+            } message: { task in
+                let label = task.modelLabel.isEmpty ? task.model : task.modelLabel
+                if task.isWaiting {
+                    Text("\(label) (\(task.id)) 尚在等待队列中，未启动也未占用并发槽位。")
+                } else {
+                    Text("将优雅中断 \(label) (\(task.id))，工作目录与 .jasna-resume 断点缓存会保留，停止后可随时点击「断点续传」原地恢复。")
+                }
             }
         }
     }
@@ -235,9 +281,16 @@ struct JasnaStudioView: View {
                             color: (ov.env.rcloneConfigured || ov.env.driveMounted) ? .green : .secondary
                         )
                         StatusBadge(
-                            text: "并发 \(activeTaskCount)/\(ov.maxConcurrent ?? 3)",
-                            color: activeTaskCount >= (ov.maxConcurrent ?? 3) ? .orange : .secondary
+                            text: "并发 \(activeTaskCount)/\(maxConcurrent)",
+                            color: activeTaskCount >= maxConcurrent ? .orange : .secondary
                         )
+                        if waitingTaskCount > 0 {
+                            StatusBadge(
+                                text: "等待 \(waitingTaskCount)",
+                                color: .orange,
+                                icon: "clock"
+                            )
+                        }
                     }
                     .padding(.vertical, 2)
                 }
@@ -370,19 +423,45 @@ struct JasnaStudioView: View {
                             selectedLogTarget = JasnaLogTarget(task: task)
                         }
                         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                            if task.isActive {
+                            if task.isWaiting {
                                 Button(role: .destructive) {
-                                    Task { await cancelTask(task.id) }
+                                    taskPendingCancel = task
                                 } label: {
-                                    Label("取消", systemImage: "stop.circle")
+                                    Label("取消等待", systemImage: "xmark.circle")
                                 }
-                            } else if task.stage == "failed" && task.lastStage == "uploading" && task.localOnly != true {
-                                Button {
-                                    Task { await retryUpload(task.id) }
+                                .disabled(cancellingTaskIds.contains(task.id))
+                                if !concurrencyFull && !startingTaskIds.contains(task.id) {
+                                    Button {
+                                        Task { await startTask(task.id) }
+                                    } label: {
+                                        Label("并行执行", systemImage: "play.circle")
+                                    }
+                                    .tint(.green)
+                                }
+                            } else if task.isActive {
+                                Button(role: .destructive) {
+                                    taskPendingCancel = task
                                 } label: {
-                                    Label("重试上传", systemImage: "icloud.and.arrow.up")
+                                    Label("停止任务", systemImage: "stop.circle")
                                 }
-                                .tint(.indigo)
+                                .disabled(cancellingTaskIds.contains(task.id))
+                            } else {
+                                if task.canResume && !resumingTaskIds.contains(task.id) {
+                                    Button {
+                                        Task { await resumeTask(task.id) }
+                                    } label: {
+                                        Label("断点续传", systemImage: "arrow.clockwise.circle")
+                                    }
+                                    .tint(.blue)
+                                }
+                                if task.stage == "failed" && task.lastStage == "uploading" && task.localOnly != true {
+                                    Button {
+                                        Task { await retryUpload(task.id) }
+                                    } label: {
+                                        Label("重试上传", systemImage: "icloud.and.arrow.up")
+                                    }
+                                    .tint(.indigo)
+                                }
                             }
                         }
                 }
@@ -390,7 +469,7 @@ struct JasnaStudioView: View {
                 EmptyStateView(
                     icon: "wand.and.stars",
                     title: "暂无视频修复任务",
-                    message: "支持最多 3 并发 tmux 断线保活任务、直链/VM本地/相册上传输入及 Google Drive 自动上传。",
+                    message: "默认单槽位串行排队不占多余激活名额，可随时手动点击「并行执行」最高开启 3 并发；支持单视频/多视频队列/目录批处理、断点续传及 Google Drive 自动上传。",
                     actionTitle: "新建视频任务",
                     action: { showCreateTask = true }
                 )
@@ -401,27 +480,41 @@ struct JasnaStudioView: View {
     }
 
     private func taskRow(_ task: JasnaTaskStatus) -> some View {
-        let activeStep = task.stages.first(where: { $0.status == "active" })
-            ?? task.stages.first(where: { $0.status == "failed" })
-            ?? task.stages.last
+        let visibleStages = task.stages.filter { $0.key != "downloading" }
+        let activeStep = visibleStages.first(where: { $0.status == "active" })
+            ?? visibleStages.first(where: { $0.status == "failed" })
+            ?? visibleStages.last
         let rawDetail = activeStep?.detail ?? task.progressText ?? ""
         let parsedSub = activeStep?.key == "processing"
             ? JasnaHelpers.parseSubStage(rawDetail)
             : (ratio: "", cleaned: rawDetail)
 
         return VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .center, spacing: 8) {
+            HStack(alignment: .center, spacing: 6) {
                 Text(task.modelLabel.isEmpty ? task.model : task.modelLabel)
                     .font(.subheadline.weight(.semibold))
                     .lineLimit(1)
+                if task.isBatch {
+                    let prefix = task.inputSource == "dir" ? "目录" : "队列"
+                    let countLabel = task.totalItems > 0 ? "\(prefix) \(task.completedItems)/\(task.totalItems)" : prefix
+                    StatusBadge(text: countLabel, color: .indigo)
+                }
+                if task.isWaiting {
+                    StatusBadge(text: "排队 #\(task.queuePosition ?? 1)", color: .orange)
+                }
+                if task.resumeCount > 0 {
+                    StatusBadge(text: "续传\(task.resumeCount)次", color: .blue)
+                } else if task.hasResumeCache && !task.isActive {
+                    StatusBadge(text: "可续传缓存", color: .teal)
+                }
                 Spacer()
                 StatusBadge(
-                    text: JasnaHelpers.stageLabel(task.stage),
+                    text: JasnaHelpers.stageLabel(task.stage, model: task.model, mode: task.mode),
                     color: colorForStage(task.stage)
                 )
             }
 
-            if let target = task.outputPath ?? task.inputPath ?? task.videoURL {
+            if let target = task.outputPath ?? task.inputPath ?? task.outputDir ?? task.inputDir ?? task.videoURL {
                 Text(target)
                     .font(.caption.monospaced())
                     .foregroundColor(.secondary)
@@ -429,15 +522,60 @@ struct JasnaStudioView: View {
                     .truncationMode(.middle)
             }
 
+            if let items = task.items, !items.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    if let curName = task.currentItemName, !curName.isEmpty, task.isActive {
+                        Text("当前第 \(max(1, task.currentItemIndex + 1))/\(max(task.totalItems, items.count)) 个: \(curName)")
+                            .font(.caption2)
+                            .foregroundColor(.accentColor)
+                            .lineLimit(1)
+                    }
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 5) {
+                            ForEach(items) { item in
+                                let itemColor: Color = {
+                                    switch item.stage {
+                                    case "succeeded": return .green
+                                    case "failed", "cancelled": return .red
+                                    case "scanning": return .blue
+                                    case "encoding": return .purple
+                                    case "upscaling": return .pink
+                                    case "exporting": return .cyan
+                                    case "denoising", "processing", "uploading": return .accentColor
+                                    default: return .secondary
+                                    }
+                                }()
+                                Text("\(item.index + 1).\(item.name)")
+                                    .font(.caption2.monospaced())
+                                    .lineLimit(1)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .foregroundColor(itemColor)
+                                    .background(itemColor.opacity(0.1))
+                                    .clipShape(Capsule())
+                            }
+                        }
+                    }
+                }
+            }
+
             // Stage pills (sub-stage ratio integrated into badge, matching web TaskStageProgress)
-            if !task.stages.isEmpty {
+            if !visibleStages.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
-                        ForEach(task.stages) { step in
+                        ForEach(visibleStages) { step in
                             let stepColor: Color = {
                                 switch step.status {
                                 case "done": return .green
-                                case "active": return .accentColor
+                                case "active":
+                                    switch step.key {
+                                    case "scanning": return .blue
+                                    case "encoding": return .purple
+                                    case "upscaling": return .pink
+                                    case "exporting": return .cyan
+                                    case "uploading": return .indigo
+                                    default: return .accentColor
+                                    }
                                 case "failed": return .red
                                 default: return .secondary
                                 }
@@ -500,12 +638,55 @@ struct JasnaStudioView: View {
 
             HStack(spacing: 10) {
                 Text("模式: \(task.mode)")
-                if let dur = task.durationSec {
+                if task.isWaiting {
+                    Text("等待前序完成（不占名额）")
+                } else if let dur = task.durationSec {
                     Text("耗时: \(DateFormatters.formatDuration(dur))")
                 } else if let start = task.startedAt {
                     Text("开始: \(DateFormatters.formatShort(start))")
                 }
                 Spacer()
+                if task.isWaiting && task.localOnly != true {
+                    Button {
+                        Task { await startTask(task.id) }
+                    } label: {
+                        Label(
+                            startingTaskIds.contains(task.id) ? "启动中..." : "并行执行",
+                            systemImage: "play.fill"
+                        )
+                        .font(.caption2.weight(.semibold))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.green)
+                    .controlSize(.mini)
+                    .disabled(startingTaskIds.contains(task.id) || concurrencyFull)
+                } else if task.isActive {
+                    Button(role: .destructive) {
+                        taskPendingCancel = task
+                    } label: {
+                        Label(
+                            cancellingTaskIds.contains(task.id) ? "停止中..." : "停止",
+                            systemImage: "stop.fill"
+                        )
+                        .font(.caption2.weight(.semibold))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .disabled(cancellingTaskIds.contains(task.id))
+                } else if task.canResume {
+                    Button {
+                        Task { await resumeTask(task.id) }
+                    } label: {
+                        Label(
+                            resumingTaskIds.contains(task.id) ? "恢复中..." : "断点续传",
+                            systemImage: "arrow.clockwise.circle"
+                        )
+                        .font(.caption2.weight(.semibold))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .disabled(resumingTaskIds.contains(task.id))
+                }
                 Text("点击查看日志")
                     .foregroundColor(.accentColor)
             }
@@ -556,9 +737,13 @@ struct JasnaStudioView: View {
 
     private func colorForStage(_ stage: String) -> Color {
         switch stage {
-        case "queued", "downloading": return .blue
+        case "waiting": return .orange
+        case "queued", "downloading", "scanning": return .blue
         case "activating": return .orange
-        case "processing": return .green
+        case "encoding": return .purple
+        case "denoising", "processing": return .green
+        case "upscaling": return .pink
+        case "exporting": return .cyan
         case "uploading": return .indigo
         case "succeeded": return .green
         case "failed": return .red
@@ -653,12 +838,14 @@ struct JasnaStudioView: View {
     }
 
     private func cancelTask(_ taskId: String) async {
+        cancellingTaskIds.insert(taskId)
+        defer { cancellingTaskIds.remove(taskId) }
         do {
             try await store.api.jasnaCancelTask(session: selectedSession, taskId: taskId)
-            store.showToast(.info, title: "已取消任务")
+            store.showToast(.info, title: "已停止任务", detail: "工作目录与断点缓存已保留，可随时点击「断点续传」恢复")
             await loadOverview(silent: true)
         } catch {
-            store.showToast(.error, title: "取消任务失败", detail: error.localizedDescription)
+            store.showToast(.error, title: "停止任务失败", detail: error.localizedDescription)
         }
     }
 
@@ -669,6 +856,34 @@ struct JasnaStudioView: View {
             await loadOverview(silent: true)
         } catch {
             store.showToast(.error, title: "重试上传失败", detail: error.localizedDescription)
+        }
+    }
+
+    private func startTask(_ taskId: String) async {
+        startingTaskIds.insert(taskId)
+        defer { startingTaskIds.remove(taskId) }
+        do {
+            _ = try await store.api.jasnaStartTask(session: selectedSession, taskId: taskId)
+            store.showToast(.success, title: "已并行启动任务")
+            await loadOverview(silent: true)
+        } catch {
+            store.showToast(.error, title: "并行启动失败", detail: error.localizedDescription)
+        }
+    }
+
+    private func resumeTask(_ taskId: String) async {
+        resumingTaskIds.insert(taskId)
+        defer { resumingTaskIds.remove(taskId) }
+        do {
+            let resumed = try await store.api.jasnaResumeTask(session: selectedSession, taskId: taskId)
+            if resumed.isWaiting {
+                store.showToast(.info, title: "断点续传已加入等待队列", detail: "前序任务完成后自动恢复，也可手动点击「并行执行」")
+            } else {
+                store.showToast(.success, title: "已从断点恢复任务")
+            }
+            await loadOverview(silent: true)
+        } catch {
+            store.showToast(.error, title: "断点续传失败", detail: error.localizedDescription)
         }
     }
 }

@@ -104,32 +104,35 @@ const AppInner: React.FC = () => {
     }
   }, []);
 
-  const refreshAll = useCallback(async () => {
-    setRefreshing(true);
-    try {
-      const [h, j, cfg] = await Promise.all([
-        api.health().catch(() => null),
-        api.listJobs().catch(() => ({ jobs: [] })),
-        api.getSettings().catch(() => null),
-      ]);
-      if (h) setHealth(h);
-      syncJobsWithNotify(j.jobs || []);
-      if (cfg) setAutoRefreshSec(cfg.config.auto_refresh_sec);
-
-      const [sRes, uRes] = await Promise.allSettled([api.listSessions(), api.usage()]);
-      if (sRes.status === 'fulfilled') {
-        setSessions(sRes.value.sessions || []);
+  const refreshAll = useCallback(
+    async (force = false) => {
+      setRefreshing(true);
+      try {
+        const [hRes, jRes, cfgRes, sRes, uRes] = await Promise.allSettled([
+          api.health(),
+          api.listJobs(),
+          api.getSettings(),
+          api.listSessions(force),
+          api.usage(force),
+        ]);
+        if (hRes.status === 'fulfilled') setHealth(hRes.value);
+        if (jRes.status === 'fulfilled') syncJobsWithNotify(jRes.value.jobs || []);
+        if (cfgRes.status === 'fulfilled') setAutoRefreshSec(cfgRes.value.config.auto_refresh_sec);
+        if (sRes.status === 'fulfilled') {
+          setSessions(sRes.value.sessions || []);
+        }
+        if (uRes.status === 'fulfilled') {
+          setUsage(uRes.value);
+          setUsageError('');
+        } else {
+          setUsageError(uRes.reason instanceof Error ? uRes.reason.message : '获取失败');
+        }
+      } finally {
+        setRefreshing(false);
       }
-      if (uRes.status === 'fulfilled') {
-        setUsage(uRes.value);
-        setUsageError('');
-      } else {
-        setUsageError(uRes.reason instanceof Error ? uRes.reason.message : '获取失败');
-      }
-    } finally {
-      setRefreshing(false);
-    }
-  }, [syncJobsWithNotify]);
+    },
+    [syncJobsWithNotify]
+  );
 
   const refreshJobsOnly = useCallback(async () => {
     try {
@@ -251,7 +254,7 @@ const AppInner: React.FC = () => {
         jobs={jobs}
         dark={dark}
         onToggleTheme={() => setDark((d) => !d)}
-        onRefresh={refreshAll}
+        onRefresh={() => void refreshAll(true)}
         refreshing={refreshing}
         onOpenCreate={() => setCreateOpen(true)}
         terminalConnected={terminalConnected}
@@ -268,14 +271,14 @@ const AppInner: React.FC = () => {
             jobs={jobs}
             onNavigate={navigate}
             onOpenCreate={() => setCreateOpen(true)}
-            onRefresh={refreshAll}
+            onRefresh={() => void refreshAll(true)}
           />
         )}
         {tab === 'devices' && (
           <Devices
             sessions={sessions}
             jobs={jobs}
-            onRefresh={refreshAll}
+            onRefresh={() => void refreshAll(true)}
             onJobsChanged={refreshJobsOnly}
             onOpenCreate={() => setCreateOpen(true)}
             onNavigate={navigate}

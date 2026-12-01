@@ -113,4 +113,14 @@ func TestTranslateErrorAndRetryable(t *testing.T) {
 	if IsRetryableProvisionError(fatalErr) {
 		t.Fatalf("401 invalid_token should NOT be retryable")
 	}
+
+	wsProxyHint := TranslateError("websocket._exceptions.WebSocketProxyException: failed CONNECT via proxy status: 502", "", 1)
+	if !strings.Contains(wsProxyHint, "WebSocket 代理隧道握手失败") {
+		t.Fatalf("expected WebSocketProxyException hint, got %q", wsProxyHint)
+	}
+
+	wsClosedHint := TranslateError("WebSocketConnectionClosedException: Connection is already closed.", "", 1)
+	if !strings.Contains(wsClosedHint, "WebSocket 通道连接中断") {
+		t.Fatalf("expected WebSocketConnectionClosedException hint, got %q", wsClosedHint)
+	}
 }

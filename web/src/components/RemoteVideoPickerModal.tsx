@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUp,
+  Check,
   ChevronRight,
   Eye,
   EyeOff,
@@ -20,8 +21,13 @@ export interface RemoteVideoPickerModalProps {
   open: boolean;
   session: string;
   sessionExists: boolean;
+  mode?: 'file' | 'multi-file' | 'dir';
   currentPath?: string;
+  initialSelectedPaths?: string[];
+  title?: string;
+  confirmLabel?: string;
   onSelect: (path: string) => void;
+  onSelectMultiple?: (paths: string[]) => void;
   onClose: () => void;
 }
 
@@ -77,10 +83,13 @@ function parentDir(p: string): string {
   return idx <= 0 ? '/' : clean.slice(0, idx);
 }
 
-function inferInitialDir(currentPath?: string): string {
+function inferInitialDir(currentPath?: string, mode: 'file' | 'multi-file' | 'dir' = 'file'): string {
   const trimmed = (currentPath || '').trim();
   if (!trimmed.startsWith('/')) return '/content';
   const clean = trimmed.replace(/\/+$/, '') || '/';
+  if (mode === 'dir') {
+    return clean;
+  }
   if (clean === '/') return '/';
   const lastSegment = clean.slice(clean.lastIndexOf('/') + 1);
   if (lastSegment.includes('.')) {
@@ -93,8 +102,13 @@ export const RemoteVideoPickerModal: React.FC<RemoteVideoPickerModalProps> = ({
   open,
   session,
   sessionExists,
+  mode = 'file',
   currentPath,
+  initialSelectedPaths,
+  title,
+  confirmLabel,
   onSelect,
+  onSelectMultiple,
   onClose,
 }) => {
   const [cwd, setCwd] = useState('/content');
@@ -106,7 +120,16 @@ export const RemoteVideoPickerModal: React.FC<RemoteVideoPickerModalProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [videoOnly, setVideoOnly] = useState(true);
   const [selectedPath, setSelectedPath] = useState('');
+  const [selectedPaths, setSelectedPaths] = useState<string[]>([]);
   const reqSeqRef = useRef(0);
+  const wasOpenRef = useRef(false);
+  const currentPathRef = useRef(currentPath);
+  const initialSelectedPathsRef = useRef(initialSelectedPaths);
+  const modeRef = useRef(mode);
+
+  currentPathRef.current = currentPath;
+  initialSelectedPathsRef.current = initialSelectedPaths;
+  modeRef.current = mode;
 
   const loadDirectory = useCallback(
     async (targetDir: string, allowFallback = false) => {
@@ -159,14 +182,27 @@ export const RemoteVideoPickerModal: React.FC<RemoteVideoPickerModalProps> = ({
   );
 
   useEffect(() => {
-    if (!open) return;
-    const initDir = inferInitialDir(currentPath);
-    const trimmedCurrent = (currentPath || '').trim();
-    setSelectedPath(trimmedCurrent.startsWith('/') ? trimmedCurrent : '');
+    if (!open) {
+      wasOpenRef.current = false;
+      return;
+    }
+    const isOpening = !wasOpenRef.current;
+    wasOpenRef.current = true;
+    if (!isOpening) {
+      return;
+    }
+    const activeMode = modeRef.current;
+    const rawPath = (currentPathRef.current || '').trim();
+    const initDir = inferInitialDir(rawPath, activeMode);
+    setSelectedPath(activeMode === 'file' && rawPath.startsWith('/') ? rawPath : '');
+    const initMulti = Array.isArray(initialSelectedPathsRef.current)
+      ? initialSelectedPathsRef.current.filter((p) => typeof p === 'string' && p.startsWith('/')).slice(0, 50)
+      : [];
+    setSelectedPaths(initMulti);
     setSearchQuery('');
     setNotice('');
     void loadDirectory(initDir, true);
-  }, [open, currentPath, loadDirectory]);
+  }, [open, loadDirectory]);
 
   useEffect(() => {
     if (!open) return;
@@ -230,6 +266,11 @@ export const RemoteVideoPickerModal: React.FC<RemoteVideoPickerModalProps> = ({
     };
   }, [entries, searchQuery, videoOnly]);
 
+  const currentDirVideoPaths = useMemo(
+    () => filteredEntries.filter((e) => !e.is_dir && isVideoFile(e.name)).map((e) => e.path),
+    [filteredEntries]
+  );
+
   if (!open) return null;
 
   const handleJumpSubmit = (e: React.FormEvent) => {
@@ -238,8 +279,60 @@ export const RemoteVideoPickerModal: React.FC<RemoteVideoPickerModalProps> = ({
   };
 
   const handleConfirm = () => {
+    if (mode === 'dir') {
+      onSelect(cwd);
+      return;
+    }
+    if (mode === 'multi-file') {
+      if (selectedPaths.length === 0) return;
+      if (onSelectMultiple) {
+        onSelectMultiple(selectedPaths);
+      } else {
+        onSelect(selectedPaths[0]);
+      }
+      return;
+    }
     if (!selectedPath) return;
     onSelect(selectedPath);
+  };
+
+  const toggleMultiPath = (path: string) => {
+    setSelectedPaths((prev) => {
+      if (prev.includes(path)) {
+        return prev.filter((item) => item !== path);
+      }
+      if (prev.length >= 50) {
+        setNotice('多视频队列单次最多选择 50 个视频');
+        return prev;
+      }
+      return [...prev, path];
+    });
+  };
+
+  const allCurrentSelected =
+    currentDirVideoPaths.length > 0 && currentDirVideoPaths.every((p) => selectedPaths.includes(p));
+
+  const toggleSelectAllCurrentVideos = () => {
+    if (allCurrentSelected) {
+      setSelectedPaths((prev) => prev.filter((p) => !currentDirVideoPaths.includes(p)));
+    } else {
+      setSelectedPaths((prev) => {
+        const next = [...prev];
+        let truncated = false;
+        for (const p of currentDirVideoPaths) {
+          if (next.includes(p)) continue;
+          if (next.length >= 50) {
+            truncated = true;
+            break;
+          }
+          next.push(p);
+        }
+        if (truncated) {
+          setNotice('已达到单次队列上限 50 个视频');
+        }
+        return next;
+      });
+    }
   };
 
   return (
@@ -260,7 +353,12 @@ export const RemoteVideoPickerModal: React.FC<RemoteVideoPickerModalProps> = ({
             </div>
             <div className="min-w-0">
               <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                选择 VM 本地视频文件
+                {title ||
+                  (mode === 'dir'
+                    ? '选择 VM 视频目录（批处理）'
+                    : mode === 'multi-file'
+                    ? '多选 VM 本地视频（顺序队列）'
+                    : '选择 VM 本地视频文件')}
               </h3>
               <p className="text-[11px] text-slate-500 truncate">
                 当前设备: <span className="font-mono">{session || '未选择'}</span>
@@ -363,6 +461,16 @@ export const RemoteVideoPickerModal: React.FC<RemoteVideoPickerModalProps> = ({
           </div>
 
           <div className="flex items-center gap-2">
+            {mode === 'multi-file' && currentDirVideoPaths.length > 0 && (
+              <button
+                type="button"
+                onClick={toggleSelectAllCurrentVideos}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/15 text-emerald-400 hover:bg-emerald-500/25 font-medium cursor-pointer"
+              >
+                <Check className="w-3.5 h-3.5" />
+                <span>{allCurrentSelected ? '取消全选' : `全选本目录 (${currentDirVideoPaths.length})`}</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setVideoOnly((v) => !v)}
@@ -422,9 +530,71 @@ export const RemoteVideoPickerModal: React.FC<RemoteVideoPickerModalProps> = ({
             </div>
           ) : (
             filteredEntries.map((entry) => {
-              const isSelected = !entry.is_dir && selectedPath === entry.path;
+              const isSelected =
+                !entry.is_dir &&
+                (mode === 'multi-file'
+                  ? selectedPaths.includes(entry.path)
+                  : mode === 'file' && selectedPath === entry.path);
               const isVid = !entry.is_dir && isVideoFile(entry.name);
               const ext = !entry.is_dir ? getFileExt(entry.name).replace(/^\./, '').toUpperCase() : '';
+
+              if (mode === 'dir') {
+                if (entry.is_dir) {
+                  return (
+                    <div
+                      key={entry.path}
+                      className="px-5 py-2.5 flex items-center justify-between gap-3 hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => void loadDirectory(entry.path, false)}
+                        className="flex-1 min-w-0 flex items-center gap-2.5 text-left cursor-pointer"
+                      >
+                        <Folder className="w-4 h-4 text-sky-400 shrink-0" />
+                        <span className="text-xs font-medium truncate">{entry.name}</span>
+                        <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onSelect(entry.path)}
+                        className="px-2.5 py-1 rounded-lg border border-amber-500/40 bg-amber-500/15 hover:bg-amber-500/25 text-amber-400 text-[11px] font-medium shrink-0 cursor-pointer"
+                      >
+                        选定此目录
+                      </button>
+                    </div>
+                  );
+                }
+                return (
+                  <div
+                    key={entry.path}
+                    className="w-full px-5 py-2 flex items-center justify-between gap-3 text-left opacity-65 select-none"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      {isVid ? (
+                        <Film className="w-4 h-4 text-amber-400 shrink-0" />
+                      ) : (
+                        <File className="w-4 h-4 text-slate-400 shrink-0" />
+                      )}
+                      <span className="text-xs truncate">{entry.name}</span>
+                      {ext && (
+                        <span
+                          className={`text-[10px] px-1.5 py-0.5 rounded font-mono shrink-0 ${
+                            isVid
+                              ? 'bg-amber-500/15 text-amber-400 border border-amber-500/30'
+                              : 'bg-slate-200/70 dark:bg-slate-800 text-slate-500'
+                          }`}
+                        >
+                          {ext}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-3 text-[11px] text-slate-500 shrink-0">
+                      {entry.size !== undefined && <span className="font-mono">{formatSize(entry.size)}</span>}
+                    </div>
+                  </div>
+                );
+              }
+
               return (
                 <button
                   key={entry.path}
@@ -432,12 +602,14 @@ export const RemoteVideoPickerModal: React.FC<RemoteVideoPickerModalProps> = ({
                   onClick={() => {
                     if (entry.is_dir) {
                       void loadDirectory(entry.path, false);
-                    } else {
+                    } else if (mode === 'multi-file') {
+                      toggleMultiPath(entry.path);
+                    } else if (mode === 'file') {
                       setSelectedPath(entry.path);
                     }
                   }}
                   onDoubleClick={() => {
-                    if (!entry.is_dir) {
+                    if (!entry.is_dir && mode === 'file') {
                       onSelect(entry.path);
                     }
                   }}
@@ -448,6 +620,17 @@ export const RemoteVideoPickerModal: React.FC<RemoteVideoPickerModalProps> = ({
                   }`}
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
+                    {!entry.is_dir && mode === 'multi-file' && (
+                      <span
+                        className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 ${
+                          isSelected
+                            ? 'border-amber-500 bg-amber-500 text-slate-950'
+                            : 'border-slate-400 dark:border-slate-600'
+                        }`}
+                      >
+                        {isSelected && <Check className="w-3 h-3 stroke-[3]" />}
+                      </span>
+                    )}
                     {entry.is_dir ? (
                       <Folder className="w-4 h-4 text-sky-400 shrink-0" />
                     ) : isVid ? (
@@ -487,13 +670,39 @@ export const RemoteVideoPickerModal: React.FC<RemoteVideoPickerModalProps> = ({
         {/* Footer */}
         <div className="px-5 py-3.5 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 bg-slate-50/70 dark:bg-slate-950/50">
           <div className="min-w-0 flex-1 text-xs">
-            <span className="text-slate-500 mr-1.5">已选路径:</span>
-            <span
-              className="font-mono text-slate-800 dark:text-slate-200 truncate inline-block max-w-[calc(100%-70px)] align-bottom"
-              title={selectedPath || '尚未选择文件'}
-            >
-              {selectedPath || '尚未选择文件（单击选中，双击直接确认）'}
-            </span>
+            {mode === 'dir' ? (
+              <>
+                <span className="text-slate-500 mr-1.5">当前目录:</span>
+                <span className="font-mono text-slate-800 dark:text-slate-200 truncate inline-block max-w-[calc(100%-90px)] align-bottom">
+                  {cwd} ({videoCount} 个视频)
+                </span>
+              </>
+            ) : mode === 'multi-file' ? (
+              <div className="flex items-center gap-2.5 flex-wrap">
+                <span className="text-slate-600 dark:text-slate-300">
+                  已选择 <span className="font-mono font-bold text-amber-400">{selectedPaths.length}</span> / 50 个视频文件
+                </span>
+                {selectedPaths.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedPaths([])}
+                    className="text-[11px] text-rose-400 hover:underline cursor-pointer"
+                  >
+                    清空已选
+                  </button>
+                )}
+              </div>
+            ) : (
+              <>
+                <span className="text-slate-500 mr-1.5">已选路径:</span>
+                <span
+                  className="font-mono text-slate-800 dark:text-slate-200 truncate inline-block max-w-[calc(100%-70px)] align-bottom"
+                  title={selectedPath || '尚未选择文件'}
+                >
+                  {selectedPath || '尚未选择文件（单击选中，双击直接确认）'}
+                </span>
+              </>
+            )}
           </div>
           <div className="flex items-center gap-2 shrink-0">
             <button
@@ -506,10 +715,21 @@ export const RemoteVideoPickerModal: React.FC<RemoteVideoPickerModalProps> = ({
             <button
               type="button"
               onClick={handleConfirm}
-              disabled={!selectedPath}
+              disabled={
+                mode === 'dir'
+                  ? !cwd || cwd === '/' || loading
+                  : mode === 'multi-file'
+                  ? selectedPaths.length === 0
+                  : !selectedPath
+              }
               className="px-4 py-1.5 rounded-xl text-xs font-semibold bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 cursor-pointer"
             >
-              确认选择
+              {confirmLabel ||
+                (mode === 'dir'
+                  ? '选择当前目录'
+                  : mode === 'multi-file'
+                  ? `确认加入 (${selectedPaths.length})`
+                  : '确认选择')}
             </button>
           </div>
         </div>

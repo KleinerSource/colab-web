@@ -12,6 +12,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
+	"time"
 
 	"colab-web/internal/config"
 )
@@ -54,11 +56,127 @@ type FileStat struct {
 	StreamViaSSH bool   `json:"stream_via_ssh"`
 }
 
+type cachedInflight[T any] struct {
+	done chan struct{}
+	val  T
+	err  error
+}
+
+type cachedSlot[T any] struct {
+	mu        sync.Mutex
+	has       bool
+	val       T
+	fetchedAt time.Time
+	inflight  *cachedInflight[T]
+}
+
+func (s *cachedSlot[T]) invalidate() {
+	s.mu.Lock()
+	s.has = false
+	s.fetchedAt = time.Time{}
+	s.mu.Unlock()
+}
+
+func (s *cachedSlot[T]) startRefresh(fetch func(context.Context) (T, error)) *cachedInflight[T] {
+	call := &cachedInflight[T]{done: make(chan struct{})}
+	s.inflight = call
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+		defer cancel()
+		val, err := fetch(ctx)
+
+		s.mu.Lock()
+		if err == nil {
+			s.has = true
+			s.val = val
+			s.fetchedAt = time.Now()
+		}
+		if s.inflight == call {
+			s.inflight = nil
+		}
+		s.mu.Unlock()
+
+		call.val = val
+		call.err = err
+		close(call.done)
+	}()
+	return call
+}
+
+func (s *cachedSlot[T]) get(
+	ctx context.Context,
+	force bool,
+	ttlFn func(T) time.Duration,
+	fetch func(context.Context) (T, error),
+	clone func(T) T,
+) (T, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	s.mu.Lock()
+	if !force && s.has {
+		stale := time.Since(s.fetchedAt) >= ttlFn(s.val)
+		out := s.val
+		if clone != nil {
+			out = clone(s.val)
+		}
+		if stale && s.inflight == nil {
+			s.startRefresh(fetch)
+		}
+		s.mu.Unlock()
+		return out, nil
+	}
+	if err := ctx.Err(); err != nil {
+		s.mu.Unlock()
+		var zero T
+		return zero, err
+	}
+	call := s.inflight
+	if call == nil {
+		call = s.startRefresh(fetch)
+	}
+	s.mu.Unlock()
+
+	select {
+	case <-call.done:
+		if call.err != nil {
+			var zero T
+			return zero, call.err
+		}
+		out := call.val
+		if clone != nil {
+			out = clone(call.val)
+		}
+		return out, nil
+	case <-ctx.Done():
+		var zero T
+		return zero, ctx.Err()
+	}
+}
+
+func cloneSessions(src []SessionInfo) []SessionInfo {
+	if src == nil {
+		return nil
+	}
+	out := make([]SessionInfo, len(src))
+	copy(out, src)
+	return out
+}
+
 // Service exposes high-level typed operations over colab CLI and local state.
 type Service struct {
 	runner  Runner
 	store   *config.Store
 	sshExec SSHExecutor
+
+	sessionsCache cachedSlot[[]SessionInfo]
+	usageCache    cachedSlot[UsageInfo]
+	whoamiCache   cachedSlot[WhoAmIInfo]
+	versionCache  cachedSlot[VersionInfo]
+
+	stopCh   chan struct{}
+	stopOnce sync.Once
 }
 
 // NewService creates a Colab Service.
@@ -66,7 +184,83 @@ func NewService(runner Runner, store *config.Store) *Service {
 	return &Service{
 		runner: runner,
 		store:  store,
+		stopCh: make(chan struct{}),
 	}
+}
+
+// StartBackground warms caches on startup and refreshes sessions/usage periodically
+// so browser refreshes serve warm backend state without blocking.
+func (s *Service) StartBackground() {
+	go func() {
+		// Initial warm-up pass concurrently so startup probes finish quickly.
+		var wg sync.WaitGroup
+		wg.Add(4)
+		go func() {
+			defer wg.Done()
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			_ = s.GetVersion(ctx)
+		}()
+		go func() {
+			defer wg.Done()
+			ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+			defer cancel()
+			_, _ = s.ListSessionsWithOptions(ctx, false)
+		}()
+		go func() {
+			defer wg.Done()
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			_, _ = s.GetUsageWithOptions(ctx, false)
+		}()
+		go func() {
+			defer wg.Done()
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			_ = s.WhoAmIWithOptions(ctx, false)
+		}()
+		wg.Wait()
+
+		sessTicker := time.NewTicker(25 * time.Second)
+		usageTicker := time.NewTicker(90 * time.Second)
+		defer sessTicker.Stop()
+		defer usageTicker.Stop()
+
+		for {
+			select {
+			case <-s.stopCh:
+				return
+			case <-sessTicker.C:
+				ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+				_, _ = s.ListSessionsWithOptions(ctx, true)
+				cancel()
+			case <-usageTicker.C:
+				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+				_, _ = s.GetUsageWithOptions(ctx, true)
+				cancel()
+			}
+		}
+	}()
+}
+
+// Shutdown stops background cache refresh loops.
+func (s *Service) Shutdown() {
+	s.stopOnce.Do(func() {
+		close(s.stopCh)
+	})
+}
+
+// InvalidateSessions clears the cached session list.
+func (s *Service) InvalidateSessions() {
+	s.sessionsCache.invalidate()
+}
+
+// InvalidateAllCaches clears all cached CLI responses (sessions, usage, whoami, version).
+func (s *Service) InvalidateAllCaches() {
+	s.sessionsCache.invalidate()
+	s.usageCache.invalidate()
+	s.whoamiCache.invalidate()
+	s.versionCache.invalidate()
 }
 
 // SetSSHExecutor attaches an optional shared SSH multiplexer for zero-buffering streaming file transfers.
@@ -84,8 +278,23 @@ func (s *Service) Store() *config.Store {
 	return s.store
 }
 
-// ListSessions syncs active server sessions, combines status & sanitized local metadata.
+// ListSessions syncs active server sessions, combines status & sanitized local metadata (using cache unless stale).
 func (s *Service) ListSessions(ctx context.Context) ([]SessionInfo, error) {
+	return s.ListSessionsWithOptions(ctx, false)
+}
+
+// ListSessionsWithOptions returns active sessions, optionally bypassing cache when force is true.
+func (s *Service) ListSessionsWithOptions(ctx context.Context, force bool) ([]SessionInfo, error) {
+	return s.sessionsCache.get(
+		ctx,
+		force,
+		func([]SessionInfo) time.Duration { return 15 * time.Second },
+		s.fetchSessions,
+		cloneSessions,
+	)
+}
+
+func (s *Service) fetchSessions(ctx context.Context) ([]SessionInfo, error) {
 	res, err := s.runner.Run(ctx, RunOptions{}, "sessions")
 	if err != nil {
 		return nil, err
@@ -170,6 +379,7 @@ func (s *Service) StopSession(ctx context.Context, name string) (string, error) 
 		return "", errors.New("无效的会话名称")
 	}
 	res, err := s.runner.Run(ctx, RunOptions{}, "stop", "-s", name)
+	s.InvalidateSessions()
 	if err != nil {
 		return strings.TrimSpace(res.Stdout + "\n" + res.Stderr), err
 	}
@@ -178,7 +388,7 @@ func (s *Service) StopSession(ctx context.Context, name string) (string, error) 
 
 // StopIdleSessions stops all locally tracked IDLE sessions and returns stopped names.
 func (s *Service) StopIdleSessions(ctx context.Context) ([]string, []string, error) {
-	sessions, err := s.ListSessions(ctx)
+	sessions, err := s.ListSessionsWithOptions(ctx, true)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -194,6 +404,7 @@ func (s *Service) StopIdleSessions(ctx context.Context) ([]string, []string, err
 			stopped = append(stopped, sess.Name)
 		}
 	}
+	s.InvalidateSessions()
 	return stopped, errs, nil
 }
 
@@ -203,6 +414,7 @@ func (s *Service) RestartKernel(ctx context.Context, name string) (string, error
 		return "", errors.New("无效的会话名称")
 	}
 	res, err := s.runner.Run(ctx, RunOptions{}, "restart-kernel", "-s", name)
+	s.InvalidateSessions()
 	if err != nil {
 		return strings.TrimSpace(res.Stdout + "\n" + res.Stderr), err
 	}
@@ -225,8 +437,23 @@ func (s *Service) GetSessionURL(ctx context.Context, name, host string) (string,
 	return strings.TrimSpace(res.Stdout), nil
 }
 
-// GetUsage fetches compute-unit balance and usage rate.
+// GetUsage fetches compute-unit balance and usage rate (cached for 60s with stale-while-revalidate).
 func (s *Service) GetUsage(ctx context.Context) (UsageInfo, error) {
+	return s.GetUsageWithOptions(ctx, false)
+}
+
+// GetUsageWithOptions fetches compute-unit balance, optionally bypassing cache when force is true.
+func (s *Service) GetUsageWithOptions(ctx context.Context, force bool) (UsageInfo, error) {
+	return s.usageCache.get(
+		ctx,
+		force,
+		func(UsageInfo) time.Duration { return 60 * time.Second },
+		s.fetchUsage,
+		nil,
+	)
+}
+
+func (s *Service) fetchUsage(ctx context.Context) (UsageInfo, error) {
 	res, err := s.runner.Run(ctx, RunOptions{}, "usage")
 	if err != nil {
 		return UsageInfo{}, err
@@ -235,9 +462,39 @@ func (s *Service) GetUsage(ctx context.Context) (UsageInfo, error) {
 	return ParseUsageOutput(res.Stdout, threshold)
 }
 
-// WhoAmI runs `colab whoami` and returns structured auth/scope diagnostics.
+// WhoAmI runs `colab whoami` and returns structured auth/scope diagnostics (cached with stale-while-revalidate).
 // Network/tokeninfo failures are returned cleanly inside WhoAmIInfo.Error so the UI can display hints.
 func (s *Service) WhoAmI(ctx context.Context) WhoAmIInfo {
+	return s.WhoAmIWithOptions(ctx, false)
+}
+
+// WhoAmIWithOptions runs `colab whoami`, optionally bypassing cache when force is true.
+func (s *Service) WhoAmIWithOptions(ctx context.Context, force bool) WhoAmIInfo {
+	info, err := s.whoamiCache.get(
+		ctx,
+		force,
+		func(v WhoAmIInfo) time.Duration {
+			if v.Error != "" {
+				return 15 * time.Second
+			}
+			return 120 * time.Second
+		},
+		func(fetchCtx context.Context) (WhoAmIInfo, error) {
+			return s.fetchWhoAmI(fetchCtx), nil
+		},
+		nil,
+	)
+	if err != nil {
+		return WhoAmIInfo{
+			AuthProvider: s.store.Get().AuthMode,
+			Error:        err.Error(),
+			Healthy:      false,
+		}
+	}
+	return info
+}
+
+func (s *Service) fetchWhoAmI(ctx context.Context) WhoAmIInfo {
 	res, err := s.runner.Run(ctx, RunOptions{}, "whoami")
 	if err != nil {
 		out := ParseWhoAmIOutput(res.Stdout)
@@ -255,8 +512,24 @@ func (s *Service) WhoAmI(ctx context.Context) WhoAmIInfo {
 	return ParseWhoAmIOutput(res.Stdout)
 }
 
-// GetVersion reads `colab version` and local settings.json update metadata.
+// GetVersion reads `colab version` and local settings.json update metadata (cached 10m).
 func (s *Service) GetVersion(ctx context.Context) VersionInfo {
+	v, err := s.versionCache.get(
+		ctx,
+		false,
+		func(VersionInfo) time.Duration { return 10 * time.Minute },
+		func(fetchCtx context.Context) (VersionInfo, error) {
+			return s.fetchVersion(fetchCtx), nil
+		},
+		nil,
+	)
+	if err != nil {
+		return s.fetchVersion(ctx)
+	}
+	return v
+}
+
+func (s *Service) fetchVersion(ctx context.Context) VersionInfo {
 	v := VersionInfo{}
 	if res, err := s.runner.Run(ctx, RunOptions{}, "version"); err == nil {
 		v.CLIVersion = ParseVersionOutput(res.Stdout)
@@ -275,6 +548,7 @@ func (s *Service) GetVersion(ctx context.Context) VersionInfo {
 // CheckUpdate triggers `colab update` to check PyPI for newer versions.
 func (s *Service) CheckUpdate(ctx context.Context) (VersionInfo, error) {
 	res, err := s.runner.Run(ctx, RunOptions{}, "update")
+	s.InvalidateAllCaches()
 	v := s.GetVersion(ctx)
 	v.Message = strings.TrimSpace(res.Stdout)
 	if v.Message == "" {

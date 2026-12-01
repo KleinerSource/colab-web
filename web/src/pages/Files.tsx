@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { TerminalSquare } from 'lucide-react';
+import { Download, FolderOpen, TerminalSquare } from 'lucide-react';
 import type { SessionInfo } from '../types';
 import { FileManagerPanel } from '../components/FileManagerPanel';
+import { VideoDownloadPanel } from '../components/VideoDownloadPanel';
 import { pushRoute } from '../utils/router';
 
 interface FilesProps {
@@ -21,6 +22,8 @@ export const Files: React.FC<FilesProps> = ({
 }) => {
   const activeSessions = sessions.filter((s) => !s.is_orphan);
   const [session, setSession] = useState(initialSession || '');
+  const [subTab, setSubTab] = useState<'files' | 'downloads'>('files');
+  const [activeDownloads, setActiveDownloads] = useState(0);
   const sessionExists = Boolean(session && activeSessions.some((s) => s.name === session));
   const lastAppliedInitialRef = useRef<string | undefined>(undefined);
 
@@ -46,6 +49,36 @@ export const Files: React.FC<FilesProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-1 text-xs">
+            <button
+              type="button"
+              onClick={() => setSubTab('files')}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-medium cursor-pointer ${
+                subTab === 'files'
+                  ? 'bg-amber-500 text-slate-950'
+                  : 'text-slate-500 hover:text-slate-300'
+              }`}
+            >
+              <FolderOpen className="w-3.5 h-3.5" /> 文件管理
+            </button>
+            <button
+              type="button"
+              onClick={() => setSubTab('downloads')}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-medium cursor-pointer ${
+                subTab === 'downloads'
+                  ? 'bg-sky-500 text-slate-950'
+                  : 'text-slate-500 hover:text-slate-300'
+              }`}
+            >
+              <Download className="w-3.5 h-3.5" /> 批量下载
+              {activeDownloads > 0 && (
+                <span className="px-1.5 py-0.2 rounded-full bg-slate-950/80 text-sky-400 text-[10px] font-bold">
+                  {activeDownloads}
+                </span>
+              )}
+            </button>
+          </div>
+
           <select
             value={session}
             onChange={(e) => {
@@ -86,12 +119,21 @@ export const Files: React.FC<FilesProps> = ({
         </div>
       </div>
 
-      <FileManagerPanel
-        session={session}
-        sessionExists={sessionExists}
-        compact={false}
-        onUploadCountChange={onUploadCountChange}
-      />
+      {subTab === 'files' ? (
+        <FileManagerPanel
+          session={session}
+          sessionExists={sessionExists}
+          compact={false}
+          onUploadCountChange={onUploadCountChange}
+        />
+      ) : (
+        <VideoDownloadPanel
+          session={session}
+          sessionExists={sessionExists}
+          visible={visible && subTab === 'downloads'}
+          onActiveCountChange={setActiveDownloads}
+        />
+      )}
     </div>
   );
 };

@@ -54,10 +54,10 @@ export const Dashboard: React.FC<DashboardProps> = ({
   const [loadingWhoami, setLoadingWhoami] = useState(false);
   const [historyList, setHistoryList] = useState<HistorySessionSummary[]>([]);
 
-  const loadDiagnostics = async () => {
+  const loadDiagnostics = async (force = false) => {
     setLoadingWhoami(true);
     try {
-      const [w, h] = await Promise.all([api.whoami(), api.listHistory().catch(() => ({ sessions: [] }))]);
+      const [w, h] = await Promise.all([api.whoami(force), api.listHistory().catch(() => ({ sessions: [] }))]);
       setWhoami(w);
       setHistoryList(h.sessions || []);
     } finally {
@@ -66,7 +66,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
   };
 
   useEffect(() => {
-    loadDiagnostics();
+    loadDiagnostics(false);
   }, []);
 
   const handleStopSession = async (name: string) => {
@@ -297,7 +297,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
           <div className="flex items-center justify-between">
             <h2 className="text-base font-semibold">身份与权限诊断</h2>
             <button
-              onClick={loadDiagnostics}
+              onClick={() => void loadDiagnostics(true)}
               disabled={loadingWhoami}
               className="text-xs px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
             >

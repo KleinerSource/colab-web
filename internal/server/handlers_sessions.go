@@ -11,7 +11,8 @@ import (
 )
 
 func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
-	list, err := s.colabSvc.ListSessions(r.Context())
+	force := r.URL.Query().Get("force") == "1"
+	list, err := s.colabSvc.ListSessionsWithOptions(r.Context(), force)
 	if err != nil {
 		writeCLIError(w, http.StatusBadGateway, err)
 		return
@@ -54,6 +55,12 @@ func (s *Server) handleStopSession(w http.ResponseWriter, r *http.Request) {
 		writeCLIError(w, http.StatusBadGateway, err)
 		return
 	}
+	if s.telemetry != nil {
+		s.telemetry.Invalidate(name)
+	}
+	if s.jasna != nil {
+		s.jasna.InvalidateSession(name)
+	}
 	if s.notifier != nil {
 		s.notifier.NotifyDeviceStopped([]string{name}, false)
 	}
@@ -68,6 +75,14 @@ func (s *Server) handleStopIdleSessions(w http.ResponseWriter, r *http.Request) 
 	if err != nil {
 		writeCLIError(w, http.StatusBadGateway, err)
 		return
+	}
+	for _, name := range stopped {
+		if s.telemetry != nil {
+			s.telemetry.Invalidate(name)
+		}
+		if s.jasna != nil {
+			s.jasna.InvalidateSession(name)
+		}
 	}
 	if s.notifier != nil && len(stopped) > 0 {
 		s.notifier.NotifyDeviceStopped(stopped, true)

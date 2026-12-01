@@ -46,49 +46,81 @@ type DeployStatus struct {
 	ExitCode      int    `json:"exit_code"`
 }
 
-// StageStep describes one logical phase of a Jasna task pipeline (downloading, activating, processing, uploading).
+// StageStep describes one logical phase of a Jasna task pipeline
+// (activating, scanning, encoding, denoising, processing, upscaling, exporting, uploading).
 type StageStep struct {
-	Key      string  `json:"key"`      // downloading | activating | processing | uploading
-	Label    string  `json:"label"`    // 下载视频 | 在线激活 | 推理编码 | 上传 GD
+	Key      string  `json:"key"`      // activating | scanning | encoding | denoising | processing | upscaling | exporting | uploading
+	Label    string  `json:"label"`    // 在线激活 | 检测扫描 | VAE 编码 | AI 推理 | 推理修复 | 超分增强 | 合成导出/编码导出 | 上传 GD
 	Status   string  `json:"status"`   // pending | active | done | failed
 	Progress float64 `json:"progress"` // 0 - 100
 	Detail   string  `json:"detail,omitempty"`
 }
 
+// TaskItemStatus tracks per-video progress inside a batch or directory Jasna task.
+type TaskItemStatus struct {
+	Index      int     `json:"index"`
+	InputPath  string  `json:"input_path"`
+	OutputPath string  `json:"output_path,omitempty"`
+	RemotePath string  `json:"remote_path,omitempty"`
+	Stage      string  `json:"stage"` // pending | scanning | encoding | denoising | processing | upscaling | exporting | uploading | succeeded | failed | cancelled
+	Progress   float64 `json:"progress"`
+	Detail     string  `json:"detail,omitempty"`
+	Error      string  `json:"error,omitempty"`
+	StartedAt  string  `json:"started_at,omitempty"`
+	FinishedAt string  `json:"finished_at,omitempty"`
+}
+
 // TaskStatus represents a published Jasna video processing task tracked on the remote VM.
 type TaskStatus struct {
-	ID            string      `json:"id"`
-	TabID         string      `json:"tab_id"`
-	TmuxSession   string      `json:"tmux_session"`
-	Session       string      `json:"session"`
-	Mode          string      `json:"mode"` // run | trial
-	Model         string      `json:"model"`
-	ModelLabel    string      `json:"model_label"`
-	Upscale       string      `json:"upscale,omitempty"`
-	InputSource   string      `json:"input_source"` // url | remote
-	VideoURL      string      `json:"video_url,omitempty"`
-	InputPath     string      `json:"input_path,omitempty"`
-	OutputPath    string      `json:"output_path,omitempty"`
-	AutoUpload    bool        `json:"auto_upload"`
-	UploadMode    string      `json:"upload_mode"`
-	DriveDest     string      `json:"drive_dest,omitempty"`
-	RemotePath    string      `json:"remote_path,omitempty"`
-	Stage         string      `json:"stage"` // queued | downloading | activating | processing | uploading | succeeded | failed | cancelled
-	LastStage     string      `json:"last_stage,omitempty"`
-	Stages        []StageStep `json:"stages,omitempty"`
-	Progress      float64     `json:"progress"`
-	ProgressText  string      `json:"progress_text,omitempty"`
-	NeedsConfirm  bool        `json:"needs_confirm,omitempty"`
-	ConfirmPrompt string      `json:"confirm_prompt,omitempty"`
-	TmuxAlive     bool        `json:"tmux_alive"`
-	LocalOnly     bool        `json:"local_only,omitempty"`
-	CreatedAt     string      `json:"created_at,omitempty"`
-	StartedAt     string      `json:"started_at,omitempty"`
-	UpdatedAt     string      `json:"updated_at,omitempty"`
-	FinishedAt    string      `json:"finished_at,omitempty"`
-	DurationSec   int64       `json:"duration_sec"`
-	ExitCode      int         `json:"exit_code"`
-	Error         string      `json:"error,omitempty"`
+	ID               string           `json:"id"`
+	TabID            string           `json:"tab_id"`
+	TmuxSession      string           `json:"tmux_session"`
+	Session          string           `json:"session"`
+	Mode             string           `json:"mode"` // run | trial
+	Model            string           `json:"model"`
+	ModelLabel       string           `json:"model_label"`
+	Upscale          string           `json:"upscale,omitempty"`
+	InputSource      string           `json:"input_source"` // remote | batch | dir (legacy: url)
+	VideoURL         string           `json:"video_url,omitempty"`
+	InputPath        string           `json:"input_path,omitempty"`
+	InputPaths       []string         `json:"input_paths,omitempty"`
+	InputDir         string           `json:"input_dir,omitempty"`
+	OutputPath       string           `json:"output_path,omitempty"`
+	OutputDir        string           `json:"output_dir,omitempty"`
+	OutputPattern    string           `json:"output_pattern,omitempty"`
+	WorkDir          string           `json:"work_dir,omitempty"`
+	AutoUpload       bool             `json:"auto_upload"`
+	UploadMode       string           `json:"upload_mode"`
+	UploadSuffix     string           `json:"upload_suffix,omitempty"`
+	DriveDest        string           `json:"drive_dest,omitempty"`
+	RemotePath       string           `json:"remote_path,omitempty"`
+	Stage            string           `json:"stage"` // waiting | queued | activating | scanning | encoding | denoising | processing | upscaling | exporting | uploading | succeeded | failed | cancelled
+	LastStage        string           `json:"last_stage,omitempty"`
+	Stages           []StageStep      `json:"stages,omitempty"`
+	Progress         float64          `json:"progress"`
+	ProgressText     string           `json:"progress_text,omitempty"`
+	NeedsConfirm     bool             `json:"needs_confirm,omitempty"`
+	ConfirmPrompt    string           `json:"confirm_prompt,omitempty"`
+	TmuxAlive        bool             `json:"tmux_alive"`
+	LocalOnly        bool             `json:"local_only,omitempty"`
+	TotalItems       int              `json:"total_items,omitempty"`
+	CompletedItems   int              `json:"completed_items,omitempty"`
+	FailedItems      int              `json:"failed_items,omitempty"`
+	CurrentItemIndex int              `json:"current_item_index,omitempty"`
+	CurrentItemName  string           `json:"current_item_name,omitempty"`
+	Items            []TaskItemStatus `json:"items,omitempty"`
+	ResumeCount      int              `json:"resume_count,omitempty"`
+	Resumable        bool             `json:"resumable,omitempty"`
+	HasResumeCache   bool             `json:"has_resume_cache,omitempty"`
+	QueuedAt         string           `json:"queued_at,omitempty"`
+	QueuePosition    int              `json:"queue_position,omitempty"`
+	CreatedAt        string           `json:"created_at,omitempty"`
+	StartedAt        string           `json:"started_at,omitempty"`
+	UpdatedAt        string           `json:"updated_at,omitempty"`
+	FinishedAt       string           `json:"finished_at,omitempty"`
+	DurationSec      int64            `json:"duration_sec"`
+	ExitCode         int              `json:"exit_code"`
+	Error            string           `json:"error,omitempty"`
 }
 
 // TmuxSessionInfo describes any active `cw_*` persistent tmux session on the VM
@@ -107,9 +139,10 @@ type DeviceOverview struct {
 	GPU             *GPUStatus        `json:"gpu,omitempty"`
 	Env             EnvStatus         `json:"env"`
 	Deploy          *DeployStatus     `json:"deploy,omitempty"`
-	ActiveTask      *TaskStatus       `json:"active_task,omitempty"`
-	ActiveTaskCount int               `json:"active_task_count"`
-	MaxConcurrent   int               `json:"max_concurrent"`
+	ActiveTask       *TaskStatus       `json:"active_task,omitempty"`
+	ActiveTaskCount  int               `json:"active_task_count"`
+	WaitingTaskCount int               `json:"waiting_task_count"`
+	MaxConcurrent    int               `json:"max_concurrent"`
 	Tasks           []TaskStatus      `json:"tasks"`
 	TmuxSessions    []TmuxSessionInfo `json:"tmux_sessions"`
 	SSHTunnelActive bool              `json:"ssh_tunnel_active"`
@@ -127,28 +160,33 @@ type DeployRequest struct {
 
 // SubmitTaskRequest specifies parameters to publish a Jasna video processing job.
 type SubmitTaskRequest struct {
-	Mode                string `json:"mode"` // run | trial
-	InputSource         string `json:"input_source"` // url | remote
-	VideoURL            string `json:"video_url,omitempty"`
-	InputPath           string `json:"input_path,omitempty"`
-	OutputPath          string `json:"output_path,omitempty"`
-	OutputFormat        string `json:"output_format,omitempty"`
-	Model               string `json:"model"`
-	Codec               string `json:"codec,omitempty"`
-	CQ                  int    `json:"cq,omitempty"`
-	LTXFast             *bool  `json:"ltx_fast,omitempty"`
-	LTXLargeCanvas      *bool  `json:"ltx_large_canvas,omitempty"`
-	LTXOverlap          int    `json:"ltx_overlap,omitempty"`
-	LTXVAEEncoder       string `json:"ltx_vae_encoder,omitempty"`
-	LTXVAEDecoder       string `json:"ltx_vae_decoder,omitempty"`
-	LTXSeed             int64  `json:"ltx_seed,omitempty"`
-	Upscale             string `json:"upscale,omitempty"`
-	UpscaleHeight       int    `json:"upscale_height,omitempty"`
-	EncoderSettings     string `json:"encoder_settings,omitempty"`
-	AllowUnsupportedLTX *bool  `json:"allow_unsupported_ltx,omitempty"`
-	AutoUpload          *bool  `json:"auto_upload,omitempty"`
-	UploadMode          string `json:"upload_mode,omitempty"`
-	DriveDest           string `json:"drive_dest,omitempty"`
+	Mode                string   `json:"mode"`         // run | trial
+	InputSource         string   `json:"input_source"` // remote | batch | dir
+	VideoURL            string   `json:"video_url,omitempty"`
+	InputPath           string   `json:"input_path,omitempty"`
+	InputPaths          []string `json:"input_paths,omitempty"`
+	InputDir            string   `json:"input_dir,omitempty"`
+	OutputPath          string   `json:"output_path,omitempty"`
+	OutputDir           string   `json:"output_dir,omitempty"`
+	OutputPattern       string   `json:"output_pattern,omitempty"`
+	OutputFormat        string   `json:"output_format,omitempty"`
+	Model               string   `json:"model"`
+	Codec               string   `json:"codec,omitempty"`
+	CQ                  int      `json:"cq,omitempty"`
+	LTXFast             *bool    `json:"ltx_fast,omitempty"`
+	LTXLargeCanvas      *bool    `json:"ltx_large_canvas,omitempty"`
+	LTXOverlap          int      `json:"ltx_overlap,omitempty"`
+	LTXVAEEncoder       string   `json:"ltx_vae_encoder,omitempty"`
+	LTXVAEDecoder       string   `json:"ltx_vae_decoder,omitempty"`
+	LTXSeed             int64    `json:"ltx_seed,omitempty"`
+	Upscale             string   `json:"upscale,omitempty"`
+	UpscaleHeight       int      `json:"upscale_height,omitempty"`
+	EncoderSettings     string   `json:"encoder_settings,omitempty"`
+	AllowUnsupportedLTX *bool    `json:"allow_unsupported_ltx,omitempty"`
+	AutoUpload          *bool    `json:"auto_upload,omitempty"`
+	UploadMode          string   `json:"upload_mode,omitempty"`
+	UploadSuffix        *string  `json:"upload_suffix,omitempty"`
+	DriveDest           string   `json:"drive_dest,omitempty"`
 }
 
 // TaskLogsResponse returns combined log file tail + live tmux screen capture.
@@ -162,4 +200,68 @@ type TaskLogsResponse struct {
 	ConfirmPrompt string  `json:"confirm_prompt,omitempty"`
 	LogText       string  `json:"log_text"`
 	PaneText      string  `json:"pane_text,omitempty"`
+}
+
+// DownloadItemInput represents one video URL (with optional target file name) in a batch download request.
+type DownloadItemInput struct {
+	URL      string `json:"url"`
+	FileName string `json:"file_name,omitempty"`
+}
+
+// SubmitDownloadRequest launches an independent background batch download into TargetDir.
+type SubmitDownloadRequest struct {
+	Items        []DownloadItemInput `json:"items,omitempty"`
+	URLs         []string            `json:"urls,omitempty"`
+	TargetDir    string              `json:"target_dir"`
+	Concurrency  int                 `json:"concurrency,omitempty"`
+	SkipExisting *bool               `json:"skip_existing,omitempty"`
+	SkipProbe    *bool               `json:"skip_probe,omitempty"`
+}
+
+// DownloadItemStatus tracks per-video progress inside a DownloadBatchStatus.
+type DownloadItemStatus struct {
+	Index      int     `json:"index"`
+	URL        string  `json:"url"`
+	FileName   string  `json:"file_name"`
+	OutputPath string  `json:"output_path"`
+	Stage      string  `json:"stage"` // pending | downloading | succeeded | failed | cancelled
+	Progress   float64 `json:"progress"`
+	Detail     string  `json:"detail,omitempty"`
+	SizeBytes  int64   `json:"size_bytes,omitempty"`
+	Error      string  `json:"error,omitempty"`
+}
+
+// DownloadBatchStatus describes an independent remote tmux batch video download job.
+type DownloadBatchStatus struct {
+	ID           string               `json:"id"`
+	TabID        string               `json:"tab_id"`
+	TmuxSession  string               `json:"tmux_session"`
+	Session      string               `json:"session"`
+	TargetDir    string               `json:"target_dir"`
+	Concurrency  int                  `json:"concurrency"`
+	SkipExisting bool                 `json:"skip_existing"`
+	SkipProbe    bool                 `json:"skip_probe"`
+	Stage        string               `json:"stage"` // queued | downloading | succeeded | partial | failed | cancelled
+	Total        int                  `json:"total"`
+	Completed    int                  `json:"completed"`
+	Failed       int                  `json:"failed"`
+	Running      int                  `json:"running"`
+	Progress     float64              `json:"progress"`
+	TmuxAlive    bool                 `json:"tmux_alive"`
+	CreatedAt    string               `json:"created_at,omitempty"`
+	StartedAt    string               `json:"started_at,omitempty"`
+	UpdatedAt    string               `json:"updated_at,omitempty"`
+	FinishedAt   string               `json:"finished_at,omitempty"`
+	DurationSec  int64                `json:"duration_sec"`
+	Error        string               `json:"error,omitempty"`
+	Items        []DownloadItemStatus `json:"items"`
+}
+
+// DownloadLogsResponse returns combined batch log tail and live tmux pane capture for a download batch.
+type DownloadLogsResponse struct {
+	BatchID   string `json:"batch_id"`
+	TmuxAlive bool   `json:"tmux_alive"`
+	Stage     string `json:"stage,omitempty"`
+	LogText   string `json:"log_text"`
+	PaneText  string `json:"pane_text,omitempty"`
 }

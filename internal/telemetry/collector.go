@@ -151,6 +151,8 @@ type Collector struct {
 	mu       sync.Mutex
 	cache    map[string]cacheEntry
 	inflight map[string]*inflightCall
+	stopCh   chan struct{}
+	stopOnce sync.Once
 }
 
 // NewCollector creates a Telemetry Collector.
@@ -161,6 +163,7 @@ func NewCollector(runner colab.Runner, store *config.Store) *Collector {
 		ttl:      10 * time.Second,
 		cache:    make(map[string]cacheEntry),
 		inflight: make(map[string]*inflightCall),
+		stopCh:   make(chan struct{}),
 	}
 }
 
@@ -169,20 +172,132 @@ func (c *Collector) SetSSHExecutor(exec colab.SSHExecutor) {
 	c.sshExec = exec
 }
 
-// Collect gathers live hardware metrics for a running session.
+// Invalidate drops any cached telemetry snapshot for session.
+func (c *Collector) Invalidate(session string) {
+	c.mu.Lock()
+	delete(c.cache, session)
+	c.mu.Unlock()
+}
+
+// StartBackground warms telemetry for online sessions on startup and refreshes expired snapshots periodically.
+func (c *Collector) StartBackground() {
+	go func() {
+		select {
+		case <-c.stopCh:
+			return
+		case <-time.After(1500 * time.Millisecond):
+		}
+		c.pollOnlineSessions()
+
+		ticker := time.NewTicker(20 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-c.stopCh:
+				return
+			case <-ticker.C:
+				c.pollOnlineSessions()
+			}
+		}
+	}()
+}
+
+// Shutdown stops the background telemetry warm-up loop.
+func (c *Collector) Shutdown() {
+	c.stopOnce.Do(func() {
+		close(c.stopCh)
+	})
+}
+
+func (c *Collector) pollOnlineSessions() {
+	if c.store == nil {
+		return
+	}
+	names := colab.ListLocalSessionNames(c.store.ResolveSessionFilePath())
+	onlineSet := make(map[string]struct{}, len(names))
+	for _, n := range names {
+		onlineSet[n] = struct{}{}
+	}
+
+	now := time.Now()
+	var toRefresh []string
+	c.mu.Lock()
+	for k := range c.cache {
+		if _, ok := onlineSet[k]; !ok {
+			delete(c.cache, k)
+		}
+	}
+	for _, n := range names {
+		ce, ok := c.cache[n]
+		if !ok || now.After(ce.expiresAt) {
+			toRefresh = append(toRefresh, n)
+		}
+	}
+	c.mu.Unlock()
+
+	for _, n := range toRefresh {
+		c.refreshAsync(n)
+	}
+}
+
+func (c *Collector) refreshAsync(session string) {
+	c.mu.Lock()
+	if _, ok := c.inflight[session]; ok {
+		c.mu.Unlock()
+		return
+	}
+	call := &inflightCall{done: make(chan struct{})}
+	c.inflight[session] = call
+	c.mu.Unlock()
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+		defer cancel()
+		c.executeAndStore(ctx, session, call)
+	}()
+}
+
+func (c *Collector) executeAndStore(ctx context.Context, session string, call *inflightCall) (*DeviceTelemetry, error) {
+	res, err := c.probe(ctx, session)
+
+	c.mu.Lock()
+	if cur, ok := c.inflight[session]; ok && cur == call {
+		delete(c.inflight, session)
+	}
+	if err == nil && res != nil {
+		c.cache[session] = cacheEntry{
+			data:      res,
+			expiresAt: time.Now().Add(c.ttl),
+		}
+	}
+	c.mu.Unlock()
+
+	call.res = res
+	call.err = err
+	close(call.done)
+	return res, err
+}
+
+// Collect gathers live hardware metrics for a running session (stale-while-revalidate unless force is true).
 func (c *Collector) Collect(ctx context.Context, session string, force bool) (*DeviceTelemetry, error) {
 	if !colab.IsValidSessionName(session) {
 		return nil, errors.New("无效的会话名称")
 	}
 	if !colab.HasLocalSession(c.store.ResolveSessionFilePath(), session) {
+		c.Invalidate(session)
 		return nil, fmt.Errorf("会话 %q 不存在或已离线，已拒绝采集遥测（禁止自动创建设备）", session)
 	}
 
 	c.mu.Lock()
 	if !force {
-		if ce, ok := c.cache[session]; ok && time.Now().Before(ce.expiresAt) {
+		if ce, ok := c.cache[session]; ok {
+			expired := time.Now().After(ce.expiresAt)
+			cached := ce.data
 			c.mu.Unlock()
-			return ce.data, nil
+			if expired {
+				c.refreshAsync(session)
+			}
+			return cached, nil
 		}
 	}
 	if call, ok := c.inflight[session]; ok {
@@ -198,22 +313,7 @@ func (c *Collector) Collect(ctx context.Context, session string, force bool) (*D
 	c.inflight[session] = call
 	c.mu.Unlock()
 
-	res, err := c.probe(ctx, session)
-
-	c.mu.Lock()
-	delete(c.inflight, session)
-	if err == nil && res != nil {
-		c.cache[session] = cacheEntry{
-			data:      res,
-			expiresAt: time.Now().Add(c.ttl),
-		}
-	}
-	c.mu.Unlock()
-
-	call.res = res
-	call.err = err
-	close(call.done)
-	return res, err
+	return c.executeAndStore(ctx, session, call)
 }
 
 func (c *Collector) probe(ctx context.Context, session string) (*DeviceTelemetry, error) {

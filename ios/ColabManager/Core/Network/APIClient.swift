@@ -770,8 +770,25 @@ final class APIClient {
         return res.status
     }
 
-    func testProxy() async throws -> ProxyTestResponse {
-        try await request("/api/settings/test-proxy", method: "POST", timeout: 15)
+    func testProxy(httpProxy: String? = nil, httpsProxy: String? = nil) async throws -> ProxyTestResponse {
+        if httpProxy != nil || httpsProxy != nil {
+            struct Body: Encodable {
+                let httpProxy: String?
+                let httpsProxy: String?
+
+                enum CodingKeys: String, CodingKey {
+                    case httpProxy = "http_proxy"
+                    case httpsProxy = "https_proxy"
+                }
+            }
+            return try await request(
+                "/api/settings/test-proxy",
+                method: "POST",
+                body: Body(httpProxy: httpProxy, httpsProxy: httpsProxy),
+                timeout: 15
+            )
+        }
+        return try await request("/api/settings/test-proxy", method: "POST", timeout: 15)
     }
 
     func testTelegram(_ config: TelegramConfig? = nil) async throws -> GenericOKResponse {
@@ -866,6 +883,22 @@ final class APIClient {
         let sSeg = Self.encodePathSegment(session)
         let tSeg = Self.encodePathSegment(taskId)
         let _: Resp = try await request("/api/sessions/\(sSeg)/jasna/tasks/\(tSeg)/cancel", method: "POST")
+    }
+
+    func jasnaStartTask(session: String, taskId: String) async throws -> JasnaTaskStatus {
+        struct Resp: Codable { let task: JasnaTaskStatus }
+        let sSeg = Self.encodePathSegment(session)
+        let tSeg = Self.encodePathSegment(taskId)
+        let res: Resp = try await request("/api/sessions/\(sSeg)/jasna/tasks/\(tSeg)/start", method: "POST", timeout: 60)
+        return res.task
+    }
+
+    func jasnaResumeTask(session: String, taskId: String) async throws -> JasnaTaskStatus {
+        struct Resp: Codable { let task: JasnaTaskStatus }
+        let sSeg = Self.encodePathSegment(session)
+        let tSeg = Self.encodePathSegment(taskId)
+        let res: Resp = try await request("/api/sessions/\(sSeg)/jasna/tasks/\(tSeg)/resume", method: "POST", timeout: 60)
+        return res.task
     }
 
     func jasnaRetryUpload(session: String, taskId: String) async throws {

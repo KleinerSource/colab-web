@@ -22,18 +22,35 @@ func (s *Server) handleGetJasnaConfig(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleUpdateJasnaConfig(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		config.JasnaConfig
-		ClearLicenseCode  bool `json:"clear_license_code"`
-		ClearRcloneConfig bool `json:"clear_rclone_config"`
+		UploadSuffix      *string `json:"upload_suffix"`
+		ClearLicenseCode  bool    `json:"clear_license_code"`
+		ClearRcloneConfig bool    `json:"clear_rclone_config"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "无效的 Jasna 配置 JSON", "")
 		return
 	}
 
+	var normSuffix string
+	if body.UploadSuffix != nil {
+		var err error
+		normSuffix, err = config.NormalizeUploadSuffix(*body.UploadSuffix)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error(), "")
+			return
+		}
+	}
+
 	updated, err := s.store.Update(func(c *config.AppConfig) {
 		prevRclone := c.Jasna.RcloneConfig
+		prevUploadSuffix := c.Jasna.UploadSuffix
 		c.Jasna = body.JasnaConfig
 		c.Jasna.LicenseCode = ""
+		if body.UploadSuffix != nil {
+			c.Jasna.UploadSuffix = normSuffix
+		} else {
+			c.Jasna.UploadSuffix = prevUploadSuffix
+		}
 		if body.ClearRcloneConfig {
 			c.Jasna.RcloneConfig = ""
 		} else if c.Jasna.RcloneConfig == "" {
@@ -67,7 +84,8 @@ func (s *Server) handleJasnaOverview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	session := r.PathValue("name")
-	ov, err := s.jasna.GetOverview(r.Context(), session)
+	force := r.URL.Query().Get("force") == "1"
+	ov, err := s.jasna.GetOverviewWithOptions(r.Context(), session, force)
 	if err != nil {
 		writeCLIError(w, http.StatusBadRequest, err)
 		return
@@ -179,6 +197,20 @@ func (s *Server) handleJasnaConfirmTask(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+func (s *Server) handleJasnaStartTask(w http.ResponseWriter, r *http.Request) {
+	if !s.requireJasna(w) {
+		return
+	}
+	session := r.PathValue("name")
+	taskID := r.PathValue("taskId")
+	task, err := s.jasna.StartTask(r.Context(), session, taskID)
+	if err != nil {
+		writeCLIError(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"task": task, "started": taskID})
+}
+
 func (s *Server) handleJasnaCancelTask(w http.ResponseWriter, r *http.Request) {
 	if !s.requireJasna(w) {
 		return
@@ -190,6 +222,20 @@ func (s *Server) handleJasnaCancelTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"cancelled": taskID})
+}
+
+func (s *Server) handleJasnaResumeTask(w http.ResponseWriter, r *http.Request) {
+	if !s.requireJasna(w) {
+		return
+	}
+	session := r.PathValue("name")
+	taskID := r.PathValue("taskId")
+	task, err := s.jasna.ResumeTask(r.Context(), session, taskID)
+	if err != nil {
+		writeCLIError(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"task": task, "resumed": taskID})
 }
 
 func (s *Server) handleJasnaRetryUpload(w http.ResponseWriter, r *http.Request) {

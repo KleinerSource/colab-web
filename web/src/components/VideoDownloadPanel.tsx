@@ -1,0 +1,728 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Clock,
+  Copy,
+  Download,
+  FileText,
+  FolderOpen,
+  Loader2,
+  RefreshCw,
+  RotateCcw,
+  Square,
+  TerminalSquare,
+  Trash2,
+  Video,
+  X,
+} from 'lucide-react';
+import { api } from '../api/client';
+import type { DownloadBatchStatus, DownloadLogsResponse } from '../types';
+import { useToast } from './Toast';
+
+interface VideoDownloadPanelProps {
+  session: string;
+  sessionExists: boolean;
+  visible?: boolean;
+  showList?: boolean;
+  frameless?: boolean;
+  defaultDir?: string;
+  defaultConcurrency?: number;
+  onOpenTerminal?: (session: string, tabId: string, title: string) => void;
+  onUseVideoPath?: (remotePath: string) => void;
+  onActiveCountChange?: (count: number) => void;
+  onSubmitted?: (batch: DownloadBatchStatus) => void;
+}
+
+const PRESET_DIRS = [
+  '/content/jasna-inputs',
+  '/content/videos',
+  '/content/drive/MyDrive/Jasna/input',
+];
+
+const BATCH_STAGE_META: Record<string, { label: string; cls: string }> = {
+  queued: { label: '启动中', cls: 'bg-sky-500/15 text-sky-400 border-sky-500/30' },
+  downloading: { label: '下载中', cls: 'bg-sky-500/15 text-sky-400 border-sky-500/30' },
+  succeeded: { label: '全部完成', cls: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30' },
+  partial: { label: '部分失败', cls: 'bg-amber-500/15 text-amber-400 border-amber-500/30' },
+  failed: { label: '失败', cls: 'bg-rose-500/15 text-rose-400 border-rose-500/30' },
+  cancelled: { label: '已取消', cls: 'bg-slate-600/25 text-slate-300 border-slate-600/40' },
+};
+
+const ITEM_STAGE_META: Record<string, { label: string; cls: string }> = {
+  pending: { label: '排队', cls: 'bg-slate-700/40 text-slate-400 border-slate-700/60' },
+  downloading: { label: '下载中', cls: 'bg-sky-500/15 text-sky-400 border-sky-500/30' },
+  succeeded: { label: '完成', cls: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30' },
+  failed: { label: '失败', cls: 'bg-rose-500/15 text-rose-400 border-rose-500/30' },
+  cancelled: { label: '已取消', cls: 'bg-slate-600/25 text-slate-300 border-slate-600/40' },
+};
+
+function formatDuration(sec?: number): string {
+  if (sec === undefined || sec === null || sec < 0) return '-';
+  const s = Math.floor(sec);
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  if (m < 60) return `${m}m ${rem}s`;
+  const h = Math.floor(m / 60);
+  return `${h}h ${m % 60}m ${rem}s`;
+}
+
+function formatBytes(bytes?: number): string {
+  if (!bytes || bytes <= 0) return '';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let val = bytes;
+  let u = 0;
+  while (val >= 1024 && u < units.length - 1) {
+    val /= 1024;
+    u++;
+  }
+  return `${val.toFixed(u === 0 ? 0 : 1)} ${units[u]}`;
+}
+
+export const VideoDownloadPanel: React.FC<VideoDownloadPanelProps> = ({
+  session,
+  sessionExists,
+  visible = true,
+  showList = true,
+  frameless = false,
+  defaultDir,
+  defaultConcurrency,
+  onOpenTerminal,
+  onUseVideoPath,
+  onActiveCountChange,
+  onSubmitted,
+}) => {
+  const { pushToast } = useToast();
+
+  const [rawURLs, setRawURLs] = useState('');
+  const [targetDir, setTargetDir] = useState(defaultDir || '/content/jasna-inputs');
+  const [concurrency, setConcurrency] = useState<number>(defaultConcurrency || 2);
+  const [skipExisting, setSkipExisting] = useState(true);
+  const [ffprobeCheck, setFfprobeCheck] = useState(true);
+
+  const [submitting, setSubmitting] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [batches, setBatches] = useState<DownloadBatchStatus[]>([]);
+  const [expandedMap, setExpandedMap] = useState<Record<string, boolean>>({});
+
+  const [logsBatchId, setLogsBatchId] = useState('');
+  const [logsOpen, setLogsOpen] = useState(false);
+  const [logsData, setLogsData] = useState<DownloadLogsResponse | null>(null);
+  const [loadingLogs, setLoadingLogs] = useState(false);
+
+  useEffect(() => {
+    if (defaultDir) setTargetDir(defaultDir);
+  }, [defaultDir]);
+
+  useEffect(() => {
+    if (defaultConcurrency && defaultConcurrency >= 1 && defaultConcurrency <= 4) {
+      setConcurrency(defaultConcurrency);
+    }
+  }, [defaultConcurrency]);
+
+  const parsedLines = useMemo(() => {
+    const valid: { url: string; file_name?: string }[] = [];
+    let invalidCount = 0;
+    for (const raw of rawURLs.split(/\r?\n/)) {
+      const line = raw.trim();
+      if (!line || line.startsWith('#')) continue;
+      const bar = line.indexOf('|');
+      const urlPart = (bar >= 0 ? line.slice(0, bar) : line).trim();
+      const namePart = bar >= 0 ? line.slice(bar + 1).trim() : '';
+      if (/^https?:\/\/[^\s]+$/i.test(urlPart)) {
+        valid.push(namePart ? { url: urlPart, file_name: namePart } : { url: urlPart });
+      } else {
+        invalidCount++;
+      }
+    }
+    return { valid, invalidCount };
+  }, [rawURLs]);
+
+  const activeBatchCount = useMemo(
+    () => batches.filter((b) => b.stage === 'queued' || b.stage === 'downloading').length,
+    [batches]
+  );
+
+  useEffect(() => {
+    if (showList) {
+      onActiveCountChange?.(activeBatchCount);
+    }
+  }, [showList, activeBatchCount, onActiveCountChange]);
+
+  const fetchBatches = useCallback(
+    async (silent = false) => {
+      if (!session || !sessionExists) {
+        setBatches([]);
+        return;
+      }
+      if (!silent) setLoading(true);
+      try {
+        const res = await api.listDownloads(session);
+        setBatches(res.downloads || []);
+      } catch (err) {
+        if (!silent) {
+          pushToast({
+            type: 'error',
+            title: '获取批量下载列表失败',
+            detail: err instanceof Error ? err.message : String(err),
+          });
+        }
+      } finally {
+        if (!silent) setLoading(false);
+      }
+    },
+    [session, sessionExists, pushToast]
+  );
+
+  useEffect(() => {
+    if (showList && visible && session && sessionExists) {
+      void fetchBatches(false);
+    }
+  }, [showList, visible, session, sessionExists, fetchBatches]);
+
+  useEffect(() => {
+    if (!showList || !visible || !session || !sessionExists) return;
+    const intervalMs = activeBatchCount > 0 ? 2500 : 10000;
+    const timer = window.setInterval(() => {
+      void fetchBatches(true);
+    }, intervalMs);
+    return () => window.clearInterval(timer);
+  }, [showList, visible, session, sessionExists, activeBatchCount, fetchBatches]);
+
+  const fetchLogs = useCallback(
+    async (batchId: string, silent = false) => {
+      if (!session || !sessionExists || !batchId) return;
+      if (!silent) setLoadingLogs(true);
+      try {
+        const res = await api.downloadLogs(session, batchId, 300);
+        setLogsData(res);
+      } catch (err) {
+        if (!silent) {
+          pushToast({
+            type: 'error',
+            title: '读取下载日志失败',
+            detail: err instanceof Error ? err.message : String(err),
+          });
+        }
+      } finally {
+        if (!silent) setLoadingLogs(false);
+      }
+    },
+    [session, sessionExists, pushToast]
+  );
+
+  useEffect(() => {
+    if (!showList || !visible || !logsOpen || !logsBatchId || !session || !sessionExists) return;
+    void fetchLogs(logsBatchId, false);
+    const timer = window.setInterval(() => {
+      void fetchLogs(logsBatchId, true);
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [showList, visible, logsOpen, logsBatchId, session, sessionExists, fetchLogs]);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!session || !sessionExists) return;
+    if (parsedLines.valid.length === 0) {
+      pushToast({ type: 'error', title: '请输入至少一条有效的 HTTP/HTTPS 视频直链' });
+      return;
+    }
+    if (parsedLines.invalidCount > 0) {
+      pushToast({
+        type: 'error',
+        title: `存在 ${parsedLines.invalidCount} 条格式无效的链接`,
+        detail: '请检查每行是否以 http:// 或 https:// 开头且不含空格',
+      });
+      return;
+    }
+    if (parsedLines.valid.length > 50) {
+      pushToast({ type: 'error', title: '单批最多支持 50 条视频链接' });
+      return;
+    }
+    const cleanDir = targetDir.trim();
+    if (!cleanDir.startsWith('/')) {
+      pushToast({ type: 'error', title: '保存目录必须是以 / 开头的远端路径' });
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const res = await api.submitDownload(session, {
+        items: parsedLines.valid,
+        target_dir: cleanDir,
+        concurrency,
+        skip_existing: skipExisting,
+        skip_probe: !ffprobeCheck,
+      });
+      setRawURLs('');
+      setExpandedMap((prev) => ({ ...prev, [res.batch.id]: true }));
+      pushToast({
+        type: 'success',
+        title: `已启动批量下载 (${res.batch.total} 个文件)`,
+        detail: `目标目录: ${res.batch.target_dir} | 会话 ${res.batch.tmux_session}`,
+      });
+      onSubmitted?.(res.batch);
+      if (showList) {
+        await fetchBatches(true);
+      }
+    } catch (err) {
+      pushToast({
+        type: 'error',
+        title: '启动批量下载失败',
+        detail: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleRetryFailed = async (batch: DownloadBatchStatus) => {
+    const failedItems = (batch.items || []).filter((it) => it.stage === 'failed' || it.stage === 'cancelled');
+    if (failedItems.length === 0) return;
+    try {
+      const res = await api.submitDownload(session, {
+        items: failedItems.map((it) => ({ url: it.url, file_name: it.file_name })),
+        target_dir: batch.target_dir,
+        concurrency: batch.concurrency || concurrency,
+        skip_existing: batch.skip_existing,
+        skip_probe: batch.skip_probe,
+      });
+      setExpandedMap((prev) => ({ ...prev, [res.batch.id]: true }));
+      pushToast({
+        type: 'success',
+        title: `已重新发起失败项下载 (${res.batch.total} 项)`,
+        detail: `支持 .part 断点续传 -> ${res.batch.target_dir}`,
+      });
+      await fetchBatches(true);
+    } catch (err) {
+      pushToast({
+        type: 'error',
+        title: '重试失败',
+        detail: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
+
+  const handleCancelBatch = async (batch: DownloadBatchStatus) => {
+    if (!confirm(`确定要取消批量下载 ${batch.id} 吗？`)) return;
+    try {
+      await api.cancelDownload(session, batch.id);
+      pushToast({ type: 'info', title: `已取消下载批次 ${batch.id}` });
+      await fetchBatches(true);
+    } catch (err) {
+      pushToast({
+        type: 'error',
+        title: '取消失败',
+        detail: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      {/* Batch Download Creator Card */}
+      <form
+        onSubmit={handleSubmit}
+        className={
+          frameless
+            ? 'space-y-4'
+            : 'rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 p-3.5 sm:p-5 space-y-4 shadow-sm'
+        }
+      >
+        {frameless ? (
+          <p className="text-xs text-slate-500">
+            在远端持久化 tmux 会话中并发下载直链（不依赖 Jasna 部署，不占用推理名额，支持断点续传）
+          </p>
+        ) : (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm sm:text-base font-bold flex items-center gap-2">
+                <Download className="w-4 h-4 text-sky-400" />
+                独立批量视频下载（支持自定义目标目录）
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                在远端持久化 tmux 会话中并发下载直链（不依赖 Jasna 部署，不占用推理名额，支持断点续传）
+              </p>
+            </div>
+            {showList && (
+              <div className="flex items-center gap-2">
+                {activeBatchCount > 0 && (
+                  <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-sky-500/15 text-sky-400 border border-sky-500/30 font-semibold">
+                    进行中 {activeBatchCount} 批
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void fetchBatches(false)}
+                  disabled={!sessionExists || loading}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+                  刷新列表
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        <div className="space-y-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <label className="font-medium text-slate-500">
+              视频下载链接（每行一条，支持 <code className="font-mono text-sky-400">URL | 自定义文件名.mp4</code>）
+            </label>
+            <div className="flex items-center gap-2">
+              <span className="text-[11px] font-mono text-slate-400">
+                有效 {parsedLines.valid.length} 条
+                {parsedLines.invalidCount > 0 && (
+                  <span className="text-rose-400 ml-1.5">/ 无效 {parsedLines.invalidCount} 条</span>
+                )}
+              </span>
+              {rawURLs.trim() && (
+                <button
+                  type="button"
+                  onClick={() => setRawURLs('')}
+                  className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-rose-400 cursor-pointer"
+                >
+                  <Trash2 className="w-3 h-3" /> 清空
+                </button>
+              )}
+            </div>
+          </div>
+          <textarea
+            rows={4}
+            value={rawURLs}
+            onChange={(e) => setRawURLs(e.target.value)}
+            placeholder={
+              'https://example.com/clip-01.mp4\nhttps://example.com/raw?id=2 | clip-02.mkv\n支持一次粘贴最多 50 条 HTTP/HTTPS 直链'
+            }
+            spellCheck={false}
+            className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 p-3 text-xs font-mono leading-relaxed"
+          />
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 text-xs">
+          <div className="lg:col-span-6 space-y-1.5">
+            <label className="block font-medium text-slate-500">远端保存目录（支持任意目录 / Google Drive 挂载盘）</label>
+            <div className="flex items-center gap-2">
+              <FolderOpen className="w-4 h-4 text-amber-400 shrink-0" />
+              <input
+                value={targetDir}
+                onChange={(e) => setTargetDir(e.target.value)}
+                placeholder="/content/jasna-inputs"
+                required
+                className="flex-1 min-w-0 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono text-xs"
+              />
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {PRESET_DIRS.map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => setTargetDir(preset)}
+                  className={`px-2 py-0.5 rounded-lg text-[11px] font-mono border cursor-pointer ${
+                    targetDir === preset
+                      ? 'border-sky-500/40 bg-sky-500/15 text-sky-400'
+                      : 'border-slate-300 dark:border-slate-700 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  {preset}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="lg:col-span-6 flex flex-wrap items-end justify-between gap-3">
+            <div className="space-y-1.5">
+              <label className="block font-medium text-slate-500">并发下载数</label>
+              <select
+                value={concurrency}
+                onChange={(e) => setConcurrency(Number(e.target.value) || 2)}
+                className="rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs font-mono"
+              >
+                {[1, 2, 3, 4].map((n) => (
+                  <option key={n} value={n}>
+                    {n} 线程并发
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-4 pb-1.5">
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={skipExisting}
+                  onChange={(e) => setSkipExisting(e.target.checked)}
+                  className="accent-sky-500"
+                />
+                <span>跳过已存在文件</span>
+              </label>
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={ffprobeCheck}
+                  onChange={(e) => setFfprobeCheck(e.target.checked)}
+                  className="accent-sky-500"
+                />
+                <span>校验视频流 (ffprobe)</span>
+              </label>
+            </div>
+
+            <button
+              type="submit"
+              disabled={!sessionExists || submitting || parsedLines.valid.length === 0 || parsedLines.invalidCount > 0}
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold text-xs disabled:opacity-40 cursor-pointer"
+            >
+              {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
+              开始批量下载 ({parsedLines.valid.length} 条)
+            </button>
+          </div>
+        </div>
+      </form>
+
+      {/* Download Batches Status List */}
+      {showList && (
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 p-3.5 sm:p-5 space-y-3 shadow-sm">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h4 className="text-sm font-semibold">批量下载任务记录 ({batches.length})</h4>
+            <span className="text-[11px] text-slate-500">支持多链接进度追踪、日志查看与一键设为修复输入</span>
+          </div>
+
+          {!session || !sessionExists ? (
+            <div className="py-6 text-center text-xs text-slate-500">请先选择一台在线 Colab 设备</div>
+          ) : batches.length === 0 ? (
+            <div className="py-6 text-center text-xs text-slate-500">
+              当前设备暂无批量下载任务，可在上方输入多条视频直链并指定保存目录。
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {batches.map((b, bIdx) => {
+                const sm = BATCH_STAGE_META[b.stage] || BATCH_STAGE_META.queued;
+                const isRunning = b.stage === 'queued' || b.stage === 'downloading';
+                const hasFailedItems = (b.items || []).some((it) => it.stage === 'failed' || it.stage === 'cancelled');
+                const expanded = expandedMap[b.id] ?? (isRunning || bIdx === 0);
+
+                return (
+                  <div
+                    key={b.id}
+                    className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3 sm:p-4 space-y-2.5 text-xs"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="space-y-1 min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono font-bold">{b.id}</span>
+                          <span className={`px-2 py-0.5 rounded-full border text-[11px] font-medium ${sm.cls}`}>
+                            {sm.label}
+                          </span>
+                          <span className="font-mono text-slate-400">
+                            已完成 {b.completed}/{b.total}
+                            {b.failed > 0 ? ` (失败 ${b.failed})` : ''}
+                          </span>
+                          <span className="font-mono font-semibold text-sky-400">{b.progress.toFixed(1)}%</span>
+                          <span className="inline-flex items-center gap-1 text-[11px] font-mono text-slate-400">
+                            <Clock className="w-3 h-3" />
+                            {formatDuration(b.duration_sec)}
+                          </span>
+                        </div>
+                        <div className="text-[11px] font-mono text-slate-500 break-all">
+                          目标目录: {b.target_dir} | 并发 {b.concurrency}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setExpandedMap((prev) => ({ ...prev, [b.id]: !expanded }))}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                        >
+                          {expanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                          {expanded ? '收起明细' : `展开明细 (${b.total})`}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setLogsBatchId(b.id);
+                            setLogsOpen(true);
+                          }}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                        >
+                          <FileText className="w-3.5 h-3.5 text-sky-400" /> 日志
+                        </button>
+                        {onOpenTerminal && b.tmux_alive && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenTerminal(session, b.tab_id, `下载-${b.id.slice(-4)}`)}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-800 text-slate-200 hover:bg-slate-700 cursor-pointer"
+                          >
+                            <TerminalSquare className="w-3.5 h-3.5 text-emerald-400" /> 终端
+                          </button>
+                        )}
+                        {!isRunning && hasFailedItems && (
+                          <button
+                            type="button"
+                            onClick={() => void handleRetryFailed(b)}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-500/15 text-amber-400 hover:bg-amber-500/25 cursor-pointer"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" /> 重试失败项
+                          </button>
+                        )}
+                        {b.tmux_alive && (
+                          <button
+                            type="button"
+                            onClick={() => void handleCancelBatch(b)}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-rose-500/15 text-rose-400 hover:bg-rose-500/25 cursor-pointer"
+                          >
+                            <Square className="w-3 h-3 fill-current" /> 停止
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Overall Batch Progress Bar */}
+                    <div className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                      <div
+                        className={`h-full rounded-full transition-all duration-500 ${
+                          b.stage === 'failed'
+                            ? 'bg-rose-500'
+                            : b.stage === 'partial'
+                            ? 'bg-amber-500'
+                            : b.stage === 'succeeded'
+                            ? 'bg-emerald-500'
+                            : 'bg-sky-500'
+                        }`}
+                        style={{ width: `${Math.max(isRunning ? 2 : 0, Math.min(100, b.progress))}%` }}
+                      />
+                    </div>
+
+                    {expanded && (
+                      <div className="pt-1 divide-y divide-slate-200/70 dark:divide-slate-800/80">
+                        {(b.items || []).map((it) => {
+                          const im = ITEM_STAGE_META[it.stage] || ITEM_STAGE_META.pending;
+                          return (
+                            <div key={`${b.id}-${it.index}`} className="py-2 space-y-1">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
+                                  <span className="font-mono text-[11px] text-slate-400">#{it.index + 1}</span>
+                                  <span className="font-mono font-semibold break-all">{it.file_name}</span>
+                                  <span className={`px-1.5 py-0.5 rounded-full border text-[10px] ${im.cls}`}>
+                                    {im.label}
+                                  </span>
+                                  <span className="font-mono text-[11px] text-sky-400">{it.progress.toFixed(1)}%</span>
+                                  {it.size_bytes ? (
+                                    <span className="text-[11px] font-mono text-slate-400">
+                                      {formatBytes(it.size_bytes)}
+                                    </span>
+                                  ) : null}
+                                </div>
+
+                                {it.stage === 'succeeded' && onUseVideoPath && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onUseVideoPath(it.output_path)}
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-emerald-500/15 text-emerald-400 hover:bg-emerald-500/25 text-[11px] font-medium shrink-0 cursor-pointer"
+                                  >
+                                    <Video className="w-3 h-3" /> 设为修复输入
+                                  </button>
+                                )}
+                              </div>
+
+                              {it.stage === 'downloading' && (
+                                <div className="h-1 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                                  <div
+                                    className="h-full rounded-full bg-sky-500 transition-all duration-300"
+                                    style={{ width: `${Math.max(2, Math.min(100, it.progress))}%` }}
+                                  />
+                                </div>
+                              )}
+
+                              <div className="text-[11px] font-mono text-slate-500 break-all">
+                                {it.output_path}
+                                {it.detail ? ` | ${it.detail}` : ''}
+                              </div>
+                              {it.stage === 'failed' && it.error && (
+                                <div className="text-[11px] text-rose-400 break-words">{it.error}</div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Download Logs Modal */}
+      {showList && logsOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-2 sm:p-4">
+          <div className="w-full max-w-4xl h-[88dvh] sm:h-[80vh] rounded-2xl border border-slate-800 bg-slate-900 flex flex-col shadow-2xl overflow-hidden">
+            <div className="px-4 sm:px-5 py-3.5 border-b border-slate-800 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <CheckCircle2 className="w-4 h-4 text-sky-400 shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-sm font-semibold truncate">批量下载日志 ({logsBatchId})</div>
+                  {logsData && (
+                    <div className="text-[11px] text-slate-400">
+                      状态: {logsData.stage || '-'} / {logsData.tmux_alive ? '后台运行中' : '已结束'}
+                    </div>
+                  )}
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const text = logsData?.log_text || logsData?.pane_text || '';
+                    await navigator.clipboard.writeText(text);
+                    pushToast({ type: 'success', title: '已复制下载日志' });
+                  }}
+                  className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-800 cursor-pointer"
+                  title="复制日志"
+                >
+                  <Copy className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void fetchLogs(logsBatchId, false)}
+                  className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-800 cursor-pointer"
+                  title="立即刷新"
+                >
+                  <RefreshCw className={`w-4 h-4 ${loadingLogs ? 'animate-spin' : ''}`} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLogsOpen(false)}
+                  className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-800 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="flex-1 p-4 overflow-y-auto bg-slate-950 font-mono text-xs space-y-4">
+              {logsData?.pane_text && (
+                <div>
+                  <div className="text-[11px] text-emerald-400 mb-1">实时 tmux 输出：</div>
+                  <pre className="whitespace-pre-wrap break-words text-emerald-200 bg-slate-900/70 border border-slate-800 rounded-xl p-3">
+                    {logsData.pane_text}
+                  </pre>
+                </div>
+              )}
+              <div>
+                <div className="text-[11px] text-sky-400 mb-1">批次日志尾部：</div>
+                <pre className="whitespace-pre-wrap break-words text-slate-200">
+                  {logsData?.log_text || (loadingLogs ? '正在读取下载日志...' : '暂无日志输出')}
+                </pre>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

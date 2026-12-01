@@ -3,6 +3,8 @@ import type {
   DetectedChat,
   DeviceTelemetry,
   DriveGuide,
+  DownloadBatchStatus,
+  DownloadLogsResponse,
   FileEntry,
   FileStat,
   HealthInfo,
@@ -92,13 +94,14 @@ export const api = {
     }),
 
   health: () => request<HealthInfo>('/api/health'),
-  usage: () => request<UsageInfo>('/api/usage'),
-  whoami: () => request<WhoAmIInfo>('/api/whoami'),
+  usage: (force = false) => request<UsageInfo>(`/api/usage${force ? '?force=1' : ''}`),
+  whoami: (force = false) => request<WhoAmIInfo>(`/api/whoami${force ? '?force=1' : ''}`),
   checkUpdate: () => request<{ cli_version: string; latest_version?: string; update_available: boolean; message?: string }>('/api/update/check', { method: 'POST' }),
   systemLogs: (lines = 200, q = '') =>
     request<{ lines: string[]; count: number }>(`/api/system/logs?lines=${lines}&q=${encodeURIComponent(q)}`),
 
-  listSessions: () => request<{ sessions: SessionInfo[] }>('/api/sessions'),
+  listSessions: (force = false) =>
+    request<{ sessions: SessionInfo[] }>(`/api/sessions${force ? '?force=1' : ''}`),
   createSession: (payload: {
     name: string;
     gpu?: string;
@@ -348,9 +351,15 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ overwrite }),
     }),
-  testProxy: () =>
+  testProxy: (override?: { http_proxy?: string; https_proxy?: string }) =>
     request<{ ok: boolean; status?: number; latency_ms: number; proxy?: string; error?: string }>('/api/settings/test-proxy', {
       method: 'POST',
+      ...(override
+        ? {
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(override),
+          }
+        : {}),
     }),
   testTelegram: (tg?: Partial<TelegramConfig>) =>
     request<{ ok: boolean; message: string }>('/api/settings/telegram/test', {
@@ -395,8 +404,10 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(cfg),
     }),
-  jasnaOverview: (session: string) =>
-    request<JasnaOverview>(`/api/sessions/${encodeURIComponent(session)}/jasna/overview`),
+  jasnaOverview: (session: string, force = false) =>
+    request<JasnaOverview>(
+      `/api/sessions/${encodeURIComponent(session)}/jasna/overview${force ? '?force=1' : ''}`
+    ),
   jasnaDeploy: (session: string, payload?: { version?: string; update?: boolean }) =>
     request<{ deploy: JasnaDeployStatus }>(`/api/sessions/${encodeURIComponent(session)}/jasna/deploy`, {
       method: 'POST',
@@ -417,10 +428,13 @@ export const api = {
     session: string,
     payload: {
       mode: 'run' | 'trial';
-      input_source: 'url' | 'remote';
-      video_url?: string;
+      input_source: 'remote' | 'batch' | 'dir';
       input_path?: string;
+      input_paths?: string[];
+      input_dir?: string;
       output_path?: string;
+      output_dir?: string;
+      output_pattern?: string;
       output_format?: 'mp4' | 'mkv';
       model: string;
       codec?: string;
@@ -436,6 +450,7 @@ export const api = {
       encoder_settings?: string;
       auto_upload?: boolean;
       upload_mode?: 'rclone' | 'drive_mount';
+      upload_suffix?: string;
       drive_dest?: string;
     }
   ) =>
@@ -462,9 +477,48 @@ export const api = {
       `/api/sessions/${encodeURIComponent(session)}/jasna/tasks/${encodeURIComponent(taskId)}/cancel`,
       { method: 'POST' }
     ),
+  jasnaStartTask: (session: string, taskId: string) =>
+    request<{ task: JasnaTaskStatus; started: string }>(
+      `/api/sessions/${encodeURIComponent(session)}/jasna/tasks/${encodeURIComponent(taskId)}/start`,
+      { method: 'POST' }
+    ),
+  jasnaResumeTask: (session: string, taskId: string) =>
+    request<{ task: JasnaTaskStatus; resumed: string }>(
+      `/api/sessions/${encodeURIComponent(session)}/jasna/tasks/${encodeURIComponent(taskId)}/resume`,
+      { method: 'POST' }
+    ),
   jasnaRetryUpload: (session: string, taskId: string) =>
     request<{ retrying: string }>(
       `/api/sessions/${encodeURIComponent(session)}/jasna/tasks/${encodeURIComponent(taskId)}/retry-upload`,
+      { method: 'POST' }
+    ),
+  listDownloads: (session: string, force = false) =>
+    request<{ downloads: DownloadBatchStatus[] }>(
+      `/api/sessions/${encodeURIComponent(session)}/downloads${force ? '?force=1' : ''}`
+    ),
+  submitDownload: (
+    session: string,
+    payload: {
+      items?: { url: string; file_name?: string }[];
+      urls?: string[];
+      target_dir: string;
+      concurrency?: number;
+      skip_existing?: boolean;
+      skip_probe?: boolean;
+    }
+  ) =>
+    request<{ batch: DownloadBatchStatus }>(`/api/sessions/${encodeURIComponent(session)}/downloads`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  downloadLogs: (session: string, batchId: string, tail = 300) =>
+    request<DownloadLogsResponse>(
+      `/api/sessions/${encodeURIComponent(session)}/downloads/${encodeURIComponent(batchId)}/logs?tail=${tail}`
+    ),
+  cancelDownload: (session: string, batchId: string) =>
+    request<{ cancelled: string }>(
+      `/api/sessions/${encodeURIComponent(session)}/downloads/${encodeURIComponent(batchId)}/cancel`,
       { method: 'POST' }
     ),
 };

@@ -110,7 +110,7 @@ Rclone 授权向导（本身可能为英文）：
 ./upload.sh /content/output.mkv 'gdrive:Videos/2026'
 ```
 
-默认远程目录 `gdrive:Jasna/output`，上传前会先将本地文件后缀重命名为 `.bin`，上传完成后验证大小和 MD5，不删除本地文件，拒绝覆盖内容不同的同名远程文件。脚本可以上传任意用户指定的文件，不要求 Jasna 完成标记；请自行确认不是试用或未完成的视频。若要改变默认远程目录或复用 OAuth 配置，修改 `drive.conf`。`./upload.sh config` 最后会显示 rclone 配置路径；安全备份该文件可在新 Colab 实例复用，不要公开。Google Drive 的 OAuth 配置包含访问凭证。
+默认远程目录 `gdrive:Jasna/output`，上传前默认将本地文件后缀重命名为 `.bin`（可通过 `drive.conf` 的 `UPLOAD_SUFFIX` 或 `-s/--suffix` 自定义后缀，留空或传 `--no-rename` 保持原后缀），上传完成后验证大小和 MD5，不删除本地文件，拒绝覆盖内容不同的同名远程文件。脚本可以上传任意用户指定的文件，不要求 Jasna 完成标记；请自行确认不是试用或未完成的视频。若要改变默认远程目录或复用 OAuth 配置，修改 `drive.conf`。`./upload.sh config` 最后会显示 rclone 配置路径；安全备份该文件可在新 Colab 实例复用，不要公开。Google Drive 的 OAuth 配置包含访问凭证。
 
 ## 6. 三个独立命令示例
 

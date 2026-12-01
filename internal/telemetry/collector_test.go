@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"colab-web/internal/colab"
 	"colab-web/internal/config"
@@ -64,5 +65,65 @@ func TestCollectorNeverAutoCreatesOrCallsSSH(t *testing.T) {
 	}
 	if tel.ProbeMethod != "exec" || len(runner.calls) != 1 || runner.calls[0][0] != "exec" {
 		t.Fatalf("expected exclusive `colab exec` telemetry probe, got method=%q calls=%v", tel.ProbeMethod, runner.calls)
+	}
+}
+
+func TestCollectorStaleWhileRevalidateAndInvalidate(t *testing.T) {
+	tmp := t.TempDir()
+	sessFile := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessFile, []byte(`{"active1":{"name":"active1","endpoint":"m-s-1"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := config.NewStore(filepath.Join(tmp, "webcfg.json"), config.AppOverrides{
+		SessionConfigPath: sessFile,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	runner := &spyRunner{}
+	collector := NewCollector(runner, store)
+	collector.ttl = 20 * time.Millisecond
+	defer collector.Shutdown()
+
+	ctx := context.Background()
+	if _, err := collector.Collect(ctx, "active1", false); err != nil {
+		t.Fatal(err)
+	}
+
+	// Let cache expire so next non-force Collect returns stale snapshot immediately and refreshes asynchronously.
+	time.Sleep(35 * time.Millisecond)
+	staleTel, err := collector.Collect(ctx, "active1", false)
+	if err != nil || staleTel == nil {
+		t.Fatalf("expected immediate stale telemetry hit, got err=%v", err)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		runner.mu.Lock()
+		n := len(runner.calls)
+		runner.mu.Unlock()
+		if n >= 2 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	runner.mu.Lock()
+	totalCalls := len(runner.calls)
+	runner.mu.Unlock()
+	if totalCalls < 2 {
+		t.Fatalf("expected background refresh after stale hit, got calls=%d", totalCalls)
+	}
+
+	collector.Invalidate("active1")
+	if _, err := collector.Collect(ctx, "active1", false); err != nil {
+		t.Fatal(err)
+	}
+	runner.mu.Lock()
+	afterInvalidate := len(runner.calls)
+	runner.mu.Unlock()
+	if afterInvalidate <= totalCalls {
+		t.Fatalf("expected Collect after Invalidate to trigger fresh probe (prev=%d, after=%d)", totalCalls, afterInvalidate)
 	}
 }

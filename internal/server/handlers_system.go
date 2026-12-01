@@ -73,7 +73,8 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleUsage(w http.ResponseWriter, r *http.Request) {
-	usage, err := s.colabSvc.GetUsage(r.Context())
+	force := r.URL.Query().Get("force") == "1"
+	usage, err := s.colabSvc.GetUsageWithOptions(r.Context(), force)
 	if err != nil {
 		writeCLIError(w, http.StatusBadGateway, err)
 		return
@@ -85,7 +86,8 @@ func (s *Server) handleUsage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleWhoAmI(w http.ResponseWriter, r *http.Request) {
-	info := s.colabSvc.WhoAmI(r.Context())
+	force := r.URL.Query().Get("force") == "1"
+	info := s.colabSvc.WhoAmIWithOptions(r.Context(), force)
 	writeJSON(w, http.StatusOK, info)
 }
 

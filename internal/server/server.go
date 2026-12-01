@@ -146,8 +146,14 @@ func (s *Server) registerRoutes(ui http.Handler) {
 	s.mux.HandleFunc("POST /api/sessions/{name}/jasna/tasks", s.handleJasnaSubmitTask)
 	s.mux.HandleFunc("GET /api/sessions/{name}/jasna/tasks/{taskId}/logs", s.handleJasnaTaskLogs)
 	s.mux.HandleFunc("POST /api/sessions/{name}/jasna/tasks/{taskId}/confirm", s.handleJasnaConfirmTask)
+	s.mux.HandleFunc("POST /api/sessions/{name}/jasna/tasks/{taskId}/start", s.handleJasnaStartTask)
 	s.mux.HandleFunc("POST /api/sessions/{name}/jasna/tasks/{taskId}/cancel", s.handleJasnaCancelTask)
+	s.mux.HandleFunc("POST /api/sessions/{name}/jasna/tasks/{taskId}/resume", s.handleJasnaResumeTask)
 	s.mux.HandleFunc("POST /api/sessions/{name}/jasna/tasks/{taskId}/retry-upload", s.handleJasnaRetryUpload)
+	s.mux.HandleFunc("GET /api/sessions/{name}/downloads", s.handleListDownloads)
+	s.mux.HandleFunc("POST /api/sessions/{name}/downloads", s.handleSubmitDownload)
+	s.mux.HandleFunc("GET /api/sessions/{name}/downloads/{batchId}/logs", s.handleDownloadLogs)
+	s.mux.HandleFunc("POST /api/sessions/{name}/downloads/{batchId}/cancel", s.handleCancelDownload)
 	s.mux.HandleFunc("DELETE /api/sessions/{name}/files", s.handleDeleteFile)
 
 	// History & export

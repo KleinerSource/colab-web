@@ -1,14 +1,15 @@
 # Colab Web — Google Colab CLI 全功能 Web 管理控制台
 
-> 当前版本：**v0.2.0** | 更新记录详见 [CHANGELOG.md](./CHANGELOG.md)
+> 当前版本：**v0.3.1** | 更新记录详见 [CHANGELOG.md](./CHANGELOG.md)
 
-基于 **Go 1.27** 与 **React 19 + TypeScript + Tailwind CSS + xterm.js** 构建的单二进制 Google Colab CLI (`google-colab-cli 0.8.0+`) Web 管理平台，方便在浏览器中一站式管理 Colab 设备、算力配额、代码执行、远程文件、交互式 SSH 终端与 Jasna LTX 视频修复工作流。
+基于 **Go 1.27** 与 **React 19 + TypeScript + Tailwind CSS + xterm.js** 构建的单二进制 Google Colab CLI (`google-colab-cli 0.8.0+`) Web 管理平台，方便在浏览器中一站式管理 Colab 设备、算力配额、代码执行、远程文件、独立批量视频下载、交互式 SSH 终端与 Jasna LTX 视频修复工作流。
 
 ## 核心功能
 
 - **总览与账号诊断**：实时查询计算单元余额、每小时消耗速率与低余额预警；检测 OAuth / ADC 凭据及 4 项 Colab 必需 Scope（缺失时提供一键复制修复命令）。
 - **设备全生命周期管理**：查看活跃设备与服务端孤立会话（`[?]`），可视化创建 CPU / GPU (`T4`, `L4`, `G4`, `A100`, `H100`) / TPU (`V5E1`, `V6E1`) + High-RAM 设备，支持重启内核、停止释放、一键释放所有闲置设备、官方网页直连附着，以及实时 GPU/显存/CPU/RAM/磁盘硬件遥测。
-- **Jasna LTX 视频修复控制台**：支持一键部署环境、行内 `--online` 一次性在线激活（本地不保存激活码，复用远端凭证）、最多 3 并发 `tmux` 断线保活任务、多子阶段平滑进度解析、参数自动保存复用以及 Google Drive（rclone / 挂载盘）自动 `.bin` 重命名上传。
+- **独立批量视频下载**：在远端持久化 `tmux` 会话中并发下载多条视频直链至用户指定目录（不依赖 Jasna 部署、不占用推理名额），支持 `URL | 自定义文件名`、断点续传、跳过已存在文件、FFprobe 视频流校验、失败项重试及一键设为修复输入（入口同时集成于「Jasna LTX」与「文件管理」页面）。
+- **Jasna LTX 视频修复控制台**：支持一键部署环境、行内 `--online` 一次性在线激活（本地不保存激活码，复用远端凭证）、最多 3 并发 `tmux` 断线保活任务、本地路径与本地上传输入视频（解耦 URL 下载）、多子阶段平滑进度解析、参数自动保存复用以及 Google Drive（rclone / 挂载盘）自动 `.bin` 重命名上传。
 - **单隧道 SSH 多路复用连接池 (`internal/sshpool`)**：Web 终端、大文件流式传输、硬件遥测与 Jasna 监控共用单条 SSH 隧道，支持一键释放供 VS Code Remote-SSH 使用。
 - **代码 & Notebook 执行工作台 (`colab exec`)**：在线编写 Python/IPython 代码或上传 `.py`/`.ipynb` 文件执行，支持环境变量 (`--env`)、超时设置、实时 SSE 流式日志、Matplotlib 绘图自动捕获预览以及 `*_output.ipynb` 下载。
 - **一次性任务编排 (`colab run`)**：按需租用指定硬件跑脚本并在退出后自动销毁释放，支持 `sys.argv` 参数传递、保活开关与中途取消。

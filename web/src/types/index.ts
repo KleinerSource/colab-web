@@ -215,7 +215,7 @@ export interface JasnaConfig {
   release_version: string;
   license_code: string;
   default_mode?: 'run' | 'trial';
-  input_source?: 'url' | 'remote' | 'upload';
+  input_source?: 'remote' | 'batch' | 'dir' | 'upload';
   default_model: string;
   output_format: 'mp4' | 'mkv';
   codec: string;
@@ -231,12 +231,15 @@ export interface JasnaConfig {
   encoder_settings: string;
   auto_upload: boolean;
   upload_mode: 'rclone' | 'drive_mount';
+  upload_suffix: string;
   drive_dest: string;
   drive_mount_dir: string;
   rclone_config: string;
   drive_chunk_size: string;
   drive_transfers: number;
   max_concurrent: number;
+  download_dir?: string;
+  download_concurrency?: number;
 }
 
 export interface JasnaConfigResponse {
@@ -288,11 +291,45 @@ export interface JasnaDeployStatus {
 }
 
 export interface JasnaStageStep {
-  key: 'downloading' | 'activating' | 'processing' | 'uploading' | string;
+  key:
+    | 'activating'
+    | 'scanning'
+    | 'encoding'
+    | 'denoising'
+    | 'processing'
+    | 'upscaling'
+    | 'exporting'
+    | 'uploading'
+    | string;
   label: string;
   status: 'pending' | 'active' | 'done' | 'failed';
   progress: number;
   detail?: string;
+}
+
+export interface JasnaTaskItemStatus {
+  index: number;
+  input_path: string;
+  output_path?: string;
+  remote_path?: string;
+  stage:
+    | 'pending'
+    | 'scanning'
+    | 'encoding'
+    | 'denoising'
+    | 'processing'
+    | 'upscaling'
+    | 'exporting'
+    | 'uploading'
+    | 'succeeded'
+    | 'failed'
+    | 'cancelled'
+    | string;
+  progress: number;
+  detail?: string;
+  error?: string;
+  started_at?: string;
+  finished_at?: string;
 }
 
 export interface JasnaTaskStatus {
@@ -303,15 +340,34 @@ export interface JasnaTaskStatus {
   mode: 'run' | 'trial';
   model: string;
   model_label: string;
-  input_source: 'url' | 'remote';
+  input_source: 'url' | 'remote' | 'batch' | 'dir';
   video_url?: string;
   input_path?: string;
+  input_paths?: string[];
+  input_dir?: string;
   output_path?: string;
+  output_dir?: string;
+  output_pattern?: string;
+  work_dir?: string;
   auto_upload: boolean;
   upload_mode: 'rclone' | 'drive_mount';
+  upload_suffix?: string;
   drive_dest?: string;
   remote_path?: string;
-  stage: 'queued' | 'downloading' | 'activating' | 'processing' | 'uploading' | 'succeeded' | 'failed' | 'cancelled';
+  stage:
+    | 'waiting'
+    | 'queued'
+    | 'activating'
+    | 'scanning'
+    | 'encoding'
+    | 'denoising'
+    | 'processing'
+    | 'upscaling'
+    | 'exporting'
+    | 'uploading'
+    | 'succeeded'
+    | 'failed'
+    | 'cancelled';
   last_stage?: string;
   stages?: JasnaStageStep[];
   progress: number;
@@ -320,6 +376,17 @@ export interface JasnaTaskStatus {
   confirm_prompt?: string;
   tmux_alive: boolean;
   local_only?: boolean;
+  total_items?: number;
+  completed_items?: number;
+  failed_items?: number;
+  current_item_index?: number;
+  current_item_name?: string;
+  items?: JasnaTaskItemStatus[];
+  resume_count?: number;
+  resumable?: boolean;
+  has_resume_cache?: boolean;
+  queued_at?: string;
+  queue_position?: number;
   created_at?: string;
   started_at?: string;
   updated_at?: string;
@@ -344,6 +411,7 @@ export interface JasnaOverview {
   deploy?: JasnaDeployStatus;
   active_task?: JasnaTaskStatus;
   active_task_count?: number;
+  waiting_task_count?: number;
   max_concurrent?: number;
   tasks: JasnaTaskStatus[];
   tmux_sessions: JasnaTmuxSession[];
@@ -362,6 +430,51 @@ export interface JasnaTaskLogs {
   progress_text?: string;
   needs_confirm?: boolean;
   confirm_prompt?: string;
+  log_text: string;
+  pane_text?: string;
+}
+
+export interface DownloadItemStatus {
+  index: number;
+  url: string;
+  file_name: string;
+  output_path: string;
+  stage: 'pending' | 'downloading' | 'succeeded' | 'failed' | 'cancelled' | string;
+  progress: number;
+  detail?: string;
+  size_bytes?: number;
+  error?: string;
+}
+
+export interface DownloadBatchStatus {
+  id: string;
+  tab_id: string;
+  tmux_session: string;
+  session: string;
+  target_dir: string;
+  concurrency: number;
+  skip_existing: boolean;
+  skip_probe: boolean;
+  stage: 'queued' | 'downloading' | 'succeeded' | 'partial' | 'failed' | 'cancelled' | string;
+  total: number;
+  completed: number;
+  failed: number;
+  running: number;
+  progress: number;
+  tmux_alive: boolean;
+  created_at?: string;
+  started_at?: string;
+  updated_at?: string;
+  finished_at?: string;
+  duration_sec: number;
+  error?: string;
+  items: DownloadItemStatus[];
+}
+
+export interface DownloadLogsResponse {
+  batch_id: string;
+  tmux_alive: boolean;
+  stage?: string;
   log_text: string;
   pane_text?: string;
 }

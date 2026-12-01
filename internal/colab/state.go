@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 )
@@ -66,6 +67,22 @@ func HasLocalSession(sessionsPath, name string) bool {
 	}
 	_, ok := m[name]
 	return ok
+}
+
+// ListLocalSessionNames returns sorted non-empty session names stored in local sessions.json.
+func ListLocalSessionNames(sessionsPath string) []string {
+	m, err := loadLocalSessions(sessionsPath)
+	if err != nil || len(m) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(m))
+	for k := range m {
+		if k != "" {
+			names = append(names, k)
+		}
+	}
+	sort.Strings(names)
+	return names
 }
 
 func loadCLISettings(configDir string) (cliSettings, error) {

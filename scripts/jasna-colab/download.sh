@@ -17,11 +17,12 @@ usage(){ cat <<'HELP'
 HELP
 }
 [[ $# -gt 0 && $1 != --help && $1 != -h && $1 != help ]] || { usage; exit 0; }
-url=$1; shift; output=; dir=.
+url=$1; shift; output=; dir=.; skip_probe=0
 [[ $url == http://* || $url == https://* ]] || die '只支持 HTTP 或 HTTPS 视频直链。'
 while (($#)); do case $1 in
   -o|--output) (($#>=2)) || die '缺少输出路径。'; output=$2; shift 2;;
   -d|--dir) (($#>=2)) || die '缺少下载目录。'; dir=$2; shift 2;;
+  --skip-probe) skip_probe=1; shift;;
   -*) die '未知参数。';; *) [[ -z $output ]] || die '只能指定一个输出文件。'; output=$1; shift;;
 esac; done
 for cmd in curl ffprobe flock; do command -v "$cmd" >/dev/null || die "缺少 $cmd，请安装 curl ffmpeg util-linux。"; done
@@ -43,8 +44,12 @@ log '开始下载视频。'
 rc=0; curl "${args[@]}" --continue-at - -- "$url" || rc=$?
 if ((rc==33)); then log '服务器不支持续传，从头下载。'; rm -f -- "$part"; rc=0; curl "${args[@]}" -- "$url" || rc=$?; fi
 ((rc==0)) || die "下载失败（退出码 $rc），保留临时文件。"
-log '下载传输完成，正在校验视频流...'
-codec=$(ffprobe -v error -select_streams v:0 -show_entries stream=codec_name -of csv=p=0 "$part") || die '下载内容不是有效视频。'
-[[ -n $codec && -s $part ]] || die '下载文件没有视频流。'
+if ((skip_probe == 0)); then
+  log '下载传输完成，正在校验视频流...'
+  codec=$(ffprobe -v error -select_streams v:0 -show_entries stream=codec_name -of csv=p=0 "$part") || die '下载内容不是有效视频。'
+  [[ -n $codec && -s $part ]] || die '下载文件没有视频流。'
+else
+  [[ -s $part ]] || die '下载文件为空。'
+fi
 mv -n -- "$part" "$output"; [[ ! -e $part ]] || die '目标文件已被其他进程创建。'
 rm -f -- "$meta"; log "下载完成：$output"; printf '%s\n' "$output"

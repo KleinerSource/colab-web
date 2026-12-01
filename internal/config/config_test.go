@@ -1,0 +1,239 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestNormalizeUploadSuffix(t *testing.T) {
+	validCases := []struct {
+		in   string
+		want string
+	}{
+		{"", ""},
+		{"   ", ""},
+		{".bin", ".bin"},
+		{"bin", ".bin"},
+		{" .dat ", ".dat"},
+		{"tar.gz", ".tar.gz"},
+		{".my_ext-2", ".my_ext-2"},
+	}
+	for _, tc := range validCases {
+		got, err := NormalizeUploadSuffix(tc.in)
+		if err != nil {
+			t.Fatalf("NormalizeUploadSuffix(%q) unexpected error: %v", tc.in, err)
+		}
+		if got != tc.want {
+			t.Fatalf("NormalizeUploadSuffix(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	invalidCases := []string{
+		".",
+		"..",
+		"../bin",
+		".bin.",
+		"bin..gz",
+		"a/b",
+		"bin;rm",
+		"a b",
+		".abcdefghijklmnopqrstuvwxyz1234567",
+	}
+	for _, in := range invalidCases {
+		if got, err := NormalizeUploadSuffix(in); err == nil {
+			t.Fatalf("NormalizeUploadSuffix(%q) expected error, got %q", in, got)
+		}
+	}
+}
+
+func TestUploadSuffixPersistenceAndLegacyDefault(t *testing.T) {
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "config.json")
+	legacyJSON := `{"jasna":{"default_model":"ltx"}}`
+	if err := os.WriteFile(cfgPath, []byte(legacyJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := NewStore(cfgPath, AppOverrides{
+		SessionConfigPath: filepath.Join(tmp, "sessions.json"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := store.Get().Jasna.UploadSuffix; got != ".bin" {
+		t.Fatalf("expected legacy config without upload_suffix to default to .bin, got %q", got)
+	}
+
+	// Updating to empty string disables renaming and must persist as empty string.
+	if _, err := store.Update(func(c *AppConfig) {
+		c.Jasna.UploadSuffix = ""
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := NewStore(cfgPath, AppOverrides{
+		SessionConfigPath: filepath.Join(tmp, "sessions.json"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reloaded.Get().Jasna.UploadSuffix; got != "" {
+		t.Fatalf("expected persisted empty upload_suffix to remain empty, got %q", got)
+	}
+}
+
+func TestValidateProxyURL(t *testing.T) {
+	validCases := []string{
+		"",
+		"   ",
+		"http://127.0.0.1:7890",
+		"https://proxy.local:8443",
+		"socks5://127.0.0.1:1080",
+		"socks5h://user:pass@127.0.0.1:1080",
+		"http://[::1]:7890",
+	}
+	for _, in := range validCases {
+		if err := ValidateProxyURL(in); err != nil {
+			t.Fatalf("ValidateProxyURL(%q) unexpected error: %v", in, err)
+		}
+	}
+
+	invalidCases := []string{
+		"127.0.0.1:7890",
+		"ftp://127.0.0.1:21",
+		"http://:7890",
+		"http://127.0.0.1:0",
+		"http://127.0.0.1:70000",
+		"http://127.0.0.1:abc",
+		"http://127.0.0.1:7890/path",
+		"http://127.0.0.1 :7890",
+	}
+	for _, in := range invalidCases {
+		if err := ValidateProxyURL(in); err == nil {
+			t.Fatalf("ValidateProxyURL(%q) expected error, got nil", in)
+		}
+	}
+}
+
+func TestBuildSubprocessEnvProxy(t *testing.T) {
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "config.json")
+	store, err := NewStore(cfgPath, AppOverrides{
+		SessionConfigPath: filepath.Join(tmp, "sessions.json"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	// Ensure OS-level ALL_PROXY is stripped when explicit HTTP/HTTPS proxy or bridge is active.
+	t.Setenv("ALL_PROXY", "socks5://127.0.0.1:9999")
+	t.Setenv("all_proxy", "socks5://127.0.0.1:9999")
+
+	// HTTP proxy sets HTTP_PROXY/HTTPS_PROXY directly and strips ALL_PROXY
+	if _, err := store.Update(func(c *AppConfig) {
+		c.HTTPProxy = "http://127.0.0.1:7890"
+		c.HTTPSProxy = "http://127.0.0.1:7890"
+		c.NoProxy = "localhost,127.0.0.1"
+	}); err != nil {
+		t.Fatal(err)
+	}
+	envMap := envSliceToMap(store.BuildSubprocessEnv())
+	if envMap["HTTP_PROXY"] != "http://127.0.0.1:7890" || envMap["HTTPS_PROXY"] != "http://127.0.0.1:7890" {
+		t.Fatalf("expected HTTP/HTTPS proxy env vars, got %v", envMap)
+	}
+	if envMap["NO_PROXY"] != "localhost,127.0.0.1" {
+		t.Fatalf("expected NO_PROXY env var, got %q", envMap["NO_PROXY"])
+	}
+	if v, ok := envMap["ALL_PROXY"]; ok {
+		t.Fatalf("expected ALL_PROXY to be stripped for explicit http proxy, got %q", v)
+	}
+	if v, ok := envMap["all_proxy"]; ok {
+		t.Fatalf("expected all_proxy to be stripped for explicit http proxy, got %q", v)
+	}
+
+	// SOCKS5 proxy starts a local HTTP->SOCKS5 bridge and rewrites HTTP/HTTPS_PROXY while stripping ALL_PROXY
+	if _, err := store.Update(func(c *AppConfig) {
+		c.HTTPProxy = "socks5://127.0.0.1:1080"
+		c.HTTPSProxy = "socks5h://127.0.0.1:1080"
+	}); err != nil {
+		t.Fatal(err)
+	}
+	envMap = envSliceToMap(store.BuildSubprocessEnv())
+	if !strings.HasPrefix(envMap["HTTP_PROXY"], "http://127.0.0.1:") || envMap["HTTP_PROXY"] != envMap["http_proxy"] {
+		t.Fatalf("expected HTTP_PROXY/http_proxy to be bridged to local http://127.0.0.1:<port>, got %q / %q", envMap["HTTP_PROXY"], envMap["http_proxy"])
+	}
+	if !strings.HasPrefix(envMap["HTTPS_PROXY"], "http://127.0.0.1:") || envMap["HTTPS_PROXY"] != envMap["https_proxy"] {
+		t.Fatalf("expected HTTPS_PROXY/https_proxy to be bridged to local http://127.0.0.1:<port>, got %q / %q", envMap["HTTPS_PROXY"], envMap["https_proxy"])
+	}
+	if _, ok := envMap["ALL_PROXY"]; ok {
+		t.Fatalf("did not expect ALL_PROXY when SOCKS5 is bridged to HTTP, got %q", envMap["ALL_PROXY"])
+	}
+	if _, ok := envMap["all_proxy"]; ok {
+		t.Fatalf("did not expect all_proxy when SOCKS5 is bridged to HTTP, got %q", envMap["all_proxy"])
+	}
+
+	// Repeated calls reuse the same bridge address.
+	envMap2 := envSliceToMap(store.BuildSubprocessEnv())
+	if envMap2["HTTPS_PROXY"] != envMap["HTTPS_PROXY"] {
+		t.Fatalf("expected bridge URL to be reused, got %q vs %q", envMap2["HTTPS_PROXY"], envMap["HTTPS_PROXY"])
+	}
+
+	// Updating proxy removes unused old bridges.
+	if _, err := store.Update(func(c *AppConfig) {
+		c.HTTPProxy = ""
+		c.HTTPSProxy = "http://127.0.0.1:7891"
+	}); err != nil {
+		t.Fatal(err)
+	}
+	store.bridgeMu.Lock()
+	remaining := len(store.socksBridges)
+	store.bridgeMu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("expected unused SOCKS5 bridges to be pruned on Update, got %d remaining", remaining)
+	}
+}
+
+func TestBuildSubprocessEnvInheritedSOCKS5(t *testing.T) {
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "config.json")
+	store, err := NewStore(cfgPath, AppOverrides{
+		SessionConfigPath: filepath.Join(tmp, "sessions.json"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	t.Setenv("HTTP_PROXY", "")
+	t.Setenv("http_proxy", "")
+	t.Setenv("HTTPS_PROXY", "socks5://127.0.0.1:10009")
+	t.Setenv("https_proxy", "")
+	t.Setenv("ALL_PROXY", "socks5://127.0.0.1:10009")
+	t.Setenv("all_proxy", "socks5://127.0.0.1:10009")
+
+	envMap := envSliceToMap(store.BuildSubprocessEnv())
+	if !strings.HasPrefix(envMap["HTTPS_PROXY"], "http://127.0.0.1:") || envMap["HTTPS_PROXY"] != envMap["https_proxy"] {
+		t.Fatalf("expected inherited HTTPS_PROXY socks5 to be bridged, got %q / %q", envMap["HTTPS_PROXY"], envMap["https_proxy"])
+	}
+	if !strings.HasPrefix(envMap["HTTP_PROXY"], "http://127.0.0.1:") || envMap["HTTP_PROXY"] != envMap["http_proxy"] {
+		t.Fatalf("expected inherited ALL_PROXY socks5 to bridge HTTP_PROXY, got %q / %q", envMap["HTTP_PROXY"], envMap["http_proxy"])
+	}
+	if _, ok := envMap["ALL_PROXY"]; ok {
+		t.Fatalf("expected ALL_PROXY to be stripped after bridging")
+	}
+	if _, ok := envMap["all_proxy"]; ok {
+		t.Fatalf("expected all_proxy to be stripped after bridging")
+	}
+}
+
+func envSliceToMap(env []string) map[string]string {
+	m := make(map[string]string, len(env))
+	for _, entry := range env {
+		if k, v, ok := strings.Cut(entry, "="); ok {
+			m[k] = v
+		}
+	}
+	return m
+}

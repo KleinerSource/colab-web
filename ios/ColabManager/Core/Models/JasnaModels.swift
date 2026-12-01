@@ -22,6 +22,7 @@ struct JasnaConfig: Codable, Equatable {
     var encoderSettings: String
     var autoUpload: Bool
     var uploadMode: String
+    var uploadSuffix: String
     var driveDest: String
     var driveMountDir: String
     var rcloneConfig: String
@@ -51,6 +52,7 @@ struct JasnaConfig: Codable, Equatable {
         case encoderSettings = "encoder_settings"
         case autoUpload = "auto_upload"
         case uploadMode = "upload_mode"
+        case uploadSuffix = "upload_suffix"
         case driveDest = "drive_dest"
         case driveMountDir = "drive_mount_dir"
         case rcloneConfig = "rclone_config"
@@ -65,7 +67,7 @@ struct JasnaConfig: Codable, Equatable {
         releaseVersion: String = "latest",
         licenseCode: String = "",
         defaultMode: String? = "run",
-        inputSource: String? = "url",
+        inputSource: String? = "remote",
         defaultModel: String = "ltx-undistilled",
         outputFormat: String = "mp4",
         codec: String = "hevc",
@@ -81,6 +83,7 @@ struct JasnaConfig: Codable, Equatable {
         encoderSettings: String = "",
         autoUpload: Bool = true,
         uploadMode: String = "rclone",
+        uploadSuffix: String = ".bin",
         driveDest: String = "gdrive:Jasna/output",
         driveMountDir: String = "/content/drive/MyDrive/Jasna/output",
         rcloneConfig: String = "",
@@ -109,6 +112,7 @@ struct JasnaConfig: Codable, Equatable {
         self.encoderSettings = encoderSettings
         self.autoUpload = autoUpload
         self.uploadMode = uploadMode
+        self.uploadSuffix = uploadSuffix
         self.driveDest = driveDest
         self.driveMountDir = driveMountDir
         self.rcloneConfig = rcloneConfig
@@ -140,6 +144,7 @@ struct JasnaConfig: Codable, Equatable {
         encoderSettings = try c.decodeIfPresent(String.self, forKey: .encoderSettings) ?? ""
         autoUpload = try c.decodeIfPresent(Bool.self, forKey: .autoUpload) ?? true
         uploadMode = try c.decodeIfPresent(String.self, forKey: .uploadMode) ?? "rclone"
+        uploadSuffix = try c.decodeIfPresent(String.self, forKey: .uploadSuffix) ?? ".bin"
         driveDest = try c.decodeIfPresent(String.self, forKey: .driveDest) ?? "gdrive:Jasna/output"
         driveMountDir = try c.decodeIfPresent(String.self, forKey: .driveMountDir) ?? "/content/drive/MyDrive/Jasna/output"
         rcloneConfig = try c.decodeIfPresent(String.self, forKey: .rcloneConfig) ?? ""
@@ -171,6 +176,7 @@ struct JasnaConfigUpdateBody: Encodable {
     let encoderSettings: String
     let autoUpload: Bool
     let uploadMode: String
+    let uploadSuffix: String
     let driveDest: String
     let driveMountDir: String
     let rcloneConfig: String
@@ -202,6 +208,7 @@ struct JasnaConfigUpdateBody: Encodable {
         self.encoderSettings = config.encoderSettings
         self.autoUpload = config.autoUpload
         self.uploadMode = config.uploadMode
+        self.uploadSuffix = config.uploadSuffix
         self.driveDest = config.driveDest
         self.driveMountDir = config.driveMountDir
         self.rcloneConfig = config.rcloneConfig
@@ -234,6 +241,7 @@ struct JasnaConfigUpdateBody: Encodable {
         case encoderSettings = "encoder_settings"
         case autoUpload = "auto_upload"
         case uploadMode = "upload_mode"
+        case uploadSuffix = "upload_suffix"
         case driveDest = "drive_dest"
         case driveMountDir = "drive_mount_dir"
         case rcloneConfig = "rclone_config"
@@ -350,6 +358,53 @@ struct JasnaStageStep: Codable, Identifiable, Hashable {
     let detail: String?
 }
 
+struct JasnaTaskItemStatus: Codable, Identifiable, Hashable {
+    var id: String { "\(index)_\(inputPath)" }
+    let index: Int
+    let inputPath: String
+    let outputPath: String?
+    let remotePath: String?
+    let stage: String
+    let progress: Double
+    let detail: String?
+    let error: String?
+    let startedAt: String?
+    let finishedAt: String?
+
+    var name: String {
+        let trimmed = inputPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "video_\(index + 1)" }
+        return (trimmed as NSString).lastPathComponent
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case index
+        case inputPath = "input_path"
+        case outputPath = "output_path"
+        case remotePath = "remote_path"
+        case stage
+        case progress
+        case detail
+        case error
+        case startedAt = "started_at"
+        case finishedAt = "finished_at"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        index = try c.decodeIfPresent(Int.self, forKey: .index) ?? 0
+        inputPath = try c.decodeIfPresent(String.self, forKey: .inputPath) ?? ""
+        outputPath = try c.decodeIfPresent(String.self, forKey: .outputPath)
+        remotePath = try c.decodeIfPresent(String.self, forKey: .remotePath)
+        stage = try c.decodeIfPresent(String.self, forKey: .stage) ?? "pending"
+        progress = try c.decodeIfPresent(Double.self, forKey: .progress) ?? 0
+        detail = try c.decodeIfPresent(String.self, forKey: .detail)
+        error = try c.decodeIfPresent(String.self, forKey: .error)
+        startedAt = try c.decodeIfPresent(String.self, forKey: .startedAt)
+        finishedAt = try c.decodeIfPresent(String.self, forKey: .finishedAt)
+    }
+}
+
 struct JasnaTaskStatus: Codable, Identifiable, Hashable {
     let id: String
     let tabId: String
@@ -361,9 +416,15 @@ struct JasnaTaskStatus: Codable, Identifiable, Hashable {
     let inputSource: String
     let videoURL: String?
     let inputPath: String?
+    let inputPaths: [String]?
+    let inputDir: String?
     let outputPath: String?
+    let outputDir: String?
+    let outputPattern: String?
+    let workDir: String?
     let autoUpload: Bool
     let uploadMode: String
+    let uploadSuffix: String?
     let driveDest: String?
     let remotePath: String?
     let stage: String
@@ -371,6 +432,17 @@ struct JasnaTaskStatus: Codable, Identifiable, Hashable {
     let stages: [JasnaStageStep]
     let progress: Double
     let progressText: String?
+    let totalItems: Int
+    let completedItems: Int
+    let failedItems: Int
+    let currentItemIndex: Int
+    let currentItemName: String?
+    let items: [JasnaTaskItemStatus]?
+    let resumeCount: Int
+    let resumable: Bool
+    let hasResumeCache: Bool
+    let queuedAt: String?
+    let queuePosition: Int?
     let needsConfirm: Bool?
     let confirmPrompt: String?
     let tmuxAlive: Bool
@@ -394,9 +466,15 @@ struct JasnaTaskStatus: Codable, Identifiable, Hashable {
         case inputSource = "input_source"
         case videoURL = "video_url"
         case inputPath = "input_path"
+        case inputPaths = "input_paths"
+        case inputDir = "input_dir"
         case outputPath = "output_path"
+        case outputDir = "output_dir"
+        case outputPattern = "output_pattern"
+        case workDir = "work_dir"
         case autoUpload = "auto_upload"
         case uploadMode = "upload_mode"
+        case uploadSuffix = "upload_suffix"
         case driveDest = "drive_dest"
         case remotePath = "remote_path"
         case stage
@@ -404,6 +482,17 @@ struct JasnaTaskStatus: Codable, Identifiable, Hashable {
         case stages
         case progress
         case progressText = "progress_text"
+        case totalItems = "total_items"
+        case completedItems = "completed_items"
+        case failedItems = "failed_items"
+        case currentItemIndex = "current_item_index"
+        case currentItemName = "current_item_name"
+        case items
+        case resumeCount = "resume_count"
+        case resumable
+        case hasResumeCache = "has_resume_cache"
+        case queuedAt = "queued_at"
+        case queuePosition = "queue_position"
         case needsConfirm = "needs_confirm"
         case confirmPrompt = "confirm_prompt"
         case tmuxAlive = "tmux_alive"
@@ -426,12 +515,18 @@ struct JasnaTaskStatus: Codable, Identifiable, Hashable {
         mode = try c.decodeIfPresent(String.self, forKey: .mode) ?? "run"
         model = try c.decodeIfPresent(String.self, forKey: .model) ?? ""
         modelLabel = try c.decodeIfPresent(String.self, forKey: .modelLabel) ?? model
-        inputSource = try c.decodeIfPresent(String.self, forKey: .inputSource) ?? "url"
+        inputSource = try c.decodeIfPresent(String.self, forKey: .inputSource) ?? "remote"
         videoURL = try c.decodeIfPresent(String.self, forKey: .videoURL)
         inputPath = try c.decodeIfPresent(String.self, forKey: .inputPath)
+        inputPaths = try c.decodeIfPresent([String].self, forKey: .inputPaths)
+        inputDir = try c.decodeIfPresent(String.self, forKey: .inputDir)
         outputPath = try c.decodeIfPresent(String.self, forKey: .outputPath)
+        outputDir = try c.decodeIfPresent(String.self, forKey: .outputDir)
+        outputPattern = try c.decodeIfPresent(String.self, forKey: .outputPattern)
+        workDir = try c.decodeIfPresent(String.self, forKey: .workDir)
         autoUpload = try c.decodeIfPresent(Bool.self, forKey: .autoUpload) ?? false
         uploadMode = try c.decodeIfPresent(String.self, forKey: .uploadMode) ?? "rclone"
+        uploadSuffix = try c.decodeIfPresent(String.self, forKey: .uploadSuffix)
         driveDest = try c.decodeIfPresent(String.self, forKey: .driveDest)
         remotePath = try c.decodeIfPresent(String.self, forKey: .remotePath)
         stage = try c.decodeIfPresent(String.self, forKey: .stage) ?? "queued"
@@ -439,6 +534,17 @@ struct JasnaTaskStatus: Codable, Identifiable, Hashable {
         stages = try c.decodeIfPresent([JasnaStageStep].self, forKey: .stages) ?? []
         progress = try c.decodeIfPresent(Double.self, forKey: .progress) ?? 0
         progressText = try c.decodeIfPresent(String.self, forKey: .progressText)
+        totalItems = try c.decodeIfPresent(Int.self, forKey: .totalItems) ?? 0
+        completedItems = try c.decodeIfPresent(Int.self, forKey: .completedItems) ?? 0
+        failedItems = try c.decodeIfPresent(Int.self, forKey: .failedItems) ?? 0
+        currentItemIndex = try c.decodeIfPresent(Int.self, forKey: .currentItemIndex) ?? 0
+        currentItemName = try c.decodeIfPresent(String.self, forKey: .currentItemName)
+        items = try c.decodeIfPresent([JasnaTaskItemStatus].self, forKey: .items)
+        resumeCount = try c.decodeIfPresent(Int.self, forKey: .resumeCount) ?? 0
+        resumable = try c.decodeIfPresent(Bool.self, forKey: .resumable) ?? false
+        hasResumeCache = try c.decodeIfPresent(Bool.self, forKey: .hasResumeCache) ?? false
+        queuedAt = try c.decodeIfPresent(String.self, forKey: .queuedAt)
+        queuePosition = try c.decodeIfPresent(Int.self, forKey: .queuePosition)
         needsConfirm = try c.decodeIfPresent(Bool.self, forKey: .needsConfirm)
         confirmPrompt = try c.decodeIfPresent(String.self, forKey: .confirmPrompt)
         tmuxAlive = try c.decodeIfPresent(Bool.self, forKey: .tmuxAlive) ?? false
@@ -452,8 +558,24 @@ struct JasnaTaskStatus: Codable, Identifiable, Hashable {
         error = try c.decodeIfPresent(String.self, forKey: .error)
     }
 
+    var isWaiting: Bool {
+        stage == "waiting"
+    }
+
     var isActive: Bool {
-        stage == "queued" || stage == "downloading" || stage == "activating" || stage == "processing" || stage == "uploading"
+        stage == "queued" || stage == "downloading" || stage == "activating" || stage == "scanning" || stage == "encoding" || stage == "denoising" || stage == "processing" || stage == "upscaling" || stage == "exporting" || stage == "uploading"
+    }
+
+    var isBatch: Bool {
+        inputSource == "batch" || inputSource == "dir" || totalItems > 1
+    }
+
+    var canResume: Bool {
+        if localOnly == true || tmuxAlive || isActive || isWaiting {
+            return false
+        }
+        if resumable { return true }
+        return stage == "failed" || stage == "cancelled"
     }
 }
 
@@ -481,6 +603,7 @@ struct JasnaOverview: Codable {
     let deploy: JasnaDeployStatus?
     let activeTask: JasnaTaskStatus?
     let activeTaskCount: Int?
+    let waitingTaskCount: Int?
     let maxConcurrent: Int?
     let tasks: [JasnaTaskStatus]
     let tmuxSessions: [JasnaTmuxSession]
@@ -497,6 +620,7 @@ struct JasnaOverview: Codable {
         case deploy
         case activeTask = "active_task"
         case activeTaskCount = "active_task_count"
+        case waitingTaskCount = "waiting_task_count"
         case maxConcurrent = "max_concurrent"
         case tasks
         case tmuxSessions = "tmux_sessions"
@@ -515,6 +639,7 @@ struct JasnaOverview: Codable {
         deploy = try c.decodeIfPresent(JasnaDeployStatus.self, forKey: .deploy)
         activeTask = try c.decodeIfPresent(JasnaTaskStatus.self, forKey: .activeTask)
         activeTaskCount = try c.decodeIfPresent(Int.self, forKey: .activeTaskCount)
+        waitingTaskCount = try c.decodeIfPresent(Int.self, forKey: .waitingTaskCount)
         maxConcurrent = try c.decodeIfPresent(Int.self, forKey: .maxConcurrent)
         tasks = try c.decodeIfPresent([JasnaTaskStatus].self, forKey: .tasks) ?? []
         tmuxSessions = try c.decodeIfPresent([JasnaTmuxSession].self, forKey: .tmuxSessions) ?? []
@@ -571,7 +696,11 @@ struct JasnaSubmitTaskRequest: Encodable {
     let inputSource: String
     let videoURL: String?
     let inputPath: String?
+    let inputPaths: [String]?
+    let inputDir: String?
     let outputPath: String?
+    let outputDir: String?
+    let outputPattern: String?
     let outputFormat: String?
     let model: String
     let codec: String?
@@ -587,6 +716,7 @@ struct JasnaSubmitTaskRequest: Encodable {
     let encoderSettings: String?
     let autoUpload: Bool?
     let uploadMode: String?
+    let uploadSuffix: String?
     let driveDest: String?
 
     enum CodingKeys: String, CodingKey {
@@ -594,7 +724,11 @@ struct JasnaSubmitTaskRequest: Encodable {
         case inputSource = "input_source"
         case videoURL = "video_url"
         case inputPath = "input_path"
+        case inputPaths = "input_paths"
+        case inputDir = "input_dir"
         case outputPath = "output_path"
+        case outputDir = "output_dir"
+        case outputPattern = "output_pattern"
         case outputFormat = "output_format"
         case model
         case codec
@@ -610,6 +744,7 @@ struct JasnaSubmitTaskRequest: Encodable {
         case encoderSettings = "encoder_settings"
         case autoUpload = "auto_upload"
         case uploadMode = "upload_mode"
+        case uploadSuffix = "upload_suffix"
         case driveDest = "drive_dest"
     }
 }
@@ -624,12 +759,18 @@ enum JasnaHelpers {
         return String(format: "%.1f%%", rounded)
     }
 
-    static func stageLabel(_ stage: String) -> String {
+    static func stageLabel(_ stage: String, model: String = "", mode: String = "run") -> String {
         switch stage {
+        case "waiting": return "等待排队"
         case "queued": return "排队启动中"
         case "downloading": return "下载输入视频"
         case "activating": return "在线激活校验"
-        case "processing": return "LTX 推理修复中"
+        case "scanning": return "检测扫描中"
+        case "encoding": return "VAE 编码中"
+        case "denoising": return mode == "trial" ? "试用推理中" : "AI 推理修复中"
+        case "processing": return mode == "trial" ? "试用测速中" : "推理修复中"
+        case "upscaling": return "超分增强中"
+        case "exporting": return model.lowercased().hasPrefix("ltx") ? "合成导出中" : "编码导出中"
         case "uploading": return "上传 Google Drive"
         case "succeeded": return "已完成"
         case "failed": return "失败"

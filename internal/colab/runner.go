@@ -269,6 +269,10 @@ func (r *ExecRunner) RunStream(ctx context.Context, opts RunOptions, onLine Stre
 func TranslateError(stderr, stdout string, exitCode int) string {
 	combined := strings.ToLower(stderr + "\n" + stdout)
 	switch {
+	case strings.Contains(combined, "websocketproxyexception") || strings.Contains(combined, "failed connect via proxy"):
+		return "WebSocket 代理隧道握手失败：请检查上游代理是否在线、认证信息是否正确，或尝试切换代理节点后重试。"
+	case strings.Contains(combined, "websocketconnectionclosedexception"):
+		return "Colab WebSocket 通道连接中断：请检查本地代理是否稳定可达 Google Colab，或在设备管理中确认实例仍在线后重试。"
 	case strings.Contains(combined, "503") || strings.Contains(combined, "service unavailable") || strings.Contains(combined, "temporarily unavailable"):
 		return "服务端资源紧张或暂不可用 (HTTP 503 Service Unavailable)：Colab 算力池繁忙，建议保持自动重试继续排队申请。"
 	case strings.Contains(combined, "502") || strings.Contains(combined, "504") || strings.Contains(combined, "bad gateway") || strings.Contains(combined, "gateway timeout"):

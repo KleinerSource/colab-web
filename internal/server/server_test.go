@@ -13,6 +13,7 @@ import (
 
 	"colab-web/internal/colab"
 	"colab-web/internal/config"
+	"colab-web/internal/jasna"
 	"colab-web/internal/jobs"
 	"colab-web/internal/telemetry"
 	"colab-web/internal/terminal"
@@ -203,8 +204,36 @@ func TestServerSecurityAndSessionsRedaction(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("second PUT /api/jasna/config failed: %d", rec.Code)
 	}
-	if store.Get().Jasna.LicenseCode != "" || !strings.Contains(store.Get().Jasna.RcloneConfig, "RCLONE_SECRET_ABC") {
-		t.Fatalf("expected license code never stored and rclone preserved, got %+v", store.Get().Jasna)
+	if store.Get().Jasna.LicenseCode != "" || !strings.Contains(store.Get().Jasna.RcloneConfig, "RCLONE_SECRET_ABC") || store.Get().Jasna.UploadSuffix != ".bin" {
+		t.Fatalf("expected license code never stored, rclone preserved, and upload_suffix=.bin preserved, got %+v", store.Get().Jasna)
+	}
+
+	// Custom upload_suffix normalization, explicit empty string preservation, and invalid suffix rejection
+	jasnaPutCustom := `{"script_dir":"/content/jasna-colab","jasna_root":"/root/jasna-pipeline","default_model":"ltx-4step","upload_suffix":"dat"}`
+	req = httptest.NewRequest(http.MethodPut, "/api/jasna/config", strings.NewReader(jasnaPutCustom))
+	req.Header.Set("Authorization", "Bearer secret-123")
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || store.Get().Jasna.UploadSuffix != ".dat" {
+		t.Fatalf("expected custom upload_suffix normalized to .dat, got code=%d suffix=%q body=%s", rec.Code, store.Get().Jasna.UploadSuffix, rec.Body.String())
+	}
+
+	jasnaPutEmpty := `{"script_dir":"/content/jasna-colab","jasna_root":"/root/jasna-pipeline","default_model":"ltx-4step","upload_suffix":""}`
+	req = httptest.NewRequest(http.MethodPut, "/api/jasna/config", strings.NewReader(jasnaPutEmpty))
+	req.Header.Set("Authorization", "Bearer secret-123")
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || store.Get().Jasna.UploadSuffix != "" {
+		t.Fatalf("expected explicit empty upload_suffix persisted, got code=%d suffix=%q body=%s", rec.Code, store.Get().Jasna.UploadSuffix, rec.Body.String())
+	}
+
+	jasnaPutInvalid := `{"script_dir":"/content/jasna-colab","jasna_root":"/root/jasna-pipeline","default_model":"ltx-4step","upload_suffix":"../bad"}`
+	req = httptest.NewRequest(http.MethodPut, "/api/jasna/config", strings.NewReader(jasnaPutInvalid))
+	req.Header.Set("Authorization", "Bearer secret-123")
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid upload_suffix, got %d %s", rec.Code, rec.Body.String())
 	}
 
 	// 7. SSH Pool status & disconnect endpoints
@@ -286,5 +315,149 @@ func TestTerminalWebSocketUpgrade(t *testing.T) {
 	msgText := string(msg)
 	if !strings.Contains(msgText, "已不存在") || !strings.Contains(msgText, "已拦截本次连接") {
 		t.Fatalf("expected session-missing protection message, got %q", msgText)
+	}
+}
+
+func TestSettingsProxyValidationAndTestEndpoint(t *testing.T) {
+	tmp := t.TempDir()
+	store, err := config.NewStore(filepath.Join(tmp, "webcfg.json"), config.AppOverrides{
+		SessionConfigPath: filepath.Join(tmp, "sessions.json"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	runner := &mockRunner{}
+	svc := colab.NewService(runner, store)
+	jm, err := jobs.NewManager(runner, filepath.Join(tmp, "jobs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer jm.Shutdown()
+
+	srv := New(Options{
+		Store:     store,
+		ColabSvc:  svc,
+		Jobs:      jm,
+		Telemetry: telemetry.NewCollector(runner, store),
+		Terminal:  terminal.NewBridge(runner, store, nil),
+		AuthToken: "secret-123",
+	})
+
+	// 1. Invalid proxy URL without scheme is rejected with 400
+	req := httptest.NewRequest(http.MethodPut, "/api/settings", strings.NewReader(`{"auth_mode":"oauth2","http_proxy":"127.0.0.1:7890"}`))
+	req.Header.Set("Authorization", "Bearer secret-123")
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for missing proxy scheme, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 2. Invalid port is rejected with 400
+	req = httptest.NewRequest(http.MethodPut, "/api/settings", strings.NewReader(`{"auth_mode":"oauth2","https_proxy":"http://127.0.0.1:99999"}`))
+	req.Header.Set("Authorization", "Bearer secret-123")
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid proxy port, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 3. Valid socks5 proxy persists cleanly
+	req = httptest.NewRequest(http.MethodPut, "/api/settings", strings.NewReader(`{"auth_mode":"oauth2","http_proxy":"socks5://127.0.0.1:1080","https_proxy":"socks5://127.0.0.1:1080"}`))
+	req.Header.Set("Authorization", "Bearer secret-123")
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for valid socks5 proxy, got %d %s", rec.Code, rec.Body.String())
+	}
+	if store.Get().HTTPProxy != "socks5://127.0.0.1:1080" || store.Get().HTTPSProxy != "socks5://127.0.0.1:1080" {
+		t.Fatalf("expected persisted socks5 proxy, got %+v", store.Get())
+	}
+
+	// 4. Clearing proxy persists empty strings
+	req = httptest.NewRequest(http.MethodPut, "/api/settings", strings.NewReader(`{"auth_mode":"oauth2","http_proxy":"","https_proxy":""}`))
+	req.Header.Set("Authorization", "Bearer secret-123")
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 when clearing proxies, got %d %s", rec.Code, rec.Body.String())
+	}
+	if store.Get().HTTPProxy != "" || store.Get().HTTPSProxy != "" {
+		t.Fatalf("expected cleared proxy fields, got %+v", store.Get())
+	}
+
+	// 5. Draft override on /api/settings/test-proxy validates invalid URL with 400
+	req = httptest.NewRequest(http.MethodPost, "/api/settings/test-proxy", strings.NewReader(`{"http_proxy":"ftp://127.0.0.1:7890"}`))
+	req.Header.Set("Authorization", "Bearer secret-123")
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid override proxy on test-proxy, got %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestJasnaResumeRouteWiring(t *testing.T) {
+	tmp := t.TempDir()
+	store, err := config.NewStore(filepath.Join(tmp, "webcfg.json"), config.AppOverrides{
+		ColabBin:          "nonexistent-colab-binary-for-test",
+		SessionConfigPath: filepath.Join(tmp, "sessions.json"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	runner := &mockRunner{}
+	svc := colab.NewService(runner, store)
+	jm, err := jobs.NewManager(runner, filepath.Join(tmp, "jobs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer jm.Shutdown()
+
+	jasnaMgr := jasna.NewManager(runner, store, nil, nil)
+	defer jasnaMgr.Shutdown()
+
+	srv := New(Options{
+		Store:     store,
+		ColabSvc:  svc,
+		Jobs:      jm,
+		Jasna:     jasnaMgr,
+		Telemetry: telemetry.NewCollector(runner, store),
+		Terminal:  terminal.NewBridge(runner, store, nil),
+		AuthToken: "secret-123",
+	})
+
+	// Unauthenticated POST resume must be rejected with 401.
+	req := httptest.NewRequest(http.MethodPost, "/api/sessions/missing-dev/jasna/tasks/jasna_12345678/resume", nil)
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without auth on resume route, got %d", rec.Code)
+	}
+
+	// Authenticated POST resume on missing session reaches handler and returns 400 (not 404).
+	req = httptest.NewRequest(http.MethodPost, "/api/sessions/missing-dev/jasna/tasks/jasna_12345678/resume", nil)
+	req.Header.Set("Authorization", "Bearer secret-123")
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "不存在") {
+		t.Fatalf("expected 400 missing-session response from handleJasnaResumeTask, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Unauthenticated POST start must be rejected with 401.
+	req = httptest.NewRequest(http.MethodPost, "/api/sessions/missing-dev/jasna/tasks/jasna_12345678/start", nil)
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for unauthenticated POST start, got %d", rec.Code)
+	}
+
+	// Authenticated POST start on missing session reaches handler and returns 400 (not 404).
+	req = httptest.NewRequest(http.MethodPost, "/api/sessions/missing-dev/jasna/tasks/jasna_12345678/start", nil)
+	req.Header.Set("Authorization", "Bearer secret-123")
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "不存在") {
+		t.Fatalf("expected 400 missing-session response from handleJasnaStartTask, got %d %s", rec.Code, rec.Body.String())
 	}
 }

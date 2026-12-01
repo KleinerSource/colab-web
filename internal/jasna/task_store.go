@@ -62,10 +62,25 @@ func (s *TaskStore) load() {
 		if t.ID == "" || t.Session == "" {
 			continue
 		}
+		t.Stages = stripLegacyDownloadingStage(t.Stages)
 		EnrichTaskTiming(&t, now)
 		s.tasks[taskStoreKey(t.Session, t.ID)] = t
 	}
 	s.lastBytes = data
+}
+
+func stripLegacyDownloadingStage(stages []StageStep) []StageStep {
+	if len(stages) == 0 {
+		return stages
+	}
+	out := make([]StageStep, 0, len(stages))
+	for _, st := range stages {
+		if st.Key == "downloading" {
+			continue
+		}
+		out = append(out, st)
+	}
+	return out
 }
 
 func taskStoreKey(session, taskID string) string {
@@ -93,6 +108,10 @@ func parseTaskTimestamp(raw string) (time.Time, bool) {
 // EnrichTaskTiming backfills missing started_at/finished_at values and calculates duration_sec.
 func EnrichTaskTiming(t *TaskStatus, now time.Time) {
 	if t == nil {
+		return
+	}
+	if t.Stage == "waiting" {
+		t.DurationSec = 0
 		return
 	}
 	if t.StartedAt == "" && t.CreatedAt != "" {
@@ -183,9 +202,32 @@ func (s *TaskStore) MarkCancelled(session, taskID string, now time.Time) {
 	nowStr := now.UTC().Format(time.RFC3339)
 	t.Stage = "cancelled"
 	t.TmuxAlive = false
+	t.Resumable = !t.LocalOnly
 	t.Error = "用户手动取消"
 	t.UpdatedAt = nowStr
 	t.FinishedAt = nowStr
+	for i := range t.Items {
+		st := t.Items[i].Stage
+		if isProcessingFamilyStage(st) || st == "uploading" {
+			t.Items[i].Stage = "cancelled"
+			t.Items[i].Error = "用户手动取消"
+			t.Items[i].FinishedAt = nowStr
+		}
+	}
+	if len(t.Items) > 0 {
+		completed := 0
+		failed := 0
+		for _, it := range t.Items {
+			switch it.Stage {
+			case "succeeded":
+				completed++
+			case "failed", "cancelled":
+				failed++
+			}
+		}
+		t.CompletedItems = completed
+		t.FailedItems = failed
+	}
 	EnrichTaskTiming(&t, now)
 	s.tasks[key] = t
 	s.trimAndPersistLocked()
@@ -243,6 +285,8 @@ func (s *TaskStore) MergeSessionTasks(session string, remoteTasks []TaskStatus, 
 				lt.Error = "远端临时状态已清理（可能已重启设备）"
 			}
 			lt.Stages = BuildTaskStages(&lt, "")
+		} else {
+			lt.Stages = stripLegacyDownloadingStage(lt.Stages)
 		}
 		EnrichTaskTiming(&lt, now)
 		s.tasks[key] = lt
@@ -258,7 +302,12 @@ func mergePrevTiming(prev, next TaskStatus) TaskStatus {
 	if next.CreatedAt == "" {
 		next.CreatedAt = prev.CreatedAt
 	}
-	if next.StartedAt == "" {
+	if next.QueuedAt == "" {
+		next.QueuedAt = prev.QueuedAt
+	}
+	if next.Stage == "waiting" {
+		next.StartedAt = ""
+	} else if next.StartedAt == "" {
 		next.StartedAt = prev.StartedAt
 	} else if prev.StartedAt != "" {
 		if pts, okP := parseTaskTimestamp(prev.StartedAt); okP {
@@ -278,6 +327,30 @@ func mergePrevTiming(prev, next TaskStatus) TaskStatus {
 	}
 	if next.ModelLabel == "" {
 		next.ModelLabel = prev.ModelLabel
+	}
+	if len(next.InputPaths) == 0 && len(prev.InputPaths) > 0 {
+		next.InputPaths = prev.InputPaths
+	}
+	if next.InputDir == "" {
+		next.InputDir = prev.InputDir
+	}
+	if next.OutputDir == "" {
+		next.OutputDir = prev.OutputDir
+	}
+	if next.OutputPattern == "" {
+		next.OutputPattern = prev.OutputPattern
+	}
+	if next.WorkDir == "" {
+		next.WorkDir = prev.WorkDir
+	}
+	if next.TotalItems == 0 && prev.TotalItems > 0 {
+		next.TotalItems = prev.TotalItems
+	}
+	if len(next.Items) == 0 && len(prev.Items) > 0 {
+		next.Items = prev.Items
+	}
+	if next.ResumeCount == 0 && prev.ResumeCount > 0 {
+		next.ResumeCount = prev.ResumeCount
 	}
 	return next
 }

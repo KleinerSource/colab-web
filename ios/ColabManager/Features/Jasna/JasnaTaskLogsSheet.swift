@@ -6,6 +6,7 @@ struct JasnaLogTarget: Identifiable {
     let tabId: String
     let initialStage: String
     let title: String
+    let localOnly: Bool
 
     init(task: JasnaTaskStatus) {
         self.id = task.id
@@ -13,6 +14,7 @@ struct JasnaLogTarget: Identifiable {
         self.tabId = task.tabId
         self.initialStage = task.stage
         self.title = task.modelLabel.isEmpty ? "任务日志" : task.modelLabel
+        self.localOnly = task.localOnly == true
     }
 
     init(deploy: JasnaDeployStatus) {
@@ -21,6 +23,7 @@ struct JasnaLogTarget: Identifiable {
         self.tabId = deploy.tabId.isEmpty ? "deploy" : deploy.tabId
         self.initialStage = deploy.stage
         self.title = "Jasna 部署日志"
+        self.localOnly = false
     }
 }
 
@@ -30,11 +33,15 @@ struct JasnaTaskLogsSheet: View {
 
     let session: String
     let target: JasnaLogTarget
+    var onTaskStateChanged: (() -> Void)? = nil
 
     @State private var logs: JasnaTaskLogs?
     @State private var viewMode = 0 // 0 = logs, 1 = tmux pane
     @State private var loading = false
     @State private var pollTask: Task<Void, Never>?
+    @State private var confirmCancel = false
+    @State private var cancelling = false
+    @State private var resuming = false
 
     var body: some View {
         NavigationStack {
@@ -48,14 +55,37 @@ struct JasnaTaskLogsSheet: View {
                 .padding(.vertical, 8)
 
                 if let logs = logs {
-                    HStack(spacing: 10) {
+                    let currentStage = logs.stage ?? target.initialStage
+                    HStack(spacing: 8) {
                         StatusBadge(
-                            text: JasnaHelpers.stageLabel(logs.stage ?? target.initialStage),
+                            text: JasnaHelpers.stageLabel(currentStage),
                             color: logs.tmuxAlive ? .green : .secondary
                         )
                         Text(JasnaHelpers.formatPct(logs.progress))
                             .font(.caption.monospacedDigit().weight(.semibold))
                         Spacer()
+                        if target.taskId != "deploy" {
+                            if logs.tmuxAlive {
+                                Button(role: .destructive) {
+                                    confirmCancel = true
+                                } label: {
+                                    Label(cancelling ? "停止中" : "停止", systemImage: "stop.fill")
+                                        .font(.caption.weight(.semibold))
+                                }
+                                .buttonStyle(.bordered)
+                                .disabled(cancelling)
+                            } else if !target.localOnly && (currentStage == "failed" || currentStage == "cancelled") {
+                                Button {
+                                    Task { await resumeCurrentTask() }
+                                } label: {
+                                    Label(resuming ? "恢复中" : "断点续传", systemImage: "arrow.clockwise.circle")
+                                        .font(.caption.weight(.semibold))
+                                }
+                                .buttonStyle(.bordered)
+                                .tint(.blue)
+                                .disabled(resuming)
+                            }
+                        }
                         if logs.tmuxAlive {
                             Button {
                                 dismiss()
@@ -119,6 +149,18 @@ struct JasnaTaskLogsSheet: View {
             }
             .onAppear { startPolling() }
             .onDisappear { pollTask?.cancel() }
+            .confirmationDialog(
+                "确认停止该视频任务？",
+                isPresented: $confirmCancel,
+                titleVisibility: .visible
+            ) {
+                Button("确认停止任务", role: .destructive) {
+                    Task { await cancelCurrentTask() }
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("将优雅中断 \(target.title) (\(target.taskId))，工作目录与 .jasna-resume 断点缓存会保留，停止后可随时点击「断点续传」原地恢复。")
+            }
         }
     }
 
@@ -149,6 +191,32 @@ struct JasnaTaskLogsSheet: View {
             await loadLogs()
         } catch {
             store.showToast(.error, title: "确认失败", detail: error.localizedDescription)
+        }
+    }
+
+    private func cancelCurrentTask() async {
+        cancelling = true
+        defer { cancelling = false }
+        do {
+            try await store.api.jasnaCancelTask(session: session, taskId: target.taskId)
+            store.showToast(.info, title: "已停止任务", detail: "工作目录与断点缓存已保留，可随时点击「断点续传」恢复")
+            await loadLogs()
+            onTaskStateChanged?()
+        } catch {
+            store.showToast(.error, title: "停止任务失败", detail: error.localizedDescription)
+        }
+    }
+
+    private func resumeCurrentTask() async {
+        resuming = true
+        defer { resuming = false }
+        do {
+            _ = try await store.api.jasnaResumeTask(session: session, taskId: target.taskId)
+            store.showToast(.success, title: "已从断点恢复任务")
+            await loadLogs()
+            onTaskStateChanged?()
+        } catch {
+            store.showToast(.error, title: "断点续传失败", detail: error.localizedDescription)
         }
     }
 }

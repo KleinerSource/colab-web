@@ -10,20 +10,40 @@ export interface TaskStageProgressProps {
 }
 
 const STAGE_THEME: Record<string, { bar: string; activePill: string; text: string }> = {
-  downloading: {
-    bar: 'bg-sky-500',
-    activePill: 'border-sky-500/40 bg-sky-500/15 text-sky-400',
-    text: 'text-sky-400',
-  },
   activating: {
     bar: 'bg-amber-500',
     activePill: 'border-amber-500/40 bg-amber-500/15 text-amber-400',
     text: 'text-amber-400',
   },
+  scanning: {
+    bar: 'bg-sky-500',
+    activePill: 'border-sky-500/40 bg-sky-500/15 text-sky-400',
+    text: 'text-sky-400',
+  },
+  encoding: {
+    bar: 'bg-violet-500',
+    activePill: 'border-violet-500/40 bg-violet-500/15 text-violet-400',
+    text: 'text-violet-400',
+  },
+  denoising: {
+    bar: 'bg-emerald-500',
+    activePill: 'border-emerald-500/40 bg-emerald-500/15 text-emerald-400',
+    text: 'text-emerald-400',
+  },
   processing: {
     bar: 'bg-emerald-500',
     activePill: 'border-emerald-500/40 bg-emerald-500/15 text-emerald-400',
     text: 'text-emerald-400',
+  },
+  upscaling: {
+    bar: 'bg-fuchsia-500',
+    activePill: 'border-fuchsia-500/40 bg-fuchsia-500/15 text-fuchsia-400',
+    text: 'text-fuchsia-400',
+  },
+  exporting: {
+    bar: 'bg-cyan-500',
+    activePill: 'border-cyan-500/40 bg-cyan-500/15 text-cyan-400',
+    text: 'text-cyan-400',
   },
   uploading: {
     bar: 'bg-indigo-500',
@@ -34,36 +54,61 @@ const STAGE_THEME: Record<string, { bar: string; activePill: string; text: strin
 
 function buildFallbackStages(task: JasnaTaskStatus): JasnaStageStep[] {
   const steps: JasnaStageStep[] = [];
-  if (task.input_source === 'url') {
-    steps.push({ key: 'downloading', label: '下载视频', status: 'pending', progress: 0 });
-  }
+  const isLTX = task.model?.toLowerCase().startsWith('ltx');
+  const isTrial = task.mode === 'trial';
+  const isFailed = task.stage === 'failed' || task.stage === 'cancelled';
+  const curKey = isFailed ? task.last_stage || (isLTX ? 'scanning' : 'processing') : task.stage;
+
   const includeActivating =
     task.mode === 'run' &&
-    task.model.startsWith('ltx') &&
+    isLTX &&
     (task.stage === 'activating' || task.last_stage === 'activating');
   if (includeActivating) {
     steps.push({ key: 'activating', label: '在线激活', status: 'pending', progress: 0 });
   }
-  steps.push({
-    key: 'processing',
-    label: task.mode === 'trial' ? '试用测速' : '推理编码',
-    status: 'pending',
-    progress: 0,
-  });
-  if (task.auto_upload && task.mode === 'run') {
+  if (isLTX) {
+    steps.push(
+      { key: 'scanning', label: '检测扫描', status: 'pending', progress: 0 },
+      { key: 'encoding', label: 'VAE 编码', status: 'pending', progress: 0 },
+      { key: 'denoising', label: isTrial ? '试用推理' : 'AI 推理', status: 'pending', progress: 0 }
+    );
+    if (curKey === 'upscaling' || task.stage === 'upscaling' || task.last_stage === 'upscaling') {
+      steps.push({ key: 'upscaling', label: '超分增强', status: 'pending', progress: 0 });
+    }
+    steps.push({ key: 'exporting', label: '合成导出', status: 'pending', progress: 0 });
+  } else {
+    steps.push({
+      key: 'processing',
+      label: isTrial ? '试用测速' : '推理修复',
+      status: 'pending',
+      progress: 0,
+    });
+    if (curKey === 'upscaling' || task.stage === 'upscaling' || task.last_stage === 'upscaling') {
+      steps.push({ key: 'upscaling', label: '超分增强', status: 'pending', progress: 0 });
+    }
+    if (!isTrial) {
+      steps.push({ key: 'exporting', label: '编码导出', status: 'pending', progress: 0 });
+    }
+  }
+  if ((task.auto_upload && task.mode === 'run') || curKey === 'uploading') {
     steps.push({ key: 'uploading', label: '上传 GD', status: 'pending', progress: 0 });
   }
 
   if (task.stage === 'succeeded') {
     return steps.map((s) => ({ ...s, status: 'done', progress: 100 }));
   }
-  if (task.stage === 'queued') {
+  if (task.stage === 'waiting' || task.stage === 'queued') {
     return steps;
   }
 
-  const isFailed = task.stage === 'failed' || task.stage === 'cancelled';
-  const curKey = isFailed ? task.last_stage || steps[0]?.key || 'processing' : task.stage;
-  let curIdx = steps.findIndex((s) => s.key === curKey);
+  let targetKey = curKey;
+  if (isLTX && targetKey === 'processing') {
+    targetKey = 'scanning';
+  } else if (!isLTX && ['scanning', 'encoding', 'denoising'].includes(targetKey)) {
+    targetKey = 'processing';
+  }
+
+  let curIdx = steps.findIndex((s) => s.key === targetKey);
   if (curIdx < 0) curIdx = 0;
 
   return steps.map((s, idx) => {
@@ -102,16 +147,18 @@ export const TaskStageProgress: React.FC<TaskStageProgressProps> = ({
   showStepper = true,
   showPercent = true,
 }) => {
-  const stages = task.stages && task.stages.length > 0 ? task.stages : buildFallbackStages(task);
+  const providedStages = (task.stages || []).filter((s) => s.key !== 'downloading');
+  const stages = providedStages.length > 0 ? providedStages : buildFallbackStages(task);
   const activeStep =
     stages.find((s) => s.status === 'active') ||
     stages.find((s) => s.status === 'failed') ||
     stages[stages.length - 1];
 
+  const isWaiting = task.stage === 'waiting';
   const isTerminal = task.stage === 'succeeded' || task.stage === 'failed' || task.stage === 'cancelled';
-  const rawPct = task.stage === 'succeeded' ? 100 : activeStep?.progress ?? task.progress ?? 0;
+  const rawPct = task.stage === 'succeeded' ? 100 : isWaiting ? 0 : activeStep?.progress ?? task.progress ?? 0;
   const clampedPct = Math.max(0, Math.min(100, rawPct));
-  const indeterminate = !isTerminal && clampedPct <= 0;
+  const indeterminate = !isTerminal && !isWaiting && clampedPct <= 0;
 
   const themeKey = activeStep?.key || (task.stage in STAGE_THEME ? task.stage : 'processing');
   const theme = STAGE_THEME[themeKey] || STAGE_THEME.processing;
@@ -121,20 +168,29 @@ export const TaskStageProgress: React.FC<TaskStageProgressProps> = ({
       ? 'bg-rose-500'
       : task.stage === 'cancelled'
       ? 'bg-slate-500'
+      : isWaiting
+      ? 'bg-amber-500/70'
       : theme.bar;
 
-  const rawDetailText =
-    activeStep?.detail ||
-    task.progress_text ||
-    (task.stage === 'succeeded'
-      ? task.remote_path
-        ? `已上传: ${task.remote_path}`
-        : '全部阶段已完成'
-      : task.stage === 'queued'
-      ? '等待后台启动...'
-      : '');
-  const isProcessingStep = activeStep?.key === 'processing';
+  const rawDetailText = isWaiting
+    ? '等待前序任务完成（不占用并发槽位），可点击「并行执行」立即启动'
+    : activeStep?.detail ||
+      task.progress_text ||
+      (task.stage === 'succeeded'
+        ? task.remote_path
+          ? `已上传: ${task.remote_path}`
+          : '全部阶段已完成'
+        : task.stage === 'queued'
+        ? '等待后台启动...'
+        : '');
+  const isProcessingStep = !isWaiting && activeStep?.key === 'processing';
   const detailText = isProcessingStep ? parseSubStage(rawDetailText).cleaned : rawDetailText;
+  const showStepPrefix =
+    !isWaiting &&
+    activeStep &&
+    !isProcessingStep &&
+    !detailText.startsWith(`[${activeStep.label}]`) &&
+    !detailText.startsWith(`${activeStep.label} (`);
 
   return (
     <div className={compact ? 'space-y-1.5' : 'space-y-2.5'}>
@@ -194,7 +250,7 @@ export const TaskStageProgress: React.FC<TaskStageProgressProps> = ({
         ) : (
           <div
             className={`h-full rounded-full transition-all duration-500 ${barClass}`}
-            style={{ width: `${Math.max(1.5, clampedPct)}%` }}
+            style={{ width: `${isWaiting && clampedPct <= 0 ? 0 : Math.max(1.5, clampedPct)}%` }}
           />
         )}
       </div>
@@ -206,7 +262,7 @@ export const TaskStageProgress: React.FC<TaskStageProgressProps> = ({
         } text-slate-500`}
       >
         <span className="font-mono break-words whitespace-normal leading-relaxed min-w-0 flex-1">
-          {activeStep && !isProcessingStep ? `[${activeStep.label}] ` : ''}
+          {showStepPrefix && activeStep ? `[${activeStep.label}] ` : ''}
           {detailText || (indeterminate ? '执行中...' : '')}
         </span>
         {showPercent && (

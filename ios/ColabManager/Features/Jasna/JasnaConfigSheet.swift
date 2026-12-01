@@ -23,7 +23,10 @@ struct JasnaConfigSheet: View {
                     TextField("发行版本 (如 latest)", text: $draft.releaseVersion)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
-                    Stepper("最大并发槽位：\(draft.maxConcurrent)", value: $draft.maxConcurrent, in: 1...3)
+                    Stepper("手动并行上限：\(draft.maxConcurrent)", value: $draft.maxConcurrent, in: 1...3)
+                    Text("默认单槽位串行排队；仅手动点击「并行执行」时可同时运行多任务（单激活码最多 3 个在线并发）。")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
                 }
 
                 Section("Google Drive 与 rclone") {
@@ -31,6 +34,9 @@ struct JasnaConfigSheet: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                     TextField("Drive 挂载输出目录", text: $draft.driveMountDir)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    TextField("上传前修改后缀（留空不修改，如 .bin）", text: $draft.uploadSuffix)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                     TextField("rclone 分块大小 (如 64M)", text: $draft.driveChunkSize)

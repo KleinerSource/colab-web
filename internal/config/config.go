@@ -3,12 +3,17 @@ package config
 import (
 	"encoding/json"
 	"errors"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 )
+
+var reUploadSuffixExt = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$`)
 
 // TelegramConfig stores Telegram Bot notification settings and per-event toggles.
 type TelegramConfig struct {
@@ -52,14 +57,17 @@ type JasnaConfig struct {
 	Upscale         string `json:"upscale"`
 	UpscaleHeight   int    `json:"upscale_height"`
 	EncoderSettings string `json:"encoder_settings"`
-	AutoUpload      bool   `json:"auto_upload"`
-	UploadMode      string `json:"upload_mode"`
-	DriveDest       string `json:"drive_dest"`
+	AutoUpload          bool   `json:"auto_upload"`
+	UploadMode          string `json:"upload_mode"`
+	UploadSuffix        string `json:"upload_suffix"`
+	DriveDest           string `json:"drive_dest"`
 	DriveMountDir   string `json:"drive_mount_dir"`
 	RcloneConfig    string `json:"rclone_config"`
-	DriveChunkSize  string `json:"drive_chunk_size"`
-	DriveTransfers  int    `json:"drive_transfers"`
-	MaxConcurrent   int    `json:"max_concurrent"`
+	DriveChunkSize      string `json:"drive_chunk_size"`
+	DriveTransfers      int    `json:"drive_transfers"`
+	MaxConcurrent       int    `json:"max_concurrent"`
+	DownloadDir         string `json:"download_dir"`
+	DownloadConcurrency int    `json:"download_concurrency"`
 }
 
 // AppConfig stores user-configurable runtime settings for colab-web.
@@ -99,27 +107,30 @@ func DefaultConfig() AppConfig {
 		Jasna: JasnaConfig{
 			ScriptDir:      "/content/jasna-colab",
 			JasnaRoot:      "/root/jasna-pipeline",
-			DefaultMode:    "run",
-			InputSource:    "url",
-			DefaultModel:   "ltx-undistilled",
-			OutputFormat:   "mp4",
-			Codec:          "hevc",
-			CQ:             20,
-			LTXFast:        false,
-			LTXLargeCanvas: false,
-			LTXOverlap:     17,
-			LTXVAEEncoder:  "auto",
-			LTXVAEDecoder:  "auto",
-			LTXSeed:        20260923,
-			Upscale:        "none",
-			UpscaleHeight:  1080,
-			AutoUpload:     true,
-			UploadMode:     "rclone",
-			DriveDest:      "gdrive:Jasna/output",
-			DriveMountDir:  "/content/drive/MyDrive/Jasna/output",
-			DriveChunkSize: "64M",
-			DriveTransfers: 1,
-			MaxConcurrent:  3,
+			DefaultMode:         "run",
+			InputSource:         "remote",
+			DefaultModel:        "ltx-undistilled",
+			OutputFormat:        "mp4",
+			Codec:               "hevc",
+			CQ:                  20,
+			LTXFast:             false,
+			LTXLargeCanvas:      false,
+			LTXOverlap:          17,
+			LTXVAEEncoder:       "auto",
+			LTXVAEDecoder:       "auto",
+			LTXSeed:             20260923,
+			Upscale:             "none",
+			UpscaleHeight:       1080,
+			AutoUpload:          true,
+			UploadMode:          "rclone",
+			UploadSuffix:        ".bin",
+			DriveDest:           "gdrive:Jasna/output",
+			DriveMountDir:       "/content/drive/MyDrive/Jasna/output",
+			DriveChunkSize:      "64M",
+			DriveTransfers:      1,
+			MaxConcurrent:       3,
+			DownloadDir:         "/content/jasna-inputs",
+			DownloadConcurrency: 2,
 		},
 	}
 }
@@ -130,6 +141,10 @@ type Store struct {
 	path     string
 	cfg      AppConfig
 	override AppOverrides
+
+	bridgeMu     sync.Mutex
+	socksBridges map[string]*socksHTTPBridge
+	bridgeClosed bool
 }
 
 // AppOverrides allows CLI flags to override persisted config values for the current process.
@@ -151,9 +166,10 @@ func NewStore(customPath string, overrides AppOverrides) (*Store, error) {
 	}
 
 	s := &Store{
-		path:     p,
-		cfg:      DefaultConfig(),
-		override: overrides,
+		path:         p,
+		cfg:          DefaultConfig(),
+		override:     overrides,
+		socksBridges: make(map[string]*socksHTTPBridge),
 	}
 
 	if err := s.load(); err != nil {
@@ -190,6 +206,55 @@ func (s *Store) load() error {
 		_ = writeConfigFile(s.path, cfg)
 	}
 	return nil
+}
+
+// ValidateProxyURL checks that an optional proxy URL uses a supported scheme, host, and valid port.
+func ValidateProxyURL(raw string) error {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return nil
+	}
+	if strings.ContainsAny(s, " \t\r\n") {
+		return errors.New("代理地址格式无效，请勿包含空格或换行")
+	}
+	u, err := url.Parse(s)
+	if err != nil {
+		return errors.New("代理地址格式无效，请检查类型、主机与端口")
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" && scheme != "socks5" && scheme != "socks5h" {
+		return errors.New("代理类型仅支持 http、https、socks5 或 socks5h（例如 http://127.0.0.1:7890）")
+	}
+	if u.Host == "" || u.Hostname() == "" {
+		return errors.New("代理地址缺少服务器 IP 或域名")
+	}
+	if portStr := u.Port(); portStr != "" {
+		port, err := strconv.Atoi(portStr)
+		if err != nil || port < 1 || port > 65535 {
+			return errors.New("代理端口必须为 1-65535 之间的整数")
+		}
+	}
+	if u.Path != "" && u.Path != "/" {
+		return errors.New("代理地址不应包含路径，请仅填写主机与端口")
+	}
+	if u.RawQuery != "" || u.Fragment != "" {
+		return errors.New("代理地址不应包含查询参数或锚点")
+	}
+	return nil
+}
+
+// NormalizeUploadSuffix validates and normalizes a pre-upload file suffix.
+// Empty string means keep the original output file suffix without renaming.
+func NormalizeUploadSuffix(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", nil
+	}
+	ext := strings.TrimPrefix(s, ".")
+	if ext == "" || strings.Contains(ext, "..") || strings.HasSuffix(ext, ".") || !reUploadSuffixExt.MatchString(ext) {
+		return "", errors.New("上传后缀格式无效，支持字母、数字、点、下划线和连字符（1-32位，如 .bin / .dat），留空表示不修改后缀")
+	}
+	return "." + ext, nil
 }
 
 func normalizeConfig(cfg *AppConfig) {
@@ -233,8 +298,17 @@ func normalizeConfig(cfg *AppConfig) {
 		j.DefaultMode = "run"
 	}
 	j.InputSource = strings.ToLower(strings.TrimSpace(j.InputSource))
-	if j.InputSource != "url" && j.InputSource != "remote" && j.InputSource != "upload" {
-		j.InputSource = "url"
+	if j.InputSource != "remote" && j.InputSource != "batch" && j.InputSource != "dir" && j.InputSource != "upload" {
+		j.InputSource = "remote"
+	}
+	j.DownloadDir = strings.TrimSpace(j.DownloadDir)
+	if j.DownloadDir == "" || !strings.HasPrefix(j.DownloadDir, "/") {
+		j.DownloadDir = "/content/jasna-inputs"
+	}
+	if j.DownloadConcurrency <= 0 {
+		j.DownloadConcurrency = 2
+	} else if j.DownloadConcurrency > 4 {
+		j.DownloadConcurrency = 4
 	}
 	j.DefaultModel = strings.TrimSpace(j.DefaultModel)
 	if j.DefaultModel == "" {
@@ -273,6 +347,11 @@ func normalizeConfig(cfg *AppConfig) {
 	j.UploadMode = strings.TrimSpace(j.UploadMode)
 	if j.UploadMode != "rclone" && j.UploadMode != "drive_mount" {
 		j.UploadMode = "rclone"
+	}
+	if norm, err := NormalizeUploadSuffix(j.UploadSuffix); err == nil {
+		j.UploadSuffix = norm
+	} else {
+		j.UploadSuffix = ".bin"
 	}
 	j.DriveDest = strings.TrimSpace(j.DriveDest)
 	if j.DriveDest == "" {
@@ -359,17 +438,25 @@ func writeConfigFile(path string, cfg AppConfig) error {
 // Update validates, updates, and persists the configuration with 0600 permissions.
 func (s *Store) Update(fn func(*AppConfig)) (AppConfig, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	prevHTTP := s.cfg.HTTPProxy
+	prevHTTPS := s.cfg.HTTPSProxy
 
 	next := s.cfg
 	fn(&next)
 	normalizeConfig(&next)
 
 	if err := writeConfigFile(s.path, next); err != nil {
+		s.mu.Unlock()
 		return AppConfig{}, err
 	}
 	s.cfg = next
-	return s.GetLocked(), nil
+	res := s.GetLocked()
+	s.mu.Unlock()
+
+	if prevHTTP != next.HTTPProxy || prevHTTPS != next.HTTPSProxy {
+		s.pruneUnusedSOCKSBridges(next.HTTPProxy, next.HTTPSProxy)
+	}
+	return res, nil
 }
 
 func (s *Store) GetLocked() AppConfig {
@@ -456,6 +543,83 @@ func ExpandPath(p string) string {
 	return p
 }
 
+func (s *Store) ensureSOCKSBridge(upstream string) (string, error) {
+	key := strings.TrimSpace(upstream)
+	s.bridgeMu.Lock()
+	defer s.bridgeMu.Unlock()
+
+	if s.bridgeClosed {
+		return "", errors.New("config store is closed")
+	}
+	if s.socksBridges == nil {
+		s.socksBridges = make(map[string]*socksHTTPBridge)
+	}
+	if b, ok := s.socksBridges[key]; ok {
+		return b.URL(), nil
+	}
+	b, err := newSOCKSHTTPBridge(key)
+	if err != nil {
+		return "", err
+	}
+	s.socksBridges[key] = b
+	return b.URL(), nil
+}
+
+func (s *Store) pruneUnusedSOCKSBridges(keep ...string) {
+	keepSet := make(map[string]struct{}, len(keep))
+	for _, raw := range keep {
+		if trimmed := strings.TrimSpace(raw); trimmed != "" {
+			keepSet[trimmed] = struct{}{}
+		}
+	}
+
+	s.bridgeMu.Lock()
+	var toClose []*socksHTTPBridge
+	for k, b := range s.socksBridges {
+		if _, ok := keepSet[k]; !ok {
+			toClose = append(toClose, b)
+			delete(s.socksBridges, k)
+		}
+	}
+	s.bridgeMu.Unlock()
+
+	for _, b := range toClose {
+		_ = b.Close()
+	}
+}
+
+// Close shuts down any local HTTP-to-SOCKS5 proxy bridges managed by this Store.
+func (s *Store) Close() error {
+	s.bridgeMu.Lock()
+	s.bridgeClosed = true
+	toClose := make([]*socksHTTPBridge, 0, len(s.socksBridges))
+	for k, b := range s.socksBridges {
+		toClose = append(toClose, b)
+		delete(s.socksBridges, k)
+	}
+	s.bridgeMu.Unlock()
+
+	var firstErr error
+	for _, b := range toClose {
+		if err := b.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
+func lookupEnvCaseInsensitive(env []string, keys ...string) string {
+	for _, want := range keys {
+		for _, entry := range env {
+			k, v, ok := strings.Cut(entry, "=")
+			if ok && strings.EqualFold(k, want) && strings.TrimSpace(v) != "" {
+				return strings.TrimSpace(v)
+			}
+		}
+	}
+	return ""
+}
+
 // BuildSubprocessEnv constructs a clean UTF-8 environment with optional proxy overrides.
 func (s *Store) BuildSubprocessEnv() []string {
 	cfg := s.Get()
@@ -467,17 +631,63 @@ func (s *Store) BuildSubprocessEnv() []string {
 		"NO_COLOR":         "1",
 		"TERM":             "dumb",
 	}
-	if cfg.HTTPProxy != "" {
-		overrides["HTTP_PROXY"] = cfg.HTTPProxy
-		overrides["http_proxy"] = cfg.HTTPProxy
+
+	inhHTTP := lookupEnvCaseInsensitive(env, "http_proxy", "HTTP_PROXY")
+	inhHTTPS := lookupEnvCaseInsensitive(env, "https_proxy", "HTTPS_PROXY")
+	inhAll := lookupEnvCaseInsensitive(env, "all_proxy", "ALL_PROXY")
+
+	httpProxy := cfg.HTTPProxy
+	if httpProxy == "" {
+		if isSOCKS5ProxyURL(inhHTTP) {
+			httpProxy = inhHTTP
+		} else if inhHTTP == "" && isSOCKS5ProxyURL(inhAll) {
+			httpProxy = inhAll
+		}
 	}
-	if cfg.HTTPSProxy != "" {
-		overrides["HTTPS_PROXY"] = cfg.HTTPSProxy
-		overrides["https_proxy"] = cfg.HTTPSProxy
+
+	httpsProxy := cfg.HTTPSProxy
+	if httpsProxy == "" {
+		if isSOCKS5ProxyURL(inhHTTPS) {
+			httpsProxy = inhHTTPS
+		} else if inhHTTPS == "" && isSOCKS5ProxyURL(inhAll) {
+			httpsProxy = inhAll
+		}
+	}
+
+	bridgedSOCKS := false
+	explicitProxy := cfg.HTTPProxy != "" || cfg.HTTPSProxy != ""
+
+	if httpProxy != "" {
+		if isSOCKS5ProxyURL(httpProxy) {
+			if localURL, err := s.ensureSOCKSBridge(httpProxy); err == nil {
+				httpProxy = localURL
+				bridgedSOCKS = true
+			}
+		}
+		overrides["HTTP_PROXY"] = httpProxy
+		overrides["http_proxy"] = httpProxy
+	}
+	if httpsProxy != "" {
+		if isSOCKS5ProxyURL(httpsProxy) {
+			if localURL, err := s.ensureSOCKSBridge(httpsProxy); err == nil {
+				httpsProxy = localURL
+				bridgedSOCKS = true
+			}
+		}
+		overrides["HTTPS_PROXY"] = httpsProxy
+		overrides["https_proxy"] = httpsProxy
 	}
 	if cfg.NoProxy != "" {
 		overrides["NO_PROXY"] = cfg.NoProxy
 		overrides["no_proxy"] = cfg.NoProxy
+	}
+
+	stripUpper := make(map[string]struct{}, len(overrides)+1)
+	for k := range overrides {
+		stripUpper[strings.ToUpper(k)] = struct{}{}
+	}
+	if bridgedSOCKS || explicitProxy {
+		stripUpper["ALL_PROXY"] = struct{}{}
 	}
 
 	out := make([]string, 0, len(env)+len(overrides))
@@ -486,7 +696,7 @@ func (s *Store) BuildSubprocessEnv() []string {
 		if !ok {
 			continue
 		}
-		if _, replaced := overrides[k]; replaced {
+		if _, stripped := stripUpper[strings.ToUpper(k)]; stripped {
 			continue
 		}
 		out = append(out, entry)

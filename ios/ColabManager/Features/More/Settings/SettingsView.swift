@@ -14,6 +14,13 @@ struct SettingsView: View {
     @State private var showLogsSheet = false
     @State private var showRecordsSheet = false
 
+    @State private var proxyType: ProxyType = .none
+    @State private var proxyHost = ""
+    @State private var proxyPort = ""
+    @State private var proxyUsername = ""
+    @State private var proxyPassword = ""
+    @State private var proxyCustomMode = false
+
     var body: some View {
         Form {
             localPreferencesSection
@@ -101,15 +108,80 @@ struct SettingsView: View {
     private var proxySection: some View {
         if let cfg = Binding($draftConfig) {
             Section("子进程代理设置") {
-                TextField("HTTP_PROXY", text: cfg.httpProxy)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                TextField("HTTPS_PROXY", text: cfg.httpsProxy)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                TextField("NO_PROXY", text: cfg.noProxy)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
+                if !proxyCustomMode {
+                    Picker("代理类型", selection: $proxyType) {
+                        ForEach(ProxyType.allCases) { item in
+                            Text(item.label).tag(item)
+                        }
+                    }
+                    .onChange(of: proxyType) { newValue in
+                        if newValue != .none && proxyHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            proxyHost = "127.0.0.1"
+                        }
+                    }
+
+                    if proxyType != .none {
+                        TextField("IP / 域名 (如 127.0.0.1)", text: $proxyHost)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .keyboardType(.URL)
+                        TextField("端口 (如 7890)", text: $proxyPort)
+                            .keyboardType(.numberPad)
+                            .onChange(of: proxyPort) { newValue in
+                                let filtered = newValue.filter(\.isNumber)
+                                if filtered != newValue {
+                                    proxyPort = String(filtered.prefix(5))
+                                } else if filtered.count > 5 {
+                                    proxyPort = String(filtered.prefix(5))
+                                }
+                            }
+                        if let preview = composeStructuredProxyPreview() {
+                            LabeledContent("生效地址") {
+                                Text(preview)
+                                    .font(.caption.monospaced())
+                                    .foregroundColor(.secondary)
+                            }
+                        }
+                    }
+                }
+
+                DisclosureGroup("高级选项（鉴权 / 分别设置 / NO_PROXY）") {
+                    Toggle("分别手动填写 HTTP / HTTPS 代理", isOn: $proxyCustomMode)
+                        .onChange(of: proxyCustomMode) { enabled in
+                            if enabled {
+                                if let built = try? buildProxyPair() {
+                                    if cfg.httpProxy.wrappedValue.isEmpty { cfg.httpProxy.wrappedValue = built.http }
+                                    if cfg.httpsProxy.wrappedValue.isEmpty { cfg.httpsProxy.wrappedValue = built.https }
+                                }
+                            } else {
+                                syncProxyDraft(
+                                    httpProxy: cfg.httpProxy.wrappedValue,
+                                    httpsProxy: cfg.httpsProxy.wrappedValue
+                                )
+                            }
+                        }
+
+                    if proxyCustomMode {
+                        TextField("HTTP_PROXY (如 http://127.0.0.1:7890)", text: cfg.httpProxy)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        TextField("HTTPS_PROXY (如 http://127.0.0.1:7890)", text: cfg.httpsProxy)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    } else if proxyType != .none {
+                        TextField("用户名 (可选)", text: $proxyUsername)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        SecureField("密码 (可选)", text: $proxyPassword)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    }
+
+                    TextField("NO_PROXY (如 localhost,127.0.0.1)", text: cfg.noProxy)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                }
+
                 Button {
                     Task { await testProxy() }
                 } label: {
@@ -250,18 +322,29 @@ struct SettingsView: View {
         if let res = try? await store.api.getSettings() {
             settingsMeta = res
             draftConfig = res.persisted
+            syncProxyDraft(httpProxy: res.persisted.httpProxy, httpsProxy: res.persisted.httpsProxy)
         }
         sshKeyStatus = try? await store.api.listSSHKeys()
     }
 
     private func saveRemoteSettings() async {
-        guard let draft = draftConfig else { return }
+        guard var draft = draftConfig else { return }
+        do {
+            let pair = try buildProxyPair()
+            draft.httpProxy = pair.http
+            draft.httpsProxy = pair.https
+            draftConfig = draft
+        } catch {
+            store.showToast(.error, title: "代理配置无效", detail: error.localizedDescription)
+            return
+        }
         saving = true
         defer { saving = false }
         do {
             let updated = try await store.api.updateSettings(draft, clearTelegramToken: clearTelegramToken)
             settingsMeta = updated
             draftConfig = updated.persisted
+            syncProxyDraft(httpProxy: updated.persisted.httpProxy, httpsProxy: updated.persisted.httpsProxy)
             clearTelegramToken = false
             store.showToast(.success, title: "后端设置已保存")
             await store.refreshAll()
@@ -271,10 +354,17 @@ struct SettingsView: View {
     }
 
     private func testProxy() async {
+        let pair: (http: String, https: String)
+        do {
+            pair = try buildProxyPair()
+        } catch {
+            store.showToast(.error, title: "代理配置无效", detail: error.localizedDescription)
+            return
+        }
         proxyTesting = true
         defer { proxyTesting = false }
         do {
-            let res = try await store.api.testProxy()
+            let res = try await store.api.testProxy(httpProxy: pair.http, httpsProxy: pair.https)
             if res.ok {
                 store.showToast(.success, title: "代理连通正常", detail: "HTTP \(res.status ?? 200) · \(res.latencyMs)ms")
             } else {
@@ -283,6 +373,103 @@ struct SettingsView: View {
         } catch {
             store.showToast(.error, title: "测试失败", detail: error.localizedDescription)
         }
+    }
+
+    private func syncProxyDraft(httpProxy: String, httpsProxy: String) {
+        let http = httpProxy.trimmingCharacters(in: .whitespacesAndNewlines)
+        let https = httpsProxy.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if http.isEmpty && https.isEmpty {
+            proxyCustomMode = false
+            proxyType = .none
+            proxyHost = ""
+            proxyPort = ""
+            proxyUsername = ""
+            proxyPassword = ""
+            return
+        }
+
+        if !http.isEmpty && !https.isEmpty && http != https {
+            proxyCustomMode = true
+            return
+        }
+
+        let single = https.isEmpty ? http : https
+        guard
+            let comps = URLComponents(string: single),
+            let scheme = comps.scheme?.lowercased(),
+            let type = ProxyType(rawValue: scheme),
+            type != .none,
+            let host = comps.host, !host.isEmpty,
+            let port = comps.port, (1...65535).contains(port),
+            comps.path.isEmpty || comps.path == "/"
+        else {
+            proxyCustomMode = true
+            return
+        }
+
+        proxyCustomMode = false
+        proxyType = type
+        proxyHost = host
+        proxyPort = String(port)
+        proxyUsername = comps.user ?? ""
+        proxyPassword = comps.password ?? ""
+    }
+
+    private func buildProxyPair() throws -> (http: String, https: String) {
+        if proxyCustomMode {
+            let http = draftConfig?.httpProxy.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let https = draftConfig?.httpsProxy.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return (http, https)
+        }
+        if proxyType == .none {
+            return ("", "")
+        }
+
+        let rawHost = proxyHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rawHost.isEmpty else {
+            throw ProxyDraftError.message("请填写代理服务器 IP 或域名")
+        }
+        let cleanHost = rawHost.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        guard !cleanHost.contains(where: { $0.isWhitespace || $0 == "/" || $0 == "@" }) else {
+            throw ProxyDraftError.message("代理 IP/域名 格式无效")
+        }
+
+        let portText = proxyPort.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let portNum = Int(portText), (1...65535).contains(portNum) else {
+            throw ProxyDraftError.message("请填写有效的代理端口号 (1-65535)")
+        }
+
+        let user = proxyUsername.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pass = proxyPassword
+        if user.isEmpty && !pass.isEmpty {
+            throw ProxyDraftError.message("填写代理密码时请同时填写用户名")
+        }
+
+        var comps = URLComponents()
+        comps.scheme = proxyType.rawValue
+        comps.host = cleanHost
+        comps.port = portNum
+        if !user.isEmpty {
+            comps.user = user
+            if !pass.isEmpty {
+                comps.password = pass
+            }
+        }
+        guard let urlString = comps.string else {
+            throw ProxyDraftError.message("无法生成有效的代理地址")
+        }
+        return (urlString, urlString)
+    }
+
+    private func composeStructuredProxyPreview() -> String? {
+        let host = proxyHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        let port = proxyPort.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard proxyType != .none, !host.isEmpty, !port.isEmpty else { return nil }
+        let formattedHost = host.contains(":") && !host.hasPrefix("[") ? "[\(host)]" : host
+        let user = proxyUsername.trimmingCharacters(in: .whitespacesAndNewlines)
+        let auth = user.isEmpty ? "" : "\(user)\(proxyPassword.isEmpty ? "" : ":****")@"
+        return "\(proxyType.rawValue)://\(auth)\(formattedHost):\(port)"
     }
 
     private func generateSSHKey(overwrite: Bool) async {
@@ -418,5 +605,34 @@ private struct TelegramRecordsSheet: View {
                 records = (try? await store.api.telegramRecords()) ?? []
             }
         }
+    }
+}
+
+private enum ProxyType: String, CaseIterable, Identifiable {
+    case none
+    case http
+    case https
+    case socks5
+    case socks5h
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .none: return "不使用代理（直连/系统默认）"
+        case .http: return "HTTP (http://)"
+        case .https: return "HTTPS (https://)"
+        case .socks5: return "SOCKS5 (socks5://)"
+        case .socks5h: return "SOCKS5H (socks5h://)"
+        }
+    }
+}
+
+private enum ProxyDraftError: LocalizedError {
+    case message(String)
+
+    var errorDescription: String? {
+        if case .message(let msg) = self { return msg }
+        return nil
     }
 }

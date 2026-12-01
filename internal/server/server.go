@@ -144,6 +144,7 @@ func (s *Server) registerRoutes(ui http.Handler) {
 	s.mux.HandleFunc("POST /api/sessions/{name}/jasna/activate", s.handleJasnaActivate)
 	s.mux.HandleFunc("POST /api/sessions/{name}/jasna/test-upload", s.handleJasnaTestUpload)
 	s.mux.HandleFunc("POST /api/sessions/{name}/jasna/tasks", s.handleJasnaSubmitTask)
+	s.mux.HandleFunc("POST /api/sessions/{name}/jasna/tasks/reorder", s.handleJasnaReorderTasks)
 	s.mux.HandleFunc("GET /api/sessions/{name}/jasna/tasks/{taskId}/logs", s.handleJasnaTaskLogs)
 	s.mux.HandleFunc("POST /api/sessions/{name}/jasna/tasks/{taskId}/confirm", s.handleJasnaConfirmTask)
 	s.mux.HandleFunc("POST /api/sessions/{name}/jasna/tasks/{taskId}/start", s.handleJasnaStartTask)

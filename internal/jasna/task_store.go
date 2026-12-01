@@ -233,6 +233,31 @@ func (s *TaskStore) MarkCancelled(session, taskID string, now time.Time) {
 	s.trimAndPersistLocked()
 }
 
+// UpdateWaitingOrders updates persisted queue_order/queue_position for waiting tasks in a session.
+func (s *TaskStore) UpdateWaitingOrders(session string, orderMap map[string]int) {
+	if session == "" || len(orderMap) == 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	changed := false
+	for key, t := range s.tasks {
+		if t.Session != session || t.Stage != "waiting" || t.LocalOnly {
+			continue
+		}
+		if ord, ok := orderMap[t.ID]; ok {
+			t.QueueOrder = ord
+			t.QueuePosition = ord
+			s.tasks[key] = t
+			changed = true
+		}
+	}
+	if changed {
+		s.trimAndPersistLocked()
+	}
+}
+
 // MergeSessionTasks merges live remote tasks with persisted local history for a session.
 // Remote tasks missing from the VM (e.g. after VM restart) are retained with local_only=true.
 func (s *TaskStore) MergeSessionTasks(session string, remoteTasks []TaskStatus, now time.Time) []TaskStatus {

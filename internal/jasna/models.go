@@ -113,6 +113,7 @@ type TaskStatus struct {
 	Resumable        bool             `json:"resumable,omitempty"`
 	HasResumeCache   bool             `json:"has_resume_cache,omitempty"`
 	QueuedAt         string           `json:"queued_at,omitempty"`
+	QueueOrder       int              `json:"queue_order,omitempty"`
 	QueuePosition    int              `json:"queue_position,omitempty"`
 	CreatedAt        string           `json:"created_at,omitempty"`
 	StartedAt        string           `json:"started_at,omitempty"`

@@ -209,6 +209,29 @@ export interface TelegramConfig {
   notify_jasna_uploaded: boolean;
 }
 
+export interface JasnaTaskPreset {
+  id: string;
+  name: string;
+  mode: 'run' | 'trial';
+  input_source: 'remote' | 'batch' | 'dir';
+  model: string;
+  output_format: 'mp4' | 'mkv';
+  codec: string;
+  cq: number;
+  ltx_fast: boolean;
+  ltx_large_canvas: boolean;
+  ltx_overlap: number;
+  ltx_vae_encoder: string;
+  ltx_vae_decoder: string;
+  upscale: string;
+  upscale_height: number;
+  encoder_settings: string;
+  auto_upload: boolean;
+  upload_mode: 'rclone' | 'drive_mount';
+  upload_suffix: string;
+  drive_dest: string;
+}
+
 export interface JasnaConfig {
   script_dir: string;
   jasna_root: string;
@@ -240,6 +263,7 @@ export interface JasnaConfig {
   max_concurrent: number;
   download_dir?: string;
   download_concurrency?: number;
+  task_presets?: JasnaTaskPreset[];
 }
 
 export interface JasnaConfigResponse {
@@ -386,6 +410,7 @@ export interface JasnaTaskStatus {
   resumable?: boolean;
   has_resume_cache?: boolean;
   queued_at?: string;
+  queue_order?: number;
   queue_position?: number;
   created_at?: string;
   started_at?: string;

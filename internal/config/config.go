@@ -3,6 +3,7 @@ package config
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
 	"os"
 	"os/exec"
@@ -36,6 +37,30 @@ type TelegramConfig struct {
 	NotifyJasnaUploaded bool   `json:"notify_jasna_uploaded"`
 }
 
+// JasnaTaskPreset stores a user-named reusable preset for Jasna LTX video tasks (excluding one-off VM input/output paths).
+type JasnaTaskPreset struct {
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	Mode            string `json:"mode"`
+	InputSource     string `json:"input_source"`
+	Model           string `json:"model"`
+	OutputFormat    string `json:"output_format"`
+	Codec           string `json:"codec"`
+	CQ              int    `json:"cq"`
+	LTXFast         bool   `json:"ltx_fast"`
+	LTXLargeCanvas  bool   `json:"ltx_large_canvas"`
+	LTXOverlap      int    `json:"ltx_overlap"`
+	LTXVAEEncoder   string `json:"ltx_vae_encoder"`
+	LTXVAEDecoder   string `json:"ltx_vae_decoder"`
+	Upscale         string `json:"upscale"`
+	UpscaleHeight   int    `json:"upscale_height"`
+	EncoderSettings string `json:"encoder_settings"`
+	AutoUpload      bool   `json:"auto_upload"`
+	UploadMode      string `json:"upload_mode"`
+	UploadSuffix    string `json:"upload_suffix"`
+	DriveDest       string `json:"drive_dest"`
+}
+
 // JasnaConfig stores default deployment, license, inference, and Google Drive upload settings for Jasna LTX.
 type JasnaConfig struct {
 	ScriptDir       string `json:"script_dir"`
@@ -57,17 +82,18 @@ type JasnaConfig struct {
 	Upscale         string `json:"upscale"`
 	UpscaleHeight   int    `json:"upscale_height"`
 	EncoderSettings string `json:"encoder_settings"`
-	AutoUpload          bool   `json:"auto_upload"`
-	UploadMode          string `json:"upload_mode"`
-	UploadSuffix        string `json:"upload_suffix"`
-	DriveDest           string `json:"drive_dest"`
-	DriveMountDir   string `json:"drive_mount_dir"`
-	RcloneConfig    string `json:"rclone_config"`
-	DriveChunkSize      string `json:"drive_chunk_size"`
-	DriveTransfers      int    `json:"drive_transfers"`
-	MaxConcurrent       int    `json:"max_concurrent"`
-	DownloadDir         string `json:"download_dir"`
-	DownloadConcurrency int    `json:"download_concurrency"`
+	AutoUpload          bool              `json:"auto_upload"`
+	UploadMode          string            `json:"upload_mode"`
+	UploadSuffix        string            `json:"upload_suffix"`
+	DriveDest           string            `json:"drive_dest"`
+	DriveMountDir       string            `json:"drive_mount_dir"`
+	RcloneConfig        string            `json:"rclone_config"`
+	DriveChunkSize      string            `json:"drive_chunk_size"`
+	DriveTransfers      int               `json:"drive_transfers"`
+	MaxConcurrent       int               `json:"max_concurrent"`
+	DownloadDir         string            `json:"download_dir"`
+	DownloadConcurrency int               `json:"download_concurrency"`
+	TaskPresets         []JasnaTaskPreset `json:"task_presets,omitempty"`
 }
 
 // AppConfig stores user-configurable runtime settings for colab-web.
@@ -373,6 +399,85 @@ func normalizeConfig(cfg *AppConfig) {
 		j.MaxConcurrent = 3
 	} else if j.MaxConcurrent > 3 {
 		j.MaxConcurrent = 3
+	}
+	if len(j.TaskPresets) > 0 {
+		cleaned := make([]JasnaTaskPreset, 0, len(j.TaskPresets))
+		seenIDs := make(map[string]struct{}, len(j.TaskPresets))
+		for _, raw := range j.TaskPresets {
+			raw.Name = strings.TrimSpace(raw.Name)
+			if raw.Name == "" {
+				continue
+			}
+			raw.ID = strings.TrimSpace(raw.ID)
+			if raw.ID == "" {
+				raw.ID = fmt.Sprintf("preset_%d", len(cleaned)+1)
+			}
+			if _, dup := seenIDs[raw.ID]; dup {
+				raw.ID = fmt.Sprintf("preset_%d", len(cleaned)+1)
+			}
+			for _, exists := seenIDs[raw.ID]; exists; _, exists = seenIDs[raw.ID] {
+				raw.ID += "_x"
+			}
+			seenIDs[raw.ID] = struct{}{}
+
+			raw.Mode = strings.ToLower(strings.TrimSpace(raw.Mode))
+			if raw.Mode != "run" && raw.Mode != "trial" {
+				raw.Mode = "run"
+			}
+			raw.InputSource = strings.ToLower(strings.TrimSpace(raw.InputSource))
+			if raw.InputSource != "remote" && raw.InputSource != "batch" && raw.InputSource != "dir" {
+				raw.InputSource = "remote"
+			}
+			raw.Model = strings.TrimSpace(raw.Model)
+			if raw.Model == "" {
+				raw.Model = "ltx-undistilled"
+			}
+			raw.OutputFormat = strings.ToLower(strings.TrimSpace(raw.OutputFormat))
+			if raw.OutputFormat != "mp4" && raw.OutputFormat != "mkv" {
+				raw.OutputFormat = "mp4"
+			}
+			raw.Codec = strings.TrimSpace(raw.Codec)
+			if raw.Codec == "" {
+				raw.Codec = "hevc"
+			}
+			if raw.CQ <= 0 {
+				raw.CQ = 20
+			}
+			if raw.LTXOverlap == 0 {
+				raw.LTXOverlap = 17
+			}
+			raw.LTXVAEEncoder = strings.TrimSpace(raw.LTXVAEEncoder)
+			if raw.LTXVAEEncoder == "" {
+				raw.LTXVAEEncoder = "auto"
+			}
+			raw.LTXVAEDecoder = strings.TrimSpace(raw.LTXVAEDecoder)
+			if raw.LTXVAEDecoder == "" {
+				raw.LTXVAEDecoder = "auto"
+			}
+			raw.Upscale = strings.TrimSpace(raw.Upscale)
+			if raw.Upscale == "" {
+				raw.Upscale = "none"
+			}
+			if raw.UpscaleHeight == 0 {
+				raw.UpscaleHeight = 1080
+			}
+			raw.EncoderSettings = strings.TrimSpace(raw.EncoderSettings)
+			raw.UploadMode = strings.TrimSpace(raw.UploadMode)
+			if raw.UploadMode != "rclone" && raw.UploadMode != "drive_mount" {
+				raw.UploadMode = "rclone"
+			}
+			if norm, err := NormalizeUploadSuffix(raw.UploadSuffix); err == nil {
+				raw.UploadSuffix = norm
+			} else {
+				raw.UploadSuffix = ""
+			}
+			raw.DriveDest = strings.TrimSpace(raw.DriveDest)
+			cleaned = append(cleaned, raw)
+			if len(cleaned) >= 30 {
+				break
+			}
+		}
+		j.TaskPresets = cleaned
 	}
 }
 

@@ -482,6 +482,15 @@ export const api = {
       `/api/sessions/${encodeURIComponent(session)}/jasna/tasks/${encodeURIComponent(taskId)}/start`,
       { method: 'POST' }
     ),
+  jasnaReorderTasks: (session: string, taskIds: string[]) =>
+    request<{ task_ids: string[] }>(
+      `/api/sessions/${encodeURIComponent(session)}/jasna/tasks/reorder`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ task_ids: taskIds }),
+      }
+    ),
   jasnaResumeTask: (session: string, taskId: string) =>
     request<{ task: JasnaTaskStatus; resumed: string }>(
       `/api/sessions/${encodeURIComponent(session)}/jasna/tasks/${encodeURIComponent(taskId)}/resume`,

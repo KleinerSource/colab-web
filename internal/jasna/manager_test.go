@@ -436,6 +436,30 @@ func TestBuildTaskStages(t *testing.T) {
 	if len(basicTrialStages) != 1 || basicTrialStages[0].Key != "processing" || basicTrialStages[0].Label != "试用测速" || basicTrialStages[0].Status != "done" {
 		t.Fatalf("unexpected non-LTX trial succeeded stages: %+v", basicTrialStages)
 	}
+
+	// 9. Legacy InputSource="url" task that failed during downloading keeps all post-download stages pending without a downloading badge
+	legacyDlFailed := &TaskStatus{
+		ID:          "jasna_87e3fc97",
+		Mode:        "run",
+		Model:       "ltx-undistilled",
+		InputSource: "url",
+		AutoUpload:  true,
+		Stage:       "failed",
+		LastStage:   "downloading",
+		Error:       "错误：目标文件已存在：/content/jasna-jobs/jasna_87e3fc97/input.mp4",
+	}
+	legacyDlStages := BuildTaskStages(legacyDlFailed, "")
+	if len(legacyDlStages) == 0 {
+		t.Fatalf("expected non-empty stages for legacy downloading failure")
+	}
+	for _, st := range legacyDlStages {
+		if st.Key == "downloading" {
+			t.Fatalf("unexpected downloading badge in legacy failed stages: %+v", legacyDlStages)
+		}
+		if st.Status != "pending" || st.Progress != 0 {
+			t.Fatalf("expected stage %q pending with 0 progress for pre-inference download failure, got %+v", st.Key, st)
+		}
+	}
 }
 
 func TestManagerRejectsMissingSessionAndSanitizesSecrets(t *testing.T) {
@@ -1150,6 +1174,10 @@ func TestCancelAndResumeTaskScripts(t *testing.T) {
 		`st["stage"] = "waiting"`,
 		`st["tmux_alive"] = True`,
 		`st["resumable"] = False`,
+		`def patch_legacy_run_script(`,
+		`# [colab-web-resume-skip-download]`,
+		`touch "$LOG_FILE"`,
+		`os.replace(`,
 	} {
 		if !strings.Contains(queueDispatchPyScript, needle) {
 			t.Fatalf("expected queueDispatchPyScript to contain %q", needle)
@@ -1306,6 +1334,18 @@ func TestOverviewRecomputeStatsAndQueuePosition(t *testing.T) {
 		t.Fatalf("unexpected FIFO queue positions: %+v", posByID)
 	}
 
+	// Verify explicit QueueOrder takes precedence over QueuedAt while QueueOrder==0 keeps FIFO timestamp ordering.
+	ov.Tasks[1].QueueOrder = 1
+	ov.Tasks[3].QueueOrder = 2
+	recomputeOverviewTaskStats(ov, 3)
+	posByID = map[string]int{}
+	for _, tk := range ov.Tasks {
+		posByID[tk.ID] = tk.QueuePosition
+	}
+	if posByID["jasna_w2"] != 1 || posByID["jasna_w1"] != 2 {
+		t.Fatalf("expected explicit QueueOrder to place jasna_w2 first and jasna_w1 second, got %+v", posByID)
+	}
+
 	// Verify ProcessLocked turns true only when running count reaches maxConc.
 	ov.Tasks = append(ov.Tasks,
 		TaskStatus{ID: "jasna_run2", Stage: "queued"},
@@ -1329,9 +1369,11 @@ func TestQueueDispatchScriptIntegrity(t *testing.T) {
 		"def cmd_start(",
 		"def cmd_resume(",
 		"def cmd_dispatch(",
+		"def cmd_reorder(",
 		submitSentinel,
 		startSentinel,
 		resumeSentinel,
+		reorderSentinel,
 	} {
 		if !strings.Contains(queueDispatchPyScript, needle) {
 			t.Fatalf("expected queueDispatchPyScript to contain %q", needle)
@@ -1359,6 +1401,10 @@ func (r *queueFlowRunner) Run(ctx context.Context, opts colab.RunOptions, args .
 	case strings.Contains(script, queueDispatchPath) && strings.Contains(script, `"start"`):
 		return colab.RunResult{
 			Stdout: startSentinel + `{"id":"jasna_aaaabbbb","tab_id":"jasna_aaaabbbb","tmux_session":"cw_jasna_aaaabbbb","session":"g4","mode":"run","model":"ltx-undistilled","input_source":"remote","input_path":"/content/a.mp4","stage":"queued","started_at":"2026-12-01T10:01:00Z","created_at":"2026-12-01T10:00:00Z","tmux_alive":true}` + "\n",
+		}, nil
+	case strings.Contains(script, queueDispatchPath) && strings.Contains(script, `"reorder"`):
+		return colab.RunResult{
+			Stdout: reorderSentinel + `["jasna_bbbbcccc","jasna_aaaabbbb"]` + "\n",
 		}, nil
 	case strings.Contains(script, overviewSentinel):
 		return colab.RunResult{
@@ -1414,6 +1460,40 @@ func TestSubmitAndStartWaitingTaskFlow(t *testing.T) {
 
 	if _, err := mgr.StartTask(ctx, "g4", "bad-id"); err == nil {
 		t.Fatalf("expected invalid task ID to be rejected by StartTask")
+	}
+}
+
+func TestReorderWaitingTasksFlow(t *testing.T) {
+	tmp := t.TempDir()
+	sessFile := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessFile, []byte(`{"g4":{"name":"g4","endpoint":"m-s-1"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "webcfg.json"), config.AppOverrides{
+		SessionConfigPath: sessFile,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	runner := &queueFlowRunner{}
+	mgr := NewManager(runner, store, nil, nil)
+	defer mgr.Shutdown()
+
+	ctx := context.Background()
+	ordered, err := mgr.ReorderWaitingTasks(ctx, "g4", []string{"jasna_bbbbcccc", "jasna_aaaabbbb", "jasna_bbbbcccc"})
+	if err != nil {
+		t.Fatalf("ReorderWaitingTasks failed: %v", err)
+	}
+	if len(ordered) != 2 || ordered[0] != "jasna_bbbbcccc" || ordered[1] != "jasna_aaaabbbb" {
+		t.Fatalf("unexpected reordered result: %v", ordered)
+	}
+
+	if _, err := mgr.ReorderWaitingTasks(ctx, "g4", nil); err == nil {
+		t.Fatalf("expected empty task_ids to be rejected")
+	}
+	if _, err := mgr.ReorderWaitingTasks(ctx, "g4", []string{"bad-id"}); err == nil {
+		t.Fatalf("expected invalid task ID to be rejected")
 	}
 }
 
@@ -1607,5 +1687,50 @@ func TestLTXScreenshotRegressionAndStageLifecycle(t *testing.T) {
 	effStage, pct, _, _, _ = ParseTaskStageAndProgressForModel("processing", "run", "ltx-undistilled", "none", noiseLog)
 	if effStage != "processing" || pct != 0 {
 		t.Fatalf("expected noise-only startup log to remain in processing 0%%, got stage=%q pct=%v", effStage, pct)
+	}
+}
+
+func TestPushRemoteFilesUsesAtomicReplace(t *testing.T) {
+	tmp := t.TempDir()
+	sessionsPath := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessionsPath, []byte(`{"g4":{"name":"g4","endpoint":"m-s-test"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "webcfg.json"), config.AppOverrides{
+		SessionConfigPath: sessionsPath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	runner := &spyRunner{
+		onRun: func(args []string, script string) (colab.RunResult, error) {
+			return colab.RunResult{Stdout: "__JASNA_PUSH_OK__\n"}, nil
+		},
+	}
+	mgr := NewManager(runner, store, nil, nil)
+	defer mgr.Shutdown()
+
+	files := map[string]string{
+		"/content/jasna-colab/jasna.sh": "#!/usr/bin/env bash\necho ok\n",
+	}
+	if err := mgr.pushRemoteFiles(context.Background(), "g4", files, []string{"/content/jasna-colab/jasna.sh"}); err != nil {
+		t.Fatalf("pushRemoteFiles failed: %v", err)
+	}
+	if len(runner.scripts) != 1 {
+		t.Fatalf("expected 1 remote python script, got %d", len(runner.scripts))
+	}
+	script := runner.scripts[0]
+	for _, needle := range []string{
+		"tempfile.mkstemp",
+		"os.replace(_tmp, _p)",
+		"_rf.read() == _raw",
+	} {
+		if !strings.Contains(script, needle) {
+			t.Fatalf("expected pushRemoteFiles script to contain %q", needle)
+		}
+	}
+	if strings.Contains(script, `open(_p, "wb")`) {
+		t.Fatalf("pushRemoteFiles must not overwrite target path in place via open(_p, \"wb\")")
 	}
 }

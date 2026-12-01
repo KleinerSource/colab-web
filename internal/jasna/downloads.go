@@ -657,16 +657,22 @@ func (m *Manager) markDownloadsStaleAndRefresh(session string, optimisticBatch *
 
 func (m *Manager) refreshDownloadsAsync(session string) {
 	m.mu.Lock()
+	if m.stopped {
+		m.mu.Unlock()
+		return
+	}
 	if _, ok := m.downloadsInflight[session]; ok {
 		m.mu.Unlock()
 		return
 	}
 	call := &downloadsInflightCall{done: make(chan struct{})}
 	m.downloadsInflight[session] = call
+	m.bgWG.Add(1)
 	m.mu.Unlock()
 
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 22*time.Second)
+		defer m.bgWG.Done()
+		ctx, cancel := context.WithTimeout(m.bgCtx, 22*time.Second)
 		defer cancel()
 		_, _ = m.executeAndStoreDownloads(ctx, session, call)
 	}()

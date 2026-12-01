@@ -3,6 +3,7 @@ package jasna
 const (
 	submitSentinel    = "__COLAB_WEB_JASNA_SUBMIT__"
 	startSentinel     = "__COLAB_WEB_JASNA_START__"
+	reorderSentinel   = "__COLAB_WEB_JASNA_REORDER__"
 	queueDispatchPath = jasnaStateBase + "/queue_dispatch.py"
 )
 
@@ -13,6 +14,8 @@ import fcntl
 import glob
 import json
 import os
+import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -125,6 +128,32 @@ def check_jasna_binary(jasna_root):
         raise RuntimeError(f"尚未检测到 Jasna 运行时 ({bin_path})，请先点击「一键部署 Jasna LTX」完成安装")
 
 
+def waiting_sort_key(st, tid):
+    try:
+        qord = int(st.get("queue_order", 0) or 0)
+    except Exception:
+        qord = 0
+    return (qord if qord > 0 else 10**9, st.get("queued_at") or st.get("created_at") or "", tid)
+
+
+def next_waiting_order():
+    max_order = 0
+    for st_path in glob.glob(os.path.join(STATE_BASE, "jasna_*", "status.json")):
+        try:
+            st = load_json(st_path)
+        except Exception:
+            continue
+        if st.get("stage") != "waiting":
+            continue
+        try:
+            qord = int(st.get("queue_order", 0) or 0)
+        except Exception:
+            qord = 0
+        if qord > max_order:
+            max_order = qord
+    return max_order + 1 if max_order > 0 else 0
+
+
 def cmd_submit(task_id, jasna_root, max_conc):
     check_jasna_binary(jasna_root)
     tdir = os.path.join(STATE_BASE, task_id)
@@ -142,6 +171,7 @@ def cmd_submit(task_id, jasna_root, max_conc):
     if len(running) == 0 and not deploying:
         ensure_tmux()
         st["stage"] = "queued"
+        st["queue_order"] = 0
         st["started_at"] = now
         st["updated_at"] = now
         st["finished_at"] = ""
@@ -154,6 +184,7 @@ def cmd_submit(task_id, jasna_root, max_conc):
         st["stage"] = "waiting"
         st["started_at"] = ""
         st["queued_at"] = st.get("queued_at") or now
+        st["queue_order"] = next_waiting_order()
         st["updated_at"] = now
         st["finished_at"] = ""
         st["error"] = ""
@@ -189,6 +220,7 @@ def cmd_start(task_id, jasna_root, max_conc):
     ensure_tmux()
     now = utc_now()
     st["stage"] = "queued"
+    st["queue_order"] = 0
     st["started_at"] = now
     st["updated_at"] = now
     st["finished_at"] = ""
@@ -200,6 +232,68 @@ def cmd_start(task_id, jasna_root, max_conc):
     st["tmux_alive"] = True
 
     print("__COLAB_WEB_JASNA_START__" + json.dumps(st, ensure_ascii=False))
+
+
+def patch_legacy_run_script(run_sh, st):
+    try:
+        with open(run_sh, "r", encoding="utf-8") as f:
+            src = f.read()
+    except Exception:
+        return
+    new_src, cnt = re.subn(r'^[ \t]*:[ \t]*>[ \t]*"\$LOG_FILE"[ \t]*$', 'touch "$LOG_FILE"', src, flags=re.MULTILINE)
+    changed = cnt > 0
+    marker = "# [colab-web-resume-skip-download]"
+    if marker not in new_src and "download.sh" in new_src:
+        in_path = (st.get("input_path") or "").strip()
+        lines = new_src.splitlines(keepends=True)
+        dl_idx = -1
+        for i, ln in enumerate(lines):
+            stripped = ln.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            if "download.sh" in stripped:
+                dl_idx = i
+                break
+        if dl_idx >= 0:
+            if not in_path:
+                try:
+                    toks = shlex.split(lines[dl_idx])
+                    for j, tok in enumerate(toks):
+                        if tok in ("-o", "--output") and j + 1 < len(toks):
+                            in_path = toks[j + 1].strip()
+                            break
+                except Exception:
+                    pass
+            if in_path:
+                start_idx = dl_idx
+                k = dl_idx - 1
+                while k >= 0 and not lines[k].strip():
+                    k -= 1
+                if k >= 0 and re.match(r'^set_stage\s+["\']?downloading["\']?', lines[k].strip()):
+                    start_idx = k
+                indent = lines[start_idx][:len(lines[start_idx]) - len(lines[start_idx].lstrip())]
+                orig_block = "".join(lines[start_idx:dl_idx + 1])
+                if orig_block and not orig_block.endswith("\n"):
+                    orig_block += "\n"
+                q_in = shlex.quote(in_path)
+                q_msg = shlex.quote("[colab-web] 检测到输入视频已存在，跳过重复下载: " + in_path)
+                wrapped = (
+                    f"{indent}{marker}\n"
+                    f"{indent}if [[ -s {q_in} ]]; then\n"
+                    f"{indent}  echo {q_msg} | tee -a \"$LOG_FILE\"\n"
+                    f"{indent}else\n"
+                    + "".join(f"  {ln}" if ln.strip() else ln for ln in orig_block.splitlines(keepends=True))
+                    + f"{indent}fi\n"
+                )
+                lines[start_idx:dl_idx + 1] = [wrapped]
+                new_src = "".join(lines)
+                changed = True
+    if changed and new_src != src:
+        tmp = run_sh + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(new_src)
+        os.chmod(tmp, 0o700)
+        os.replace(tmp, run_sh)
 
 
 def cmd_resume(task_id, jasna_root, max_conc):
@@ -218,6 +312,8 @@ def cmd_resume(task_id, jasna_root, max_conc):
         raise RuntimeError("已完成的任务无需续传")
     if st.get("stage") not in ("failed", "cancelled", "queued", "downloading", "activating", "scanning", "encoding", "denoising", "processing", "upscaling", "exporting", "uploading"):
         raise RuntimeError("当前任务状态不支持断点续传")
+
+    patch_legacy_run_script(run_sh, st)
 
     now = utc_now()
     rcnt = int(st.get("resume_count", 0) or 0) + 1
@@ -240,6 +336,7 @@ def cmd_resume(task_id, jasna_root, max_conc):
     if len(running) == 0 and not deploying:
         ensure_tmux()
         st["stage"] = "queued"
+        st["queue_order"] = 0
         st["started_at"] = st.get("started_at") or now
         save_json(st_path, st)
         append_log(tdir, f"\n=== [COLAB_RESUME:#{rcnt}] 正在复用工作目录断点续传 ===")
@@ -249,6 +346,7 @@ def cmd_resume(task_id, jasna_root, max_conc):
         st["stage"] = "waiting"
         st["started_at"] = ""
         st["queued_at"] = now
+        st["queue_order"] = next_waiting_order()
         save_json(st_path, st)
         append_log(tdir, f"\n=== [COLAB_RESUME:#{rcnt}] 断点续传已加入等待队列（前序任务结束后自动恢复，也可手动点击「并行执行」） ===")
         st["tmux_alive"] = False
@@ -280,18 +378,18 @@ def cmd_dispatch(exclude_session="", max_conc=3, jasna_root=""):
         tmux_name = st.get("tmux_session") or ("cw_" + tid)
         if tmux_alive(tmux_name):
             continue
-        sort_ts = st.get("queued_at") or st.get("created_at") or ""
-        candidates.append((sort_ts, tid, tdir, st_path, run_sh, tmux_name, st))
+        candidates.append((waiting_sort_key(st, tid), tid, tdir, st_path, run_sh, tmux_name, st))
 
     if not candidates:
         return
 
-    candidates.sort(key=lambda item: (item[0], item[1]))
+    candidates.sort(key=lambda item: item[0])
     _, tid, tdir, st_path, run_sh, tmux_name, st = candidates[0]
 
     ensure_tmux()
     now = utc_now()
     st["stage"] = "queued"
+    st["queue_order"] = 0
     st["started_at"] = now
     st["updated_at"] = now
     st["finished_at"] = ""
@@ -301,6 +399,59 @@ def cmd_dispatch(exclude_session="", max_conc=3, jasna_root=""):
     append_log(tdir, "[colab-web] 前序任务已结束，等待队列自动顺位启动")
     launch_tmux(tmux_name, run_sh, max_conc)
     print(f"__DISPATCHED__:{tid}")
+
+
+def cmd_reorder(ids_json):
+    try:
+        requested = json.loads(ids_json)
+        if not isinstance(requested, list):
+            requested = []
+    except Exception:
+        requested = []
+
+    waiting_map = {}
+    for st_path in glob.glob(os.path.join(STATE_BASE, "jasna_*", "status.json")):
+        try:
+            st = load_json(st_path)
+        except Exception:
+            continue
+        if st.get("stage") != "waiting":
+            continue
+        tdir = os.path.dirname(st_path)
+        tid = st.get("id") or os.path.basename(tdir)
+        run_sh = os.path.join(tdir, "run_task.sh")
+        if not os.path.isfile(run_sh):
+            continue
+        tmux_name = st.get("tmux_session") or ("cw_" + tid)
+        if tmux_alive(tmux_name):
+            continue
+        waiting_map[tid] = (st_path, st)
+
+    ordered = []
+    seen = set()
+    for raw_id in requested:
+        tid = str(raw_id).strip()
+        if tid in waiting_map and tid not in seen:
+            seen.add(tid)
+            ordered.append(tid)
+
+    remaining = [
+        (waiting_sort_key(st, tid), tid)
+        for tid, (_, st) in waiting_map.items()
+        if tid not in seen
+    ]
+    remaining.sort(key=lambda item: item[0])
+    for _, tid in remaining:
+        ordered.append(tid)
+
+    now = utc_now()
+    for idx, tid in enumerate(ordered, start=1):
+        st_path, st = waiting_map[tid]
+        st["queue_order"] = idx
+        st["updated_at"] = now
+        save_json(st_path, st)
+
+    print("__COLAB_WEB_JASNA_REORDER__" + json.dumps(ordered, ensure_ascii=False))
 
 
 def main():
@@ -327,6 +478,9 @@ def main():
     p_disp.add_argument("--max-conc", type=int, default=3)
     p_disp.add_argument("--jasna-root", default="")
 
+    p_reord = sub.add_parser("reorder")
+    p_reord.add_argument("--ids-json", required=True)
+
     args = parser.parse_args()
     os.makedirs(STATE_BASE, exist_ok=True)
     with open(LOCK_PATH, "w", encoding="utf-8") as lockf:
@@ -339,6 +493,8 @@ def main():
             cmd_resume(args.task_id, args.jasna_root, clamp_max_conc(args.max_conc))
         elif args.cmd == "dispatch":
             cmd_dispatch(args.exclude_session, clamp_max_conc(args.max_conc), args.jasna_root)
+        elif args.cmd == "reorder":
+            cmd_reorder(args.ids_json)
 
 
 if __name__ == "__main__":

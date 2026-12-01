@@ -1,0 +1,168 @@
+import type { JasnaTaskStatus } from '../types';
+
+export const JASNA_MODELS = [
+  { value: 'ltx-undistilled', label: 'LTX Top Quality (ltx-undistilled)', desc: '最高画质未蒸馏模型，约 5x 标准耗时，推荐 G4 / H100' },
+  { value: 'ltx-8step', label: 'LTX High Quality (ltx-8step)', desc: '高画质 8 步推理，约 2.5x 标准耗时' },
+  { value: 'ltx-4step', label: 'LTX Good Quality (ltx-4step)', desc: '良好画质 4 步推理，约 1.5x 标准耗时' },
+  { value: 'ltx', label: 'LTX Standard Quality (ltx)', desc: '官方默认推荐平衡档位' },
+  { value: 'ltx-basic', label: 'LTX Basic Quality (ltx-basic)', desc: '基础画质快速模式，约 1.7x 提速' },
+  { value: 'basicvsrpp', label: 'BasicVSR++ (basicvsrpp)', desc: '开源快速修复模型，无需 LTX 在线激活' },
+];
+
+export const STAGE_LABELS: Record<string, { label: string; cls: string }> = {
+  waiting: { label: '等待排队', cls: 'bg-amber-500/15 text-amber-400 border-amber-500/30' },
+  queued: { label: '排队启动中', cls: 'bg-sky-500/15 text-sky-400 border-sky-500/30' },
+  activating: { label: '在线激活校验', cls: 'bg-amber-500/15 text-amber-400 border-amber-500/30' },
+  scanning: { label: '检测扫描中', cls: 'bg-sky-500/15 text-sky-400 border-sky-500/30' },
+  encoding: { label: 'VAE 编码中', cls: 'bg-violet-500/15 text-violet-400 border-violet-500/30' },
+  denoising: { label: 'AI 推理修复中', cls: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30' },
+  processing: { label: '推理修复中', cls: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30' },
+  upscaling: { label: '超分增强中', cls: 'bg-fuchsia-500/15 text-fuchsia-400 border-fuchsia-500/30' },
+  exporting: { label: '合成导出中', cls: 'bg-cyan-500/15 text-cyan-400 border-cyan-500/30' },
+  uploading: { label: '上传 Google Drive', cls: 'bg-indigo-500/15 text-indigo-400 border-indigo-500/30' },
+  succeeded: { label: '已完成', cls: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30' },
+  failed: { label: '失败', cls: 'bg-rose-500/15 text-rose-400 border-rose-500/30' },
+  cancelled: { label: '已取消', cls: 'bg-slate-600/25 text-slate-300 border-slate-600/40' },
+};
+
+export const ACTIVE_TASK_STAGES = new Set([
+  'queued',
+  'activating',
+  'scanning',
+  'encoding',
+  'denoising',
+  'processing',
+  'upscaling',
+  'exporting',
+  'uploading',
+]);
+
+export function getTaskStageMeta(task: JasnaTaskStatus): { label: string; cls: string } {
+  const base = STAGE_LABELS[task.stage] || STAGE_LABELS.queued;
+  const isLTX = task.model?.toLowerCase().startsWith('ltx');
+  if (task.stage === 'exporting' && !isLTX) {
+    return { ...base, label: '编码导出中' };
+  }
+  if (task.stage === 'denoising' && task.mode === 'trial') {
+    return { ...base, label: '试用推理中' };
+  }
+  if (task.stage === 'processing' && task.mode === 'trial') {
+    return { ...base, label: '试用测速中' };
+  }
+  return base;
+}
+
+export function getTaskItemStageBadge(stage: string, model?: string): { text: string; cls: string } {
+  const isLTX = model?.toLowerCase().startsWith('ltx');
+  switch (stage) {
+    case 'succeeded':
+      return { text: '完成', cls: 'text-emerald-400 bg-emerald-500/15 border-emerald-500/30' };
+    case 'scanning':
+      return { text: '检测扫描', cls: 'text-sky-400 bg-sky-500/15 border-sky-500/30' };
+    case 'encoding':
+      return { text: 'VAE 编码', cls: 'text-violet-400 bg-violet-500/15 border-violet-500/30' };
+    case 'denoising':
+      return { text: 'AI 推理', cls: 'text-emerald-400 bg-emerald-500/15 border-emerald-500/30' };
+    case 'processing':
+      return { text: '推理中', cls: 'text-emerald-400 bg-emerald-500/15 border-emerald-500/30' };
+    case 'upscaling':
+      return { text: '超分增强', cls: 'text-fuchsia-400 bg-fuchsia-500/15 border-fuchsia-500/30' };
+    case 'exporting':
+      return { text: isLTX ? '合成导出' : '编码导出', cls: 'text-cyan-400 bg-cyan-500/15 border-cyan-500/30' };
+    case 'uploading':
+      return { text: '上传中', cls: 'text-indigo-400 bg-indigo-500/15 border-indigo-500/30' };
+    case 'failed':
+      return { text: '失败', cls: 'text-rose-400 bg-rose-500/15 border-rose-500/30' };
+    case 'cancelled':
+      return { text: '已取消', cls: 'text-slate-400 bg-slate-600/20 border-slate-600/40' };
+    default:
+      return { text: '排队', cls: 'text-slate-400 bg-slate-700/30 border-slate-700/60' };
+  }
+}
+
+export function formatBytes(bytes?: number): string {
+  if (!bytes || bytes <= 0) return '';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let val = bytes;
+  let u = 0;
+  while (val >= 1024 && u < units.length - 1) {
+    val /= 1024;
+    u++;
+  }
+  return `${val.toFixed(u === 0 ? 0 : 1)} ${units[u]}`;
+}
+
+export function formatPctValue(v?: number): string {
+  const clamped = Math.max(0, Math.min(100, Number(v) || 0));
+  const rounded = Math.round(clamped * 10) / 10;
+  return Number.isInteger(rounded) ? `${rounded}%` : `${rounded.toFixed(1)}%`;
+}
+
+export function formatTaskTime(iso?: string): string {
+  if (!iso) return '-';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '-';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+export function formatTaskDuration(sec?: number): string {
+  if (sec === undefined || sec === null || sec < 0) return '-';
+  const whole = Math.floor(sec);
+  if (whole < 60) return `${whole}s`;
+  const h = Math.floor(whole / 3600);
+  const m = Math.floor((whole % 3600) / 60);
+  const s = whole % 60;
+  if (h > 0) return `${h}h ${m}m ${s}s`;
+  return `${m}m ${s}s`;
+}
+
+export function deriveStemFromPath(inputPath: string): string {
+  const parts = inputPath.trim().replace(/\\/g, '/').split('/').filter(Boolean);
+  const rawBase = parts.length > 0 ? parts[parts.length - 1] : '';
+  const clean = rawBase.replace(/^\.+/, '').trim();
+  if (!clean || clean === '.' || clean === '..') return 'video';
+  const dot = clean.lastIndexOf('.');
+  if (dot > 0 && dot < clean.length - 1 && /^[A-Za-z0-9]{1,8}$/.test(clean.slice(dot + 1))) {
+    return clean.slice(0, dot).trim() || 'video';
+  }
+  return clean;
+}
+
+export function normalizeUploadSuffix(raw: string): string {
+  const s = raw.trim();
+  if (!s) return '';
+  return s.startsWith('.') ? s : `.${s}`;
+}
+
+export function validateUploadSuffix(raw: string): string | null {
+  const s = raw.trim();
+  if (!s) return null;
+  const ext = s.startsWith('.') ? s.slice(1) : s;
+  if (!ext || ext.includes('..') || ext.endsWith('.') || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/.test(ext)) {
+    return '上传后缀格式无效，支持字母、数字、点、下划线和连字符（1-32位，如 .bin / .dat），留空表示不修改后缀';
+  }
+  return null;
+}
+
+export const UPLOAD_SUFFIX_PRESETS: { label: string; value: string }[] = [
+  { label: '.bin', value: '.bin' },
+  { label: '.dat', value: '.dat' },
+  { label: '.zip', value: '.zip' },
+  { label: '不修改', value: '' },
+];
+
+export function summarizeTaskTarget(task: JasnaTaskStatus): string {
+  if (task.input_source === 'batch') {
+    const cnt = task.total_items || task.items?.length || task.input_paths?.length || 0;
+    return task.current_item_name
+      ? `队列 (${cnt} 部) · ${task.current_item_name}`
+      : `顺序队列 (${cnt} 部)`;
+  }
+  if (task.input_source === 'dir') {
+    const dir = task.input_dir || task.output_dir || '-';
+    return task.current_item_name ? `${dir} · ${task.current_item_name}` : dir;
+  }
+  const src = task.input_path || task.output_path || '';
+  return src ? src.split('/').pop() || src : task.id;
+}

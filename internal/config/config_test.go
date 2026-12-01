@@ -122,6 +122,68 @@ func TestInputSourceNormalization(t *testing.T) {
 	}
 }
 
+func TestTaskPresetsPersistenceAndNormalization(t *testing.T) {
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "config.json")
+	store, err := NewStore(cfgPath, AppOverrides{
+		SessionConfigPath: filepath.Join(tmp, "sessions.json"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	updated, err := store.Update(func(c *AppConfig) {
+		c.Jasna.TaskPresets = []JasnaTaskPreset{
+			{Name: "   "}, // empty name should be dropped
+			{
+				ID:           "",
+				Name:         " 高画质导出 ",
+				Mode:         "invalid",
+				InputSource:  "upload",
+				Model:        "",
+				OutputFormat: "MKV",
+				UploadMode:   "drive_mount",
+				UploadSuffix: "zip",
+				DriveDest:    " /content/drive/MyDrive/Jasna/out ",
+			},
+			{
+				ID:          "preset_1", // collides with generated preset_1 -> deduplicated
+				Name:        "快速试用",
+				Mode:        "trial",
+				InputSource: "dir",
+				Model:       "ltx-4step",
+				CQ:          22,
+			},
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(updated.Jasna.TaskPresets) != 2 {
+		t.Fatalf("expected 2 valid presets, got %d", len(updated.Jasna.TaskPresets))
+	}
+	p0 := updated.Jasna.TaskPresets[0]
+	if p0.ID != "preset_1" || p0.Name != "高画质导出" || p0.Mode != "run" || p0.InputSource != "remote" ||
+		p0.Model != "ltx-undistilled" || p0.OutputFormat != "mkv" || p0.UploadSuffix != ".zip" ||
+		p0.DriveDest != "/content/drive/MyDrive/Jasna/out" {
+		t.Fatalf("unexpected normalized first preset: %+v", p0)
+	}
+	p1 := updated.Jasna.TaskPresets[1]
+	if p1.ID == p0.ID || p1.Mode != "trial" || p1.InputSource != "dir" || p1.CQ != 22 {
+		t.Fatalf("unexpected normalized second preset: %+v", p1)
+	}
+
+	reloaded, err := NewStore(cfgPath, AppOverrides{
+		SessionConfigPath: filepath.Join(tmp, "sessions.json"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reloaded.Get().Jasna.TaskPresets) != 2 {
+		t.Fatalf("expected 2 persisted presets on reload, got %d", len(reloaded.Get().Jasna.TaskPresets))
+	}
+}
+
 func TestValidateProxyURL(t *testing.T) {
 	validCases := []string{
 		"",

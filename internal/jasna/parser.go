@@ -1373,6 +1373,13 @@ func BuildTaskStages(t *TaskStatus, rawTail string) []StageStep {
 		}
 	}
 	if curIdx < 0 {
+		if targetKey == "downloading" {
+			for i := range steps {
+				steps[i].Status = "pending"
+				steps[i].Progress = 0
+			}
+			return steps
+		}
 		curIdx = 0
 	}
 

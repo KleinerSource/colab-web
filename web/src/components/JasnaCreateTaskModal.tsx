@@ -1,0 +1,1401 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  ArrowDown,
+  ArrowUp,
+  Bookmark,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Clock,
+  FolderOpen,
+  ListOrdered,
+  Loader2,
+  Play,
+  Plus,
+  Save,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { api } from '../api/client';
+import type {
+  JasnaConfig,
+  JasnaConfigResponse,
+  JasnaOverview,
+  JasnaTaskPreset,
+  JasnaTaskStatus,
+} from '../types';
+import { useToast } from './Toast';
+import { RemoteVideoPickerModal } from './RemoteVideoPickerModal';
+import {
+  deriveStemFromPath,
+  JASNA_MODELS,
+  normalizeUploadSuffix,
+  UPLOAD_SUFFIX_PRESETS,
+  validateUploadSuffix,
+} from '../constants/jasna';
+
+interface JasnaCreateTaskModalProps {
+  open: boolean;
+  session: string;
+  sessionExists: boolean;
+  overview: JasnaOverview | null;
+  cfgMeta: JasnaConfigResponse | null;
+  initialPresetId?: string | null;
+  activeTaskCount: number;
+  maxConcurrent: number;
+  hasRunningTasks: boolean;
+  onClose: () => void;
+  onSubmitted: (task: JasnaTaskStatus) => void;
+  onConfigUpdated: (updated: JasnaConfigResponse) => void;
+  onActivated: () => void;
+}
+
+export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
+  open,
+  session,
+  sessionExists,
+  overview,
+  cfgMeta,
+  initialPresetId,
+  activeTaskCount,
+  maxConcurrent,
+  hasRunningTasks,
+  onClose,
+  onSubmitted,
+  onConfigUpdated,
+  onActivated,
+}) => {
+  const { pushToast } = useToast();
+
+  // Task form state
+  const [inputSource, setInputSource] = useState<'remote' | 'batch' | 'dir'>('remote');
+  const [inputPath, setInputPath] = useState('/content/input.mp4');
+  const [batchPaths, setBatchPaths] = useState<string[]>([]);
+  const [batchManualInput, setBatchManualInput] = useState('');
+  const [inputDir, setInputDir] = useState('/content/jasna-inputs');
+  const [outputDir, setOutputDir] = useState('');
+  const [outputPath, setOutputPath] = useState('');
+  const [outputFormat, setOutputFormat] = useState<'mp4' | 'mkv'>('mp4');
+
+  const [model, setModel] = useState('ltx-undistilled');
+  const [mode, setMode] = useState<'run' | 'trial'>('run');
+  const [autoUpload, setAutoUpload] = useState(true);
+  const [uploadMode, setUploadMode] = useState<'rclone' | 'drive_mount'>('rclone');
+  const [uploadSuffix, setUploadSuffix] = useState('.bin');
+  const [driveDest, setDriveDest] = useState('gdrive:Jasna/output');
+
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [codec, setCodec] = useState('hevc');
+  const [cq, setCq] = useState(20);
+  const [ltxFast, setLtxFast] = useState(false);
+  const [ltxLargeCanvas, setLtxLargeCanvas] = useState(false);
+  const [ltxOverlap, setLtxOverlap] = useState(17);
+  const [vaeEncoder, setVaeEncoder] = useState('auto');
+  const [vaeDecoder, setVaeDecoder] = useState('auto');
+  const [upscale, setUpscale] = useState('none');
+  const [upscaleHeight, setUpscaleHeight] = useState(1080);
+  const [encoderSettings, setEncoderSettings] = useState('');
+
+  // Preset management state
+  const [selectedPresetId, setSelectedPresetId] = useState<string>('');
+  const [presetNameInput, setPresetNameInput] = useState('');
+  const [savingPreset, setSavingPreset] = useState(false);
+  const [savingDefaultCfg, setSavingDefaultCfg] = useState(false);
+
+  // Submission & helper state
+  const [submitting, setSubmitting] = useState(false);
+  const [activating, setActivating] = useState(false);
+  const [inlineLicenseCode, setInlineLicenseCode] = useState('');
+  const [testingUpload, setTestingUpload] = useState(false);
+  const [videoPickerOpen, setVideoPickerOpen] = useState(false);
+  const [videoPickerTarget, setVideoPickerTarget] = useState<
+    'single-file' | 'batch-multi' | 'batch-append' | 'input-dir' | 'output-dir'
+  >('single-file');
+
+  const presets = cfgMeta?.config.task_presets || [];
+  const uploadSuffixErr = useMemo(() => validateUploadSuffix(uploadSuffix), [uploadSuffix]);
+  const effectiveUploadSuffix = useMemo(
+    () => (uploadSuffixErr ? '' : normalizeUploadSuffix(uploadSuffix)),
+    [uploadSuffix, uploadSuffixErr]
+  );
+
+  const applyPresetFields = useCallback(
+    (p: JasnaTaskPreset) => {
+      const nextMode: 'run' | 'trial' = p.mode === 'trial' ? 'trial' : 'run';
+      const nextSource: 'remote' | 'batch' | 'dir' =
+        p.input_source === 'batch' || p.input_source === 'dir' ? p.input_source : 'remote';
+      const nextUploadMode: 'rclone' | 'drive_mount' =
+        p.upload_mode === 'drive_mount' ? 'drive_mount' : 'rclone';
+      const fallbackDest =
+        nextUploadMode === 'drive_mount'
+          ? cfgMeta?.config.drive_mount_dir || '/content/drive/MyDrive/Jasna/output'
+          : cfgMeta?.config.drive_dest || 'gdrive:Jasna/output';
+
+      setMode(nextMode);
+      setInputSource(nextSource);
+      setModel(p.model || 'ltx-undistilled');
+      setOutputFormat(p.output_format === 'mkv' ? 'mkv' : 'mp4');
+      setCodec(p.codec || 'hevc');
+      setCq(p.cq || 20);
+      setLtxFast(Boolean(p.ltx_fast));
+      setLtxLargeCanvas(Boolean(p.ltx_large_canvas));
+      setLtxOverlap(p.ltx_overlap || 17);
+      setVaeEncoder(p.ltx_vae_encoder || 'auto');
+      setVaeDecoder(p.ltx_vae_decoder || 'auto');
+      setUpscale(p.upscale || 'none');
+      setUpscaleHeight(p.upscale_height || 1080);
+      setEncoderSettings(p.encoder_settings || '');
+      setAutoUpload(p.auto_upload);
+      setUploadMode(nextUploadMode);
+      setUploadSuffix(p.upload_suffix ?? '');
+      setDriveDest(p.drive_dest || fallbackDest);
+      setSelectedPresetId(p.id);
+      setPresetNameInput(p.name);
+    },
+    [cfgMeta]
+  );
+
+  const applyConfigDefaults = useCallback((cfg: JasnaConfig) => {
+    const nextMode: 'run' | 'trial' = cfg.default_mode === 'trial' ? 'trial' : 'run';
+    const nextSource: 'remote' | 'batch' | 'dir' =
+      cfg.input_source === 'batch' || cfg.input_source === 'dir' ? cfg.input_source : 'remote';
+    const nextUploadMode: 'rclone' | 'drive_mount' =
+      cfg.upload_mode === 'drive_mount' ? 'drive_mount' : 'rclone';
+
+    setMode(nextMode);
+    setInputSource(nextSource);
+    setModel(cfg.default_model || 'ltx-undistilled');
+    setOutputFormat(cfg.output_format === 'mkv' ? 'mkv' : 'mp4');
+    setCodec(cfg.codec || 'hevc');
+    setCq(cfg.cq || 20);
+    setLtxFast(Boolean(cfg.ltx_fast));
+    setLtxLargeCanvas(Boolean(cfg.ltx_large_canvas));
+    setLtxOverlap(cfg.ltx_overlap || 17);
+    setVaeEncoder(cfg.ltx_vae_encoder || 'auto');
+    setVaeDecoder(cfg.ltx_vae_decoder || 'auto');
+    setUpscale(cfg.upscale || 'none');
+    setUpscaleHeight(cfg.upscale_height || 1080);
+    setEncoderSettings(cfg.encoder_settings || '');
+    setAutoUpload(cfg.auto_upload);
+    setUploadMode(nextUploadMode);
+    setUploadSuffix(cfg.upload_suffix ?? '.bin');
+    setDriveDest(nextUploadMode === 'drive_mount' ? cfg.drive_mount_dir : cfg.drive_dest);
+    setSelectedPresetId('');
+    setPresetNameInput('');
+  }, []);
+
+  useEffect(() => {
+    if (!open || !cfgMeta) return;
+    if (initialPresetId) {
+      const target = (cfgMeta.config.task_presets || []).find((p) => p.id === initialPresetId);
+      if (target) {
+        applyPresetFields(target);
+        return;
+      }
+    }
+    applyConfigDefaults(cfgMeta.config);
+  }, [open, initialPresetId, cfgMeta, applyPresetFields, applyConfigDefaults]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !videoPickerOpen) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, videoPickerOpen, onClose]);
+
+  const previewOutputName = useMemo(() => {
+    if (inputSource === 'batch') {
+      const dir = outputDir.trim() || '/content/jasna-jobs/<task>/outputs';
+      return `${dir}/{original}-LTX.${outputFormat} (共 ${batchPaths.length} 部)`;
+    }
+    if (inputSource === 'dir') {
+      const dir = outputDir.trim() || '/content/jasna-jobs/<task>/outputs';
+      return `${dir}/{original}-LTX.${outputFormat}`;
+    }
+    const custom = outputPath.trim();
+    if (custom) {
+      return custom.replace(/\\/g, '/').split('/').pop() || custom;
+    }
+    const stem = deriveStemFromPath(inputPath);
+    return mode === 'trial' ? `${stem}-LTX-trial.${outputFormat}` : `${stem}-LTX.${outputFormat}`;
+  }, [inputSource, batchPaths.length, outputDir, outputPath, inputPath, mode, outputFormat]);
+
+  if (!open) return null;
+
+  const buildPresetFromForm = (id: string, name: string): JasnaTaskPreset => ({
+    id,
+    name: name.trim(),
+    mode,
+    input_source: inputSource,
+    model,
+    output_format: outputFormat,
+    codec,
+    cq,
+    ltx_fast: ltxFast,
+    ltx_large_canvas: ltxLargeCanvas,
+    ltx_overlap: ltxOverlap,
+    ltx_vae_encoder: vaeEncoder,
+    ltx_vae_decoder: vaeDecoder,
+    upscale,
+    upscale_height: upscaleHeight,
+    encoder_settings: encoderSettings.trim(),
+    auto_upload: autoUpload,
+    upload_mode: uploadMode,
+    upload_suffix: normalizeUploadSuffix(uploadSuffix),
+    drive_dest: driveDest.trim(),
+  });
+
+  const persistPresetsList = async (nextPresets: JasnaTaskPreset[], nextSelectedId: string, toastTitle: string) => {
+    if (!cfgMeta) return;
+    setSavingPreset(true);
+    try {
+      const updated = await api.updateJasnaConfig({
+        ...cfgMeta.config,
+        license_code: '',
+        rclone_config: '',
+        task_presets: nextPresets,
+        clear_license_code: false,
+        clear_rclone_config: false,
+      });
+      onConfigUpdated(updated);
+      setSelectedPresetId(nextSelectedId);
+      pushToast({ type: 'success', title: toastTitle });
+    } catch (err) {
+      pushToast({
+        type: 'error',
+        title: '保存预设失败',
+        detail: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setSavingPreset(false);
+    }
+  };
+
+  const handleSaveNewPreset = async () => {
+    if (uploadSuffixErr) {
+      pushToast({ type: 'error', title: '上传后缀格式无效', detail: uploadSuffixErr });
+      return;
+    }
+    const name = presetNameInput.trim() || `${model} (${outputFormat})`;
+    const id = `p_${Date.now().toString(36)}`;
+    const nextPresets = [...presets, buildPresetFromForm(id, name)];
+    setPresetNameInput(name);
+    await persistPresetsList(nextPresets, id, `已保存新预设「${name}」`);
+  };
+
+  const handleUpdateSelectedPreset = async () => {
+    if (!selectedPresetId) return;
+    if (uploadSuffixErr) {
+      pushToast({ type: 'error', title: '上传后缀格式无效', detail: uploadSuffixErr });
+      return;
+    }
+    const existing = presets.find((p) => p.id === selectedPresetId);
+    const name = presetNameInput.trim() || existing?.name || `${model} (${outputFormat})`;
+    const nextPresets = presets.map((p) =>
+      p.id === selectedPresetId ? buildPresetFromForm(selectedPresetId, name) : p
+    );
+    await persistPresetsList(nextPresets, selectedPresetId, `已更新预设「${name}」`);
+  };
+
+  const handleDeleteSelectedPreset = async () => {
+    if (!selectedPresetId) return;
+    const target = presets.find((p) => p.id === selectedPresetId);
+    const nextPresets = presets.filter((p) => p.id !== selectedPresetId);
+    setPresetNameInput('');
+    await persistPresetsList(nextPresets, '', `已删除预设「${target?.name || selectedPresetId}」`);
+  };
+
+  const saveFormAsDefaults = async (showToast = false) => {
+    if (!cfgMeta || uploadSuffixErr) {
+      if (showToast && uploadSuffixErr) {
+        pushToast({ type: 'error', title: '上传后缀格式无效', detail: uploadSuffixErr });
+      }
+      return;
+    }
+    const base = cfgMeta.config;
+    const normUploadSuffix = normalizeUploadSuffix(uploadSuffix);
+    if (showToast) setSavingDefaultCfg(true);
+    try {
+      const updated = await api.updateJasnaConfig({
+        ...base,
+        license_code: '',
+        rclone_config: '',
+        default_mode: mode,
+        input_source: inputSource,
+        default_model: model,
+        output_format: outputFormat,
+        codec,
+        cq,
+        ltx_fast: ltxFast,
+        ltx_large_canvas: ltxLargeCanvas,
+        ltx_overlap: ltxOverlap,
+        ltx_vae_encoder: vaeEncoder,
+        ltx_vae_decoder: vaeDecoder,
+        upscale,
+        upscale_height: upscaleHeight,
+        encoder_settings: encoderSettings.trim(),
+        auto_upload: autoUpload,
+        upload_mode: uploadMode,
+        upload_suffix: normUploadSuffix,
+        drive_dest: uploadMode === 'rclone' ? driveDest.trim() || base.drive_dest : base.drive_dest,
+        drive_mount_dir:
+          uploadMode === 'drive_mount' ? driveDest.trim() || base.drive_mount_dir : base.drive_mount_dir,
+        task_presets: base.task_presets,
+        clear_license_code: false,
+        clear_rclone_config: false,
+      });
+      onConfigUpdated(updated);
+      if (showToast) {
+        pushToast({
+          type: 'success',
+          title: '已保存为默认任务参数',
+          detail: 'VM 路径不保存，其余模型与编码参数下次打开自动复用',
+        });
+      }
+    } catch (err) {
+      if (showToast) {
+        pushToast({
+          type: 'error',
+          title: '保存默认参数失败',
+          detail: err instanceof Error ? err.message : String(err),
+        });
+      }
+    } finally {
+      if (showToast) setSavingDefaultCfg(false);
+    }
+  };
+
+  const addBatchPaths = (paths: string[]) => {
+    setBatchPaths((prev) => {
+      const next = [...prev];
+      for (const raw of paths) {
+        const p = raw.trim();
+        if (p && !next.includes(p)) next.push(p);
+      }
+      return next.slice(0, 50);
+    });
+  };
+
+  const handleAddManualBatchPath = () => {
+    const raw = batchManualInput.trim();
+    if (!raw) return;
+    const lines = raw
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter((s) => s.startsWith('/'));
+    if (lines.length === 0) {
+      pushToast({ type: 'error', title: '请输入以 / 开头的远端视频路径' });
+      return;
+    }
+    addBatchPaths(lines);
+    setBatchManualInput('');
+  };
+
+  const moveBatchItem = (idx: number, delta: -1 | 1) => {
+    setBatchPaths((prev) => {
+      const next = [...prev];
+      const target = idx + delta;
+      if (target < 0 || target >= next.length) return prev;
+      [next[idx], next[target]] = [next[target], next[idx]];
+      return next;
+    });
+  };
+
+  const handleActivateNow = async () => {
+    if (!session || !sessionExists) return;
+    const code = inlineLicenseCode.trim();
+    if (!code) {
+      pushToast({ type: 'error', title: '请输入 Jasna 激活码' });
+      return;
+    }
+    setActivating(true);
+    try {
+      await api.jasnaActivate(session, code);
+      setInlineLicenseCode('');
+      pushToast({
+        type: 'success',
+        title: 'Jasna 在线激活成功',
+        detail: '激活状态已保存在目标设备，本地已自动清除激活码',
+      });
+      onActivated();
+    } catch (err) {
+      pushToast({
+        type: 'error',
+        title: '在线激活失败',
+        detail: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setActivating(false);
+    }
+  };
+
+  const handleTestUpload = async () => {
+    if (!session || !sessionExists) return;
+    setTestingUpload(true);
+    try {
+      const res = await api.jasnaTestUpload(session);
+      pushToast({
+        type: res.ok ? 'success' : 'error',
+        title: res.ok ? 'Google Drive 上传通道就绪' : 'Google Drive 未就绪',
+        detail: res.message,
+      });
+    } catch (err) {
+      pushToast({
+        type: 'error',
+        title: '测试上传失败',
+        detail: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setTestingUpload(false);
+    }
+  };
+
+  const handleSubmitTask = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!session || !sessionExists) return;
+    if (mode === 'run' && autoUpload && uploadSuffixErr) {
+      pushToast({ type: 'error', title: '上传后缀格式无效', detail: uploadSuffixErr });
+      return;
+    }
+
+    let payload: Parameters<typeof api.jasnaSubmitTask>[1];
+    if (inputSource === 'batch') {
+      const cleanList = batchPaths.map((p) => p.trim()).filter((p) => p.startsWith('/'));
+      if (cleanList.length === 0) {
+        pushToast({
+          type: 'error',
+          title: '多视频队列为空',
+          detail: '请点击「多选 VM 视频」、「选择视频」或手动输入已在设备上的视频路径',
+        });
+        return;
+      }
+      payload = {
+        mode,
+        input_source: 'batch',
+        input_paths: cleanList,
+        output_dir: outputDir.trim() || undefined,
+        output_format: outputFormat,
+        model,
+        codec,
+        cq,
+        ltx_fast: ltxFast,
+        ltx_large_canvas: ltxLargeCanvas,
+        ltx_overlap: ltxOverlap,
+        ltx_vae_encoder: vaeEncoder,
+        ltx_vae_decoder: vaeDecoder,
+        upscale,
+        upscale_height: upscaleHeight,
+        encoder_settings: encoderSettings.trim() || undefined,
+        auto_upload: mode === 'run' ? autoUpload : false,
+        upload_mode: uploadMode,
+        upload_suffix: normalizeUploadSuffix(uploadSuffix),
+        drive_dest: driveDest.trim() || undefined,
+      };
+    } else if (inputSource === 'dir') {
+      const cleanDir = inputDir.trim();
+      if (!cleanDir || !cleanDir.startsWith('/')) {
+        pushToast({
+          type: 'error',
+          title: '请选择或输入有效远端目录路径',
+          detail: '目录路径必须以 / 开头，例如 /content/jasna-inputs',
+        });
+        return;
+      }
+      payload = {
+        mode,
+        input_source: 'dir',
+        input_dir: cleanDir,
+        output_dir: outputDir.trim() || undefined,
+        output_format: outputFormat,
+        model,
+        codec,
+        cq,
+        ltx_fast: ltxFast,
+        ltx_large_canvas: ltxLargeCanvas,
+        ltx_overlap: ltxOverlap,
+        ltx_vae_encoder: vaeEncoder,
+        ltx_vae_decoder: vaeDecoder,
+        upscale,
+        upscale_height: upscaleHeight,
+        encoder_settings: encoderSettings.trim() || undefined,
+        auto_upload: mode === 'run' ? autoUpload : false,
+        upload_mode: uploadMode,
+        upload_suffix: normalizeUploadSuffix(uploadSuffix),
+        drive_dest: driveDest.trim() || undefined,
+      };
+    } else {
+      const cleanInputPath = inputPath.trim();
+      if (!cleanInputPath || !cleanInputPath.startsWith('/')) {
+        pushToast({
+          type: 'error',
+          title: '请先选择设备上的视频',
+          detail: '新建任务仅处理已在设备上的视频，请先通过「文件管理」上传或「批量下载」保存到指定目录',
+        });
+        return;
+      }
+      payload = {
+        mode,
+        input_source: 'remote',
+        input_path: cleanInputPath,
+        output_path: outputPath.trim() || undefined,
+        output_format: outputFormat,
+        model,
+        codec,
+        cq,
+        ltx_fast: ltxFast,
+        ltx_large_canvas: ltxLargeCanvas,
+        ltx_overlap: ltxOverlap,
+        ltx_vae_encoder: vaeEncoder,
+        ltx_vae_decoder: vaeDecoder,
+        upscale,
+        upscale_height: upscaleHeight,
+        encoder_settings: encoderSettings.trim() || undefined,
+        auto_upload: mode === 'run' ? autoUpload : false,
+        upload_mode: uploadMode,
+        upload_suffix: normalizeUploadSuffix(uploadSuffix),
+        drive_dest: driveDest.trim() || undefined,
+      };
+    }
+
+    setSubmitting(true);
+    try {
+      const res = await api.jasnaSubmitTask(session, payload);
+      const countText =
+        res.task.total_items && res.task.total_items > 1
+          ? `共 ${res.task.total_items} 部视频`
+          : res.task.input_source === 'dir'
+          ? `目录 ${res.task.input_dir}`
+          : '';
+      if (res.task.stage === 'waiting') {
+        pushToast({
+          type: 'info',
+          title: `已加入等待队列 ${res.task.model_label}`,
+          detail: `${countText ? countText + ' | ' : ''}当前不占用并发槽位，前序任务完成后自动顺位启动，也可拖拽调整顺序`,
+        });
+      } else {
+        pushToast({
+          type: 'success',
+          title: `已发布任务 ${res.task.model_label}`,
+          detail: `${countText ? countText + ' | ' : ''}持久化会话 ${res.task.tmux_session} 已在后台运行`,
+        });
+      }
+      await saveFormAsDefaults(false);
+      onSubmitted(res.task);
+      onClose();
+    } catch (err) {
+      pushToast({
+        type: 'error',
+        title: '发布任务失败',
+        detail: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <>
+      <div
+        className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-2 sm:p-4"
+        onClick={(e) => {
+          if (e.target === e.currentTarget && !videoPickerOpen) onClose();
+        }}
+      >
+        <form
+          onSubmit={handleSubmitTask}
+          className="w-full max-w-3xl max-h-[92dvh] rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-col shadow-2xl overflow-hidden"
+        >
+          {/* Modal Header */}
+          <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-base font-bold">新建 Jasna 视频任务</h3>
+              <span
+                className={`text-[11px] px-2 py-0.5 rounded-full font-mono font-semibold border ${
+                  activeTaskCount >= maxConcurrent
+                    ? 'border-amber-500/40 bg-amber-500/15 text-amber-400'
+                    : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-400'
+                }`}
+              >
+                并发 {activeTaskCount}/{maxConcurrent}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1 rounded-xl bg-slate-100 dark:bg-slate-950 p-1 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setMode('run')}
+                  className={`px-2.5 py-1 rounded-lg font-medium cursor-pointer ${
+                    mode === 'run' ? 'bg-emerald-500 text-slate-950' : 'text-slate-500'
+                  }`}
+                >
+                  正式修复
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMode('trial')}
+                  className={`px-2.5 py-1 rounded-lg font-medium cursor-pointer ${
+                    mode === 'trial' ? 'bg-amber-500 text-slate-950' : 'text-slate-500'
+                  }`}
+                >
+                  试用测速 (trial)
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={onClose}
+                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                title="关闭"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          {/* Scrollable Body */}
+          <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
+            {/* Presets Bar */}
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-semibold flex items-center gap-1.5 text-slate-300">
+                  <Bookmark className="w-3.5 h-3.5 text-amber-400" />
+                  任务预设（仅保存模型、编码与上传参数，不含视频路径）
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void saveFormAsDefaults(true)}
+                  disabled={savingDefaultCfg || !cfgMeta}
+                  className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-400 hover:text-slate-200 disabled:opacity-40 cursor-pointer"
+                >
+                  {savingDefaultCfg ? (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <Save className="w-3 h-3 text-sky-400" />
+                  )}
+                  设为默认参数
+                </button>
+              </div>
+
+              {presets.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {presets.map((p) => {
+                    const active = selectedPresetId === p.id;
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => applyPresetFields(p)}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs cursor-pointer transition-colors ${
+                          active
+                            ? 'border-amber-500/60 bg-amber-500/20 text-amber-300 font-semibold'
+                            : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-300 hover:border-amber-500/40'
+                        }`}
+                      >
+                        <span>{p.name}</span>
+                        <span className="text-[10px] font-mono text-slate-400">
+                          {p.model} · .{p.output_format}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <input
+                  value={presetNameInput}
+                  onChange={(e) => setPresetNameInput(e.target.value)}
+                  placeholder="输入预设名称（如：G4 高画质 + .zip）"
+                  className="flex-1 min-w-[180px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs"
+                />
+                <button
+                  type="button"
+                  disabled={savingPreset || !cfgMeta}
+                  onClick={() => void handleSaveNewPreset()}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-500/20 text-amber-300 hover:bg-amber-500/30 border border-amber-500/30 text-xs font-medium disabled:opacity-40 cursor-pointer"
+                >
+                  {savingPreset ? <Loader2 className="w-3 h-3 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
+                  保存为新预设
+                </button>
+                {selectedPresetId && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={savingPreset || !cfgMeta}
+                      onClick={() => void handleUpdateSelectedPreset()}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-sky-500/15 text-sky-400 hover:bg-sky-500/25 border border-sky-500/30 text-xs font-medium disabled:opacity-40 cursor-pointer"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" /> 更新此预设
+                    </button>
+                    <button
+                      type="button"
+                      disabled={savingPreset || !cfgMeta}
+                      onClick={() => void handleDeleteSelectedPreset()}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-500/15 text-rose-400 hover:bg-rose-500/25 border border-rose-500/30 text-xs font-medium disabled:opacity-40 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" /> 删除
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+
+            {/* Video Source Selector (Single, Sequential Batch, or Directory Batch) */}
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                {(
+                  [
+                    { key: 'remote', label: '单视频' },
+                    { key: 'batch', label: `多视频队列${batchPaths.length > 0 ? ` (${batchPaths.length})` : ''}` },
+                    { key: 'dir', label: '目录批处理' },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.key}
+                    type="button"
+                    onClick={() => setInputSource(tab.key)}
+                    className={`px-2.5 py-1 rounded-lg border cursor-pointer ${
+                      inputSource === tab.key
+                        ? 'border-amber-500/50 bg-amber-500/15 text-amber-400 font-medium'
+                        : 'border-slate-300 dark:border-slate-700 text-slate-500 hover:text-slate-300'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+
+              {inputSource === 'remote' && (
+                <div className="space-y-1.5">
+                  <div className="flex items-center gap-2">
+                    <input
+                      value={inputPath}
+                      onChange={(e) => setInputPath(e.target.value)}
+                      placeholder="/content/input.mp4"
+                      required
+                      className="flex-1 min-w-0 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 py-2.5 text-xs font-mono"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setVideoPickerTarget('single-file');
+                        setVideoPickerOpen(true);
+                      }}
+                      disabled={!sessionExists}
+                      className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl border border-amber-500/40 bg-amber-500/15 hover:bg-amber-500/25 disabled:opacity-40 text-amber-400 text-xs font-medium shrink-0 cursor-pointer"
+                    >
+                      <FolderOpen className="w-3.5 h-3.5" />
+                      <span>选择视频</span>
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-slate-500">
+                    仅选择已在 Colab VM 上的视频（可通过「文件管理」上传或「批量下载」保存到指定目录）
+                  </p>
+                </div>
+              )}
+
+              {inputSource === 'batch' && (
+                <div className="space-y-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] text-slate-400">
+                      按顺序在单个任务槽位依次修复 VM 视频并逐部上传（支持断点续传）
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setVideoPickerTarget('batch-multi');
+                          setVideoPickerOpen(true);
+                        }}
+                        disabled={!sessionExists}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-amber-500/40 bg-amber-500/15 hover:bg-amber-500/25 disabled:opacity-40 text-amber-400 text-xs font-medium cursor-pointer"
+                      >
+                        <ListOrdered className="w-3.5 h-3.5" />
+                        <span>多选 VM 视频</span>
+                      </button>
+                      {batchPaths.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setBatchPaths([])}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-rose-500/30 text-rose-400 hover:bg-rose-500/15 text-[11px] cursor-pointer"
+                        >
+                          <Trash2 className="w-3 h-3" /> 清空
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {batchPaths.length > 0 ? (
+                    <div className="max-h-36 overflow-y-auto divide-y divide-slate-200/70 dark:divide-slate-800/80 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 px-2.5">
+                      {batchPaths.map((p, idx) => (
+                        <div key={`${p}-${idx}`} className="py-1.5 flex items-center justify-between gap-2 text-[11px]">
+                          <div className="flex items-center gap-2 min-w-0 flex-1">
+                            <span className="font-mono text-slate-400 shrink-0">#{idx + 1}</span>
+                            <span className="font-mono truncate" title={p}>
+                              {p}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              disabled={idx === 0}
+                              onClick={() => moveBatchItem(idx, -1)}
+                              className="p-1 rounded hover:bg-slate-200 dark:hover:bg-slate-800 disabled:opacity-30 cursor-pointer"
+                              title="上移"
+                            >
+                              <ArrowUp className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={idx === batchPaths.length - 1}
+                              onClick={() => moveBatchItem(idx, 1)}
+                              className="p-1 rounded hover:bg-slate-200 dark:hover:bg-slate-800 disabled:opacity-30 cursor-pointer"
+                              title="下移"
+                            >
+                              <ArrowDown className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setBatchPaths((prev) => prev.filter((_, i) => i !== idx))}
+                              className="p-1 rounded text-rose-400 hover:bg-rose-500/15 cursor-pointer"
+                              title="移除"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="py-3 px-3 text-center text-[11px] text-slate-500 border border-slate-200 dark:border-slate-800 bg-white/60 dark:bg-slate-900/40 rounded-lg">
+                      暂无队列视频（仅支持已在 VM 上的视频），请点击「多选 VM 视频」或「选择视频」加入
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
+                    <input
+                      value={batchManualInput}
+                      onChange={(e) => setBatchManualInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleAddManualBatchPath();
+                        }
+                      }}
+                      placeholder="手动追加 VM 路径（如 /content/jasna-inputs/a.mp4）"
+                      className="flex-1 min-w-[180px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-mono"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setVideoPickerTarget('batch-append');
+                        setVideoPickerOpen(true);
+                      }}
+                      disabled={!sessionExists}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-amber-500/40 bg-amber-500/15 hover:bg-amber-500/25 disabled:opacity-40 text-amber-400 text-xs font-medium shrink-0 cursor-pointer"
+                    >
+                      <FolderOpen className="w-3.5 h-3.5" /> 选择视频
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleAddManualBatchPath}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs shrink-0 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" /> 追加
+                    </button>
+                  </div>
+
+                  <div className="flex items-center gap-2 pt-1">
+                    <input
+                      value={outputDir}
+                      onChange={(e) => setOutputDir(e.target.value)}
+                      placeholder="输出目录 (留空自动生成)"
+                      className="flex-1 min-w-0 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-[11px] font-mono"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setVideoPickerTarget('output-dir');
+                        setVideoPickerOpen(true);
+                      }}
+                      disabled={!sessionExists}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 text-[11px] shrink-0 cursor-pointer"
+                    >
+                      <FolderOpen className="w-3 h-3" /> 选择目录
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {inputSource === 'dir' && (
+                <div className="space-y-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3">
+                  <div className="flex items-center gap-2">
+                    <input
+                      value={inputDir}
+                      onChange={(e) => setInputDir(e.target.value)}
+                      placeholder="/content/jasna-inputs"
+                      required
+                      className="flex-1 min-w-0 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-2 text-xs font-mono"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setVideoPickerTarget('input-dir');
+                        setVideoPickerOpen(true);
+                      }}
+                      disabled={!sessionExists}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-amber-500/40 bg-amber-500/15 hover:bg-amber-500/25 disabled:opacity-40 text-amber-400 text-xs font-medium shrink-0 cursor-pointer"
+                    >
+                      <FolderOpen className="w-3.5 h-3.5" />
+                      <span>选择目录</span>
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <input
+                      value={outputDir}
+                      onChange={(e) => setOutputDir(e.target.value)}
+                      placeholder="输出目录 (留空自动生成)"
+                      className="flex-1 min-w-0 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-2 text-xs font-mono"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setVideoPickerTarget('output-dir');
+                        setVideoPickerOpen(true);
+                      }}
+                      disabled={!sessionExists}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 text-xs shrink-0 cursor-pointer"
+                    >
+                      <FolderOpen className="w-3.5 h-3.5" />
+                      <span>选择目录</span>
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-slate-500">
+                    调用官方 Jasna CLI 原生目录批处理（仅加载一次 LTX 模型连续推理，每部完成即自动上传并支持目录断点续传）
+                  </p>
+                </div>
+              )}
+            </div>
+
+            {/* Model / Output Format / Inline Activation / Auto Upload */}
+            <div className="divide-y divide-slate-200 dark:divide-slate-800 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/40 px-3 sm:px-4">
+              <div className="py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 sm:gap-3">
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs font-medium text-slate-500">处理模型</div>
+                  <div className="text-[11px] text-slate-400 mt-0.5 break-words leading-relaxed">
+                    {JASNA_MODELS.find((m) => m.value === model)?.desc || '官方推理模型'}
+                  </div>
+                </div>
+                <select
+                  value={model}
+                  onChange={(e) => setModel(e.target.value)}
+                  className="w-full sm:w-auto rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-semibold shrink-0"
+                >
+                  {JASNA_MODELS.map((m) => (
+                    <option key={m.value} value={m.value} disabled={mode === 'trial' && !m.value.startsWith('ltx')}>
+                      {m.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="py-3 flex flex-wrap items-center justify-between gap-2 sm:gap-3">
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs font-medium text-slate-500">输出格式 (后缀)</div>
+                  <div className="text-[11px] font-mono text-slate-400 mt-0.5 break-all leading-relaxed" title={previewOutputName}>
+                    预计输出: {previewOutputName}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1 rounded-lg bg-slate-200/70 dark:bg-slate-900 p-0.5 text-xs shrink-0">
+                  {(['mp4', 'mkv'] as const).map((fmtOpt) => (
+                    <button
+                      key={fmtOpt}
+                      type="button"
+                      onClick={() => setOutputFormat(fmtOpt)}
+                      className={`px-2.5 py-1 rounded-md font-mono font-semibold cursor-pointer transition-colors ${
+                        outputFormat === fmtOpt
+                          ? 'bg-emerald-500 text-slate-950'
+                          : 'text-slate-500 hover:text-slate-300'
+                      }`}
+                    >
+                      .{fmtOpt}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {!overview?.env.activated && (
+                <div className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-slate-500 shrink-0">在线激活</span>
+                  <div className="flex items-center gap-1.5 w-full sm:w-auto sm:flex-1 sm:justify-end min-w-0">
+                    <input
+                      type="password"
+                      value={inlineLicenseCode}
+                      onChange={(e) => setInlineLicenseCode(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          void handleActivateNow();
+                        }
+                      }}
+                      placeholder="输入激活码 (--online，激活后自动清除)"
+                      className="flex-1 min-w-0 sm:max-w-[230px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-mono"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handleActivateNow()}
+                      disabled={activating || !overview?.env.jasna_installed || !inlineLicenseCode.trim()}
+                      className="text-xs font-semibold px-2.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 disabled:opacity-40 shrink-0 cursor-pointer"
+                    >
+                      {activating ? '激活中...' : '在线激活'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div className="py-3 flex flex-wrap items-center justify-between gap-2 sm:gap-3">
+                <div>
+                  <div className="text-xs font-medium text-slate-500">自动上传 Google Drive</div>
+                  {autoUpload && mode === 'run' && (
+                    <div className="space-y-0.5 mt-0.5">
+                      <div className="text-[11px] font-mono text-slate-400">
+                        {uploadMode === 'drive_mount' ? '挂载盘目录: ' : 'rclone: '}
+                        {driveDest}
+                      </div>
+                      {uploadSuffixErr ? (
+                        <div className="text-[11px] text-rose-400">{uploadSuffixErr}</div>
+                      ) : effectiveUploadSuffix ? (
+                        <div className="text-[11px] text-amber-500/90">
+                          上传前自动将文件后缀重命名为 <span className="font-mono">{effectiveUploadSuffix}</span>
+                        </div>
+                      ) : (
+                        <div className="text-[11px] text-slate-400">
+                          上传前保留原始文件后缀 (<span className="font-mono">.{outputFormat}</span>)
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  {mode === 'trial' ? (
+                    <span className="text-xs text-slate-500">trial 模式不上传</span>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={handleTestUpload}
+                        disabled={testingUpload}
+                        className="text-[11px] px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                      >
+                        {testingUpload ? '测试中...' : '测试连通'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setAutoUpload((v) => !v)}
+                        className={`text-xs font-semibold px-2.5 py-1 rounded-lg cursor-pointer ${
+                          autoUpload ? 'bg-emerald-500/15 text-emerald-500' : 'bg-slate-700/30 text-slate-400'
+                        }`}
+                      >
+                        {autoUpload ? '已启用' : '未启用'}
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {autoUpload && mode === 'run' && (
+              <div className="space-y-2">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <select
+                    value={uploadMode}
+                    onChange={(e) => {
+                      const nextMode = e.target.value as 'rclone' | 'drive_mount';
+                      setUploadMode(nextMode);
+                      setDriveDest(
+                        nextMode === 'drive_mount'
+                          ? cfgMeta?.config.drive_mount_dir || '/content/drive/MyDrive/Jasna/output'
+                          : cfgMeta?.config.drive_dest || 'gdrive:Jasna/output'
+                      );
+                    }}
+                    className="rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs"
+                  >
+                    <option value="rclone">rclone 无头上传 (推荐)</option>
+                    <option value="drive_mount">/content/drive 挂载拷贝</option>
+                  </select>
+                  <input
+                    value={driveDest}
+                    onChange={(e) => setDriveDest(e.target.value)}
+                    placeholder={uploadMode === 'drive_mount' ? '/content/drive/MyDrive/Jasna/output' : 'gdrive:Jasna/output'}
+                    className="sm:col-span-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs font-mono"
+                  />
+                </div>
+                <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 px-3 py-2">
+                  <span className="text-xs font-medium text-slate-500 shrink-0">上传前修改后缀</span>
+                  <input
+                    value={uploadSuffix}
+                    onChange={(e) => setUploadSuffix(e.target.value)}
+                    placeholder="留空不修改，如 .bin / .dat"
+                    spellCheck={false}
+                    className={`flex-1 min-w-[140px] rounded-lg border bg-white dark:bg-slate-900 px-2.5 py-1 text-xs font-mono ${
+                      uploadSuffixErr
+                        ? 'border-rose-500/70 focus:outline-none focus:ring-1 focus:ring-rose-500'
+                        : 'border-slate-300 dark:border-slate-700'
+                    }`}
+                  />
+                  <div className="flex items-center gap-1 rounded-lg bg-slate-200/70 dark:bg-slate-900 p-0.5 text-[11px] shrink-0">
+                    {UPLOAD_SUFFIX_PRESETS.map((preset) => {
+                      const active =
+                        preset.value === ''
+                          ? uploadSuffix.trim() === ''
+                          : normalizeUploadSuffix(uploadSuffix) === preset.value;
+                      return (
+                        <button
+                          key={preset.label}
+                          type="button"
+                          onClick={() => setUploadSuffix(preset.value)}
+                          className={`px-2 py-0.5 rounded-md font-mono font-semibold cursor-pointer transition-colors ${
+                            active
+                              ? 'bg-emerald-500 text-slate-950'
+                              : 'text-slate-500 hover:text-slate-300'
+                          }`}
+                        >
+                          {preset.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Collapsible Advanced Options */}
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setAdvancedOpen((v) => !v)}
+                className="w-full px-3.5 py-2 flex items-center justify-between text-xs font-medium text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/40 cursor-pointer"
+              >
+                <span>高级编码 / LTX / 超分参数</span>
+                {advancedOpen ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+              </button>
+              {advancedOpen && (
+                <div className="p-3 sm:p-3.5 border-t border-slate-200 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                  <div>
+                    <label className="block text-[11px] text-slate-500 mb-1">视频编码</label>
+                    <select
+                      value={codec}
+                      onChange={(e) => setCodec(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 py-1.5"
+                    >
+                      <option value="hevc">hevc</option>
+                      <option value="h264">h264</option>
+                      <option value="av1">av1</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-500 mb-1">CQ 质量 (越低越好)</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={codec === 'av1' ? 63 : 51}
+                      value={cq}
+                      onChange={(e) => setCq(Number(e.target.value) || 20)}
+                      className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 py-1.5"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-500 mb-1">Overlap 帧</label>
+                    <select
+                      value={ltxOverlap}
+                      onChange={(e) => setLtxOverlap(Number(e.target.value))}
+                      className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 py-1.5"
+                    >
+                      {[17, 25, 33, 41, 49].map((v) => (
+                        <option key={v} value={v}>
+                          {v}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-500 mb-1">VAE Encoder / Decoder</label>
+                    <div className="flex gap-1">
+                      <select
+                        value={vaeEncoder}
+                        onChange={(e) => setVaeEncoder(e.target.value)}
+                        className="w-1/2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-1.5 py-1.5"
+                      >
+                        <option value="auto">auto</option>
+                        <option value="full">full</option>
+                        <option value="half">half</option>
+                        <option value="max">max</option>
+                      </select>
+                      <select
+                        value={vaeDecoder}
+                        onChange={(e) => setVaeDecoder(e.target.value)}
+                        className="w-1/2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-1.5 py-1.5"
+                      >
+                        <option value="auto">auto</option>
+                        <option value="full">full</option>
+                        <option value="half">half</option>
+                        <option value="max">max</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-500 mb-1">超分算法</label>
+                    <select
+                      value={upscale}
+                      onChange={(e) => setUpscale(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 py-1.5"
+                    >
+                      <option value="none">none</option>
+                      <option value="span">span</option>
+                      <option value="realplksr">realplksr</option>
+                      <option value="rtx-super-res">rtx-super-res</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-500 mb-1">超分高度</label>
+                    <select
+                      value={upscaleHeight}
+                      onChange={(e) => setUpscaleHeight(Number(e.target.value))}
+                      className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 py-1.5"
+                    >
+                      <option value={1080}>1080</option>
+                      <option value={1440}>1440</option>
+                      <option value={2160}>2160</option>
+                    </select>
+                  </div>
+                  <div className="col-span-1 sm:col-span-3 flex flex-wrap gap-4 items-center">
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={ltxFast}
+                        onChange={(e) => setLtxFast(e.target.checked)}
+                        className="accent-amber-500"
+                      />
+                      <span>--fast (PRO 6000 建议默认关闭)</span>
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={ltxLargeCanvas}
+                        onChange={(e) => setLtxLargeCanvas(e.target.checked)}
+                        className="accent-amber-500"
+                      />
+                      <span>--large-canvas</span>
+                    </label>
+                  </div>
+                  <div className="col-span-1 sm:col-span-3 grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <input
+                      value={outputPath}
+                      onChange={(e) => setOutputPath(e.target.value)}
+                      placeholder="自定义输出路径 (留空自动生成 <原名>-LTX.<后缀>)"
+                      className="rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 py-1.5 font-mono"
+                    />
+                    <input
+                      value={encoderSettings}
+                      onChange={(e) => setEncoderSettings(e.target.value)}
+                      placeholder="Encoder Settings (如 preset=p5)"
+                      className="rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 py-1.5 font-mono"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Modal Footer */}
+          <div className="px-4 sm:px-5 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 flex items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2.5 rounded-xl text-xs border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+            >
+              取消
+            </button>
+            <button
+              type="submit"
+              disabled={submitting || !overview?.env.jasna_installed}
+              className={`inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl text-slate-950 text-xs sm:text-sm font-bold disabled:opacity-40 cursor-pointer ${
+                hasRunningTasks ? 'bg-amber-500 hover:bg-amber-400' : 'bg-emerald-500 hover:bg-emerald-400'
+              }`}
+            >
+              {submitting ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : hasRunningTasks ? (
+                <Clock className="w-4 h-4" />
+              ) : (
+                <Play className="w-4 h-4 fill-current" />
+              )}
+              {!overview?.env.jasna_installed
+                ? '请先一键部署 Jasna LTX'
+                : hasRunningTasks
+                ? '加入等待队列（不占用并发槽位）'
+                : `发布 ${mode === 'trial' ? '试用测速' : '视频修复'} 任务`}
+            </button>
+          </div>
+        </form>
+      </div>
+
+      <RemoteVideoPickerModal
+        open={videoPickerOpen}
+        session={session}
+        sessionExists={sessionExists}
+        mode={
+          videoPickerTarget === 'single-file'
+            ? 'file'
+            : videoPickerTarget === 'input-dir' || videoPickerTarget === 'output-dir'
+            ? 'dir'
+            : 'multi-file'
+        }
+        currentPath={
+          videoPickerTarget === 'input-dir'
+            ? inputDir
+            : videoPickerTarget === 'output-dir'
+            ? outputDir || inputDir || '/content'
+            : videoPickerTarget === 'batch-multi' || videoPickerTarget === 'batch-append'
+            ? batchPaths[batchPaths.length - 1] || inputDir || '/content'
+            : inputPath
+        }
+        initialSelectedPaths={videoPickerTarget === 'batch-multi' ? batchPaths : undefined}
+        title={
+          videoPickerTarget === 'batch-append'
+            ? '追加 VM 视频到队列'
+            : videoPickerTarget === 'input-dir'
+            ? '选择 VM 输入目录（批处理）'
+            : videoPickerTarget === 'output-dir'
+            ? '选择 VM 输出目录'
+            : undefined
+        }
+        confirmLabel={videoPickerTarget === 'batch-append' ? '确认追加' : undefined}
+        onSelect={(selectedPath) => {
+          if (videoPickerTarget === 'input-dir') {
+            setInputDir(selectedPath);
+          } else if (videoPickerTarget === 'output-dir') {
+            setOutputDir(selectedPath);
+          } else {
+            setInputPath(selectedPath);
+          }
+          setVideoPickerOpen(false);
+        }}
+        onSelectMultiple={(selectedList) => {
+          if (videoPickerTarget === 'batch-append') {
+            addBatchPaths(selectedList);
+          } else {
+            setBatchPaths(selectedList.slice(0, 50));
+          }
+          setInputSource('batch');
+          setVideoPickerOpen(false);
+        }}
+        onClose={() => setVideoPickerOpen(false)}
+      />
+    </>
+  );
+};

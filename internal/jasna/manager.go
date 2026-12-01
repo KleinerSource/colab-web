@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -167,6 +168,10 @@ type Manager struct {
 	overviewInflight  map[string]*overviewInflightCall
 	downloadsCache    map[string]downloadsCacheEntry
 	downloadsInflight map[string]*downloadsInflightCall
+	bgCtx             context.Context
+	bgCancel          context.CancelFunc
+	bgWG              sync.WaitGroup
+	stopped           bool
 	stopCh            chan struct{}
 	stopOnce          sync.Once
 }
@@ -182,6 +187,7 @@ func NewManager(runner colab.Runner, store *config.Store, notifier *notify.Teleg
 			taskStorePath = filepath.Join(dir, "jasna-tasks.json")
 		}
 	}
+	bgCtx, bgCancel := context.WithCancel(context.Background())
 	return &Manager{
 		runner:            runner,
 		store:             store,
@@ -194,6 +200,8 @@ func NewManager(runner colab.Runner, store *config.Store, notifier *notify.Teleg
 		overviewInflight:  make(map[string]*overviewInflightCall),
 		downloadsCache:    make(map[string]downloadsCacheEntry),
 		downloadsInflight: make(map[string]*downloadsInflightCall),
+		bgCtx:             bgCtx,
+		bgCancel:          bgCancel,
 		stopCh:            make(chan struct{}),
 	}
 }
@@ -207,7 +215,16 @@ func (m *Manager) SetSSHPool(pool *sshpool.Pool) {
 // StartWatcher starts a background poller that warms and refreshes Jasna overview and download
 // caches for all online sessions, keeping Telegram alerts and browser refresh instant & active.
 func (m *Manager) StartWatcher() {
+	m.mu.Lock()
+	if m.stopped {
+		m.mu.Unlock()
+		return
+	}
+	m.bgWG.Add(1)
+	m.mu.Unlock()
+
 	go func() {
+		defer m.bgWG.Done()
 		select {
 		case <-m.stopCh:
 			return
@@ -228,11 +245,18 @@ func (m *Manager) StartWatcher() {
 	}()
 }
 
-// Shutdown stops the background watcher goroutine.
+// Shutdown stops the background watcher and waits for in-flight async refreshes to finish.
 func (m *Manager) Shutdown() {
+	m.mu.Lock()
+	m.stopped = true
+	m.mu.Unlock()
 	m.stopOnce.Do(func() {
 		close(m.stopCh)
+		if m.bgCancel != nil {
+			m.bgCancel()
+		}
 	})
+	m.bgWG.Wait()
 }
 
 func (m *Manager) watchSession(session string) {
@@ -467,14 +491,37 @@ func (m *Manager) pushRemoteFiles(ctx context.Context, session string, files map
 	}
 	execJSON, _ := json.Marshal(execFiles)
 
-	py := fmt.Sprintf(`import base64, json, os
+	py := fmt.Sprintf(`import base64, json, os, tempfile
 _files = json.loads(%q)
 _execs = set(json.loads(%q))
 for _p, _b64 in _files.items():
-    os.makedirs(os.path.dirname(_p), exist_ok=True)
-    with open(_p, "wb") as _f:
-        _f.write(base64.b64decode(_b64))
-    os.chmod(_p, 0o700 if _p in _execs else 0o600)
+    _dir = os.path.dirname(_p) or "."
+    os.makedirs(_dir, exist_ok=True)
+    _raw = base64.b64decode(_b64)
+    _mode = 0o700 if _p in _execs else 0o600
+    _same = False
+    if os.path.isfile(_p) and not os.path.islink(_p):
+        try:
+            with open(_p, "rb") as _rf:
+                if _rf.read() == _raw:
+                    _same = True
+        except Exception:
+            _same = False
+    if _same:
+        os.chmod(_p, _mode)
+        continue
+    _fd, _tmp = tempfile.mkstemp(prefix=".tmp_", dir=_dir)
+    try:
+        with os.fdopen(_fd, "wb") as _f:
+            _f.write(_raw)
+        os.chmod(_tmp, _mode)
+        os.replace(_tmp, _p)
+    except Exception:
+        try:
+            os.unlink(_tmp)
+        except Exception:
+            pass
+        raise
 print("__JASNA_PUSH_OK__")
 `, string(rawJSON), string(execJSON))
 
@@ -1491,16 +1538,22 @@ func cloneOverview(ov *DeviceOverview) *DeviceOverview {
 
 func (m *Manager) refreshOverviewAsync(session string) {
 	m.mu.Lock()
+	if m.stopped {
+		m.mu.Unlock()
+		return
+	}
 	if _, ok := m.overviewInflight[session]; ok {
 		m.mu.Unlock()
 		return
 	}
 	call := &overviewInflightCall{done: make(chan struct{})}
 	m.overviewInflight[session] = call
+	m.bgWG.Add(1)
 	m.mu.Unlock()
 
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+		defer m.bgWG.Done()
+		ctx, cancel := context.WithTimeout(m.bgCtx, 25*time.Second)
 		defer cancel()
 		m.executeAndStoreOverview(ctx, session, call)
 	}()
@@ -2042,9 +2095,10 @@ func recomputeOverviewTaskStats(ov *DeviceOverview, maxConc int) {
 	}
 
 	type waitEntry struct {
-		idx int
-		ts  string
-		id  string
+		idx   int
+		order int
+		ts    string
+		id    string
 	}
 	var waiting []waitEntry
 	var activeTask *TaskStatus
@@ -2061,7 +2115,7 @@ func recomputeOverviewTaskStats(ov *DeviceOverview, maxConc int) {
 			if ts == "" {
 				ts = t.CreatedAt
 			}
-			waiting = append(waiting, waitEntry{idx: i, ts: ts, id: t.ID})
+			waiting = append(waiting, waitEntry{idx: i, order: t.QueueOrder, ts: ts, id: t.ID})
 		} else if isTaskActive(t.Stage) {
 			activeCount++
 			if activeTask == nil {
@@ -2072,6 +2126,17 @@ func recomputeOverviewTaskStats(ov *DeviceOverview, maxConc int) {
 	}
 
 	sort.SliceStable(waiting, func(a, b int) bool {
+		ordA := math.MaxInt
+		if waiting[a].order > 0 {
+			ordA = waiting[a].order
+		}
+		ordB := math.MaxInt
+		if waiting[b].order > 0 {
+			ordB = waiting[b].order
+		}
+		if ordA != ordB {
+			return ordA < ordB
+		}
 		if waiting[a].ts != waiting[b].ts {
 			return waiting[a].ts < waiting[b].ts
 		}
@@ -2497,6 +2562,102 @@ if _p.returncode != 0:
 	m.watchSession(session)
 	m.markOverviewStaleAndRefresh(session, &updated)
 	return &updated, nil
+}
+
+// ReorderWaitingTasks updates the execution order of waiting Jasna tasks on the remote VM.
+func (m *Manager) ReorderWaitingTasks(ctx context.Context, session string, taskIDs []string) ([]string, error) {
+	if err := m.requireOnlineSession(session); err != nil {
+		return nil, err
+	}
+	seen := make(map[string]struct{}, len(taskIDs))
+	cleaned := make([]string, 0, len(taskIDs))
+	for _, raw := range taskIDs {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		if !reTaskID.MatchString(id) || id == "deploy" {
+			return nil, fmt.Errorf("无效的任务 ID %q", id)
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		cleaned = append(cleaned, id)
+	}
+	if len(cleaned) == 0 {
+		return nil, errors.New("请提供至少一个等待中的任务 ID")
+	}
+
+	if err := m.pushRemoteFiles(ctx, session, map[string]string{
+		queueDispatchPath: queueDispatchPyScript,
+	}, []string{queueDispatchPath}); err != nil {
+		return nil, err
+	}
+
+	idsJSON, err := json.Marshal(cleaned)
+	if err != nil {
+		return nil, err
+	}
+	py := fmt.Sprintf(`import subprocess, sys
+_p = subprocess.run(["python3", %q, "reorder", "--ids-json", %q], capture_output=True, text=True)
+if _p.stdout:
+    sys.stdout.write(_p.stdout)
+if _p.returncode != 0:
+    msg = (_p.stderr or _p.stdout or "").strip()
+    raise RuntimeError(msg or "更新等待队列顺序失败")
+`, queueDispatchPath, string(idsJSON))
+
+	res, err := m.execPython(ctx, session, py, 30)
+	if err != nil {
+		return nil, err
+	}
+	var ordered []string
+	found := false
+	for _, line := range strings.Split(strings.ReplaceAll(res.Stdout, "\r\n", "\n"), "\n") {
+		if idx := strings.Index(line, reorderSentinel); idx >= 0 {
+			if err := json.Unmarshal([]byte(strings.TrimSpace(line[idx+len(reorderSentinel):])), &ordered); err == nil {
+				found = true
+				break
+			}
+		}
+	}
+	if !found {
+		return nil, errors.New("更新等待队列顺序失败，未收到远端确认")
+	}
+
+	orderMap := make(map[string]int, len(ordered))
+	for i, id := range ordered {
+		orderMap[id] = i + 1
+	}
+
+	m.mu.Lock()
+	if ce, ok := m.overviewCache[session]; ok && ce.data != nil {
+		cloned := cloneOverview(ce.data)
+		for i := range cloned.Tasks {
+			if cloned.Tasks[i].Stage == "waiting" && !cloned.Tasks[i].LocalOnly {
+				if ord, ok := orderMap[cloned.Tasks[i].ID]; ok {
+					cloned.Tasks[i].QueueOrder = ord
+				}
+			}
+		}
+		maxConc := cloned.MaxConcurrent
+		if maxConc <= 0 && m.store != nil {
+			maxConc = effectiveMaxConcurrent(m.store.Get().Jasna)
+		}
+		recomputeOverviewTaskStats(cloned, maxConc)
+		ce.data = cloned
+		ce.fetchedAt = time.Time{}
+		m.overviewCache[session] = ce
+	}
+	m.mu.Unlock()
+
+	if m.taskStore != nil {
+		m.taskStore.UpdateWaitingOrders(session, orderMap)
+	}
+
+	m.refreshOverviewAsync(session)
+	return ordered, nil
 }
 
 // RetryUpload re-runs Google Drive upload for an existing finished output file without re-running LTX inference.

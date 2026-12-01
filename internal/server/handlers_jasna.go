@@ -22,9 +22,10 @@ func (s *Server) handleGetJasnaConfig(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleUpdateJasnaConfig(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		config.JasnaConfig
-		UploadSuffix      *string `json:"upload_suffix"`
-		ClearLicenseCode  bool    `json:"clear_license_code"`
-		ClearRcloneConfig bool    `json:"clear_rclone_config"`
+		UploadSuffix      *string                  `json:"upload_suffix"`
+		TaskPresets       *[]config.JasnaTaskPreset `json:"task_presets"`
+		ClearLicenseCode  bool                     `json:"clear_license_code"`
+		ClearRcloneConfig bool                     `json:"clear_rclone_config"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "无效的 Jasna 配置 JSON", "")
@@ -44,12 +45,18 @@ func (s *Server) handleUpdateJasnaConfig(w http.ResponseWriter, r *http.Request)
 	updated, err := s.store.Update(func(c *config.AppConfig) {
 		prevRclone := c.Jasna.RcloneConfig
 		prevUploadSuffix := c.Jasna.UploadSuffix
+		prevPresets := c.Jasna.TaskPresets
 		c.Jasna = body.JasnaConfig
 		c.Jasna.LicenseCode = ""
 		if body.UploadSuffix != nil {
 			c.Jasna.UploadSuffix = normSuffix
 		} else {
 			c.Jasna.UploadSuffix = prevUploadSuffix
+		}
+		if body.TaskPresets != nil {
+			c.Jasna.TaskPresets = *body.TaskPresets
+		} else {
+			c.Jasna.TaskPresets = prevPresets
 		}
 		if body.ClearRcloneConfig {
 			c.Jasna.RcloneConfig = ""
@@ -249,4 +256,24 @@ func (s *Server) handleJasnaRetryUpload(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"retrying": taskID})
+}
+
+func (s *Server) handleJasnaReorderTasks(w http.ResponseWriter, r *http.Request) {
+	if !s.requireJasna(w) {
+		return
+	}
+	session := r.PathValue("name")
+	var body struct {
+		TaskIDs []string `json:"task_ids"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "无效的队列排序请求体", "")
+		return
+	}
+	ordered, err := s.jasna.ReorderWaitingTasks(r.Context(), session, body.TaskIDs)
+	if err != nil {
+		writeCLIError(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"task_ids": ordered})
 }

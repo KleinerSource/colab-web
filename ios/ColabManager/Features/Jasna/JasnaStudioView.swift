@@ -61,6 +61,7 @@ struct JasnaStudioView: View {
     @State private var retryingDownloadIds: Set<String> = []
     @State private var deletingDownloadIds: Set<String> = []
     @State private var historyFilter: JasnaHistoryFilter = .all
+    @State private var selectedDetailTarget: JasnaTaskDetailTarget?
     @State private var selectedLogTarget: JasnaLogTarget?
 
     private var activeSessions: [SessionInfo] {
@@ -202,6 +203,7 @@ struct JasnaStudioView: View {
                 streamConnected = false
             }
             .onChange(of: selectedSession) { _ in
+                selectedDetailTarget = nil
                 startStreaming()
             }
             .onChange(of: autoPoll) { enabled in
@@ -261,6 +263,43 @@ struct JasnaStudioView: View {
             .sheet(isPresented: $showConfigSheet) {
                 JasnaConfigSheet(cfgMeta: $cfgMeta)
                     .environmentObject(store)
+            }
+            .sheet(item: $selectedDetailTarget) { target in
+                let liveTask = overview?.tasks.first(where: { $0.id == target.id }) ?? target.initialTask
+                JasnaTaskDetailSheet(
+                    session: selectedSession,
+                    task: liveTask,
+                    stageColor: colorForStage(liveTask.stage),
+                    concurrencyFull: concurrencyFull,
+                    activeTaskCount: activeTaskCount,
+                    maxConcurrent: maxConcurrent,
+                    isCancelling: cancellingTaskIds.contains(liveTask.id),
+                    isStarting: startingTaskIds.contains(liveTask.id),
+                    isResuming: resumingTaskIds.contains(liveTask.id),
+                    isDeleting: deletingTaskIds.contains(liveTask.id),
+                    onCancel: {
+                        await cancelTask(liveTask.id)
+                    },
+                    onStartParallel: {
+                        await startTask(liveTask.id)
+                    },
+                    onResume: {
+                        await resumeTask(liveTask.id)
+                    },
+                    onRetryUpload: {
+                        await retryUpload(liveTask.id)
+                    },
+                    onConfirm: { answer in
+                        await confirmTask(liveTask.id, answer: answer)
+                    },
+                    onDelete: liveTask.isFinished ? {
+                        await deleteTask(liveTask.id)
+                    } : nil,
+                    onTaskStateChanged: {
+                        Task { await loadOverview(silent: true) }
+                    }
+                )
+                .environmentObject(store)
             }
             .sheet(item: $selectedLogTarget) { target in
                 JasnaTaskLogsSheet(
@@ -590,6 +629,9 @@ struct JasnaStudioView: View {
             isResuming: resumingTaskIds.contains(task.id),
             showInferenceTag: showInferenceTag,
             isDeleting: deletingTaskIds.contains(task.id),
+            onOpenDetail: {
+                selectedDetailTarget = JasnaTaskDetailTarget(id: task.id, initialTask: task)
+            },
             onOpenLogs: {
                 selectedLogTarget = JasnaLogTarget(task: task)
             },
@@ -871,15 +913,21 @@ struct JasnaStudioView: View {
         }
     }
 
-    private func deleteTask(_ taskId: String) async {
+    @discardableResult
+    private func deleteTask(_ taskId: String) async -> Bool {
         deletingTaskIds.insert(taskId)
         defer { deletingTaskIds.remove(taskId) }
         do {
             try await store.api.jasnaDeleteTask(session: selectedSession, taskId: taskId)
+            if selectedDetailTarget?.id == taskId {
+                selectedDetailTarget = nil
+            }
             store.showToast(.info, title: "已删除推理记录", detail: "已生成的视频文件未受影响")
             await loadOverview(silent: true)
+            return true
         } catch {
             store.showToast(.error, title: "删除推理记录失败", detail: error.localizedDescription)
+            return false
         }
     }
 

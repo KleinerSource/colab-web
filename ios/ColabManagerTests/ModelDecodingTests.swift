@@ -205,6 +205,76 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertEqual(plain.cleaned, "正在下载模型")
     }
 
+    func testCleanProgressDetail() {
+        XCTAssertEqual(
+            JasnaHelpers.cleanProgressDetail(
+                "批量 1/3 · YRZ-042.mp4 (68%) | 进度 26916/39720 | 6:00:59<2:22:29, 1.50step/s, run 3:16:18",
+                currentItemName: "YRZ-042.mp4",
+                hasFileIndicator: true
+            ),
+            "阶段 68% | 进度 26916/39720 | 6:00:59<2:22:29, 1.50step/s, run 3:16:18"
+        )
+        XCTAssertEqual(
+            JasnaHelpers.cleanProgressDetail(
+                "批量 1/3 · YRZ-042.mp4 | 45.2% | 12.4 MiB/s",
+                currentItemName: "YRZ-042.mp4",
+                hasFileIndicator: true
+            ),
+            "45.2% | 12.4 MiB/s"
+        )
+        XCTAssertEqual(
+            JasnaHelpers.cleanProgressDetail(
+                "批量 1/3 · YRZ-042.mp4",
+                currentItemName: "YRZ-042.mp4",
+                hasFileIndicator: true
+            ),
+            ""
+        )
+        XCTAssertEqual(
+            JasnaHelpers.cleanProgressDetail(
+                "批量 2/3 | 帧 1200/3000",
+                currentItemName: nil,
+                hasFileIndicator: true
+            ),
+            "帧 1200/3000"
+        )
+        XCTAssertEqual(
+            JasnaHelpers.cleanProgressDetail(
+                "批量 1/3",
+                currentItemName: nil,
+                hasFileIndicator: true
+            ),
+            ""
+        )
+        XCTAssertEqual(
+            JasnaHelpers.cleanProgressDetail(
+                "批量 1/3 · clip1.mp4 (50%) | 帧 10/20",
+                currentItemName: nil,
+                hasFileIndicator: true
+            ),
+            "clip1.mp4 (50%) | 帧 10/20"
+        )
+        XCTAssertEqual(
+            JasnaHelpers.cleanProgressDetail(
+                "进度 26916/39720 | 1.50step/s",
+                currentItemName: nil,
+                hasFileIndicator: false
+            ),
+            "进度 26916/39720 | 1.50step/s"
+        )
+    }
+
+    func testItemStageLabel() {
+        XCTAssertEqual(JasnaHelpers.itemStageLabel("succeeded", model: "ltx-undistilled"), "完成")
+        XCTAssertEqual(JasnaHelpers.itemStageLabel("denoising", model: "ltx-undistilled"), "AI 推理")
+        XCTAssertEqual(JasnaHelpers.itemStageLabel("exporting", model: "ltx-undistilled"), "合成导出")
+        XCTAssertEqual(JasnaHelpers.itemStageLabel("exporting", model: "basicvsrpp"), "编码导出")
+        XCTAssertEqual(JasnaHelpers.itemStageLabel("uploading"), "上传中")
+        XCTAssertEqual(JasnaHelpers.itemStageLabel("failed"), "失败")
+        XCTAssertEqual(JasnaHelpers.itemStageLabel("cancelled"), "已取消")
+        XCTAssertEqual(JasnaHelpers.itemStageLabel("pending"), "排队")
+    }
+
     func testDecodeJasnaBatchAndResumableTask() throws {
         let json = """
         {

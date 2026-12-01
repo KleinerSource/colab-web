@@ -11,6 +11,7 @@ struct JasnaTaskCardView: View {
     let isResuming: Bool
     var showInferenceTag: Bool = false
     var isDeleting: Bool = false
+    let onOpenDetail: () -> Void
     let onOpenLogs: () -> Void
     let onCancel: () -> Void
     let onStartParallel: () -> Void
@@ -35,6 +36,33 @@ struct JasnaTaskCardView: View {
             return JasnaHelpers.parseSubStage(rawDetail)
         }
         return ("", rawDetail)
+    }
+
+    private var currentItem: JasnaTaskItemStatus? {
+        guard let items = task.items, !items.isEmpty else { return nil }
+        if task.currentItemIndex >= 0 && task.currentItemIndex < items.count {
+            return items[task.currentItemIndex]
+        }
+        return items.first(where: { $0.stage != "succeeded" && $0.stage != "pending" && $0.stage != "failed" && $0.stage != "cancelled" })
+    }
+
+    private var effectiveCurrentItemName: String? {
+        if let name = task.currentItemName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+            return name
+        }
+        return currentItem?.name
+    }
+
+    private var hasFileIndicator: Bool {
+        task.isBatch || !(task.items ?? []).isEmpty || !(effectiveCurrentItemName ?? "").isEmpty
+    }
+
+    private var cleanedDetailText: String {
+        JasnaHelpers.cleanProgressDetail(
+            parsedSub.cleaned,
+            currentItemName: effectiveCurrentItemName,
+            hasFileIndicator: hasFileIndicator
+        )
     }
 
     private var modelTitle: String {
@@ -78,7 +106,7 @@ struct JasnaTaskCardView: View {
                 }
             }
             .contentShape(Rectangle())
-            .onTapGesture(perform: onOpenLogs)
+            .onTapGesture(perform: onOpenDetail)
 
             if task.needsConfirm == true {
                 confirmPromptBox
@@ -90,6 +118,9 @@ struct JasnaTaskCardView: View {
         }
         .appCard(padding: 14, tint: task.stage == "failed" ? .red : (task.isActive ? stageColor : nil))
         .contextMenu {
+            Button(action: onOpenDetail) {
+                Label("查看任务详情", systemImage: "info.circle")
+            }
             Button(action: onOpenLogs) {
                 Label("查看实时日志", systemImage: "doc.text")
             }
@@ -214,7 +245,7 @@ struct JasnaTaskCardView: View {
     private var activeProgressPanel: some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 8) {
-                if let curName = task.currentItemName, !curName.isEmpty {
+                if let curName = effectiveCurrentItemName, !curName.isEmpty {
                     let totalCount = max(task.totalItems, task.items?.count ?? 0)
                     let curIndex = max(1, task.currentItemIndex + 1)
                     Text("第 \(curIndex)/\(max(1, totalCount)) 个 · \(curName)")
@@ -243,11 +274,12 @@ struct JasnaTaskCardView: View {
                 height: 7
             )
 
-            if !parsedSub.cleaned.isEmpty {
-                Text(parsedSub.cleaned)
+            if !cleanedDetailText.isEmpty {
+                Text(cleanedDetailText)
                     .font(.caption2.monospaced())
                     .foregroundColor(.secondary)
-                    .lineLimit(2)
+                    .lineLimit(3)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(10)
@@ -368,7 +400,16 @@ struct JasnaTaskCardView: View {
                     Label("开始 \(DateFormatters.formatShort(start))", systemImage: "clock")
                         .lineLimit(1)
                 }
-                Spacer(minLength: 0)
+                Spacer(minLength: 4)
+                Button(action: onOpenDetail) {
+                    HStack(spacing: 2) {
+                        Text("详情")
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 9, weight: .semibold))
+                    }
+                    .foregroundColor(.secondary)
+                }
+                .buttonStyle(.plain)
             }
             .font(.caption2)
             .foregroundColor(.secondary)

@@ -53,6 +53,7 @@ struct JasnaTaskLogsSheet: View {
     let session: String
     let target: JasnaLogTarget
     var onTaskStateChanged: (() -> Void)? = nil
+    var onAttachTerminal: (() -> Void)? = nil
 
     @State private var logs: JasnaTaskLogs?
     @State private var viewMode = 0 // 0 = logs, 1 = tmux pane
@@ -148,6 +149,7 @@ struct JasnaTaskLogsSheet: View {
                                             size: .compact
                                         ) {
                                             dismiss()
+                                            onAttachTerminal?()
                                             let shortTitle: String
                                             switch target.kind {
                                             case .deploy: shortTitle = "Jasna部署"

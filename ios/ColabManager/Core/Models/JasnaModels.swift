@@ -1002,6 +1002,79 @@ enum JasnaHelpers {
         return (ratio, cleaned)
     }
 
+    static func cleanProgressDetail(_ text: String?, currentItemName: String? = nil, hasFileIndicator: Bool = false) -> String {
+        var remaining = (text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !remaining.isEmpty else { return "" }
+        guard hasFileIndicator else { return remaining }
+
+        var didStrip = false
+        let prefixPatterns = [
+            #"^批量\s*\d+\s*/\s*\d+\s*(?:[·•|:]\s*)?"#,
+            #"^第\s*\d+\s*/\s*\d+\s*个\s*(?:[·•|:]\s*)?"#
+        ]
+        for pattern in prefixPatterns {
+            if let regex = try? NSRegularExpression(pattern: pattern),
+               let match = regex.firstMatch(in: remaining, range: NSRange(remaining.startIndex..., in: remaining)),
+               let range = Range(match.range(at: 0), in: remaining) {
+                remaining = String(remaining[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                didStrip = true
+                break
+            }
+        }
+
+        if let rawName = currentItemName?.trimmingCharacters(in: .whitespacesAndNewlines), !rawName.isEmpty {
+            let escapedName = NSRegularExpression.escapedPattern(for: rawName)
+            let hasExt: Bool = {
+                guard let dotIdx = rawName.lastIndex(of: ".") else { return false }
+                let ext = String(rawName[rawName.index(after: dotIdx)...])
+                return !ext.isEmpty && ext.count <= 8 && ext.allSatisfy { $0.isLetter || $0.isNumber }
+            }()
+            let extPart = hasExt ? "" : #"(?:\.[A-Za-z0-9]{1,8})?"#
+            let namePattern = "^" + escapedName + extPart + #"(?=$|[\s(|·•:])"#
+            if let regex = try? NSRegularExpression(pattern: namePattern),
+               let match = regex.firstMatch(in: remaining, range: NSRange(remaining.startIndex..., in: remaining)),
+               let range = Range(match.range(at: 0), in: remaining) {
+                remaining = String(remaining[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                didStrip = true
+            }
+        }
+
+        if didStrip {
+            if let pctRegex = try? NSRegularExpression(pattern: #"^\((\d+(?:\.\d+)?%)\)\s*(?:\|\s*)?"#),
+               let match = pctRegex.firstMatch(in: remaining, range: NSRange(remaining.startIndex..., in: remaining)),
+               let pctRange = Range(match.range(at: 1), in: remaining),
+               let fullRange = Range(match.range(at: 0), in: remaining) {
+                let pct = String(remaining[pctRange])
+                let rest = String(remaining[fullRange.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                return rest.isEmpty ? "阶段 \(pct)" : "阶段 \(pct) | \(rest)"
+            }
+            if let sepRegex = try? NSRegularExpression(pattern: #"^[|·•:]\s*"#),
+               let match = sepRegex.firstMatch(in: remaining, range: NSRange(remaining.startIndex..., in: remaining)),
+               let range = Range(match.range(at: 0), in: remaining) {
+                remaining = String(remaining[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+
+        return remaining
+    }
+
+    static func itemStageLabel(_ stage: String, model: String = "") -> String {
+        let isLTX = model.lowercased().hasPrefix("ltx")
+        switch stage {
+        case "succeeded": return "完成"
+        case "scanning": return "检测扫描"
+        case "encoding": return "VAE 编码"
+        case "denoising": return "AI 推理"
+        case "processing": return "推理中"
+        case "upscaling": return "超分增强"
+        case "exporting": return isLTX ? "合成导出" : "编码导出"
+        case "uploading": return "上传中"
+        case "failed": return "失败"
+        case "cancelled": return "已取消"
+        default: return "排队"
+        }
+    }
+
     static func cleanErrorMessage(_ raw: String?) -> String {
         let trimmed = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "" }

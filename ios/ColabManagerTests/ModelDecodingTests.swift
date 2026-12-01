@@ -185,4 +185,14 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertEqual(ev.eventType, "exec")
         XCTAssertEqual(ev.raw["exit_code"]?.displayString, "0")
     }
+
+    func testParseSubStage() {
+        let parsed = JasnaHelpers.parseSubStage("子阶段 3/3 编码导出 (42.3%) | 进度 11275/26640")
+        XCTAssertEqual(parsed.ratio, "3/3")
+        XCTAssertEqual(parsed.cleaned, "编码导出 (42.3%) | 进度 11275/26640")
+
+        let plain = JasnaHelpers.parseSubStage("正在下载模型")
+        XCTAssertEqual(plain.ratio, "")
+        XCTAssertEqual(plain.cleaned, "正在下载模型")
+    }
 }

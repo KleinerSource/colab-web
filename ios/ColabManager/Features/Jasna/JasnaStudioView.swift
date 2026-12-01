@@ -17,7 +17,7 @@ struct JasnaStudioView: View {
     @State private var activating = false
     @State private var deploying = false
     @State private var confirmUpdate = false
-    @State private var selectedTaskForLogs: JasnaTaskStatus?
+    @State private var selectedLogTarget: JasnaLogTarget?
 
     private var activeSessions: [SessionInfo] {
         store.activeSessions
@@ -104,8 +104,8 @@ struct JasnaStudioView: View {
                 JasnaConfigSheet(cfgMeta: $cfgMeta)
                     .environmentObject(store)
             }
-            .sheet(item: $selectedTaskForLogs) { task in
-                JasnaTaskLogsSheet(session: selectedSession, task: task)
+            .sheet(item: $selectedLogTarget) { target in
+                JasnaTaskLogsSheet(session: selectedSession, target: target)
                     .environmentObject(store)
             }
             .sheet(isPresented: $showActivateSheet) {
@@ -121,7 +121,7 @@ struct JasnaStudioView: View {
                 }
                 Button("取消", role: .cancel) {}
             } message: {
-                Text("将同步最新脚本并更新 Jasna 运行环境。")
+                Text("将重新同步最新管理脚本并检查更新当前设备上的 Jasna 版本，不会清除已有在线激活凭证。")
             }
         }
     }
@@ -166,9 +166,20 @@ struct JasnaStudioView: View {
             if let ov = overview {
                 if let gpu = ov.gpu {
                     VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Text(gpu.name)
-                                .font(.subheadline.weight(.semibold))
+                        HStack(alignment: .top) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(gpu.name)
+                                    .font(.subheadline.weight(.semibold))
+                                HStack(spacing: 6) {
+                                    Text(String(format: "本地剩余磁盘 %.1f GB", ov.env.diskFreeGB))
+                                        .foregroundColor(ov.env.diskFreeGB < 5 ? .red : .secondary)
+                                    if let drv = gpu.driverVersion, !drv.isEmpty {
+                                        Text("· Driver \(drv)")
+                                            .foregroundColor(.secondary)
+                                    }
+                                }
+                                .font(.caption2)
+                            }
                             Spacer()
                             Text(String(format: "%.0f°C · %.0fW", gpu.tempC, gpu.powerW))
                                 .font(.caption.monospacedDigit())
@@ -190,13 +201,25 @@ struct JasnaStudioView: View {
                         }
                     }
                     .padding(.vertical, 4)
+                } else {
+                    HStack {
+                        Text("本地剩余磁盘")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                        Spacer()
+                        Text(String(format: "%.1f GB", ov.env.diskFreeGB))
+                            .font(.caption.monospacedDigit())
+                            .foregroundColor(ov.env.diskFreeGB < 5 ? .red : .secondary)
+                    }
                 }
 
-                // Compact status pills
+                // Compact status pills aligned with web UI
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         StatusBadge(
-                            text: ov.env.jasnaInstalled ? "Jasna \(ov.env.jasnaVersion ?? "已安装")" : "未部署",
+                            text: ov.env.jasnaInstalled
+                                ? "Jasna 已部署 \(ov.env.jasnaVersion ?? "")".trimmingCharacters(in: .whitespaces)
+                                : "Jasna 未部署",
                             color: ov.env.jasnaInstalled ? .green : .orange,
                             icon: ov.env.jasnaInstalled ? "checkmark.circle.fill" : "arrow.down.circle"
                         )
@@ -206,13 +229,10 @@ struct JasnaStudioView: View {
                             icon: ov.env.activated ? "key.fill" : "key"
                         )
                         StatusBadge(
-                            text: ov.env.rcloneConfigured ? "rclone 就绪" : "rclone 未配置",
-                            color: ov.env.rcloneConfigured ? .blue : .secondary
-                        )
-                        StatusBadge(
-                            text: String(format: "剩余 %.1f GB", ov.env.diskFreeGB),
-                            color: ov.env.diskFreeGB < 5 ? .red : .secondary,
-                            icon: "internaldrive"
+                            text: ov.env.rcloneConfigured
+                                ? "rclone Drive 就绪"
+                                : (ov.env.driveMounted ? "Drive 已挂载" : "Drive 待配置"),
+                            color: (ov.env.rcloneConfigured || ov.env.driveMounted) ? .green : .secondary
                         )
                         StatusBadge(
                             text: "并发 \(activeTaskCount)/\(ov.maxConcurrent ?? 3)",
@@ -222,7 +242,7 @@ struct JasnaStudioView: View {
                     .padding(.vertical, 2)
                 }
 
-                if let deploy = ov.deploy, deploy.tmuxAlive || deploy.stage == "failed" {
+                if let deploy = ov.deploy, shouldShowDeployBanner(deploy: deploy, env: ov.env) {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
                             Text("部署进度：\(deploy.step ?? deploy.stage)")
@@ -233,41 +253,84 @@ struct JasnaStudioView: View {
                         }
                         ProgressView(value: min(1.0, max(0.0, deploy.progress / 100.0)))
                             .tint(deploy.stage == "failed" ? .red : .accentColor)
+                        if let pText = deploy.progressText, !pText.isEmpty {
+                            Text(pText)
+                                .font(.caption2.monospaced())
+                                .foregroundColor(.secondary)
+                        }
                         if let err = deploy.error, !err.isEmpty {
                             Text(err)
                                 .font(.caption2)
                                 .foregroundColor(.red)
                         }
+                        if deploy.needsConfirm == true {
+                            HStack {
+                                Text(deploy.confirmPrompt ?? "需要交互确认 [y/N]")
+                                    .font(.caption2)
+                                    .foregroundColor(.orange)
+                                Spacer()
+                                Button("发送 y 确认") {
+                                    Task { await confirmTask("deploy", answer: "y") }
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                            }
+                        }
+                    }
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        selectedLogTarget = JasnaLogTarget(deploy: deploy)
                     }
                 }
 
                 HStack(spacing: 10) {
-                    Button {
-                        Task { await deploy(update: false) }
-                    } label: {
-                        Label(ov.env.jasnaInstalled ? "校验部署" : "一键部署", systemImage: "rocket.fill")
+                    if let deploy = ov.deploy, deploy.stage == "deploying" {
+                        Button {
+                            selectedLogTarget = JasnaLogTarget(deploy: deploy)
+                        } label: {
+                            HStack(spacing: 6) {
+                                ProgressView()
+                                    .controlSize(.small)
+                                Text("部署中 (查看日志)")
+                                    .font(.caption.weight(.semibold))
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                    } else if !ov.env.jasnaInstalled {
+                        Button {
+                            Task { await deploy(update: false) }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "rocket.fill")
+                                Text("一键部署 Jasna LTX")
+                            }
                             .font(.caption.weight(.semibold))
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(deploying)
-
-                    if ov.env.jasnaInstalled {
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(deploying)
+                    } else {
                         Button {
                             confirmUpdate = true
                         } label: {
-                            Label("更新版本", systemImage: "arrow.triangle.2.circlepath")
-                                .font(.caption.weight(.medium))
+                            HStack(spacing: 6) {
+                                Image(systemName: "arrow.triangle.2.circlepath")
+                                Text("更新脚本/版本")
+                            }
+                            .font(.caption.weight(.medium))
                         }
                         .buttonStyle(.bordered)
                         .disabled(deploying || activeTaskCount > 0)
                     }
 
-                    if !ov.env.activated {
+                    if ov.env.jasnaInstalled && !ov.env.activated {
                         Button {
                             showActivateSheet = true
                         } label: {
-                            Label("在线激活", systemImage: "key.fill")
-                                .font(.caption.weight(.semibold))
+                            HStack(spacing: 6) {
+                                Image(systemName: "key.fill")
+                                Text("在线激活")
+                            }
+                            .font(.caption.weight(.semibold))
                         }
                         .buttonStyle(.bordered)
                         .tint(.orange)
@@ -287,6 +350,16 @@ struct JasnaStudioView: View {
         }
     }
 
+    private func shouldShowDeployBanner(deploy: JasnaDeployStatus, env: JasnaEnvStatus) -> Bool {
+        if deploy.stage == "deploying" || deploy.needsConfirm == true {
+            return true
+        }
+        if deploy.stage == "failed" && !env.jasnaInstalled {
+            return true
+        }
+        return false
+    }
+
     private var tasksSection: some View {
         Section {
             if let ov = overview, !ov.tasks.isEmpty {
@@ -294,7 +367,7 @@ struct JasnaStudioView: View {
                     taskRow(task)
                         .contentShape(Rectangle())
                         .onTapGesture {
-                            selectedTaskForLogs = task
+                            selectedLogTarget = JasnaLogTarget(task: task)
                         }
                         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                             if task.isActive {
@@ -328,7 +401,15 @@ struct JasnaStudioView: View {
     }
 
     private func taskRow(_ task: JasnaTaskStatus) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let activeStep = task.stages.first(where: { $0.status == "active" })
+            ?? task.stages.first(where: { $0.status == "failed" })
+            ?? task.stages.last
+        let rawDetail = activeStep?.detail ?? task.progressText ?? ""
+        let parsedSub = activeStep?.key == "processing"
+            ? JasnaHelpers.parseSubStage(rawDetail)
+            : (ratio: "", cleaned: rawDetail)
+
+        return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .center, spacing: 8) {
                 Text(task.modelLabel.isEmpty ? task.model : task.modelLabel)
                     .font(.subheadline.weight(.semibold))
@@ -348,7 +429,7 @@ struct JasnaStudioView: View {
                     .truncationMode(.middle)
             }
 
-            // Stage pills
+            // Stage pills (sub-stage ratio integrated into badge, matching web TaskStageProgress)
             if !task.stages.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
@@ -361,19 +442,17 @@ struct JasnaStudioView: View {
                                 default: return .secondary
                                 }
                             }()
-                            HStack(spacing: 4) {
-                                Text(step.label)
-                                if step.status == "active" {
-                                    Text(JasnaHelpers.formatPct(step.progress))
-                                        .monospacedDigit()
-                                }
-                            }
-                            .font(.caption2.weight(.medium))
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3)
-                            .foregroundColor(stepColor)
-                            .background(stepColor.opacity(0.12))
-                            .clipShape(Capsule())
+                            let stepDetail = step.detail ?? ((step.status == "active" || step.status == "failed") ? task.progressText : nil)
+                            let stepRatio = step.key == "processing" ? JasnaHelpers.parseSubStage(stepDetail).ratio : ""
+                            let pillText = stepRatio.isEmpty ? step.label : "\(step.label)(\(stepRatio))"
+
+                            Text(pillText)
+                                .font(.caption2.weight(.medium))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .foregroundColor(stepColor)
+                                .background(stepColor.opacity(0.12))
+                                .clipShape(Capsule())
                         }
                     }
                 }
@@ -387,9 +466,9 @@ struct JasnaStudioView: View {
                         .font(.caption.monospacedDigit().weight(.semibold))
                         .frame(width: 46, alignment: .trailing)
                 }
-                if let pText = task.progressText, !pText.isEmpty {
-                    Text(pText)
-                        .font(.caption2)
+                if !parsedSub.cleaned.isEmpty {
+                    Text(parsedSub.cleaned)
+                        .font(.caption2.monospaced())
                         .foregroundColor(.secondary)
                         .lineLimit(2)
                 }

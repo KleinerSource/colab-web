@@ -668,4 +668,18 @@ enum JasnaHelpers {
         }
         return clean
     }
+
+    static func parseSubStage(_ text: String?) -> (ratio: String, cleaned: String) {
+        let raw = (text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty,
+              let regex = try? NSRegularExpression(pattern: #"^子阶段\s*(\d+/\d+)\s*"#),
+              let match = regex.firstMatch(in: raw, range: NSRange(raw.startIndex..., in: raw)),
+              let ratioRange = Range(match.range(at: 1), in: raw),
+              let fullRange = Range(match.range(at: 0), in: raw) else {
+            return ("", raw)
+        }
+        let ratio = String(raw[ratioRange])
+        let cleaned = String(raw[fullRange.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        return (ratio, cleaned)
+    }
 }

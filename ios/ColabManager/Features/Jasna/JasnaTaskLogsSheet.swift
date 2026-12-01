@@ -1,11 +1,35 @@
 import SwiftUI
 
+struct JasnaLogTarget: Identifiable {
+    let id: String
+    let taskId: String
+    let tabId: String
+    let initialStage: String
+    let title: String
+
+    init(task: JasnaTaskStatus) {
+        self.id = task.id
+        self.taskId = task.id
+        self.tabId = task.tabId
+        self.initialStage = task.stage
+        self.title = task.modelLabel.isEmpty ? "任务日志" : task.modelLabel
+    }
+
+    init(deploy: JasnaDeployStatus) {
+        self.id = "deploy"
+        self.taskId = "deploy"
+        self.tabId = deploy.tabId.isEmpty ? "deploy" : deploy.tabId
+        self.initialStage = deploy.stage
+        self.title = "Jasna 部署日志"
+    }
+}
+
 struct JasnaTaskLogsSheet: View {
     @EnvironmentObject private var store: AppStore
     @Environment(\.dismiss) private var dismiss
 
     let session: String
-    let task: JasnaTaskStatus
+    let target: JasnaLogTarget
 
     @State private var logs: JasnaTaskLogs?
     @State private var viewMode = 0 // 0 = logs, 1 = tmux pane
@@ -26,7 +50,7 @@ struct JasnaTaskLogsSheet: View {
                 if let logs = logs {
                     HStack(spacing: 10) {
                         StatusBadge(
-                            text: JasnaHelpers.stageLabel(logs.stage ?? task.stage),
+                            text: JasnaHelpers.stageLabel(logs.stage ?? target.initialStage),
                             color: logs.tmuxAlive ? .green : .secondary
                         )
                         Text(JasnaHelpers.formatPct(logs.progress))
@@ -35,7 +59,8 @@ struct JasnaTaskLogsSheet: View {
                         if logs.tmuxAlive {
                             Button {
                                 dismiss()
-                                store.openTerminal(session: session, tabId: task.tabId, title: "Jasna-\(task.id.prefix(6))")
+                                let shortTitle = target.taskId == "deploy" ? "Jasna部署" : "Jasna-\(target.taskId.prefix(6))"
+                                store.openTerminal(session: session, tabId: target.tabId, title: shortTitle)
                             } label: {
                                 Label("附着终端", systemImage: "terminal")
                                     .font(.caption.weight(.semibold))
@@ -78,7 +103,7 @@ struct JasnaTaskLogsSheet: View {
                 }
                 .background(Color(UIColor.secondarySystemBackground))
             }
-            .navigationTitle("任务详情日志")
+            .navigationTitle(target.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -112,14 +137,14 @@ struct JasnaTaskLogsSheet: View {
     private func loadLogs(silent: Bool = false) async {
         if !silent { loading = true }
         defer { if !silent { loading = false } }
-        if let res = try? await store.api.jasnaTaskLogs(session: session, taskId: task.id, tail: 300) {
+        if let res = try? await store.api.jasnaTaskLogs(session: session, taskId: target.taskId, tail: 300) {
             logs = res
         }
     }
 
     private func sendConfirm(_ ans: String) async {
         do {
-            try await store.api.jasnaConfirmTask(session: session, taskId: task.id, answer: ans)
+            try await store.api.jasnaConfirmTask(session: session, taskId: target.taskId, answer: ans)
             store.showToast(.success, title: "已发送确认 (\(ans.uppercased()))")
             await loadLogs()
         } catch {

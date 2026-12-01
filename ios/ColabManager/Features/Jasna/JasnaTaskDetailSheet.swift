@@ -104,31 +104,43 @@ struct JasnaTaskDetailSheet: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 12) {
-                    headerCard
-                    progressCard
+            VStack(spacing: 0) {
+                Divider()
+                    .opacity(0.45)
 
-                    if task.needsConfirm == true {
-                        confirmPromptCard
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 12) {
+                        headerCard
+                        progressCard
+
+                        if task.needsConfirm == true {
+                            confirmPromptCard
+                        }
+
+                        if let items = task.items, !items.isEmpty {
+                            batchItemsCard(items)
+                        }
+
+                        timingAndPathsCard
+
+                        if hasAnyNotice {
+                            noticesSection
+                        }
                     }
-
-                    if let items = task.items, !items.isEmpty {
-                        batchItemsCard(items)
-                    }
-
-                    timingAndPathsCard
-
-                    if hasAnyNotice {
-                        noticesSection
-                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .clipped()
+                .background(AppTheme.canvasBackground)
+
+                bottomActionBar
             }
             .background(AppTheme.canvasBackground)
             .navigationTitle("任务详情")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(AppTheme.cardBackground, for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") { dismiss() }
@@ -143,9 +155,6 @@ struct JasnaTaskDetailSheet: View {
                         .accessibilityLabel("查看日志")
                     }
                 }
-            }
-            .safeAreaInset(edge: .bottom) {
-                bottomActionBar
             }
             .sheet(isPresented: $showLogsSheet) {
                 JasnaTaskLogsSheet(
@@ -710,8 +719,8 @@ struct JasnaTaskDetailSheet: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
             }
-            .background(AppTheme.cardBackground)
         }
+        .background(AppTheme.cardBackground, ignoresSafeAreaEdges: .bottom)
     }
 
     private func colorForStageStep(_ step: JasnaStageStep) -> Color {

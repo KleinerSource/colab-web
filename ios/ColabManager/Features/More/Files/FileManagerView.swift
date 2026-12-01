@@ -100,7 +100,7 @@ struct FileManagerView: View {
                     .listStyle(.plain)
                     .environment(\.editMode, $editMode)
                     .refreshable {
-                        await loadDir(currentPath)
+                        await Task { await loadDir(currentPath) }.value
                     }
 
                     if editMode == .active && !selection.isEmpty {
@@ -420,7 +420,9 @@ struct FileManagerView: View {
             currentPath = res.path
             entries = res.entries
         } catch {
-            store.showToast(.error, title: "读取目录失败", detail: error.localizedDescription)
+            if !error.isRequestCancellation {
+                store.showToast(.error, title: "读取目录失败", detail: error.localizedDescription)
+            }
         }
     }
 

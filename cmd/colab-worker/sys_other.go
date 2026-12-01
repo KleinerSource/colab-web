@@ -1,0 +1,59 @@
+//go:build !linux
+
+package main
+
+import (
+	"fmt"
+	"os"
+	"syscall"
+	"time"
+)
+
+func flockFile(_ *os.File, _, _ bool) error {
+	return nil
+}
+
+func flockWait(_ *os.File, _ bool, _ time.Duration) error {
+	return nil
+}
+
+func diskFreeBytes(_ string) (uint64, error) {
+	return 0, nil
+}
+
+func killProcessGroup(_ int, _ syscall.Signal) error {
+	return nil
+}
+
+func isRootUser() bool {
+	return true
+}
+
+func fileStatSig(p string) string {
+	info, err := os.Stat(p)
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("%d:%d", info.Size(), info.ModTime().Unix())
+}
+
+func isMountPoint(p string) bool {
+	info, err := os.Stat(p)
+	return err == nil && info.IsDir()
+}
+
+func fileStatSigJasnaSh(p string) string {
+	return fileStatSig(p)
+}
+
+func countHeldProcessSlots(_ string) int {
+	return 0
+}
+
+func isInstallLockHeld(_ string) bool {
+	return false
+}
+
+func detectRunningJasnaProcesses(_ string) []string {
+	return nil
+}

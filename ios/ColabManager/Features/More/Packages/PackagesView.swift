@@ -144,7 +144,7 @@ struct PackagesView: View {
                 }
                 .listStyle(.insetGrouped)
                 .refreshable {
-                    await loadAll()
+                    await Task { await loadAll() }.value
                 }
             }
         }

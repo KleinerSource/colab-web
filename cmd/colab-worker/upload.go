@@ -1,0 +1,611 @@
+package main
+
+import (
+	"crypto/md5"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+func copyToDriveMount(src, dst string, logFn func(string)) error {
+	info, err := os.Stat(src)
+	if err != nil {
+		return err
+	}
+	total := info.Size()
+	tmpDst := dst + ".part"
+
+	rf, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer rf.Close()
+
+	wf, err := os.OpenFile(tmpDst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	cleanupTmp := true
+	defer func() {
+		if cleanupTmp {
+			_ = wf.Close()
+			_ = os.Remove(tmpDst)
+		}
+	}()
+
+	hSrc := sha256.New()
+	buf := make([]byte, 16*1024*1024)
+	var done int64
+	t0 := time.Now()
+	lastEmit := time.Time{}
+
+	emit := func(force bool) {
+		now := time.Now()
+		if !force && !lastEmit.IsZero() && now.Sub(lastEmit) < time.Second {
+			return
+		}
+		lastEmit = now
+		elapsed := now.Sub(t0).Seconds()
+		if elapsed < 0.01 {
+			elapsed = 0.01
+		}
+		speed := float64(done) / elapsed / (1024 * 1024)
+		pct := 100.0
+		if total > 0 {
+			pct = float64(done) * 100.0 / float64(total)
+		}
+		eta := "0s"
+		if done > 0 && total > done {
+			bps := float64(done) / elapsed
+			if bps < 1 {
+				bps = 1
+			}
+			rem := int(float64(total-done) / bps)
+			if rem < 60 {
+				eta = fmt.Sprintf("%ds", rem)
+			} else {
+				eta = fmt.Sprintf("%dm%ds", rem/60, rem%60)
+			}
+		}
+		msg := fmt.Sprintf("[DRIVE_COPY] %.1f%% | %.1f MB / %.1f MB | %.1f MB/s | ETA %s",
+			pct, float64(done)/(1024*1024), float64(total)/(1024*1024), speed, eta)
+		if logFn != nil {
+			logFn(msg)
+		}
+	}
+
+	for {
+		n, readErr := rf.Read(buf)
+		if n > 0 {
+			chunk := buf[:n]
+			if _, wErr := wf.Write(chunk); wErr != nil {
+				return wErr
+			}
+			_, _ = hSrc.Write(chunk)
+			done += int64(n)
+			emit(false)
+		}
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			return readErr
+		}
+	}
+	if err := wf.Sync(); err != nil {
+		return err
+	}
+	if err := wf.Close(); err != nil {
+		return err
+	}
+	emit(true)
+
+	vf, err := os.Open(tmpDst)
+	if err != nil {
+		return err
+	}
+	hDst := sha256.New()
+	_, copyErr := io.CopyBuffer(hDst, vf, buf)
+	_ = vf.Close()
+	if copyErr != nil {
+		return copyErr
+	}
+	if hex.EncodeToString(hSrc.Sum(nil)) != hex.EncodeToString(hDst.Sum(nil)) {
+		return errors.New("Drive 拷贝 SHA256 校验失败")
+	}
+	if err := os.Rename(tmpDst, dst); err != nil {
+		return err
+	}
+	cleanupTmp = false
+	return nil
+}
+
+func computeFileMD5AndSize(p string) (string, int64, error) {
+	f, err := os.Open(p)
+	if err != nil {
+		return "", 0, err
+	}
+	defer f.Close()
+	h := md5.New()
+	n, err := io.CopyBuffer(h, f, make([]byte, 4*1024*1024))
+	if err != nil {
+		return "", 0, err
+	}
+	return hex.EncodeToString(h.Sum(nil)), n, nil
+}
+
+func findRcloneConfigPath(jasnaRoot string) string {
+	candidates := []string{
+		filepath.Join(jasnaRoot, "config", "rclone", "rclone.conf"),
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		candidates = append(candidates, filepath.Join(home, ".config", "rclone", "rclone.conf"))
+	}
+	for _, c := range candidates {
+		if st, err := os.Stat(c); err == nil && !st.IsDir() && st.Size() > 0 {
+			return c
+		}
+	}
+	return ""
+}
+
+func rcloneUpload(filePath, driveDest, jasnaRoot, chunkSize string, transfers int, logFn func(string)) (string, error) {
+	if !hasCmd("rclone") {
+		return "", errors.New("缺少 rclone，请先部署安装")
+	}
+	st, err := os.Stat(filePath)
+	if err != nil || st.IsDir() || st.Size() <= 0 {
+		return "", errors.New("本地文件不存在或为空。")
+	}
+	absFile, err := filepath.Abs(filePath)
+	if err == nil {
+		filePath = absFile
+	}
+	dest := strings.TrimSpace(driveDest)
+	if dest == "" {
+		dest = "gdrive:Jasna/output"
+	}
+	if chunkSize == "" {
+		chunkSize = "64M"
+	}
+	if transfers <= 0 {
+		transfers = 1
+	}
+
+	remote := strings.TrimRight(dest, "/")
+	if !strings.HasSuffix(remote, ":") {
+		remote += "/"
+	}
+	remote += filepath.Base(filePath)
+
+	localMD5, localSize, err := computeFileMD5AndSize(filePath)
+	if err != nil {
+		return "", err
+	}
+
+	var env []string
+	if rcPath := findRcloneConfigPath(jasnaRoot); rcPath != "" {
+		_ = os.Chmod(rcPath, 0o600)
+		env = append(os.Environ(), "RCLONE_CONFIG="+rcPath)
+	}
+
+	if logFn != nil {
+		logFn("正在上传至 " + remote)
+	}
+
+	cmd := exec.Command("rclone", "copyto", filePath, remote,
+		"--checksum", "--immutable",
+		"--retries", "5", "--low-level-retries", "10",
+		"--drive-chunk-size", chunkSize,
+		"--transfers", fmt.Sprintf("%d", transfers),
+		"--stats", "2s", "--stats-one-line", "--stats-log-level", "NOTICE",
+	)
+	if env != nil {
+		cmd.Env = env
+	}
+	_, _, rc, runErr := streamProcess(cmd, func(line string, _ byte) {
+		if logFn != nil {
+			logFn(line)
+		}
+	})
+	if runErr != nil || rc != 0 {
+		return "", fmt.Errorf("rclone 上传失败 (退出码 %d)", rc)
+	}
+
+	statCmd := exec.Command("rclone", "lsjson", remote, "--stat", "--hash")
+	if env != nil {
+		statCmd.Env = env
+	}
+	statOut, err := statCmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("远端文件校验失败: %w", err)
+	}
+	var statMeta struct {
+		Size   int64             `json:"Size"`
+		Hashes map[string]string `json:"Hashes"`
+	}
+	if err := json.Unmarshal(statOut, &statMeta); err != nil {
+		return "", fmt.Errorf("解析远端校验结果失败: %w", err)
+	}
+	remoteMD5 := strings.ToLower(strings.TrimSpace(statMeta.Hashes["MD5"]))
+	if remoteMD5 == "" {
+		remoteMD5 = strings.ToLower(strings.TrimSpace(statMeta.Hashes["md5"]))
+	}
+	if statMeta.Size != localSize || remoteMD5 != strings.ToLower(localMD5) {
+		return "", errors.New("远端文件大小或 MD5 校验失败。")
+	}
+	if logFn != nil {
+		logFn("上传成功，远端大小及 MD5 一致。")
+	}
+	return remote, nil
+}
+
+func resolveLocalOutput(expectedPath, uploadSuffix, fallbackSuffix string) string {
+	if expectedPath != "" && fileExists(expectedPath) {
+		if st, err := os.Stat(expectedPath); err == nil && st.Size() > 0 {
+			return expectedPath
+		}
+	}
+	if expectedPath != "" {
+		ext := filepath.Ext(expectedPath)
+		stem := strings.TrimSuffix(expectedPath, ext)
+		for _, candExt := range []string{normalizeSuffix(uploadSuffix), normalizeSuffix(fallbackSuffix), ".bin"} {
+			if candExt == "" {
+				continue
+			}
+			cand := stem + candExt
+			if st, err := os.Stat(cand); err == nil && !st.IsDir() && st.Size() > 0 {
+				return cand
+			}
+		}
+	}
+	return ""
+}
+
+func uploadOneFile(
+	filePath, uploadMode, uploadSuffix, driveDest, jasnaRoot, chunkSize string,
+	transfers int, stageInDir string, logFn func(string), onRenamed func(string),
+) (string, error) {
+	// Validate destination readiness BEFORE any rename so failed preconditions never alter local filenames.
+	if uploadMode == "drive_mount" {
+		if !isMountPoint("/content/drive") && !dirExists("/content/drive/MyDrive") {
+			return "", errors.New("/content/drive 未挂载，无法拷贝到 Google Drive")
+		}
+		if driveDest == "" {
+			driveDest = "/content/drive/MyDrive/Jasna/output"
+		}
+		if err := os.MkdirAll(driveDest, 0o755); err != nil {
+			return "", err
+		}
+	} else {
+		if !hasCmd("rclone") {
+			return "", errors.New("缺少 rclone，请先完成部署")
+		}
+		if driveDest == "" {
+			driveDest = "gdrive:Jasna/output"
+		}
+	}
+
+	srcForUpload := filePath
+	var stageTmp string
+	if stageInDir != "" {
+		if err := os.MkdirAll(stageInDir, 0o700); err != nil {
+			return "", err
+		}
+		stageTmp = filepath.Join(stageInDir, filepath.Base(filePath))
+		_ = os.Remove(stageTmp)
+		if err := os.Link(filePath, stageTmp); err != nil {
+			if err := copySimpleFile(filePath, stageTmp); err != nil {
+				return "", err
+			}
+		}
+		srcForUpload = stageTmp
+		defer func() {
+			if stageTmp != "" {
+				_ = os.Remove(stageTmp)
+			}
+		}()
+	}
+
+	renamed, err := renameFileWithSuffix(srcForUpload, uploadSuffix, logFn)
+	if err != nil {
+		return "", err
+	}
+	if stageInDir != "" {
+		stageTmp = renamed
+	} else if renamed != filePath && onRenamed != nil {
+		onRenamed(renamed)
+	}
+	srcForUpload = renamed
+
+	if uploadMode == "drive_mount" {
+		dstTarget := filepath.Join(driveDest, filepath.Base(srcForUpload))
+		if err := copyToDriveMount(srcForUpload, dstTarget, logFn); err != nil {
+			return "", err
+		}
+		if logFn != nil {
+			logFn("[colab-web] 已备份到 Google Drive 挂载目录: " + dstTarget)
+		}
+		return dstTarget, nil
+	}
+
+	remotePath, err := rcloneUpload(srcForUpload, driveDest, jasnaRoot, chunkSize, transfers, logFn)
+	if err != nil {
+		return "", err
+	}
+	if logFn != nil {
+		logFn("[colab-web] Google Drive 上传完成: " + remotePath)
+	}
+	return remotePath, nil
+}
+
+func copySimpleFile(src, dst string) error {
+	rf, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer rf.Close()
+	wf, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.CopyBuffer(wf, rf, make([]byte, 4*1024*1024))
+	closeErr := wf.Close()
+	if copyErr != nil {
+		_ = os.Remove(dst)
+		return copyErr
+	}
+	return closeErr
+}
+
+type RetryUploadManifest struct {
+	TaskID         string `json:"task_id"`
+	JasnaRoot      string `json:"jasna_root"`
+	MaxConcurrent  int    `json:"max_concurrent"`
+	UploadMode     string `json:"upload_mode"`
+	UploadSuffix   string `json:"upload_suffix"`
+	DriveDest      string `json:"drive_dest"`
+	RcloneConfig   string `json:"rclone_config,omitempty"`
+	DriveChunkSize string `json:"drive_chunk_size,omitempty"`
+	DriveTransfers int    `json:"drive_transfers,omitempty"`
+}
+
+func cmdRetryUploadStart() error {
+	var rm RetryUploadManifest
+	if err := json.NewDecoder(os.Stdin).Decode(&rm); err != nil {
+		return fmt.Errorf("解析重试上传请求失败: %w", err)
+	}
+	rm.JasnaRoot = resolveJasnaRoot(rm.JasnaRoot)
+	rm.MaxConcurrent = clampMaxConc(rm.MaxConcurrent)
+	tdir := filepath.Join(stateBase, rm.TaskID)
+	stPath := filepath.Join(tdir, "status.json")
+	if !fileExists(stPath) {
+		return errors.New("找不到任务状态文件")
+	}
+	var st TaskStatus
+	if err := loadJSON(stPath, &st); err != nil {
+		return fmt.Errorf("读取任务状态失败: %w", err)
+	}
+	tmuxName := st.TmuxSession
+	if tmuxName == "" {
+		tmuxName = "cw_" + rm.TaskID
+	}
+	if tmuxAlive(tmuxName) {
+		return errors.New("当前任务仍在运行中")
+	}
+
+	if len(st.Items) > 0 {
+		hasAny := false
+		for _, it := range st.Items {
+			if resolveLocalOutput(it.OutputPath, st.UploadSuffix, rm.UploadSuffix) != "" {
+				hasAny = true
+				break
+			}
+		}
+		if !hasAny {
+			return errors.New("批量任务下未找到任何本地已完成的输出视频文件")
+		}
+	} else {
+		loc := resolveLocalOutput(st.OutputPath, st.UploadSuffix, rm.UploadSuffix)
+		if loc == "" {
+			return errors.New("找不到本地输出视频: " + st.OutputPath)
+		}
+	}
+
+	if _, err := syncRcloneConfig(rm.JasnaRoot, rm.RcloneConfig); err != nil {
+		return err
+	}
+	if err := saveJSONAtomic(filepath.Join(tdir, "retry_manifest.json"), rm); err != nil {
+		return err
+	}
+	if err := ensureTmux(); err != nil {
+		return err
+	}
+	if err := launchTmux(tmuxName, 50000, []string{fmt.Sprintf("JASNA_MAX_CONCURRENT=%d", rm.MaxConcurrent)},
+		selfExePath(), "retry-upload-run", "--task-id", rm.TaskID); err != nil {
+		return err
+	}
+	fmt.Println("__RETRY_UPLOAD_STARTED__")
+	return nil
+}
+
+func cmdRetryUploadRun(args []string) error {
+	var taskID string
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--task-id" && i+1 < len(args) {
+			taskID = args[i+1]
+			i++
+		}
+	}
+	if taskID == "" {
+		return errors.New("missing --task-id")
+	}
+	tdir := filepath.Join(stateBase, taskID)
+	stPath := filepath.Join(tdir, "status.json")
+	logPath := filepath.Join(tdir, "task.log")
+	rmPath := filepath.Join(tdir, "retry_manifest.json")
+
+	var rm RetryUploadManifest
+	if err := loadJSON(rmPath, &rm); err != nil {
+		return err
+	}
+	var st TaskStatus
+	if err := loadJSON(stPath, &st); err != nil {
+		return err
+	}
+	tmuxName := st.TmuxSession
+	if tmuxName == "" {
+		tmuxName = "cw_" + taskID
+	}
+	defer func() {
+		_ = dispatchNextWaiting(tmuxName, rm.MaxConcurrent, rm.JasnaRoot)
+	}()
+
+	logBoth := func(msg string) {
+		fmt.Println(msg)
+		appendLog(logPath, msg)
+	}
+
+	suf := st.UploadSuffix
+	if suf == "" && rm.UploadSuffix != "" {
+		suf = rm.UploadSuffix
+	}
+
+	if len(st.Items) > 0 {
+		isDirMode := st.InputSource == "dir"
+		st.Stage = "uploading"
+		st.LastStage = "uploading"
+		st.Error = ""
+		st.FinishedAt = ""
+		st.UpdatedAt = utcNow()
+		_ = saveJSONAtomic(stPath, st)
+		logBoth("=== [COLAB_STAGE:uploading] ===")
+		logBoth("[colab-web] 开始批量重新上传本地成品到 Google Drive...")
+
+		uploadedCnt := 0
+		failedCnt := 0
+		for idx := range st.Items {
+			it := &st.Items[idx]
+			if it.RemotePath != "" {
+				continue
+			}
+			loc := resolveLocalOutput(it.OutputPath, suf, rm.UploadSuffix)
+			if loc == "" {
+				continue
+			}
+			it.Stage = "uploading"
+			it.Error = ""
+			st.CurrentItemIndex = idx
+			st.CurrentItemName = filepath.Base(loc)
+			st.UpdatedAt = utcNow()
+			_ = saveJSONAtomic(stPath, st)
+
+			stageDir := ""
+			if isDirMode {
+				stageDir = filepath.Join(tdir, ".upload_stage")
+			}
+			rpath, upErr := uploadOneFile(
+				loc, rm.UploadMode, suf, rm.DriveDest, rm.JasnaRoot,
+				rm.DriveChunkSize, rm.DriveTransfers, stageDir, logBoth,
+				func(renamed string) {
+					it.OutputPath = renamed
+					_ = saveJSONAtomic(stPath, st)
+				},
+			)
+			if upErr != nil {
+				it.Stage = "failed"
+				it.Error = truncateStr(upErr.Error(), 300)
+				failedCnt++
+				logBoth(fmt.Sprintf("[colab-web] 重试上传失败 (%s): %v", loc, upErr))
+				continue
+			}
+			it.RemotePath = rpath
+			it.Stage = "succeeded"
+			it.Progress = 100
+			it.FinishedAt = utcNow()
+			st.RemotePath = rpath
+			uploadedCnt++
+		}
+
+		recomputeTaskCounts(&st)
+		st.UpdatedAt = utcNow()
+		st.FinishedAt = utcNow()
+		if failedCnt == 0 && st.FailedItems == 0 {
+			st.Stage = "succeeded"
+			st.Error = ""
+			logBoth(fmt.Sprintf("[colab-web] 批量重试上传完成: 本次上传 %d 项", uploadedCnt))
+		} else {
+			st.Stage = "failed"
+			st.Error = fmt.Sprintf("批量重试上传部分失败 (成功 %d，失败 %d)", uploadedCnt, failedCnt)
+		}
+		_ = saveJSONAtomic(stPath, st)
+		if failedCnt > 0 {
+			return errors.New(st.Error)
+		}
+		return nil
+	}
+
+	loc := resolveLocalOutput(st.OutputPath, suf, rm.UploadSuffix)
+	if loc == "" {
+		return errors.New("找不到本地输出视频: " + st.OutputPath)
+	}
+	st.Stage = "uploading"
+	st.LastStage = "uploading"
+	st.Error = ""
+	st.FinishedAt = ""
+	st.OutputPath = loc
+	st.UpdatedAt = utcNow()
+	if st.StartedAt == "" {
+		st.StartedAt = st.UpdatedAt
+	}
+	_ = saveJSONAtomic(stPath, st)
+	logBoth("[colab-web] 开始重新上传成品到 Google Drive...")
+	logBoth("=== [COLAB_STAGE:uploading] ===")
+
+	curOut := loc
+	rpath, upErr := uploadOneFile(
+		loc, rm.UploadMode, suf, rm.DriveDest, rm.JasnaRoot,
+		rm.DriveChunkSize, rm.DriveTransfers, "", logBoth,
+		func(renamed string) {
+			curOut = renamed
+			st.OutputPath = renamed
+			_ = saveJSONAtomic(stPath, st)
+		},
+	)
+	if upErr != nil {
+		st.Stage = "failed"
+		st.ExitCode = 1
+		st.Error = "重试上传失败: " + truncateStr(upErr.Error(), 300)
+		st.UpdatedAt = utcNow()
+		st.FinishedAt = st.UpdatedAt
+		_ = saveJSONAtomic(stPath, st)
+		return upErr
+	}
+
+	st.Stage = "succeeded"
+	st.ExitCode = 0
+	st.Error = ""
+	st.RemotePath = rpath
+	st.OutputPath = curOut
+	st.UpdatedAt = utcNow()
+	st.FinishedAt = st.UpdatedAt
+	_ = saveJSONAtomic(stPath, st)
+	logBoth("[colab-web] 重试上传完成: " + rpath)
+	return nil
+}
+
+func truncateStr(s string, maxLen int) string {
+	r := []rune(s)
+	if len(r) <= maxLen {
+		return s
+	}
+	return string(r[:maxLen])
+}

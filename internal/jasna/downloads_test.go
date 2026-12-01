@@ -6,8 +6,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"colab-web/internal/colab"
 	"colab-web/internal/config"
+	"colab-web/internal/workerbin"
 )
 
 func TestResolveDownloadItems(t *testing.T) {
@@ -86,28 +89,18 @@ func TestResolveDownloadItems(t *testing.T) {
 	}
 }
 
-func TestDownloadScriptSkipProbeAndSync(t *testing.T) {
-	embedded, err := ReadAsset("download.sh")
-	if err != nil {
-		t.Fatalf("failed reading embedded download.sh: %v", err)
-	}
-	if strings.Contains(embedded, "\r") {
-		t.Fatalf("embedded download.sh contains CR bytes")
-	}
-	if !strings.Contains(embedded, "--skip-probe") {
-		t.Fatalf("expected embedded download.sh to support --skip-probe")
-	}
-
+func TestDownloadScriptPreservedStandalone(t *testing.T) {
 	standalonePath := filepath.Join("..", "..", "scripts", "jasna-colab", "download.sh")
 	rawStandalone, err := os.ReadFile(standalonePath)
 	if err != nil {
 		t.Fatalf("failed reading %s: %v", standalonePath, err)
 	}
-	if strings.Contains(string(rawStandalone), "\r") {
+	standalone := string(rawStandalone)
+	if strings.Contains(standalone, "\r") {
 		t.Fatalf("%s contains CR bytes", standalonePath)
 	}
-	if string(rawStandalone) != embedded {
-		t.Fatalf("standalone %s diverged from embedded internal/jasna/assets/download.sh", standalonePath)
+	if !strings.Contains(standalone, "--skip-probe") {
+		t.Fatalf("expected standalone download.sh to support --skip-probe")
 	}
 }
 
@@ -131,5 +124,72 @@ func TestSubmitDownloadBatchRequiresOnlineSession(t *testing.T) {
 	}
 	if len(runner.calls) != 0 {
 		t.Fatalf("expected 0 CLI calls for missing session, got %v", runner.calls)
+	}
+}
+
+func TestDeleteDownloadBatch(t *testing.T) {
+	tmp := t.TempDir()
+	sessionsPath := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessionsPath, []byte(`{"g4":{"name":"g4","endpoint":"m-s-test"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "webcfg.json"), config.AppOverrides{
+		SessionConfigPath: sessionsPath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var cmds []string
+	runner := &spyRunner{
+		onRun: func(args []string, script string) (colab.RunResult, error) {
+			cmds = append(cmds, script)
+			if strings.Contains(script, "download-delete") {
+				return colab.RunResult{Stdout: "__DOWNLOAD_DELETE_OK__\n"}, nil
+			}
+			if strings.Contains(script, "download-list") {
+				return colab.RunResult{Stdout: downloadsListSentinel + "[]\n"}, nil
+			}
+			return colab.RunResult{}, nil
+		},
+	}
+	mgr := NewManager(runner, store, nil, nil)
+	defer mgr.Shutdown()
+
+	mgr.mu.Lock()
+	mgr.workerReady["g4"] = workerbin.SHA256()
+	mgr.downloadsCache["g4"] = downloadsCacheEntry{
+		data: []DownloadBatchStatus{
+			{ID: "dl_aaaa1111", Session: "g4", Stage: "succeeded"},
+			{ID: "dl_bbbb2222", Session: "g4", Stage: "failed"},
+		},
+		fetchedAt: time.Now(),
+	}
+	mgr.mu.Unlock()
+
+	if err := mgr.DeleteDownloadBatch(context.Background(), "g4", "bad_id"); err == nil {
+		t.Fatalf("expected invalid batchID to be rejected")
+	}
+
+	if err := mgr.DeleteDownloadBatch(context.Background(), "g4", "dl_aaaa1111"); err != nil {
+		t.Fatalf("DeleteDownloadBatch failed: %v", err)
+	}
+
+	found := false
+	for _, s := range cmds {
+		if strings.Contains(s, "download-delete") && strings.Contains(s, "dl_aaaa1111") {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected download-delete command to run, got %v", cmds)
+	}
+
+	mgr.mu.Lock()
+	remaining := mgr.downloadsCache["g4"].data
+	mgr.mu.Unlock()
+	if len(remaining) != 1 || remaining[0].ID != "dl_bbbb2222" {
+		t.Fatalf("expected only dl_bbbb2222 in downloadsCache, got %+v", remaining)
 	}
 }

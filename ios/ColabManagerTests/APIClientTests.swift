@@ -47,4 +47,13 @@ final class APIClientTests: XCTestCase {
         XCTAssertEqual(JasnaHelpers.deriveStem(inputSource: "url", videoURL: "https://cdn.test/demo%20clip.mp4?token=1", inputPath: ""), "demo clip")
         XCTAssertEqual(JasnaHelpers.deriveStem(inputSource: "remote", videoURL: "", inputPath: "/content/raw_video.mkv"), "raw_video")
     }
+
+    func testErrorIsRequestCancellation() {
+        XCTAssertTrue(CancellationError().isRequestCancellation)
+        XCTAssertTrue(URLError(.cancelled).isRequestCancellation)
+        XCTAssertTrue(NSError(domain: NSURLErrorDomain, code: NSURLErrorCancelled).isRequestCancellation)
+
+        XCTAssertFalse(URLError(.timedOut).isRequestCancellation)
+        XCTAssertFalse(APIError.network("timeout").isRequestCancellation)
+    }
 }

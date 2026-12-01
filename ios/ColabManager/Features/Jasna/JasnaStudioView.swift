@@ -71,7 +71,7 @@ struct JasnaStudioView: View {
                     }
                     .background(AppTheme.canvasBackground)
                     .refreshable {
-                        await loadOverview()
+                        await Task { await loadOverview(isPullRefresh: true) }.value
                     }
                 }
             }
@@ -386,13 +386,15 @@ struct JasnaStudioView: View {
         }
     }
 
-    private func loadOverview(silent: Bool = false) async {
+    private func loadOverview(silent: Bool = false, isPullRefresh: Bool = false) async {
         guard sessionExists else { return }
-        if !silent { loading = true }
-        defer { if !silent { loading = false } }
+        let shouldShowLoading = !silent && !isPullRefresh && overview == nil
+        if shouldShowLoading { loading = true }
+        defer { if shouldShowLoading { loading = false } }
         do {
             overview = try await store.api.jasnaOverview(session: selectedSession)
         } catch {
+            if error.isRequestCancellation { return }
             if !silent {
                 store.showToast(.error, title: "探测 Jasna 状态失败", detail: error.localizedDescription)
             }

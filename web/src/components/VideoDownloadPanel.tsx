@@ -103,6 +103,7 @@ export const VideoDownloadPanel: React.FC<VideoDownloadPanelProps> = ({
   const [loading, setLoading] = useState(false);
   const [batches, setBatches] = useState<DownloadBatchStatus[]>([]);
   const [expandedMap, setExpandedMap] = useState<Record<string, boolean>>({});
+  const [deletingBatchId, setDeletingBatchId] = useState('');
 
   const [logsBatchId, setLogsBatchId] = useState('');
   const [logsOpen, setLogsOpen] = useState(false);
@@ -314,6 +315,30 @@ export const VideoDownloadPanel: React.FC<VideoDownloadPanelProps> = ({
         title: '取消失败',
         detail: err instanceof Error ? err.message : String(err),
       });
+    }
+  };
+
+  const handleDeleteBatch = async (batch: DownloadBatchStatus) => {
+    if (!confirm(`确定要删除下载记录 ${batch.id} 吗？（仅删除记录与日志，已下载的视频文件会保留）`)) {
+      return;
+    }
+    setDeletingBatchId(batch.id);
+    try {
+      await api.deleteDownload(session, batch.id);
+      pushToast({
+        type: 'info',
+        title: `已删除下载记录 ${batch.id}`,
+        detail: '仅删除记录与日志，目标目录中的视频文件未受影响',
+      });
+      await fetchBatches(true);
+    } catch (err) {
+      pushToast({
+        type: 'error',
+        title: '删除记录失败',
+        detail: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setDeletingBatchId('');
     }
   };
 
@@ -572,6 +597,22 @@ export const VideoDownloadPanel: React.FC<VideoDownloadPanelProps> = ({
                             className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-rose-500/15 text-rose-400 hover:bg-rose-500/25 cursor-pointer"
                           >
                             <Square className="w-3 h-3 fill-current" /> 停止
+                          </button>
+                        )}
+                        {!isRunning && !b.tmux_alive && (
+                          <button
+                            type="button"
+                            disabled={deletingBatchId === b.id}
+                            onClick={() => void handleDeleteBatch(b)}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-rose-500/30 text-rose-400 hover:bg-rose-500/15 disabled:opacity-40 cursor-pointer"
+                            title="删除该条下载记录（不删除已下载视频文件）"
+                          >
+                            {deletingBatchId === b.id ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Trash2 className="w-3.5 h-3.5" />
+                            )}
+                            删除
                           </button>
                         )}
                       </div>

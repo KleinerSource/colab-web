@@ -63,7 +63,6 @@ type JasnaTaskPreset struct {
 
 // JasnaConfig stores default deployment, license, inference, and Google Drive upload settings for Jasna LTX.
 type JasnaConfig struct {
-	ScriptDir       string `json:"script_dir"`
 	JasnaRoot       string `json:"jasna_root"`
 	ReleaseVersion  string `json:"release_version"`
 	LicenseCode     string `json:"-"`
@@ -131,8 +130,7 @@ func DefaultConfig() AppConfig {
 			NotifyJasnaUploaded: true,
 		},
 		Jasna: JasnaConfig{
-			ScriptDir:      "/content/jasna-colab",
-			JasnaRoot:      "/root/jasna-pipeline",
+			JasnaRoot:           "/root/jasna-pipeline",
 			DefaultMode:         "run",
 			InputSource:         "remote",
 			DefaultModel:        "ltx-undistilled",
@@ -309,10 +307,6 @@ func normalizeConfig(cfg *AppConfig) {
 	cfg.Telegram.APIBaseURL = strings.TrimRight(strings.TrimSpace(cfg.Telegram.APIBaseURL), "/")
 
 	j := &cfg.Jasna
-	j.ScriptDir = strings.TrimSpace(j.ScriptDir)
-	if j.ScriptDir == "" {
-		j.ScriptDir = "/content/jasna-colab"
-	}
 	j.JasnaRoot = strings.TrimSpace(j.JasnaRoot)
 	if j.JasnaRoot == "" {
 		j.JasnaRoot = "/root/jasna-pipeline"

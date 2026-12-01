@@ -127,7 +127,7 @@ struct DevicesView: View {
                     }
                     .listStyle(.insetGrouped)
                     .refreshable {
-                        await store.refreshAll()
+                        await Task { await store.refreshAll() }.value
                     }
                 }
             }

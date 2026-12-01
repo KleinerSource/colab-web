@@ -22,7 +22,7 @@ struct DashboardView: View {
             .background(AppTheme.canvasBackground)
             .navigationTitle("总览")
             .refreshable {
-                await store.refreshAll()
+                await Task { await store.refreshAll() }.value
             }
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {

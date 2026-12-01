@@ -120,6 +120,19 @@ func (s *Server) handleJasnaDeploy(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, map[string]any{"deploy": st})
 }
 
+func (s *Server) handleJasnaUpgradeWorker(w http.ResponseWriter, r *http.Request) {
+	if !s.requireJasna(w) {
+		return
+	}
+	session := r.PathValue("name")
+	res, err := s.jasna.UpgradeWorker(r.Context(), session)
+	if err != nil {
+		writeCLIError(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
 func (s *Server) handleJasnaActivate(w http.ResponseWriter, r *http.Request) {
 	if !s.requireJasna(w) {
 		return
@@ -229,6 +242,19 @@ func (s *Server) handleJasnaCancelTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"cancelled": taskID})
+}
+
+func (s *Server) handleJasnaDeleteTask(w http.ResponseWriter, r *http.Request) {
+	if !s.requireJasna(w) {
+		return
+	}
+	session := r.PathValue("name")
+	taskID := r.PathValue("taskId")
+	if err := s.jasna.DeleteTask(r.Context(), session, taskID); err != nil {
+		writeCLIError(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": taskID})
 }
 
 func (s *Server) handleJasnaResumeTask(w http.ResponseWriter, r *http.Request) {

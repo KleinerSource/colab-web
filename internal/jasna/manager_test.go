@@ -6,15 +6,18 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"colab-web/internal/colab"
 	"colab-web/internal/config"
+	"colab-web/internal/workerbin"
 )
 
 type spyRunner struct {
+	mu      sync.Mutex
 	calls   [][]string
 	scripts []string
 	onRun   func(args []string, script string) (colab.RunResult, error)
@@ -23,35 +26,46 @@ type spyRunner struct {
 func (s *spyRunner) BuildCommandArgs(args ...string) []string { return args }
 
 func (s *spyRunner) Run(ctx context.Context, opts colab.RunOptions, args ...string) (colab.RunResult, error) {
-	s.calls = append(s.calls, append([]string(nil), args...))
 	script := ""
 	if opts.Stdin != nil {
 		if raw, err := io.ReadAll(opts.Stdin); err == nil {
 			script = string(raw)
 		}
 	}
+	s.mu.Lock()
+	s.calls = append(s.calls, append([]string(nil), args...))
 	s.scripts = append(s.scripts, script)
+	s.mu.Unlock()
 	if s.onRun != nil {
 		return s.onRun(args, script)
 	}
 	return colab.RunResult{}, nil
 }
 
+func (s *spyRunner) snapshotScripts() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.scripts...)
+}
+
 func (s *spyRunner) RunStream(ctx context.Context, opts colab.RunOptions, onLine colab.StreamCallback, args ...string) (colab.RunResult, error) {
 	return s.Run(ctx, opts, args...)
 }
 
-func TestEmbeddedAssetsNoCRLF(t *testing.T) {
-	for _, name := range AssetNames {
-		txt, err := ReadAsset(name)
+func TestStandaloneScriptsPreserved(t *testing.T) {
+	dir := filepath.Join("..", "..", "scripts", "jasna-colab")
+	names := []string{"jasna.sh", "download.sh", "upload.sh", "jasna.conf", "drive.conf"}
+	for _, name := range names {
+		raw, err := os.ReadFile(filepath.Join(dir, name))
 		if err != nil {
-			t.Fatalf("failed reading embedded asset %s: %v", name, err)
+			t.Fatalf("failed reading standalone script %s: %v", name, err)
 		}
+		txt := string(raw)
 		if len(txt) == 0 {
-			t.Fatalf("embedded asset %s is empty", name)
+			t.Fatalf("standalone script %s is empty", name)
 		}
 		if strings.Contains(txt, "\r") {
-			t.Fatalf("embedded asset %s still contains CR bytes", name)
+			t.Fatalf("standalone script %s contains CR bytes", name)
 		}
 	}
 }
@@ -500,39 +514,32 @@ func TestManagerRejectsMissingSessionAndSanitizesSecrets(t *testing.T) {
 	}
 }
 
-func TestUploadAssetRenamesToBin(t *testing.T) {
-	txt, err := ReadAsset("upload.sh")
+func TestStandaloneUploadScriptRenamesToBin(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "scripts", "jasna-colab", "upload.sh"))
 	if err != nil {
-		t.Fatalf("failed reading upload.sh asset: %v", err)
+		t.Fatalf("failed reading standalone upload.sh: %v", err)
 	}
-	if strings.Contains(txt, "\r") {
-		t.Fatalf("upload.sh contains CR bytes")
-	}
+	txt := string(raw)
 	for _, needle := range []string{`UPLOAD_SUFFIX='.bin'`, `--no-rename`, `-s|--suffix`, `renamed_base="${file_base%.*}${UPLOAD_SUFFIX}"`, `mv -f -- "$file" "$renamed_file"`} {
 		if !strings.Contains(txt, needle) {
 			t.Fatalf("expected upload.sh to contain %q", needle)
 		}
 	}
-	driveConf, err := ReadAsset("drive.conf")
+	driveConfRaw, err := os.ReadFile(filepath.Join("..", "..", "scripts", "jasna-colab", "drive.conf"))
 	if err != nil {
-		t.Fatalf("failed reading drive.conf asset: %v", err)
+		t.Fatalf("failed reading standalone drive.conf: %v", err)
 	}
-	if !strings.Contains(driveConf, `UPLOAD_SUFFIX='.bin'`) {
+	if !strings.Contains(string(driveConfRaw), `UPLOAD_SUFFIX='.bin'`) {
 		t.Fatalf("expected drive.conf to contain default UPLOAD_SUFFIX")
-	}
-	if !strings.Contains(renameOutputSuffixScript, `renamed_base="${base%.*}${suffix}"`) || !strings.Contains(renameOutputSuffixScript, `mv -f -- "$OUTPUT_FILE" "$renamed_file"`) {
-		t.Fatalf("expected renameOutputSuffixScript to contain custom suffix rename logic")
 	}
 }
 
-func TestJasnaAssetSupportsConcurrency(t *testing.T) {
-	txt, err := ReadAsset("jasna.sh")
+func TestStandaloneJasnaScriptSupportsConcurrency(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "scripts", "jasna-colab", "jasna.sh"))
 	if err != nil {
-		t.Fatalf("failed reading jasna.sh asset: %v", err)
+		t.Fatalf("failed reading standalone jasna.sh: %v", err)
 	}
-	if strings.Contains(txt, "\r") {
-		t.Fatalf("jasna.sh contains CR bytes")
-	}
+	txt := string(raw)
 	if strings.Contains(txt, "process.lock") {
 		t.Fatalf("expected global single-task process.lock to be removed from jasna.sh")
 	}
@@ -629,14 +636,16 @@ func TestModelDisplayName(t *testing.T) {
 	}
 }
 
-func TestJasnaAssetOnlineActivationOnce(t *testing.T) {
-	txt, err := ReadAsset("jasna.sh")
+func TestStandaloneJasnaOnlineActivationOnce(t *testing.T) {
+	standalonePath := filepath.Join("..", "..", "scripts", "jasna-colab", "jasna.sh")
+	rawStandalone, err := os.ReadFile(standalonePath)
 	if err != nil {
-		t.Fatalf("failed reading jasna.sh asset: %v", err)
+		t.Fatalf("failed reading %s: %v", standalonePath, err)
 	}
-	for _, needle := range []string{"JASNA_ACTIVATION_CHECKED", "-u LD_PRELOAD"} {
+	txt := string(rawStandalone)
+	for _, needle := range []string{"JASNA_ACTIVATION_CHECKED", "-u LD_PRELOAD", "--output-pattern", "JASNA_POST_VIDEO_SCRIPT", ".jasna-resume", "done.dir"} {
 		if !strings.Contains(txt, needle) {
-			t.Fatalf("expected jasna.sh to contain %q", needle)
+			t.Fatalf("expected standalone jasna.sh to contain %q", needle)
 		}
 	}
 
@@ -653,19 +662,6 @@ func TestJasnaAssetOnlineActivationOnce(t *testing.T) {
 	cmdBlock := txt[cmdStart:]
 	if !strings.Contains(cmdBlock, "activate_online force") {
 		t.Fatalf("explicit activate subcommand must still call activate_online force")
-	}
-
-	standalonePath := filepath.Join("..", "..", "scripts", "jasna-colab", "jasna.sh")
-	rawStandalone, err := os.ReadFile(standalonePath)
-	if err != nil {
-		t.Fatalf("failed reading %s: %v", standalonePath, err)
-	}
-	standalone := string(rawStandalone)
-	if strings.Contains(standalone, "\r") {
-		t.Fatalf("%s contains CR bytes", standalonePath)
-	}
-	if standalone != txt {
-		t.Fatalf("standalone scripts/jasna-colab/jasna.sh diverged from embedded internal/jasna/assets/jasna.sh")
 	}
 }
 
@@ -931,43 +927,13 @@ func TestApplyOutputPatternAndBatchProgress(t *testing.T) {
 	}
 }
 
-func TestJasnaAssetDirBatchAndResumeSupport(t *testing.T) {
-	pairs := [][2]string{
-		{filepath.Join("..", "..", "scripts", "jasna-colab", "jasna.sh"), "assets/jasna.sh"},
-		{filepath.Join("..", "..", "scripts", "jasna-colab", "jasna.conf"), "assets/jasna.conf"},
-	}
-	for _, pair := range pairs {
-		diskBytes, err := os.ReadFile(pair[0])
-		if err != nil {
-			t.Fatalf("failed reading %s: %v", pair[0], err)
-		}
-		embeddedBytes, err := embeddedAssets.ReadFile(pair[1])
-		if err != nil {
-			t.Fatalf("failed reading embedded %s: %v", pair[1], err)
-		}
-		if strings.Contains(string(embeddedBytes), "\r") {
-			t.Fatalf("embedded %s contains CRLF", pair[1])
-		}
-		if string(diskBytes) != string(embeddedBytes) {
-			t.Fatalf("%s and embedded %s diverged", pair[0], pair[1])
-		}
-	}
-
-	jasnaBytes, err := embeddedAssets.ReadFile("assets/jasna.sh")
+func TestStandaloneJasnaConfExists(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "scripts", "jasna-colab", "jasna.conf"))
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("failed reading standalone jasna.conf: %v", err)
 	}
-	js := string(jasnaBytes)
-	for _, needle := range []string{
-		"--output-pattern",
-		"JASNA_POST_VIDEO_SCRIPT",
-		`[[ -d $INPUT_FILE ]]`,
-		".jasna-resume",
-		"done.dir",
-	} {
-		if !strings.Contains(js, needle) {
-			t.Fatalf("expected embedded jasna.sh to contain %q", needle)
-		}
+	if strings.Contains(string(raw), "\r") {
+		t.Fatalf("standalone jasna.conf contains CR bytes")
 	}
 }
 
@@ -1104,15 +1070,18 @@ func TestCancelAndResumeTaskScripts(t *testing.T) {
 
 	runner := &spyRunner{
 		onRun: func(args []string, script string) (colab.RunResult, error) {
-			if strings.Contains(script, "__JASNA_PUSH_OK__") {
-				return colab.RunResult{Stdout: "__JASNA_PUSH_OK__\n"}, nil
+			if strings.Contains(script, workerReadySentinel) {
+				return colab.RunResult{Stdout: workerReadySentinel + "\n"}, nil
 			}
-			if strings.Contains(script, resumeSentinel) || (strings.Contains(script, queueDispatchPath) && strings.Contains(script, `"resume"`)) {
+			if strings.Contains(script, "queue-resume") {
 				return colab.RunResult{
 					Stdout: resumeSentinel + `{"id":"jasna_deadbeef","tab_id":"jasna_deadbeef","tmux_session":"cw_jasna_deadbeef","session":"g4","mode":"run","model":"ltx-undistilled","stage":"queued","resume_count":1,"tmux_alive":true,"resumable":false}` + "\n",
 				}, nil
 			}
-			return colab.RunResult{Stdout: "__CANCEL_OK__\n"}, nil
+			if strings.Contains(script, "task-cancel") {
+				return colab.RunResult{Stdout: "__CANCEL_OK__\n"}, nil
+			}
+			return colab.RunResult{}, nil
 		},
 	}
 
@@ -1133,22 +1102,15 @@ func TestCancelAndResumeTaskScripts(t *testing.T) {
 	if err := mgr.CancelTask(context.Background(), "g4", "jasna_deadbeef"); err != nil {
 		t.Fatalf("CancelTask failed: %v", err)
 	}
-	if len(runner.scripts) == 0 {
-		t.Fatal("expected CancelTask to execute remote python script")
-	}
-	cancelScript := runner.scripts[len(runner.scripts)-1]
-	for _, needle := range []string{
-		"list-panes",
-		`"C-c"`,
-		"has-session",
-		"signal.SIGTERM",
-		"kill-session",
-		`_d["stage"] = "cancelled"`,
-		`_d["tmux_alive"] = False`,
-	} {
-		if !strings.Contains(cancelScript, needle) {
-			t.Fatalf("expected cancel script to contain %q", needle)
+	foundCancel := false
+	for _, s := range runner.snapshotScripts() {
+		if strings.Contains(s, workerRemotePath) && strings.Contains(s, "task-cancel") && strings.Contains(s, "jasna_deadbeef") {
+			foundCancel = true
+			break
 		}
+	}
+	if !foundCancel {
+		t.Fatalf("expected CancelTask to invoke worker task-cancel for jasna_deadbeef")
 	}
 
 	resumed, err := mgr.ResumeTask(context.Background(), "g4", "jasna_deadbeef")
@@ -1158,30 +1120,15 @@ func TestCancelAndResumeTaskScripts(t *testing.T) {
 	if resumed.Stage != "queued" || resumed.ResumeCount != 1 || !resumed.TmuxAlive || resumed.Resumable {
 		t.Fatalf("unexpected resumed task status: %+v", resumed)
 	}
-	resumeScript := runner.scripts[len(runner.scripts)-1]
-	for _, needle := range []string{
-		queueDispatchPath,
-		`"resume"`,
-	} {
-		if !strings.Contains(resumeScript, needle) {
-			t.Fatalf("expected resume script to contain %q", needle)
+	foundResume := false
+	for _, s := range runner.snapshotScripts() {
+		if strings.Contains(s, workerRemotePath) && strings.Contains(s, "queue-resume") && strings.Contains(s, "jasna_deadbeef") {
+			foundResume = true
+			break
 		}
 	}
-	for _, needle := range []string{
-		`if st.get("stage") == "succeeded":`,
-		`"failed", "cancelled", "queued", "downloading", "activating", "scanning", "encoding", "denoising", "processing", "upscaling", "exporting", "uploading"`,
-		`st["stage"] = "queued"`,
-		`st["stage"] = "waiting"`,
-		`st["tmux_alive"] = True`,
-		`st["resumable"] = False`,
-		`def patch_legacy_run_script(`,
-		`# [colab-web-resume-skip-download]`,
-		`touch "$LOG_FILE"`,
-		`os.replace(`,
-	} {
-		if !strings.Contains(queueDispatchPyScript, needle) {
-			t.Fatalf("expected queueDispatchPyScript to contain %q", needle)
-		}
+	if !foundResume {
+		t.Fatalf("expected ResumeTask to invoke worker queue-resume for jasna_deadbeef")
 	}
 }
 
@@ -1192,9 +1139,13 @@ type overviewCacheRunner struct {
 func (r *overviewCacheRunner) BuildCommandArgs(args ...string) []string { return args }
 
 func (r *overviewCacheRunner) Run(ctx context.Context, opts colab.RunOptions, args ...string) (colab.RunResult, error) {
+	raw, _ := io.ReadAll(opts.Stdin)
+	if strings.Contains(string(raw), workerReadySentinel) {
+		return colab.RunResult{Stdout: workerReadySentinel + "\n"}, nil
+	}
 	r.calls.Add(1)
 	return colab.RunResult{
-		Stdout: overviewSentinel + `{"env":{"activated":true,"jasna_ready":true,"rclone_ready":true},"tasks":[],"tmux_sessions":[]}` + "\n",
+		Stdout: overviewSentinel + `{"env":{"activated":true,"scripts_ready":true,"worker_ready":true,"jasna_installed":true,"rclone_configured":true},"tasks":[],"tmux_sessions":[]}` + "\n",
 	}, nil
 }
 
@@ -1357,33 +1308,6 @@ func TestOverviewRecomputeStatsAndQueuePosition(t *testing.T) {
 	}
 }
 
-func TestQueueDispatchScriptIntegrity(t *testing.T) {
-	if strings.Contains(queueDispatchPyScript, "\r") {
-		t.Fatalf("queueDispatchPyScript must not contain CR bytes")
-	}
-	for _, needle := range []string{
-		"fcntl.flock",
-		"--exclude-session",
-		"len(list_running_jasna(exclude_session=exclude_session)) > 0",
-		"def cmd_submit(",
-		"def cmd_start(",
-		"def cmd_resume(",
-		"def cmd_dispatch(",
-		"def cmd_reorder(",
-		submitSentinel,
-		startSentinel,
-		resumeSentinel,
-		reorderSentinel,
-	} {
-		if !strings.Contains(queueDispatchPyScript, needle) {
-			t.Fatalf("expected queueDispatchPyScript to contain %q", needle)
-		}
-	}
-	if !strings.Contains(runBatchQueuePyScript, "queue_dispatch.py") {
-		t.Fatalf("expected runBatchQueuePyScript to invoke queue_dispatch.py on exit")
-	}
-}
-
 type queueFlowRunner struct{}
 
 func (r *queueFlowRunner) BuildCommandArgs(args ...string) []string { return args }
@@ -1392,23 +1316,23 @@ func (r *queueFlowRunner) Run(ctx context.Context, opts colab.RunOptions, args .
 	scriptBytes, _ := io.ReadAll(opts.Stdin)
 	script := string(scriptBytes)
 	switch {
-	case strings.Contains(script, "__JASNA_PUSH_OK__"):
-		return colab.RunResult{Stdout: "__JASNA_PUSH_OK__\n"}, nil
-	case strings.Contains(script, queueDispatchPath) && strings.Contains(script, `"submit"`):
+	case strings.Contains(script, workerReadySentinel):
+		return colab.RunResult{Stdout: workerReadySentinel + "\n"}, nil
+	case strings.Contains(script, "task-submit"):
 		return colab.RunResult{
 			Stdout: submitSentinel + `{"id":"jasna_aaaabbbb","tab_id":"jasna_aaaabbbb","tmux_session":"cw_jasna_aaaabbbb","session":"g4","mode":"run","model":"ltx-undistilled","input_source":"remote","input_path":"/content/a.mp4","stage":"waiting","queued_at":"2026-12-01T10:00:00Z","created_at":"2026-12-01T10:00:00Z","tmux_alive":false}` + "\n",
 		}, nil
-	case strings.Contains(script, queueDispatchPath) && strings.Contains(script, `"start"`):
+	case strings.Contains(script, "queue-start"):
 		return colab.RunResult{
 			Stdout: startSentinel + `{"id":"jasna_aaaabbbb","tab_id":"jasna_aaaabbbb","tmux_session":"cw_jasna_aaaabbbb","session":"g4","mode":"run","model":"ltx-undistilled","input_source":"remote","input_path":"/content/a.mp4","stage":"queued","started_at":"2026-12-01T10:01:00Z","created_at":"2026-12-01T10:00:00Z","tmux_alive":true}` + "\n",
 		}, nil
-	case strings.Contains(script, queueDispatchPath) && strings.Contains(script, `"reorder"`):
+	case strings.Contains(script, "queue-reorder"):
 		return colab.RunResult{
 			Stdout: reorderSentinel + `["jasna_bbbbcccc","jasna_aaaabbbb"]` + "\n",
 		}, nil
-	case strings.Contains(script, overviewSentinel):
+	case strings.Contains(script, "overview"):
 		return colab.RunResult{
-			Stdout: overviewSentinel + `{"env":{"activated":true,"jasna_installed":true,"rclone_configured":true},"tasks":[],"tmux_sessions":[]}` + "\n",
+			Stdout: overviewSentinel + `{"env":{"activated":true,"scripts_ready":true,"worker_ready":true,"jasna_installed":true,"rclone_configured":true},"tasks":[],"tmux_sessions":[]}` + "\n",
 		}, nil
 	default:
 		return colab.RunResult{}, nil
@@ -1690,7 +1614,7 @@ func TestLTXScreenshotRegressionAndStageLifecycle(t *testing.T) {
 	}
 }
 
-func TestPushRemoteFilesUsesAtomicReplace(t *testing.T) {
+func TestEnsureWorkerDeploysAtomicallyAndCaches(t *testing.T) {
 	tmp := t.TempDir()
 	sessionsPath := filepath.Join(tmp, "sessions.json")
 	if err := os.WriteFile(sessionsPath, []byte(`{"g4":{"name":"g4","endpoint":"m-s-test"}}`), 0o600); err != nil {
@@ -1705,32 +1629,248 @@ func TestPushRemoteFilesUsesAtomicReplace(t *testing.T) {
 
 	runner := &spyRunner{
 		onRun: func(args []string, script string) (colab.RunResult, error) {
-			return colab.RunResult{Stdout: "__JASNA_PUSH_OK__\n"}, nil
+			if strings.Contains(script, "hashlib.sha256") {
+				return colab.RunResult{Stdout: workerMissingSentinel + "\n"}, nil
+			}
+			if strings.Contains(script, "gzip.decompress") {
+				return colab.RunResult{Stdout: workerReadySentinel + "\n"}, nil
+			}
+			return colab.RunResult{Stdout: `{"ok":true,"message":"ok"}` + "\n"}, nil
 		},
 	}
 	mgr := NewManager(runner, store, nil, nil)
 	defer mgr.Shutdown()
 
-	files := map[string]string{
-		"/content/jasna-colab/jasna.sh": "#!/usr/bin/env bash\necho ok\n",
+	ok, msg, err := mgr.TestUpload(context.Background(), "g4")
+	if err != nil || !ok || msg != "ok" {
+		t.Fatalf("TestUpload failed: ok=%v msg=%q err=%v", ok, msg, err)
 	}
-	if err := mgr.pushRemoteFiles(context.Background(), "g4", files, []string{"/content/jasna-colab/jasna.sh"}); err != nil {
-		t.Fatalf("pushRemoteFiles failed: %v", err)
+	if len(runner.scripts) != 3 {
+		t.Fatalf("expected 3 calls (sha check, atomic upload, test-upload), got %d", len(runner.scripts))
 	}
-	if len(runner.scripts) != 1 {
-		t.Fatalf("expected 1 remote python script, got %d", len(runner.scripts))
-	}
-	script := runner.scripts[0]
-	for _, needle := range []string{
-		"tempfile.mkstemp",
-		"os.replace(_tmp, _p)",
-		"_rf.read() == _raw",
-	} {
-		if !strings.Contains(script, needle) {
-			t.Fatalf("expected pushRemoteFiles script to contain %q", needle)
+	uploadScript := runner.scripts[1]
+	for _, needle := range []string{"tempfile.mkstemp", "os.replace(_tmp, _p)", "gzip.decompress"} {
+		if !strings.Contains(uploadScript, needle) {
+			t.Fatalf("expected worker upload script to contain %q", needle)
 		}
 	}
-	if strings.Contains(script, `open(_p, "wb")`) {
-		t.Fatalf("pushRemoteFiles must not overwrite target path in place via open(_p, \"wb\")")
+	if strings.Contains(uploadScript, `open(_p, "wb")`) {
+		t.Fatalf("worker upload must not overwrite target in-place via open(_p, \"wb\")")
+	}
+	if !strings.Contains(runner.scripts[2], "test-upload") {
+		t.Fatalf("expected 3rd call to invoke test-upload on colab-worker")
+	}
+
+	// Subsequent call must reuse cached workerReady without re-checking or re-uploading.
+	if _, _, err := mgr.TestUpload(context.Background(), "g4"); err != nil {
+		t.Fatalf("2nd TestUpload failed: %v", err)
+	}
+	if len(runner.scripts) != 4 {
+		t.Fatalf("expected cached workerReady to skip deploy on 2nd call (total 4 calls), got %d", len(runner.scripts))
+	}
+}
+
+func TestDeleteTask(t *testing.T) {
+	tmp := t.TempDir()
+	sessionsPath := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessionsPath, []byte(`{"g4":{"name":"g4","endpoint":"m-s-test"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "webcfg.json"), config.AppOverrides{
+		SessionConfigPath: sessionsPath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var cmds []string
+	runner := &spyRunner{
+		onRun: func(args []string, script string) (colab.RunResult, error) {
+			cmds = append(cmds, script)
+			if strings.Contains(script, "task-delete") {
+				return colab.RunResult{Stdout: "__TASK_DELETE_OK__\n"}, nil
+			}
+			if strings.Contains(script, overviewSentinel) || strings.Contains(script, " overview ") {
+				return colab.RunResult{Stdout: overviewSentinel + `{"env":{"jasna_installed":true},"tasks":[]}` + "\n"}, nil
+			}
+			return colab.RunResult{}, nil
+		},
+	}
+	mgr := NewManager(runner, store, nil, nil)
+	defer mgr.Shutdown()
+
+	mgr.mu.Lock()
+	mgr.workerReady["g4"] = workerbin.SHA256()
+	mgr.notified["g4:jasna_1234abcd"] = "succeeded"
+	mgr.overviewCache["g4"] = overviewCacheEntry{
+		data: &DeviceOverview{
+			Session: "g4",
+			Tasks: []TaskStatus{
+				{ID: "jasna_1234abcd", Session: "g4", Stage: "succeeded"},
+				{ID: "jasna_5678ef01", Session: "g4", Stage: "failed"},
+			},
+		},
+		fetchedAt: time.Now(),
+	}
+	mgr.mu.Unlock()
+
+	mgr.taskStore.Upsert(TaskStatus{ID: "jasna_1234abcd", Session: "g4", Stage: "succeeded"})
+	mgr.taskStore.Upsert(TaskStatus{ID: "jasna_5678ef01", Session: "g4", Stage: "failed"})
+
+	if err := mgr.DeleteTask(context.Background(), "g4", "deploy"); err == nil {
+		t.Fatalf("expected DeleteTask(deploy) to be rejected")
+	}
+
+	if err := mgr.DeleteTask(context.Background(), "g4", "jasna_1234abcd"); err != nil {
+		t.Fatalf("DeleteTask failed: %v", err)
+	}
+
+	// Ensure remote task-delete command was invoked
+	foundCmd := false
+	for _, s := range cmds {
+		if strings.Contains(s, "task-delete") && strings.Contains(s, "jasna_1234abcd") {
+			foundCmd = true
+			break
+		}
+	}
+	if !foundCmd {
+		t.Fatalf("expected worker task-delete invocation, got %v", cmds)
+	}
+
+	// Ensure task was removed from TaskStore & overviewCache & notified map
+	merged := mgr.taskStore.MergeSessionTasks("g4", nil, time.Now())
+	if len(merged) != 1 || merged[0].ID != "jasna_5678ef01" {
+		t.Fatalf("expected only jasna_5678ef01 left in taskStore, got %+v", merged)
+	}
+	mgr.mu.Lock()
+	if _, stillNotified := mgr.notified["g4:jasna_1234abcd"]; stillNotified {
+		mgr.mu.Unlock()
+		t.Fatalf("expected notified key to be deleted")
+	}
+	cachedTasks := mgr.overviewCache["g4"].data.Tasks
+	mgr.mu.Unlock()
+	if len(cachedTasks) != 1 || cachedTasks[0].ID != "jasna_5678ef01" {
+		t.Fatalf("expected jasna_1234abcd removed from overviewCache, got %+v", cachedTasks)
+	}
+}
+
+func TestEnsureWorkerDefersUpgradeWhenTasksRunning(t *testing.T) {
+	tmp := t.TempDir()
+	sessionsPath := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessionsPath, []byte(`{"g4":{"name":"g4","endpoint":"m-s-test"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "webcfg.json"), config.AppOverrides{
+		SessionConfigPath: sessionsPath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var uploadCalls atomic.Int32
+	busy := true
+
+	runner := &spyRunner{
+		onRun: func(args []string, script string) (colab.RunResult, error) {
+			if strings.Contains(script, workerBusySentinel) {
+				if busy {
+					return colab.RunResult{Stdout: workerBusySentinel + "\n"}, nil
+				}
+				return colab.RunResult{Stdout: workerOutdatedSentinel + "\n"}, nil
+			}
+			if strings.Contains(script, "base64.b64decode") && strings.Contains(script, workerRemotePath) && strings.Contains(script, "os.replace") {
+				uploadCalls.Add(1)
+				return colab.RunResult{Stdout: workerReadySentinel + "\n"}, nil
+			}
+			if strings.Contains(script, "upgrade-worker") {
+				return colab.RunResult{
+					Stdout: upgradeSentinel + `{"upgraded":true,"control_mode":"worker","worker_version":"1.1.0","message":"ok"}` + "\n",
+				}, nil
+			}
+			if strings.Contains(script, "overview") {
+				return colab.RunResult{
+					Stdout: overviewSentinel + `{"env":{"scripts_ready":true,"worker_ready":true,"worker_version":"1.0.0","control_mode":"hybrid"},"tasks":[]}` + "\n",
+				}, nil
+			}
+			return colab.RunResult{}, nil
+		},
+	}
+
+	mgr := NewManager(runner, store, nil, nil)
+	defer mgr.Shutdown()
+
+	// 1. While tasks are active, GetOverview/ensureWorker must NOT overwrite existing worker binary,
+	//    and must surface WorkerUpgradePending=true.
+	ov, err := mgr.GetOverviewWithOptions(context.Background(), "g4", true)
+	if err != nil {
+		t.Fatalf("GetOverviewWithOptions while worker busy should succeed cleanly, got %v", err)
+	}
+	if uploadCalls.Load() != 0 {
+		t.Fatalf("expected 0 binary overwrites while tasks are running, got %d", uploadCalls.Load())
+	}
+	if !ov.Env.WorkerUpgradePending || ov.Env.WorkerUpgradeBlockedReason == "" {
+		t.Fatalf("expected WorkerUpgradePending=true and non-empty blocked reason, got %+v", ov.Env)
+	}
+
+	// 2. Explicit UpgradeWorker while busy must refuse cleanly without touching the remote binary.
+	if _, err := mgr.UpgradeWorker(context.Background(), "g4"); err == nil {
+		t.Fatalf("expected UpgradeWorker to refuse while active tasks are running")
+	}
+	if uploadCalls.Load() != 0 {
+		t.Fatalf("expected 0 binary overwrites on refused UpgradeWorker, got %d", uploadCalls.Load())
+	}
+
+	// 3. Once idle, UpgradeWorker atomically deploys the new binary, runs upgrade-worker, and clears pending state.
+	busy = false
+	upRes, err := mgr.UpgradeWorker(context.Background(), "g4")
+	if err != nil {
+		t.Fatalf("expected UpgradeWorker to succeed once idle, got %v", err)
+	}
+	if uploadCalls.Load() != 1 || !upRes.Upgraded || upRes.ControlMode != "worker" {
+		t.Fatalf("unexpected upgrade outcome (uploads=%d, res=%+v)", uploadCalls.Load(), upRes)
+	}
+	mgr.mu.Lock()
+	_, stillPending := mgr.workerUpgradePending["g4"]
+	cached := mgr.workerReady["g4"]
+	mgr.mu.Unlock()
+	if stillPending || cached != workerbin.SHA256() {
+		t.Fatalf("expected workerUpgradePending cleared and workerReady updated, pending=%v cached=%q", stillPending, cached)
+	}
+}
+
+func TestEnsureWorkerFirstInstallAllowedWhileLegacyRunning(t *testing.T) {
+	tmp := t.TempDir()
+	sessionsPath := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessionsPath, []byte(`{"g4":{"name":"g4","endpoint":"m-s-test"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "webcfg.json"), config.AppOverrides{
+		SessionConfigPath: sessionsPath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var uploadCalls atomic.Int32
+
+	runner := &spyRunner{
+		onRun: func(args []string, script string) (colab.RunResult, error) {
+			if strings.Contains(script, workerMissingSentinel) {
+				return colab.RunResult{Stdout: workerMissingSentinel + "\n"}, nil
+			}
+			if strings.Contains(script, "base64.b64decode") && strings.Contains(script, workerRemotePath) && strings.Contains(script, "os.replace") {
+				uploadCalls.Add(1)
+				return colab.RunResult{Stdout: workerReadySentinel + "\n"}, nil
+			}
+			return colab.RunResult{}, nil
+		},
+	}
+
+	mgr := NewManager(runner, store, nil, nil)
+	defer mgr.Shutdown()
+
+	if err := mgr.ensureWorker(context.Background(), "g4"); err != nil {
+		t.Fatalf("expected first-time worker deploy while missing to succeed, got %v", err)
+	}
+	if uploadCalls.Load() != 1 {
+		t.Fatalf("expected 1 atomic upload for missing worker, got %d", uploadCalls.Load())
 	}
 }

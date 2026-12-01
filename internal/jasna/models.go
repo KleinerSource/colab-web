@@ -15,20 +15,39 @@ type GPUStatus struct {
 
 // EnvStatus describes remote Jasna deployment, online activation, and Google Drive readiness.
 type EnvStatus struct {
-	ScriptsReady     bool    `json:"scripts_ready"`
-	JasnaInstalled   bool    `json:"jasna_installed"`
-	JasnaVersion     string  `json:"jasna_version,omitempty"`
-	Activated        bool    `json:"activated"`
-	RcloneInstalled  bool    `json:"rclone_installed"`
-	RcloneConfigured bool    `json:"rclone_configured"`
-	DriveMounted     bool    `json:"drive_mounted"`
-	InstallLocked    bool    `json:"install_locked"`
-	ProcessLocked    bool    `json:"process_locked"`
-	DiskFreeGB       float64 `json:"disk_free_gb"`
-	TmuxReady        bool    `json:"tmux_ready"`
+	ScriptsReady               bool     `json:"scripts_ready"`
+	WorkerReady                bool     `json:"worker_ready,omitempty"`
+	WorkerVersion              string   `json:"worker_version,omitempty"`
+	ControlMode                string   `json:"control_mode,omitempty"`
+	ActiveSlots                int      `json:"active_slots,omitempty"`
+	LegacyScriptsDetected      bool     `json:"legacy_scripts_detected,omitempty"`
+	LegacyRunningTasks         []string `json:"legacy_running_tasks,omitempty"`
+	LegacyWaitingTasks         []string `json:"legacy_waiting_tasks,omitempty"`
+	WorkerUpgradePending       bool     `json:"worker_upgrade_pending,omitempty"`
+	WorkerUpgradeBlockedReason string   `json:"worker_upgrade_blocked_reason,omitempty"`
+	JasnaInstalled             bool     `json:"jasna_installed"`
+	JasnaVersion               string   `json:"jasna_version,omitempty"`
+	Activated                  bool     `json:"activated"`
+	RcloneInstalled            bool     `json:"rclone_installed"`
+	RcloneConfigured           bool     `json:"rclone_configured"`
+	DriveMounted               bool     `json:"drive_mounted"`
+	InstallLocked              bool     `json:"install_locked"`
+	ProcessLocked              bool     `json:"process_locked"`
+	DiskFreeGB                 float64  `json:"disk_free_gb"`
+	TmuxReady                  bool     `json:"tmux_ready"`
 }
 
-// DeployStatus represents the state of the background `jasna.sh install` + `upload.sh install` tmux job.
+// WorkerUpgradeResult describes the outcome of upgrading or migrating legacy script control to colab-worker.
+type WorkerUpgradeResult struct {
+	Upgraded      bool     `json:"upgraded"`
+	ControlMode   string   `json:"control_mode"`
+	WorkerVersion string   `json:"worker_version"`
+	MigratedTasks []string `json:"migrated_tasks,omitempty"`
+	BridgeUpdated bool     `json:"bridge_updated,omitempty"`
+	Message       string   `json:"message"`
+}
+
+// DeployStatus represents the state of the background Jasna + rclone install tmux job.
 type DeployStatus struct {
 	Stage         string `json:"stage"` // idle, deploying, succeeded, failed
 	Step          string `json:"step,omitempty"`
@@ -153,7 +172,7 @@ type DeviceOverview struct {
 	CollectedAt     time.Time         `json:"collected_at"`
 }
 
-// DeployRequest triggers remote script sync + `./jasna.sh install` + `./upload.sh install`.
+// DeployRequest triggers remote worker deployment + Jasna & rclone install.
 type DeployRequest struct {
 	Version string `json:"version,omitempty"`
 	Update  bool   `json:"update,omitempty"`

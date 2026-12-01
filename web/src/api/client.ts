@@ -14,6 +14,7 @@ import type {
   JasnaConfigResponse,
   JasnaDeployStatus,
   JasnaOverview,
+  JasnaWorkerUpgradeResult,
   JasnaTaskLogs,
   JasnaTaskStatus,
   Job,
@@ -414,6 +415,11 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload || {}),
     }),
+  jasnaUpgradeWorker: (session: string) =>
+    request<JasnaWorkerUpgradeResult>(
+      `/api/sessions/${encodeURIComponent(session)}/jasna/upgrade-worker`,
+      { method: 'POST' }
+    ),
   jasnaActivate: (session: string, licenseCode?: string) =>
     request<{ ok: boolean; output: string }>(`/api/sessions/${encodeURIComponent(session)}/jasna/activate`, {
       method: 'POST',
@@ -501,6 +507,11 @@ export const api = {
       `/api/sessions/${encodeURIComponent(session)}/jasna/tasks/${encodeURIComponent(taskId)}/retry-upload`,
       { method: 'POST' }
     ),
+  jasnaDeleteTask: (session: string, taskId: string) =>
+    request<{ deleted: string }>(
+      `/api/sessions/${encodeURIComponent(session)}/jasna/tasks/${encodeURIComponent(taskId)}`,
+      { method: 'DELETE' }
+    ),
   listDownloads: (session: string, force = false) =>
     request<{ downloads: DownloadBatchStatus[] }>(
       `/api/sessions/${encodeURIComponent(session)}/downloads${force ? '?force=1' : ''}`
@@ -529,6 +540,11 @@ export const api = {
     request<{ cancelled: string }>(
       `/api/sessions/${encodeURIComponent(session)}/downloads/${encodeURIComponent(batchId)}/cancel`,
       { method: 'POST' }
+    ),
+  deleteDownload: (session: string, batchId: string) =>
+    request<{ deleted: string }>(
+      `/api/sessions/${encodeURIComponent(session)}/downloads/${encodeURIComponent(batchId)}`,
+      { method: 'DELETE' }
     ),
 };
 

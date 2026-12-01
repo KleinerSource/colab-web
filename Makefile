@@ -1,4 +1,4 @@
-.PHONY: all build build-web build-go test dev clean
+.PHONY: all build build-web build-worker build-go test dev clean
 
 all: build
 
@@ -6,7 +6,10 @@ build-web:
 	pnpm --dir web install
 	pnpm --dir web run build
 
-build-go:
+build-worker:
+	go generate ./internal/workerbin
+
+build-go: build-worker
 	go build -ldflags="-s -w" -o colab-web ./cmd/colab-web
 
 build: build-web build-go

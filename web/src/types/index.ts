@@ -233,7 +233,7 @@ export interface JasnaTaskPreset {
 }
 
 export interface JasnaConfig {
-  script_dir: string;
+  script_dir?: string;
   jasna_root: string;
   release_version: string;
   license_code: string;
@@ -285,6 +285,15 @@ export interface JasnaGPUStatus {
 
 export interface JasnaEnvStatus {
   scripts_ready: boolean;
+  worker_ready?: boolean;
+  worker_version?: string;
+  control_mode?: 'worker' | 'hybrid' | string;
+  active_slots?: number;
+  legacy_scripts_detected?: boolean;
+  legacy_running_tasks?: string[];
+  legacy_waiting_tasks?: string[];
+  worker_upgrade_pending?: boolean;
+  worker_upgrade_blocked_reason?: string;
   jasna_installed: boolean;
   jasna_version?: string;
   activated: boolean;
@@ -295,6 +304,15 @@ export interface JasnaEnvStatus {
   process_locked: boolean;
   disk_free_gb: number;
   tmux_ready: boolean;
+}
+
+export interface JasnaWorkerUpgradeResult {
+  upgraded: boolean;
+  control_mode: string;
+  worker_version: string;
+  migrated_tasks?: string[];
+  bridge_updated?: boolean;
+  message: string;
 }
 
 export interface JasnaDeployStatus {

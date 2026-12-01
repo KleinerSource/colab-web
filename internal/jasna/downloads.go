@@ -14,351 +14,12 @@ import (
 )
 
 const (
-	downloadStateBase     = "/tmp/colab-web-downloads"
 	downloadsListSentinel = "__COLAB_WEB_DOWNLOADS_LIST__"
 	downloadLogsSentinel  = "__COLAB_WEB_DOWNLOAD_LOGS__"
 	maxDownloadBatchURLs  = 50
 )
 
 var reBatchID = regexp.MustCompile(`^dl_[a-f0-9]{8}$`)
-
-const runDownloadPyScript = `#!/usr/bin/env python3
-import concurrent.futures
-import datetime
-import json
-import os
-import re
-import signal
-import subprocess
-import sys
-import threading
-import time
-
-BATCH_DIR = os.path.dirname(os.path.abspath(__file__))
-MANIFEST_PATH = os.path.join(BATCH_DIR, "manifest.json")
-STATUS_PATH = os.path.join(BATCH_DIR, "status.json")
-LOG_PATH = os.path.join(BATCH_DIR, "batch.log")
-
-RE_CURL = re.compile(r"^\s*(\d{1,3})\s+(\S+)\s+(\d{1,3})\s+(\S+)\s+\d+\s+\S+\s+(\S+)\s+\S+\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s*$")
-RE_CURL_TIME = re.compile(r"^(?:--:--:--|\d+:\d{2}:\d{2})$")
-
-lock = threading.Lock()
-cancel_event = threading.Event()
-active_procs = set()
-
-
-def utc_now():
-    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def fmt_size(n):
-    if n < 1024:
-        return f"{n} B"
-    for unit in ("KB", "MB", "GB", "TB"):
-        n /= 1024.0
-        if n < 1024.0 or unit == "TB":
-            return f"{n:.1f} {unit}"
-    return f"{n:.1f} TB"
-
-
-def log_line(msg):
-    ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    line = f"[{ts}] {msg}\n"
-    try:
-        sys.stdout.write(line)
-        sys.stdout.flush()
-    except Exception:
-        pass
-    try:
-        with open(LOG_PATH, "a", encoding="utf-8") as lf:
-            lf.write(line)
-    except Exception:
-        pass
-
-
-with open(MANIFEST_PATH, "r", encoding="utf-8") as mf:
-    manifest = json.load(mf)
-
-if os.path.isfile(STATUS_PATH):
-    with open(STATUS_PATH, "r", encoding="utf-8") as sf:
-        status_data = json.load(sf)
-else:
-    status_data = {
-        "id": manifest["batch_id"],
-        "tab_id": manifest["batch_id"],
-        "tmux_session": "cw_" + manifest["batch_id"],
-        "session": manifest.get("session", ""),
-        "target_dir": manifest["target_dir"],
-        "concurrency": manifest["concurrency"],
-        "skip_existing": manifest.get("skip_existing", True),
-        "skip_probe": manifest.get("skip_probe", False),
-        "stage": "downloading",
-        "items": manifest["items"],
-        "created_at": utc_now(),
-        "started_at": utc_now(),
-    }
-
-
-def recompute_aggregates(terminal=False):
-    items = status_data.get("items", [])
-    total = len(items)
-    completed = 0
-    failed = 0
-    running = 0
-    pct_sum = 0.0
-    for it in items:
-        st = it.get("stage", "pending")
-        if st == "succeeded":
-            completed += 1
-            pct_sum += 100.0
-        elif st in ("failed", "cancelled"):
-            failed += 1
-            pct_sum += float(it.get("progress", 0.0) or 0.0)
-        elif st == "downloading":
-            running += 1
-            pct_sum += float(it.get("progress", 0.0) or 0.0)
-    status_data["total"] = total
-    status_data["completed"] = completed
-    status_data["failed"] = failed
-    status_data["running"] = running
-    status_data["progress"] = round(pct_sum / total, 1) if total > 0 else 0.0
-    status_data["updated_at"] = utc_now()
-    if terminal:
-        if cancel_event.is_set():
-            status_data["stage"] = "cancelled"
-        elif failed == 0:
-            status_data["stage"] = "succeeded"
-        elif completed > 0:
-            status_data["stage"] = "partial"
-        else:
-            status_data["stage"] = "failed"
-        status_data["finished_at"] = status_data["updated_at"]
-
-
-def write_status():
-    tmp = STATUS_PATH + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as wf:
-        json.dump(status_data, wf, ensure_ascii=False)
-    os.replace(tmp, STATUS_PATH)
-
-
-def handle_sig(signum, frame):
-    cancel_event.set()
-    with lock:
-        log_line(f"收到终止信号 ({signum})，正在取消未完成的下载任务...")
-        for p in list(active_procs):
-            try:
-                p.terminate()
-            except Exception:
-                pass
-
-
-signal.signal(signal.SIGTERM, handle_sig)
-signal.signal(signal.SIGINT, handle_sig)
-
-
-def parse_curl_line(line):
-    m = RE_CURL.match(line)
-    if not m:
-        return None
-    total_sz, received, time_total, time_left, curr_speed = (
-        m.group(2),
-        m.group(4),
-        m.group(7),
-        m.group(8),
-        m.group(9),
-    )
-    if not RE_CURL_TIME.match(time_total) or not RE_CURL_TIME.match(time_left):
-        return None
-    try:
-        pct = float(m.group(1))
-    except Exception:
-        pct = 0.0
-    if pct > 100.0:
-        pct = 100.0
-    if pct > 0:
-        detail = f"{received} / {total_sz} | 速度 {curr_speed}/s"
-        if time_left != "--:--:--":
-            detail += f" | 剩余 {time_left}"
-        return pct, detail
-    if received != "0":
-        return 0.0, f"已下载 {received} | 速度 {curr_speed}/s"
-    return None
-
-
-def is_curl_noise(line):
-    low = line.lower().strip()
-    if not low:
-        return True
-    if low.startswith("% total") or low.startswith("dload  upload"):
-        return True
-    if RE_CURL.match(line):
-        return True
-    return False
-
-
-def download_one(idx):
-    item = status_data["items"][idx]
-    url = item["url"]
-    out_path = item["output_path"]
-    fname = item["file_name"]
-    skip_existing = bool(manifest.get("skip_existing", True))
-    skip_probe = bool(manifest.get("skip_probe", False))
-    download_sh = manifest["download_sh"]
-
-    with lock:
-        if cancel_event.is_set():
-            item["stage"] = "cancelled"
-            item["detail"] = "已取消"
-            recompute_aggregates(False)
-            write_status()
-            return
-        if skip_existing and os.path.isfile(out_path) and os.path.getsize(out_path) > 0:
-            sz = os.path.getsize(out_path)
-            item["stage"] = "succeeded"
-            item["progress"] = 100.0
-            item["size_bytes"] = sz
-            item["detail"] = f"文件已存在，已跳过 ({fmt_size(sz)})"
-            recompute_aggregates(False)
-            write_status()
-            log_line(f"[SKIP] #{idx + 1} {fname} -> {out_path} ({fmt_size(sz)})")
-            return
-        item["stage"] = "downloading"
-        item["progress"] = 0.0
-        item["detail"] = "正在启动下载..."
-        item["error"] = ""
-        recompute_aggregates(False)
-        write_status()
-        log_line(f"[START] #{idx + 1} {fname} <- {url}")
-
-    cmd = ["bash", download_sh, url, "-o", out_path]
-    if skip_probe:
-        cmd.append("--skip-probe")
-
-    proc = subprocess.Popen(
-        cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        bufsize=0,
-    )
-    with lock:
-        active_procs.add(proc)
-
-    last_flush = time.monotonic()
-    last_err = ""
-    buf = bytearray()
-
-    def process_chunk(raw_line):
-        nonlocal last_flush, last_err
-        text = raw_line.decode("utf-8", errors="replace").strip()
-        if not text:
-            return
-        parsed = parse_curl_line(text)
-        if parsed is not None:
-            pct, detail = parsed
-            now_t = time.monotonic()
-            with lock:
-                item["progress"] = round(pct, 1)
-                item["detail"] = detail
-                if now_t - last_flush >= 0.8:
-                    recompute_aggregates(False)
-                    write_status()
-                    last_flush = now_t
-            return
-        if not is_curl_noise(text):
-            last_err = text[:240]
-            with lock:
-                log_line(f"[#{idx + 1} {fname}] {text}")
-                if "校验视频流" in text or "续传" in text:
-                    item["detail"] = text[:120]
-                    recompute_aggregates(False)
-                    write_status()
-
-    try:
-        while True:
-            ch = proc.stdout.read(256) if proc.stdout else b""
-            if not ch:
-                break
-            for b in ch:
-                if b in (10, 13):
-                    if buf:
-                        process_chunk(bytes(buf))
-                        buf.clear()
-                else:
-                    buf.append(b)
-        if buf:
-            process_chunk(bytes(buf))
-            buf.clear()
-        rc = proc.wait()
-    finally:
-        with lock:
-            active_procs.discard(proc)
-
-    with lock:
-        if cancel_event.is_set():
-            item["stage"] = "cancelled"
-            item["detail"] = "用户手动取消"
-            recompute_aggregates(False)
-            write_status()
-            return
-        if rc == 0 and os.path.isfile(out_path):
-            sz = os.path.getsize(out_path)
-            item["stage"] = "succeeded"
-            item["progress"] = 100.0
-            item["size_bytes"] = sz
-            item["detail"] = f"下载完成 ({fmt_size(sz)})"
-            item["error"] = ""
-            log_line(f"[DONE] #{idx + 1} {fname} -> {out_path} ({fmt_size(sz)})")
-        else:
-            msg = last_err or f"下载失败 (退出码 {rc})"
-            item["stage"] = "failed"
-            item["error"] = msg
-            item["detail"] = msg
-            log_line(f"[FAIL] #{idx + 1} {fname}: {msg}")
-        recompute_aggregates(False)
-        write_status()
-
-
-def main():
-    target_dir = manifest["target_dir"]
-    os.makedirs(target_dir, exist_ok=True)
-    with lock:
-        status_data["stage"] = "downloading"
-        status_data["started_at"] = status_data.get("started_at") or utc_now()
-        recompute_aggregates(False)
-        write_status()
-        log_line(
-            f"[colab-web] 开始批量下载: 共 {len(status_data['items'])} 项, "
-            f"并发 {manifest['concurrency']}, 目标目录: {target_dir}"
-        )
-
-    workers = max(1, min(4, int(manifest.get("concurrency", 2) or 2)))
-    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-        futs = [pool.submit(download_one, i) for i in range(len(status_data["items"]))]
-        for fut in futs:
-            try:
-                fut.result()
-            except Exception as exc:
-                with lock:
-                    log_line(f"[ERROR] 工作线程异常: {exc}")
-
-    with lock:
-        if cancel_event.is_set():
-            for it in status_data["items"]:
-                if it.get("stage") in ("pending", "downloading"):
-                    it["stage"] = "cancelled"
-                    it["detail"] = "用户手动取消"
-        recompute_aggregates(True)
-        write_status()
-        log_line(
-            f"[colab-web] 批量下载结束: 状态={status_data['stage']}, "
-            f"成功={status_data['completed']}/{status_data['total']}, 失败={status_data['failed']}"
-        )
-
-
-if __name__ == "__main__":
-    main()
-`
 
 // SanitizeDownloadFileName normalizes an explicit download filename and strips unsafe characters.
 func SanitizeDownloadFileName(raw string) string {
@@ -518,7 +179,7 @@ func enrichDownloadTiming(b *DownloadBatchStatus, now time.Time) {
 	}
 }
 
-// SubmitDownloadBatch creates an independent persistent tmux batch download job on the target VM.
+// SubmitDownloadBatch creates an independent persistent tmux batch download job on the target VM via colab-worker.
 func (m *Manager) SubmitDownloadBatch(ctx context.Context, session string, req SubmitDownloadRequest) (*DownloadBatchStatus, error) {
 	if err := m.requireOnlineSession(session); err != nil {
 		return nil, err
@@ -537,15 +198,8 @@ func (m *Manager) SubmitDownloadBatch(ctx context.Context, session string, req S
 		skipProbe = *req.SkipProbe
 	}
 
-	downloadShText, err := ReadAsset("download.sh")
-	if err != nil {
-		return nil, err
-	}
-
 	batchID := "dl_" + randomHex(4)
 	tmuxName := "cw_" + batchID
-	batchDir := downloadStateBase + "/" + batchID
-	downloadShPath := downloadStateBase + "/download.sh"
 
 	nowISO := time.Now().UTC().Format(time.RFC3339)
 	status := DownloadBatchStatus{
@@ -572,34 +226,14 @@ func (m *Manager) SubmitDownloadBatch(ctx context.Context, session string, req S
 		"concurrency":   req.Concurrency,
 		"skip_existing": skipExisting,
 		"skip_probe":    skipProbe,
-		"download_sh":   downloadShPath,
 		"items":         items,
 	}
-	manifestBytes, _ := json.Marshal(manifestObj)
-	statusBytes, _ := json.Marshal(status)
 
-	files := map[string]string{
-		downloadShPath:              downloadShText,
-		batchDir + "/manifest.json": string(manifestBytes) + "\n",
-		batchDir + "/status.json":   string(statusBytes) + "\n",
-		batchDir + "/run_download.py": runDownloadPyScript,
+	payload := map[string]any{
+		"manifest": manifestObj,
+		"status":   status,
 	}
-	execFiles := []string{downloadShPath, batchDir + "/run_download.py"}
-	if err := m.pushRemoteFiles(ctx, session, files, execFiles); err != nil {
-		return nil, err
-	}
-
-	launchPy := fmt.Sprintf(`import shutil, subprocess
-if not shutil.which("tmux"):
-    subprocess.run(["bash", "-lc", "DEBIAN_FRONTEND=noninteractive apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq tmux"], check=True)
-subprocess.run(["tmux", "new-session", "-d", "-s", %q, "-x", "120", "-y", "34", "python3", %q], check=True)
-subprocess.run(["tmux", "set-option", "-t", "=%s", "status", "off"], check=False)
-subprocess.run(["tmux", "set-option", "-t", "=%s", "history-limit", "20000"], check=False)
-subprocess.run(["tmux", "set-option", "-t", "=%s", "mouse", "off"], check=False)
-print("__DOWNLOAD_BATCH_LAUNCHED__")
-`, tmuxName, batchDir+"/run_download.py", tmuxName, tmuxName, tmuxName)
-
-	res, err := m.execPython(ctx, session, launchPy, 30)
+	res, err := m.execWorker(ctx, session, []string{"download-submit"}, payload, 30)
 	if err != nil {
 		return nil, err
 	}
@@ -757,34 +391,7 @@ func (m *Manager) probeDownloadBatches(ctx context.Context, session string) ([]D
 		return nil, err
 	}
 
-	py := fmt.Sprintf(`import datetime, glob, json, os, shutil, subprocess
-_base = %q
-_has_tmux = bool(shutil.which("tmux"))
-_batches = []
-for _st in sorted(glob.glob(os.path.join(_base, "dl_*", "status.json")), reverse=True):
-    try:
-        with open(_st, "r", encoding="utf-8") as _f:
-            _b = json.load(_f)
-        _bid = _b.get("id", "")
-        _tname = _b.get("tmux_session", "cw_" + _bid)
-        _alive = False
-        if _has_tmux and _tname:
-            _alive = subprocess.run(["tmux", "has-session", "-t", "=" + _tname], capture_output=True).returncode == 0
-        _b["tmux_alive"] = _alive
-        if not _alive and _b.get("stage") in ("queued", "downloading"):
-            _b["stage"] = "failed"
-            if not _b.get("finished_at"):
-                _b["finished_at"] = datetime.datetime.now(datetime.timezone.utc).strftime("%%Y-%%m-%%dT%%H:%%M:%%SZ")
-            if not _b.get("error"):
-                _b["error"] = "后台下载进程意外退出，请检查下载日志"
-        _batches.append(_b)
-    except Exception:
-        pass
-_batches.sort(key=lambda x: x.get("created_at", ""), reverse=True)
-print(%q + json.dumps(_batches, ensure_ascii=False))
-`, downloadStateBase, downloadsListSentinel)
-
-	res, err := m.execPython(ctx, session, py, 20)
+	res, err := m.execWorker(ctx, session, []string{"download-list"}, nil, 20)
 	if err != nil {
 		return nil, err
 	}
@@ -816,33 +423,11 @@ func (m *Manager) GetDownloadLogs(ctx context.Context, session, batchID string, 
 		tailLines = 300
 	}
 
-	tmuxName := "cw_" + batchID
-	py := fmt.Sprintf(`import json, os, shutil, subprocess
-_dir = os.path.join(%q, %q)
-_log_p = os.path.join(_dir, "batch.log")
-_st_p = os.path.join(_dir, "status.json")
-_tmux = %q
-_alive = bool(shutil.which("tmux")) and subprocess.run(["tmux", "has-session", "-t", "=" + _tmux], capture_output=True).returncode == 0
-_stage = ""
-if os.path.isfile(_st_p):
-    try:
-        with open(_st_p, "r", encoding="utf-8") as _f:
-            _stage = json.load(_f).get("stage", "")
-    except Exception:
-        pass
-_log_txt = ""
-if os.path.isfile(_log_p):
-    with open(_log_p, "r", encoding="utf-8", errors="replace") as _f:
-        _log_txt = "".join(_f.readlines()[-%d:])
-_pane_txt = ""
-if _alive:
-    _cap = subprocess.run(["tmux", "capture-pane", "-p", "-t", "=" + _tmux, "-S", "-100"], capture_output=True, text=True, timeout=3)
-    if _cap.returncode == 0:
-        _pane_txt = _cap.stdout
-print(%q + json.dumps({"batch_id": %q, "tmux_alive": _alive, "stage": _stage, "log_text": _log_txt, "pane_text": _pane_txt}, ensure_ascii=False))
-`, downloadStateBase, batchID, tmuxName, tailLines, downloadLogsSentinel, batchID)
-
-	res, err := m.execPython(ctx, session, py, 15)
+	res, err := m.execWorker(ctx, session, []string{
+		"download-logs",
+		"--batch-id", batchID,
+		"--tail", fmt.Sprintf("%d", tailLines),
+	}, nil, 15)
 	if err != nil {
 		return nil, err
 	}
@@ -866,34 +451,52 @@ func (m *Manager) CancelDownloadBatch(ctx context.Context, session, batchID stri
 		return errors.New("无效的下载批次 ID")
 	}
 
-	tmuxName := "cw_" + batchID
-	stPath := downloadStateBase + "/" + batchID + "/status.json"
-	py := fmt.Sprintf(`import datetime, json, os, subprocess, time
-subprocess.run(["tmux", "send-keys", "-t", "=%s", "C-c"], check=False)
-time.sleep(0.8)
-subprocess.run(["tmux", "kill-session", "-t", "=%s"], check=False)
-_p = %q
-if os.path.isfile(_p):
-    with open(_p, "r", encoding="utf-8") as _f:
-        _d = json.load(_f)
-    now = datetime.datetime.now(datetime.timezone.utc).strftime("%%Y-%%m-%%dT%%H:%%M:%%SZ")
-    for _it in _d.get("items", []):
-        if _it.get("stage") in ("pending", "downloading"):
-            _it["stage"] = "cancelled"
-            _it["detail"] = "用户手动取消"
-    _d["stage"] = "cancelled"
-    _d["running"] = 0
-    _d["updated_at"] = now
-    _d["finished_at"] = now
-    with open(_p + ".tmp", "w", encoding="utf-8") as _f:
-        json.dump(_d, _f, ensure_ascii=False)
-    os.replace(_p + ".tmp", _p)
-print("__DOWNLOAD_CANCEL_OK__")
-`, tmuxName, tmuxName, stPath)
-
-	_, err := m.execPython(ctx, session, py, 15)
+	_, err := m.execWorker(ctx, session, []string{
+		"download-cancel",
+		"--batch-id", batchID,
+	}, nil, 20)
 	if err == nil {
 		m.markDownloadsStaleAndRefresh(session, nil)
 	}
 	return err
+}
+
+// DeleteDownloadBatch deletes a finished/failed/cancelled download batch record and logs without deleting downloaded files.
+func (m *Manager) DeleteDownloadBatch(ctx context.Context, session, batchID string) error {
+	if err := m.requireOnlineSession(session); err != nil {
+		return err
+	}
+	if !reBatchID.MatchString(batchID) {
+		return errors.New("无效的下载批次 ID")
+	}
+
+	res, err := m.execWorker(ctx, session, []string{
+		"download-delete",
+		"--batch-id", batchID,
+	}, nil, 25)
+	if err != nil {
+		return err
+	}
+	if !strings.Contains(res.Stdout, "__DOWNLOAD_DELETE_OK__") {
+		return errors.New("删除下载记录失败，未收到远端确认")
+	}
+
+	m.mu.Lock()
+	if ce, ok := m.downloadsCache[session]; ok {
+		filtered := make([]DownloadBatchStatus, 0, len(ce.data))
+		for _, b := range ce.data {
+			if b.ID != batchID {
+				filtered = append(filtered, b)
+			}
+		}
+		ce.data = filtered
+		ce.fetchedAt = time.Time{}
+		m.downloadsCache[session] = ce
+	}
+	m.mu.Unlock()
+
+	if m.requireOnlineSession(session) == nil {
+		m.refreshDownloadsAsync(session)
+	}
+	return nil
 }

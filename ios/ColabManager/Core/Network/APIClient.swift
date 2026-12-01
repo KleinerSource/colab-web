@@ -33,6 +33,19 @@ enum APIError: LocalizedError, Equatable {
     }
 }
 
+extension Error {
+    var isRequestCancellation: Bool {
+        if self is CancellationError {
+            return true
+        }
+        if let urlError = self as? URLError, urlError.code == .cancelled {
+            return true
+        }
+        let nsError = self as NSError
+        return nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled
+    }
+}
+
 private struct ServerErrorPayload: Decodable {
     let error: String?
     let hint: String?
@@ -183,6 +196,9 @@ final class APIClient {
         do {
             (respData, response) = try await session.data(for: req)
         } catch {
+            if error.isRequestCancellation {
+                throw CancellationError()
+            }
             throw APIError.network(error.localizedDescription)
         }
         guard let http = response as? HTTPURLResponse else {
@@ -576,6 +592,9 @@ final class APIClient {
         do {
             (tempLocation, response) = try await session.download(for: request)
         } catch {
+            if error.isRequestCancellation {
+                throw CancellationError()
+            }
             throw APIError.network(error.localizedDescription)
         }
         guard let http = response as? HTTPURLResponse else {
@@ -638,6 +657,9 @@ final class APIClient {
         do {
             (respData, response) = try await uploadSession.upload(for: req, fromFile: tempMultipartURL)
         } catch {
+            if error.isRequestCancellation {
+                throw CancellationError()
+            }
             throw APIError.network(error.localizedDescription)
         }
         guard let http = response as? HTTPURLResponse else {

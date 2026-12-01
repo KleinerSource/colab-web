@@ -66,3 +66,16 @@ func (s *Server) handleCancelDownload(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"cancelled": batchID})
 }
+
+func (s *Server) handleDeleteDownload(w http.ResponseWriter, r *http.Request) {
+	if !s.requireJasna(w) {
+		return
+	}
+	session := r.PathValue("name")
+	batchID := r.PathValue("batchId")
+	if err := s.jasna.DeleteDownloadBatch(r.Context(), session, batchID); err != nil {
+		writeCLIError(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": batchID})
+}

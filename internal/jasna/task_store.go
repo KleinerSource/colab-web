@@ -258,6 +258,23 @@ func (s *TaskStore) UpdateWaitingOrders(session string, orderMap map[string]int)
 	}
 }
 
+// Delete removes a single task record from persisted local history for a session.
+func (s *TaskStore) Delete(session, taskID string) bool {
+	if session == "" || taskID == "" {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	key := taskStoreKey(session, taskID)
+	if _, ok := s.tasks[key]; !ok {
+		return false
+	}
+	delete(s.tasks, key)
+	s.trimAndPersistLocked()
+	return true
+}
+
 // MergeSessionTasks merges live remote tasks with persisted local history for a session.
 // Remote tasks missing from the VM (e.g. after VM restart) are retained with local_only=true.
 func (s *TaskStore) MergeSessionTasks(session string, remoteTasks []TaskStatus, now time.Time) []TaskStatus {

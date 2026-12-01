@@ -51,7 +51,7 @@ struct EphemeralJobsView: View {
         .navigationTitle("一次性任务")
         .navigationBarTitleDisplayMode(.inline)
         .refreshable {
-            await store.refreshJobsOnly()
+            await Task { await store.refreshJobsOnly() }.value
         }
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {

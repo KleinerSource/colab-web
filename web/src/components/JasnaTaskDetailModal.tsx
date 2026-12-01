@@ -10,6 +10,7 @@ import {
   RotateCcw,
   Square,
   TerminalSquare,
+  Trash2,
   X,
 } from 'lucide-react';
 import type { JasnaTaskStatus } from '../types';
@@ -33,6 +34,7 @@ interface JasnaTaskDetailModalProps {
   startingTaskId: string;
   cancellingTaskId: string;
   resumingTaskId: string;
+  deletingTaskId?: string;
   onClose: () => void;
   onOpenTerminal: (session: string, tabId: string, title: string) => void;
   onOpenLogs: (taskId: string) => void;
@@ -41,6 +43,7 @@ interface JasnaTaskDetailModalProps {
   onCancelTask: (task: JasnaTaskStatus) => void;
   onResumeTask: (task: JasnaTaskStatus) => void;
   onRetryUpload: (taskId: string) => void;
+  onDeleteTask?: (task: JasnaTaskStatus) => void;
 }
 
 export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
@@ -53,6 +56,7 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
   startingTaskId,
   cancellingTaskId,
   resumingTaskId,
+  deletingTaskId,
   onClose,
   onOpenTerminal,
   onOpenLogs,
@@ -61,6 +65,7 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
   onCancelTask,
   onResumeTask,
   onRetryUpload,
+  onDeleteTask,
 }) => {
   useEffect(() => {
     if (!task) return;
@@ -397,6 +402,22 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-500/15 text-indigo-400 hover:bg-indigo-500/25 cursor-pointer font-medium"
               >
                 <CloudUpload className="w-3.5 h-3.5" /> 重试上传
+              </button>
+            )}
+
+            {!isRunning && task.stage !== 'waiting' && !task.tmux_alive && onDeleteTask && (
+              <button
+                type="button"
+                disabled={deletingTaskId === task.id}
+                onClick={() => onDeleteTask(task)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-500/15 text-rose-400 hover:bg-rose-500/25 disabled:opacity-40 cursor-pointer font-medium"
+              >
+                {deletingTaskId === task.id ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Trash2 className="w-3.5 h-3.5" />
+                )}
+                删除记录
               </button>
             )}
           </div>

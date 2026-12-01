@@ -55,7 +55,7 @@ struct HistoryView: View {
         .navigationTitle("会话历史")
         .navigationBarTitleDisplayMode(.inline)
         .refreshable {
-            await load()
+            await Task { await load() }.value
         }
         .task {
             await load()

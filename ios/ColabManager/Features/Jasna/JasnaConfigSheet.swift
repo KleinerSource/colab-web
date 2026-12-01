@@ -14,9 +14,6 @@ struct JasnaConfigSheet: View {
         NavigationStack {
             Form {
                 Section("远端路径与版本") {
-                    TextField("脚本目录 (script_dir)", text: $draft.scriptDir)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
                     TextField("Jasna 根目录 (jasna_root)", text: $draft.jasnaRoot)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()

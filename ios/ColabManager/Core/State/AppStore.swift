@@ -224,6 +224,9 @@ final class AppStore: ObservableObject {
             usage = info
             usageError = nil
         case .failure(let err):
+            if err.isRequestCancellation {
+                break
+            }
             if case APIError.unauthorized(let msg) = err {
                 isAuthenticated = false
                 connectionError = msg

@@ -25,6 +25,7 @@ import {
   Settings2,
   Square,
   TerminalSquare,
+  Trash2,
   Unplug,
   X,
 } from 'lucide-react';
@@ -145,11 +146,16 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
 
   // Task actions & confirmations
   const [deploying, setDeploying] = useState(false);
+  const [upgradingWorker, setUpgradingWorker] = useState(false);
   const [confirmUpdateOpen, setConfirmUpdateOpen] = useState(false);
   const [confirmCancelTask, setConfirmCancelTask] = useState<JasnaTaskStatus | null>(null);
   const [cancellingTaskId, setCancellingTaskId] = useState<string>('');
   const [confirmCancelDownload, setConfirmCancelDownload] = useState<DownloadBatchStatus | null>(null);
   const [cancellingDownloadId, setCancellingDownloadId] = useState<string>('');
+  const [confirmDeleteRecord, setConfirmDeleteRecord] = useState<
+    { kind: 'inference'; task: JasnaTaskStatus } | { kind: 'download'; batch: DownloadBatchStatus } | null
+  >(null);
+  const [deletingRecordKey, setDeletingRecordKey] = useState<string>('');
   const [resumingTaskId, setResumingTaskId] = useState<string>('');
   const [startingTaskId, setStartingTaskId] = useState<string>('');
   const [activating, setActivating] = useState(false);
@@ -170,6 +176,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
 
   useEffect(() => {
     setDetailTaskId('');
+    setConfirmDeleteRecord(null);
     setExpandedDownloads({});
     setOptimisticQueueOrder(null);
     setDragTaskId(null);
@@ -392,6 +399,12 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   const waitingTaskCount = overview?.waiting_task_count ?? waitingTasks.length;
   const concurrencyFull = activeTaskCount >= maxConcurrent;
   const hasRunningTasks = activeTaskCount > 0;
+  const anyActiveWork =
+    hasRunningTasks ||
+    (overview?.env.active_slots || 0) > 0 ||
+    overview?.env.install_locked ||
+    overview?.deploy?.stage === 'deploying' ||
+    activeDownloadCount > 0;
 
   const detailTask = useMemo(
     () => (detailTaskId ? overview?.tasks.find((t) => t.id === detailTaskId) ?? null : null),
@@ -477,11 +490,11 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
 
   const handleDeploy = async (update = false) => {
     if (!session || !sessionExists) return;
-    if (update && activeTaskCount > 0) {
+    if (update && anyActiveWork) {
       pushToast({
         type: 'error',
-        title: '无法更新脚本/版本',
-        detail: '当前设备有正在运行的任务，请等待全部任务结束后再更新',
+        title: '无法更新 Jasna 版本',
+        detail: '当前设备有正在运行的任务或下载，请等待全部完成后再更新',
       });
       return;
     }
@@ -505,6 +518,36 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
       });
     } finally {
       setDeploying(false);
+    }
+  };
+
+  const handleUpgradeWorker = async () => {
+    if (!session || !sessionExists) return;
+    if (anyActiveWork) {
+      pushToast({
+        type: 'error',
+        title: '无法升级为 Worker 控制',
+        detail: '当前设备有正在运行的任务，为避免运行中的 Jasna 任务失控或损毁，请等待任务完成后再升级',
+      });
+      return;
+    }
+    setUpgradingWorker(true);
+    try {
+      const res = await api.jasnaUpgradeWorker(session);
+      pushToast({
+        type: 'success',
+        title: '已安全升级为 Worker 控制',
+        detail: res.message || `Worker v${res.worker_version}`,
+      });
+      await fetchOverview(true);
+    } catch (err) {
+      pushToast({
+        type: 'error',
+        title: '升级迁移失败',
+        detail: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setUpgradingWorker(false);
     }
   };
 
@@ -756,6 +799,52 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
     }
   };
 
+  const executeDeleteRecord = async (
+    target: { kind: 'inference'; task: JasnaTaskStatus } | { kind: 'download'; batch: DownloadBatchStatus }
+  ) => {
+    if (!session) return;
+    const key = target.kind === 'inference' ? `inf:${target.task.id}` : `dl:${target.batch.id}`;
+    setDeletingRecordKey(key);
+    try {
+      if (target.kind === 'inference') {
+        await api.jasnaDeleteTask(session, target.task.id);
+        if (detailTaskId === target.task.id) {
+          setDetailTaskId('');
+        }
+        if (logsOpen && logsKind === 'task' && logsTargetId === target.task.id) {
+          setLogsOpen(false);
+        }
+        setConfirmDeleteRecord(null);
+        pushToast({
+          type: 'info',
+          title: `已删除推理记录 ${target.task.id}`,
+          detail: '仅删除记录与日志，输出视频文件未受影响',
+        });
+        await fetchOverview(true, true);
+      } else {
+        await api.deleteDownload(session, target.batch.id);
+        if (logsOpen && logsKind === 'download' && logsTargetId === target.batch.id) {
+          setLogsOpen(false);
+        }
+        setConfirmDeleteRecord(null);
+        pushToast({
+          type: 'info',
+          title: `已删除下载记录 ${target.batch.id}`,
+          detail: '仅删除记录与日志，已下载的视频文件未受影响',
+        });
+        await fetchDownloads(true, true);
+      }
+    } catch (err) {
+      pushToast({
+        type: 'error',
+        title: '删除记录失败',
+        detail: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setDeletingRecordKey('');
+    }
+  };
+
   const handleReleaseSharedSSH = async () => {
     if (!session) return;
     try {
@@ -955,19 +1044,39 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                     一键部署 Jasna LTX
                   </button>
                 ) : (
-                  <button
-                    type="button"
-                    onClick={() => setConfirmUpdateOpen(true)}
-                    disabled={deploying || hasRunningTasks}
-                    title={
-                      hasRunningTasks
-                        ? '当前设备有正在运行的任务，禁止更新脚本/版本'
-                        : '重新同步管理脚本并检查更新 Jasna 版本'
-                    }
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
-                  >
-                    更新脚本/版本
-                  </button>
+                  <>
+                    {(overview?.env.worker_upgrade_pending ||
+                      overview?.env.control_mode === 'hybrid' ||
+                      (overview?.env.legacy_waiting_tasks?.length || 0) > 0) && (
+                      <button
+                        type="button"
+                        onClick={() => void handleUpgradeWorker()}
+                        disabled={upgradingWorker || anyActiveWork}
+                        title={
+                          anyActiveWork
+                            ? '当前有任务正在执行，等待全部完成后可安全升级为纯 Worker 控制'
+                            : '在空闲状态下安全迁移遗留脚本任务并升级至纯 Worker 控制模式'
+                        }
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-indigo-500/15 text-indigo-400 border border-indigo-500/30 hover:bg-indigo-500/25 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                      >
+                        {upgradingWorker && <Loader2 className="w-3 h-3 animate-spin" />}
+                        升级为 Worker
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setConfirmUpdateOpen(true)}
+                      disabled={deploying || anyActiveWork}
+                      title={
+                        anyActiveWork
+                          ? '当前设备有正在运行的任务或下载，禁止更新 Jasna 版本'
+                          : '检查并更新设备上的 Jasna 版本'
+                      }
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                    >
+                      更新 Jasna 版本
+                    </button>
+                  </>
                 )}
               </div>
             </div>
@@ -1038,12 +1147,39 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                   <span className="px-2 py-0.5 rounded-full font-mono bg-slate-800/70 text-slate-300">
                     并发 {activeTaskCount}/{maxConcurrent}
                   </span>
+                  {overview?.env && (
+                    <span
+                      className={`px-2 py-0.5 rounded-full font-medium ${
+                        overview.env.worker_upgrade_pending || overview.env.control_mode === 'hybrid'
+                          ? 'bg-amber-500/15 text-amber-400'
+                          : 'bg-emerald-500/15 text-emerald-400'
+                      }`}
+                      title={
+                        overview.env.worker_upgrade_blocked_reason ||
+                        (overview.env.control_mode === 'hybrid'
+                          ? '当前设备存在旧脚本任务，正以兼容模式运行，空闲后可升级为纯 Worker'
+                          : `原生 Worker 直控模式${overview.env.worker_version ? ` (v${overview.env.worker_version})` : ''}`)
+                      }
+                    >
+                      {overview.env.worker_upgrade_pending
+                        ? 'Worker 待升级'
+                        : overview.env.control_mode === 'hybrid'
+                        ? '兼容模式（旧脚本任务）'
+                        : 'Worker 直控'}
+                    </span>
+                  )}
                   {waitingTaskCount > 0 && (
                     <span className="px-2 py-0.5 rounded-full font-mono bg-amber-500/15 text-amber-400">
                       等待 {waitingTaskCount}
                     </span>
                   )}
                 </div>
+
+                {overview?.env.worker_upgrade_blocked_reason && (
+                  <div className="text-[11px] text-amber-400/90 leading-snug">
+                    {overview.env.worker_upgrade_blocked_reason}
+                  </div>
+                )}
 
                 {overview?.env.jasna_installed && !overview?.env.activated && (
                   <div className="flex items-center gap-1.5">
@@ -1464,7 +1600,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                 </div>
               </div>
               <span className="text-[11px] text-slate-500">
-                点击任意历史推理卡片查看完整详情 · 下载任务仅保存到指定目录
+                点击任意历史推理记录查看完整详情 · 支持删除单条已结束记录（不删除视频文件）
               </span>
             </div>
 
@@ -1473,214 +1609,251 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                 {unifiedHistory.length === 0 ? '当前设备暂无历史记录' : '当前筛选分类下暂无记录'}
               </div>
             ) : (
-              <div className="space-y-3">
-                {/* Compact grid for finished inference cards */}
-                {filteredHistory.some((e) => e.kind === 'inference') && (
-                  <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5">
-                    {filteredHistory
-                      .filter((e): e is Extract<typeof e, { kind: 'inference' }> => e.kind === 'inference')
-                      .map(({ task: t }) => {
-                        const sm = getTaskStageMeta(t);
-                        return (
-                          <div
-                            key={`hist-inf-${t.id}`}
-                            onClick={() => setDetailTaskId(t.id)}
-                            className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 hover:border-slate-400 dark:hover:border-slate-600 p-3 space-y-2 text-xs cursor-pointer transition-colors"
-                          >
-                            <div className="flex items-center justify-between gap-2">
-                              <div className="flex items-center gap-1.5 min-w-0">
-                                <span className="font-mono font-semibold text-[11px] text-slate-300 truncate">
-                                  {t.id}
-                                </span>
-                                {t.local_only && (
-                                  <span className="px-1.5 py-0.2 rounded bg-slate-700/40 text-slate-400 text-[10px] shrink-0">
-                                    本地存档
-                                  </span>
-                                )}
-                              </div>
-                              <span className={`px-2 py-0.5 rounded-full border text-[10px] shrink-0 ${sm.cls}`}>
+              <div className="divide-y divide-slate-200 dark:divide-slate-800 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
+                {filteredHistory.map((entry) => {
+                  if (entry.kind === 'inference') {
+                    const t = entry.task;
+                    const sm = getTaskStageMeta(t);
+                    const targetText = t.remote_path ? `GD: ${t.remote_path}` : t.output_path || summarizeTaskTarget(t);
+                    const isBatchOrDir =
+                      t.input_source === 'batch' || t.input_source === 'dir' || (t.total_items ?? 0) > 1;
+                    const isDeletingThis = deletingRecordKey === `inf:${t.id}`;
+                    return (
+                      <div
+                        key={`hist-inf-${t.id}`}
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => setDetailTaskId(t.id)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            setDetailTaskId(t.id);
+                          }
+                        }}
+                        className="px-3 py-3 hover:bg-slate-50/70 dark:hover:bg-slate-800/35 cursor-pointer transition-colors text-xs"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="space-y-0.5 min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="px-1.5 py-0.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 text-emerald-400 text-[10px] font-semibold">
+                                推理
+                              </span>
+                              <span className="font-mono font-semibold">{t.id}</span>
+                              <span className={`px-2 py-0.5 rounded-full border text-[10px] ${sm.cls}`}>
                                 {sm.label}
                               </span>
-                            </div>
-
-                            <div className="space-y-0.5">
-                              <div className="font-semibold truncate">{t.model_label || t.model}</div>
-                              <div className="text-[11px] font-mono text-slate-500 truncate" title={t.remote_path || t.output_path || summarizeTaskTarget(t)}>
-                                {t.remote_path ? `GD: ${t.remote_path}` : t.output_path || summarizeTaskTarget(t)}
-                              </div>
-                            </div>
-
-                            <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-200/70 dark:border-slate-800/80 text-[11px]">
-                              <span className="font-mono text-slate-400">
-                                {formatTaskTime(t.finished_at || t.updated_at || t.created_at)} · {formatTaskDuration(t.duration_sec)}
+                              <span className="font-medium text-slate-200 truncate">
+                                {t.model_label || t.model}
                               </span>
-                              <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
-                                {!t.local_only && (
-                                  <button
-                                    type="button"
-                                    onClick={() => openTaskLogs(t.id)}
-                                    className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                                  >
-                                    日志
-                                  </button>
-                                )}
-                                {!t.local_only &&
-                                  !t.tmux_alive &&
-                                  (t.resumable || t.stage === 'failed' || t.stage === 'cancelled') && (
-                                    <button
-                                      type="button"
-                                      disabled={resumingTaskId === t.id}
-                                      onClick={() => void handleResumeTask(t)}
-                                      className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-400 hover:bg-amber-500/30 disabled:opacity-40 cursor-pointer font-medium"
-                                    >
-                                      续传
-                                    </button>
-                                  )}
-                                {!t.local_only && !t.tmux_alive && t.output_path && t.mode === 'run' && (
-                                  <button
-                                    type="button"
-                                    onClick={() => void handleRetryUpload(t.id)}
-                                    className="px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-400 hover:bg-indigo-500/25 cursor-pointer"
-                                  >
-                                    <CloudUpload className="w-3 h-3 inline mr-0.5" />传GD
-                                  </button>
-                                )}
-                              </div>
+                              {isBatchOrDir && (
+                                <span className="font-mono text-slate-400">
+                                  {t.completed_items ?? 0}/{t.total_items || t.items?.length || 0}
+                                </span>
+                              )}
+                              {t.local_only && (
+                                <span className="px-1.5 py-0.5 rounded bg-slate-700/40 text-slate-400 text-[10px]">
+                                  本地存档
+                                </span>
+                              )}
+                              <span className="font-mono text-[11px] text-slate-500">
+                                {formatTaskTime(t.finished_at || t.updated_at || t.created_at)} ·{' '}
+                                {formatTaskDuration(t.duration_sec)}
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-slate-500 font-mono truncate" title={targetText}>
+                              {targetText}
                             </div>
                           </div>
-                        );
-                      })}
-                  </div>
-                )}
 
-                {/* Download batches (standalone save-to-dir only) */}
-                {filteredHistory.some((e) => e.kind === 'download') && (
-                  <div className="divide-y divide-slate-200 dark:divide-slate-800 rounded-xl border border-slate-200 dark:border-slate-800 px-3">
-                    {filteredHistory
-                      .filter((e): e is Extract<typeof e, { kind: 'download' }> => e.kind === 'download')
-                      .map(({ batch: b }) => {
-                        const sm = DOWNLOAD_STAGE_META[b.stage] || DOWNLOAD_STAGE_META.queued;
-                        const isRunning = b.stage === 'queued' || b.stage === 'downloading';
-                        const hasFailedItems = (b.items || []).some(
-                          (it) => it.stage === 'failed' || it.stage === 'cancelled'
-                        );
-                        const expanded = expandedDownloads[b.id] ?? isRunning;
-                        return (
-                          <div key={`dl-${b.id}`} className="py-3 space-y-2 text-xs">
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <div className="space-y-0.5 min-w-0 flex-1">
-                                <div className="flex flex-wrap items-center gap-2">
-                                  <span className="px-1.5 py-0.5 rounded-md border border-sky-500/30 bg-sky-500/10 text-sky-400 text-[10px] font-semibold">
-                                    下载
-                                  </span>
-                                  <span className="font-mono font-semibold">{b.id}</span>
-                                  <span className={`px-2 py-0.5 rounded-full border text-[10px] ${sm.cls}`}>
-                                    {sm.label}
-                                  </span>
-                                  <span className="font-mono text-slate-400">
-                                    {b.completed}/{b.total}
-                                    {b.failed > 0 ? ` (失败 ${b.failed})` : ''}
-                                  </span>
-                                  <span className="font-mono font-semibold text-sky-400">
-                                    {formatPctValue(b.progress)}
-                                  </span>
-                                  <span className="font-mono text-[11px] text-slate-500">
-                                    {formatTaskDuration(b.duration_sec)}
-                                  </span>
-                                </div>
-                                <div className="text-[11px] text-slate-500 font-mono truncate" title={b.target_dir}>
-                                  保存目录: {b.target_dir} | {b.concurrency} 线程
-                                </div>
-                              </div>
-
-                              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setExpandedDownloads((prev) => ({ ...prev, [b.id]: !expanded }))
-                                  }
-                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                                >
-                                  {expanded ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
-                                  {expanded ? '收起' : `明细 (${b.total})`}
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => openDownloadLogs(b.id)}
-                                  className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                                >
-                                  日志
-                                </button>
-                                {b.tmux_alive && (
-                                  <button
-                                    type="button"
-                                    onClick={() => onOpenTerminal(session, b.tab_id, `下载-${b.id.slice(-4)}`)}
-                                    className="px-2 py-1 rounded-lg bg-slate-800 text-slate-200 hover:bg-slate-700 cursor-pointer"
-                                  >
-                                    终端
-                                  </button>
-                                )}
-                                {!isRunning && hasFailedItems && (
-                                  <button
-                                    type="button"
-                                    onClick={() => void handleRetryFailedDownload(b)}
-                                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-500/15 text-amber-400 hover:bg-amber-500/25 cursor-pointer"
-                                  >
-                                    <RotateCcw className="w-3 h-3" /> 重试
-                                  </button>
-                                )}
-                                {b.tmux_alive && (
-                                  <button
-                                    type="button"
-                                    onClick={() => setConfirmCancelDownload(b)}
-                                    className="px-2 py-1 rounded-lg bg-rose-500/15 text-rose-400 hover:bg-rose-500/25 cursor-pointer"
-                                  >
-                                    停止
-                                  </button>
-                                )}
-                              </div>
-                            </div>
-
-                            {expanded && (
-                              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 px-3 divide-y divide-slate-200/70 dark:divide-slate-800/80">
-                                {(b.items || []).map((it) => {
-                                  const im = DOWNLOAD_ITEM_STAGE_META[it.stage] || DOWNLOAD_ITEM_STAGE_META.pending;
-                                  return (
-                                    <div key={`${b.id}-${it.index}`} className="py-1.5 space-y-1">
-                                      <div className="flex flex-wrap items-center justify-between gap-2">
-                                        <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
-                                          <span className="font-mono text-[11px] text-slate-400">#{it.index + 1}</span>
-                                          <span className="font-mono font-semibold break-all">{it.file_name}</span>
-                                          <span className={`px-1.5 py-0.5 rounded-full border text-[10px] ${im.cls}`}>
-                                            {im.label}
-                                          </span>
-                                          <span className="font-mono text-[11px] text-sky-400">
-                                            {it.progress.toFixed(1)}%
-                                          </span>
-                                          {it.size_bytes ? (
-                                            <span className="text-[11px] font-mono text-slate-400">
-                                              {formatBytes(it.size_bytes)}
-                                            </span>
-                                          ) : null}
-                                        </div>
-                                      </div>
-                                      <div className="text-[11px] font-mono text-slate-500 break-all">
-                                        {it.output_path}
-                                        {it.detail ? ` | ${it.detail}` : ''}
-                                      </div>
-                                      {it.stage === 'failed' && it.error && (
-                                        <div className="text-[11px] text-rose-400 break-words">{it.error}</div>
-                                      )}
-                                    </div>
-                                  );
-                                })}
-                              </div>
+                          <div className="flex flex-wrap items-center gap-1.5 shrink-0" onClick={(e) => e.stopPropagation()}>
+                            {!t.local_only && (
+                              <button
+                                type="button"
+                                onClick={() => openTaskLogs(t.id)}
+                                className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                              >
+                                日志
+                              </button>
                             )}
+                            {!t.local_only &&
+                              !t.tmux_alive &&
+                              (t.resumable || t.stage === 'failed' || t.stage === 'cancelled') && (
+                                <button
+                                  type="button"
+                                  disabled={resumingTaskId === t.id}
+                                  onClick={() => void handleResumeTask(t)}
+                                  className="px-2 py-1 rounded-lg bg-amber-500/20 text-amber-400 hover:bg-amber-500/30 disabled:opacity-40 cursor-pointer font-medium"
+                                >
+                                  续传
+                                </button>
+                              )}
+                            {!t.local_only && !t.tmux_alive && t.output_path && t.mode === 'run' && (
+                              <button
+                                type="button"
+                                onClick={() => void handleRetryUpload(t.id)}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-indigo-500/15 text-indigo-400 hover:bg-indigo-500/25 cursor-pointer"
+                              >
+                                <CloudUpload className="w-3 h-3" /> 传GD
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={isDeletingThis}
+                              onClick={() => setConfirmDeleteRecord({ kind: 'inference', task: t })}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-rose-500/30 text-rose-400 hover:bg-rose-500/15 disabled:opacity-40 cursor-pointer"
+                              title="删除该条推理记录（不删除输出视频文件）"
+                            >
+                              {isDeletingThis ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <Trash2 className="w-3 h-3" />
+                              )}
+                              删除
+                            </button>
                           </div>
-                        );
-                      })}
-                  </div>
-                )}
+                        </div>
+                      </div>
+                    );
+                  }
+
+                  const b = entry.batch;
+                  const sm = DOWNLOAD_STAGE_META[b.stage] || DOWNLOAD_STAGE_META.queued;
+                  const isRunning = b.stage === 'queued' || b.stage === 'downloading';
+                  const hasFailedItems = (b.items || []).some(
+                    (it) => it.stage === 'failed' || it.stage === 'cancelled'
+                  );
+                  const expanded = expandedDownloads[b.id] ?? isRunning;
+                  const isDeletingThis = deletingRecordKey === `dl:${b.id}`;
+                  return (
+                    <div key={`dl-${b.id}`} className="px-3 py-3 space-y-2 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="space-y-0.5 min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="px-1.5 py-0.5 rounded-md border border-sky-500/30 bg-sky-500/10 text-sky-400 text-[10px] font-semibold">
+                              下载
+                            </span>
+                            <span className="font-mono font-semibold">{b.id}</span>
+                            <span className={`px-2 py-0.5 rounded-full border text-[10px] ${sm.cls}`}>
+                              {sm.label}
+                            </span>
+                            <span className="font-mono text-slate-400">
+                              {b.completed}/{b.total}
+                              {b.failed > 0 ? ` (失败 ${b.failed})` : ''}
+                            </span>
+                            <span className="font-mono font-semibold text-sky-400">
+                              {formatPctValue(b.progress)}
+                            </span>
+                            <span className="font-mono text-[11px] text-slate-500">
+                              {formatTaskDuration(b.duration_sec)}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-slate-500 font-mono truncate" title={b.target_dir}>
+                            保存目录: {b.target_dir} | {b.concurrency} 线程
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedDownloads((prev) => ({ ...prev, [b.id]: !expanded }))
+                            }
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                          >
+                            {expanded ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                            {expanded ? '收起' : `明细 (${b.total})`}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openDownloadLogs(b.id)}
+                            className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                          >
+                            日志
+                          </button>
+                          {b.tmux_alive && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenTerminal(session, b.tab_id, `下载-${b.id.slice(-4)}`)}
+                              className="px-2 py-1 rounded-lg bg-slate-800 text-slate-200 hover:bg-slate-700 cursor-pointer"
+                            >
+                              终端
+                            </button>
+                          )}
+                          {!isRunning && hasFailedItems && (
+                            <button
+                              type="button"
+                              onClick={() => void handleRetryFailedDownload(b)}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-500/15 text-amber-400 hover:bg-amber-500/25 cursor-pointer"
+                            >
+                              <RotateCcw className="w-3 h-3" /> 重试
+                            </button>
+                          )}
+                          {b.tmux_alive && (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmCancelDownload(b)}
+                              className="px-2 py-1 rounded-lg bg-rose-500/15 text-rose-400 hover:bg-rose-500/25 cursor-pointer"
+                            >
+                              停止
+                            </button>
+                          )}
+                          {!isRunning && !b.tmux_alive && (
+                            <button
+                              type="button"
+                              disabled={isDeletingThis}
+                              onClick={() => setConfirmDeleteRecord({ kind: 'download', batch: b })}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-rose-500/30 text-rose-400 hover:bg-rose-500/15 disabled:opacity-40 cursor-pointer"
+                              title="删除该条下载记录（不删除已下载的视频文件）"
+                            >
+                              {isDeletingThis ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <Trash2 className="w-3 h-3" />
+                              )}
+                              删除
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {expanded && (
+                        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 px-3 divide-y divide-slate-200/70 dark:divide-slate-800/80">
+                          {(b.items || []).map((it) => {
+                            const im = DOWNLOAD_ITEM_STAGE_META[it.stage] || DOWNLOAD_ITEM_STAGE_META.pending;
+                            return (
+                              <div key={`${b.id}-${it.index}`} className="py-1.5 space-y-1">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
+                                    <span className="font-mono text-[11px] text-slate-400">#{it.index + 1}</span>
+                                    <span className="font-mono font-semibold break-all">{it.file_name}</span>
+                                    <span className={`px-1.5 py-0.5 rounded-full border text-[10px] ${im.cls}`}>
+                                      {im.label}
+                                    </span>
+                                    <span className="font-mono text-[11px] text-sky-400">
+                                      {it.progress.toFixed(1)}%
+                                    </span>
+                                    {it.size_bytes ? (
+                                      <span className="text-[11px] font-mono text-slate-400">
+                                        {formatBytes(it.size_bytes)}
+                                      </span>
+                                    ) : null}
+                                  </div>
+                                </div>
+                                <div className="text-[11px] font-mono text-slate-500 break-all">
+                                  {it.output_path}
+                                  {it.detail ? ` | ${it.detail}` : ''}
+                                </div>
+                                {it.stage === 'failed' && it.error && (
+                                  <div className="text-[11px] text-rose-400 break-words">{it.error}</div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>
@@ -1795,6 +1968,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
         startingTaskId={startingTaskId}
         cancellingTaskId={cancellingTaskId}
         resumingTaskId={resumingTaskId}
+        deletingTaskId={deletingRecordKey.startsWith('inf:') ? deletingRecordKey.slice(4) : ''}
         onClose={() => setDetailTaskId('')}
         onOpenTerminal={(sess, tabId, title) => {
           setDetailTaskId('');
@@ -1806,6 +1980,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
         onCancelTask={(t) => handleCancelTask(t)}
         onResumeTask={(t) => void handleResumeTask(t)}
         onRetryUpload={(taskId) => void handleRetryUpload(taskId)}
+        onDeleteTask={(t) => setConfirmDeleteRecord({ kind: 'inference', task: t })}
       />
 
       {/* Create Task + Presets Modal */}
@@ -2009,9 +2184,9 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                 <AlertTriangle className="w-5 h-5" />
               </div>
               <div className="space-y-1">
-                <h3 className="text-sm font-bold">确认更新脚本 / 版本</h3>
+                <h3 className="text-sm font-bold">确认更新 Jasna 版本</h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                  将重新同步最新管理脚本并检查更新当前设备上的 Jasna 版本（耗时约 1-3 分钟，不会清除当前设备已有的在线激活凭证）。更新期间请勿发布新任务，是否继续？
+                  将通过原生 Worker 检查并更新当前设备上的 Jasna 版本（耗时约 1-3 分钟，不会清除当前设备已有的在线激活凭证）。更新期间请勿发布新任务，是否继续？
                 </p>
               </div>
             </div>
@@ -2025,7 +2200,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
               </button>
               <button
                 type="button"
-                disabled={deploying || hasRunningTasks}
+                disabled={deploying || anyActiveWork}
                 onClick={() => {
                   setConfirmUpdateOpen(false);
                   void handleDeploy(true);
@@ -2157,6 +2332,76 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
         </div>
       )}
 
+      {/* Delete Single Task / Download Record Confirmation Modal */}
+      {confirmDeleteRecord && (
+        <div
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-black/70 backdrop-blur-sm p-3"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !deletingRecordKey) {
+              setConfirmDeleteRecord(null);
+            }
+          }}
+        >
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4 shadow-2xl">
+            <div className="flex items-start gap-3">
+              <div className="p-2 rounded-xl bg-rose-500/15 text-rose-400 shrink-0">
+                <Trash2 className="w-5 h-5" />
+              </div>
+              <div className="space-y-1.5 min-w-0 flex-1">
+                <h3 className="text-sm font-bold">
+                  {confirmDeleteRecord.kind === 'inference' ? '确认删除推理记录' : '确认删除下载记录'}
+                </h3>
+                {confirmDeleteRecord.kind === 'inference' ? (
+                  <>
+                    <div className="text-xs font-mono text-slate-400 break-all">
+                      {confirmDeleteRecord.task.id} ·{' '}
+                      {confirmDeleteRecord.task.model_label || confirmDeleteRecord.task.model}
+                    </div>
+                    {(confirmDeleteRecord.task.remote_path || confirmDeleteRecord.task.output_path) && (
+                      <div className="text-[11px] font-mono text-slate-400 break-all">
+                        路径: {confirmDeleteRecord.task.remote_path || confirmDeleteRecord.task.output_path}
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <div className="text-xs font-mono text-slate-400 break-all">
+                      {confirmDeleteRecord.batch.id} · {confirmDeleteRecord.batch.completed}/
+                      {confirmDeleteRecord.batch.total} 项
+                    </div>
+                    <div className="text-[11px] font-mono text-slate-400 break-all">
+                      保存目录: {confirmDeleteRecord.batch.target_dir}
+                    </div>
+                  </>
+                )}
+                <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed pt-1">
+                  仅删除历史记录与远端状态日志，不会删除磁盘或 Google Drive 上已生成/已下载的视频文件。
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={Boolean(deletingRecordKey)}
+                onClick={() => setConfirmDeleteRecord(null)}
+                className="px-3.5 py-2 rounded-xl text-xs border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(deletingRecordKey)}
+                onClick={() => void executeDeleteRecord(confirmDeleteRecord)}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-rose-500 hover:bg-rose-400 text-white disabled:opacity-50 cursor-pointer"
+              >
+                {Boolean(deletingRecordKey) && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                {deletingRecordKey ? '删除中...' : '确认删除记录'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Jasna Config Modal */}
       {cfgModalOpen && cfgMeta && (
         <JasnaConfigModal
@@ -2245,15 +2490,7 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({ initialMeta, onClos
         </div>
 
         <div className="p-4 sm:p-6 overflow-y-auto space-y-4 text-xs">
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div>
-              <label className="block font-semibold mb-1">远端脚本目录</label>
-              <input
-                value={form.script_dir}
-                onChange={(e) => setForm({ ...form, script_dir: e.target.value })}
-                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono"
-              />
-            </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block font-semibold mb-1">JASNA_ROOT</label>
               <input

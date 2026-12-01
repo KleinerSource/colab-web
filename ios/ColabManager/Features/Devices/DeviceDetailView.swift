@@ -31,7 +31,7 @@ struct DeviceDetailView: View {
         .navigationTitle(session.name)
         .navigationBarTitleDisplayMode(.large)
         .refreshable {
-            await loadAll(forceTelemetry: true)
+            await Task { await loadAll(forceTelemetry: true) }.value
         }
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
@@ -299,7 +299,9 @@ struct DeviceDetailView: View {
             telemetry = t
             telemetryError = nil
         case .failure(let err):
-            telemetryError = err.localizedDescription
+            if !err.isRequestCancellation {
+                telemetryError = err.localizedDescription
+            }
         }
         if let p = p { poolStatus = p }
     }

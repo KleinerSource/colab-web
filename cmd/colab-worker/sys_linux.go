@@ -1,0 +1,196 @@
+//go:build linux
+
+package main
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+func flockFile(f *os.File, exclusive, nonBlocking bool) error {
+	how := syscall.LOCK_SH
+	if exclusive {
+		how = syscall.LOCK_EX
+	}
+	if nonBlocking {
+		how |= syscall.LOCK_NB
+	}
+	return syscall.Flock(int(f.Fd()), how)
+}
+
+func flockWait(f *os.File, exclusive bool, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for {
+		err := flockFile(f, exclusive, true)
+		if err == nil {
+			return nil
+		}
+		if err != syscall.EWOULDBLOCK && err != syscall.EAGAIN {
+			return err
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("等待文件锁超时")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+func diskFreeBytes(p string) (uint64, error) {
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(p, &st); err != nil {
+		return 0, err
+	}
+	return st.Bavail * uint64(st.Bsize), nil
+}
+
+func killProcessGroup(pid int, sig syscall.Signal) error {
+	if pid <= 1 {
+		return nil
+	}
+	pgid, err := syscall.Getpgid(pid)
+	if err != nil || pgid != pid || pid == syscall.Getpgrp() {
+		return nil
+	}
+	return syscall.Kill(-pid, sig)
+}
+
+func isRootUser() bool {
+	return os.Geteuid() == 0
+}
+
+func fileStatSig(p string) string {
+	info, err := os.Stat(p)
+	if err != nil {
+		return ""
+	}
+	if st, ok := info.Sys().(*syscall.Stat_t); ok && st != nil {
+		return fmt.Sprintf("%d:%d:%d:%d", st.Dev, st.Ino, st.Size, st.Mtim.Sec)
+	}
+	return fmt.Sprintf("%d:%d", info.Size(), info.ModTime().Unix())
+}
+
+func isMountPoint(p string) bool {
+	fi, err := os.Lstat(p)
+	if err != nil || !fi.IsDir() {
+		return false
+	}
+	parent := filepath.Dir(p)
+	pfi, err := os.Lstat(parent)
+	if err != nil {
+		return false
+	}
+	st1, ok1 := fi.Sys().(*syscall.Stat_t)
+	st2, ok2 := pfi.Sys().(*syscall.Stat_t)
+	if ok1 && ok2 && st1 != nil && st2 != nil {
+		return st1.Dev != st2.Dev
+	}
+	return false
+}
+
+func fileStatSigJasnaSh(p string) string {
+	out, err := exec.Command("stat", "-c", "%d:%i:%s:%y", p).Output()
+	if err == nil {
+		s := strings.TrimSpace(string(out))
+		if s != "" {
+			return s
+		}
+	}
+	return fileStatSig(p)
+}
+
+func countHeldProcessSlots(jasnaRoot string) int {
+	if jasnaRoot == "" {
+		return 0
+	}
+	locksDir := filepath.Join(jasnaRoot, "locks")
+	held := 0
+	for i := 1; i <= 3; i++ {
+		slotPath := filepath.Join(locksDir, fmt.Sprintf("slot-%d.lock", i))
+		f, err := os.OpenFile(slotPath, os.O_RDWR, 0)
+		if err != nil {
+			continue
+		}
+		lockErr := flockFile(f, true, true)
+		if lockErr == syscall.EWOULDBLOCK || lockErr == syscall.EAGAIN {
+			held++
+		}
+		_ = f.Close()
+	}
+	return held
+}
+
+func isInstallLockHeld(jasnaRoot string) bool {
+	if jasnaRoot == "" {
+		return false
+	}
+	lockPath := filepath.Join(jasnaRoot, "install.lock")
+	f, err := os.OpenFile(lockPath, os.O_RDWR, 0)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	err = flockFile(f, false, true)
+	return err == syscall.EWOULDBLOCK || err == syscall.EAGAIN
+}
+
+func detectRunningJasnaProcesses(jasnaRoot string) []string {
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return nil
+	}
+	selfPID := os.Getpid()
+	seen := make(map[string]struct{})
+	var out []string
+	add := func(label string) {
+		if _, ok := seen[label]; !ok {
+			seen[label] = struct{}{}
+			out = append(out, label)
+		}
+	}
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		pid, convErr := strconv.Atoi(e.Name())
+		if convErr != nil || pid <= 0 || pid == selfPID {
+			continue
+		}
+		raw, rErr := os.ReadFile(filepath.Join("/proc", e.Name(), "cmdline"))
+		if rErr != nil || len(raw) == 0 {
+			continue
+		}
+		parts := strings.Split(strings.TrimRight(string(raw), "\x00"), "\x00")
+		if len(parts) == 0 {
+			continue
+		}
+		arg0Base := filepath.Base(parts[0])
+		joined := strings.Join(parts, " ")
+		switch {
+		case arg0Base == "jasna" || strings.Contains(joined, "/current/jasna") || (strings.Contains(joined, "/releases/") && strings.Contains(joined, "/jasna")):
+			add(fmt.Sprintf("pid:%d(jasna)", pid))
+		case strings.Contains(joined, "jasna.sh"):
+			add(fmt.Sprintf("pid:%d(jasna.sh)", pid))
+		case strings.Contains(joined, "run_task.sh"):
+			add(fmt.Sprintf("pid:%d(run_task.sh)", pid))
+		case strings.Contains(joined, "run_batch_queue.py"):
+			add(fmt.Sprintf("pid:%d(run_batch_queue.py)", pid))
+		case strings.Contains(joined, "run_download.py"):
+			add(fmt.Sprintf("pid:%d(run_download.py)", pid))
+		case strings.Contains(joined, "run_deploy.sh"):
+			add(fmt.Sprintf("pid:%d(run_deploy.sh)", pid))
+		case strings.Contains(arg0Base, "colab-worker") && len(parts) > 1:
+			sub := parts[1]
+			if sub == "task-run" || sub == "deploy-run" || sub == "download-run" || sub == "retry-upload-run" {
+				add(fmt.Sprintf("pid:%d(colab-worker:%s)", pid, sub))
+			}
+		}
+	}
+	_ = jasnaRoot
+	return out
+}

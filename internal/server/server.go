@@ -141,6 +141,7 @@ func (s *Server) registerRoutes(ui http.Handler) {
 	s.mux.HandleFunc("PUT /api/jasna/config", s.handleUpdateJasnaConfig)
 	s.mux.HandleFunc("GET /api/sessions/{name}/jasna/overview", s.handleJasnaOverview)
 	s.mux.HandleFunc("POST /api/sessions/{name}/jasna/deploy", s.handleJasnaDeploy)
+	s.mux.HandleFunc("POST /api/sessions/{name}/jasna/upgrade-worker", s.handleJasnaUpgradeWorker)
 	s.mux.HandleFunc("POST /api/sessions/{name}/jasna/activate", s.handleJasnaActivate)
 	s.mux.HandleFunc("POST /api/sessions/{name}/jasna/test-upload", s.handleJasnaTestUpload)
 	s.mux.HandleFunc("POST /api/sessions/{name}/jasna/tasks", s.handleJasnaSubmitTask)
@@ -151,10 +152,12 @@ func (s *Server) registerRoutes(ui http.Handler) {
 	s.mux.HandleFunc("POST /api/sessions/{name}/jasna/tasks/{taskId}/cancel", s.handleJasnaCancelTask)
 	s.mux.HandleFunc("POST /api/sessions/{name}/jasna/tasks/{taskId}/resume", s.handleJasnaResumeTask)
 	s.mux.HandleFunc("POST /api/sessions/{name}/jasna/tasks/{taskId}/retry-upload", s.handleJasnaRetryUpload)
+	s.mux.HandleFunc("DELETE /api/sessions/{name}/jasna/tasks/{taskId}", s.handleJasnaDeleteTask)
 	s.mux.HandleFunc("GET /api/sessions/{name}/downloads", s.handleListDownloads)
 	s.mux.HandleFunc("POST /api/sessions/{name}/downloads", s.handleSubmitDownload)
 	s.mux.HandleFunc("GET /api/sessions/{name}/downloads/{batchId}/logs", s.handleDownloadLogs)
 	s.mux.HandleFunc("POST /api/sessions/{name}/downloads/{batchId}/cancel", s.handleCancelDownload)
+	s.mux.HandleFunc("DELETE /api/sessions/{name}/downloads/{batchId}", s.handleDeleteDownload)
 	s.mux.HandleFunc("DELETE /api/sessions/{name}/files", s.handleDeleteFile)
 
 	// History & export

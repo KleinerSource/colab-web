@@ -129,61 +129,70 @@ struct JasnaStudioView: View {
 
     var body: some View {
         NavigationStack {
-            Group {
-                if activeSessions.isEmpty {
-                    EmptyStateView(
-                        icon: "film.stack",
-                        title: "请先创建活跃 Colab 设备",
-                        message: "Jasna LTX 视频修复需要在 GPU 设备（推荐 L4 / A100 / G4 / H100）上部署和执行。",
-                        actionTitle: "新建设备",
-                        action: { store.showCreateDeviceSheet = true }
-                    )
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(AppTheme.canvasBackground)
-                } else {
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 12) {
-                            deviceAndEnvSection
-                            activeAndWaitingTasksSection
-                            historyAndDownloadsSection
-                        }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 12)
+            contentWithDownloadDialogs
+        }
+    }
+
+    private var mainContent: some View {
+        Group {
+            if activeSessions.isEmpty {
+                EmptyStateView(
+                    icon: "film.stack",
+                    title: "请先创建活跃 Colab 设备",
+                    message: "Jasna LTX 视频修复需要在 GPU 设备（推荐 L4 / A100 / G4 / H100）上部署和执行。",
+                    actionTitle: "新建设备",
+                    action: { store.showCreateDeviceSheet = true }
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(AppTheme.canvasBackground)
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 12) {
+                        deviceAndEnvSection
+                        activeAndWaitingTasksSection
+                        historyAndDownloadsSection
                     }
-                    .background(AppTheme.canvasBackground)
-                    .refreshable {
-                        await Task { await loadOverview(isPullRefresh: true) }.value
-                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                }
+                .background(AppTheme.canvasBackground)
+                .refreshable {
+                    await Task { await loadOverview(isPullRefresh: true) }.value
                 }
             }
-            .navigationTitle("Jasna LTX")
-            .toolbar {
-                ToolbarItem(placement: .navigationBarLeading) {
-                    devicePickerMenu
-                }
-                ToolbarItemGroup(placement: .navigationBarTrailing) {
-                    Button {
-                        showCreateDownload = true
-                    } label: {
-                        Image(systemName: "arrow.down.circle")
-                    }
-                    .disabled(!sessionExists)
-
-                    Button {
-                        showConfigSheet = true
-                    } label: {
-                        Image(systemName: "gearshape")
-                    }
-
-                    Button {
-                        createTaskPresetId = nil
-                        showCreateTask = true
-                    } label: {
-                        Image(systemName: "plus.circle.fill")
-                    }
-                    .disabled(!sessionExists)
-                }
+        }
+        .navigationTitle("Jasna LTX")
+        .toolbar {
+            ToolbarItem(placement: .navigationBarLeading) {
+                devicePickerMenu
             }
+            ToolbarItemGroup(placement: .navigationBarTrailing) {
+                Button {
+                    showCreateDownload = true
+                } label: {
+                    Image(systemName: "arrow.down.circle")
+                }
+                .disabled(!sessionExists)
+
+                Button {
+                    showConfigSheet = true
+                } label: {
+                    Image(systemName: "gearshape")
+                }
+
+                Button {
+                    createTaskPresetId = nil
+                    showCreateTask = true
+                } label: {
+                    Image(systemName: "plus.circle.fill")
+                }
+                .disabled(!sessionExists)
+            }
+        }
+    }
+
+    private var contentWithLifecycle: some View {
+        mainContent
             .onAppear {
                 syncSessionSelection()
                 startStreaming()
@@ -222,6 +231,10 @@ struct JasnaStudioView: View {
             .onChange(of: store.sessions) { _ in
                 syncSessionSelection()
             }
+    }
+
+    private var contentWithSheets: some View {
+        contentWithLifecycle
             .sheet(isPresented: $showCreateTask) {
                 JasnaCreateTaskSheet(
                     session: selectedSession,
@@ -262,6 +275,10 @@ struct JasnaStudioView: View {
             .sheet(isPresented: $showActivateSheet) {
                 activateLicenseSheet
             }
+    }
+
+    private var contentWithTaskDialogs: some View {
+        contentWithSheets
             .confirmationDialog(
                 "确认更新 Jasna 版本？",
                 isPresented: $confirmUpdate,
@@ -318,6 +335,10 @@ struct JasnaStudioView: View {
                 let label = task.modelLabel.isEmpty ? task.model : task.modelLabel
                 Text("仅删除 \(label) (\(task.id)) 的历史记录与远端状态日志，不会删除磁盘或 Google Drive 上已生成的视频文件。")
             }
+    }
+
+    private var contentWithDownloadDialogs: some View {
+        contentWithTaskDialogs
             .confirmationDialog(
                 "确认停止该批量下载？",
                 isPresented: Binding(
@@ -356,7 +377,6 @@ struct JasnaStudioView: View {
             } message: { batch in
                 Text("仅删除 \(batch.id) 的下载记录与日志，不会删除 \(batch.targetDir) 中已下载的视频文件。")
             }
-        }
     }
 
     private var devicePickerMenu: some View {

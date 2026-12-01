@@ -26,9 +26,10 @@ import (
 )
 
 const (
-	defaultTelegramAPIBase    = "https://api.telegram.org"
-	MaxColabRuntimeDuration   = 24 * time.Hour
-	FinalRuntimeAlertLeadTime = 30 * time.Minute
+	defaultTelegramAPIBase     = "https://api.telegram.org"
+	MaxColabRuntimeDuration    = 24 * time.Hour
+	FinalRuntimeAlertLeadTime  = 30 * time.Minute
+	RuntimeAlertStateRetention = 48 * time.Hour
 )
 
 // RuntimeAlertEvent describes a triggered runtime milestone alert for an active Colab session.
@@ -53,8 +54,9 @@ type RuntimeAlertEvent struct {
 }
 
 type runtimeAlertStateFile struct {
-	Milestones     map[string]int  `json:"milestones"`
-	FinalAlertSent map[string]bool `json:"final_alert_sent,omitempty"`
+	Milestones     map[string]int       `json:"milestones"`
+	FinalAlertSent map[string]bool      `json:"final_alert_sent,omitempty"`
+	LastSeenAt     map[string]time.Time `json:"last_seen_at,omitempty"`
 }
 
 // NotificationRecord captures an audit entry for a sent Telegram notification.
@@ -86,6 +88,8 @@ type TelegramNotifier struct {
 	lowBalanceCooldown    time.Duration
 	lastRuntimeMilestone  map[string]int
 	finalRuntimeAlertSent map[string]bool
+	runtimeLastSeen       map[string]time.Time
+	runtimeStateRetention time.Duration
 	runtimeStatePath      string
 	nowFn                 func() time.Time
 	httpClientOverride    *http.Client
@@ -111,6 +115,8 @@ func NewTelegramNotifier(store *config.Store, logger *slog.Logger) *TelegramNoti
 		lowBalanceCooldown:    60 * time.Minute,
 		lastRuntimeMilestone:  make(map[string]int),
 		finalRuntimeAlertSent: make(map[string]bool),
+		runtimeLastSeen:       make(map[string]time.Time),
+		runtimeStateRetention: RuntimeAlertStateRetention,
 		runtimeStatePath:      statePath,
 		nowFn:                 time.Now,
 	}
@@ -436,21 +442,37 @@ func (n *TelegramNotifier) loadRuntimeAlertState() {
 	if err := json.Unmarshal(data, &parsed); err != nil {
 		return
 	}
+	fallbackSeen := n.now()
 	n.mu.Lock()
 	for k, v := range parsed.Milestones {
 		if k != "" && v > 0 {
 			n.lastRuntimeMilestone[k] = v
+			if _, ok := n.runtimeLastSeen[k]; !ok {
+				n.runtimeLastSeen[k] = fallbackSeen
+			}
 		}
 	}
 	for k, sent := range parsed.FinalAlertSent {
 		if k != "" && sent {
 			n.finalRuntimeAlertSent[k] = true
+			if _, ok := n.runtimeLastSeen[k]; !ok {
+				n.runtimeLastSeen[k] = fallbackSeen
+			}
+		}
+	}
+	for k, ts := range parsed.LastSeenAt {
+		if k != "" && !ts.IsZero() {
+			n.runtimeLastSeen[k] = ts
 		}
 	}
 	n.mu.Unlock()
 }
 
-func (n *TelegramNotifier) saveRuntimeAlertState(milestonesSnapshot map[string]int, finalSnapshot map[string]bool) {
+func (n *TelegramNotifier) saveRuntimeAlertState(
+	milestonesSnapshot map[string]int,
+	finalSnapshot map[string]bool,
+	lastSeenSnapshot map[string]time.Time,
+) {
 	if n.runtimeStatePath == "" {
 		return
 	}
@@ -460,6 +482,7 @@ func (n *TelegramNotifier) saveRuntimeAlertState(milestonesSnapshot map[string]i
 	payload, err := json.MarshalIndent(runtimeAlertStateFile{
 		Milestones:     milestonesSnapshot,
 		FinalAlertSent: finalSnapshot,
+		LastSeenAt:     lastSeenSnapshot,
 	}, "", "  ")
 	if err != nil {
 		return
@@ -499,6 +522,10 @@ func (n *TelegramNotifier) CheckSessionRuntimes(sessions []colab.SessionInfo) []
 	}
 	intervalDur := time.Duration(intervalHours) * time.Hour
 	now := n.now()
+	retention := n.runtimeStateRetention
+	if retention <= 0 {
+		retention = RuntimeAlertStateRetention
+	}
 
 	activeKeys := make(map[string]struct{}, len(sessions))
 	for _, sess := range sessions {
@@ -512,6 +539,7 @@ func (n *TelegramNotifier) CheckSessionRuntimes(sessions []colab.SessionInfo) []
 		dirty              bool
 		milestonesSnapshot map[string]int
 		finalSnapshot      map[string]bool
+		lastSeenSnapshot   map[string]time.Time
 	)
 
 	n.mu.Lock()
@@ -521,16 +549,53 @@ func (n *TelegramNotifier) CheckSessionRuntimes(sessions []colab.SessionInfo) []
 	if n.finalRuntimeAlertSent == nil {
 		n.finalRuntimeAlertSent = make(map[string]bool)
 	}
+	if n.runtimeLastSeen == nil {
+		n.runtimeLastSeen = make(map[string]time.Time)
+	}
+
+	// Refresh in-memory last-seen timestamps for active sessions (without forcing a disk write).
+	for k := range activeKeys {
+		n.runtimeLastSeen[k] = now
+	}
+
+	// Delay pruning until a missing endpoint has been gone for at least retention (default 48h),
+	// preventing duplicate alerts caused by transient CLI timeouts or partial multi-account failures.
 	for k := range n.lastRuntimeMilestone {
-		if _, ok := activeKeys[k]; !ok {
+		if _, ok := activeKeys[k]; ok {
+			continue
+		}
+		lastSeen := n.runtimeLastSeen[k]
+		if lastSeen.IsZero() || now.Sub(lastSeen) >= retention {
 			delete(n.lastRuntimeMilestone, k)
+			delete(n.finalRuntimeAlertSent, k)
+			delete(n.runtimeLastSeen, k)
 			dirty = true
 		}
 	}
 	for k := range n.finalRuntimeAlertSent {
-		if _, ok := activeKeys[k]; !ok {
+		if _, ok := activeKeys[k]; ok {
+			continue
+		}
+		lastSeen := n.runtimeLastSeen[k]
+		if lastSeen.IsZero() || now.Sub(lastSeen) >= retention {
 			delete(n.finalRuntimeAlertSent, k)
+			delete(n.lastRuntimeMilestone, k)
+			delete(n.runtimeLastSeen, k)
 			dirty = true
+		}
+	}
+	for k, lastSeen := range n.runtimeLastSeen {
+		if _, ok := activeKeys[k]; ok {
+			continue
+		}
+		if _, hasM := n.lastRuntimeMilestone[k]; hasM {
+			continue
+		}
+		if _, hasF := n.finalRuntimeAlertSent[k]; hasF {
+			continue
+		}
+		if lastSeen.IsZero() || now.Sub(lastSeen) >= retention {
+			delete(n.runtimeLastSeen, k)
 		}
 	}
 
@@ -572,6 +637,7 @@ func (n *TelegramNotifier) CheckSessionRuntimes(sessions []colab.SessionInfo) []
 			if currentMilestone > n.lastRuntimeMilestone[trackKey] {
 				n.lastRuntimeMilestone[trackKey] = currentMilestone
 			}
+			n.runtimeLastSeen[trackKey] = now
 			dirty = true
 
 			triggered = append(triggered, RuntimeAlertEvent{
@@ -598,6 +664,7 @@ func (n *TelegramNotifier) CheckSessionRuntimes(sessions []colab.SessionInfo) []
 
 		if !inFinalWindow && currentMilestone > 0 && currentMilestone > n.lastRuntimeMilestone[trackKey] {
 			n.lastRuntimeMilestone[trackKey] = currentMilestone
+			n.runtimeLastSeen[trackKey] = now
 			dirty = true
 
 			severity := "info"
@@ -637,11 +704,21 @@ func (n *TelegramNotifier) CheckSessionRuntimes(sessions []colab.SessionInfo) []
 		for k, v := range n.finalRuntimeAlertSent {
 			finalSnapshot[k] = v
 		}
+		lastSeenSnapshot = make(map[string]time.Time, len(n.runtimeLastSeen))
+		for k, v := range n.runtimeLastSeen {
+			if _, hasM := n.lastRuntimeMilestone[k]; hasM {
+				lastSeenSnapshot[k] = v
+				continue
+			}
+			if _, hasF := n.finalRuntimeAlertSent[k]; hasF {
+				lastSeenSnapshot[k] = v
+			}
+		}
 	}
 	n.mu.Unlock()
 
 	if dirty {
-		n.saveRuntimeAlertState(milestonesSnapshot, finalSnapshot)
+		n.saveRuntimeAlertState(milestonesSnapshot, finalSnapshot, lastSeenSnapshot)
 	}
 
 	tg := cfg.Telegram

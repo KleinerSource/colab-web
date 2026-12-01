@@ -403,18 +403,37 @@ func TestCheckSessionRuntimesMilestonesAndFinalCountdown(t *testing.T) {
 		t.Fatalf("expected 0 alerts when RuntimeAlertIntervalHours=0, got %+v", evs)
 	}
 
-	// When sessions disappear, pruned state cleans up milestones & final_alert_sent.
+	// Simulate transient network drop / partial multi-account timeout:
+	// session disappears briefly, then returns 1 minute later -> must NOT clear dedupe state or re-alert.
+	now = now.Add(time.Minute)
+	if evs := nRestarted2.CheckSessionRuntimes(nil); len(evs) != 0 {
+		t.Fatalf("expected no alerts on empty session poll, got %+v", evs)
+	}
+	now = now.Add(time.Minute)
+	if evs := nRestarted2.CheckSessionRuntimes([]colab.SessionInfo{sess, freshSess}); len(evs) != 0 {
+		t.Fatalf("expected transient disappearance not to trigger duplicate alert, got %+v", evs)
+	}
+	nRestarted2.mu.Lock()
+	if !nRestarted2.finalRuntimeAlertSent[sess.Endpoint] || nRestarted2.lastRuntimeMilestone[sess.Endpoint] < 18 {
+		nRestarted2.mu.Unlock()
+		t.Fatalf("expected dedupe state to be preserved across transient drop")
+	}
+	nRestarted2.mu.Unlock()
+
+	// When sessions disappear past retention (48h), state cleans up milestones, final_alert_sent & last_seen_at.
 	if _, err := nRestarted2.store.Update(func(c *config.AppConfig) {
 		c.RuntimeAlertIntervalHours = 6
 	}); err != nil {
 		t.Fatal(err)
 	}
+	now = now.Add(RuntimeAlertStateRetention + time.Hour)
 	nRestarted2.CheckSessionRuntimes(nil)
 	nRestarted2.mu.Lock()
 	mLen := len(nRestarted2.lastRuntimeMilestone)
 	fLen := len(nRestarted2.finalRuntimeAlertSent)
+	sLen := len(nRestarted2.runtimeLastSeen)
 	nRestarted2.mu.Unlock()
-	if mLen != 0 || fLen != 0 {
-		t.Fatalf("expected stale runtime alert state cleaned up, got milestones=%d final=%d", mLen, fLen)
+	if mLen != 0 || fLen != 0 || sLen != 0 {
+		t.Fatalf("expected stale runtime alert state cleaned up after retention, got milestones=%d final=%d seen=%d", mLen, fLen, sLen)
 	}
 }

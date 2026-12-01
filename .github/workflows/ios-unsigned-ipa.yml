@@ -10,6 +10,7 @@ on:
       - '.github/workflows/ios-unsigned-ipa.yml'
     tags:
       - 'v*'
+      - '!*-build.*'
   pull_request:
     paths:
       - 'ios/**'
@@ -66,8 +67,18 @@ jobs:
           if [ -z "$BUNDLE_ID" ]; then
             BUNDLE_ID="com.colabweb.manager"
           fi
+          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            RELEASE_TAG="${GITHUB_REF_NAME}"
+            RELEASE_NAME="Colab Manager v${VERSION}"
+          else
+            RELEASE_TAG="v${VERSION}-build.${GITHUB_RUN_NUMBER}"
+            RELEASE_NAME="Colab Manager v${VERSION} (Build #${GITHUB_RUN_NUMBER})"
+          fi
+
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "bundle_id=$BUNDLE_ID" >> "$GITHUB_OUTPUT"
+          echo "release_tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+          echo "release_name=$RELEASE_NAME" >> "$GITHUB_OUTPUT"
 
           cd ios
           xcodegen generate
@@ -169,9 +180,11 @@ jobs:
           ls -lh "ios/build/$IPA_NAME"
           cat "ios/build/${IPA_NAME}.sha256"
 
+          SHA256=$(awk '{print $1}' "ios/build/${IPA_NAME}.sha256")
           echo "ipa_name=$IPA_NAME" >> "$GITHUB_OUTPUT"
           echo "ipa_path=ios/build/$IPA_NAME" >> "$GITHUB_OUTPUT"
           echo "sha_path=ios/build/${IPA_NAME}.sha256" >> "$GITHUB_OUTPUT"
+          echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
 
       - name: Upload Unsigned IPA Artifact
         uses: actions/upload-artifact@v4
@@ -182,11 +195,24 @@ jobs:
             ${{ steps.package.outputs.sha_path }}
           retention-days: 30
 
-      - name: Attach IPA to GitHub Release (on tag push)
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Publish GitHub Release
+        if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ steps.meta.outputs.release_tag }}
+          target_commitish: ${{ github.sha }}
+          name: ${{ steps.meta.outputs.release_name }}
+          make_latest: true
+          generate_release_notes: true
+          body: |
+            ## Colab Manager iOS (Unsigned IPA)
+
+            - **最低兼容版本**: iOS 16.0
+            - **指令集架构**: `arm64`
+            - **产物文件**: `${{ steps.package.outputs.ipa_name }}`
+            - **SHA256**: `${{ steps.package.outputs.sha256 }}`
+
+            > 未签名 `.ipa` 可使用 TrollStore、AltStore、SideStore、Sideloadly 或 Feather 安装到 iOS 16+ 设备。
           files: |
             ${{ steps.package.outputs.ipa_path }}
             ${{ steps.package.outputs.sha_path }}
-          generate_release_notes: true

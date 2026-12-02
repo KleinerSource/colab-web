@@ -472,8 +472,10 @@ struct DevicesView: View {
                     Text(sess.name)
                         .font(.subheadline.weight(.semibold))
                         .lineLimit(1)
+                        .truncationMode(.tail)
+                        .layoutPriority(1)
                     ProviderBadgeView(session: sess, compact: true)
-                    if !sess.accelerator.isEmpty {
+                    if !sess.isSSHNode && !sess.isLocalNode && !sess.accelerator.isEmpty {
                         StatusBadge(text: sess.accelerator, color: .orange, compact: true)
                     }
                     if sess.isOrphan {
@@ -484,18 +486,22 @@ struct DevicesView: View {
                     .font(.caption)
                     .foregroundColor(.secondary)
                     .lineLimit(1)
+                    .truncationMode(.tail)
                 if let connErr = sess.connectionError, !connErr.isEmpty {
                     Text("连接异常：\(connErr)")
                         .font(.caption2)
                         .foregroundColor(.red)
                         .lineLimit(1)
+                        .truncationMode(.tail)
                 } else if let last = sess.lastExecution {
                     Text("最近执行：\(last.file) · \(DateFormatters.formatRelative(last.time))")
                         .font(.caption2)
                         .foregroundColor(.secondary)
                         .lineLimit(1)
+                        .truncationMode(.tail)
                 }
             }
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
 
             Spacer(minLength: 6)
 
@@ -544,6 +550,8 @@ struct DevicesView: View {
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundColor(.primary)
                                 .lineLimit(1)
+                                .truncationMode(.tail)
+                                .layoutPriority(1)
                             StatusBadge(
                                 text: node.enabled ? "已启用" : "已禁用",
                                 color: node.enabled ? .green : .secondary,
@@ -554,11 +562,13 @@ struct DevicesView: View {
                                 StatusBadge(text: "sudo root", color: .orange, compact: true)
                             }
                         }
-                        Text("\(node.user)@\(node.host):\(node.port > 0 ? node.port : 22)")
+                        Text("\(node.user)@\(node.host):\(String(node.port > 0 ? node.port : 22))")
                             .font(.caption.monospaced())
                             .foregroundColor(.secondary)
                             .lineLimit(1)
+                            .truncationMode(.tail)
                     }
+                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                 }
             }
             .buttonStyle(.plain)

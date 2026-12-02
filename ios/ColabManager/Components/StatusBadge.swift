@@ -6,6 +6,7 @@ struct StatusBadge: View {
     var icon: String? = nil
     var compact: Bool = false
     var dot: Bool = false
+    var flexibleWidth: Bool = false
 
     var body: some View {
         HStack(spacing: compact ? 3.5 : 4.5) {
@@ -20,6 +21,7 @@ struct StatusBadge: View {
             Text(text)
                 .font(compact ? .system(size: 11, weight: .semibold) : .caption2.weight(.semibold))
                 .lineLimit(1)
+                .truncationMode(.tail)
         }
         .padding(.horizontal, compact ? 7 : 8.5)
         .padding(.vertical, compact ? 3 : 4)
@@ -30,7 +32,7 @@ struct StatusBadge: View {
                 .strokeBorder(color.opacity(0.28), lineWidth: 0.75)
         )
         .clipShape(Capsule())
-        .fixedSize(horizontal: true, vertical: false)
+        .fixedSize(horizontal: !flexibleWidth && text.count <= 14, vertical: false)
     }
 
     static func forJobStatus(_ status: String) -> (label: String, color: Color, icon: String) {

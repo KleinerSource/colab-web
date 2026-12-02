@@ -113,12 +113,14 @@ struct DeviceDetailView: View {
                 }
             }
 
-            HStack {
-                Text("节点类型")
-                    .font(.subheadline)
-                    .foregroundColor(.secondary)
-                Spacer()
-                ProviderBadgeView(session: session, compact: false)
+            if !session.isSSHNode {
+                HStack {
+                    Text("节点类型")
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                    Spacer()
+                    ProviderBadgeView(session: session, compact: false)
+                }
             }
 
             if session.effectiveCapabilities.supportsColabUrl {
@@ -285,14 +287,17 @@ struct DeviceDetailView: View {
         Section("节点元数据") {
             LabeledContent("提供方", value: session.providerDisplayName.isEmpty ? session.effectiveProvider : session.providerDisplayName)
             if session.isSSHNode, let host = session.host, !host.isEmpty {
-                LabeledContent("SSH 地址", value: "\(session.user ?? "root")@\(host):\(session.port ?? 22)")
+                LabeledContent("SSH 地址", value: "\(session.user ?? "root")@\(host):\(String(session.port ?? 22))")
             }
             if let osInfo = session.osInfo, !osInfo.isEmpty {
                 LabeledContent("操作系统", value: "\(osInfo) \(session.arch ?? "")")
             }
             LabeledContent("工作目录", value: session.effectiveWorkDir)
             LabeledContent("Jasna 目录", value: session.effectiveJasnaRoot)
-            LabeledContent("硬件", value: "\(session.hardware) \(session.accelerator)")
+            let hwValue = (session.accelerator.isEmpty || session.hardware.localizedCaseInsensitiveContains(session.accelerator))
+                ? session.hardware
+                : "\(session.hardware) \(session.accelerator)"
+            LabeledContent("硬件", value: hwValue)
             LabeledContent("规格", value: session.shape.isEmpty ? "standard" : session.shape)
             LabeledContent("状态", value: session.status)
             if let exp = session.tokenExpiresAt {

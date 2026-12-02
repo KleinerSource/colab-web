@@ -24,6 +24,7 @@ struct DashboardView: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .background(AlwaysBounceVerticalAnchor())
             }
             .alwaysBounceVertically()
@@ -514,16 +515,24 @@ struct DashboardView: View {
                                         .font(.subheadline.weight(.semibold))
                                         .foregroundColor(.primary)
                                         .lineLimit(1)
+                                        .truncationMode(.tail)
+                                        .layoutPriority(1)
                                     ProviderBadgeView(session: sess, compact: true)
-                                    if !sess.accelerator.isEmpty {
+                                    if !sess.isSSHNode && !sess.isLocalNode && !sess.accelerator.isEmpty {
                                         StatusBadge(text: sess.accelerator, color: .orange, compact: true)
                                     }
                                 }
-                                Text(sess.isSSHNode && sess.host?.isEmpty == false ? "\(sess.user ?? "root")@\(sess.host!) · \(sess.hardware)" : "\(sess.hardware) · \(sess.osInfo ?? (sess.shape.isEmpty ? "standard" : sess.shape))")
+                                let portSuffix = (sess.port ?? 22) != 22 ? ":\(String(sess.port ?? 22))" : ""
+                                let sshSub = sess.host?.isEmpty == false
+                                    ? "\(sess.user ?? "root")@\(sess.host!)\(portSuffix) · \(sess.hardware)"
+                                    : sess.hardware
+                                Text(sess.isSSHNode ? sshSub : "\(sess.hardware) · \(sess.osInfo ?? (sess.shape.isEmpty ? "standard" : sess.shape))")
                                     .font(.caption)
                                     .foregroundColor(.secondary)
                                     .lineLimit(1)
+                                    .truncationMode(.tail)
                             }
+                            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
 
                             Spacer(minLength: 6)
 

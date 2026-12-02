@@ -40,6 +40,7 @@ struct AccountBadgeView: View {
             Text(name)
                 .font(compact ? .system(size: 11, weight: .semibold) : .caption2.weight(.semibold))
                 .lineLimit(1)
+                .truncationMode(.tail)
         }
         .padding(.horizontal, compact ? 7 : 8.5)
         .padding(.vertical, compact ? 2.5 : 3.5)
@@ -50,7 +51,7 @@ struct AccountBadgeView: View {
                 .strokeBorder(tint.opacity(0.28), lineWidth: 0.75)
         )
         .clipShape(Capsule())
-        .fixedSize(horizontal: true, vertical: false)
+        .fixedSize(horizontal: name.count <= 14, vertical: false)
     }
 }
 

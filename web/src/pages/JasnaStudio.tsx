@@ -1524,9 +1524,9 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
               </div>
             </div>
 
-            {/* Single Unified Compact 5-Metric Strip + Environment Badges */}
+            {/* Single Unified Compact Metric Strip + Environment Badges */}
             <div className="rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 px-3 py-2 space-y-2">
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-x-3 gap-y-2">
+              <div className={`grid grid-cols-2 sm:grid-cols-3 ${runtimeStats ? 'lg:grid-cols-6' : 'lg:grid-cols-5'} gap-x-3 gap-y-2`}>
                 {/* GPU Utilization */}
                 <div className="min-w-0 space-y-1">
                   <div className="flex items-center justify-between gap-1 text-[11px]">
@@ -1598,7 +1598,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
 
                 {/* Disk Storage */}
                 <div
-                  className="min-w-0 space-y-1 col-span-2 sm:col-span-1"
+                  className={`min-w-0 space-y-1 ${runtimeStats ? '' : 'col-span-2 sm:col-span-1'}`}
                   title={
                     diskTotalGB > 0
                       ? `已用 ${diskUsedGB.toFixed(1)} GB / 总计 ${diskTotalGB.toFixed(1)} GB · 剩余可用 ${diskFreeGB.toFixed(1)} GB`
@@ -1630,19 +1630,17 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                     />
                   </div>
                 </div>
-              </div>
 
-              {runtimeStats && (
-                <div
-                  className="pt-1.5 border-t border-slate-200/60 dark:border-slate-800/70 space-y-1"
-                  title={`已运行 ${runtimeStats.elapsedText} / 24h · 剩余可用 ${runtimeStats.remainingText}（预计 ${runtimeStats.expiresAtText} 回收）${runtimeStats.nextAlertLabel ? ` · ${runtimeStats.nextAlertLabel}` : ''}`}
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px]">
-                    <span className="inline-flex items-center gap-1 text-slate-500">
-                      <Clock className="w-3 h-3 shrink-0" />
-                      <span>剩余可用时长</span>
-                      <strong
-                        className={`font-mono font-semibold tabular-nums ${
+                {/* Remaining Runtime */}
+                {runtimeStats && (
+                  <div
+                    className="min-w-0 space-y-1"
+                    title={`剩余可用 ${runtimeStats.remainingText}（预计 ${runtimeStats.expiresAtText} 回收）`}
+                  >
+                    <div className="flex items-center justify-between gap-1 text-[11px]">
+                      <span className="text-slate-500 shrink-0">剩余时长</span>
+                      <span
+                        className={`font-mono font-semibold tabular-nums truncate ${
                           runtimeStats.inFinalCountdown || runtimeStats.level === 'critical'
                             ? 'text-rose-400'
                             : runtimeStats.level === 'warning'
@@ -1651,43 +1649,23 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                         }`}
                       >
                         {runtimeStats.remainingText}
-                      </strong>
-                      <span className="hidden sm:inline font-mono text-slate-500 tabular-nums">
-                        (已用 {runtimeStats.elapsedText} / 24h)
                       </span>
-                    </span>
-                    <span className="inline-flex items-center gap-1.5 font-mono text-slate-400 tabular-nums">
-                      <span>预计 {runtimeStats.expiresAtText} 回收</span>
-                      {runtimeStats.nextAlertLabel && (
-                        <span className="hidden md:inline text-slate-500">· {runtimeStats.nextAlertLabel}</span>
-                      )}
-                      <span
-                        className={`font-semibold ${
+                    </div>
+                    <div className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                      <div
+                        className={`h-full rounded-full transition-all duration-500 ${
                           runtimeStats.inFinalCountdown || runtimeStats.level === 'critical'
-                            ? 'text-rose-400'
+                            ? `bg-rose-500${runtimeStats.inFinalCountdown ? ' animate-pulse' : ''}`
                             : runtimeStats.level === 'warning'
-                            ? 'text-amber-400'
-                            : 'text-emerald-400'
+                            ? 'bg-amber-500'
+                            : 'bg-emerald-500'
                         }`}
-                      >
-                        {Math.round(runtimeStats.remainingPercent)}%
-                      </span>
-                    </span>
+                        style={{ width: `${runtimeStats.remainingPercent}%` }}
+                      />
+                    </div>
                   </div>
-                  <div className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
-                    <div
-                      className={`h-full rounded-full transition-all duration-500 ${
-                        runtimeStats.inFinalCountdown || runtimeStats.level === 'critical'
-                          ? `bg-rose-500${runtimeStats.inFinalCountdown ? ' animate-pulse' : ''}`
-                          : runtimeStats.level === 'warning'
-                          ? 'bg-amber-500'
-                          : 'bg-emerald-500'
-                      }`}
-                      style={{ width: `${runtimeStats.remainingPercent}%` }}
-                    />
-                  </div>
-                </div>
-              )}
+                )}
+              </div>
 
               <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 pt-1.5 border-t border-slate-200/60 dark:border-slate-800/70 text-[11px]">
                 <div className="flex flex-wrap items-center gap-1.5">

@@ -129,6 +129,7 @@ struct JasnaEnvCardView: View {
         let ramUsed = max(0.0, overview.env.ramUsedGB ?? 0)
         let ramTotal = max(0.0, overview.env.ramTotalGB ?? 0)
         let disk = diskMetrics
+        let hasRuntime = !(sessionCreatedAt?.isEmpty ?? true)
 
         return VStack(alignment: .leading, spacing: 8) {
             LazyVGrid(columns: cols, spacing: 8) {
@@ -158,17 +159,24 @@ struct JasnaEnvCardView: View {
                     progress: ramTotal > 0 ? min(1.0, ramUsed / ramTotal) : 0,
                     tint: .purple
                 )
+                if let createdAt = sessionCreatedAt, !createdAt.isEmpty {
+                    MetricProgressBar(
+                        label: "硬盘",
+                        valueText: disk.valueText,
+                        progress: disk.progress,
+                        tint: disk.isLow ? .orange : .cyan
+                    )
+                    JasnaRuntimeProgressRow(createdAt: createdAt)
+                }
             }
 
-            MetricProgressBar(
-                label: "硬盘",
-                valueText: disk.valueText,
-                progress: disk.progress,
-                tint: disk.isLow ? .orange : .cyan
-            )
-
-            if let createdAt = sessionCreatedAt, !createdAt.isEmpty {
-                JasnaRuntimeProgressRow(createdAt: createdAt)
+            if !hasRuntime {
+                MetricProgressBar(
+                    label: "硬盘",
+                    valueText: disk.valueText,
+                    progress: disk.progress,
+                    tint: disk.isLow ? .orange : .cyan
+                )
             }
         }
         .padding(10)
@@ -382,28 +390,17 @@ private struct JasnaRuntimeProgressRow: View {
             if stats.level == .warning { return .orange }
             return .green
         }()
-        let pctInt = Int((stats.remainingProgress * 100).rounded())
 
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
-                HStack(spacing: 4) {
-                    Image(systemName: "clock")
-                        .font(.caption2)
-                        .foregroundColor(.secondary)
-                    Text("剩余可用时长")
-                        .font(.caption.weight(.medium))
-                        .foregroundColor(.secondary)
-                    Text(stats.remainingText)
-                        .font(.caption.monospacedDigit().weight(.semibold))
-                        .foregroundColor(tintColor)
-                }
-                .lineLimit(1)
-
-                Spacer(minLength: 4)
-
-                Text("预计 \(stats.expiresAtText) 回收 · \(pctInt)%")
-                    .font(.caption2.monospacedDigit())
+                Text("剩余时长")
+                    .font(.caption.weight(.medium))
                     .foregroundColor(.secondary)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Text(stats.remainingText)
+                    .font(.caption.monospacedDigit().weight(.semibold))
+                    .foregroundColor(tintColor)
                     .lineLimit(1)
             }
 

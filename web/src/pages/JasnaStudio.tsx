@@ -1667,7 +1667,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                     className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full leading-4 font-medium ${
                       initialProbing
                         ? 'bg-slate-700/40 text-slate-400'
-                        : overview?.env.jasna_installed
+                        : overview?.env.jasna_installed && overview?.env.activated
                         ? 'bg-emerald-500/15 text-emerald-400'
                         : 'bg-amber-500/15 text-amber-400'
                     }`}
@@ -1678,24 +1678,29 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                         Jasna 检测中...
                       </>
                     ) : overview?.env.jasna_installed ? (
-                      overview.env.jasna_version ? (
-                        /^jasna\b/i.test(overview.env.jasna_version) ? (
-                          overview.env.jasna_version
+                      (() => {
+                        const rawVer = (overview.env.jasna_version || '').trim();
+                        const baseLabel = rawVer
+                          ? /^jasna\b/i.test(rawVer)
+                            ? rawVer
+                            : `Jasna ${rawVer}`
+                          : 'Jasna 已部署';
+                        return overview.env.activated ? (
+                          <>
+                            <CheckCircle2 className="w-3 h-3" /> {baseLabel} · 已激活
+                          </>
                         ) : (
-                          `Jasna ${overview.env.jasna_version}`
-                        )
-                      ) : (
-                        'Jasna 已部署'
-                      )
+                          <>
+                            <KeyRound className="w-3 h-3" /> {baseLabel} · 待激活
+                          </>
+                        );
+                      })()
                     ) : (
-                      'Jasna 未部署'
+                      <>
+                        <Download className="w-3 h-3" /> Jasna 未部署
+                      </>
                     )}
                   </span>
-                  {overview?.env.activated && (
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full leading-4 font-medium bg-emerald-500/15 text-emerald-400">
-                      <CheckCircle2 className="w-3 h-3" /> 已激活
-                    </span>
-                  )}
                   <button
                     type="button"
                     onClick={() => setCfgModalOpen(true)}

@@ -27,12 +27,23 @@ struct JasnaEnvCardView: View {
         return deploy.stage == "failed" && !overview.env.jasnaInstalled
     }
 
-    private var jasnaVersionBadgeText: String {
-        guard overview.env.jasnaInstalled else { return "Jasna 未部署" }
+    private var jasnaStatusBadge: (text: String, color: Color, icon: String) {
+        guard overview.env.jasnaInstalled else {
+            return ("Jasna 未部署", .orange, "arrow.down.circle")
+        }
         let ver = (overview.env.jasnaVersion ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if ver.isEmpty { return "Jasna 已部署" }
-        if ver.lowercased().hasPrefix("jasna") { return ver }
-        return "Jasna \(ver)"
+        let base: String
+        if ver.isEmpty {
+            base = "Jasna 已部署"
+        } else if ver.lowercased().hasPrefix("jasna") {
+            base = ver
+        } else {
+            base = "Jasna \(ver)"
+        }
+        if overview.env.activated {
+            return ("\(base) · 已激活", .green, "checkmark.circle.fill")
+        }
+        return ("\(base) · 待激活", .orange, "key")
     }
 
     private var workerVersionBadgeText: String {
@@ -88,16 +99,11 @@ struct JasnaEnvCardView: View {
                             compact: true
                         )
                     }
+                    let jasnaBadge = jasnaStatusBadge
                     StatusBadge(
-                        text: jasnaVersionBadgeText,
-                        color: overview.env.jasnaInstalled ? .green : .orange,
-                        icon: overview.env.jasnaInstalled ? "checkmark.circle.fill" : "arrow.down.circle",
-                        compact: true
-                    )
-                    StatusBadge(
-                        text: overview.env.activated ? "已激活" : "待激活",
-                        color: overview.env.activated ? .green : .orange,
-                        icon: overview.env.activated ? "key.fill" : "key",
+                        text: jasnaBadge.text,
+                        color: jasnaBadge.color,
+                        icon: jasnaBadge.icon,
                         compact: true
                     )
                     Button(action: onConfigureDrive) {

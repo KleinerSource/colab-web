@@ -24,6 +24,7 @@ type EnvStatus struct {
 	LegacyRunningTasks         []string `json:"legacy_running_tasks,omitempty"`
 	LegacyWaitingTasks         []string `json:"legacy_waiting_tasks,omitempty"`
 	WorkerUpgradePending       bool     `json:"worker_upgrade_pending,omitempty"`
+	WorkerUpgradeMandatory     bool     `json:"worker_upgrade_mandatory,omitempty"`
 	WorkerUpgradeBlockedReason string   `json:"worker_upgrade_blocked_reason,omitempty"`
 	JasnaInstalled             bool     `json:"jasna_installed"`
 	JasnaVersion               string   `json:"jasna_version,omitempty"`

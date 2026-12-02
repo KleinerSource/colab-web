@@ -160,12 +160,8 @@ struct TerminalContainerView: View {
         } label: {
             ToolbarPillLabel(
                 icon: "cpu",
-                text: selectedSessionObj.map { sess in
-                    if let acct = sess.accountName, !acct.isEmpty {
-                        return "[\(acct)] \(sess.name)"
-                    }
-                    return sess.name
-                } ?? (selectedSession.isEmpty ? "设备" : selectedSession)
+                iconColor: store.accounts.count > 1 ? AccountColorPalette.color(for: selectedSessionObj?.accountColor) : .accentColor,
+                text: selectedSessionObj?.name ?? (selectedSession.isEmpty ? "设备" : selectedSession)
             )
         }
         .disabled(activeSessions.isEmpty)

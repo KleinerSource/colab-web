@@ -95,6 +95,7 @@ type JasnaConfig struct {
 	MaxConcurrent       int               `json:"max_concurrent"`
 	DownloadDir         string            `json:"download_dir"`
 	DownloadConcurrency int               `json:"download_concurrency"`
+	AutoUpgradeWorker   bool              `json:"auto_upgrade_worker"`
 	TaskPresets         []JasnaTaskPreset `json:"task_presets,omitempty"`
 }
 
@@ -164,6 +165,7 @@ func DefaultConfig() AppConfig {
 			MaxConcurrent:       3,
 			DownloadDir:         "/content/jasna-inputs",
 			DownloadConcurrency: 2,
+			AutoUpgradeWorker:   true,
 		},
 	}
 }

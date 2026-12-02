@@ -3,6 +3,8 @@ package jasna
 import (
 	"context"
 	"encoding/base64"
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -2470,5 +2472,127 @@ func TestWorkerBusyProbeIncludesHooksLocksAndEnvUnwrap(t *testing.T) {
 	}
 	if !strings.Contains(sshInstall, workerInstallBusySentinel) || !strings.Contains(sshInstall, "flock -n 9") {
 		t.Fatalf("expected sshInstall to hold queue.lock via flock -n 9 and emit workerInstallBusySentinel")
+	}
+}
+
+func TestAutoUpgradeWorkerToggleManualAndMandatoryPolicy(t *testing.T) {
+	tmp := t.TempDir()
+	sessionsPath := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessionsPath, []byte(`{"g4":{"name":"g4","endpoint":"m-s-test"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "webcfg.json"), config.AppOverrides{
+		SessionConfigPath: sessionsPath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !store.Get().Jasna.AutoUpgradeWorker {
+		t.Fatalf("expected AutoUpgradeWorker to default to true")
+	}
+	if _, err := store.Update(func(c *config.AppConfig) {
+		c.Jasna.AutoUpgradeWorker = false
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	remoteVer := "colab-worker 1.3.2"
+	busy := false
+	failUnknownSubcmdOnce := false
+	var uploadCalls atomic.Int32
+	var featureCalls atomic.Int32
+
+	runner := &spyRunner{
+		onRun: func(args []string, script string) (colab.RunResult, error) {
+			if strings.Contains(script, workerRemoteVerSentinel) {
+				if busy {
+					return colab.RunResult{
+						Stdout: fmt.Sprintf("%s:%s\n%s:PID 7777: jasna run\n", workerRemoteVerSentinel, remoteVer, workerBusySentinel),
+					}, nil
+				}
+				return colab.RunResult{
+					Stdout: fmt.Sprintf("%s:%s\n%s\n", workerRemoteVerSentinel, remoteVer, workerOutdatedSentinel),
+				}, nil
+			}
+			if strings.Contains(script, "base64.b64decode") && strings.Contains(script, workerRemotePath) && strings.Contains(script, "os.replace") {
+				uploadCalls.Add(1)
+				return colab.RunResult{Stdout: workerReadySentinel + "\n"}, nil
+			}
+			if strings.Contains(script, "upgrade-worker") {
+				return colab.RunResult{
+					Stdout: upgradeSentinel + `{"upgraded":true,"control_mode":"worker","worker_version":"1.3.3","message":"ok"}` + "\n",
+				}, nil
+			}
+			if strings.Contains(script, "overview") {
+				return colab.RunResult{
+					Stdout: overviewSentinel + `{"env":{"scripts_ready":true,"worker_ready":true,"worker_version":"1.3.2","control_mode":"worker"},"tasks":[]}` + "\n",
+				}, nil
+			}
+			if strings.Contains(script, "queue-dispatch") {
+				n := featureCalls.Add(1)
+				if failUnknownSubcmdOnce && n == 1 {
+					return colab.RunResult{Stderr: "unknown subcommand: queue-dispatch"}, errors.New("unknown subcommand: queue-dispatch")
+				}
+				return colab.RunResult{Stdout: "DISPATCH_OK\n"}, nil
+			}
+			return colab.RunResult{}, nil
+		},
+	}
+
+	mgr := NewManager(runner, store, nil, nil)
+	defer mgr.Shutdown()
+
+	// 1. AutoUpgradeWorker=false + compatible 1.3.2 >= 1.3.0 -> skips auto-upload, marks pending (non-mandatory),
+	//    and manual UpgradeWorker upgrades cleanly.
+	ov, err := mgr.GetOverviewWithOptions(context.Background(), "g4", true)
+	if err != nil {
+		t.Fatalf("GetOverviewWithOptions failed: %v", err)
+	}
+	if uploadCalls.Load() != 0 {
+		t.Fatalf("expected 0 auto uploads when AutoUpgradeWorker=false and remote 1.3.2 is compatible, got %d", uploadCalls.Load())
+	}
+	if !ov.Env.WorkerUpgradePending || ov.Env.WorkerUpgradeMandatory {
+		t.Fatalf("expected WorkerUpgradePending=true and WorkerUpgradeMandatory=false, got %+v", ov.Env)
+	}
+
+	upRes, err := mgr.UpgradeWorker(context.Background(), "g4")
+	if err != nil || !upRes.Upgraded || uploadCalls.Load() != 1 {
+		t.Fatalf("expected manual UpgradeWorker to succeed with 1 upload, got err=%v res=%+v uploads=%d", err, upRes, uploadCalls.Load())
+	}
+
+	// 2. Incompatible version 1.2.0 < 1.3.0 -> defers cleanly while busy (marking mandatory),
+	//    and automatically forces upgrade once idle even though AutoUpgradeWorker=false.
+	mgr.InvalidateSession("g4")
+	remoteVer = "colab-worker 1.2.0"
+	busy = true
+	if err := mgr.ensureWorker(context.Background(), "g4"); err != nil {
+		t.Fatalf("expected busy mandatory upgrade to defer without error, got %v", err)
+	}
+	if uploadCalls.Load() != 1 {
+		t.Fatalf("expected no upload while task is busy, got %d", uploadCalls.Load())
+	}
+	if !mgr.isWorkerUpgradeMandatory("g4") {
+		t.Fatalf("expected incompatible 1.2.0 to mark workerUpgradeMandatory=true")
+	}
+
+	busy = false
+	if err := mgr.ensureWorker(context.Background(), "g4"); err != nil {
+		t.Fatalf("expected mandatory upgrade to run once idle, got %v", err)
+	}
+	if uploadCalls.Load() != 2 || mgr.isWorkerUpgradeMandatory("g4") || !mgr.isWorkerCachedReady("g4") {
+		t.Fatalf("expected mandatory upgrade on idle (uploads=%d, mandatory=%v, ready=%v)", uploadCalls.Load(), mgr.isWorkerUpgradeMandatory("g4"), mgr.isWorkerCachedReady("g4"))
+	}
+
+	// 3. Compatible 1.3.2 held under manual mode, then execWorker hits unknown subcommand ->
+	//    forces mandatory upgrade and retries the command once automatically.
+	mgr.InvalidateSession("g4")
+	remoteVer = "colab-worker 1.3.2"
+	failUnknownSubcmdOnce = true
+	res, err := mgr.execWorker(context.Background(), "g4", []string{"queue-dispatch"}, nil, 15)
+	if err != nil || !strings.Contains(res.Stdout, "DISPATCH_OK") {
+		t.Fatalf("expected unknown subcommand to force upgrade and retry cleanly, got res=%+v err=%v", res, err)
+	}
+	if uploadCalls.Load() != 3 || featureCalls.Load() != 2 || !mgr.isWorkerCachedReady("g4") {
+		t.Fatalf("expected 1 forced upload and command retry (uploads=%d, featureCalls=%d)", uploadCalls.Load(), featureCalls.Load())
 	}
 }

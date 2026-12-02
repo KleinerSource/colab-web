@@ -17,27 +17,35 @@ struct DevicesView: View {
         NavigationStack {
             Group {
                 if store.filteredActiveSessions.isEmpty && visibleOrphanSessions.isEmpty && store.activeProvisionJobs.isEmpty {
-                    VStack(spacing: 12) {
+                    VStack(spacing: 0) {
                         if store.accounts.count > 1 {
-                            accountFilterBar
-                                .padding(.horizontal)
+                            accountFilterBar(horizontalPadding: 16)
                                 .padding(.top, 8)
+                                .padding(.bottom, 8)
                         }
-                        EmptyStateView(
-                            icon: "server.rack",
-                            title: "暂无 Colab 设备",
-                            message: "点击右上角 + 创建一台 CPU / GPU / TPU 云端实例，支持自动抢卡重试。",
-                            actionTitle: "新建设备",
-                            action: { store.showCreateDeviceSheet = true }
-                        )
+                        GeometryReader { proxy in
+                            ScrollView {
+                                EmptyStateView(
+                                    icon: "server.rack",
+                                    title: "暂无 Colab 设备",
+                                    message: "点击右上角 + 创建一台 CPU / GPU / TPU 云端实例，支持自动抢卡重试。",
+                                    actionTitle: "新建设备",
+                                    action: { store.showCreateDeviceSheet = true }
+                                )
+                                .frame(maxWidth: .infinity, minHeight: proxy.size.height)
+                            }
+                            .refreshable {
+                                await Task { await store.refreshAll() }.value
+                            }
+                        }
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                     .background(AppTheme.canvasBackground)
                 } else {
                     List {
                         if store.accounts.count > 1 {
                             Section {
-                                accountFilterBar
+                                accountFilterBar()
                             }
                             .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
                         }
@@ -227,7 +235,7 @@ struct DevicesView: View {
         }
     }
 
-    private var accountFilterBar: some View {
+    private func accountFilterBar(horizontalPadding: CGFloat = 0) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 Button {
@@ -266,6 +274,7 @@ struct DevicesView: View {
                     .buttonStyle(.plain)
                 }
             }
+            .padding(.horizontal, horizontalPadding)
         }
     }
 

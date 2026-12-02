@@ -31,6 +31,7 @@ func (s *Server) handleUpdateJasnaConfig(w http.ResponseWriter, r *http.Request)
 		config.JasnaConfig
 		UploadSuffix      *string                  `json:"upload_suffix"`
 		TaskPresets       *[]config.JasnaTaskPreset `json:"task_presets"`
+		AutoUpgradeWorker *bool                    `json:"auto_upgrade_worker"`
 		ClearLicenseCode  bool                     `json:"clear_license_code"`
 		ClearRcloneConfig bool                     `json:"clear_rclone_config"`
 	}
@@ -83,8 +84,14 @@ func (s *Server) handleUpdateJasnaConfig(w http.ResponseWriter, r *http.Request)
 		prevRclone := c.Jasna.RcloneConfig
 		prevUploadSuffix := c.Jasna.UploadSuffix
 		prevPresets := c.Jasna.TaskPresets
+		prevAutoUpgradeWorker := c.Jasna.AutoUpgradeWorker
 		c.Jasna = body.JasnaConfig
 		c.Jasna.LicenseCode = ""
+		if body.AutoUpgradeWorker != nil {
+			c.Jasna.AutoUpgradeWorker = *body.AutoUpgradeWorker
+		} else {
+			c.Jasna.AutoUpgradeWorker = prevAutoUpgradeWorker
+		}
 		if body.UploadSuffix != nil {
 			c.Jasna.UploadSuffix = normSuffix
 		} else {
@@ -105,6 +112,10 @@ func (s *Server) handleUpdateJasnaConfig(w http.ResponseWriter, r *http.Request)
 		s.recordAccountEvent(eventlog.LevelError, eventlog.CategoryJasna, "jasna.config_save_failed", "保存 Jasna 默认配置失败", err.Error(), "", "", "jasna")
 		writeError(w, http.StatusInternalServerError, "保存 Jasna 配置失败: "+err.Error(), "")
 		return
+	}
+
+	if s.jasna != nil {
+		s.jasna.OnAutoUpgradeWorkerChanged(updated.Jasna.AutoUpgradeWorker)
 	}
 
 	persisted := s.store.GetPersisted()

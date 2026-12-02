@@ -14,6 +14,8 @@ struct JasnaEnvCardView: View {
     let onOpenDeployLogs: (JasnaDeployStatus) -> Void
     let onConfirmDeploy: (String) -> Void
     var isLoadingOverview: Bool = false
+    var upgradingWorker: Bool = false
+    var onUpgradeWorker: (() -> Void)? = nil
     var onConfigureDrive: () -> Void = {}
     var sessionCreatedAt: String? = nil
 
@@ -65,11 +67,26 @@ struct JasnaEnvCardView: View {
             HStack(alignment: .top, spacing: 8) {
                 FlowLayout(horizontalSpacing: 6, verticalSpacing: 6) {
                     if overview.env.workerUpgradePending == true {
-                        StatusBadge(text: "Worker 待升级", color: .orange, compact: true)
+                        StatusBadge(
+                            text: overview.env.workerUpgradeMandatory == true ? "Worker 需强制升级" : "Worker 待升级",
+                            color: .orange,
+                            icon: "arrow.up.circle.fill",
+                            compact: true
+                        )
                     } else if overview.env.controlMode == "hybrid" {
-                        StatusBadge(text: "兼容模式", color: .orange, compact: true)
+                        StatusBadge(
+                            text: "兼容模式",
+                            color: .orange,
+                            icon: "exclamationmark.triangle.fill",
+                            compact: true
+                        )
                     } else if overview.env.workerReady == true {
-                        StatusBadge(text: workerVersionBadgeText, color: .green, compact: true)
+                        StatusBadge(
+                            text: workerVersionBadgeText,
+                            color: .green,
+                            icon: "bolt.fill",
+                            compact: true
+                        )
                     }
                     StatusBadge(
                         text: jasnaVersionBadgeText,
@@ -334,6 +351,18 @@ struct JasnaEnvCardView: View {
                     onOpenDeployLogs(deploy)
                 }
             } else if !overview.env.jasnaInstalled {
+                if (overview.env.workerUpgradePending == true || overview.env.controlMode == "hybrid"), let onUpgradeWorker {
+                    ActionPillButton(
+                        title: overview.env.controlMode == "hybrid" ? "升级为 Worker" : "升级 Worker",
+                        icon: "arrow.up.circle.fill",
+                        tint: .indigo,
+                        variant: .tinted,
+                        size: .compact,
+                        isLoading: upgradingWorker,
+                        action: onUpgradeWorker
+                    )
+                    .disabled(upgradingWorker || activeTaskCount > 0 || isLoadingOverview)
+                }
                 ActionPillButton(
                     title: deploying ? "启动部署中..." : "一键部署 Jasna LTX",
                     icon: "rocket.fill",
@@ -346,6 +375,18 @@ struct JasnaEnvCardView: View {
                 )
                 .disabled(deploying || isLoadingOverview)
             } else {
+                if (overview.env.workerUpgradePending == true || overview.env.controlMode == "hybrid"), let onUpgradeWorker {
+                    ActionPillButton(
+                        title: overview.env.controlMode == "hybrid" ? "升级为 Worker" : "升级 Worker",
+                        icon: "arrow.up.circle.fill",
+                        tint: .indigo,
+                        variant: .tinted,
+                        size: .compact,
+                        isLoading: upgradingWorker,
+                        action: onUpgradeWorker
+                    )
+                    .disabled(upgradingWorker || activeTaskCount > 0 || isLoadingOverview)
+                }
                 ActionPillButton(
                     title: "更新 Jasna 版本",
                     icon: "arrow.triangle.2.circlepath",

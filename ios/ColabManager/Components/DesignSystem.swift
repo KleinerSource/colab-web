@@ -297,6 +297,7 @@ struct ToolbarPillLabel: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var icon: String? = nil
+    var iconColor: Color = .accentColor
     var dotColor: Color? = nil
     let text: String
 
@@ -309,7 +310,7 @@ struct ToolbarPillLabel: View {
             } else if let icon = icon {
                 Image(systemName: icon)
                     .font(.caption.weight(.semibold))
-                    .foregroundColor(.accentColor)
+                    .foregroundColor(iconColor)
             }
             Text(text)
                 .font(.subheadline.weight(.medium))

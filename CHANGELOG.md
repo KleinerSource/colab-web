@@ -4,6 +4,12 @@
 
 ## [0.6.2] - 2026-12-02
 
+### 新增功能
+
+- **远端 Worker 自动升级开关与最低版本强制升级策略（Go 后端 + Web + iOS）**：
+  - 在 Jasna 配置中新增 `auto_upgrade_worker`（自动升级远端 `colab-worker`，默认开启）：关闭后，满足最低兼容版本要求（`>= 1.3.0`）的远端 Worker 将不再自动覆盖，而是展示「Worker 待升级」并由用户随时点击「升级 Worker」手动完成更新。
+  - 保留强制升级兜底：当远端缺失 Worker、远端版本低于最低必需版本（`1.3.0`）或某功能调用返回 `unknown subcommand` 时，即便已关闭自动升级仍会自动强制升级（且在检测到运行中 Jasna 任务时继续严格延后至空闲后执行，绝不中断当前任务）。
+
 ### 优化与修复
 
 - **修复获取 Jasna 状态 `context deadline exceeded` 超时问题（`colab-worker v1.3.3`）**：

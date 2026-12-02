@@ -155,6 +155,7 @@ struct JasnaConfig: Codable, Equatable {
     var maxConcurrent: Int
     var downloadDir: String
     var downloadConcurrency: Int
+    var autoUpgradeWorker: Bool
     var taskPresets: [JasnaTaskPreset]
 
     enum CodingKeys: String, CodingKey {
@@ -188,6 +189,7 @@ struct JasnaConfig: Codable, Equatable {
         case maxConcurrent = "max_concurrent"
         case downloadDir = "download_dir"
         case downloadConcurrency = "download_concurrency"
+        case autoUpgradeWorker = "auto_upgrade_worker"
         case taskPresets = "task_presets"
     }
 
@@ -222,6 +224,7 @@ struct JasnaConfig: Codable, Equatable {
         maxConcurrent: Int = 3,
         downloadDir: String = "/content/jasna-inputs",
         downloadConcurrency: Int = 2,
+        autoUpgradeWorker: Bool = true,
         taskPresets: [JasnaTaskPreset] = []
     ) {
         self.scriptDir = scriptDir
@@ -254,6 +257,7 @@ struct JasnaConfig: Codable, Equatable {
         self.maxConcurrent = maxConcurrent
         self.downloadDir = downloadDir
         self.downloadConcurrency = downloadConcurrency
+        self.autoUpgradeWorker = autoUpgradeWorker
         self.taskPresets = taskPresets
     }
 
@@ -289,6 +293,7 @@ struct JasnaConfig: Codable, Equatable {
         maxConcurrent = try c.decodeIfPresent(Int.self, forKey: .maxConcurrent) ?? 3
         downloadDir = try c.decodeIfPresent(String.self, forKey: .downloadDir) ?? "/content/jasna-inputs"
         downloadConcurrency = try c.decodeIfPresent(Int.self, forKey: .downloadConcurrency) ?? 2
+        autoUpgradeWorker = try c.decodeIfPresent(Bool.self, forKey: .autoUpgradeWorker) ?? true
         taskPresets = try c.decodeIfPresent([JasnaTaskPreset].self, forKey: .taskPresets) ?? []
     }
 }
@@ -324,6 +329,7 @@ struct JasnaConfigUpdateBody: Encodable {
     let maxConcurrent: Int
     let downloadDir: String
     let downloadConcurrency: Int
+    let autoUpgradeWorker: Bool
     let taskPresets: [JasnaTaskPreset]?
     let clearLicenseCode: Bool
     let clearRcloneConfig: Bool
@@ -359,6 +365,7 @@ struct JasnaConfigUpdateBody: Encodable {
         self.maxConcurrent = config.maxConcurrent
         self.downloadDir = config.downloadDir
         self.downloadConcurrency = config.downloadConcurrency
+        self.autoUpgradeWorker = config.autoUpgradeWorker
         self.taskPresets = includeTaskPresets ? config.taskPresets : nil
         self.clearLicenseCode = clearLicenseCode
         self.clearRcloneConfig = clearRcloneConfig
@@ -395,6 +402,7 @@ struct JasnaConfigUpdateBody: Encodable {
         case maxConcurrent = "max_concurrent"
         case downloadDir = "download_dir"
         case downloadConcurrency = "download_concurrency"
+        case autoUpgradeWorker = "auto_upgrade_worker"
         case taskPresets = "task_presets"
         case clearLicenseCode = "clear_license_code"
         case clearRcloneConfig = "clear_rclone_config"
@@ -441,6 +449,7 @@ struct JasnaEnvStatus: Codable {
     let workerVersion: String?
     let controlMode: String?
     let workerUpgradePending: Bool?
+    let workerUpgradeMandatory: Bool?
     let workerUpgradeBlockedReason: String?
     let jasnaInstalled: Bool
     let jasnaVersion: String?
@@ -465,6 +474,7 @@ struct JasnaEnvStatus: Codable {
         case workerVersion = "worker_version"
         case controlMode = "control_mode"
         case workerUpgradePending = "worker_upgrade_pending"
+        case workerUpgradeMandatory = "worker_upgrade_mandatory"
         case workerUpgradeBlockedReason = "worker_upgrade_blocked_reason"
         case jasnaInstalled = "jasna_installed"
         case jasnaVersion = "jasna_version"
@@ -482,6 +492,20 @@ struct JasnaEnvStatus: Codable {
         case diskTotalGB = "disk_total_gb"
         case diskFreeGB = "disk_free_gb"
         case tmuxReady = "tmux_ready"
+    }
+}
+
+struct JasnaWorkerUpgradeResult: Codable {
+    let upgraded: Bool
+    let controlMode: String
+    let workerVersion: String
+    let message: String
+
+    enum CodingKeys: String, CodingKey {
+        case upgraded
+        case controlMode = "control_mode"
+        case workerVersion = "worker_version"
+        case message
     }
 }
 

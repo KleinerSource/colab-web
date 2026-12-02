@@ -209,8 +209,18 @@ func TestServerSecurityAndSessionsRedaction(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("second PUT /api/jasna/config failed: %d", rec.Code)
 	}
-	if store.Get().Jasna.LicenseCode != "" || !strings.Contains(store.Get().Jasna.RcloneConfig, "RCLONE_SECRET_ABC") || store.Get().Jasna.UploadSuffix != ".bin" {
-		t.Fatalf("expected license code never stored, rclone preserved, and upload_suffix=.bin preserved, got %+v", store.Get().Jasna)
+	if store.Get().Jasna.LicenseCode != "" || !strings.Contains(store.Get().Jasna.RcloneConfig, "RCLONE_SECRET_ABC") || store.Get().Jasna.UploadSuffix != ".bin" || !store.Get().Jasna.AutoUpgradeWorker {
+		t.Fatalf("expected license code never stored, rclone preserved, upload_suffix=.bin preserved, and auto_upgrade_worker=true preserved, got %+v", store.Get().Jasna)
+	}
+
+	// Explicit auto_upgrade_worker=false persists and can be switched back without losing existing setting when omitted
+	jasnaPutManual := `{"script_dir":"/content/jasna-colab","jasna_root":"/root/jasna-pipeline","default_model":"ltx-4step","auto_upgrade_worker":false}`
+	req = httptest.NewRequest(http.MethodPut, "/api/jasna/config", strings.NewReader(jasnaPutManual))
+	req.Header.Set("Authorization", "Bearer secret-123")
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || store.Get().Jasna.AutoUpgradeWorker {
+		t.Fatalf("expected explicit auto_upgrade_worker=false persisted, got code=%d flag=%v", rec.Code, store.Get().Jasna.AutoUpgradeWorker)
 	}
 
 	// Custom upload_suffix normalization, explicit empty string preservation, and invalid suffix rejection

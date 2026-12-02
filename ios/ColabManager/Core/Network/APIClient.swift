@@ -1047,6 +1047,11 @@ final class APIClient {
         return (res.ok, res.output)
     }
 
+    func jasnaUpgradeWorker(session: String) async throws -> JasnaWorkerUpgradeResult {
+        let seg = Self.encodePathSegment(session)
+        return try await request("/api/sessions/\(seg)/jasna/upgrade-worker", method: "POST", timeout: 90)
+    }
+
     func jasnaTestUpload(
         session: String,
         uploadMode: String? = nil,

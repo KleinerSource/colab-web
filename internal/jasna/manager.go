@@ -97,10 +97,12 @@ type Manager struct {
 	notified             map[string]string            // session:taskID -> last terminal event notified
 	notifiedDownloads    map[string]string            // session:batchID -> last terminal stage notified
 	downloadsSeeded      map[string]bool              // session -> initial download state seeded
-	workerReady          map[string]string            // session -> deployed worker sha256
-	workerDeploying      map[string]*workerDeployCall // session -> in-flight deploy
-	workerUpgradePending map[string]string            // session -> deferred upgrade reason
-	envCompatCache        map[string]envCompatCacheEntry
+	workerReady            map[string]string            // session -> deployed worker sha256
+	workerDeploying        map[string]*workerDeployCall // session -> in-flight deploy
+	workerUpgradePending   map[string]string            // session -> deferred upgrade reason
+	workerUpgradeMandatory map[string]bool              // session -> true when upgrade is required regardless of toggle
+	workerManualHeld       map[string]string            // session -> remote version skipped under manual upgrade mode
+	envCompatCache         map[string]envCompatCacheEntry
 	sysMetricsCompatCache map[string]sysMetricsCompatCacheEntry
 	overviewCache         map[string]overviewCacheEntry
 	overviewInflight     map[string]*overviewInflightCall
@@ -141,10 +143,12 @@ func NewManager(runner colab.Runner, store *config.Store, notifier *notify.Teleg
 		notified:             ts.TerminalStages(),
 		notifiedDownloads:    make(map[string]string),
 		downloadsSeeded:      make(map[string]bool),
-		workerReady:          make(map[string]string),
-		workerDeploying:      make(map[string]*workerDeployCall),
-		workerUpgradePending: make(map[string]string),
-		envCompatCache:        make(map[string]envCompatCacheEntry),
+		workerReady:            make(map[string]string),
+		workerDeploying:        make(map[string]*workerDeployCall),
+		workerUpgradePending:   make(map[string]string),
+		workerUpgradeMandatory: make(map[string]bool),
+		workerManualHeld:       make(map[string]string),
+		envCompatCache:         make(map[string]envCompatCacheEntry),
 		sysMetricsCompatCache: make(map[string]sysMetricsCompatCacheEntry),
 		overviewCache:         make(map[string]overviewCacheEntry),
 		overviewInflight:     make(map[string]*overviewInflightCall),
@@ -289,6 +293,8 @@ func (m *Manager) InvalidateSession(session string) {
 	delete(m.watchedSessions, session)
 	delete(m.workerReady, session)
 	delete(m.workerUpgradePending, session)
+	delete(m.workerUpgradeMandatory, session)
+	delete(m.workerManualHeld, session)
 	delete(m.envCompatCache, session)
 	delete(m.sysMetricsCompatCache, session)
 	delete(m.overviewCache, session)
@@ -391,6 +397,16 @@ func (m *Manager) pollOnlineSessions() {
 	for s := range m.workerUpgradePending {
 		if _, ok := onlineSet[s]; !ok {
 			delete(m.workerUpgradePending, s)
+		}
+	}
+	for s := range m.workerUpgradeMandatory {
+		if _, ok := onlineSet[s]; !ok {
+			delete(m.workerUpgradeMandatory, s)
+		}
+	}
+	for s := range m.workerManualHeld {
+		if _, ok := onlineSet[s]; !ok {
+			delete(m.workerManualHeld, s)
 		}
 	}
 	for s := range m.envCompatCache {
@@ -1302,9 +1318,11 @@ func (m *Manager) hydrateRawOverview(ctx context.Context, session string, raw ra
 	}
 	m.mu.Lock()
 	pendingReason := m.workerUpgradePending[session]
+	pendingMandatory := m.workerUpgradeMandatory[session]
 	m.mu.Unlock()
 	if pendingReason != "" {
 		ov.Env.WorkerUpgradePending = true
+		ov.Env.WorkerUpgradeMandatory = pendingMandatory
 		ov.Env.WorkerUpgradeBlockedReason = pendingReason
 	}
 
@@ -1975,6 +1993,8 @@ func (m *Manager) UpgradeWorker(ctx context.Context, session string) (*WorkerUpg
 
 	m.mu.Lock()
 	delete(m.workerUpgradePending, session)
+	delete(m.workerUpgradeMandatory, session)
+	delete(m.workerManualHeld, session)
 	delete(m.envCompatCache, session)
 	m.workerReady[session] = workerbin.SHA256()
 	hub := m.streamHubs[session]

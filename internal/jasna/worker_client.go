@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -21,6 +22,17 @@ const (
 	workerOutdatedSentinel    = "__COLAB_WEB_WORKER_OUTDATED__"
 	workerBusySentinel        = "__COLAB_WEB_WORKER_BUSY__"
 	workerInstallBusySentinel = "__COLAB_WEB_WORKER_INSTALL_BUSY__"
+	workerRemoteVerSentinel   = "__COLAB_WEB_WORKER_VER__"
+)
+
+var minRequiredWorkerVersion = "1.3.0"
+
+type workerEnsurePolicy int
+
+const (
+	workerEnsureAuto workerEnsurePolicy = iota
+	workerEnsureMandatory
+	workerEnsureManual
 )
 
 type workerDeployCall struct {
@@ -28,64 +40,223 @@ type workerDeployCall struct {
 	err  error
 }
 
+func parseWorkerSemver(raw string) ([3]int, bool) {
+	var zero [3]int
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return zero, false
+	}
+	fields := strings.Fields(s)
+	tok := ""
+	for i := len(fields) - 1; i >= 0; i-- {
+		cand := strings.TrimPrefix(strings.TrimPrefix(fields[i], "v"), "V")
+		if cand != "" && cand[0] >= '0' && cand[0] <= '9' && strings.Contains(cand, ".") {
+			tok = cand
+			break
+		}
+	}
+	if tok == "" {
+		return zero, false
+	}
+	if idx := strings.IndexAny(tok, "-+"); idx >= 0 {
+		tok = tok[:idx]
+	}
+	parts := strings.Split(tok, ".")
+	if len(parts) < 2 || len(parts) > 3 {
+		return zero, false
+	}
+	var out [3]int
+	for i := 0; i < len(parts); i++ {
+		if parts[i] == "" {
+			return zero, false
+		}
+		v, err := strconv.Atoi(parts[i])
+		if err != nil || v < 0 {
+			return zero, false
+		}
+		out[i] = v
+	}
+	return out, true
+}
+
+func isWorkerVersionCompatible(remoteVer, minVer string) bool {
+	r, rOK := parseWorkerSemver(remoteVer)
+	m, mOK := parseWorkerSemver(minVer)
+	if !rOK || !mOK {
+		return false
+	}
+	for i := 0; i < 3; i++ {
+		if r[i] > m[i] {
+			return true
+		}
+		if r[i] < m[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func extractWorkerRemoteVersion(stdout string) string {
+	for _, ln := range strings.Split(strings.ReplaceAll(stdout, "\r\n", "\n"), "\n") {
+		idx := strings.Index(ln, workerRemoteVerSentinel)
+		if idx < 0 {
+			continue
+		}
+		rest := strings.TrimSpace(ln[idx+len(workerRemoteVerSentinel):])
+		rest = strings.TrimSpace(strings.TrimPrefix(rest, ":"))
+		if rest == "" {
+			return ""
+		}
+		if v, ok := parseWorkerSemver(rest); ok {
+			return fmt.Sprintf("%d.%d.%d", v[0], v[1], v[2])
+		}
+		return strings.TrimSpace(strings.TrimPrefix(rest, "colab-worker"))
+	}
+	return ""
+}
+
+func isUnknownSubcommandResult(res colab.RunResult, err error) bool {
+	if err == nil {
+		return false
+	}
+	combined := strings.ToLower(res.Stderr + "\n" + res.Stdout + "\n" + err.Error())
+	return strings.Contains(combined, "unknown subcommand")
+}
+
 func (m *Manager) isSSHReady() bool {
 	return m.sshPool != nil && m.store != nil && m.store.InspectSSHKeys().Ready
 }
 
+func (m *Manager) isAutoUpgradeWorkerEnabled() bool {
+	if m.store == nil {
+		return true
+	}
+	return m.store.Get().Jasna.AutoUpgradeWorker
+}
+
+func (m *Manager) isWorkerUpgradeMandatory(session string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.workerUpgradeMandatory[session]
+}
+
+func (m *Manager) isWorkerCachedReady(session string) bool {
+	wantSHA := workerbin.SHA256()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return wantSHA != "" && m.workerReady[session] == wantSHA
+}
+
+func (m *Manager) markWorkerUpgradeMandatory(session, reason string) {
+	m.mu.Lock()
+	delete(m.workerReady, session)
+	if m.workerManualHeld != nil {
+		delete(m.workerManualHeld, session)
+	}
+	if m.workerUpgradeMandatory == nil {
+		m.workerUpgradeMandatory = make(map[string]bool)
+	}
+	m.workerUpgradeMandatory[session] = true
+	if reason != "" {
+		if m.workerUpgradePending == nil {
+			m.workerUpgradePending = make(map[string]string)
+		}
+		m.workerUpgradePending[session] = reason
+	}
+	m.mu.Unlock()
+}
+
+// OnAutoUpgradeWorkerChanged clears manual-hold state and wakes active stream hubs
+// so idle sessions can upgrade automatically once auto_upgrade_worker is re-enabled.
+func (m *Manager) OnAutoUpgradeWorkerChanged(enabled bool) {
+	m.mu.Lock()
+	m.workerManualHeld = make(map[string]string)
+	var hubs []*sessionStreamHub
+	if enabled {
+		for _, h := range m.streamHubs {
+			if h != nil {
+				hubs = append(hubs, h)
+			}
+		}
+	}
+	m.mu.Unlock()
+	for _, h := range hubs {
+		h.nudge()
+	}
+}
+
 func (m *Manager) ensureWorker(ctx context.Context, session string) error {
-	return m.ensureWorkerWithOptions(ctx, session, false)
+	return m.ensureWorkerWithPolicy(ctx, session, workerEnsureAuto)
 }
 
 func (m *Manager) ensureWorkerWithOptions(ctx context.Context, session string, forceUpgradeWhenIdle bool) error {
+	if forceUpgradeWhenIdle {
+		return m.ensureWorkerWithPolicy(ctx, session, workerEnsureManual)
+	}
+	return m.ensureWorkerWithPolicy(ctx, session, workerEnsureAuto)
+}
+
+func (m *Manager) ensureWorkerWithPolicy(ctx context.Context, session string, policy workerEnsurePolicy) error {
 	if err := m.requireOnlineSession(session); err != nil {
 		return err
 	}
 	wantSHA := workerbin.SHA256()
 
-	m.mu.Lock()
-	cachedSHA := m.workerReady[session]
-	if cachedSHA != "" && cachedSHA == wantSHA {
-		m.mu.Unlock()
-		return nil
-	}
-	if m.workerDeploying == nil {
-		m.workerDeploying = make(map[string]*workerDeployCall)
-	}
-	if call, ok := m.workerDeploying[session]; ok {
-		m.mu.Unlock()
-		select {
-		case <-call.done:
-			if call.err != nil {
-				return call.err
-			}
-			if forceUpgradeWhenIdle {
+	for {
+		autoUpgrade := m.isAutoUpgradeWorkerEnabled()
+		m.mu.Lock()
+		cachedSHA := m.workerReady[session]
+		if cachedSHA != "" && cachedSHA == wantSHA {
+			m.mu.Unlock()
+			return nil
+		}
+		if policy == workerEnsureAuto && !autoUpgrade && !m.workerUpgradeMandatory[session] && m.workerManualHeld[session] != "" {
+			m.mu.Unlock()
+			return nil
+		}
+		if m.workerDeploying == nil {
+			m.workerDeploying = make(map[string]*workerDeployCall)
+		}
+		if call, ok := m.workerDeploying[session]; ok {
+			m.mu.Unlock()
+			select {
+			case <-call.done:
+				if call.err != nil {
+					return call.err
+				}
 				m.mu.Lock()
 				pending := m.workerUpgradePending[session]
+				held := m.workerManualHeld[session]
 				readyNow := m.workerReady[session] == wantSHA
 				m.mu.Unlock()
-				if !readyNow && pending != "" {
-					return errors.New("当前有正在执行的任务，为避免正在运行的 Jasna 任务失控或损毁，已拒绝热替换远端 Worker；请等待任务完成后再试")
+				if !readyNow {
+					if policy != workerEnsureAuto && held != "" {
+						continue
+					}
+					if policy == workerEnsureManual && pending != "" {
+						return errors.New("当前有正在执行的任务，为避免正在运行的 Jasna 任务失控或损毁，已拒绝热替换远端 Worker；请等待任务完成后再试")
+					}
 				}
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
 			}
-			return nil
-		case <-ctx.Done():
-			return ctx.Err()
 		}
-	}
-	call := &workerDeployCall{done: make(chan struct{})}
-	m.workerDeploying[session] = call
-	m.mu.Unlock()
+		call := &workerDeployCall{done: make(chan struct{})}
+		m.workerDeploying[session] = call
+		m.mu.Unlock()
 
-	err := m.checkAndDeployWorker(ctx, session, wantSHA, forceUpgradeWhenIdle)
+		err := m.checkAndDeployWorker(ctx, session, wantSHA, policy)
 
-	m.mu.Lock()
-	if cur, ok := m.workerDeploying[session]; ok && cur == call {
-		delete(m.workerDeploying, session)
+		m.mu.Lock()
+		if cur, ok := m.workerDeploying[session]; ok && cur == call {
+			delete(m.workerDeploying, session)
+		}
+		m.mu.Unlock()
+		call.err = err
+		close(call.done)
+		return err
 	}
-	m.mu.Unlock()
-	call.err = err
-	close(call.done)
-	return err
 }
 
 func (m *Manager) setWorkerCachedReady(session, sha string) {
@@ -94,16 +265,54 @@ func (m *Manager) setWorkerCachedReady(session, sha string) {
 	if m.workerUpgradePending != nil {
 		delete(m.workerUpgradePending, session)
 	}
+	if m.workerUpgradeMandatory != nil {
+		delete(m.workerUpgradeMandatory, session)
+	}
+	if m.workerManualHeld != nil {
+		delete(m.workerManualHeld, session)
+	}
 	m.mu.Unlock()
 }
 
-func (m *Manager) setWorkerUpgradeDeferred(session, reason string) {
+func (m *Manager) setWorkerUpgradeDeferred(session, reason string, mandatory bool) {
+	m.mu.Lock()
+	delete(m.workerReady, session)
+	if m.workerManualHeld != nil {
+		delete(m.workerManualHeld, session)
+	}
+	if m.workerUpgradePending == nil {
+		m.workerUpgradePending = make(map[string]string)
+	}
+	if m.workerUpgradeMandatory == nil {
+		m.workerUpgradeMandatory = make(map[string]bool)
+	}
+	m.workerUpgradePending[session] = reason
+	m.workerUpgradeMandatory[session] = mandatory
+	m.mu.Unlock()
+}
+
+func (m *Manager) setWorkerManualHold(session, remoteVer string) {
+	verLabel := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(remoteVer), "v"), "V")
+	reason := "检测到新版 Worker，当前已关闭自动升级（空闲时可手动点击「升级 Worker」）"
+	if verLabel != "" {
+		reason = fmt.Sprintf("检测到新版 Worker，当前已关闭自动升级（远端 v%s，空闲时可手动点击「升级 Worker」）", verLabel)
+	} else {
+		verLabel = "compatible"
+	}
 	m.mu.Lock()
 	delete(m.workerReady, session)
 	if m.workerUpgradePending == nil {
 		m.workerUpgradePending = make(map[string]string)
 	}
+	if m.workerUpgradeMandatory == nil {
+		m.workerUpgradeMandatory = make(map[string]bool)
+	}
+	if m.workerManualHeld == nil {
+		m.workerManualHeld = make(map[string]string)
+	}
 	m.workerUpgradePending[session] = reason
+	m.workerUpgradeMandatory[session] = false
+	m.workerManualHeld[session] = verLabel
 	m.mu.Unlock()
 }
 
@@ -204,6 +413,8 @@ func buildSSHWorkerCheckCmd(wantSHA, jasnaRoot string) string {
 			"if [ ! -x \"$P\" ]; then echo %s; "+
 			"elif sha256sum \"$P\" 2>/dev/null | grep -q \"^$WANT \"; then echo %s; "+
 			"else "+
+			"_rver=\"$(\"$P\" version 2>/dev/null | head -n 1 || true)\"; "+
+			"printf '%%s:%%s\\n' %s \"$_rver\"; "+
 			"BUSY_DETAIL=\"\"; "+
 			"%s; "+
 			"if [ -n \"$BUSY_DETAIL\" ]; then printf '%%s:%%s\\n' %s \"$BUSY_DETAIL\"; else echo %s; fi; "+
@@ -212,6 +423,7 @@ func buildSSHWorkerCheckCmd(wantSHA, jasnaRoot string) string {
 		shellQuote(wantSHA),
 		workerMissingSentinel,
 		workerReadySentinel,
+		workerRemoteVerSentinel,
 		buildSSHWorkerBusyDetectSnippet(jasnaRoot, true),
 		workerBusySentinel,
 		workerOutdatedSentinel,
@@ -327,10 +539,11 @@ def _detect_busy(_skip_extra=""):
 }
 
 func buildPyWorkerCheckScript(wantSHA, jasnaRoot string) string {
-	return fmt.Sprintf(`import fcntl, glob, hashlib, os
+	return fmt.Sprintf(`import fcntl, glob, hashlib, os, subprocess
 _p = %q
 _want = %q
-`, workerRemotePath, wantSHA) +
+_ver_tag = %q
+`, workerRemotePath, wantSHA, workerRemoteVerSentinel) +
 		buildPyWorkerDetectHelper(jasnaRoot, workerBusySentinel, true) +
 		fmt.Sprintf(`if not (os.path.isfile(_p) and os.access(_p, os.X_OK)):
     print(%q)
@@ -342,6 +555,14 @@ else:
     if _h.hexdigest() == _want:
         print(%q)
     else:
+        _rver = ""
+        try:
+            _vp = subprocess.run([_p, "version"], capture_output=True, text=True, timeout=3)
+            if _vp.returncode == 0 and _vp.stdout:
+                _rver = _vp.stdout.strip().splitlines()[0]
+        except Exception:
+            pass
+        print(f"{_ver_tag}:{_rver}")
         _busy_detail = _detect_busy(%q)
         if _busy_detail:
             print(f"{_busy_tag}:{_busy_detail}")
@@ -403,23 +624,32 @@ print(%q)
 `, b64Gz, workerReadySentinel)
 }
 
-func (m *Manager) checkAndDeployWorker(ctx context.Context, session, wantSHA string, forceUpgradeWhenIdle bool) error {
-	handleBusy := func(detail string) error {
+func (m *Manager) checkAndDeployWorker(ctx context.Context, session, wantSHA string, policy workerEnsurePolicy) error {
+	handleBusy := func(detail string, mandatory bool) error {
 		detail = strings.TrimSpace(detail)
 		reason := "检测到运行中任务，已延后升级远端 Worker（任务结束后自动完成，当前任务不受影响）"
 		errMsg := "当前有任务正在执行中，为避免正在运行的 Jasna 任务失控或损毁，已拒绝热替换远端 Worker；请等待任务完成后再试"
+		if mandatory {
+			reason = "检测到运行中任务，功能/最低版本强制升级已延后至任务结束后自动完成（当前任务不受影响）"
+		}
 		if detail != "" {
-			reason = fmt.Sprintf("检测到运行中任务（%s），已延后升级远端 Worker（任务结束后自动完成，当前任务不受影响）", detail)
+			if mandatory {
+				reason = fmt.Sprintf("检测到运行中任务（%s），功能/最低版本强制升级已延后至任务结束后自动完成（当前任务不受影响）", detail)
+			} else {
+				reason = fmt.Sprintf("检测到运行中任务（%s），已延后升级远端 Worker（任务结束后自动完成，当前任务不受影响）", detail)
+			}
 			errMsg = fmt.Sprintf("当前有任务正在执行中（%s），为避免正在运行的 Jasna 任务失控或损毁，已拒绝热替换远端 Worker；请等待任务完成后再试", detail)
 		}
-		m.setWorkerUpgradeDeferred(session, reason)
-		if forceUpgradeWhenIdle {
+		m.setWorkerUpgradeDeferred(session, reason, mandatory)
+		if policy == workerEnsureManual {
 			return errors.New(errMsg)
 		}
 		return nil
 	}
 
 	jasnaRoot := m.sessionJasnaConfig(session).JasnaRoot
+	autoUpgrade := m.isAutoUpgradeWorkerEnabled()
+	alreadyMandatory := m.isWorkerUpgradeMandatory(session)
 
 	if m.isSSHReady() {
 		chkCmd := buildSSHWorkerCheckCmd(wantSHA, jasnaRoot)
@@ -428,15 +658,22 @@ func (m *Manager) checkAndDeployWorker(ctx context.Context, session, wantSHA str
 				m.setWorkerCachedReady(session, wantSHA)
 				return nil
 			}
+			isMissing := strings.Contains(stdout, workerMissingSentinel)
+			remoteVer := extractWorkerRemoteVersion(stdout)
+			needsMandatory := policy == workerEnsureMandatory || isMissing || alreadyMandatory || !isWorkerVersionCompatible(remoteVer, minRequiredWorkerVersion)
 			if busy, detail := extractWorkerBusyDetail(stdout); busy {
-				return handleBusy(detail)
+				return handleBusy(detail, needsMandatory)
 			}
-			if strings.Contains(stdout, workerMissingSentinel) || strings.Contains(stdout, workerOutdatedSentinel) {
+			if isMissing || strings.Contains(stdout, workerOutdatedSentinel) {
+				if policy == workerEnsureAuto && !autoUpgrade && !needsMandatory {
+					m.setWorkerManualHold(session, remoteVer)
+					return nil
+				}
 				installCmd := buildSSHWorkerInstallCmd(jasnaRoot)
 				stOut, stErr, iErr := m.sshPool.Exec(ctx, session, installCmd, bytes.NewReader(workerbin.Compressed()))
 				if iErr == nil {
 					if busy, detail := extractWorkerBusyDetail(stOut); busy {
-						return handleBusy(detail)
+						return handleBusy(detail, needsMandatory)
 					}
 					if strings.Contains(stOut, workerReadySentinel) {
 						m.setWorkerCachedReady(session, wantSHA)
@@ -465,8 +702,15 @@ func (m *Manager) checkAndDeployWorker(ctx context.Context, session, wantSHA str
 		m.setWorkerCachedReady(session, wantSHA)
 		return nil
 	}
+	isMissing := strings.Contains(res.Stdout, workerMissingSentinel)
+	remoteVer := extractWorkerRemoteVersion(res.Stdout)
+	needsMandatory := policy == workerEnsureMandatory || isMissing || alreadyMandatory || !isWorkerVersionCompatible(remoteVer, minRequiredWorkerVersion)
 	if busy, detail := extractWorkerBusyDetail(res.Stdout); busy {
-		return handleBusy(detail)
+		return handleBusy(detail, needsMandatory)
+	}
+	if !isMissing && policy == workerEnsureAuto && !autoUpgrade && !needsMandatory {
+		m.setWorkerManualHold(session, remoteVer)
+		return nil
 	}
 
 	b64Gz := base64.StdEncoding.EncodeToString(workerbin.Compressed())
@@ -477,7 +721,7 @@ func (m *Manager) checkAndDeployWorker(ctx context.Context, session, wantSHA str
 		return err
 	}
 	if busy, detail := extractWorkerBusyDetail(pushRes.Stdout); busy {
-		return handleBusy(detail)
+		return handleBusy(detail, needsMandatory)
 	}
 	if !strings.Contains(pushRes.Stdout, workerReadySentinel) {
 		return errors.New("向远端部署原生控制程序 colab-worker 失败")
@@ -521,11 +765,19 @@ func (m *Manager) execWorker(ctx context.Context, session string, args []string,
 		}
 		cmdLine := strings.Join(quoted, " ")
 		stdout, stderr, err := m.sshPool.Exec(execCtx, session, cmdLine, bytes.NewReader(stdinBytes))
-		if err != nil && (strings.Contains(stderr, "No such file") || strings.Contains(stderr, "not found") || strings.Contains(err.Error(), "127")) {
+		if err != nil && isUnknownSubcommandResult(colab.RunResult{Stdout: stdout, Stderr: stderr}, err) {
+			m.markWorkerUpgradeMandatory(session, "当前操作需要新版 Worker，将在运行中任务结束后自动强制升级")
+			upErr := m.ensureWorkerWithPolicy(execCtx, session, workerEnsureMandatory)
+			if upErr == nil && m.isWorkerCachedReady(session) {
+				stdout, stderr, err = m.sshPool.Exec(execCtx, session, cmdLine, bytes.NewReader(stdinBytes))
+			} else if upErr == nil && m.isWorkerUpgradeMandatory(session) {
+				return colab.RunResult{Stdout: stdout, Stderr: stderr}, errors.New("当前功能需要新版 colab-worker，因设备上有 Jasna 任务正在运行已保护性延后，将在任务空闲后自动强制升级（现有任务不受影响）")
+			}
+		} else if err != nil && (strings.Contains(stderr, "No such file") || strings.Contains(stderr, "not found") || strings.Contains(err.Error(), "127")) {
 			m.mu.Lock()
 			delete(m.workerReady, session)
 			m.mu.Unlock()
-			if reErr := m.ensureWorker(execCtx, session); reErr == nil {
+			if reErr := m.ensureWorkerWithPolicy(execCtx, session, workerEnsureMandatory); reErr == nil {
 				stdout, stderr, err = m.sshPool.Exec(execCtx, session, cmdLine, bytes.NewReader(stdinBytes))
 			}
 		}
@@ -562,5 +814,16 @@ if _p.returncode != 0:
 		return colab.RunResult{}, refErr
 	}
 	tStr := fmt.Sprintf("%d", timeoutSec)
-	return m.runner.Run(ctx, colab.RunOptions{AccountID: ref.AccountID, Stdin: strings.NewReader(bridgePy)}, "exec", "-s", ref.SessionName, "--timeout", tStr)
+	res, err := m.runner.Run(ctx, colab.RunOptions{AccountID: ref.AccountID, Stdin: strings.NewReader(bridgePy)}, "exec", "-s", ref.SessionName, "--timeout", tStr)
+	if err != nil && isUnknownSubcommandResult(res, err) {
+		m.markWorkerUpgradeMandatory(session, "当前操作需要新版 Worker，将在运行中任务结束后自动强制升级")
+		upErr := m.ensureWorkerWithPolicy(ctx, session, workerEnsureMandatory)
+		if upErr == nil && m.isWorkerCachedReady(session) {
+			return m.runner.Run(ctx, colab.RunOptions{AccountID: ref.AccountID, Stdin: strings.NewReader(bridgePy)}, "exec", "-s", ref.SessionName, "--timeout", tStr)
+		}
+		if upErr == nil && m.isWorkerUpgradeMandatory(session) {
+			return res, errors.New("当前功能需要新版 colab-worker，因设备上有 Jasna 任务正在运行已保护性延后，将在任务空闲后自动强制升级（现有任务不受影响）")
+		}
+	}
+	return res, err
 }

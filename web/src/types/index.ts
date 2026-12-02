@@ -360,6 +360,7 @@ export interface JasnaConfig {
   max_concurrent: number;
   download_dir?: string;
   download_concurrency?: number;
+  auto_upgrade_worker?: boolean;
   task_presets?: JasnaTaskPreset[];
 }
 
@@ -390,6 +391,7 @@ export interface JasnaEnvStatus {
   legacy_running_tasks?: string[];
   legacy_waiting_tasks?: string[];
   worker_upgrade_pending?: boolean;
+  worker_upgrade_mandatory?: boolean;
   worker_upgrade_blocked_reason?: string;
   jasna_installed: boolean;
   jasna_version?: string;

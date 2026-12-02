@@ -49,6 +49,7 @@ struct JasnaStudioView: View {
     @State private var inlineLicenseCode = ""
     @State private var activating = false
     @State private var deploying = false
+    @State private var upgradingWorker = false
     @State private var confirmUpdate = false
     @State private var taskPendingCancel: JasnaTaskStatus?
     @State private var taskPendingDelete: JasnaTaskStatus?
@@ -484,12 +485,8 @@ struct JasnaStudioView: View {
         } label: {
             ToolbarPillLabel(
                 icon: "cpu",
-                text: selectedSessionObj.map { sess in
-                    if let acct = sess.accountName, !acct.isEmpty {
-                        return "[\(acct)] \(sess.name)"
-                    }
-                    return sess.name
-                } ?? (selectedSession.isEmpty ? "选择设备" : selectedSession)
+                iconColor: store.accounts.count > 1 ? AccountColorPalette.color(for: selectedSessionObj?.accountColor) : .accentColor,
+                text: selectedSessionObj?.name ?? (selectedSession.isEmpty ? "选择设备" : selectedSession)
             )
         }
         .disabled(activeSessions.isEmpty)
@@ -516,6 +513,8 @@ struct JasnaStudioView: View {
                     Task { await confirmTask("deploy", answer: ans) }
                 },
                 isLoadingOverview: loading,
+                upgradingWorker: upgradingWorker,
+                onUpgradeWorker: { Task { await upgradeWorker() } },
                 onConfigureDrive: { showConfigSheet = true },
                 sessionCreatedAt: selectedSessionObj?.createdAt
             )
@@ -559,14 +558,11 @@ struct JasnaStudioView: View {
 
         if activeTasks.isEmpty && waitingTasks.isEmpty && overview != nil {
             SectionHeaderRow(title: "当前推理任务", count: 0)
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .center, spacing: 12) {
                 Text("当前暂无运行中或排队中的推理任务")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundColor(.primary)
-                Text("默认单槽位串行排队不占多余激活名额，可点击下方「新建视频任务」快速发布。")
-                    .font(.caption)
+                    .font(.subheadline.weight(.medium))
                     .foregroundColor(.secondary)
-                    .lineSpacing(2)
+                    .multilineTextAlignment(.center)
                 ActionPillButton(
                     title: "新建视频任务",
                     icon: "plus",
@@ -578,7 +574,9 @@ struct JasnaStudioView: View {
                     showCreateTask = true
                 }
             }
-            .appCard(padding: 14)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 6)
+            .appCard(padding: 16)
         }
     }
 
@@ -860,6 +858,19 @@ struct JasnaStudioView: View {
             await loadOverview()
         } catch {
             store.showToast(.error, title: "激活失败", detail: error.localizedDescription)
+        }
+    }
+
+    private func upgradeWorker() async {
+        guard sessionExists else { return }
+        upgradingWorker = true
+        defer { upgradingWorker = false }
+        do {
+            let res = try await store.api.jasnaUpgradeWorker(session: selectedSession)
+            store.showToast(.success, title: "远端 Worker 已更新", detail: res.message.isEmpty ? "Worker v\(res.workerVersion)" : res.message)
+            await loadOverview(silent: true, isPullRefresh: true)
+        } catch {
+            store.showToast(.error, title: "升级 Worker 失败", detail: error.localizedDescription)
         }
     }
 

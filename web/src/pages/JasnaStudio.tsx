@@ -1439,16 +1439,6 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                   >
                     <Loader2 className="w-3 h-3 animate-spin" /> 部署日志 ({overview.deploy.step || '安装中'})
                   </button>
-                ) : !overview?.env.jasna_installed ? (
-                  <button
-                    type="button"
-                    onClick={() => void handleDeploy(false)}
-                    disabled={deploying || loadingOverview}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 sm:py-1 rounded-lg text-[11px] font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
-                  >
-                    {deploying ? <Loader2 className="w-3 h-3 animate-spin" /> : <Rocket className="w-3 h-3" />}
-                    一键部署 Jasna LTX
-                  </button>
                 ) : (
                   <>
                     {(overview?.env.worker_upgrade_pending || isLegacyMigration) && (
@@ -1463,7 +1453,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                               : '当前有任务正在执行，等待全部完成后可升级 Worker 至最新版本'
                             : isLegacyMigration
                             ? '在空闲状态下安全迁移遗留脚本任务并升级为纯 Worker 控制模式'
-                            : '更新远端 colab-worker 程序至最新版本'
+                            : overview?.env.worker_upgrade_blocked_reason || '更新远端 colab-worker 程序至最新版本'
                         }
                         className="inline-flex items-center gap-1 px-2.5 py-1.5 sm:px-2 sm:py-1 rounded-lg text-[11px] font-medium bg-indigo-500/15 text-indigo-400 border border-indigo-500/30 hover:bg-indigo-500/25 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                       >
@@ -1471,19 +1461,31 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                         {workerUpgradeLabel}
                       </button>
                     )}
-                    <button
-                      type="button"
-                      onClick={() => setConfirmUpdateOpen(true)}
-                      disabled={deploying || anyActiveWork || loadingOverview}
-                      title={
-                        anyActiveWork
-                          ? '当前设备有正在运行的任务或下载，禁止更新 Jasna 版本'
-                          : '检查并更新设备上的 Jasna 版本'
-                      }
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 sm:px-2 sm:py-1 rounded-lg text-[11px] border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
-                    >
-                      更新 Jasna 版本
-                    </button>
+                    {!overview?.env.jasna_installed ? (
+                      <button
+                        type="button"
+                        onClick={() => void handleDeploy(false)}
+                        disabled={deploying || loadingOverview}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 sm:py-1 rounded-lg text-[11px] font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                      >
+                        {deploying ? <Loader2 className="w-3 h-3 animate-spin" /> : <Rocket className="w-3 h-3" />}
+                        一键部署 Jasna LTX
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmUpdateOpen(true)}
+                        disabled={deploying || anyActiveWork || loadingOverview}
+                        title={
+                          anyActiveWork
+                            ? '当前设备有正在运行的任务或下载，禁止更新 Jasna 版本'
+                            : '检查并更新设备上的 Jasna 版本'
+                        }
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 sm:px-2 sm:py-1 rounded-lg text-[11px] border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                      >
+                        更新 Jasna 版本
+                      </button>
+                    )}
                   </>
                 )}
               </div>
@@ -1649,7 +1651,9 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                       }
                     >
                       {overview.env.worker_upgrade_pending
-                        ? 'Worker 待升级'
+                        ? overview.env.worker_upgrade_mandatory
+                          ? 'Worker 需强制升级'
+                          : 'Worker 待升级'
                         : overview.env.control_mode === 'hybrid'
                         ? '兼容模式（旧脚本任务）'
                         : overview.env.worker_version
@@ -3081,6 +3085,7 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
     }
     return api.updateJasnaConfig({
       ...form,
+      auto_upgrade_worker: form.auto_upgrade_worker ?? true,
       upload_mode: form.upload_mode || 'rclone',
       upload_suffix: normalizeUploadSuffix(form.upload_suffix ?? ''),
       task_presets: initialMeta.config.task_presets,
@@ -3277,6 +3282,23 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
               />
             </div>
           </div>
+
+          <label className="flex items-start gap-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={form.auto_upgrade_worker ?? true}
+              onChange={(e) => setForm({ ...form, auto_upgrade_worker: e.target.checked })}
+              className="mt-0.5 rounded border-slate-400 text-sky-500 focus:ring-sky-500"
+            />
+            <div className="space-y-0.5">
+              <div className="font-semibold text-slate-900 dark:text-slate-100">
+                自动升级远端 Worker (<span className="font-mono">colab-worker</span>)
+              </div>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                关闭后，兼容版本的远端 Worker 将改为手动点击「升级 Worker」更新；若远端缺失、低于最低兼容版本或功能需要新版支持，仍会在任务空闲后自动强制升级（绝不中断运行中任务）。
+              </p>
+            </div>
+          </label>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>

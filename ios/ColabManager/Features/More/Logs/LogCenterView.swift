@@ -189,8 +189,9 @@ struct LogCenterView: View {
     private var eventsPane: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 12) {
-                LogSummaryStrip(counts: counts, levelFilter: $levelFilter)
-                LogFilterStrip(
+                LogCombinedFilterBar(
+                    counts: counts,
+                    levelFilter: $levelFilter,
                     categoryFilter: $categoryFilter,
                     onlyUnread: $onlyUnread,
                     followAccountScope: $followAccountScope,
@@ -376,11 +377,17 @@ struct LogCenterView: View {
     }
 }
 
-private struct LogSummaryStrip: View {
+private struct LogCombinedFilterBar: View {
+    @Environment(\.colorScheme) private var colorScheme
+
     let counts: ActivityLogCounts
     @Binding var levelFilter: String
+    @Binding var categoryFilter: String
+    @Binding var onlyUnread: Bool
+    @Binding var followAccountScope: Bool
+    let showAccountScopeToggle: Bool
 
-    private var items: [(id: String, label: String, count: Int, tint: Color)] {
+    private var levelItems: [(id: String, label: String, count: Int, tint: Color)] {
         [
             ("all", "全部", counts.all, .accentColor),
             ("success", "成功", counts.success, .green),
@@ -392,40 +399,38 @@ private struct LogSummaryStrip: View {
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(items, id: \.id) { item in
-                    let active = levelFilter == item.id
-                    Button {
-                        levelFilter = item.id
-                    } label: {
-                        HStack(spacing: 6) {
-                            Text(item.label)
-                                .font(.caption.weight(.medium))
-                            Text("\(item.count)")
-                                .font(.caption.monospacedDigit().weight(.bold))
+            HStack(spacing: 5) {
+                HStack(spacing: 1) {
+                    ForEach(levelItems, id: \.id) { item in
+                        let active = levelFilter == item.id
+                        Button {
+                            levelFilter = item.id
+                        } label: {
+                            HStack(spacing: 2) {
+                                Text(item.label)
+                                    .font(.system(size: 11, weight: .medium))
+                                Text("\(item.count)")
+                                    .font(.system(size: 11, weight: .bold).monospacedDigit())
+                            }
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 5)
+                            .foregroundColor(active ? .white : item.tint)
+                            .background(active ? item.tint : Color.clear)
+                            .clipShape(Capsule())
                         }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
-                        .foregroundColor(active ? .white : item.tint)
-                        .background(active ? item.tint : item.tint.opacity(0.12))
-                        .clipShape(Capsule())
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
-            }
-        }
-    }
-}
+                .padding(2.5)
+                .background(AppTheme.cardBackground)
+                .clipShape(Capsule())
+                .overlay(
+                    Capsule()
+                        .strokeBorder(AppTheme.hairlineBorder(for: colorScheme), lineWidth: 0.5)
+                )
 
-private struct LogFilterStrip: View {
-    @Binding var categoryFilter: String
-    @Binding var onlyUnread: Bool
-    @Binding var followAccountScope: Bool
-    let showAccountScopeToggle: Bool
-
-    var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
                 Menu {
                     Button("全部分类") { categoryFilter = "all" }
                     Divider()
@@ -442,32 +447,51 @@ private struct LogFilterStrip: View {
                         }
                     }
                 } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "line.3.horizontal.decrease.circle")
+                    HStack(spacing: 3) {
                         Text(categoryFilter == "all" ? "全部分类" : ActivityLogCategory.label(for: categoryFilter))
                         Image(systemName: "chevron.down")
-                            .font(.caption2)
+                            .font(.system(size: 9, weight: .semibold))
                     }
-                    .font(.caption.weight(.medium))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(AppTheme.cardBackground)
+                    .font(.system(size: 11, weight: .medium))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .foregroundColor(categoryFilter == "all" ? .primary : .accentColor)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 7)
+                    .background(categoryFilter == "all" ? AppTheme.cardBackground : Color.accentColor.opacity(0.14))
                     .clipShape(Capsule())
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(
+                                categoryFilter == "all" ? AppTheme.hairlineBorder(for: colorScheme) : Color.accentColor.opacity(0.28),
+                                lineWidth: 0.5
+                            )
+                    )
                 }
 
                 Button {
                     onlyUnread.toggle()
                 } label: {
-                    HStack(spacing: 4) {
+                    HStack(spacing: 3) {
                         Image(systemName: onlyUnread ? "checkmark.circle.fill" : "circle")
+                            .font(.system(size: 10, weight: .semibold))
                         Text("仅看未读")
                     }
-                    .font(.caption.weight(.medium))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
+                    .font(.system(size: 11, weight: .medium))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 7)
                     .foregroundColor(onlyUnread ? .orange : .secondary)
                     .background(onlyUnread ? Color.orange.opacity(0.15) : AppTheme.cardBackground)
                     .clipShape(Capsule())
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(
+                                onlyUnread ? Color.orange.opacity(0.28) : AppTheme.hairlineBorder(for: colorScheme),
+                                lineWidth: 0.5
+                            )
+                    )
                 }
                 .buttonStyle(.plain)
 
@@ -475,16 +499,26 @@ private struct LogFilterStrip: View {
                     Button {
                         followAccountScope.toggle()
                     } label: {
-                        HStack(spacing: 4) {
+                        HStack(spacing: 3) {
                             Image(systemName: followAccountScope ? "person.crop.circle.badge.checkmark" : "person.2")
+                                .font(.system(size: 10, weight: .semibold))
                             Text(followAccountScope ? "仅当前账号" : "全部账号")
                         }
-                        .font(.caption.weight(.medium))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
+                        .font(.system(size: 11, weight: .medium))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 7)
                         .foregroundColor(followAccountScope ? .accentColor : .secondary)
                         .background(followAccountScope ? Color.accentColor.opacity(0.14) : AppTheme.cardBackground)
                         .clipShape(Capsule())
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(
+                                    followAccountScope ? Color.accentColor.opacity(0.28) : AppTheme.hairlineBorder(for: colorScheme),
+                                    lineWidth: 0.5
+                                )
+                        )
                     }
                     .buttonStyle(.plain)
                 }

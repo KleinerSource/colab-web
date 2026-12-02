@@ -60,6 +60,10 @@ struct JasnaConfigSheet: View {
                     Text("默认单槽位串行排队；仅手动点击「并行执行」时可同时运行多任务（单激活码最多 3 个在线并发）。")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
+                    Toggle("自动升级远端 Worker", isOn: $draft.autoUpgradeWorker)
+                    Text("关闭后，兼容版本的远端 Worker 将改为手动点击「升级 Worker」；若远端缺失、低于最低兼容版本或功能需要新版支持，仍会在任务空闲后自动强制升级。")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
                 }
 
                 Section("Google Drive 与默认上传通道") {

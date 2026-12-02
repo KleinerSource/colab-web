@@ -1,6 +1,6 @@
 # Colab Web — Google Colab CLI 全功能 Web 管理控制台
 
-> 当前版本：**v0.6.1** | 更新记录详见 [CHANGELOG.md](./CHANGELOG.md)
+> 当前版本：**v0.6.2** | 更新记录详见 [CHANGELOG.md](./CHANGELOG.md)
 
 基于 **Go 1.27** 与 **React 19 + TypeScript + Tailwind CSS + xterm.js** 构建的单二进制 Google Colab CLI (`google-colab-cli 0.8.0+`) Web 管理平台，方便在浏览器中一站式管理 Colab 设备、算力配额、代码执行、远程文件、独立批量视频下载、交互式 SSH 终端与 Jasna LTX 视频修复工作流。
 

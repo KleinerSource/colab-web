@@ -252,11 +252,64 @@ func (p *Pool) watchEntry(session string, ent *poolEntry) {
 			if isClosed {
 				return
 			}
-			if _, _, err := ent.client.SendRequest("keepalive@openssh.com", true, nil); err != nil {
+			probeDone := make(chan error, 1)
+			go func() {
+				_, _, err := ent.client.SendRequest("keepalive@openssh.com", true, nil)
+				probeDone <- err
+			}()
+			timer := time.NewTimer(10 * time.Second)
+			select {
+			case err := <-probeDone:
+				timer.Stop()
+				if err != nil {
+					p.evictEntry(session, ent)
+					return
+				}
+			case <-timer.C:
+				p.evictEntry(session, ent)
+				return
+			case <-waitDone:
+				timer.Stop()
 				p.evictEntry(session, ent)
 				return
 			}
 		}
+	}
+}
+
+// probeAndEvictIfHung checks whether a pooled SSH connection is still responsive
+// after an operation times out, evicting the tunnel if keepalive hangs or fails.
+func (p *Pool) probeAndEvictIfHung(rawSession string, client *ssh.Client) {
+	if client == nil {
+		return
+	}
+	session := rawSession
+	if ref, err := colab.ParseSessionRef(rawSession, config.DefaultSystemAccountID); err == nil {
+		session = ref.StorageKey()
+	}
+	p.mu.Lock()
+	ent, ok := p.entries[session]
+	if !ok || ent.closed || ent.client != client {
+		p.mu.Unlock()
+		return
+	}
+	p.mu.Unlock()
+
+	probeDone := make(chan error, 1)
+	go func() {
+		_, _, err := client.SendRequest("keepalive@openssh.com", true, nil)
+		probeDone <- err
+	}()
+	timer := time.NewTimer(3 * time.Second)
+	defer timer.Stop()
+
+	select {
+	case err := <-probeDone:
+		if err != nil {
+			p.evictEntry(session, ent)
+		}
+	case <-timer.C:
+		p.evictEntry(session, ent)
 	}
 }
 
@@ -525,9 +578,34 @@ func (p *Pool) Exec(ctx context.Context, session, command string, stdin io.Reade
 	}
 	defer lease.Release()
 
-	sess, err := lease.Client().NewSession()
-	if err != nil {
-		return "", "", err
+	client := lease.Client()
+	type newSessionResult struct {
+		sess *ssh.Session
+		err  error
+	}
+	sessCh := make(chan newSessionResult, 1)
+	go func() {
+		s, err := client.NewSession()
+		sessCh <- newSessionResult{sess: s, err: err}
+	}()
+
+	var sess *ssh.Session
+	select {
+	case res := <-sessCh:
+		if res.err != nil {
+			return "", "", res.err
+		}
+		sess = res.sess
+	case <-ctx.Done():
+		go func() {
+			if res := <-sessCh; res.sess != nil {
+				_ = res.sess.Close()
+			}
+		}()
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			go p.probeAndEvictIfHung(session, client)
+		}
+		return "", "", ctx.Err()
 	}
 	defer sess.Close()
 
@@ -548,6 +626,9 @@ func (p *Pool) Exec(ctx context.Context, session, command string, stdin io.Reade
 		return stdout.String(), stderr.String(), runErr
 	case <-ctx.Done():
 		_ = sess.Close()
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			go p.probeAndEvictIfHung(session, client)
+		}
 		return stdout.String(), stderr.String(), ctx.Err()
 	}
 }

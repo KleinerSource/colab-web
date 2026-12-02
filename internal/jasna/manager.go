@@ -1014,6 +1014,33 @@ func cloneOverview(ov *DeviceOverview) *DeviceOverview {
 	return &cp
 }
 
+func isDeadlineExceededError(err error) bool {
+	if err == nil {
+		return false
+	}
+	return errors.Is(err, context.DeadlineExceeded) ||
+		strings.Contains(strings.ToLower(err.Error()), "context deadline exceeded")
+}
+
+func formatOverviewProbeError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if isDeadlineExceededError(err) {
+		return errors.New("探测远端 Jasna 状态超时，请稍后重试或检查 Colab 设备 SSH 连接状态")
+	}
+	return err
+}
+
+func (m *Manager) cachedOverviewClone(session string) *DeviceOverview {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if ce, ok := m.overviewCache[session]; ok && ce.data != nil {
+		return cloneOverview(ce.data)
+	}
+	return nil
+}
+
 func (m *Manager) refreshOverviewAsync(session string) {
 	m.mu.Lock()
 	if m.stopped {
@@ -1031,7 +1058,7 @@ func (m *Manager) refreshOverviewAsync(session string) {
 
 	go func() {
 		defer m.bgWG.Done()
-		ctx, cancel := context.WithTimeout(m.bgCtx, 25*time.Second)
+		ctx, cancel := context.WithTimeout(m.bgCtx, 55*time.Second)
 		defer cancel()
 		m.executeAndStoreOverview(ctx, session, call)
 	}()
@@ -1078,46 +1105,74 @@ func (m *Manager) GetOverviewWithOptions(ctx context.Context, session string, fo
 		return nil, err
 	}
 
-	m.mu.Lock()
-	if force {
-		if m.sshWatchPaused != nil && m.sshWatchPaused[session] {
-			delete(m.sshWatchPaused, session)
-			if hub := m.streamHubs[session]; hub != nil {
-				hub.nudge()
+	retried := false
+	for {
+		m.mu.Lock()
+		if force {
+			if m.sshWatchPaused != nil && m.sshWatchPaused[session] {
+				delete(m.sshWatchPaused, session)
+				if hub := m.streamHubs[session]; hub != nil {
+					hub.nudge()
+				}
+			}
+		} else {
+			if ce, ok := m.overviewCache[session]; ok && ce.data != nil {
+				freshTTL := 12 * time.Second
+				if ce.data.ActiveTask != nil || ce.data.WaitingTaskCount > 0 || (ce.data.Deploy != nil && ce.data.Deploy.Stage == "deploying") {
+					freshTTL = 1500 * time.Millisecond
+				}
+				stale := time.Since(ce.fetchedAt) >= freshTTL
+				cached := cloneOverview(ce.data)
+				m.mu.Unlock()
+				if stale {
+					m.refreshOverviewAsync(session)
+				}
+				return cached, nil
 			}
 		}
-	} else {
-		if ce, ok := m.overviewCache[session]; ok && ce.data != nil {
-			freshTTL := 12 * time.Second
-			if ce.data.ActiveTask != nil || ce.data.WaitingTaskCount > 0 || (ce.data.Deploy != nil && ce.data.Deploy.Stage == "deploying") {
-				freshTTL = 1500 * time.Millisecond
-			}
-			stale := time.Since(ce.fetchedAt) >= freshTTL
-			cached := cloneOverview(ce.data)
+		if call, ok := m.overviewInflight[session]; ok {
 			m.mu.Unlock()
-			if stale {
-				m.refreshOverviewAsync(session)
+			select {
+			case <-call.done:
+				if call.err == nil && call.res != nil {
+					return cloneOverview(call.res), nil
+				}
+				if !force {
+					if cached := m.cachedOverviewClone(session); cached != nil {
+						return cached, nil
+					}
+				}
+				if !retried && ctx.Err() == nil && isDeadlineExceededError(call.err) {
+					retried = true
+					continue
+				}
+				return nil, formatOverviewProbeError(call.err)
+			case <-ctx.Done():
+				if !force && isDeadlineExceededError(ctx.Err()) {
+					if cached := m.cachedOverviewClone(session); cached != nil {
+						return cached, nil
+					}
+				}
+				return nil, formatOverviewProbeError(ctx.Err())
 			}
-			return cached, nil
 		}
-	}
-	if call, ok := m.overviewInflight[session]; ok {
+		call := &overviewInflightCall{done: make(chan struct{})}
+		m.overviewInflight[session] = call
 		m.mu.Unlock()
-		select {
-		case <-call.done:
-			if call.err != nil {
-				return nil, call.err
-			}
-			return cloneOverview(call.res), nil
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
-	}
-	call := &overviewInflightCall{done: make(chan struct{})}
-	m.overviewInflight[session] = call
-	m.mu.Unlock()
 
-	return m.executeAndStoreOverview(ctx, session, call)
+		fgCtx, fgCancel := context.WithTimeout(ctx, 45*time.Second)
+		res, err := m.executeAndStoreOverview(fgCtx, session, call)
+		fgCancel()
+		if err != nil {
+			if !force && isDeadlineExceededError(err) {
+				if cached := m.cachedOverviewClone(session); cached != nil {
+					return cached, nil
+				}
+			}
+			return nil, formatOverviewProbeError(err)
+		}
+		return res, nil
+	}
 }
 
 type rawOverviewPayload struct {
@@ -1142,7 +1197,7 @@ func (m *Manager) probeOverview(ctx context.Context, session string) (*DeviceOve
 		"overview",
 		"--jasna-root", jasnaRoot,
 		"--max-conc", fmt.Sprintf("%d", maxConc),
-	}, nil, 25)
+	}, nil, 45)
 	if err != nil {
 		return nil, err
 	}

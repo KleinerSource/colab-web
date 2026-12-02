@@ -2,6 +2,17 @@
 
 本项目所有重要版本变更均记录在此文件中。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，版本号遵循语义化版本规范。
 
+## [0.6.2] - 2026-12-02
+
+### 优化与修复
+
+- **修复获取 Jasna 状态 `context deadline exceeded` 超时问题（`colab-worker v1.3.3`）**：
+  - **并发化 Worker 环境探针**：将远端 `jasna --version`（10s）与 `jasna --activation-status`（12s）改为并发执行并保留 `current` 软链版本回退，最坏耗时由 35s 降至 12s 以内。
+  - **SSH 连接池超时检测与僵尸连接驱逐**：为 `watchEntry` 的 `keepalive@openssh.com` 增加 10s 超时监听，为 `Pool.Exec` 的 `NewSession()` 与 `sess.Run()` 补充超时中断与 3s `keepalive` 探活，一旦无响应立即主动驱逐半开隧道。
+  - **保留 SSH Worker 超时约束与错误链**：`execWorker` 的 SSH 分支应用 `timeoutSec` 上下文超时控制，并在标准输出/错误为空时原样透传或 `%w` 包装错误以保留 `context.DeadlineExceeded` 错误链。
+  - **Overview 探测扩容、单飞重试与缓存降级**：将后台刷新与前台/Worker 探测超时分别扩展至 55s 与 45s；支持合并等待 `overviewInflight` 超时后自动重发一次前台探测及非强制刷新时降级返回缓存数据，并统一输出可读的中文超时提示；补充 `TestGetOverviewTimeoutFallsBackToCacheAndTranslatesError` 单元测试。
+- **加固 `colab-worker` 自动升级防冲突保护**：扩展 SSH 与 `colab exec` 双通道忙碌检测，覆盖 `env` 包装命令、`colab-worker post-export-hook`/`queue-dispatch`、`run_deploy.sh`、`jasna` 全量任务参数以及 `queue.lock`/`install.lock`/`slot_*.lock` 内核 `flock` 文件锁检查；在升级覆盖替换（`mv -f` / `os.replace`）前加锁并二次复核消除 TOCTOU 竞态，防止运行中的 Jasna 任务因自动升级 Worker 受影响；补充防 TOCTOU 与全量探针单元测试。
+
 ## [0.6.1] - 2026-12-02
 
 ### 新增功能

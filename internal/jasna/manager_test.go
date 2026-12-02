@@ -2254,3 +2254,221 @@ func TestValidateSubmitRequestRejectsTrialBatchAndDir(t *testing.T) {
 		t.Fatalf("expected trial+remote to pass validation, got %v", err)
 	}
 }
+
+func TestGetOverviewTimeoutFallsBackToCacheAndTranslatesError(t *testing.T) {
+	tmp := t.TempDir()
+	sessionsPath := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessionsPath, []byte(`{"g4":{"name":"g4","endpoint":"m-s-test"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "webcfg.json"), config.AppOverrides{
+		SessionConfigPath: sessionsPath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	overviewCalls := 0
+	failTimeout := true
+	runner := &spyRunner{
+		onRun: func(args []string, script string) (colab.RunResult, error) {
+			if strings.Contains(script, workerReadySentinel) {
+				return colab.RunResult{Stdout: workerReadySentinel + "\n"}, nil
+			}
+			if strings.Contains(script, "overview") {
+				overviewCalls++
+				if failTimeout {
+					return colab.RunResult{}, context.DeadlineExceeded
+				}
+				return colab.RunResult{
+					Stdout: overviewSentinel + `{"session":"g4","worker_version":"1.3.2","env":{"jasna_installed":true,"jasna_version":"v0.12.6","activated":true}}` + "\n",
+				}, nil
+			}
+			return colab.RunResult{}, nil
+		},
+	}
+	mgr := NewManager(runner, store, nil, nil)
+	defer mgr.Shutdown()
+
+	// 1. Empty cache + DeadlineExceeded -> translated Chinese timeout error.
+	_, err = mgr.GetOverviewWithOptions(context.Background(), "g4", true)
+	if err == nil || !strings.Contains(err.Error(), "探测远端 Jasna 状态超时") {
+		t.Fatalf("expected friendly Chinese timeout message, got %v", err)
+	}
+
+	// 2. Stale cache present + !force -> returns cached overview without surfacing timeout error.
+	mgr.mu.Lock()
+	mgr.overviewCache["g4"] = overviewCacheEntry{
+		data: &DeviceOverview{
+			Session: "g4",
+			Env:     EnvStatus{JasnaInstalled: true, JasnaVersion: "v0.12.6", Activated: true},
+		},
+		fetchedAt: time.Now().Add(-30 * time.Second),
+	}
+	mgr.mu.Unlock()
+
+	ov, err := mgr.GetOverview(context.Background(), "g4")
+	if err != nil || ov == nil || ov.Env.JasnaVersion != "v0.12.6" {
+		t.Fatalf("expected cached overview fallback when stale, got ov=%+v err=%v", ov, err)
+	}
+
+	// 3. Waiter coalescing on timed-out inflight call retries once when cache is empty and force=true.
+	mgr.mu.Lock()
+	delete(mgr.overviewCache, "g4")
+	inflight := &overviewInflightCall{done: make(chan struct{})}
+	mgr.overviewInflight["g4"] = inflight
+	mgr.mu.Unlock()
+
+	failTimeout = false
+	go func() {
+		time.Sleep(15 * time.Millisecond)
+		inflight.err = context.DeadlineExceeded
+		mgr.mu.Lock()
+		if mgr.overviewInflight["g4"] == inflight {
+			delete(mgr.overviewInflight, "g4")
+		}
+		mgr.mu.Unlock()
+		close(inflight.done)
+	}()
+
+	ovRetry, err := mgr.GetOverviewWithOptions(context.Background(), "g4", true)
+	if err != nil || ovRetry == nil || !ovRetry.Env.Activated || ovRetry.Env.JasnaVersion != "v0.12.6" {
+		t.Fatalf("expected retry after timed-out inflight call to succeed, got ov=%+v err=%v", ovRetry, err)
+	}
+}
+
+func TestEnsureWorkerInstallTimeTOCTOUBusyDefersCleanly(t *testing.T) {
+	tmp := t.TempDir()
+	sessionsPath := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessionsPath, []byte(`{"g4":{"name":"g4","endpoint":"m-s-test"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "webcfg.json"), config.AppOverrides{
+		SessionConfigPath: sessionsPath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var pushCalls atomic.Int32
+	runner := &spyRunner{
+		onRun: func(args []string, script string) (colab.RunResult, error) {
+			if strings.Contains(script, "base64.b64decode") && strings.Contains(script, "os.replace") {
+				pushCalls.Add(1)
+				return colab.RunResult{
+					Stdout: workerInstallBusySentinel + ":PID 4321: /tmp/colab-web-jasna/colab-worker task-run\n",
+				}, nil
+			}
+			if strings.Contains(script, workerOutdatedSentinel) {
+				return colab.RunResult{Stdout: workerOutdatedSentinel + "\n"}, nil
+			}
+			return colab.RunResult{}, nil
+		},
+	}
+
+	mgr := NewManager(runner, store, nil, nil)
+	defer mgr.Shutdown()
+
+	if err := mgr.ensureWorker(context.Background(), "g4"); err != nil {
+		t.Fatalf("expected TOCTOU install-time busy to defer cleanly, got %v", err)
+	}
+	if pushCalls.Load() != 1 {
+		t.Fatalf("expected 1 install attempt, got %d", pushCalls.Load())
+	}
+
+	mgr.mu.Lock()
+	pendingReason := mgr.workerUpgradePending["g4"]
+	_, ready := mgr.workerReady["g4"]
+	mgr.mu.Unlock()
+	if !strings.Contains(pendingReason, "PID 4321") {
+		t.Fatalf("expected workerUpgradePending reason to preserve PID 4321, got %q", pendingReason)
+	}
+	if ready {
+		t.Fatalf("expected workerReady not to be cached when install-time check deferred upgrade")
+	}
+
+	_, upErr := mgr.UpgradeWorker(context.Background(), "g4")
+	if upErr == nil || !strings.Contains(upErr.Error(), "PID 4321") {
+		t.Fatalf("expected explicit UpgradeWorker to fail with PID 4321 detail, got %v", upErr)
+	}
+}
+
+func TestWorkerBusyProbeIncludesHooksLocksAndEnvUnwrap(t *testing.T) {
+	tmp := t.TempDir()
+	sessionsPath := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessionsPath, []byte(`{"g4":{"name":"g4","endpoint":"m-s-test"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "webcfg.json"), config.AppOverrides{
+		SessionConfigPath: sessionsPath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var chkPyScript, pushPyScript string
+	runner := &spyRunner{
+		onRun: func(args []string, script string) (colab.RunResult, error) {
+			if strings.Contains(script, "base64.b64decode") && strings.Contains(script, "os.replace") {
+				pushPyScript = script
+				return colab.RunResult{Stdout: workerReadySentinel + "\n"}, nil
+			}
+			if strings.Contains(script, workerOutdatedSentinel) {
+				chkPyScript = script
+				return colab.RunResult{Stdout: workerOutdatedSentinel + "\n"}, nil
+			}
+			return colab.RunResult{}, nil
+		},
+	}
+
+	mgr := NewManager(runner, store, nil, nil)
+	defer mgr.Shutdown()
+
+	if err := mgr.ensureWorker(context.Background(), "g4"); err != nil {
+		t.Fatalf("ensureWorker failed: %v", err)
+	}
+
+	requiredTokens := []string{
+		"post-export-hook",
+		"queue-dispatch",
+		"run_deploy.sh",
+		"--ltx-trial",
+		"--restoration-model-name",
+		"--working-directory",
+		"install.lock",
+		"slot_*.lock",
+		"queue.lock",
+	}
+
+	for _, tok := range requiredTokens {
+		if !strings.Contains(chkPyScript, tok) {
+			t.Fatalf("expected chkPy to contain %q", tok)
+		}
+		if !strings.Contains(pushPyScript, tok) {
+			t.Fatalf("expected pushPy to contain %q", tok)
+		}
+	}
+	if !strings.Contains(chkPyScript, "_unwrap_env") || !strings.Contains(pushPyScript, "_unwrap_env") {
+		t.Fatalf("expected Python probes to unwrap env wrappers")
+	}
+	if strings.Contains(pushPyScript, workerBusySentinel) {
+		t.Fatalf("expected pushPy not to contain check-time workerBusySentinel literal")
+	}
+	if !strings.Contains(pushPyScript, workerInstallBusySentinel) {
+		t.Fatalf("expected pushPy to contain workerInstallBusySentinel")
+	}
+
+	sshChk := buildSSHWorkerCheckCmd(workerbin.SHA256(), "/root/jasna-pipeline")
+	sshInstall := buildSSHWorkerInstallCmd("/root/jasna-pipeline")
+	for _, tok := range append(requiredTokens, "\"env\"") {
+		if !strings.Contains(sshChk, tok) {
+			t.Fatalf("expected sshChk to contain %q", tok)
+		}
+		if !strings.Contains(sshInstall, tok) {
+			t.Fatalf("expected sshInstall to contain %q", tok)
+		}
+	}
+	if !strings.Contains(sshInstall, workerInstallBusySentinel) || !strings.Contains(sshInstall, "flock -n 9") {
+		t.Fatalf("expected sshInstall to hold queue.lock via flock -n 9 and emit workerInstallBusySentinel")
+	}
+}

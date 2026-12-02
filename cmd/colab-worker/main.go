@@ -565,7 +565,7 @@ func renameFileWithSuffix(filePath, uploadSuffix string, logFn func(string)) (st
 			return filePath, err
 		}
 		if logFn != nil {
-			logFn(fmt.Sprintf("[colab-web] 上传 Google Drive 前已重命名后缀为 %s: %s", suf, renamedFile))
+			logFn(fmt.Sprintf("[jasna-studio] 上传 Google Drive 前已重命名后缀为 %s: %s", suf, renamedFile))
 		}
 	}
 	return renamedFile, nil

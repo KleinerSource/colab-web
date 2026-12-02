@@ -18,9 +18,9 @@ import (
 	"strings"
 	"time"
 
-	"colab-web/internal/colab"
-	"colab-web/internal/nodes"
-	"colab-web/internal/workerbin"
+	"jasna-studio/internal/colab"
+	"jasna-studio/internal/nodes"
+	"jasna-studio/internal/workerbin"
 )
 
 const (

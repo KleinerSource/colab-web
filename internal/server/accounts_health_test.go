@@ -8,11 +8,11 @@ import (
 	"path/filepath"
 	"testing"
 
-	"colab-web/internal/colab"
-	"colab-web/internal/config"
-	"colab-web/internal/jobs"
-	"colab-web/internal/telemetry"
-	"colab-web/internal/terminal"
+	"jasna-studio/internal/colab"
+	"jasna-studio/internal/config"
+	"jasna-studio/internal/jobs"
+	"jasna-studio/internal/telemetry"
+	"jasna-studio/internal/terminal"
 )
 
 func TestHealthAndAccountsReadyCount(t *testing.T) {

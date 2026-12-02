@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"colab-web/internal/config"
+	"jasna-studio/internal/config"
 )
 
 func TestExecRunnerValidateSafeArgs(t *testing.T) {

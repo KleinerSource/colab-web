@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"strconv"
 
-	"colab-web/internal/colab"
+	"jasna-studio/internal/colab"
 )
 
 func (s *Server) handleListHistory(w http.ResponseWriter, r *http.Request) {

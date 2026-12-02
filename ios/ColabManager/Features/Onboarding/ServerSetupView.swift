@@ -28,9 +28,9 @@ struct ServerSetupView: View {
                                 .foregroundColor(Color(red: 0.06, green: 0.09, blue: 0.16))
                         }
                         VStack(alignment: .leading, spacing: 3) {
-                            Text("Colab Manager")
+                            Text("Jasna Studio")
                                 .font(.title3.weight(.bold))
-                            Text("连接您局域网或远程运行的 colab-web 控制台")
+                            Text("连接您局域网或远程运行的 Jasna Studio 控制台")
                                 .font(.caption)
                                 .foregroundColor(.secondary)
                         }

@@ -7,11 +7,11 @@ import (
 	"strings"
 	"time"
 
-	"colab-web/internal/colab"
-	"colab-web/internal/config"
-	"colab-web/internal/eventlog"
-	"colab-web/internal/jobs"
-	"colab-web/internal/terminal"
+	"jasna-studio/internal/colab"
+	"jasna-studio/internal/config"
+	"jasna-studio/internal/eventlog"
+	"jasna-studio/internal/jobs"
+	"jasna-studio/internal/terminal"
 )
 
 func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {

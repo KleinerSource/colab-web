@@ -9,8 +9,8 @@ import (
 	"runtime"
 	"time"
 
-	"colab-web/internal/nodes"
-	"colab-web/internal/sshpool"
+	"jasna-studio/internal/nodes"
+	"jasna-studio/internal/sshpool"
 )
 
 var errLocalLinuxOnly = errors.New("本机 GPU 节点仅支持在 Linux 系统上直接运行，当前宿主系统为 " + runtime.GOOS)

@@ -12,14 +12,14 @@ import (
 	"testing"
 	"time"
 
-	"colab-web/internal/colab"
-	"colab-web/internal/config"
-	"colab-web/internal/eventlog"
-	"colab-web/internal/jasna"
-	"colab-web/internal/jobs"
-	"colab-web/internal/telemetry"
-	"colab-web/internal/terminal"
-	"colab-web/internal/version"
+	"jasna-studio/internal/colab"
+	"jasna-studio/internal/config"
+	"jasna-studio/internal/eventlog"
+	"jasna-studio/internal/jasna"
+	"jasna-studio/internal/jobs"
+	"jasna-studio/internal/telemetry"
+	"jasna-studio/internal/terminal"
+	"jasna-studio/internal/version"
 	"github.com/coder/websocket"
 )
 

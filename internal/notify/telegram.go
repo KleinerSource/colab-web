@@ -20,9 +20,9 @@ import (
 	"sync"
 	"time"
 
-	"colab-web/internal/colab"
-	"colab-web/internal/config"
-	"colab-web/internal/jobs"
+	"jasna-studio/internal/colab"
+	"jasna-studio/internal/config"
+	"jasna-studio/internal/jobs"
 )
 
 const (
@@ -897,7 +897,7 @@ func (n *TelegramNotifier) NotifyJasnaEvent(eventKind, session, taskID, modelLab
 func (n *TelegramNotifier) SendTest(ctx context.Context, override *config.TelegramConfig) error {
 	cfg := n.mergeConfig(override)
 	msg := fmt.Sprintf(
-		"🧪 <b>Colab Web Telegram 通知测试成功</b>\n"+
+		"🧪 <b>Jasna Studio Telegram 通知测试成功</b>\n"+
 			"• 时间：%s\n"+
 			"• 说明：您的机器人与 Chat ID 配置正常，后续将按已选通知类型为您推送。",
 		time.Now().Format("2006-01-02 15:04:05"),

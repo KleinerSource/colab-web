@@ -14,10 +14,10 @@ import (
 	"testing"
 	"time"
 
-	"colab-web/internal/colab"
-	"colab-web/internal/config"
-	"colab-web/internal/nodes"
-	"colab-web/internal/workerbin"
+	"jasna-studio/internal/colab"
+	"jasna-studio/internal/config"
+	"jasna-studio/internal/nodes"
+	"jasna-studio/internal/workerbin"
 )
 
 type spyRunner struct {

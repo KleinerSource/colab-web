@@ -10,13 +10,13 @@ import (
 	"runtime"
 	"testing"
 
-	"colab-web/internal/colab"
-	"colab-web/internal/config"
-	"colab-web/internal/filesvc"
-	"colab-web/internal/jasna"
-	"colab-web/internal/nodes"
-	"colab-web/internal/sshpool"
-	"colab-web/internal/transport"
+	"jasna-studio/internal/colab"
+	"jasna-studio/internal/config"
+	"jasna-studio/internal/filesvc"
+	"jasna-studio/internal/jasna"
+	"jasna-studio/internal/nodes"
+	"jasna-studio/internal/sshpool"
+	"jasna-studio/internal/transport"
 )
 
 func newNodesTestServer(t *testing.T) (*Server, *config.Store) {

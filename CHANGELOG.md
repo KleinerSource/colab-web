@@ -27,6 +27,7 @@
 - **重构「系统总览」与「算力节点 / Jasna 控制台」细节体验**：
   - 「系统总览」提升「活跃算力节点矩阵」至全宽主区域（桌面 3 列网格），彻底解决长 GPU 型号名称挤压节点标题与 `私有 SSH` 徽章纵向折行问题；将 Colab 多账号配额与权限诊断收拢到次级双栏区。
   - 「算力节点」页在选中非孤立节点时自动拉取设备硬件遥测，筛选栏首项更名为 **「全部分组」** 并补齐 **「私有 SSH」** 与 **「本机 GPU」** 分组标签；「Jasna 控制台」「文件管理」「实时终端」「软件包」「工作台」等页面的服务器选择器统一精简为纯节点名称展示（重名时追加账号/来源区分）。
+  - **构建与打包产物及文案更名**：主程序构建产物统一更名为 `jasna-studio` / `jasna-studio.exe`（`--version` 同步输出 `jasna-studio`），GitHub Actions 导出的未签名 iOS 安装包更名为 `JasnaStudio-v<version>-unsigned.ipa`（保持原 Bundle ID 以兼容覆盖升级）；同步将 Web、iOS、Telegram 测试通知、日志导出文件名及远程 Worker 日志前缀 `[colab-web]` 统一调整为 `Jasna Studio` / `[jasna-studio]`。
 - **iOS 与 Jasna 稳定性修复**：
   - 优化 iOS 下拉刷新可靠性（`reliableRefreshable`）并抑制未变化的状态重复发布，减少列表滚动与切换抖动；修复 Jasna 在线激活始终正确传递 `--license-code` 参数并完善超时提示。
 

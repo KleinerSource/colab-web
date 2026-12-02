@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"colab-web/internal/colab"
+	"jasna-studio/internal/colab"
 )
 
 type scriptStep struct {

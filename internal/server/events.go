@@ -8,10 +8,10 @@ import (
 	"sync"
 	"time"
 
-	"colab-web/internal/colab"
-	"colab-web/internal/eventlog"
-	"colab-web/internal/jobs"
-	"colab-web/internal/notify"
+	"jasna-studio/internal/colab"
+	"jasna-studio/internal/eventlog"
+	"jasna-studio/internal/jobs"
+	"jasna-studio/internal/notify"
 )
 
 type globalEvent struct {

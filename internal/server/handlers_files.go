@@ -9,8 +9,8 @@ import (
 	"strconv"
 	"strings"
 
-	"colab-web/internal/colab"
-	"colab-web/internal/eventlog"
+	"jasna-studio/internal/colab"
+	"jasna-studio/internal/eventlog"
 )
 
 func normalizeServerFilePath(p string) string {

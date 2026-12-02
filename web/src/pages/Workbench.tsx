@@ -38,7 +38,7 @@ x = np.linspace(0, 10, 200)
 plt.figure(figsize=(7, 4))
 plt.plot(x, np.sin(x), label="sin(x)")
 plt.plot(x, np.cos(x), label="cos(x)")
-plt.title("Colab Web Plot Preview")
+plt.title("Jasna Studio Plot Preview")
 plt.legend()
 plt.grid(True)
 plt.show()`,

@@ -4,7 +4,7 @@ import (
 	"errors"
 	"strings"
 
-	"colab-web/internal/config"
+	"jasna-studio/internal/config"
 )
 
 const sessionRefSeparator = "::"

@@ -6,9 +6,9 @@ import (
 	"runtime"
 	"testing"
 
-	"colab-web/internal/config"
-	"colab-web/internal/nodes"
-	"colab-web/internal/sshpool"
+	"jasna-studio/internal/config"
+	"jasna-studio/internal/nodes"
+	"jasna-studio/internal/sshpool"
 )
 
 func TestExecutorLocalGuardAndStatus(t *testing.T) {

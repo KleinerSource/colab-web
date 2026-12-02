@@ -8,10 +8,10 @@ import (
 	"testing"
 	"time"
 
-	"colab-web/internal/colab"
-	"colab-web/internal/config"
-	"colab-web/internal/eventlog"
-	"colab-web/internal/workerbin"
+	"jasna-studio/internal/colab"
+	"jasna-studio/internal/config"
+	"jasna-studio/internal/eventlog"
+	"jasna-studio/internal/workerbin"
 )
 
 func TestResolveDownloadItems(t *testing.T) {

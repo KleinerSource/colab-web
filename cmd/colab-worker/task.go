@@ -566,7 +566,7 @@ func runJasnaProcess(m *TaskManifest, taskID, inputPath, outputPath string, isDi
 			return nil
 		})
 		if hasResume {
-			logBoth("[colab-web] 检测到已有工作目录规格一致，启用断点续传模式...")
+			logBoth("[jasna-studio] 检测到已有工作目录规格一致，启用断点续传模式...")
 		}
 	} else {
 		if !isDir {
@@ -581,13 +581,13 @@ func runJasnaProcess(m *TaskManifest, taskID, inputPath, outputPath string, isDi
 
 	if isDir {
 		if fileExists(filepath.Join(jobDir, "done.dir")) && os.Getenv("JASNA_FORCE_RECHECK") != "1" {
-			logBoth("[colab-web] 目录批处理任务已完成，跳过重复推理。")
+			logBoth("[jasna-studio] 目录批处理任务已完成，跳过重复推理。")
 			return nil, 0, nil
 		}
 	} else {
 		if fileExists(filepath.Join(jobDir, "done.sha256")) {
 			if verifyDoneSHA256(filepath.Join(jobDir, "done.sha256"), outputPath) {
-				logBoth("[colab-web] 任务已完成，跳过重复推理。")
+				logBoth("[jasna-studio] 任务已完成，跳过重复推理。")
 				return nil, 0, nil
 			}
 			return nil, 1, errors.New("已完成的输出文件校验失败。")
@@ -606,7 +606,7 @@ func runJasnaProcess(m *TaskManifest, taskID, inputPath, outputPath string, isDi
 	}
 
 	if strings.HasPrefix(m.Model, "ltx") && detectIsColabEnv() {
-		logBoth("[colab-web] 提示：Colab 非官方支持环境（Issue #768），已确保驱动库注册到 /usr/lib64/nvidia 与 ldconfig，继续运行官方程序。")
+		logBoth("[jasna-studio] 提示：Colab 非官方支持环境（Issue #768），已确保驱动库注册到 /usr/lib64/nvidia 与 ldconfig，继续运行官方程序。")
 	}
 
 	markerPath := filepath.Join(jobDir, "export.ok")
@@ -666,9 +666,9 @@ func runJasnaProcess(m *TaskManifest, taskID, inputPath, outputPath string, isDi
 
 	latestLog := filepath.Join(jobDir, "latest.log")
 	if m.Mode == "trial" {
-		logBoth("[colab-web] 开始试用测速，日志：" + latestLog)
+		logBoth("[jasna-studio] 开始试用测速，日志：" + latestLog)
 	} else {
-		logBoth("[colab-web] 开始正式处理，日志：" + latestLog)
+		logBoth("[jasna-studio] 开始正式处理，日志：" + latestLog)
 	}
 
 	latestFile, _ := os.OpenFile(latestLog, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
@@ -705,7 +705,7 @@ func runJasnaProcess(m *TaskManifest, taskID, inputPath, outputPath string, isDi
 		return tail, 1, errors.New("LTX 运行时验证或推理失败。")
 	}
 	if m.Mode == "trial" {
-		logBoth("[colab-web] 试用结束（仅测速，不代表真实修复成功）。")
+		logBoth("[jasna-studio] 试用结束（仅测速，不代表真实修复成功）。")
 		return tail, 0, nil
 	}
 
@@ -726,7 +726,7 @@ func runJasnaProcess(m *TaskManifest, taskID, inputPath, outputPath string, isDi
 		if !ffprobeHasVideo(outputPath) {
 			return tail, 1, errors.New("未收到官方导出成功回调。")
 		}
-		logBoth("[colab-web] 提示：未检测到回调标记，但输出视频已存在且通过 FFprobe 校验，继续后续流程。")
+		logBoth("[jasna-studio] 提示：未检测到回调标记，但输出视频已存在且通过 FFprobe 校验，继续后续流程。")
 	}
 	if !ffprobeHasVideo(outputPath) {
 		return tail, 1, errors.New("输出视频校验失败。")
@@ -807,7 +807,7 @@ func cmdTaskRun(args []string) error {
 	go func() {
 		for sig := range sigCh {
 			cancelRequested.Store(true)
-			msg := fmt.Sprintf("[colab-web] 收到停止信号 (%v)，正在优雅中断当前视频以保留断点缓存...", sig)
+			msg := fmt.Sprintf("[jasna-studio] 收到停止信号 (%v)，正在优雅中断当前视频以保留断点缓存...", sig)
 			fmt.Println(msg)
 			appendLog(logPath, msg)
 			interruptActiveChild()
@@ -866,7 +866,7 @@ func cmdTaskRun(args []string) error {
 
 	slotFile, _, slotErr := acquireProcessSlot(m.JasnaRoot, maxConc)
 	if slotErr != nil {
-		logBoth("[colab-web] 错误：" + slotErr.Error())
+		logBoth("[jasna-studio] 错误：" + slotErr.Error())
 		setStage("failed", 1, slotErr.Error(), "", "")
 		return slotErr
 	}
@@ -881,7 +881,7 @@ func cmdTaskRun(args []string) error {
 		detectIsColabEnv(),
 	)
 	if gpuErr != nil {
-		logBoth("[colab-web] 错误：" + gpuErr.Error())
+		logBoth("[jasna-studio] 错误：" + gpuErr.Error())
 		setStage("failed", 1, gpuErr.Error(), "", "")
 		return gpuErr
 	}
@@ -892,20 +892,20 @@ func cmdTaskRun(args []string) error {
 		st.UpdatedAt = utcNow()
 		_ = saveJSONAtomic(stPath, st)
 		if autoPickedGPU {
-			logBoth(fmt.Sprintf("[colab-web] 多卡自动调度：已选择空闲 GPU #%s (%s)", resolvedGPU, resolvedGPUName))
+			logBoth(fmt.Sprintf("[jasna-studio] 多卡自动调度：已选择空闲 GPU #%s (%s)", resolvedGPU, resolvedGPUName))
 		} else if wasExplicitGPU && resolvedGPUName != "" {
-			logBoth(fmt.Sprintf("[colab-web] 使用指定 GPU #%s (%s)", resolvedGPU, resolvedGPUName))
+			logBoth(fmt.Sprintf("[jasna-studio] 使用指定 GPU #%s (%s)", resolvedGPU, resolvedGPUName))
 		}
 	}
 
 	if _, err := syncRcloneConfig(m.JasnaRoot, m.RcloneConfig); err != nil {
-		logBoth("[colab-web] 同步 rclone.conf 失败: " + err.Error())
+		logBoth("[jasna-studio] 同步 rclone.conf 失败: " + err.Error())
 	}
 
 	if m.Mode == "run" && strings.HasPrefix(m.Model, "ltx") {
 		if !checkActivationStatus(m.JasnaRoot) {
 			msg := "当前设备尚未完成 Jasna 在线激活，请先在控制台输入激活码完成一次性在线激活"
-			logBoth("[colab-web] 错误：" + msg)
+			logBoth("[jasna-studio] 错误：" + msg)
 			setStage("failed", 1, msg, "", "")
 			return errors.New(msg)
 		}
@@ -931,7 +931,7 @@ func runSingleMode(m *TaskManifest, st *TaskStatus, tdir, stPath string, setStag
 
 	if resolvedOut != "" {
 		outputFile = resolvedOut
-		logBoth("[colab-web] 检测到推理已完成，跳过推理直接继续后续阶段: " + outputFile)
+		logBoth("[jasna-studio] 检测到推理已完成，跳过推理直接继续后续阶段: " + outputFile)
 	} else {
 		setStage("processing", 0, "", "", "")
 		_, rc, err := runJasnaProcess(m, m.ID, m.InputPath, outputFile, false, logBoth, logRaw)
@@ -940,7 +940,7 @@ func runSingleMode(m *TaskManifest, st *TaskStatus, tdir, stPath string, setStag
 			return errors.New("用户手动取消")
 		}
 		if err != nil {
-			logBoth("[colab-web] 错误：" + err.Error())
+			logBoth("[jasna-studio] 错误：" + err.Error())
 			setStage("failed", rc, err.Error(), "", "")
 			return err
 		}
@@ -966,14 +966,14 @@ func runSingleMode(m *TaskManifest, st *TaskStatus, tdir, stPath string, setStag
 			},
 		)
 		if upErr != nil {
-			logBoth("[colab-web] 上传失败: " + upErr.Error())
+			logBoth("[jasna-studio] 上传失败: " + upErr.Error())
 			setStage("failed", 1, upErr.Error(), "", outputFile)
 			return upErr
 		}
 	}
 
 	setStage("succeeded", 0, "", remotePath, outputFile)
-	logBoth("[colab-web] Jasna 任务完成！输出文件: " + outputFile)
+	logBoth("[jasna-studio] Jasna 任务完成！输出文件: " + outputFile)
 	return nil
 }
 
@@ -985,7 +985,7 @@ func runBatchMode(m *TaskManifest, st *TaskStatus, tdir, stPath string, setStage
 
 	total := len(st.Items)
 	autoUpload := m.AutoUpload && m.Mode == "run" && strings.ToLower(strings.TrimSpace(m.UploadMode)) != "none"
-	logBoth(fmt.Sprintf("[colab-web] 开始顺序队列处理: 共 %d 部视频 (模型: %s, 模式: %s)", total, m.Model, m.Mode))
+	logBoth(fmt.Sprintf("[jasna-studio] 开始顺序队列处理: 共 %d 部视频 (模型: %s, 模式: %s)", total, m.Model, m.Mode))
 
 	for idx := 0; idx < total; idx++ {
 		if cancelRequested.Load() {
@@ -997,7 +997,7 @@ func runBatchMode(m *TaskManifest, st *TaskStatus, tdir, stPath string, setStage
 		}
 		it := &st.Items[idx]
 		if it.Stage == "succeeded" {
-			logBoth(fmt.Sprintf("[colab-web] [%d/%d] 已完成，跳过: %s", idx+1, total, it.InputPath))
+			logBoth(fmt.Sprintf("[jasna-studio] [%d/%d] 已完成，跳过: %s", idx+1, total, it.InputPath))
 			continue
 		}
 
@@ -1019,7 +1019,7 @@ func runBatchMode(m *TaskManifest, st *TaskStatus, tdir, stPath string, setStage
 			outRef = outPath
 		}
 		setStage("processing", 0, "", st.RemotePath, outRef)
-		logBoth(fmt.Sprintf("[colab-web] [%d/%d] 开始处理: %s -> %s", idx+1, total, inPath, outPath))
+		logBoth(fmt.Sprintf("[jasna-studio] [%d/%d] 开始处理: %s -> %s", idx+1, total, inPath, outPath))
 
 		inferMarker := filepath.Join(tdir, fmt.Sprintf("infer_done_%d", idx))
 		var existingOut string
@@ -1030,7 +1030,7 @@ func runBatchMode(m *TaskManifest, st *TaskStatus, tdir, stPath string, setStage
 		if existingOut != "" {
 			outPath = existingOut
 			it.OutputPath = outPath
-			logBoth(fmt.Sprintf("[colab-web] [%d/%d] 检测到已完成推理输出 (%s)，跳过推理直接进入后续阶段", idx+1, total, outPath))
+			logBoth(fmt.Sprintf("[jasna-studio] [%d/%d] 检测到已完成推理输出 (%s)，跳过推理直接进入后续阶段", idx+1, total, outPath))
 		} else {
 			tail, rc, runErr := runJasnaProcess(m, m.ID, inPath, outPath, false, logBoth, logRaw)
 			if cancelRequested.Load() {
@@ -1056,7 +1056,7 @@ func runBatchMode(m *TaskManifest, st *TaskStatus, tdir, stPath string, setStage
 				recomputeTaskCounts(st)
 				st.UpdatedAt = utcNow()
 				_ = saveJSONAtomic(stPath, st)
-				logBoth(fmt.Sprintf("[colab-web] [%d/%d] 失败: %s", idx+1, total, errMsg))
+				logBoth(fmt.Sprintf("[jasna-studio] [%d/%d] 失败: %s", idx+1, total, errMsg))
 				for _, pat := range fatalBatchPatterns {
 					if strings.Contains(errMsg, pat) {
 						setStage("failed", rc, fmt.Sprintf("致命环境错误 (%s): %s", stemName, errMsg), "", "")
@@ -1092,7 +1092,7 @@ func runBatchMode(m *TaskManifest, st *TaskStatus, tdir, stPath string, setStage
 				recomputeTaskCounts(st)
 				st.UpdatedAt = utcNow()
 				_ = saveJSONAtomic(stPath, st)
-				logBoth(fmt.Sprintf("[colab-web] [%d/%d] 上传失败: %v", idx+1, total, upErr))
+				logBoth(fmt.Sprintf("[jasna-studio] [%d/%d] 上传失败: %v", idx+1, total, upErr))
 				continue
 			}
 			it.RemotePath = rpath
@@ -1112,7 +1112,7 @@ func runBatchMode(m *TaskManifest, st *TaskStatus, tdir, stPath string, setStage
 		recomputeTaskCounts(st)
 		st.UpdatedAt = utcNow()
 		_ = saveJSONAtomic(stPath, st)
-		logBoth(fmt.Sprintf("[colab-web] [%d/%d] 完成: %s", idx+1, total, it.OutputPath))
+		logBoth(fmt.Sprintf("[jasna-studio] [%d/%d] 完成: %s", idx+1, total, it.OutputPath))
 	}
 
 	recomputeTaskCounts(st)
@@ -1122,12 +1122,12 @@ func runBatchMode(m *TaskManifest, st *TaskStatus, tdir, stPath string, setStage
 	}
 	if st.FailedItems == 0 {
 		setStage("succeeded", 0, "", st.RemotePath, m.OutputDir)
-		logBoth(fmt.Sprintf("[colab-web] 顺序队列全部完成！共 %d/%d 部成功", st.CompletedItems, total))
+		logBoth(fmt.Sprintf("[jasna-studio] 顺序队列全部完成！共 %d/%d 部成功", st.CompletedItems, total))
 		return nil
 	}
 	errSummary := fmt.Sprintf("已完成 %d/%d 部，%d 部失败，可点击「断点续传」仅重跑未完成项", st.CompletedItems, total, st.FailedItems)
 	setStage("failed", 1, errSummary, st.RemotePath, m.OutputDir)
-	logBoth("[colab-web] " + errSummary)
+	logBoth("[jasna-studio] " + errSummary)
 	return errors.New(errSummary)
 }
 
@@ -1141,7 +1141,7 @@ func runDirMode(m *TaskManifest, st *TaskStatus, tdir, stPath string, setStage f
 		return errors.New("用户手动取消")
 	}
 	if err != nil {
-		logBoth("[colab-web] 错误：" + err.Error())
+		logBoth("[jasna-studio] 错误：" + err.Error())
 		setStage("failed", rc, err.Error(), "", m.OutputDir)
 		return err
 	}
@@ -1149,7 +1149,7 @@ func runDirMode(m *TaskManifest, st *TaskStatus, tdir, stPath string, setStage f
 	finalizeDirItems(stPath)
 	_ = loadJSON(stPath, st)
 	setStage("succeeded", 0, "", st.RemotePath, m.OutputDir)
-	logBoth("[colab-web] 目录批处理任务全部完成！输出目录: " + m.OutputDir)
+	logBoth("[jasna-studio] 目录批处理任务全部完成！输出目录: " + m.OutputDir)
 	return nil
 }
 
@@ -1344,7 +1344,7 @@ func cmdPostExportHook(args []string) error {
 	idx := findDirItem(st.Items, inFile)
 	if idx >= 0 && st.Items[idx].Stage == "succeeded" {
 		if !st.AutoUpload || st.Mode != "run" || st.Items[idx].RemotePath != "" {
-			logBoth("[colab-web] 跳过已完成上传的视频: " + inFile)
+			logBoth("[jasna-studio] 跳过已完成上传的视频: " + inFile)
 			return nil
 		}
 	}

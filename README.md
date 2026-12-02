@@ -1,8 +1,8 @@
-# Colab Web — Google Colab CLI 全功能 Web 管理控制台
+# Jasna Studio — 视频修复与多节点算力控制台
 
 > 当前版本：**v0.7.0** | 更新记录详见 [CHANGELOG.md](./CHANGELOG.md)
 
-基于 **Go 1.27** 与 **React 19 + TypeScript + Tailwind CSS + xterm.js** 构建的单二进制 Google Colab CLI (`google-colab-cli 0.8.0+`) Web 管理平台，方便在浏览器中一站式管理 Colab 设备、算力配额、代码执行、远程文件、独立批量视频下载、交互式 SSH 终端与 Jasna LTX 视频修复工作流。
+基于 **Go 1.27** 与 **React 19 + TypeScript + Tailwind CSS + xterm.js** 构建的单二进制多节点 GPU 算力与 Jasna LTX 视频修复控制台，支持统一接入 **本机 Linux GPU**、**私有 SSH GPU 服务器**（支持非 root `sudo -i` 提权）以及可选的 **Google Colab CLI (`google-colab-cli 0.8.0+`)** 扩展，在浏览器或移动端一站式管理算力节点、Jasna LTX 推理队列、批量视频下载、远程文件与交互式 SSH 终端。
 
 ## 核心功能
 
@@ -36,13 +36,13 @@
 
 ```powershell
 # 查看当前版本
-.\colab-web.exe --version
+.\jasna-studio.exe --version
 
 # 默认仅监听本地 127.0.0.1:8787 并自动打开浏览器
-.\colab-web.exe --open
+.\jasna-studio.exe --open
 
 # 如需局域网/远程访问，建议开启 --token 鉴权
-.\colab-web.exe --addr 0.0.0.0:8787 --token your-secret-token
+.\jasna-studio.exe --addr 0.0.0.0:8787 --token your-secret-token
 ```
 
 ### 运行测试
@@ -53,18 +53,18 @@ go test -v ./...
 
 ## 配套 iOS 客户端 (iOS 16.0+)
 
-仓库 `ios/` 目录提供了原生 SwiftUI + `SwiftTerm` 编写的配套 iOS 管理端 **Colab Manager**，最低兼容 **iOS 16.0**，完整对接多账号管理、总览配额、设备管理与遥测、Jasna LTX 工作流、原生 SSH 终端（含 iOS 键盘扩展栏）、远程文件管理、代码工作台、包管理、历史导出及系统设置。
+仓库 `ios/` 目录提供了原生 SwiftUI + `SwiftTerm` 编写的配套 iOS 管理端 **Jasna Studio**，最低兼容 **iOS 16.0**，完整对接算力节点管理与遥测、Jasna LTX 工作流、原生 SSH 终端（含 iOS 键盘扩展栏）、远程文件管理、全局日志中心及可选的 Colab 配额/工作台/包管理。
 
 ### 1. 服务端开启局域网 / 远程访问
 
-在运行 `colab-web` 时监听局域网或 Tailscale 地址并设置访问令牌（iOS 端将自动把 Token 存入 Keychain）：
+在运行 `jasna-studio` 时监听局域网或 Tailscale 地址并设置访问令牌（iOS 端将自动把 Token 存入 Keychain）：
 
 ```powershell
-.\colab-web.exe --addr 0.0.0.0:8787 --token your-secret-token
+.\jasna-studio.exe --addr 0.0.0.0:8787 --token your-secret-token
 ```
 
 ### 2. 使用 GitHub Actions 编译未签名 `.ipa`
 
 仓库已内置工作流 [`.github/workflows/ios-unsigned-ipa.yml`](.github/workflows/ios-unsigned-ipa.yml)：
-- 推送 `ios/**` 变更、推送 `v*` 标签，或在 GitHub **Actions -> Build iOS Unsigned IPA -> Run workflow** 手动触发，即可在 `macos-15` Runner 上自动生成 Xcode 工程、运行模拟器单元测试，并导出 `ColabManager-v<version>-unsigned.ipa`。
+- 推送 `ios/**` 变更、推送 `v*` 标签，或在 GitHub **Actions -> Build iOS Unsigned IPA -> Run workflow** 手动触发，即可在 `macos-15` Runner 上自动生成 Xcode 工程、运行模拟器单元测试，并导出 `JasnaStudio-v<version>-unsigned.ipa`。
 - 生成的未签名 `.ipa` 可通过 TrollStore、AltStore、SideStore、Sideloadly 或 Feather 等工具安装到 iOS 16+ 设备。

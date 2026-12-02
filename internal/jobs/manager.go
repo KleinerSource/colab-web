@@ -14,8 +14,8 @@ import (
 	"sync"
 	"time"
 
-	"colab-web/internal/colab"
-	"colab-web/internal/config"
+	"jasna-studio/internal/colab"
+	"jasna-studio/internal/config"
 )
 
 // JobStatus represents the lifecycle state of a background CLI job.

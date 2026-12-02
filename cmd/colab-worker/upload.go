@@ -360,7 +360,7 @@ func uploadOneFile(
 			if mode == "local_dir" {
 				logFn("[jasna-studio] 已归档拷贝至本地目录: " + dstTarget)
 			} else {
-				logFn("[colab-web] 已备份到 Google Drive 挂载目录: " + dstTarget)
+				logFn("[jasna-studio] 已备份到 Google Drive 挂载目录: " + dstTarget)
 			}
 		}
 		return dstTarget, nil
@@ -371,7 +371,7 @@ func uploadOneFile(
 		return "", err
 	}
 	if logFn != nil {
-		logFn("[colab-web] Google Drive 上传完成: " + remotePath)
+		logFn("[jasna-studio] Google Drive 上传完成: " + remotePath)
 	}
 	return remotePath, nil
 }
@@ -518,7 +518,7 @@ func cmdRetryUploadRun(args []string) error {
 		st.UpdatedAt = utcNow()
 		_ = saveJSONAtomic(stPath, st)
 		logBoth("=== [COLAB_STAGE:uploading] ===")
-		logBoth("[colab-web] 开始批量重新上传本地成品到 Google Drive...")
+		logBoth("[jasna-studio] 开始批量重新上传本地成品到 Google Drive...")
 
 		uploadedCnt := 0
 		failedCnt := 0
@@ -555,7 +555,7 @@ func cmdRetryUploadRun(args []string) error {
 				it.Stage = "failed"
 				it.Error = truncateStr(upErr.Error(), 300)
 				failedCnt++
-				logBoth(fmt.Sprintf("[colab-web] 重试上传失败 (%s): %v", loc, upErr))
+				logBoth(fmt.Sprintf("[jasna-studio] 重试上传失败 (%s): %v", loc, upErr))
 				continue
 			}
 			it.RemotePath = rpath
@@ -572,7 +572,7 @@ func cmdRetryUploadRun(args []string) error {
 		if failedCnt == 0 && st.FailedItems == 0 {
 			st.Stage = "succeeded"
 			st.Error = ""
-			logBoth(fmt.Sprintf("[colab-web] 批量重试上传完成: 本次上传 %d 项", uploadedCnt))
+			logBoth(fmt.Sprintf("[jasna-studio] 批量重试上传完成: 本次上传 %d 项", uploadedCnt))
 		} else {
 			st.Stage = "failed"
 			st.Error = fmt.Sprintf("批量重试上传部分失败 (成功 %d，失败 %d)", uploadedCnt, failedCnt)
@@ -598,7 +598,7 @@ func cmdRetryUploadRun(args []string) error {
 		st.StartedAt = st.UpdatedAt
 	}
 	_ = saveJSONAtomic(stPath, st)
-	logBoth("[colab-web] 开始重新上传成品到 Google Drive...")
+	logBoth("[jasna-studio] 开始重新上传成品到 Google Drive...")
 	logBoth("=== [COLAB_STAGE:uploading] ===")
 
 	curOut := loc
@@ -630,7 +630,7 @@ func cmdRetryUploadRun(args []string) error {
 	st.UpdatedAt = utcNow()
 	st.FinishedAt = st.UpdatedAt
 	_ = saveJSONAtomic(stPath, st)
-	logBoth("[colab-web] 重试上传完成: " + rpath)
+	logBoth("[jasna-studio] 重试上传完成: " + rpath)
 	return nil
 }
 

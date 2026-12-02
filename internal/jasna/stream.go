@@ -12,9 +12,9 @@ import (
 	"sync"
 	"time"
 
-	"colab-web/internal/colab"
-	"colab-web/internal/sshpool"
-	"colab-web/internal/workerbin"
+	"jasna-studio/internal/colab"
+	"jasna-studio/internal/sshpool"
+	"jasna-studio/internal/workerbin"
 )
 
 const (

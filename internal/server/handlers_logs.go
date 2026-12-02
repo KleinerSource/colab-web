@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
-	"colab-web/internal/colab"
-	"colab-web/internal/config"
-	"colab-web/internal/eventlog"
+	"jasna-studio/internal/colab"
+	"jasna-studio/internal/config"
+	"jasna-studio/internal/eventlog"
 )
 
 func parseLogFilterFromRequest(r *http.Request) eventlog.QueryFilter {
@@ -73,7 +73,7 @@ func (s *Server) handleExportLogs(w http.ResponseWriter, r *http.Request) {
 	}
 
 	stamp := time.Now().Format("20060102-150405")
-	filename := fmt.Sprintf("colab-web-logs-%s.%s", stamp, format)
+	filename := fmt.Sprintf("jasna-studio-logs-%s.%s", stamp, format)
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filename))
 	w.Header().Set("Cache-Control", "no-store")
 

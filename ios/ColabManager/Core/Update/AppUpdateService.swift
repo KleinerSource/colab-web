@@ -205,7 +205,7 @@ struct AppUpdateRelease: Identifiable, Equatable, Hashable {
 
             let chosen = ipaAssets.first(where: { asset in
                 let lower = asset.name.lowercased()
-                return lower.contains("unsigned") || lower.contains("colabmanager")
+                return lower.contains("unsigned") || lower.contains("jasnastudio") || lower.contains("colabmanager")
             }) ?? ipaAssets[0]
 
             let parsedVersion = AppVersion.parse(
@@ -332,7 +332,7 @@ enum AppUpdateService {
 
         var request = URLRequest(url: url, timeoutInterval: 15)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        request.setValue("ColabManager-iOS/\(currentVersion.rawVersion)", forHTTPHeaderField: "User-Agent")
+        request.setValue("JasnaStudio-iOS/\(currentVersion.rawVersion)", forHTTPHeaderField: "User-Agent")
 
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else {

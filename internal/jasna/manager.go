@@ -17,14 +17,14 @@ import (
 	"sync"
 	"time"
 
-	"colab-web/internal/colab"
-	"colab-web/internal/config"
-	"colab-web/internal/eventlog"
-	"colab-web/internal/nodes"
-	"colab-web/internal/notify"
-	"colab-web/internal/sshpool"
-	"colab-web/internal/transport"
-	"colab-web/internal/workerbin"
+	"jasna-studio/internal/colab"
+	"jasna-studio/internal/config"
+	"jasna-studio/internal/eventlog"
+	"jasna-studio/internal/nodes"
+	"jasna-studio/internal/notify"
+	"jasna-studio/internal/sshpool"
+	"jasna-studio/internal/transport"
+	"jasna-studio/internal/workerbin"
 )
 
 const (

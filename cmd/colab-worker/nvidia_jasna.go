@@ -663,11 +663,11 @@ func cmdDeployRun() error {
 			step = fmt.Sprintf("已安装目标版本 (%s)，无需重复安装", resolvedTag)
 		}
 		setDeploy("succeeded", step, 100, skipReason, 0, "")
-		logBoth("[colab-web] " + step)
+		logBoth("[jasna-studio] " + step)
 		return nil
 	}
 	setDeploy("succeeded", "部署完成", 100, "", 0, "")
-	logBoth("[colab-web] Jasna LTX 部署全部就绪！")
+	logBoth("[jasna-studio] Jasna LTX 部署全部就绪！")
 	return nil
 }
 

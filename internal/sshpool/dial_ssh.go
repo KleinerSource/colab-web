@@ -13,8 +13,8 @@ import (
 	"strings"
 	"time"
 
-	"colab-web/internal/config"
-	"colab-web/internal/nodes"
+	"jasna-studio/internal/config"
+	"jasna-studio/internal/nodes"
 	"golang.org/x/crypto/ssh"
 )
 

@@ -10,10 +10,10 @@ import (
 	"sync"
 	"time"
 
-	"colab-web/internal/colab"
-	"colab-web/internal/config"
-	"colab-web/internal/nodes"
-	"colab-web/internal/transport"
+	"jasna-studio/internal/colab"
+	"jasna-studio/internal/config"
+	"jasna-studio/internal/nodes"
+	"jasna-studio/internal/transport"
 )
 
 // GPUInfo describes an attached NVIDIA GPU on the Colab VM.

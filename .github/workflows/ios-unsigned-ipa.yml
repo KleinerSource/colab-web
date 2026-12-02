@@ -69,10 +69,10 @@ jobs:
           fi
           if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
             RELEASE_TAG="${GITHUB_REF_NAME}"
-            RELEASE_NAME="Colab Manager v${VERSION}"
+            RELEASE_NAME="Jasna Studio v${VERSION}"
           else
             RELEASE_TAG="v${VERSION}-build.${GITHUB_RUN_NUMBER}"
-            RELEASE_NAME="Colab Manager v${VERSION} (Build #${GITHUB_RUN_NUMBER})"
+            RELEASE_NAME="Jasna Studio v${VERSION} (Build #${GITHUB_RUN_NUMBER})"
           fi
 
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
@@ -174,7 +174,7 @@ jobs:
           echo "Binary Architecture: $ARCH_INFO"
           echo "$ARCH_INFO" | grep -q "arm64"
 
-          IPA_NAME="ColabManager-v${VERSION}-unsigned.ipa"
+          IPA_NAME="JasnaStudio-v${VERSION}-unsigned.ipa"
           (cd ios/build && zip -qry "$IPA_NAME" Payload)
           (cd ios/build && shasum -a 256 "$IPA_NAME" > "${IPA_NAME}.sha256")
           ls -lh "ios/build/$IPA_NAME"
@@ -189,7 +189,7 @@ jobs:
       - name: Upload Unsigned IPA Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ColabManager-v${{ steps.meta.outputs.version }}-unsigned-ipa
+          name: JasnaStudio-v${{ steps.meta.outputs.version }}-unsigned-ipa
           path: |
             ${{ steps.package.outputs.ipa_path }}
             ${{ steps.package.outputs.sha_path }}
@@ -205,7 +205,7 @@ jobs:
           make_latest: true
           generate_release_notes: true
           body: |
-            ## Colab Manager iOS (Unsigned IPA)
+            ## Jasna Studio iOS (Unsigned IPA)
 
             - **最低兼容版本**: iOS 16.0
             - **构建号 (Build)**: `${{ github.run_number }}`

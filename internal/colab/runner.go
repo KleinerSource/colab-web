@@ -12,7 +12,7 @@ import (
 	"strings"
 	"sync"
 
-	"colab-web/internal/config"
+	"jasna-studio/internal/config"
 )
 
 // RunOptions configures a single colab CLI invocation.

@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	"colab-web/internal/config"
+	"jasna-studio/internal/config"
 )
 
 const stageMarkerPrefix = "=== [COLAB_STAGE:"
@@ -685,7 +685,8 @@ func processingWeights(mode, upscale string) []subStageWeight {
 }
 
 func isNoiseConfigLine(low string) bool {
-	return strings.HasPrefix(low, "[colab-web]") ||
+	return strings.HasPrefix(low, "[jasna-studio]") ||
+		strings.HasPrefix(low, "[colab-web]") ||
 		strings.HasPrefix(low, "[jasna-batch]") ||
 		strings.HasPrefix(low, "args:") ||
 		strings.Contains(low, "开始处理:") ||

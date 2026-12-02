@@ -18,8 +18,8 @@ Write-Host "==> Building embedded Linux colab-worker binary..." -ForegroundColor
 go generate ./internal/workerbin
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-Write-Host "==> Building colab-web.exe..." -ForegroundColor Cyan
-go build -ldflags="-s -w" -o colab-web.exe ./cmd/colab-web
+Write-Host "==> Building jasna-studio.exe..." -ForegroundColor Cyan
+go build -ldflags="-s -w" -o jasna-studio.exe ./cmd/jasna-studio
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-Write-Host "==> Build complete: .\colab-web.exe" -ForegroundColor Green
+Write-Host "==> Build complete: .\jasna-studio.exe" -ForegroundColor Green

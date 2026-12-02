@@ -1,4 +1,4 @@
-module colab-web
+module jasna-studio
 
 go 1.27
 

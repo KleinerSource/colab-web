@@ -6,8 +6,8 @@ import (
 	"strconv"
 	"time"
 
-	"colab-web/internal/eventlog"
-	"colab-web/internal/jasna"
+	"jasna-studio/internal/eventlog"
+	"jasna-studio/internal/jasna"
 )
 
 func (s *Server) handleListDownloads(w http.ResponseWriter, r *http.Request) {

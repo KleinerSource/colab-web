@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"colab-web/internal/config"
+	"jasna-studio/internal/config"
 )
 
 type mockSSHExec struct {

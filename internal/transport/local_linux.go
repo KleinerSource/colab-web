@@ -17,8 +17,8 @@ import (
 	"syscall"
 	"time"
 
-	"colab-web/internal/nodes"
-	"colab-web/internal/sshpool"
+	"jasna-studio/internal/nodes"
+	"jasna-studio/internal/sshpool"
 )
 
 type boundedErrBuf struct {

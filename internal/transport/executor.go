@@ -11,9 +11,9 @@ import (
 	"strings"
 	"time"
 
-	"colab-web/internal/config"
-	"colab-web/internal/nodes"
-	"colab-web/internal/sshpool"
+	"jasna-studio/internal/config"
+	"jasna-studio/internal/nodes"
+	"jasna-studio/internal/sshpool"
 )
 
 // Executor provides unified command execution, streaming, and file I/O across

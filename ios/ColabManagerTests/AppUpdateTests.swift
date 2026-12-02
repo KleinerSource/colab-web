@@ -91,6 +91,27 @@ final class AppUpdateTests: XCTestCase {
             ]
           },
           {
+            "tag_name": "v0.7.0-build.55",
+            "name": "Jasna Studio v0.7.0 (Build #55)",
+            "body": "- **构建号 (Build)**: `55`\\n- **SHA256**: `\(sha)`",
+            "draft": false,
+            "prerelease": false,
+            "published_at": "2026-12-03T00:30:00Z",
+            "html_url": "https://github.com/KleinerSource/colab-web/releases/tag/v0.7.0-build.55",
+            "assets": [
+              {
+                "name": "JasnaStudio-v0.7.0-unsigned.ipa.sha256",
+                "size": 96,
+                "browser_download_url": "https://github.com/KleinerSource/colab-web/releases/download/v0.7.0-build.55/JasnaStudio-v0.7.0-unsigned.ipa.sha256"
+              },
+              {
+                "name": "JasnaStudio-v0.7.0-unsigned.ipa",
+                "size": 8451200,
+                "browser_download_url": "https://github.com/KleinerSource/colab-web/releases/download/v0.7.0-build.55/JasnaStudio-v0.7.0-unsigned.ipa"
+              }
+            ]
+          },
+          {
             "tag_name": "v0.6.0-build.42",
             "name": "Colab Manager v0.6.0 (Build #42)",
             "body": "- **构建号 (Build)**: `42`\\n- **SHA256**: `\(sha)`",
@@ -117,9 +138,9 @@ final class AppUpdateTests: XCTestCase {
         let releases = try JSONDecoder().decode([GitHubReleaseDTO].self, from: json)
         let selected = AppUpdateRelease.selectLatestIPARelease(from: releases)
         XCTAssertNotNil(selected)
-        XCTAssertEqual(selected?.tagName, "v0.6.0-build.42")
-        XCTAssertEqual(selected?.version.buildNumber, 42)
-        XCTAssertEqual(selected?.ipaAssetName, "ColabManager-v0.6.0-unsigned.ipa")
+        XCTAssertEqual(selected?.tagName, "v0.7.0-build.55")
+        XCTAssertEqual(selected?.version.buildNumber, 55)
+        XCTAssertEqual(selected?.ipaAssetName, "JasnaStudio-v0.7.0-unsigned.ipa")
         XCTAssertEqual(selected?.ipaSizeBytes, 8451200)
         XCTAssertEqual(selected?.sha256, sha)
     }

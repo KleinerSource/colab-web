@@ -4,8 +4,8 @@ import (
 	"errors"
 	"strings"
 
-	"colab-web/internal/colab"
-	"colab-web/internal/config"
+	"jasna-studio/internal/colab"
+	"jasna-studio/internal/config"
 )
 
 // ProviderKind identifies which compute backend powers a node.

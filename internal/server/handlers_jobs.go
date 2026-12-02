@@ -9,8 +9,8 @@ import (
 	"strconv"
 	"strings"
 
-	"colab-web/internal/eventlog"
-	"colab-web/internal/jobs"
+	"jasna-studio/internal/eventlog"
+	"jasna-studio/internal/jobs"
 )
 
 func (s *Server) handleExecJob(w http.ResponseWriter, r *http.Request) {

@@ -5,9 +5,9 @@ import (
 	"runtime"
 	"strings"
 
-	"colab-web/internal/colab"
-	"colab-web/internal/config"
-	"colab-web/internal/nodes"
+	"jasna-studio/internal/colab"
+	"jasna-studio/internal/config"
+	"jasna-studio/internal/nodes"
 )
 
 // SSHConfigBundle provides ready-to-paste SSH configuration & IDE commands for a compute node.

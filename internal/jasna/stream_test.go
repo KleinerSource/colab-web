@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"colab-web/internal/colab"
-	"colab-web/internal/config"
-	"colab-web/internal/sshpool"
+	"jasna-studio/internal/colab"
+	"jasna-studio/internal/config"
+	"jasna-studio/internal/sshpool"
 )
 
 func newTestManagerWithSession(t *testing.T, session string, runner colab.Runner) (*Manager, string) {

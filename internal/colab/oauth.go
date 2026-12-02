@@ -19,7 +19,7 @@ import (
 	"sync"
 	"time"
 
-	"colab-web/internal/config"
+	"jasna-studio/internal/config"
 )
 
 const (

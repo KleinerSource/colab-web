@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"colab-web/internal/colab"
-	"colab-web/internal/config"
-	"colab-web/internal/jobs"
+	"jasna-studio/internal/colab"
+	"jasna-studio/internal/config"
+	"jasna-studio/internal/jobs"
 )
 
 type capturedMsg struct {

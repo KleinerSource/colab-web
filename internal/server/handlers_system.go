@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"colab-web/internal/colab"
-	"colab-web/internal/version"
+	"jasna-studio/internal/colab"
+	"jasna-studio/internal/version"
 )
 
 func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {

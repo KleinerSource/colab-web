@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"colab-web/internal/config"
+	"jasna-studio/internal/config"
 )
 
 type driveMountSpyRunner struct {

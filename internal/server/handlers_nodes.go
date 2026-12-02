@@ -9,11 +9,11 @@ import (
 	"strings"
 	"time"
 
-	"colab-web/internal/colab"
-	"colab-web/internal/config"
-	"colab-web/internal/eventlog"
-	"colab-web/internal/nodes"
-	"colab-web/internal/sshpool"
+	"jasna-studio/internal/colab"
+	"jasna-studio/internal/config"
+	"jasna-studio/internal/eventlog"
+	"jasna-studio/internal/nodes"
+	"jasna-studio/internal/sshpool"
 )
 
 func shellQuoteArg(s string) string {

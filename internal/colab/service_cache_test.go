@@ -7,7 +7,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"colab-web/internal/config"
+	"jasna-studio/internal/config"
 )
 
 type cacheMockRunner struct {

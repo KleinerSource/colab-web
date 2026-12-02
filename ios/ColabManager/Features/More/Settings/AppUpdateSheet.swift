@@ -115,7 +115,7 @@ struct AppUpdateSheet: View {
                 )
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 8) {
-                        Text("Colab Manager")
+                        Text("Jasna Studio")
                             .font(.headline.weight(.bold))
                             .foregroundColor(.primary)
                         StatusBadge(

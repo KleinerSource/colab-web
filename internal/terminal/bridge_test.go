@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"colab-web/internal/config"
-	"colab-web/internal/nodes"
+	"jasna-studio/internal/config"
+	"jasna-studio/internal/nodes"
 )
 
 func TestSanitizeTabID(t *testing.T) {

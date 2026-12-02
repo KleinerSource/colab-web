@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"colab-web/internal/eventlog"
+	"jasna-studio/internal/eventlog"
 )
 
 type statusRecorder struct {

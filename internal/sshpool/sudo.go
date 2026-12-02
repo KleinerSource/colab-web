@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	"colab-web/internal/nodes"
+	"jasna-studio/internal/nodes"
 )
 
 // WrapSudoCommand wraps command so a non-root SSH session escalates via `sudo -i`

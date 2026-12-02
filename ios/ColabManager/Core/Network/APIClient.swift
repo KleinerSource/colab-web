@@ -347,7 +347,7 @@ final class APIClient {
         var query = [URLQueryItem(name: "format", value: fmt)]
         query.append(contentsOf: buildActivityLogsQueryItems(level: level, category: category, account: account, q: q))
         let req = try buildRequest(path: "/api/logs/export", query: query, timeout: 60)
-        return try await downloadToTemp(request: req, suggestedFilename: "colab-web-logs.\(fmt)")
+        return try await downloadToTemp(request: req, suggestedFilename: "jasna-studio-logs.\(fmt)")
     }
 
     // MARK: - Accounts Management

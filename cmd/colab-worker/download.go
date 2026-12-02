@@ -571,9 +571,9 @@ func runDownloadBatch(ctx context.Context, batchID string) error {
 		recomputeLocked(false)
 		writeStatusLocked()
 		if totalAdded > 0 {
-			logLine(fmt.Sprintf("[colab-web] 已融合追加 %d 个下载任务到当前队列 (总计 %d 项, 并发 %d 线程)", totalAdded, len(statusData.Items), maxWorkers))
+			logLine(fmt.Sprintf("[jasna-studio] 已融合追加 %d 个下载任务到当前队列 (总计 %d 项, 并发 %d 线程)", totalAdded, len(statusData.Items), maxWorkers))
 		} else {
-			logLine(fmt.Sprintf("[colab-web] 已同步下载队列并发设置: %d 线程", maxWorkers))
+			logLine(fmt.Sprintf("[jasna-studio] 已同步下载队列并发设置: %d 线程", maxWorkers))
 		}
 		return totalAdded
 	}
@@ -585,7 +585,7 @@ func runDownloadBatch(ctx context.Context, batchID string) error {
 	}
 	recomputeLocked(false)
 	writeStatusLocked()
-	logLine(fmt.Sprintf("[colab-web] 开始批量下载: 共 %d 项, 并发 %d, 目标目录: %s", len(statusData.Items), maxWorkers, manifest.TargetDir))
+	logLine(fmt.Sprintf("[jasna-studio] 开始批量下载: 共 %d 项, 并发 %d, 目标目录: %s", len(statusData.Items), maxWorkers, manifest.TargetDir))
 	mu.Unlock()
 
 	cancelLogged := false
@@ -597,7 +597,7 @@ func runDownloadBatch(ctx context.Context, batchID string) error {
 	for {
 		if ctx.Err() != nil && !cancelLogged {
 			mu.Lock()
-			logLine("[colab-web] 收到终止信号，正在取消未完成的下载任务...")
+			logLine("[jasna-studio] 收到终止信号，正在取消未完成的下载任务...")
 			mu.Unlock()
 			cancelLogged = true
 		}
@@ -682,7 +682,7 @@ func runDownloadBatch(ctx context.Context, batchID string) error {
 				}
 				recomputeLocked(true)
 				writeStatusLocked()
-				logLine(fmt.Sprintf("[colab-web] 批量下载结束: 状态=%s, 成功=%d/%d, 失败=%d", statusData.Stage, statusData.Completed, statusData.Total, statusData.Failed))
+				logLine(fmt.Sprintf("[jasna-studio] 批量下载结束: 状态=%s, 成功=%d/%d, 失败=%d", statusData.Stage, statusData.Completed, statusData.Total, statusData.Failed))
 			}
 			return nil
 		})

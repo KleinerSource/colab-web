@@ -11,8 +11,8 @@ import (
 	"sync"
 	"time"
 
-	"colab-web/internal/colab"
-	"colab-web/internal/config"
+	"jasna-studio/internal/colab"
+	"jasna-studio/internal/config"
 )
 
 // ProbeFunc probes lightweight OS and GPU status for a local or SSH node.

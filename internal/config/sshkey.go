@@ -186,7 +186,7 @@ func (s *Store) GenerateManagedEd25519Key(overwrite bool) (SSHKeyInfo, error) {
 	if err != nil {
 		return SSHKeyInfo{}, err
 	}
-	pemBlock, err := ssh.MarshalPrivateKey(priv, "colab-web@local")
+	pemBlock, err := ssh.MarshalPrivateKey(priv, "jasna-studio@local")
 	if err != nil {
 		return SSHKeyInfo{}, err
 	}

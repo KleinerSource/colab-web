@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
-	"colab-web/internal/config"
-	"colab-web/internal/eventlog"
-	"colab-web/internal/jasna"
+	"jasna-studio/internal/config"
+	"jasna-studio/internal/eventlog"
+	"jasna-studio/internal/jasna"
 )
 
 func (s *Server) handleGetJasnaConfig(w http.ResponseWriter, r *http.Request) {

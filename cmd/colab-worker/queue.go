@@ -325,7 +325,7 @@ func cmdTaskSubmit() error {
 			if err := saveJSONAtomic(stPath, st); err != nil {
 				return err
 			}
-			appendLog(logPath, "[colab-web] 当前设备已有运行中任务，已加入等待队列（不占用并发槽位；前序任务结束后自动启动，也可手动点击「并行执行」）")
+			appendLog(logPath, "[jasna-studio] 当前设备已有运行中任务，已加入等待队列（不占用并发槽位；前序任务结束后自动启动，也可手动点击「并行执行」）")
 			st.TmuxAlive = false
 		}
 
@@ -403,7 +403,7 @@ func cmdQueueStart(args []string) error {
 		if err := saveJSONAtomic(stPath, st); err != nil {
 			return err
 		}
-		appendLog(filepath.Join(tdir, "task.log"), fmt.Sprintf("[colab-web] 用户手动触发并行执行（当前并发 %d/%d）", runningCnt+1, maxConc))
+		appendLog(filepath.Join(tdir, "task.log"), fmt.Sprintf("[jasna-studio] 用户手动触发并行执行（当前并发 %d/%d）", runningCnt+1, maxConc))
 		if err := launchTaskTmux(tdir, tmuxName, taskID, maxConc); err != nil {
 			return err
 		}
@@ -475,7 +475,7 @@ func patchLegacyRunScript(runSh, inputPath string) {
 				var wrapped strings.Builder
 				wrapped.WriteString(indent + marker + "\n")
 				wrapped.WriteString(fmt.Sprintf("%sif [[ -s %s ]]; then\n", indent, shellQuote(inPath)))
-				wrapped.WriteString(fmt.Sprintf("%s  echo %s | tee -a \"$LOG_FILE\"\n", indent, shellQuote("[colab-web] 检测到输入视频已存在，跳过重复下载: "+inPath)))
+				wrapped.WriteString(fmt.Sprintf("%s  echo %s | tee -a \"$LOG_FILE\"\n", indent, shellQuote("[jasna-studio] 检测到输入视频已存在，跳过重复下载: "+inPath)))
 				wrapped.WriteString(indent + "else\n")
 				for _, ol := range strings.SplitAfter(origStr, "\n") {
 					if ol == "" {
@@ -750,7 +750,7 @@ func dispatchNextWaitingLocked(excludeSession string, maxConc int, jasnaRoot str
 	if err := saveJSONAtomic(chosen.stPath, chosen.st); err != nil {
 		return "", nil
 	}
-	appendLog(filepath.Join(chosen.tdir, "task.log"), "[colab-web] 前序任务已结束，等待队列自动顺位启动")
+	appendLog(filepath.Join(chosen.tdir, "task.log"), "[jasna-studio] 前序任务已结束，等待队列自动顺位启动")
 	if err := launchTaskTmux(chosen.tdir, chosen.tmuxName, chosen.tid, maxConc); err != nil {
 		return "", nil
 	}

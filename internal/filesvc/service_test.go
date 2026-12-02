@@ -7,10 +7,10 @@ import (
 	"runtime"
 	"testing"
 
-	"colab-web/internal/config"
-	"colab-web/internal/nodes"
-	"colab-web/internal/sshpool"
-	"colab-web/internal/transport"
+	"jasna-studio/internal/config"
+	"jasna-studio/internal/nodes"
+	"jasna-studio/internal/sshpool"
+	"jasna-studio/internal/transport"
 )
 
 func TestLocalFileOperations(t *testing.T) {

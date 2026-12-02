@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"colab-web/internal/config"
-	"colab-web/internal/eventlog"
+	"jasna-studio/internal/config"
+	"jasna-studio/internal/eventlog"
 )
 
 const (

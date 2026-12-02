@@ -373,7 +373,7 @@ const AppInner: React.FC = () => {
   };
 
   useEffect(() => {
-    document.title = `${TAB_TITLES[tab]} — Colab Web 控制台`;
+    document.title = `${TAB_TITLES[tab]} — Jasna Studio`;
   }, [tab]);
 
   const openWizard = useCallback((source?: WizardSource) => {

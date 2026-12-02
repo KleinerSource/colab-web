@@ -74,16 +74,53 @@ const AppInner: React.FC = () => {
   const [latestLogEntry, setLatestLogEntry] = useState<ActivityLogEntry | null>(null);
   const [logsClearedTick, setLogsClearedTick] = useState(0);
   const prevJobStatusRef = useRef<Record<string, Job['status']>>({});
-
-  const markAllLogsRead = useCallback(() => {
-    const target = Math.max(latestLogSeq, recentLogs[0]?.seq || 0);
-    setLastReadLogSeq(target);
-    localStorage.setItem('colab_logs_last_read_seq', String(target));
-  }, [latestLogSeq, recentLogs]);
+  const pendingMarkReadSeqRef = useRef<number>(0);
 
   const syncLatestLogSeq = useCallback((seq: number) => {
     setLatestLogSeq((prev) => (seq > prev ? seq : prev));
   }, []);
+
+  const syncLastReadLogSeq = useCallback((seq?: number) => {
+    if (typeof seq !== 'number' || !Number.isFinite(seq) || seq < 0) {
+      return;
+    }
+    let nextVal = seq;
+    if (seq >= pendingMarkReadSeqRef.current) {
+      pendingMarkReadSeqRef.current = 0;
+    } else {
+      nextVal = Math.max(seq, pendingMarkReadSeqRef.current);
+    }
+    setLastReadLogSeq(nextVal);
+    localStorage.setItem('colab_logs_last_read_seq', String(nextVal));
+  }, []);
+
+  const markAllLogsRead = useCallback(() => {
+    const target = Math.max(latestLogSeq, recentLogs[0]?.seq || 0);
+    if (target > pendingMarkReadSeqRef.current) {
+      pendingMarkReadSeqRef.current = target;
+    }
+    setLastReadLogSeq((prev) => {
+      const next = Math.max(prev, target);
+      localStorage.setItem('colab_logs_last_read_seq', String(next));
+      return next;
+    });
+    void api
+      .markActivityLogsRead(target > 0 ? target : undefined)
+      .then((res) => {
+        if (pendingMarkReadSeqRef.current <= Math.max(target, res.last_read_seq)) {
+          pendingMarkReadSeqRef.current = 0;
+        }
+        syncLastReadLogSeq(res.last_read_seq);
+        if (res.latest_seq > 0) {
+          syncLatestLogSeq(res.latest_seq);
+        }
+      })
+      .catch(() => {
+        if (pendingMarkReadSeqRef.current === target) {
+          pendingMarkReadSeqRef.current = 0;
+        }
+      });
+  }, [latestLogSeq, recentLogs, syncLastReadLogSeq, syncLatestLogSeq]);
 
   useEffect(() => {
     if (tab === 'terminal') setTerminalMounted(true);
@@ -214,12 +251,13 @@ const AppInner: React.FC = () => {
           if (lRes.value.latest_seq > 0) {
             setLatestLogSeq((prev) => Math.max(prev, lRes.value.latest_seq));
           }
+          syncLastReadLogSeq(lRes.value.last_read_seq);
         }
       } finally {
         setRefreshing(false);
       }
     },
-    [syncJobsWithNotify]
+    [syncJobsWithNotify, syncLastReadLogSeq]
   );
 
   const refreshJobsOnly = useCallback(async () => {
@@ -297,6 +335,7 @@ const AppInner: React.FC = () => {
         if (snap.latest_seq > 0) {
           setLatestLogSeq((prev) => Math.max(prev, snap.latest_seq));
         }
+        syncLastReadLogSeq(snap.last_read_seq);
       },
       onLogEntry: (entry) => {
         setRecentLogs((prev) => {
@@ -331,14 +370,21 @@ const AppInner: React.FC = () => {
         if (payload.latest_seq && payload.latest_seq > 0) {
           setLatestLogSeq((prev) => Math.max(prev, payload.latest_seq || 0));
         }
+        syncLastReadLogSeq(payload.last_read_seq);
         setLogsClearedTick((n) => n + 1);
+      },
+      onLogsRead: (payload) => {
+        syncLastReadLogSeq(payload.last_read_seq);
+        if (payload.latest_seq && payload.latest_seq > 0) {
+          syncLatestLogSeq(payload.latest_seq);
+        }
       },
       onStateChange: (connected) => {
         setGlobalStreamConnected(connected);
       },
     });
     return unsub;
-  }, [authenticated, syncJobsWithNotify, refreshSessionsOnly, pushToast]);
+  }, [authenticated, syncJobsWithNotify, refreshSessionsOnly, pushToast, syncLastReadLogSeq, syncLatestLogSeq]);
 
   useEffect(() => {
     if (!authenticated || autoRefreshSec <= 0 || globalStreamConnected) return;
@@ -500,8 +546,10 @@ const AppInner: React.FC = () => {
   }
 
   const unreadInRecent = recentLogs.filter((e) => e.seq > lastReadLogSeq);
+  const hasUnfetchedOlderUnread =
+    recentLogs.length >= 50 && unreadInRecent.length === recentLogs.length;
   const unreadLogCount =
-    latestLogSeq > lastReadLogSeq
+    hasUnfetchedOlderUnread && latestLogSeq > lastReadLogSeq
       ? Math.max(unreadInRecent.length, latestLogSeq - lastReadLogSeq)
       : unreadInRecent.length;
   const unreadErrorCount = unreadInRecent.filter((e) => e.level === 'error').length;
@@ -668,6 +716,7 @@ const AppInner: React.FC = () => {
             logsClearedTick={logsClearedTick}
             onMarkAllRead={markAllLogsRead}
             onSyncLatestSeq={syncLatestLogSeq}
+            onSyncLastReadSeq={syncLastReadLogSeq}
             onNavigate={navigate}
           />
         )}

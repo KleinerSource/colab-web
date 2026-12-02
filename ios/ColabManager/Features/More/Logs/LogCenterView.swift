@@ -371,6 +371,7 @@ struct LogCenterView: View {
             counts = res.counts
             hasMore = res.hasMore
             store.syncLatestLogSeq(res.latestSeq)
+            store.syncLastReadLogSeq(res.lastReadSeq)
         } catch {
             if !error.isRequestCancellation {
                 store.showToast(.error, title: "读取日志失败", detail: error.localizedDescription)
@@ -387,6 +388,10 @@ struct LogCenterView: View {
                 category: categoryFilter,
                 account: effectiveAccountFilter
             )
+            if let latest = res.latestSeq {
+                store.syncLatestLogSeq(latest)
+            }
+            store.syncLastReadLogSeq(res.lastReadSeq)
             store.showToast(.info, title: "已清理 \(res.deleted) 条日志")
             await loadLogs()
         } catch {

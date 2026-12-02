@@ -129,6 +129,7 @@ func (s *Server) registerRoutes(ui http.Handler) {
 	s.mux.HandleFunc("POST /api/update/check", s.handleCheckUpdate)
 	s.mux.HandleFunc("GET /api/system/logs", s.handleSystemLogs)
 	s.mux.HandleFunc("GET /api/logs", s.handleListLogs)
+	s.mux.HandleFunc("POST /api/logs/read", s.handleMarkLogsRead)
 	s.mux.HandleFunc("DELETE /api/logs", s.handleClearLogs)
 	s.mux.HandleFunc("GET /api/logs/export", s.handleExportLogs)
 	s.mux.HandleFunc("GET /api/events/stream", s.handleGlobalEventsStream)

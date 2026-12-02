@@ -232,6 +232,7 @@ struct ActivityLogsResponse: Codable, Equatable {
     let total: Int
     let hasMore: Bool
     let latestSeq: Int64
+    let lastReadSeq: Int64?
     let counts: ActivityLogCounts
 
     enum CodingKeys: String, CodingKey {
@@ -239,6 +240,7 @@ struct ActivityLogsResponse: Codable, Equatable {
         case total
         case hasMore = "has_more"
         case latestSeq = "latest_seq"
+        case lastReadSeq = "last_read_seq"
         case counts
     }
 
@@ -247,12 +249,14 @@ struct ActivityLogsResponse: Codable, Equatable {
         total: Int,
         hasMore: Bool,
         latestSeq: Int64,
+        lastReadSeq: Int64? = nil,
         counts: ActivityLogCounts
     ) {
         self.entries = entries
         self.total = total
         self.hasMore = hasMore
         self.latestSeq = latestSeq
+        self.lastReadSeq = lastReadSeq
         self.counts = counts
     }
 
@@ -262,6 +266,7 @@ struct ActivityLogsResponse: Codable, Equatable {
         total = try c.decodeIfPresent(Int.self, forKey: .total) ?? entries.count
         hasMore = try c.decodeIfPresent(Bool.self, forKey: .hasMore) ?? false
         latestSeq = try c.decodeIfPresent(Int64.self, forKey: .latestSeq) ?? 0
+        lastReadSeq = try c.decodeIfPresent(Int64.self, forKey: .lastReadSeq)
         counts = try c.decodeIfPresent(ActivityLogCounts.self, forKey: .counts) ?? .empty
     }
 }
@@ -269,12 +274,37 @@ struct ActivityLogsResponse: Codable, Equatable {
 struct ClearLogsResponse: Codable, Equatable {
     let deleted: Int
     let remaining: Int
+    let latestSeq: Int64?
+    let lastReadSeq: Int64?
+
+    enum CodingKeys: String, CodingKey {
+        case deleted
+        case remaining
+        case latestSeq = "latest_seq"
+        case lastReadSeq = "last_read_seq"
+    }
 }
 
 struct LogsClearedPayload: Codable, Equatable {
     let latestSeq: Int64?
+    let lastReadSeq: Int64?
 
     enum CodingKeys: String, CodingKey {
         case latestSeq = "latest_seq"
+        case lastReadSeq = "last_read_seq"
     }
+}
+
+struct LogsReadPayload: Codable, Equatable {
+    let lastReadSeq: Int64
+    let latestSeq: Int64?
+
+    enum CodingKeys: String, CodingKey {
+        case lastReadSeq = "last_read_seq"
+        case latestSeq = "latest_seq"
+    }
+}
+
+struct MarkLogsReadRequest: Encodable {
+    let seq: Int64?
 }

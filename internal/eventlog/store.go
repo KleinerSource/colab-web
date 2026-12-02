@@ -87,32 +87,36 @@ type QueryFilter struct {
 
 // QueryResult is the response envelope for querying logs.
 type QueryResult struct {
-	Entries   []Entry     `json:"entries"`
-	Total     int         `json:"total"`
-	HasMore   bool        `json:"has_more"`
-	LatestSeq int64       `json:"latest_seq"`
-	Counts    LevelCounts `json:"counts"`
+	Entries     []Entry     `json:"entries"`
+	Total       int         `json:"total"`
+	HasMore     bool        `json:"has_more"`
+	LatestSeq   int64       `json:"latest_seq"`
+	LastReadSeq int64       `json:"last_read_seq"`
+	Counts      LevelCounts `json:"counts"`
 }
 
 type persistedFile struct {
-	Version int     `json:"version"`
-	NextSeq int64   `json:"next_seq"`
-	Entries []Entry `json:"entries"`
+	Version     int     `json:"version"`
+	NextSeq     int64   `json:"next_seq"`
+	LastReadSeq int64   `json:"last_read_seq,omitempty"`
+	Entries     []Entry `json:"entries"`
 }
 
 // Store provides thread-safe ring-buffered, atomically persisted event logs.
 type Store struct {
-	mu         sync.RWMutex
-	saveMu     sync.Mutex
-	path       string
-	maxEntries int
-	nextSeq    int64
-	entries    []Entry // stored chronologically (oldest first, newest last)
-	dirty      bool
-	lastBytes  []byte
+	mu          sync.RWMutex
+	saveMu      sync.Mutex
+	path        string
+	maxEntries  int
+	nextSeq     int64
+	lastReadSeq int64
+	entries     []Entry // stored chronologically (oldest first, newest last)
+	dirty       bool
+	lastBytes   []byte
 
 	onAdd   func(Entry)
 	onClear func()
+	onRead  func(int64)
 
 	saveCh   chan struct{}
 	stopCh   chan struct{}
@@ -148,6 +152,13 @@ func (s *Store) SetHooks(onAdd func(Entry), onClear func()) {
 	s.mu.Lock()
 	s.onAdd = onAdd
 	s.onClear = onClear
+	s.mu.Unlock()
+}
+
+// SetReadHook registers an optional callback invoked outside internal locks when lastReadSeq advances.
+func (s *Store) SetReadHook(onRead func(int64)) {
+	s.mu.Lock()
+	s.onRead = onRead
 	s.mu.Unlock()
 }
 
@@ -212,6 +223,51 @@ func (s *Store) LatestSeq() int64 {
 	return 0
 }
 
+// LastReadSeq returns the persisted global read cursor sequence number.
+func (s *Store) LastReadSeq() int64 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.lastReadSeq
+}
+
+// MarkRead advances the global read cursor monotonically up to seq (or the latest sequence if seq <= 0).
+func (s *Store) MarkRead(seq int64) (lastReadSeq int64, latestSeq int64) {
+	s.mu.Lock()
+	if len(s.entries) > 0 {
+		latestSeq = s.entries[len(s.entries)-1].Seq
+	} else if s.nextSeq > 1 {
+		latestSeq = s.nextSeq - 1
+	}
+	maxSeq := latestSeq
+	if s.nextSeq > 1 && s.nextSeq-1 > maxSeq {
+		maxSeq = s.nextSeq - 1
+	}
+	target := seq
+	if target <= 0 {
+		target = maxSeq
+	}
+	if target > maxSeq {
+		target = maxSeq
+	}
+	changed := false
+	if target > s.lastReadSeq {
+		s.lastReadSeq = target
+		s.dirty = true
+		changed = true
+	}
+	readSeq := s.lastReadSeq
+	hook := s.onRead
+	s.mu.Unlock()
+
+	if changed {
+		_ = s.Flush()
+		if hook != nil {
+			hook(readSeq)
+		}
+	}
+	return readSeq, latestSeq
+}
+
 // Query returns newest-first filtered entries along with summary level counts.
 func (s *Store) Query(filter QueryFilter) QueryResult {
 	limit := filter.Limit
@@ -236,6 +292,7 @@ func (s *Store) Query(filter QueryFilter) QueryResult {
 	} else if s.nextSeq > 1 {
 		latestSeq = s.nextSeq - 1
 	}
+	lastReadSeq := s.lastReadSeq
 	s.mu.RUnlock()
 
 	var counts LevelCounts
@@ -276,11 +333,12 @@ func (s *Store) Query(filter QueryFilter) QueryResult {
 	}
 
 	return QueryResult{
-		Entries:   out,
-		Total:     total,
-		HasMore:   hasMore,
-		LatestSeq: latestSeq,
-		Counts:    counts,
+		Entries:     out,
+		Total:       total,
+		HasMore:     hasMore,
+		LatestSeq:   latestSeq,
+		LastReadSeq: lastReadSeq,
+		Counts:      counts,
 	}
 }
 
@@ -312,17 +370,28 @@ func (s *Store) Clear(filter QueryFilter) (deleted int, remaining int) {
 		s.entries = kept
 		remaining = len(kept)
 	}
+	if remaining == 0 {
+		var maxSeq int64
+		if s.nextSeq > 1 {
+			maxSeq = s.nextSeq - 1
+		}
+		if maxSeq > s.lastReadSeq {
+			s.lastReadSeq = maxSeq
+			s.dirty = true
+		}
+	}
 	if deleted > 0 {
 		s.dirty = true
 	}
+	needFlush := s.dirty
 	hook := s.onClear
 	s.mu.Unlock()
 
-	if deleted > 0 {
+	if needFlush {
 		_ = s.Flush()
-		if hook != nil {
-			hook()
-		}
+	}
+	if deleted > 0 && hook != nil {
+		hook()
 	}
 	return deleted, remaining
 }
@@ -344,13 +413,15 @@ func (s *Store) Flush() error {
 	snapshot := make([]Entry, len(s.entries))
 	copy(snapshot, s.entries)
 	nextSeq := s.nextSeq
+	lastReadSeq := s.lastReadSeq
 	lastBytes := s.lastBytes
 	s.mu.RUnlock()
 
 	payload, err := json.MarshalIndent(persistedFile{
-		Version: 1,
-		NextSeq: nextSeq,
-		Entries: snapshot,
+		Version:     1,
+		NextSeq:     nextSeq,
+		LastReadSeq: lastReadSeq,
+		Entries:     snapshot,
 	}, "", "  ")
 	if err != nil {
 		return err
@@ -380,8 +451,8 @@ func (s *Store) Flush() error {
 
 	s.mu.Lock()
 	s.lastBytes = payload
-	// Only clear dirty if no newer entries arrived after our snapshot.
-	if s.nextSeq == nextSeq && len(s.entries) == len(snapshot) {
+	// Only clear dirty if no newer entries or read cursor updates arrived after our snapshot.
+	if s.nextSeq == nextSeq && len(s.entries) == len(snapshot) && s.lastReadSeq == lastReadSeq {
 		s.dirty = false
 	}
 	s.mu.Unlock()
@@ -478,8 +549,16 @@ func (s *Store) load() {
 	if nextSeq <= 0 {
 		nextSeq = 1
 	}
+	lastRead := parsed.LastReadSeq
+	if lastRead < 0 {
+		lastRead = 0
+	}
+	if nextSeq > 1 && lastRead > nextSeq-1 {
+		lastRead = nextSeq - 1
+	}
 	s.entries = loaded
 	s.nextSeq = nextSeq
+	s.lastReadSeq = lastRead
 	if strippedLegacy {
 		s.dirty = true
 	} else {

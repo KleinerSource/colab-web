@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -42,15 +43,46 @@ func (s *Server) handleListLogs(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
+func (s *Server) handleMarkLogsRead(w http.ResponseWriter, r *http.Request) {
+	if s.eventLog == nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"last_read_seq": 0,
+			"latest_seq":    0,
+		})
+		return
+	}
+	var body struct {
+		Seq int64 `json:"seq"`
+	}
+	if r.Body != nil {
+		if err := decodeJSON(r, &body); err != nil && !errors.Is(err, io.EOF) {
+			writeError(w, http.StatusBadRequest, "请求参数格式无效: "+err.Error(), "")
+			return
+		}
+	}
+	lastRead, latest := s.eventLog.MarkRead(body.Seq)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"last_read_seq": lastRead,
+		"latest_seq":    latest,
+	})
+}
+
 func (s *Server) handleClearLogs(w http.ResponseWriter, r *http.Request) {
 	if s.eventLog == nil {
-		writeJSON(w, http.StatusOK, map[string]any{"deleted": 0, "remaining": 0})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"deleted":       0,
+			"remaining":     0,
+			"latest_seq":    0,
+			"last_read_seq": 0,
+		})
 		return
 	}
 	deleted, remaining := s.eventLog.Clear(parseLogFilterFromRequest(r))
 	writeJSON(w, http.StatusOK, map[string]any{
-		"deleted":   deleted,
-		"remaining": remaining,
+		"deleted":       deleted,
+		"remaining":     remaining,
+		"latest_seq":    s.eventLog.LatestSeq(),
+		"last_read_seq": s.eventLog.LastReadSeq(),
 	})
 }
 

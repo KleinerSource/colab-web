@@ -990,5 +990,6 @@ export interface ActivityLogsResponse {
   total: number;
   has_more: boolean;
   latest_seq: number;
+  last_read_seq?: number;
   counts: ActivityLogCounts;
 }

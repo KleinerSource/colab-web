@@ -43,6 +43,7 @@ interface LogsPageProps {
   logsClearedTick: number;
   onMarkAllRead: () => void;
   onSyncLatestSeq: (seq: number) => void;
+  onSyncLastReadSeq?: (seq?: number) => void;
   onNavigate: (tab: NavTab, session?: string) => void;
 }
 
@@ -113,6 +114,7 @@ export const LogsPage: React.FC<LogsPageProps> = ({
   logsClearedTick,
   onMarkAllRead,
   onSyncLatestSeq,
+  onSyncLastReadSeq,
   onNavigate,
 }) => {
   const { pushToast } = useToast();
@@ -181,6 +183,7 @@ export const LogsPage: React.FC<LogsPageProps> = ({
         if (res.latest_seq > 0) {
           onSyncLatestSeq(res.latest_seq);
         }
+        onSyncLastReadSeq?.(res.last_read_seq);
       } catch (err) {
         pushToast({
           type: 'error',
@@ -192,7 +195,7 @@ export const LogsPage: React.FC<LogsPageProps> = ({
         setLoadingMore(false);
       }
     },
-    [levelFilter, categoryFilter, effectiveAccount, debouncedQ, onSyncLatestSeq, pushToast]
+    [levelFilter, categoryFilter, effectiveAccount, debouncedQ, onSyncLatestSeq, onSyncLastReadSeq, pushToast]
   );
 
   useEffect(() => {
@@ -275,6 +278,10 @@ export const LogsPage: React.FC<LogsPageProps> = ({
         category: categoryFilter,
         account: effectiveAccount,
       });
+      if (res.latest_seq && res.latest_seq > 0) {
+        onSyncLatestSeq(res.latest_seq);
+      }
+      onSyncLastReadSeq?.(res.last_read_seq);
       setConfirmClear(false);
       pushToast({
         type: 'info',

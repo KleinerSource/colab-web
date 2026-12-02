@@ -180,3 +180,73 @@ func TestStoreConcurrencyAndFormatPlainText(t *testing.T) {
 		t.Fatalf("unexpected plain text export: %q", txt)
 	}
 }
+
+func TestStoreMarkReadPersistenceAndClear(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "read-cursor.json")
+	s := NewStore(path, 20)
+
+	var hookSeqs []int64
+	var mu sync.Mutex
+	s.SetReadHook(func(seq int64) {
+		mu.Lock()
+		hookSeqs = append(hookSeqs, seq)
+		mu.Unlock()
+	})
+
+	s.Add(Entry{Level: LevelInfo, Category: CategorySystem, Title: "one"})
+	s.Add(Entry{Level: LevelInfo, Category: CategorySystem, Title: "two"})
+	s.Add(Entry{Level: LevelInfo, Category: CategorySystem, Title: "three"})
+
+	if got := s.LastReadSeq(); got != 0 {
+		t.Fatalf("expected initial LastReadSeq=0, got %d", got)
+	}
+
+	readSeq, latestSeq := s.MarkRead(2)
+	if readSeq != 2 || latestSeq != 3 {
+		t.Fatalf("expected readSeq=2 latestSeq=3, got %d / %d", readSeq, latestSeq)
+	}
+
+	// Lower seq must be ignored monotonically without triggering hook again.
+	readSeq, _ = s.MarkRead(1)
+	if readSeq != 2 {
+		t.Fatalf("expected monotonic LastReadSeq=2, got %d", readSeq)
+	}
+
+	// seq <= 0 marks up to latestSeq, and oversized seq clamps to latestSeq.
+	readSeq, _ = s.MarkRead(999)
+	if readSeq != 3 {
+		t.Fatalf("expected clamped LastReadSeq=3, got %d", readSeq)
+	}
+	s.Add(Entry{Level: LevelSuccess, Category: CategoryDevice, Title: "four"})
+	readSeq, latestSeq = s.MarkRead(0)
+	if readSeq != 4 || latestSeq != 4 {
+		t.Fatalf("expected MarkRead(0) to advance to 4/4, got %d / %d", readSeq, latestSeq)
+	}
+
+	s.Shutdown()
+
+	reloaded := NewStore(path, 20)
+	defer reloaded.Shutdown()
+	if got := reloaded.LastReadSeq(); got != 4 {
+		t.Fatalf("expected persisted LastReadSeq=4 across restart, got %d", got)
+	}
+	qRes := reloaded.Query(QueryFilter{Limit: 10})
+	if qRes.LastReadSeq != 4 || qRes.LatestSeq != 4 {
+		t.Fatalf("unexpected Query result read/latest: %d / %d", qRes.LastReadSeq, qRes.LatestSeq)
+	}
+
+	reloaded.Add(Entry{Level: LevelWarning, Category: CategoryAlert, Title: "five"})
+	deleted, remaining := reloaded.Clear(QueryFilter{})
+	if deleted != 5 || remaining != 0 {
+		t.Fatalf("expected full clear 5/0, got %d / %d", deleted, remaining)
+	}
+	if got := reloaded.LastReadSeq(); got != 5 {
+		t.Fatalf("expected full clear to advance LastReadSeq=5, got %d", got)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(hookSeqs) != 3 || hookSeqs[0] != 2 || hookSeqs[1] != 3 || hookSeqs[2] != 4 {
+		t.Fatalf("unexpected read hook calls: %v", hookSeqs)
+	}
+}

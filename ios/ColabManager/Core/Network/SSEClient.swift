@@ -54,7 +54,8 @@ enum GlobalStreamEvent {
     case accounts(AccountsListResponse)
     case logsSnapshot(ActivityLogsResponse)
     case logEntry(ActivityLogEntry)
-    case logsCleared(Int64?)
+    case logsCleared(latestSeq: Int64?, lastReadSeq: Int64?)
+    case logsRead(lastReadSeq: Int64, latestSeq: Int64?)
 }
 
 enum JasnaStreamEvent {
@@ -183,7 +184,11 @@ enum SSEClient {
             }
         case "logs_cleared":
             let payload = try? decoder.decode(LogsClearedPayload.self, from: data)
-            return .logsCleared(payload?.latestSeq)
+            return .logsCleared(latestSeq: payload?.latestSeq, lastReadSeq: payload?.lastReadSeq)
+        case "logs_read":
+            if let payload = try? decoder.decode(LogsReadPayload.self, from: data) {
+                return .logsRead(lastReadSeq: payload.lastReadSeq, latestSeq: payload.latestSeq)
+            }
         default:
             break
         }

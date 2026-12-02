@@ -336,6 +336,10 @@ final class APIClient {
         return try await request("/api/logs", method: "DELETE", query: query)
     }
 
+    func markActivityLogsRead(seq: Int64? = nil) async throws -> LogsReadPayload {
+        try await request("/api/logs/read", method: "POST", body: MarkLogsReadRequest(seq: seq))
+    }
+
     func downloadExportedLogs(
         format: String = "txt",
         level: String? = nil,

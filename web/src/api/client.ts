@@ -153,10 +153,18 @@ export const api = {
     if (params?.category && params.category !== 'all') qs.set('category', params.category);
     if (params?.account && params.account !== 'all') qs.set('account', params.account);
     const suffix = qs.toString();
-    return request<{ deleted: number; remaining: number }>(`/api/logs${suffix ? `?${suffix}` : ''}`, {
-      method: 'DELETE',
-    });
+    return request<{ deleted: number; remaining: number; latest_seq?: number; last_read_seq?: number }>(
+      `/api/logs${suffix ? `?${suffix}` : ''}`,
+      {
+        method: 'DELETE',
+      }
+    );
   },
+  markActivityLogsRead: (seq?: number) =>
+    request<{ last_read_seq: number; latest_seq: number }>('/api/logs/read', {
+      method: 'POST',
+      body: JSON.stringify(seq && seq > 0 ? { seq } : {}),
+    }),
   exportActivityLogsUrl: (
     format: 'txt' | 'json',
     params?: { level?: string; category?: string; account?: string; q?: string }
@@ -1093,7 +1101,8 @@ export function subscribeGlobalEvents(handlers: {
   onRuntimeAlert?: (alert: RuntimeAlertEvent) => void;
   onLogsSnapshot?: (snapshot: ActivityLogsResponse) => void;
   onLogEntry?: (entry: ActivityLogEntry) => void;
-  onLogsCleared?: (payload: { latest_seq?: number }) => void;
+  onLogsCleared?: (payload: { latest_seq?: number; last_read_seq?: number }) => void;
+  onLogsRead?: (payload: { last_read_seq: number; latest_seq?: number }) => void;
   onStateChange?: (connected: boolean) => void;
 }): () => void {
   let closed = false;
@@ -1193,10 +1202,21 @@ export function subscribeGlobalEvents(handlers: {
 
     es.addEventListener('logs_cleared', (ev) => {
       try {
-        const parsed = JSON.parse((ev as MessageEvent).data) as { latest_seq?: number };
+        const parsed = JSON.parse((ev as MessageEvent).data) as { latest_seq?: number; last_read_seq?: number };
         handlers.onLogsCleared?.(parsed || {});
       } catch {
         handlers.onLogsCleared?.({});
+      }
+    });
+
+    es.addEventListener('logs_read', (ev) => {
+      try {
+        const parsed = JSON.parse((ev as MessageEvent).data) as { last_read_seq?: number; latest_seq?: number };
+        if (typeof parsed?.last_read_seq === 'number') {
+          handlers.onLogsRead?.({ last_read_seq: parsed.last_read_seq, latest_seq: parsed.latest_seq });
+        }
+      } catch {
+        // ignore
       }
     });
 

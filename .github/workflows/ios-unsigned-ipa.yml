@@ -37,7 +37,10 @@ permissions:
 jobs:
   build-unsigned-ipa:
     name: Compile Unsigned IPA (iOS 16+)
-    runs-on: macos-15-intel
+    runs-on: macos-15
+    timeout-minutes: 30
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout Repository
@@ -101,6 +104,7 @@ jobs:
 
       - name: Run Unit Tests on iOS Simulator
         if: ${{ github.event.inputs.run_tests != 'false' }}
+        timeout-minutes: 15
         run: |
           SIM_UDID=$(xcrun simctl list devices available iPhone -j | python3 -c "
           import json, sys
@@ -117,10 +121,15 @@ jobs:
           print(candidates[-1]['udid'])
           ")
           echo "Using Simulator UDID: $SIM_UDID"
+          xcrun simctl shutdown all || true
+          xcrun simctl boot "$SIM_UDID" || true
+          xcrun simctl bootstatus "$SIM_UDID" -b
           xcodebuild test \
             -project ios/ColabManager.xcodeproj \
             -scheme ColabManager \
             -destination "platform=iOS Simulator,id=${SIM_UDID}" \
+            -parallel-testing-enabled NO \
+            -maximum-concurrent-test-simulator-destinations 1 \
             -clonedSourcePackagesDirPath ios/.spm-cache \
             -skipPackagePluginValidation \
             -skipMacroValidation \
@@ -199,6 +208,7 @@ jobs:
         if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
+          token: ${{ secrets.GITHUB_TOKEN }}
           tag_name: ${{ steps.meta.outputs.release_tag }}
           target_commitish: ${{ github.sha }}
           name: ${{ steps.meta.outputs.release_name }}

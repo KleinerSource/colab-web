@@ -43,13 +43,16 @@ struct TerminalContainerView: View {
         NavigationStack {
             Group {
                 if activeSessions.isEmpty {
-                    EmptyStateView(
-                        icon: "terminal",
-                        title: "没有可连接的 Colab 设备",
-                        message: "请先在设备页面创建并启动一台 Colab 实例，随后即可通过原生终端交互并支持 tmux 断线保活。",
-                        actionTitle: "新建设备",
-                        action: { store.showCreateDeviceSheet = true }
-                    )
+                    RefreshableEmptyScrollView(onRefresh: { await store.refreshAll() }) {
+                        EmptyStateView(
+                            icon: "terminal",
+                            title: "没有可连接的 Colab 设备",
+                            message: "请先在设备页面创建并启动一台 Colab 实例，随后即可通过原生终端交互并支持 tmux 断线保活。",
+                            actionTitle: "新建设备",
+                            action: { store.showCreateDeviceSheet = true }
+                        )
+                    }
+                    .background(AppTheme.canvasBackground)
                 } else {
                     VStack(spacing: 0) {
                         tabStripBar

@@ -75,7 +75,7 @@ struct LogCenterView: View {
         .background(AppTheme.canvasBackground)
         .navigationTitle("日志中心")
         .navigationBarTitleDisplayMode(.inline)
-        .searchable(text: $searchText, prompt: "搜索标题、错误详情、设备名...")
+        .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索标题、错误详情、设备名...")
         .onSubmit(of: .search) {
             debouncedQuery = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
             Task { await loadLogs() }
@@ -192,15 +192,9 @@ struct LogCenterView: View {
                 }
             }
 
-            Divider()
-
-            Button {
-                Task { await loadLogs() }
-            } label: {
-                Label("刷新日志", systemImage: "arrow.clockwise")
-            }
-
             if store.unreadLogCount > 0 {
+                Divider()
+
                 Button {
                     store.markAllLogsRead()
                 } label: {
@@ -223,7 +217,7 @@ struct LogCenterView: View {
 
     private var eventsPane: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 12) {
                 LogCombinedFilterBar(
                     counts: counts,
                     levelFilter: $levelFilter,
@@ -288,9 +282,12 @@ struct LogCenterView: View {
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
+            .background(AlwaysBounceVerticalAnchor())
         }
-        .refreshable {
-            await Task { await loadLogs() }.value
+        .alwaysBounceVertically()
+        .scrollDismissesKeyboard(.interactively)
+        .reliableRefreshable {
+            await loadLogs()
         }
     }
 
@@ -652,14 +649,6 @@ private struct CliRawLogsView: View {
                         Task { await load() }
                     }
 
-                Button {
-                    Task { await load() }
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                }
-                .buttonStyle(.bordered)
-                .disabled(loading)
-
                 if !lines.isEmpty {
                     Button {
                         UIPasteboard.general.string = lines.joined(separator: "\n")
@@ -678,21 +667,30 @@ private struct CliRawLogsView: View {
                 ProgressView("正在读取 colab.log...")
                 Spacer()
             } else if lines.isEmpty {
-                Spacer()
-                EmptyStateView(
-                    icon: "terminal",
-                    title: "暂无 CLI 日志",
-                    message: "colab-cli 尚未输出日志，或当前过滤条件无匹配。"
-                )
-                Spacer()
+                RefreshableEmptyScrollView(onRefresh: { await load() }) {
+                    EmptyStateView(
+                        icon: "terminal",
+                        title: "暂无 CLI 日志",
+                        message: "colab-cli 尚未输出日志，或当前过滤条件无匹配。"
+                    )
+                }
             } else {
                 ScrollView {
-                    Text(lines.joined(separator: "\n"))
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundColor(.green)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(12)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(lines.joined(separator: "\n"))
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundColor(.green)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(12)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(AlwaysBounceVerticalAnchor())
+                }
+                .alwaysBounceVertically()
+                .scrollDismissesKeyboard(.interactively)
+                .reliableRefreshable {
+                    await load()
                 }
                 .background(Color.black.opacity(0.9))
                 .clipShape(RoundedRectangle(cornerRadius: AppTheme.innerRadius, style: .continuous))

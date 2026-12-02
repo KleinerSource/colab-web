@@ -30,18 +30,8 @@ struct DeviceDetailView: View {
         .listStyle(.insetGrouped)
         .navigationTitle(session.name)
         .navigationBarTitleDisplayMode(.large)
-        .refreshable {
-            await Task { await loadAll(forceTelemetry: true) }.value
-        }
-        .toolbar {
-            ToolbarItem(placement: .navigationBarTrailing) {
-                Button {
-                    Task { await loadAll(forceTelemetry: true) }
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                }
-                .disabled(loadingTelemetry)
-            }
+        .reliableRefreshable {
+            await loadAll(forceTelemetry: true, isPullRefresh: true)
         }
         .task {
             await loadAll(forceTelemetry: false)
@@ -295,9 +285,10 @@ struct DeviceDetailView: View {
         }
     }
 
-    private func loadAll(forceTelemetry: Bool) async {
-        loadingTelemetry = true
-        defer { loadingTelemetry = false }
+    private func loadAll(forceTelemetry: Bool, isPullRefresh: Bool = false) async {
+        let shouldShowLoading = !isPullRefresh && telemetry == nil
+        if shouldShowLoading { loadingTelemetry = true }
+        defer { if shouldShowLoading { loadingTelemetry = false } }
         async let telTask: Result<DeviceTelemetry, Error> = {
             do { return .success(try await store.api.telemetry(session.apiKey, force: forceTelemetry)) }
             catch { return .failure(error) }
@@ -306,14 +297,18 @@ struct DeviceDetailView: View {
         let (tRes, p) = await (telTask, poolTask)
         switch tRes {
         case .success(let t):
-            telemetry = t
-            telemetryError = nil
+            if telemetry?.hasSameContent(as: t) != true {
+                telemetry = t
+            }
+            if telemetryError != nil {
+                telemetryError = nil
+            }
         case .failure(let err):
             if !err.isRequestCancellation {
                 telemetryError = err.localizedDescription
             }
         }
-        if let p = p { poolStatus = p }
+        if let p = p, poolStatus != p { poolStatus = p }
     }
 
     private func startTelemetryPolling() {
@@ -322,10 +317,12 @@ struct DeviceDetailView: View {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 10_000_000_000)
                 if Task.isCancelled { break }
-                if let t = try? await store.api.telemetry(session.apiKey, force: false) {
+                if let t = try? await store.api.telemetry(session.apiKey, force: false),
+                   telemetry?.hasSameContent(as: t) != true {
                     telemetry = t
                 }
-                if let p = try? await store.api.sshPoolStatus(session.apiKey) {
+                if let p = try? await store.api.sshPoolStatus(session.apiKey),
+                   poolStatus != p {
                     poolStatus = p
                 }
             }

@@ -54,8 +54,8 @@ struct HistoryView: View {
         .listStyle(.insetGrouped)
         .navigationTitle("会话历史")
         .navigationBarTitleDisplayMode(.inline)
-        .refreshable {
-            await Task { await load() }.value
+        .reliableRefreshable {
+            await load()
         }
         .task {
             await load()
@@ -110,7 +110,10 @@ private struct HistoryDetailView: View {
         .listStyle(.insetGrouped)
         .navigationTitle(summary.session)
         .navigationBarTitleDisplayMode(.inline)
-        .searchable(text: $searchText, prompt: "检索日志关键词")
+        .reliableRefreshable {
+            await loadEvents()
+        }
+        .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: "检索日志关键词")
         .onSubmit(of: .search) {
             Task { await loadEvents() }
         }

@@ -144,29 +144,32 @@ struct JasnaStudioView: View {
     private var mainContent: some View {
         Group {
             if activeSessions.isEmpty {
-                EmptyStateView(
-                    icon: "film.stack",
-                    title: "请先创建活跃 Colab 设备",
-                    message: "Jasna LTX 视频修复需要在 GPU 设备（推荐 L4 / A100 / G4 / H100）上部署和执行。",
-                    actionTitle: "新建设备",
-                    action: { store.showCreateDeviceSheet = true }
-                )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                RefreshableEmptyScrollView(onRefresh: { await store.refreshAll() }) {
+                    EmptyStateView(
+                        icon: "film.stack",
+                        title: "请先创建活跃 Colab 设备",
+                        message: "Jasna LTX 视频修复需要在 GPU 设备（推荐 L4 / A100 / G4 / H100）上部署和执行。",
+                        actionTitle: "新建设备",
+                        action: { store.showCreateDeviceSheet = true }
+                    )
+                }
                 .background(AppTheme.canvasBackground)
             } else {
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 12) {
                         deviceAndEnvSection
                         activeAndWaitingTasksSection
                         historyAndDownloadsSection
                     }
                     .padding(.horizontal, 16)
                     .padding(.vertical, 12)
+                    .background(AlwaysBounceVerticalAnchor())
+                }
+                .alwaysBounceVertically()
+                .reliableRefreshable {
+                    await loadOverview(isPullRefresh: true)
                 }
                 .background(AppTheme.canvasBackground)
-                .refreshable {
-                    await Task { await loadOverview(isPullRefresh: true) }.value
-                }
             }
         }
         .navigationTitle("Jasna LTX")
@@ -324,6 +327,9 @@ struct JasnaStudioView: View {
                     } : nil,
                     onTaskStateChanged: {
                         Task { await loadOverview(silent: true) }
+                    },
+                    onRefresh: {
+                        await loadOverview(silent: true, isPullRefresh: true)
                     }
                 )
                 .environmentObject(store)
@@ -347,6 +353,9 @@ struct JasnaStudioView: View {
                     },
                     onStateChanged: {
                         Task { await loadOverview(silent: true) }
+                    },
+                    onRefresh: {
+                        await loadOverview(silent: true, isPullRefresh: true)
                     }
                 )
                 .environmentObject(store)
@@ -776,12 +785,20 @@ struct JasnaStudioView: View {
                         retryDelaySec = 1
                         switch evt {
                         case .overview(let ov):
-                            overview = ov
-                            loading = false
+                            if overview?.hasSameContent(as: ov) != true {
+                                overview = ov
+                            }
+                            if loading {
+                                loading = false
+                            }
                         case .downloads(let dls):
-                            downloads = dls
+                            if downloads != dls {
+                                downloads = dls
+                            }
                         case .mode(let mode):
-                            streamMode = mode
+                            if streamMode != mode {
+                                streamMode = mode
+                            }
                         case .error:
                             break
                         }
@@ -817,8 +834,10 @@ struct JasnaStudioView: View {
         async let dlTask: [DownloadBatchStatus]? = try? store.api.listDownloads(session: targetSession, force: isPullRefresh)
         do {
             let (ov, dl) = try await (ovTask, dlTask)
-            overview = ov
-            if let dl = dl {
+            if overview?.hasSameContent(as: ov) != true {
+                overview = ov
+            }
+            if let dl = dl, downloads != dl {
                 downloads = dl
             }
         } catch {

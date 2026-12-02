@@ -62,11 +62,14 @@ struct FileManagerView: View {
     var body: some View {
         Group {
             if activeSessions.isEmpty {
-                EmptyStateView(
-                    icon: "folder",
-                    title: "暂无可用设备",
-                    message: "请先创建并运行至少一台 Colab 设备。"
-                )
+                RefreshableEmptyScrollView(onRefresh: { await store.refreshAll() }) {
+                    EmptyStateView(
+                        icon: "folder",
+                        title: "暂无可用设备",
+                        message: "请先创建并运行至少一台 Colab 设备。"
+                    )
+                }
+                .background(AppTheme.canvasBackground)
             } else {
                 VStack(spacing: 0) {
                     deviceSelectorBar
@@ -116,8 +119,8 @@ struct FileManagerView: View {
                     }
                     .listStyle(.plain)
                     .environment(\.editMode, $editMode)
-                    .refreshable {
-                        await Task { await loadDir(currentPath) }.value
+                    .reliableRefreshable {
+                        await loadDir(currentPath)
                     }
 
                     if editMode == .active && !selection.isEmpty {
@@ -128,7 +131,7 @@ struct FileManagerView: View {
         }
         .navigationTitle("远程文件")
         .navigationBarTitleDisplayMode(.inline)
-        .searchable(text: $searchText, prompt: "筛选文件名")
+        .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: "筛选文件名")
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
                 HStack(spacing: 12) {

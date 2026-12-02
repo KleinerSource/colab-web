@@ -31,6 +31,9 @@ struct SettingsView: View {
             telegramSection
             diagnosticsSection
         }
+        .reliableRefreshable {
+            await loadSettings()
+        }
         .navigationTitle("系统设置")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -604,28 +607,31 @@ private struct SystemLogsSheet: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                if loading && lines.isEmpty {
-                    ProgressView().padding()
-                } else {
-                    Text(lines.isEmpty ? "暂无日志" : lines.joined(separator: "\n"))
-                        .font(.system(size: 11, design: .monospaced))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(12)
-                        .textSelection(.enabled)
+                VStack(alignment: .leading, spacing: 0) {
+                    if loading && lines.isEmpty {
+                        ProgressView().padding()
+                    } else {
+                        Text(lines.isEmpty ? "暂无日志" : lines.joined(separator: "\n"))
+                            .font(.system(size: 11, design: .monospaced))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(12)
+                            .textSelection(.enabled)
+                    }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(AlwaysBounceVerticalAnchor())
+            }
+            .alwaysBounceVertically()
+            .reliableRefreshable {
+                await load()
             }
             .navigationTitle("colab.log")
             .navigationBarTitleDisplayMode(.inline)
-            .searchable(text: $query, prompt: "过滤日志")
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "过滤日志")
             .onSubmit(of: .search) { Task { await load() } }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") { dismiss() }
-                }
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button { Task { await load() } } label: {
-                        Image(systemName: "arrow.clockwise")
-                    }
                 }
             }
             .task { await load() }
@@ -671,15 +677,22 @@ private struct TelegramRecordsSheet: View {
             }
             .navigationTitle("Telegram 发送记录")
             .navigationBarTitleDisplayMode(.inline)
+            .reliableRefreshable {
+                await loadRecords()
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") { dismiss() }
                 }
             }
             .task {
-                records = (try? await store.api.telegramRecords()) ?? []
+                await loadRecords()
             }
         }
+    }
+
+    private func loadRecords() async {
+        records = (try? await store.api.telegramRecords()) ?? []
     }
 }
 

@@ -88,6 +88,8 @@ final class AppStore: ObservableObject {
     private var autoRefreshTask: Task<Void, Never>?
     private var globalStreamTask: Task<Void, Never>?
     private var toastDismissTask: Task<Void, Never>?
+    private var activeRefreshTask: Task<Void, Never>?
+    private var activeRefreshForcedWhoami: Bool = false
     private var prevNewJobStatuses: [String: String] = [:]
 
     init() {
@@ -344,10 +346,32 @@ final class AppStore: ObservableObject {
         isAuthenticated = false
     }
 
-    func refreshAll() async {
+    func refreshAll(forceWhoami: Bool = false) async {
+        guard isAuthenticated else { return }
+        if let existing = activeRefreshTask {
+            await existing.value
+            if forceWhoami && !activeRefreshForcedWhoami {
+                await refreshWhoami(force: true)
+            }
+            return
+        }
+
+        activeRefreshForcedWhoami = forceWhoami
+        let task = Task { @MainActor in
+            await self.performRefreshAll(forceWhoami: forceWhoami)
+        }
+        activeRefreshTask = task
+        await task.value
+        activeRefreshTask = nil
+        activeRefreshForcedWhoami = false
+    }
+
+    private func performRefreshAll(forceWhoami: Bool) async {
         guard isAuthenticated else { return }
         isRefreshing = true
         defer { isRefreshing = false }
+
+        let diagAcc = selectedAccountFilter != "all" ? selectedAccountFilter : nil
 
         async let hTask: HealthInfo? = try? api.health()
         async let aTask: AccountsListResponse? = try? api.listAccounts()
@@ -360,22 +384,28 @@ final class AppStore: ObservableObject {
             do { return .success(try await api.usage()) }
             catch { return .failure(error) }
         }()
-        async let wAllTask: [WhoAmIInfo]? = try? api.whoamiAll()
+        async let wAllTask: [WhoAmIInfo]? = try? api.whoamiAll(force: forceWhoami)
         async let lTask: ActivityLogsResponse? = try? api.listActivityLogs(limit: 50)
 
         let (h, a, j, sRes, uRes, wAll, l) = await (hTask, aTask, jTask, sTask, uTask, wAllTask, lTask)
-        if let h = h { health = h }
+        if let h = h, health?.hasSameContent(as: h) != true {
+            health = h
+        }
         if let a = a {
             applyAccountsList(a)
         }
         if let j = j { syncJobsWithNotifications(j) }
-        if case .success(let list) = sRes {
+        if case .success(let list) = sRes, sessions != list {
             sessions = list
         }
         switch uRes {
         case .success(let info):
-            usage = info
-            usageError = nil
+            if usage != info {
+                usage = info
+            }
+            if usageError != nil {
+                usageError = nil
+            }
         case .failure(let err):
             if err.isRequestCancellation {
                 break
@@ -383,25 +413,33 @@ final class AppStore: ObservableObject {
             if case APIError.unauthorized(let msg) = err {
                 isAuthenticated = false
                 connectionError = msg
-            } else {
+            } else if usageError != err.localizedDescription {
                 usageError = err.localizedDescription
             }
         }
         if let list = wAll, !list.isEmpty {
-            whoamiAccounts = list
+            if whoamiAccounts != list {
+                whoamiAccounts = list
+            }
             let preferredId = selectedAccountFilter != "all" ? selectedAccountFilter : defaultAccountId
-            whoami = list.first(where: { ($0.accountId ?? "default") == preferredId }) ?? list.first
+            let nextWho = list.first(where: { ($0.accountId ?? "default") == preferredId }) ?? list.first
+            if whoami != nextWho {
+                whoami = nextWho
+            }
         } else {
-            let diagAcc = selectedAccountFilter != "all" ? selectedAccountFilter : nil
-            if let w = try? await api.whoami(account: diagAcc) {
-                whoami = w
+            if let w = try? await api.whoami(force: forceWhoami, account: diagAcc) {
+                if whoami != w {
+                    whoami = w
+                }
                 if whoamiAccounts.isEmpty {
                     whoamiAccounts = [w]
                 }
             }
         }
         if let l = l {
-            recentLogs = l.entries
+            if recentLogs != l.entries {
+                recentLogs = l.entries
+            }
             syncLatestLogSeq(l.latestSeq)
         }
     }
@@ -417,10 +455,14 @@ final class AppStore: ObservableObject {
         guard isAuthenticated else { return }
         if selectedAccountFilter != "all" {
             if let info = try? await api.whoami(force: force, account: selectedAccountFilter) {
-                whoami = info
+                if whoami != info {
+                    whoami = info
+                }
                 let key = info.accountId ?? selectedAccountFilter
                 if let idx = whoamiAccounts.firstIndex(where: { ($0.accountId ?? "default") == key }) {
-                    whoamiAccounts[idx] = info
+                    if whoamiAccounts[idx] != info {
+                        whoamiAccounts[idx] = info
+                    }
                 } else {
                     whoamiAccounts.append(info)
                 }
@@ -428,17 +470,28 @@ final class AppStore: ObservableObject {
             return
         }
         if let list = try? await api.whoamiAll(force: force), !list.isEmpty {
-            whoamiAccounts = list
-            whoami = list.first(where: { ($0.accountId ?? "default") == defaultAccountId }) ?? list.first
+            if whoamiAccounts != list {
+                whoamiAccounts = list
+            }
+            let nextWho = list.first(where: { ($0.accountId ?? "default") == defaultAccountId }) ?? list.first
+            if whoami != nextWho {
+                whoami = nextWho
+            }
         } else if let info = try? await api.whoami(force: force) {
-            whoami = info
-            whoamiAccounts = [info]
+            if whoami != info {
+                whoami = info
+            }
+            if whoamiAccounts != [info] {
+                whoamiAccounts = [info]
+            }
         }
     }
 
     private func applyAccountsList(_ res: AccountsListResponse) {
-        accounts = res.accounts
-        if !res.defaultAccountId.isEmpty {
+        if accounts != res.accounts {
+            accounts = res.accounts
+        }
+        if !res.defaultAccountId.isEmpty && defaultAccountId != res.defaultAccountId {
             defaultAccountId = res.defaultAccountId
         }
         if selectedAccountFilter != "all" && !res.accounts.isEmpty && !res.accounts.contains(where: { $0.id == selectedAccountFilter }) {
@@ -448,7 +501,7 @@ final class AppStore: ObservableObject {
 
     func refreshSessionsOnly() async {
         guard isAuthenticated else { return }
-        if let list = try? await api.listSessions() {
+        if let list = try? await api.listSessions(), sessions != list {
             sessions = list
         }
     }
@@ -474,7 +527,9 @@ final class AppStore: ObservableObject {
             }
             prevNewJobStatuses[job.id] = job.status
         }
-        jobs = nextJobs
+        if jobs != nextJobs {
+            jobs = nextJobs
+        }
         if shouldRefreshSessions {
             Task { await refreshSessionsOnly() }
         }
@@ -493,25 +548,37 @@ final class AppStore: ObservableObject {
                     let req = try self.api.globalEventsStreamRequest()
                     for try await evt in SSEClient.streamGlobalEvents(request: req) {
                         if Task.isCancelled { return }
-                        self.globalStreamConnected = true
+                        if !self.globalStreamConnected {
+                            self.globalStreamConnected = true
+                        }
                         retryDelaySec = 1
                         switch evt {
                         case .sessions(let list):
-                            self.sessions = list
+                            if self.sessions != list {
+                                self.sessions = list
+                            }
                         case .jobs(let list):
                             self.syncJobsWithNotifications(list)
                         case .usage(let info):
-                            self.usage = info
-                            self.usageError = nil
+                            if self.usage != info {
+                                self.usage = info
+                            }
+                            if self.usageError != nil {
+                                self.usageError = nil
+                            }
                         case .accounts(let payload):
                             self.applyAccountsList(payload)
                         case .logsSnapshot(let snap):
-                            self.recentLogs = snap.entries
+                            if self.recentLogs != snap.entries {
+                                self.recentLogs = snap.entries
+                            }
                             self.syncLatestLogSeq(snap.latestSeq)
                         case .logEntry(let entry):
                             self.handleIncomingLogEntry(entry)
                         case .logsCleared(let latest):
-                            self.recentLogs = []
+                            if !self.recentLogs.isEmpty {
+                                self.recentLogs = []
+                            }
                             if let latest = latest {
                                 self.syncLatestLogSeq(latest)
                             }
@@ -521,7 +588,9 @@ final class AppStore: ObservableObject {
                 } catch {
                     if Task.isCancelled { return }
                 }
-                self.globalStreamConnected = false
+                if self.globalStreamConnected {
+                    self.globalStreamConnected = false
+                }
                 try? await Task.sleep(nanoseconds: retryDelaySec * 1_000_000_000)
                 retryDelaySec = min(10, retryDelaySec * 2)
             }

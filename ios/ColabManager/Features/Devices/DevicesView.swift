@@ -23,20 +23,14 @@ struct DevicesView: View {
                                 .padding(.top, 8)
                                 .padding(.bottom, 8)
                         }
-                        GeometryReader { proxy in
-                            ScrollView {
-                                EmptyStateView(
-                                    icon: "server.rack",
-                                    title: "暂无 Colab 设备",
-                                    message: "点击右上角 + 创建一台 CPU / GPU / TPU 云端实例，支持自动抢卡重试。",
-                                    actionTitle: "新建设备",
-                                    action: { store.showCreateDeviceSheet = true }
-                                )
-                                .frame(maxWidth: .infinity, minHeight: proxy.size.height)
-                            }
-                            .refreshable {
-                                await Task { await store.refreshAll() }.value
-                            }
+                        RefreshableEmptyScrollView(onRefresh: { await store.refreshAll() }) {
+                            EmptyStateView(
+                                icon: "server.rack",
+                                title: "暂无 Colab 设备",
+                                message: "点击右上角 + 创建一台 CPU / GPU / TPU 云端实例，支持自动抢卡重试。",
+                                actionTitle: "新建设备",
+                                action: { store.showCreateDeviceSheet = true }
+                            )
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -157,8 +151,8 @@ struct DevicesView: View {
                         }
                     }
                     .listStyle(.insetGrouped)
-                    .refreshable {
-                        await Task { await store.refreshAll() }.value
+                    .reliableRefreshable {
+                        await store.refreshAll()
                     }
                 }
             }

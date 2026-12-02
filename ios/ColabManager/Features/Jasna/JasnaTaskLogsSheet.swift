@@ -189,14 +189,22 @@ struct JasnaTaskLogsSheet: View {
                 Divider()
 
                 ScrollView {
-                    let content = viewMode == 0
-                        ? (logs?.logText ?? (loading ? "正在加载日志..." : "暂无日志输出"))
-                        : (logs?.paneText?.isEmpty == false ? logs?.paneText ?? "" : "Tmux 会话暂无快照或已结束")
-                    Text(content)
-                        .font(.system(size: 11.5, design: .monospaced))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(12)
-                        .textSelection(.enabled)
+                    VStack(alignment: .leading, spacing: 0) {
+                        let content = viewMode == 0
+                            ? (logs?.logText ?? (loading ? "正在加载日志..." : "暂无日志输出"))
+                            : (logs?.paneText?.isEmpty == false ? logs?.paneText ?? "" : "Tmux 会话暂无快照或已结束")
+                        Text(content)
+                            .font(.system(size: 11.5, design: .monospaced))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(12)
+                            .textSelection(.enabled)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(AlwaysBounceVerticalAnchor())
+                }
+                .alwaysBounceVertically()
+                .reliableRefreshable {
+                    await loadLogs(silent: true)
                 }
                 .background(Color(UIColor.secondarySystemBackground))
             }
@@ -217,12 +225,6 @@ struct JasnaTaskLogsSheet: View {
                         Image(systemName: "doc.on.doc")
                     }
                     .disabled((viewMode == 0 ? logs?.logText : logs?.paneText)?.isEmpty != false)
-
-                    Button {
-                        Task { await loadLogs() }
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                    }
                 }
             }
             .onAppear { startPolling() }

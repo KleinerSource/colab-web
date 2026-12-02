@@ -91,19 +91,20 @@ struct RemoteVideoPickerSheet: View {
                     ProgressView("加载目录...")
                     Spacer()
                 } else if let errorMsg {
-                    Spacer()
-                    VStack(spacing: 10) {
-                        Text(errorMsg)
-                            .font(.callout)
-                            .foregroundStyle(.red)
-                            .multilineTextAlignment(.center)
-                            .padding(.horizontal)
-                        Button("重试") {
-                            loadDirectory(currentPath)
+                    RefreshableEmptyScrollView(onRefresh: { await loadDirectoryAsync(currentPath) }) {
+                        VStack(spacing: 10) {
+                            Text(errorMsg)
+                                .font(.callout)
+                                .foregroundStyle(.red)
+                                .multilineTextAlignment(.center)
+                                .padding(.horizontal)
+                            Button("重试") {
+                                loadDirectory(currentPath)
+                            }
+                            .buttonStyle(.bordered)
                         }
-                        .buttonStyle(.bordered)
+                        .padding(.vertical, 24)
                     }
-                    Spacer()
                 } else {
                     List {
                         ForEach(sortedEntries) { entry in
@@ -168,6 +169,9 @@ struct RemoteVideoPickerSheet: View {
                         }
                     }
                     .listStyle(.plain)
+                    .reliableRefreshable {
+                        await loadDirectoryAsync(currentPath)
+                    }
                     .overlay {
                         if sortedEntries.filter({ $0.isDir || $0.isVideo }).isEmpty && !loading {
                             VStack(spacing: 8) {
@@ -188,24 +192,22 @@ struct RemoteVideoPickerSheet: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }
                 }
-                ToolbarItem(placement: .confirmationAction) {
-                    switch mode {
-                    case .multiFile:
-                        Button("加入队列 (\(selectedPaths.count))") {
-                            onSelectMultiple?(selectedPaths)
-                            dismiss()
-                        }
-                        .disabled(selectedPaths.isEmpty)
-                    case .directory:
-                        Button("选当前目录") {
-                            onSelect(currentPath)
-                            dismiss()
-                        }
-                    case .singleFile:
-                        Button {
-                            loadDirectory(currentPath)
-                        } label: {
-                            Image(systemName: "arrow.clockwise")
+                if mode == .multiFile || mode == .directory {
+                    ToolbarItem(placement: .confirmationAction) {
+                        switch mode {
+                        case .multiFile:
+                            Button("加入队列 (\(selectedPaths.count))") {
+                                onSelectMultiple?(selectedPaths)
+                                dismiss()
+                            }
+                            .disabled(selectedPaths.isEmpty)
+                        case .directory:
+                            Button("选当前目录") {
+                                onSelect(currentPath)
+                                dismiss()
+                            }
+                        case .singleFile:
+                            EmptyView()
                         }
                     }
                 }
@@ -261,22 +263,25 @@ struct RemoteVideoPickerSheet: View {
     }
 
     private func loadDirectory(_ path: String) {
+        Task {
+            await loadDirectoryAsync(path)
+        }
+    }
+
+    @MainActor
+    private func loadDirectoryAsync(_ path: String) async {
         loading = true
         errorMsg = nil
-        Task {
-            do {
-                let res = try await store.api.listFiles(session: session, path: path, detail: true)
-                await MainActor.run {
-                    currentPath = res.path
-                    entries = res.entries
-                    loading = false
-                }
-            } catch {
-                await MainActor.run {
-                    errorMsg = error.localizedDescription
-                    loading = false
-                }
+        do {
+            let res = try await store.api.listFiles(session: session, path: path, detail: true)
+            currentPath = res.path
+            entries = res.entries
+            loading = false
+        } catch {
+            if !error.isRequestCancellation {
+                errorMsg = error.localizedDescription
             }
+            loading = false
         }
     }
 }

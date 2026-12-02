@@ -33,11 +33,14 @@ struct PackagesView: View {
     var body: some View {
         Group {
             if activeSessions.isEmpty {
-                EmptyStateView(
-                    icon: "shippingbox",
-                    title: "暂无活跃设备",
-                    message: "请先启动一台 Colab 设备以管理 Python 包与 Google Drive。"
-                )
+                RefreshableEmptyScrollView(onRefresh: { await store.refreshAll() }) {
+                    EmptyStateView(
+                        icon: "shippingbox",
+                        title: "暂无活跃设备",
+                        message: "请先启动一台 Colab 设备以管理 Python 包与 Google Drive。"
+                    )
+                }
+                .background(AppTheme.canvasBackground)
             } else {
                 List {
                     Section("目标设备") {
@@ -143,14 +146,14 @@ struct PackagesView: View {
                     }
                 }
                 .listStyle(.insetGrouped)
-                .refreshable {
-                    await Task { await loadAll() }.value
+                .reliableRefreshable {
+                    await loadAll()
                 }
             }
         }
         .navigationTitle("包管理 & Drive")
         .navigationBarTitleDisplayMode(.inline)
-        .searchable(text: $searchText, prompt: "搜索已安装的 Python 包")
+        .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索已安装的 Python 包")
         .onAppear {
             if let initS = initialSession, activeSessions.contains(where: { $0.apiKey == initS }) {
                 selectedSession = initS

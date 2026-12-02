@@ -164,7 +164,7 @@ struct SessionsListResponse: Codable {
     }
 }
 
-struct GPUInfo: Codable, Identifiable {
+struct GPUInfo: Codable, Identifiable, Equatable {
     var id: String { name }
 
     let name: String
@@ -184,7 +184,7 @@ struct GPUInfo: Codable, Identifiable {
     }
 }
 
-struct DeviceTelemetry: Codable {
+struct DeviceTelemetry: Codable, Equatable {
     let session: String
     let hostname: String
     let osInfo: String
@@ -249,6 +249,27 @@ struct DeviceTelemetry: Codable {
         probeMethod = try c.decodeIfPresent(String.self, forKey: .probeMethod) ?? ""
         collectedAt = try c.decodeIfPresent(String.self, forKey: .collectedAt) ?? ""
     }
+
+    func hasSameContent(as other: DeviceTelemetry) -> Bool {
+        session == other.session &&
+            hostname == other.hostname &&
+            osInfo == other.osInfo &&
+            uptimeSec == other.uptimeSec &&
+            cpuCores == other.cpuCores &&
+            load1m == other.load1m &&
+            cpuUsagePercent == other.cpuUsagePercent &&
+            ramUsedMB == other.ramUsedMB &&
+            ramTotalMB == other.ramTotalMB &&
+            diskUsedGB == other.diskUsedGB &&
+            diskTotalGB == other.diskTotalGB &&
+            pythonVersion == other.pythonVersion &&
+            cudaVersion == other.cudaVersion &&
+            torchVersion == other.torchVersion &&
+            torchCudaAvailable == other.torchCudaAvailable &&
+            driveMounted == other.driveMounted &&
+            gpus == other.gpus &&
+            probeMethod == other.probeMethod
+    }
 }
 
 struct SSHConfigBundle: Codable {
@@ -273,7 +294,7 @@ struct SSHConfigBundle: Codable {
     }
 }
 
-struct SSHTunnelStatus: Codable {
+struct SSHTunnelStatus: Codable, Equatable {
     let session: String
     let active: Bool
     let activeChannels: Int

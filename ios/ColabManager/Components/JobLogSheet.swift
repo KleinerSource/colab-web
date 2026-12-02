@@ -64,6 +64,11 @@ struct JobLogSheet: View {
                             }
                         }
                         .padding(12)
+                        .background(AlwaysBounceVerticalAnchor())
+                    }
+                    .alwaysBounceVertically()
+                    .reliableRefreshable {
+                        await refreshJobSnapshot()
                     }
                     .background(Color(UIColor.secondarySystemBackground))
                     .onChange(of: logs.count) { _ in
@@ -193,6 +198,17 @@ struct JobLogSheet: View {
         case "stderr": return .red
         case "system": return .orange
         default: return .primary
+        }
+    }
+
+    private func refreshJobSnapshot() async {
+        if let detail = try? await store.api.getJob(jobId) {
+            job = detail.job
+            logs = detail.logs
+            onJobUpdated?(detail.job)
+            if detail.job.isActive {
+                await startStreaming()
+            }
         }
     }
 

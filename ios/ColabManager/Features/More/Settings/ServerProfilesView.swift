@@ -53,6 +53,9 @@ struct ServerProfilesView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .reliableRefreshable {
+            await store.refreshAll()
+        }
         .navigationTitle("服务器管理")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

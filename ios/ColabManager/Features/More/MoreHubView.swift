@@ -187,6 +187,9 @@ struct MoreHubView: View {
                 }
             }
             .listStyle(.insetGrouped)
+            .reliableRefreshable {
+                await store.refreshAll()
+            }
             .navigationTitle("更多功能")
         }
     }

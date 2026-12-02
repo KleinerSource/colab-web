@@ -34,11 +34,14 @@ struct WorkbenchView: View {
     var body: some View {
         Group {
             if activeSessions.isEmpty {
-                EmptyStateView(
-                    icon: "chevron.left.forwardslash.chevron.right",
-                    title: "没有活跃设备",
-                    message: "请先启动一台 Colab 设备以运行 Python / IPython 代码。"
-                )
+                RefreshableEmptyScrollView(onRefresh: { await store.refreshAll() }) {
+                    EmptyStateView(
+                        icon: "chevron.left.forwardslash.chevron.right",
+                        title: "没有活跃设备",
+                        message: "请先启动一台 Colab 设备以运行 Python / IPython 代码。"
+                    )
+                }
+                .background(AppTheme.canvasBackground)
             } else {
                 Form {
                     Section("目标设备") {
@@ -130,6 +133,9 @@ struct WorkbenchView: View {
                             }
                         }
                     }
+                }
+                .reliableRefreshable {
+                    await store.refreshSessionsOnly()
                 }
             }
         }

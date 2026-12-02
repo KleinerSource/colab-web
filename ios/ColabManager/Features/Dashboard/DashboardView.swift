@@ -5,12 +5,11 @@ struct DashboardView: View {
 
     @State private var selectedJobForLog: Job?
     @State private var showServerProfiles = false
-    @State private var recheckingWhoami = false
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 14) {
                     quotaSection
                     accountSection
                     devicesSection
@@ -19,25 +18,20 @@ struct DashboardView: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
+                .background(AlwaysBounceVerticalAnchor())
+            }
+            .alwaysBounceVertically()
+            .reliableRefreshable {
+                await store.refreshAll(forceWhoami: true)
             }
             .background(AppTheme.canvasBackground)
             .navigationTitle("总览")
-            .refreshable {
-                await Task { await store.refreshAll() }.value
-            }
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
                     serverSwitcherMenu
                 }
                 ToolbarItemGroup(placement: .navigationBarTrailing) {
                     LogBellButton()
-
-                    Button {
-                        Task { await store.refreshAll() }
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                    }
-                    .disabled(store.isRefreshing)
                 }
             }
             .sheet(item: $selectedJobForLog) { job in
@@ -58,17 +52,10 @@ struct DashboardView: View {
             .onChange(of: store.selectedAccountFilter) { nextScope in
                 if nextScope != "all",
                    !store.whoamiAccounts.contains(where: { ($0.accountId ?? "default") == nextScope }) {
-                    Task { await recheckWhoami(force: false) }
+                    Task { await store.refreshWhoami(force: false) }
                 }
             }
         }
-    }
-
-    private func recheckWhoami(force: Bool) async {
-        guard !recheckingWhoami else { return }
-        recheckingWhoami = true
-        defer { recheckingWhoami = false }
-        await store.refreshWhoami(force: force)
     }
 
     private var serverSwitcherMenu: some View {
@@ -254,20 +241,7 @@ struct DashboardView: View {
         let visibleAccounts = store.filteredWhoamiAccounts
         let showAccountBadge = store.accounts.count > 1 || visibleAccounts.count > 1
 
-        SectionHeaderRow(title: "账号与凭据", count: visibleAccounts.count > 1 ? visibleAccounts.count : nil) {
-            Button {
-                Task { await recheckWhoami(force: true) }
-            } label: {
-                if recheckingWhoami {
-                    ProgressView()
-                        .scaleEffect(0.75)
-                } else {
-                    Label("重新检测", systemImage: "arrow.clockwise")
-                        .font(.caption.weight(.medium))
-                }
-            }
-            .disabled(recheckingWhoami || store.isRefreshing)
-        }
+        SectionHeaderRow(title: "账号与凭据", count: visibleAccounts.count > 1 ? visibleAccounts.count : nil)
 
         if !visibleAccounts.isEmpty {
             VStack(spacing: 0) {
@@ -281,7 +255,7 @@ struct DashboardView: View {
                 }
             }
             .appCard(padding: 0)
-        } else if store.isRefreshing || recheckingWhoami {
+        } else if store.isRefreshing {
             HStack(spacing: 10) {
                 ProgressView()
                 Text("正在检测凭据状态...")

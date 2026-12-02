@@ -20,6 +20,7 @@ struct JasnaDownloadDetailSheet: View {
     let onCancel: () async -> Void
     let onDelete: () async -> Bool
     var onStateChanged: (() -> Void)? = nil
+    var onRefresh: (@MainActor () async -> Void)? = nil
 
     @State private var showLogsSheet = false
     @State private var confirmCancel = false
@@ -61,7 +62,7 @@ struct JasnaDownloadDetailSheet: View {
                     .opacity(0.45)
 
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 12) {
                         headerCard
                         progressCard
 
@@ -77,6 +78,11 @@ struct JasnaDownloadDetailSheet: View {
                     }
                     .padding(.horizontal, 16)
                     .padding(.vertical, 12)
+                    .background(AlwaysBounceVerticalAnchor())
+                }
+                .alwaysBounceVertically()
+                .reliableRefreshable {
+                    await onRefresh?()
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .clipped()

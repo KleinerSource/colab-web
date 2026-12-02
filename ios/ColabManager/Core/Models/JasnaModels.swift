@@ -423,7 +423,7 @@ struct JasnaConfigResponse: Codable {
     }
 }
 
-struct JasnaGPUStatus: Codable {
+struct JasnaGPUStatus: Codable, Equatable {
     let name: String
     let driverVersion: String?
     let utilPercent: Double
@@ -443,7 +443,7 @@ struct JasnaGPUStatus: Codable {
     }
 }
 
-struct JasnaEnvStatus: Codable {
+struct JasnaEnvStatus: Codable, Equatable {
     let scriptsReady: Bool
     let workerReady: Bool?
     let workerVersion: String?
@@ -509,7 +509,7 @@ struct JasnaWorkerUpgradeResult: Codable {
     }
 }
 
-struct JasnaDeployStatus: Codable {
+struct JasnaDeployStatus: Codable, Equatable {
     let stage: String
     let step: String?
     let tmuxSession: String
@@ -798,7 +798,7 @@ struct JasnaTmuxSession: Codable, Identifiable, Hashable {
     }
 }
 
-struct JasnaOverview: Codable {
+struct JasnaOverview: Codable, Equatable {
     let session: String
     let gpu: JasnaGPUStatus?
     let env: JasnaEnvStatus
@@ -851,9 +851,26 @@ struct JasnaOverview: Codable {
         rcloneSet = try c.decodeIfPresent(Bool.self, forKey: .rcloneSet) ?? false
         collectedAt = try c.decodeIfPresent(String.self, forKey: .collectedAt) ?? ""
     }
+
+    func hasSameContent(as other: JasnaOverview) -> Bool {
+        session == other.session &&
+            gpu == other.gpu &&
+            env == other.env &&
+            deploy == other.deploy &&
+            activeTask == other.activeTask &&
+            activeTaskCount == other.activeTaskCount &&
+            waitingTaskCount == other.waitingTaskCount &&
+            maxConcurrent == other.maxConcurrent &&
+            tasks == other.tasks &&
+            tmuxSessions == other.tmuxSessions &&
+            sshTunnelActive == other.sshTunnelActive &&
+            sshChannels == other.sshChannels &&
+            licenseSet == other.licenseSet &&
+            rcloneSet == other.rcloneSet
+    }
 }
 
-struct JasnaTaskLogs: Codable {
+struct JasnaTaskLogs: Codable, Equatable {
     let taskId: String
     let tmuxAlive: Bool
     let stage: String?

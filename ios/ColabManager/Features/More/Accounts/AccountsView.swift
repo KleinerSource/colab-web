@@ -52,8 +52,8 @@ struct AccountsView: View {
                 }
             }
         }
-        .refreshable {
-            await store.refreshAccountsOnly()
+        .reliableRefreshable {
+            await store.refreshAll()
         }
         .sheet(isPresented: $showAddSheet) {
             AddAccountSheet(reauthAccount: nil)

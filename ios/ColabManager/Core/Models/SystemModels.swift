@@ -9,7 +9,7 @@ struct AuthVerifyResponse: Codable {
     let authenticated: Bool
 }
 
-struct HealthInfo: Codable {
+struct HealthInfo: Codable, Equatable {
     let status: String
     let appVersion: String?
     let goVersion: String
@@ -43,9 +43,26 @@ struct HealthInfo: Codable {
         case defaultAccountId = "default_account_id"
         case time
     }
+
+    func hasSameContent(as other: HealthInfo) -> Bool {
+        status == other.status &&
+            appVersion == other.appVersion &&
+            goVersion == other.goVersion &&
+            os == other.os &&
+            colabFound == other.colabFound &&
+            colabBin == other.colabBin &&
+            cliVersion == other.cliVersion &&
+            latestVersion == other.latestVersion &&
+            authMode == other.authMode &&
+            sshReady == other.sshReady &&
+            telegramEnabled == other.telegramEnabled &&
+            accountCount == other.accountCount &&
+            enabledAccountCount == other.enabledAccountCount &&
+            defaultAccountId == other.defaultAccountId
+    }
 }
 
-struct UsageInfo: Codable {
+struct UsageInfo: Codable, Equatable {
     let accountId: String?
     let accountName: String?
     let accountEmail: String?
@@ -99,7 +116,7 @@ struct UsageInfo: Codable {
     }
 }
 
-struct WhoAmIInfo: Codable, Identifiable {
+struct WhoAmIInfo: Codable, Identifiable, Equatable {
     var id: String {
         let raw = (accountId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if !raw.isEmpty { return raw }

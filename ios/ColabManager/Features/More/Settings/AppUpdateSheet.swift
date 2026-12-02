@@ -35,20 +35,28 @@ struct AppUpdateSheet: View {
                     .opacity(0.45)
 
                 ScrollView {
-                    if let release = targetRelease {
-                        LazyVStack(alignment: .leading, spacing: 12) {
-                            headerCard(release)
-                            releaseNotesCard(release)
-                            installSourceCard(release)
-                            trollStoreHintCard
-                        }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 12)
-                    } else {
-                        emptyContent
+                    VStack(spacing: 0) {
+                        if let release = targetRelease {
+                            VStack(alignment: .leading, spacing: 12) {
+                                headerCard(release)
+                                releaseNotesCard(release)
+                                installSourceCard(release)
+                                trollStoreHintCard
+                            }
                             .padding(.horizontal, 16)
-                            .padding(.vertical, 24)
+                            .padding(.vertical, 12)
+                        } else {
+                            emptyContent
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 24)
+                        }
                     }
+                    .frame(maxWidth: .infinity)
+                    .background(AlwaysBounceVerticalAnchor())
+                }
+                .alwaysBounceVertically()
+                .reliableRefreshable {
+                    await store.checkAppUpdate(manual: true)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .clipped()
@@ -66,19 +74,6 @@ struct AppUpdateSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") { dismiss() }
-                }
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button {
-                        Task { await store.checkAppUpdate(manual: true) }
-                    } label: {
-                        if store.isCheckingAppUpdate {
-                            ProgressView()
-                        } else {
-                            Image(systemName: "arrow.clockwise")
-                        }
-                    }
-                    .disabled(store.isCheckingAppUpdate)
-                    .accessibilityLabel("重新检查更新")
                 }
             }
         }

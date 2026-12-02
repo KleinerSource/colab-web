@@ -38,12 +38,6 @@ struct DashboardView: View {
                         Image(systemName: "arrow.clockwise")
                     }
                     .disabled(store.isRefreshing)
-
-                    Button {
-                        store.showCreateDeviceSheet = true
-                    } label: {
-                        Image(systemName: "plus.circle.fill")
-                    }
                 }
             }
             .sheet(item: $selectedJobForLog) { job in

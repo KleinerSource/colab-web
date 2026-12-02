@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 
 struct FileManagerView: View {
     @EnvironmentObject private var store: AppStore
+    @Environment(\.colorScheme) private var colorScheme
 
     var initialSession: String? = nil
 
@@ -45,11 +46,8 @@ struct FileManagerView: View {
         store.filteredActiveSessions
     }
 
-    private var selectedSessionDisplayName: String {
-        if let s = activeSessions.first(where: { $0.apiKey == selectedSession }) {
-            return s.accountName.map { "[\($0)] \(s.name)" } ?? s.name
-        }
-        return selectedSession
+    private var selectedSessionObj: SessionInfo? {
+        activeSessions.first(where: { $0.apiKey == selectedSession })
     }
 
     private var filteredEntries: [FileEntry] {
@@ -71,6 +69,8 @@ struct FileManagerView: View {
                 )
             } else {
                 VStack(spacing: 0) {
+                    deviceSelectorBar
+                    Divider()
                     breadcrumbBar
                     Divider()
                     List(selection: $selection) {
@@ -156,15 +156,6 @@ struct FileManagerView: View {
                             } label: {
                                 Label("新建文本文件", systemImage: "doc.badge.plus")
                             }
-                            Divider()
-                            Menu("切换设备: \(selectedSessionDisplayName)") {
-                                ForEach(activeSessions) { sess in
-                                    Button(sess.displayWithAccount) {
-                                        selectedSession = sess.apiKey
-                                        Task { await loadDir("/content") }
-                                    }
-                                }
-                            }
                         } label: {
                             Image(systemName: "plus.circle.fill")
                         }
@@ -173,6 +164,12 @@ struct FileManagerView: View {
             }
         }
         .onAppear {
+            syncSession()
+        }
+        .onChange(of: store.sessions) { _ in
+            syncSession()
+        }
+        .onChange(of: store.selectedAccountFilter) { _ in
             syncSession()
         }
         .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.data], allowsMultipleSelection: true) { res in
@@ -234,6 +231,59 @@ struct FileManagerView: View {
         }
     }
 
+    private var deviceSelectorBar: some View {
+        HStack(spacing: 8) {
+            Menu {
+                ForEach(activeSessions) { sess in
+                    Button {
+                        selectedSession = sess.apiKey
+                        Task { await loadDir("/content") }
+                    } label: {
+                        HStack {
+                            Text(sess.displayWithAccount)
+                            if sess.apiKey == selectedSession {
+                                Image(systemName: "checkmark")
+                            }
+                        }
+                    }
+                }
+            } label: {
+                ToolbarPillLabel(
+                    icon: "cpu",
+                    iconColor: selectedSessionObj.map { AccountColorPalette.color(for: $0.accountColor) } ?? .accentColor,
+                    text: selectedSessionObj?.name ?? (selectedSession.isEmpty ? "设备" : selectedSession),
+                    subtitle: selectedSessionObj?.accountName,
+                    subtitleColor: selectedSessionObj.map { AccountColorPalette.color(for: $0.accountColor) } ?? .secondary
+                )
+            }
+            .disabled(activeSessions.isEmpty)
+
+            Spacer(minLength: 6)
+
+            PhotosPicker(selection: $selectedPhotoItems, matching: .any(of: [.images, .videos])) {
+                Label("传相册", systemImage: "photo")
+                    .font(.caption.weight(.medium))
+                    .foregroundColor(.accentColor)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(AppTheme.cardBackground)
+                    .clipShape(Capsule())
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(AppTheme.hairlineBorder(for: colorScheme), lineWidth: 0.75)
+                    )
+            }
+            .onChange(of: selectedPhotoItems) { items in
+                if !items.isEmpty {
+                    Task { await uploadPhotoItems(items) }
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(AppTheme.canvasBackground)
+    }
+
     private var breadcrumbBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 4) {
@@ -251,16 +301,6 @@ struct FileManagerView: View {
                         Task { await loadDir(target) }
                     }
                     .font(.caption.monospaced().weight(idx == parts.count - 1 ? .bold : .regular))
-                }
-                Spacer()
-                PhotosPicker(selection: $selectedPhotoItems, matching: .any(of: [.images, .videos])) {
-                    Label("传相册", systemImage: "photo")
-                        .font(.caption)
-                }
-                .onChange(of: selectedPhotoItems) { items in
-                    if !items.isEmpty {
-                        Task { await uploadPhotoItems(items) }
-                    }
                 }
             }
             .padding(.horizontal, 12)

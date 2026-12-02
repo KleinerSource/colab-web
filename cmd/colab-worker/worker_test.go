@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -993,5 +994,109 @@ func TestIsJasnaActivatedFastRespectsFreshCache(t *testing.T) {
 	seedEnvProbeCache(jasnaRoot, "0.12.6", true)
 	if !isJasnaActivatedFast(jasnaRoot) {
 		t.Fatalf("expected isJasnaActivatedFast to return true when fresh cache has Activated=true")
+	}
+}
+
+func TestCmdActivateAlwaysPassesOnlineAndLicenseCodeFlag(t *testing.T) {
+	tmp := t.TempDir()
+	prevState := stateBase
+	prevTimeout := activateExecTimeout
+	prevRunFn := activateRunJasnaFn
+	prevExecFn := activateCheckExecFn
+	stateBase = filepath.Join(tmp, "state")
+	defer func() {
+		stateBase = prevState
+		activateExecTimeout = prevTimeout
+		activateRunJasnaFn = prevRunFn
+		activateCheckExecFn = prevExecFn
+	}()
+
+	jasnaRoot := filepath.Join(tmp, "jasna-pipeline")
+	curBin := filepath.Join(jasnaRoot, "current", "jasna")
+	if err := os.MkdirAll(filepath.Dir(curBin), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(curBin, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	activateCheckExecFn = fileExists
+
+	runWithStdin := func(payload any) error {
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write(raw); err != nil {
+			t.Fatal(err)
+		}
+		_ = w.Close()
+		origStdin := os.Stdin
+		os.Stdin = r
+		defer func() {
+			os.Stdin = origStdin
+			_ = r.Close()
+		}()
+		return cmdActivate()
+	}
+
+	// 1. Success: must invoke --online --license-code <code> with clearLicense=true and no extra status probe.
+	var callCount int
+	var gotLicense string
+	var gotClear bool
+	var gotArgs []string
+	activateRunJasnaFn = func(ctx context.Context, root, licenseCode string, clearLicense bool, args ...string) (string, error) {
+		callCount++
+		gotLicense = licenseCode
+		gotClear = clearLicense
+		gotArgs = append([]string(nil), args...)
+		return "Jasna: installation verified.\nActivated successfully.", nil
+	}
+	if err := runWithStdin(map[string]string{
+		"jasna_root":   jasnaRoot,
+		"license_code": "TEST-CODE-123",
+	}); err != nil {
+		t.Fatalf("expected cmdActivate success, got %v", err)
+	}
+	if callCount != 1 || gotLicense != "" || !gotClear {
+		t.Fatalf("unexpected call signature: count=%d license=%q clear=%v", callCount, gotLicense, gotClear)
+	}
+	wantArgs := []string{"--online", "--license-code", "TEST-CODE-123"}
+	if len(gotArgs) != len(wantArgs) {
+		t.Fatalf("unexpected args: %v, want %v", gotArgs, wantArgs)
+	}
+	for i := range wantArgs {
+		if gotArgs[i] != wantArgs[i] {
+			t.Fatalf("arg[%d] = %q, want %q (all=%v)", i, gotArgs[i], wantArgs[i], gotArgs)
+		}
+	}
+
+	// 2. Clean error output preserved when jasna returns non-zero with message.
+	activateRunJasnaFn = func(ctx context.Context, root, licenseCode string, clearLicense bool, args ...string) (string, error) {
+		return "Jasna: installation verified.\nActivation error: The License code was not found.", errors.New("exit status 1")
+	}
+	err := runWithStdin(map[string]string{
+		"jasna_root":   jasnaRoot,
+		"license_code": "BAD-CODE",
+	})
+	if err == nil || !strings.Contains(err.Error(), "Activation error: The License code was not found.") {
+		t.Fatalf("expected clean jasna activation error, got %v", err)
+	}
+
+	// 3. Context deadline exceeded produces localized timeout error.
+	activateExecTimeout = 20 * time.Millisecond
+	activateRunJasnaFn = func(ctx context.Context, root, licenseCode string, clearLicense bool, args ...string) (string, error) {
+		<-ctx.Done()
+		return "", ctx.Err()
+	}
+	err = runWithStdin(map[string]string{
+		"jasna_root":   jasnaRoot,
+		"license_code": "SLOW-CODE",
+	})
+	if err == nil || !strings.Contains(err.Error(), "Jasna 在线激活超时") {
+		t.Fatalf("expected localized timeout error, got %v", err)
 	}
 }

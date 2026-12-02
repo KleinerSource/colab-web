@@ -296,13 +296,7 @@ activate_online(){
     die '激活码不能为空。'
   fi
   log '正在请求官方在线激活，不申请离线绑定。'
-  if (unset JASNA_LICENSE_CODE; jasna --activation-status) >/dev/null 2>&1; then
-    # 官方环境变量仅在未激活时生效，显式重新激活须传 --license-code。
-    JASNA_LICENSE_CODE= jasna --online --license-code "$JASNA_LICENSE_CODE"
-  else
-    export JASNA_LICENSE_CODE
-    jasna --online
-  fi
+  JASNA_LICENSE_CODE= jasna --online --license-code "$JASNA_LICENSE_CODE"
   unset JASNA_LICENSE_CODE
   exec 7>&-
 }

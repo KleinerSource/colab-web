@@ -908,6 +908,13 @@ func runStreamedCmd(logPath, dir string, env []string, name string, args ...stri
 	return cmd.Run()
 }
 
+var (
+	activateLockTimeout = 15 * time.Second
+	activateExecTimeout = 90 * time.Second
+	activateRunJasnaFn  = runJasnaBinary
+	activateCheckExecFn = isExecFile
+)
+
 func cmdActivate() error {
 	var req struct {
 		JasnaRoot   string `json:"jasna_root"`
@@ -922,7 +929,7 @@ func cmdActivate() error {
 		return errors.New("激活码不能为空。")
 	}
 	curBin := filepath.Join(jasnaRoot, "current", "jasna")
-	if !isExecFile(curBin) {
+	if !activateCheckExecFn(curBin) {
 		return fmt.Errorf("尚未检测到 Jasna 运行时 (%s)，请先点击「一键部署 Jasna LTX」完成安装", curBin)
 	}
 	if err := ensureColabNvidiaLibs(nil); err != nil {
@@ -935,28 +942,30 @@ func cmdActivate() error {
 		return err
 	}
 	defer lockFile.Close()
-	if err := flockWait(lockFile, true, 60*time.Second); err != nil {
-		return errors.New("等待在线激活锁超时。")
+	if err := flockWait(lockFile, true, activateLockTimeout); err != nil {
+		return errors.New("已有另一项在线激活正在进行，请稍后重试。")
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), activateExecTimeout)
 	defer cancel()
-	var out string
-	var actErr error
-	if checkActivationStatus(jasnaRoot) {
-		out, actErr = runJasnaBinary(ctx, jasnaRoot, "", true, "--online", "--license-code", code)
-	} else {
-		out, actErr = runJasnaBinary(ctx, jasnaRoot, code, false, "--online")
-	}
+	out, actErr := activateRunJasnaFn(ctx, jasnaRoot, "", true, "--online", "--license-code", code)
 	_ = os.Remove(envProbeCachePath())
-	if strings.TrimSpace(out) != "" {
-		fmt.Println(strings.TrimSpace(out))
-	}
+	trimmed := strings.TrimSpace(out)
 	if actErr != nil {
-		if strings.TrimSpace(out) == "" {
-			return fmt.Errorf("在线激活失败: %w", actErr)
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			if trimmed != "" {
+				return fmt.Errorf("Jasna 在线激活超时（超过 %d 秒未完成）：\n%s", int(activateExecTimeout/time.Second), trimmed)
+			}
+			return fmt.Errorf("Jasna 在线激活超时（超过 %d 秒未完成），请检查远端网络连接后重试", int(activateExecTimeout/time.Second))
 		}
-		return errors.New(strings.TrimSpace(out))
+		if trimmed != "" {
+			fmt.Println(trimmed)
+			return errors.New(trimmed)
+		}
+		return fmt.Errorf("在线激活失败: %w", actErr)
+	}
+	if trimmed != "" {
+		fmt.Println(trimmed)
 	}
 	return nil
 }

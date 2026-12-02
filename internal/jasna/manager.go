@@ -813,12 +813,18 @@ func (m *Manager) ActivateOnline(ctx context.Context, session, overrideCode stri
 		"jasna_root":   cfg.JasnaRoot,
 		"license_code": code,
 	}
-	res, err := m.execWorker(ctx, session, []string{"activate"}, payload, 60)
+	res, err := m.execWorker(ctx, session, []string{"activate"}, payload, 120)
 	out := strings.TrimSpace(res.Stdout)
 	if err != nil {
 		cleanErr := strings.TrimSpace(err.Error())
-		if out != "" && !strings.Contains(cleanErr, out) {
-			cleanErr = out
+		if out != "" {
+			if isDeadlineExceededError(err) {
+				cleanErr = "在线激活超时（远端 Jasna 未在规定时间内返回结果）：\n" + out
+			} else {
+				cleanErr = out
+			}
+		} else if isDeadlineExceededError(err) {
+			cleanErr = "在线激活超时（远端 Jasna 未在规定时间内返回结果），请检查设备 SSH 连接与远端网络后重试"
 		}
 		if cleanErr == "" {
 			cleanErr = "在线激活失败，请检查激活码是否有效或网络连接是否正常"

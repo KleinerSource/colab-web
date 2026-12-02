@@ -2700,3 +2700,75 @@ func TestSessionActivityAndHookTransitions(t *testing.T) {
 		t.Fatalf("expected last hook session 'g4', got %v", lastSession.Load())
 	}
 }
+
+func TestActivateOnlineTranslatesTimeoutAndPreservesCleanError(t *testing.T) {
+	tmp := t.TempDir()
+	sessionsPath := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessionsPath, []byte(`{"g4":{"name":"g4","endpoint":"m-s-test"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "webcfg.json"), config.AppOverrides{
+		SessionConfigPath: sessionsPath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mode := "timeout"
+	var seenTimeoutArg string
+	runner := &spyRunner{
+		onRun: func(args []string, script string) (colab.RunResult, error) {
+			if strings.Contains(script, workerReadySentinel) {
+				return colab.RunResult{Stdout: workerReadySentinel + "\n"}, nil
+			}
+			for i := 0; i < len(args)-1; i++ {
+				if args[i] == "--timeout" {
+					seenTimeoutArg = args[i+1]
+				}
+			}
+			switch mode {
+			case "timeout":
+				return colab.RunResult{}, context.DeadlineExceeded
+			case "jasna_err":
+				return colab.RunResult{
+					Stdout: "Jasna: installation verified.\nActivation error: The License code was not found.",
+				}, errors.New("Process exited with status 1")
+			default:
+				return colab.RunResult{
+					Stdout: "Jasna: installation verified.\nActivated successfully.",
+				}, nil
+			}
+		},
+	}
+	mgr := NewManager(runner, store, nil, nil)
+	defer mgr.Shutdown()
+
+	// 1. DeadlineExceeded -> Chinese timeout message without raw context deadline exceeded.
+	msg, err := mgr.ActivateOnline(context.Background(), "g4", "TEST-CODE-1")
+	if err == nil {
+		t.Fatalf("expected error on timeout, got nil (msg=%q)", msg)
+	}
+	if !strings.Contains(err.Error(), "在线激活超时") || strings.Contains(strings.ToLower(err.Error()), "context deadline exceeded") {
+		t.Fatalf("expected translated timeout message without raw context deadline exceeded, got %q", err.Error())
+	}
+	if seenTimeoutArg != "120" {
+		t.Fatalf("expected worker exec timeout 120, got %q", seenTimeoutArg)
+	}
+
+	// 2. Non-zero exit with clean stdout -> strips "Process exited with status 1" suffix.
+	mode = "jasna_err"
+	msg, err = mgr.ActivateOnline(context.Background(), "g4", "BAD-CODE")
+	if err == nil {
+		t.Fatalf("expected activation error, got nil")
+	}
+	if strings.Contains(err.Error(), "Process exited with status 1") || !strings.Contains(err.Error(), "Activation error: The License code was not found.") {
+		t.Fatalf("expected clean jasna stdout error without exit status suffix, got err=%q msg=%q", err.Error(), msg)
+	}
+
+	// 3. Success returns jasna output.
+	mode = "ok"
+	msg, err = mgr.ActivateOnline(context.Background(), "g4", "GOOD-CODE")
+	if err != nil || !strings.Contains(msg, "Activated successfully.") {
+		t.Fatalf("expected success with output, got msg=%q err=%v", msg, err)
+	}
+}

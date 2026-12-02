@@ -11,7 +11,6 @@ import {
   Moon,
   MoreHorizontal,
   Package,
-  Plus,
   RefreshCw,
   ScrollText,
   Server,
@@ -43,7 +42,6 @@ interface LayoutProps {
   onToggleTheme: () => void;
   onRefresh: () => void;
   refreshing: boolean;
-  onOpenCreate: () => void;
   terminalConnected?: boolean;
   terminalConnectedCount?: number;
   terminalSession?: string;
@@ -85,7 +83,6 @@ export const Layout: React.FC<LayoutProps> = ({
   onToggleTheme,
   onRefresh,
   refreshing,
-  onOpenCreate,
   terminalConnected,
   terminalConnectedCount,
   terminalSession,
@@ -216,7 +213,7 @@ export const Layout: React.FC<LayoutProps> = ({
         <div className="flex items-center gap-1.5">
           <span className="font-bold text-sm tracking-tight truncate">Colab Web</span>
           <span className="text-[10px] px-1.5 py-0.5 rounded-md font-mono font-semibold bg-amber-500/15 text-amber-500 shrink-0">
-            v{health?.app_version || '0.6.2'}
+            v{health?.app_version || '0.6.3'}
           </span>
         </div>
         <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
@@ -387,15 +384,6 @@ export const Layout: React.FC<LayoutProps> = ({
               className="p-1.5 sm:p-2 rounded-xl border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer"
             >
               {dark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-            </button>
-
-            <button
-              onClick={onOpenCreate}
-              className="inline-flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3.5 py-1.5 sm:py-2 rounded-xl text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 shadow-sm cursor-pointer"
-            >
-              <Plus className="w-4 h-4" />
-              <span className="hidden sm:inline">新建设备</span>
-              <span className="sm:hidden">新建</span>
             </button>
           </div>
         </header>

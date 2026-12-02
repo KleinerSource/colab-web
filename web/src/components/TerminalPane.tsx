@@ -20,10 +20,11 @@ export interface TerminalPaneProps {
   connectSeq: number;
   resizeNonce: number;
   onStatusChange: (status: TerminalStatus) => void;
+  onClose?: () => void;
 }
 
 export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
-  ({ tabId, session, sessionExists, active, connectSeq, resizeNonce, onStatusChange }, ref) => {
+  ({ tabId, session, sessionExists, active, connectSeq, resizeNonce, onStatusChange, onClose }, ref) => {
     const { pushToast } = useToast();
     const containerRef = useRef<HTMLDivElement>(null);
     const termRef = useRef<XTerm | null>(null);
@@ -237,6 +238,15 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
           <p className="text-xs text-amber-200/80 max-w-lg">
             为防止 colab ssh 在会话不存在时静默自动创建默认 CPU 实例，已阻止此次自动重连。请前往“设备管理”重新创建所需 GPU/TPU 设备，或在右上角切换到其他活跃设备。
           </p>
+          {onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              className="mt-2 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border border-amber-500/40 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25 cursor-pointer"
+            >
+              关闭该终端
+            </button>
+          )}
         </div>
       );
     }

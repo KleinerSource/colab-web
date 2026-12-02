@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   KeyRound,
@@ -30,6 +30,8 @@ export interface TerminalAttachRequest {
 
 interface TerminalPageProps {
   sessions: SessionInfo[];
+  allSessions?: SessionInfo[];
+  sessionsLoaded?: boolean;
   initialSession?: string;
   visible?: boolean;
   openSplitSignal?: number;
@@ -122,6 +124,8 @@ function clampFilesWidth(w: number): number {
 
 export const TerminalPage: React.FC<TerminalPageProps> = ({
   sessions,
+  allSessions,
+  sessionsLoaded = false,
   initialSession,
   visible = true,
   openSplitSignal = 0,
@@ -130,7 +134,11 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
   onUploadCountChange,
 }) => {
   const { pushToast } = useToast();
-  const activeSessions = sessions.filter((s) => !s.is_orphan);
+  const activeSessions = useMemo(() => sessions.filter((s) => !s.is_orphan), [sessions]);
+  const allActiveSessions = useMemo(
+    () => (allSessions ?? sessions).filter((s) => !s.is_orphan),
+    [allSessions, sessions]
+  );
 
   const initialSavedRef = useRef<ReturnType<typeof loadSavedTerminalState> | null>(null);
   if (!initialSavedRef.current) {
@@ -244,6 +252,42 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
       );
     }
   }, [visible, initialSession, activeSessions, tabs, activeTab.id, activeTab.session]);
+
+  useEffect(() => {
+    if (!sessionsLoaded) return;
+    const validKeySet = new Set(allActiveSessions.map((s) => getSessionKey(s)));
+    const hasDeletedTab = tabs.some((t) => Boolean(t.session) && !validKeySet.has(t.session));
+    if (!hasDeletedTab) return;
+
+    const remaining = tabs.filter((t) => !t.session || validKeySet.has(t.session));
+    if (remaining.length > 0) {
+      setTabs(remaining);
+      if (!remaining.some((t) => t.id === activeTabId)) {
+        const next = remaining[0];
+        setActiveTabId(next.id);
+        if (visible) {
+          pushRoute('terminal', next.session || undefined, true);
+        }
+      }
+      return;
+    }
+
+    const fallback = activeSessions[0] ? getSessionKey(activeSessions[0]) : '';
+    tabSeqRef.current = 1;
+    setTabs([
+      {
+        id: 'term-1',
+        title: '终端 1',
+        session: fallback,
+        status: 'disconnected',
+        connectSeq: 0,
+      },
+    ]);
+    setActiveTabId('term-1');
+    if (visible) {
+      pushRoute('terminal', fallback || undefined, true);
+    }
+  }, [sessionsLoaded, allActiveSessions, activeSessions, tabs, activeTabId, visible]);
 
   useEffect(() => {
     const connectedCount = tabs.filter((t) => t.status === 'connected').length;
@@ -362,7 +406,8 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
   }, []);
 
   const createNewTab = (targetSession?: string) => {
-    const chosenSession = targetSession ?? (activeTab.session || activeSessions[0]?.name || '');
+    const chosenSession =
+      targetSession ?? ((sessionExists ? activeTab.session : '') || (activeSessions[0] ? getSessionKey(activeSessions[0]) : ''));
     tabSeqRef.current += 1;
     const nextId = `term-${tabSeqRef.current}`;
     setTabs((prev) => [
@@ -379,24 +424,41 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
   };
 
   const closeTab = (tabId: string) => {
-    if (tabs.length <= 1) return;
     const target = tabs.find((t) => t.id === tabId);
     if (!target) return;
+    const targetSessExists = Boolean(target.session && activeSessions.some((s) => getSessionKey(s) === target.session));
     if (
+      targetSessExists &&
       (target.status === 'connected' || target.status === 'connecting') &&
       !confirm(`关闭子标签 "${target.title}" 仅断开界面显示，远端 tmux 会话中正在运行的任务不会被终止。确定关闭吗？`)
     ) {
       return;
     }
+
+    if (tabs.length <= 1) {
+      if (!target.session) return;
+      tabSeqRef.current = 1;
+      setTabs([
+        {
+          id: 'term-1',
+          title: '终端 1',
+          session: '',
+          status: 'disconnected',
+          connectSeq: 0,
+        },
+      ]);
+      setActiveTabId('term-1');
+      pushRoute('terminal', undefined, true);
+      return;
+    }
+
     const idx = tabs.findIndex((t) => t.id === tabId);
     const remaining = tabs.filter((t) => t.id !== tabId);
     setTabs(remaining);
     if (activeTabId === tabId) {
       const next = remaining[Math.max(0, idx - 1)] || remaining[0];
       setActiveTabId(next.id);
-      if (next.session) {
-        pushRoute('terminal', next.session, true);
-      }
+      pushRoute('terminal', next.session || undefined, true);
     }
   };
 
@@ -561,8 +623,8 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
 
           <button
             onClick={() => session && setSshModalSession(session)}
-            disabled={!session}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs bg-slate-800 text-slate-200 hover:bg-slate-700 cursor-pointer"
+            disabled={!session || !sessionExists}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs bg-slate-800 text-slate-200 hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
           >
             <KeyRound className="w-3.5 h-3.5 text-amber-400" /> 本地 SSH / VS Code
           </button>
@@ -718,7 +780,7 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
                       {tab.session}
                     </span>
                   )}
-                  {tabs.length > 1 && (
+                  {(tabs.length > 1 || Boolean(tab.session)) && (
                     <button
                       onClick={(e) => {
                         e.stopPropagation();
@@ -763,6 +825,7 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
                   connectSeq={tab.connectSeq}
                   resizeNonce={resizeNonce}
                   onStatusChange={(st) => updateTabStatus(tab.id, st)}
+                  onClose={() => closeTab(tab.id)}
                 />
               </div>
             );

@@ -38,6 +38,7 @@ const AppInner: React.FC = () => {
     return localStorage.getItem('colab_account_scope') || 'all';
   });
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
+  const [sessionsLoaded, setSessionsLoaded] = useState(false);
   const [usage, setUsage] = useState<UsageInfo | null>(null);
   const [usageError, setUsageError] = useState('');
   const [jobs, setJobs] = useState<Job[]>([]);
@@ -132,6 +133,7 @@ const AppInner: React.FC = () => {
     try {
       const res = await api.listSessions();
       setSessions(res.sessions || []);
+      setSessionsLoaded(true);
     } catch {
       // ignore background refresh error
     }
@@ -186,6 +188,7 @@ const AppInner: React.FC = () => {
         }
         if (sRes.status === 'fulfilled') {
           setSessions(sRes.value.sessions || []);
+          setSessionsLoaded(true);
         }
         if (uRes.status === 'fulfilled') {
           setUsage(uRes.value);
@@ -239,6 +242,7 @@ const AppInner: React.FC = () => {
     const unsub = subscribeGlobalEvents({
       onSessions: (nextSessions) => {
         setSessions(nextSessions);
+        setSessionsLoaded(true);
       },
       onJobs: (nextJobs) => {
         syncJobsWithNotify(nextJobs, refreshSessionsOnly);
@@ -458,7 +462,6 @@ const AppInner: React.FC = () => {
         onToggleTheme={() => setDark((d) => !d)}
         onRefresh={() => void refreshAll(true)}
         refreshing={refreshing}
-        onOpenCreate={() => setCreateOpen(true)}
         terminalConnected={terminalConnected}
         terminalConnectedCount={terminalConnectedCount}
         terminalSession={terminalSession}
@@ -531,6 +534,8 @@ const AppInner: React.FC = () => {
           <div className={tab === 'terminal' ? 'h-full' : 'hidden'}>
             <TerminalPage
               sessions={scopedSessions}
+              allSessions={sessions}
+              sessionsLoaded={sessionsLoaded}
               initialSession={targetSession}
               visible={tab === 'terminal'}
               openSplitSignal={openSplitSignal}

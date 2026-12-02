@@ -37,7 +37,7 @@ struct LogCenterView: View {
     @State private var expandedIds: Set<String> = []
     @State private var confirmClear = false
     @State private var clearing = false
-    @State private var shareItem: ShareSheetItem?
+    @State private var showUpdateSheet = false
 
     init(isSheet: Bool = false) {
         self.isSheet = isSheet
@@ -117,8 +117,9 @@ struct LogCenterView: View {
             }
             Button("取消", role: .cancel) {}
         }
-        .sheet(item: $shareItem) { item in
-            ActivityViewController(activityItems: [item.url])
+        .sheet(isPresented: $showUpdateSheet) {
+            AppUpdateSheet()
+                .environmentObject(store)
         }
         .task {
             await loadLogs()
@@ -143,8 +144,56 @@ struct LogCenterView: View {
         }
     }
 
+    private var hasMenuFilterActive: Bool {
+        categoryFilter != "all"
+    }
+
     private var actionsMenu: some View {
         Menu {
+            Menu {
+                Button {
+                    categoryFilter = "all"
+                } label: {
+                    HStack {
+                        Text("全部分类")
+                        if categoryFilter == "all" {
+                            Image(systemName: "checkmark")
+                        }
+                    }
+                }
+                Divider()
+                ForEach(ActivityLogCategory.orderedKeys, id: \.self) { key in
+                    Button {
+                        categoryFilter = key
+                    } label: {
+                        HStack {
+                            Text(ActivityLogCategory.label(for: key))
+                            if categoryFilter == key {
+                                Image(systemName: "checkmark")
+                            }
+                        }
+                    }
+                }
+            } label: {
+                Label(
+                    categoryFilter == "all" ? "分类：全部分类" : "分类：\(ActivityLogCategory.label(for: categoryFilter))",
+                    systemImage: "line.3.horizontal.decrease.circle"
+                )
+            }
+
+            if store.selectedAccountFilter != "all" {
+                Button {
+                    followAccountScope.toggle()
+                } label: {
+                    Label(
+                        "仅看当前账号",
+                        systemImage: followAccountScope ? "checkmark.circle.fill" : "circle"
+                    )
+                }
+            }
+
+            Divider()
+
             Button {
                 Task { await loadLogs() }
             } label: {
@@ -161,27 +210,13 @@ struct LogCenterView: View {
 
             Divider()
 
-            Button {
-                Task { await exportLogs(format: "txt") }
-            } label: {
-                Label("导出纯文本 (.txt)", systemImage: "doc.plaintext")
-            }
-
-            Button {
-                Task { await exportLogs(format: "json") }
-            } label: {
-                Label("导出 JSON (.json)", systemImage: "curlybraces")
-            }
-
-            Divider()
-
             Button(role: .destructive) {
                 confirmClear = true
             } label: {
                 Label("清空当前筛选日志", systemImage: "trash")
             }
         } label: {
-            Image(systemName: "ellipsis.circle")
+            Image(systemName: hasMenuFilterActive ? "ellipsis.circle.fill" : "ellipsis.circle")
         }
         .disabled(clearing)
     }
@@ -192,11 +227,12 @@ struct LogCenterView: View {
                 LogCombinedFilterBar(
                     counts: counts,
                     levelFilter: $levelFilter,
-                    categoryFilter: $categoryFilter,
-                    onlyUnread: $onlyUnread,
-                    followAccountScope: $followAccountScope,
-                    showAccountScopeToggle: store.selectedAccountFilter != "all"
+                    onlyUnread: $onlyUnread
                 )
+
+                if store.hasUnignoredUpdate, let release = store.availableUpdate {
+                    appUpdateCard(release)
+                }
 
                 if loading && entries.isEmpty {
                     HStack {
@@ -361,19 +397,57 @@ struct LogCenterView: View {
         }
     }
 
-    private func exportLogs(format: String) async {
-        do {
-            let fileURL = try await store.api.downloadExportedLogs(
-                format: format,
-                level: levelFilter,
-                category: categoryFilter,
-                account: effectiveAccountFilter,
-                q: debouncedQuery
-            )
-            shareItem = ShareSheetItem(url: fileURL)
-        } catch {
-            store.showToast(.error, title: "导出日志失败", detail: error.localizedDescription)
+    private func appUpdateCard(_ release: AppUpdateRelease) -> some View {
+        let sizePart = release.ipaSizeBytes > 0 ? " · \(DateFormatters.formatBytes(release.ipaSizeBytes))" : ""
+        let trimmedBody = release.body.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        return Button {
+            showUpdateSheet = true
+        } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .top, spacing: 10) {
+                    IconBadgeTile(icon: "arrow.down.app.fill", color: .blue, size: 36, cornerRadius: 10)
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            Text("发现新版本 \(release.displayVersion)")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundColor(.primary)
+                                .lineLimit(1)
+                            Spacer(minLength: 6)
+                            StatusBadge(text: "应用更新", color: .blue, compact: true, dot: true)
+                        }
+                        Text("当前 \(AppVersion.current.displayString) → 最新 \(release.displayVersion)\(sizePart)")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+
+                if !trimmedBody.isEmpty {
+                    Text(trimmedBody)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                }
+
+                HStack {
+                    Text("点击查看详情并通过巨魔安装")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                    Spacer(minLength: 0)
+                    HStack(spacing: 3) {
+                        Text("立即更新")
+                        Image(systemName: "arrow.right")
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(.blue)
+                }
+            }
+            .appCard(tint: .blue)
         }
+        .buttonStyle(.plain)
     }
 }
 
@@ -382,10 +456,7 @@ private struct LogCombinedFilterBar: View {
 
     let counts: ActivityLogCounts
     @Binding var levelFilter: String
-    @Binding var categoryFilter: String
     @Binding var onlyUnread: Bool
-    @Binding var followAccountScope: Bool
-    let showAccountScopeToggle: Bool
 
     private var levelItems: [(id: String, label: String, count: Int, tint: Color)] {
         [
@@ -431,44 +502,6 @@ private struct LogCombinedFilterBar: View {
                         .strokeBorder(AppTheme.hairlineBorder(for: colorScheme), lineWidth: 0.5)
                 )
 
-                Menu {
-                    Button("全部分类") { categoryFilter = "all" }
-                    Divider()
-                    ForEach(ActivityLogCategory.orderedKeys, id: \.self) { key in
-                        Button {
-                            categoryFilter = key
-                        } label: {
-                            HStack {
-                                Text(ActivityLogCategory.label(for: key))
-                                if categoryFilter == key {
-                                    Image(systemName: "checkmark")
-                                }
-                            }
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 3) {
-                        Text(categoryFilter == "all" ? "全部分类" : ActivityLogCategory.label(for: categoryFilter))
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 9, weight: .semibold))
-                    }
-                    .font(.system(size: 11, weight: .medium))
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .foregroundColor(categoryFilter == "all" ? .primary : .accentColor)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 7)
-                    .background(categoryFilter == "all" ? AppTheme.cardBackground : Color.accentColor.opacity(0.14))
-                    .clipShape(Capsule())
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(
-                                categoryFilter == "all" ? AppTheme.hairlineBorder(for: colorScheme) : Color.accentColor.opacity(0.28),
-                                lineWidth: 0.5
-                            )
-                    )
-                }
-
                 Button {
                     onlyUnread.toggle()
                 } label: {
@@ -494,34 +527,6 @@ private struct LogCombinedFilterBar: View {
                     )
                 }
                 .buttonStyle(.plain)
-
-                if showAccountScopeToggle {
-                    Button {
-                        followAccountScope.toggle()
-                    } label: {
-                        HStack(spacing: 3) {
-                            Image(systemName: followAccountScope ? "person.crop.circle.badge.checkmark" : "person.2")
-                                .font(.system(size: 10, weight: .semibold))
-                            Text(followAccountScope ? "仅当前账号" : "全部账号")
-                        }
-                        .font(.system(size: 11, weight: .medium))
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 7)
-                        .foregroundColor(followAccountScope ? .accentColor : .secondary)
-                        .background(followAccountScope ? Color.accentColor.opacity(0.14) : AppTheme.cardBackground)
-                        .clipShape(Capsule())
-                        .overlay(
-                            Capsule()
-                                .strokeBorder(
-                                    followAccountScope ? Color.accentColor.opacity(0.28) : AppTheme.hairlineBorder(for: colorScheme),
-                                    lineWidth: 0.5
-                                )
-                        )
-                    }
-                    .buttonStyle(.plain)
-                }
             }
         }
     }

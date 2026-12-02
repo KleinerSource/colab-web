@@ -5,6 +5,7 @@ struct DashboardView: View {
 
     @State private var selectedJobForLog: Job?
     @State private var showServerProfiles = false
+    @State private var recheckingWhoami = false
 
     var body: some View {
         NavigationStack {
@@ -60,7 +61,20 @@ struct DashboardView: View {
                 }
                 .environmentObject(store)
             }
+            .onChange(of: store.selectedAccountFilter) { nextScope in
+                if nextScope != "all",
+                   !store.whoamiAccounts.contains(where: { ($0.accountId ?? "default") == nextScope }) {
+                    Task { await recheckWhoami(force: false) }
+                }
+            }
         }
+    }
+
+    private func recheckWhoami(force: Bool) async {
+        guard !recheckingWhoami else { return }
+        recheckingWhoami = true
+        defer { recheckingWhoami = false }
+        await store.refreshWhoami(force: force)
     }
 
     private var serverSwitcherMenu: some View {
@@ -243,65 +257,43 @@ struct DashboardView: View {
 
     @ViewBuilder
     private var accountSection: some View {
-        SectionHeaderRow(title: "账号与凭据")
+        let visibleAccounts = store.filteredWhoamiAccounts
+        let showAccountBadge = store.accounts.count > 1 || visibleAccounts.count > 1
 
-        if let who = store.whoami {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 10) {
-                    IconBadgeTile(
-                        icon: who.healthy ? "person.crop.circle.badge.checkmark" : "person.crop.circle.badge.exclamationmark",
-                        color: who.healthy ? .green : .red,
-                        size: 36,
-                        cornerRadius: 10
-                    )
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(who.email.isEmpty ? "未识别账号" : who.email)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundColor(.primary)
-                            .lineLimit(1)
-                        Text("\(who.authProvider.uppercased()) · 过期: \(who.expiresIn.isEmpty ? "-" : who.expiresIn)")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                            .lineLimit(1)
-                    }
-
-                    Spacer(minLength: 6)
-
-                    StatusBadge(
-                        text: who.healthy ? "正常" : "异常",
-                        color: who.healthy ? .green : .red,
-                        dot: true
-                    )
+        SectionHeaderRow(title: "账号与凭据", count: visibleAccounts.count > 1 ? visibleAccounts.count : nil) {
+            Button {
+                Task { await recheckWhoami(force: true) }
+            } label: {
+                if recheckingWhoami {
+                    ProgressView()
+                        .scaleEffect(0.75)
+                } else {
+                    Label("重新检测", systemImage: "arrow.clockwise")
+                        .font(.caption.weight(.medium))
                 }
+            }
+            .disabled(recheckingWhoami || store.isRefreshing)
+        }
 
-                if !who.missingScopes.isEmpty {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("缺少必需 Scope：\(who.missingScopes.joined(separator: ", "))")
-                            .font(.caption)
-                            .foregroundColor(.orange)
-                        if let fix = who.fixCommand, !fix.isEmpty {
-                            ActionPillButton(
-                                title: "复制修复命令",
-                                icon: "doc.on.doc",
-                                tint: .orange,
-                                variant: .tinted,
-                                size: .compact
-                            ) {
-                                UIPasteboard.general.string = fix
-                                store.showToast(.success, title: "已复制修复命令")
-                            }
-                        }
+        if !visibleAccounts.isEmpty {
+            VStack(spacing: 0) {
+                ForEach(Array(visibleAccounts.enumerated()), id: \.element.id) { idx, who in
+                    accountIdentityRow(who, showAccountBadge: showAccountBadge)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 12)
+                    if idx < visibleAccounts.count - 1 {
+                        Divider().padding(.leading, 60)
                     }
-                    .padding(10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.orange.opacity(0.10))
-                    .clipShape(RoundedRectangle(cornerRadius: AppTheme.innerRadius, style: .continuous))
-                } else if let err = who.error, !err.isEmpty {
-                    Text(err)
-                        .font(.caption)
-                        .foregroundColor(.red)
                 }
+            }
+            .appCard(padding: 0)
+        } else if store.isRefreshing || recheckingWhoami {
+            HStack(spacing: 10) {
+                ProgressView()
+                Text("正在检测凭据状态...")
+                    .font(.subheadline)
+                    .foregroundColor(.secondary)
+                Spacer()
             }
             .appCard(padding: 14)
         } else {
@@ -309,6 +301,101 @@ struct DashboardView: View {
                 .font(.subheadline)
                 .foregroundColor(.secondary)
                 .appCard(padding: 14)
+        }
+    }
+
+    private func accountIdentityRow(_ who: WhoAmIInfo, showAccountBadge: Bool) -> some View {
+        let acctLabel: String = {
+            if let name = who.accountName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+                return name
+            }
+            if let aid = who.accountId?.trimmingCharacters(in: .whitespacesAndNewlines), !aid.isEmpty {
+                return aid
+            }
+            return "默认账号"
+        }()
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 10) {
+                IconBadgeTile(
+                    icon: who.healthy ? "person.crop.circle.badge.checkmark" : "person.crop.circle.badge.exclamationmark",
+                    color: who.healthy ? .green : .red,
+                    size: 36,
+                    cornerRadius: 10
+                )
+
+                VStack(alignment: .leading, spacing: 3) {
+                    if showAccountBadge {
+                        HStack(spacing: 6) {
+                            AccountBadgeView(name: acctLabel, colorKey: who.accountColor, compact: true)
+                            Spacer(minLength: 6)
+                            StatusBadge(
+                                text: who.healthy ? "正常" : "异常",
+                                color: who.healthy ? .green : .red,
+                                compact: true,
+                                dot: true
+                            )
+                        }
+                        Text(who.email.isEmpty ? "未识别账号" : who.email)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(.primary)
+                            .lineLimit(1)
+                    } else {
+                        HStack(spacing: 6) {
+                            Text(who.email.isEmpty ? "未识别账号" : who.email)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundColor(.primary)
+                                .lineLimit(1)
+                            Spacer(minLength: 6)
+                            StatusBadge(
+                                text: who.healthy ? "正常" : "异常",
+                                color: who.healthy ? .green : .red,
+                                dot: true
+                            )
+                        }
+                    }
+
+                    Text("\(who.authProvider.isEmpty ? "-" : who.authProvider.uppercased()) · 过期: \(who.expiresIn.isEmpty ? "-" : who.expiresIn)")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                }
+            }
+
+            if !who.missingScopes.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("缺少必需 Scope：\(who.missingScopes.joined(separator: ", "))")
+                        .font(.caption)
+                        .foregroundColor(.orange)
+                    if let fix = who.fixCommand, !fix.isEmpty {
+                        ActionPillButton(
+                            title: "复制修复命令",
+                            icon: "doc.on.doc",
+                            tint: .orange,
+                            variant: .tinted,
+                            size: .compact
+                        ) {
+                            UIPasteboard.general.string = fix
+                            store.showToast(.success, title: "已复制修复命令")
+                        }
+                    }
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.orange.opacity(0.10))
+                .clipShape(RoundedRectangle(cornerRadius: AppTheme.innerRadius, style: .continuous))
+            } else if let err = who.error, !err.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(err)
+                        .font(.caption)
+                        .foregroundColor(.red)
+                    if let hint = who.hint, !hint.isEmpty {
+                        Text(hint)
+                            .font(.caption)
+                            .foregroundColor(.orange)
+                    }
+                }
+            }
         }
     }
 

@@ -250,6 +250,15 @@ final class APIClient {
         return try await request("/api/whoami", query: query)
     }
 
+    func whoamiAll(force: Bool = false) async throws -> [WhoAmIInfo] {
+        var query = [URLQueryItem(name: "all", value: "1")]
+        if force {
+            query.append(URLQueryItem(name: "force", value: "1"))
+        }
+        let res: WhoAmIAllResponse = try await request("/api/whoami", query: query)
+        return res.accounts
+    }
+
     func checkUpdate() async throws -> UpdateCheckResponse {
         try await request("/api/update/check", method: "POST")
     }

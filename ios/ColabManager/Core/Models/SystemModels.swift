@@ -99,7 +99,13 @@ struct UsageInfo: Codable {
     }
 }
 
-struct WhoAmIInfo: Codable {
+struct WhoAmIInfo: Codable, Identifiable {
+    var id: String {
+        let raw = (accountId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !raw.isEmpty { return raw }
+        return email.isEmpty ? "default" : email
+    }
+
     let accountId: String?
     let accountName: String?
     let accountColor: String?
@@ -145,6 +151,15 @@ struct WhoAmIInfo: Codable {
         error = try c.decodeIfPresent(String.self, forKey: .error)
         hint = try c.decodeIfPresent(String.self, forKey: .hint)
         fixCommand = try c.decodeIfPresent(String.self, forKey: .fixCommand)
+    }
+}
+
+struct WhoAmIAllResponse: Codable {
+    let accounts: [WhoAmIInfo]
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        accounts = try c.decodeIfPresent([WhoAmIInfo].self, forKey: .accounts) ?? []
     }
 }
 

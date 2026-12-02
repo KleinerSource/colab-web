@@ -61,6 +61,7 @@ final class AppStore: ObservableObject {
     @Published var usage: UsageInfo?
     @Published var usageError: String?
     @Published var whoami: WhoAmIInfo?
+    @Published var whoamiAccounts: [WhoAmIInfo] = []
     @Published var sessions: [SessionInfo] = []
     @Published var jobs: [Job] = []
     @Published var isRefreshing: Bool = false
@@ -150,6 +151,26 @@ final class AppStore: ObservableObject {
             raw: usage.raw,
             accounts: usage.accounts
         )
+    }
+
+    var filteredWhoamiAccounts: [WhoAmIInfo] {
+        let source: [WhoAmIInfo]
+        if !whoamiAccounts.isEmpty {
+            source = whoamiAccounts
+        } else if let single = whoami {
+            source = [single]
+        } else {
+            source = []
+        }
+        guard selectedAccountFilter != "all" else { return source }
+        let matched = source.filter { ($0.accountId ?? "default") == selectedAccountFilter }
+        if !matched.isEmpty {
+            return matched
+        }
+        if let single = whoami, (single.accountId ?? "default") == selectedAccountFilter {
+            return [single]
+        }
+        return []
     }
 
     func sessionCount(forAccount accountId: String) -> Int {
@@ -302,6 +323,7 @@ final class AppStore: ObservableObject {
         jobs = []
         usage = nil
         whoami = nil
+        whoamiAccounts = []
         health = nil
         recentLogs = []
         latestLogSeq = 0
@@ -338,11 +360,10 @@ final class AppStore: ObservableObject {
             do { return .success(try await api.usage()) }
             catch { return .failure(error) }
         }()
-        let diagAcc = selectedAccountFilter != "all" ? selectedAccountFilter : nil
-        async let wTask: WhoAmIInfo? = try? api.whoami(account: diagAcc)
+        async let wAllTask: [WhoAmIInfo]? = try? api.whoamiAll()
         async let lTask: ActivityLogsResponse? = try? api.listActivityLogs(limit: 50)
 
-        let (h, a, j, sRes, uRes, w, l) = await (hTask, aTask, jTask, sTask, uTask, wTask, lTask)
+        let (h, a, j, sRes, uRes, wAll, l) = await (hTask, aTask, jTask, sTask, uTask, wAllTask, lTask)
         if let h = h { health = h }
         if let a = a {
             applyAccountsList(a)
@@ -366,7 +387,19 @@ final class AppStore: ObservableObject {
                 usageError = err.localizedDescription
             }
         }
-        if let w = w { whoami = w }
+        if let list = wAll, !list.isEmpty {
+            whoamiAccounts = list
+            let preferredId = selectedAccountFilter != "all" ? selectedAccountFilter : defaultAccountId
+            whoami = list.first(where: { ($0.accountId ?? "default") == preferredId }) ?? list.first
+        } else {
+            let diagAcc = selectedAccountFilter != "all" ? selectedAccountFilter : nil
+            if let w = try? await api.whoami(account: diagAcc) {
+                whoami = w
+                if whoamiAccounts.isEmpty {
+                    whoamiAccounts = [w]
+                }
+            }
+        }
         if let l = l {
             recentLogs = l.entries
             syncLatestLogSeq(l.latestSeq)
@@ -377,6 +410,29 @@ final class AppStore: ObservableObject {
         guard isAuthenticated else { return }
         if let res = try? await api.listAccounts() {
             applyAccountsList(res)
+        }
+    }
+
+    func refreshWhoami(force: Bool = false) async {
+        guard isAuthenticated else { return }
+        if selectedAccountFilter != "all" {
+            if let info = try? await api.whoami(force: force, account: selectedAccountFilter) {
+                whoami = info
+                let key = info.accountId ?? selectedAccountFilter
+                if let idx = whoamiAccounts.firstIndex(where: { ($0.accountId ?? "default") == key }) {
+                    whoamiAccounts[idx] = info
+                } else {
+                    whoamiAccounts.append(info)
+                }
+            }
+            return
+        }
+        if let list = try? await api.whoamiAll(force: force), !list.isEmpty {
+            whoamiAccounts = list
+            whoami = list.first(where: { ($0.accountId ?? "default") == defaultAccountId }) ?? list.first
+        } else if let info = try? await api.whoami(force: force) {
+            whoami = info
+            whoamiAccounts = [info]
         }
     }
 

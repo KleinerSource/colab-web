@@ -485,8 +485,10 @@ struct JasnaStudioView: View {
         } label: {
             ToolbarPillLabel(
                 icon: "cpu",
-                iconColor: store.accounts.count > 1 ? AccountColorPalette.color(for: selectedSessionObj?.accountColor) : .accentColor,
-                text: selectedSessionObj?.name ?? (selectedSession.isEmpty ? "选择设备" : selectedSession)
+                iconColor: selectedSessionObj.map { AccountColorPalette.color(for: $0.accountColor) } ?? .accentColor,
+                text: selectedSessionObj?.name ?? (selectedSession.isEmpty ? "选择设备" : selectedSession),
+                subtitle: selectedSessionObj?.accountName,
+                subtitleColor: selectedSessionObj.map { AccountColorPalette.color(for: $0.accountColor) } ?? .secondary
             )
         }
         .disabled(activeSessions.isEmpty)

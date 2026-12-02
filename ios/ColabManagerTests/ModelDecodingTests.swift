@@ -179,6 +179,36 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertTrue(who.scopes.isEmpty)
         XCTAssertEqual(who.missingScopes.count, 1)
 
+        let whoAllJSON = """
+        {
+          "accounts": [
+            {
+              "account_id": "default",
+              "account_name": "默认账号",
+              "account_color": "amber",
+              "auth_provider": "oauth2",
+              "email": "default@example.com",
+              "expires_in": "52m",
+              "healthy": true
+            },
+            {
+              "account_id": "ultra",
+              "account_name": "羊村Ultra",
+              "account_color": "sky",
+              "auth_provider": "oauth_managed",
+              "email": "ultra@example.com",
+              "expires_in": "48m",
+              "healthy": true
+            }
+          ]
+        }
+        """.data(using: .utf8)!
+        let decodedAll = try JSONDecoder().decode(WhoAmIAllResponse.self, from: whoAllJSON)
+        XCTAssertEqual(decodedAll.accounts.count, 2)
+        XCTAssertEqual(decodedAll.accounts[0].id, "default")
+        XCTAssertEqual(decodedAll.accounts[1].id, "ultra")
+        XCTAssertEqual(decodedAll.accounts[1].accountName, "羊村Ultra")
+
         let evJSON = """
         {
           "timestamp": "2026-12-01T11:30:00Z",

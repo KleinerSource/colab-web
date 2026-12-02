@@ -300,28 +300,46 @@ struct ToolbarPillLabel: View {
     var iconColor: Color = .accentColor
     var dotColor: Color? = nil
     let text: String
+    var subtitle: String? = nil
+    var subtitleColor: Color = .secondary
 
     var body: some View {
-        HStack(spacing: 6) {
+        let trimmedSubtitle = subtitle?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasSubtitle = !(trimmedSubtitle?.isEmpty ?? true)
+
+        HStack(spacing: hasSubtitle ? 5 : 6) {
             if let dotColor = dotColor {
                 Circle()
                     .fill(dotColor)
                     .frame(width: 7, height: 7)
             } else if let icon = icon {
                 Image(systemName: icon)
-                    .font(.caption.weight(.semibold))
+                    .font(hasSubtitle ? .system(size: 12, weight: .semibold) : .caption.weight(.semibold))
                     .foregroundColor(iconColor)
             }
-            Text(text)
-                .font(.subheadline.weight(.medium))
-                .foregroundColor(.primary)
-                .lineLimit(1)
+            if let sub = trimmedSubtitle, !sub.isEmpty {
+                VStack(alignment: .leading, spacing: 0.5) {
+                    Text(text)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(.primary)
+                        .lineLimit(1)
+                    Text(sub)
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundColor(subtitleColor)
+                        .lineLimit(1)
+                }
+            } else {
+                Text(text)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundColor(.primary)
+                    .lineLimit(1)
+            }
             Image(systemName: "chevron.down")
-                .font(.system(size: 10, weight: .semibold))
+                .font(.system(size: hasSubtitle ? 9 : 10, weight: .semibold))
                 .foregroundColor(.secondary)
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5.5)
+        .padding(.horizontal, hasSubtitle ? 8.5 : 10)
+        .padding(.vertical, hasSubtitle ? 3 : 5.5)
         .background(AppTheme.cardBackground)
         .clipShape(Capsule())
         .overlay(

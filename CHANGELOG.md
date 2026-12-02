@@ -2,6 +2,18 @@
 
 本项目所有重要版本变更均记录在此文件中。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，版本号遵循语义化版本规范。
 
+## [0.7.1] - 2026-12-03
+
+### 新增功能与优化修复
+
+- **日志中心跨端已读状态实时同步与未读计数修正（Go 后端 + Web + iOS）**：
+  - 后端 `internal/eventlog` 将全局已读游标 `last_read_seq` 持久化到 `event-logs.json`，随 `GET /api/logs` 及全局 SSE `logs_snapshot` / `logs_cleared` 返回；新增 `POST /api/logs/read` 接口并在推进游标时通过 SSE 广播 `logs_read` 事件；清空全部日志时自动推进已读游标。
+  - Web 与 iOS 全面接入服务端已读游标与 `logs_read` 实时同步：网页端或 App 任意一端标为已读后，其余在线客户端立即同步清零未读角标；iOS 从后台切回前台（`scenePhase == .active`）时自动刷新最近日志并在断流时重连 SSE；修正序号存在间隔或清空后未读数虚高的问题。
+- **iOS 显示细节与构建稳定性修复**：
+  - 修复 iOS 设备列表/徽章长文本溢出与 SSH 端口号千分位逗号显示问题，移除「私有 SSH」冗余来源徽章，并修复 `SettingsView.swift` 非可选 `publicKey` 链式访问导致的 GitHub Actions 编译失败。
+- **项目更名与源码路径整理**：
+  - 完成 Go 模块路径（`jasna-studio`）、入口目录（`cmd/jasna-studio`）、可执行产物（`jasna-studio` / `jasna-studio.exe`）与未签名 IPA（`JasnaStudio-v<version>-unsigned.ipa`）的统一更名。
+
 ## [0.7.0] - 2026-12-02
 
 ### 新增功能

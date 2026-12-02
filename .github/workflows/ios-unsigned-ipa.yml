@@ -208,6 +208,7 @@ jobs:
             ## Colab Manager iOS (Unsigned IPA)
 
             - **最低兼容版本**: iOS 16.0
+            - **构建号 (Build)**: `${{ github.run_number }}`
             - **指令集架构**: `arm64`
             - **产物文件**: `${{ steps.package.outputs.ipa_name }}`
             - **SHA256**: `${{ steps.package.outputs.sha256 }}`

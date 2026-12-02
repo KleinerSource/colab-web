@@ -24,6 +24,7 @@ struct SettingsView: View {
     var body: some View {
         Form {
             localPreferencesSection
+            appUpdateSection
             remoteGeneralSection
             proxySection
             sshKeysSection
@@ -80,6 +81,81 @@ struct SettingsView: View {
                 in: 0...120,
                 step: 5
             )
+        }
+    }
+
+    private var appUpdateSection: some View {
+        Section("应用更新（巨魔 TrollStore）") {
+            LabeledContent("当前版本", value: AppVersion.current.displayString)
+
+            if let rel = store.availableUpdate {
+                Button {
+                    store.showAppUpdateSheet = true
+                } label: {
+                    HStack(spacing: 8) {
+                        Label("发现新版本 \(rel.displayVersion) · 巨魔安装", systemImage: "arrow.down.app.fill")
+                            .foregroundColor(.blue)
+                        Spacer()
+                        StatusBadge(text: "更新", color: .blue, compact: true, dot: true)
+                    }
+                }
+            } else if let rel = store.latestCheckedRelease {
+                Button {
+                    store.showAppUpdateSheet = true
+                } label: {
+                    HStack {
+                        Text("最新构建")
+                            .foregroundColor(.primary)
+                        Spacer()
+                        Text(rel.displayVersion)
+                            .font(.caption.monospaced())
+                            .foregroundColor(.secondary)
+                    }
+                }
+            }
+
+            Button {
+                Task { await store.checkAppUpdate(manual: true) }
+            } label: {
+                HStack {
+                    Label("检查应用更新", systemImage: "arrow.triangle.2.circlepath")
+                    if store.isCheckingAppUpdate {
+                        Spacer()
+                        ProgressView()
+                    }
+                }
+            }
+            .disabled(store.isCheckingAppUpdate)
+
+            Toggle("启动时自动检查更新", isOn: $store.preferences.autoCheckAppUpdate)
+
+            DisclosureGroup("更新源与加速设置（高级）") {
+                TextField("GitHub 仓库 (owner/repo)", text: $store.preferences.updateGitHubRepo)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.URL)
+
+                TextField("IPA 下载加速前缀 (可选，留空直连)", text: $store.preferences.updateMirrorPrefix)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.URL)
+
+                Text("加速前缀示例：https://gh-proxy.com/ ，留空则直连 GitHub Releases 下载并唤起 apple-magnifier:// 安装。")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+
+                if !store.preferences.ignoredUpdateTag.isEmpty {
+                    Button {
+                        store.clearIgnoredUpdate()
+                        store.showToast(.info, title: "已恢复新版本提示")
+                    } label: {
+                        Label(
+                            "恢复已忽略版本提示 (\(store.preferences.ignoredUpdateTag))",
+                            systemImage: "bell.badge"
+                        )
+                    }
+                }
+            }
         }
     }
 

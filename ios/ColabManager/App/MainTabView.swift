@@ -3,6 +3,16 @@ import SwiftUI
 struct MainTabView: View {
     @EnvironmentObject private var store: AppStore
 
+    private var moreTabBadgeText: String? {
+        if store.unreadLogCount > 0 {
+            return store.unreadLogCount > 99 ? "99+" : "\(store.unreadLogCount)"
+        }
+        if store.hasUnignoredUpdate {
+            return "新"
+        }
+        return nil
+    }
+
     var body: some View {
         TabView(selection: $store.selectedTab) {
             DashboardView()
@@ -34,7 +44,7 @@ struct MainTabView: View {
                 .tabItem {
                     Label("更多", systemImage: "square.grid.2x2")
                 }
-                .badge(store.unreadLogCount)
+                .badge(moreTabBadgeText)
                 .tag(AppTab.more)
         }
         .tint(.accentColor)
@@ -47,6 +57,10 @@ struct MainTabView: View {
                 LogCenterView(isSheet: true)
             }
             .environmentObject(store)
+        }
+        .sheet(isPresented: $store.showAppUpdateSheet) {
+            AppUpdateSheet()
+                .environmentObject(store)
         }
     }
 }

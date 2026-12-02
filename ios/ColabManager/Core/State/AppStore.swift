@@ -78,6 +78,12 @@ final class AppStore: ObservableObject {
     @Published var showLogCenterSheet: Bool = false
     @Published var logsClearedTick: Int = 0
 
+    @Published var availableUpdate: AppUpdateRelease?
+    @Published var latestCheckedRelease: AppUpdateRelease?
+    @Published var isCheckingAppUpdate: Bool = false
+    @Published var appUpdateError: String?
+    @Published var showAppUpdateSheet: Bool = false
+
     private var autoRefreshTask: Task<Void, Never>?
     private var globalStreamTask: Task<Void, Never>?
     private var toastDismissTask: Task<Void, Never>?
@@ -170,6 +176,11 @@ final class AppStore: ObservableObject {
         unreadLogsInRecent.filter { $0.level == "error" }.count
     }
 
+    var hasUnignoredUpdate: Bool {
+        guard let rel = availableUpdate else { return false }
+        return rel.tagName != preferences.ignoredUpdateTag
+    }
+
     private var lastReadSeqDefaultsKey: String {
         let id = profileStore.activeProfile?.id.uuidString ?? "default"
         return "colab.lastReadLogSeq.\(id)"
@@ -193,6 +204,9 @@ final class AppStore: ObservableObject {
     }
 
     func bootstrap() async {
+        Task { [weak self] in
+            await self?.checkAppUpdate(manual: false)
+        }
         guard profileStore.activeProfile != nil else {
             isConnected = false
             isAuthenticated = false
@@ -541,6 +555,60 @@ final class AppStore: ObservableObject {
     func openJasna(session: String) {
         selectedSessionForJasna = session
         selectedTab = .jasna
+    }
+
+    func checkAppUpdate(manual: Bool = false) async {
+        guard !isCheckingAppUpdate else { return }
+        if !manual {
+            guard preferences.autoCheckAppUpdate else { return }
+            let now = Date().timeIntervalSince1970
+            if preferences.lastUpdateCheckTimestamp > 0 && now - preferences.lastUpdateCheckTimestamp < 1800 {
+                return
+            }
+        }
+
+        isCheckingAppUpdate = true
+        appUpdateError = nil
+        defer { isCheckingAppUpdate = false }
+
+        do {
+            let result = try await AppUpdateService.checkLatestRelease(repo: preferences.updateGitHubRepo)
+            preferences.lastUpdateCheckTimestamp = Date().timeIntervalSince1970
+            switch result {
+            case .updateAvailable(let release):
+                availableUpdate = release
+                latestCheckedRelease = release
+                if manual {
+                    showAppUpdateSheet = true
+                }
+            case .upToDate(let release):
+                availableUpdate = nil
+                latestCheckedRelease = release
+                if manual {
+                    showToast(.success, title: "当前已是最新版本", detail: AppVersion.current.displayString)
+                }
+            case .noIPARelease:
+                availableUpdate = nil
+                latestCheckedRelease = nil
+                if manual {
+                    showToast(.info, title: "未找到可用的 IPA 发布包")
+                }
+            }
+        } catch {
+            if error.isRequestCancellation { return }
+            appUpdateError = error.localizedDescription
+            if manual {
+                showToast(.error, title: "检查应用更新失败", detail: error.localizedDescription)
+            }
+        }
+    }
+
+    func ignoreUpdate(_ release: AppUpdateRelease) {
+        preferences.ignoredUpdateTag = release.tagName
+    }
+
+    func clearIgnoredUpdate() {
+        preferences.ignoredUpdateTag = ""
     }
 
     func showToast(_ kind: ToastMessage.Kind, title: String, detail: String? = nil, opensLogCenter: Bool = false) {

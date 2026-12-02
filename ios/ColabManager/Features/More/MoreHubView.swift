@@ -6,6 +6,32 @@ struct MoreHubView: View {
     var body: some View {
         NavigationStack {
             List {
+                if store.hasUnignoredUpdate, let rel = store.availableUpdate {
+                    Section("应用更新") {
+                        Button {
+                            store.showAppUpdateSheet = true
+                        } label: {
+                            HStack(spacing: 12) {
+                                IconBadgeTile(icon: "arrow.down.app.fill", color: .blue, size: 32, cornerRadius: 8)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("发现新版本 \(rel.displayVersion)")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundColor(.primary)
+                                        .lineLimit(1)
+                                    let sizePart = rel.ipaSizeBytes > 0 ? " · \(DateFormatters.formatBytes(rel.ipaSizeBytes))" : ""
+                                    Text("点击查看详情并通过巨魔安装\(sizePart)")
+                                        .font(.caption2)
+                                        .foregroundColor(.secondary)
+                                        .lineLimit(1)
+                                }
+                                Spacer(minLength: 6)
+                                StatusBadge(text: "巨魔安装", color: .blue, compact: true, dot: true)
+                            }
+                            .padding(.vertical, 2)
+                        }
+                    }
+                }
+
                 Section("核心工作工具") {
                     NavigationLink {
                         FileManagerView()
@@ -139,12 +165,24 @@ struct MoreHubView: View {
                     NavigationLink {
                         SettingsView()
                     } label: {
-                        menuRow(
-                            icon: "gearshape.fill",
-                            color: .gray,
-                            title: "系统设置与偏好",
-                            subtitle: "主题外观、代理、SSH 密钥与通知"
-                        )
+                        HStack(spacing: 12) {
+                            IconBadgeTile(icon: "gearshape.fill", color: .gray, size: 32, cornerRadius: 8)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("系统设置与偏好")
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundColor(.primary)
+                                    .lineLimit(1)
+                                Text("应用更新、主题外观、代理与通知")
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 6)
+                            if store.hasUnignoredUpdate {
+                                StatusBadge(text: "有更新", color: .orange, compact: true, dot: true)
+                            }
+                        }
+                        .padding(.vertical, 2)
                     }
                 }
             }

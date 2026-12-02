@@ -39,12 +39,32 @@ final class AppPreferences: ObservableObject {
     @Published var autoRefreshSec: Int {
         didSet { defaults.set(autoRefreshSec, forKey: Keys.autoRefreshSec) }
     }
+    @Published var autoCheckAppUpdate: Bool {
+        didSet { defaults.set(autoCheckAppUpdate, forKey: Keys.autoCheckAppUpdate) }
+    }
+    @Published var ignoredUpdateTag: String {
+        didSet { defaults.set(ignoredUpdateTag, forKey: Keys.ignoredUpdateTag) }
+    }
+    @Published var updateGitHubRepo: String {
+        didSet { defaults.set(updateGitHubRepo, forKey: Keys.updateGitHubRepo) }
+    }
+    @Published var updateMirrorPrefix: String {
+        didSet { defaults.set(updateMirrorPrefix, forKey: Keys.updateMirrorPrefix) }
+    }
+    @Published var lastUpdateCheckTimestamp: Double {
+        didSet { defaults.set(lastUpdateCheckTimestamp, forKey: Keys.lastUpdateCheckTimestamp) }
+    }
 
     private enum Keys {
         static let appearance = "pref_appearance_mode"
         static let terminalFontSize = "pref_terminal_font_size"
         static let hapticsEnabled = "pref_haptics_enabled"
         static let autoRefreshSec = "pref_auto_refresh_sec"
+        static let autoCheckAppUpdate = "pref_auto_check_app_update"
+        static let ignoredUpdateTag = "pref_ignored_update_tag"
+        static let updateGitHubRepo = "pref_update_github_repo"
+        static let updateMirrorPrefix = "pref_update_mirror_prefix"
+        static let lastUpdateCheckTimestamp = "pref_last_update_check_ts"
     }
 
     init(defaults: UserDefaults = .standard) {
@@ -62,6 +82,16 @@ final class AppPreferences: ObservableObject {
         } else {
             self.autoRefreshSec = defaults.integer(forKey: Keys.autoRefreshSec)
         }
+        if defaults.object(forKey: Keys.autoCheckAppUpdate) == nil {
+            self.autoCheckAppUpdate = true
+        } else {
+            self.autoCheckAppUpdate = defaults.bool(forKey: Keys.autoCheckAppUpdate)
+        }
+        self.ignoredUpdateTag = defaults.string(forKey: Keys.ignoredUpdateTag) ?? ""
+        let savedRepo = defaults.string(forKey: Keys.updateGitHubRepo)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.updateGitHubRepo = (savedRepo?.isEmpty == false) ? savedRepo! : AppUpdateService.defaultRepo
+        self.updateMirrorPrefix = defaults.string(forKey: Keys.updateMirrorPrefix) ?? ""
+        self.lastUpdateCheckTimestamp = defaults.double(forKey: Keys.lastUpdateCheckTimestamp)
     }
 
     var appearanceMode: AppearanceMode {

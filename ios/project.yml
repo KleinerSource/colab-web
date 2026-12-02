@@ -74,6 +74,8 @@ targets:
         NSLocalNetworkUsageDescription: Colab Manager 需要访问局域网以连接您本地或内网运行的 colab-web 后端服务。
         NSPhotoLibraryUsageDescription: 用于选择相册中的视频或文件上传至 Colab 远程设备。
         NSPhotoLibraryAddUsageDescription: 用于保存代码工作台生成的 Matplotlib 图像或下载的媒体文件到相册。
+        LSApplicationQueriesSchemes:
+          - apple-magnifier
 
   ColabManagerTests:
     type: bundle.unit-test

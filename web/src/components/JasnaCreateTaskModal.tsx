@@ -47,7 +47,7 @@ interface JasnaCreateTaskModalProps {
   onClose: () => void;
   onSubmitted: (task: JasnaTaskStatus) => void;
   onConfigUpdated: (updated: JasnaConfigResponse) => void;
-  onActivated: () => void;
+  onRefreshOverview: () => void;
   onOpenConfig?: () => void;
 }
 
@@ -64,7 +64,7 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
   onClose,
   onSubmitted,
   onConfigUpdated,
-  onActivated,
+  onRefreshOverview,
   onOpenConfig,
 }) => {
   const { pushToast } = useToast();
@@ -107,14 +107,13 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
 
   // Submission & helper state
   const [submitting, setSubmitting] = useState(false);
-  const [activating, setActivating] = useState(false);
-  const [inlineLicenseCode, setInlineLicenseCode] = useState('');
   const [testingUpload, setTestingUpload] = useState(false);
   const [videoPickerOpen, setVideoPickerOpen] = useState(false);
   const [videoPickerTarget, setVideoPickerTarget] = useState<
     'single-file' | 'batch-multi' | 'batch-append' | 'input-dir' | 'output-dir'
   >('single-file');
 
+  const isActivated = Boolean(overview?.env.activated);
   const presets = cfgMeta?.config.task_presets || [];
   const uploadSuffixErr = useMemo(() => validateUploadSuffix(uploadSuffix), [uploadSuffix]);
   const effectiveUploadSuffix = useMemo(
@@ -124,9 +123,13 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
 
   const applyPresetFields = useCallback(
     (p: JasnaTaskPreset) => {
-      const nextMode: 'run' | 'trial' = p.mode === 'trial' ? 'trial' : 'run';
+      const nextMode: 'run' | 'trial' = !isActivated ? 'trial' : p.mode === 'trial' ? 'trial' : 'run';
       const nextSource: 'remote' | 'batch' | 'dir' =
-        p.input_source === 'batch' || p.input_source === 'dir' ? p.input_source : 'remote';
+        nextMode === 'trial'
+          ? 'remote'
+          : p.input_source === 'batch' || p.input_source === 'dir'
+          ? p.input_source
+          : 'remote';
       const nextUploadMode: 'rclone' | 'drive_mount' =
         p.upload_mode === 'drive_mount' ? 'drive_mount' : 'rclone';
       const fallbackDest =
@@ -162,13 +165,18 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
       setSelectedPresetId(p.id);
       setPresetNameInput(p.name);
     },
-    [cfgMeta]
+    [cfgMeta, isActivated]
   );
 
-  const applyConfigDefaults = useCallback((cfg: JasnaConfig) => {
-    const nextMode: 'run' | 'trial' = cfg.default_mode === 'trial' ? 'trial' : 'run';
-    const nextSource: 'remote' | 'batch' | 'dir' =
-      cfg.input_source === 'batch' || cfg.input_source === 'dir' ? cfg.input_source : 'remote';
+  const applyConfigDefaults = useCallback(
+    (cfg: JasnaConfig) => {
+      const nextMode: 'run' | 'trial' = !isActivated ? 'trial' : cfg.default_mode === 'trial' ? 'trial' : 'run';
+      const nextSource: 'remote' | 'batch' | 'dir' =
+        nextMode === 'trial'
+          ? 'remote'
+          : cfg.input_source === 'batch' || cfg.input_source === 'dir'
+          ? cfg.input_source
+          : 'remote';
     const nextUploadMode: 'rclone' | 'drive_mount' =
       cfg.upload_mode === 'drive_mount' ? 'drive_mount' : 'rclone';
     const nextModel = cfg.default_model || 'ltx-undistilled';
@@ -199,7 +207,24 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
     setDriveDest(nextUploadMode === 'drive_mount' ? cfg.drive_mount_dir : cfg.drive_dest);
     setSelectedPresetId('');
     setPresetNameInput('');
-  }, []);
+    },
+    [isActivated]
+  );
+
+  useEffect(() => {
+    if (!open) return;
+    if (!isActivated) {
+      if (mode !== 'trial') {
+        setMode('trial');
+      }
+      if (!model.startsWith('ltx')) {
+        setModel('ltx-undistilled');
+      }
+    }
+    if (mode === 'trial' && inputSource !== 'remote') {
+      setInputSource('remote');
+    }
+  }, [open, isActivated, mode, model, inputSource]);
 
   useEffect(() => {
     if (!open) {
@@ -399,8 +424,8 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
         ...base,
         license_code: '',
         rclone_config: '',
-        default_mode: mode,
-        input_source: inputSource,
+        default_mode: !isActivated && !showToast ? base.default_mode : mode,
+        input_source: mode === 'trial' && !showToast ? base.input_source : inputSource,
         default_model: model,
         output_format: outputFormat,
         codec,
@@ -480,34 +505,6 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
     });
   };
 
-  const handleActivateNow = async () => {
-    if (!session || !sessionExists) return;
-    const code = inlineLicenseCode.trim();
-    if (!code) {
-      pushToast({ type: 'error', title: '请输入 Jasna 激活码' });
-      return;
-    }
-    setActivating(true);
-    try {
-      await api.jasnaActivate(session, code);
-      setInlineLicenseCode('');
-      pushToast({
-        type: 'success',
-        title: 'Jasna 在线激活成功',
-        detail: '激活状态已保存在目标设备，本地已自动清除激活码',
-      });
-      onActivated();
-    } catch (err) {
-      pushToast({
-        type: 'error',
-        title: '在线激活失败',
-        detail: err instanceof Error ? err.message : String(err),
-      });
-    } finally {
-      setActivating(false);
-    }
-  };
-
   const handleTestUpload = async () => {
     if (!session || !sessionExists) return;
     setTestingUpload(true);
@@ -519,7 +516,7 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
         drive_mount_dir: uploadMode === 'drive_mount' ? trimmedDest : undefined,
       });
       if (res.ok) {
-        onActivated();
+        onRefreshOverview();
       }
       pushToast({
         type: res.ok ? 'success' : 'error',
@@ -540,6 +537,22 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
   const handleSubmitTask = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!session || !sessionExists) return;
+    if (!isActivated && mode !== 'trial') {
+      pushToast({
+        type: 'error',
+        title: '当前设备尚未完成在线激活',
+        detail: '未激活状态下禁止创建正式修复任务，仅允许创建试用测速 (trial)，请先在主界面完成在线激活',
+      });
+      return;
+    }
+    if (mode === 'trial' && inputSource !== 'remote') {
+      pushToast({
+        type: 'error',
+        title: '试用测速仅支持单个视频',
+        detail: '测试任务仅跑单个视频，不支持多视频队列或目录批处理',
+      });
+      return;
+    }
     if (mode === 'run' && autoUpload && uploadSuffixErr) {
       pushToast({ type: 'error', title: '上传后缀格式无效', detail: uploadSuffixErr });
       return;
@@ -711,10 +724,14 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
               <div className="flex items-center gap-1 rounded-xl bg-slate-100 dark:bg-slate-950 p-1 text-xs">
                 <button
                   type="button"
-                  onClick={() => setMode('run')}
-                  className={`px-2.5 py-1 rounded-lg font-medium cursor-pointer ${
+                  disabled={!isActivated}
+                  title={!isActivated ? '当前设备尚未完成在线激活，请先在主界面激活后再创建正式修复任务' : undefined}
+                  onClick={() => {
+                    if (isActivated) setMode('run');
+                  }}
+                  className={`px-2.5 py-1 rounded-lg font-medium ${
                     mode === 'run' ? 'bg-emerald-500 text-slate-950' : 'text-slate-500'
-                  }`}
+                  } disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer`}
                 >
                   正式修复
                 </button>
@@ -722,6 +739,7 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
                   type="button"
                   onClick={() => {
                     setMode('trial');
+                    setInputSource('remote');
                     if (!model.startsWith('ltx')) {
                       setModel('ltx-undistilled');
                     }
@@ -746,6 +764,11 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
 
           {/* Scrollable Body */}
           <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
+            {!isActivated && (
+              <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-300 leading-relaxed">
+                当前设备尚未完成在线激活，未激活状态下仅允许创建「试用测速 (trial)」任务；如需「正式修复」，请先在主界面完成在线激活。
+              </div>
+            )}
             {/* Presets Bar */}
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -847,21 +870,34 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
                     { key: 'batch', label: `多视频队列${batchPaths.length > 0 ? ` (${batchPaths.length})` : ''}` },
                     { key: 'dir', label: '目录批处理' },
                   ] as const
-                ).map((tab) => (
-                  <button
-                    key={tab.key}
-                    type="button"
-                    onClick={() => setInputSource(tab.key)}
-                    className={`px-2.5 py-1 rounded-lg border cursor-pointer ${
-                      inputSource === tab.key
-                        ? 'border-amber-500/50 bg-amber-500/15 text-amber-400 font-medium'
-                        : 'border-slate-300 dark:border-slate-700 text-slate-500 hover:text-slate-300'
-                    }`}
-                  >
-                    {tab.label}
-                  </button>
-                ))}
+                ).map((tab) => {
+                  const tabDisabled = mode === 'trial' && tab.key !== 'remote';
+                  return (
+                    <button
+                      key={tab.key}
+                      type="button"
+                      disabled={tabDisabled}
+                      title={tabDisabled ? '试用测速模式仅支持单个视频' : undefined}
+                      onClick={() => {
+                        if (tabDisabled) return;
+                        setInputSource(tab.key);
+                      }}
+                      className={`px-2.5 py-1 rounded-lg border ${
+                        inputSource === tab.key
+                          ? 'border-amber-500/50 bg-amber-500/15 text-amber-400 font-medium'
+                          : 'border-slate-300 dark:border-slate-700 text-slate-500 hover:text-slate-300'
+                      } disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer`}
+                    >
+                      {tab.label}
+                    </button>
+                  );
+                })}
               </div>
+              {mode === 'trial' && (
+                <p className="text-[11px] text-amber-400/90">
+                  试用测速模式 (trial) 仅支持单个视频，不支持多视频队列或目录批处理。
+                </p>
+              )}
 
               {inputSource === 'remote' && (
                 <div className="space-y-1.5">
@@ -1075,7 +1111,7 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
               )}
             </div>
 
-            {/* Model / Output Format / Inline Activation / Auto Upload */}
+            {/* Model / Output Format / Auto Upload */}
             <div className="divide-y divide-slate-200 dark:divide-slate-800 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/40 px-3 sm:px-4">
               <div className="py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 sm:gap-3">
                 <div className="min-w-0 flex-1">
@@ -1121,35 +1157,6 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
                   ))}
                 </div>
               </div>
-
-              {!overview?.env.activated && (
-                <div className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                  <span className="text-xs font-medium text-slate-500 shrink-0">在线激活</span>
-                  <div className="flex items-center gap-1.5 w-full sm:w-auto sm:flex-1 sm:justify-end min-w-0">
-                    <input
-                      type="password"
-                      value={inlineLicenseCode}
-                      onChange={(e) => setInlineLicenseCode(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          void handleActivateNow();
-                        }
-                      }}
-                      placeholder="输入激活码 (--online，激活后自动清除)"
-                      className="flex-1 min-w-0 sm:max-w-[230px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-mono"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => void handleActivateNow()}
-                      disabled={activating || !overview?.env.jasna_installed || !inlineLicenseCode.trim()}
-                      className="text-xs font-semibold px-2.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 disabled:opacity-40 shrink-0 cursor-pointer"
-                    >
-                      {activating ? '激活中...' : '在线激活'}
-                    </button>
-                  </div>
-                </div>
-              )}
 
               <div className="py-3 flex flex-wrap items-center justify-between gap-2 sm:gap-3">
                 <div>
@@ -1458,7 +1465,7 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
             </button>
             <button
               type="submit"
-              disabled={submitting || !overview?.env.jasna_installed}
+              disabled={submitting || !overview?.env.jasna_installed || (!isActivated && mode !== 'trial')}
               className={`inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl text-slate-950 text-xs sm:text-sm font-bold disabled:opacity-40 cursor-pointer ${
                 hasRunningTasks ? 'bg-amber-500 hover:bg-amber-400' : 'bg-emerald-500 hover:bg-emerald-400'
               }`}
@@ -1472,6 +1479,8 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
               )}
               {!overview?.env.jasna_installed
                 ? '请先一键部署 Jasna LTX'
+                : !isActivated && mode !== 'trial'
+                ? '请先在主界面完成在线激活'
                 : hasRunningTasks
                 ? '加入等待队列（不占用并发槽位）'
                 : `发布 ${mode === 'trial' ? '试用测速' : '视频修复'} 任务`}

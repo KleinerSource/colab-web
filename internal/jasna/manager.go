@@ -31,8 +31,9 @@ const (
 	startSentinel     = "__COLAB_WEB_JASNA_START__"
 	resumeSentinel    = "__COLAB_WEB_JASNA_RESUME__"
 	reorderSentinel   = "__COLAB_WEB_JASNA_REORDER__"
-	upgradeSentinel    = "__COLAB_WEB_WORKER_UPGRADE__"
-	envCompatSentinel  = "__COLAB_ENV_COMPAT__"
+	upgradeSentinel        = "__COLAB_WEB_WORKER_UPGRADE__"
+	deployUpToDateSentinel = "__DEPLOY_UP_TO_DATE__"
+	envCompatSentinel      = "__COLAB_ENV_COMPAT__"
 	sysMetricsSentinel = "__COLAB_SYS_METRICS__"
 	jasnaStateBase     = "/tmp/colab-web-jasna"
 	deployTabID       = "jasna_deploy"
@@ -503,6 +504,32 @@ func (m *Manager) Deploy(ctx context.Context, session string, req DeployRequest)
 	if strings.Contains(res.Stdout, "__ALREADY_RUNNING__") {
 		return nil, errors.New("当前设备已有部署任务正在运行，请查看部署日志或连接终端观察进度")
 	}
+	for _, line := range strings.Split(strings.ReplaceAll(res.Stdout, "\r\n", "\n"), "\n") {
+		if idx := strings.Index(line, deployUpToDateSentinel); idx >= 0 {
+			var upToDateStatus DeployStatus
+			payloadStr := strings.TrimSpace(line[idx+len(deployUpToDateSentinel):])
+			if err := json.Unmarshal([]byte(payloadStr), &upToDateStatus); err == nil {
+				if upToDateStatus.Stage == "" {
+					upToDateStatus.Stage = "succeeded"
+				}
+				if upToDateStatus.TmuxSession == "" {
+					upToDateStatus.TmuxSession = deployTmuxName
+				}
+				if upToDateStatus.TabID == "" {
+					upToDateStatus.TabID = deployTabID
+				}
+				upToDateStatus.TmuxAlive = false
+				if upToDateStatus.Progress == 0 {
+					upToDateStatus.Progress = 100
+				}
+				m.mu.Lock()
+				delete(m.envCompatCache, session)
+				m.mu.Unlock()
+				m.markOverviewStaleAndRefresh(session, nil)
+				return &upToDateStatus, nil
+			}
+		}
+	}
 	if !strings.Contains(res.Stdout, "__DEPLOY_LAUNCHED__") {
 		return nil, errors.New("启动远端 Jasna 部署任务失败，未收到成功确认")
 	}
@@ -629,6 +656,14 @@ func (m *Manager) SubmitTask(ctx context.Context, session string, req SubmitTask
 	}
 	if err := ValidateSubmitRequest(&req); err != nil {
 		return nil, err
+	}
+	if req.Mode != "trial" {
+		m.mu.Lock()
+		ce, hasOv := m.overviewCache[session]
+		m.mu.Unlock()
+		if hasOv && ce.data != nil && ce.data.Env.JasnaInstalled && !ce.data.Env.Activated {
+			return nil, errors.New("当前设备尚未完成 Jasna 在线激活，未激活状态下禁止创建正式修复任务，仅允许创建试用测速 (trial)；请先在主界面完成在线激活")
+		}
 	}
 
 	cfg := m.sessionJasnaConfig(session)
@@ -1136,9 +1171,14 @@ func (m *Manager) hydrateRawOverview(ctx context.Context, session string, raw ra
 	maxConc := effectiveMaxConcurrent(cfg)
 
 	if raw.Deploy != nil && raw.DeployTail != "" {
+		existingProgressText := strings.TrimSpace(raw.Deploy.ProgressText)
 		p, d, nc, cp := ParseProgressFromLog(raw.Deploy.Stage, raw.DeployTail)
 		raw.Deploy.Progress = p
-		raw.Deploy.ProgressText = d
+		if raw.Deploy.Stage == "succeeded" && existingProgressText != "" {
+			raw.Deploy.ProgressText = existingProgressText
+		} else {
+			raw.Deploy.ProgressText = d
+		}
 		raw.Deploy.NeedsConfirm = nc
 		raw.Deploy.ConfirmPrompt = cp
 	}

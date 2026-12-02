@@ -374,7 +374,7 @@ struct JasnaStudioView: View {
                 }
                 Button("取消", role: .cancel) {}
             } message: {
-                Text("将通过 Worker 检查并更新当前设备上的 Jasna 版本，不会清除已有在线激活凭证。")
+                Text("将先检查当前设备已安装的 Jasna 版本并与 GitHub 版本比对，若版本相同将直接跳过，不会清除已有在线激活凭证。")
             }
             .confirmationDialog(
                 taskPendingCancel?.isWaiting == true ? "确认取消等待任务？" : "确认停止该视频任务？",
@@ -497,11 +497,7 @@ struct JasnaStudioView: View {
 
     @ViewBuilder
     private var deviceAndEnvSection: some View {
-        SectionHeaderRow(title: "运行环境与 GPU") {
-            if autoPoll && sessionExists {
-                streamStatusBadge
-            }
-        }
+        SectionHeaderRow(title: "运行环境与 GPU")
 
         if let ov = overview {
             JasnaEnvCardView(
@@ -753,33 +749,6 @@ struct JasnaStudioView: View {
         }
     }
 
-    private var streamStatusBadge: some View {
-        let dotColor: Color
-        let label: String
-        if streamMode?.transport == "ssh-paused" {
-            dotColor = .orange
-            label = "SSH 已释放"
-        } else if streamMode?.transport == "poll-fallback" {
-            dotColor = .blue
-            let sec = Double(streamMode?.intervalMs ?? 1500) / 1000.0
-            label = String(format: "兼容推送 %.1fs", sec)
-        } else if streamConnected {
-            dotColor = .green
-            label = "实时流 · 1s"
-        } else {
-            dotColor = .orange
-            label = "连接中..."
-        }
-        return HStack(spacing: 4) {
-            Circle()
-                .fill(dotColor)
-                .frame(width: 6, height: 6)
-            Text(label)
-                .font(.caption2)
-                .foregroundColor(.secondary)
-        }
-    }
-
     private func startStreaming() {
         streamTask?.cancel()
         streamConnected = false
@@ -865,8 +834,13 @@ struct JasnaStudioView: View {
         deploying = true
         defer { deploying = false }
         do {
-            _ = try await store.api.jasnaDeploy(session: selectedSession, update: update)
-            store.showToast(.info, title: update ? "已启动 Jasna 更新" : "已启动 Jasna 部署")
+            let deployStatus = try await store.api.jasnaDeploy(session: selectedSession, update: update)
+            if deployStatus.stage == "succeeded" {
+                let title = (deployStatus.step?.isEmpty == false) ? deployStatus.step! : "Jasna 已是最新版本"
+                store.showToast(.success, title: title, detail: deployStatus.progressText)
+            } else {
+                store.showToast(.info, title: update ? "已启动 Jasna 更新" : "已启动 Jasna 部署")
+            }
             await loadOverview()
         } catch {
             store.showToast(.error, title: "部署失败", detail: error.localizedDescription)

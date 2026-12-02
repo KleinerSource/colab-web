@@ -196,6 +196,10 @@ func ValidateSubmitRequest(req *SubmitTaskRequest) error {
 		return errors.New("无效的输入来源类型，仅支持单视频、多视频队列或目录批处理")
 	}
 
+	if req.Mode == "trial" && req.InputSource != "remote" {
+		return errors.New("试用测速模式 (trial) 仅支持单个视频，不支持多视频队列或目录批处理")
+	}
+
 	if req.Model == "" {
 		req.Model = "ltx-undistilled"
 	}

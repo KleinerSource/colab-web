@@ -547,7 +547,7 @@ export const LogsPage: React.FC<LogsPageProps> = ({
               displayedEntries.map((entry) => {
                 const meta = LOG_LEVEL_META[entry.level] || LOG_LEVEL_META.info;
                 const isUnread = entry.seq > lastReadSeq;
-                const defaultOpen = entry.level === 'error';
+                const defaultOpen = isUnread && entry.level === 'error';
                 const expanded = expandedIds[entry.id] ?? defaultOpen;
                 const targetTab = resolveLogTargetTab(entry);
                 const targetLabel = targetTab ? LOG_TARGET_TAB_LABELS[targetTab] || '查看关联页' : '';
@@ -555,13 +555,17 @@ export const LogsPage: React.FC<LogsPageProps> = ({
                 return (
                   <div
                     key={entry.id}
-                    className={`relative overflow-hidden rounded-2xl border transition-all bg-white dark:bg-slate-900/75 ${
+                    className={`relative overflow-hidden rounded-2xl border transition-all ${
                       isUnread
-                        ? `${meta.cardBorderClass} shadow-sm`
-                        : 'border-slate-200 dark:border-slate-800'
+                        ? `${meta.cardBorderClass} bg-white dark:bg-slate-900/90 shadow-sm`
+                        : 'border-slate-200/70 dark:border-slate-800/70 bg-slate-50/70 dark:bg-slate-950/45 opacity-55 hover:opacity-90'
                     }`}
                   >
-                    <div className={`absolute left-0 top-0 bottom-0 w-1 ${meta.accentBarClass}`} />
+                    <div
+                      className={`absolute left-0 top-0 bottom-0 w-1 ${
+                        isUnread ? meta.accentBarClass : `${meta.accentBarClass} opacity-35`
+                      }`}
+                    />
                     <div className="p-3.5 pl-4 space-y-2">
                       <div className="flex flex-wrap items-start justify-between gap-2">
                         <div className="flex items-start gap-2.5 min-w-0 flex-1">
@@ -578,7 +582,13 @@ export const LogsPage: React.FC<LogsPageProps> = ({
                                   未读
                                 </span>
                               )}
-                              <span className="text-sm font-semibold text-slate-900 dark:text-slate-100 break-words">
+                              <span
+                                className={`text-sm break-words ${
+                                  isUnread
+                                    ? 'font-semibold text-slate-900 dark:text-slate-100'
+                                    : 'font-medium text-slate-600 dark:text-slate-400'
+                                }`}
+                              >
                                 {entry.title}
                               </span>
                             </div>

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -789,5 +790,208 @@ func TestDetectRunningJasnaFromSnapshots(t *testing.T) {
 	}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("detectRunningJasnaFromSnapshots = %v, want %v", got, want)
+	}
+}
+
+func TestNormalizeAndCompareJasnaVersionTags(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"0.12.5", "v0.12.5"},
+		{"v0.12.5", "v0.12.5"},
+		{"Jasna 0.12.5", "v0.12.5"},
+		{"Jasna: checking the installation...\nJasna 0.13.0\n", "v0.13.0"},
+		{"v0.12.6-1710000000-123", "v0.12.6"},
+		{"no version here", ""},
+	}
+	for _, tc := range cases {
+		if got := normalizeJasnaVersionTag(tc.in); got != tc.want {
+			t.Fatalf("normalizeJasnaVersionTag(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	cmpCases := []struct {
+		a, b string
+		want int
+		ok   bool
+	}{
+		{"v0.12.5", "v0.12.5", 0, true},
+		{"0.12.6", "v0.12.5", 1, true},
+		{"v0.12.5", "v0.13.0", -1, true},
+		{"v1.0.0", "v0.99.99", 1, true},
+		{"bad", "v0.12.5", 0, false},
+	}
+	for _, tc := range cmpCases {
+		got, ok := compareSemverTags(tc.a, tc.b)
+		if ok != tc.ok || got != tc.want {
+			t.Fatalf("compareSemverTags(%q, %q) = (%d, %v), want (%d, %v)", tc.a, tc.b, got, ok, tc.want, tc.ok)
+		}
+	}
+}
+
+func TestShouldSkipJasnaInstall(t *testing.T) {
+	if skip, reason := shouldSkipJasnaInstall("v0.12.5", "v0.12.5", ""); !skip || !strings.Contains(reason, "一致") {
+		t.Fatalf("expected same latest version to skip, got skip=%v reason=%q", skip, reason)
+	}
+	if skip, reason := shouldSkipJasnaInstall("v0.12.6", "v0.12.5", ""); !skip || !strings.Contains(reason, "高于") {
+		t.Fatalf("expected newer local version to skip latest update, got skip=%v reason=%q", skip, reason)
+	}
+	if skip, _ := shouldSkipJasnaInstall("v0.12.4", "v0.12.5", ""); skip {
+		t.Fatalf("expected older local version to proceed with update")
+	}
+	if skip, reason := shouldSkipJasnaInstall("v0.12.5", "v0.12.5", "v0.12.5"); !skip || !strings.Contains(reason, "目标版本") {
+		t.Fatalf("expected same pinned version to skip, got skip=%v reason=%q", skip, reason)
+	}
+	if skip, _ := shouldSkipJasnaInstall("v0.12.6", "v0.12.5", "v0.12.5"); skip {
+		t.Fatalf("expected downgrade to explicit pinned version NOT to skip")
+	}
+	if skip, _ := shouldSkipJasnaInstall("", "v0.12.5", ""); skip {
+		t.Fatalf("expected empty installed version NOT to skip")
+	}
+}
+
+func TestFetchJasnaReleaseAssetsWithOptions(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/latest":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"tag_name": "v0.12.6",
+				"assets": []map[string]any{
+					{"name": "jasna-linux-nvidia-v0.12.6.tar.zst.part02", "browser_download_url": "https://example.invalid/p2"},
+					{"name": "other-file.txt", "browser_download_url": "https://example.invalid/other"},
+					{"name": "jasna-linux-nvidia-v0.12.6.tar.zst.part01", "browser_download_url": "https://example.invalid/p1"},
+				},
+			})
+		case "/tags/v0.12.5":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"tag_name": "v0.12.5",
+				"assets": []map[string]any{
+					{"name": "jasna-linux-nvidia-v0.12.5.tar.zst.part01", "browser_download_url": "https://example.invalid/125_p1"},
+				},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	prevBase := jasnaReleaseAPIBase
+	jasnaReleaseAPIBase = srv.URL
+	defer func() { jasnaReleaseAPIBase = prevBase }()
+
+	ep, err := jasnaReleaseEndpoint("")
+	if err != nil {
+		t.Fatalf("jasnaReleaseEndpoint('') failed: %v", err)
+	}
+	tag, assets, err := fetchJasnaReleaseAssetsWithOptions(ep, 5*time.Second, 1)
+	if err != nil {
+		t.Fatalf("fetchJasnaReleaseAssetsWithOptions failed: %v", err)
+	}
+	if tag != "v0.12.6" || len(assets) != 2 || assets[0].Part != 1 || assets[1].Part != 2 {
+		t.Fatalf("unexpected release parse result: tag=%q assets=%+v", tag, assets)
+	}
+
+	epPinned, err := jasnaReleaseEndpoint("v0.12.5")
+	if err != nil {
+		t.Fatalf("jasnaReleaseEndpoint('v0.12.5') failed: %v", err)
+	}
+	tag2, assets2, err := fetchJasnaReleaseAssetsWithOptions(epPinned, 5*time.Second, 1)
+	if err != nil || tag2 != "v0.12.5" || len(assets2) != 1 {
+		t.Fatalf("unexpected pinned release parse result: tag=%q assets=%+v err=%v", tag2, assets2, err)
+	}
+}
+
+func TestExtractVersionFromCurrentLinkAndWatchPreservesStateAcrossUpdate(t *testing.T) {
+	if got := extractVersionFromReleasePath("/root/jasna-pipeline/releases/v0.12.6-1710000000-123"); got != "0.12.6" {
+		t.Fatalf("extractVersionFromReleasePath = %q, want 0.12.6", got)
+	}
+	rawFP, _ := json.Marshal("/root/jasna-pipeline/releases/v0.12.5-100|/cfg/key.json:12:1700000000")
+	if got := extractConfigFPFromEnvFP(rawFP); got != "/cfg/key.json:12:1700000000" {
+		t.Fatalf("extractConfigFPFromEnvFP = %q, want /cfg/key.json:12:1700000000", got)
+	}
+
+	tmp := t.TempDir()
+	prevState := stateBase
+	stateBase = filepath.Join(tmp, "state")
+	defer func() { stateBase = prevState }()
+
+	jasnaRoot := filepath.Join(tmp, "jasna-pipeline")
+	cfgDir := filepath.Join(jasnaRoot, "config-online")
+	rel1 := filepath.Join(jasnaRoot, "releases", "v0.12.5-1000-1")
+	rel2 := filepath.Join(jasnaRoot, "releases", "v0.12.6-2000-2")
+	for _, d := range []string{cfgDir, rel1, rel2} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "license.json"), []byte(`{"ok":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rel1, "jasna"), []byte("#!/bin/sh\necho 0.12.5\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rel2, "jasna"), []byte("#!/bin/sh\necho 0.12.6\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	curLink := filepath.Join(jasnaRoot, "current")
+	if err := os.Symlink(rel1, curLink); err != nil {
+		t.Skipf("symlinks unsupported in this test environment: %v", err)
+	}
+
+	// 1. Seed cache for v0.12.5 and verify extractVersionFromCurrentLink + cache hit.
+	seedEnvProbeCache(jasnaRoot, "0.12.5", true)
+	if got := extractVersionFromCurrentLink(jasnaRoot); got != "0.12.5" {
+		t.Fatalf("extractVersionFromCurrentLink = %q, want 0.12.5", got)
+	}
+
+	ws := newWatchState()
+	ver1, act1 := resolveJasnaEnvStatus(jasnaRoot, ws)
+	if ver1 != "0.12.5" || !act1 {
+		t.Fatalf("expected cached v0.12.5 activated=true, got ver=%q act=%v", ver1, act1)
+	}
+	if isExecFile(filepath.Join(curLink, "jasna")) {
+		ov1, _ := collectOverview(jasnaRoot, 3, ws)
+		if ov1.Env.JasnaVersion != "0.12.5" || !ov1.Env.Activated {
+			t.Fatalf("expected collectOverview cached v0.12.5 activated=true, got ver=%q act=%v", ov1.Env.JasnaVersion, ov1.Env.Activated)
+		}
+	}
+
+	// 2. Switch symlink to v0.12.6 while old cache still holds v0.12.5 fingerprint (fpMatch=false).
+	_ = os.Remove(curLink)
+	if err := os.Symlink(rel2, curLink); err != nil {
+		t.Fatal(err)
+	}
+
+	// Watch mode must return non-blocking fallback immediately: new version 0.12.6 and preserved Activated=true.
+	ws.envProbeMu.Lock()
+	ws.envProbeInflight = true // prevent background exec of dummy jasna binary during unit test
+	ws.envProbeMu.Unlock()
+
+	ver2, act2 := resolveJasnaEnvStatus(jasnaRoot, ws)
+	if ver2 != "0.12.6" || !act2 {
+		t.Fatalf("expected seamless version 0.12.6 & preserved activated=true across update, got ver=%q act=%v", ver2, act2)
+	}
+	if isExecFile(filepath.Join(curLink, "jasna")) {
+		ov2, _ := collectOverview(jasnaRoot, 3, ws)
+		if ov2.Env.JasnaVersion != "0.12.6" || !ov2.Env.Activated {
+			t.Fatalf("expected collectOverview seamless version 0.12.6 & activated=true, got ver=%q act=%v", ov2.Env.JasnaVersion, ov2.Env.Activated)
+		}
+	}
+}
+
+func TestIsJasnaActivatedFastRespectsFreshCache(t *testing.T) {
+	tmp := t.TempDir()
+	prevState := stateBase
+	stateBase = filepath.Join(tmp, "state")
+	defer func() { stateBase = prevState }()
+
+	jasnaRoot := filepath.Join(tmp, "jasna-pipeline")
+	if err := os.MkdirAll(filepath.Join(jasnaRoot, "config-online"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	seedEnvProbeCache(jasnaRoot, "0.12.6", true)
+	if !isJasnaActivatedFast(jasnaRoot) {
+		t.Fatalf("expected isJasnaActivatedFast to return true when fresh cache has Activated=true")
 	}
 }

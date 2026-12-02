@@ -79,22 +79,27 @@ export const LogCenterDrawer: React.FC<LogCenterDrawerProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, onClose]);
 
+  const unreadEntries = useMemo(
+    () => entries.filter((e) => e.seq > lastReadSeq),
+    [entries, lastReadSeq]
+  );
+
   const counts = useMemo(() => {
     let err = 0;
     let suc = 0;
     let warn = 0;
-    for (const item of entries) {
+    for (const item of unreadEntries) {
       if (item.level === 'error') err++;
       else if (item.level === 'success') suc++;
       else if (item.level === 'warning') warn++;
     }
-    return { all: entries.length, error: err, success: suc, warning: warn };
-  }, [entries]);
+    return { all: unreadEntries.length, error: err, success: suc, warning: warn };
+  }, [unreadEntries]);
 
   const filtered = useMemo(() => {
-    if (filter === 'all') return entries;
-    return entries.filter((e) => e.level === filter);
-  }, [entries, filter]);
+    if (filter === 'all') return unreadEntries;
+    return unreadEntries.filter((e) => e.level === filter);
+  }, [unreadEntries, filter]);
 
   const toggleExpand = (id: string, defaultOpen: boolean) => {
     setExpandedIds((prev) => ({
@@ -209,9 +214,21 @@ export const LogCenterDrawer: React.FC<LogCenterDrawerProps> = ({
         {/* Entries List */}
         <div className="flex-1 overflow-y-auto p-3 space-y-2">
           {filtered.length === 0 ? (
-            <div className="py-16 text-center space-y-2">
-              <Bell className="w-8 h-8 text-slate-400/50 mx-auto" />
-              <div className="text-xs text-slate-500">当前筛选条件下暂无日志记录</div>
+            <div className="py-16 text-center space-y-2 px-4">
+              {unreadEntries.length === 0 ? (
+                <>
+                  <CheckCheck className="w-8 h-8 text-emerald-500/70 mx-auto" />
+                  <div className="text-xs font-medium text-slate-600 dark:text-slate-300">暂无未读通知</div>
+                  <div className="text-[11px] text-slate-500">
+                    已读信息已隐藏，可点击下方按钮打开完整日志中心查看历史记录
+                  </div>
+                </>
+              ) : (
+                <>
+                  <Bell className="w-8 h-8 text-slate-400/50 mx-auto" />
+                  <div className="text-xs text-slate-500">当前筛选条件下暂无未读通知</div>
+                </>
+              )}
             </div>
           ) : (
             filtered.map((entry) => {

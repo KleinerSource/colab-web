@@ -197,6 +197,30 @@ func hasTaskRunner(tdir string) bool {
 	return isWorkerTaskDir(tdir) || fileExists(filepath.Join(tdir, "run_task.sh"))
 }
 
+func isJasnaActivatedFast(jasnaRoot string) bool {
+	fp := computeEnvFingerprint(jasnaRoot)
+	var cache envProbeCache
+	if loadJSON(envProbeCachePath(), &cache) == nil {
+		age := float64(time.Now().UnixNano())/1e9 - cache.TS
+		if fpRawMatches(cache.FP, fp) && cache.Activated && age >= 0 && age < 120 {
+			return true
+		}
+	}
+	if checkActivationStatus(jasnaRoot) {
+		ver := extractVersionFromCurrentLink(jasnaRoot)
+		if ver == "" {
+			if tag, _, ok := detectInstalledJasnaVersion(jasnaRoot); ok {
+				ver = strings.TrimPrefix(tag, "v")
+			}
+		}
+		if ver != "" {
+			seedEnvProbeCache(jasnaRoot, ver, true)
+		}
+		return true
+	}
+	return false
+}
+
 func cmdTaskSubmit() error {
 	var req struct {
 		Manifest TaskManifest `json:"manifest"`
@@ -217,6 +241,16 @@ func cmdTaskSubmit() error {
 	m.Runner = "colab-worker"
 	m.JasnaRoot = resolveJasnaRoot(m.JasnaRoot)
 	maxConc := clampMaxConc(m.MaxConcurrent)
+
+	if err := checkJasnaBinary(m.JasnaRoot); err != nil {
+		return err
+	}
+	if m.Mode != "trial" && !isJasnaActivatedFast(m.JasnaRoot) {
+		return errors.New("当前设备尚未完成 Jasna 在线激活，未激活状态下禁止创建正式修复任务，仅允许创建试用测速 (trial)；请先在主界面完成在线激活")
+	}
+	if m.Mode == "trial" && m.InputSource != "" && m.InputSource != "remote" {
+		return errors.New("试用测速模式 (trial) 仅支持单个视频，不支持多视频队列或目录批处理")
+	}
 
 	tdir := filepath.Join(stateBase, taskID)
 	if err := os.MkdirAll(tdir, 0o700); err != nil {

@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	workerVersion = "1.3.1"
+	workerVersion = "1.3.2"
 
 	overviewSentinel       = "__COLAB_WEB_JASNA_OVERVIEW__"
 	logsSentinel           = "__COLAB_WEB_JASNA_LOGS__"
@@ -22,6 +22,7 @@ const (
 	resumeSentinel         = "__COLAB_WEB_JASNA_RESUME__"
 	reorderSentinel        = "__COLAB_WEB_JASNA_REORDER__"
 	upgradeSentinel        = "__COLAB_WEB_WORKER_UPGRADE__"
+	deployUpToDateSentinel = "__DEPLOY_UP_TO_DATE__"
 	downloadSubmitSentinel = "__COLAB_WEB_DOWNLOAD_SUBMIT__"
 	downloadsListSentinel  = "__COLAB_WEB_DOWNLOADS_LIST__"
 	downloadLogsSentinel   = "__COLAB_WEB_DOWNLOAD_LOGS__"

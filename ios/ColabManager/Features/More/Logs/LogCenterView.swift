@@ -39,6 +39,11 @@ struct LogCenterView: View {
     @State private var clearing = false
     @State private var shareItem: ShareSheetItem?
 
+    init(isSheet: Bool = false) {
+        self.isSheet = isSheet
+        _onlyUnread = State(initialValue: isSheet)
+    }
+
     private var effectiveAccountFilter: String {
         (store.selectedAccountFilter != "all" && followAccountScope) ? store.selectedAccountFilter : "all"
     }
@@ -201,9 +206,11 @@ struct LogCenterView: View {
                     .padding(.vertical, 40)
                 } else if displayedEntries.isEmpty {
                     EmptyStateView(
-                        icon: "bell.slash",
-                        title: "暂无匹配日志",
-                        message: "设备创建/回收、Jasna 任务与激活、批量下载及异常告警结果会自动持久记录在此。"
+                        icon: onlyUnread ? "checkmark.circle" : "bell.slash",
+                        title: onlyUnread ? "暂无未读通知" : "暂无匹配日志",
+                        message: onlyUnread
+                            ? "已读记录已隐藏，可关闭「仅看未读」或前往完整日志中心查看历史记录。"
+                            : "设备创建/回收、Jasna 任务与激活、批量下载及异常告警结果会自动持久记录在此。"
                     )
                     .padding(.top, 20)
                 } else {
@@ -254,7 +261,7 @@ struct LogCenterView: View {
         if expandedIds.contains(entry.id) {
             return true
         }
-        return entry.level == "error"
+        return (entry.seq > store.lastReadLogSeq) && entry.level == "error"
     }
 
     private func toggleExpand(_ entry: ActivityLogEntry) {
@@ -513,8 +520,8 @@ private struct LogEntryCardView: View {
                                 .frame(width: 7, height: 7)
                         }
                         Text(entry.title)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundColor(.primary)
+                            .font(isUnread ? .subheadline.weight(.semibold) : .subheadline.weight(.medium))
+                            .foregroundColor(isUnread ? .primary : .secondary)
                     }
 
                     Text("\(DateFormatters.formatRelative(entry.timestamp)) · \(DateFormatters.formatShort(entry.timestamp))")
@@ -585,6 +592,7 @@ private struct LogEntryCardView: View {
             .foregroundColor(.accentColor)
         }
         .appCard(tint: isUnread ? lvl.color : nil)
+        .opacity(isUnread ? 1.0 : 0.55)
     }
 }
 

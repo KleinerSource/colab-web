@@ -604,7 +604,18 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
     }
     setDeploying(true);
     try {
-      await api.jasnaDeploy(session, { update });
+      const res = await api.jasnaDeploy(session, { update });
+      if (res.deploy?.stage === 'succeeded') {
+        pushToast({
+          type: 'success',
+          title: res.deploy.step || 'Jasna 已是最新版本',
+          detail:
+            res.deploy.progress_text ||
+            '当前已安装版本与 GitHub 发行版本一致，已跳过重复更新。',
+        });
+        await fetchOverview(true);
+        return;
+      }
       pushToast({
         type: 'success',
         title: update ? '已启动后台更新 Jasna' : '已启动一键部署 Jasna LTX',
@@ -1287,43 +1298,6 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
               className="accent-emerald-500"
             />
             <span>自动监听</span>
-            {autoPoll && sessionExists && (
-              <span
-                title={streamMode?.reason || 'SSE 实时流'}
-                className={`ml-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-medium border ${
-                  streamState === 'paused' || streamMode?.transport === 'ssh-paused'
-                    ? 'bg-amber-500/15 text-amber-400 border-amber-500/30'
-                    : streamMode?.transport === 'poll-fallback' || streamState === 'fallback'
-                    ? 'bg-sky-500/15 text-sky-400 border-sky-500/30'
-                    : streamState === 'reconnecting' || streamState === 'connecting'
-                    ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
-                    : 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
-                }`}
-              >
-                <span
-                  className={`w-1.5 h-1.5 rounded-full ${
-                    streamState === 'paused' || streamMode?.transport === 'ssh-paused'
-                      ? 'bg-amber-400'
-                      : streamMode?.transport === 'poll-fallback' || streamState === 'fallback'
-                      ? 'bg-sky-400 animate-pulse'
-                      : streamState === 'reconnecting' || streamState === 'connecting'
-                      ? 'bg-amber-300 animate-pulse'
-                      : 'bg-emerald-400 animate-pulse'
-                  }`}
-                />
-                {streamState === 'paused' || streamMode?.transport === 'ssh-paused'
-                  ? 'SSH 已释放'
-                  : streamMode?.transport === 'poll-fallback'
-                  ? `兼容推送 ${(streamMode.interval_ms / 1000).toFixed(1)}s`
-                  : streamState === 'fallback'
-                  ? '回退轮询'
-                  : streamState === 'reconnecting'
-                  ? '重连中'
-                  : streamState === 'connecting'
-                  ? '连接中'
-                  : '实时流 · 1s'}
-              </span>
-            )}
           </label>
 
           <button
@@ -2506,7 +2480,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
           void fetchOverview(true, true);
         }}
         onConfigUpdated={(updated) => setCfgMeta(updated)}
-        onActivated={() => void fetchOverview(true, true)}
+        onRefreshOverview={() => void fetchOverview(true, true)}
         onOpenConfig={() => {
           setCreateModalOpen(false);
           setCfgModalOpen(true);
@@ -2700,7 +2674,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
               <div className="space-y-1">
                 <h3 className="text-sm font-bold">确认更新 Jasna 版本</h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                  将通过原生 Worker 检查并更新当前设备上的 Jasna 版本（耗时约 1-3 分钟，不会清除当前设备已有的在线激活凭证）。更新期间请勿发布新任务，是否继续？
+                  将先检测当前设备已安装的 Jasna 版本并比对 GitHub 发行版本；若版本一致则直接跳过，仅在发现新版本时执行下载更新（耗时约 1-3 分钟，不会清除在线激活凭证）。更新期间请勿发布新任务，是否继续？
                 </p>
               </div>
             </div>

@@ -2123,3 +2123,134 @@ func TestExtractWorkerBusyDetailAndSurfaceError(t *testing.T) {
 		t.Fatalf("expected probe script to skip tmux server daemon argv, got %s", seenProbeScript)
 	}
 }
+
+func TestManagerDeployHandlesUpToDateSentinel(t *testing.T) {
+	tmp := t.TempDir()
+	sessionsPath := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessionsPath, []byte(`{"g4":{"name":"g4","endpoint":"m-s-test"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "webcfg.json"), config.AppOverrides{
+		SessionConfigPath: sessionsPath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	runner := &spyRunner{
+		onRun: func(args []string, script string) (colab.RunResult, error) {
+			if strings.Contains(script, workerReadySentinel) {
+				return colab.RunResult{Stdout: workerReadySentinel + "\n"}, nil
+			}
+			if strings.Contains(script, "deploy-start") {
+				return colab.RunResult{
+					Stdout: deployUpToDateSentinel + `{"stage":"succeeded","step":"已是最新版本 (v0.12.6)，无需更新","tmux_session":"cw_jasna_deploy","tab_id":"jasna_deploy","tmux_alive":false,"progress":100,"progress_text":"当前已安装 Jasna v0.12.6 已与 GitHub 最新版本 v0.12.6 一致，无需重复更新。","exit_code":0}` + "\n",
+				}, nil
+			}
+			return colab.RunResult{}, nil
+		},
+	}
+	mgr := NewManager(runner, store, nil, nil)
+	defer mgr.Shutdown()
+
+	st, err := mgr.Deploy(context.Background(), "g4", DeployRequest{Update: true})
+	if err != nil {
+		t.Fatalf("Deploy returned unexpected error: %v", err)
+	}
+	if st == nil || st.Stage != "succeeded" || st.Progress != 100 || !strings.Contains(st.Step, "v0.12.6") || !strings.Contains(st.ProgressText, "无需重复更新") {
+		t.Fatalf("unexpected DeployStatus for up-to-date sentinel: %+v", st)
+	}
+}
+
+func TestStandaloneJasnaScriptChecksVersionBeforeUpdate(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "scripts", "jasna-colab", "jasna.sh"))
+	if err != nil {
+		t.Fatalf("failed reading standalone jasna.sh: %v", err)
+	}
+	txt := string(raw)
+	for _, needle := range []string{"normalize_version_tag", "installed_jasna_tag", "semver_ge", "当前已安装 Jasna", "无需重复更新"} {
+		if !strings.Contains(txt, needle) {
+			t.Fatalf("expected jasna.sh to contain %q", needle)
+		}
+	}
+}
+
+func TestSubmitTaskBlocksFormalRunWhenUnactivated(t *testing.T) {
+	tmp := t.TempDir()
+	sessFile := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessFile, []byte(`{"g4":{"name":"g4","endpoint":"m-s-1"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "webcfg.json"), config.AppOverrides{
+		SessionConfigPath: sessFile,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	runner := &queueFlowRunner{}
+	mgr := NewManager(runner, store, nil, nil)
+	defer mgr.Shutdown()
+
+	mgr.mu.Lock()
+	mgr.overviewCache["g4"] = overviewCacheEntry{
+		data: &DeviceOverview{
+			Session: "g4",
+			Env: EnvStatus{
+				JasnaInstalled: true,
+				Activated:      false,
+			},
+		},
+		fetchedAt: time.Now(),
+	}
+	mgr.mu.Unlock()
+
+	_, runErr := mgr.SubmitTask(context.Background(), "g4", SubmitTaskRequest{
+		Mode:        "run",
+		InputSource: "remote",
+		InputPath:   "/content/a.mp4",
+		Model:       "ltx-undistilled",
+	})
+	if runErr == nil || !strings.Contains(runErr.Error(), "尚未完成 Jasna 在线激活") {
+		t.Fatalf("expected formal run to be blocked when unactivated, got %v", runErr)
+	}
+
+	trialTask, trialErr := mgr.SubmitTask(context.Background(), "g4", SubmitTaskRequest{
+		Mode:        "trial",
+		InputSource: "remote",
+		InputPath:   "/content/a.mp4",
+		Model:       "ltx-undistilled",
+	})
+	if trialErr != nil || trialTask == nil || store.Get().Jasna.DefaultMode != "trial" {
+		t.Fatalf("expected trial mode to be allowed when unactivated, got task=%+v default_mode=%q err=%v", trialTask, store.Get().Jasna.DefaultMode, trialErr)
+	}
+}
+
+func TestValidateSubmitRequestRejectsTrialBatchAndDir(t *testing.T) {
+	if err := ValidateSubmitRequest(&SubmitTaskRequest{
+		Mode:        "trial",
+		InputSource: "batch",
+		InputPaths:  []string{"/content/a.mp4", "/content/b.mp4"},
+		Model:       "ltx-undistilled",
+	}); err == nil || !strings.Contains(err.Error(), "仅支持单个视频") {
+		t.Fatalf("expected trial+batch to be rejected, got %v", err)
+	}
+
+	if err := ValidateSubmitRequest(&SubmitTaskRequest{
+		Mode:        "trial",
+		InputSource: "dir",
+		InputDir:    "/content/inputs",
+		Model:       "ltx-undistilled",
+	}); err == nil || !strings.Contains(err.Error(), "仅支持单个视频") {
+		t.Fatalf("expected trial+dir to be rejected, got %v", err)
+	}
+
+	if err := ValidateSubmitRequest(&SubmitTaskRequest{
+		Mode:        "trial",
+		InputSource: "remote",
+		InputPath:   "/content/a.mp4",
+		Model:       "ltx-undistilled",
+	}); err != nil {
+		t.Fatalf("expected trial+remote to pass validation, got %v", err)
+	}
+}

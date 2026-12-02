@@ -169,6 +169,13 @@ struct JasnaCreateTaskSheet: View {
                         Text("片段试用 (trial)").tag("trial")
                     }
                     .pickerStyle(.segmented)
+                    .disabled(!envActivated)
+
+                    if !envActivated {
+                        Label("当前设备尚未完成在线激活，仅允许创建试用测速 (trial)；如需正式修复，请先在主界面完成在线激活。", systemImage: "exclamationmark.triangle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    }
 
                     Picker("输入方式", selection: $inputSource) {
                         Text("单视频").tag("remote")
@@ -176,6 +183,13 @@ struct JasnaCreateTaskSheet: View {
                         Text("目录").tag("dir")
                     }
                     .pickerStyle(.segmented)
+                    .disabled(mode == "trial")
+
+                    if mode == "trial" {
+                        Text("试用测速模式仅支持单个视频。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
 
                     if inputSource == "remote" {
                         HStack {
@@ -326,12 +340,6 @@ struct JasnaCreateTaskSheet: View {
                             .foregroundStyle(.secondary)
                     }
 
-                    if !envActivated && model != "basicvsrpp" {
-                        Label("当前设备尚未激活 LTX，建议先完成在线激活或选择 BasicVSR++。", systemImage: "exclamationmark.triangle.fill")
-                            .font(.caption)
-                            .foregroundStyle(.orange)
-                    }
-
                     Picker("输出封装格式", selection: $outputFormat) {
                         Text("MP4 (.mp4)").tag("mp4")
                         Text("MKV (.mkv)").tag("mkv")
@@ -443,17 +451,33 @@ struct JasnaCreateTaskSheet: View {
                     } label: {
                         if submitting { ProgressView() } else { Text("提交").fontWeight(.semibold) }
                     }
-                    .disabled(submitting)
+                    .disabled(submitting || (!envActivated && mode != "trial"))
                 }
             }
             .onAppear { hydrateFromConfig() }
             .onChange(of: mode) { nextMode in
+                if !envActivated && nextMode != "trial" {
+                    mode = "trial"
+                    if !model.hasPrefix("ltx") {
+                        model = "ltx-undistilled"
+                    }
+                    return
+                }
                 if nextMode == "trial" && !model.hasPrefix("ltx") {
                     model = "ltx-undistilled"
                 }
+                if nextMode == "trial" && inputSource != "remote" {
+                    inputSource = "remote"
+                }
                 scheduleAutoSave()
             }
-            .onChange(of: inputSource) { _ in scheduleAutoSave() }
+            .onChange(of: inputSource) { nextSource in
+                if mode == "trial" && nextSource != "remote" {
+                    inputSource = "remote"
+                    return
+                }
+                scheduleAutoSave()
+            }
             .onChange(of: model) { _ in scheduleAutoSave() }
             .onChange(of: outputFormat) { _ in scheduleAutoSave() }
             .onChange(of: autoUpload) { _ in scheduleAutoSave() }
@@ -539,6 +563,15 @@ struct JasnaCreateTaskSheet: View {
 
     private func hydrateFromConfig() {
         guard !hydrated, let cfg = cfgMeta?.config else {
+            if !envActivated {
+                mode = "trial"
+                if !model.hasPrefix("ltx") {
+                    model = "ltx-undistilled"
+                }
+            }
+            if mode == "trial" {
+                inputSource = "remote"
+            }
             hydrated = true
             return
         }
@@ -555,9 +588,11 @@ struct JasnaCreateTaskSheet: View {
     private func applyConfigDefaults(_ cfg: JasnaConfig) {
         autoSaveTask?.cancel()
         applyingPreset = true
-        let nextMode = cfg.defaultMode == "trial" ? "trial" : "run"
+        let nextMode = !envActivated ? "trial" : (cfg.defaultMode == "trial" ? "trial" : "run")
         mode = nextMode
-        if let src = cfg.inputSource, ["remote", "batch", "dir"].contains(src) {
+        if nextMode == "trial" {
+            inputSource = "remote"
+        } else if let src = cfg.inputSource, ["remote", "batch", "dir"].contains(src) {
             inputSource = src
         } else {
             inputSource = "remote"
@@ -593,9 +628,9 @@ struct JasnaCreateTaskSheet: View {
     private func applyPreset(_ preset: JasnaTaskPreset) {
         autoSaveTask?.cancel()
         applyingPreset = true
-        let nextMode = preset.mode == "trial" ? "trial" : "run"
+        let nextMode = !envActivated ? "trial" : (preset.mode == "trial" ? "trial" : "run")
         mode = nextMode
-        inputSource = ["remote", "batch", "dir"].contains(preset.inputSource) ? preset.inputSource : "remote"
+        inputSource = nextMode == "trial" ? "remote" : (["remote", "batch", "dir"].contains(preset.inputSource) ? preset.inputSource : "remote")
         let trimmedInDir = preset.inputDir.trimmingCharacters(in: .whitespacesAndNewlines)
         let defaultInDir = cfgMeta?.config.downloadDir.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         inputDir = !trimmedInDir.isEmpty ? trimmedInDir : (!defaultInDir.isEmpty ? defaultInDir : "/content/jasna-inputs")
@@ -774,8 +809,8 @@ struct JasnaCreateTaskSheet: View {
         var next = cfgMeta?.config ?? JasnaConfig()
         next.licenseCode = ""
         next.rcloneConfig = ""
-        next.defaultMode = mode
-        next.inputSource = inputSource
+        next.defaultMode = envActivated ? mode : (cfgMeta?.config.defaultMode ?? "run")
+        next.inputSource = (mode == "trial") ? (cfgMeta?.config.inputSource ?? inputSource) : inputSource
         next.defaultModel = (mode == "trial" && !model.hasPrefix("ltx")) ? "ltx-undistilled" : model
         next.outputFormat = outputFormat
         next.codec = codec
@@ -823,12 +858,20 @@ struct JasnaCreateTaskSheet: View {
     }
 
     private func submitTask() async {
+        if !envActivated && mode != "trial" {
+            store.showToast(.warning, title: "当前设备尚未完成在线激活", detail: "未激活状态下仅允许创建试用测速 (trial)，请先在主界面完成在线激活")
+            return
+        }
         let trimmedPath = inputPath.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedInDir = inputDir.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedOutDir = outputDir.trimmingCharacters(in: .whitespacesAndNewlines)
         let customOut = outputPath.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        let effectiveSource = ["remote", "batch", "dir"].contains(inputSource) ? inputSource : "remote"
+        let effectiveSource = (mode == "trial") ? "remote" : (["remote", "batch", "dir"].contains(inputSource) ? inputSource : "remote")
+        if mode == "trial" && inputSource != "remote" {
+            store.showToast(.warning, title: "试用测速仅支持单个视频")
+            return
+        }
 
         if effectiveSource == "remote" && trimmedPath.isEmpty {
             store.showToast(.warning, title: "请先选择 VM 视频")

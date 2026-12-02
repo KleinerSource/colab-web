@@ -46,6 +46,31 @@ jasna(){
 }
 probe(){ local codec; [[ -s "$1" ]] || return 1; codec=$(ffprobe -v error -select_streams v:0 -show_entries stream=codec_name -of csv=p=0 "$1") || return 1; [[ -n $codec ]]; }
 encoder_test(){ (cd "$ROOT/current" && ./tools/ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc2=duration=1:size=1280x720 -c:v "${1}_nvenc" -f null -); }
+normalize_version_tag(){
+  local raw=${1:-} ver
+  ver=$(grep -Eo 'v?[0-9]+\.[0-9]+\.[0-9]+' <<< "$raw" | head -n1 || true)
+  [[ -n $ver ]] || return 1
+  ver=${ver#v}
+  ver=${ver#V}
+  printf 'v%s\n' "$ver"
+}
+installed_jasna_tag(){
+  [[ -x "$ROOT/current/jasna" ]] || return 1
+  local out tag='' target
+  out=$(jasna --version 2>&1) || return 1
+  tag=$(normalize_version_tag "$out" || true)
+  if [[ -z $tag ]]; then
+    target=$(readlink -f "$ROOT/current" 2>/dev/null || true)
+    tag=$(normalize_version_tag "$(basename "$target")" || true)
+  fi
+  [[ -n $tag ]] || return 1
+  printf '%s\n' "$tag"
+}
+semver_ge(){
+  local a=${1#v} b=${2#v}
+  [[ -n $a && -n $b ]] || return 1
+  [[ "$(printf '%s\n%s\n' "$b" "$a" | sort -V | head -n1)" == "$b" ]]
+}
 install(){
   [[ $(id -u) == 0 ]] || die '请使用 root 用户执行 install（官方云端安装要求）。'
   [[ $(uname -m) == x86_64 ]] || die '需要 Linux x86_64 系统。'
@@ -60,19 +85,59 @@ install(){
   if [[ -x "$ROOT/current/jasna" && ${JASNA_UPDATE:-0} != 1 && -z ${JASNA_VERSION:-} ]]; then
     jasna --version; encoder_test hevc; log '现有安装检查通过。'; return
   fi
-  local free; free=$(df -Pk "$ROOT" | awk 'NR==2 {print $4}')
-  (( free >= 80*1024*1024 )) || die '可用空间不足 80 GiB，请选择更大的本地磁盘。'
-  apt-get update
-  DEBIAN_FRONTEND=noninteractive apt-get install -y curl jq wget zstd tar libgl1 libglib2.0-0 ffmpeg util-linux ca-certificates
-  local endpoint tag dir stage asset
+  local endpoint tag dir stage asset installed_tag='' metadata=''
   endpoint='https://api.github.com/repos/Kruk2/jasna/releases/latest'
   if [[ -n ${JASNA_VERSION:-} ]]; then
     [[ $JASNA_VERSION =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die 'JASNA_VERSION 必须采用 vX.Y.Z 格式。'
     endpoint="https://api.github.com/repos/Kruk2/jasna/releases/tags/$JASNA_VERSION"
   fi
-  local metadata; metadata=$(curl -fsSL --retry 3 "$endpoint")
-  tag=$(jq -er '.tag_name' <<< "$metadata")
-  [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die '发行版本标签格式异常。'
+  if [[ -x "$ROOT/current/jasna" ]]; then
+    log '正在检查当前已安装的 Jasna 版本...'
+    if installed_tag=$(installed_jasna_tag); then
+      log "当前已安装 Jasna 版本：$installed_tag"
+      if command -v curl >/dev/null && command -v jq >/dev/null; then
+        log '正在检查 GitHub 发行版本...'
+        metadata=$(curl -fsSL --retry 3 "$endpoint")
+        tag=$(jq -er '.tag_name' <<< "$metadata")
+        [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die '发行版本标签格式异常。'
+        log "GitHub 目标发行版本：$tag"
+        if [[ $installed_tag == "$tag" ]]; then
+          encoder_test hevc
+          log "当前已安装 Jasna $installed_tag 与 GitHub 目标版本 $tag 一致，无需重复更新。"
+          return
+        fi
+        if [[ -z ${JASNA_VERSION:-} ]] && semver_ge "$installed_tag" "$tag"; then
+          encoder_test hevc
+          log "当前已安装 Jasna $installed_tag 高于 GitHub 最新版本 $tag，无需重复更新。"
+          return
+        fi
+        log "检测到版本变更：$installed_tag -> $tag，开始更新..."
+      fi
+    else
+      log '未获取到有效的已安装版本信息，将继续执行安装流程...'
+    fi
+  fi
+  local free; free=$(df -Pk "$ROOT" | awk 'NR==2 {print $4}')
+  (( free >= 80*1024*1024 )) || die '可用空间不足 80 GiB，请选择更大的本地磁盘。'
+  apt-get update
+  DEBIAN_FRONTEND=noninteractive apt-get install -y curl jq wget zstd tar libgl1 libglib2.0-0 ffmpeg util-linux ca-certificates
+  if [[ -z $metadata ]]; then
+    metadata=$(curl -fsSL --retry 3 "$endpoint")
+    tag=$(jq -er '.tag_name' <<< "$metadata")
+    [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die '发行版本标签格式异常。'
+    if [[ -n $installed_tag ]]; then
+      if [[ $installed_tag == "$tag" ]]; then
+        encoder_test hevc
+        log "当前已安装 Jasna $installed_tag 与 GitHub 目标版本 $tag 一致，无需重复更新。"
+        return
+      fi
+      if [[ -z ${JASNA_VERSION:-} ]] && semver_ge "$installed_tag" "$tag"; then
+        encoder_test hevc
+        log "当前已安装 Jasna $installed_tag 高于 GitHub 最新版本 $tag，无需重复更新。"
+        return
+      fi
+    fi
+  fi
   dir="$ROOT/downloads/$tag"; mkdir -p "$dir"
   local -a assets=() parts=()
   mapfile -t assets < <(jq -r '.assets[] | select(.name | test("^jasna-linux-nvidia-.*\\.tar\\.zst\\.part[0-9]+$")) | [.name,.browser_download_url] | @tsv' <<< "$metadata" | sort -V)

@@ -208,7 +208,11 @@ func (s *Server) handleJasnaDeploy(w http.ResponseWriter, r *http.Request) {
 		writeCLIError(w, http.StatusBadRequest, err)
 		return
 	}
-	writeJSON(w, http.StatusAccepted, map[string]any{"deploy": st})
+	status := http.StatusAccepted
+	if st != nil && st.Stage == "succeeded" {
+		status = http.StatusOK
+	}
+	writeJSON(w, status, map[string]any{"deploy": st})
 }
 
 func (s *Server) handleJasnaUpgradeWorker(w http.ResponseWriter, r *http.Request) {

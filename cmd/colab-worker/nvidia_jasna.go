@@ -20,11 +20,12 @@ import (
 )
 
 var (
-	reStdLibcuda    = regexp.MustCompile(`libcuda\.so\.1 .*=> (/usr/lib64/nvidia/|/usr/lib/x86_64-linux-gnu/|/usr/lib64/|/usr/local/nvidia/lib64/)`)
-	reVersionTag    = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+$`)
-	reAssetPart     = regexp.MustCompile(`^jasna-linux-nvidia-[a-zA-Z0-9._-]+\.tar\.zst\.part([0-9]+)$`)
-	reRcloneRemote  = regexp.MustCompile(`^[A-Za-z0-9_-]+:$`)
-	reColabDeviceFn = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+$`)
+	reStdLibcuda        = regexp.MustCompile(`libcuda\.so\.1 .*=> (/usr/lib64/nvidia/|/usr/lib/x86_64-linux-gnu/|/usr/lib64/|/usr/local/nvidia/lib64/)`)
+	reVersionTag        = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+$`)
+	reAssetPart         = regexp.MustCompile(`^jasna-linux-nvidia-[a-zA-Z0-9._-]+\.tar\.zst\.part([0-9]+)$`)
+	reRcloneRemote      = regexp.MustCompile(`^[A-Za-z0-9_-]+:$`)
+	reColabDeviceFn     = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+$`)
+	jasnaReleaseAPIBase = "https://api.github.com/repos/Kruk2/jasna/releases"
 )
 
 type DeployManifest struct {
@@ -39,16 +40,18 @@ type DeployManifest struct {
 }
 
 type DeployStatus struct {
-	Stage       string `json:"stage"`
-	Step        string `json:"step,omitempty"`
-	TmuxSession string `json:"tmux_session"`
-	TabID       string `json:"tab_id"`
-	TmuxAlive   bool   `json:"tmux_alive"`
-	Error       string `json:"error,omitempty"`
-	StartedAt   string `json:"started_at,omitempty"`
-	UpdatedAt   string `json:"updated_at,omitempty"`
-	FinishedAt  string `json:"finished_at,omitempty"`
-	ExitCode    int    `json:"exit_code"`
+	Stage        string  `json:"stage"`
+	Step         string  `json:"step,omitempty"`
+	TmuxSession  string  `json:"tmux_session"`
+	TabID        string  `json:"tab_id"`
+	TmuxAlive    bool    `json:"tmux_alive"`
+	Progress     float64 `json:"progress,omitempty"`
+	ProgressText string  `json:"progress_text,omitempty"`
+	Error        string  `json:"error,omitempty"`
+	StartedAt    string  `json:"started_at,omitempty"`
+	UpdatedAt    string  `json:"updated_at,omitempty"`
+	FinishedAt   string  `json:"finished_at,omitempty"`
+	ExitCode     int     `json:"exit_code"`
 }
 
 func resolveJasnaRoot(raw string) string {
@@ -261,6 +264,136 @@ func syncRcloneConfig(jasnaRoot, rcloneCfg string) (string, error) {
 	return p, nil
 }
 
+func jasnaReleaseEndpoint(version string) (string, error) {
+	v := strings.TrimSpace(version)
+	if v == "" {
+		return jasnaReleaseAPIBase + "/latest", nil
+	}
+	if !reVersionTag.MatchString(v) {
+		return "", errors.New("版本号必须采用 vX.Y.Z 格式。")
+	}
+	return jasnaReleaseAPIBase + "/tags/" + v, nil
+}
+
+func normalizeJasnaVersionTag(raw string) string {
+	cleaned := parseJasnaVersionOutput(raw, "")
+	if cleaned == "" {
+		cleaned = strings.TrimSpace(raw)
+	}
+	m := reSemverLike.FindString(cleaned)
+	if m == "" {
+		return ""
+	}
+	m = strings.TrimLeft(m, "vV")
+	return "v" + m
+}
+
+func parseSemverParts(tag string) ([3]int, bool) {
+	var parts [3]int
+	norm := normalizeJasnaVersionTag(tag)
+	if norm == "" {
+		return parts, false
+	}
+	segs := strings.Split(strings.TrimPrefix(norm, "v"), ".")
+	if len(segs) != 3 {
+		return parts, false
+	}
+	for i := 0; i < 3; i++ {
+		n, err := strconv.Atoi(segs[i])
+		if err != nil {
+			return parts, false
+		}
+		parts[i] = n
+	}
+	return parts, true
+}
+
+func compareSemverTags(a, b string) (int, bool) {
+	pa, okA := parseSemverParts(a)
+	pb, okB := parseSemverParts(b)
+	if !okA || !okB {
+		return 0, false
+	}
+	for i := 0; i < 3; i++ {
+		if pa[i] < pb[i] {
+			return -1, true
+		}
+		if pa[i] > pb[i] {
+			return 1, true
+		}
+	}
+	return 0, true
+}
+
+func detectInstalledJasnaVersion(jasnaRoot string) (tag string, rawOut string, ok bool) {
+	curLink := filepath.Join(jasnaRoot, "current")
+	curBin := filepath.Join(curLink, "jasna")
+	if !isExecFile(curBin) {
+		return "", "", false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	verOut, verErrOut, err := runJasnaBinarySplit(ctx, jasnaRoot, "", true, "--version")
+	parsed := parseJasnaVersionOutput(verOut, verErrOut)
+	if err != nil {
+		if parsed == "" {
+			parsed = strings.TrimSpace(verOut + "\n" + verErrOut)
+		}
+		return "", parsed, false
+	}
+	tag = normalizeJasnaVersionTag(parsed)
+	if tag == "" {
+		if resolved, rErr := filepath.EvalSymlinks(curLink); rErr == nil {
+			tag = normalizeJasnaVersionTag(filepath.Base(resolved))
+		}
+	}
+	return tag, parsed, true
+}
+
+func shouldSkipJasnaInstall(installedTag, targetTag, pinnedVersion string) (skip bool, reason string) {
+	inst := normalizeJasnaVersionTag(installedTag)
+	target := normalizeJasnaVersionTag(targetTag)
+	if inst == "" || target == "" {
+		return false, ""
+	}
+	pinned := strings.TrimSpace(pinnedVersion)
+	if inst == target {
+		if pinned != "" {
+			return true, fmt.Sprintf("当前已安装 Jasna %s 与目标版本 %s 一致，跳过重复安装。", inst, target)
+		}
+		return true, fmt.Sprintf("当前已安装 Jasna %s 已与 GitHub 最新版本 %s 一致，无需重复更新。", inst, target)
+	}
+	if pinned == "" {
+		if cmp, ok := compareSemverTags(inst, target); ok && cmp > 0 {
+			return true, fmt.Sprintf("当前已安装 Jasna %s 高于 GitHub 最新正式版本 %s，无需重复更新。", inst, target)
+		}
+	}
+	return false, ""
+}
+
+func preserveOrSeedEnvProbeCache(jasnaRoot, resolvedTag string) {
+	var oldCache envProbeCache
+	_ = loadJSON(envProbeCachePath(), &oldCache)
+	cfgFP := computeConfigOnlineFingerprint(jasnaRoot)
+
+	activated := false
+	if oldCache.Activated && cfgFP != "" && extractConfigFPFromEnvFP(oldCache.FP) == cfgFP {
+		activated = true
+	} else {
+		activated = checkActivationStatus(jasnaRoot)
+	}
+
+	ver := strings.TrimPrefix(normalizeJasnaVersionTag(resolvedTag), "v")
+	if ver == "" {
+		ver = extractVersionFromCurrentLink(jasnaRoot)
+	}
+	if ver != "" {
+		seedEnvProbeCache(jasnaRoot, ver, activated)
+		return
+	}
+	_ = os.Remove(envProbeCachePath())
+}
+
 func cmdDeployStart() error {
 	var m DeployManifest
 	if err := json.NewDecoder(os.Stdin).Decode(&m); err != nil {
@@ -297,6 +430,65 @@ func cmdDeployStart() error {
 	if err := os.MkdirAll(deployDir, 0o700); err != nil {
 		return err
 	}
+
+	if (m.Update || m.Version != "") && isExecFile(filepath.Join(m.JasnaRoot, "current", "jasna")) {
+		_ = ensureColabNvidiaLibs(nil)
+		if installedTag, _, ok := detectInstalledJasnaVersion(m.JasnaRoot); ok && installedTag != "" {
+			endpoint, err := jasnaReleaseEndpoint(m.Version)
+			if err != nil {
+				return err
+			}
+			targetTag, _, err := fetchJasnaReleaseAssetsWithOptions(endpoint, 10*time.Second, 2)
+			if err != nil {
+				return fmt.Errorf("检查 GitHub 发行版本失败: %w", err)
+			}
+			if skip, reason := shouldSkipJasnaInstall(installedTag, targetTag, m.Version); skip {
+				if hasCmd("rclone") && testNVENC(m.JasnaRoot, "hevc", "0") == nil {
+					if m.UploadMode == "rclone" && strings.TrimSpace(m.RcloneConfig) != "" {
+						_, _ = syncRcloneConfig(m.JasnaRoot, m.RcloneConfig)
+					}
+					logPath := filepath.Join(deployDir, "deploy.log")
+					_ = writeFileAtomic(logPath, []byte{}, 0o600)
+					nowLog := func(msg string) {
+						appendLog(logPath, fmt.Sprintf("[%s] %s", time.Now().Format("2006-01-02 15:04:05"), msg))
+					}
+					nowLog("当前已安装 Jasna 版本：" + installedTag)
+					nowLog("GitHub 目标发行版本：" + targetTag)
+					nowLog(reason)
+
+					step := fmt.Sprintf("已是最新版本 (%s)，无需更新", installedTag)
+					if m.Version != "" {
+						step = fmt.Sprintf("已安装目标版本 (%s)，无需重复安装", installedTag)
+					}
+					now := utcNow()
+					upToDateSt := DeployStatus{
+						Stage:        "succeeded",
+						Step:         step,
+						TmuxSession:  deployTmuxName,
+						TabID:        deployTabID,
+						TmuxAlive:    false,
+						Progress:     100,
+						ProgressText: reason,
+						StartedAt:    now,
+						UpdatedAt:    now,
+						FinishedAt:   now,
+						ExitCode:     0,
+					}
+					if err := saveJSONAtomic(filepath.Join(deployDir, "status.json"), upToDateSt); err != nil {
+						return err
+					}
+					preserveOrSeedEnvProbeCache(m.JasnaRoot, installedTag)
+					b, err := json.Marshal(upToDateSt)
+					if err != nil {
+						return err
+					}
+					fmt.Println(deployUpToDateSentinel + string(b))
+					return nil
+				}
+			}
+		}
+	}
+
 	if err := saveJSONAtomic(filepath.Join(deployDir, "manifest.json"), m); err != nil {
 		return err
 	}
@@ -340,7 +532,7 @@ func cmdDeployRun() error {
 		fmt.Println(line)
 		appendLog(logPath, line)
 	}
-	setDeploy := func(stage, step string, rc int, errMsg string) {
+	setDeploy := func(stage, step string, progress float64, progressText string, rc int, errMsg string) {
 		var cur DeployStatus
 		_ = loadJSON(statusPath, &cur)
 		now := utcNow()
@@ -348,6 +540,8 @@ func cmdDeployRun() error {
 		cur.Step = step
 		cur.TmuxSession = deployTmuxName
 		cur.TabID = deployTabID
+		cur.Progress = progress
+		cur.ProgressText = progressText
 		cur.ExitCode = rc
 		cur.Error = errMsg
 		cur.UpdatedAt = now
@@ -364,16 +558,17 @@ func cmdDeployRun() error {
 
 	fail := func(step string, err error) error {
 		logBoth("错误：" + err.Error())
-		setDeploy("failed", step, 1, err.Error())
+		setDeploy("failed", step, 0, "", 1, err.Error())
 		return err
 	}
 
-	setDeploy("deploying", "安装/检查 Jasna 与 NVIDIA NVENC", 0, "")
-	if err := installOrCheckJasna(&m, jasnaRoot, logBoth, logPath); err != nil {
+	setDeploy("deploying", "安装/检查 Jasna 与 NVIDIA NVENC", 0, "", 0, "")
+	skipped, resolvedTag, skipReason, err := installOrCheckJasna(&m, jasnaRoot, logBoth, logPath)
+	if err != nil {
 		return fail("部署失败", err)
 	}
 
-	setDeploy("deploying", "检查 Google Drive 上传工具 (rclone)", 0, "")
+	setDeploy("deploying", "检查 Google Drive 上传工具 (rclone)", 0, "", 0, "")
 	if !hasCmd("rclone") {
 		logBoth("正在安装 rclone...")
 		if err := runStreamedCmd(logPath, "", nil, "bash", "-lc", "DEBIAN_FRONTEND=noninteractive apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y rclone"); err != nil {
@@ -384,7 +579,7 @@ func cmdDeployRun() error {
 	}
 
 	if m.UploadMode == "rclone" && strings.TrimSpace(m.RcloneConfig) != "" {
-		setDeploy("deploying", "校验 Google Drive (rclone)", 0, "")
+		setDeploy("deploying", "校验 Google Drive (rclone)", 0, "", 0, "")
 		if rcPath, err := syncRcloneConfig(jasnaRoot, m.RcloneConfig); err == nil && rcPath != "" {
 			remote := strings.SplitN(m.DriveDest, ":", 2)[0] + ":"
 			if reRcloneRemote.MatchString(remote) {
@@ -399,25 +594,34 @@ func cmdDeployRun() error {
 		}
 	}
 
-	_ = os.Remove(envProbeCachePath())
-	setDeploy("succeeded", "部署完成", 0, "")
+	preserveOrSeedEnvProbeCache(jasnaRoot, resolvedTag)
+	if skipped && resolvedTag != "" && (m.Update || m.Version != "") {
+		step := fmt.Sprintf("已是最新版本 (%s)，无需更新", resolvedTag)
+		if m.Version != "" {
+			step = fmt.Sprintf("已安装目标版本 (%s)，无需重复安装", resolvedTag)
+		}
+		setDeploy("succeeded", step, 100, skipReason, 0, "")
+		logBoth("[colab-web] " + step)
+		return nil
+	}
+	setDeploy("succeeded", "部署完成", 100, "", 0, "")
 	logBoth("[colab-web] Jasna LTX 部署全部就绪！")
 	return nil
 }
 
-func installOrCheckJasna(m *DeployManifest, jasnaRoot string, logBoth func(string), logPath string) error {
+func installOrCheckJasna(m *DeployManifest, jasnaRoot string, logBoth func(string), logPath string) (skipped bool, resolvedTag string, skipReason string, err error) {
 	if !isRootUser() {
-		return errors.New("请使用 root 用户执行 install（官方云端安装要求）。")
+		return false, "", "", errors.New("请使用 root 用户执行 install（官方云端安装要求）。")
 	}
 	if runtime.GOARCH != "amd64" {
-		return errors.New("需要 Linux x86_64 系统。")
+		return false, "", "", errors.New("需要 Linux x86_64 系统。")
 	}
 	if !hasCmd("nvidia-smi") {
-		return errors.New("缺少命令 nvidia-smi，请确认 GPU 运行时已启用。")
+		return false, "", "", errors.New("缺少命令 nvidia-smi，请确认 GPU 运行时已启用。")
 	}
 	smiOut, err := exec.Command("nvidia-smi", "--query-gpu=index,name,driver_version,memory.total", "--format=csv").CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("调用 nvidia-smi 失败: %v (%s)", err, strings.TrimSpace(string(smiOut)))
+		return false, "", "", fmt.Errorf("调用 nvidia-smi 失败: %v (%s)", err, strings.TrimSpace(string(smiOut)))
 	}
 	for _, ln := range strings.Split(strings.TrimSpace(string(smiOut)), "\n") {
 		if strings.TrimSpace(ln) != "" {
@@ -426,13 +630,13 @@ func installOrCheckJasna(m *DeployManifest, jasnaRoot string, logBoth func(strin
 	}
 	drvOut, err := exec.Command("nvidia-smi", "--query-gpu=driver_version", "--format=csv,noheader").Output()
 	if err != nil {
-		return fmt.Errorf("读取 NVIDIA 驱动版本失败: %w", err)
+		return false, "", "", fmt.Errorf("读取 NVIDIA 驱动版本失败: %w", err)
 	}
 	firstLine := strings.TrimSpace(strings.Split(string(drvOut), "\n")[0])
 	majorStr, _, _ := strings.Cut(firstLine, ".")
 	drvMajor, convErr := strconv.Atoi(strings.TrimSpace(majorStr))
 	if convErr != nil || drvMajor < 580 {
-		return errors.New("需要 NVIDIA 580 或以上版本驱动。")
+		return false, "", "", errors.New("需要 NVIDIA 580 或以上版本驱动。")
 	}
 
 	cfgOnline := filepath.Join(jasnaRoot, "config-online")
@@ -440,83 +644,109 @@ func installOrCheckJasna(m *DeployManifest, jasnaRoot string, logBoth func(strin
 	downloadsDir := filepath.Join(jasnaRoot, "downloads")
 	for _, d := range []string{jasnaRoot, cfgOnline, releasesDir, downloadsDir} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
-			return err
+			return false, "", "", err
 		}
 	}
 
 	lockFile, err := os.OpenFile(filepath.Join(jasnaRoot, "install.lock"), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
-		return err
+		return false, "", "", err
 	}
 	defer lockFile.Close()
 	if err := flockFile(lockFile, true, true); err != nil {
-		return errors.New("已有安装任务正在运行。")
+		return false, "", "", errors.New("已有安装任务正在运行。")
 	}
 
 	if err := ensureColabNvidiaLibs(logBoth); err != nil {
-		return err
+		return false, "", "", err
 	}
 
-	curBin := filepath.Join(jasnaRoot, "current", "jasna")
-	if isExecFile(curBin) && !m.Update && m.Version == "" {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		verOut, verErr := runJasnaBinary(ctx, jasnaRoot, "", true, "--version")
-		cancel()
-		if verErr == nil {
-			logBoth(strings.TrimSpace(verOut))
+	if !m.Update && m.Version == "" {
+		if installedTag, rawOut, ok := detectInstalledJasnaVersion(jasnaRoot); ok {
+			if rawOut != "" {
+				logBoth(rawOut)
+			}
 			if err := testNVENC(jasnaRoot, "hevc", "0"); err != nil {
-				return err
+				return false, "", "", err
 			}
 			logBoth("现有安装检查通过。")
-			return nil
+			return true, installedTag, "现有安装检查通过。", nil
+		}
+	}
+
+	endpoint, err := jasnaReleaseEndpoint(m.Version)
+	if err != nil {
+		return false, "", "", err
+	}
+
+	var preFetchedTag string
+	var preFetchedAssets []releaseAsset
+	if isExecFile(filepath.Join(jasnaRoot, "current", "jasna")) {
+		logBoth("正在检查当前已安装的 Jasna 版本...")
+		if installedTag, _, ok := detectInstalledJasnaVersion(jasnaRoot); ok && installedTag != "" {
+			logBoth("当前已安装 Jasna 版本：" + installedTag)
+			logBoth("正在检查 GitHub 发行版本...")
+			t, a, fetchErr := fetchJasnaReleaseAssets(endpoint)
+			if fetchErr != nil {
+				return false, "", "", fetchErr
+			}
+			logBoth("GitHub 目标发行版本：" + t)
+			if skip, reason := shouldSkipJasnaInstall(installedTag, t, m.Version); skip {
+				if err := testNVENC(jasnaRoot, "hevc", "0"); err != nil {
+					return false, "", "", err
+				}
+				logBoth(reason)
+				return true, installedTag, reason, nil
+			}
+			logBoth(fmt.Sprintf("检测到版本变更：%s -> %s，准备下载更新...", installedTag, t))
+			preFetchedTag = t
+			preFetchedAssets = a
+		} else {
+			logBoth("未获取到有效的已安装版本信息，将重新拉取并安装指定版本...")
 		}
 	}
 
 	freeBytes, err := diskFreeBytes(jasnaRoot)
 	if err == nil && freeBytes > 0 && freeBytes < 80*1024*1024*1024 {
-		return errors.New("可用空间不足 80 GiB，请选择更大的本地磁盘。")
+		return false, "", "", errors.New("可用空间不足 80 GiB，请选择更大的本地磁盘。")
 	}
 
 	logBoth("正在安装系统运行依赖与下载工具...")
 	if err := runStreamedCmd(logPath, "", nil, "bash", "-lc", "DEBIAN_FRONTEND=noninteractive apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y curl jq wget zstd tar libgl1 libglib2.0-0 ffmpeg util-linux ca-certificates rclone"); err != nil {
-		return fmt.Errorf("安装系统依赖失败: %w", err)
+		return false, "", "", fmt.Errorf("安装系统依赖失败: %w", err)
 	}
 
-	endpoint := "https://api.github.com/repos/Kruk2/jasna/releases/latest"
-	if m.Version != "" {
-		if !reVersionTag.MatchString(m.Version) {
-			return errors.New("版本号必须采用 vX.Y.Z 格式。")
+	tag := preFetchedTag
+	assets := preFetchedAssets
+	if tag == "" || len(assets) == 0 {
+		tag, assets, err = fetchJasnaReleaseAssets(endpoint)
+		if err != nil {
+			return false, "", "", err
 		}
-		endpoint = "https://api.github.com/repos/Kruk2/jasna/releases/tags/" + m.Version
-	}
-
-	tag, assets, err := fetchJasnaReleaseAssets(endpoint)
-	if err != nil {
-		return err
 	}
 	dlDir := filepath.Join(downloadsDir, tag)
 	if err := os.MkdirAll(dlDir, 0o700); err != nil {
-		return err
+		return false, "", "", err
 	}
 
 	parts := make([]string, 0, len(assets))
 	for _, a := range assets {
 		logBoth("正在下载 " + a.Name)
 		if err := runStreamedCmd(logPath, "", nil, "wget", "-c", "-P", dlDir, a.URL); err != nil {
-			return fmt.Errorf("下载 %s 失败: %w", a.Name, err)
+			return false, "", "", fmt.Errorf("下载 %s 失败: %w", a.Name, err)
 		}
 		parts = append(parts, filepath.Join(dlDir, a.Name))
 	}
 
 	stageDir, err := os.MkdirTemp(releasesDir, ".extract.")
 	if err != nil {
-		return err
+		return false, "", "", err
 	}
 	defer os.RemoveAll(stageDir)
 
 	extractArgs := append([]string{"-c", `stage="$1"; shift; cat "$@" | zstd -dc | tar -xpf - --same-owner -C "$stage"`, "_", stageDir}, parts...)
 	if err := runStreamedCmd(logPath, "", nil, "sh", extractArgs...); err != nil {
-		return fmt.Errorf("解压发行包失败: %w", err)
+		return false, "", "", fmt.Errorf("解压发行包失败: %w", err)
 	}
 
 	var foundBin string
@@ -535,18 +765,18 @@ func installOrCheckJasna(m *DeployManifest, jasnaRoot string, logBoth func(strin
 		return nil
 	})
 	if foundBin == "" {
-		return fmt.Errorf("在 %s 中未找到可执行程序", stageDir)
+		return false, "", "", fmt.Errorf("在 %s 中未找到可执行程序", stageDir)
 	}
 
 	targetDir := filepath.Join(releasesDir, fmt.Sprintf("%s-%d-%d", tag, time.Now().Unix(), os.Getpid()))
 	if err := os.Rename(filepath.Dir(foundBin), targetDir); err != nil {
-		return fmt.Errorf("移动安装目录失败: %w", err)
+		return false, "", "", fmt.Errorf("移动安装目录失败: %w", err)
 	}
 
 	verCmd := exec.Command(filepath.Join(targetDir, "jasna"), "--version")
 	verCmd.Dir = targetDir
 	if out, err := verCmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("验证 jasna --version 失败: %v (%s)", err, strings.TrimSpace(string(out)))
+		return false, "", "", fmt.Errorf("验证 jasna --version 失败: %v (%s)", err, strings.TrimSpace(string(out)))
 	} else {
 		logBoth(strings.TrimSpace(string(out)))
 	}
@@ -554,24 +784,24 @@ func installOrCheckJasna(m *DeployManifest, jasnaRoot string, logBoth func(strin
 	nvCmd := exec.Command(filepath.Join(targetDir, "tools", "ffmpeg"), "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=duration=1:size=1280x720", "-c:v", "hevc_nvenc", "-f", "null", "-")
 	nvCmd.Dir = targetDir
 	if out, err := nvCmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("NVENC 测试失败，当前环境无法进行 HEVC 硬件编码: %s", strings.TrimSpace(string(out)))
+		return false, "", "", fmt.Errorf("NVENC 测试失败，当前环境无法进行 HEVC 硬件编码: %s", strings.TrimSpace(string(out)))
 	}
 
 	curLink := filepath.Join(jasnaRoot, "current")
 	tmpLink := fmt.Sprintf("%s.tmp.%d", curLink, os.Getpid())
 	_ = os.Remove(tmpLink)
 	if err := os.Symlink(targetDir, tmpLink); err != nil {
-		return fmt.Errorf("创建版本软链失败: %w", err)
+		return false, "", "", fmt.Errorf("创建版本软链失败: %w", err)
 	}
 	if err := os.Rename(tmpLink, curLink); err != nil {
 		_ = os.Remove(tmpLink)
-		return fmt.Errorf("切换版本软链失败: %w", err)
+		return false, "", "", fmt.Errorf("切换版本软链失败: %w", err)
 	}
 	for _, p := range parts {
 		_ = os.Remove(p)
 	}
 	logBoth(fmt.Sprintf("已安装 %s。安装成功不代表 LTX 运行时兼容。", tag))
-	return nil
+	return false, tag, "", nil
 }
 
 type releaseAsset struct {
@@ -581,17 +811,29 @@ type releaseAsset struct {
 }
 
 func fetchJasnaReleaseAssets(endpoint string) (string, []releaseAsset, error) {
-	client := &http.Client{Timeout: 30 * time.Second}
+	return fetchJasnaReleaseAssetsWithOptions(endpoint, 30*time.Second, 3)
+}
+
+func fetchJasnaReleaseAssetsWithOptions(endpoint string, timeout time.Duration, retries int) (string, []releaseAsset, error) {
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	if retries <= 0 {
+		retries = 1
+	}
+	client := &http.Client{Timeout: timeout}
 	var lastErr error
 	var body []byte
-	for attempt := 0; attempt < 3; attempt++ {
+	for attempt := 0; attempt < retries; attempt++ {
+		if attempt > 0 {
+			time.Sleep(time.Second)
+		}
 		req, _ := http.NewRequest(http.MethodGet, endpoint, nil)
 		req.Header.Set("User-Agent", "colab-worker/1.0")
 		req.Header.Set("Accept", "application/vnd.github+json")
 		resp, err := client.Do(req)
 		if err != nil {
 			lastErr = err
-			time.Sleep(2 * time.Second)
 			continue
 		}
 		raw, readErr := io.ReadAll(resp.Body)
@@ -602,7 +844,6 @@ func fetchJasnaReleaseAssets(endpoint string) (string, []releaseAsset, error) {
 			break
 		}
 		lastErr = fmt.Errorf("GitHub API 状态 %d", resp.StatusCode)
-		time.Sleep(2 * time.Second)
 	}
 	if lastErr != nil {
 		return "", nil, fmt.Errorf("获取官方发行元数据失败: %w", lastErr)

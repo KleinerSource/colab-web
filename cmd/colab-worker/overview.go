@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -177,6 +178,13 @@ type watchState struct {
 	lastCPUPct   float64
 	logClues     map[string]*logTailState
 	resumeCache  map[string]bool
+
+	envProbeMu       sync.Mutex
+	envProbeInflight bool
+	lastJasnaVersion string
+	lastActivated    bool
+	lastConfigFP     string
+	hasLastEnv       bool
 }
 
 func newWatchState() *watchState {
@@ -338,8 +346,7 @@ func buildSmartTailCached(logPath, tmuxName string, state *watchState) string {
 	return strings.Join(parts, "\n")
 }
 
-func computeEnvFingerprint(jasnaRoot string) string {
-	curTarget, _ := filepath.EvalSymlinks(filepath.Join(jasnaRoot, "current"))
+func computeConfigOnlineFingerprint(jasnaRoot string) string {
 	cfgDir := filepath.Join(jasnaRoot, "config-online")
 	var items []string
 	if dirExists(cfgDir) {
@@ -355,7 +362,147 @@ func computeEnvFingerprint(jasnaRoot string) string {
 		})
 		sort.Strings(items)
 	}
-	return curTarget + "|" + strings.Join(items, ";")
+	return strings.Join(items, ";")
+}
+
+func computeEnvFingerprint(jasnaRoot string) string {
+	curTarget, _ := filepath.EvalSymlinks(filepath.Join(jasnaRoot, "current"))
+	return curTarget + "|" + computeConfigOnlineFingerprint(jasnaRoot)
+}
+
+func extractConfigFPFromEnvFP(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var s string
+	if json.Unmarshal(raw, &s) != nil {
+		return ""
+	}
+	_, cfgFP, ok := strings.Cut(s, "|")
+	if !ok {
+		return ""
+	}
+	return cfgFP
+}
+
+func extractVersionFromReleasePath(targetPath string) string {
+	base := filepath.Base(strings.TrimSpace(targetPath))
+	if base == "" || base == "." || base == string(filepath.Separator) {
+		return ""
+	}
+	m := reSemverLike.FindString(base)
+	if m == "" {
+		return ""
+	}
+	return strings.TrimLeft(m, "vV")
+}
+
+func extractVersionFromCurrentLink(jasnaRoot string) string {
+	resolved, err := filepath.EvalSymlinks(filepath.Join(jasnaRoot, "current"))
+	if err != nil || resolved == "" {
+		return ""
+	}
+	return extractVersionFromReleasePath(resolved)
+}
+
+func seedEnvProbeCache(jasnaRoot, jasnaVersion string, activated bool) {
+	ver := strings.TrimLeft(strings.TrimSpace(jasnaVersion), "vV")
+	if ver == "" {
+		return
+	}
+	fp := computeEnvFingerprint(jasnaRoot)
+	fpJSON, _ := json.Marshal(fp)
+	_ = saveJSONAtomic(envProbeCachePath(), envProbeCache{
+		FP:           fpJSON,
+		TS:           float64(time.Now().UnixNano()) / 1e9,
+		JasnaVersion: ver,
+		Activated:    activated,
+	})
+}
+
+func (s *watchState) snapshotLastEnv() (ver string, act bool, cfgFP string, ok bool) {
+	if s == nil {
+		return "", false, "", false
+	}
+	s.envProbeMu.Lock()
+	defer s.envProbeMu.Unlock()
+	return s.lastJasnaVersion, s.lastActivated, s.lastConfigFP, s.hasLastEnv
+}
+
+func (s *watchState) updateLastEnv(ver string, act bool, cfgFP string) {
+	if s == nil {
+		return
+	}
+	s.envProbeMu.Lock()
+	if ver != "" {
+		s.lastJasnaVersion = ver
+	}
+	s.lastActivated = act
+	s.lastConfigFP = cfgFP
+	s.hasLastEnv = true
+	s.envProbeMu.Unlock()
+}
+
+func probeJasnaEnvLive(jasnaRoot, fp, knownVer string, fallbackAct bool) (verStr string, actVal bool, probeOK bool) {
+	verStr = strings.TrimSpace(knownVer)
+	actVal = fallbackAct
+	if verStr == "" {
+		ctx1, c1 := context.WithTimeout(context.Background(), 15*time.Second)
+		if verOut, verErrOut, vErr := runJasnaBinarySplit(ctx1, jasnaRoot, "", true, "--version"); vErr == nil {
+			if parsed := parseJasnaVersionOutput(verOut, verErrOut); parsed != "" {
+				verStr = parsed
+			}
+		} else if parsed := parseJasnaVersionOutput(verOut, verErrOut); parsed != "" && verStr == "" {
+			verStr = parsed
+		}
+		c1()
+		if verStr == "" {
+			verStr = extractVersionFromCurrentLink(jasnaRoot)
+		}
+	}
+
+	ctx2, c2 := context.WithTimeout(context.Background(), 20*time.Second)
+	_, _, aErr := runJasnaBinarySplit(ctx2, jasnaRoot, "", true, "--activation-status")
+	c2()
+	probeOK = ctx2.Err() == nil
+	if probeOK {
+		actVal = aErr == nil
+	}
+	if probeOK && verStr != "" {
+		fpJSON, _ := json.Marshal(fp)
+		_ = saveJSONAtomic(envProbeCachePath(), envProbeCache{
+			FP:           fpJSON,
+			TS:           float64(time.Now().UnixNano()) / 1e9,
+			JasnaVersion: verStr,
+			Activated:    actVal,
+		})
+	}
+	return verStr, actVal, probeOK
+}
+
+func (s *watchState) triggerEnvProbeAsync(jasnaRoot, fp, cfgFP, knownVer string, fallbackAct bool) {
+	if s == nil {
+		return
+	}
+	s.envProbeMu.Lock()
+	if s.envProbeInflight {
+		s.envProbeMu.Unlock()
+		return
+	}
+	s.envProbeInflight = true
+	s.envProbeMu.Unlock()
+
+	go func() {
+		defer func() {
+			s.envProbeMu.Lock()
+			s.envProbeInflight = false
+			s.envProbeMu.Unlock()
+		}()
+		verStr, actVal, probeOK := probeJasnaEnvLive(jasnaRoot, fp, knownVer, fallbackAct)
+		if probeOK || verStr != "" {
+			s.updateLastEnv(verStr, actVal, cfgFP)
+		}
+	}()
 }
 
 func hasResumeCache(t *TaskStatus, tdir string) bool {
@@ -419,6 +566,60 @@ func cmdOverview(args []string) error {
 	b, _ := json.Marshal(payload)
 	fmt.Println(overviewSentinel + string(b))
 	return nil
+}
+
+func resolveJasnaEnvStatus(jasnaRoot string, state *watchState) (string, bool) {
+	fp := computeEnvFingerprint(jasnaRoot)
+	cfgFP := computeConfigOnlineFingerprint(jasnaRoot)
+	var cache envProbeCache
+	_ = loadJSON(envProbeCachePath(), &cache)
+	age := float64(time.Now().UnixNano())/1e9 - cache.TS
+	fpMatch := fpRawMatches(cache.FP, fp)
+	cachedVer := parseJasnaVersionOutput(cache.JasnaVersion, "")
+	cacheFresh := fpMatch && cachedVer != "" && ((cache.Activated && age < 120) || (!cache.Activated && age < 20))
+	if cacheFresh {
+		if state != nil {
+			state.updateLastEnv(cachedVer, cache.Activated, cfgFP)
+		}
+		return cachedVer, cache.Activated
+	}
+
+	lastVer, lastAct, lastCfgFP, hasLast := state.snapshotLastEnv()
+	fallbackVer := ""
+	if fpMatch && cachedVer != "" {
+		fallbackVer = cachedVer
+	} else if linkVer := extractVersionFromCurrentLink(jasnaRoot); linkVer != "" {
+		fallbackVer = linkVer
+	} else if hasLast && lastVer != "" {
+		fallbackVer = lastVer
+	} else if cachedVer != "" {
+		fallbackVer = cachedVer
+	}
+
+	fallbackAct := false
+	if fpMatch {
+		fallbackAct = cache.Activated
+	} else if cfgFP != "" && extractConfigFPFromEnvFP(cache.FP) == cfgFP {
+		fallbackAct = cache.Activated
+	} else if hasLast && lastCfgFP == cfgFP {
+		fallbackAct = lastAct
+	}
+
+	knownVer := ""
+	if fpMatch && cachedVer != "" {
+		knownVer = cachedVer
+	}
+
+	if state != nil {
+		state.triggerEnvProbeAsync(jasnaRoot, fp, cfgFP, knownVer, fallbackAct)
+		return fallbackVer, fallbackAct
+	}
+
+	verStr, actVal, _ := probeJasnaEnvLive(jasnaRoot, fp, knownVer, fallbackAct)
+	if verStr == "" {
+		verStr = fallbackVer
+	}
+	return verStr, actVal
 }
 
 func collectOverview(jasnaRoot string, maxConc int, state *watchState) (overviewPayload, bool) {
@@ -502,54 +703,7 @@ func collectOverview(jasnaRoot string, maxConc int, state *watchState) (overview
 	}
 
 	if env.JasnaInstalled {
-		fp := computeEnvFingerprint(jasnaRoot)
-		var cache envProbeCache
-		_ = loadJSON(envProbeCachePath(), &cache)
-		age := float64(time.Now().UnixNano())/1e9 - cache.TS
-		fpMatch := fpRawMatches(cache.FP, fp)
-		cachedVer := parseJasnaVersionOutput(cache.JasnaVersion, "")
-		cacheFresh := fpMatch && cachedVer != "" && ((cache.Activated && age < 120) || (!cache.Activated && age < 20))
-		if cacheFresh {
-			env.JasnaVersion = cachedVer
-			env.Activated = cache.Activated
-		} else {
-			verStr := ""
-			actVal := false
-			if fpMatch {
-				verStr = cachedVer
-				actVal = cache.Activated
-			}
-			if verStr == "" {
-				ctx1, c1 := context.WithTimeout(context.Background(), 15*time.Second)
-				if verOut, verErrOut, vErr := runJasnaBinarySplit(ctx1, jasnaRoot, "", true, "--version"); vErr == nil {
-					if parsed := parseJasnaVersionOutput(verOut, verErrOut); parsed != "" {
-						verStr = parsed
-					}
-				} else if parsed := parseJasnaVersionOutput(verOut, verErrOut); parsed != "" && verStr == "" {
-					verStr = parsed
-				}
-				c1()
-			}
-
-			ctx2, c2 := context.WithTimeout(context.Background(), 20*time.Second)
-			_, _, aErr := runJasnaBinarySplit(ctx2, jasnaRoot, "", true, "--activation-status")
-			c2()
-			probeOK := ctx2.Err() == nil
-			if probeOK {
-				actVal = aErr == nil
-			}
-			env.JasnaVersion = verStr
-			env.Activated = actVal
-			if probeOK && verStr != "" {
-				fpJSON, _ := json.Marshal(fp)
-				_ = saveJSONAtomic(envProbeCachePath(), envProbeCache{
-					FP:           fpJSON,
-					TS:           float64(time.Now().UnixNano()) / 1e9,
-					JasnaVersion: verStr,
-					Activated:    actVal,
-				})
-			}
-		}
+		env.JasnaVersion, env.Activated = resolveJasnaEnvStatus(jasnaRoot, state)
 	}
 
 	var deploy *DeployStatus

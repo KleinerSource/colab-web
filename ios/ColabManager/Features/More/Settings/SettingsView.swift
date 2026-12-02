@@ -422,7 +422,7 @@ struct SettingsView: View {
                 if let active = st.activePath {
                     LabeledContent("当前密钥", value: (active as NSString).lastPathComponent)
                 }
-                if let pubKey = st.keys.first(where: { $0.publicKey?.isEmpty == false })?.publicKey {
+                if let pubKey = st.keys.first(where: { !$0.publicKey.isEmpty })?.publicKey {
                     Button {
                         UIPasteboard.general.string = pubKey
                         store.showToast(.success, title: "已复制 SSH 公钥")

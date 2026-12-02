@@ -28,17 +28,18 @@ struct WorkbenchView: View {
     @State private var showJobLogs = false
 
     private var activeSessions: [SessionInfo] {
-        store.filteredActiveSessions
+        store.filteredActiveSessions.filter { $0.isColabNode }
     }
 
     var body: some View {
         Group {
             if activeSessions.isEmpty {
                 RefreshableEmptyScrollView(onRefresh: { await store.refreshAll() }) {
-                    EmptyStateView(
+                    NodeRequiredEmptyStateView(
                         icon: "chevron.left.forwardslash.chevron.right",
-                        title: "没有活跃设备",
-                        message: "请先启动一台 Colab 设备以运行 Python / IPython 代码。"
+                        title: "没有活跃 Colab 设备",
+                        message: "Jupyter 代码工作台仅用于 Google Colab 实例；请先开启 Colab 扩展并登录账号，再创建实例。",
+                        variant: .colab
                     )
                 }
                 .background(AppTheme.canvasBackground)

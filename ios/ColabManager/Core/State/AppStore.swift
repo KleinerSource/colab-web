@@ -9,6 +9,14 @@ enum AppTab: Int, Hashable {
     case more = 4
 }
 
+enum SetupWizardSource: String, Identifiable {
+    case local
+    case ssh
+    case colab
+
+    var id: String { rawValue }
+}
+
 struct TerminalAttachRequest: Identifiable, Equatable {
     let id = UUID()
     let session: String
@@ -53,6 +61,9 @@ final class AppStore: ObservableObject {
     @Published var health: HealthInfo?
     @Published var accounts: [AccountSummary] = []
     @Published var defaultAccountId: String = "default"
+    @Published var localNodeConfig: LocalNodeConfig?
+    @Published var localNodeSupported: Bool = false
+    @Published var sshNodes: [SSHNodeConfig] = []
     @Published var selectedAccountFilter: String = UserDefaults.standard.string(forKey: "colab.selectedAccountFilter") ?? "all" {
         didSet {
             UserDefaults.standard.set(selectedAccountFilter, forKey: "colab.selectedAccountFilter")
@@ -68,6 +79,12 @@ final class AppStore: ObservableObject {
 
     @Published var selectedTab: AppTab = .dashboard
     @Published var showCreateDeviceSheet: Bool = false
+    @Published var createDeviceTargetAccountId: String? = nil
+    @Published var showSetupWizard: Bool = false
+    @Published var setupWizardInitialSource: SetupWizardSource? = nil
+    @Published var setupWizardAutoOpened: Bool = false
+    @Published var hasCompletedInitialLoad: Bool = false
+    @Published var showSSHNodeEditor: Bool = false
     @Published var pendingTerminalAttach: TerminalAttachRequest?
     @Published var selectedSessionForJasna: String?
     @Published var toast: ToastMessage?
@@ -116,13 +133,39 @@ final class AppStore: ObservableObject {
         sessions.filter { $0.isOrphan }
     }
 
+    var colabEnabled: Bool {
+        health?.colabEnabled ?? false
+    }
+
     var enabledAccounts: [AccountSummary] {
         accounts.filter { $0.enabled }
     }
 
+    var readyColabAccounts: [AccountSummary] {
+        accounts.filter { $0.isReadyForColab }
+    }
+
+    var colabSessionsCount: Int {
+        sessions.filter { $0.isColabNode }.count
+    }
+
+    var enabledSSHNodes: [SSHNodeConfig] {
+        sshNodes.filter { $0.enabled }
+    }
+
     var filteredSessions: [SessionInfo] {
-        guard selectedAccountFilter != "all" else { return sessions }
-        return sessions.filter { ($0.accountId ?? "default") == selectedAccountFilter }
+        switch selectedAccountFilter {
+        case "all":
+            return sessions
+        case "provider:local":
+            return sessions.filter { $0.isLocalNode }
+        case "provider:ssh":
+            return sessions.filter { $0.isSSHNode }
+        case "provider:colab":
+            return sessions.filter { $0.isColabNode }
+        default:
+            return sessions.filter { $0.isColabNode && ($0.accountId ?? "default") == selectedAccountFilter }
+        }
     }
 
     var filteredActiveSessions: [SessionInfo] {
@@ -130,7 +173,7 @@ final class AppStore: ObservableObject {
     }
 
     var filteredJobs: [Job] {
-        guard selectedAccountFilter != "all" else { return jobs }
+        guard selectedAccountFilter != "all", !selectedAccountFilter.hasPrefix("provider:") else { return jobs }
         return jobs.filter { ($0.accountId ?? "default") == selectedAccountFilter }
     }
 
@@ -164,7 +207,7 @@ final class AppStore: ObservableObject {
         } else {
             source = []
         }
-        guard selectedAccountFilter != "all" else { return source }
+        guard selectedAccountFilter != "all", !selectedAccountFilter.hasPrefix("provider:") else { return source }
         let matched = source.filter { ($0.accountId ?? "default") == selectedAccountFilter }
         if !matched.isEmpty {
             return matched
@@ -176,7 +219,38 @@ final class AppStore: ObservableObject {
     }
 
     func sessionCount(forAccount accountId: String) -> Int {
-        sessions.filter { ($0.accountId ?? "default") == accountId }.count
+        sessions.filter { $0.isColabNode && ($0.accountId ?? "default") == accountId }.count
+    }
+
+    func openSetupWizard(source: SetupWizardSource? = nil) {
+        setupWizardAutoOpened = false
+        setupWizardInitialSource = source
+        showSetupWizard = true
+    }
+
+    func openCreateColabDevice(accountId: String? = nil) {
+        let cliReady = health?.colabFound ?? true
+        if colabEnabled && cliReady && !readyColabAccounts.isEmpty {
+            createDeviceTargetAccountId = accountId
+            showCreateDeviceSheet = true
+        } else {
+            openSetupWizard(source: .colab)
+        }
+    }
+
+    func enableColabExtension() async -> Bool {
+        do {
+            let settings = try await api.getSettings()
+            var next = settings.persisted
+            next.colabEnabled = true
+            _ = try await api.updateSettings(next)
+            await refreshAll(forceWhoami: true)
+            showToast(.success, title: "已开启 Google Colab 扩展")
+            return true
+        } catch {
+            showToast(.error, title: "开启 Colab 扩展失败", detail: error.localizedDescription)
+            return false
+        }
     }
 
     var activeProvisionJobs: [Job] {
@@ -321,8 +395,12 @@ final class AppStore: ObservableObject {
         profileStore.select(profile.id)
         accounts = []
         defaultAccountId = "default"
+        localNodeConfig = nil
+        localNodeSupported = false
+        sshNodes = []
         sessions = []
         jobs = []
+        hasCompletedInitialLoad = false
         usage = nil
         whoami = nil
         whoamiAccounts = []
@@ -371,63 +449,77 @@ final class AppStore: ObservableObject {
         isRefreshing = true
         defer { isRefreshing = false }
 
-        let diagAcc = selectedAccountFilter != "all" ? selectedAccountFilter : nil
+        let diagAcc = (selectedAccountFilter != "all" && !selectedAccountFilter.hasPrefix("provider:")) ? selectedAccountFilter : nil
 
         async let hTask: HealthInfo? = try? api.health()
-        async let aTask: AccountsListResponse? = try? api.listAccounts()
+        async let localTask: LocalNodeStatusResponse? = try? api.getLocalNode()
+        async let sshTask: [SSHNodeConfig]? = try? api.listSSHNodes()
         async let jTask: [Job]? = try? api.listJobs()
         async let sTask: Result<[SessionInfo], Error> = {
             do { return .success(try await api.listSessions()) }
             catch { return .failure(error) }
         }()
-        async let uTask: Result<UsageInfo, Error> = {
-            do { return .success(try await api.usage()) }
-            catch { return .failure(error) }
-        }()
-        async let wAllTask: [WhoAmIInfo]? = try? api.whoamiAll(force: forceWhoami)
         async let lTask: ActivityLogsResponse? = try? api.listActivityLogs(limit: 50)
 
-        let (h, a, j, sRes, uRes, wAll, l) = await (hTask, aTask, jTask, sTask, uTask, wAllTask, lTask)
+        let (h, localRes, sshRes, j, sRes, l) = await (hTask, localTask, sshTask, jTask, sTask, lTask)
         if let h = h, health?.hasSameContent(as: h) != true {
             health = h
         }
-        if let a = a {
-            applyAccountsList(a)
+        if let localRes = localRes {
+            localNodeConfig = localRes.node
+            localNodeSupported = localRes.supported
+        } else if let h = h {
+            localNodeSupported = h.localNodeSupported ?? localNodeSupported
+        }
+        if let sshRes = sshRes, sshNodes != sshRes {
+            sshNodes = sshRes
         }
         if let j = j { syncJobsWithNotifications(j) }
         if case .success(let list) = sRes, sessions != list {
             sessions = list
         }
-        switch uRes {
-        case .success(let info):
-            if usage != info {
-                usage = info
+
+        if h?.colabEnabled ?? colabEnabled {
+            async let aTask: AccountsListResponse? = try? api.listAccounts()
+            async let uTask: Result<UsageInfo, Error> = {
+                do { return .success(try await api.usage()) }
+                catch { return .failure(error) }
+            }()
+            async let wAllTask: [WhoAmIInfo]? = try? api.whoamiAll(force: forceWhoami)
+
+            let (a, uRes, wAll) = await (aTask, uTask, wAllTask)
+            if let a = a {
+                applyAccountsList(a)
             }
-            if usageError != nil {
-                usageError = nil
+            switch uRes {
+            case .success(let info):
+                if usage != info {
+                    usage = info
+                }
+                if usageError != nil {
+                    usageError = nil
+                }
+            case .failure(let err):
+                if err.isRequestCancellation {
+                    break
+                }
+                if case APIError.unauthorized(let msg) = err {
+                    isAuthenticated = false
+                    connectionError = msg
+                } else if usageError != err.localizedDescription {
+                    usageError = err.localizedDescription
+                }
             }
-        case .failure(let err):
-            if err.isRequestCancellation {
-                break
-            }
-            if case APIError.unauthorized(let msg) = err {
-                isAuthenticated = false
-                connectionError = msg
-            } else if usageError != err.localizedDescription {
-                usageError = err.localizedDescription
-            }
-        }
-        if let list = wAll, !list.isEmpty {
-            if whoamiAccounts != list {
-                whoamiAccounts = list
-            }
-            let preferredId = selectedAccountFilter != "all" ? selectedAccountFilter : defaultAccountId
-            let nextWho = list.first(where: { ($0.accountId ?? "default") == preferredId }) ?? list.first
-            if whoami != nextWho {
-                whoami = nextWho
-            }
-        } else {
-            if let w = try? await api.whoami(force: forceWhoami, account: diagAcc) {
+            if let list = wAll, !list.isEmpty {
+                if whoamiAccounts != list {
+                    whoamiAccounts = list
+                }
+                let preferredId = diagAcc ?? defaultAccountId
+                let nextWho = list.first(where: { ($0.accountId ?? "default") == preferredId }) ?? list.first
+                if whoami != nextWho {
+                    whoami = nextWho
+                }
+            } else if let w = try? await api.whoami(force: forceWhoami, account: diagAcc) {
                 if whoami != w {
                     whoami = w
                 }
@@ -435,12 +527,71 @@ final class AppStore: ObservableObject {
                     whoamiAccounts = [w]
                 }
             }
+        } else {
+            if usage != nil { usage = nil }
+            if usageError != nil { usageError = nil }
+            if whoami != nil { whoami = nil }
+            if !whoamiAccounts.isEmpty { whoamiAccounts = [] }
+            if !accounts.isEmpty { accounts = [] }
         }
         if let l = l {
             if recentLogs != l.entries {
                 recentLogs = l.entries
             }
             syncLatestLogSeq(l.latestSeq)
+        }
+
+        if !hasCompletedInitialLoad {
+            hasCompletedInitialLoad = true
+            if activeSessions.isEmpty && activeProvisionJobs.isEmpty {
+                selectedTab = .devices
+                if !preferences.setupWizardAutoDismissed {
+                    setupWizardInitialSource = nil
+                    setupWizardAutoOpened = true
+                    showSetupWizard = true
+                }
+            }
+        }
+    }
+
+    func refreshNodesConfigOnly() async {
+        guard isAuthenticated else { return }
+        async let localTask = try? api.getLocalNode()
+        async let sshTask = try? api.listSSHNodes()
+        let (localRes, sshRes) = await (localTask, sshTask)
+        if let localRes = localRes {
+            localNodeConfig = localRes.node
+            localNodeSupported = localRes.supported
+        }
+        if let sshRes = sshRes, sshNodes != sshRes {
+            sshNodes = sshRes
+        }
+    }
+
+    func saveLocalNode(_ cfg: LocalNodeConfig) async -> Bool {
+        do {
+            let res = try await api.updateLocalNode(cfg)
+            localNodeConfig = res.node
+            localNodeSupported = res.supported
+            await refreshSessionsOnly()
+            showToast(.success, title: cfg.enabled ? "已启用本机 GPU 节点" : "已更新本机节点配置")
+            return true
+        } catch {
+            showToast(.error, title: "保存本机节点失败", detail: error.localizedDescription)
+            return false
+        }
+    }
+
+    func deleteSSHNode(_ node: SSHNodeConfig) async -> Bool {
+        do {
+            try await api.deleteSSHNode(id: node.id)
+            sshNodes.removeAll { $0.id == node.id }
+            await refreshSessionsOnly()
+            showToast(.success, title: "已删除 SSH 节点", detail: node.name)
+            return true
+        } catch {
+            showToast(.error, title: "删除 SSH 节点失败", detail: error.localizedDescription)
+            return false
         }
     }
 
@@ -494,7 +645,7 @@ final class AppStore: ObservableObject {
         if !res.defaultAccountId.isEmpty && defaultAccountId != res.defaultAccountId {
             defaultAccountId = res.defaultAccountId
         }
-        if selectedAccountFilter != "all" && !res.accounts.isEmpty && !res.accounts.contains(where: { $0.id == selectedAccountFilter }) {
+        if selectedAccountFilter != "all" && !selectedAccountFilter.hasPrefix("provider:") && !res.accounts.isEmpty && !res.accounts.contains(where: { $0.id == selectedAccountFilter }) {
             selectedAccountFilter = "all"
         }
     }

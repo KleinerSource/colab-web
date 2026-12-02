@@ -108,4 +108,28 @@ final class APIClientTests: XCTestCase {
         store.delete(profile.id)
         defaults.removePersistentDomain(forName: suiteName)
     }
+
+    func testMultiProviderNodeKeyEncoding() throws {
+        let suiteName = "APIClientTests.Nodes.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        let store = ServerProfileStore(defaults: defaults)
+        let profile = ServerProfile(name: "Jasna", baseURL: "https://jasna.local:8787")
+        store.upsert(profile, token: "tok", setActive: true)
+
+        let client = APIClient(profileStore: store)
+        let sshSeg = APIClient.encodePathSegment("ssh::gpu-1")
+        let preflightReq = try client.buildRequest(
+            path: "/api/nodes/\(sshSeg)/jasna/preflight",
+            query: [URLQueryItem(name: "force", value: "1")]
+        )
+        XCTAssertTrue(preflightReq.url?.absoluteString.contains("/api/nodes/ssh::gpu-1/jasna/preflight") == true)
+        XCTAssertTrue(preflightReq.url?.absoluteString.contains("force=1") == true)
+
+        let localSeg = APIClient.encodePathSegment("local::host")
+        let wsURL = try client.terminalWebSocketURL(session: localSeg, cols: 100, rows: 30)
+        XCTAssertTrue(wsURL.absoluteString.contains("/ws/terminal/local::host") == true)
+
+        store.delete(profile.id)
+        defaults.removePersistentDomain(forName: suiteName)
+    }
 }

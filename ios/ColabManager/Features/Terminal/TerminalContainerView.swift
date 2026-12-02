@@ -44,12 +44,10 @@ struct TerminalContainerView: View {
             Group {
                 if activeSessions.isEmpty {
                     RefreshableEmptyScrollView(onRefresh: { await store.refreshAll() }) {
-                        EmptyStateView(
+                        NodeRequiredEmptyStateView(
                             icon: "terminal",
-                            title: "没有可连接的 Colab 设备",
-                            message: "请先在设备页面创建并启动一台 Colab 实例，随后即可通过原生终端交互并支持 tmux 断线保活。",
-                            actionTitle: "新建设备",
-                            action: { store.showCreateDeviceSheet = true }
+                            title: "没有可连接的算力节点",
+                            message: "请先通过向导接入本机 GPU、SSH 服务器或 Colab 实例，随后即可通过原生终端交互并支持 tmux 断线保活。"
                         )
                     }
                     .background(AppTheme.canvasBackground)
@@ -83,7 +81,7 @@ struct TerminalContainerView: View {
                     }
                 }
             }
-            .navigationTitle("SSH 终端")
+            .navigationTitle(selectedSessionObj?.isLocalNode == true ? "本机终端" : (activeSessions.isEmpty ? "实时终端" : "远程终端"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
@@ -162,10 +160,10 @@ struct TerminalContainerView: View {
             }
         } label: {
             ToolbarPillLabel(
-                icon: "cpu",
+                icon: selectedSessionObj?.isLocalNode == true ? "desktopcomputer" : (selectedSessionObj?.isSSHNode == true ? "server.rack" : "cpu"),
                 iconColor: selectedSessionObj.map { AccountColorPalette.color(for: $0.accountColor) } ?? .accentColor,
-                text: selectedSessionObj?.name ?? (selectedSession.isEmpty ? "设备" : selectedSession),
-                subtitle: selectedSessionObj?.accountName,
+                text: selectedSessionObj?.name ?? (selectedSession.isEmpty ? "节点" : selectedSession),
+                subtitle: selectedSessionObj?.providerDisplayName,
                 subtitleColor: selectedSessionObj.map { AccountColorPalette.color(for: $0.accountColor) } ?? .secondary
             )
         }
@@ -223,13 +221,14 @@ struct TerminalContainerView: View {
     }
 
     private var quickCommandsSheet: some View {
+        let workDir = selectedSessionObj?.effectiveWorkDir ?? "/content"
         let commands: [(String, String)] = [
             ("GPU 状态 (nvidia-smi)", "nvidia-smi\n"),
             ("实时监控 GPU", "watch -n 1 nvidia-smi\n"),
             ("查看 Tmux 会话", "tmux ls\n"),
             ("查看磁盘空间", "df -h\n"),
             ("查看内存占用", "free -h\n"),
-            ("查看 /content 目录", "ls -lah /content\n")
+            ("查看工作目录 (\(workDir))", "ls -lah \(workDir)\n")
         ]
         return NavigationStack {
             List {

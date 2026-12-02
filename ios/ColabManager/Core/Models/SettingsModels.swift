@@ -75,6 +75,7 @@ struct TelegramConfig: Codable, Equatable {
 }
 
 struct AppConfig: Codable, Equatable {
+    var colabEnabled: Bool?
     var colabBin: String
     var authMode: String
     var oauthConfigPath: String
@@ -89,6 +90,7 @@ struct AppConfig: Codable, Equatable {
     var telegram: TelegramConfig
 
     enum CodingKeys: String, CodingKey {
+        case colabEnabled = "colab_enabled"
         case colabBin = "colab_bin"
         case authMode = "auth_mode"
         case oauthConfigPath = "oauth_config_path"
@@ -105,6 +107,7 @@ struct AppConfig: Codable, Equatable {
 }
 
 struct AppConfigUpdateBody: Encodable {
+    let colabEnabled: Bool?
     let colabBin: String
     let authMode: String
     let oauthConfigPath: String
@@ -120,6 +123,7 @@ struct AppConfigUpdateBody: Encodable {
     let clearTelegramToken: Bool
 
     init(config: AppConfig, clearTelegramToken: Bool = false) {
+        self.colabEnabled = config.colabEnabled
         self.colabBin = config.colabBin
         self.authMode = config.authMode
         self.oauthConfigPath = config.oauthConfigPath
@@ -136,6 +140,7 @@ struct AppConfigUpdateBody: Encodable {
     }
 
     enum CodingKeys: String, CodingKey {
+        case colabEnabled = "colab_enabled"
         case colabBin = "colab_bin"
         case authMode = "auth_mode"
         case oauthConfigPath = "oauth_config_path"

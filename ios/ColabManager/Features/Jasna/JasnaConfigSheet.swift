@@ -8,6 +8,7 @@ struct JasnaConfigSheet: View {
     @Binding var cfgMeta: JasnaConfigResponse?
     var session: String? = nil
     var connectUrl: String? = nil
+    var supportsDriveMount: Bool = true
     var rcloneConfigured: Bool = false
     var driveMounted: Bool = false
     var onOverviewUpdated: (() -> Void)? = nil
@@ -53,6 +54,9 @@ struct JasnaConfigSheet: View {
                     TextField("Jasna 根目录 (jasna_root)", text: $draft.jasnaRoot)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                    TextField("指定 GPU 索引（可选，如 0 或 0,1）", text: $draft.gpuIndex)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
                     TextField("发行版本 (如 latest)", text: $draft.releaseVersion)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -66,17 +70,26 @@ struct JasnaConfigSheet: View {
                         .foregroundStyle(.secondary)
                 }
 
-                Section("Google Drive 与默认上传通道") {
-                    Picker("默认上传通道", selection: $draft.uploadMode) {
+                Section("输出归档与上传通道") {
+                    Picker("默认输出/上传通道", selection: $draft.uploadMode) {
                         Text("rclone 无头上传（推荐）").tag("rclone")
-                        Text("/content/drive 挂载盘").tag("drive_mount")
+                        Text("本地/挂载目录归档 (local_dir)").tag("local_dir")
+                        Text("仅本地输出目录 (none)").tag("none")
+                        if supportsDriveMount || draft.uploadMode == "drive_mount" {
+                            Text("/content/drive 挂载盘").tag("drive_mount")
+                        }
                     }
+                    TextField("本地归档目录 (local_copy_dir，可选)", text: $draft.localCopyDir)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
                     TextField("Drive 目标路径", text: $draft.driveDest)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
-                    TextField("Drive 挂载输出目录", text: $draft.driveMountDir)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
+                    if supportsDriveMount || draft.uploadMode == "drive_mount" {
+                        TextField("Drive 挂载输出目录", text: $draft.driveMountDir)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    }
                     TextField("上传前修改后缀（留空不修改，如 .bin）", text: $draft.uploadSuffix)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -252,6 +265,7 @@ struct JasnaConfigSheet: View {
                     uploadMode: draft.uploadMode,
                     driveDest: draft.driveDest,
                     driveMountDir: draft.driveMountDir,
+                    localCopyDir: draft.localCopyDir,
                     rcloneConfig: trimmedRclone.isEmpty ? nil : trimmedRclone
                 ) {
                     onOverviewUpdated?()
@@ -279,6 +293,7 @@ struct JasnaConfigSheet: View {
                 uploadMode: draft.uploadMode,
                 driveDest: draft.driveDest,
                 driveMountDir: draft.driveMountDir,
+                localCopyDir: draft.localCopyDir,
                 rcloneConfig: (!clearRclone && !trimmedRclone.isEmpty) ? trimmedRclone : nil
             )
             testResultOK = res.ok

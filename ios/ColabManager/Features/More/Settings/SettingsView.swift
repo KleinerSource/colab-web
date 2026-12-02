@@ -5,6 +5,8 @@ struct SettingsView: View {
 
     @State private var settingsMeta: SettingsResponse?
     @State private var draftConfig: AppConfig?
+    @State private var localDraft: LocalNodeConfig?
+    @State private var savingLocalNode = false
     @State private var clearTelegramToken = false
     @State private var sshKeyStatus: SSHKeyStatus?
     @State private var saving = false
@@ -25,6 +27,7 @@ struct SettingsView: View {
         Form {
             localPreferencesSection
             appUpdateSection
+            providerSection
             remoteGeneralSection
             proxySection
             sshKeysSection
@@ -163,22 +166,93 @@ struct SettingsView: View {
     }
 
     @ViewBuilder
+    private var providerSection: some View {
+        Section("算力提供方配置") {
+            Button {
+                store.openSetupWizard()
+            } label: {
+                Label("打开算力节点创建向导", systemImage: "wand.and.stars")
+            }
+
+            if store.localNodeSupported {
+                if localDraft?.enabled == true || store.localNodeConfig?.enabled == true,
+                   let local = Binding($localDraft) {
+                    Toggle("启用本机 Linux GPU 节点", isOn: local.enabled)
+                    if local.enabled.wrappedValue {
+                        TextField("本机节点名称 (如 local-gpu)", text: local.name)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        TextField(
+                            "本机工作目录 (可选)",
+                            text: Binding(
+                                get: { local.workDir.wrappedValue ?? "" },
+                                set: { local.workDir.wrappedValue = $0.isEmpty ? nil : $0 }
+                            )
+                        )
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    }
+                    Button {
+                        guard let cfgToSave = localDraft else { return }
+                        Task {
+                            savingLocalNode = true
+                            _ = await store.saveLocalNode(cfgToSave)
+                            savingLocalNode = false
+                        }
+                    } label: {
+                        HStack {
+                            Label(savingLocalNode ? "正在保存本机节点..." : "保存本机节点配置", systemImage: "desktopcomputer")
+                            if savingLocalNode {
+                                Spacer()
+                                ProgressView()
+                            }
+                        }
+                    }
+                    .disabled(savingLocalNode)
+                } else {
+                    Button {
+                        store.openSetupWizard(source: .local)
+                    } label: {
+                        Label("添加本机 Linux GPU 节点", systemImage: "desktopcomputer")
+                    }
+                }
+            }
+
+            if let cfg = Binding($draftConfig) {
+                Toggle(
+                    "启用 Google Colab 扩展",
+                    isOn: Binding(
+                        get: { cfg.colabEnabled.wrappedValue ?? false },
+                        set: { cfg.colabEnabled.wrappedValue = $0 }
+                    )
+                )
+                Text("关闭后将隐藏 Colab 账号配额、工作台与会话创建入口，仅管理本机与私有 SSH GPU 节点。")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder
     private var remoteGeneralSection: some View {
         if let cfg = Binding($draftConfig) {
-            Section("colab-web 后端基础配置") {
-                Picker("认证模式 (--auth)", selection: cfg.authMode) {
-                    Text("oauth2").tag("oauth2")
-                    Text("adc").tag("adc")
-                }
-                .pickerStyle(.segmented)
+            Section("Jasna Studio 后端配置") {
+                if cfg.colabEnabled.wrappedValue ?? false {
+                    Picker("Colab 认证模式 (--auth)", selection: cfg.authMode) {
+                        Text("oauth2").tag("oauth2")
+                        Text("adc").tag("adc")
+                    }
+                    .pickerStyle(.segmented)
 
-                TextField("colab 二进制路径", text: cfg.colabBin)
+                    TextField("colab-cli 二进制路径", text: cfg.colabBin)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    Stepper("Colab 低余额预警：\(Int(cfg.alertLowBalance.wrappedValue)) CU", value: cfg.alertLowBalance, in: 0...500, step: 5)
+                }
+
+                TextField("配置文件 / 会话状态路径 (--config)", text: cfg.sessionConfigPath)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-                TextField("会话状态文件路径 (--config)", text: cfg.sessionConfigPath)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                Stepper("低余额预警阈值：\(Int(cfg.alertLowBalance.wrappedValue)) CU", value: cfg.alertLowBalance, in: 0...500, step: 5)
             }
         }
     }
@@ -383,20 +457,24 @@ struct SettingsView: View {
 
     private var diagnosticsSection: some View {
         Section("诊断与维护") {
-            Button {
-                Task { await checkCLIUpdate() }
-            } label: {
-                Label("检查 colab-cli 更新", systemImage: "arrow.down.app")
+            if store.colabEnabled || (draftConfig?.colabEnabled ?? false) {
+                Button {
+                    Task { await checkCLIUpdate() }
+                } label: {
+                    Label("检查 colab-cli 更新", systemImage: "arrow.down.app")
+                }
             }
             Button {
                 showLogsSheet = true
             } label: {
-                Label("查看 colab.log 系统日志", systemImage: "doc.plaintext")
+                Label("查看后端系统日志", systemImage: "doc.plaintext")
             }
         }
     }
 
     private func loadSettings() async {
+        await store.refreshNodesConfigOnly()
+        localDraft = store.localNodeConfig ?? LocalNodeConfig()
         if let res = try? await store.api.getSettings() {
             settingsMeta = res
             draftConfig = res.persisted

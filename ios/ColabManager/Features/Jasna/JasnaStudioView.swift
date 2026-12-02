@@ -45,6 +45,7 @@ struct JasnaStudioView: View {
     @State private var createTaskPresetId: String? = nil
     @State private var showCreateDownload = false
     @State private var showConfigSheet = false
+    @State private var showPreflightSheet = false
     @State private var showActivateSheet = false
     @State private var inlineLicenseCode = ""
     @State private var activating = false
@@ -77,6 +78,10 @@ struct JasnaStudioView: View {
 
     private var sessionExists: Bool {
         selectedSessionObj != nil
+    }
+
+    private var jasnaReady: Bool {
+        overview?.env.jasnaInstalled ?? false
     }
 
     private var activeTasks: [JasnaTaskStatus] {
@@ -145,12 +150,10 @@ struct JasnaStudioView: View {
         Group {
             if activeSessions.isEmpty {
                 RefreshableEmptyScrollView(onRefresh: { await store.refreshAll() }) {
-                    EmptyStateView(
+                    NodeRequiredEmptyStateView(
                         icon: "film.stack",
-                        title: "请先创建活跃 Colab 设备",
-                        message: "Jasna LTX 视频修复需要在 GPU 设备（推荐 L4 / A100 / G4 / H100）上部署和执行。",
-                        actionTitle: "新建设备",
-                        action: { store.showCreateDeviceSheet = true }
+                        title: "请先配置或连接算力节点",
+                        message: "Jasna LTX 支持本机 Linux GPU、私有 Ubuntu/Debian SSH 服务器与可选 Google Colab 实例，请先通过向导接入至少一台节点。"
                     )
                 }
                 .background(AppTheme.canvasBackground)
@@ -198,7 +201,7 @@ struct JasnaStudioView: View {
                 } label: {
                     Image(systemName: "plus.circle.fill")
                 }
-                .disabled(!sessionExists)
+                .disabled(!sessionExists || !jasnaReady)
             }
         }
     }
@@ -252,11 +255,18 @@ struct JasnaStudioView: View {
     private var contentWithActionSheets: some View {
         contentWithLifecycle
             .sheet(isPresented: $showCreateTask) {
+                let nodeWork = selectedSessionObj?.effectiveWorkDir ?? "/content"
+                let nodeDL = selectedSessionObj?.effectiveDownloadDir
+                    ?? (cfgMeta?.config.downloadDir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? cfgMeta!.config.downloadDir : "\(nodeWork)/jasna-inputs")
                 JasnaCreateTaskSheet(
                     session: selectedSession,
                     cfgMeta: $cfgMeta,
                     envActivated: overview?.env.activated ?? false,
                     initialPresetId: createTaskPresetId,
+                    defaultWorkDir: nodeWork,
+                    defaultDownloadDir: nodeDL,
+                    supportsDriveMount: selectedSessionObj?.supportsDriveMount ?? false,
+                    availableGPUs: overview?.gpuList ?? [],
                     onSubmitted: { _ in
                         Task { await loadOverview() }
                     }
@@ -264,9 +274,10 @@ struct JasnaStudioView: View {
                 .environmentObject(store)
             }
             .sheet(isPresented: $showCreateDownload) {
+                let fallbackDL = selectedSessionObj?.effectiveDownloadDir ?? "/content/jasna-inputs"
                 JasnaCreateDownloadSheet(
                     session: selectedSession,
-                    defaultDir: cfgMeta?.config.downloadDir ?? "/content/jasna-inputs",
+                    defaultDir: fallbackDL,
                     defaultConcurrency: cfgMeta?.config.downloadConcurrency ?? 2,
                     onSubmitted: { _ in
                         Task { await loadOverview(silent: true) }
@@ -279,10 +290,21 @@ struct JasnaStudioView: View {
                     cfgMeta: $cfgMeta,
                     session: sessionExists ? selectedSession : nil,
                     connectUrl: selectedSessionObj?.connectUrl,
+                    supportsDriveMount: selectedSessionObj?.supportsDriveMount ?? false,
                     rcloneConfigured: overview?.env.rcloneConfigured ?? false,
                     driveMounted: overview?.env.driveMounted ?? false,
                     onOverviewUpdated: {
                         Task { await loadOverview(silent: true) }
+                    }
+                )
+                .environmentObject(store)
+            }
+            .sheet(isPresented: $showPreflightSheet) {
+                JasnaPreflightSheet(
+                    session: selectedSession,
+                    nodeDisplayName: selectedSessionObj?.name ?? selectedSession,
+                    onDeployRequested: {
+                        Task { await deploy(update: false) }
                     }
                 )
                 .environmentObject(store)
@@ -493,10 +515,10 @@ struct JasnaStudioView: View {
             Toggle("实时监听 (SSE)", isOn: $autoPoll)
         } label: {
             ToolbarPillLabel(
-                icon: "cpu",
+                icon: selectedSessionObj?.isLocalNode == true ? "desktopcomputer" : (selectedSessionObj?.isSSHNode == true ? "server.rack" : "cpu"),
                 iconColor: selectedSessionObj.map { AccountColorPalette.color(for: $0.accountColor) } ?? .accentColor,
-                text: selectedSessionObj?.name ?? (selectedSession.isEmpty ? "设备" : selectedSession),
-                subtitle: selectedSessionObj?.accountName,
+                text: selectedSessionObj?.name ?? (selectedSession.isEmpty ? "节点" : selectedSession),
+                subtitle: selectedSessionObj?.providerDisplayName,
                 subtitleColor: selectedSessionObj.map { AccountColorPalette.color(for: $0.accountColor) } ?? .secondary
             )
         }
@@ -505,7 +527,19 @@ struct JasnaStudioView: View {
 
     @ViewBuilder
     private var deviceAndEnvSection: some View {
-        SectionHeaderRow(title: "运行环境与 GPU")
+        SectionHeaderRow(title: "运行环境与 GPU") {
+            if sessionExists {
+                ActionPillButton(
+                    title: "环境预检",
+                    icon: "checkmark.shield",
+                    tint: .teal,
+                    variant: .tinted,
+                    size: .compact
+                ) {
+                    showPreflightSheet = true
+                }
+            }
+        }
 
         if let ov = overview {
             JasnaEnvCardView(
@@ -527,7 +561,10 @@ struct JasnaStudioView: View {
                 upgradingWorker: upgradingWorker,
                 onUpgradeWorker: { Task { await upgradeWorker() } },
                 onConfigureDrive: { showConfigSheet = true },
-                sessionCreatedAt: selectedSessionObj?.createdAt
+                onPreflight: { showPreflightSheet = true },
+                nodeProvider: selectedSessionObj?.effectiveProvider ?? "colab",
+                hasRuntimeLimit: selectedSessionObj?.hasRuntimeLimit ?? false,
+                sessionCreatedAt: (selectedSessionObj?.hasRuntimeLimit ?? false) ? selectedSessionObj?.createdAt : nil
             )
         } else if loading {
             HStack(spacing: 10) {
@@ -567,27 +604,62 @@ struct JasnaStudioView: View {
             }
         }
 
-        if activeTasks.isEmpty && waitingTasks.isEmpty && overview != nil {
-            SectionHeaderRow(title: "当前推理任务", count: 0)
-            VStack(alignment: .center, spacing: 12) {
-                Text("当前暂无运行中或排队中的推理任务")
-                    .font(.subheadline.weight(.medium))
-                    .foregroundColor(.secondary)
-                    .multilineTextAlignment(.center)
-                ActionPillButton(
-                    title: "新建视频任务",
-                    icon: "plus",
-                    tint: .accentColor,
-                    variant: .primary,
-                    size: .compact
-                ) {
-                    createTaskPresetId = nil
-                    showCreateTask = true
+        if activeTasks.isEmpty && waitingTasks.isEmpty, let ov = overview {
+            if !ov.env.jasnaInstalled {
+                SectionHeaderRow(title: "前置步骤：部署 Jasna LTX 环境")
+                VStack(alignment: .center, spacing: 12) {
+                    Text("当前算力节点尚未部署 Jasna LTX 运行环境，请先执行环境预检并一键部署后再创建视频推理任务。")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundColor(.secondary)
+                        .multilineTextAlignment(.center)
+                    HStack(spacing: 10) {
+                        ActionPillButton(
+                            title: "环境预检",
+                            icon: "checkmark.shield",
+                            tint: .teal,
+                            variant: .tinted,
+                            size: .compact
+                        ) {
+                            showPreflightSheet = true
+                        }
+                        ActionPillButton(
+                            title: deploying ? "部署中..." : "一键部署 Jasna LTX",
+                            icon: "arrow.down.circle.fill",
+                            tint: .accentColor,
+                            variant: .primary,
+                            size: .compact,
+                            isLoading: deploying
+                        ) {
+                            Task { await deploy(update: false) }
+                        }
+                        .disabled(deploying)
+                    }
                 }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 6)
+                .appCard(padding: 16)
+            } else {
+                SectionHeaderRow(title: "当前推理任务", count: 0)
+                VStack(alignment: .center, spacing: 12) {
+                    Text("当前暂无运行中或排队中的推理任务")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundColor(.secondary)
+                        .multilineTextAlignment(.center)
+                    ActionPillButton(
+                        title: "新建视频任务",
+                        icon: "plus",
+                        tint: .accentColor,
+                        variant: .primary,
+                        size: .compact
+                    ) {
+                        createTaskPresetId = nil
+                        showCreateTask = true
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 6)
+                .appCard(padding: 16)
             }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 6)
-            .appCard(padding: 16)
         }
     }
 

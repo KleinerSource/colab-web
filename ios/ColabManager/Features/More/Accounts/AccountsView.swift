@@ -13,21 +13,56 @@ struct AccountsView: View {
         List {
             if store.accounts.isEmpty {
                 Section {
-                    VStack(spacing: 10) {
+                    VStack(spacing: 12) {
                         Image(systemName: "person.2.slash")
                             .font(.largeTitle)
                             .foregroundColor(.secondary)
-                        Text("暂无账号数据")
+                        Text("暂无 Google Colab 账号")
                             .font(.subheadline.weight(.medium))
-                        Text("点击右上角“添加账号”绑定多个 Google Colab 账号，每个账号拥有独立凭据、会话配置、代理和 Jasna Drive 上传通道。")
+                        Text("Google Colab 需先添加并授权 Google 账号，随后才能创建 Colab 实例成为算力节点。")
                             .font(.caption)
                             .foregroundColor(.secondary)
                             .multilineTextAlignment(.center)
+                        ActionPillButton(
+                            title: "添加账号",
+                            icon: "plus",
+                            tint: .accentColor,
+                            variant: .primary,
+                            size: .compact
+                        ) {
+                            reauthTarget = nil
+                            showAddSheet = true
+                        }
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 24)
                 }
             } else {
+                if !store.readyColabAccounts.isEmpty && store.colabSessionsCount == 0 {
+                    Section {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 6) {
+                                StatusBadge(text: "第 2/2 步", color: .orange, compact: true)
+                                Text("账号已就绪，请创建 Colab 设备")
+                                    .font(.subheadline.weight(.semibold))
+                            }
+                            Text("已有 \(store.readyColabAccounts.count) 个可用账号，创建 Colab 实例后即可成为算力节点。")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                            ActionPillButton(
+                                title: "创建 Colab 设备",
+                                icon: "plus.circle.fill",
+                                tint: .accentColor,
+                                variant: .primary,
+                                size: .compact
+                            ) {
+                                store.openCreateColabDevice()
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                }
+
                 Section {
                     ForEach(store.accounts) { acc in
                         accountRow(acc)
@@ -35,7 +70,7 @@ struct AccountsView: View {
                 } header: {
                     Text("已配置账号 (\(store.enabledAccounts.count) 启用 / 共 \(store.accounts.count))")
                 } footer: {
-                    Text("所有设备按账号独立隔离，点击“只看此账号设备”可快速在全 App 中切换设备作用域。")
+                    Text("Colab 账号用于创建并绑定云端算力节点；点击“为此账号创建设备”可直接进入创建流程。")
                 }
             }
         }
@@ -43,7 +78,14 @@ struct AccountsView: View {
         .navigationTitle("Colab 账号管理")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .primaryAction) {
+            ToolbarItemGroup(placement: .primaryAction) {
+                if !store.readyColabAccounts.isEmpty {
+                    Button {
+                        store.openCreateColabDevice()
+                    } label: {
+                        Label("创建设备", systemImage: "cpu")
+                    }
+                }
                 Button {
                     reauthTarget = nil
                     showAddSheet = true
@@ -125,6 +167,14 @@ struct AccountsView: View {
                     ProgressView()
                 } else {
                     Menu {
+                        if acc.isReadyForColab {
+                            Button {
+                                store.openCreateColabDevice(accountId: acc.id)
+                            } label: {
+                                Label("为此账号创建设备", systemImage: "plus.circle")
+                            }
+                        }
+
                         Button {
                             store.selectedAccountFilter = acc.id
                             store.selectedTab = .devices

@@ -4,6 +4,7 @@ struct AccountJasnaOverride: Codable, Equatable, Hashable {
     var uploadMode: String?
     var driveDest: String?
     var driveMountDir: String?
+    var localCopyDir: String?
     var rcloneConfig: String?
     var uploadSuffix: String?
 
@@ -11,6 +12,7 @@ struct AccountJasnaOverride: Codable, Equatable, Hashable {
         case uploadMode = "upload_mode"
         case driveDest = "drive_dest"
         case driveMountDir = "drive_mount_dir"
+        case localCopyDir = "local_copy_dir"
         case rcloneConfig = "rclone_config"
         case uploadSuffix = "upload_suffix"
     }
@@ -19,12 +21,14 @@ struct AccountJasnaOverride: Codable, Equatable, Hashable {
         uploadMode: String? = nil,
         driveDest: String? = nil,
         driveMountDir: String? = nil,
+        localCopyDir: String? = nil,
         rcloneConfig: String? = nil,
         uploadSuffix: String? = nil
     ) {
         self.uploadMode = uploadMode
         self.driveDest = driveDest
         self.driveMountDir = driveMountDir
+        self.localCopyDir = localCopyDir
         self.rcloneConfig = rcloneConfig
         self.uploadSuffix = uploadSuffix
     }
@@ -137,6 +141,18 @@ struct AccountSummary: Codable, Identifiable, Equatable, Hashable {
         case "adc_file": return "ADC / SA JSON"
         default: return authType
         }
+    }
+
+    var isReadyForColab: Bool {
+        guard enabled else { return false }
+        if healthy == true { return true }
+        if authType != "system_default" && credentialsSet { return true }
+        let errEmpty = lastError?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true
+        if authType == "system_default" && credentialsSet && errEmpty { return true }
+        if let email = email?.trimmingCharacters(in: .whitespacesAndNewlines), !email.isEmpty, errEmpty {
+            return true
+        }
+        return false
     }
 }
 

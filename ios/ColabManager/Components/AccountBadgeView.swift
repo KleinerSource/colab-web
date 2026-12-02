@@ -53,3 +53,64 @@ struct AccountBadgeView: View {
         .fixedSize(horizontal: true, vertical: false)
     }
 }
+
+struct ProviderBadgeView: View {
+    let session: SessionInfo
+    var compact: Bool = true
+
+    private var labelText: String {
+        switch session.effectiveProvider {
+        case "local":
+            return "本机"
+        case "ssh":
+            return "SSH"
+        default:
+            if let acct = session.accountName, !acct.isEmpty {
+                return acct
+            }
+            return "Colab"
+        }
+    }
+
+    private var tint: Color {
+        switch session.effectiveProvider {
+        case "local":
+            return .green
+        case "ssh":
+            if let color = session.accountColor, !color.isEmpty {
+                return AccountColorPalette.color(for: color)
+            }
+            return .cyan
+        default:
+            return AccountColorPalette.color(for: session.accountColor)
+        }
+    }
+
+    private var iconName: String {
+        switch session.effectiveProvider {
+        case "local": return "desktopcomputer"
+        case "ssh": return "server.rack"
+        default: return "cloud.fill"
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: compact ? 3.5 : 4.5) {
+            Image(systemName: iconName)
+                .font(.system(size: compact ? 9 : 10, weight: .semibold))
+            Text(labelText)
+                .font(compact ? .system(size: 11, weight: .semibold) : .caption2.weight(.semibold))
+                .lineLimit(1)
+        }
+        .padding(.horizontal, compact ? 7 : 8.5)
+        .padding(.vertical, compact ? 2.5 : 3.5)
+        .foregroundColor(tint)
+        .background(tint.opacity(0.14))
+        .overlay(
+            Capsule()
+                .strokeBorder(tint.opacity(0.28), lineWidth: 0.75)
+        )
+        .clipShape(Capsule())
+        .fixedSize(horizontal: true, vertical: false)
+    }
+}

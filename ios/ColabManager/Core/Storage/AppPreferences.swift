@@ -54,6 +54,9 @@ final class AppPreferences: ObservableObject {
     @Published var lastUpdateCheckTimestamp: Double {
         didSet { defaults.set(lastUpdateCheckTimestamp, forKey: Keys.lastUpdateCheckTimestamp) }
     }
+    @Published var setupWizardAutoDismissed: Bool {
+        didSet { defaults.set(setupWizardAutoDismissed, forKey: Keys.setupWizardAutoDismissed) }
+    }
 
     private enum Keys {
         static let appearance = "pref_appearance_mode"
@@ -65,6 +68,7 @@ final class AppPreferences: ObservableObject {
         static let updateGitHubRepo = "pref_update_github_repo"
         static let updateMirrorPrefix = "pref_update_mirror_prefix"
         static let lastUpdateCheckTimestamp = "pref_last_update_check_ts"
+        static let setupWizardAutoDismissed = "pref_setup_wizard_auto_dismissed"
     }
 
     init(defaults: UserDefaults = .standard) {
@@ -92,6 +96,7 @@ final class AppPreferences: ObservableObject {
         self.updateGitHubRepo = (savedRepo?.isEmpty == false) ? savedRepo! : AppUpdateService.defaultRepo
         self.updateMirrorPrefix = defaults.string(forKey: Keys.updateMirrorPrefix) ?? ""
         self.lastUpdateCheckTimestamp = defaults.double(forKey: Keys.lastUpdateCheckTimestamp)
+        self.setupWizardAutoDismissed = defaults.bool(forKey: Keys.setupWizardAutoDismissed)
     }
 
     var appearanceMode: AppearanceMode {

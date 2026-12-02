@@ -4,6 +4,8 @@ struct CreateDeviceSheet: View {
     @EnvironmentObject private var store: AppStore
     @Environment(\.dismiss) private var dismiss
 
+    var initialAccountId: String? = nil
+
     @State private var targetAccountId = "default"
     @State private var sessionName = "gpu-\(Int.random(in: 100...999))"
     @State private var category: HardwareCategory = .gpu
@@ -148,12 +150,18 @@ struct CreateDeviceSheet: View {
                 }
             }
             .onAppear {
-                let enabled = store.enabledAccounts
-                if store.selectedAccountFilter != "all", enabled.contains(where: { $0.id == store.selectedAccountFilter }) {
+                let ready = store.readyColabAccounts
+                let candidates = ready.isEmpty ? store.enabledAccounts : ready
+                if let explicit = initialAccountId,
+                   !explicit.isEmpty,
+                   candidates.contains(where: { $0.id == explicit }) {
+                    targetAccountId = explicit
+                } else if store.selectedAccountFilter != "all",
+                          candidates.contains(where: { $0.id == store.selectedAccountFilter }) {
                     targetAccountId = store.selectedAccountFilter
-                } else if enabled.contains(where: { $0.id == store.defaultAccountId }) {
+                } else if candidates.contains(where: { $0.id == store.defaultAccountId }) {
                     targetAccountId = store.defaultAccountId
-                } else if let first = enabled.first {
+                } else if let first = candidates.first {
                     targetAccountId = first.id
                 }
             }

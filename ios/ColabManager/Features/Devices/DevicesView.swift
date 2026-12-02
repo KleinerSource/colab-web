@@ -8,28 +8,44 @@ struct DevicesView: View {
     @State private var confirmRestartSession: SessionInfo?
     @State private var confirmStopIdle = false
     @State private var busySession: String?
+    @State private var showSSHAddSheet = false
+    @State private var editingSSHNode: SSHNodeConfig?
+    @State private var confirmDeleteSSHNode: SSHNodeConfig?
+    @State private var preflightSession: SessionInfo?
+    @State private var testingSSHNodeID: String?
+    @State private var savingLocalNode = false
 
     private var visibleOrphanSessions: [SessionInfo] {
         store.filteredSessions.filter { $0.isOrphan }
     }
 
+    private var showProviderFilterBar: Bool {
+        !store.sessions.isEmpty || (store.localNodeConfig?.enabled == true) || !store.sshNodes.isEmpty || store.accounts.count > 1
+    }
+
     var body: some View {
         NavigationStack {
             Group {
-                if store.filteredActiveSessions.isEmpty && visibleOrphanSessions.isEmpty && store.activeProvisionJobs.isEmpty {
+                let showFilteredEmptyOverlay = store.selectedAccountFilter != "all"
+                    && store.filteredActiveSessions.isEmpty
+                    && visibleOrphanSessions.isEmpty
+                    && store.activeProvisionJobs.isEmpty
+                    && store.selectedAccountFilter != "provider:local"
+                    && store.selectedAccountFilter != "provider:ssh"
+
+                if (store.filteredActiveSessions.isEmpty && visibleOrphanSessions.isEmpty && store.activeProvisionJobs.isEmpty && store.sshNodes.isEmpty && !(store.localNodeConfig?.enabled == true)) || showFilteredEmptyOverlay {
                     VStack(spacing: 0) {
-                        if store.accounts.count > 1 {
+                        if showProviderFilterBar {
                             accountFilterBar(horizontalPadding: 16)
                                 .padding(.top, 8)
                                 .padding(.bottom, 8)
                         }
                         RefreshableEmptyScrollView(onRefresh: { await store.refreshAll() }) {
-                            EmptyStateView(
+                            NodeRequiredEmptyStateView(
                                 icon: "server.rack",
-                                title: "暂无 Colab 设备",
-                                message: "点击右上角 + 创建一台 CPU / GPU / TPU 云端实例，支持自动抢卡重试。",
-                                actionTitle: "新建设备",
-                                action: { store.showCreateDeviceSheet = true }
+                                title: "暂无算力节点",
+                                message: "添加一台 Ubuntu / Debian GPU SSH 服务器、启用本机 GPU，或开启 Colab 扩展后登录账号并创建实例。",
+                                variant: store.selectedAccountFilter == "provider:colab" ? .colab : .any
                             )
                         }
                     }
@@ -37,11 +53,37 @@ struct DevicesView: View {
                     .background(AppTheme.canvasBackground)
                 } else {
                     List {
-                        if store.accounts.count > 1 {
+                        if showProviderFilterBar {
                             Section {
                                 accountFilterBar()
                             }
                             .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
+                        }
+
+                        if store.localNodeSupported, let localCfg = store.localNodeConfig, localCfg.enabled {
+                            Section("本机 Linux GPU") {
+                                Toggle(isOn: Binding(
+                                    get: { localCfg.enabled },
+                                    set: { next in
+                                        var updated = localCfg
+                                        updated.enabled = next
+                                        Task {
+                                            savingLocalNode = true
+                                            _ = await store.saveLocalNode(updated)
+                                            savingLocalNode = false
+                                        }
+                                    }
+                                )) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(localCfg.name.isEmpty ? "local-gpu" : localCfg.name)
+                                            .font(.subheadline.weight(.semibold))
+                                        Text("直接调度宿主机 GPU、PTY 终端与本地文件")
+                                            .font(.caption2)
+                                            .foregroundColor(.secondary)
+                                    }
+                                }
+                                .disabled(savingLocalNode)
+                            }
                         }
 
                         if !store.activeProvisionJobs.isEmpty {
@@ -83,8 +125,18 @@ struct DevicesView: View {
                             }
                         }
 
-                        if !store.filteredActiveSessions.isEmpty {
-                            Section("活跃设备 (\(store.filteredActiveSessions.count))") {
+                        if store.filteredActiveSessions.isEmpty && store.activeProvisionJobs.isEmpty && visibleOrphanSessions.isEmpty {
+                            Section {
+                                NodeRequiredEmptyStateView(
+                                    icon: "server.rack",
+                                    title: "当前暂无在线算力节点",
+                                    message: "启用本机 GPU、保存并启用 SSH 服务器，或通过创建向导启动新的 Colab 实例。",
+                                    variant: store.selectedAccountFilter == "provider:colab" ? .colab : .any
+                                )
+                                .listRowInsets(EdgeInsets())
+                            }
+                        } else if !store.filteredActiveSessions.isEmpty {
+                            Section("在线算力节点 (\(store.filteredActiveSessions.count))") {
                                 ForEach(store.filteredActiveSessions) { sess in
                                     NavigationLink {
                                         DeviceDetailView(session: sess)
@@ -92,41 +144,83 @@ struct DevicesView: View {
                                         sessionRow(sess)
                                     }
                                     .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                        Button(role: .destructive) {
-                                            confirmStopSession = sess
-                                        } label: {
-                                            Label("停止", systemImage: "stop.circle")
+                                        if sess.effectiveCapabilities.supportsStop {
+                                            Button(role: .destructive) {
+                                                confirmStopSession = sess
+                                            } label: {
+                                                Label("停止", systemImage: "stop.circle")
+                                            }
+                                        }
+                                        if sess.effectiveCapabilities.supportsRestartKernel {
+                                            Button {
+                                                confirmRestartSession = sess
+                                            } label: {
+                                                Label("重启内核", systemImage: "arrow.triangle.2.circlepath")
+                                            }
+                                            .tint(.orange)
                                         }
                                         Button {
-                                            confirmRestartSession = sess
+                                            preflightSession = sess
                                         } label: {
-                                            Label("重启内核", systemImage: "arrow.triangle.2.circlepath")
+                                            Label("预检", systemImage: "checkmark.shield")
                                         }
-                                        .tint(.orange)
+                                        .tint(.blue)
                                     }
                                     .contextMenu {
-                                        Button {
-                                            store.openTerminal(session: sess.apiKey)
-                                        } label: {
-                                            Label("打开终端", systemImage: "terminal")
-                                        }
                                         Button {
                                             store.openJasna(session: sess.apiKey)
                                         } label: {
                                             Label("打开 Jasna LTX", systemImage: "film.stack")
                                         }
-                                        Divider()
                                         Button {
-                                            confirmRestartSession = sess
+                                            preflightSession = sess
                                         } label: {
-                                            Label("重启内核", systemImage: "arrow.triangle.2.circlepath")
+                                            Label("环境预检", systemImage: "checkmark.shield")
                                         }
-                                        Button(role: .destructive) {
-                                            confirmStopSession = sess
+                                        Button {
+                                            store.openTerminal(session: sess.apiKey)
                                         } label: {
-                                            Label("停止释放设备", systemImage: "trash")
+                                            Label("打开终端", systemImage: "terminal")
+                                        }
+                                        if sess.effectiveCapabilities.supportsRestartKernel || sess.effectiveCapabilities.supportsStop {
+                                            Divider()
+                                        }
+                                        if sess.effectiveCapabilities.supportsRestartKernel {
+                                            Button {
+                                                confirmRestartSession = sess
+                                            } label: {
+                                                Label("重启内核", systemImage: "arrow.triangle.2.circlepath")
+                                            }
+                                        }
+                                        if sess.effectiveCapabilities.supportsStop {
+                                            Button(role: .destructive) {
+                                                confirmStopSession = sess
+                                            } label: {
+                                                Label("停止释放设备", systemImage: "trash")
+                                            }
                                         }
                                     }
+                                }
+                            }
+                        }
+
+                        if !store.sshNodes.isEmpty {
+                            Section("已配置的 SSH 服务器 (\(store.sshNodes.count))") {
+                                ForEach(store.sshNodes) { node in
+                                    sshNodeRow(node)
+                                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                            Button(role: .destructive) {
+                                                confirmDeleteSSHNode = node
+                                            } label: {
+                                                Label("删除", systemImage: "trash")
+                                            }
+                                            Button {
+                                                editingSSHNode = node
+                                            } label: {
+                                                Label("编辑", systemImage: "pencil")
+                                            }
+                                            .tint(.blue)
+                                        }
                                 }
                             }
                         }
@@ -156,25 +250,47 @@ struct DevicesView: View {
                     }
                 }
             }
-            .navigationTitle("设备")
+            .navigationTitle("算力节点")
             .toolbar {
                 ToolbarItemGroup(placement: .navigationBarTrailing) {
                     LogBellButton()
 
-                    if !store.sessions.isEmpty {
+                    if store.colabEnabled && store.sessions.contains(where: { $0.isColabNode }) {
                         Menu {
                             Button(role: .destructive) {
                                 confirmStopIdle = true
                             } label: {
-                                Label("释放全部闲置设备", systemImage: "bolt.slash")
+                                Label("释放全部闲置 Colab 设备", systemImage: "bolt.slash")
                             }
                         } label: {
                             Image(systemName: "ellipsis.circle")
                         }
                     }
 
-                    Button {
-                        store.showCreateDeviceSheet = true
+                    Menu {
+                        Button {
+                            store.openSetupWizard()
+                        } label: {
+                            Label("启动创建向导", systemImage: "wand.and.stars")
+                        }
+                        Divider()
+                        if store.localNodeSupported {
+                            Button {
+                                store.openSetupWizard(source: .local)
+                            } label: {
+                                Label(store.localNodeConfig?.enabled == true ? "配置本机 Linux GPU" : "添加本机 Linux GPU", systemImage: "desktopcomputer")
+                            }
+                        }
+                        Button {
+                            showSSHAddSheet = true
+                        } label: {
+                            Label("添加 SSH 服务器", systemImage: "server.rack")
+                        }
+                        Button {
+                            store.openCreateColabDevice()
+                        } label: {
+                            Label(store.colabEnabled ? "新建 Colab 云端实例" : "开启 Colab 并创建实例", systemImage: "cloud.fill")
+                        }
                     } label: {
                         Image(systemName: "plus.circle.fill")
                     }
@@ -183,6 +299,33 @@ struct DevicesView: View {
             .sheet(item: $selectedJob) { job in
                 JobLogSheet(jobId: job.id)
                     .environmentObject(store)
+            }
+            .sheet(isPresented: $showSSHAddSheet) {
+                SSHNodeEditorSheet(editingNode: nil)
+                    .environmentObject(store)
+            }
+            .sheet(item: $editingSSHNode) { node in
+                SSHNodeEditorSheet(editingNode: node)
+                    .environmentObject(store)
+            }
+            .sheet(item: $preflightSession) { sess in
+                JasnaPreflightSheet(session: sess.apiKey, nodeDisplayName: sess.name)
+                    .environmentObject(store)
+            }
+            .confirmationDialog(
+                "确认删除 SSH 节点？",
+                isPresented: Binding(
+                    get: { confirmDeleteSSHNode != nil },
+                    set: { if !$0 { confirmDeleteSSHNode = nil } }
+                ),
+                titleVisibility: .visible
+            ) {
+                if let node = confirmDeleteSSHNode {
+                    Button("删除 \(node.name)", role: .destructive) {
+                        Task { _ = await store.deleteSSHNode(node) }
+                    }
+                }
+                Button("取消", role: .cancel) {}
             }
             .confirmationDialog(
                 "确认停止并释放设备？",
@@ -232,51 +375,94 @@ struct DevicesView: View {
     private func accountFilterBar(horizontalPadding: CGFloat = 0) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                Button {
+                filterPill(
+                    title: "全部分组 (\(store.sessions.count))",
+                    selected: store.selectedAccountFilter == "all",
+                    tint: .accentColor
+                ) {
                     store.selectedAccountFilter = "all"
-                } label: {
-                    Text("全部 (\(store.sessions.count))")
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .foregroundColor(store.selectedAccountFilter == "all" ? .white : .primary)
-                        .background(store.selectedAccountFilter == "all" ? Color.accentColor : Color.secondary.opacity(0.14))
-                        .clipShape(Capsule())
                 }
-                .buttonStyle(.plain)
 
-                ForEach(store.enabledAccounts) { acc in
-                    let selected = store.selectedAccountFilter == acc.id
-                    let cnt = store.sessionCount(forAccount: acc.id)
-                    Button {
-                        store.selectedAccountFilter = selected ? "all" : acc.id
-                    } label: {
-                        HStack(spacing: 5) {
-                            Circle()
-                                .fill(AccountColorPalette.color(for: acc.color))
-                                .frame(width: 7, height: 7)
-                            Text("\(acc.name) (\(cnt))")
-                                .font(.caption.weight(.semibold))
-                                .lineLimit(1)
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .foregroundColor(selected ? .white : .primary)
-                        .background(selected ? AccountColorPalette.color(for: acc.color) : Color.secondary.opacity(0.14))
-                        .clipShape(Capsule())
+                if store.sessions.contains(where: { $0.isLocalNode }) || store.selectedAccountFilter == "provider:local" {
+                    let localCount = store.sessions.filter { $0.isLocalNode }.count
+                    filterPill(
+                        title: "本机 (\(localCount))",
+                        selected: store.selectedAccountFilter == "provider:local",
+                        tint: .green
+                    ) {
+                        store.selectedAccountFilter = store.selectedAccountFilter == "provider:local" ? "all" : "provider:local"
                     }
-                    .buttonStyle(.plain)
+                }
+
+                if !store.sshNodes.isEmpty || store.sessions.contains(where: { $0.isSSHNode }) {
+                    let sshCount = store.sessions.filter { $0.isSSHNode }.count
+                    filterPill(
+                        title: "SSH (\(sshCount))",
+                        selected: store.selectedAccountFilter == "provider:ssh",
+                        tint: .cyan
+                    ) {
+                        store.selectedAccountFilter = store.selectedAccountFilter == "provider:ssh" ? "all" : "provider:ssh"
+                    }
+                }
+
+                if store.colabEnabled {
+                    let colabCount = store.sessions.filter { $0.isColabNode }.count
+                    filterPill(
+                        title: "Colab (\(colabCount))",
+                        selected: store.selectedAccountFilter == "provider:colab",
+                        tint: .orange
+                    ) {
+                        store.selectedAccountFilter = store.selectedAccountFilter == "provider:colab" ? "all" : "provider:colab"
+                    }
+
+                    ForEach(store.enabledAccounts) { acc in
+                        let selected = store.selectedAccountFilter == acc.id
+                        let cnt = store.sessions.filter { $0.isColabNode && ($0.accountId ?? "default") == acc.id }.count
+                        let tint = AccountColorPalette.color(for: acc.color)
+                        Button {
+                            store.selectedAccountFilter = selected ? "all" : acc.id
+                        } label: {
+                            HStack(spacing: 5) {
+                                Circle()
+                                    .fill(tint)
+                                    .frame(width: 7, height: 7)
+                                Text("\(acc.name) (\(cnt))")
+                                    .font(.caption.weight(.semibold))
+                                    .lineLimit(1)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .foregroundColor(selected ? .white : .primary)
+                            .background(selected ? tint : Color.secondary.opacity(0.14))
+                            .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
             }
             .padding(.horizontal, horizontalPadding)
         }
     }
 
+    private func filterPill(title: String, selected: Bool, tint: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .lineLimit(1)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .foregroundColor(selected ? .white : .primary)
+                .background(selected ? tint : Color.secondary.opacity(0.14))
+                .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
     private func sessionRow(_ sess: SessionInfo) -> some View {
         HStack(spacing: 12) {
             IconBadgeTile(
-                icon: sess.isOrphan ? "questionmark.diamond" : "cpu.fill",
-                color: sess.isOrphan ? .orange : .accentColor,
+                icon: sess.isOrphan ? "questionmark.diamond" : (sess.isLocalNode ? "desktopcomputer" : (sess.isSSHNode ? "server.rack" : "cpu.fill")),
+                color: sess.isOrphan ? .orange : (sess.isLocalNode ? .green : (sess.isSSHNode ? .cyan : .accentColor)),
                 size: 40,
                 cornerRadius: 11
             )
@@ -286,9 +472,7 @@ struct DevicesView: View {
                     Text(sess.name)
                         .font(.subheadline.weight(.semibold))
                         .lineLimit(1)
-                    if let acctName = sess.accountName, !acctName.isEmpty {
-                        AccountBadgeView(name: acctName, colorKey: sess.accountColor, compact: true)
-                    }
+                    ProviderBadgeView(session: sess, compact: true)
                     if !sess.accelerator.isEmpty {
                         StatusBadge(text: sess.accelerator, color: .orange, compact: true)
                     }
@@ -296,11 +480,16 @@ struct DevicesView: View {
                         StatusBadge(text: "孤立", color: .orange, compact: true)
                     }
                 }
-                Text("\(sess.hardware) · \(sess.shape.isEmpty ? "standard" : sess.shape)")
+                Text(sessionSubtitle(sess))
                     .font(.caption)
                     .foregroundColor(.secondary)
                     .lineLimit(1)
-                if let last = sess.lastExecution {
+                if let connErr = sess.connectionError, !connErr.isEmpty {
+                    Text("连接异常：\(connErr)")
+                        .font(.caption2)
+                        .foregroundColor(.red)
+                        .lineLimit(1)
+                } else if let last = sess.lastExecution {
                     Text("最近执行：\(last.file) · \(DateFormatters.formatRelative(last.time))")
                         .font(.caption2)
                         .foregroundColor(.secondary)
@@ -315,13 +504,99 @@ struct DevicesView: View {
             } else {
                 StatusBadge(
                     text: sess.status.isEmpty ? "ready" : sess.status,
-                    color: sess.isOrphan ? .orange : .green,
+                    color: sess.connectionError?.isEmpty == false ? .red : (sess.isOrphan ? .orange : .green),
                     compact: true,
                     dot: true
                 )
             }
         }
         .padding(.vertical, 3)
+    }
+
+    private func sessionSubtitle(_ sess: SessionInfo) -> String {
+        if sess.isSSHNode {
+            let userHost = [sess.user, sess.host].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "@")
+            let portText = (sess.port ?? 22) != 22 ? ":\(sess.port ?? 22)" : ""
+            let osPart = (sess.osInfo?.isEmpty == false) ? " · \(sess.osInfo!)" : ""
+            let hwPart = (!sess.hardware.isEmpty && sess.hardware != "SSH") ? " · \(sess.hardware)" : ""
+            return (userHost.isEmpty ? "SSH 服务器" : "\(userHost)\(portText)") + hwPart + osPart
+        }
+        if sess.isLocalNode {
+            let osPart = (sess.osInfo?.isEmpty == false) ? sess.osInfo! : "本机 Linux"
+            let hwPart = !sess.hardware.isEmpty ? " · \(sess.hardware)" : ""
+            return osPart + hwPart
+        }
+        return "\(sess.hardware) · \(sess.shape.isEmpty ? "standard" : sess.shape)"
+    }
+
+    private func sshNodeRow(_ node: SSHNodeConfig) -> some View {
+        HStack(spacing: 10) {
+            Button {
+                editingSSHNode = node
+            } label: {
+                HStack(spacing: 10) {
+                    Circle()
+                        .fill(AccountColorPalette.color(for: node.color))
+                        .frame(width: 10, height: 10)
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            Text(node.name)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundColor(.primary)
+                                .lineLimit(1)
+                            StatusBadge(
+                                text: node.enabled ? "已启用" : "已禁用",
+                                color: node.enabled ? .green : .secondary,
+                                compact: true
+                            )
+                            StatusBadge(text: node.authType, color: .cyan, compact: true)
+                        }
+                        Text("\(node.user)@\(node.host):\(node.port > 0 ? node.port : 22)")
+                            .font(.caption.monospaced())
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+            }
+            .buttonStyle(.plain)
+
+            Spacer(minLength: 6)
+
+            Button {
+                Task { await testSSHNode(node) }
+            } label: {
+                if testingSSHNodeID == node.id {
+                    ProgressView()
+                } else {
+                    Text("测试")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Color.accentColor.opacity(0.14))
+                        .foregroundColor(.accentColor)
+                        .clipShape(Capsule())
+                }
+            }
+            .buttonStyle(.plain)
+            .disabled(testingSSHNodeID == node.id)
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func testSSHNode(_ node: SSHNodeConfig) async {
+        testingSSHNodeID = node.id
+        defer { testingSSHNodeID = nil }
+        do {
+            let res = try await store.api.testSSHNode(id: node.id)
+            if res.ok {
+                let gpuInfo = res.gpuNames.isEmpty ? "未检测到 GPU" : res.gpuNames.joined(separator: ", ")
+                store.showToast(.success, title: "\(node.name) 连接成功", detail: "\(gpuInfo) · \(res.latencyMs ?? 0)ms")
+            } else {
+                store.showToast(.error, title: "\(node.name) 连接失败", detail: res.error ?? res.message)
+            }
+        } catch {
+            store.showToast(.error, title: "\(node.name) 测试失败", detail: error.localizedDescription)
+        }
     }
 
     private func stopSession(_ apiKey: String, displayName: String) async {
@@ -350,7 +625,9 @@ struct DevicesView: View {
 
     private func stopIdle() async {
         do {
-            let scope = store.selectedAccountFilter != "all" ? store.selectedAccountFilter : nil
+            let scope = (store.selectedAccountFilter != "all" && !store.selectedAccountFilter.hasPrefix("provider:"))
+                ? store.selectedAccountFilter
+                : nil
             let res = try await store.api.stopIdleSessions(account: scope)
             if res.stopped.isEmpty {
                 store.showToast(.info, title: "没有需要释放的闲置设备")

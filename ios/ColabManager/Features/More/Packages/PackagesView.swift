@@ -22,7 +22,7 @@ struct PackagesView: View {
     ]
 
     private var activeSessions: [SessionInfo] {
-        store.filteredActiveSessions
+        store.filteredActiveSessions.filter { $0.isColabNode }
     }
 
     private var filteredPackages: [PackageInfo] {
@@ -34,10 +34,11 @@ struct PackagesView: View {
         Group {
             if activeSessions.isEmpty {
                 RefreshableEmptyScrollView(onRefresh: { await store.refreshAll() }) {
-                    EmptyStateView(
+                    NodeRequiredEmptyStateView(
                         icon: "shippingbox",
-                        title: "暂无活跃设备",
-                        message: "请先启动一台 Colab 设备以管理 Python 包与 Google Drive。"
+                        title: "暂无活跃 Colab 设备",
+                        message: "Python 包管理与 Google Drive 挂载仅用于 Colab 实例；请先登录账号并创建实例。",
+                        variant: .colab
                     )
                 }
                 .background(AppTheme.canvasBackground)

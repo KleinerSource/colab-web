@@ -871,4 +871,200 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertEqual(expired.remainingProgress, 0, accuracy: 0.0001)
         XCTAssertTrue(expired.inFinalCountdown)
     }
+
+    func testDecodeMultiProviderNodesAndPreflightReport() throws {
+        let healthJSON = """
+        {
+          "status": "ok",
+          "product_name": "Jasna Studio",
+          "app_version": "0.3.0",
+          "go_version": "go1.27",
+          "os": "linux/amd64",
+          "colab_enabled": false,
+          "colab_found": false,
+          "colab_bin": "",
+          "cli_version": "",
+          "local_node_enabled": true,
+          "local_node_supported": true,
+          "ssh_node_count": 2,
+          "enabled_ssh_count": 1,
+          "auth_mode": "oauth2",
+          "ssh_ready": true,
+          "time": "2026-12-02T12:00:00Z"
+        }
+        """.data(using: .utf8)!
+        let health = try JSONDecoder().decode(HealthInfo.self, from: healthJSON)
+        XCTAssertEqual(health.productName, "Jasna Studio")
+        XCTAssertEqual(health.colabEnabled, false)
+        XCTAssertEqual(health.localNodeEnabled, true)
+        XCTAssertEqual(health.sshNodeCount, 2)
+
+        let nodesJSON = """
+        {
+          "nodes": [
+            {
+              "key": "ssh::gpu-4090",
+              "provider": "ssh",
+              "node_id": "gpu-4090",
+              "host": "10.0.0.8",
+              "port": 22,
+              "user": "ubuntu",
+              "os_info": "Ubuntu 24.04",
+              "arch": "amd64",
+              "work_dir": "/data/jasna-work",
+              "jasna_root": "/opt/jasna",
+              "download_dir": "/data/inputs",
+              "gpu_count": 2,
+              "name": "gpu-4090",
+              "hardware": "2x RTX 4090",
+              "status": "ready",
+              "created_at": "2026-12-01T00:00:00Z",
+              "capabilities": {
+                "supports_terminal": true,
+                "supports_files": true,
+                "supports_jasna": true,
+                "supports_stop": false,
+                "supports_restart_kernel": false,
+                "supports_packages": false,
+                "supports_drive_mount": false,
+                "supports_colab_url": false,
+                "has_runtime_limit": false
+              }
+            }
+          ]
+        }
+        """.data(using: .utf8)!
+        let listRes = try JSONDecoder().decode(SessionsListResponse.self, from: nodesJSON)
+        XCTAssertEqual(listRes.sessions.count, 1)
+        let sshSess = listRes.sessions[0]
+        XCTAssertEqual(sshSess.apiKey, "ssh::gpu-4090")
+        XCTAssertTrue(sshSess.isSSHNode)
+        XCTAssertFalse(sshSess.hasRuntimeLimit)
+        XCTAssertNil(sshSess.runtimeStats())
+        XCTAssertEqual(sshSess.effectiveWorkDir, "/data/jasna-work")
+
+        let preflightJSON = """
+        {
+          "session": "ssh::gpu-4090",
+          "node_key": "ssh::gpu-4090",
+          "provider": "ssh",
+          "os_id": "ubuntu",
+          "os_version": "24.04",
+          "os_pretty_name": "Ubuntu 24.04 LTS",
+          "kernel": "6.8.0",
+          "arch": "amd64",
+          "is_colab": false,
+          "is_container": false,
+          "package_manager": "apt-get",
+          "username": "ubuntu",
+          "is_root": false,
+          "has_sudo": true,
+          "passwordless_sudo": true,
+          "can_auto_install_dep": true,
+          "gpus": [
+            { "index": 0, "name": "NVIDIA RTX 4090", "driver_version": "580.65.06", "mem_used_mb": 512, "mem_total_mb": 24564, "util_percent": 5, "temp_c": 41, "power_w": 28 }
+          ],
+          "driver_version": "580.65.06",
+          "driver_major": 580,
+          "libcuda_ok": true,
+          "nvenc_codecs": ["hevc_nvenc", "h264_nvenc"],
+          "missing_deps": [],
+          "jasna_root": "/opt/jasna",
+          "work_dir": "/data/jasna-work",
+          "disk_free_gb": 180.5,
+          "disk_total_gb": 500.0,
+          "github_reachable": true,
+          "latest_release_tag": "v1.2.3",
+          "jasna_installed": false,
+          "activated": false,
+          "ready_to_deploy": true,
+          "ready_to_run": false,
+          "checks": [
+            { "key": "driver", "label": "NVIDIA Driver", "status": "pass", "summary": "Driver 580.65.06 >= 580" }
+          ],
+          "checked_at": "2026-12-02T12:00:00Z"
+        }
+        """.data(using: .utf8)!
+        let preflight = try JSONDecoder().decode(PreflightReport.self, from: preflightJSON)
+        XCTAssertTrue(preflight.readyToDeploy)
+        XCTAssertTrue(preflight.passwordlessSudo)
+        XCTAssertEqual(preflight.gpus.count, 1)
+        XCTAssertEqual(preflight.driverMajor, 580)
+        XCTAssertEqual(preflight.checks.count, 1)
+    }
+
+    func testDecodeHealthColabReadyAccountCountAndAccountReadiness() throws {
+        let healthJSON = """
+        {
+          "status": "ok",
+          "go_version": "go1.27",
+          "os": "linux/amd64",
+          "colab_enabled": true,
+          "colab_found": true,
+          "colab_bin": "/usr/local/bin/colab",
+          "cli_version": "0.8.1",
+          "auth_mode": "oauth2",
+          "ssh_ready": true,
+          "colab_ready_account_count": 2,
+          "time": "2026-12-02T12:00:00Z"
+        }
+        """.data(using: .utf8)!
+        let health = try JSONDecoder().decode(HealthInfo.self, from: healthJSON)
+        XCTAssertEqual(health.colabReadyAccountCount, 2)
+        XCTAssertEqual(health.colabEnabled, true)
+
+        let accountsJSON = """
+        {
+          "default_account_id": "acc_ready",
+          "accounts": [
+            {
+              "id": "default",
+              "name": "默认账号",
+              "color": "amber",
+              "enabled": true,
+              "auth_type": "system_default",
+              "is_default": false,
+              "effective_auth_mode": "oauth2",
+              "session_file_path": "/root/.config/colab-cli/sessions.json",
+              "credentials_set": false,
+              "rclone_config_set": false,
+              "effective_alert_low_balance": 10.0,
+              "healthy": false
+            },
+            {
+              "id": "acc_ready",
+              "name": "Studio Ready",
+              "color": "emerald",
+              "enabled": true,
+              "auth_type": "oauth_managed",
+              "is_default": true,
+              "effective_auth_mode": "oauth2",
+              "session_file_path": "/data/accounts/acc_ready/sessions.json",
+              "credentials_set": true,
+              "rclone_config_set": false,
+              "effective_alert_low_balance": 10.0
+            },
+            {
+              "id": "acc_disabled",
+              "name": "Disabled",
+              "color": "sky",
+              "enabled": false,
+              "auth_type": "oauth_managed",
+              "is_default": false,
+              "effective_auth_mode": "oauth2",
+              "session_file_path": "/data/accounts/acc_disabled/sessions.json",
+              "credentials_set": true,
+              "rclone_config_set": false,
+              "effective_alert_low_balance": 10.0,
+              "healthy": true
+            }
+          ]
+        }
+        """.data(using: .utf8)!
+        let list = try JSONDecoder().decode(AccountsListResponse.self, from: accountsJSON)
+        XCTAssertEqual(list.accounts.count, 3)
+        XCTAssertFalse(list.accounts[0].isReadyForColab)
+        XCTAssertTrue(list.accounts[1].isReadyForColab)
+        XCTAssertFalse(list.accounts[2].isReadyForColab)
+    }
 }

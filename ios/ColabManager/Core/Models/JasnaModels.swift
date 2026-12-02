@@ -23,6 +23,8 @@ struct JasnaTaskPreset: Codable, Identifiable, Equatable, Hashable {
     var uploadMode: String
     var uploadSuffix: String
     var driveDest: String
+    var localCopyDir: String
+    var gpuIndex: String
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -47,6 +49,8 @@ struct JasnaTaskPreset: Codable, Identifiable, Equatable, Hashable {
         case uploadMode = "upload_mode"
         case uploadSuffix = "upload_suffix"
         case driveDest = "drive_dest"
+        case localCopyDir = "local_copy_dir"
+        case gpuIndex = "gpu_index"
     }
 
     init(
@@ -71,7 +75,9 @@ struct JasnaTaskPreset: Codable, Identifiable, Equatable, Hashable {
         autoUpload: Bool = true,
         uploadMode: String = "rclone",
         uploadSuffix: String = ".bin",
-        driveDest: String = "gdrive:Jasna/output"
+        driveDest: String = "gdrive:Jasna/output",
+        localCopyDir: String = "",
+        gpuIndex: String = ""
     ) {
         self.id = id
         self.name = name
@@ -95,6 +101,8 @@ struct JasnaTaskPreset: Codable, Identifiable, Equatable, Hashable {
         self.uploadMode = uploadMode
         self.uploadSuffix = uploadSuffix
         self.driveDest = driveDest
+        self.localCopyDir = localCopyDir
+        self.gpuIndex = gpuIndex
     }
 
     init(from decoder: Decoder) throws {
@@ -121,6 +129,8 @@ struct JasnaTaskPreset: Codable, Identifiable, Equatable, Hashable {
         uploadMode = try c.decodeIfPresent(String.self, forKey: .uploadMode) ?? "rclone"
         uploadSuffix = try c.decodeIfPresent(String.self, forKey: .uploadSuffix) ?? ""
         driveDest = try c.decodeIfPresent(String.self, forKey: .driveDest) ?? ""
+        localCopyDir = try c.decodeIfPresent(String.self, forKey: .localCopyDir) ?? ""
+        gpuIndex = try c.decodeIfPresent(String.self, forKey: .gpuIndex) ?? ""
     }
 }
 
@@ -149,10 +159,12 @@ struct JasnaConfig: Codable, Equatable {
     var uploadSuffix: String
     var driveDest: String
     var driveMountDir: String
+    var localCopyDir: String
     var rcloneConfig: String
     var driveChunkSize: String
     var driveTransfers: Int
     var maxConcurrent: Int
+    var gpuIndex: String
     var downloadDir: String
     var downloadConcurrency: Int
     var autoUpgradeWorker: Bool
@@ -183,10 +195,12 @@ struct JasnaConfig: Codable, Equatable {
         case uploadSuffix = "upload_suffix"
         case driveDest = "drive_dest"
         case driveMountDir = "drive_mount_dir"
+        case localCopyDir = "local_copy_dir"
         case rcloneConfig = "rclone_config"
         case driveChunkSize = "drive_chunk_size"
         case driveTransfers = "drive_transfers"
         case maxConcurrent = "max_concurrent"
+        case gpuIndex = "gpu_index"
         case downloadDir = "download_dir"
         case downloadConcurrency = "download_concurrency"
         case autoUpgradeWorker = "auto_upgrade_worker"
@@ -218,10 +232,12 @@ struct JasnaConfig: Codable, Equatable {
         uploadSuffix: String = ".bin",
         driveDest: String = "gdrive:Jasna/output",
         driveMountDir: String = "/content/drive/MyDrive/Jasna/output",
+        localCopyDir: String = "",
         rcloneConfig: String = "",
         driveChunkSize: String = "64M",
         driveTransfers: Int = 4,
         maxConcurrent: Int = 3,
+        gpuIndex: String = "",
         downloadDir: String = "/content/jasna-inputs",
         downloadConcurrency: Int = 2,
         autoUpgradeWorker: Bool = true,
@@ -251,10 +267,12 @@ struct JasnaConfig: Codable, Equatable {
         self.uploadSuffix = uploadSuffix
         self.driveDest = driveDest
         self.driveMountDir = driveMountDir
+        self.localCopyDir = localCopyDir
         self.rcloneConfig = rcloneConfig
         self.driveChunkSize = driveChunkSize
         self.driveTransfers = driveTransfers
         self.maxConcurrent = maxConcurrent
+        self.gpuIndex = gpuIndex
         self.downloadDir = downloadDir
         self.downloadConcurrency = downloadConcurrency
         self.autoUpgradeWorker = autoUpgradeWorker
@@ -287,10 +305,12 @@ struct JasnaConfig: Codable, Equatable {
         uploadSuffix = try c.decodeIfPresent(String.self, forKey: .uploadSuffix) ?? ".bin"
         driveDest = try c.decodeIfPresent(String.self, forKey: .driveDest) ?? "gdrive:Jasna/output"
         driveMountDir = try c.decodeIfPresent(String.self, forKey: .driveMountDir) ?? "/content/drive/MyDrive/Jasna/output"
+        localCopyDir = try c.decodeIfPresent(String.self, forKey: .localCopyDir) ?? ""
         rcloneConfig = try c.decodeIfPresent(String.self, forKey: .rcloneConfig) ?? ""
         driveChunkSize = try c.decodeIfPresent(String.self, forKey: .driveChunkSize) ?? "64M"
         driveTransfers = try c.decodeIfPresent(Int.self, forKey: .driveTransfers) ?? 4
         maxConcurrent = try c.decodeIfPresent(Int.self, forKey: .maxConcurrent) ?? 3
+        gpuIndex = try c.decodeIfPresent(String.self, forKey: .gpuIndex) ?? ""
         downloadDir = try c.decodeIfPresent(String.self, forKey: .downloadDir) ?? "/content/jasna-inputs"
         downloadConcurrency = try c.decodeIfPresent(Int.self, forKey: .downloadConcurrency) ?? 2
         autoUpgradeWorker = try c.decodeIfPresent(Bool.self, forKey: .autoUpgradeWorker) ?? true
@@ -323,10 +343,12 @@ struct JasnaConfigUpdateBody: Encodable {
     let uploadSuffix: String
     let driveDest: String
     let driveMountDir: String
+    let localCopyDir: String
     let rcloneConfig: String
     let driveChunkSize: String
     let driveTransfers: Int
     let maxConcurrent: Int
+    let gpuIndex: String
     let downloadDir: String
     let downloadConcurrency: Int
     let autoUpgradeWorker: Bool
@@ -359,10 +381,12 @@ struct JasnaConfigUpdateBody: Encodable {
         self.uploadSuffix = config.uploadSuffix
         self.driveDest = config.driveDest
         self.driveMountDir = config.driveMountDir
+        self.localCopyDir = config.localCopyDir
         self.rcloneConfig = config.rcloneConfig
         self.driveChunkSize = config.driveChunkSize
         self.driveTransfers = config.driveTransfers
         self.maxConcurrent = config.maxConcurrent
+        self.gpuIndex = config.gpuIndex
         self.downloadDir = config.downloadDir
         self.downloadConcurrency = config.downloadConcurrency
         self.autoUpgradeWorker = config.autoUpgradeWorker
@@ -396,10 +420,12 @@ struct JasnaConfigUpdateBody: Encodable {
         case uploadSuffix = "upload_suffix"
         case driveDest = "drive_dest"
         case driveMountDir = "drive_mount_dir"
+        case localCopyDir = "local_copy_dir"
         case rcloneConfig = "rclone_config"
         case driveChunkSize = "drive_chunk_size"
         case driveTransfers = "drive_transfers"
         case maxConcurrent = "max_concurrent"
+        case gpuIndex = "gpu_index"
         case downloadDir = "download_dir"
         case downloadConcurrency = "download_concurrency"
         case autoUpgradeWorker = "auto_upgrade_worker"
@@ -423,7 +449,8 @@ struct JasnaConfigResponse: Codable {
     }
 }
 
-struct JasnaGPUStatus: Codable, Equatable {
+struct JasnaGPUStatus: Codable, Equatable, Hashable {
+    let index: Int?
     let name: String
     let driverVersion: String?
     let utilPercent: Double
@@ -433,6 +460,7 @@ struct JasnaGPUStatus: Codable, Equatable {
     let powerW: Double
 
     enum CodingKeys: String, CodingKey {
+        case index
         case name
         case driverVersion = "driver_version"
         case utilPercent = "util_percent"
@@ -451,6 +479,17 @@ struct JasnaEnvStatus: Codable, Equatable {
     let workerUpgradePending: Bool?
     let workerUpgradeMandatory: Bool?
     let workerUpgradeBlockedReason: String?
+    let osId: String?
+    let osPrettyName: String?
+    let arch: String?
+    let username: String?
+    let isRoot: Bool?
+    let isColab: Bool?
+    let workDir: String?
+    let jasnaRoot: String?
+    let driverMajor: Int?
+    let driverOk: Bool?
+    let libcudaOk: Bool?
     let jasnaInstalled: Bool
     let jasnaVersion: String?
     let activated: Bool
@@ -476,6 +515,17 @@ struct JasnaEnvStatus: Codable, Equatable {
         case workerUpgradePending = "worker_upgrade_pending"
         case workerUpgradeMandatory = "worker_upgrade_mandatory"
         case workerUpgradeBlockedReason = "worker_upgrade_blocked_reason"
+        case osId = "os_id"
+        case osPrettyName = "os_pretty_name"
+        case arch
+        case username
+        case isRoot = "is_root"
+        case isColab = "is_colab"
+        case workDir = "work_dir"
+        case jasnaRoot = "jasna_root"
+        case driverMajor = "driver_major"
+        case driverOk = "driver_ok"
+        case libcudaOk = "libcuda_ok"
         case jasnaInstalled = "jasna_installed"
         case jasnaVersion = "jasna_version"
         case activated
@@ -616,10 +666,12 @@ struct JasnaTaskStatus: Codable, Identifiable, Hashable {
     let outputDir: String?
     let outputPattern: String?
     let workDir: String?
+    let gpuIndex: String?
     let autoUpload: Bool
     let uploadMode: String
     let uploadSuffix: String?
     let driveDest: String?
+    let localCopyDir: String?
     let remotePath: String?
     let stage: String
     let lastStage: String?
@@ -666,10 +718,12 @@ struct JasnaTaskStatus: Codable, Identifiable, Hashable {
         case outputDir = "output_dir"
         case outputPattern = "output_pattern"
         case workDir = "work_dir"
+        case gpuIndex = "gpu_index"
         case autoUpload = "auto_upload"
         case uploadMode = "upload_mode"
         case uploadSuffix = "upload_suffix"
         case driveDest = "drive_dest"
+        case localCopyDir = "local_copy_dir"
         case remotePath = "remote_path"
         case stage
         case lastStage = "last_stage"
@@ -718,10 +772,12 @@ struct JasnaTaskStatus: Codable, Identifiable, Hashable {
         outputDir = try c.decodeIfPresent(String.self, forKey: .outputDir)
         outputPattern = try c.decodeIfPresent(String.self, forKey: .outputPattern)
         workDir = try c.decodeIfPresent(String.self, forKey: .workDir)
+        gpuIndex = try c.decodeIfPresent(String.self, forKey: .gpuIndex)
         autoUpload = try c.decodeIfPresent(Bool.self, forKey: .autoUpload) ?? false
         uploadMode = try c.decodeIfPresent(String.self, forKey: .uploadMode) ?? "rclone"
         uploadSuffix = try c.decodeIfPresent(String.self, forKey: .uploadSuffix)
         driveDest = try c.decodeIfPresent(String.self, forKey: .driveDest)
+        localCopyDir = try c.decodeIfPresent(String.self, forKey: .localCopyDir)
         remotePath = try c.decodeIfPresent(String.self, forKey: .remotePath)
         stage = try c.decodeIfPresent(String.self, forKey: .stage) ?? "queued"
         lastStage = try c.decodeIfPresent(String.self, forKey: .lastStage)
@@ -801,6 +857,7 @@ struct JasnaTmuxSession: Codable, Identifiable, Hashable {
 struct JasnaOverview: Codable, Equatable {
     let session: String
     let gpu: JasnaGPUStatus?
+    let gpus: [JasnaGPUStatus]?
     let env: JasnaEnvStatus
     let deploy: JasnaDeployStatus?
     let activeTask: JasnaTaskStatus?
@@ -818,6 +875,7 @@ struct JasnaOverview: Codable, Equatable {
     enum CodingKeys: String, CodingKey {
         case session
         case gpu
+        case gpus
         case env
         case deploy
         case activeTask = "active_task"
@@ -837,6 +895,7 @@ struct JasnaOverview: Codable, Equatable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         session = try c.decodeIfPresent(String.self, forKey: .session) ?? ""
         gpu = try c.decodeIfPresent(JasnaGPUStatus.self, forKey: .gpu)
+        gpus = try c.decodeIfPresent([JasnaGPUStatus].self, forKey: .gpus)
         env = try c.decode(JasnaEnvStatus.self, forKey: .env)
         deploy = try c.decodeIfPresent(JasnaDeployStatus.self, forKey: .deploy)
         activeTask = try c.decodeIfPresent(JasnaTaskStatus.self, forKey: .activeTask)
@@ -852,9 +911,20 @@ struct JasnaOverview: Codable, Equatable {
         collectedAt = try c.decodeIfPresent(String.self, forKey: .collectedAt) ?? ""
     }
 
+    var gpuList: [JasnaGPUStatus] {
+        if let gpus = gpus, !gpus.isEmpty {
+            return gpus
+        }
+        if let gpu = gpu {
+            return [gpu]
+        }
+        return []
+    }
+
     func hasSameContent(as other: JasnaOverview) -> Bool {
         session == other.session &&
             gpu == other.gpu &&
+            gpus == other.gpus &&
             env == other.env &&
             deploy == other.deploy &&
             activeTask == other.activeTask &&
@@ -937,6 +1007,8 @@ struct JasnaSubmitTaskRequest: Encodable {
     let uploadMode: String?
     let uploadSuffix: String?
     let driveDest: String?
+    let localCopyDir: String?
+    let gpuIndex: String?
 
     enum CodingKeys: String, CodingKey {
         case mode
@@ -965,6 +1037,68 @@ struct JasnaSubmitTaskRequest: Encodable {
         case uploadMode = "upload_mode"
         case uploadSuffix = "upload_suffix"
         case driveDest = "drive_dest"
+        case localCopyDir = "local_copy_dir"
+        case gpuIndex = "gpu_index"
+    }
+
+    init(
+        mode: String,
+        inputSource: String,
+        videoURL: String? = nil,
+        inputPath: String? = nil,
+        inputPaths: [String]? = nil,
+        inputDir: String? = nil,
+        outputPath: String? = nil,
+        outputDir: String? = nil,
+        outputPattern: String? = nil,
+        outputFormat: String? = nil,
+        model: String,
+        codec: String? = nil,
+        cq: Int? = nil,
+        ltxFast: Bool? = nil,
+        ltxLargeCanvas: Bool? = nil,
+        ltxOverlap: Int? = nil,
+        ltxVaeEncoder: String? = nil,
+        ltxVaeDecoder: String? = nil,
+        ltxSeed: Int? = nil,
+        upscale: String? = nil,
+        upscaleHeight: Int? = nil,
+        encoderSettings: String? = nil,
+        autoUpload: Bool? = nil,
+        uploadMode: String? = nil,
+        uploadSuffix: String? = nil,
+        driveDest: String? = nil,
+        localCopyDir: String? = nil,
+        gpuIndex: String? = nil
+    ) {
+        self.mode = mode
+        self.inputSource = inputSource
+        self.videoURL = videoURL
+        self.inputPath = inputPath
+        self.inputPaths = inputPaths
+        self.inputDir = inputDir
+        self.outputPath = outputPath
+        self.outputDir = outputDir
+        self.outputPattern = outputPattern
+        self.outputFormat = outputFormat
+        self.model = model
+        self.codec = codec
+        self.cq = cq
+        self.ltxFast = ltxFast
+        self.ltxLargeCanvas = ltxLargeCanvas
+        self.ltxOverlap = ltxOverlap
+        self.ltxVaeEncoder = ltxVaeEncoder
+        self.ltxVaeDecoder = ltxVaeDecoder
+        self.ltxSeed = ltxSeed
+        self.upscale = upscale
+        self.upscaleHeight = upscaleHeight
+        self.encoderSettings = encoderSettings
+        self.autoUpload = autoUpload
+        self.uploadMode = uploadMode
+        self.uploadSuffix = uploadSuffix
+        self.driveDest = driveDest
+        self.localCopyDir = localCopyDir
+        self.gpuIndex = gpuIndex
     }
 }
 
@@ -990,7 +1124,7 @@ enum JasnaHelpers {
         case "processing": return mode == "trial" ? "试用测速中" : "推理修复中"
         case "upscaling": return "超分增强中"
         case "exporting": return model.lowercased().hasPrefix("ltx") ? "合成导出中" : "编码导出中"
-        case "uploading": return "上传 Google Drive"
+        case "uploading": return "输出归档/上传中"
         case "succeeded": return "已完成"
         case "failed": return "失败"
         case "cancelled": return "已取消"

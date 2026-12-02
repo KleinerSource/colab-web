@@ -63,10 +63,10 @@ struct FileManagerView: View {
         Group {
             if activeSessions.isEmpty {
                 RefreshableEmptyScrollView(onRefresh: { await store.refreshAll() }) {
-                    EmptyStateView(
+                    NodeRequiredEmptyStateView(
                         icon: "folder",
-                        title: "暂无可用设备",
-                        message: "请先创建并运行至少一台 Colab 设备。"
+                        title: "暂无可用算力节点",
+                        message: "请先通过向导添加本机 Linux GPU、SSH 服务器或 Colab 实例，然后浏览与传输节点文件。"
                     )
                 }
                 .background(AppTheme.canvasBackground)
@@ -240,7 +240,7 @@ struct FileManagerView: View {
                 ForEach(activeSessions) { sess in
                     Button {
                         selectedSession = sess.apiKey
-                        Task { await loadDir("/content") }
+                        Task { await loadDir(sess.effectiveWorkDir) }
                     } label: {
                         HStack {
                             Text(sess.displayWithAccount)
@@ -252,10 +252,10 @@ struct FileManagerView: View {
                 }
             } label: {
                 ToolbarPillLabel(
-                    icon: "cpu",
+                    icon: selectedSessionObj?.isLocalNode == true ? "desktopcomputer" : (selectedSessionObj?.isSSHNode == true ? "server.rack" : "cpu"),
                     iconColor: selectedSessionObj.map { AccountColorPalette.color(for: $0.accountColor) } ?? .accentColor,
-                    text: selectedSessionObj?.name ?? (selectedSession.isEmpty ? "设备" : selectedSession),
-                    subtitle: selectedSessionObj?.accountName,
+                    text: selectedSessionObj?.name ?? (selectedSession.isEmpty ? "节点" : selectedSession),
+                    subtitle: selectedSessionObj?.providerDisplayName,
                     subtitleColor: selectedSessionObj.map { AccountColorPalette.color(for: $0.accountColor) } ?? .secondary
                 )
             }
@@ -487,17 +487,19 @@ struct FileManagerView: View {
     }
 
     private func syncSession() {
-        if let initS = initialSession, activeSessions.contains(where: { $0.apiKey == initS }) {
+        if let initS = initialSession, let matched = activeSessions.first(where: { $0.apiKey == initS }) {
             if selectedSession != initS {
                 selectedSession = initS
-                Task { await loadDir("/content") }
+                batchDestInput = matched.effectiveWorkDir
+                Task { await loadDir(matched.effectiveWorkDir) }
             }
             return
         }
         if selectedSession.isEmpty || !activeSessions.contains(where: { $0.apiKey == selectedSession }),
            let first = activeSessions.first {
             selectedSession = first.apiKey
-            Task { await loadDir("/content") }
+            batchDestInput = first.effectiveWorkDir
+            Task { await loadDir(first.effectiveWorkDir) }
         }
     }
 

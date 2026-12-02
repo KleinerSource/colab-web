@@ -17,6 +17,9 @@ struct JasnaEnvCardView: View {
     var upgradingWorker: Bool = false
     var onUpgradeWorker: (() -> Void)? = nil
     var onConfigureDrive: () -> Void = {}
+    var onPreflight: (() -> Void)? = nil
+    var nodeProvider: String = "colab"
+    var hasRuntimeLimit: Bool = false
     var sessionCreatedAt: String? = nil
 
     private var shouldShowDeployBanner: Bool {
@@ -106,17 +109,34 @@ struct JasnaEnvCardView: View {
                         icon: jasnaBadge.icon,
                         compact: true
                     )
-                    Button(action: onConfigureDrive) {
+                    if nodeProvider == "colab" || overview.env.rcloneConfigured || overview.env.driveMounted {
+                        Button(action: onConfigureDrive) {
+                            StatusBadge(
+                                text: overview.env.rcloneConfigured
+                                    ? "rclone 就绪"
+                                    : (overview.env.driveMounted ? "Drive 已挂载" : "上传未配置"),
+                                color: (overview.env.rcloneConfigured || overview.env.driveMounted) ? .green : .orange,
+                                icon: (overview.env.rcloneConfigured || overview.env.driveMounted) ? "externaldrive.fill" : "externaldrive",
+                                compact: true
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    if let driverOk = overview.env.driverOk, !driverOk {
                         StatusBadge(
-                            text: overview.env.rcloneConfigured
-                                ? "rclone Drive 就绪"
-                                : (overview.env.driveMounted ? "Drive 已挂载" : "Drive 未配置"),
-                            color: (overview.env.rcloneConfigured || overview.env.driveMounted) ? .green : .orange,
-                            icon: (overview.env.rcloneConfigured || overview.env.driveMounted) ? "externaldrive.fill" : "externaldrive",
+                            text: "驱动不兼容",
+                            color: .red,
+                            icon: "exclamationmark.triangle.fill",
                             compact: true
                         )
                     }
-                    .buttonStyle(.plain)
+                    if let osName = overview.env.osPrettyName ?? overview.env.osId, !osName.isEmpty, nodeProvider != "colab" {
+                        StatusBadge(
+                            text: osName,
+                            color: .blue,
+                            compact: true
+                        )
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -160,7 +180,7 @@ struct JasnaEnvCardView: View {
         let ramUsed = max(0.0, overview.env.ramUsedGB ?? 0)
         let ramTotal = max(0.0, overview.env.ramTotalGB ?? 0)
         let disk = diskMetrics
-        let hasRuntime = !(sessionCreatedAt?.isEmpty ?? true)
+        let hasRuntime = hasRuntimeLimit && !(sessionCreatedAt?.isEmpty ?? true)
 
         return VStack(alignment: .leading, spacing: 8) {
             LazyVGrid(columns: cols, spacing: 8) {
@@ -190,7 +210,7 @@ struct JasnaEnvCardView: View {
                     progress: ramTotal > 0 ? min(1.0, ramUsed / ramTotal) : 0,
                     tint: .purple
                 )
-                if let createdAt = sessionCreatedAt, !createdAt.isEmpty {
+                if hasRuntime, let createdAt = sessionCreatedAt, !createdAt.isEmpty {
                     MetricProgressBar(
                         label: "硬盘",
                         valueText: disk.valueText,
@@ -230,10 +250,15 @@ struct JasnaEnvCardView: View {
             )
 
             VStack(alignment: .leading, spacing: 3) {
-                Text(overview.gpu?.name ?? "CPU / 未检测到独立 GPU")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundColor(.primary)
-                    .lineLimit(1)
+                HStack(spacing: 6) {
+                    Text(overview.gpu?.name ?? "CPU / 未检测到独立 GPU")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(.primary)
+                        .lineLimit(1)
+                    if overview.gpuList.count > 1 {
+                        StatusBadge(text: "\(overview.gpuList.count)x GPU", color: .cyan, compact: true)
+                    }
+                }
 
                 HStack(spacing: 6) {
                     Text(String(format: "剩余磁盘 %.1f GB", overview.env.diskFreeGB))
@@ -422,6 +447,17 @@ struct JasnaEnvCardView: View {
                     variant: .tinted,
                     size: .compact,
                     action: onActivate
+                )
+            }
+
+            if let onPreflight {
+                ActionPillButton(
+                    title: "预检",
+                    icon: "checkmark.shield",
+                    tint: .teal,
+                    variant: .neutral,
+                    size: .compact,
+                    action: onPreflight
                 )
             }
         }

@@ -32,30 +32,54 @@ struct MoreHubView: View {
                     }
                 }
 
+                Section("快速接入") {
+                    Button {
+                        store.openSetupWizard()
+                    } label: {
+                        HStack(spacing: 12) {
+                            IconBadgeTile(icon: "wand.and.stars", color: .accentColor, size: 32, cornerRadius: 8)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("算力节点创建向导")
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundColor(.primary)
+                                    .lineLimit(1)
+                                Text("引导接入本机 GPU、SSH 服务器或 Colab 实例")
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 6)
+                            if store.activeSessions.isEmpty {
+                                StatusBadge(text: "待接入", color: .orange, compact: true)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+
                 Section("核心工作工具") {
                     NavigationLink {
                         FileManagerView()
                     } label: {
-                        menuRow(
-                            icon: "folder.fill",
-                            color: .blue,
-                            title: "远程文件管理",
-                            subtitle: "浏览、上传与下载 VM 文件"
-                        )
+                        HStack(spacing: 12) {
+                            IconBadgeTile(icon: "folder.fill", color: .blue, size: 32, cornerRadius: 8)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("远程文件管理")
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundColor(.primary)
+                                    .lineLimit(1)
+                                Text("浏览、上传与下载节点文件")
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 6)
+                            if store.activeSessions.isEmpty {
+                                StatusBadge(text: "待接入", color: .orange, compact: true)
+                            }
+                        }
+                        .padding(.vertical, 2)
                     }
-                    NavigationLink {
-                        WorkbenchView()
-                    } label: {
-                        menuRow(
-                            icon: "chevron.left.forwardslash.chevron.right",
-                            color: .indigo,
-                            title: "代码 & Notebook 工作台",
-                            subtitle: "执行 Python 片段与预览绘图产物"
-                        )
-                    }
-                }
-
-                Section("环境与历史") {
                     NavigationLink {
                         LogCenterView(isSheet: false)
                     } label: {
@@ -71,7 +95,7 @@ struct MoreHubView: View {
                                     .font(.subheadline.weight(.medium))
                                     .foregroundColor(.primary)
                                     .lineLimit(1)
-                                Text("成功/失败事件追踪与 CLI 系统日志")
+                                Text("任务与节点事件追踪、系统运行日志")
                                     .font(.caption2)
                                     .foregroundColor(.secondary)
                                     .lineLimit(1)
@@ -87,55 +111,70 @@ struct MoreHubView: View {
                         }
                         .padding(.vertical, 2)
                     }
-                    NavigationLink {
-                        PackagesView()
-                    } label: {
-                        menuRow(
-                            icon: "shippingbox.fill",
-                            color: .teal,
-                            title: "Python 包与 Google Drive",
-                            subtitle: "pip 依赖安装与 Drive 挂载指引"
-                        )
-                    }
-                    NavigationLink {
-                        HistoryView()
-                    } label: {
-                        menuRow(
-                            icon: "clock.arrow.circlepath",
-                            color: .purple,
-                            title: "会话历史与导出",
-                            subtitle: "审计记录与日志导出"
-                        )
+                }
+
+                if store.colabEnabled {
+                    Section("Colab 扩展") {
+                        NavigationLink {
+                            AccountsView()
+                        } label: {
+                            HStack(spacing: 12) {
+                                IconBadgeTile(icon: "person.2.fill", color: .orange, size: 32, cornerRadius: 8)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Colab 多账号与配额")
+                                        .font(.subheadline.weight(.medium))
+                                        .foregroundColor(.primary)
+                                        .lineLimit(1)
+                                    Text("独立 OAuth/ADC 凭据、代理与 Drive 上传")
+                                        .font(.caption2)
+                                        .foregroundColor(.secondary)
+                                        .lineLimit(1)
+                                }
+                                Spacer(minLength: 6)
+                                if !store.accounts.isEmpty {
+                                    StatusBadge(
+                                        text: "\(store.enabledAccounts.count)/\(store.accounts.count)",
+                                        color: .orange,
+                                        compact: true
+                                    )
+                                }
+                            }
+                            .padding(.vertical, 2)
+                        }
+                        NavigationLink {
+                            WorkbenchView()
+                        } label: {
+                            menuRow(
+                                icon: "chevron.left.forwardslash.chevron.right",
+                                color: .indigo,
+                                title: "代码 & Notebook 工作台",
+                                subtitle: "执行 Python 片段与预览绘图产物"
+                            )
+                        }
+                        NavigationLink {
+                            PackagesView()
+                        } label: {
+                            menuRow(
+                                icon: "shippingbox.fill",
+                                color: .teal,
+                                title: "Python 包与 Google Drive",
+                                subtitle: "pip 依赖安装与 Drive 挂载指引"
+                            )
+                        }
+                        NavigationLink {
+                            HistoryView()
+                        } label: {
+                            menuRow(
+                                icon: "clock.arrow.circlepath",
+                                color: .purple,
+                                title: "Colab 会话历史与导出",
+                                subtitle: "审计记录与日志导出"
+                            )
+                        }
                     }
                 }
 
                 Section("连接与系统设置") {
-                    NavigationLink {
-                        AccountsView()
-                    } label: {
-                        HStack(spacing: 12) {
-                            IconBadgeTile(icon: "person.2.fill", color: .orange, size: 32, cornerRadius: 8)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Colab 多账号管理")
-                                    .font(.subheadline.weight(.medium))
-                                    .foregroundColor(.primary)
-                                    .lineLimit(1)
-                                Text("独立 OAuth/ADC 凭据、代理与 Drive 上传")
-                                    .font(.caption2)
-                                    .foregroundColor(.secondary)
-                                    .lineLimit(1)
-                            }
-                            Spacer(minLength: 6)
-                            if !store.accounts.isEmpty {
-                                StatusBadge(
-                                    text: "\(store.enabledAccounts.count)/\(store.accounts.count)",
-                                    color: .orange,
-                                    compact: true
-                                )
-                            }
-                        }
-                        .padding(.vertical, 2)
-                    }
                     NavigationLink {
                         ServerProfilesView()
                     } label: {
@@ -146,7 +185,7 @@ struct MoreHubView: View {
                                     .font(.subheadline.weight(.medium))
                                     .foregroundColor(.primary)
                                     .lineLimit(1)
-                                Text(store.profileStore.activeProfile?.baseURL ?? "管理多个 colab-web 实例")
+                                Text(store.profileStore.activeProfile?.baseURL ?? "管理多个 Jasna Studio 服务实例")
                                     .font(.caption2.monospaced())
                                     .foregroundColor(.secondary)
                                     .lineLimit(1)
@@ -172,7 +211,7 @@ struct MoreHubView: View {
                                     .font(.subheadline.weight(.medium))
                                     .foregroundColor(.primary)
                                     .lineLimit(1)
-                                Text("应用更新、主题外观、代理与通知")
+                                Text("算力提供方、应用更新、代理与通知")
                                     .font(.caption2)
                                     .foregroundColor(.secondary)
                                     .lineLimit(1)

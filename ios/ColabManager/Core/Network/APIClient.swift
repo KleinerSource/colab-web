@@ -396,9 +396,71 @@ final class APIClient {
         return try await request("/api/accounts/\(seg)/test-proxy", method: "POST", body: payload, timeout: 20)
     }
 
+    // MARK: - Compute Nodes & Providers
+
+    func listNodes(force: Bool = false, provider: String? = nil, account: String? = nil) async throws -> [SessionInfo] {
+        var query: [URLQueryItem] = []
+        if force {
+            query.append(URLQueryItem(name: "force", value: "1"))
+        }
+        if let provider = provider?.trimmingCharacters(in: .whitespacesAndNewlines), !provider.isEmpty, provider != "all" {
+            query.append(URLQueryItem(name: "provider", value: provider))
+        }
+        if let account = account?.trimmingCharacters(in: .whitespacesAndNewlines), !account.isEmpty, account != "all" {
+            query.append(URLQueryItem(name: "account", value: account))
+        }
+        let res: SessionsListResponse = try await request("/api/nodes", query: query, timeout: 30)
+        return res.sessions
+    }
+
+    func getLocalNode() async throws -> LocalNodeStatusResponse {
+        try await request("/api/nodes/local")
+    }
+
+    func updateLocalNode(_ config: LocalNodeConfig) async throws -> LocalNodeStatusResponse {
+        try await request("/api/nodes/local", method: "PUT", body: config)
+    }
+
+    func listSSHNodes() async throws -> [SSHNodeConfig] {
+        let res: SSHNodesResponse = try await request("/api/nodes/ssh")
+        return res.nodes
+    }
+
+    func createSSHNode(_ payload: SSHNodeUpsertRequest) async throws -> SSHNodeMutationResponse {
+        try await request("/api/nodes/ssh", method: "POST", body: payload, timeout: 30)
+    }
+
+    func updateSSHNode(id: String, payload: SSHNodeUpsertRequest) async throws -> SSHNodeMutationResponse {
+        let seg = Self.encodePathSegment(id)
+        return try await request("/api/nodes/ssh/\(seg)", method: "PUT", body: payload, timeout: 30)
+    }
+
+    func deleteSSHNode(id: String) async throws {
+        struct Resp: Codable { let deleted: String? }
+        let seg = Self.encodePathSegment(id)
+        let _: Resp = try await request("/api/nodes/ssh/\(seg)", method: "DELETE")
+    }
+
+    func testSSHNodeConfig(_ payload: SSHTestRequest) async throws -> SSHTestResult {
+        try await request("/api/nodes/ssh/test", method: "POST", body: payload, timeout: 25)
+    }
+
+    func testSSHNode(id: String, payload: SSHTestRequest? = nil) async throws -> SSHTestResult {
+        let seg = Self.encodePathSegment(id)
+        return try await request("/api/nodes/ssh/\(seg)/test", method: "POST", body: payload, timeout: 25)
+    }
+
+    func installSSHNodeKey(id: String, payload: SSHInstallKeyRequest? = nil) async throws -> SSHNodeMutationResponse {
+        let seg = Self.encodePathSegment(id)
+        return try await request("/api/nodes/ssh/\(seg)/install-key", method: "POST", body: payload ?? SSHInstallKeyRequest(), timeout: 30)
+    }
+
     // MARK: - Sessions / Devices
 
     func listSessions(force: Bool = false, account: String? = nil) async throws -> [SessionInfo] {
+        if let nodes = try? await listNodes(force: force, account: account) {
+            return nodes
+        }
         var query: [URLQueryItem] = []
         if force {
             query.append(URLQueryItem(name: "force", value: "1"))
@@ -998,6 +1060,12 @@ final class APIClient {
         return try await request("/api/sessions/\(seg)/jasna/overview", query: query, timeout: 30)
     }
 
+    func jasnaPreflight(session: String, force: Bool = false) async throws -> PreflightReport {
+        let seg = Self.encodePathSegment(session)
+        let query = force ? [URLQueryItem(name: "force", value: "1")] : []
+        return try await request("/api/nodes/\(seg)/jasna/preflight", query: query, timeout: 45)
+    }
+
     func globalEventsStreamRequest() throws -> URLRequest {
         var req = try buildRequest(path: "/api/events/stream", timeout: 3600)
         req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
@@ -1066,12 +1134,14 @@ final class APIClient {
         uploadMode: String? = nil,
         driveDest: String? = nil,
         driveMountDir: String? = nil,
+        localCopyDir: String? = nil,
         rcloneConfig: String? = nil
     ) async throws -> (ok: Bool, message: String) {
         struct ReqBody: Encodable {
             let upload_mode: String?
             let drive_dest: String?
             let drive_mount_dir: String?
+            let local_copy_dir: String?
             let rclone_config: String?
         }
         struct Resp: Codable {
@@ -1082,6 +1152,7 @@ final class APIClient {
         let hasOverride = (uploadMode?.isEmpty == false) ||
             (driveDest?.isEmpty == false) ||
             (driveMountDir?.isEmpty == false) ||
+            (localCopyDir?.isEmpty == false) ||
             (rcloneConfig?.isEmpty == false)
         let res: Resp
         if hasOverride {
@@ -1089,6 +1160,7 @@ final class APIClient {
                 upload_mode: uploadMode?.isEmpty == false ? uploadMode : nil,
                 drive_dest: driveDest?.isEmpty == false ? driveDest : nil,
                 drive_mount_dir: driveMountDir?.isEmpty == false ? driveMountDir : nil,
+                local_copy_dir: localCopyDir?.isEmpty == false ? localCopyDir : nil,
                 rclone_config: rcloneConfig?.isEmpty == false ? rcloneConfig : nil
             )
             res = try await request("/api/sessions/\(seg)/jasna/test-upload", method: "POST", body: body, timeout: 45)

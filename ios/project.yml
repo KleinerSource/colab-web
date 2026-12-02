@@ -49,7 +49,7 @@ targets:
     info:
       path: ColabManager/Info.plist
       properties:
-        CFBundleDisplayName: Colab Manager
+        CFBundleDisplayName: Jasna Studio
         CFBundleName: $(PRODUCT_NAME)
         CFBundleIdentifier: $(PRODUCT_BUNDLE_IDENTIFIER)
         CFBundleShortVersionString: $(MARKETING_VERSION)

@@ -17,13 +17,27 @@ struct SessionInfo: Codable, Identifiable, Hashable {
     var id: String { apiKey }
 
     var displayWithAccount: String {
-        if let accountName = accountName, !accountName.isEmpty {
-            return "[\(accountName)] \(name) (\(hardware) · \(status))"
+        let prefix = providerDisplayName
+        if !prefix.isEmpty {
+            return "[\(prefix)] \(name) (\(hardware) · \(status))"
         }
         return "\(name) (\(hardware) · \(status))"
     }
 
     let key: String?
+    let provider: String?
+    let nodeId: String?
+    let host: String?
+    let port: Int?
+    let user: String?
+    let osInfo: String?
+    let arch: String?
+    let workDir: String?
+    let jasnaRoot: String?
+    let downloadDir: String?
+    let gpuCount: Int?
+    let connectionError: String?
+    let capabilities: NodeCapabilities?
     let accountId: String?
     let accountName: String?
     let accountEmail: String?
@@ -46,6 +60,19 @@ struct SessionInfo: Codable, Identifiable, Hashable {
 
     enum CodingKeys: String, CodingKey {
         case key
+        case provider
+        case nodeId = "node_id"
+        case host
+        case port
+        case user
+        case osInfo = "os_info"
+        case arch
+        case workDir = "work_dir"
+        case jasnaRoot = "jasna_root"
+        case downloadDir = "download_dir"
+        case gpuCount = "gpu_count"
+        case connectionError = "connection_error"
+        case capabilities
         case accountId = "account_id"
         case accountName = "account_name"
         case accountEmail = "account_email"
@@ -70,6 +97,19 @@ struct SessionInfo: Codable, Identifiable, Hashable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         key = try c.decodeIfPresent(String.self, forKey: .key)
+        provider = try c.decodeIfPresent(String.self, forKey: .provider)
+        nodeId = try c.decodeIfPresent(String.self, forKey: .nodeId)
+        host = try c.decodeIfPresent(String.self, forKey: .host)
+        port = try c.decodeIfPresent(Int.self, forKey: .port)
+        user = try c.decodeIfPresent(String.self, forKey: .user)
+        osInfo = try c.decodeIfPresent(String.self, forKey: .osInfo)
+        arch = try c.decodeIfPresent(String.self, forKey: .arch)
+        workDir = try c.decodeIfPresent(String.self, forKey: .workDir)
+        jasnaRoot = try c.decodeIfPresent(String.self, forKey: .jasnaRoot)
+        downloadDir = try c.decodeIfPresent(String.self, forKey: .downloadDir)
+        gpuCount = try c.decodeIfPresent(Int.self, forKey: .gpuCount)
+        connectionError = try c.decodeIfPresent(String.self, forKey: .connectionError)
+        capabilities = try c.decodeIfPresent(NodeCapabilities.self, forKey: .capabilities)
         accountId = try c.decodeIfPresent(String.self, forKey: .accountId)
         accountName = try c.decodeIfPresent(String.self, forKey: .accountName)
         accountEmail = try c.decodeIfPresent(String.self, forKey: .accountEmail)
@@ -91,8 +131,85 @@ struct SessionInfo: Codable, Identifiable, Hashable {
         connectUrl = try c.decodeIfPresent(String.self, forKey: .connectUrl) ?? ""
     }
 
+    var effectiveProvider: String {
+        if let raw = provider?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
+            return raw.lowercased()
+        }
+        if apiKey.hasPrefix("local::") { return "local" }
+        if apiKey.hasPrefix("ssh::") { return "ssh" }
+        return "colab"
+    }
+
+    var isLocalNode: Bool { effectiveProvider == "local" }
+    var isSSHNode: Bool { effectiveProvider == "ssh" }
+    var isColabNode: Bool { effectiveProvider == "colab" }
+
+    var effectiveCapabilities: NodeCapabilities {
+        if let capabilities { return capabilities }
+        if isColabNode {
+            return NodeCapabilities(
+                supportsTerminal: true,
+                supportsFiles: true,
+                supportsJasna: true,
+                supportsStop: true,
+                supportsRestartKernel: true,
+                supportsPackages: true,
+                supportsDriveMount: true,
+                supportsColabUrl: true,
+                hasRuntimeLimit: true
+            )
+        }
+        return NodeCapabilities(
+            supportsTerminal: true,
+            supportsFiles: true,
+            supportsJasna: true,
+            supportsStop: false,
+            supportsRestartKernel: false,
+            supportsPackages: false,
+            supportsDriveMount: false,
+            supportsColabUrl: false,
+            hasRuntimeLimit: false
+        )
+    }
+
+    var hasRuntimeLimit: Bool { effectiveCapabilities.hasRuntimeLimit }
+    var supportsDriveMount: Bool { effectiveCapabilities.supportsDriveMount }
+
+    var providerDisplayName: String {
+        switch effectiveProvider {
+        case "local":
+            return "本机"
+        case "ssh":
+            return accountName?.isEmpty == false ? accountName! : "SSH"
+        default:
+            return accountName ?? ""
+        }
+    }
+
+    var effectiveWorkDir: String {
+        if let w = workDir?.trimmingCharacters(in: .whitespacesAndNewlines), !w.isEmpty {
+            return w
+        }
+        return isColabNode ? "/content" : "/tmp"
+    }
+
+    var effectiveJasnaRoot: String {
+        if let r = jasnaRoot?.trimmingCharacters(in: .whitespacesAndNewlines), !r.isEmpty {
+            return r
+        }
+        return isColabNode ? "/content/jasna" : "\(effectiveWorkDir)/jasna"
+    }
+
+    var effectiveDownloadDir: String {
+        if let d = downloadDir?.trimmingCharacters(in: .whitespacesAndNewlines), !d.isEmpty {
+            return d
+        }
+        return isColabNode ? "/content/jasna-inputs" : "\(effectiveWorkDir)/jasna-inputs"
+    }
+
     func runtimeStats(now: Date = Date()) -> SessionRuntimeStats? {
-        SessionRuntimeStats.compute(createdAt: createdAt, now: now)
+        guard hasRuntimeLimit else { return nil }
+        return SessionRuntimeStats.compute(createdAt: createdAt, now: now)
     }
 }
 
@@ -158,9 +275,23 @@ struct SessionRuntimeStats: Equatable {
 struct SessionsListResponse: Codable {
     let sessions: [SessionInfo]
 
+    enum CodingKeys: String, CodingKey {
+        case sessions
+        case nodes
+    }
+
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        sessions = try c.decodeIfPresent([SessionInfo].self, forKey: .sessions) ?? []
+        if let nodes = try c.decodeIfPresent([SessionInfo].self, forKey: .nodes), !nodes.isEmpty {
+            sessions = nodes
+        } else {
+            sessions = try c.decodeIfPresent([SessionInfo].self, forKey: .sessions) ?? []
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(sessions, forKey: .sessions)
     }
 }
 

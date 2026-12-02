@@ -16,6 +16,7 @@ struct DeviceDetailView: View {
     @State private var showSafari = false
     @State private var confirmStop = false
     @State private var confirmRestart = false
+    @State private var showPreflightSheet = false
     @State private var pollTask: Task<Void, Never>?
 
     var body: some View {
@@ -23,9 +24,13 @@ struct DeviceDetailView: View {
             quickActionsSection
             gpuSection
             systemTelemetrySection
-            sshTunnelSection
+            if !session.isLocalNode {
+                sshTunnelSection
+            }
             sessionInfoSection
-            dangerZoneSection
+            if session.effectiveCapabilities.supportsRestartKernel || session.effectiveCapabilities.supportsStop {
+                dangerZoneSection
+            }
         }
         .listStyle(.insetGrouped)
         .navigationTitle(session.name)
@@ -44,6 +49,10 @@ struct DeviceDetailView: View {
             if let bundle = sshBundle {
                 SSHConfigSheet(bundle: bundle)
             }
+        }
+        .sheet(isPresented: $showPreflightSheet) {
+            JasnaPreflightSheet(session: session.apiKey, nodeDisplayName: session.name)
+                .environmentObject(store)
         }
         .sheet(isPresented: $showSafari) {
             if let url = safariURL {
@@ -68,11 +77,11 @@ struct DeviceDetailView: View {
     private var quickActionsSection: some View {
         Section {
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
-                quickActionButton(title: "Web 终端", icon: "terminal.fill", color: .green) {
-                    store.openTerminal(session: session.apiKey)
-                }
                 quickActionButton(title: "Jasna LTX", icon: "film.stack.fill", color: .orange) {
                     store.openJasna(session: session.apiKey)
+                }
+                quickActionButton(title: "Web 终端", icon: "terminal.fill", color: .green) {
+                    store.openTerminal(session: session.apiKey)
                 }
                 NavigationLink {
                     FileManagerView(initialSession: session.apiKey)
@@ -81,29 +90,43 @@ struct DeviceDetailView: View {
                 }
                 .buttonStyle(.plain)
 
-                NavigationLink {
-                    PackagesView(initialSession: session.apiKey)
-                } label: {
-                    quickActionLabel(title: "包管理 & Drive", icon: "shippingbox.fill", color: .purple)
+                if session.effectiveCapabilities.supportsPackages {
+                    NavigationLink {
+                        PackagesView(initialSession: session.apiKey)
+                    } label: {
+                        quickActionLabel(title: "包管理 & Drive", icon: "shippingbox.fill", color: .purple)
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    quickActionButton(title: "环境预检", icon: "checkmark.shield.fill", color: .teal) {
+                        showPreflightSheet = true
+                    }
                 }
-                .buttonStyle(.plain)
             }
             .padding(.vertical, 4)
 
-            if let acctName = session.accountName, !acctName.isEmpty {
-                HStack {
-                    Text("所属账号")
-                        .font(.subheadline)
-                        .foregroundColor(.secondary)
-                    Spacer()
-                    AccountBadgeView(name: acctName, colorKey: session.accountColor, compact: false)
+            if session.effectiveCapabilities.supportsPackages {
+                Button {
+                    showPreflightSheet = true
+                } label: {
+                    Label("Jasna 环境预检 (Preflight)", systemImage: "checkmark.shield")
                 }
             }
 
-            Button {
-                Task { await openColabPage() }
-            } label: {
-                Label("在浏览器中附着官方 Colab 页面", systemImage: "safari")
+            HStack {
+                Text("节点类型")
+                    .font(.subheadline)
+                    .foregroundColor(.secondary)
+                Spacer()
+                ProviderBadgeView(session: session, compact: false)
+            }
+
+            if session.effectiveCapabilities.supportsColabUrl {
+                Button {
+                    Task { await openColabPage() }
+                } label: {
+                    Label("在浏览器中附着官方 Colab 页面", systemImage: "safari")
+                }
             }
         }
     }
@@ -222,7 +245,9 @@ struct DeviceDetailView: View {
                 LabeledContent("运行时长", value: DateFormatters.formatDuration(tel.uptimeSec))
                 LabeledContent("Python / CUDA", value: "\(tel.pythonVersion) / \(tel.cudaVersion.isEmpty ? "-" : tel.cudaVersion)")
                 LabeledContent("PyTorch", value: "\(tel.torchVersion.isEmpty ? "-" : tel.torchVersion) (CUDA: \(tel.torchCudaAvailable ? "是" : "否"))")
-                LabeledContent("Google Drive", value: tel.driveMounted ? "已挂载" : "未挂载")
+                if session.supportsDriveMount {
+                    LabeledContent("Google Drive", value: tel.driveMounted ? "已挂载" : "未挂载")
+                }
                 LabeledContent("采集方式", value: tel.probeMethod)
             }
         }
@@ -257,7 +282,16 @@ struct DeviceDetailView: View {
     }
 
     private var sessionInfoSection: some View {
-        Section("会话元数据") {
+        Section("节点元数据") {
+            LabeledContent("提供方", value: session.providerDisplayName.isEmpty ? session.effectiveProvider : session.providerDisplayName)
+            if session.isSSHNode, let host = session.host, !host.isEmpty {
+                LabeledContent("SSH 地址", value: "\(session.user ?? "root")@\(host):\(session.port ?? 22)")
+            }
+            if let osInfo = session.osInfo, !osInfo.isEmpty {
+                LabeledContent("操作系统", value: "\(osInfo) \(session.arch ?? "")")
+            }
+            LabeledContent("工作目录", value: session.effectiveWorkDir)
+            LabeledContent("Jasna 目录", value: session.effectiveJasnaRoot)
             LabeledContent("硬件", value: "\(session.hardware) \(session.accelerator)")
             LabeledContent("规格", value: session.shape.isEmpty ? "standard" : session.shape)
             LabeledContent("状态", value: session.status)
@@ -272,15 +306,19 @@ struct DeviceDetailView: View {
 
     private var dangerZoneSection: some View {
         Section("设备生命周期") {
-            Button {
-                confirmRestart = true
-            } label: {
-                Label("重启内核", systemImage: "arrow.triangle.2.circlepath")
+            if session.effectiveCapabilities.supportsRestartKernel {
+                Button {
+                    confirmRestart = true
+                } label: {
+                    Label("重启内核", systemImage: "arrow.triangle.2.circlepath")
+                }
             }
-            Button(role: .destructive) {
-                confirmStop = true
-            } label: {
-                Label("停止并释放设备", systemImage: "stop.circle.fill")
+            if session.effectiveCapabilities.supportsStop {
+                Button(role: .destructive) {
+                    confirmStop = true
+                } label: {
+                    Label("停止并释放设备", systemImage: "stop.circle.fill")
+                }
             }
         }
     }
@@ -293,7 +331,7 @@ struct DeviceDetailView: View {
             do { return .success(try await store.api.telemetry(session.apiKey, force: forceTelemetry)) }
             catch { return .failure(error) }
         }()
-        async let poolTask = try? store.api.sshPoolStatus(session.apiKey)
+        async let poolTask: SSHTunnelStatus? = session.isLocalNode ? nil : (try? store.api.sshPoolStatus(session.apiKey))
         let (tRes, p) = await (telTask, poolTask)
         switch tRes {
         case .success(let t):
@@ -321,7 +359,8 @@ struct DeviceDetailView: View {
                    telemetry?.hasSameContent(as: t) != true {
                     telemetry = t
                 }
-                if let p = try? await store.api.sshPoolStatus(session.apiKey),
+                if !session.isLocalNode,
+                   let p = try? await store.api.sshPoolStatus(session.apiKey),
                    poolStatus != p {
                     poolStatus = p
                 }

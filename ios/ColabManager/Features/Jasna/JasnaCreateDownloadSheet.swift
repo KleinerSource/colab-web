@@ -17,11 +17,19 @@ struct JasnaCreateDownloadSheet: View {
     @State private var submitting = false
     @State private var showDirPicker = false
 
-    private let presetDirs = [
-        "/content/jasna-inputs",
-        "/content/videos",
-        "/content/drive/MyDrive/Jasna/input"
-    ]
+    private var presetDirs: [String] {
+        var list: [String] = []
+        let trimmedDefault = defaultDir.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedDefault.isEmpty {
+            list.append(trimmedDefault)
+        }
+        for d in ["/content/jasna-inputs", "/content/videos", "/content/drive/MyDrive/Jasna/input"] {
+            if !list.contains(d) {
+                list.append(d)
+            }
+        }
+        return list
+    }
 
     private var parsedLines: (valid: [DownloadItemInput], invalidCount: Int) {
         var valid: [DownloadItemInput] = []

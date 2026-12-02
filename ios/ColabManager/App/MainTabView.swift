@@ -13,6 +13,10 @@ struct MainTabView: View {
         return nil
     }
 
+    private var pendingNodeBadgeText: String? {
+        store.activeSessions.isEmpty ? "待接入" : nil
+    }
+
     var body: some View {
         TabView(selection: $store.selectedTab) {
             DashboardView()
@@ -23,7 +27,7 @@ struct MainTabView: View {
 
             DevicesView()
                 .tabItem {
-                    Label("设备", systemImage: "server.rack")
+                    Label("节点", systemImage: "server.rack")
                 }
                 .badge(store.activeSessions.count)
                 .tag(AppTab.devices)
@@ -32,12 +36,14 @@ struct MainTabView: View {
                 .tabItem {
                     Label("Jasna", systemImage: "film.stack")
                 }
+                .badge(pendingNodeBadgeText)
                 .tag(AppTab.jasna)
 
             TerminalContainerView()
                 .tabItem {
                     Label("终端", systemImage: "terminal")
                 }
+                .badge(pendingNodeBadgeText)
                 .tag(AppTab.terminal)
 
             MoreHubView()
@@ -48,8 +54,17 @@ struct MainTabView: View {
                 .tag(AppTab.more)
         }
         .tint(.accentColor)
-        .sheet(isPresented: $store.showCreateDeviceSheet) {
-            CreateDeviceSheet()
+        .sheet(isPresented: $store.showCreateDeviceSheet, onDismiss: {
+            store.createDeviceTargetAccountId = nil
+        }) {
+            CreateDeviceSheet(initialAccountId: store.createDeviceTargetAccountId)
+                .environmentObject(store)
+        }
+        .sheet(isPresented: $store.showSetupWizard, onDismiss: {
+            store.setupWizardAutoOpened = false
+            store.setupWizardInitialSource = nil
+        }) {
+            SetupWizardSheet(initialSource: store.setupWizardInitialSource)
                 .environmentObject(store)
         }
         .sheet(isPresented: $store.showLogCenterSheet) {

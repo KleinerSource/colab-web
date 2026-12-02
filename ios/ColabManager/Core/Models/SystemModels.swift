@@ -11,53 +11,74 @@ struct AuthVerifyResponse: Codable {
 
 struct HealthInfo: Codable, Equatable {
     let status: String
+    let productName: String?
     let appVersion: String?
     let goVersion: String
     let os: String
+    let colabEnabled: Bool?
     let colabFound: Bool
     let colabBin: String
     let cliVersion: String
     let latestVersion: String?
+    let localNodeEnabled: Bool?
+    let localNodeSupported: Bool?
+    let sshNodeCount: Int?
+    let enabledSshCount: Int?
     let authMode: String
     let sshReady: Bool
     let telegramEnabled: Bool?
     let accountCount: Int?
     let enabledAccountCount: Int?
+    let colabReadyAccountCount: Int?
     let defaultAccountId: String?
     let time: String
 
     enum CodingKeys: String, CodingKey {
         case status
+        case productName = "product_name"
         case appVersion = "app_version"
         case goVersion = "go_version"
         case os
+        case colabEnabled = "colab_enabled"
         case colabFound = "colab_found"
         case colabBin = "colab_bin"
         case cliVersion = "cli_version"
         case latestVersion = "latest_version"
+        case localNodeEnabled = "local_node_enabled"
+        case localNodeSupported = "local_node_supported"
+        case sshNodeCount = "ssh_node_count"
+        case enabledSshCount = "enabled_ssh_count"
         case authMode = "auth_mode"
         case sshReady = "ssh_ready"
         case telegramEnabled = "telegram_enabled"
         case accountCount = "account_count"
         case enabledAccountCount = "enabled_account_count"
+        case colabReadyAccountCount = "colab_ready_account_count"
         case defaultAccountId = "default_account_id"
         case time
     }
 
     func hasSameContent(as other: HealthInfo) -> Bool {
         status == other.status &&
+            productName == other.productName &&
             appVersion == other.appVersion &&
             goVersion == other.goVersion &&
             os == other.os &&
+            colabEnabled == other.colabEnabled &&
             colabFound == other.colabFound &&
             colabBin == other.colabBin &&
             cliVersion == other.cliVersion &&
             latestVersion == other.latestVersion &&
+            localNodeEnabled == other.localNodeEnabled &&
+            localNodeSupported == other.localNodeSupported &&
+            sshNodeCount == other.sshNodeCount &&
+            enabledSshCount == other.enabledSshCount &&
             authMode == other.authMode &&
             sshReady == other.sshReady &&
             telegramEnabled == other.telegramEnabled &&
             accountCount == other.accountCount &&
             enabledAccountCount == other.enabledAccountCount &&
+            colabReadyAccountCount == other.colabReadyAccountCount &&
             defaultAccountId == other.defaultAccountId
     }
 }

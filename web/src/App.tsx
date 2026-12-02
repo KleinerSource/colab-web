@@ -684,7 +684,7 @@ const AppInner: React.FC = () => {
             }}
           />
         )}
-        {tab === 'settings' && <SettingsPage onUpdated={refreshAll} onOpenWizard={openWizard} />}
+        {tab === 'settings' && <SettingsPage onUpdated={refreshAll} />}
       </Layout>
 
       <CreateDeviceModal

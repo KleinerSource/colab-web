@@ -83,6 +83,13 @@ func BuildSSHConfig(store *config.Store, rawSession string) SSHConfigBundle {
 			if keyPath != "" {
 				cliCmd = fmt.Sprintf("ssh -i %q -p %d %s@%s", keyPath, port, user, host)
 			}
+			if ok && node.EffectiveSudoEnabled() {
+				if keyPath != "" {
+					cliCmd = fmt.Sprintf("ssh -t -i %q -p %d %s@%s 'sudo -i'", keyPath, port, user, host)
+				} else {
+					cliCmd = fmt.Sprintf("ssh -t -p %d %s@%s 'sudo -i'", port, user, host)
+				}
+			}
 			return SSHConfigBundle{
 				Session:        nk.Raw,
 				AccountID:      "ssh",

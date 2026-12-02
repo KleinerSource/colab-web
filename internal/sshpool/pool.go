@@ -645,9 +645,10 @@ func (p *Pool) Exec(ctx context.Context, session, command string, stdin io.Reade
 		sess.Stdin = stdin
 	}
 
+	execCmd := p.wrapNodeCommand(session, command)
 	done := make(chan error, 1)
 	go func() {
-		done <- sess.Run(command)
+		done <- sess.Run(execCmd)
 	}()
 
 	select {
@@ -678,7 +679,7 @@ func (p *Pool) OpenReadStream(ctx context.Context, session, remotePath string) (
 	var statOut, statErr bytes.Buffer
 	statSess.Stdout = &statOut
 	statSess.Stderr = &statErr
-	statCmd := fmt.Sprintf("stat -L -c '%%F|%%s' -- %s", shellQuote(remotePath))
+	statCmd := p.wrapNodeCommand(session, fmt.Sprintf("stat -L -c '%%F|%%s' -- %s", shellQuote(remotePath)))
 	if runErr := statSess.Run(statCmd); runErr != nil {
 		_ = statSess.Close()
 		lease.Release()
@@ -720,7 +721,8 @@ func (p *Pool) OpenReadStream(ctx context.Context, session, remotePath string) (
 	var errBuf bytes.Buffer
 	streamSess.Stderr = &errBuf
 
-	if err := streamSess.Start("cat -- " + shellQuote(remotePath)); err != nil {
+	catCmd := p.wrapNodeCommand(session, "cat -- "+shellQuote(remotePath))
+	if err := streamSess.Start(catCmd); err != nil {
 		_ = streamSess.Close()
 		lease.Release()
 		return 0, nil, nil, err
@@ -762,14 +764,14 @@ func (p *Pool) OpenWriteStream(ctx context.Context, session, remotePath string, 
 
 	parent := path.Dir(remotePath)
 	tmpPath := fmt.Sprintf("%s.%d.colabweb.tmp", remotePath, time.Now().UnixNano())
-	remoteCmd := fmt.Sprintf(
+	remoteCmd := p.wrapNodeCommand(session, fmt.Sprintf(
 		"set -e; mkdir -p -- %s; trap 'rm -f -- %s' ERR; cat > %s; mv -f -- %s %s",
 		shellQuote(parent),
 		shellQuote(tmpPath),
 		shellQuote(tmpPath),
 		shellQuote(tmpPath),
 		shellQuote(remotePath),
-	)
+	))
 	if err := sess.Start(remoteCmd); err != nil {
 		return err
 	}
@@ -880,7 +882,7 @@ func (p *Pool) OpenCommandStream(ctx context.Context, session, command string) (
 	errBuf := &boundedBuffer{max: 16 * 1024}
 	sess.Stderr = errBuf
 
-	if err := sess.Start(command); err != nil {
+	if err := sess.Start(p.wrapNodeCommand(session, command)); err != nil {
 		_ = stdinPipe.Close()
 		_ = sess.Close()
 		lease.Release()

@@ -180,7 +180,7 @@ export const Workbench: React.FC<WorkbenchProps> = ({
                 const key = getSessionKey(s);
                 return (
                   <option key={key} value={key}>
-                    {formatSessionOptionLabel(s)}
+                    {formatSessionOptionLabel(s, activeSessions)}
                   </option>
                 );
               })}

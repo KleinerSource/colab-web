@@ -151,7 +151,7 @@ struct TerminalContainerView: View {
                     switchSession(to: sess.apiKey)
                 } label: {
                     HStack {
-                        Text(sess.displayWithAccount)
+                        Text(sess.selectorLabel(in: activeSessions))
                         if sess.apiKey == selectedSession {
                             Image(systemName: "checkmark")
                         }

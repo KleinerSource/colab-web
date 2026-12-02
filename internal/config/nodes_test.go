@@ -87,6 +87,60 @@ func TestSSHNodeCRUDAndSanitization(t *testing.T) {
 	}
 }
 
+func TestSSHNodeSudoConfigHelpersAndRedaction(t *testing.T) {
+	tmp := t.TempDir()
+	store, err := NewStore(filepath.Join(tmp, "config.json"), AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	// Non-root user with sudo_enabled and explicit sudo password (including leading/trailing space).
+	nonRoot, err := store.AddSSHNode(SSHNodeConfig{
+		Name:         "NonRoot Sudo",
+		Enabled:      true,
+		Host:         "10.0.0.20",
+		Port:         22,
+		User:         "ubuntu",
+		AuthType:     SSHAuthManagedKey,
+		SudoEnabled:  true,
+		SudoPassword: " sudo-pass ",
+	})
+	if err != nil {
+		t.Fatalf("AddSSHNode failed: %v", err)
+	}
+	if !nonRoot.EffectiveSudoEnabled() {
+		t.Fatal("expected EffectiveSudoEnabled=true for ubuntu user with sudo_enabled")
+	}
+	if nonRoot.EffectiveSudoPassword() != " sudo-pass " {
+		t.Fatalf("expected verbatim sudo_password preserved, got %q", nonRoot.EffectiveSudoPassword())
+	}
+
+	san := SanitizeSSHNode(nonRoot)
+	if !san.HasSudoPassword || san.SudoPassword != "" || !san.SudoEnabled {
+		t.Fatalf("unexpected sanitized sudo fields: %+v", san)
+	}
+
+	// Fallback to SSH login password when sudo_password is empty.
+	fallbackNode := SSHNodeConfig{
+		User:        "ubuntu",
+		SudoEnabled: true,
+		Password:    "ssh-login-pass",
+	}
+	if fallbackNode.EffectiveSudoPassword() != "ssh-login-pass" {
+		t.Fatalf("expected fallback to ssh password, got %q", fallbackNode.EffectiveSudoPassword())
+	}
+
+	// Root user never needs sudo wrapping even if sudo_enabled=true.
+	rootNode := SSHNodeConfig{
+		User:        "ROOT",
+		SudoEnabled: true,
+	}
+	if rootNode.EffectiveSudoEnabled() {
+		t.Fatal("expected EffectiveSudoEnabled=false when SSH user is root")
+	}
+}
+
 func TestDefaultLocalNodeDisabled(t *testing.T) {
 	tmp := t.TempDir()
 	store, err := NewStore(filepath.Join(tmp, "config.json"), AppOverrides{})

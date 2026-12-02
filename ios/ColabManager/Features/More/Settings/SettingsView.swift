@@ -1,8 +1,25 @@
 import SwiftUI
 
+private enum SettingsGroup: String, CaseIterable, Identifiable {
+    case app
+    case ssh
+    case colab
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .app: return "程序配置"
+        case .ssh: return "SSH 配置"
+        case .colab: return "Colab 配置"
+        }
+    }
+}
+
 struct SettingsView: View {
     @EnvironmentObject private var store: AppStore
 
+    @State private var activeGroup: SettingsGroup = .app
     @State private var settingsMeta: SettingsResponse?
     @State private var draftConfig: AppConfig?
     @State private var localDraft: LocalNodeConfig?
@@ -15,6 +32,7 @@ struct SettingsView: View {
     @State private var detectedChats: [DetectedChat] = []
     @State private var showLogsSheet = false
     @State private var showRecordsSheet = false
+    @State private var showDisabledColabDetails = false
 
     @State private var proxyType: ProxyType = .none
     @State private var proxyHost = ""
@@ -23,30 +41,59 @@ struct SettingsView: View {
     @State private var proxyPassword = ""
     @State private var proxyCustomMode = false
 
+    private var showLocalNodeSection: Bool {
+        localDraft?.enabled == true || store.localNodeConfig?.enabled == true
+    }
+
+    private var isColabEnabled: Bool {
+        draftConfig?.colabEnabled ?? store.colabEnabled
+    }
+
     var body: some View {
-        Form {
-            localPreferencesSection
-            appUpdateSection
-            providerSection
-            remoteGeneralSection
-            proxySection
-            sshKeysSection
-            telegramSection
-            diagnosticsSection
+        VStack(spacing: 0) {
+            groupPickerBar
+
+            Form {
+                switch activeGroup {
+                case .app:
+                    localPreferencesSection
+                    appUpdateSection
+                    proxySection
+                    telegramSection
+                case .ssh:
+                    sshKeysSection
+                    if showLocalNodeSection {
+                        localNodeSection
+                    }
+                case .colab:
+                    colabToggleSection
+                    if isColabEnabled || showDisabledColabDetails {
+                        colabConfigSection
+                        colabDiagnosticsSection
+                    }
+                }
+            }
+            .reliableRefreshable {
+                await loadSettings()
+            }
         }
-        .reliableRefreshable {
-            await loadSettings()
-        }
+        .background(AppTheme.canvasBackground)
         .navigationTitle("系统设置")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
-                Button {
-                    Task { await saveRemoteSettings() }
-                } label: {
-                    if saving { ProgressView() } else { Text("保存远端配置").fontWeight(.semibold) }
+                if activeGroup != .ssh {
+                    Button {
+                        Task { await saveRemoteSettings() }
+                    } label: {
+                        if saving {
+                            ProgressView()
+                        } else {
+                            Text("保存配置").fontWeight(.semibold)
+                        }
+                    }
+                    .disabled(saving || draftConfig == nil)
                 }
-                .disabled(saving || draftConfig == nil)
             }
         }
         .task {
@@ -61,6 +108,23 @@ struct SettingsView: View {
                 .environmentObject(store)
         }
     }
+
+    private var groupPickerBar: some View {
+        VStack(spacing: 0) {
+            Picker("设置分组", selection: $activeGroup) {
+                ForEach(SettingsGroup.allCases) { group in
+                    Text(group.title).tag(group)
+                }
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            Divider()
+        }
+        .background(AppTheme.canvasBackground)
+    }
+
+    // MARK: - Group 1: 程序配置
 
     private var localPreferencesSection: some View {
         Section("iOS 客户端偏好") {
@@ -166,101 +230,9 @@ struct SettingsView: View {
     }
 
     @ViewBuilder
-    private var providerSection: some View {
-        Section("算力提供方配置") {
-            Button {
-                store.openSetupWizard()
-            } label: {
-                Label("打开算力节点创建向导", systemImage: "wand.and.stars")
-            }
-
-            if store.localNodeSupported {
-                if localDraft?.enabled == true || store.localNodeConfig?.enabled == true,
-                   let local = Binding($localDraft) {
-                    Toggle("启用本机 Linux GPU 节点", isOn: local.enabled)
-                    if local.enabled.wrappedValue {
-                        TextField("本机节点名称 (如 local-gpu)", text: local.name)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                        TextField(
-                            "本机工作目录 (可选)",
-                            text: Binding(
-                                get: { local.workDir.wrappedValue ?? "" },
-                                set: { local.workDir.wrappedValue = $0.isEmpty ? nil : $0 }
-                            )
-                        )
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    }
-                    Button {
-                        guard let cfgToSave = localDraft else { return }
-                        Task {
-                            savingLocalNode = true
-                            _ = await store.saveLocalNode(cfgToSave)
-                            savingLocalNode = false
-                        }
-                    } label: {
-                        HStack {
-                            Label(savingLocalNode ? "正在保存本机节点..." : "保存本机节点配置", systemImage: "desktopcomputer")
-                            if savingLocalNode {
-                                Spacer()
-                                ProgressView()
-                            }
-                        }
-                    }
-                    .disabled(savingLocalNode)
-                } else {
-                    Button {
-                        store.openSetupWizard(source: .local)
-                    } label: {
-                        Label("添加本机 Linux GPU 节点", systemImage: "desktopcomputer")
-                    }
-                }
-            }
-
-            if let cfg = Binding($draftConfig) {
-                Toggle(
-                    "启用 Google Colab 扩展",
-                    isOn: Binding(
-                        get: { cfg.colabEnabled.wrappedValue ?? false },
-                        set: { cfg.colabEnabled.wrappedValue = $0 }
-                    )
-                )
-                Text("关闭后将隐藏 Colab 账号配额、工作台与会话创建入口，仅管理本机与私有 SSH GPU 节点。")
-                    .font(.caption2)
-                    .foregroundColor(.secondary)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var remoteGeneralSection: some View {
-        if let cfg = Binding($draftConfig) {
-            Section("Jasna Studio 后端配置") {
-                if cfg.colabEnabled.wrappedValue ?? false {
-                    Picker("Colab 认证模式 (--auth)", selection: cfg.authMode) {
-                        Text("oauth2").tag("oauth2")
-                        Text("adc").tag("adc")
-                    }
-                    .pickerStyle(.segmented)
-
-                    TextField("colab-cli 二进制路径", text: cfg.colabBin)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    Stepper("Colab 低余额预警：\(Int(cfg.alertLowBalance.wrappedValue)) CU", value: cfg.alertLowBalance, in: 0...500, step: 5)
-                }
-
-                TextField("配置文件 / 会话状态路径 (--config)", text: cfg.sessionConfigPath)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-            }
-        }
-    }
-
-    @ViewBuilder
     private var proxySection: some View {
         if let cfg = Binding($draftConfig) {
-            Section("子进程代理设置") {
+            Section {
                 if !proxyCustomMode {
                     Picker("代理类型", selection: $proxyType) {
                         ForEach(ProxyType.allCases) { item in
@@ -339,7 +311,7 @@ struct SettingsView: View {
                     Task { await testProxy() }
                 } label: {
                     HStack {
-                        Label("测试 Colab 连通性", systemImage: "network")
+                        Label("测试代理连通性", systemImage: "network")
                         if proxyTesting {
                             Spacer()
                             ProgressView()
@@ -347,28 +319,10 @@ struct SettingsView: View {
                     }
                 }
                 .disabled(proxyTesting)
-            }
-        }
-    }
-
-    private var sshKeysSection: some View {
-        Section("SSH 密钥托管") {
-            if let st = sshKeyStatus {
-                HStack {
-                    Text("就绪状态")
-                    Spacer()
-                    StatusBadge(text: st.ready ? "已就绪" : "待生成", color: st.ready ? .green : .orange)
-                }
-                if let active = st.activePath {
-                    LabeledContent("当前密钥", value: (active as NSString).lastPathComponent)
-                }
-                Button {
-                    Task { await generateSSHKey(overwrite: st.ready) }
-                } label: {
-                    Label(st.ready ? "重新生成托管 Ed25519 密钥" : "一键生成 Ed25519 密钥", systemImage: "key.fill")
-                }
-            } else {
-                ProgressView()
+            } header: {
+                Text("全局子进程代理设置")
+            } footer: {
+                Text("用于 Telegram 推送与 Colab 通信；私有 SSH 节点可在节点编辑页单独覆盖出口代理。")
             }
         }
     }
@@ -455,15 +409,141 @@ struct SettingsView: View {
         }
     }
 
-    private var diagnosticsSection: some View {
-        Section("诊断与维护") {
-            if store.colabEnabled || (draftConfig?.colabEnabled ?? false) {
+    // MARK: - Group 2: SSH 配置
+
+    private var sshKeysSection: some View {
+        Section("SSH 密钥托管") {
+            if let st = sshKeyStatus {
+                HStack {
+                    Text("就绪状态")
+                    Spacer()
+                    StatusBadge(text: st.ready ? "已就绪" : "待生成", color: st.ready ? .green : .orange)
+                }
+                if let active = st.activePath {
+                    LabeledContent("当前密钥", value: (active as NSString).lastPathComponent)
+                }
+                if let pubKey = st.keys.first(where: { $0.publicKey?.isEmpty == false })?.publicKey {
+                    Button {
+                        UIPasteboard.general.string = pubKey
+                        store.showToast(.success, title: "已复制 SSH 公钥")
+                    } label: {
+                        Label("复制当前公钥", systemImage: "doc.on.doc")
+                    }
+                }
+                Button {
+                    Task { await generateSSHKey(overwrite: st.ready) }
+                } label: {
+                    Label(st.ready ? "重新生成托管 Ed25519 密钥" : "一键生成 Ed25519 密钥", systemImage: "key.fill")
+                }
+            } else {
+                ProgressView()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var localNodeSection: some View {
+        if let local = Binding($localDraft) {
+            Section("本机 Linux GPU 节点 (local::host)") {
+                Toggle("启用本机 Linux GPU 节点", isOn: local.enabled)
+                if local.enabled.wrappedValue {
+                    TextField("本机节点名称 (如 local-gpu)", text: local.name)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    TextField(
+                        "本机工作目录 (可选)",
+                        text: Binding(
+                            get: { local.workDir.wrappedValue ?? "" },
+                            set: { local.workDir.wrappedValue = $0.isEmpty ? nil : $0 }
+                        )
+                    )
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                }
+                Button {
+                    guard let cfgToSave = localDraft else { return }
+                    Task {
+                        savingLocalNode = true
+                        _ = await store.saveLocalNode(cfgToSave)
+                        savingLocalNode = false
+                    }
+                } label: {
+                    HStack {
+                        Label(savingLocalNode ? "正在保存本机节点..." : "保存本机节点配置", systemImage: "desktopcomputer")
+                        if savingLocalNode {
+                            Spacer()
+                            ProgressView()
+                        }
+                    }
+                }
+                .disabled(savingLocalNode)
+            }
+        }
+    }
+
+    // MARK: - Group 3: Colab 配置
+
+    @ViewBuilder
+    private var colabToggleSection: some View {
+        if let cfg = Binding($draftConfig) {
+            Section {
+                Toggle(
+                    "启用 Google Colab 扩展",
+                    isOn: Binding(
+                        get: { cfg.colabEnabled.wrappedValue ?? false },
+                        set: { cfg.colabEnabled.wrappedValue = $0 }
+                    )
+                )
+                if !(cfg.colabEnabled.wrappedValue ?? false) {
+                    Button {
+                        showDisabledColabDetails.toggle()
+                    } label: {
+                        Label(
+                            showDisabledColabDetails ? "收起底层配置" : "展开查看底层配置",
+                            systemImage: showDisabledColabDetails ? "chevron.up" : "chevron.down"
+                        )
+                    }
+                }
+            } header: {
+                Text("Google Colab 扩展")
+            } footer: {
+                Text("关闭后将隐藏 Colab 账号配额、工作台与会话创建入口，仅管理本机与私有 SSH GPU 节点（修改后请点右上角「保存配置」生效）。")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var colabConfigSection: some View {
+        if let cfg = Binding($draftConfig) {
+            Section("Colab CLI 与认证") {
+                Picker("Colab 认证模式 (--auth)", selection: cfg.authMode) {
+                    Text("oauth2").tag("oauth2")
+                    Text("adc").tag("adc")
+                }
+                .pickerStyle(.segmented)
+
+                TextField("colab-cli 二进制路径", text: cfg.colabBin)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                TextField("配置文件 / 会话状态路径 (--config)", text: cfg.sessionConfigPath)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                TextField("OAuth Client Config (-c，可选)", text: cfg.oauthConfigPath)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                Stepper("Colab 低余额预警：\(Int(cfg.alertLowBalance.wrappedValue)) CU", value: cfg.alertLowBalance, in: 0...500, step: 5)
+
                 Button {
                     Task { await checkCLIUpdate() }
                 } label: {
                     Label("检查 colab-cli 更新", systemImage: "arrow.down.app")
                 }
             }
+        }
+    }
+
+    private var colabDiagnosticsSection: some View {
+        Section("Colab 日志与诊断") {
             Button {
                 showLogsSheet = true
             } label: {
@@ -471,6 +551,8 @@ struct SettingsView: View {
             }
         }
     }
+
+    // MARK: - Actions & Helpers
 
     private func loadSettings() async {
         await store.refreshNodesConfigOnly()

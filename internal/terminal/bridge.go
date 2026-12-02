@@ -192,6 +192,7 @@ func (b *Bridge) HandleWS(w http.ResponseWriter, r *http.Request, sessionName st
 
 	workDir := "/content"
 	bannerLabel := fmt.Sprintf("Colab VM (%s)", sessionName)
+	sshSudoActive := false
 
 	switch nk.Provider {
 	case nodes.ProviderLocal:
@@ -219,7 +220,12 @@ func (b *Bridge) HandleWS(w http.ResponseWriter, r *http.Request, sessionName st
 		if workDir == "" {
 			workDir = "~/jasna-workspace"
 		}
-		bannerLabel = fmt.Sprintf("私有服务器 (%s · %s@%s)", node.Name, node.User, node.Host)
+		if node.EffectiveSudoEnabled() {
+			sshSudoActive = true
+			bannerLabel = fmt.Sprintf("私有服务器 (%s · %s@%s -> root)", node.Name, node.User, node.Host)
+		} else {
+			bannerLabel = fmt.Sprintf("私有服务器 (%s · %s@%s)", node.Name, node.User, node.Host)
+		}
 
 	default:
 		if !colab.HasLocalSession(b.store.ResolveAccountSessionFilePath(nk.AccountID), nk.ID) {
@@ -279,6 +285,9 @@ func (b *Bridge) HandleWS(w http.ResponseWriter, r *http.Request, sessionName st
 
 	// Start or re-attach persistent per-tab tmux session landed in workDir so tasks survive disconnects.
 	persistName, startCmd := buildPersistentShellCommandForDir(tabID, workDir, cols, rows, true)
+	if sshSudoActive {
+		startCmd = b.pool.WrapTerminalCommand(sessionKey, startCmd)
+	}
 	if err := session.Start(startCmd); err != nil {
 		if shellErr := session.Shell(); shellErr != nil {
 			sendErr("启动远程 Shell 失败: " + shellErr.Error())

@@ -59,6 +59,8 @@ type SSHNodeConfig struct {
 	Password        string                `json:"password,omitempty"`
 	HostKeyPolicy   string                `json:"host_key_policy,omitempty"` // insecure | tofu
 	HostFingerprint string                `json:"host_fingerprint,omitempty"`
+	SudoEnabled     bool                  `json:"sudo_enabled,omitempty"`
+	SudoPassword    string                `json:"sudo_password,omitempty"`
 	JasnaRoot       string                `json:"jasna_root,omitempty"`
 	WorkDir         string                `json:"work_dir,omitempty"`
 	DownloadDir     string                `json:"download_dir,omitempty"`
@@ -74,9 +76,23 @@ type SSHNodeConfig struct {
 
 	// Redacted status flags populated by SanitizeSSHNode / API responses.
 	HasPassword     bool `json:"has_password,omitempty"`
+	HasSudoPassword bool `json:"has_sudo_password,omitempty"`
 	HasPrivateKey   bool `json:"has_private_key,omitempty"`
 	HasPassphrase   bool `json:"has_passphrase,omitempty"`
 	HasRcloneConfig bool `json:"has_rclone_config,omitempty"`
+}
+
+// EffectiveSudoEnabled reports whether non-root sudo -i escalation should be used on this SSH node.
+func (n SSHNodeConfig) EffectiveSudoEnabled() bool {
+	return n.SudoEnabled && !strings.EqualFold(strings.TrimSpace(n.User), "root")
+}
+
+// EffectiveSudoPassword returns the dedicated sudo password if set, or falls back to the SSH login password.
+func (n SSHNodeConfig) EffectiveSudoPassword() string {
+	if n.SudoPassword != "" {
+		return n.SudoPassword
+	}
+	return n.Password
 }
 
 // IsValidSSHNodeID checks whether id is safe for API routes, NodeKey strings, and filenames.
@@ -228,6 +244,7 @@ func normalizeSSHNodeConfig(node SSHNodeConfig, idx int) (SSHNodeConfig, bool) {
 		}
 	}
 	node.HasPassword = false
+	node.HasSudoPassword = false
 	node.HasPrivateKey = false
 	node.HasPassphrase = false
 	node.HasRcloneConfig = false
@@ -255,10 +272,12 @@ func cloneSSHNodes(src []SSHNodeConfig) []SSHNodeConfig {
 func SanitizeSSHNode(node SSHNodeConfig) SSHNodeConfig {
 	cp := cloneSSHNode(node)
 	cp.HasPassword = cp.Password != ""
+	cp.HasSudoPassword = cp.SudoPassword != ""
 	cp.HasPrivateKey = cp.PrivateKeyPEM != ""
 	cp.HasPassphrase = cp.Passphrase != ""
 	cp.HasRcloneConfig = cp.JasnaOverride != nil && cp.JasnaOverride.RcloneConfig != ""
 	cp.Password = ""
+	cp.SudoPassword = ""
 	cp.PrivateKeyPEM = ""
 	cp.Passphrase = ""
 	if cp.JasnaOverride != nil {

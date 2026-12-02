@@ -197,7 +197,7 @@ func (r *Registry) ResolveNodePaths(rawKey string) (workDir, jasnaRoot, download
 
 		home := probe.HomeDir
 		if home == "" && ok {
-			if node.User == "" || node.User == "root" {
+			if node.User == "" || node.User == "root" || node.EffectiveSudoEnabled() {
 				home = "/root"
 			} else {
 				home = "/home/" + node.User

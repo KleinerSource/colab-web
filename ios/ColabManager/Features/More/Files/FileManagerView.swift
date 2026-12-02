@@ -243,7 +243,7 @@ struct FileManagerView: View {
                         Task { await loadDir(sess.effectiveWorkDir) }
                     } label: {
                         HStack {
-                            Text(sess.displayWithAccount)
+                            Text(sess.selectorLabel(in: activeSessions))
                             if sess.apiKey == selectedSession {
                                 Image(systemName: "checkmark")
                             }

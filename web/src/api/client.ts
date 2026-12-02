@@ -303,6 +303,7 @@ export const api = {
     id: string,
     node: Partial<SSHNodeConfig> & {
       clear_password?: boolean;
+      clear_sudo_password?: boolean;
       clear_private_key?: boolean;
       clear_passphrase?: boolean;
       clear_rclone_config?: boolean;

@@ -66,6 +66,8 @@ export interface SSHNodeConfig {
   password?: string;
   host_key_policy?: 'tofu' | 'insecure' | string;
   host_fingerprint?: string;
+  sudo_enabled?: boolean;
+  sudo_password?: string;
   jasna_root?: string;
   work_dir?: string;
   download_dir?: string;
@@ -79,6 +81,7 @@ export interface SSHNodeConfig {
   notes?: string;
   created_at?: string;
   has_password?: boolean;
+  has_sudo_password?: boolean;
   has_private_key?: boolean;
   has_passphrase?: boolean;
   has_rclone_config?: boolean;
@@ -89,6 +92,8 @@ export interface SSHTestResult {
   host?: string;
   port?: number;
   user?: string;
+  effective_user?: string;
+  sudo_active?: boolean;
   os_info?: string;
   arch?: string;
   home_dir?: string;

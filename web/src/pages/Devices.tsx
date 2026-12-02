@@ -464,6 +464,11 @@ export const Devices: React.FC<DevicesProps> = ({
                     <span className={`w-2 h-2 rounded-full shrink-0 ${getAccountDotClass(n.color || 'sky')}`} />
                     <span className="truncate">{n.name}</span>
                     {!n.enabled && <span className="text-[10px] px-1.5 rounded bg-slate-700 text-slate-300 shrink-0">已禁用</span>}
+                    {n.sudo_enabled && (n.user || '').trim().toLowerCase() !== 'root' && (
+                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-500 font-medium shrink-0">
+                        sudo -&gt; root
+                      </span>
+                    )}
                   </div>
                   <div className="text-[11px] text-slate-500 font-mono truncate">
                     {n.user}@{n.host}:{n.port} ({n.auth_type})

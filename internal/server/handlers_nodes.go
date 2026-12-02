@@ -311,6 +311,7 @@ func (s *Server) handleUpdateSSHNode(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		config.SSHNodeConfig
 		ClearPassword      bool `json:"clear_password"`
+		ClearSudoPassword  bool `json:"clear_sudo_password"`
 		ClearPrivateKey    bool `json:"clear_private_key"`
 		ClearPassphrase    bool `json:"clear_passphrase"`
 		ClearRcloneConfig  bool `json:"clear_rclone_config"`
@@ -327,6 +328,7 @@ func (s *Server) handleUpdateSSHNode(w http.ResponseWriter, r *http.Request) {
 
 	updated, err := s.store.UpdateSSHNode(id, func(n *config.SSHNodeConfig) {
 		prevPassword := n.Password
+		prevSudoPassword := n.SudoPassword
 		prevPEM := n.PrivateKeyPEM
 		prevPassphrase := n.Passphrase
 		prevFingerprint := n.HostFingerprint
@@ -343,6 +345,11 @@ func (s *Server) handleUpdateSSHNode(w http.ResponseWriter, r *http.Request) {
 			n.Password = ""
 		} else if strings.TrimSpace(n.Password) == "" {
 			n.Password = prevPassword
+		}
+		if body.ClearSudoPassword {
+			n.SudoPassword = ""
+		} else if n.SudoPassword == "" {
+			n.SudoPassword = prevSudoPassword
 		}
 		if body.ClearPrivateKey {
 			n.PrivateKeyPEM = ""
@@ -439,6 +446,9 @@ func (s *Server) handleTestSSHNode(w http.ResponseWriter, r *http.Request) {
 		if existing, ok := s.store.GetSSHNode(body.ID); ok {
 			if strings.TrimSpace(body.Password) == "" {
 				body.Password = existing.Password
+			}
+			if body.SudoPassword == "" {
+				body.SudoPassword = existing.SudoPassword
 			}
 			if strings.TrimSpace(body.PrivateKeyPEM) == "" {
 				body.PrivateKeyPEM = existing.PrivateKeyPEM

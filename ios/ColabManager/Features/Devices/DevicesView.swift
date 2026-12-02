@@ -550,6 +550,9 @@ struct DevicesView: View {
                                 compact: true
                             )
                             StatusBadge(text: node.authType, color: .cyan, compact: true)
+                            if node.sudoEnabled && node.user.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != "root" {
+                                StatusBadge(text: "sudo root", color: .orange, compact: true)
+                            }
                         }
                         Text("\(node.user)@\(node.host):\(node.port > 0 ? node.port : 22)")
                             .font(.caption.monospaced())

@@ -47,7 +47,7 @@ struct PackagesView: View {
                     Section("目标设备") {
                         Picker("设备", selection: $selectedSession) {
                             ForEach(activeSessions) { sess in
-                                Text(sess.displayWithAccount).tag(sess.apiKey)
+                                Text(sess.selectorLabel(in: activeSessions)).tag(sess.apiKey)
                             }
                         }
                         .onChange(of: selectedSession) { _ in

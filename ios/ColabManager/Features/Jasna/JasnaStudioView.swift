@@ -504,7 +504,7 @@ struct JasnaStudioView: View {
                     Task { await loadOverview() }
                 } label: {
                     HStack {
-                        Text(sess.displayWithAccount)
+                        Text(sess.selectorLabel(in: activeSessions))
                         if sess.apiKey == selectedSession {
                             Image(systemName: "checkmark")
                         }

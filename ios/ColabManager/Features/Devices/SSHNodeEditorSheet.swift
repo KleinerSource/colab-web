@@ -21,7 +21,10 @@ struct SSHNodeFormView: View {
     @State private var privateKeyPem: String = ""
     @State private var passphrase: String = ""
     @State private var password: String = ""
+    @State private var sudoEnabled: Bool = false
+    @State private var sudoPassword: String = ""
     @State private var clearPassword: Bool = false
+    @State private var clearSudoPassword: Bool = false
     @State private var clearPrivateKey: Bool = false
     @State private var clearPassphrase: Bool = false
     @State private var hostKeyPolicy: String = "tofu"
@@ -155,6 +158,24 @@ struct SSHNodeFormView: View {
                         }
                     }
 
+                    if user.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != "root" {
+                        Toggle("使用 sudo -i 提权到 root", isOn: $sudoEnabled)
+                        if sudoEnabled {
+                            SecureField(
+                                editingNode?.hasSudoPassword == true
+                                    ? "sudo 提权密码（已保存，留空不变）"
+                                    : "sudo 提权密码（可选，留空用免密或 SSH 密码）",
+                                text: $sudoPassword
+                            )
+                            if editingNode?.hasSudoPassword == true {
+                                Toggle("清除已保存 sudo 密码", isOn: $clearSudoPassword)
+                            }
+                            Text("开启后，命令执行、文件读写、Jasna 部署与交互终端将自动通过 sudo -i 切换为 root 权限。")
+                                .font(.caption2)
+                                .foregroundColor(.secondary)
+                        }
+                    }
+
                     Picker("主机指纹策略", selection: $hostKeyPolicy) {
                         Text("首次信任 (TOFU)").tag("tofu")
                         Text("忽略指纹校验 (insecure)").tag("insecure")
@@ -207,6 +228,9 @@ struct SSHNodeFormView: View {
                                     Text("(\(ms) ms)")
                                         .font(.caption.monospacedDigit())
                                         .foregroundColor(.secondary)
+                                }
+                                if res.sudoActive && res.ok {
+                                    StatusBadge(text: "sudo -> root", color: .orange, compact: true)
                                 }
                             }
                             if let msg = res.error ?? res.message, !msg.isEmpty {
@@ -325,6 +349,7 @@ struct SSHNodeFormView: View {
         authType = node.authType.isEmpty ? "managed_key" : node.authType
         keyPath = node.keyPath ?? ""
         hostKeyPolicy = node.hostKeyPolicy ?? "tofu"
+        sudoEnabled = node.sudoEnabled
         jasnaRoot = node.jasnaRoot ?? ""
         workDir = node.workDir ?? ""
         downloadDir = node.downloadDir ?? ""
@@ -354,6 +379,7 @@ struct SSHNodeFormView: View {
         defer { isTesting = false }
 
         let req = SSHTestRequest(
+            id: editingNode?.id,
             host: host.trimmingCharacters(in: .whitespacesAndNewlines),
             port: parsedPort(),
             user: user.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -362,12 +388,16 @@ struct SSHNodeFormView: View {
             privateKeyPem: trimmedOrNil(privateKeyPem),
             passphrase: trimmedOrNil(passphrase),
             password: trimmedOrNil(password),
+            sudoEnabled: sudoEnabled,
+            sudoPassword: sudoPassword.isEmpty ? nil : sudoPassword,
             hostKeyPolicy: hostKeyPolicy
         )
         do {
             if let editing = editingNode,
                privateKeyPem.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-               password.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+               password.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               sudoEnabled == editing.sudoEnabled,
+               sudoPassword.isEmpty {
                 testResult = try await store.api.testSSHNode(id: editing.id, payload: req)
             } else {
                 testResult = try await store.api.testSSHNodeConfig(req)
@@ -415,6 +445,8 @@ struct SSHNodeFormView: View {
             privateKeyPem: trimmedOrNil(privateKeyPem),
             passphrase: trimmedOrNil(passphrase),
             password: trimmedOrNil(password),
+            sudoEnabled: sudoEnabled,
+            sudoPassword: sudoPassword.isEmpty ? nil : sudoPassword,
             hostKeyPolicy: hostKeyPolicy,
             jasnaRoot: trimmedOrNil(jasnaRoot),
             workDir: trimmedOrNil(workDir),
@@ -427,6 +459,7 @@ struct SSHNodeFormView: View {
             jasnaOverride: editingNode?.jasnaOverride,
             notes: trimmedOrNil(notes),
             clearPassword: clearPassword ? true : nil,
+            clearSudoPassword: clearSudoPassword ? true : nil,
             clearPrivateKey: clearPrivateKey ? true : nil,
             clearPassphrase: clearPassphrase ? true : nil,
             resetHostFingerprint: resetHostFingerprint ? true : nil

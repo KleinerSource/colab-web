@@ -41,6 +41,8 @@ const DEFAULT_FORM: Partial<SSHNodeConfig> = {
   private_key_pem: '',
   passphrase: '',
   password: '',
+  sudo_enabled: false,
+  sudo_password: '',
   host_key_policy: 'tofu',
   jasna_root: '~/jasna-pipeline',
   work_dir: '~/jasna-work',
@@ -70,17 +72,20 @@ export const SSHNodeForm: React.FC<SSHNodeFormProps> = ({
   const [installingKey, setInstallingKey] = useState(false);
   const [testResult, setTestResult] = useState<SSHTestResult | null>(null);
   const [clearPassword, setClearPassword] = useState(false);
+  const [clearSudoPassword, setClearSudoPassword] = useState(false);
   const [clearPrivateKey, setClearPrivateKey] = useState(false);
 
   useEffect(() => {
     setTestResult(null);
     setClearPassword(false);
+    setClearSudoPassword(false);
     setClearPrivateKey(false);
     if (editing) {
       setForm({
         ...DEFAULT_FORM,
         ...editing,
         password: '',
+        sudo_password: '',
         private_key_pem: '',
         passphrase: '',
       });
@@ -156,6 +161,7 @@ export const SSHNodeForm: React.FC<SSHNodeFormProps> = ({
         await api.updateSSHNode(editing.id, {
           ...payload,
           clear_password: clearPassword,
+          clear_sudo_password: clearSudoPassword,
           clear_private_key: clearPrivateKey,
         });
         pushToast({ type: 'success', title: `已更新私有服务器: ${form.name || form.host}` });
@@ -350,6 +356,65 @@ export const SSHNodeForm: React.FC<SSHNodeFormProps> = ({
             </div>
           )}
 
+          {(form.user || '').trim().toLowerCase() !== 'root' && (
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3.5 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-100 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(form.sudo_enabled)}
+                    onChange={(e) => setForm((p) => ({ ...p, sudo_enabled: e.target.checked }))}
+                    className="accent-amber-500"
+                  />
+                  <span>使用 sudo -i 提权到 root 权限</span>
+                </label>
+                {form.sudo_enabled && (
+                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-500 font-medium">
+                    非 root 用户提权
+                  </span>
+                )}
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                开启后，命令执行、文件读写、Jasna 部署与交互终端将自动通过 <code className="font-mono">sudo -i</code> 切换为 root 权限。
+              </div>
+
+              {form.sudo_enabled && (
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                      sudo 提权密码（可选）
+                      {editing?.has_sudo_password && !clearSudoPassword ? '（已保存，留空保持不变）' : ''}
+                    </label>
+                    {editing?.has_sudo_password && (
+                      <label className="flex items-center gap-1 text-xs text-rose-400 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={clearSudoPassword}
+                          onChange={(e) => setClearSudoPassword(e.target.checked)}
+                        />
+                        清除已保存 sudo 密码
+                      </label>
+                    )}
+                  </div>
+                  <input
+                    type="password"
+                    value={form.sudo_password || ''}
+                    onChange={(e) => {
+                      setClearSudoPassword(false);
+                      setForm((p) => ({ ...p, sudo_password: e.target.value }));
+                    }}
+                    placeholder={
+                      editing?.has_sudo_password && !clearSudoPassword
+                        ? '留空沿用已保存 sudo 密码'
+                        : '留空则优先使用免密 NOPASSWD 或回退到上方 SSH 登录密码'
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                  />
+                </div>
+              )}
+            </div>
+          )}
+
           <div className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-3">
             <div className="text-xs font-semibold text-slate-600 dark:text-slate-300">目录与运行配置（支持 ~/ 相对用户主目录）</div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -457,6 +522,7 @@ export const SSHNodeForm: React.FC<SSHNodeFormProps> = ({
                 <div className="space-y-0.5 text-[11px] opacity-90">
                   <div>
                     系统: {testResult.os_info || '-'} ({testResult.arch || '-'}) · HOME: {testResult.home_dir || '-'}
+                    {testResult.sudo_active ? ' · 已通过 sudo -i 提权至 root' : ''}
                   </div>
                   <div>
                     GPU:{' '}

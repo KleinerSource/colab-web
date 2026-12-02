@@ -112,7 +112,7 @@ func TestSSHNodesCRUDAndRedaction(t *testing.T) {
 	})
 	h := srv.Handler()
 
-	// Create SSH node with password secret.
+	// Create SSH node with password and sudo secrets.
 	createBody := `{
 		"id": "ubuntu_gpu",
 		"name": "Ubuntu 4090",
@@ -122,6 +122,8 @@ func TestSSHNodesCRUDAndRedaction(t *testing.T) {
 		"user": "ubuntu",
 		"auth_type": "password",
 		"password": "super-secret-password",
+		"sudo_enabled": true,
+		"sudo_password": "secret-sudo-password",
 		"work_dir": "~/jasna-work",
 		"jasna_root": "~/jasna-pipeline"
 	}`
@@ -130,7 +132,7 @@ func TestSSHNodesCRUDAndRedaction(t *testing.T) {
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create ssh status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	if bytes.Contains(rec.Body.Bytes(), []byte("super-secret-password")) {
+	if bytes.Contains(rec.Body.Bytes(), []byte("super-secret-password")) || bytes.Contains(rec.Body.Bytes(), []byte("secret-sudo-password")) {
 		t.Fatalf("secret leaked in create response: %s", rec.Body.String())
 	}
 
@@ -153,14 +155,15 @@ func TestSSHNodesCRUDAndRedaction(t *testing.T) {
 		t.Fatalf("expected ssh node to have HasRuntimeLimit=false, got %+v", nodesResp.Nodes[0].Capabilities)
 	}
 
-	// Update SSH node omitting password -> preserves existing password.
+	// Update SSH node omitting password/sudo_password -> preserves existing secrets.
 	updateBody := `{
 		"name": "Ubuntu 4090 Updated",
 		"enabled": true,
 		"host": "10.0.0.9",
 		"port": 2222,
 		"user": "ubuntu",
-		"auth_type": "password"
+		"auth_type": "password",
+		"sudo_enabled": true
 	}`
 	recUp := httptest.NewRecorder()
 	h.ServeHTTP(recUp, httptest.NewRequest(http.MethodPut, "/api/nodes/ssh/ubuntu_gpu", bytes.NewBufferString(updateBody)))
@@ -175,6 +178,35 @@ func TestSSHNodesCRUDAndRedaction(t *testing.T) {
 	}
 	if !upResp.Node.HasPassword || upResp.Node.Password != "" {
 		t.Fatalf("expected preserved redacted password, got %+v", upResp.Node)
+	}
+	if !upResp.Node.SudoEnabled || !upResp.Node.HasSudoPassword || upResp.Node.SudoPassword != "" {
+		t.Fatalf("expected preserved redacted sudo_password, got %+v", upResp.Node)
+	}
+
+	// Clear sudo_password explicitly while keeping sudo_enabled=true.
+	clearSudoBody := `{
+		"name": "Ubuntu 4090 Updated",
+		"enabled": true,
+		"host": "10.0.0.9",
+		"port": 2222,
+		"user": "ubuntu",
+		"auth_type": "password",
+		"sudo_enabled": true,
+		"clear_sudo_password": true
+	}`
+	recClear := httptest.NewRecorder()
+	h.ServeHTTP(recClear, httptest.NewRequest(http.MethodPut, "/api/nodes/ssh/ubuntu_gpu", bytes.NewBufferString(clearSudoBody)))
+	if recClear.Code != http.StatusOK {
+		t.Fatalf("clear sudo password status=%d body=%s", recClear.Code, recClear.Body.String())
+	}
+	var clearResp struct {
+		Node config.SSHNodeConfig `json:"node"`
+	}
+	if err := json.Unmarshal(recClear.Body.Bytes(), &clearResp); err != nil {
+		t.Fatalf("decode clear sudo response: %v", err)
+	}
+	if clearResp.Node.HasSudoPassword {
+		t.Fatalf("expected HasSudoPassword=false after clear_sudo_password, got %+v", clearResp.Node)
 	}
 
 	// Preflight for disabled/missing node returns 400 clearly.

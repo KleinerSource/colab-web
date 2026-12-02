@@ -165,6 +165,7 @@ struct SSHNodeConfig: Codable, Identifiable, Equatable, Hashable {
     var keyPath: String?
     var hostKeyPolicy: String?
     var hostFingerprint: String?
+    var sudoEnabled: Bool
     var jasnaRoot: String?
     var workDir: String?
     var downloadDir: String?
@@ -177,6 +178,7 @@ struct SSHNodeConfig: Codable, Identifiable, Equatable, Hashable {
     var notes: String?
     var createdAt: String?
     var hasPassword: Bool
+    var hasSudoPassword: Bool
     var hasPrivateKey: Bool
     var hasPassphrase: Bool
     var hasRcloneConfig: Bool
@@ -195,6 +197,7 @@ struct SSHNodeConfig: Codable, Identifiable, Equatable, Hashable {
         case keyPath = "key_path"
         case hostKeyPolicy = "host_key_policy"
         case hostFingerprint = "host_fingerprint"
+        case sudoEnabled = "sudo_enabled"
         case jasnaRoot = "jasna_root"
         case workDir = "work_dir"
         case downloadDir = "download_dir"
@@ -207,6 +210,7 @@ struct SSHNodeConfig: Codable, Identifiable, Equatable, Hashable {
         case notes
         case createdAt = "created_at"
         case hasPassword = "has_password"
+        case hasSudoPassword = "has_sudo_password"
         case hasPrivateKey = "has_private_key"
         case hasPassphrase = "has_passphrase"
         case hasRcloneConfig = "has_rclone_config"
@@ -225,6 +229,7 @@ struct SSHNodeConfig: Codable, Identifiable, Equatable, Hashable {
         keyPath = try c.decodeIfPresent(String.self, forKey: .keyPath)
         hostKeyPolicy = try c.decodeIfPresent(String.self, forKey: .hostKeyPolicy)
         hostFingerprint = try c.decodeIfPresent(String.self, forKey: .hostFingerprint)
+        sudoEnabled = try c.decodeIfPresent(Bool.self, forKey: .sudoEnabled) ?? false
         jasnaRoot = try c.decodeIfPresent(String.self, forKey: .jasnaRoot)
         workDir = try c.decodeIfPresent(String.self, forKey: .workDir)
         downloadDir = try c.decodeIfPresent(String.self, forKey: .downloadDir)
@@ -237,6 +242,7 @@ struct SSHNodeConfig: Codable, Identifiable, Equatable, Hashable {
         notes = try c.decodeIfPresent(String.self, forKey: .notes)
         createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt)
         hasPassword = try c.decodeIfPresent(Bool.self, forKey: .hasPassword) ?? false
+        hasSudoPassword = try c.decodeIfPresent(Bool.self, forKey: .hasSudoPassword) ?? false
         hasPrivateKey = try c.decodeIfPresent(Bool.self, forKey: .hasPrivateKey) ?? false
         hasPassphrase = try c.decodeIfPresent(Bool.self, forKey: .hasPassphrase) ?? false
         hasRcloneConfig = try c.decodeIfPresent(Bool.self, forKey: .hasRcloneConfig) ?? false
@@ -274,6 +280,8 @@ struct SSHNodeUpsertRequest: Encodable {
     var privateKeyPem: String?
     var passphrase: String?
     var password: String?
+    var sudoEnabled: Bool?
+    var sudoPassword: String?
     var hostKeyPolicy: String?
     var jasnaRoot: String?
     var workDir: String?
@@ -286,6 +294,7 @@ struct SSHNodeUpsertRequest: Encodable {
     var jasnaOverride: AccountJasnaOverride?
     var notes: String?
     var clearPassword: Bool?
+    var clearSudoPassword: Bool?
     var clearPrivateKey: Bool?
     var clearPassphrase: Bool?
     var resetHostFingerprint: Bool?
@@ -302,6 +311,8 @@ struct SSHNodeUpsertRequest: Encodable {
         case privateKeyPem = "private_key_pem"
         case passphrase
         case password
+        case sudoEnabled = "sudo_enabled"
+        case sudoPassword = "sudo_password"
         case hostKeyPolicy = "host_key_policy"
         case jasnaRoot = "jasna_root"
         case workDir = "work_dir"
@@ -314,6 +325,7 @@ struct SSHNodeUpsertRequest: Encodable {
         case jasnaOverride = "jasna_override"
         case notes
         case clearPassword = "clear_password"
+        case clearSudoPassword = "clear_sudo_password"
         case clearPrivateKey = "clear_private_key"
         case clearPassphrase = "clear_passphrase"
         case resetHostFingerprint = "reset_host_fingerprint"
@@ -321,6 +333,7 @@ struct SSHNodeUpsertRequest: Encodable {
 }
 
 struct SSHTestRequest: Encodable {
+    var id: String?
     var host: String?
     var port: Int?
     var user: String?
@@ -329,9 +342,12 @@ struct SSHTestRequest: Encodable {
     var privateKeyPem: String?
     var passphrase: String?
     var password: String?
+    var sudoEnabled: Bool?
+    var sudoPassword: String?
     var hostKeyPolicy: String?
 
     enum CodingKeys: String, CodingKey {
+        case id
         case host
         case port
         case user
@@ -340,6 +356,8 @@ struct SSHTestRequest: Encodable {
         case privateKeyPem = "private_key_pem"
         case passphrase
         case password
+        case sudoEnabled = "sudo_enabled"
+        case sudoPassword = "sudo_password"
         case hostKeyPolicy = "host_key_policy"
     }
 }
@@ -349,6 +367,8 @@ struct SSHTestResult: Codable, Equatable {
     let host: String?
     let port: Int?
     let user: String?
+    let effectiveUser: String?
+    let sudoActive: Bool
     let osInfo: String?
     let arch: String?
     let homeDir: String?
@@ -364,6 +384,8 @@ struct SSHTestResult: Codable, Equatable {
         case host
         case port
         case user
+        case effectiveUser = "effective_user"
+        case sudoActive = "sudo_active"
         case osInfo = "os_info"
         case arch
         case homeDir = "home_dir"
@@ -381,6 +403,8 @@ struct SSHTestResult: Codable, Equatable {
         host = try c.decodeIfPresent(String.self, forKey: .host)
         port = try c.decodeIfPresent(Int.self, forKey: .port)
         user = try c.decodeIfPresent(String.self, forKey: .user)
+        effectiveUser = try c.decodeIfPresent(String.self, forKey: .effectiveUser)
+        sudoActive = try c.decodeIfPresent(Bool.self, forKey: .sudoActive) ?? false
         osInfo = try c.decodeIfPresent(String.self, forKey: .osInfo)
         arch = try c.decodeIfPresent(String.self, forKey: .arch)
         homeDir = try c.decodeIfPresent(String.self, forKey: .homeDir)

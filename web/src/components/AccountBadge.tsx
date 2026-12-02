@@ -100,21 +100,21 @@ export function getProviderLabel(provider?: string): string {
   }
 }
 
-export function formatSessionOptionLabel(s: SessionInfo): string {
-  const prefix =
-    s.provider === 'local'
-      ? '[本机] '
-      : s.provider === 'ssh'
-      ? '[SSH] '
-      : s.account_name
-      ? `[${s.account_name}] `
-      : '';
-  const hw = s.hardware || s.os_info || s.variant || '-';
-  return `${prefix}${s.name} (${hw} · ${s.status})`;
+export function formatSessionOptionLabel(
+  s: SessionInfo,
+  allSessions?: ReadonlyArray<Pick<SessionInfo, 'name'>>,
+): string {
+  const hasDupName = !!allSessions && allSessions.filter((x) => x.name === s.name).length > 1;
+  if (hasDupName) {
+    const disambiguator = s.account_name || getProviderLabel(s.provider);
+    return disambiguator ? `${s.name} (${disambiguator})` : s.name;
+  }
+  return s.name;
 }
 
 export const ProviderBadge: React.FC<{ provider?: string; compact?: boolean }> = ({ provider, compact = false }) => {
   const p = (provider || 'colab').toLowerCase();
+  if (p === 'ssh') return null;
   const styles: Record<string, string> = {
     local: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border-emerald-500/30',
     ssh: 'bg-sky-500/15 text-sky-600 dark:text-sky-300 border-sky-500/30',

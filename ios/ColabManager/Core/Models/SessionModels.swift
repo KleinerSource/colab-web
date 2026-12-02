@@ -17,11 +17,17 @@ struct SessionInfo: Codable, Identifiable, Hashable {
     var id: String { apiKey }
 
     var displayWithAccount: String {
-        let prefix = providerDisplayName
-        if !prefix.isEmpty {
-            return "[\(prefix)] \(name) (\(hardware) · \(status))"
+        let suffix = providerDisplayName
+        return suffix.isEmpty ? name : "\(name) (\(suffix))"
+    }
+
+    func selectorLabel(in sessions: [SessionInfo]) -> String {
+        let hasDupName = sessions.filter { $0.name == name }.count > 1
+        if hasDupName {
+            let suffix = providerDisplayName
+            return suffix.isEmpty ? name : "\(name) (\(suffix))"
         }
-        return "\(name) (\(hardware) · \(status))"
+        return name
     }
 
     let key: String?

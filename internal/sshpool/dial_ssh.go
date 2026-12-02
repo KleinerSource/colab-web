@@ -20,19 +20,21 @@ import (
 
 // SSHTestResult summarizes a live connectivity and host/GPU probe for a remote SSH node.
 type SSHTestResult struct {
-	OK          bool     `json:"ok"`
-	LatencyMs   int64    `json:"latency_ms"`
-	Host        string   `json:"host"`
-	Port        int      `json:"port"`
-	User        string   `json:"user"`
-	OSInfo      string   `json:"os_info,omitempty"`
-	Arch        string   `json:"arch,omitempty"`
-	HomeDir     string   `json:"home_dir,omitempty"`
-	GPUNames    []string `json:"gpu_names,omitempty"`
-	GPUCount    int      `json:"gpu_count"`
-	DriverVer   string   `json:"driver_version,omitempty"`
-	Fingerprint string   `json:"fingerprint,omitempty"`
-	Message     string   `json:"message,omitempty"`
+	OK            bool     `json:"ok"`
+	LatencyMs     int64    `json:"latency_ms"`
+	Host          string   `json:"host"`
+	Port          int      `json:"port"`
+	User          string   `json:"user"`
+	EffectiveUser string   `json:"effective_user,omitempty"`
+	SudoActive    bool     `json:"sudo_active,omitempty"`
+	OSInfo        string   `json:"os_info,omitempty"`
+	Arch          string   `json:"arch,omitempty"`
+	HomeDir       string   `json:"home_dir,omitempty"`
+	GPUNames      []string `json:"gpu_names,omitempty"`
+	GPUCount      int      `json:"gpu_count"`
+	DriverVer     string   `json:"driver_version,omitempty"`
+	Fingerprint   string   `json:"fingerprint,omitempty"`
+	Message       string   `json:"message,omitempty"`
 }
 
 func resolveSSHAuthMethods(node config.SSHNodeConfig, store *config.Store, autoKey bool) ([]ssh.AuthMethod, error) {
@@ -181,7 +183,9 @@ func dialDirectSSH(ctx context.Context, node config.SSHNodeConfig, store *config
 	return ssh.NewClient(sshConn, chans, reqs), capturedFingerprint, nil
 }
 
-const quickProbeCmd = `echo "__H__=$(hostname -s 2>/dev/null || hostname 2>/dev/null)"; ` +
+const quickProbeCmd = `echo "__WHO__=$(id -un 2>/dev/null)"; ` +
+	`echo "__UID__=$(id -u 2>/dev/null)"; ` +
+	`echo "__H__=$(hostname -s 2>/dev/null || hostname 2>/dev/null)"; ` +
 	`echo "__A__=$(uname -m 2>/dev/null)"; ` +
 	`echo "__D__=$HOME"; ` +
 	`if [ -r /etc/os-release ]; then . /etc/os-release 2>/dev/null; echo "__OS__=${PRETTY_NAME:-$NAME $VERSION_ID}"; else echo "__OS__=$(uname -sr)"; fi; ` +
@@ -189,12 +193,18 @@ const quickProbeCmd = `echo "__H__=$(hostname -s 2>/dev/null || hostname 2>/dev/
 
 // ProbeSSHClient collects lightweight OS, arch, HOME, and GPU info on an established *ssh.Client.
 func ProbeSSHClient(ctx context.Context, client *ssh.Client) (nodes.ProbeSummary, error) {
+	sum, _, err := ProbeSSHClientWithSudo(ctx, client, false, "")
+	return sum, err
+}
+
+// ProbeSSHClientWithSudo collects host/GPU metadata on client, optionally escalating via `sudo -i`.
+func ProbeSSHClientWithSudo(ctx context.Context, client *ssh.Client, sudoEnabled bool, sudoPassword string) (nodes.ProbeSummary, string, error) {
 	if client == nil {
-		return nodes.ProbeSummary{}, errors.New("nil ssh client")
+		return nodes.ProbeSummary{}, "", errors.New("nil ssh client")
 	}
 	sess, err := client.NewSession()
 	if err != nil {
-		return nodes.ProbeSummary{}, err
+		return nodes.ProbeSummary{}, "", err
 	}
 	defer sess.Close()
 
@@ -202,28 +212,43 @@ func ProbeSSHClient(ctx context.Context, client *ssh.Client) (nodes.ProbeSummary
 	sess.Stdout = &stdout
 	sess.Stderr = &stderr
 
+	probeCmd := quickProbeCmd
+	if sudoEnabled {
+		probeCmd = WrapSudoCommand(quickProbeCmd, sudoPassword, false)
+	}
+
 	done := make(chan error, 1)
 	go func() {
-		done <- sess.Run(quickProbeCmd)
+		done <- sess.Run(probeCmd)
 	}()
 
 	select {
 	case runErr := <-done:
 		if runErr != nil && stdout.Len() == 0 {
-			return nodes.ProbeSummary{}, fmt.Errorf("远端探测失败: %s", strings.TrimSpace(stderr.String()))
+			if sudoEnabled {
+				return nodes.ProbeSummary{}, "", FriendlySudoError(stderr.String(), runErr)
+			}
+			return nodes.ProbeSummary{}, "", fmt.Errorf("远端探测失败: %s", strings.TrimSpace(stderr.String()))
 		}
 	case <-ctx.Done():
 		_ = sess.Close()
-		return nodes.ProbeSummary{}, ctx.Err()
+		return nodes.ProbeSummary{}, "", ctx.Err()
 	}
 
 	sum := nodes.ProbeSummary{
 		Online:      true,
 		ProbedAtSec: time.Now().Unix(),
 	}
+	effectiveUser := ""
 	for _, rawLine := range strings.Split(strings.ReplaceAll(stdout.String(), "\r\n", "\n"), "\n") {
 		line := strings.TrimSpace(rawLine)
 		switch {
+		case strings.HasPrefix(line, "__WHO__="):
+			effectiveUser = strings.TrimSpace(strings.TrimPrefix(line, "__WHO__="))
+		case strings.HasPrefix(line, "__UID__="):
+			if strings.TrimSpace(strings.TrimPrefix(line, "__UID__=")) == "0" && effectiveUser == "" {
+				effectiveUser = "root"
+			}
 		case strings.HasPrefix(line, "__A__="):
 			arch := strings.TrimSpace(strings.TrimPrefix(line, "__A__="))
 			if arch == "x86_64" {
@@ -246,7 +271,7 @@ func ProbeSSHClient(ctx context.Context, client *ssh.Client) (nodes.ProbeSummary
 			}
 		}
 	}
-	return sum, nil
+	return sum, effectiveUser, nil
 }
 
 // ProbeNode establishes or reuses a pooled SSH connection to nodeKey and returns a lightweight host/GPU summary.
@@ -258,7 +283,18 @@ func (p *Pool) ProbeNode(ctx context.Context, nodeKey string) (nodes.ProbeSummar
 	}
 	defer lease.Release()
 
-	sum, err := ProbeSSHClient(ctx, lease.Client())
+	sudoEnabled := false
+	sudoPassword := ""
+	if p.store != nil {
+		if nk, nkErr := nodes.ParseNodeKey(nodeKey); nkErr == nil && nk.Provider == nodes.ProviderSSH {
+			if node, ok := p.store.GetSSHNode(nk.ID); ok && node.EffectiveSudoEnabled() {
+				sudoEnabled = true
+				sudoPassword = node.EffectiveSudoPassword()
+			}
+		}
+	}
+
+	sum, _, err := ProbeSSHClientWithSudo(ctx, lease.Client(), sudoEnabled, sudoPassword)
 	sum.LatencyMs = time.Since(t0).Milliseconds()
 	if err != nil {
 		sum.Online = false
@@ -277,7 +313,8 @@ func TestSSHConnection(ctx context.Context, node config.SSHNodeConfig, store *co
 	}
 	defer client.Close()
 
-	sum, err := ProbeSSHClient(ctx, client)
+	sudoEnabled := node.EffectiveSudoEnabled()
+	sum, effectiveUser, err := ProbeSSHClientWithSudo(ctx, client, sudoEnabled, node.EffectiveSudoPassword())
 	latency := time.Since(t0).Milliseconds()
 	if err != nil {
 		return nil, err
@@ -291,26 +328,36 @@ func TestSSHConnection(ctx context.Context, node config.SSHNodeConfig, store *co
 	if user == "" {
 		user = "root"
 	}
+	if effectiveUser == "" {
+		effectiveUser = user
+	}
+	sudoActive := sudoEnabled && effectiveUser == "root"
+
 	msg := fmt.Sprintf("连接成功（%d ms），系统：%s", latency, sum.OSInfo)
+	if sudoActive {
+		msg += "，已通过 sudo -i 提权至 root"
+	}
 	if sum.GPUCount > 0 {
 		msg += fmt.Sprintf("，GPU：%s ×%d（驱动 %s）", sum.GPUNames[0], sum.GPUCount, sum.DriverVer)
 	} else {
 		msg += "（未检测到 nvidia-smi）"
 	}
 	return &SSHTestResult{
-		OK:          true,
-		LatencyMs:   latency,
-		Host:        node.Host,
-		Port:        port,
-		User:        user,
-		OSInfo:      sum.OSInfo,
-		Arch:        sum.Arch,
-		HomeDir:     sum.HomeDir,
-		GPUNames:    sum.GPUNames,
-		GPUCount:    sum.GPUCount,
-		DriverVer:   sum.DriverVer,
-		Fingerprint: fp,
-		Message:     msg,
+		OK:            true,
+		LatencyMs:     latency,
+		Host:          node.Host,
+		Port:          port,
+		User:          user,
+		EffectiveUser: effectiveUser,
+		SudoActive:    sudoActive,
+		OSInfo:        sum.OSInfo,
+		Arch:          sum.Arch,
+		HomeDir:       sum.HomeDir,
+		GPUNames:      sum.GPUNames,
+		GPUCount:      sum.GPUCount,
+		DriverVer:     sum.DriverVer,
+		Fingerprint:   fp,
+		Message:       msg,
 	}, nil
 }
 

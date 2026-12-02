@@ -52,7 +52,7 @@ import type {
 } from '../types';
 import { pushRoute } from '../utils/router';
 import { getSessionRuntimeStats } from '../utils/runtime';
-import { getProviderLabel, getSessionKey, isAccountReadyForColab, ProviderBadge } from '../components/AccountBadge';
+import { formatSessionOptionLabel, getSessionKey, isAccountReadyForColab, ProviderBadge } from '../components/AccountBadge';
 import { NodeRequiredEmptyState } from '../components/NodeRequiredEmptyState';
 import { PreflightPanel } from '../components/PreflightPanel';
 import { useToast } from '../components/Toast';
@@ -1331,13 +1331,9 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
               >
                 {activeSessions.map((s) => {
                   const key = getSessionKey(s);
-                  const hasDupName = activeSessions.filter((x) => x.name === s.name).length > 1;
-                  const optionLabel = hasDupName
-                    ? `${s.name} (${s.account_name || getProviderLabel(s.provider)})`
-                    : s.name;
                   return (
                     <option key={key} value={key}>
-                      {optionLabel}
+                      {formatSessionOptionLabel(s, activeSessions)}
                     </option>
                   );
                 })}

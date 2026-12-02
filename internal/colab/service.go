@@ -260,6 +260,8 @@ type Service struct {
 	onSessionsChanged     func([]SessionInfo)
 	onUsageChanged        func(UsageInfo)
 	onAccountUsageChanged func(string, UsageInfo)
+	activityProvider      func(sessionKey string) (busy bool, label string)
+	preStopBusyCheck      func(ctx context.Context, sessionKey string) (busy bool, label string)
 
 	stopCh   chan struct{}
 	stopOnce sync.Once
@@ -278,6 +280,28 @@ func (s *Service) SetAccountUsageHook(fn func(accountID string, usage UsageInfo)
 	s.hookMu.Lock()
 	s.onAccountUsageChanged = fn
 	s.hookMu.Unlock()
+}
+
+// SetActivityProvider registers a live activity resolver used to overlay BUSY state onto raw CLI sessions.
+func (s *Service) SetActivityProvider(fn func(sessionKey string) (busy bool, label string)) {
+	s.hookMu.Lock()
+	s.activityProvider = fn
+	s.hookMu.Unlock()
+}
+
+// SetPreStopBusyChecker registers an optional verification callback invoked before StopIdleSessions terminates an IDLE session.
+func (s *Service) SetPreStopBusyChecker(fn func(ctx context.Context, sessionKey string) (busy bool, label string)) {
+	s.hookMu.Lock()
+	s.preStopBusyCheck = fn
+	s.hookMu.Unlock()
+}
+
+// EmitSessionsSnapshot re-evaluates live session activities over the cached raw snapshot
+// and publishes an updated sessions event to SSE listeners without invoking the colab CLI.
+func (s *Service) EmitSessionsSnapshot() {
+	if list, ok := s.CachedSessions(); ok {
+		s.notifySessionsChanged(list)
+	}
 }
 
 func (s *Service) getAccountCache(accountID string) *accountCache {
@@ -347,14 +371,17 @@ func (s *Service) parseRef(raw string) (SessionRef, error) {
 	return ParseSessionRef(raw, config.DefaultSystemAccountID)
 }
 
-// CachedSessions returns the latest cached aggregated session list without blocking on CLI execution.
+// CachedSessions returns the latest cached aggregated session list overlaid with live activity,
+// without blocking on CLI execution.
 func (s *Service) CachedSessions() ([]SessionInfo, bool) {
 	s.aggMu.RLock()
-	defer s.aggMu.RUnlock()
 	if !s.hasAggSessions {
+		s.aggMu.RUnlock()
 		return nil, false
 	}
-	return cloneSessions(s.aggSessions), true
+	out := cloneSessions(s.aggSessions)
+	s.aggMu.RUnlock()
+	return s.enrichSessionsWithActivity(out), true
 }
 
 // CachedUsage returns the latest cached aggregated compute-unit usage without blocking on CLI execution.
@@ -644,8 +671,7 @@ func (s *Service) ListSessions(ctx context.Context) ([]SessionInfo, error) {
 	return s.ListSessionsWithOptions(ctx, false)
 }
 
-// ListSessionsForAccount returns active sessions for a single account (cached unless force=true).
-func (s *Service) ListSessionsForAccount(ctx context.Context, accountID string, force bool) ([]SessionInfo, error) {
+func (s *Service) listSessionsForAccountRaw(ctx context.Context, accountID string, force bool) ([]SessionInfo, error) {
 	acc := s.resolveAccount(accountID)
 	c := s.getAccountCache(acc.ID)
 	return c.sessionsCache.get(
@@ -657,6 +683,16 @@ func (s *Service) ListSessionsForAccount(ctx context.Context, accountID string, 
 		},
 		cloneSessions,
 	)
+}
+
+// ListSessionsForAccount returns active sessions for a single account (cached unless force=true),
+// overlaid with live non-CLI activity.
+func (s *Service) ListSessionsForAccount(ctx context.Context, accountID string, force bool) ([]SessionInfo, error) {
+	list, err := s.listSessionsForAccountRaw(ctx, accountID, force)
+	if err != nil {
+		return nil, err
+	}
+	return s.enrichSessionsWithActivity(list), nil
 }
 
 // ListSessionsWithOptions returns aggregated active sessions across all enabled accounts,
@@ -692,7 +728,10 @@ func (s *Service) ListSessionsWithOptions(ctx context.Context, force bool) ([]Se
 		s.aggInflightMu.Unlock()
 		select {
 		case <-flight.done:
-			return cloneSessions(flight.val), flight.err
+			if flight.err != nil {
+				return nil, flight.err
+			}
+			return s.enrichSessionsWithActivity(cloneSessions(flight.val)), nil
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
@@ -715,7 +754,7 @@ func (s *Service) ListSessionsWithOptions(ctx context.Context, force bool) ([]Se
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			list, err := s.ListSessionsForAccount(ctx, account.ID, force)
+			list, err := s.listSessionsForAccountRaw(ctx, account.ID, force)
 			results[idx] = acctSessionsRes{list: list, err: err}
 		}(i, acc)
 	}
@@ -736,6 +775,7 @@ func (s *Service) ListSessionsWithOptions(ctx context.Context, force bool) ([]Se
 	}
 
 	var outErr error
+	var enriched []SessionInfo
 	if !anySucceeded && firstErr != nil {
 		outErr = firstErr
 	} else {
@@ -743,7 +783,8 @@ func (s *Service) ListSessionsWithOptions(ctx context.Context, force bool) ([]Se
 		s.aggSessions = cloneSessions(merged)
 		s.hasAggSessions = true
 		s.aggMu.Unlock()
-		s.notifySessionsChanged(merged)
+		enriched = s.enrichSessionsWithActivity(cloneSessions(merged))
+		s.notifySessionsChanged(enriched)
 	}
 
 	flight.val = cloneSessions(merged)
@@ -759,7 +800,7 @@ func (s *Service) ListSessionsWithOptions(ctx context.Context, force bool) ([]Se
 	if outErr != nil {
 		return nil, outErr
 	}
-	return merged, nil
+	return enriched, nil
 }
 
 func (s *Service) fetchSessionsForAccount(ctx context.Context, acc config.AccountProfile, cache *accountCache) ([]SessionInfo, error) {
@@ -859,7 +900,102 @@ func (s *Service) GetSessionStatus(ctx context.Context, rawSession string) (*Ses
 		info.TokenExpiresAt = loc.TokenExpiresAt
 	}
 	info.CreatedAt = s.resolveSessionCreatedAt(acc.ID, info.Name, info.Endpoint)
+	s.enrichSessionWithActivity(&info)
 	return &info, nil
+}
+
+func (s *Service) activeDriveMountLabel(sessionKey string) string {
+	s.driveMu.Lock()
+	job := s.driveMounts[sessionKey]
+	s.driveMu.Unlock()
+	if job == nil {
+		return ""
+	}
+	st := job.snapshot()
+	switch st.Stage {
+	case "starting", "awaiting_auth", "mounting":
+		return "Drive 挂载"
+	default:
+		return ""
+	}
+}
+
+func (s *Service) enrichSessionsWithActivity(list []SessionInfo) []SessionInfo {
+	for i := range list {
+		s.enrichSessionWithActivity(&list[i])
+	}
+	return list
+}
+
+func (s *Service) enrichSessionWithActivity(sess *SessionInfo) {
+	if sess == nil || sess.IsOrphan {
+		return
+	}
+	key := strings.TrimSpace(sess.Key)
+	if key == "" {
+		key = FormatSessionRef(sess.AccountID, sess.Name)
+	}
+
+	var labels []string
+	seen := make(map[string]struct{}, 4)
+	addLabel := func(lbl string) {
+		lbl = strings.TrimSpace(lbl)
+		if lbl == "" {
+			return
+		}
+		if _, ok := seen[lbl]; ok {
+			return
+		}
+		seen[lbl] = struct{}{}
+		labels = append(labels, lbl)
+	}
+
+	rawRunning := strings.TrimSpace(sess.Running)
+	hasCLIExec := strings.HasPrefix(rawRunning, "exec(")
+	hasCLIInstall := strings.Contains(rawRunning, "automation(install)")
+	hasCLIDriveMount := strings.Contains(rawRunning, "automation(drivemount)")
+
+	busy := sess.Status == "BUSY"
+	if busy && rawRunning != "" {
+		addLabel(rawRunning)
+	}
+
+	if dmLabel := s.activeDriveMountLabel(key); dmLabel != "" {
+		busy = true
+		if !hasCLIDriveMount {
+			addLabel(dmLabel)
+		}
+	}
+
+	s.hookMu.RLock()
+	provider := s.activityProvider
+	s.hookMu.RUnlock()
+
+	if provider != nil {
+		if extBusy, extLabel := provider(key); extBusy {
+			busy = true
+			for _, part := range strings.Split(extLabel, " + ") {
+				p := strings.TrimSpace(part)
+				if p == "" {
+					continue
+				}
+				if hasCLIExec && (p == "代码执行" || strings.HasPrefix(p, "代码执行 (")) {
+					continue
+				}
+				if hasCLIInstall && p == "安装依赖" {
+					continue
+				}
+				addLabel(p)
+			}
+		}
+	}
+
+	if busy {
+		sess.Status = "BUSY"
+		if len(labels) > 0 {
+			sess.Running = strings.Join(labels, " + ")
+		}
+	}
 }
 
 // StopSession terminates a session and releases the remote VM.
@@ -892,8 +1028,14 @@ func (s *Service) StopIdleSessions(ctx context.Context, accountID string) ([]str
 	if err != nil {
 		return nil, nil, err
 	}
+
+	s.hookMu.RLock()
+	preStopCheck := s.preStopBusyCheck
+	s.hookMu.RUnlock()
+
 	var stopped []string
 	var errs []string
+	skippedBusy := false
 	for _, sess := range sessions {
 		if sess.IsOrphan || sess.Status == "BUSY" {
 			continue
@@ -902,11 +1044,20 @@ func (s *Service) StopIdleSessions(ctx context.Context, accountID string) ([]str
 		if targetKey == "" {
 			targetKey = FormatSessionRef(sess.AccountID, sess.Name)
 		}
+		if preStopCheck != nil {
+			if busy, _ := preStopCheck(ctx, targetKey); busy {
+				skippedBusy = true
+				continue
+			}
+		}
 		if _, stopErr := s.StopSession(ctx, targetKey); stopErr != nil {
 			errs = append(errs, fmt.Sprintf("%s: %v", targetKey, stopErr))
 		} else {
 			stopped = append(stopped, targetKey)
 		}
+	}
+	if skippedBusy && len(stopped) == 0 {
+		s.EmitSessionsSnapshot()
 	}
 	if trimmedAcc != "" {
 		s.InvalidateSessionsForAccount(trimmedAcc)

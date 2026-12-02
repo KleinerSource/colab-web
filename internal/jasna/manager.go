@@ -81,35 +81,44 @@ type sysMetricsCompatCacheEntry struct {
 	fetchedAt   time.Time
 }
 
+// SessionActivitySummary summarizes whether a VM is running any Jasna task, deploy, download,
+// active cw_* tmux process, or sustained GPU workload.
+type SessionActivitySummary struct {
+	Busy  bool
+	Label string
+}
+
 // Manager orchestrates Jasna LTX deployment, job execution, live monitoring, and Telegram alerts
 // by deploying and directly invoking the native Linux colab-worker binary over SSH / colab exec.
 type Manager struct {
-	runner    colab.Runner
-	store     *config.Store
-	taskStore *TaskStore
-	notifier  *notify.TelegramNotifier
-	eventHook func(eventlog.Entry)
-	sshPool   *sshpool.Pool
-	logger    *slog.Logger
+	runner       colab.Runner
+	store        *config.Store
+	taskStore    *TaskStore
+	notifier     *notify.TelegramNotifier
+	eventHook    func(eventlog.Entry)
+	activityHook func(session string)
+	sshPool      *sshpool.Pool
+	logger       *slog.Logger
 
-	mu                   sync.Mutex
-	watchedSessions      map[string]struct{}
-	notified             map[string]string            // session:taskID -> last terminal event notified
-	notifiedDownloads    map[string]string            // session:batchID -> last terminal stage notified
-	downloadsSeeded      map[string]bool              // session -> initial download state seeded
+	mu                     sync.Mutex
+	watchedSessions        map[string]struct{}
+	notified               map[string]string            // session:taskID -> last terminal event notified
+	notifiedDownloads      map[string]string            // session:batchID -> last terminal stage notified
+	downloadsSeeded        map[string]bool              // session -> initial download state seeded
 	workerReady            map[string]string            // session -> deployed worker sha256
 	workerDeploying        map[string]*workerDeployCall // session -> in-flight deploy
 	workerUpgradePending   map[string]string            // session -> deferred upgrade reason
 	workerUpgradeMandatory map[string]bool              // session -> true when upgrade is required regardless of toggle
 	workerManualHeld       map[string]string            // session -> remote version skipped under manual upgrade mode
 	envCompatCache         map[string]envCompatCacheEntry
-	sysMetricsCompatCache map[string]sysMetricsCompatCacheEntry
-	overviewCache         map[string]overviewCacheEntry
-	overviewInflight     map[string]*overviewInflightCall
-	downloadsCache       map[string]downloadsCacheEntry
-	downloadsInflight    map[string]*downloadsInflightCall
-	streamHubs           map[string]*sessionStreamHub
-	sshWatchPaused       map[string]bool
+	sysMetricsCompatCache  map[string]sysMetricsCompatCacheEntry
+	overviewCache          map[string]overviewCacheEntry
+	overviewInflight       map[string]*overviewInflightCall
+	downloadsCache         map[string]downloadsCacheEntry
+	downloadsInflight      map[string]*downloadsInflightCall
+	lastActivity           map[string]SessionActivitySummary
+	streamHubs             map[string]*sessionStreamHub
+	sshWatchPaused         map[string]bool
 	openStreamFn         func(ctx context.Context, session, command string) (*sshpool.CommandStream, error)
 	idleGraceOverride    time.Duration
 	bgCtx             context.Context
@@ -150,15 +159,16 @@ func NewManager(runner colab.Runner, store *config.Store, notifier *notify.Teleg
 		workerManualHeld:       make(map[string]string),
 		envCompatCache:         make(map[string]envCompatCacheEntry),
 		sysMetricsCompatCache: make(map[string]sysMetricsCompatCacheEntry),
-		overviewCache:         make(map[string]overviewCacheEntry),
-		overviewInflight:     make(map[string]*overviewInflightCall),
-		downloadsCache:       make(map[string]downloadsCacheEntry),
-		downloadsInflight:    make(map[string]*downloadsInflightCall),
-		streamHubs:           make(map[string]*sessionStreamHub),
-		sshWatchPaused:       make(map[string]bool),
-		bgCtx:                bgCtx,
-		bgCancel:             bgCancel,
-		stopCh:               make(chan struct{}),
+		overviewCache:          make(map[string]overviewCacheEntry),
+		overviewInflight:       make(map[string]*overviewInflightCall),
+		downloadsCache:         make(map[string]downloadsCacheEntry),
+		downloadsInflight:      make(map[string]*downloadsInflightCall),
+		lastActivity:           make(map[string]SessionActivitySummary),
+		streamHubs:             make(map[string]*sessionStreamHub),
+		sshWatchPaused:         make(map[string]bool),
+		bgCtx:                  bgCtx,
+		bgCancel:               bgCancel,
+		stopCh:                 make(chan struct{}),
 	}
 }
 
@@ -167,6 +177,207 @@ func (m *Manager) SetEventHook(fn func(eventlog.Entry)) {
 	m.mu.Lock()
 	m.eventHook = fn
 	m.mu.Unlock()
+}
+
+// SetActivityHook registers a callback invoked whenever a session's computed busy/idle activity changes.
+func (m *Manager) SetActivityHook(fn func(session string)) {
+	m.mu.Lock()
+	m.activityHook = fn
+	m.mu.Unlock()
+}
+
+func canonicalSessionKey(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if ref, err := colab.ParseSessionRef(trimmed, config.DefaultSystemAccountID); err == nil {
+		return ref.StorageKey()
+	}
+	return trimmed
+}
+
+func isIdleShellCommand(cmd string) bool {
+	c := strings.ToLower(strings.TrimSpace(cmd))
+	c = strings.TrimPrefix(c, "-")
+	switch c {
+	case "", "sh", "bash", "dash", "zsh", "ash", "fish", "tmux":
+		return true
+	default:
+		return false
+	}
+}
+
+func (m *Manager) computeSessionActivityLocked(session string) SessionActivitySummary {
+	key := canonicalSessionKey(session)
+	if key == "" {
+		return SessionActivitySummary{}
+	}
+	ce, hasOv := m.overviewCache[key]
+	if !hasOv && key != session {
+		ce, hasOv = m.overviewCache[session]
+	}
+	de, hasDl := m.downloadsCache[key]
+	if !hasDl && key != session {
+		de, hasDl = m.downloadsCache[session]
+	}
+
+	var labels []string
+	seen := make(map[string]struct{}, 6)
+	addLabel := func(lbl string) {
+		lbl = strings.TrimSpace(lbl)
+		if lbl == "" {
+			return
+		}
+		if _, ok := seen[lbl]; ok {
+			return
+		}
+		seen[lbl] = struct{}{}
+		labels = append(labels, lbl)
+	}
+
+	hasJasnaLabel := false
+	hasDeployLabel := false
+	hasDownloadLabel := false
+
+	if hasOv && ce.data != nil {
+		ov := ce.data
+		switch {
+		case ov.ActiveTaskCount > 0 && ov.WaitingTaskCount > 0:
+			addLabel(fmt.Sprintf("Jasna %d运行/%d排队", ov.ActiveTaskCount, ov.WaitingTaskCount))
+			hasJasnaLabel = true
+		case ov.ActiveTaskCount == 1:
+			addLabel("Jasna 任务")
+			hasJasnaLabel = true
+		case ov.ActiveTaskCount > 1:
+			addLabel(fmt.Sprintf("Jasna %d个任务", ov.ActiveTaskCount))
+			hasJasnaLabel = true
+		case ov.WaitingTaskCount > 0:
+			addLabel(fmt.Sprintf("Jasna %d个排队", ov.WaitingTaskCount))
+			hasJasnaLabel = true
+		case ov.Env.ActiveSlots > 0 || len(ov.Env.LegacyRunningTasks) > 0 || len(ov.Env.LegacyWaitingTasks) > 0:
+			addLabel("Jasna 运行中")
+			hasJasnaLabel = true
+		}
+
+		if (ov.Deploy != nil && ov.Deploy.Stage == "deploying") || ov.Env.InstallLocked {
+			addLabel("Jasna 部署")
+			hasDeployLabel = true
+		}
+	}
+
+	if hasDl {
+		activeDL := 0
+		for _, b := range de.data {
+			if b.Stage == "queued" || b.Stage == "downloading" {
+				activeDL++
+			}
+		}
+		if activeDL == 1 {
+			addLabel("视频下载")
+			hasDownloadLabel = true
+		} else if activeDL > 1 {
+			addLabel(fmt.Sprintf("视频下载 (%d)", activeDL))
+			hasDownloadLabel = true
+		}
+	}
+
+	if hasOv && ce.data != nil {
+		termCmdCount := 0
+		for _, ts := range ce.data.TmuxSessions {
+			if isIdleShellCommand(ts.Command) {
+				continue
+			}
+			switch {
+			case ts.Name == deployTmuxName:
+				if !hasDeployLabel {
+					addLabel("Jasna 部署")
+					hasDeployLabel = true
+				}
+			case ts.IsJasna:
+				if !hasJasnaLabel {
+					addLabel("Jasna 任务")
+					hasJasnaLabel = true
+				}
+			case strings.HasPrefix(ts.TabID, "dl_"):
+				if !hasDownloadLabel {
+					addLabel("视频下载")
+					hasDownloadLabel = true
+				}
+			default:
+				if termCmdCount < 2 {
+					addLabel("终端: " + strings.TrimSpace(ts.Command))
+					termCmdCount++
+				}
+			}
+		}
+	}
+
+	if len(labels) == 0 && hasOv && ce.data != nil && ce.data.GPU != nil {
+		if !ce.fetchedAt.IsZero() && time.Since(ce.fetchedAt) <= 90*time.Second && ce.data.GPU.UtilPercent >= 15 {
+			addLabel(fmt.Sprintf("GPU %.0f%%", ce.data.GPU.UtilPercent))
+		}
+	}
+
+	if len(labels) == 0 {
+		return SessionActivitySummary{}
+	}
+	return SessionActivitySummary{
+		Busy:  true,
+		Label: strings.Join(labels, " + "),
+	}
+}
+
+// SessionActivity reports cached remote Jasna/download/tmux/GPU activity for session.
+func (m *Manager) SessionActivity(session string) (bool, string) {
+	m.mu.Lock()
+	summary := m.computeSessionActivityLocked(session)
+	m.mu.Unlock()
+	return summary.Busy, summary.Label
+}
+
+// HasFreshActivityCache reports whether both overview and download caches for session are newer than maxAge.
+func (m *Manager) HasFreshActivityCache(session string, maxAge time.Duration) bool {
+	key := canonicalSessionKey(session)
+	if key == "" {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ce, hasOv := m.overviewCache[key]
+	de, hasDl := m.downloadsCache[key]
+	if !hasOv || ce.data == nil || ce.fetchedAt.IsZero() || time.Since(ce.fetchedAt) > maxAge {
+		return false
+	}
+	if !hasDl || de.fetchedAt.IsZero() || time.Since(de.fetchedAt) > maxAge {
+		return false
+	}
+	return true
+}
+
+func (m *Manager) maybeNotifyActivityChanged(session string) {
+	key := canonicalSessionKey(session)
+	if key == "" {
+		return
+	}
+	m.mu.Lock()
+	if m.lastActivity == nil {
+		m.lastActivity = make(map[string]SessionActivitySummary)
+	}
+	next := m.computeSessionActivityLocked(key)
+	prev, existed := m.lastActivity[key]
+	changed := (!existed && next.Busy) || (existed && prev != next)
+	if !next.Busy {
+		delete(m.lastActivity, key)
+	} else {
+		m.lastActivity[key] = next
+	}
+	hook := m.activityHook
+	m.mu.Unlock()
+
+	if changed && hook != nil {
+		hook(key)
+	}
 }
 
 // SetSSHPool attaches the shared single-tunnel SSH pool so probes & worker invocations execute in ~80ms
@@ -299,6 +510,7 @@ func (m *Manager) InvalidateSession(session string) {
 	delete(m.sysMetricsCompatCache, session)
 	delete(m.overviewCache, session)
 	delete(m.downloadsCache, session)
+	delete(m.lastActivity, canonicalSessionKey(session))
 	delete(m.sshWatchPaused, session)
 	delete(m.downloadsSeeded, session)
 	prefix := session + ":"
@@ -313,6 +525,7 @@ func (m *Manager) InvalidateSession(session string) {
 	if hub != nil {
 		hub.stop()
 	}
+	m.maybeNotifyActivityChanged(session)
 }
 
 // RefreshOverview invalidates cached overview state for session and triggers an async refresh over SSE.
@@ -356,6 +569,9 @@ func (m *Manager) markOverviewStaleAndRefresh(session string, optimisticTask *Ta
 			hub.broadcast(SessionStreamEvent{Type: "overview", Overview: broadcastOv})
 		}
 		hub.nudge()
+	}
+	if optimisticTask != nil {
+		m.maybeNotifyActivityChanged(session)
 	}
 
 	if m.requireOnlineSession(session) == nil {
@@ -429,11 +645,18 @@ func (m *Manager) pollOnlineSessions() {
 			delete(m.downloadsCache, s)
 		}
 	}
+	for s := range m.lastActivity {
+		if _, ok := onlineSet[s]; !ok {
+			delete(m.lastActivity, s)
+		}
+	}
 
 	for _, sess := range online {
 		_, watched := m.watchedSessions[sess]
 		ce, hasOv := m.overviewCache[sess]
-		ovActive := watched || (hasOv && ce.data != nil && (ce.data.ActiveTask != nil || ce.data.WaitingTaskCount > 0 || (ce.data.Deploy != nil && ce.data.Deploy.Stage == "deploying")))
+		ovActive := watched ||
+			(hasOv && ce.data != nil && (ce.data.ActiveTask != nil || ce.data.WaitingTaskCount > 0 || (ce.data.Deploy != nil && ce.data.Deploy.Stage == "deploying"))) ||
+			m.computeSessionActivityLocked(sess).Busy
 		ovInterval := 25 * time.Second
 		if ovActive {
 			ovInterval = 6 * time.Second
@@ -560,7 +783,16 @@ func (m *Manager) Deploy(ctx context.Context, session string, req DeployRequest)
 	}
 	m.mu.Lock()
 	delete(m.envCompatCache, session)
+	if ce, ok := m.overviewCache[session]; ok && ce.data != nil {
+		cloned := cloneOverview(ce.data)
+		deployCopy := initialStatus
+		cloned.Deploy = &deployCopy
+		ce.data = cloned
+		ce.fetchedAt = time.Time{}
+		m.overviewCache[session] = ce
+	}
 	m.mu.Unlock()
+	m.maybeNotifyActivityChanged(session)
 	m.watchSession(session)
 	m.markOverviewStaleAndRefresh(session, nil)
 	return &initialStatus, nil
@@ -1098,6 +1330,9 @@ func (m *Manager) executeAndStoreOverview(ctx context.Context, session string, c
 
 	if err == nil && res != nil && hub != nil {
 		hub.broadcast(SessionStreamEvent{Type: "overview", Overview: cloneOverview(res)})
+	}
+	if err == nil && res != nil {
+		m.maybeNotifyActivityChanged(session)
 	}
 
 	call.res = res

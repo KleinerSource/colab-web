@@ -77,6 +77,8 @@ func (h *globalEventHub) publish(event string, data any) {
 
 func (s *Server) bindEventHooks() {
 	if s.colabSvc != nil {
+		s.colabSvc.SetActivityProvider(s.resolveSessionActivity)
+		s.colabSvc.SetPreStopBusyChecker(s.preStopCheckSessionBusy)
 		s.colabSvc.SetChangeHooks(
 			func(list []colab.SessionInfo) {
 				s.eventsHub.publish("sessions", map[string]any{"sessions": list})
@@ -103,9 +105,27 @@ func (s *Server) bindEventHooks() {
 			}
 		})
 	}
+	if s.jasna != nil {
+		s.jasna.SetActivityHook(func(_ string) {
+			if s.colabSvc != nil {
+				s.colabSvc.EmitSessionsSnapshot()
+			}
+		})
+	}
+	if s.telemetry != nil {
+		s.telemetry.SetGPUActivityHook(func(_ string) {
+			if s.colabSvc != nil {
+				s.colabSvc.EmitSessionsSnapshot()
+			}
+		})
+	}
 	if s.jobs != nil {
+		s.syncJobActivityChange()
 		s.jobs.SetListChangeHook(func(list []jobs.Job) {
 			s.eventsHub.publish("jobs", map[string]any{"jobs": list})
+			if s.syncJobActivityChange() && s.colabSvc != nil {
+				s.colabSvc.EmitSessionsSnapshot()
+			}
 		})
 	}
 	if s.eventLog != nil {

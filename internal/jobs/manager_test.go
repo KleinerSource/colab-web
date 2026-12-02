@@ -266,3 +266,74 @@ func TestStartExecRejectsMissingSession(t *testing.T) {
 		t.Fatalf("expected 0 runner calls when session is missing, got %d", runner.calls)
 	}
 }
+
+type blockingExecRunner struct {
+	started chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (r *blockingExecRunner) BuildCommandArgs(args ...string) []string { return args }
+func (r *blockingExecRunner) BuildCommandArgsForAccount(_ string, args ...string) []string {
+	return args
+}
+func (r *blockingExecRunner) Run(ctx context.Context, opts colab.RunOptions, args ...string) (colab.RunResult, error) {
+	return r.RunStream(ctx, opts, nil, args...)
+}
+func (r *blockingExecRunner) RunStream(ctx context.Context, opts colab.RunOptions, onLine colab.StreamCallback, args ...string) (colab.RunResult, error) {
+	if len(args) > 0 && args[0] != "new" {
+		r.once.Do(func() { close(r.started) })
+		select {
+		case <-r.release:
+		case <-ctx.Done():
+			return colab.RunResult{ExitCode: -1}, ctx.Err()
+		}
+	}
+	return colab.RunResult{Stdout: "ok"}, nil
+}
+
+func TestActiveSessionActivity(t *testing.T) {
+	runner := &blockingExecRunner{
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	mgr, err := NewManager(runner, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Shutdown()
+
+	// JobNew must not mark session as busy for exec/install activity.
+	newJob, err := mgr.StartNewSession(colab.CreateSessionRequest{Name: "g4"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitJobTerminal(t, mgr, newJob.ID, 2*time.Second)
+	if busy, _ := mgr.ActiveSessionActivity("g4"); busy {
+		t.Fatalf("expected completed JobNew to not mark session busy")
+	}
+
+	execJob, err := mgr.StartExec(ExecParams{Session: "g4", Code: "print('hi')"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-runner.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for exec job to start")
+	}
+
+	if busy, label := mgr.ActiveSessionActivity("g4"); !busy || label != "代码执行" {
+		t.Fatalf("expected active exec activity '代码执行', got busy=%v label=%q", busy, label)
+	}
+	acts := mgr.ActiveSessionActivities()
+	if acts["g4"] != "代码执行" {
+		t.Fatalf("expected ActiveSessionActivities['g4']='代码执行', got %+v", acts)
+	}
+
+	close(runner.release)
+	waitJobTerminal(t, mgr, execJob.ID, 2*time.Second)
+	if busy, label := mgr.ActiveSessionActivity("g4"); busy || label != "" {
+		t.Fatalf("expected activity to clear after exec completes, got busy=%v label=%q", busy, label)
+	}
+}

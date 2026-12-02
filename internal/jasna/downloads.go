@@ -325,6 +325,7 @@ func (m *Manager) markDownloadsStaleAndRefresh(session string, optimisticBatch *
 		}
 		hub.nudge()
 	}
+	m.maybeNotifyActivityChanged(session)
 
 	if m.requireOnlineSession(session) == nil {
 		m.refreshDownloadsAsync(session)
@@ -371,6 +372,7 @@ func (m *Manager) executeAndStoreDownloads(ctx context.Context, session string, 
 	m.mu.Unlock()
 
 	if err == nil && res != nil {
+		m.maybeNotifyActivityChanged(session)
 		m.checkAndNotifyDownloadTransitions(session, res)
 		if hub != nil {
 			hub.broadcast(SessionStreamEvent{Type: "downloads", Downloads: cloneDownloadBatches(res)})
@@ -648,6 +650,7 @@ func (m *Manager) DeleteDownloadBatch(ctx context.Context, session, batchID stri
 		}
 		hub.nudge()
 	}
+	m.maybeNotifyActivityChanged(session)
 
 	if m.requireOnlineSession(session) == nil {
 		m.refreshDownloadsAsync(session)

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"sync"
 
 	"colab-web/internal/colab"
 	"colab-web/internal/config"
@@ -30,10 +31,12 @@ type Server struct {
 	jasna     *jasna.Manager
 	sshPool   *sshpool.Pool
 	oauth     *colab.OAuthFlowManager
-	eventLog  *eventlog.Store
-	eventsHub *globalEventHub
-	authToken string
-	mux       *http.ServeMux
+	eventLog        *eventlog.Store
+	eventsHub       *globalEventHub
+	jobActivityMu   sync.Mutex
+	lastJobActivity map[string]string
+	authToken       string
+	mux             *http.ServeMux
 }
 
 // Options configures a Server instance.
@@ -83,10 +86,11 @@ func New(opts Options) *Server {
 		jasna:     opts.Jasna,
 		sshPool:   opts.SSHPool,
 		oauth:     oauthMgr,
-		eventLog:  evtLog,
-		eventsHub: newGlobalEventHub(),
-		authToken: opts.AuthToken,
-		mux:       http.NewServeMux(),
+		eventLog:        evtLog,
+		eventsHub:       newGlobalEventHub(),
+		lastJobActivity: make(map[string]string),
+		authToken:       opts.AuthToken,
+		mux:             http.NewServeMux(),
 	}
 	s.bindEventHooks()
 	s.registerRoutes(ui)

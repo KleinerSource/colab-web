@@ -222,3 +222,108 @@ func TestMultiAccountAggregationAndSameNameSessions(t *testing.T) {
 		t.Fatalf("expected whoami to backfill account email, got %+v", acc)
 	}
 }
+
+type stopTrackRunner struct {
+	stopCalls atomic.Int32
+}
+
+func (r *stopTrackRunner) BuildCommandArgs(args ...string) []string { return args }
+func (r *stopTrackRunner) BuildCommandArgsForAccount(_ string, args ...string) []string {
+	return args
+}
+
+func (r *stopTrackRunner) Run(ctx context.Context, opts RunOptions, args ...string) (RunResult, error) {
+	if len(args) > 0 {
+		switch args[0] {
+		case "sessions":
+			return RunResult{Stdout: "[g4] m-s-abc123 | Hardware: T4 | Shape: Standard | Variant: GPU\n"}, nil
+		case "status":
+			return RunResult{Stdout: "[g4] m-s-abc123 | Hardware: T4 | Shape: Standard | Variant: GPU | Status: IDLE\n"}, nil
+		case "stop":
+			r.stopCalls.Add(1)
+			return RunResult{Stdout: "stopped"}, nil
+		}
+	}
+	return RunResult{}, nil
+}
+
+func (r *stopTrackRunner) RunStream(ctx context.Context, opts RunOptions, onLine StreamCallback, args ...string) (RunResult, error) {
+	return r.Run(ctx, opts, args...)
+}
+
+func TestServiceActivityOverlayAndStopIdleProtection(t *testing.T) {
+	tmp := t.TempDir()
+	sessFile := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessFile, []byte(`{"g4":{"name":"g4","endpoint":"m-s-abc123","accelerator":"T4","variant":"GPU"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := config.NewStore(filepath.Join(tmp, "webcfg.json"), config.AppOverrides{
+		SessionConfigPath: sessFile,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	runner := &stopTrackRunner{}
+	svc := NewService(runner, store)
+	defer svc.Shutdown()
+
+	var busy atomic.Bool
+	busy.Store(true)
+	svc.SetActivityProvider(func(sessionKey string) (bool, string) {
+		if sessionKey == "g4" && busy.Load() {
+			return true, "Jasna 任务"
+		}
+		return false, ""
+	})
+
+	ctx := context.Background()
+	list, err := svc.ListSessionsWithOptions(ctx, true)
+	if err != nil || len(list) != 1 {
+		t.Fatalf("ListSessionsWithOptions failed: err=%v list=%+v", err, list)
+	}
+	if list[0].Status != "BUSY" || list[0].Running != "Jasna 任务" {
+		t.Fatalf("expected BUSY (Jasna 任务), got %+v", list[0])
+	}
+
+	byAcc, err := svc.ListSessionsForAccount(ctx, "default", false)
+	if err != nil || len(byAcc) != 1 || byAcc[0].Status != "BUSY" {
+		t.Fatalf("expected ListSessionsForAccount to overlay BUSY, got err=%v list=%+v", err, byAcc)
+	}
+
+	st, err := svc.GetSessionStatus(ctx, "g4")
+	if err != nil || st.Status != "BUSY" || st.Running != "Jasna 任务" {
+		t.Fatalf("expected GetSessionStatus to overlay BUSY, got err=%v st=%+v", err, st)
+	}
+
+	// Once task finishes, CachedSessions immediately reverts to IDLE without requiring a CLI refresh.
+	busy.Store(false)
+	cached, ok := svc.CachedSessions()
+	if !ok || len(cached) != 1 || cached[0].Status != "IDLE" || cached[0].Running != "" {
+		t.Fatalf("expected CachedSessions to immediately revert to IDLE, got ok=%v cached=%+v", ok, cached)
+	}
+
+	// StopIdleSessions must skip g4 while busy via activityProvider.
+	busy.Store(true)
+	stopped, errs, err := svc.StopIdleSessions(ctx, "")
+	if err != nil || len(errs) != 0 || len(stopped) != 0 || runner.stopCalls.Load() != 0 {
+		t.Fatalf("expected StopIdleSessions to skip busy session, got stopped=%v errs=%v err=%v stopCalls=%d", stopped, errs, err, runner.stopCalls.Load())
+	}
+
+	// Even if activityProvider says IDLE, preStopBusyCheck must still block stopping when remote probe finds active work.
+	busy.Store(false)
+	var preStopCalled atomic.Int32
+	svc.SetPreStopBusyChecker(func(_ context.Context, sessionKey string) (bool, string) {
+		preStopCalled.Add(1)
+		if sessionKey == "g4" {
+			return true, "视频下载"
+		}
+		return false, ""
+	})
+	stopped, errs, err = svc.StopIdleSessions(ctx, "")
+	if err != nil || len(errs) != 0 || len(stopped) != 0 || runner.stopCalls.Load() != 0 || preStopCalled.Load() != 1 {
+		t.Fatalf("expected preStopBusyCheck to protect session, got stopped=%v stopCalls=%d preStopCalled=%d", stopped, runner.stopCalls.Load(), preStopCalled.Load())
+	}
+}

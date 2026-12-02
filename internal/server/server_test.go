@@ -1042,3 +1042,132 @@ func TestLogCenterAPIsAndLiveSSE(t *testing.T) {
 		t.Fatalf("expected logs cleared, got %d %s", recClr.Code, recClr.Body.String())
 	}
 }
+
+type idleStatusStopMockRunner struct {
+	stopCalled bool
+}
+
+func (m *idleStatusStopMockRunner) BuildCommandArgs(args ...string) []string { return args }
+func (m *idleStatusStopMockRunner) BuildCommandArgsForAccount(_ string, args ...string) []string {
+	return args
+}
+func (m *idleStatusStopMockRunner) Run(ctx context.Context, opts colab.RunOptions, args ...string) (colab.RunResult, error) {
+	if len(args) > 0 {
+		switch args[0] {
+		case "sessions":
+			return colab.RunResult{Stdout: "[dev1] m-s-123 | Hardware: T4 | Shape: Standard | Variant: GPU\n"}, nil
+		case "status":
+			return colab.RunResult{Stdout: "[dev1] m-s-123 | Hardware: T4 | Shape: Standard | Variant: GPU | Status: IDLE\n"}, nil
+		case "stop":
+			m.stopCalled = true
+			return colab.RunResult{Stdout: "stopped"}, nil
+		}
+	}
+	return colab.RunResult{}, nil
+}
+func (m *idleStatusStopMockRunner) RunStream(ctx context.Context, opts colab.RunOptions, onLine colab.StreamCallback, args ...string) (colab.RunResult, error) {
+	return m.Run(ctx, opts, args...)
+}
+
+func TestSessionsAPIAndStopIdleRespectTelemetryGPUActivity(t *testing.T) {
+	tmp := t.TempDir()
+	sessFile := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessFile, []byte(`{"dev1":{"name":"dev1","endpoint":"m-s-123","accelerator":"T4","variant":"GPU"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := config.NewStore(filepath.Join(tmp, "webcfg.json"), config.AppOverrides{
+		SessionConfigPath: sessFile,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	runner := &idleStatusStopMockRunner{}
+	svc := colab.NewService(runner, store)
+	defer svc.Shutdown()
+	jm, err := jobs.NewManager(runner, filepath.Join(tmp, "jobs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer jm.Shutdown()
+
+	telRunner := &telemetryBusyMockRunner{}
+	telCollector := telemetry.NewCollector(telRunner, store)
+	defer telCollector.Shutdown()
+
+	srv := New(Options{
+		Store:     store,
+		ColabSvc:  svc,
+		Jobs:      jm,
+		Telemetry: telCollector,
+		Terminal:  terminal.NewBridge(runner, store, nil),
+		AuthToken: "secret-123",
+	})
+
+	if _, err := telCollector.Collect(context.Background(), "dev1", true); err != nil {
+		t.Fatalf("Collect failed: %v", err)
+	}
+
+	// GET /api/sessions must report BUSY (GPU 72%) even though colab status returned IDLE
+	req := httptest.NewRequest(http.MethodGet, "/api/sessions?force=1", nil)
+	req.Header.Set("Authorization", "Bearer secret-123")
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on GET /api/sessions, got %d %s", rec.Code, rec.Body.String())
+	}
+	var listResp struct {
+		Sessions []colab.SessionInfo `json:"sessions"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &listResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(listResp.Sessions) != 1 || listResp.Sessions[0].Status != "BUSY" || listResp.Sessions[0].Running != "GPU 72%" {
+		t.Fatalf("expected BUSY (GPU 72%%), got %+v", listResp.Sessions)
+	}
+
+	// GET /api/sessions/dev1/status must also report BUSY (GPU 72%)
+	reqSt := httptest.NewRequest(http.MethodGet, "/api/sessions/dev1/status", nil)
+	reqSt.Header.Set("Authorization", "Bearer secret-123")
+	recSt := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recSt, reqSt)
+	if recSt.Code != http.StatusOK {
+		t.Fatalf("expected 200 on GET /api/sessions/dev1/status, got %d %s", recSt.Code, recSt.Body.String())
+	}
+	var single colab.SessionInfo
+	if err := json.Unmarshal(recSt.Body.Bytes(), &single); err != nil {
+		t.Fatal(err)
+	}
+	if single.Status != "BUSY" || single.Running != "GPU 72%" {
+		t.Fatalf("expected single status BUSY (GPU 72%%), got %+v", single)
+	}
+
+	// POST /api/sessions/stop-idle must NOT stop dev1
+	reqStop := httptest.NewRequest(http.MethodPost, "/api/sessions/stop-idle", nil)
+	reqStop.Header.Set("Authorization", "Bearer secret-123")
+	recStop := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recStop, reqStop)
+	if recStop.Code != http.StatusOK {
+		t.Fatalf("expected 200 on POST /api/sessions/stop-idle, got %d %s", recStop.Code, recStop.Body.String())
+	}
+	if runner.stopCalled {
+		t.Fatalf("expected stop-idle to NOT stop dev1 while GPU is busy")
+	}
+}
+
+type telemetryBusyMockRunner struct{}
+
+func (m *telemetryBusyMockRunner) BuildCommandArgs(args ...string) []string { return args }
+func (m *telemetryBusyMockRunner) BuildCommandArgsForAccount(_ string, args ...string) []string {
+	return args
+}
+func (m *telemetryBusyMockRunner) Run(ctx context.Context, opts colab.RunOptions, args ...string) (colab.RunResult, error) {
+	return colab.RunResult{
+		Stdout: `__COLAB_WEB_TELEMETRY__{"hostname":"colab-vm","os_info":"Linux","python_version":"3.11","cpu_cores":4,"load_1m":1.2,"cpu_usage_percent":30,"ram_used_mb":4096,"ram_total_mb":16384,"disk_used_gb":20,"disk_total_gb":100,"uptime_sec":120,"cuda_version":"12.4","torch_version":"2.5.0","torch_cuda_available":true,"drive_mounted":false,"gpus":[{"name":"Tesla T4","util_percent":72,"mem_used_mb":5120,"mem_total_mb":15360,"temp_c":61,"power_w":55}]}`,
+	}, nil
+}
+func (m *telemetryBusyMockRunner) RunStream(ctx context.Context, opts colab.RunOptions, onLine colab.StreamCallback, args ...string) (colab.RunResult, error) {
+	return m.Run(ctx, opts, args...)
+}

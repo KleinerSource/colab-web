@@ -2596,3 +2596,107 @@ func TestAutoUpgradeWorkerToggleManualAndMandatoryPolicy(t *testing.T) {
 		t.Fatalf("expected 1 forced upload and command retry (uploads=%d, featureCalls=%d)", uploadCalls.Load(), featureCalls.Load())
 	}
 }
+
+func TestSessionActivityAndHookTransitions(t *testing.T) {
+	mgr := NewManager(&spyRunner{}, nil, nil, nil)
+	defer mgr.Shutdown()
+
+	var hookCalls atomic.Int32
+	var lastSession atomic.Value
+	mgr.SetActivityHook(func(session string) {
+		hookCalls.Add(1)
+		lastSession.Store(session)
+	})
+
+	// 1. Idle shell in tmux + low GPU -> IDLE
+	mgr.mu.Lock()
+	mgr.overviewCache["g4"] = overviewCacheEntry{
+		fetchedAt: time.Now(),
+		data: &DeviceOverview{
+			Session: "g4",
+			GPU:     &GPUStatus{Name: "T4", UtilPercent: 3},
+			TmuxSessions: []TmuxSessionInfo{
+				{Name: "cw_term1", TabID: "term1", Command: "bash"},
+			},
+		},
+	}
+	mgr.mu.Unlock()
+	mgr.maybeNotifyActivityChanged("g4")
+	if busy, _ := mgr.SessionActivity("g4"); busy || hookCalls.Load() != 0 {
+		t.Fatalf("expected idle bash + 3%% GPU to remain IDLE with 0 hook calls, got busy=%v hooks=%d", busy, hookCalls.Load())
+	}
+
+	// 2. Running Jasna task + queued task -> BUSY and triggers hook once
+	mgr.mu.Lock()
+	mgr.overviewCache["g4"] = overviewCacheEntry{
+		fetchedAt: time.Now(),
+		data: &DeviceOverview{
+			Session:          "g4",
+			ActiveTaskCount:  1,
+			WaitingTaskCount: 2,
+		},
+	}
+	mgr.mu.Unlock()
+	mgr.maybeNotifyActivityChanged("g4")
+	mgr.maybeNotifyActivityChanged("g4") // duplicate identical state must not re-fire
+	if busy, label := mgr.SessionActivity("g4"); !busy || label != "Jasna 1运行/2排队" || hookCalls.Load() != 1 {
+		t.Fatalf("expected BUSY 'Jasna 1运行/2排队' with 1 hook call, got busy=%v label=%q hooks=%d", busy, label, hookCalls.Load())
+	}
+
+	// 3. Batch download + active terminal python3 command -> combined label
+	mgr.mu.Lock()
+	mgr.overviewCache["g4"] = overviewCacheEntry{
+		fetchedAt: time.Now(),
+		data: &DeviceOverview{
+			Session: "g4",
+			Deploy:  &DeployStatus{Stage: "deploying"},
+			TmuxSessions: []TmuxSessionInfo{
+				{Name: "cw_t1", TabID: "t1", Command: "python3"},
+			},
+		},
+	}
+	mgr.downloadsCache["g4"] = downloadsCacheEntry{
+		fetchedAt: time.Now(),
+		data: []DownloadBatchStatus{
+			{ID: "dl_11112222", Stage: "downloading"},
+		},
+	}
+	mgr.mu.Unlock()
+	mgr.maybeNotifyActivityChanged("g4")
+	if busy, label := mgr.SessionActivity("g4"); !busy || label != "Jasna 部署 + 视频下载 + 终端: python3" {
+		t.Fatalf("unexpected combined activity: busy=%v label=%q", busy, label)
+	}
+
+	// 4. GPU >= 15% fallback when fresh, ignored when stale (> 90s)
+	mgr.mu.Lock()
+	delete(mgr.downloadsCache, "g4")
+	mgr.overviewCache["g4"] = overviewCacheEntry{
+		fetchedAt: time.Now(),
+		data: &DeviceOverview{
+			Session: "g4",
+			GPU:     &GPUStatus{Name: "L4", UtilPercent: 68},
+		},
+	}
+	mgr.mu.Unlock()
+	mgr.maybeNotifyActivityChanged("g4")
+	if busy, label := mgr.SessionActivity("g4"); !busy || label != "GPU 68%" {
+		t.Fatalf("expected GPU fallback 'GPU 68%%', got busy=%v label=%q", busy, label)
+	}
+
+	mgr.mu.Lock()
+	mgr.overviewCache["g4"] = overviewCacheEntry{
+		fetchedAt: time.Now().Add(-2 * time.Minute),
+		data: &DeviceOverview{
+			Session: "g4",
+			GPU:     &GPUStatus{Name: "L4", UtilPercent: 68},
+		},
+	}
+	mgr.mu.Unlock()
+	mgr.maybeNotifyActivityChanged("g4")
+	if busy, _ := mgr.SessionActivity("g4"); busy {
+		t.Fatalf("expected stale GPU cache (>90s) to not mark session busy")
+	}
+	if lastSession.Load() != "g4" {
+		t.Fatalf("expected last hook session 'g4', got %v", lastSession.Load())
+	}
+}

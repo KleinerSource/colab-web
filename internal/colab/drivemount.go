@@ -145,9 +145,11 @@ func (s *Service) StartDriveMount(session, mountPath string, onMounted func()) (
 	}
 	s.driveMounts[key] = job
 	s.driveMu.Unlock()
+	s.EmitSessionsSnapshot()
 
 	go func() {
 		defer close(job.done)
+		defer s.EmitSessionsSnapshot()
 		defer cancel()
 		defer func() { _ = pw.Close() }()
 		defer func() { _ = pr.Close() }()
@@ -311,6 +313,7 @@ func (s *Service) CancelDriveMount(session string) DriveMountState {
 	if cancel != nil {
 		cancel()
 	}
+	s.EmitSessionsSnapshot()
 	return out
 }
 

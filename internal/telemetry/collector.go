@@ -142,34 +142,81 @@ type inflightCall struct {
 	err  error
 }
 
+const gpuBusyThresholdPercent = 15.0
+
 // Collector gathers hardware telemetry from running Colab sessions with TTL caching and deduplication.
 type Collector struct {
-	runner   colab.Runner
-	store    *config.Store
-	sshExec  colab.SSHExecutor
-	ttl      time.Duration
-	mu       sync.Mutex
-	cache    map[string]cacheEntry
-	inflight map[string]*inflightCall
-	stopCh   chan struct{}
-	stopOnce sync.Once
+	runner               colab.Runner
+	store                *config.Store
+	sshExec              colab.SSHExecutor
+	ttl                  time.Duration
+	mu                   sync.Mutex
+	cache                map[string]cacheEntry
+	inflight             map[string]*inflightCall
+	lastGPUBusy          map[string]bool
+	onGPUActivityChanged func(session string)
+	stopCh               chan struct{}
+	stopOnce             sync.Once
 }
 
 // NewCollector creates a Telemetry Collector.
 func NewCollector(runner colab.Runner, store *config.Store) *Collector {
 	return &Collector{
-		runner:   runner,
-		store:    store,
-		ttl:      10 * time.Second,
-		cache:    make(map[string]cacheEntry),
-		inflight: make(map[string]*inflightCall),
-		stopCh:   make(chan struct{}),
+		runner:      runner,
+		store:       store,
+		ttl:         10 * time.Second,
+		cache:       make(map[string]cacheEntry),
+		inflight:    make(map[string]*inflightCall),
+		lastGPUBusy: make(map[string]bool),
+		stopCh:      make(chan struct{}),
 	}
 }
 
 // SetSSHExecutor attaches an optional shared SSH multiplexer for fast telemetry without touching Jupyter kernels.
 func (c *Collector) SetSSHExecutor(exec colab.SSHExecutor) {
 	c.sshExec = exec
+}
+
+// SetGPUActivityHook registers a callback invoked whenever a session's cached GPU busy state changes.
+func (c *Collector) SetGPUActivityHook(fn func(session string)) {
+	c.mu.Lock()
+	c.onGPUActivityChanged = fn
+	c.mu.Unlock()
+}
+
+func maxGPUUtilPercent(tel *DeviceTelemetry) (float64, bool) {
+	if tel == nil || len(tel.GPUs) == 0 {
+		return 0, false
+	}
+	maxUtil := 0.0
+	for _, g := range tel.GPUs {
+		if g.UtilPercent > maxUtil {
+			maxUtil = g.UtilPercent
+		}
+	}
+	return maxUtil, maxUtil >= gpuBusyThresholdPercent
+}
+
+// CachedBusyGPU reports whether session has a fresh telemetry snapshot with GPU utilization >= 15%.
+func (c *Collector) CachedBusyGPU(rawSession string, maxAge time.Duration) (float64, bool) {
+	session := strings.TrimSpace(rawSession)
+	if session == "" {
+		return 0, false
+	}
+	if ref, err := colab.ParseSessionRef(session, config.DefaultSystemAccountID); err == nil {
+		session = ref.StorageKey()
+	}
+
+	c.mu.Lock()
+	ce, ok := c.cache[session]
+	c.mu.Unlock()
+	if !ok || ce.data == nil {
+		return 0, false
+	}
+	if maxAge > 0 && (ce.data.CollectedAt.IsZero() || time.Since(ce.data.CollectedAt) > maxAge) {
+		return 0, false
+	}
+	return maxGPUUtilPercent(ce.data)
 }
 
 // Invalidate drops any cached telemetry snapshot for session.
@@ -179,7 +226,13 @@ func (c *Collector) Invalidate(session string) {
 	}
 	c.mu.Lock()
 	delete(c.cache, session)
+	wasBusy := c.lastGPUBusy[session]
+	delete(c.lastGPUBusy, session)
+	hook := c.onGPUActivityChanged
 	c.mu.Unlock()
+	if wasBusy && hook != nil {
+		hook(session)
+	}
 }
 
 // InvalidateAccount drops all cached telemetry snapshots belonging to accountID.
@@ -188,13 +241,24 @@ func (c *Collector) InvalidateAccount(accountID string) {
 	if want == "" {
 		want = config.DefaultSystemAccountID
 	}
+	var changedSessions []string
 	c.mu.Lock()
 	for k := range c.cache {
 		if ref, err := colab.ParseSessionRef(k, config.DefaultSystemAccountID); err == nil && ref.AccountID == want {
 			delete(c.cache, k)
+			if c.lastGPUBusy[k] {
+				changedSessions = append(changedSessions, k)
+			}
+			delete(c.lastGPUBusy, k)
 		}
 	}
+	hook := c.onGPUActivityChanged
 	c.mu.Unlock()
+	if hook != nil {
+		for _, k := range changedSessions {
+			hook(k)
+		}
+	}
 }
 
 // StartBackground warms telemetry for online sessions on startup and refreshes expired snapshots periodically.
@@ -288,13 +352,31 @@ func (c *Collector) executeAndStore(ctx context.Context, session string, call *i
 	if cur, ok := c.inflight[session]; ok && cur == call {
 		delete(c.inflight, session)
 	}
+	gpuChanged := false
+	var hook func(string)
 	if err == nil && res != nil {
 		c.cache[session] = cacheEntry{
 			data:      res,
 			expiresAt: time.Now().Add(c.ttl),
 		}
+		if c.lastGPUBusy == nil {
+			c.lastGPUBusy = make(map[string]bool)
+		}
+		_, nextBusy := maxGPUUtilPercent(res)
+		prevBusy, existed := c.lastGPUBusy[session]
+		gpuChanged = (!existed && nextBusy) || (existed && prevBusy != nextBusy)
+		if nextBusy {
+			c.lastGPUBusy[session] = true
+		} else {
+			delete(c.lastGPUBusy, session)
+		}
+		hook = c.onGPUActivityChanged
 	}
 	c.mu.Unlock()
+
+	if gpuChanged && hook != nil {
+		hook(session)
+	}
 
 	call.res = res
 	call.err = err

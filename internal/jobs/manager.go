@@ -260,6 +260,115 @@ func (m *Manager) List() []Job {
 	return out
 }
 
+func formatJobActivityLabel(execCount, installCount int) string {
+	var parts []string
+	if execCount == 1 {
+		parts = append(parts, "代码执行")
+	} else if execCount > 1 {
+		parts = append(parts, fmt.Sprintf("代码执行 (%d)", execCount))
+	}
+	if installCount > 0 {
+		parts = append(parts, "安装依赖")
+	}
+	return strings.Join(parts, " + ")
+}
+
+func normalizeJobSessionKey(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if ref, err := colab.ParseSessionRef(trimmed, config.DefaultSystemAccountID); err == nil {
+		return ref.StorageKey()
+	}
+	return trimmed
+}
+
+// ActiveSessionActivity reports whether sessionKey currently has an active exec/install job running or pending.
+func (m *Manager) ActiveSessionActivity(sessionKey string) (bool, string) {
+	want := normalizeJobSessionKey(sessionKey)
+	if want == "" {
+		return false, ""
+	}
+
+	m.mu.RLock()
+	recs := make([]*jobRecord, 0, len(m.jobs))
+	for _, rec := range m.jobs {
+		recs = append(recs, rec)
+	}
+	m.mu.RUnlock()
+
+	execCount := 0
+	installCount := 0
+	for _, rec := range recs {
+		snap := rec.snapshot()
+		if snap.Status != StatusPending && snap.Status != StatusRunning {
+			continue
+		}
+		if snap.Type != JobExec && snap.Type != JobInstall {
+			continue
+		}
+		if normalizeJobSessionKey(snap.Session) != want {
+			continue
+		}
+		switch snap.Type {
+		case JobExec:
+			execCount++
+		case JobInstall:
+			installCount++
+		}
+	}
+
+	label := formatJobActivityLabel(execCount, installCount)
+	return label != "", label
+}
+
+// ActiveSessionActivities returns a map of canonical sessionKey -> activity label for all sessions
+// that currently have active exec/install jobs.
+func (m *Manager) ActiveSessionActivities() map[string]string {
+	m.mu.RLock()
+	recs := make([]*jobRecord, 0, len(m.jobs))
+	for _, rec := range m.jobs {
+		recs = append(recs, rec)
+	}
+	m.mu.RUnlock()
+
+	type counts struct {
+		execCount    int
+		installCount int
+	}
+	bySession := make(map[string]counts)
+	for _, rec := range recs {
+		snap := rec.snapshot()
+		if snap.Status != StatusPending && snap.Status != StatusRunning {
+			continue
+		}
+		if snap.Type != JobExec && snap.Type != JobInstall {
+			continue
+		}
+		key := normalizeJobSessionKey(snap.Session)
+		if key == "" {
+			continue
+		}
+		c := bySession[key]
+		switch snap.Type {
+		case JobExec:
+			c.execCount++
+		case JobInstall:
+			c.installCount++
+		}
+		bySession[key] = c
+	}
+
+	out := make(map[string]string, len(bySession))
+	for key, c := range bySession {
+		if label := formatJobActivityLabel(c.execCount, c.installCount); label != "" {
+			out[key] = label
+		}
+	}
+	return out
+}
+
 // Get returns a job's metadata and buffered logs.
 func (m *Manager) Get(id string) (*JobDetail, bool) {
 	m.mu.RLock()

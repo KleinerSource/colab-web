@@ -607,6 +607,7 @@ func (h *sessionStreamHub) runSSHWatchOnce(ctx context.Context) (failReason stri
 					}
 				}
 				h.mgr.mu.Unlock()
+				h.mgr.maybeNotifyActivityChanged(h.session)
 				h.broadcast(SessionStreamEvent{
 					Type:     "overview",
 					Overview: ov,
@@ -635,6 +636,7 @@ func (h *sessionStreamHub) runSSHWatchOnce(ctx context.Context) (failReason stri
 					fetchedAt: now,
 				}
 				h.mgr.mu.Unlock()
+				h.mgr.maybeNotifyActivityChanged(h.session)
 				h.mgr.checkAndNotifyDownloadTransitions(h.session, batches)
 				h.broadcast(SessionStreamEvent{
 					Type:      "downloads",

@@ -37,6 +37,7 @@ import { useToast } from './Toast';
 export interface FileManagerPanelProps {
   session: string;
   sessionExists: boolean;
+  defaultPath?: string;
   compact?: boolean;
   onSendToTerminal?: (text: string) => void;
   onUploadCountChange?: (activeCount: number) => void;
@@ -97,12 +98,13 @@ function parentDirOf(p: string): string {
 export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
   session,
   sessionExists,
+  defaultPath,
   compact = false,
   onSendToTerminal,
   onUploadCountChange,
 }) => {
   const { pushToast } = useToast();
-  const [cwd, setCwd] = useState('/content');
+  const [cwd, setCwd] = useState(defaultPath || '/content');
   const [entries, setEntries] = useState<FileEntry[]>([]);
   const [loading, setLoading] = useState(false);
   const [busyOp, setBusyOp] = useState(false);
@@ -159,13 +161,13 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
     if (session && sessionExists) {
       setEditingPath(null);
       setClipboard(null);
-      loadDir(session, '/content');
+      loadDir(session, defaultPath || '');
     } else {
       setEntries([]);
       setEditingPath(null);
       setSelectedPaths([]);
     }
-  }, [session, sessionExists]);
+  }, [session, sessionExists, defaultPath]);
 
   const openFileEditor = async (remotePath: string) => {
     if (!session || !sessionExists) return;
@@ -725,7 +727,7 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
               {(u.phase === 'uploading' || u.phase === 'syncing') && (
                 <div className="h-1 w-full rounded-full bg-slate-800 overflow-hidden">
                   <div
-                    className={`h-full transition-all ${u.phase === 'syncing' ? 'bg-sky-400 animate-pulse' : 'bg-amber-400'}`}
+                    className={`h-full transition-all ${u.phase === 'syncing' ? 'bg-sky-400' : 'bg-amber-400'}`}
                     style={{ width: `${u.percent}%` }}
                   />
                 </div>
@@ -1080,7 +1082,7 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
     <div
       className={
         compact
-          ? 'fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-sm p-4'
+          ? 'fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4'
           : 'lg:col-span-6'
       }
     >
@@ -1131,7 +1133,7 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
   );
 
   const actionModal = modal && (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-sm p-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
       <form
         onSubmit={submitModal}
         className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4 shadow-2xl"

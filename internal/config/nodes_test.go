@@ -1,0 +1,206 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestSSHNodeCRUDAndSanitization(t *testing.T) {
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "config.json")
+	store, err := NewStore(cfgPath, AppOverrides{
+		SessionConfigPath: filepath.Join(tmp, "sessions.json"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	node, err := store.AddSSHNode(SSHNodeConfig{
+		Name:     "Ubuntu 4090 Node",
+		Enabled:  true,
+		Host:     "10.0.0.12",
+		Port:     2222,
+		User:     "ubuntu",
+		AuthType: SSHAuthPassword,
+		Password: "super-secret-password",
+		WorkDir:  "~/videos/work",
+		JasnaOverride: &AccountJasnaOverride{
+			UploadMode:   "rclone",
+			RcloneConfig: "[gdrive]\ntype = drive\n",
+		},
+	})
+	if err != nil {
+		t.Fatalf("AddSSHNode failed: %v", err)
+	}
+	if node.ID == "" {
+		t.Fatal("expected generated SSH node ID")
+	}
+
+	got, ok := store.GetSSHNode(node.ID)
+	if !ok {
+		t.Fatalf("GetSSHNode(%q) returned false", node.ID)
+	}
+	if got.Password != "super-secret-password" {
+		t.Fatalf("expected persisted password, got %q", got.Password)
+	}
+
+	san := Sanitized(store.Get())
+	if len(san.SSHNodes) != 1 {
+		t.Fatalf("expected 1 ssh node in sanitized config, got %d", len(san.SSHNodes))
+	}
+	sn := san.SSHNodes[0]
+	if sn.Password != "" || !sn.HasPassword {
+		t.Fatalf("expected password stripped and HasPassword=true, got password=%q has=%v", sn.Password, sn.HasPassword)
+	}
+	if sn.JasnaOverride == nil || sn.JasnaOverride.RcloneConfig != "" || !sn.HasRcloneConfig {
+		t.Fatalf("expected rclone_config stripped and HasRcloneConfig=true, got %+v", sn.JasnaOverride)
+	}
+
+	updated, err := store.UpdateSSHNode(node.ID, func(n *SSHNodeConfig) {
+		n.Name = "Debian A100"
+		n.AuthType = SSHAuthManagedKey
+		n.Password = ""
+	})
+	if err != nil {
+		t.Fatalf("UpdateSSHNode failed: %v", err)
+	}
+	if updated.Name != "Debian A100" || updated.AuthType != SSHAuthManagedKey {
+		t.Fatalf("unexpected updated node: %+v", updated)
+	}
+
+	// Non-colab defaults should prefer "none" upload mode when rclone is unconfigured.
+	resolved := store.ResolveSSHNodeJasnaConfig(node.ID)
+	if resolved.JasnaRoot != "~/jasna-pipeline" {
+		t.Fatalf("expected default ~/jasna-pipeline for non-colab node, got %q", resolved.JasnaRoot)
+	}
+	if resolved.DownloadDir != "~/videos/work/inputs" {
+		t.Fatalf("expected download_dir derived from work_dir, got %q", resolved.DownloadDir)
+	}
+
+	if err := store.DeleteSSHNode(node.ID); err != nil {
+		t.Fatalf("DeleteSSHNode failed: %v", err)
+	}
+	if len(store.ListSSHNodes()) != 0 {
+		t.Fatal("expected 0 ssh nodes after delete")
+	}
+}
+
+func TestDefaultLocalNodeDisabled(t *testing.T) {
+	tmp := t.TempDir()
+	store, err := NewStore(filepath.Join(tmp, "config.json"), AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	if store.GetLocalNode().Enabled {
+		t.Fatal("expected fresh store default local_node.enabled to be false")
+	}
+}
+
+func TestLocalNodeAndLegacyColabToggle(t *testing.T) {
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "config.json")
+	if err := os.WriteFile(cfgPath, []byte(`{"auth_mode":"oauth2"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := NewStore(cfgPath, AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	if !store.IsColabEnabled() {
+		t.Fatal("expected existing persisted config without colab_enabled to default to true")
+	}
+
+	_, err = store.Update(func(c *AppConfig) {
+		v := false
+		c.ColabEnabled = &v
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if store.IsColabEnabled() {
+		t.Fatal("expected ColabEnabled=false to disable Colab provider")
+	}
+
+	ln, err := store.UpdateLocalNode(func(l *LocalNodeConfig) {
+		l.Enabled = true
+		l.Name = "My Local Rig"
+		l.WorkDir = "/data/jasna"
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ln.Enabled || ln.WorkDir != "/data/jasna" {
+		t.Fatalf("unexpected local node config: %+v", ln)
+	}
+	j := store.ResolveLocalNodeJasnaConfig()
+	if j.DownloadDir != "/data/jasna/inputs" {
+		t.Fatalf("expected download dir /data/jasna/inputs, got %q", j.DownloadDir)
+	}
+	if j.UploadMode != "none" || j.AutoUpload {
+		t.Fatalf("expected local node default upload mode none, got %q auto=%v", j.UploadMode, j.AutoUpload)
+	}
+}
+
+func TestNodeGPUIndexOverridesGlobal(t *testing.T) {
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "config.json")
+	store, err := NewStore(cfgPath, AppOverrides{
+		SessionConfigPath: filepath.Join(tmp, "sessions.json"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	if _, err := store.Update(func(c *AppConfig) {
+		c.Jasna.GPUIndex = "0"
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.UpdateLocalNode(func(l *LocalNodeConfig) {
+		l.Enabled = true
+		l.GPUIndex = "1"
+	}); err != nil {
+		t.Fatal(err)
+	}
+	localCfg := store.ResolveLocalNodeJasnaConfig()
+	if localCfg.GPUIndex != "1" {
+		t.Fatalf("expected local node gpu_index 1 to override global 0, got %q", localCfg.GPUIndex)
+	}
+
+	sshNode, err := store.AddSSHNode(SSHNodeConfig{
+		Name:     "Multi GPU Box",
+		Enabled:  true,
+		Host:     "10.0.0.99",
+		User:     "root",
+		GPUIndex: "2",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sshCfg := store.ResolveSSHNodeJasnaConfig(sshNode.ID)
+	if sshCfg.GPUIndex != "2" {
+		t.Fatalf("expected ssh node gpu_index 2 to override global 0, got %q", sshCfg.GPUIndex)
+	}
+
+	// Invalid legacy gpu_index (e.g. "0,1") gets normalized to empty string.
+	sshNode2, err := store.AddSSHNode(SSHNodeConfig{
+		Name:     "Legacy Multi",
+		Enabled:  true,
+		Host:     "10.0.0.100",
+		User:     "root",
+		GPUIndex: "0,1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sshNode2.GPUIndex != "" {
+		t.Fatalf("expected invalid gpu_index '0,1' normalized to empty, got %q", sshNode2.GPUIndex)
+	}
+}

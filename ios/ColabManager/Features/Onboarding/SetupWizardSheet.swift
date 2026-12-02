@@ -28,22 +28,6 @@ struct SetupWizardSheet: View {
     @State private var savingLocal = false
     @State private var localError: String?
 
-    // SSH config
-    @State private var sshName: String = "gpu-ssh"
-    @State private var sshColor: String = "sky"
-    @State private var sshHost: String = ""
-    @State private var sshPortText: String = "22"
-    @State private var sshUser: String = "root"
-    @State private var sshAuthType: String = "managed_key"
-    @State private var sshKeyPath: String = ""
-    @State private var sshPrivateKeyPem: String = ""
-    @State private var sshPassphrase: String = ""
-    @State private var sshPassword: String = ""
-    @State private var testingSSH = false
-    @State private var sshTestResult: SSHTestResult?
-    @State private var savingSSH = false
-    @State private var sshError: String?
-
     // Colab Auth & Create
     @State private var enablingColab = false
     @State private var showAddAccountSheet = false
@@ -327,149 +311,14 @@ struct SetupWizardSheet: View {
     // MARK: - Step 2B: SSH Node
 
     private var sshStepView: some View {
-        Form {
-            Section("服务器连接信息") {
-                TextField("节点名称 (如 gpu-4090)", text: $sshName)
-                    .autocorrectionDisabled()
-                TextField("主机地址 / IP", text: $sshHost)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .keyboardType(.URL)
-                HStack {
-                    Text("SSH 端口")
-                    Spacer()
-                    TextField("22", text: $sshPortText)
-                        .keyboardType(.numberPad)
-                        .multilineTextAlignment(.trailing)
-                        .frame(width: 80)
-                }
-                TextField("登录用户名", text: $sshUser)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("标签颜色")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 10) {
-                            ForEach(AccountColorPalette.options) { opt in
-                                Button {
-                                    sshColor = opt.id
-                                } label: {
-                                    HStack(spacing: 4) {
-                                        Circle()
-                                            .fill(opt.color)
-                                            .frame(width: 12, height: 12)
-                                        Text(opt.label)
-                                            .font(.caption)
-                                    }
-                                    .padding(.horizontal, 9)
-                                    .padding(.vertical, 5)
-                                    .background(sshColor == opt.id ? opt.color.opacity(0.18) : Color.secondary.opacity(0.1))
-                                    .overlay(
-                                        Capsule().strokeBorder(sshColor == opt.id ? opt.color : Color.clear, lineWidth: 1)
-                                    )
-                                    .clipShape(Capsule())
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                        .padding(.vertical, 4)
-                    }
-                }
-            }
-
-            Section("认证方式") {
-                Picker("认证模式", selection: $sshAuthType) {
-                    Text("平台托管密钥 (推荐)").tag("managed_key")
-                    Text("密码登录").tag("password")
-                    Text("私钥 PEM").tag("private_key")
-                    Text("服务端私钥路径").tag("key_path")
-                }
-
-                if sshAuthType == "password" || sshAuthType == "managed_key" {
-                    SecureField(
-                        sshAuthType == "managed_key" ? "SSH 密码 (可选，测试或初次安装密钥时填写)" : "SSH 登录密码",
-                        text: $sshPassword
-                    )
-                }
-                if sshAuthType == "key_path" {
-                    TextField("服务端私钥文件路径 (如 ~/.ssh/id_ed25519)", text: $sshKeyPath)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                }
-                if sshAuthType == "private_key" {
-                    TextEditor(text: $sshPrivateKeyPem)
-                        .font(.caption.monospaced())
-                        .frame(minHeight: 84)
-                }
-                if sshAuthType == "key_path" || sshAuthType == "private_key" {
-                    SecureField("私钥口令 Passphrase (如有)", text: $sshPassphrase)
-                }
-            }
-
-            Section {
-                Button {
-                    Task { await testSSHConnection() }
-                } label: {
-                    HStack {
-                        if testingSSH { ProgressView() }
-                        Text(testingSSH ? "正在测试 SSH 连通性..." : "测试连接并探测 GPU")
-                    }
-                }
-                .disabled(testingSSH || trimmedOrNil(sshHost) == nil)
-
-                if let res = sshTestResult {
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 6) {
-                            Image(systemName: res.ok ? "checkmark.circle.fill" : "xmark.octagon.fill")
-                                .foregroundColor(res.ok ? .green : .red)
-                            Text(res.ok ? "连接成功 (\(res.latencyMs ?? 0)ms)" : (res.error ?? res.message ?? "连接失败"))
-                                .font(.caption.weight(.semibold))
-                                .foregroundColor(res.ok ? .green : .red)
-                        }
-                        if res.ok {
-                            if let os = res.osInfo, !os.isEmpty {
-                                Text("系统: \(os) \(res.arch ?? "")")
-                                    .font(.caption2)
-                                    .foregroundColor(.secondary)
-                            }
-                            if !res.gpuNames.isEmpty {
-                                Text("GPU: \(res.gpuNames.joined(separator: ", "))")
-                                    .font(.caption2)
-                                    .foregroundColor(.green)
-                            }
-                        }
-                    }
-                }
-            }
-
-            if let err = sshError {
-                Section {
-                    Text(err)
-                        .font(.caption)
-                        .foregroundColor(.red)
-                }
-            }
-
-            Section {
-                Button {
-                    Task { await saveSSHNode() }
-                } label: {
-                    HStack {
-                        Spacer()
-                        if savingSSH {
-                            ProgressView()
-                        } else {
-                            Label("保存并接入算力节点", systemImage: "checkmark.circle.fill")
-                                .font(.subheadline.weight(.semibold))
-                        }
-                        Spacer()
-                    }
-                }
-                .disabled(savingSSH || trimmedOrNil(sshName) == nil || trimmedOrNil(sshHost) == nil)
-            }
+        SSHNodeFormView(
+            editingNode: nil,
+            showEnabledToggle: false,
+            inlineSubmitTitle: "保存并接入算力节点"
+        ) { res in
+            readySessionKey = res.nodeKey ?? res.node.nodeKey
+            readyNodeTitle = res.node.name
+            step = .ready
         }
     }
 
@@ -903,77 +752,6 @@ struct SetupWizardSheet: View {
             step = .ready
         } else {
             localError = store.toast?.detail ?? "保存本机 GPU 节点失败"
-        }
-    }
-
-    private func testSSHConnection() async {
-        testingSSH = true
-        sshError = nil
-        defer { testingSSH = false }
-
-        let port = Int(sshPortText.trimmingCharacters(in: .whitespacesAndNewlines))
-        let req = SSHTestRequest(
-            host: sshHost.trimmingCharacters(in: .whitespacesAndNewlines),
-            port: (port ?? 0) > 0 ? port : 22,
-            user: trimmedOrNil(sshUser) ?? "root",
-            authType: sshAuthType,
-            keyPath: trimmedOrNil(sshKeyPath),
-            privateKeyPem: trimmedOrNil(sshPrivateKeyPem),
-            passphrase: trimmedOrNil(sshPassphrase),
-            password: trimmedOrNil(sshPassword),
-            hostKeyPolicy: "tofu"
-        )
-        do {
-            sshTestResult = try await store.api.testSSHNodeConfig(req)
-        } catch {
-            sshError = error.localizedDescription
-        }
-    }
-
-    private func saveSSHNode() async {
-        savingSSH = true
-        sshError = nil
-        defer { savingSSH = false }
-
-        let port = Int(sshPortText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 22
-        let nodeName = trimmedOrNil(sshName) ?? "gpu-ssh"
-        let payload = SSHNodeUpsertRequest(
-            name: nodeName,
-            color: sshColor,
-            enabled: true,
-            host: sshHost.trimmingCharacters(in: .whitespacesAndNewlines),
-            port: (1...65535).contains(port) ? port : 22,
-            user: trimmedOrNil(sshUser) ?? "root",
-            authType: sshAuthType,
-            keyPath: trimmedOrNil(sshKeyPath),
-            privateKeyPem: trimmedOrNil(sshPrivateKeyPem),
-            passphrase: trimmedOrNil(sshPassphrase),
-            password: trimmedOrNil(sshPassword),
-            hostKeyPolicy: "tofu",
-            jasnaRoot: nil,
-            workDir: nil,
-            downloadDir: nil,
-            outputDir: nil,
-            httpProxy: nil,
-            httpsProxy: nil,
-            noProxy: nil,
-            maxConcurrent: nil,
-            jasnaOverride: nil,
-            notes: nil,
-            clearPassword: nil,
-            clearPrivateKey: nil,
-            clearPassphrase: nil,
-            resetHostFingerprint: nil
-        )
-        do {
-            let res = try await store.api.createSSHNode(payload)
-            await store.refreshAll()
-            readySessionKey = res.nodeKey ?? res.node.nodeKey
-            readyNodeTitle = res.node.name
-            store.showToast(.success, title: "已接入 SSH 算力节点", detail: res.node.name)
-            step = .ready
-        } catch {
-            sshError = error.localizedDescription
         }
     }
 

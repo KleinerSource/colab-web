@@ -3,6 +3,7 @@ import {
   Activity,
   AlertTriangle,
   CheckCircle2,
+  Cloud,
   Edit3,
   Globe,
   HardDrive,
@@ -11,14 +12,15 @@ import {
   RefreshCw,
   Server,
   ShieldAlert,
+  Sparkles,
   Star,
   Trash2,
   Users,
 } from 'lucide-react';
 import { api } from '../api/client';
-import type { AccountSummary, SessionInfo } from '../types';
+import type { AccountSummary, SessionInfo, WizardSource } from '../types';
 import type { NavTab } from '../components/Layout';
-import { getAccountDotClass } from '../components/AccountBadge';
+import { getAccountDotClass, isAccountReadyForColab, isColabSession } from '../components/AccountBadge';
 import { AddAccountModal } from '../components/AddAccountModal';
 import { EditAccountModal } from '../components/EditAccountModal';
 import { useToast } from '../components/Toast';
@@ -27,6 +29,8 @@ interface AccountsPageProps {
   accounts: AccountSummary[];
   sessions: SessionInfo[];
   onRefreshAccounts: () => Promise<void>;
+  onOpenCreateForAccount: (accountId?: string) => void;
+  onOpenWizard: (source?: WizardSource) => void;
   onSelectScopeAndNavigate: (scope: string, tab: NavTab) => void;
 }
 
@@ -34,6 +38,8 @@ export const AccountsPage: React.FC<AccountsPageProps> = ({
   accounts,
   sessions,
   onRefreshAccounts,
+  onOpenCreateForAccount,
+  onOpenWizard,
   onSelectScopeAndNavigate,
 }) => {
   const { pushToast } = useToast();
@@ -43,12 +49,14 @@ export const AccountsPage: React.FC<AccountsPageProps> = ({
   const [busyId, setBusyId] = useState('');
 
   const enabledAccounts = accounts.filter((a) => a.enabled);
+  const readyAccounts = accounts.filter(isAccountReadyForColab);
   const healthyCount = enabledAccounts.filter((a) => a.healthy === true).length;
   const totalBalance = enabledAccounts.reduce((acc, a) => acc + (a.balance ?? 0), 0);
   const totalRate = enabledAccounts.reduce((acc, a) => acc + (a.usage_rate_hourly ?? 0), 0);
+  const colabSessions = sessions.filter(isColabSession);
 
   const countSessions = (accId: string) =>
-    sessions.filter((s) => (s.account_id || 'default') === accId).length;
+    colabSessions.filter((s) => (s.account_id || 'default') === accId).length;
 
   const handleSetDefault = async (acc: AccountSummary) => {
     setBusyId(`def:${acc.id}`);
@@ -101,21 +109,62 @@ export const AccountsPage: React.FC<AccountsPageProps> = ({
             Colab 多账户管理中心
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            每个账号拥有独立的认证凭据与 sessions.json，支持同时在线并发操控多个账号下的 GPU/TPU 设备
+            先在此登录并授权 Google 账号，再为账号创建 Colab 设备即可成为可用的算力节点
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => {
-            setReauthTarget(null);
-            setAddOpen(true);
-          }}
-          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-semibold shadow-sm cursor-pointer"
-        >
-          <Plus className="w-4 h-4" />
-          添加 Google 账号
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {readyAccounts.length > 0 && (
+            <button
+              type="button"
+              onClick={() => onOpenCreateForAccount()}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-emerald-500/40 bg-emerald-500/15 text-emerald-500 hover:bg-emerald-500/25 text-xs font-semibold cursor-pointer"
+            >
+              <Cloud className="w-4 h-4" />
+              创建 Colab 设备
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              setReauthTarget(null);
+              setAddOpen(true);
+            }}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-semibold shadow-sm cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            添加 Google 账号
+          </button>
+        </div>
       </div>
+
+      {readyAccounts.length > 0 && colabSessions.length === 0 && (
+        <div className="rounded-2xl border border-emerald-500/35 bg-emerald-500/10 p-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="space-y-0.5">
+            <div className="text-sm font-semibold text-emerald-600 dark:text-emerald-300 flex items-center gap-1.5">
+              <CheckCircle2 className="w-4 h-4" /> Google 账号已就绪 — 下一步请创建 Colab 设备
+            </div>
+            <div className="text-xs text-slate-600 dark:text-slate-300">
+              账号授权完成后还不是算力节点；创建一台 Colab GPU/TPU 设备后即可在「算力节点」和「Jasna 工作室」中使用。
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => onOpenCreateForAccount(readyAccounts[0]?.id)}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold cursor-pointer"
+            >
+              <Plus className="w-4 h-4" /> 立即创建 Colab 设备
+            </button>
+            <button
+              type="button"
+              onClick={() => onOpenWizard('colab')}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium cursor-pointer"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-amber-500" /> 用向导创建
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Aggregate summary */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
@@ -137,8 +186,8 @@ export const AccountsPage: React.FC<AccountsPageProps> = ({
           <div className="mt-1 text-[11px] text-slate-400">实时跨账号汇总速率</div>
         </div>
         <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 p-4">
-          <div className="text-xs text-slate-500">总活跃设备</div>
-          <div className="mt-1.5 text-2xl font-bold text-emerald-500">{sessions.length}</div>
+          <div className="text-xs text-slate-500">Colab 活跃设备</div>
+          <div className="mt-1.5 text-2xl font-bold text-emerald-500">{colabSessions.length}</div>
           <div className="mt-1 text-[11px] text-slate-400">跨账号同屏并发可控</div>
         </div>
       </div>
@@ -242,6 +291,16 @@ export const AccountsPage: React.FC<AccountsPageProps> = ({
 
               {/* Actions */}
               <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-800/80">
+                {acc.enabled && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenCreateForAccount(acc.id)}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-500/15 text-amber-500 hover:bg-amber-500/25 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" /> 创建设备
+                  </button>
+                )}
+
                 <button
                   type="button"
                   onClick={() => onSelectScopeAndNavigate(acc.id, 'devices')}

@@ -35,7 +35,8 @@ interface VideoDownloadPanelProps {
   onSubmitted?: (batch: DownloadBatchStatus) => void;
 }
 
-const PRESET_DIRS = [
+const DEFAULT_PRESET_DIRS = [
+  '~/jasna-work/inputs',
   '/content/jasna-inputs',
   '/content/videos',
   '/content/drive/MyDrive/Jasna/input',
@@ -99,6 +100,17 @@ export const VideoDownloadPanel: React.FC<VideoDownloadPanelProps> = ({
 
   const [rawURLs, setRawURLs] = useState('');
   const [targetDir, setTargetDir] = useState(defaultDir || '/content/jasna-inputs');
+  useEffect(() => {
+    if (defaultDir && defaultDir.trim()) {
+      setTargetDir(defaultDir.trim());
+    }
+  }, [defaultDir]);
+  const presetDirs = useMemo(() => {
+    const set = new Set<string>();
+    if (defaultDir?.trim()) set.add(defaultDir.trim());
+    DEFAULT_PRESET_DIRS.forEach((d) => set.add(d));
+    return Array.from(set);
+  }, [defaultDir]);
   const [concurrency, setConcurrency] = useState<number>(defaultConcurrency || 2);
   const [skipExisting, setSkipExisting] = useState(true);
   const [ffprobeCheck, setFfprobeCheck] = useState(true);
@@ -489,7 +501,7 @@ export const VideoDownloadPanel: React.FC<VideoDownloadPanelProps> = ({
               />
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
-              {PRESET_DIRS.map((preset) => (
+              {presetDirs.map((preset) => (
                 <button
                   key={preset}
                   type="button"
@@ -752,7 +764,7 @@ export const VideoDownloadPanel: React.FC<VideoDownloadPanelProps> = ({
 
       {/* Download Logs Modal */}
       {showList && logsOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-2 sm:p-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-2 sm:p-4">
           <div className="w-full max-w-4xl h-[88dvh] sm:h-[80vh] rounded-2xl border border-slate-800 bg-slate-900 flex flex-col shadow-2xl overflow-hidden">
             <div className="px-4 sm:px-5 py-3.5 border-b border-slate-800 flex items-center justify-between gap-3">
               <div className="flex items-center gap-2.5 min-w-0">

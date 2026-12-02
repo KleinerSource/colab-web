@@ -10,12 +10,15 @@ import (
 	"colab-web/internal/colab"
 	"colab-web/internal/config"
 	"colab-web/internal/eventlog"
+	"colab-web/internal/filesvc"
 	"colab-web/internal/jasna"
 	"colab-web/internal/jobs"
+	"colab-web/internal/nodes"
 	"colab-web/internal/notify"
 	"colab-web/internal/sshpool"
 	"colab-web/internal/telemetry"
 	"colab-web/internal/terminal"
+	"colab-web/internal/transport"
 	"colab-web/internal/webui"
 )
 
@@ -24,6 +27,9 @@ type Server struct {
 	logger    *slog.Logger
 	store     *config.Store
 	colabSvc  *colab.Service
+	nodeReg   *nodes.Registry
+	transport *transport.Executor
+	fileSvc   *filesvc.Service
 	jobs      *jobs.Manager
 	telemetry *telemetry.Collector
 	terminal  *terminal.Bridge
@@ -44,6 +50,9 @@ type Options struct {
 	Logger    *slog.Logger
 	Store     *config.Store
 	ColabSvc  *colab.Service
+	NodeReg   *nodes.Registry
+	Transport *transport.Executor
+	FileSvc   *filesvc.Service
 	Jobs      *jobs.Manager
 	Telemetry *telemetry.Collector
 	Terminal  *terminal.Bridge
@@ -76,16 +85,19 @@ func New(opts Options) *Server {
 	}
 
 	s := &Server{
-		logger:    logger,
-		store:     opts.Store,
-		colabSvc:  opts.ColabSvc,
-		jobs:      opts.Jobs,
-		telemetry: opts.Telemetry,
-		terminal:  opts.Terminal,
-		notifier:  opts.Notifier,
-		jasna:     opts.Jasna,
-		sshPool:   opts.SSHPool,
-		oauth:     oauthMgr,
+		logger:          logger,
+		store:           opts.Store,
+		colabSvc:        opts.ColabSvc,
+		nodeReg:         opts.NodeReg,
+		transport:       opts.Transport,
+		fileSvc:         opts.FileSvc,
+		jobs:            opts.Jobs,
+		telemetry:       opts.Telemetry,
+		terminal:        opts.Terminal,
+		notifier:        opts.Notifier,
+		jasna:           opts.Jasna,
+		sshPool:         opts.SSHPool,
+		oauth:           oauthMgr,
 		eventLog:        evtLog,
 		eventsHub:       newGlobalEventHub(),
 		lastJobActivity: make(map[string]string),
@@ -131,6 +143,19 @@ func (s *Server) registerRoutes(ui http.Handler) {
 	s.mux.HandleFunc("POST /api/accounts/{id}/default", s.handleSetDefaultAccount)
 	s.mux.HandleFunc("POST /api/accounts/{id}/refresh", s.handleRefreshAccount)
 	s.mux.HandleFunc("POST /api/accounts/{id}/test-proxy", s.handleTestAccountProxy)
+
+	// Compute nodes (local Linux GPU, remote private SSH servers, and optional Colab nodes)
+	s.mux.HandleFunc("GET /api/nodes", s.handleListNodes)
+	s.mux.HandleFunc("GET /api/nodes/local", s.handleGetLocalNode)
+	s.mux.HandleFunc("PUT /api/nodes/local", s.handleUpdateLocalNode)
+	s.mux.HandleFunc("GET /api/nodes/ssh", s.handleListSSHNodes)
+	s.mux.HandleFunc("POST /api/nodes/ssh", s.handleCreateSSHNode)
+	s.mux.HandleFunc("PUT /api/nodes/ssh/{id}", s.handleUpdateSSHNode)
+	s.mux.HandleFunc("DELETE /api/nodes/ssh/{id}", s.handleDeleteSSHNode)
+	s.mux.HandleFunc("POST /api/nodes/ssh/test", s.handleTestSSHNode)
+	s.mux.HandleFunc("POST /api/nodes/ssh/{id}/test", s.handleTestSSHNodeByID)
+	s.mux.HandleFunc("POST /api/nodes/ssh/{id}/install-key", s.handleInstallSSHNodeKey)
+	s.mux.HandleFunc("GET /api/nodes/{name}/jasna/preflight", s.handleJasnaPreflight)
 
 	// Sessions / Devices
 	s.mux.HandleFunc("GET /api/sessions", s.handleListSessions)
@@ -180,6 +205,7 @@ func (s *Server) registerRoutes(ui http.Handler) {
 	s.mux.HandleFunc("GET /api/jasna/config", s.handleGetJasnaConfig)
 	s.mux.HandleFunc("PUT /api/jasna/config", s.handleUpdateJasnaConfig)
 	s.mux.HandleFunc("GET /api/sessions/{name}/jasna/overview", s.handleJasnaOverview)
+	s.mux.HandleFunc("GET /api/sessions/{name}/jasna/preflight", s.handleJasnaPreflight)
 	s.mux.HandleFunc("GET /api/sessions/{name}/jasna/stream", s.handleJasnaStream)
 	s.mux.HandleFunc("POST /api/sessions/{name}/jasna/deploy", s.handleJasnaDeploy)
 	s.mux.HandleFunc("POST /api/sessions/{name}/jasna/upgrade-worker", s.handleJasnaUpgradeWorker)

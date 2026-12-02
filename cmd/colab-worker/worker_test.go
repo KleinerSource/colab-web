@@ -1100,3 +1100,49 @@ func TestCmdActivateAlwaysPassesOnlineAndLicenseCodeFlag(t *testing.T) {
 		t.Fatalf("expected localized timeout error, got %v", err)
 	}
 }
+
+func TestSelectBestGPUAndEnvDedup(t *testing.T) {
+	gpus := []GPUDeviceInfo{
+		{Index: 0, Name: "RTX 4090", MemUsedMB: 18000, MemTotalMB: 24576, UtilPercent: 85},
+		{Index: 1, Name: "RTX 4090", MemUsedMB: 512, MemTotalMB: 24576, UtilPercent: 0},
+		{Index: 2, Name: "RTX 3090", MemUsedMB: 2000, MemTotalMB: 24576, UtilPercent: 10},
+	}
+
+	// 1. Colab always forces GPU 0 regardless of requested index.
+	idx, _, autoPicked, err := selectBestGPU(gpus, map[string]int{"0": 1}, "1", true)
+	if err != nil || idx != "0" || autoPicked {
+		t.Fatalf("expected colab to force GPU 0 without autoPicked, got idx=%q auto=%v err=%v", idx, autoPicked, err)
+	}
+
+	// 2. Explicit valid GPU returns exact requested GPU.
+	idx, name, autoPicked, err := selectBestGPU(gpus, map[string]int{"1": 1}, "2", false)
+	if err != nil || idx != "2" || name != "RTX 3090" || autoPicked {
+		t.Fatalf("expected explicit GPU 2, got idx=%q name=%q auto=%v err=%v", idx, name, autoPicked, err)
+	}
+
+	// 3. Explicit invalid GPU returns error listing available GPUs.
+	if _, _, _, err := selectBestGPU(gpus, nil, "5", false); err == nil || !strings.Contains(err.Error(), "#2") {
+		t.Fatalf("expected invalid GPU error listing available GPUs, got %v", err)
+	}
+
+	// 4. Auto selection picks idle GPU with lowest busy count and highest free VRAM.
+	idx, name, autoPicked, err = selectBestGPU(gpus, map[string]int{"0": 1}, "", false)
+	if err != nil || idx != "1" || name != "RTX 4090" || !autoPicked {
+		t.Fatalf("expected auto selection to pick idle GPU 1, got idx=%q name=%q auto=%v err=%v", idx, name, autoPicked, err)
+	}
+
+	// 5. If GPU 1 is also busy with 1 task, GPU 2 (0 busy) wins even if GPU 1 had more free VRAM.
+	idx, _, autoPicked, err = selectBestGPU(gpus, map[string]int{"0": 1, "1": 1}, "auto", false)
+	if err != nil || idx != "2" || !autoPicked {
+		t.Fatalf("expected auto selection to pick GPU 2 with 0 busy tasks, got idx=%q auto=%v err=%v", idx, autoPicked, err)
+	}
+
+	// 6. buildJasnaEnv strips pre-existing CUDA_VISIBLE_DEVICES to prevent duplicates.
+	t.Setenv("CUDA_VISIBLE_DEVICES", "0")
+	env := buildJasnaEnv("/tmp/jasna", "", true)
+	for _, entry := range env {
+		if strings.HasPrefix(entry, "CUDA_VISIBLE_DEVICES=") {
+			t.Fatalf("expected buildJasnaEnv to strip inherited CUDA_VISIBLE_DEVICES, found %q", entry)
+		}
+	}
+}

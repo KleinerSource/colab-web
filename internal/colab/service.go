@@ -928,7 +928,19 @@ func (s *Service) enrichSessionsWithActivity(list []SessionInfo) []SessionInfo {
 }
 
 func (s *Service) enrichSessionWithActivity(sess *SessionInfo) {
-	if sess == nil || sess.IsOrphan {
+	if sess == nil {
+		return
+	}
+	if sess.Provider == "" {
+		sess.Provider = "colab"
+	}
+	if sess.Capabilities == nil {
+		sess.Capabilities = DefaultCapabilitiesForProvider("colab")
+	}
+	if sess.WorkDir == "" {
+		sess.WorkDir = "/content"
+	}
+	if sess.IsOrphan {
 		return
 	}
 	key := strings.TrimSpace(sess.Key)

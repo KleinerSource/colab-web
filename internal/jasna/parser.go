@@ -69,13 +69,24 @@ func shellQuote(s string) string {
 
 func cleanAbsRemotePath(raw, fieldLabel string) (string, error) {
 	p := strings.TrimSpace(raw)
-	if p == "" || !strings.HasPrefix(p, "/") || strings.ContainsAny(p, "\r\n\x00") {
-		return "", fmt.Errorf("%s必须为以 / 开头的绝对路径", fieldLabel)
+	isTilde := p == "~" || strings.HasPrefix(p, "~/")
+	if p == "" || (!strings.HasPrefix(p, "/") && !isTilde) || strings.ContainsAny(p, "\r\n\x00") {
+		return "", fmt.Errorf("%s必须为以 / 或 ~/ 开头的有效路径", fieldLabel)
 	}
 	for _, seg := range strings.Split(p, "/") {
 		if seg == ".." {
 			return "", fmt.Errorf("%s不能包含 .. 路径段", fieldLabel)
 		}
+	}
+	if isTilde {
+		if p == "~" {
+			return "~", nil
+		}
+		cleaned := path.Clean(strings.TrimPrefix(p, "~/"))
+		if cleaned == "." {
+			return "~", nil
+		}
+		return "~/" + strings.TrimPrefix(cleaned, "/"), nil
 	}
 	cleaned := path.Clean(p)
 	if !strings.HasPrefix(cleaned, "/") {
@@ -118,9 +129,9 @@ func ValidateSubmitRequest(req *SubmitTaskRequest) error {
 	}
 	switch req.InputSource {
 	case "remote":
-		p := strings.TrimSpace(req.InputPath)
-		if p == "" || !strings.HasPrefix(p, "/") || strings.ContainsAny(p, "\r\n\x00") {
-			return errors.New("远端输入视频路径必须为以 / 开头的绝对路径")
+		p, err := cleanAbsRemotePath(req.InputPath, "输入视频路径")
+		if err != nil {
+			return err
 		}
 		req.InputPath = p
 	case "batch":
@@ -265,8 +276,9 @@ func ValidateSubmitRequest(req *SubmitTaskRequest) error {
 	if req.OutputPath != "" {
 		op := strings.TrimSpace(req.OutputPath)
 		lower := strings.ToLower(op)
-		if !strings.HasPrefix(op, "/") || strings.ContainsAny(op, "\r\n\x00") || (!strings.HasSuffix(lower, ".mkv") && !strings.HasSuffix(lower, ".mp4")) {
-			return errors.New("输出路径必须是以 / 开头且扩展名为 .mkv 或 .mp4 的文件")
+		isTilde := strings.HasPrefix(op, "~/")
+		if (!strings.HasPrefix(op, "/") && !isTilde) || strings.ContainsAny(op, "\r\n\x00") || (!strings.HasSuffix(lower, ".mkv") && !strings.HasSuffix(lower, ".mp4")) {
+			return errors.New("输出路径必须是以 / 或 ~/ 开头且扩展名为 .mkv 或 .mp4 的文件")
 		}
 		req.OutputPath = op
 	}
@@ -277,9 +289,21 @@ func ValidateSubmitRequest(req *SubmitTaskRequest) error {
 		}
 		req.OutputFormat = fmtLow
 	}
-	if req.UploadMode != "" && req.UploadMode != "rclone" && req.UploadMode != "drive_mount" {
-		return errors.New("上传方式仅支持 rclone 或 drive_mount")
+	if req.UploadMode != "" && req.UploadMode != "none" && req.UploadMode != "local_dir" && req.UploadMode != "rclone" && req.UploadMode != "drive_mount" {
+		return errors.New("输出方式仅支持 none、local_dir、rclone 或 drive_mount")
 	}
+	if req.UploadMode == "local_dir" && strings.TrimSpace(req.LocalCopyDir) != "" {
+		lcd, err := cleanAbsRemotePath(req.LocalCopyDir, "本地归档拷贝目录")
+		if err != nil {
+			return err
+		}
+		req.LocalCopyDir = lcd
+	}
+	normGPU, err := config.NormalizeGPUIndex(req.GPUIndex)
+	if err != nil {
+		return err
+	}
+	req.GPUIndex = normGPU
 	if req.UploadSuffix != nil {
 		norm, err := config.NormalizeUploadSuffix(*req.UploadSuffix)
 		if err != nil {
@@ -293,7 +317,11 @@ func ValidateSubmitRequest(req *SubmitTaskRequest) error {
 			if !strings.HasPrefix(dest, "/") || strings.ContainsAny(dest, "\r\n\x00") {
 				return errors.New("挂载盘目标目录必须是以 / 开头的路径")
 			}
-		} else {
+		} else if req.UploadMode == "local_dir" {
+			if _, err := cleanAbsRemotePath(dest, "本地归档拷贝目录"); err != nil {
+				return err
+			}
+		} else if req.UploadMode != "none" {
 			if !reRemoteSafe.MatchString(dest) {
 				return errors.New("rclone 远程目录格式应类似 gdrive:Jasna/output")
 			}

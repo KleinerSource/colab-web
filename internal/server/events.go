@@ -75,12 +75,41 @@ func (h *globalEventHub) publish(event string, data any) {
 	}
 }
 
+func (s *Server) emitSessionsUpdate() {
+	if s.nodeReg != nil {
+		s.nodeReg.EmitSnapshot()
+		return
+	}
+	if s.colabSvc != nil {
+		s.colabSvc.EmitSessionsSnapshot()
+	}
+}
+
 func (s *Server) bindEventHooks() {
+	if s.nodeReg != nil {
+		s.nodeReg.SetActivityProvider(s.resolveSessionActivity)
+		s.nodeReg.SetChangeHook(func(list []colab.SessionInfo) {
+			s.eventsHub.publish("sessions", map[string]any{"sessions": list})
+			if s.notifier != nil {
+				for _, alert := range s.notifier.CheckSessionRuntimes(list) {
+					s.eventsHub.publish("runtime_alert", alert)
+					s.recordRuntimeAlert(alert)
+				}
+			}
+			if s.store != nil {
+				s.broadcastAccountsChanged()
+			}
+		})
+	}
 	if s.colabSvc != nil {
 		s.colabSvc.SetActivityProvider(s.resolveSessionActivity)
 		s.colabSvc.SetPreStopBusyChecker(s.preStopCheckSessionBusy)
 		s.colabSvc.SetChangeHooks(
 			func(list []colab.SessionInfo) {
+				if s.nodeReg != nil {
+					s.nodeReg.EmitSnapshot()
+					return
+				}
 				s.eventsHub.publish("sessions", map[string]any{"sessions": list})
 				if s.notifier != nil {
 					for _, alert := range s.notifier.CheckSessionRuntimes(list) {
@@ -107,24 +136,20 @@ func (s *Server) bindEventHooks() {
 	}
 	if s.jasna != nil {
 		s.jasna.SetActivityHook(func(_ string) {
-			if s.colabSvc != nil {
-				s.colabSvc.EmitSessionsSnapshot()
-			}
+			s.emitSessionsUpdate()
 		})
 	}
 	if s.telemetry != nil {
 		s.telemetry.SetGPUActivityHook(func(_ string) {
-			if s.colabSvc != nil {
-				s.colabSvc.EmitSessionsSnapshot()
-			}
+			s.emitSessionsUpdate()
 		})
 	}
 	if s.jobs != nil {
 		s.syncJobActivityChange()
 		s.jobs.SetListChangeHook(func(list []jobs.Job) {
 			s.eventsHub.publish("jobs", map[string]any{"jobs": list})
-			if s.syncJobActivityChange() && s.colabSvc != nil {
-				s.colabSvc.EmitSessionsSnapshot()
+			if s.syncJobActivityChange() {
+				s.emitSessionsUpdate()
 			}
 		})
 	}
@@ -244,7 +269,13 @@ func (s *Server) handleGlobalEventsStream(w http.ResponseWriter, r *http.Request
 	defer unsub()
 
 	// Immediately push available cached snapshots (zero blocking).
-	if s.colabSvc != nil {
+	if s.nodeReg != nil {
+		if list, err := s.nodeReg.ListNodes(r.Context(), false, "", ""); err == nil {
+			if !writeSSEEvent(w, flusher, "sessions", map[string]any{"sessions": list}) {
+				return
+			}
+		}
+	} else if s.colabSvc != nil {
 		if list, has := s.colabSvc.CachedSessions(); has {
 			if !writeSSEEvent(w, flusher, "sessions", map[string]any{"sessions": list}) {
 				return
@@ -256,11 +287,19 @@ func (s *Server) handleGlobalEventsStream(w http.ResponseWriter, r *http.Request
 				_, _ = s.colabSvc.ListSessionsWithOptions(ctx, false)
 			}()
 		}
+	}
+	if s.colabSvc != nil && (s.store == nil || s.store.IsColabEnabled()) {
 		if usage, has := s.colabSvc.CachedUsage(); has {
 			if !writeSSEEvent(w, flusher, "usage", usage) {
 				return
 			}
-		} else {
+		} else if s.store == nil {
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+				defer cancel()
+				_, _ = s.colabSvc.GetUsageWithOptions(ctx, false)
+			}()
+		} else if _, binErr := s.store.ResolveColabBin(); binErr == nil {
 			go func() {
 				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 				defer cancel()

@@ -283,7 +283,7 @@ export const TaskStageProgress: React.FC<TaskStageProgressProps> = ({
         } rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden relative`}
       >
         {indeterminate ? (
-          <div className={`h-full w-1/3 rounded-full ${barClass} opacity-80 animate-pulse`} />
+          <div className={`h-full w-1/3 rounded-full ${barClass} opacity-80`} />
         ) : (
           <div
             className={`h-full rounded-full transition-all duration-500 ${barClass}`}

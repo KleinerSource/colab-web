@@ -11,6 +11,7 @@ import (
 	"math"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -19,13 +20,16 @@ import (
 	"colab-web/internal/colab"
 	"colab-web/internal/config"
 	"colab-web/internal/eventlog"
+	"colab-web/internal/nodes"
 	"colab-web/internal/notify"
 	"colab-web/internal/sshpool"
+	"colab-web/internal/transport"
 	"colab-web/internal/workerbin"
 )
 
 const (
-	overviewSentinel  = "__COLAB_WEB_JASNA_OVERVIEW__"
+	overviewSentinel       = "__COLAB_WEB_JASNA_OVERVIEW__"
+	preflightSentinel      = "__JASNA_PREFLIGHT__"
 	logsSentinel      = "__COLAB_WEB_JASNA_LOGS__"
 	submitSentinel    = "__COLAB_WEB_JASNA_SUBMIT__"
 	startSentinel     = "__COLAB_WEB_JASNA_START__"
@@ -81,6 +85,11 @@ type sysMetricsCompatCacheEntry struct {
 	fetchedAt   time.Time
 }
 
+type preflightCacheEntry struct {
+	data      *PreflightReport
+	fetchedAt time.Time
+}
+
 // SessionActivitySummary summarizes whether a VM is running any Jasna task, deploy, download,
 // active cw_* tmux process, or sustained GPU workload.
 type SessionActivitySummary struct {
@@ -89,7 +98,7 @@ type SessionActivitySummary struct {
 }
 
 // Manager orchestrates Jasna LTX deployment, job execution, live monitoring, and Telegram alerts
-// by deploying and directly invoking the native Linux colab-worker binary over SSH / colab exec.
+// by deploying and directly invoking the native Linux colab-worker binary over SSH / local shell / colab exec.
 type Manager struct {
 	runner       colab.Runner
 	store        *config.Store
@@ -98,6 +107,8 @@ type Manager struct {
 	eventHook    func(eventlog.Entry)
 	activityHook func(session string)
 	sshPool      *sshpool.Pool
+	transport    *transport.Executor
+	nodeReg      *nodes.Registry
 	logger       *slog.Logger
 
 	mu                     sync.Mutex
@@ -106,12 +117,14 @@ type Manager struct {
 	notifiedDownloads      map[string]string            // session:batchID -> last terminal stage notified
 	downloadsSeeded        map[string]bool              // session -> initial download state seeded
 	workerReady            map[string]string            // session -> deployed worker sha256
+	workerPath             map[string]string            // session -> resolved worker binary path
 	workerDeploying        map[string]*workerDeployCall // session -> in-flight deploy
 	workerUpgradePending   map[string]string            // session -> deferred upgrade reason
 	workerUpgradeMandatory map[string]bool              // session -> true when upgrade is required regardless of toggle
 	workerManualHeld       map[string]string            // session -> remote version skipped under manual upgrade mode
 	envCompatCache         map[string]envCompatCacheEntry
 	sysMetricsCompatCache  map[string]sysMetricsCompatCacheEntry
+	preflightCache         map[string]preflightCacheEntry
 	overviewCache          map[string]overviewCacheEntry
 	overviewInflight       map[string]*overviewInflightCall
 	downloadsCache         map[string]downloadsCacheEntry
@@ -151,14 +164,16 @@ func NewManager(runner colab.Runner, store *config.Store, notifier *notify.Teleg
 		watchedSessions:      make(map[string]struct{}),
 		notified:             ts.TerminalStages(),
 		notifiedDownloads:    make(map[string]string),
-		downloadsSeeded:      make(map[string]bool),
+		downloadsSeeded:        make(map[string]bool),
 		workerReady:            make(map[string]string),
+		workerPath:             make(map[string]string),
 		workerDeploying:        make(map[string]*workerDeployCall),
 		workerUpgradePending:   make(map[string]string),
 		workerUpgradeMandatory: make(map[string]bool),
 		workerManualHeld:       make(map[string]string),
 		envCompatCache:         make(map[string]envCompatCacheEntry),
-		sysMetricsCompatCache: make(map[string]sysMetricsCompatCacheEntry),
+		sysMetricsCompatCache:  make(map[string]sysMetricsCompatCacheEntry),
+		preflightCache:         make(map[string]preflightCacheEntry),
 		overviewCache:          make(map[string]overviewCacheEntry),
 		overviewInflight:       make(map[string]*overviewInflightCall),
 		downloadsCache:         make(map[string]downloadsCacheEntry),
@@ -170,6 +185,20 @@ func NewManager(runner colab.Runner, store *config.Store, notifier *notify.Teleg
 		bgCancel:               bgCancel,
 		stopCh:                 make(chan struct{}),
 	}
+}
+
+// SetTransport attaches a unified multi-provider transport executor to the manager.
+func (m *Manager) SetTransport(t *transport.Executor) {
+	m.mu.Lock()
+	m.transport = t
+	m.mu.Unlock()
+}
+
+// SetRegistry attaches a unified node registry to the manager.
+func (m *Manager) SetRegistry(r *nodes.Registry) {
+	m.mu.Lock()
+	m.nodeReg = r
+	m.mu.Unlock()
 }
 
 // SetEventHook registers a callback invoked when Jasna tasks or download batches reach terminal states.
@@ -190,6 +219,11 @@ func canonicalSessionKey(raw string) string {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return ""
+	}
+	if nk, err := nodes.ParseNodeKey(trimmed); err == nil {
+		if nk.Provider == nodes.ProviderLocal || nk.Provider == nodes.ProviderSSH {
+			return nk.Raw
+		}
 	}
 	if ref, err := colab.ParseSessionRef(trimmed, config.DefaultSystemAccountID); err == nil {
 		return ref.StorageKey()
@@ -313,9 +347,21 @@ func (m *Manager) computeSessionActivityLocked(session string) SessionActivitySu
 		}
 	}
 
-	if len(labels) == 0 && hasOv && ce.data != nil && ce.data.GPU != nil {
-		if !ce.fetchedAt.IsZero() && time.Since(ce.fetchedAt) <= 90*time.Second && ce.data.GPU.UtilPercent >= 15 {
-			addLabel(fmt.Sprintf("GPU %.0f%%", ce.data.GPU.UtilPercent))
+	if len(labels) == 0 && hasOv && ce.data != nil {
+		if !ce.fetchedAt.IsZero() && time.Since(ce.fetchedAt) <= 90*time.Second {
+			maxUtil := 0.0
+			if len(ce.data.GPUs) > 0 {
+				for _, g := range ce.data.GPUs {
+					if g.UtilPercent > maxUtil {
+						maxUtil = g.UtilPercent
+					}
+				}
+			} else if ce.data.GPU != nil {
+				maxUtil = ce.data.GPU.UtilPercent
+			}
+			if maxUtil >= 15 {
+				addLabel(fmt.Sprintf("GPU %.0f%%", maxUtil))
+			}
 		}
 	}
 
@@ -455,10 +501,65 @@ func (m *Manager) sessionJasnaConfig(rawSession string) config.JasnaConfig {
 	if m.store == nil {
 		return config.DefaultConfig().Jasna
 	}
+	if nk, err := nodes.ParseNodeKey(rawSession); err == nil {
+		switch nk.Provider {
+		case nodes.ProviderLocal:
+			return m.store.ResolveLocalNodeJasnaConfig()
+		case nodes.ProviderSSH:
+			return m.store.ResolveSSHNodeJasnaConfig(nk.ID)
+		}
+	}
 	if ref, err := m.parseSessionRef(rawSession); err == nil {
 		return m.store.ResolveAccountJasnaConfig(ref.AccountID)
 	}
 	return m.store.Get().Jasna
+}
+
+func (m *Manager) sessionWorkDir(rawSession string) string {
+	if m.nodeReg != nil {
+		workDir, _, _ := m.nodeReg.ResolveNodePaths(rawSession)
+		if strings.TrimSpace(workDir) != "" {
+			return strings.TrimRight(strings.TrimSpace(workDir), "/")
+		}
+	}
+	if nk, err := nodes.ParseNodeKey(rawSession); err == nil && m.store != nil {
+		switch nk.Provider {
+		case nodes.ProviderLocal:
+			ln := m.store.GetLocalNode()
+			if wd := strings.TrimRight(strings.TrimSpace(ln.WorkDir), "/"); wd != "" {
+				return wd
+			}
+			return "~/jasna-work"
+		case nodes.ProviderSSH:
+			if n, ok := m.store.GetSSHNode(nk.ID); ok {
+				if wd := strings.TrimRight(strings.TrimSpace(n.WorkDir), "/"); wd != "" {
+					return wd
+				}
+			}
+			return "~/jasna-work"
+		}
+	}
+	return "/content"
+}
+
+func (m *Manager) sessionNodeProxyEnv(rawSession string) (httpProxy, httpsProxy, noProxy string) {
+	if m.store == nil {
+		return "", "", ""
+	}
+	nk, err := nodes.ParseNodeKey(rawSession)
+	if err != nil {
+		return "", "", ""
+	}
+	switch nk.Provider {
+	case nodes.ProviderLocal:
+		ln := m.store.GetLocalNode()
+		return strings.TrimSpace(ln.HTTPProxy), strings.TrimSpace(ln.HTTPSProxy), strings.TrimSpace(ln.NoProxy)
+	case nodes.ProviderSSH:
+		if n, ok := m.store.GetSSHNode(nk.ID); ok {
+			return strings.TrimSpace(n.HTTPProxy), strings.TrimSpace(n.HTTPSProxy), strings.TrimSpace(n.NoProxy)
+		}
+	}
+	return "", "", ""
 }
 
 // InvalidateAccount purges cached Jasna state for all sessions belonging to accountID.
@@ -470,6 +571,9 @@ func (m *Manager) InvalidateAccount(accountID string) {
 	m.mu.Lock()
 	var keys []string
 	collect := func(k string) {
+		if nk, err := nodes.ParseNodeKey(k); err == nil && nk.Provider != nodes.ProviderColab {
+			return
+		}
 		if ref, err := colab.ParseSessionRef(k, config.DefaultSystemAccountID); err == nil && ref.AccountID == want {
 			keys = append(keys, k)
 		}
@@ -503,11 +607,13 @@ func (m *Manager) InvalidateSession(session string) {
 	m.mu.Lock()
 	delete(m.watchedSessions, session)
 	delete(m.workerReady, session)
+	delete(m.workerPath, session)
 	delete(m.workerUpgradePending, session)
 	delete(m.workerUpgradeMandatory, session)
 	delete(m.workerManualHeld, session)
 	delete(m.envCompatCache, session)
 	delete(m.sysMetricsCompatCache, session)
+	delete(m.preflightCache, session)
 	delete(m.overviewCache, session)
 	delete(m.downloadsCache, session)
 	delete(m.lastActivity, canonicalSessionKey(session))
@@ -584,10 +690,18 @@ func (m *Manager) pollOnlineSessions() {
 		return
 	}
 	var online []string
-	for _, acc := range m.store.EnabledAccounts() {
-		sessPath := m.store.ResolveAccountSessionFilePath(acc.ID)
-		for _, rawName := range colab.ListLocalSessionNames(sessPath) {
-			online = append(online, colab.FormatSessionRef(acc.ID, rawName))
+	if m.store.GetLocalNode().Enabled && runtime.GOOS == "linux" {
+		online = append(online, config.LocalNodeKey)
+	}
+	for _, n := range m.store.EnabledSSHNodes() {
+		online = append(online, nodes.FormatSSHNodeKey(n.ID))
+	}
+	if m.store.IsColabEnabled() {
+		for _, acc := range m.store.EnabledAccounts() {
+			sessPath := m.store.ResolveAccountSessionFilePath(acc.ID)
+			for _, rawName := range colab.ListLocalSessionNames(sessPath) {
+				online = append(online, colab.FormatSessionRef(acc.ID, rawName))
+			}
 		}
 	}
 	onlineSet := make(map[string]struct{}, len(online))
@@ -608,6 +722,11 @@ func (m *Manager) pollOnlineSessions() {
 	for s := range m.workerReady {
 		if _, ok := onlineSet[s]; !ok {
 			delete(m.workerReady, s)
+		}
+	}
+	for s := range m.workerPath {
+		if _, ok := onlineSet[s]; !ok {
+			delete(m.workerPath, s)
 		}
 	}
 	for s := range m.workerUpgradePending {
@@ -633,6 +752,11 @@ func (m *Manager) pollOnlineSessions() {
 	for s := range m.sysMetricsCompatCache {
 		if _, ok := onlineSet[s]; !ok {
 			delete(m.sysMetricsCompatCache, s)
+		}
+	}
+	for s := range m.preflightCache {
+		if _, ok := onlineSet[s]; !ok {
+			delete(m.preflightCache, s)
 		}
 	}
 	for s := range m.overviewCache {
@@ -694,6 +818,30 @@ func (m *Manager) pollOnlineSessions() {
 }
 
 func (m *Manager) requireOnlineSession(session string) error {
+	if nk, err := nodes.ParseNodeKey(session); err == nil {
+		switch nk.Provider {
+		case nodes.ProviderLocal:
+			if runtime.GOOS != "linux" {
+				return errors.New("当前服务端非 Linux 宿主机，本机算力节点不可用")
+			}
+			if m.store == nil || !m.store.GetLocalNode().Enabled {
+				return errors.New("本机算力节点未启用")
+			}
+			return nil
+		case nodes.ProviderSSH:
+			if m.store == nil {
+				return errors.New("配置存储未初始化")
+			}
+			node, ok := m.store.GetSSHNode(nk.ID)
+			if !ok {
+				return fmt.Errorf("SSH 节点 %q 不存在", nk.Raw)
+			}
+			if !node.Enabled {
+				return fmt.Errorf("SSH 节点 %q 已禁用", nk.Raw)
+			}
+			return nil
+		}
+	}
 	ref, err := m.parseSessionRef(session)
 	if err != nil {
 		return errors.New("无效的设备会话名称")
@@ -724,9 +872,12 @@ func (m *Manager) Deploy(ctx context.Context, session string, req DeployRequest)
 	if ver == "" && cfg.ReleaseVersion != "" && reVersionTag.MatchString(cfg.ReleaseVersion) {
 		ver = cfg.ReleaseVersion
 	}
+	workDir := m.sessionWorkDir(session)
+	httpProxy, httpsProxy, noProxy := m.sessionNodeProxyEnv(session)
 
 	payload := map[string]any{
 		"jasna_root":       cfg.JasnaRoot,
+		"work_dir":         workDir,
 		"version":          ver,
 		"update":           req.Update,
 		"upload_mode":      cfg.UploadMode,
@@ -734,6 +885,9 @@ func (m *Manager) Deploy(ctx context.Context, session string, req DeployRequest)
 		"rclone_config":    cfg.RcloneConfig,
 		"drive_chunk_size": cfg.DriveChunkSize,
 		"drive_transfers":  cfg.DriveTransfers,
+		"http_proxy":       httpProxy,
+		"https_proxy":      httpsProxy,
+		"no_proxy":         noProxy,
 	}
 
 	res, err := m.execWorker(ctx, session, []string{"deploy-start"}, payload, 45)
@@ -838,15 +992,16 @@ func (m *Manager) ActivateOnline(ctx context.Context, session, overrideCode stri
 	return out, nil
 }
 
-// TestUploadRequest specifies optional overrides when testing Google Drive upload readiness.
+// TestUploadRequest specifies optional overrides when testing upload/archive readiness.
 type TestUploadRequest struct {
 	UploadMode    string `json:"upload_mode,omitempty"`
 	DriveDest     string `json:"drive_dest,omitempty"`
 	DriveMountDir string `json:"drive_mount_dir,omitempty"`
+	LocalCopyDir  string `json:"local_copy_dir,omitempty"`
 	RcloneConfig  string `json:"rclone_config,omitempty"`
 }
 
-// TestUpload checks Google Drive upload readiness (rclone or mounted /content/drive/MyDrive).
+// TestUpload checks upload/archive readiness (none, local_dir, rclone, or mounted Google Drive).
 func (m *Manager) TestUpload(ctx context.Context, session string, override *TestUploadRequest) (bool, string, error) {
 	if err := m.requireOnlineSession(session); err != nil {
 		return false, "", err
@@ -855,6 +1010,7 @@ func (m *Manager) TestUpload(ctx context.Context, session string, override *Test
 	uploadMode := strings.ToLower(strings.TrimSpace(cfg.UploadMode))
 	driveDest := cfg.DriveDest
 	driveMountDir := cfg.DriveMountDir
+	localCopyDir := cfg.LocalCopyDir
 	rcloneConfig := cfg.RcloneConfig
 	if override != nil {
 		if v := strings.ToLower(strings.TrimSpace(override.UploadMode)); v != "" {
@@ -866,11 +1022,16 @@ func (m *Manager) TestUpload(ctx context.Context, session string, override *Test
 		if v := strings.TrimSpace(override.DriveMountDir); v != "" {
 			driveMountDir = v
 		}
+		if v := strings.TrimSpace(override.LocalCopyDir); v != "" {
+			localCopyDir = v
+		}
 		if strings.TrimSpace(override.RcloneConfig) != "" {
 			rcloneConfig = override.RcloneConfig
 		}
 	}
-	if uploadMode != "drive_mount" && uploadMode != "rclone" {
+	switch uploadMode {
+	case "none", "local_dir", "drive_mount", "rclone":
+	default:
 		uploadMode = "rclone"
 	}
 
@@ -879,6 +1040,7 @@ func (m *Manager) TestUpload(ctx context.Context, session string, override *Test
 		"upload_mode":     uploadMode,
 		"drive_dest":      driveDest,
 		"drive_mount_dir": driveMountDir,
+		"local_copy_dir":  localCopyDir,
 		"rclone_config":   rcloneConfig,
 	}
 	res, err := m.execWorker(ctx, session, []string{"test-upload"}, payload, 25)
@@ -997,10 +1159,51 @@ func (m *Manager) SubmitTask(ctx context.Context, session string, req SubmitTask
 			driveDest = cfg.DriveDest
 		}
 	}
+	localCopyDir := strings.TrimSpace(req.LocalCopyDir)
+	if localCopyDir == "" {
+		localCopyDir = strings.TrimSpace(cfg.LocalCopyDir)
+	}
+	gpuIndex := strings.TrimSpace(req.GPUIndex)
+	if gpuIndex == "" {
+		gpuIndex = strings.TrimSpace(cfg.GPUIndex)
+	}
+	if nk, err := nodes.ParseNodeKey(session); err == nil && nk.Provider == nodes.ProviderColab {
+		// Colab instances do not expose multi-GPU configurations; never propagate gpu_index to Colab.
+		gpuIndex = ""
+	} else if gpuIndex != "" {
+		if normGPU, err := config.NormalizeGPUIndex(gpuIndex); err == nil {
+			gpuIndex = normGPU
+		} else {
+			return nil, err
+		}
+		if gpuIndex != "" {
+			m.mu.Lock()
+			ce, hasOv := m.overviewCache[session]
+			m.mu.Unlock()
+			if hasOv && ce.data != nil && len(ce.data.GPUs) > 0 {
+				matched := false
+				avail := make([]string, 0, len(ce.data.GPUs))
+				for _, g := range ce.data.GPUs {
+					idxStr := fmt.Sprintf("%d", g.Index)
+					avail = append(avail, "#"+idxStr)
+					if idxStr == gpuIndex {
+						matched = true
+					}
+				}
+				if !matched {
+					return nil, fmt.Errorf("指定的 GPU #%s 不存在，当前节点可用 GPU: %s", gpuIndex, strings.Join(avail, ", "))
+				}
+			}
+		}
+	}
 
 	taskID := "jasna_" + randomHex(4)
 	tmuxName := "cw_" + taskID
-	jobWorkBase := "/content/jasna-jobs/" + taskID
+	nodeWorkDir := strings.TrimRight(m.sessionWorkDir(session), "/")
+	if nodeWorkDir == "" {
+		nodeWorkDir = "/content"
+	}
+	jobWorkBase := nodeWorkDir + "/jasna-jobs/" + taskID
 	workDir := jobWorkBase + "/.jasna-work"
 
 	nowISO := time.Now().UTC().Format(time.RFC3339)
@@ -1013,6 +1216,7 @@ func (m *Manager) SubmitTask(ctx context.Context, session string, req SubmitTask
 		Model:        req.Model,
 		ModelLabel:   ModelDisplayName(req.Model),
 		Upscale:      upscale,
+		GPUIndex:     gpuIndex,
 		InputSource:  req.InputSource,
 		VideoURL:     req.VideoURL,
 		WorkDir:      workDir,
@@ -1020,6 +1224,7 @@ func (m *Manager) SubmitTask(ctx context.Context, session string, req SubmitTask
 		UploadMode:   uploadMode,
 		UploadSuffix: uploadSuffix,
 		DriveDest:    driveDest,
+		LocalCopyDir: localCopyDir,
 		Stage:        "waiting",
 		QueuedAt:     nowISO,
 		CreatedAt:    nowISO,
@@ -1042,10 +1247,12 @@ func (m *Manager) SubmitTask(ctx context.Context, session string, req SubmitTask
 		"upscale":          upscale,
 		"upscale_height":   upscaleH,
 		"encoder_settings": encSettings,
+		"gpu_index":        gpuIndex,
 		"auto_upload":      autoUpload,
 		"upload_mode":      uploadMode,
 		"upload_suffix":    uploadSuffix,
 		"drive_dest":       driveDest,
+		"local_copy_dir":   localCopyDir,
 		"rclone_config":    cfg.RcloneConfig,
 		"drive_chunk_size": cfg.DriveChunkSize,
 		"drive_transfers":  cfg.DriveTransfers,
@@ -1145,14 +1352,16 @@ func (m *Manager) SubmitTask(ctx context.Context, session string, req SubmitTask
 	if m.taskStore != nil {
 		m.taskStore.Upsert(launched)
 	}
-	hasAccDriveOverride := false
-	if m.store != nil {
+	skipDrivePersistence := false
+	if nk, nErr := nodes.ParseNodeKey(session); nErr == nil && (nk.Provider == nodes.ProviderLocal || nk.Provider == nodes.ProviderSSH) {
+		skipDrivePersistence = true
+	} else if m.store != nil {
 		if ref, rErr := m.parseSessionRef(session); rErr == nil {
 			acc := m.store.ResolveAccount(ref.AccountID)
-			hasAccDriveOverride = acc.JasnaOverride != nil
+			skipDrivePersistence = acc.JasnaOverride != nil
 		}
 	}
-	m.persistTaskDefaultsWithDriveSkip(req, outputFormat, codec, cq, ltxFast, ltxLarge, overlap, vaeEnc, vaeDec, seed, upscale, upscaleH, encSettings, autoUpload, uploadMode, uploadSuffix, driveDest, hasAccDriveOverride)
+	m.persistTaskDefaultsWithDriveSkip(req, outputFormat, codec, cq, ltxFast, ltxLarge, overlap, vaeEnc, vaeDec, seed, upscale, upscaleH, encSettings, autoUpload, uploadMode, uploadSuffix, driveDest, skipDrivePersistence)
 	m.watchSession(session)
 	m.markOverviewStaleAndRefresh(session, &launched)
 	return &launched, nil
@@ -1249,6 +1458,10 @@ func cloneOverview(ov *DeviceOverview) *DeviceOverview {
 		g := *ov.GPU
 		cp.GPU = &g
 	}
+	if ov.GPUs != nil {
+		cp.GPUs = make([]GPUStatus, len(ov.GPUs))
+		copy(cp.GPUs, ov.GPUs)
+	}
 	if ov.Deploy != nil {
 		d := *ov.Deploy
 		cp.Deploy = &d
@@ -1281,7 +1494,7 @@ func formatOverviewProbeError(err error) error {
 		return nil
 	}
 	if isDeadlineExceededError(err) {
-		return errors.New("探测远端 Jasna 状态超时，请稍后重试或检查 Colab 设备 SSH 连接状态")
+		return errors.New("探测远端 Jasna 状态超时，请稍后重试或检查节点连接状态")
 	}
 	return err
 }
@@ -1434,6 +1647,7 @@ func (m *Manager) GetOverviewWithOptions(ctx context.Context, session string, fo
 
 type rawOverviewPayload struct {
 	GPU          *GPUStatus        `json:"gpu"`
+	GPUs         []GPUStatus       `json:"gpus,omitempty"`
 	Env          EnvStatus         `json:"env"`
 	Deploy       *DeployStatus     `json:"deploy"`
 	DeployTail   string            `json:"deploy_tail"`
@@ -1448,11 +1662,13 @@ func (m *Manager) probeOverview(ctx context.Context, session string) (*DeviceOve
 	}
 	cfg := m.sessionJasnaConfig(session)
 	jasnaRoot := strings.TrimRight(cfg.JasnaRoot, "/")
+	workDir := m.sessionWorkDir(session)
 	maxConc := effectiveMaxConcurrent(cfg)
 
 	res, err := m.execWorker(ctx, session, []string{
 		"overview",
 		"--jasna-root", jasnaRoot,
+		"--work-dir", workDir,
 		"--max-conc", fmt.Sprintf("%d", maxConc),
 	}, nil, 45)
 	if err != nil {
@@ -1549,6 +1765,7 @@ func (m *Manager) hydrateRawOverview(ctx context.Context, session string, raw ra
 	ov := &DeviceOverview{
 		Session:      session,
 		GPU:          raw.GPU,
+		GPUs:         raw.GPUs,
 		Env:          raw.Env,
 		Deploy:       raw.Deploy,
 		Tasks:        raw.Tasks,
@@ -1614,7 +1831,11 @@ func (m *Manager) hydrateRawOverview(ctx context.Context, session string, raw ra
 	if ov.TmuxSessions == nil {
 		ov.TmuxSessions = []TmuxSessionInfo{}
 	}
-	if m.sshPool != nil {
+	if m.transport != nil {
+		st := m.transport.Status(session)
+		ov.SSHTunnelActive = st.Active
+		ov.SSHChannels = st.ActiveChannels
+	} else if m.sshPool != nil {
 		st := m.sshPool.Status(session)
 		ov.SSHTunnelActive = st.Active
 		ov.SSHChannels = st.ActiveChannels
@@ -2181,6 +2402,7 @@ func (m *Manager) RetryUpload(ctx context.Context, session, taskID string) error
 		"upload_mode":      cfg.UploadMode,
 		"upload_suffix":    cfg.UploadSuffix,
 		"drive_dest":       driveDest,
+		"local_copy_dir":   cfg.LocalCopyDir,
 		"rclone_config":    cfg.RcloneConfig,
 		"drive_chunk_size": cfg.DriveChunkSize,
 		"drive_transfers":  cfg.DriveTransfers,
@@ -2196,6 +2418,93 @@ func (m *Manager) RetryUpload(ctx context.Context, session, taskID string) error
 	m.watchSession(session)
 	m.markOverviewStaleAndRefresh(session, nil)
 	return nil
+}
+
+// Preflight runs deep environment readiness diagnostics (OS, privileges/sudo, GPU driver >= 580,
+// libcuda, NVENC, system dependencies, disk space, GitHub reachability, Jasna installation/activation).
+func (m *Manager) Preflight(ctx context.Context, session string, force bool) (*PreflightReport, error) {
+	if err := m.requireOnlineSession(session); err != nil {
+		return nil, err
+	}
+	const preflightTTL = 30 * time.Second
+	if !force {
+		m.mu.Lock()
+		ce, ok := m.preflightCache[session]
+		m.mu.Unlock()
+		if ok && ce.data != nil && time.Since(ce.fetchedAt) < preflightTTL {
+			cp := *ce.data
+			if ce.data.GPUs != nil {
+				cp.GPUs = append([]GPUDeviceInfo(nil), ce.data.GPUs...)
+			}
+			if ce.data.Checks != nil {
+				cp.Checks = append([]PreflightCheck(nil), ce.data.Checks...)
+			}
+			return &cp, nil
+		}
+	}
+
+	cfg := m.sessionJasnaConfig(session)
+	jasnaRoot := strings.TrimRight(cfg.JasnaRoot, "/")
+	workDir := m.sessionWorkDir(session)
+	httpProxy, httpsProxy, noProxy := m.sessionNodeProxyEnv(session)
+	var proxyPayload map[string]string
+	if httpProxy != "" || httpsProxy != "" || noProxy != "" {
+		proxyPayload = map[string]string{
+			"http_proxy":  httpProxy,
+			"https_proxy": httpsProxy,
+			"no_proxy":    noProxy,
+		}
+	}
+
+	args := []string{
+		"preflight",
+		"--jasna-root", jasnaRoot,
+		"--work-dir", workDir,
+	}
+	res, err := m.execWorker(ctx, session, args, proxyPayload, 35)
+	if err != nil {
+		return nil, err
+	}
+
+	var report PreflightReport
+	found := false
+	for _, line := range strings.Split(strings.ReplaceAll(res.Stdout, "\r\n", "\n"), "\n") {
+		if idx := strings.Index(line, preflightSentinel); idx >= 0 {
+			rawJSON := strings.TrimSpace(line[idx+len(preflightSentinel):])
+			if jErr := json.Unmarshal([]byte(rawJSON), &report); jErr == nil {
+				found = true
+				break
+			}
+		}
+	}
+	if !found {
+		return nil, errors.New("未收到有效的节点环境预检报告")
+	}
+
+	report.Session = session
+	report.NodeKey = session
+	if nk, pErr := nodes.ParseNodeKey(session); pErr == nil {
+		report.Provider = string(nk.Provider)
+	}
+	if report.GPUs == nil {
+		report.GPUs = []GPUDeviceInfo{}
+	}
+	if report.Checks == nil {
+		report.Checks = []PreflightCheck{}
+	}
+
+	m.mu.Lock()
+	if m.preflightCache == nil {
+		m.preflightCache = make(map[string]preflightCacheEntry)
+	}
+	cached := report
+	m.preflightCache[session] = preflightCacheEntry{
+		data:      &cached,
+		fetchedAt: time.Now(),
+	}
+	m.mu.Unlock()
+
+	return &report, nil
 }
 
 // UpgradeWorker safely migrates legacy script-controlled tasks and worker metadata to the native worker

@@ -42,9 +42,10 @@ var (
 	}
 )
 
-// AccountJasnaOverride allows a Colab account to override global Jasna Drive upload settings.
+// AccountJasnaOverride allows a Colab account or SSH node to override global Jasna upload settings.
 type AccountJasnaOverride struct {
 	UploadMode    string  `json:"upload_mode,omitempty"`
+	LocalCopyDir  string  `json:"local_copy_dir,omitempty"`
 	DriveDest     string  `json:"drive_dest,omitempty"`
 	DriveMountDir string  `json:"drive_mount_dir,omitempty"`
 	RcloneConfig  string  `json:"rclone_config,omitempty"`
@@ -180,10 +181,8 @@ func normalizeAccountProfile(acc AccountProfile, idx int) (AccountProfile, bool)
 
 	if acc.JasnaOverride != nil {
 		ov := cloneJasnaOverride(acc.JasnaOverride)
-		ov.UploadMode = strings.ToLower(strings.TrimSpace(ov.UploadMode))
-		if ov.UploadMode != "" && ov.UploadMode != "rclone" && ov.UploadMode != "drive_mount" {
-			ov.UploadMode = ""
-		}
+		ov.UploadMode = normalizeUploadMode(ov.UploadMode, true)
+		ov.LocalCopyDir = strings.TrimSpace(ov.LocalCopyDir)
 		ov.DriveDest = strings.TrimSpace(ov.DriveDest)
 		ov.DriveMountDir = strings.TrimSpace(ov.DriveMountDir)
 		ov.RcloneConfig = strings.ReplaceAll(strings.TrimSpace(ov.RcloneConfig), "\r\n", "\n")
@@ -194,7 +193,7 @@ func normalizeAccountProfile(acc AccountProfile, idx int) (AccountProfile, bool)
 				ov.UploadSuffix = nil
 			}
 		}
-		if ov.UploadMode == "" && ov.DriveDest == "" && ov.DriveMountDir == "" && ov.RcloneConfig == "" && ov.UploadSuffix == nil {
+		if ov.UploadMode == "" && ov.LocalCopyDir == "" && ov.DriveDest == "" && ov.DriveMountDir == "" && ov.RcloneConfig == "" && ov.UploadSuffix == nil {
 			acc.JasnaOverride = nil
 		} else {
 			acc.JasnaOverride = ov
@@ -590,8 +589,11 @@ func (s *Store) ResolveAccountJasnaConfig(accountID string) JasnaConfig {
 		return j
 	}
 	ov := acc.JasnaOverride
-	if ov.UploadMode == "rclone" || ov.UploadMode == "drive_mount" {
+	if ov.UploadMode != "" {
 		j.UploadMode = ov.UploadMode
+	}
+	if ov.LocalCopyDir != "" {
+		j.LocalCopyDir = ov.LocalCopyDir
 	}
 	if ov.DriveDest != "" {
 		j.DriveDest = ov.DriveDest
@@ -625,6 +627,25 @@ func (s *Store) collectActiveProxyURLsLocked(cfg AppConfig) []string {
 		}
 		if acc.HTTPSProxy != "" {
 			list = append(list, acc.HTTPSProxy)
+		}
+	}
+	if cfg.LocalNode.Enabled {
+		if cfg.LocalNode.HTTPProxy != "" {
+			list = append(list, cfg.LocalNode.HTTPProxy)
+		}
+		if cfg.LocalNode.HTTPSProxy != "" {
+			list = append(list, cfg.LocalNode.HTTPSProxy)
+		}
+	}
+	for _, n := range cfg.SSHNodes {
+		if !n.Enabled {
+			continue
+		}
+		if n.HTTPProxy != "" {
+			list = append(list, n.HTTPProxy)
+		}
+		if n.HTTPSProxy != "" {
+			list = append(list, n.HTTPSProxy)
 		}
 	}
 	return list

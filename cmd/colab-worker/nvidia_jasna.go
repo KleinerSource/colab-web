@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -30,6 +31,7 @@ var (
 
 type DeployManifest struct {
 	JasnaRoot      string `json:"jasna_root"`
+	WorkDir        string `json:"work_dir,omitempty"`
 	Version        string `json:"version,omitempty"`
 	Update         bool   `json:"update,omitempty"`
 	UploadMode     string `json:"upload_mode,omitempty"`
@@ -37,6 +39,9 @@ type DeployManifest struct {
 	RcloneConfig   string `json:"rclone_config,omitempty"`
 	DriveChunkSize string `json:"drive_chunk_size,omitempty"`
 	DriveTransfers int    `json:"drive_transfers,omitempty"`
+	HTTPProxy      string `json:"http_proxy,omitempty"`
+	HTTPSProxy     string `json:"https_proxy,omitempty"`
+	NoProxy        string `json:"no_proxy,omitempty"`
 }
 
 type DeployStatus struct {
@@ -54,15 +59,56 @@ type DeployStatus struct {
 	ExitCode     int     `json:"exit_code"`
 }
 
+func expandHomeTilde(p string) string {
+	s := strings.TrimSpace(p)
+	if s == "" {
+		return ""
+	}
+	if s == "~" || strings.HasPrefix(s, "~/") {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			if s == "~" {
+				return home
+			}
+			return filepath.Join(home, strings.TrimPrefix(s, "~/"))
+		}
+	}
+	return s
+}
+
 func resolveJasnaRoot(raw string) string {
-	r := strings.TrimSpace(raw)
+	r := expandHomeTilde(raw)
 	if r == "" {
-		r = "/root/jasna-pipeline"
+		if isRootUser() {
+			r = "/root/jasna-pipeline"
+		} else if home, err := os.UserHomeDir(); err == nil && home != "" {
+			r = filepath.Join(home, "jasna-pipeline")
+		} else {
+			r = "/tmp/jasna-pipeline"
+		}
 	}
 	if abs, err := filepath.Abs(r); err == nil {
 		return abs
 	}
 	return filepath.Clean(r)
+}
+
+func resolveDefaultWorkDir(raw string) string {
+	r := expandHomeTilde(raw)
+	if r != "" {
+		if abs, err := filepath.Abs(r); err == nil {
+			return abs
+		}
+		return filepath.Clean(r)
+	}
+	if detectIsColabEnv() || dirExists("/content") {
+		if checkDirWritable("/content") {
+			return "/content"
+		}
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		return filepath.Join(home, "jasna-workspace")
+	}
+	return "/tmp/jasna-workspace"
 }
 
 func hasStdLibcuda() bool {
@@ -137,7 +183,7 @@ func buildJasnaEnv(jasnaRoot, licenseCode string, clearLicense bool) []string {
 			continue
 		}
 		switch k {
-		case "PYTHONPATH", "PYTHONHOME", "LD_PRELOAD", "XDG_CONFIG_HOME", "JASNA_LICENSE_CODE":
+		case "PYTHONPATH", "PYTHONHOME", "LD_PRELOAD", "XDG_CONFIG_HOME", "JASNA_LICENSE_CODE", "CUDA_VISIBLE_DEVICES":
 			continue
 		case "LD_LIBRARY_PATH":
 			if stripNvidiaLD && strings.Contains(v, "/usr/lib64-nvidia") {
@@ -239,15 +285,26 @@ func testNVENC(jasnaRoot, codec, gpu string) error {
 	if codec == "" {
 		codec = "hevc"
 	}
-	if gpu == "" {
-		gpu = "0"
+	gpuIdx := strings.TrimSpace(gpu)
+	if gpuIdx == "" || strings.EqualFold(gpuIdx, "auto") {
+		gpuIdx = "0"
 	}
 	curDir := filepath.Join(jasnaRoot, "current")
 	ffmpegBin := filepath.Join(curDir, "tools", "ffmpeg")
-	cmd := exec.Command(ffmpegBin, "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=duration=1:size=1280x720", "-c:v", codec+"_nvenc", "-gpu", gpu, "-f", "null", "-")
+	cmd := exec.Command(ffmpegBin, "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=duration=1:size=1280x720", "-c:v", codec+"_nvenc", "-gpu", "0", "-f", "null", "-")
 	cmd.Dir = curDir
+	baseEnv := os.Environ()
+	env := make([]string, 0, len(baseEnv)+1)
+	for _, entry := range baseEnv {
+		if strings.HasPrefix(entry, "CUDA_VISIBLE_DEVICES=") {
+			continue
+		}
+		env = append(env, entry)
+	}
+	env = append(env, "CUDA_VISIBLE_DEVICES="+gpuIdx)
+	cmd.Env = env
 	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("NVENC 编码测试失败: %v (%s)", err, strings.TrimSpace(string(out)))
+		return fmt.Errorf("NVENC 编码测试失败 (GPU %s): %v (%s)", gpuIdx, err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }
@@ -438,12 +495,13 @@ func cmdDeployStart() error {
 			if err != nil {
 				return err
 			}
-			targetTag, _, err := fetchJasnaReleaseAssetsWithOptions(endpoint, 10*time.Second, 2)
+			targetTag, _, err := fetchJasnaReleaseAssetsWithProxy(endpoint, 10*time.Second, 2, m.HTTPProxy, m.HTTPSProxy)
 			if err != nil {
 				return fmt.Errorf("检查 GitHub 发行版本失败: %w", err)
 			}
 			if skip, reason := shouldSkipJasnaInstall(installedTag, targetTag, m.Version); skip {
-				if hasCmd("rclone") && testNVENC(m.JasnaRoot, "hevc", "0") == nil {
+				rcloneOK := m.UploadMode != "rclone" || hasCmd("rclone")
+				if rcloneOK && testNVENC(m.JasnaRoot, "hevc", "0") == nil {
 					if m.UploadMode == "rclone" && strings.TrimSpace(m.RcloneConfig) != "" {
 						_, _ = syncRcloneConfig(m.JasnaRoot, m.RcloneConfig)
 					}
@@ -568,14 +626,18 @@ func cmdDeployRun() error {
 		return fail("部署失败", err)
 	}
 
-	setDeploy("deploying", "检查 Google Drive 上传工具 (rclone)", 0, "", 0, "")
-	if !hasCmd("rclone") {
-		logBoth("正在安装 rclone...")
-		if err := runStreamedCmd(logPath, "", nil, "bash", "-lc", "DEBIAN_FRONTEND=noninteractive apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y rclone"); err != nil {
-			return fail("安装 rclone 失败", err)
+	if m.UploadMode == "rclone" {
+		setDeploy("deploying", "检查远程上传工具 (rclone)", 0, "", 0, "")
+		if !hasCmd("rclone") {
+			logBoth("正在安装 rclone...")
+			if err := installMissingSystemPackages(logPath, []string{"rclone"}); err != nil {
+				return fail("安装 rclone 失败", err)
+			}
+		} else {
+			logBoth("rclone 已就绪。")
 		}
-	} else {
-		logBoth("rclone 已就绪。")
+	} else if !hasCmd("rclone") {
+		logBoth("当前输出模式为本地保存，跳过 rclone 安装。")
 	}
 
 	if m.UploadMode == "rclone" && strings.TrimSpace(m.RcloneConfig) != "" {
@@ -609,15 +671,75 @@ func cmdDeployRun() error {
 	return nil
 }
 
-func installOrCheckJasna(m *DeployManifest, jasnaRoot string, logBoth func(string), logPath string) (skipped bool, resolvedTag string, skipReason string, err error) {
+func buildProxyEnv(httpProxy, httpsProxy, noProxy string) []string {
+	env := append([]string{}, os.Environ()...)
+	if hp := strings.TrimSpace(httpProxy); hp != "" {
+		env = append(env, "HTTP_PROXY="+hp, "http_proxy="+hp)
+	}
+	if hsp := strings.TrimSpace(httpsProxy); hsp != "" {
+		env = append(env, "HTTPS_PROXY="+hsp, "https_proxy="+hsp)
+	}
+	if np := strings.TrimSpace(noProxy); np != "" {
+		env = append(env, "NO_PROXY="+np, "no_proxy="+np)
+	}
+	return env
+}
+
+func installMissingSystemPackages(logPath string, pkgs []string) error {
+	if len(pkgs) == 0 {
+		return nil
+	}
+	pm := detectPackageManager()
+	if pm == "none" {
+		return fmt.Errorf("未检测到受支持的包管理器，请手动安装以下依赖: %s", strings.Join(pkgs, " "))
+	}
 	if !isRootUser() {
-		return false, "", "", errors.New("请使用 root 用户执行 install（官方云端安装要求）。")
+		if !hasCmd("sudo") || exec.Command("sudo", "-n", "true").Run() != nil {
+			cmdHint := buildPkgInstallCommand(pm, pkgs, true)
+			return fmt.Errorf("缺少系统依赖 (%s)，且当前非 root 用户无免密 sudo 权限。请在服务器终端手动执行：\n%s", strings.Join(pkgs, ", "), cmdHint)
+		}
 	}
+	var cmdStr string
+	joined := strings.Join(pkgs, " ")
+	if isRootUser() {
+		switch pm {
+		case "apt-get":
+			cmdStr = fmt.Sprintf("DEBIAN_FRONTEND=noninteractive apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y %s ca-certificates", joined)
+		case "dnf":
+			cmdStr = fmt.Sprintf("dnf install -y %s ca-certificates", joined)
+		case "yum":
+			cmdStr = fmt.Sprintf("yum install -y %s ca-certificates", joined)
+		case "pacman":
+			cmdStr = fmt.Sprintf("pacman -Sy --noconfirm %s ca-certificates", joined)
+		}
+	} else {
+		switch pm {
+		case "apt-get":
+			cmdStr = fmt.Sprintf("sudo -n apt-get update && sudo -n DEBIAN_FRONTEND=noninteractive apt-get install -y %s ca-certificates", joined)
+		case "dnf":
+			cmdStr = fmt.Sprintf("sudo -n dnf install -y %s ca-certificates", joined)
+		case "yum":
+			cmdStr = fmt.Sprintf("sudo -n yum install -y %s ca-certificates", joined)
+		case "pacman":
+			cmdStr = fmt.Sprintf("sudo -n pacman -Sy --noconfirm %s ca-certificates", joined)
+		}
+	}
+	return runStreamedCmd(logPath, "", nil, "bash", "-lc", cmdStr)
+}
+
+func installOrCheckJasna(m *DeployManifest, jasnaRoot string, logBoth func(string), logPath string) (skipped bool, resolvedTag string, skipReason string, err error) {
 	if runtime.GOARCH != "amd64" {
-		return false, "", "", errors.New("需要 Linux x86_64 系统。")
+		return false, "", "", errors.New("需要 Linux x86_64 (amd64) 系统。")
 	}
+	isColab := detectIsColabEnv()
+	var osInfo osReleaseInfo
+	if raw, osErr := os.ReadFile("/etc/os-release"); osErr == nil {
+		osInfo = parseOSRelease(string(raw))
+	}
+
 	if !hasCmd("nvidia-smi") {
-		return false, "", "", errors.New("缺少命令 nvidia-smi，请确认 GPU 运行时已启用。")
+		_, doc := buildDriverRemediation(osInfo.ID, osInfo.VersionID, osInfo.IDLike, isColab)
+		return false, "", "", errors.New("缺少命令 nvidia-smi，请确认 NVIDIA 驱动与 GPU 运行时已启用。" + doc)
 	}
 	smiOut, err := exec.Command("nvidia-smi", "--query-gpu=index,name,driver_version,memory.total", "--format=csv").CombinedOutput()
 	if err != nil {
@@ -633,10 +755,14 @@ func installOrCheckJasna(m *DeployManifest, jasnaRoot string, logBoth func(strin
 		return false, "", "", fmt.Errorf("读取 NVIDIA 驱动版本失败: %w", err)
 	}
 	firstLine := strings.TrimSpace(strings.Split(string(drvOut), "\n")[0])
-	majorStr, _, _ := strings.Cut(firstLine, ".")
-	drvMajor, convErr := strconv.Atoi(strings.TrimSpace(majorStr))
-	if convErr != nil || drvMajor < 580 {
-		return false, "", "", errors.New("需要 NVIDIA 580 或以上版本驱动。")
+	drvMajor := parseDriverMajor(firstLine)
+	if drvMajor < 580 {
+		cmdHint, doc := buildDriverRemediation(osInfo.ID, osInfo.VersionID, osInfo.IDLike, isColab)
+		msg := fmt.Sprintf("当前 NVIDIA 驱动版本 (%s) 低于 580。%s", firstLine, doc)
+		if cmdHint != "" {
+			msg += "\n建议执行：\n" + cmdHint
+		}
+		return false, "", "", errors.New(msg)
 	}
 
 	cfgOnline := filepath.Join(jasnaRoot, "config-online")
@@ -686,7 +812,7 @@ func installOrCheckJasna(m *DeployManifest, jasnaRoot string, logBoth func(strin
 		if installedTag, _, ok := detectInstalledJasnaVersion(jasnaRoot); ok && installedTag != "" {
 			logBoth("当前已安装 Jasna 版本：" + installedTag)
 			logBoth("正在检查 GitHub 发行版本...")
-			t, a, fetchErr := fetchJasnaReleaseAssets(endpoint)
+			t, a, fetchErr := fetchJasnaReleaseAssetsWithProxy(endpoint, 30*time.Second, 3, m.HTTPProxy, m.HTTPSProxy)
 			if fetchErr != nil {
 				return false, "", "", fetchErr
 			}
@@ -711,15 +837,21 @@ func installOrCheckJasna(m *DeployManifest, jasnaRoot string, logBoth func(strin
 		return false, "", "", errors.New("可用空间不足 80 GiB，请选择更大的本地磁盘。")
 	}
 
-	logBoth("正在安装系统运行依赖与下载工具...")
-	if err := runStreamedCmd(logPath, "", nil, "bash", "-lc", "DEBIAN_FRONTEND=noninteractive apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y curl jq wget zstd tar libgl1 libglib2.0-0 ffmpeg util-linux ca-certificates rclone"); err != nil {
-		return false, "", "", fmt.Errorf("安装系统依赖失败: %w", err)
+	pm := detectPackageManager()
+	missingNames, installPkgs := detectMissingPackages(pm, m.UploadMode == "rclone")
+	if len(installPkgs) == 0 {
+		logBoth("系统运行依赖检查通过（无需额外安装软件包）。")
+	} else {
+		logBoth("检测到缺失系统依赖：" + strings.Join(missingNames, ", ") + "，准备自动安装...")
+		if err := installMissingSystemPackages(logPath, installPkgs); err != nil {
+			return false, "", "", err
+		}
 	}
 
 	tag := preFetchedTag
 	assets := preFetchedAssets
 	if tag == "" || len(assets) == 0 {
-		tag, assets, err = fetchJasnaReleaseAssets(endpoint)
+		tag, assets, err = fetchJasnaReleaseAssetsWithProxy(endpoint, 30*time.Second, 3, m.HTTPProxy, m.HTTPSProxy)
 		if err != nil {
 			return false, "", "", err
 		}
@@ -729,10 +861,11 @@ func installOrCheckJasna(m *DeployManifest, jasnaRoot string, logBoth func(strin
 		return false, "", "", err
 	}
 
+	dlEnv := buildProxyEnv(m.HTTPProxy, m.HTTPSProxy, m.NoProxy)
 	parts := make([]string, 0, len(assets))
 	for _, a := range assets {
 		logBoth("正在下载 " + a.Name)
-		if err := runStreamedCmd(logPath, "", nil, "wget", "-c", "-P", dlDir, a.URL); err != nil {
+		if err := runStreamedCmd(logPath, "", dlEnv, "wget", "-c", "-P", dlDir, a.URL); err != nil {
 			return false, "", "", fmt.Errorf("下载 %s 失败: %w", a.Name, err)
 		}
 		parts = append(parts, filepath.Join(dlDir, a.Name))
@@ -744,7 +877,12 @@ func installOrCheckJasna(m *DeployManifest, jasnaRoot string, logBoth func(strin
 	}
 	defer os.RemoveAll(stageDir)
 
-	extractArgs := append([]string{"-c", `stage="$1"; shift; cat "$@" | zstd -dc | tar -xpf - --same-owner -C "$stage"`, "_", stageDir}, parts...)
+	ownerFlag := "--same-owner"
+	if !isRootUser() {
+		ownerFlag = "--no-same-owner"
+	}
+	extractScript := fmt.Sprintf(`stage="$1"; shift; cat "$@" | zstd -dc | tar -xpf - %s -C "$stage"`, ownerFlag)
+	extractArgs := append([]string{"-c", extractScript, "_", stageDir}, parts...)
 	if err := runStreamedCmd(logPath, "", nil, "sh", extractArgs...); err != nil {
 		return false, "", "", fmt.Errorf("解压发行包失败: %w", err)
 	}
@@ -815,13 +953,27 @@ func fetchJasnaReleaseAssets(endpoint string) (string, []releaseAsset, error) {
 }
 
 func fetchJasnaReleaseAssetsWithOptions(endpoint string, timeout time.Duration, retries int) (string, []releaseAsset, error) {
+	return fetchJasnaReleaseAssetsWithProxy(endpoint, timeout, retries, "", "")
+}
+
+func fetchJasnaReleaseAssetsWithProxy(endpoint string, timeout time.Duration, retries int, httpProxy, httpsProxy string) (string, []releaseAsset, error) {
 	if timeout <= 0 {
 		timeout = 30 * time.Second
 	}
 	if retries <= 0 {
 		retries = 1
 	}
-	client := &http.Client{Timeout: timeout}
+	proxyStr := strings.TrimSpace(httpsProxy)
+	if proxyStr == "" {
+		proxyStr = strings.TrimSpace(httpProxy)
+	}
+	tr := &http.Transport{Proxy: http.ProxyFromEnvironment}
+	if proxyStr != "" {
+		if u, uErr := url.Parse(proxyStr); uErr == nil {
+			tr.Proxy = http.ProxyURL(u)
+		}
+	}
+	client := &http.Client{Transport: tr, Timeout: timeout}
 	var lastErr error
 	var body []byte
 	for attempt := 0; attempt < retries; attempt++ {
@@ -974,6 +1126,7 @@ func cmdTestUpload() error {
 	var req struct {
 		JasnaRoot     string `json:"jasna_root"`
 		UploadMode    string `json:"upload_mode"`
+		LocalCopyDir  string `json:"local_copy_dir"`
 		DriveDest     string `json:"drive_dest"`
 		DriveMountDir string `json:"drive_mount_dir"`
 		RcloneConfig  string `json:"rclone_config"`
@@ -991,6 +1144,24 @@ func cmdTestUpload() error {
 	uploadMode := strings.ToLower(strings.TrimSpace(req.UploadMode))
 	if uploadMode == "" {
 		uploadMode = "rclone"
+	}
+
+	if uploadMode == "none" {
+		return respond(true, "当前输出模式为“仅保留本地输出目录”，无需配置远程上传。")
+	}
+
+	if uploadMode == "local_dir" {
+		targetDir := expandHomeTilde(req.LocalCopyDir)
+		if targetDir == "" {
+			return respond(false, "请先填写本地/NAS 归档拷贝目录路径")
+		}
+		if err := os.MkdirAll(targetDir, 0o755); err != nil {
+			return respond(false, "创建目标目录失败: "+err.Error())
+		}
+		if !checkDirWritable(targetDir) {
+			return respond(false, "目标目录无写入权限: "+targetDir)
+		}
+		return respond(true, "本地/NAS 输出拷贝目录可用: "+targetDir)
 	}
 
 	if uploadMode == "drive_mount" {

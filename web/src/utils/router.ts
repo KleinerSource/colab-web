@@ -15,15 +15,15 @@ export const TAB_TO_PATH: Record<NavTab, string> = {
 };
 
 export const TAB_TITLES: Record<NavTab, string> = {
-  dashboard: '总览仪表盘',
-  devices: '设备管理',
-  accounts: '账号管理',
-  jasna: 'Jasna LTX',
-  workbench: '代码工作台',
+  dashboard: '系统总览',
+  devices: '算力节点',
+  accounts: 'Colab 账号与配额',
+  jasna: 'Jasna 工作室',
+  workbench: 'Notebook 工作台',
   files: '文件管理',
-  terminal: 'Web 终端',
-  packages: '包与自动化',
-  history: '历史与导出',
+  terminal: '实时终端',
+  packages: '包与 Drive',
+  history: 'Colab 历史',
   logs: '日志中心',
   settings: '系统设置',
 };
@@ -32,6 +32,7 @@ const PATH_TO_TAB: Record<string, NavTab> = {
   '/': 'dashboard',
   '/dashboard': 'dashboard',
   '/devices': 'devices',
+  '/nodes': 'devices',
   '/accounts': 'accounts',
   '/jasna': 'jasna',
   '/workbench': 'workbench',
@@ -43,6 +44,11 @@ const PATH_TO_TAB: Record<string, NavTab> = {
   '/settings': 'settings',
 };
 
+export function isRootPath(): boolean {
+  const p = window.location.pathname;
+  return p === '/' || p === '';
+}
+
 export function parseRouteFromLocation(): { tab: NavTab; session?: string } {
   const rawPath = window.location.pathname.replace(/\/+$/, '') || '/';
   const tab = PATH_TO_TAB[rawPath] || 'dashboard';
@@ -52,7 +58,7 @@ export function parseRouteFromLocation(): { tab: NavTab; session?: string } {
 }
 
 export function buildRouteUrl(tab: NavTab, session?: string): string {
-  const base = TAB_TO_PATH[tab] || '/dashboard';
+  const base = TAB_TO_PATH[tab] || '/jasna';
   if (session && (tab === 'jasna' || tab === 'workbench' || tab === 'files' || tab === 'terminal' || tab === 'packages')) {
     return `${base}?session=${encodeURIComponent(session)}`;
   }

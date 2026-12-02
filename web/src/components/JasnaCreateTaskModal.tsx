@@ -20,14 +20,19 @@ import { api } from '../api/client';
 import type {
   JasnaConfig,
   JasnaConfigResponse,
+  JasnaGPUStatus,
   JasnaOverview,
   JasnaTaskPreset,
   JasnaTaskStatus,
+  SessionInfo,
+  UploadMode,
 } from '../types';
 import { useToast } from './Toast';
 import { RemoteVideoPickerModal } from './RemoteVideoPickerModal';
 import {
   deriveStemFromPath,
+  formatGPUOptionLabel,
+  isMultiGPUCapableNode,
   JASNA_MODELS,
   normalizeUploadSuffix,
   UPLOAD_SUFFIX_PRESETS,
@@ -38,9 +43,13 @@ interface JasnaCreateTaskModalProps {
   open: boolean;
   session: string;
   sessionExists: boolean;
+  selectedNode?: SessionInfo | null;
+  gpus?: JasnaGPUStatus[];
   overview: JasnaOverview | null;
   cfgMeta: JasnaConfigResponse | null;
   initialPresetId?: string | null;
+  initialGpuIndex?: string;
+  activeTasks?: JasnaTaskStatus[];
   activeTaskCount: number;
   maxConcurrent: number;
   hasRunningTasks: boolean;
@@ -51,13 +60,22 @@ interface JasnaCreateTaskModalProps {
   onOpenConfig?: () => void;
 }
 
+function isValidNodePath(p: string): boolean {
+  const s = p.trim();
+  return s.startsWith('/') || s.startsWith('~/');
+}
+
 export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
   open,
   session,
   sessionExists,
+  selectedNode,
+  gpus,
   overview,
   cfgMeta,
   initialPresetId,
+  initialGpuIndex,
+  activeTasks = [],
   activeTaskCount,
   maxConcurrent,
   hasRunningTasks,
@@ -68,13 +86,32 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
   onOpenConfig,
 }) => {
   const { pushToast } = useToast();
+  const nodeDownloadDir =
+    selectedNode?.download_dir ||
+    (selectedNode?.work_dir ? `${selectedNode.work_dir.replace(/\/+$/, '')}/inputs` : '') ||
+    '/content/jasna-inputs';
+  const nodeWorkBase = selectedNode?.work_dir?.replace(/\/+$/, '') || '/content';
+  const supportsDriveMount =
+    selectedNode?.capabilities?.supports_drive_mount !== undefined
+      ? selectedNode.capabilities.supports_drive_mount
+      : !selectedNode?.provider || selectedNode.provider === 'colab';
+  const supportsMultiGPU = isMultiGPUCapableNode(selectedNode);
+  const nodeGPUs = useMemo(() => (supportsMultiGPU ? gpus || [] : []), [supportsMultiGPU, gpus]);
+  const gpuActiveTaskCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const t of activeTasks) {
+      const idx = (t.gpu_index || '0').trim() || '0';
+      counts[idx] = (counts[idx] || 0) + 1;
+    }
+    return counts;
+  }, [activeTasks]);
 
   // Task form state
   const [inputSource, setInputSource] = useState<'remote' | 'batch' | 'dir'>('remote');
-  const [inputPath, setInputPath] = useState('/content/input.mp4');
+  const [inputPath, setInputPath] = useState(`${nodeWorkBase}/input.mp4`);
   const [batchPaths, setBatchPaths] = useState<string[]>([]);
   const [batchManualInput, setBatchManualInput] = useState('');
-  const [inputDir, setInputDir] = useState('/content/jasna-inputs');
+  const [inputDir, setInputDir] = useState(nodeDownloadDir);
   const [outputDir, setOutputDir] = useState('');
   const [outputPath, setOutputPath] = useState('');
   const [outputFormat, setOutputFormat] = useState<'mp4' | 'mkv'>('mp4');
@@ -82,9 +119,11 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
   const [model, setModel] = useState('ltx-undistilled');
   const [mode, setMode] = useState<'run' | 'trial'>('run');
   const [autoUpload, setAutoUpload] = useState(true);
-  const [uploadMode, setUploadMode] = useState<'rclone' | 'drive_mount'>('rclone');
+  const [uploadMode, setUploadMode] = useState<UploadMode>('rclone');
   const [uploadSuffix, setUploadSuffix] = useState('.bin');
   const [driveDest, setDriveDest] = useState('gdrive:Jasna/output');
+  const [localCopyDir, setLocalCopyDir] = useState('');
+  const [gpuIndex, setGpuIndex] = useState('');
 
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [codec, setCodec] = useState('hevc');
@@ -130,8 +169,9 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
           : p.input_source === 'batch' || p.input_source === 'dir'
           ? p.input_source
           : 'remote';
-      const nextUploadMode: 'rclone' | 'drive_mount' =
-        p.upload_mode === 'drive_mount' ? 'drive_mount' : 'rclone';
+      const rawUM = (p.upload_mode || 'rclone') as UploadMode;
+      const nextUploadMode: UploadMode =
+        rawUM === 'none' || rawUM === 'local_dir' || rawUM === 'drive_mount' || rawUM === 'rclone' ? rawUM : 'rclone';
       const fallbackDest =
         nextUploadMode === 'drive_mount'
           ? cfgMeta?.config.drive_mount_dir || '/content/drive/MyDrive/Jasna/output'
@@ -144,7 +184,7 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
 
       setMode(nextMode);
       setInputSource(nextSource);
-      setInputDir(p.input_dir?.trim() || cfgMeta?.config.download_dir || '/content/jasna-inputs');
+      setInputDir(p.input_dir?.trim() || cfgMeta?.config.download_dir || nodeDownloadDir);
       setOutputDir(p.output_dir?.trim() || '');
       setModel(safeModel);
       setOutputFormat(p.output_format === 'mkv' ? 'mkv' : 'mp4');
@@ -158,14 +198,16 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
       setUpscale(p.upscale || 'none');
       setUpscaleHeight(p.upscale_height || 1080);
       setEncoderSettings(p.encoder_settings || '');
-      setAutoUpload(p.auto_upload ?? true);
+      setAutoUpload(nextUploadMode === 'none' ? false : (p.auto_upload ?? true));
       setUploadMode(nextUploadMode);
       setUploadSuffix(p.upload_suffix ?? '');
       setDriveDest(p.drive_dest || fallbackDest);
+      setLocalCopyDir(p.local_copy_dir || cfgMeta?.config.local_copy_dir || '');
+      setGpuIndex(supportsMultiGPU ? p.gpu_index || cfgMeta?.config.gpu_index || '' : '');
       setSelectedPresetId(p.id);
       setPresetNameInput(p.name);
     },
-    [cfgMeta, isActivated]
+    [cfgMeta, isActivated, nodeDownloadDir, supportsMultiGPU]
   );
 
   const applyConfigDefaults = useCallback(
@@ -177,8 +219,9 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
           : cfg.input_source === 'batch' || cfg.input_source === 'dir'
           ? cfg.input_source
           : 'remote';
-    const nextUploadMode: 'rclone' | 'drive_mount' =
-      cfg.upload_mode === 'drive_mount' ? 'drive_mount' : 'rclone';
+    const rawUM = (cfg.upload_mode || 'rclone') as UploadMode;
+    const nextUploadMode: UploadMode =
+      rawUM === 'none' || rawUM === 'local_dir' || rawUM === 'drive_mount' || rawUM === 'rclone' ? rawUM : 'rclone';
     const nextModel = cfg.default_model || 'ltx-undistilled';
     const safeModel = nextMode === 'trial' && !nextModel.startsWith('ltx') ? 'ltx-undistilled' : nextModel;
     const nextCodec = cfg.codec === 'h264' || cfg.codec === 'av1' ? cfg.codec : 'hevc';
@@ -187,7 +230,8 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
 
     setMode(nextMode);
     setInputSource(nextSource);
-    setInputDir(cfg.download_dir || '/content/jasna-inputs');
+    setInputDir(cfg.download_dir || nodeDownloadDir);
+    setInputPath(`${nodeWorkBase}/input.mp4`);
     setOutputDir('');
     setModel(safeModel);
     setOutputFormat(cfg.output_format === 'mkv' ? 'mkv' : 'mp4');
@@ -201,14 +245,16 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
     setUpscale(cfg.upscale || 'none');
     setUpscaleHeight(cfg.upscale_height || 1080);
     setEncoderSettings(cfg.encoder_settings || '');
-    setAutoUpload(cfg.auto_upload);
+    setAutoUpload(nextUploadMode === 'none' ? false : cfg.auto_upload);
     setUploadMode(nextUploadMode);
     setUploadSuffix(cfg.upload_suffix ?? '.bin');
     setDriveDest(nextUploadMode === 'drive_mount' ? cfg.drive_mount_dir : cfg.drive_dest);
+    setLocalCopyDir(cfg.local_copy_dir || '');
+    setGpuIndex(supportsMultiGPU ? cfg.gpu_index || '' : '');
     setSelectedPresetId('');
     setPresetNameInput('');
     },
-    [isActivated]
+    [isActivated, nodeDownloadDir, nodeWorkBase, supportsMultiGPU]
   );
 
   useEffect(() => {
@@ -233,15 +279,26 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
     }
     if (!cfgMeta || hydratedRef.current) return;
     hydratedRef.current = true;
+    const presetGpu = initialGpuIndex?.trim() || '';
     if (initialPresetId) {
       const target = (cfgMeta.config.task_presets || []).find((p) => p.id === initialPresetId);
       if (target) {
         applyPresetFields(target);
+        if (supportsMultiGPU && presetGpu) {
+          setGpuIndex(presetGpu);
+        } else if (!supportsMultiGPU) {
+          setGpuIndex('');
+        }
         return;
       }
     }
     applyConfigDefaults(cfgMeta.config);
-  }, [open, initialPresetId, cfgMeta, applyPresetFields, applyConfigDefaults]);
+    if (supportsMultiGPU && presetGpu) {
+      setGpuIndex(presetGpu);
+    } else if (!supportsMultiGPU) {
+      setGpuIndex('');
+    }
+  }, [open, initialPresetId, initialGpuIndex, supportsMultiGPU, cfgMeta, applyPresetFields, applyConfigDefaults]);
 
   useEffect(() => {
     if (!open) return;
@@ -256,11 +313,11 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
 
   const previewOutputName = useMemo(() => {
     if (inputSource === 'batch') {
-      const dir = outputDir.trim() || '/content/jasna-jobs/<task>/outputs';
+      const dir = outputDir.trim() || `${nodeWorkBase}/jasna-jobs/<task>/outputs`;
       return `${dir}/{original}-LTX.${outputFormat} (共 ${batchPaths.length} 部)`;
     }
     if (inputSource === 'dir') {
-      const dir = outputDir.trim() || '/content/jasna-jobs/<task>/outputs';
+      const dir = outputDir.trim() || `${nodeWorkBase}/jasna-jobs/<task>/outputs`;
       return `${dir}/{original}-LTX.${outputFormat}`;
     }
     const custom = outputPath.trim();
@@ -269,7 +326,7 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
     }
     const stem = deriveStemFromPath(inputPath);
     return mode === 'trial' ? `${stem}-LTX-trial.${outputFormat}` : `${stem}-LTX.${outputFormat}`;
-  }, [inputSource, batchPaths.length, outputDir, outputPath, inputPath, mode, outputFormat]);
+  }, [inputSource, batchPaths.length, outputDir, outputPath, inputPath, mode, outputFormat, nodeWorkBase]);
 
   if (!open) return null;
 
@@ -300,6 +357,12 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
       upload_mode: uploadMode,
       upload_suffix: normalizeUploadSuffix(uploadSuffix),
       drive_dest: driveDest.trim(),
+      local_copy_dir: localCopyDir.trim() || undefined,
+      gpu_index: supportsMultiGPU
+        ? gpuIndex.trim() || undefined
+        : selectedPresetId
+        ? presets.find((p) => p.id === selectedPresetId)?.gpu_index
+        : undefined,
     };
   };
 
@@ -308,13 +371,13 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
     const trimOut = outputDir.trim();
     const normTrim = (s: string) => (s.length > 1 ? s.replace(/\/+$/, '') : s);
     if (inputSource === 'dir' && trimIn) {
-      if (!trimIn.startsWith('/') || normTrim(trimIn) === '/') {
-        return '输入目录必须是以 / 开头的有效远端路径且不能为根目录 /';
+      if (!isValidNodePath(trimIn) || normTrim(trimIn) === '/') {
+        return '输入目录必须是以 / 或 ~/ 开头的有效节点路径且不能为根目录 /';
       }
     }
     if ((inputSource === 'dir' || inputSource === 'batch') && trimOut) {
-      if (!trimOut.startsWith('/') || normTrim(trimOut) === '/') {
-        return '输出目录必须是以 / 开头的有效远端路径且不能为根目录 /';
+      if (!isValidNodePath(trimOut) || normTrim(trimOut) === '/') {
+        return '输出目录必须是以 / 或 ~/ 开头的有效节点路径且不能为根目录 /';
       }
     }
     if (inputSource === 'dir' && trimIn && trimOut && normTrim(trimIn) === normTrim(trimOut)) {
@@ -514,13 +577,14 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
         upload_mode: uploadMode,
         drive_dest: uploadMode === 'rclone' ? trimmedDest : undefined,
         drive_mount_dir: uploadMode === 'drive_mount' ? trimmedDest : undefined,
+        local_copy_dir: uploadMode === 'local_dir' ? localCopyDir.trim() : undefined,
       });
       if (res.ok) {
         onRefreshOverview();
       }
       pushToast({
         type: res.ok ? 'success' : 'error',
-        title: res.ok ? 'Google Drive 上传通道就绪' : 'Google Drive 未就绪',
+        title: res.ok ? '输出归档 / 上传通道就绪' : '输出通道未就绪',
         detail: res.message,
       });
     } catch (err) {
@@ -586,18 +650,20 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
         upscale,
         upscale_height: upscaleHeight,
         encoder_settings: encoderSettings.trim(),
-        auto_upload: mode === 'run' ? autoUpload : false,
+        auto_upload: mode === 'run' && uploadMode !== 'none' ? autoUpload : false,
         upload_mode: uploadMode,
         upload_suffix: normalizeUploadSuffix(uploadSuffix),
         drive_dest: driveDest.trim() || undefined,
+        local_copy_dir: localCopyDir.trim() || undefined,
+        gpu_index: supportsMultiGPU ? gpuIndex.trim() || undefined : undefined,
       };
     } else if (inputSource === 'dir') {
       const cleanDir = inputDir.trim();
-      if (!cleanDir || !cleanDir.startsWith('/')) {
+      if (!cleanDir || !isValidNodePath(cleanDir)) {
         pushToast({
           type: 'error',
-          title: '请选择或输入有效远端目录路径',
-          detail: '目录路径必须以 / 开头，例如 /content/jasna-inputs',
+          title: '请选择或输入有效节点目录路径',
+          detail: '目录路径必须以 / 或 ~/ 开头，例如 /content/jasna-inputs 或 ~/jasna-work/inputs',
         });
         return;
       }
@@ -618,18 +684,20 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
         upscale,
         upscale_height: upscaleHeight,
         encoder_settings: encoderSettings.trim(),
-        auto_upload: mode === 'run' ? autoUpload : false,
+        auto_upload: mode === 'run' && uploadMode !== 'none' ? autoUpload : false,
         upload_mode: uploadMode,
         upload_suffix: normalizeUploadSuffix(uploadSuffix),
         drive_dest: driveDest.trim() || undefined,
+        local_copy_dir: localCopyDir.trim() || undefined,
+        gpu_index: supportsMultiGPU ? gpuIndex.trim() || undefined : undefined,
       };
     } else {
       const cleanInputPath = inputPath.trim();
-      if (!cleanInputPath || !cleanInputPath.startsWith('/')) {
+      if (!cleanInputPath || !isValidNodePath(cleanInputPath)) {
         pushToast({
           type: 'error',
-          title: '请先选择设备上的视频',
-          detail: '新建任务仅处理已在设备上的视频，请先通过「文件管理」上传或「批量下载」保存到指定目录',
+          title: '请先选择节点上的视频',
+          detail: '路径必须以 / 或 ~/ 开头，可通过「文件管理」上传或「批量下载」保存到指定目录',
         });
         return;
       }
@@ -650,10 +718,12 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
         upscale,
         upscale_height: upscaleHeight,
         encoder_settings: encoderSettings.trim(),
-        auto_upload: mode === 'run' ? autoUpload : false,
+        auto_upload: mode === 'run' && uploadMode !== 'none' ? autoUpload : false,
         upload_mode: uploadMode,
         upload_suffix: normalizeUploadSuffix(uploadSuffix),
         drive_dest: driveDest.trim() || undefined,
+        local_copy_dir: localCopyDir.trim() || undefined,
+        gpu_index: supportsMultiGPU ? gpuIndex.trim() || undefined : undefined,
       };
     }
 
@@ -696,7 +766,7 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
   return (
     <>
       <div
-        className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-2 sm:p-4"
+        className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-2 sm:p-4"
         onClick={(e) => {
           if (e.target === e.currentTarget && !videoPickerOpen) onClose();
         }}
@@ -1216,6 +1286,40 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
                   )}
                 </div>
               </div>
+
+              {supportsMultiGPU && nodeGPUs.length > 1 && (
+                <div className="py-3 space-y-1.5">
+                  <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 sm:gap-3">
+                    <div className="min-w-0">
+                      <div className="text-xs font-medium text-slate-500">CUDA GPU 选择</div>
+                      <div className="text-[11px] text-slate-400">
+                        检测到 {nodeGPUs.length} 张 GPU（单任务使用单卡，多任务可分别分配不同卡并行）
+                      </div>
+                    </div>
+                    <select
+                      value={gpuIndex}
+                      onChange={(e) => setGpuIndex(e.target.value)}
+                      className="w-full sm:w-auto sm:min-w-[290px] max-w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-mono"
+                    >
+                      <option value="">自动选择空闲 GPU（按任务数与剩余显存自动分配）</option>
+                      {nodeGPUs.map((g, idx) => {
+                        const val = String(g.index ?? idx);
+                        const busyCnt = gpuActiveTaskCounts[val] || 0;
+                        return (
+                          <option key={val} value={val}>
+                            {formatGPUOptionLabel(g, idx, busyCnt)}
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </div>
+                  {gpuIndex.trim() !== '' && (gpuActiveTaskCounts[gpuIndex.trim()] || 0) > 0 && (
+                    <div className="text-[11px] text-amber-400">
+                      提示：GPU #{gpuIndex.trim()} 当前已有 {gpuActiveTaskCounts[gpuIndex.trim()]} 个运行中任务，请注意显存余量或改为「自动选择空闲 GPU」。
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             {autoUpload && mode === 'run' && (
@@ -1224,25 +1328,44 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
                   <select
                     value={uploadMode}
                     onChange={(e) => {
-                      const nextMode = e.target.value as 'rclone' | 'drive_mount';
+                      const nextMode = e.target.value as UploadMode;
                       setUploadMode(nextMode);
-                      setDriveDest(
-                        nextMode === 'drive_mount'
-                          ? cfgMeta?.config.drive_mount_dir || '/content/drive/MyDrive/Jasna/output'
-                          : cfgMeta?.config.drive_dest || 'gdrive:Jasna/output'
-                      );
+                      if (nextMode === 'drive_mount' || nextMode === 'rclone') {
+                        setDriveDest(
+                          nextMode === 'drive_mount'
+                            ? cfgMeta?.config.drive_mount_dir || '/content/drive/MyDrive/Jasna/output'
+                            : cfgMeta?.config.drive_dest || 'gdrive:Jasna/output'
+                        );
+                      }
                     }}
                     className="rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs"
                   >
-                    <option value="rclone">rclone 无头上传 (推荐)</option>
-                    <option value="drive_mount">/content/drive 挂载拷贝</option>
+                    <option value="none">不自动上传（仅保留输出文件）</option>
+                    <option value="local_dir">本地目录归档 (local_dir)</option>
+                    <option value="rclone">rclone 无头上传</option>
+                    {(supportsDriveMount || uploadMode === 'drive_mount') && (
+                      <option value="drive_mount">/content/drive 挂载拷贝</option>
+                    )}
                   </select>
-                  <input
-                    value={driveDest}
-                    onChange={(e) => setDriveDest(e.target.value)}
-                    placeholder={uploadMode === 'drive_mount' ? '/content/drive/MyDrive/Jasna/output' : 'gdrive:Jasna/output'}
-                    className="sm:col-span-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs font-mono"
-                  />
+                  {uploadMode === 'local_dir' ? (
+                    <input
+                      value={localCopyDir}
+                      onChange={(e) => setLocalCopyDir(e.target.value)}
+                      placeholder="~/jasna-archive 或 /mnt/nas/output"
+                      className="sm:col-span-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs font-mono"
+                    />
+                  ) : uploadMode === 'none' ? (
+                    <div className="sm:col-span-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 px-3 py-2 text-xs text-slate-400">
+                      导出视频将保留在任务工作目录，跳过远端上传
+                    </div>
+                  ) : (
+                    <input
+                      value={driveDest}
+                      onChange={(e) => setDriveDest(e.target.value)}
+                      placeholder={uploadMode === 'drive_mount' ? '/content/drive/MyDrive/Jasna/output' : 'gdrive:Jasna/output'}
+                      className="sm:col-span-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs font-mono"
+                    />
+                  )}
                 </div>
                 {((uploadMode === 'rclone' && !overview?.env.rclone_configured) ||
                   (uploadMode === 'drive_mount' && !overview?.env.drive_mounted)) && (
@@ -1504,9 +1627,9 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
           videoPickerTarget === 'input-dir'
             ? inputDir
             : videoPickerTarget === 'output-dir'
-            ? outputDir || inputDir || '/content'
+            ? outputDir || inputDir || nodeWorkBase
             : videoPickerTarget === 'batch-multi' || videoPickerTarget === 'batch-append'
-            ? batchPaths[batchPaths.length - 1] || inputDir || '/content'
+            ? batchPaths[batchPaths.length - 1] || inputDir || nodeWorkBase
             : inputPath
         }
         initialSelectedPaths={videoPickerTarget === 'batch-multi' ? batchPaths : undefined}

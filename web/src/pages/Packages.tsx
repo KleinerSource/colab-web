@@ -1,14 +1,23 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, Copy, ExternalLink, HardDrive, Loader2, Package, RefreshCw, Search } from 'lucide-react';
 import { api, subscribeJobStream } from '../api/client';
-import type { DriveGuide, DriveMountState, Job, LogLine, PackageInfo, SessionInfo } from '../types';
-import { AccountBadge, formatSessionOptionLabel, getSessionKey } from '../components/AccountBadge';
+import type { AccountSummary, DriveGuide, DriveMountState, HealthInfo, Job, LogLine, NavTab, PackageInfo, SessionInfo, WizardSource } from '../types';
+import { AccountBadge, formatSessionOptionLabel, getSessionKey, isAccountReadyForColab, isColabSession } from '../components/AccountBadge';
+import { NodeRequiredEmptyState } from '../components/NodeRequiredEmptyState';
 import { pushRoute } from '../utils/router';
 import { useToast } from '../components/Toast';
 
 interface PackagesProps {
   sessions: SessionInfo[];
+  allSessions?: SessionInfo[];
+  accounts?: AccountSummary[];
+  accountScope?: string;
+  onChangeAccountScope?: (scope: string) => void;
+  health?: HealthInfo | null;
   initialSession?: string;
+  onOpenWizard: (source?: WizardSource) => void;
+  onOpenCreateColab?: () => void;
+  onNavigate: (tab: NavTab) => void;
 }
 
 const POPULAR_PACKAGES = [
@@ -24,9 +33,27 @@ const POPULAR_PACKAGES = [
   'wandb',
 ];
 
-export const Packages: React.FC<PackagesProps> = ({ sessions, initialSession }) => {
+export const Packages: React.FC<PackagesProps> = ({
+  sessions,
+  allSessions,
+  accounts = [],
+  accountScope = 'all',
+  onChangeAccountScope,
+  health,
+  initialSession,
+  onOpenWizard,
+  onOpenCreateColab,
+  onNavigate,
+}) => {
   const { pushToast } = useToast();
-  const activeSessions = sessions.filter((s) => !s.is_orphan);
+  const activeSessions = sessions.filter(
+    (s) => !s.is_orphan && (s.capabilities?.supports_packages ?? isColabSession(s))
+  );
+  const totalColabNodeCount = (allSessions ?? sessions).filter(
+    (s) => !s.is_orphan && (s.capabilities?.supports_packages ?? isColabSession(s))
+  ).length;
+  const colabEnabled = Boolean(health?.colab_enabled);
+  const hasReadyColabAccount = accounts.some(isAccountReadyForColab);
   const [session, setSession] = useState(initialSession || '');
   const [pkgInput, setPkgInput] = useState('');
   const [reqTxt, setReqTxt] = useState('');
@@ -131,39 +158,52 @@ export const Packages: React.FC<PackagesProps> = ({ sessions, initialSession }) 
           <p className="text-xs text-slate-500">使用 colab install (uv / pip) 安装依赖，并检测 Google Drive / VM 凭据状态</p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <select
-            value={session}
-            onChange={(e) => {
-              setSession(e.target.value);
-              pushRoute('packages', e.target.value || undefined, true);
-            }}
-            className="rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs"
-          >
-            {activeSessions.length === 0 ? (
-              <option value="">无可用活跃设备</option>
-            ) : (
-              activeSessions.map((s) => {
+        {activeSessions.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={session}
+              onChange={(e) => {
+                setSession(e.target.value);
+                pushRoute('packages', e.target.value || undefined, true);
+              }}
+              className="rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs"
+            >
+              {activeSessions.map((s) => {
                 const key = getSessionKey(s);
                 return (
                   <option key={key} value={key}>
                     {formatSessionOptionLabel(s)}
                   </option>
                 );
-              })
+              })}
+            </select>
+            {selectedSession?.account_name && (
+              <AccountBadge
+                name={selectedSession.account_name}
+                color={selectedSession.account_color}
+                email={selectedSession.account_email}
+                compact
+              />
             )}
-          </select>
-          {selectedSession?.account_name && (
-            <AccountBadge
-              name={selectedSession.account_name}
-              color={selectedSession.account_color}
-              email={selectedSession.account_email}
-              compact
-            />
-          )}
-        </div>
+          </div>
+        )}
       </div>
 
+      {activeSessions.length === 0 ? (
+        <NodeRequiredEmptyState
+          featureTitle="Python 包与 Drive"
+          featureDesc="使用 colab install 安装 Python 依赖并管理 Google Drive 挂载。"
+          variant={totalColabNodeCount > 0 && accountScope !== 'all' ? 'any' : 'colab'}
+          totalNodeCount={totalColabNodeCount}
+          accountScope={accountScope}
+          colabEnabled={colabEnabled}
+          hasReadyColabAccount={hasReadyColabAccount}
+          onResetScope={() => onChangeAccountScope?.('all')}
+          onOpenWizard={onOpenWizard}
+          onNavigate={onNavigate}
+          onOpenCreateColab={onOpenCreateColab}
+        />
+      ) : (
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Install Form + Stream */}
         <div className="lg:col-span-6 space-y-5">
@@ -414,6 +454,7 @@ export const Packages: React.FC<PackagesProps> = ({ sessions, initialSession }) 
           </div>
         </div>
       </div>
+      )}
     </div>
   );
 };

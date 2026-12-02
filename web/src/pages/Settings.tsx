@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Cpu,
   Globe,
   KeyRound,
   Loader2,
@@ -12,6 +13,7 @@ import {
   Search,
   Send,
   Shield,
+  Sparkles,
   Terminal,
   Trash2,
 } from 'lucide-react';
@@ -19,10 +21,12 @@ import { api } from '../api/client';
 import type {
   AppConfig,
   DetectedChat,
+  LocalNodeConfig,
   NotificationRecord,
   SettingsResponse,
   SSHKeyStatus,
   TelegramConfig,
+  WizardSource,
 } from '../types';
 import { useToast } from '../components/Toast';
 import {
@@ -119,7 +123,10 @@ const NOTIFY_TYPES: NotifyToggleItem[] = [
   },
 ];
 
-export const SettingsPage: React.FC<{ onUpdated: () => void }> = ({ onUpdated }) => {
+export const SettingsPage: React.FC<{ onUpdated: () => void; onOpenWizard?: (source?: WizardSource) => void }> = ({
+  onUpdated,
+  onOpenWizard,
+}) => {
   const { pushToast } = useToast();
   const [meta, setMeta] = useState<SettingsResponse | null>(null);
   const [form, setForm] = useState<AppConfig | null>(null);
@@ -134,6 +141,10 @@ export const SettingsPage: React.FC<{ onUpdated: () => void }> = ({ onUpdated })
   const [proxyAdvancedOpen, setProxyAdvancedOpen] = useState(false);
   const [proxyValidationErr, setProxyValidationErr] = useState<string>('');
   const [updateMsg, setUpdateMsg] = useState<string>('');
+  const [localNode, setLocalNode] = useState<LocalNodeConfig | null>(null);
+  const [localSupported, setLocalSupported] = useState(false);
+  const [hostOS, setHostOS] = useState('');
+  const [savingLocal, setSavingLocal] = useState(false);
 
   // Telegram states
   const [tgAdvancedOpen, setTgAdvancedOpen] = useState(false);
@@ -145,14 +156,20 @@ export const SettingsPage: React.FC<{ onUpdated: () => void }> = ({ onUpdated })
 
   const loadAll = async () => {
     try {
-      const [sRes, kRes, lRes, recRes] = await Promise.all([
+      const [sRes, kRes, lRes, recRes, lnRes] = await Promise.all([
         api.getSettings(),
         api.listSSHKeys(),
         api.systemLogs(150, logQuery),
         api.telegramRecords().catch(() => ({ records: [] })),
+        api.getLocalNode().catch(() => null),
       ]);
       setMeta(sRes);
       setForm(sRes.persisted);
+      if (lnRes) {
+        setLocalNode(lnRes.node);
+        setLocalSupported(lnRes.supported);
+        setHostOS(`${lnRes.host_os}/${lnRes.host_arch}`);
+      }
       const parsedProxy = parseProxyConfig(sRes.persisted.http_proxy, sRes.persisted.https_proxy);
       setProxyDraft(parsedProxy.draft);
       setProxyAdvancedOpen((prev) => prev || parsedProxy.shouldOpenAdvanced || Boolean(sRes.persisted.no_proxy));
@@ -200,6 +217,21 @@ export const SettingsPage: React.FC<{ onUpdated: () => void }> = ({ onUpdated })
     e.preventDefault();
     if (!form) return;
     await persistForm(form);
+  };
+
+  const handleSaveLocalNode = async () => {
+    if (!localNode) return;
+    setSavingLocal(true);
+    try {
+      const res = await api.updateLocalNode(localNode);
+      setLocalNode(res.node);
+      pushToast({ type: 'success', title: '本机 GPU 节点配置已保存' });
+      onUpdated();
+    } catch (err) {
+      pushToast({ type: 'error', title: '保存本机节点失败', detail: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setSavingLocal(false);
+    }
   };
 
   const handleGenerateKey = async () => {
@@ -317,6 +349,165 @@ export const SettingsPage: React.FC<{ onUpdated: () => void }> = ({ onUpdated })
 
   return (
     <div className="space-y-6 max-w-6xl mx-auto">
+      {/* Compute Providers & Local Linux GPU Card */}
+      <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-base font-semibold flex items-center gap-2">
+            <Cpu className="w-4 h-4 text-emerald-500" /> 算力提供方配置（本机 Linux GPU 与 Google Colab 扩展）
+          </h3>
+          <div className="flex flex-wrap items-center gap-2">
+            {onOpenWizard && (
+              <button
+                type="button"
+                onClick={() => onOpenWizard()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer"
+              >
+                <Sparkles className="w-3.5 h-3.5" /> 打开节点创建向导
+              </button>
+            )}
+            <label className="inline-flex items-center gap-2 text-xs font-medium cursor-pointer px-3 py-1.5 rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-500">
+              <input
+                type="checkbox"
+                checked={form.colab_enabled ?? false}
+                onChange={(e) => {
+                  const next = { ...form, colab_enabled: e.target.checked };
+                  setForm(next);
+                  void persistForm(next);
+                }}
+              />
+              启用 Google Colab 扩展
+            </label>
+          </div>
+        </div>
+
+        {localNode && localNode.enabled ? (
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4 space-y-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="space-y-0.5">
+                <div className="font-semibold flex items-center gap-2">
+                  <span>本机算力节点 (local::host)</span>
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] ${
+                      localSupported ? 'bg-emerald-500/15 text-emerald-500' : 'bg-slate-500/20 text-slate-400'
+                    }`}
+                  >
+                    {localSupported ? `宿主机就绪 (${hostOS})` : `仅 Linux 宿主机支持（当前 ${hostOS || '非 Linux'}）`}
+                  </span>
+                </div>
+                <div className="text-[11px] text-slate-500">
+                  直接在运行本服务的 Linux NVIDIA GPU 主机上执行 Jasna 推理、预检、文件与终端操作
+                </div>
+              </div>
+              <label className="inline-flex items-center gap-2 font-medium cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={localNode.enabled}
+                  disabled={!localSupported}
+                  onChange={(e) => setLocalNode({ ...localNode, enabled: e.target.checked })}
+                />
+                启用本机节点
+              </label>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div>
+                <label className="block text-slate-500 mb-1">显示名称</label>
+                <input
+                  value={localNode.name}
+                  onChange={(e) => setLocalNode({ ...localNode, name: e.target.value })}
+                  className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5"
+                />
+              </div>
+              <div>
+                <label className="block text-slate-500 mb-1">工作目录 (work_dir)</label>
+                <input
+                  value={localNode.work_dir || ''}
+                  onChange={(e) => setLocalNode({ ...localNode, work_dir: e.target.value })}
+                  placeholder="~/jasna-work"
+                  className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-slate-500 mb-1">Jasna 路径 (jasna_root)</label>
+                <input
+                  value={localNode.jasna_root || ''}
+                  onChange={(e) => setLocalNode({ ...localNode, jasna_root: e.target.value })}
+                  placeholder="~/jasna-pipeline"
+                  className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-slate-500 mb-1">下载输入目录 (download_dir)</label>
+                <input
+                  value={localNode.download_dir || ''}
+                  onChange={(e) => setLocalNode({ ...localNode, download_dir: e.target.value })}
+                  placeholder="~/jasna-work/inputs"
+                  className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 font-mono"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <div className="flex flex-wrap items-center gap-3 flex-1">
+                <div className="flex items-center gap-2 flex-1 min-w-[200px] max-w-md">
+                  <span className="text-slate-500 shrink-0">节点出口代理:</span>
+                  <input
+                    value={localNode.https_proxy || localNode.http_proxy || ''}
+                    onChange={(e) =>
+                      setLocalNode({ ...localNode, http_proxy: e.target.value, https_proxy: e.target.value })
+                    }
+                    placeholder="http://127.0.0.1:7890"
+                    className="flex-1 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1 font-mono"
+                  />
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="text-slate-500 shrink-0">默认 GPU 索引:</span>
+                  <input
+                    value={localNode.gpu_index || ''}
+                    onChange={(e) => setLocalNode({ ...localNode, gpu_index: e.target.value })}
+                    placeholder="自动 (如 0/1)"
+                    className="w-28 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 font-mono"
+                  />
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleSaveLocalNode}
+                disabled={savingLocal}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold cursor-pointer disabled:opacity-50"
+              >
+                {savingLocal ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                保存本机节点配置
+              </button>
+            </div>
+          </div>
+        ) : localSupported ? (
+          <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/40 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="space-y-0.5">
+              <div className="font-semibold text-slate-700 dark:text-slate-200">
+                本机算力节点尚未添加 ({hostOS})
+              </div>
+              <div className="text-[11px] text-slate-500">
+                与私有 SSH 服务器相同，未手动添加前不会显示在算力节点列表与配置面板中
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                if (onOpenWizard) {
+                  onOpenWizard('local');
+                } else if (localNode) {
+                  setLocalNode({ ...localNode, enabled: true });
+                }
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/15 text-emerald-500 border border-emerald-500/30 hover:bg-emerald-500/25 font-semibold cursor-pointer"
+            >
+              <Sparkles className="w-3.5 h-3.5" /> 添加本机 Linux GPU
+            </button>
+          </div>
+        ) : null}
+      </div>
+
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* Core Config Form */}
         <form
@@ -325,7 +516,7 @@ export const SettingsPage: React.FC<{ onUpdated: () => void }> = ({ onUpdated })
         >
           <div className="flex items-center justify-between">
             <h3 className="text-base font-semibold flex items-center gap-2">
-              <Shield className="w-4 h-4 text-amber-500" /> CLI 运行与认证配置
+              <Shield className="w-4 h-4 text-amber-500" /> Google Colab 扩展 CLI 与代理设置
             </h3>
             <button
               type="button"

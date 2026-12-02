@@ -56,17 +56,32 @@ func ResolveDownloadItems(req *SubmitDownloadRequest) ([]DownloadItemStatus, err
 		dir = "/content/jasna-inputs"
 	}
 	dir = strings.ReplaceAll(dir, "\\", "/")
-	if !strings.HasPrefix(dir, "/") || strings.ContainsAny(dir, "\r\n\x00") {
-		return nil, errors.New("目标保存目录必须是以 / 开头的远端绝对路径")
+	isTilde := dir == "~" || strings.HasPrefix(dir, "~/")
+	if (!strings.HasPrefix(dir, "/") && !isTilde) || strings.ContainsAny(dir, "\r\n\x00") {
+		return nil, errors.New("目标保存目录必须是以 / 或 ~/ 开头的有效路径")
 	}
 	for _, seg := range strings.Split(dir, "/") {
 		if seg == ".." {
 			return nil, errors.New("目标保存目录不能包含 .. 路径段")
 		}
 	}
-	cleanedDir := path.Clean(dir)
-	if !strings.HasPrefix(cleanedDir, "/") {
-		return nil, errors.New("目标保存目录无效")
+	var cleanedDir string
+	if isTilde {
+		if dir == "~" {
+			cleanedDir = "~"
+		} else {
+			sub := path.Clean(strings.TrimPrefix(dir, "~/"))
+			if sub == "." {
+				cleanedDir = "~"
+			} else {
+				cleanedDir = "~/" + strings.TrimPrefix(sub, "/")
+			}
+		}
+	} else {
+		cleanedDir = path.Clean(dir)
+		if !strings.HasPrefix(cleanedDir, "/") {
+			return nil, errors.New("目标保存目录无效")
+		}
 	}
 	req.TargetDir = cleanedDir
 

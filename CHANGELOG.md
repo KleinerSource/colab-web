@@ -2,6 +2,31 @@
 
 本项目所有重要版本变更均记录在此文件中。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，版本号遵循语义化版本规范。
 
+## [0.7.0] - 2026-12-02
+
+### 新增功能
+
+- **多算力节点统一架构（本机 Linux GPU + 私有 SSH 服务器 + 可选 Google Colab 扩展）**：
+  - 将执行、文件、终端与 Jasna 调度统一抽象为 `internal/transport` 与 `internal/nodes` 多节点注册中心，支持接入 **本机 Linux GPU (`local::host`)**、**私有 Ubuntu/Debian SSH GPU 服务器 (`ssh::<id>`)** 与 **Google Colab 云端实例**，并在 `/api/health` 新增 `colab_ready_account_count` 就绪账号统计。
+  - 新增 **主机环境预检 (`Preflight`)**（检查 OS/发行版、Kernel、NVIDIA 驱动、CUDA/NVENC 编码能力、sudo 权限与依赖完整性）、**多卡默认 GPU 索引选择 (`gpu_index`)**、**SSH 托管 Ed25519 公钥一键推送 (`installSSHNodeKey`)** 与 **TOFU 主机指纹固定**。
+  - **算力节点配置目录自动创建**：保存/启用 SSH 或本机节点时后台异步预创建 `work_dir` / `jasna_root` / `download_dir` / `output_dir`；在文件浏览、写入/上传、交互终端启动（`mkdir -p "$WORKDIR"`）及磁盘遥测探针访问缺失的配置目录时按需自动创建，杜绝「路径不存在」报错。
+- **跨端算力节点创建向导与引导体系（Go 后端 + Web + iOS）**：
+  - Web（`SetupWizardModal`）与 iOS（`SetupWizardSheet`）上线分路径创建向导：明确区分 **本机 Linux GPU / 私有 SSH**（启用或保存测试后直接成为算力节点）与 **Google Colab**（两步流：先开启扩展并登录 Google 账号，再创建实例成为节点）。
+  - 重构默认落地与空态门禁：已有节点时默认进入 **系统总览**；0 节点且无创建任务时落到 **算力节点** 并支持可记忆关闭的首次引导弹窗；「Jasna 工作室 / 文件管理 / 实时终端」在 0 节点时保留可点击、展示柔和 **「待接入」** 角标并在页内呈现统一引导空态（`NodeRequiredEmptyState` / `NodeRequiredEmptyStateView`）；Jasna 控制台在节点未部署 Jasna LTX 环境时禁用「新建任务」并前置引导「环境预检」与「一键部署」。
+
+### 优化与修复
+
+- **修复 Web 端高 GPU 占用问题（模态框与常驻合成）**：
+  - 移除全站模态框、抽屉、粘性顶底栏与 Toast 的 `backdrop-blur-*` 实时高斯模糊合成，清除侧栏/状态点与进度条的常驻 `animate-pulse` 重绘，并在切换标签或浏览器页面隐藏（`visibilitychange`）时自动暂停 `xterm` 光标闪烁。
+- **统一 SSH 节点表单、色标与全局向导入口**：
+  - Web 抽离共享 `SSHNodeForm`、iOS 抽离共享 `SSHNodeFormView`，让「创建向导 -> 配置并接入节点」与「直接添加/编辑 SSH 服务器」共用完全一致的表单控件、目录/代理高级设置与标签颜色选择器（`AccountColorPicker` / `AccountColorPalette`）。
+  - 移除侧边菜单与切换器内重复的向导入口，统一保留全局顶栏「创建向导」；本机算力节点在未手动添加前默认关闭且在各端界面隐藏，与私有 SSH 保持一致。
+- **重构「系统总览」与「算力节点 / Jasna 控制台」细节体验**：
+  - 「系统总览」提升「活跃算力节点矩阵」至全宽主区域（桌面 3 列网格），彻底解决长 GPU 型号名称挤压节点标题与 `私有 SSH` 徽章纵向折行问题；将 Colab 多账号配额与权限诊断收拢到次级双栏区。
+  - 「算力节点」页在选中非孤立节点时自动拉取设备硬件遥测，筛选栏首项更名为 **「全部分组」** 并补齐 **「私有 SSH」** 与 **「本机 GPU」** 分组标签；「Jasna 控制台」服务器选择器精简为纯节点名称展示。
+- **iOS 与 Jasna 稳定性修复**：
+  - 优化 iOS 下拉刷新可靠性（`reliableRefreshable`）并抑制未变化的状态重复发布，减少列表滚动与切换抖动；修复 Jasna 在线激活始终正确传递 `--license-code` 参数并完善超时提示。
+
 ## [0.6.3] - 2026-12-02
 
 ### 新增功能

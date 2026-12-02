@@ -60,8 +60,10 @@ type JasnaTaskPreset struct {
 	EncoderSettings string `json:"encoder_settings"`
 	AutoUpload      bool   `json:"auto_upload"`
 	UploadMode      string `json:"upload_mode"`
+	LocalCopyDir    string `json:"local_copy_dir,omitempty"`
 	UploadSuffix    string `json:"upload_suffix"`
 	DriveDest       string `json:"drive_dest"`
+	GPUIndex        string `json:"gpu_index,omitempty"`
 }
 
 // JasnaConfig stores default deployment, license, inference, and Google Drive upload settings for Jasna LTX.
@@ -86,6 +88,7 @@ type JasnaConfig struct {
 	EncoderSettings string `json:"encoder_settings"`
 	AutoUpload          bool              `json:"auto_upload"`
 	UploadMode          string            `json:"upload_mode"`
+	LocalCopyDir        string            `json:"local_copy_dir,omitempty"`
 	UploadSuffix        string            `json:"upload_suffix"`
 	DriveDest           string            `json:"drive_dest"`
 	DriveMountDir       string            `json:"drive_mount_dir"`
@@ -95,31 +98,35 @@ type JasnaConfig struct {
 	MaxConcurrent       int               `json:"max_concurrent"`
 	DownloadDir         string            `json:"download_dir"`
 	DownloadConcurrency int               `json:"download_concurrency"`
+	GPUIndex            string            `json:"gpu_index,omitempty"`
 	AutoUpgradeWorker   bool              `json:"auto_upgrade_worker"`
 	TaskPresets         []JasnaTaskPreset `json:"task_presets,omitempty"`
 }
 
-// AppConfig stores user-configurable runtime settings for colab-web.
+// AppConfig stores user-configurable runtime settings for Jasna Studio / colab-web.
 type AppConfig struct {
-	ColabBin          string           `json:"colab_bin"`
-	AuthMode          string           `json:"auth_mode"`
-	OAuthConfigPath   string           `json:"oauth_config_path"`
-	SessionConfigPath string           `json:"session_config_path"`
-	SSHIdentityPath   string           `json:"ssh_identity_path"`
-	HTTPProxy         string           `json:"http_proxy"`
-	HTTPSProxy        string           `json:"https_proxy"`
-	NoProxy           string           `json:"no_proxy"`
+	ColabEnabled              *bool            `json:"colab_enabled,omitempty"`
+	ColabBin                  string           `json:"colab_bin"`
+	AuthMode                  string           `json:"auth_mode"`
+	OAuthConfigPath           string           `json:"oauth_config_path"`
+	SessionConfigPath         string           `json:"session_config_path"`
+	SSHIdentityPath           string           `json:"ssh_identity_path"`
+	HTTPProxy                 string           `json:"http_proxy"`
+	HTTPSProxy                string           `json:"https_proxy"`
+	NoProxy                   string           `json:"no_proxy"`
 	AlertLowBalance           float64          `json:"alert_low_balance"`
 	RuntimeAlertIntervalHours int              `json:"runtime_alert_interval_hours"`
 	AutoRefreshSec            int              `json:"auto_refresh_sec"`
-	Language          string           `json:"language"`
-	DefaultAccountID  string           `json:"default_account_id,omitempty"`
-	Accounts          []AccountProfile `json:"accounts,omitempty"`
-	Telegram          TelegramConfig   `json:"telegram"`
-	Jasna             JasnaConfig      `json:"jasna"`
+	Language                  string           `json:"language"`
+	DefaultAccountID          string           `json:"default_account_id,omitempty"`
+	Accounts                  []AccountProfile `json:"accounts,omitempty"`
+	LocalNode                 LocalNodeConfig  `json:"local_node"`
+	SSHNodes                  []SSHNodeConfig  `json:"ssh_nodes,omitempty"`
+	Telegram                  TelegramConfig   `json:"telegram"`
+	Jasna                     JasnaConfig      `json:"jasna"`
 }
 
-// DefaultConfig returns sensible defaults aligned with google-colab-cli 0.8.0.
+// DefaultConfig returns sensible defaults aligned with multi-node Jasna Studio and google-colab-cli 0.8.0.
 func DefaultConfig() AppConfig {
 	return AppConfig{
 		AuthMode:                  "oauth2",
@@ -129,6 +136,7 @@ func DefaultConfig() AppConfig {
 		Language:                  "zh-CN",
 		DefaultAccountID:          DefaultSystemAccountID,
 		Accounts:                  []AccountProfile{defaultSystemAccount()},
+		LocalNode:                 defaultLocalNodeConfig(),
 		Telegram: TelegramConfig{
 			NotifyDeviceReady:   true,
 			NotifyDeviceFail:    true,
@@ -292,6 +300,20 @@ func NormalizeUploadSuffix(raw string) (string, error) {
 	return "." + ext, nil
 }
 
+// NormalizeGPUIndex validates and normalizes an optional single CUDA GPU index.
+// Empty or "auto" normalizes to "" (automatic selection).
+func NormalizeGPUIndex(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" || strings.EqualFold(s, "auto") {
+		return "", nil
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil || n < 0 {
+		return "", errors.New("GPU 索引必须留空/auto 或填写单个非负整数（如 0、1）")
+	}
+	return strconv.Itoa(n), nil
+}
+
 func cleanPresetRemoteDir(raw string, allowRoot bool) string {
 	s := strings.TrimSpace(raw)
 	if s == "" || !strings.HasPrefix(s, "/") || strings.ContainsAny(s, "\r\n\x00") {
@@ -302,6 +324,24 @@ func cleanPresetRemoteDir(raw string, allowRoot bool) string {
 		return ""
 	}
 	return cleaned
+}
+
+func normalizeUploadMode(raw string, allowEmpty bool) string {
+	m := strings.ToLower(strings.TrimSpace(raw))
+	switch m {
+	case "none", "local_dir", "rclone", "drive_mount":
+		return m
+	case "":
+		if allowEmpty {
+			return ""
+		}
+		return "rclone"
+	default:
+		if allowEmpty {
+			return ""
+		}
+		return "rclone"
+	}
 }
 
 func normalizeConfig(cfg *AppConfig) {
@@ -392,9 +432,12 @@ func normalizeConfig(cfg *AppConfig) {
 		j.UpscaleHeight = 1080
 	}
 	j.EncoderSettings = strings.TrimSpace(j.EncoderSettings)
-	j.UploadMode = strings.TrimSpace(j.UploadMode)
-	if j.UploadMode != "rclone" && j.UploadMode != "drive_mount" {
-		j.UploadMode = "rclone"
+	j.UploadMode = normalizeUploadMode(j.UploadMode, false)
+	j.LocalCopyDir = strings.TrimSpace(j.LocalCopyDir)
+	if normGPU, err := NormalizeGPUIndex(j.GPUIndex); err == nil {
+		j.GPUIndex = normGPU
+	} else {
+		j.GPUIndex = ""
 	}
 	if norm, err := NormalizeUploadSuffix(j.UploadSuffix); err == nil {
 		j.UploadSuffix = norm
@@ -510,9 +553,12 @@ func normalizeConfig(cfg *AppConfig) {
 				raw.UpscaleHeight = 1080
 			}
 			raw.EncoderSettings = strings.TrimSpace(raw.EncoderSettings)
-			raw.UploadMode = strings.TrimSpace(raw.UploadMode)
-			if raw.UploadMode != "rclone" && raw.UploadMode != "drive_mount" {
-				raw.UploadMode = "rclone"
+			raw.UploadMode = normalizeUploadMode(raw.UploadMode, false)
+			raw.LocalCopyDir = strings.TrimSpace(raw.LocalCopyDir)
+			if normGPU, err := NormalizeGPUIndex(raw.GPUIndex); err == nil {
+				raw.GPUIndex = normGPU
+			} else {
+				raw.GPUIndex = ""
 			}
 			if norm, err := NormalizeUploadSuffix(raw.UploadSuffix); err == nil {
 				raw.UploadSuffix = norm
@@ -529,6 +575,7 @@ func normalizeConfig(cfg *AppConfig) {
 	}
 
 	normalizeAccountsConfig(cfg)
+	normalizeSSHNodesConfig(cfg)
 }
 
 // MaskSecret returns a redacted representation of a sensitive token for UI display.
@@ -562,16 +609,28 @@ func Sanitized(cfg AppConfig) AppConfig {
 		}
 		cfg.Accounts = accs
 	}
+	if cfg.SSHNodes != nil {
+		nodes := cloneSSHNodes(cfg.SSHNodes)
+		for i := range nodes {
+			nodes[i] = SanitizeSSHNode(nodes[i])
+		}
+		cfg.SSHNodes = nodes
+	}
 	return cfg
 }
 
 func cloneAppConfig(cfg AppConfig) AppConfig {
+	if cfg.ColabEnabled != nil {
+		v := *cfg.ColabEnabled
+		cfg.ColabEnabled = &v
+	}
 	if cfg.Jasna.TaskPresets != nil {
 		presets := make([]JasnaTaskPreset, len(cfg.Jasna.TaskPresets))
 		copy(presets, cfg.Jasna.TaskPresets)
 		cfg.Jasna.TaskPresets = presets
 	}
 	cfg.Accounts = cloneAccounts(cfg.Accounts)
+	cfg.SSHNodes = cloneSSHNodes(cfg.SSHNodes)
 	return cfg
 }
 

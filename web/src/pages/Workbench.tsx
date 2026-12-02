@@ -1,14 +1,23 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Download, FileUp, Image as ImageIcon, Loader2, Play, Plus, Square, Trash2 } from 'lucide-react';
 import { api, subscribeJobStream } from '../api/client';
-import type { Job, LogLine, SessionInfo } from '../types';
-import { AccountBadge, formatSessionOptionLabel, getSessionKey } from '../components/AccountBadge';
+import type { AccountSummary, HealthInfo, Job, LogLine, NavTab, SessionInfo, WizardSource } from '../types';
+import { AccountBadge, formatSessionOptionLabel, getSessionKey, isAccountReadyForColab, isColabSession } from '../components/AccountBadge';
+import { NodeRequiredEmptyState } from '../components/NodeRequiredEmptyState';
 import { pushRoute } from '../utils/router';
 import { useToast } from '../components/Toast';
 
 interface WorkbenchProps {
   sessions: SessionInfo[];
+  allSessions?: SessionInfo[];
+  accounts?: AccountSummary[];
+  accountScope?: string;
+  onChangeAccountScope?: (scope: string) => void;
+  health?: HealthInfo | null;
   initialSession?: string;
+  onOpenWizard: (source?: WizardSource) => void;
+  onOpenCreateColab?: () => void;
+  onNavigate: (tab: NavTab) => void;
 }
 
 const SNIPPETS = [
@@ -42,9 +51,27 @@ free -h`,
   },
 ];
 
-export const Workbench: React.FC<WorkbenchProps> = ({ sessions, initialSession }) => {
+export const Workbench: React.FC<WorkbenchProps> = ({
+  sessions,
+  allSessions,
+  accounts = [],
+  accountScope = 'all',
+  onChangeAccountScope,
+  health,
+  initialSession,
+  onOpenWizard,
+  onOpenCreateColab,
+  onNavigate,
+}) => {
   const { pushToast } = useToast();
-  const activeSessions = sessions.filter((s) => !s.is_orphan);
+  const activeSessions = sessions.filter(
+    (s) => !s.is_orphan && (s.capabilities?.can_exec_notebook ?? isColabSession(s))
+  );
+  const totalColabNodeCount = (allSessions ?? sessions).filter(
+    (s) => !s.is_orphan && (s.capabilities?.can_exec_notebook ?? isColabSession(s))
+  ).length;
+  const colabEnabled = Boolean(health?.colab_enabled);
+  const hasReadyColabAccount = accounts.some(isAccountReadyForColab);
   const [session, setSession] = useState(initialSession || '');
   const [code, setCode] = useState(SNIPPETS[0].code);
   const [uploadedFile, setUploadedFile] = useState<File | null>(null);
@@ -139,57 +166,70 @@ export const Workbench: React.FC<WorkbenchProps> = ({ sessions, initialSession }
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <select
-            value={session}
-            onChange={(e) => {
-              setSession(e.target.value);
-              pushRoute('workbench', e.target.value || undefined, true);
-            }}
-            className="rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-medium"
-          >
-            {activeSessions.length === 0 ? (
-              <option value="">无可用活跃设备</option>
-            ) : (
-              activeSessions.map((s) => {
+        {activeSessions.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={session}
+              onChange={(e) => {
+                setSession(e.target.value);
+                pushRoute('workbench', e.target.value || undefined, true);
+              }}
+              className="rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-medium"
+            >
+              {activeSessions.map((s) => {
                 const key = getSessionKey(s);
                 return (
                   <option key={key} value={key}>
                     {formatSessionOptionLabel(s)}
                   </option>
                 );
-              })
+              })}
+            </select>
+
+            {selectedSession?.account_name && (
+              <AccountBadge
+                name={selectedSession.account_name}
+                color={selectedSession.account_color}
+                email={selectedSession.account_email}
+                compact
+              />
             )}
-          </select>
 
-          {selectedSession?.account_name && (
-            <AccountBadge
-              name={selectedSession.account_name}
-              color={selectedSession.account_color}
-              email={selectedSession.account_email}
-              compact
-            />
-          )}
-
-          {isRunning ? (
-            <button
-              onClick={handleCancel}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-rose-500 text-white hover:bg-rose-400 cursor-pointer"
-            >
-              <Square className="w-3.5 h-3.5 fill-current" /> 中止执行
-            </button>
-          ) : (
-            <button
-              onClick={handleRun}
-              disabled={!session}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 disabled:opacity-40 cursor-pointer"
-            >
-              <Play className="w-3.5 h-3.5 fill-current" /> 运行 (Ctrl+Enter)
-            </button>
-          )}
-        </div>
+            {isRunning ? (
+              <button
+                onClick={handleCancel}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-rose-500 text-white hover:bg-rose-400 cursor-pointer"
+              >
+                <Square className="w-3.5 h-3.5 fill-current" /> 中止执行
+              </button>
+            ) : (
+              <button
+                onClick={handleRun}
+                disabled={!session}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 disabled:opacity-40 cursor-pointer"
+              >
+                <Play className="w-3.5 h-3.5 fill-current" /> 运行 (Ctrl+Enter)
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
+      {activeSessions.length === 0 ? (
+        <NodeRequiredEmptyState
+          featureTitle="Notebook 工作台"
+          featureDesc="在线运行 Python / IPython 代码、上传 .ipynb 并捕获 Matplotlib 图像。"
+          variant={totalColabNodeCount > 0 && accountScope !== 'all' ? 'any' : 'colab'}
+          totalNodeCount={totalColabNodeCount}
+          accountScope={accountScope}
+          colabEnabled={colabEnabled}
+          hasReadyColabAccount={hasReadyColabAccount}
+          onResetScope={() => onChangeAccountScope?.('all')}
+          onOpenWizard={onOpenWizard}
+          onNavigate={onNavigate}
+          onOpenCreateColab={onOpenCreateColab}
+        />
+      ) : (
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
         {/* Editor Column */}
         <div className="space-y-4">
@@ -391,6 +431,7 @@ export const Workbench: React.FC<WorkbenchProps> = ({ sessions, initialSession }
           )}
         </div>
       </div>
+      )}
     </div>
   );
 };

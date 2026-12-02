@@ -13,9 +13,10 @@ import {
   X,
 } from 'lucide-react';
 import { api, subscribeJasnaStream } from '../api/client';
-import type { JasnaOverview, SessionInfo, SSHTunnelStatus } from '../types';
-import { AccountBadge, formatSessionOptionLabel, getSessionKey } from '../components/AccountBadge';
+import type { AccountSummary, HealthInfo, JasnaOverview, NavTab, SessionInfo, SSHTunnelStatus, WizardSource } from '../types';
+import { AccountBadge, formatSessionOptionLabel, getSessionKey, isAccountReadyForColab, ProviderBadge } from '../components/AccountBadge';
 import { FileManagerPanel } from '../components/FileManagerPanel';
+import { NodeRequiredEmptyState } from '../components/NodeRequiredEmptyState';
 import { SSHConfigModal } from '../components/SSHConfigModal';
 import { TerminalPane, type TerminalPaneHandle, type TerminalStatus } from '../components/TerminalPane';
 import { pushRoute } from '../utils/router';
@@ -31,11 +32,17 @@ export interface TerminalAttachRequest {
 interface TerminalPageProps {
   sessions: SessionInfo[];
   allSessions?: SessionInfo[];
+  accounts?: AccountSummary[];
+  accountScope?: string;
+  onChangeAccountScope?: (scope: string) => void;
+  health?: HealthInfo | null;
   sessionsLoaded?: boolean;
   initialSession?: string;
   visible?: boolean;
   openSplitSignal?: number;
   attachTabRequest?: TerminalAttachRequest | null;
+  onOpenWizard: (source?: WizardSource) => void;
+  onNavigate: (tab: NavTab) => void;
   onConnectionChange?: (connected: boolean, session: string, connectedCount: number) => void;
   onUploadCountChange?: (activeCount: number) => void;
 }
@@ -50,9 +57,9 @@ interface TerminalTab {
 
 const QUICK_CMDS = [
   { label: 'nvidia-smi', cmd: 'nvidia-smi\n' },
-  { label: 'df -h /content', cmd: 'df -h /content\n' },
+  { label: 'df -h', cmd: 'df -h\n' },
   { label: 'free -h', cmd: 'free -h\n' },
-  { label: 'ls -la', cmd: 'ls -la /content\n' },
+  { label: 'ls -la', cmd: 'ls -la\n' },
   { label: 'python3 --version', cmd: 'python3 --version\n' },
 ];
 
@@ -125,11 +132,17 @@ function clampFilesWidth(w: number): number {
 export const TerminalPage: React.FC<TerminalPageProps> = ({
   sessions,
   allSessions,
+  accounts = [],
+  accountScope = 'all',
+  onChangeAccountScope,
+  health,
   sessionsLoaded = false,
   initialSession,
   visible = true,
   openSplitSignal = 0,
   attachTabRequest,
+  onOpenWizard,
+  onNavigate,
   onConnectionChange,
   onUploadCountChange,
 }) => {
@@ -139,6 +152,8 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
     () => (allSessions ?? sessions).filter((s) => !s.is_orphan),
     [allSessions, sessions]
   );
+  const colabEnabled = Boolean(health?.colab_enabled);
+  const hasReadyColabAccount = accounts.some(isAccountReadyForColab);
 
   const initialSavedRef = useRef<ReturnType<typeof loadSavedTerminalState> | null>(null);
   if (!initialSavedRef.current) {
@@ -509,12 +524,38 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
     window.addEventListener('mouseup', onUp);
   };
 
+  if (activeSessions.length === 0) {
+    return (
+      <div className="max-w-7xl mx-auto space-y-5">
+        <div className="flex items-center justify-between">
+          <div>
+            <h2 className="text-lg font-bold flex items-center gap-2">
+              <TerminalSquare className="w-5 h-5 text-emerald-400" /> 实时交互终端
+            </h2>
+            <p className="text-xs text-slate-500">支持本机 PTY 与 SSH 多标签断线保活、快捷指令及同屏文件分屏</p>
+          </div>
+        </div>
+        <NodeRequiredEmptyState
+          featureTitle="实时交互终端"
+          featureDesc="接入至少一台算力节点后，即可在浏览器中直接连接节点 Shell、查看 tmux 后台任务并同屏管理文件。"
+          totalNodeCount={allActiveSessions.length}
+          accountScope={accountScope}
+          colabEnabled={colabEnabled}
+          hasReadyColabAccount={hasReadyColabAccount}
+          onResetScope={() => onChangeAccountScope?.('all')}
+          onOpenWizard={onOpenWizard}
+          onNavigate={onNavigate}
+        />
+      </div>
+    );
+  }
+
   return (
     <div className="w-full space-y-3 h-[calc(100dvh-9.5rem)] lg:h-[calc(100vh-7.25rem)] flex flex-col min-h-0">
       <div className="flex flex-wrap items-center justify-between gap-3 shrink-0">
         <div className="flex items-center gap-3">
           <h2 className="text-lg font-bold flex items-center gap-2">
-            <TerminalSquare className="w-5 h-5 text-emerald-400" /> Web SSH 交互终端
+            <TerminalSquare className="w-5 h-5 text-emerald-400" /> 实时交互终端
           </h2>
           <span
             className={`inline-flex items-center gap-1 text-xs px-2.5 py-0.5 rounded-full font-medium ${
@@ -562,7 +603,8 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
             )}
           </select>
 
-          {activeSessionObj?.account_name && (
+          {activeSessionObj && <ProviderBadge provider={activeSessionObj.provider} compact />}
+          {activeSessionObj?.account_name && (!activeSessionObj.provider || activeSessionObj.provider === 'colab') && (
             <AccountBadge
               name={activeSessionObj.account_name}
               color={activeSessionObj.account_color}
@@ -585,7 +627,7 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
             多任务总览{monitorOverview?.tmux_sessions?.length ? ` (${monitorOverview.tmux_sessions.length})` : ''}
           </button>
 
-          {poolStatus?.active && (
+          {poolStatus?.active && activeSessionObj?.provider !== 'local' && (
             <button
               onClick={handleReleaseSharedSSH}
               title={`共享 SSH 单管道已复用 ${poolStatus.active_channels} 个通道；点击释放给 VS Code 使用（远端 tmux 任务不停止）`}
@@ -621,13 +663,15 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
             <RefreshCw className="w-3.5 h-3.5" /> 重新连接
           </button>
 
-          <button
-            onClick={() => session && setSshModalSession(session)}
-            disabled={!session || !sessionExists}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs bg-slate-800 text-slate-200 hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
-          >
-            <KeyRound className="w-3.5 h-3.5 text-amber-400" /> 本地 SSH / VS Code
-          </button>
+          {activeSessionObj?.provider !== 'local' && (
+            <button
+              onClick={() => session && setSshModalSession(session)}
+              disabled={!session || !sessionExists}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs bg-slate-800 text-slate-200 hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+            >
+              <KeyRound className="w-3.5 h-3.5 text-amber-400" /> 本地 SSH / VS Code
+            </button>
+          )}
         </div>
       </div>
 
@@ -743,7 +787,7 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
                       tab.status === 'connected'
                         ? 'bg-emerald-400'
                         : tab.status === 'connecting'
-                        ? 'bg-amber-400 animate-pulse'
+                        ? 'bg-amber-400'
                         : 'bg-slate-500'
                     }`}
                   />
@@ -849,6 +893,7 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
               <FileManagerPanel
                 session={session}
                 sessionExists={sessionExists}
+                defaultPath={activeSessionObj?.work_dir}
                 compact
                 onSendToTerminal={sendToTerminal}
                 onUploadCountChange={onUploadCountChange}

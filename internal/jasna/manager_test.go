@@ -16,6 +16,7 @@ import (
 
 	"colab-web/internal/colab"
 	"colab-web/internal/config"
+	"colab-web/internal/nodes"
 	"colab-web/internal/workerbin"
 )
 
@@ -2770,5 +2771,136 @@ func TestActivateOnlineTranslatesTimeoutAndPreservesCleanError(t *testing.T) {
 	msg, err = mgr.ActivateOnline(context.Background(), "g4", "GOOD-CODE")
 	if err != nil || !strings.Contains(msg, "Activated successfully.") {
 		t.Fatalf("expected success with output, got msg=%q err=%v", msg, err)
+	}
+}
+
+func TestMultiGPUValidationColabIsolationAndActivity(t *testing.T) {
+	// 1. ValidateSubmitRequest rejects multi-index "0,1" and negative indices, normalizes "auto".
+	if err := ValidateSubmitRequest(&SubmitTaskRequest{
+		Mode: "run", InputSource: "remote", InputPath: "/tmp/a.mp4", Model: "ltx", GPUIndex: "0,1",
+	}); err == nil {
+		t.Fatalf("expected comma-separated gpu_index '0,1' to be rejected")
+	}
+	if err := ValidateSubmitRequest(&SubmitTaskRequest{
+		Mode: "run", InputSource: "remote", InputPath: "/tmp/a.mp4", Model: "ltx", GPUIndex: "-1",
+	}); err == nil {
+		t.Fatalf("expected negative gpu_index '-1' to be rejected")
+	}
+	autoReq := SubmitTaskRequest{
+		Mode: "run", InputSource: "remote", InputPath: "/tmp/a.mp4", Model: "ltx", GPUIndex: "AUTO",
+	}
+	if err := ValidateSubmitRequest(&autoReq); err != nil || autoReq.GPUIndex != "" {
+		t.Fatalf("expected AUTO to normalize to empty string, got %q err=%v", autoReq.GPUIndex, err)
+	}
+
+	// 2. Colab SubmitTask ignores global/request gpu_index (Colab has no multi-GPU).
+	tmp := t.TempDir()
+	sessFile := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessFile, []byte(`{"g4":{"name":"g4","endpoint":"m-s-1"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "webcfg.json"), config.AppOverrides{
+		SessionConfigPath: sessFile,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Update(func(c *config.AppConfig) {
+		c.Jasna.GPUIndex = "1"
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var capturedStdin string
+	runner := &spyRunner{
+		onRun: func(args []string, script string) (colab.RunResult, error) {
+			if strings.Contains(script, workerReadySentinel) {
+				return colab.RunResult{Stdout: workerReadySentinel + "\n"}, nil
+			}
+			if strings.Contains(script, "task-submit") {
+				capturedStdin = script
+				return colab.RunResult{
+					Stdout: submitSentinel + `{"id":"jasna_11223344","tab_id":"jasna_11223344","tmux_session":"cw_jasna_11223344","session":"g4","mode":"run","model":"ltx","input_source":"remote","input_path":"/content/a.mp4","stage":"waiting","tmux_alive":false}` + "\n",
+				}, nil
+			}
+			return colab.RunResult{}, nil
+		},
+	}
+	mgr := NewManager(runner, store, nil, nil)
+	defer mgr.Shutdown()
+
+	sub, err := mgr.SubmitTask(context.Background(), "g4", SubmitTaskRequest{
+		Mode:        "run",
+		InputSource: "remote",
+		InputPath:   "/content/a.mp4",
+		Model:       "ltx",
+		GPUIndex:    "1",
+	})
+	if err != nil {
+		t.Fatalf("Colab SubmitTask failed: %v", err)
+	}
+	if sub.GPUIndex != "" {
+		t.Fatalf("expected Colab task GPUIndex cleared, got %q", sub.GPUIndex)
+	}
+	const b64Prefix = `_in = base64.b64decode("`
+	idxStart := strings.Index(capturedStdin, b64Prefix)
+	if idxStart < 0 {
+		t.Fatalf("expected base64 stdin payload in bridge script")
+	}
+	rest := capturedStdin[idxStart+len(b64Prefix):]
+	idxEnd := strings.Index(rest, `"`)
+	if idxEnd < 0 {
+		t.Fatalf("expected closing quote for base64 stdin payload")
+	}
+	decodedBytes, decErr := base64.StdEncoding.DecodeString(rest[:idxEnd])
+	if decErr != nil {
+		t.Fatalf("failed to decode bridge stdin base64: %v", decErr)
+	}
+	decodedPayload := string(decodedBytes)
+	if strings.Contains(decodedPayload, `"gpu_index":"1"`) || !strings.Contains(decodedPayload, `"gpu_index":""`) {
+		t.Fatalf("expected Colab task manifest to strip gpu_index to empty, got %s", decodedPayload)
+	}
+
+	// 3. SSH node rejects out-of-range gpu_index when overviewCache lists available GPUs.
+	sshNode, err := store.AddSSHNode(config.SSHNodeConfig{
+		Name:    "Dual GPU SSH",
+		Enabled: true,
+		Host:    "10.0.0.88",
+		User:    "root",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sshSessionKey := nodes.FormatSSHNodeKey(sshNode.ID)
+	reg := nodes.NewRegistry(store, nil)
+	mgr.SetRegistry(reg)
+	mgr.mu.Lock()
+	mgr.overviewCache[sshSessionKey] = overviewCacheEntry{
+		fetchedAt: time.Now(),
+		data: &DeviceOverview{
+			Session: sshSessionKey,
+			GPU:     &GPUStatus{Index: 0, Name: "RTX 4090", UtilPercent: 2},
+			GPUs: []GPUStatus{
+				{Index: 0, Name: "RTX 4090", UtilPercent: 2},
+				{Index: 1, Name: "RTX 4090", UtilPercent: 88},
+			},
+		},
+	}
+	mgr.mu.Unlock()
+
+	if _, err := mgr.SubmitTask(context.Background(), sshSessionKey, SubmitTaskRequest{
+		Mode:        "run",
+		InputSource: "remote",
+		InputPath:   "/root/a.mp4",
+		Model:       "ltx",
+		GPUIndex:    "3",
+	}); err == nil || !strings.Contains(err.Error(), "不存在") {
+		t.Fatalf("expected out-of-range GPUIndex '3' on SSH node to fail with 不存在, got %v", err)
+	}
+
+	// 4. computeSessionActivityLocked checks max utilization across all GPUs (not only GPUs[0]).
+	busy, lbl := mgr.SessionActivity(sshSessionKey)
+	if !busy || !strings.Contains(lbl, "GPU 88%") {
+		t.Fatalf("expected multi-GPU activity to report max utilization GPU 88%%, got busy=%v lbl=%q", busy, lbl)
 	}
 }

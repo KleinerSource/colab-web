@@ -305,9 +305,19 @@ func (m *Manager) canStreamSSH() bool {
 	return m.openStreamFn != nil || m.isSSHReady()
 }
 
+func (m *Manager) canStreamSSHFor(session string) bool {
+	if m.openStreamFn != nil {
+		return true
+	}
+	return m.isTransportReadyForSession(session)
+}
+
 func (m *Manager) openCommandStream(ctx context.Context, session, command string) (*sshpool.CommandStream, error) {
 	if m.openStreamFn != nil {
 		return m.openStreamFn(ctx, session, command)
+	}
+	if m.transport != nil {
+		return m.transport.OpenCommandStream(ctx, session, command)
 	}
 	if m.sshPool == nil {
 		return nil, errors.New("SSH pool not configured")
@@ -466,7 +476,7 @@ func (h *sessionStreamHub) pump(ctx context.Context) {
 			}
 		}
 
-		if !h.mgr.canStreamSSH() {
+		if !h.mgr.canStreamSSHFor(h.session) {
 			h.runPollFallback(ctx, "未配置 SSH 密钥，已启用高频兼容实时推送", true)
 			backoff = time.Second
 			continue
@@ -532,8 +542,8 @@ func (h *sessionStreamHub) runSSHWatchOnce(ctx context.Context) (failReason stri
 		h.mu.Unlock()
 	}()
 
-	// Skip remote SHA check when openStreamFn is mocked in tests without sshPool.
-	if h.mgr.sshPool != nil {
+	// Skip remote SHA check when openStreamFn is mocked in tests without sshPool/transport.
+	if h.mgr.openStreamFn == nil && (h.mgr.sshPool != nil || h.mgr.transport != nil) {
 		if err := h.mgr.ensureWorker(streamCtx, h.session); err != nil {
 			return err.Error(), false, false
 		}
@@ -544,12 +554,15 @@ func (h *sessionStreamHub) runSSHWatchOnce(ctx context.Context) (failReason stri
 	if jasnaRoot == "" {
 		jasnaRoot = "/root/jasna-pipeline"
 	}
+	workDir := h.mgr.sessionWorkDir(h.session)
 	maxConc := effectiveMaxConcurrent(cfg)
+	wp := h.mgr.workerPathForSession(h.session)
 
 	cmdLine := fmt.Sprintf(
-		"%s watch --jasna-root %s --max-conc %d --active-ms %d --idle-ms %d",
-		shellQuote(workerRemotePath),
+		"%s watch --jasna-root %s --work-dir %s --max-conc %d --active-ms %d --idle-ms %d",
+		shellQuote(wp),
 		shellQuote(jasnaRoot),
+		shellQuote(workDir),
 		maxConc,
 		defaultWatchActiveMs,
 		defaultWatchIdleMs,
@@ -670,7 +683,7 @@ func (h *sessionStreamHub) runSSHWatchOnce(ctx context.Context) (failReason stri
 
 func (h *sessionStreamHub) runPollFallback(ctx context.Context, reason string, exitWhenSSHReady bool) {
 	activeMs := defaultFallbackActiveMs
-	if !h.mgr.canStreamSSH() {
+	if !h.mgr.canStreamSSHFor(h.session) {
 		activeMs = defaultFallbackExecMs
 	}
 	h.broadcast(SessionStreamEvent{
@@ -693,18 +706,18 @@ func (h *sessionStreamHub) runPollFallback(ctx context.Context, reason string, e
 		if h.mgr.isSSHWatchPaused(h.session) {
 			return
 		}
-		if exitWhenSSHReady && h.mgr.canStreamSSH() {
+		if exitWhenSSHReady && h.mgr.canStreamSSHFor(h.session) {
 			return
 		}
 		if !exitWhenSSHReady {
 			h.mgr.mu.Lock()
 			upgraded := h.mgr.workerReady[h.session] == workerbin.SHA256()
 			h.mgr.mu.Unlock()
-			if upgraded && h.mgr.canStreamSSH() {
+			if upgraded && h.mgr.canStreamSSHFor(h.session) {
 				return
 			}
 			// Periodically re-check worker readiness after ~18s in case an active task finished.
-			if rounds > 0 && rounds%8 == 0 && h.mgr.canStreamSSH() {
+			if rounds > 0 && rounds%8 == 0 && h.mgr.canStreamSSHFor(h.session) {
 				return
 			}
 		}
@@ -851,8 +864,8 @@ func (m *Manager) subscribeLogsCommon(ctx context.Context, session, kind, id str
 			}
 		}
 
-		// Use SSH logs-watch if SSH is ready and not manually paused.
-		if m.canStreamSSH() && !m.isSSHWatchPaused(session) {
+		// Use SSH/transport logs-watch if available and not manually paused.
+		if m.canStreamSSHFor(session) && !m.isSSHWatchPaused(session) {
 			fallbackNeeded, finished := m.runSSHLogsWatch(ctx, session, kind, id, tailLines, send)
 			if finished || ctx.Err() != nil {
 				return
@@ -874,14 +887,14 @@ func (m *Manager) runSSHLogsWatch(
 	tailLines int,
 	send func(LogStreamEvent) bool,
 ) (fallbackNeeded bool, finished bool) {
-	if m.sshPool != nil {
+	if m.openStreamFn == nil && (m.sshPool != nil || m.transport != nil) {
 		if err := m.ensureWorker(ctx, session); err != nil {
 			return true, false
 		}
 	}
 	cmdLine := fmt.Sprintf(
 		"%s logs-watch --kind %s --id %s --tail %d --interval-ms %d",
-		shellQuote(workerRemotePath),
+		shellQuote(m.workerPathForSession(session)),
 		shellQuote(kind),
 		shellQuote(id),
 		tailLines,

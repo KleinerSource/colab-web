@@ -533,6 +533,14 @@ func sessionRuntimeTrackKey(sess colab.SessionInfo) string {
 	return strings.TrimSpace(sess.Name)
 }
 
+func hasRuntimeLimit(sess colab.SessionInfo) bool {
+	if sess.Capabilities != nil {
+		return sess.Capabilities.HasRuntimeLimit
+	}
+	p := strings.ToLower(strings.TrimSpace(sess.Provider))
+	return p != "local" && p != "ssh"
+}
+
 // CheckSessionRuntimes checks active sessions against RuntimeAlertIntervalHours (e.g. every 6h)
 // and the final 30-minute countdown before Colab's 24h runtime cap, emitting deduplicated alerts.
 func (n *TelegramNotifier) CheckSessionRuntimes(sessions []colab.SessionInfo) []RuntimeAlertEvent {
@@ -553,6 +561,9 @@ func (n *TelegramNotifier) CheckSessionRuntimes(sessions []colab.SessionInfo) []
 
 	activeKeys := make(map[string]struct{}, len(sessions))
 	for _, sess := range sessions {
+		if !hasRuntimeLimit(sess) {
+			continue
+		}
 		if k := sessionRuntimeTrackKey(sess); k != "" {
 			activeKeys[k] = struct{}{}
 		}
@@ -624,6 +635,9 @@ func (n *TelegramNotifier) CheckSessionRuntimes(sessions []colab.SessionInfo) []
 	}
 
 	for _, sess := range sessions {
+		if !hasRuntimeLimit(sess) {
+			continue
+		}
 		if sess.CreatedAt == nil || sess.CreatedAt.IsZero() {
 			continue
 		}

@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Globe, HardDrive, Loader2, Save, Wifi, X } from 'lucide-react';
 import { api } from '../api/client';
 import type { AccountColor, AccountJasnaOverride, AccountSummary } from '../types';
-import { ACCOUNT_COLOR_OPTIONS } from './AccountBadge';
+import { AccountColorPicker } from './AccountBadge';
 import { useToast } from './Toast';
 
 interface EditAccountModalProps {
@@ -147,7 +147,7 @@ export const EditAccountModal: React.FC<EditAccountModalProps> = ({ account, onC
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-sm p-2 sm:p-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-2 sm:p-4">
       <div className="w-full max-w-2xl rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden">
         <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-slate-800">
           <div>
@@ -180,19 +180,7 @@ export const EditAccountModal: React.FC<EditAccountModalProps> = ({ account, onC
 
             <div>
               <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">色标</label>
-              <div className="flex flex-wrap items-center gap-2 pt-1.5">
-                {ACCOUNT_COLOR_OPTIONS.map((c) => (
-                  <button
-                    key={c.id}
-                    type="button"
-                    title={c.label}
-                    onClick={() => setColor(c.id)}
-                    className={`w-6 h-6 rounded-full ${c.dotClass} cursor-pointer transition-transform ${
-                      color === c.id ? 'ring-2 ring-offset-2 ring-amber-500 dark:ring-offset-slate-900 scale-110' : 'opacity-70 hover:opacity-100'
-                    }`}
-                  />
-                ))}
-              </div>
+              <AccountColorPicker value={color} onChange={setColor} />
             </div>
           </div>
 

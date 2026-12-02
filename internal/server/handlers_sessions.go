@@ -16,7 +16,27 @@ import (
 
 func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 	force := r.URL.Query().Get("force") == "1"
+	provider := strings.TrimSpace(r.URL.Query().Get("provider"))
 	accountID := strings.TrimSpace(r.URL.Query().Get("account"))
+	if s.nodeReg != nil {
+		list, err := s.nodeReg.ListNodes(r.Context(), force, provider, accountID)
+		if err != nil {
+			writeCLIError(w, http.StatusBadGateway, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"sessions": list,
+			"nodes":    list,
+		})
+		return
+	}
+	if s.colabSvc == nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"sessions": []colab.SessionInfo{},
+			"nodes":    []colab.SessionInfo{},
+		})
+		return
+	}
 	var (
 		list []colab.SessionInfo
 		err  error
@@ -174,8 +194,8 @@ func (s *Server) handleSessionTelemetry(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) handleSessionSSHConfig(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
-	if !colab.IsValidSessionName(name) {
-		writeError(w, http.StatusBadRequest, "无效的会话名称", "")
+	if !terminal.ValidateSession(name) {
+		writeError(w, http.StatusBadRequest, "无效的节点或会话名称", "")
 		return
 	}
 	bundle := terminal.BuildSSHConfig(s.store, name)

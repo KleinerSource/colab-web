@@ -1,9 +1,11 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Lock } from 'lucide-react';
 import { api, saveToken, subscribeGlobalEvents } from './api/client';
+import { isAccountReadyForColab } from './components/AccountBadge';
 import { CreateDeviceModal } from './components/CreateDeviceModal';
 import { Layout, type NavTab } from './components/Layout';
 import { LogCenterDrawer } from './components/LogCenterDrawer';
+import { SetupWizardModal } from './components/SetupWizardModal';
 import { ToastProvider, useToast } from './components/Toast';
 import { AccountsPage } from './pages/Accounts';
 import { Dashboard } from './pages/Dashboard';
@@ -16,9 +18,9 @@ import { Packages } from './pages/Packages';
 import { SettingsPage } from './pages/Settings';
 import { TerminalPage, type TerminalAttachRequest } from './pages/Terminal';
 import { Workbench } from './pages/Workbench';
-import type { AccountSummary, ActivityLogEntry, HealthInfo, Job, RuntimeAlertEvent, SessionInfo, UsageInfo } from './types';
+import type { AccountSummary, ActivityLogEntry, HealthInfo, Job, RuntimeAlertEvent, SessionInfo, UsageInfo, WizardSource } from './types';
 import { formatDurationShort } from './utils/runtime';
-import { parseRouteFromLocation, pushRoute, TAB_TITLES } from './utils/router';
+import { isRootPath, parseRouteFromLocation, pushRoute, TAB_TITLES } from './utils/router';
 
 const AppInner: React.FC = () => {
   const { pushToast } = useToast();
@@ -44,6 +46,12 @@ const AppInner: React.FC = () => {
   const [jobs, setJobs] = useState<Job[]>([]);
   const [refreshing, setRefreshing] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
+  const [createInitialAccountId, setCreateInitialAccountId] = useState<string | undefined>(undefined);
+  const [wizardOpen, setWizardOpen] = useState(false);
+  const [wizardInitialSource, setWizardInitialSource] = useState<WizardSource | null>(null);
+  const [wizardAutoOpened, setWizardAutoOpened] = useState(false);
+  const wasRootRef = useRef(isRootPath());
+  const initialLandingHandledRef = useRef(false);
   const [autoRefreshSec, setAutoRefreshSec] = useState(30);
   const [runtimeAlertIntervalHours, setRuntimeAlertIntervalHours] = useState(6);
   const [globalStreamConnected, setGlobalStreamConnected] = useState(false);
@@ -156,7 +164,12 @@ const AppInner: React.FC = () => {
   }, [accountScope]);
 
   useEffect(() => {
-    if (accountScope !== 'all' && accounts.length > 0 && !accounts.some((a) => a.id === accountScope)) {
+    if (
+      accountScope !== 'all' &&
+      !accountScope.startsWith('provider:') &&
+      accounts.length > 0 &&
+      !accounts.some((a) => a.id === accountScope)
+    ) {
       setAccountScope('all');
     }
   }, [accounts, accountScope]);
@@ -363,8 +376,27 @@ const AppInner: React.FC = () => {
     document.title = `${TAB_TITLES[tab]} — Colab Web 控制台`;
   }, [tab]);
 
+  const openWizard = useCallback((source?: WizardSource) => {
+    setWizardAutoOpened(false);
+    setWizardInitialSource(source ?? null);
+    setWizardOpen(true);
+  }, []);
+
+  const openCreateColab = useCallback(
+    (accountId?: string) => {
+      const hasReadyAccount = accounts.some(isAccountReadyForColab);
+      if (!health?.colab_enabled || !health?.colab_found || !hasReadyAccount) {
+        openWizard('colab');
+        return;
+      }
+      setCreateInitialAccountId(accountId);
+      setCreateOpen(true);
+    },
+    [accounts, health?.colab_enabled, health?.colab_found, openWizard]
+  );
+
   useEffect(() => {
-    if (window.location.pathname === '/' || window.location.pathname === '') {
+    if (isRootPath()) {
       pushRoute('dashboard', undefined, true);
     }
     const onPopState = () => {
@@ -376,6 +408,28 @@ const AppInner: React.FC = () => {
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
+  useEffect(() => {
+    if (!authenticated || !sessionsLoaded || health === null || initialLandingHandledRef.current) {
+      return;
+    }
+    initialLandingHandledRef.current = true;
+    const hasNodes = sessions.some((s) => !s.is_orphan);
+    const hasProvisioning = jobs.some(
+      (j) => j.type === 'new' && (j.status === 'pending' || j.status === 'running' || j.status === 'retrying')
+    );
+    if (!hasNodes && !hasProvisioning) {
+      if (wasRootRef.current) {
+        setTab('devices');
+        pushRoute('devices', undefined, true);
+      }
+      if (localStorage.getItem('jasna_wizard_auto_dismissed') !== '1') {
+        setWizardInitialSource(null);
+        setWizardAutoOpened(true);
+        setWizardOpen(true);
+      }
+    }
+  }, [authenticated, sessionsLoaded, health, sessions, jobs]);
+
   const navigate = (nextTab: NavTab, session?: string) => {
     const nextSess = session !== undefined ? session : targetSession;
     if (session !== undefined) setTargetSession(session);
@@ -383,17 +437,24 @@ const AppInner: React.FC = () => {
     pushRoute(nextTab, nextSess);
   };
 
-  const scopedSessions =
-    accountScope === 'all'
-      ? sessions
-      : sessions.filter((s) => (s.account_id || 'default') === accountScope);
+  const scopedSessions = React.useMemo(() => {
+    if (accountScope === 'all') return sessions;
+    if (accountScope === 'provider:local') return sessions.filter((s) => s.provider === 'local');
+    if (accountScope === 'provider:ssh') return sessions.filter((s) => s.provider === 'ssh');
+    if (accountScope === 'provider:colab') {
+      return sessions.filter((s) => !s.provider || s.provider === 'colab');
+    }
+    return sessions.filter(
+      (s) => (!s.provider || s.provider === 'colab') && (s.account_id || 'default') === accountScope
+    );
+  }, [sessions, accountScope]);
   const scopedJobs =
-    accountScope === 'all'
+    accountScope === 'all' || accountScope.startsWith('provider:')
       ? jobs
       : jobs.filter((j) => (j.account_id || 'default') === accountScope);
   const scopedUsage: UsageInfo | null = React.useMemo(() => {
     if (!usage) return null;
-    if (accountScope === 'all') return usage;
+    if (accountScope === 'all' || accountScope.startsWith('provider:')) return usage;
     const matched = usage.accounts?.find((item) => item.account_id === accountScope);
     if (!matched) return usage;
     return {
@@ -420,7 +481,7 @@ const AppInner: React.FC = () => {
         <form onSubmit={handleLogin} className="w-full max-w-sm rounded-2xl border border-slate-800 bg-slate-900 p-6 space-y-4 shadow-2xl">
           <div className="flex items-center gap-2.5">
             <Lock className="w-5 h-5 text-amber-400" />
-            <h1 className="text-base font-semibold text-slate-100">Colab Web 访问验证</h1>
+            <h1 className="text-base font-semibold text-slate-100">Jasna Studio 访问验证</h1>
           </div>
           <p className="text-xs text-slate-400">服务端已启用 --token 安全认证，请输入访问令牌以继续。</p>
           <input
@@ -450,6 +511,7 @@ const AppInner: React.FC = () => {
       <Layout
         activeTab={tab}
         onSelectTab={(t) => navigate(t)}
+        onOpenWizard={openWizard}
         sessions={scopedSessions}
         allSessions={sessions}
         accounts={accounts}
@@ -484,7 +546,8 @@ const AppInner: React.FC = () => {
             jobs={scopedJobs}
             runtimeAlertIntervalHours={runtimeAlertIntervalHours}
             onNavigate={navigate}
-            onOpenCreate={() => setCreateOpen(true)}
+            onOpenCreate={() => openCreateColab()}
+            onOpenWizard={openWizard}
             onRefresh={() => void refreshAll(true)}
           />
         )}
@@ -495,33 +558,63 @@ const AppInner: React.FC = () => {
             accounts={accounts}
             accountScope={accountScope}
             onChangeAccountScope={setAccountScope}
+            health={health}
             jobs={scopedJobs}
             runtimeAlertIntervalHours={runtimeAlertIntervalHours}
             onRefresh={() => void refreshAll(true)}
             onJobsChanged={refreshJobsOnly}
-            onOpenCreate={() => setCreateOpen(true)}
+            onOpenCreate={() => openCreateColab()}
+            onOpenWizard={openWizard}
             onNavigate={navigate}
           />
         )}
         {tab === 'jasna' && (
           <JasnaStudio
             sessions={scopedSessions}
+            allSessions={sessions}
+            accounts={accounts}
+            accountScope={accountScope}
+            onChangeAccountScope={setAccountScope}
             initialSession={targetSession}
             visible={tab === 'jasna'}
+            health={health}
             runtimeAlertIntervalHours={runtimeAlertIntervalHours}
+            onOpenWizard={openWizard}
+            onOpenCreateColab={() => openCreateColab()}
+            onNavigate={navigate}
             onOpenTerminal={(sess, tabId, title) => {
               setAttachTabReq({ seq: Date.now(), session: sess, tabId, title });
               navigate('terminal', sess);
             }}
           />
         )}
-        {tab === 'workbench' && <Workbench sessions={scopedSessions} initialSession={targetSession} />}
+        {tab === 'workbench' && (
+          <Workbench
+            sessions={scopedSessions}
+            allSessions={sessions}
+            accounts={accounts}
+            accountScope={accountScope}
+            onChangeAccountScope={setAccountScope}
+            health={health}
+            initialSession={targetSession}
+            onOpenWizard={openWizard}
+            onOpenCreateColab={() => openCreateColab()}
+            onNavigate={navigate}
+          />
+        )}
         {filesMounted && (
           <div className={tab === 'files' ? 'block' : 'hidden'}>
             <Files
               sessions={scopedSessions}
+              allSessions={sessions}
+              accounts={accounts}
+              accountScope={accountScope}
+              onChangeAccountScope={setAccountScope}
+              health={health}
               initialSession={targetSession}
               visible={tab === 'files'}
+              onOpenWizard={openWizard}
+              onNavigate={navigate}
               onUploadCountChange={setFilesUploads}
               onOpenTerminalSplit={(sess) => {
                 setOpenSplitSignal((n) => n + 1);
@@ -535,17 +628,36 @@ const AppInner: React.FC = () => {
             <TerminalPage
               sessions={scopedSessions}
               allSessions={sessions}
+              accounts={accounts}
+              accountScope={accountScope}
+              onChangeAccountScope={setAccountScope}
+              health={health}
               sessionsLoaded={sessionsLoaded}
               initialSession={targetSession}
               visible={tab === 'terminal'}
               openSplitSignal={openSplitSignal}
               attachTabRequest={attachTabReq}
+              onOpenWizard={openWizard}
+              onNavigate={navigate}
               onConnectionChange={handleTerminalConnChange}
               onUploadCountChange={setTerminalUploads}
             />
           </div>
         )}
-        {tab === 'packages' && <Packages sessions={scopedSessions} initialSession={targetSession} />}
+        {tab === 'packages' && (
+          <Packages
+            sessions={scopedSessions}
+            allSessions={sessions}
+            accounts={accounts}
+            accountScope={accountScope}
+            onChangeAccountScope={setAccountScope}
+            health={health}
+            initialSession={targetSession}
+            onOpenWizard={openWizard}
+            onOpenCreateColab={() => openCreateColab()}
+            onNavigate={navigate}
+          />
+        )}
         {tab === 'history' && <HistoryPage />}
         {tab === 'logs' && (
           <LogsPage
@@ -564,13 +676,15 @@ const AppInner: React.FC = () => {
             accounts={accounts}
             sessions={sessions}
             onRefreshAccounts={refreshAccountsOnly}
+            onOpenCreateForAccount={(accId) => openCreateColab(accId)}
+            onOpenWizard={openWizard}
             onSelectScopeAndNavigate={(nextScope, nextTab) => {
               setAccountScope(nextScope);
               navigate(nextTab);
             }}
           />
         )}
-        {tab === 'settings' && <SettingsPage onUpdated={refreshAll} />}
+        {tab === 'settings' && <SettingsPage onUpdated={refreshAll} onOpenWizard={openWizard} />}
       </Layout>
 
       <CreateDeviceModal
@@ -578,12 +692,43 @@ const AppInner: React.FC = () => {
         usage={usage}
         accounts={accounts}
         defaultAccountId={defaultAccountId}
-        initialAccountId={accountScope !== 'all' ? accountScope : defaultAccountId}
-        onClose={() => setCreateOpen(false)}
+        initialAccountId={
+          createInitialAccountId ||
+          (accountScope !== 'all' && !accountScope.startsWith('provider:') ? accountScope : defaultAccountId)
+        }
+        onClose={() => {
+          setCreateOpen(false);
+          setCreateInitialAccountId(undefined);
+        }}
         onCreated={(createdJob) => {
           prevJobStatusRef.current[createdJob.id] = createdJob.status;
           refreshJobsOnly();
         }}
+      />
+
+      <SetupWizardModal
+        open={wizardOpen}
+        initialSource={wizardInitialSource}
+        autoOpened={wizardAutoOpened}
+        health={health}
+        accounts={accounts}
+        defaultAccountId={defaultAccountId}
+        sessions={sessions}
+        usage={usage}
+        onClose={() => {
+          setWizardOpen(false);
+          setWizardAutoOpened(false);
+        }}
+        onDismissAutoPopup={(dismissed) => {
+          if (dismissed) {
+            localStorage.setItem('jasna_wizard_auto_dismissed', '1');
+          } else {
+            localStorage.removeItem('jasna_wizard_auto_dismissed');
+          }
+        }}
+        onRefreshAll={refreshAll}
+        onJobsChanged={refreshJobsOnly}
+        onNavigate={navigate}
       />
 
       <LogCenterDrawer

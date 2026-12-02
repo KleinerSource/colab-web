@@ -1,19 +1,22 @@
 import SwiftUI
 
-struct SSHNodeEditorSheet: View {
+struct SSHNodeFormView: View {
     @EnvironmentObject private var store: AppStore
-    @Environment(\.dismiss) private var dismiss
 
     let editingNode: SSHNodeConfig?
-    var onSaved: (() -> Void)? = nil
+    var showEnabledToggle: Bool = true
+    var inlineSubmitTitle: String? = nil
+    var saveTrigger: Int = 0
+    var onStatusChange: ((Bool, Bool) -> Void)? = nil
+    var onSaved: ((SSHNodeMutationResponse) -> Void)? = nil
 
     @State private var name: String = ""
-    @State private var color: String = "cyan"
+    @State private var color: String = "sky"
     @State private var enabled: Bool = true
     @State private var host: String = ""
     @State private var portText: String = "22"
-    @State private var user: String = "root"
-    @State private var authType: String = "managed_key"
+    @State private var user: String = "ubuntu"
+    @State private var authType: String = "password"
     @State private var keyPath: String = ""
     @State private var privateKeyPem: String = ""
     @State private var passphrase: String = ""
@@ -23,10 +26,10 @@ struct SSHNodeEditorSheet: View {
     @State private var clearPassphrase: Bool = false
     @State private var hostKeyPolicy: String = "tofu"
     @State private var resetHostFingerprint: Bool = false
-    @State private var jasnaRoot: String = ""
-    @State private var workDir: String = ""
-    @State private var downloadDir: String = ""
-    @State private var outputDir: String = ""
+    @State private var jasnaRoot: String = "~/jasna-pipeline"
+    @State private var workDir: String = "~/jasna-work"
+    @State private var downloadDir: String = "~/jasna-work/inputs"
+    @State private var outputDir: String = "~/jasna-work/outputs"
     @State private var httpProxy: String = ""
     @State private var httpsProxy: String = ""
     @State private var noProxy: String = ""
@@ -39,48 +42,52 @@ struct SSHNodeEditorSheet: View {
     @State private var isSaving = false
     @State private var errorMessage: String?
 
-    private var isEditing: Bool { editingNode != nil }
+    private var canSave: Bool {
+        !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+        !host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section("节点信息") {
-                    TextField("节点名称（例如: gpu-4090）", text: $name)
-                        .autocorrectionDisabled()
+        Form {
+            Section("节点信息") {
+                TextField("节点名称（例如: gpu-4090）", text: $name)
+                    .autocorrectionDisabled()
+                if showEnabledToggle {
                     Toggle("启用此算力节点", isOn: $enabled)
+                }
 
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("标签颜色")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 10) {
-                                ForEach(AccountColorPalette.options) { opt in
-                                    Button {
-                                        color = opt.id
-                                    } label: {
-                                        HStack(spacing: 5) {
-                                            Circle()
-                                                .fill(opt.color)
-                                                .frame(width: 10, height: 10)
-                                            Text(opt.label)
-                                                .font(.caption)
-                                        }
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 6)
-                                        .background(color == opt.id ? opt.color.opacity(0.18) : Color.secondary.opacity(0.1))
-                                        .clipShape(Capsule())
-                                        .overlay(
-                                            Capsule().strokeBorder(color == opt.id ? opt.color : .clear, lineWidth: 1.2)
-                                        )
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("标签颜色")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 10) {
+                            ForEach(AccountColorPalette.options) { opt in
+                                Button {
+                                    color = opt.id
+                                } label: {
+                                    HStack(spacing: 5) {
+                                        Circle()
+                                            .fill(opt.color)
+                                            .frame(width: 10, height: 10)
+                                        Text(opt.label)
+                                            .font(.caption)
                                     }
-                                    .buttonStyle(.plain)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(color == opt.id ? opt.color.opacity(0.18) : Color.secondary.opacity(0.1))
+                                    .clipShape(Capsule())
+                                    .overlay(
+                                        Capsule().strokeBorder(color == opt.id ? opt.color : .clear, lineWidth: 1.2)
+                                    )
                                 }
+                                .buttonStyle(.plain)
                             }
                         }
                     }
-                    .padding(.vertical, 4)
                 }
+                .padding(.vertical, 4)
+            }
 
                 Section("SSH 连接参数") {
                     TextField("主机地址 / IP（如 192.168.1.50）", text: $host)
@@ -262,28 +269,48 @@ struct SSHNodeEditorSheet: View {
                     TextField("备注", text: $notes)
                 }
 
-                if let err = errorMessage {
-                    Section {
-                        Text(err)
-                            .font(.caption)
-                            .foregroundColor(.red)
-                    }
+            if let err = errorMessage {
+                Section {
+                    Text(err)
+                        .font(.caption)
+                        .foregroundColor(.red)
                 }
             }
-            .navigationTitle(isEditing ? "编辑 SSH 服务器" : "添加 SSH 服务器")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(isSaving ? "保存中..." : "保存") {
+
+            if let submitTitle = inlineSubmitTitle {
+                Section {
+                    Button {
                         Task { await saveNode() }
+                    } label: {
+                        HStack {
+                            Spacer()
+                            if isSaving {
+                                ProgressView()
+                            } else {
+                                Label(submitTitle, systemImage: "checkmark.circle.fill")
+                                    .font(.subheadline.weight(.semibold))
+                            }
+                            Spacer()
+                        }
                     }
-                    .disabled(isSaving || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(isSaving || !canSave)
                 }
             }
-            .onAppear(perform: populateFromEditingNode)
+        }
+        .onAppear {
+            populateFromEditingNode()
+            onStatusChange?(canSave, isSaving)
+        }
+        .onChange(of: canSave) { next in
+            onStatusChange?(next, isSaving)
+        }
+        .onChange(of: isSaving) { next in
+            onStatusChange?(canSave, next)
+        }
+        .onChange(of: saveTrigger) { trigger in
+            if trigger > 0 {
+                Task { await saveNode() }
+            }
         }
     }
 
@@ -406,18 +433,64 @@ struct SSHNodeEditorSheet: View {
         )
 
         do {
+            let res: SSHNodeMutationResponse
             if let editing = editingNode {
-                _ = try await store.api.updateSSHNode(id: editing.id, payload: payload)
+                res = try await store.api.updateSSHNode(id: editing.id, payload: payload)
                 store.showToast(.success, title: "已更新 SSH 节点", detail: payload.name)
             } else {
-                _ = try await store.api.createSSHNode(payload)
+                res = try await store.api.createSSHNode(payload)
                 store.showToast(.success, title: "已添加 SSH 节点", detail: payload.name)
             }
             await store.refreshAll()
-            onSaved?()
-            dismiss()
+            onSaved?(res)
         } catch {
             errorMessage = error.localizedDescription
+        }
+    }
+}
+
+struct SSHNodeEditorSheet: View {
+    @EnvironmentObject private var store: AppStore
+    @Environment(\.dismiss) private var dismiss
+
+    let editingNode: SSHNodeConfig?
+    var onSaved: (() -> Void)? = nil
+
+    @State private var canSave = false
+    @State private var isSaving = false
+    @State private var saveTrigger = 0
+
+    private var isEditing: Bool { editingNode != nil }
+
+    var body: some View {
+        NavigationStack {
+            SSHNodeFormView(
+                editingNode: editingNode,
+                showEnabledToggle: true,
+                inlineSubmitTitle: nil,
+                saveTrigger: saveTrigger,
+                onStatusChange: { nextCanSave, nextIsSaving in
+                    canSave = nextCanSave
+                    isSaving = nextIsSaving
+                },
+                onSaved: { _ in
+                    onSaved?()
+                    dismiss()
+                }
+            )
+            .navigationTitle(isEditing ? "编辑 SSH 服务器" : "添加 SSH 服务器")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(isSaving ? "保存中..." : "保存") {
+                        saveTrigger += 1
+                    }
+                    .disabled(isSaving || !canSave)
+                }
+            }
         }
     }
 }

@@ -1,5 +1,5 @@
 import React from 'react';
-import type { AccountColor, SessionInfo } from '../types';
+import type { AccountColor, AccountSummary, SessionInfo } from '../types';
 
 export const ACCOUNT_COLOR_OPTIONS: { id: AccountColor; label: string; dotClass: string }[] = [
   { id: 'amber', label: '琥珀金', dotClass: 'bg-amber-400' },
@@ -11,6 +11,38 @@ export const ACCOUNT_COLOR_OPTIONS: { id: AccountColor; label: string; dotClass:
   { id: 'indigo', label: '靛青蓝', dotClass: 'bg-indigo-400' },
   { id: 'orange', label: '活力橙', dotClass: 'bg-orange-400' },
 ];
+
+interface AccountColorPickerProps {
+  value?: string;
+  onChange: (color: AccountColor) => void;
+  className?: string;
+}
+
+export const AccountColorPicker: React.FC<AccountColorPickerProps> = ({ value, onChange, className }) => {
+  const activeColor = value || 'amber';
+  return (
+    <div className={`flex flex-wrap items-center gap-2 pt-1.5 ${className || ''}`}>
+      {ACCOUNT_COLOR_OPTIONS.map((c) => {
+        const selected = activeColor === c.id;
+        return (
+          <button
+            key={c.id}
+            type="button"
+            title={c.label}
+            aria-label={c.label}
+            aria-pressed={selected}
+            onClick={() => onChange(c.id)}
+            className={`w-6 h-6 rounded-full ${c.dotClass} cursor-pointer transition-transform ${
+              selected
+                ? 'ring-2 ring-offset-2 ring-amber-500 dark:ring-offset-slate-900 scale-110'
+                : 'opacity-70 hover:opacity-100'
+            }`}
+          />
+        );
+      })}
+    </div>
+  );
+};
 
 const BADGE_STYLES: Record<string, string> = {
   amber: 'bg-amber-500/15 text-amber-600 dark:text-amber-300 border-amber-500/30',
@@ -42,10 +74,63 @@ export function getSessionKey(s: Pick<SessionInfo, 'key' | 'name'>): string {
   return s.key || s.name;
 }
 
-export function formatSessionOptionLabel(s: SessionInfo): string {
-  const acct = s.account_name ? `[${s.account_name}] ` : '';
-  return `${acct}${s.name} (${s.hardware} · ${s.status})`;
+export function isColabSession(s: Pick<SessionInfo, 'provider'>): boolean {
+  return !s.provider || s.provider === 'colab';
 }
+
+export function isAccountReadyForColab(acc: AccountSummary): boolean {
+  if (!acc.enabled) return false;
+  if (acc.healthy === true) return true;
+  if (acc.auth_type !== 'system_default' && acc.credentials_set) return true;
+  if (acc.auth_type === 'system_default' && acc.credentials_set && !acc.last_error) return true;
+  if (Boolean(acc.email) && !acc.last_error) return true;
+  return false;
+}
+
+export function getProviderLabel(provider?: string): string {
+  switch ((provider || '').toLowerCase()) {
+    case 'local':
+      return '本机 GPU';
+    case 'ssh':
+      return '私有 SSH';
+    case 'colab':
+      return 'Colab';
+    default:
+      return 'Colab';
+  }
+}
+
+export function formatSessionOptionLabel(s: SessionInfo): string {
+  const prefix =
+    s.provider === 'local'
+      ? '[本机] '
+      : s.provider === 'ssh'
+      ? '[SSH] '
+      : s.account_name
+      ? `[${s.account_name}] `
+      : '';
+  const hw = s.hardware || s.os_info || s.variant || '-';
+  return `${prefix}${s.name} (${hw} · ${s.status})`;
+}
+
+export const ProviderBadge: React.FC<{ provider?: string; compact?: boolean }> = ({ provider, compact = false }) => {
+  const p = (provider || 'colab').toLowerCase();
+  const styles: Record<string, string> = {
+    local: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border-emerald-500/30',
+    ssh: 'bg-sky-500/15 text-sky-600 dark:text-sky-300 border-sky-500/30',
+    colab: 'bg-amber-500/15 text-amber-600 dark:text-amber-300 border-amber-500/30',
+  };
+  const label = getProviderLabel(p);
+  return (
+    <span
+      className={`inline-flex items-center rounded-full border font-medium whitespace-nowrap shrink-0 ${
+        compact ? 'px-1.5 py-0.5 text-[10px]' : 'px-2 py-0.5 text-[10px]'
+      } ${styles[p] || styles.colab}`}
+    >
+      {label}
+    </span>
+  );
+};
 
 interface AccountBadgeProps {
   name?: string;

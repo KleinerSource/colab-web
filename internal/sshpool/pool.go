@@ -16,6 +16,7 @@ import (
 
 	"colab-web/internal/colab"
 	"colab-web/internal/config"
+	"colab-web/internal/nodes"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -101,24 +102,48 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
 }
 
-func (p *Pool) requireOnlineSession(rawSession string) (colab.SessionRef, error) {
-	ref, err := colab.ParseSessionRef(rawSession, config.DefaultSystemAccountID)
+func canonicalSessionKey(rawSession string) string {
+	if nk, err := nodes.ParseNodeKey(rawSession); err == nil {
+		return nk.Raw
+	}
+	return strings.TrimSpace(rawSession)
+}
+
+func (p *Pool) requireOnlineTarget(rawSession string) (nodes.NodeKey, error) {
+	nk, err := nodes.ParseNodeKey(rawSession)
 	if err != nil {
-		return colab.SessionRef{}, err
+		return nodes.NodeKey{}, err
 	}
-	if !colab.HasLocalSession(p.store.ResolveAccountSessionFilePath(ref.AccountID), ref.SessionName) {
-		return colab.SessionRef{}, fmt.Errorf("会话 %q 已不存在或已离线，为防止 colab ssh 自动创建默认 CPU 设备，已拦截本次连接；请先在“设备管理”中手动创建设备", ref.StorageKey())
+	switch nk.Provider {
+	case nodes.ProviderLocal:
+		return nodes.NodeKey{}, errors.New("本机节点无需通过 SSH 连接池建立隧道")
+	case nodes.ProviderSSH:
+		if p.store == nil {
+			return nodes.NodeKey{}, errors.New("配置存储未初始化")
+		}
+		node, ok := p.store.GetSSHNode(nk.ID)
+		if !ok {
+			return nodes.NodeKey{}, fmt.Errorf("SSH 节点 %q 不存在", nk.ID)
+		}
+		if !node.Enabled {
+			return nodes.NodeKey{}, fmt.Errorf("SSH 节点 %q 已被禁用", node.Name)
+		}
+		return nk, nil
+	default:
+		if !colab.HasLocalSession(p.store.ResolveAccountSessionFilePath(nk.AccountID), nk.ID) {
+			return nodes.NodeKey{}, fmt.Errorf("会话 %q 已不存在或已离线，为防止 colab ssh 自动创建默认 CPU 设备，已拦截本次连接；请先在“算力节点”中手动创建设备", nk.Raw)
+		}
+		return nk, nil
 	}
-	return ref, nil
 }
 
 // Acquire returns a Lease on the device's single shared SSH tunnel, coalescing concurrent dials.
 func (p *Pool) Acquire(ctx context.Context, rawSession string, autoKey bool) (*Lease, error) {
-	ref, err := p.requireOnlineSession(rawSession)
+	nk, err := p.requireOnlineTarget(rawSession)
 	if err != nil {
 		return nil, err
 	}
-	session := ref.StorageKey()
+	session := nk.Raw
 
 	for {
 		p.mu.Lock()
@@ -283,10 +308,7 @@ func (p *Pool) probeAndEvictIfHung(rawSession string, client *ssh.Client) {
 	if client == nil {
 		return
 	}
-	session := rawSession
-	if ref, err := colab.ParseSessionRef(rawSession, config.DefaultSystemAccountID); err == nil {
-		session = ref.StorageKey()
-	}
+	session := canonicalSessionKey(rawSession)
 	p.mu.Lock()
 	ent, ok := p.entries[session]
 	if !ok || ent.closed || ent.client != client {
@@ -336,10 +358,7 @@ func (p *Pool) evictEntry(session string, ent *poolEntry) {
 
 // Status returns the current tunnel state for a session.
 func (p *Pool) Status(rawSession string) TunnelStatus {
-	session := rawSession
-	if ref, err := colab.ParseSessionRef(rawSession, config.DefaultSystemAccountID); err == nil {
-		session = ref.StorageKey()
-	}
+	session := canonicalSessionKey(rawSession)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	ent, ok := p.entries[session]
@@ -363,10 +382,7 @@ func (p *Pool) Status(rawSession string) TunnelStatus {
 // Disconnect closes the active shared SSH tunnel for a session so external tools (e.g. VS Code)
 // can use Colab's 1/1 SSH slot. Remote tmux processes keep running undisturbed.
 func (p *Pool) Disconnect(rawSession string) bool {
-	session := rawSession
-	if ref, err := colab.ParseSessionRef(rawSession, config.DefaultSystemAccountID); err == nil {
-		session = ref.StorageKey()
-	}
+	session := canonicalSessionKey(rawSession)
 	p.mu.Lock()
 	ent, ok := p.entries[session]
 	if !ok || ent.closed {
@@ -441,10 +457,23 @@ func (p *Pool) Shutdown() {
 }
 
 func (p *Pool) dialReal(ctx context.Context, rawSession string, autoKey bool) (*ssh.Client, func(), error) {
-	ref, err := p.requireOnlineSession(rawSession)
+	nk, err := p.requireOnlineTarget(rawSession)
 	if err != nil {
 		return nil, nil, err
 	}
+	if nk.Provider == nodes.ProviderSSH {
+		node, ok := p.store.GetSSHNode(nk.ID)
+		if !ok {
+			return nil, nil, fmt.Errorf("SSH 节点 %q 不存在", nk.ID)
+		}
+		client, _, err := dialDirectSSH(ctx, node, p.store, autoKey)
+		if err != nil {
+			return nil, nil, err
+		}
+		return client, func() { _ = client.Close() }, nil
+	}
+
+	ref := colab.SessionRef{AccountID: nk.AccountID, SessionName: nk.ID}
 
 	// Verify live server status right before spawning `colab ssh --proxy-mode` to prevent auto-create.
 	checkCtx, checkCancel := context.WithTimeout(ctx, 15*time.Second)

@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	workerVersion = "1.3.4"
+	workerVersion = "2.1.0"
 
 	overviewSentinel       = "__COLAB_WEB_JASNA_OVERVIEW__"
 	logsSentinel           = "__COLAB_WEB_JASNA_LOGS__"
@@ -36,6 +36,13 @@ var (
 	downloadStateBase = "/tmp/colab-web-downloads"
 )
 
+func init() {
+	if uid := os.Geteuid(); uid > 0 {
+		stateBase = fmt.Sprintf("/tmp/jasna-worker-%d/jasna", uid)
+		downloadStateBase = fmt.Sprintf("/tmp/jasna-worker-%d/downloads", uid)
+	}
+}
+
 func envProbeCachePath() string {
 	return filepath.Join(stateBase, "env_probe_cache.json")
 }
@@ -57,6 +64,8 @@ func main() {
 	switch sub {
 	case "version":
 		fmt.Println("colab-worker " + workerVersion)
+	case "preflight":
+		err = cmdPreflight()
 	case "deploy-start":
 		err = cmdDeployStart()
 	case "deploy-run":
@@ -246,7 +255,24 @@ func ensureTmux() error {
 	if hasCmd("tmux") {
 		return nil
 	}
-	cmd := exec.Command("bash", "-lc", "DEBIAN_FRONTEND=noninteractive apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq tmux")
+	pm := detectPackageManager()
+	installCmd := buildPkgInstallCommand(pm, []string{"tmux"}, !isRootUser())
+	if !isRootUser() {
+		if !hasCmd("sudo") || exec.Command("sudo", "-n", "true").Run() != nil {
+			return fmt.Errorf("未检测到 tmux，且当前非 root 用户无免密 sudo 权限。请在服务器执行: %s", installCmd)
+		}
+		if pm == "apt-get" {
+			installCmd = "sudo -n apt-get update -qq && sudo -n DEBIAN_FRONTEND=noninteractive apt-get install -y -qq tmux"
+		} else {
+			installCmd = strings.Replace(installCmd, "sudo ", "sudo -n ", -1)
+		}
+	} else if pm == "apt-get" {
+		installCmd = "DEBIAN_FRONTEND=noninteractive apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq tmux"
+	}
+	if pm == "none" {
+		return errors.New("未检测到 tmux 且无法识别系统包管理器，请手动安装 tmux")
+	}
+	cmd := exec.Command("bash", "-lc", installCmd)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("安装 tmux 失败: %v (%s)", err, strings.TrimSpace(string(out)))
 	}

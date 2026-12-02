@@ -15,6 +15,7 @@ import (
 
 	"colab-web/internal/colab"
 	"colab-web/internal/config"
+	"colab-web/internal/nodes"
 	"colab-web/internal/sshpool"
 	"github.com/coder/websocket"
 	"golang.org/x/crypto/ssh"
@@ -58,6 +59,14 @@ func sanitizeTabID(raw string) string {
 // buildPersistentShellCommand builds a remote shell bootstrap command that attaches
 // to a per-tab tmux (or screen) session so running tasks survive SSH/WebSocket disconnects.
 func buildPersistentShellCommand(rawTabID string, cols, rows int) (string, string) {
+	return buildPersistentShellCommandForDir(rawTabID, "/content", cols, rows, true)
+}
+
+func shellSingleQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
+}
+
+func buildPersistentShellCommandForDir(rawTabID, workDir string, cols, rows int, autoInstallTmux bool) (string, string) {
 	tabID := sanitizeTabID(rawTabID)
 	if cols <= 0 {
 		cols = 120
@@ -67,29 +76,51 @@ func buildPersistentShellCommand(rawTabID string, cols, rows int) (string, strin
 	}
 	persistName := "cw_" + tabID
 	isTaskTab := strings.HasPrefix(tabID, "jasna_") || strings.HasPrefix(tabID, "dl_")
+
+	workDir = strings.TrimSpace(workDir)
+	var workDirInit string
+	switch {
+	case workDir == "" || workDir == "~":
+		workDirInit = `WORKDIR="$HOME"; `
+	case strings.HasPrefix(workDir, "~/"):
+		sub := strings.TrimPrefix(workDir, "~/")
+		workDirInit = fmt.Sprintf(`WORKDIR="$HOME/"%s; mkdir -p "$WORKDIR" 2>/dev/null || true; [ -d "$WORKDIR" ] || WORKDIR="$HOME"; `, shellSingleQuote(sub))
+	default:
+		workDirInit = fmt.Sprintf(`WORKDIR=%s; mkdir -p "$WORKDIR" 2>/dev/null || true; [ -d "$WORKDIR" ] || WORKDIR="$HOME"; `, shellSingleQuote(workDir))
+	}
+
 	var cmd string
 	if isTaskTab {
 		// Never resurrect an idle bash tmux session with a task/deploy/download prefix once it finished,
 		// otherwise dead task sessions look like active background jobs and block worker upgrades.
 		cmd = fmt.Sprintf(
-			`WORKDIR=/content; [ -d "$WORKDIR" ] || WORKDIR="$HOME"; cd "$WORKDIR" 2>/dev/null || true; `+
+			`%scd "$WORKDIR" 2>/dev/null || true; `+
 				`S=%q; `+
 				`if command -v tmux >/dev/null 2>&1 && tmux has-session -t "=$S" 2>/dev/null; then `+
 				`exec tmux attach-session -d -t "=$S"; `+
 				`else `+
-				`printf '\033[36m[colab-web]\033[0m 后台任务会话 %%s 已结束，已切换到临时交互 Shell。\r\n' "$S"; `+
+				`printf '\033[36m[jasna-studio]\033[0m 后台任务会话 %%s 已结束，已切换到临时交互 Shell。\r\n' "$S"; `+
 				`trap '' HUP; shopt -u huponexit 2>/dev/null || true; exec ${SHELL:-/bin/bash} -l; `+
 				`fi`,
-			persistName,
+			workDirInit, persistName,
 		)
 	} else {
+		tmuxInstallSnippet := ""
+		if autoInstallTmux {
+			tmuxInstallSnippet = `if ! command -v tmux >/dev/null 2>&1 && ! command -v screen >/dev/null 2>&1; then ` +
+				`if [ "$(id -u)" -eq 0 ] && command -v apt-get >/dev/null 2>&1; then ` +
+				`printf '\033[36m[jasna-studio]\033[0m 首次连接，正在安装 tmux 以支持断线任务保活...\r\n'; ` +
+				`DEBIAN_FRONTEND=noninteractive apt-get update -qq >/dev/null 2>&1 && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq tmux >/dev/null 2>&1 || true; ` +
+				`elif command -v sudo >/dev/null 2>&1 && sudo -n true >/dev/null 2>&1 && command -v apt-get >/dev/null 2>&1; then ` +
+				`printf '\033[36m[jasna-studio]\033[0m 首次连接，正在通过 sudo 安装 tmux...\r\n'; ` +
+				`sudo -n DEBIAN_FRONTEND=noninteractive apt-get update -qq >/dev/null 2>&1 && sudo -n DEBIAN_FRONTEND=noninteractive apt-get install -y -qq tmux >/dev/null 2>&1 || true; ` +
+				`fi; ` +
+				`fi; `
+		}
 		cmd = fmt.Sprintf(
-			`WORKDIR=/content; [ -d "$WORKDIR" ] || WORKDIR="$HOME"; cd "$WORKDIR" 2>/dev/null || true; `+
+			`%scd "$WORKDIR" 2>/dev/null || true; `+
 				`S=%q; `+
-				`if ! command -v tmux >/dev/null 2>&1 && ! command -v screen >/dev/null 2>&1; then `+
-				`printf '\033[36m[colab-web]\033[0m 首次连接，正在安装 tmux 以支持断线任务保活...\r\n'; `+
-				`DEBIAN_FRONTEND=noninteractive apt-get update -qq >/dev/null 2>&1 && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq tmux >/dev/null 2>&1 || true; `+
-				`fi; `+
+				`%s`+
 				`if command -v tmux >/dev/null 2>&1; then `+
 				`if ! tmux has-session -t "=$S" 2>/dev/null; then `+
 				`tmux new-session -d -s "$S" -x %d -y %d -c "$WORKDIR" "${SHELL:-/bin/bash} -l"; `+
@@ -103,20 +134,20 @@ func buildPersistentShellCommand(rawTabID string, cols, rows int) (string, strin
 				`else `+
 				`trap '' HUP; shopt -u huponexit 2>/dev/null || true; exec ${SHELL:-/bin/bash} -l; `+
 				`fi`,
-			persistName, cols, rows,
+			workDirInit, persistName, tmuxInstallSnippet, cols, rows,
 		)
 	}
 	return persistName, cmd
 }
 
-// HandleWS upgrades to WebSocket and bridges xterm.js <-> x/crypto/ssh <-> `colab ssh --proxy-mode`.
+// HandleWS upgrades to WebSocket and bridges xterm.js <-> local PTY or SSH multiplexed channel.
 func (b *Bridge) HandleWS(w http.ResponseWriter, r *http.Request, sessionName string) {
-	ref, refErr := colab.ParseSessionRef(sessionName, config.DefaultSystemAccountID)
-	if refErr != nil {
-		http.Error(w, "无效的会话名称", http.StatusBadRequest)
+	nk, nkErr := nodes.ParseNodeKey(sessionName)
+	if nkErr != nil {
+		http.Error(w, "无效的节点或会话名称", http.StatusBadRequest)
 		return
 	}
-	sessionKey := ref.StorageKey()
+	sessionKey := nk.Raw
 
 	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{
 		InsecureSkipVerify: true, // Protected by optional server auth middleware & host checks
@@ -142,7 +173,7 @@ func (b *Bridge) HandleWS(w http.ResponseWriter, r *http.Request, sessionName st
 		_ = ws.Write(ctx, websocket.MessageBinary, data)
 	}
 	sendStatus := func(msg string) {
-		writeWSText("\r\n\x1b[36m[colab-web]\x1b[0m " + msg + "\r\n")
+		writeWSText("\r\n\x1b[36m[jasna-studio]\x1b[0m " + msg + "\r\n")
 	}
 	sendErr := func(msg string) {
 		writeWSText("\r\n\x1b[31m[错误]\x1b[0m " + msg + "\r\n")
@@ -159,17 +190,50 @@ func (b *Bridge) HandleWS(w http.ResponseWriter, r *http.Request, sessionName st
 	autoKey := r.URL.Query().Get("autoKey") == "1"
 	tabID := r.URL.Query().Get("tab")
 
-	if !colab.HasLocalSession(b.store.ResolveAccountSessionFilePath(ref.AccountID), ref.SessionName) {
-		sendErr(fmt.Sprintf("会话 '%s' 已不存在（可能因闲置被 Google Colab 服务端回收或已被停止）。为防止 colab ssh 自动创建默认 CPU 实例，已拦截本次连接；请先在“设备管理”中重新创建所需规格的设备。", sessionKey))
-		_ = ws.Close(websocket.StatusNormalClosure, "session not found")
+	workDir := "/content"
+	bannerLabel := fmt.Sprintf("Colab VM (%s)", sessionName)
+
+	switch nk.Provider {
+	case nodes.ProviderLocal:
+		ln := b.store.GetLocalNode()
+		if !ln.Enabled {
+			sendErr("本机 GPU 节点未启用，请先在「算力节点」或「系统设置」中启用。")
+			_ = ws.Close(websocket.StatusNormalClosure, "local node disabled")
+			return
+		}
+		localWorkDir := ln.WorkDir
+		if localWorkDir == "" {
+			localWorkDir = "~/jasna-workspace"
+		}
+		b.handleLocalWS(ctx, cancel, ws, ln.Name, localWorkDir, tabID, cols, rows, writeWSText, writeWSBinary, sendStatus, sendErr)
 		return
+
+	case nodes.ProviderSSH:
+		node, ok := b.store.GetSSHNode(nk.ID)
+		if !ok || !node.Enabled {
+			sendErr(fmt.Sprintf("私有服务器节点 '%s' 不存在或已停用。", sessionKey))
+			_ = ws.Close(websocket.StatusNormalClosure, "ssh node unavailable")
+			return
+		}
+		workDir = node.WorkDir
+		if workDir == "" {
+			workDir = "~/jasna-workspace"
+		}
+		bannerLabel = fmt.Sprintf("私有服务器 (%s · %s@%s)", node.Name, node.User, node.Host)
+
+	default:
+		if !colab.HasLocalSession(b.store.ResolveAccountSessionFilePath(nk.AccountID), nk.ID) {
+			sendErr(fmt.Sprintf("会话 '%s' 已不存在（可能因闲置被 Google Colab 服务端回收或已被停止）。为防止 colab ssh 自动创建默认 CPU 实例，已拦截本次连接；请先在“算力节点”中重新创建设备。", sessionKey))
+			_ = ws.Close(websocket.StatusNormalClosure, "session not found")
+			return
+		}
 	}
 
 	poolStatus := b.pool.Status(sessionKey)
 	if poolStatus.Active {
-		sendStatus(fmt.Sprintf("正在复用设备 %s 的共享 SSH 管道（当前已复用 %d 个通道）...", sessionKey, poolStatus.ActiveChannels))
+		sendStatus(fmt.Sprintf("正在复用节点 %s 的共享 SSH 管道（当前已复用 %d 个通道）...", sessionKey, poolStatus.ActiveChannels))
 	} else {
-		sendStatus(fmt.Sprintf("正在通过 Ed25519/ECDSA 建立设备 %s 共享 SSH 管道...", sessionKey))
+		sendStatus(fmt.Sprintf("正在建立节点 %s 共享 SSH 管道...", sessionKey))
 	}
 
 	lease, err := b.pool.Acquire(ctx, sessionKey, autoKey)
@@ -213,8 +277,8 @@ func (b *Bridge) HandleWS(w http.ResponseWriter, r *http.Request, sessionName st
 		return
 	}
 
-	// Start or re-attach persistent per-tab tmux session landed in /content so tasks survive disconnects.
-	persistName, startCmd := buildPersistentShellCommand(tabID, cols, rows)
+	// Start or re-attach persistent per-tab tmux session landed in workDir so tasks survive disconnects.
+	persistName, startCmd := buildPersistentShellCommandForDir(tabID, workDir, cols, rows, true)
 	if err := session.Start(startCmd); err != nil {
 		if shellErr := session.Shell(); shellErr != nil {
 			sendErr("启动远程 Shell 失败: " + shellErr.Error())
@@ -223,7 +287,7 @@ func (b *Bridge) HandleWS(w http.ResponseWriter, r *http.Request, sessionName st
 	}
 
 	// Send clear welcome banner noting disconnect-safe persistent session.
-	writeWSText(fmt.Sprintf("\x1b[32m已连接 Colab VM (%s) [断线保活会话: %s，断开连接不会停止正在运行的任务]\x1b[0m\r\n", sessionName, persistName))
+	writeWSText(fmt.Sprintf("\x1b[32m已连接 %s [断线保活会话: %s，断开连接不会停止正在运行的任务]\x1b[0m\r\n", bannerLabel, persistName))
 
 	var wg sync.WaitGroup
 	pumpOutput := func(r io.Reader) {

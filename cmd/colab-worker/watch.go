@@ -41,7 +41,7 @@ func watchStdinClose(cancel context.CancelFunc, r io.Reader) {
 }
 
 func cmdWatch(args []string) error {
-	var jasnaRoot string
+	var jasnaRoot, workDir string
 	maxConc := 3
 	activeMs := 1000
 	idleMs := 3000
@@ -51,6 +51,11 @@ func cmdWatch(args []string) error {
 		case "--jasna-root":
 			if i+1 < len(args) {
 				jasnaRoot = args[i+1]
+				i++
+			}
+		case "--work-dir":
+			if i+1 < len(args) {
+				workDir = args[i+1]
 				i++
 			}
 		case "--max-conc":
@@ -88,7 +93,7 @@ func cmdWatch(args []string) error {
 		time.Duration(activeMs)*time.Millisecond,
 		time.Duration(idleMs)*time.Millisecond,
 		func() (any, bool) {
-			return collectOverview(jasnaRoot, maxConc, state)
+			return collectOverviewWithWorkDir(jasnaRoot, workDir, maxConc, state)
 		},
 		func() (any, bool) {
 			return collectDownloadBatches()

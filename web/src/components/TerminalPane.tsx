@@ -32,6 +32,8 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
     const wsRef = useRef<WebSocket | null>(null);
     const statusCbRef = useRef(onStatusChange);
     const prevActiveRef = useRef<boolean>(active);
+    const activeRef = useRef<boolean>(active);
+    activeRef.current = active;
     const autoAttemptsRef = useRef(0);
     const reconnectTimerRef = useRef<number | null>(null);
     const [autoReconnectTick, setAutoReconnectTick] = useState(0);
@@ -74,6 +76,9 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
     );
 
     useEffect(() => {
+      if (termRef.current) {
+        termRef.current.options.cursorBlink = active && !document.hidden;
+      }
       if (active) {
         const becameActive = !prevActiveRef.current;
         const raf = requestAnimationFrame(() => {
@@ -94,7 +99,7 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
       let disposed = false;
 
       const term = new XTerm({
-        cursorBlink: true,
+        cursorBlink: activeRef.current && !document.hidden,
         fontSize: 13,
         fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
         theme: {
@@ -197,6 +202,13 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
         }
       });
 
+      const handleVisibilityChange = () => {
+        if (!disposed) {
+          term.options.cursorBlink = activeRef.current && !document.hidden;
+        }
+      };
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+
       const keepaliveTimer = window.setInterval(() => {
         if (ws.readyState === WebSocket.OPEN) {
           ws.send(JSON.stringify({ type: 'ping' }));
@@ -210,6 +222,7 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
           reconnectTimerRef.current = null;
         }
         window.clearInterval(keepaliveTimer);
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
         resizeObserver?.disconnect();
         window.removeEventListener('resize', handleResize);
         dataDisposable.dispose();

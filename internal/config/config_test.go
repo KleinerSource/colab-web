@@ -557,3 +557,32 @@ func TestRuntimeAlertConfigDefaultsAndNormalization(t *testing.T) {
 		t.Fatalf("expected >24 interval to clamp to 24, got %d", got)
 	}
 }
+
+func TestNormalizeGPUIndex(t *testing.T) {
+	cases := []struct {
+		in      string
+		want    string
+		wantErr bool
+	}{
+		{"", "", false},
+		{"   ", "", false},
+		{"auto", "", false},
+		{"AUTO", "", false},
+		{"0", "0", false},
+		{" 1 ", "1", false},
+		{"02", "2", false},
+		{"-1", "", true},
+		{"0,1", "", true},
+		{"cuda:0", "", true},
+		{"abc", "", true},
+	}
+	for _, tc := range cases {
+		got, err := NormalizeGPUIndex(tc.in)
+		if (err != nil) != tc.wantErr {
+			t.Fatalf("NormalizeGPUIndex(%q) err=%v wantErr=%v", tc.in, err, tc.wantErr)
+		}
+		if err == nil && got != tc.want {
+			t.Fatalf("NormalizeGPUIndex(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}

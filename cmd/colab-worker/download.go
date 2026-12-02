@@ -335,6 +335,15 @@ func submitDownloadLocked(
 		return nil, errors.New("missing batch_id")
 	}
 
+	req.Manifest.TargetDir = expandHomeTilde(req.Manifest.TargetDir)
+	req.Status.TargetDir = expandHomeTilde(req.Status.TargetDir)
+	for i := range req.Manifest.Items {
+		req.Manifest.Items[i].OutputPath = expandHomeTilde(req.Manifest.Items[i].OutputPath)
+	}
+	for i := range req.Status.Items {
+		req.Status.Items[i].OutputPath = expandHomeTilde(req.Status.Items[i].OutputPath)
+	}
+
 	reqConc := clampDownloadConcurrency(req.Manifest.Concurrency)
 	req.Manifest.Concurrency = reqConc
 	req.Status.Concurrency = reqConc
@@ -471,6 +480,10 @@ func runDownloadBatch(ctx context.Context, batchID string) error {
 	var manifest DownloadManifest
 	if err := loadJSON(manifestPath, &manifest); err != nil {
 		return err
+	}
+	manifest.TargetDir = expandHomeTilde(manifest.TargetDir)
+	for i := range manifest.Items {
+		manifest.Items[i].OutputPath = expandHomeTilde(manifest.Items[i].OutputPath)
 	}
 	var statusData DownloadBatchStatus
 	if err := loadJSON(statusPath, &statusData); err != nil {

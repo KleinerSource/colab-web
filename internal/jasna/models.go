@@ -2,8 +2,9 @@ package jasna
 
 import "time"
 
-// GPUStatus holds live NVIDIA GPU utilization and memory statistics for a Colab device.
+// GPUStatus holds live NVIDIA GPU utilization and memory statistics for a compute node.
 type GPUStatus struct {
+	Index         int     `json:"index"`
 	Name          string  `json:"name"`
 	DriverVersion string  `json:"driver_version,omitempty"`
 	UtilPercent   float64 `json:"util_percent"`
@@ -13,7 +14,7 @@ type GPUStatus struct {
 	PowerW        float64 `json:"power_w"`
 }
 
-// EnvStatus describes remote Jasna deployment, online activation, and Google Drive readiness.
+// EnvStatus describes remote Jasna deployment, online activation, OS/driver health, and upload readiness.
 type EnvStatus struct {
 	ScriptsReady               bool     `json:"scripts_ready"`
 	WorkerReady                bool     `json:"worker_ready,omitempty"`
@@ -26,6 +27,17 @@ type EnvStatus struct {
 	WorkerUpgradePending       bool     `json:"worker_upgrade_pending,omitempty"`
 	WorkerUpgradeMandatory     bool     `json:"worker_upgrade_mandatory,omitempty"`
 	WorkerUpgradeBlockedReason string   `json:"worker_upgrade_blocked_reason,omitempty"`
+	OSID                       string   `json:"os_id,omitempty"`
+	OSPrettyName               string   `json:"os_pretty_name,omitempty"`
+	Arch                       string   `json:"arch,omitempty"`
+	Username                   string   `json:"username,omitempty"`
+	IsRoot                     bool     `json:"is_root,omitempty"`
+	IsColab                    bool     `json:"is_colab,omitempty"`
+	WorkDir                    string   `json:"work_dir,omitempty"`
+	JasnaRoot                  string   `json:"jasna_root,omitempty"`
+	DriverMajor                int      `json:"driver_major,omitempty"`
+	DriverOK                   bool     `json:"driver_ok,omitempty"`
+	LibCUDAOK                  bool     `json:"libcuda_ok,omitempty"`
 	JasnaInstalled             bool     `json:"jasna_installed"`
 	JasnaVersion               string   `json:"jasna_version,omitempty"`
 	Activated                  bool     `json:"activated"`
@@ -42,6 +54,68 @@ type EnvStatus struct {
 	DiskTotalGB                float64  `json:"disk_total_gb,omitempty"`
 	DiskFreeGB                 float64  `json:"disk_free_gb"`
 	TmuxReady                  bool     `json:"tmux_ready"`
+}
+
+// PreflightCheck describes a single diagnostic check item from `preflight`.
+type PreflightCheck struct {
+	Key            string `json:"key"`
+	Label          string `json:"label"`
+	Status         string `json:"status"` // pass | warn | fail
+	Summary        string `json:"summary"`
+	Detail         string `json:"detail,omitempty"`
+	RemediationCmd string `json:"remediation_cmd,omitempty"`
+	RemediationDoc string `json:"remediation_doc,omitempty"`
+}
+
+// GPUDeviceInfo describes an NVIDIA GPU device reported by preflight diagnostics.
+type GPUDeviceInfo struct {
+	Index         int     `json:"index"`
+	Name          string  `json:"name"`
+	DriverVersion string  `json:"driver_version"`
+	MemUsedMB     float64 `json:"mem_used_mb"`
+	MemTotalMB    float64 `json:"mem_total_mb"`
+	UtilPercent   float64 `json:"util_percent"`
+	TempC         float64 `json:"temp_c"`
+	PowerW        float64 `json:"power_w"`
+}
+
+// PreflightReport summarizes OS, privilege, NVIDIA driver, NVENC, dependency, disk, network, and Jasna readiness.
+type PreflightReport struct {
+	Session           string           `json:"session,omitempty"`
+	NodeKey           string           `json:"node_key,omitempty"`
+	Provider          string           `json:"provider,omitempty"`
+	OSID              string           `json:"os_id"`
+	OSVersion         string           `json:"os_version"`
+	OSPrettyName      string           `json:"os_pretty_name"`
+	Kernel            string           `json:"kernel"`
+	Arch              string           `json:"arch"`
+	IsColab           bool             `json:"is_colab"`
+	IsContainer       bool             `json:"is_container"`
+	PackageManager    string           `json:"package_manager"`
+	Username          string           `json:"username"`
+	IsRoot            bool             `json:"is_root"`
+	HasSudo           bool             `json:"has_sudo"`
+	PasswordlessSudo  bool             `json:"passwordless_sudo"`
+	CanAutoInstallDep bool             `json:"can_auto_install_dep"`
+	GPUs              []GPUDeviceInfo  `json:"gpus"`
+	DriverVersion     string           `json:"driver_version,omitempty"`
+	DriverMajor       int              `json:"driver_major"`
+	LibCUDAOK         bool             `json:"libcuda_ok"`
+	NVENCCodecs       []string         `json:"nvenc_codecs,omitempty"`
+	MissingDeps       []string         `json:"missing_deps,omitempty"`
+	JasnaRoot         string           `json:"jasna_root"`
+	WorkDir           string           `json:"work_dir"`
+	DiskFreeGB        float64          `json:"disk_free_gb"`
+	DiskTotalGB       float64          `json:"disk_total_gb"`
+	GitHubReachable   bool             `json:"github_reachable"`
+	LatestReleaseTag  string           `json:"latest_release_tag,omitempty"`
+	JasnaInstalled    bool             `json:"jasna_installed"`
+	JasnaVersion      string           `json:"jasna_version,omitempty"`
+	Activated         bool             `json:"activated"`
+	ReadyToDeploy     bool             `json:"ready_to_deploy"`
+	ReadyToRun        bool             `json:"ready_to_run"`
+	Checks            []PreflightCheck `json:"checks"`
+	CheckedAt         string           `json:"checked_at"`
 }
 
 // WorkerUpgradeResult describes the outcome of upgrading or migrating legacy script control to colab-worker.
@@ -117,9 +191,11 @@ type TaskStatus struct {
 	WorkDir          string           `json:"work_dir,omitempty"`
 	AutoUpload       bool             `json:"auto_upload"`
 	UploadMode       string           `json:"upload_mode"`
+	LocalCopyDir     string           `json:"local_copy_dir,omitempty"`
 	UploadSuffix     string           `json:"upload_suffix,omitempty"`
 	DriveDest        string           `json:"drive_dest,omitempty"`
 	RemotePath       string           `json:"remote_path,omitempty"`
+	GPUIndex         string           `json:"gpu_index,omitempty"`
 	Stage            string           `json:"stage"` // waiting | queued | activating | scanning | encoding | denoising | processing | upscaling | exporting | uploading | succeeded | failed | cancelled
 	LastStage        string           `json:"last_stage,omitempty"`
 	Stages           []StageStep      `json:"stages,omitempty"`
@@ -164,6 +240,7 @@ type TmuxSessionInfo struct {
 type DeviceOverview struct {
 	Session         string            `json:"session"`
 	GPU             *GPUStatus        `json:"gpu,omitempty"`
+	GPUs            []GPUStatus       `json:"gpus,omitempty"`
 	Env             EnvStatus         `json:"env"`
 	Deploy          *DeployStatus     `json:"deploy,omitempty"`
 	ActiveTask       *TaskStatus       `json:"active_task,omitempty"`
@@ -212,8 +289,10 @@ type SubmitTaskRequest struct {
 	AllowUnsupportedLTX *bool    `json:"allow_unsupported_ltx,omitempty"`
 	AutoUpload          *bool    `json:"auto_upload,omitempty"`
 	UploadMode          string   `json:"upload_mode,omitempty"`
+	LocalCopyDir        string   `json:"local_copy_dir,omitempty"`
 	UploadSuffix        *string  `json:"upload_suffix,omitempty"`
 	DriveDest           string   `json:"drive_dest,omitempty"`
+	GPUIndex            string   `json:"gpu_index,omitempty"`
 }
 
 // TaskLogsResponse returns combined log file tail + live tmux screen capture.

@@ -5,12 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
 
 	"colab-web/internal/colab"
 	"colab-web/internal/config"
+	"colab-web/internal/nodes"
+	"colab-web/internal/transport"
 )
 
 // GPUInfo describes an attached NVIDIA GPU on the Colab VM.
@@ -92,7 +95,20 @@ try:
 except Exception:
     pass
 try:
-    _du = shutil.disk_usage("/content")
+    _du_path = os.path.expanduser(os.environ.get("JASNA_WORK_DIR", "/content").strip() or "/content")
+    if not os.path.exists(_du_path):
+        try:
+            os.makedirs(_du_path, exist_ok=True)
+        except Exception:
+            pass
+    while _du_path and _du_path != "/" and not os.path.exists(_du_path):
+        _parent = os.path.dirname(_du_path)
+        if not _parent or _parent == _du_path:
+            break
+        _du_path = _parent
+    if not os.path.exists(_du_path):
+        _du_path = "/"
+    _du = shutil.disk_usage(_du_path)
     _res["disk_total_gb"] = round(_du.total / (1024**3), 2)
     _res["disk_used_gb"] = round(_du.used / (1024**3), 2)
 except Exception:
@@ -144,11 +160,13 @@ type inflightCall struct {
 
 const gpuBusyThresholdPercent = 15.0
 
-// Collector gathers hardware telemetry from running Colab sessions with TTL caching and deduplication.
+// Collector gathers hardware telemetry from compute nodes (local Linux, SSH servers, and Colab VMs) with TTL caching and deduplication.
 type Collector struct {
 	runner               colab.Runner
 	store                *config.Store
 	sshExec              colab.SSHExecutor
+	transport            *transport.Executor
+	nodeReg              *nodes.Registry
 	ttl                  time.Duration
 	mu                   sync.Mutex
 	cache                map[string]cacheEntry
@@ -174,7 +192,43 @@ func NewCollector(runner colab.Runner, store *config.Store) *Collector {
 
 // SetSSHExecutor attaches an optional shared SSH multiplexer for fast telemetry without touching Jupyter kernels.
 func (c *Collector) SetSSHExecutor(exec colab.SSHExecutor) {
+	c.mu.Lock()
 	c.sshExec = exec
+	c.mu.Unlock()
+}
+
+// SetTransport attaches a unified multi-provider transport executor.
+func (c *Collector) SetTransport(t *transport.Executor) {
+	c.mu.Lock()
+	c.transport = t
+	c.mu.Unlock()
+}
+
+// SetRegistry attaches a unified node registry.
+func (c *Collector) SetRegistry(r *nodes.Registry) {
+	c.mu.Lock()
+	c.nodeReg = r
+	c.mu.Unlock()
+}
+
+func (c *Collector) canonicalKey(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if nk, err := nodes.ParseNodeKey(trimmed); err == nil {
+		if nk.Provider == nodes.ProviderLocal || nk.Provider == nodes.ProviderSSH {
+			return nk.Raw
+		}
+	}
+	if ref, err := colab.ParseSessionRef(trimmed, config.DefaultSystemAccountID); err == nil {
+		return ref.StorageKey()
+	}
+	return trimmed
+}
+
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'"
 }
 
 // SetGPUActivityHook registers a callback invoked whenever a session's cached GPU busy state changes.
@@ -199,12 +253,9 @@ func maxGPUUtilPercent(tel *DeviceTelemetry) (float64, bool) {
 
 // CachedBusyGPU reports whether session has a fresh telemetry snapshot with GPU utilization >= 15%.
 func (c *Collector) CachedBusyGPU(rawSession string, maxAge time.Duration) (float64, bool) {
-	session := strings.TrimSpace(rawSession)
+	session := c.canonicalKey(rawSession)
 	if session == "" {
 		return 0, false
-	}
-	if ref, err := colab.ParseSessionRef(session, config.DefaultSystemAccountID); err == nil {
-		session = ref.StorageKey()
 	}
 
 	c.mu.Lock()
@@ -221,9 +272,7 @@ func (c *Collector) CachedBusyGPU(rawSession string, maxAge time.Duration) (floa
 
 // Invalidate drops any cached telemetry snapshot for session.
 func (c *Collector) Invalidate(session string) {
-	if ref, err := colab.ParseSessionRef(session, config.DefaultSystemAccountID); err == nil {
-		session = ref.StorageKey()
-	}
+	session = c.canonicalKey(session)
 	c.mu.Lock()
 	delete(c.cache, session)
 	wasBusy := c.lastGPUBusy[session]
@@ -244,6 +293,9 @@ func (c *Collector) InvalidateAccount(accountID string) {
 	var changedSessions []string
 	c.mu.Lock()
 	for k := range c.cache {
+		if nk, err := nodes.ParseNodeKey(k); err == nil && nk.Provider != nodes.ProviderColab {
+			continue
+		}
 		if ref, err := colab.ParseSessionRef(k, config.DefaultSystemAccountID); err == nil && ref.AccountID == want {
 			delete(c.cache, k)
 			if c.lastGPUBusy[k] {
@@ -296,10 +348,18 @@ func (c *Collector) pollOnlineSessions() {
 		return
 	}
 	var names []string
-	for _, acc := range c.store.EnabledAccounts() {
-		sessPath := c.store.ResolveAccountSessionFilePath(acc.ID)
-		for _, rawName := range colab.ListLocalSessionNames(sessPath) {
-			names = append(names, colab.FormatSessionRef(acc.ID, rawName))
+	if c.store.GetLocalNode().Enabled && runtime.GOOS == "linux" {
+		names = append(names, config.LocalNodeKey)
+	}
+	for _, n := range c.store.EnabledSSHNodes() {
+		names = append(names, nodes.FormatSSHNodeKey(n.ID))
+	}
+	if c.store.IsColabEnabled() {
+		for _, acc := range c.store.EnabledAccounts() {
+			sessPath := c.store.ResolveAccountSessionFilePath(acc.ID)
+			for _, rawName := range colab.ListLocalSessionNames(sessPath) {
+				names = append(names, colab.FormatSessionRef(acc.ID, rawName))
+			}
 		}
 	}
 	onlineSet := make(map[string]struct{}, len(names))
@@ -384,16 +444,65 @@ func (c *Collector) executeAndStore(ctx context.Context, session string, call *i
 	return res, err
 }
 
-// Collect gathers live hardware metrics for a running session (stale-while-revalidate unless force is true).
-func (c *Collector) Collect(ctx context.Context, rawSession string, force bool) (*DeviceTelemetry, error) {
-	ref, err := colab.ParseSessionRef(rawSession, config.DefaultSystemAccountID)
-	if err != nil {
-		return nil, err
+func (c *Collector) resolveNodeAvailabilityAndWorkDir(rawSession string) (sessionKey string, provider nodes.ProviderKind, workDir string, colabRef colab.SessionRef, err error) {
+	if nk, nErr := nodes.ParseNodeKey(rawSession); nErr == nil {
+		switch nk.Provider {
+		case nodes.ProviderLocal:
+			if runtime.GOOS != "linux" {
+				return "", nk.Provider, "", colab.SessionRef{}, errors.New("当前服务端非 Linux 宿主机，本机算力节点不可用")
+			}
+			if c.store == nil || !c.store.GetLocalNode().Enabled {
+				return "", nk.Provider, "", colab.SessionRef{}, errors.New("本机算力节点未启用")
+			}
+			wd := strings.TrimSpace(c.store.GetLocalNode().WorkDir)
+			if c.nodeReg != nil {
+				if rwd, _, _ := c.nodeReg.ResolveNodePaths(nk.Raw); strings.TrimSpace(rwd) != "" {
+					wd = rwd
+				}
+			}
+			if wd == "" {
+				wd = "~/jasna-work"
+			}
+			return nk.Raw, nk.Provider, wd, colab.SessionRef{}, nil
+		case nodes.ProviderSSH:
+			if c.store == nil {
+				return "", nk.Provider, "", colab.SessionRef{}, errors.New("配置存储未初始化")
+			}
+			node, ok := c.store.GetSSHNode(nk.ID)
+			if !ok || !node.Enabled {
+				return "", nk.Provider, "", colab.SessionRef{}, fmt.Errorf("SSH 节点 %q 不存在或已禁用", nk.Raw)
+			}
+			wd := strings.TrimSpace(node.WorkDir)
+			if c.nodeReg != nil {
+				if rwd, _, _ := c.nodeReg.ResolveNodePaths(nk.Raw); strings.TrimSpace(rwd) != "" {
+					wd = rwd
+				}
+			}
+			if wd == "" {
+				wd = "~/jasna-work"
+			}
+			return nk.Raw, nk.Provider, wd, colab.SessionRef{}, nil
+		}
 	}
-	session := ref.StorageKey()
-	if !colab.HasLocalSession(c.store.ResolveAccountSessionFilePath(ref.AccountID), ref.SessionName) {
-		c.Invalidate(session)
-		return nil, fmt.Errorf("会话 %q 不存在或已离线，已拒绝采集遥测（禁止自动创建设备）", session)
+	ref, rErr := colab.ParseSessionRef(rawSession, config.DefaultSystemAccountID)
+	if rErr != nil {
+		return "", nodes.ProviderColab, "", colab.SessionRef{}, rErr
+	}
+	key := ref.StorageKey()
+	if c.store == nil || !colab.HasLocalSession(c.store.ResolveAccountSessionFilePath(ref.AccountID), ref.SessionName) {
+		return key, nodes.ProviderColab, "/content", ref, fmt.Errorf("会话 %q 不存在或已离线，已拒绝采集遥测（禁止自动创建设备）", key)
+	}
+	return key, nodes.ProviderColab, "/content", ref, nil
+}
+
+// Collect gathers live hardware metrics for a running node/session (stale-while-revalidate unless force is true).
+func (c *Collector) Collect(ctx context.Context, rawSession string, force bool) (*DeviceTelemetry, error) {
+	session, _, _, _, err := c.resolveNodeAvailabilityAndWorkDir(rawSession)
+	if err != nil {
+		if session != "" {
+			c.Invalidate(session)
+		}
+		return nil, err
 	}
 
 	c.mu.Lock()
@@ -425,28 +534,67 @@ func (c *Collector) Collect(ctx context.Context, rawSession string, force bool) 
 }
 
 func (c *Collector) probe(ctx context.Context, rawSession string) (*DeviceTelemetry, error) {
-	ref, err := colab.ParseSessionRef(rawSession, config.DefaultSystemAccountID)
+	session, provider, workDir, ref, err := c.resolveNodeAvailabilityAndWorkDir(rawSession)
 	if err != nil {
 		return nil, err
-	}
-	session := ref.StorageKey()
-	if !colab.HasLocalSession(c.store.ResolveAccountSessionFilePath(ref.AccountID), ref.SessionName) {
-		return nil, fmt.Errorf("会话 %q 不存在或已离线，已拒绝采集遥测（禁止自动创建设备）", session)
 	}
 
 	probeCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
 
-	// Prefer the single-tunnel multiplexed SSH pool (~60ms, zero Jupyter kernel blocking),
+	c.mu.Lock()
+	tExec := c.transport
+	sExec := c.sshExec
+	c.mu.Unlock()
+
+	if provider == nodes.ProviderLocal || provider == nodes.ProviderSSH {
+		method := "ssh"
+		if provider == nodes.ProviderLocal {
+			method = "local"
+		}
+		cmd := "JASNA_WORK_DIR=" + shellQuote(workDir) + " python3 -"
+		if tExec != nil {
+			stdout, stderr, execErr := tExec.Exec(probeCtx, session, cmd, strings.NewReader(probeScript))
+			if execErr != nil {
+				return nil, fmt.Errorf("采集节点遥测失败 (%s): %w", strings.TrimSpace(stderr), execErr)
+			}
+			if tel, ok := parseTelemetry(stdout, session, method); ok {
+				return tel, nil
+			}
+			return nil, errors.New("未收到有效的节点遥测 JSON 数据")
+		}
+		if sExec != nil {
+			stdout, stderr, execErr := sExec.Exec(probeCtx, session, cmd, strings.NewReader(probeScript))
+			if execErr != nil {
+				return nil, fmt.Errorf("采集节点遥测失败 (%s): %w", strings.TrimSpace(stderr), execErr)
+			}
+			if tel, ok := parseTelemetry(stdout, session, method); ok {
+				return tel, nil
+			}
+			return nil, errors.New("未收到有效的节点遥测 JSON 数据")
+		}
+		return nil, fmt.Errorf("节点 %s 的执行传输通道未就绪", session)
+	}
+
+	// Colab: prefer the single-tunnel multiplexed SSH pool / transport (~60ms, zero Jupyter kernel blocking),
 	// falling back to `colab exec` if SSH keys are not configured or external 429 occurs.
-	if c.sshExec != nil && c.store != nil && c.store.InspectSSHKeys().Ready {
-		if stdout, _, err := c.sshExec.Exec(probeCtx, session, "python3 -", strings.NewReader(probeScript)); err == nil {
+	if tExec != nil && c.store != nil && c.store.InspectSSHKeys().Ready {
+		if stdout, _, err := tExec.Exec(probeCtx, session, "python3 -", strings.NewReader(probeScript)); err == nil {
+			if tel, ok := parseTelemetry(stdout, session, "ssh"); ok {
+				return tel, nil
+			}
+		}
+	} else if sExec != nil && c.store != nil && c.store.InspectSSHKeys().Ready {
+		if stdout, _, err := sExec.Exec(probeCtx, session, "python3 -", strings.NewReader(probeScript)); err == nil {
 			if tel, ok := parseTelemetry(stdout, session, "ssh"); ok {
 				return tel, nil
 			}
 		}
 	}
 
+	if c.runner == nil {
+		return nil, errors.New("Colab runner 未配置")
+	}
 	res, err := c.runner.Run(
 		probeCtx,
 		colab.RunOptions{AccountID: ref.AccountID, Stdin: strings.NewReader(probeScript)},

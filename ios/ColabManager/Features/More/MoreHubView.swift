@@ -32,31 +32,6 @@ struct MoreHubView: View {
                     }
                 }
 
-                Section("快速接入") {
-                    Button {
-                        store.openSetupWizard()
-                    } label: {
-                        HStack(spacing: 12) {
-                            IconBadgeTile(icon: "wand.and.stars", color: .accentColor, size: 32, cornerRadius: 8)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("算力节点创建向导")
-                                    .font(.subheadline.weight(.medium))
-                                    .foregroundColor(.primary)
-                                    .lineLimit(1)
-                                Text("引导接入本机 GPU、SSH 服务器或 Colab 实例")
-                                    .font(.caption2)
-                                    .foregroundColor(.secondary)
-                                    .lineLimit(1)
-                            }
-                            Spacer(minLength: 6)
-                            if store.activeSessions.isEmpty {
-                                StatusBadge(text: "待接入", color: .orange, compact: true)
-                            }
-                        }
-                        .padding(.vertical, 2)
-                    }
-                }
-
                 Section("核心工作工具") {
                     NavigationLink {
                         FileManagerView()

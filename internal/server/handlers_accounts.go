@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -36,6 +37,49 @@ type AccountSummary struct {
 	LastUpdatedAt       string   `json:"last_updated_at,omitempty"`
 }
 
+func isNonEmptyFile(p string) bool {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return false
+	}
+	st, err := os.Stat(p)
+	return err == nil && !st.IsDir() && st.Size() > 0
+}
+
+func (s *Server) hasSystemDefaultCredentials() bool {
+	if s == nil || s.store == nil {
+		return false
+	}
+	cfg := s.store.Get()
+	if cfg.OAuthConfigPath != "" && isNonEmptyFile(config.ExpandPath(cfg.OAuthConfigPath)) {
+		return true
+	}
+	cliDir := s.store.ResolveColabConfigDir()
+	for _, name := range []string{"credentials.json", "oauth_credentials.json", "token.json"} {
+		if isNonEmptyFile(filepath.Join(cliDir, name)) {
+			return true
+		}
+	}
+	if envCred := strings.TrimSpace(os.Getenv("GOOGLE_APPLICATION_CREDENTIALS")); envCred != "" {
+		if isNonEmptyFile(config.ExpandPath(envCred)) {
+			return true
+		}
+	}
+	if runtime.GOOS == "windows" {
+		if appData := strings.TrimSpace(os.Getenv("APPDATA")); appData != "" {
+			if isNonEmptyFile(filepath.Join(appData, "gcloud", "application_default_credentials.json")) {
+				return true
+			}
+		}
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		if isNonEmptyFile(filepath.Join(home, ".config", "gcloud", "application_default_credentials.json")) {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) buildAccountSummary(acc config.AccountProfile, defaultID string) AccountSummary {
 	rcloneSet := acc.JasnaOverride != nil && strings.TrimSpace(acc.JasnaOverride.RcloneConfig) != ""
 
@@ -46,12 +90,12 @@ func (s *Server) buildAccountSummary(acc config.AccountProfile, defaultID string
 		sanitizedAcc.JasnaOverride = &ovCopy
 	}
 
-	credSet := acc.AuthType == config.AuthTypeSystemDefault
-	if !credSet {
+	credSet := false
+	if acc.AuthType == config.AuthTypeSystemDefault {
+		credSet = s.hasSystemDefaultCredentials()
+	} else {
 		if credPath := s.store.ResolveAccountCredentialsPath(acc.ID); credPath != "" {
-			if st, err := os.Stat(credPath); err == nil && !st.IsDir() && st.Size() > 0 {
-				credSet = true
-			}
+			credSet = isNonEmptyFile(credPath)
 		}
 	}
 
@@ -75,6 +119,9 @@ func (s *Server) buildAccountSummary(acc config.AccountProfile, defaultID string
 		if snap.WhoAmI != nil {
 			h := snap.WhoAmI.Healthy
 			sum.Healthy = &h
+			if h {
+				sum.CredentialsSet = true
+			}
 			if len(snap.WhoAmI.MissingScopes) > 0 {
 				sum.MissingScopes = append([]string(nil), snap.WhoAmI.MissingScopes...)
 			}
@@ -105,6 +152,27 @@ func (s *Server) buildAccountSummary(acc config.AccountProfile, defaultID string
 		}
 	}
 	return sum
+}
+
+func (s *Server) countReadyColabAccounts() int {
+	if s == nil || s.store == nil {
+		return 0
+	}
+	cfg := s.store.Get()
+	ready := 0
+	for _, acc := range cfg.Accounts {
+		if !acc.Enabled {
+			continue
+		}
+		rawAcc := s.store.ResolveAccount(acc.ID)
+		sum := s.buildAccountSummary(rawAcc, cfg.DefaultAccountID)
+		if (sum.Healthy != nil && *sum.Healthy) ||
+			(sum.AuthType != config.AuthTypeSystemDefault && sum.CredentialsSet) ||
+			(sum.AuthType == config.AuthTypeSystemDefault && sum.CredentialsSet && sum.LastError == "") {
+			ready++
+		}
+	}
+	return ready
 }
 
 func (s *Server) buildAccountsPayload() map[string]any {

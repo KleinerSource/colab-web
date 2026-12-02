@@ -4,9 +4,12 @@ import {
   ChevronDown,
   ChevronUp,
   Clock,
+  Cloud,
   Code2,
   Cpu,
+  Edit3,
   ExternalLink,
+  Film,
   FolderOpen,
   HardDrive,
   KeyRound,
@@ -14,20 +17,46 @@ import {
   MemoryStick,
   Play,
   Plus,
+  Power,
   PowerOff,
   RefreshCw,
   RotateCcw,
   Server,
+  ShieldCheck,
+  Sparkles,
   Square,
   TerminalSquare,
   Thermometer,
+  Trash2,
+  Users,
+  Wifi,
   X,
 } from 'lucide-react';
 import { api, subscribeJobStream } from '../api/client';
-import type { AccountSummary, DeviceTelemetry, Job, LogLine, SessionInfo } from '../types';
-import { AccountBadge, getAccountDotClass, getSessionKey } from '../components/AccountBadge';
+import type {
+  AccountSummary,
+  DeviceTelemetry,
+  HealthInfo,
+  Job,
+  LocalNodeConfig,
+  LogLine,
+  SessionInfo,
+  SSHNodeConfig,
+  WizardSource,
+} from '../types';
+import {
+  AccountBadge,
+  getAccountDotClass,
+  getSessionKey,
+  isAccountReadyForColab,
+  isColabSession,
+  ProviderBadge,
+} from '../components/AccountBadge';
 import type { NavTab } from '../components/Layout';
+import { NodeRequiredEmptyState } from '../components/NodeRequiredEmptyState';
+import { PreflightPanel } from '../components/PreflightPanel';
 import { SSHConfigModal } from '../components/SSHConfigModal';
+import { SSHNodeModal } from '../components/SSHNodeModal';
 import { useToast } from '../components/Toast';
 import { getSessionRuntimeStats } from '../utils/runtime';
 
@@ -37,11 +66,13 @@ interface DevicesProps {
   accounts?: AccountSummary[];
   accountScope?: string;
   onChangeAccountScope?: (scope: string) => void;
+  health?: HealthInfo | null;
   jobs: Job[];
   runtimeAlertIntervalHours?: number;
   onRefresh: () => void;
   onJobsChanged: () => void;
   onOpenCreate: () => void;
+  onOpenWizard: (source?: WizardSource) => void;
   onNavigate: (tab: NavTab, session?: string) => void;
 }
 
@@ -51,11 +82,13 @@ export const Devices: React.FC<DevicesProps> = ({
   accounts = [],
   accountScope = 'all',
   onChangeAccountScope,
+  health,
   jobs,
   runtimeAlertIntervalHours = 6,
   onRefresh,
   onJobsChanged,
   onOpenCreate,
+  onOpenWizard,
   onNavigate,
 }) => {
   const { pushToast } = useToast();
@@ -64,11 +97,21 @@ export const Devices: React.FC<DevicesProps> = ({
   const [loadingTel, setLoadingTel] = useState(false);
   const [busyAction, setBusyAction] = useState<string>('');
   const [sshModalSession, setSshModalSession] = useState<string | null>(null);
+  const [sshNodeModalOpen, setSshNodeModalOpen] = useState(false);
+  const [editingSSHNode, setEditingSSHNode] = useState<SSHNodeConfig | null>(null);
+  const [preflightSession, setPreflightSession] = useState<string | null>(null);
+  const [localNodeState, setLocalNodeState] = useState<{
+    node: LocalNodeConfig;
+    supported: boolean;
+    host_os: string;
+  } | null>(null);
+  const [sshNodes, setSshNodes] = useState<SSHNodeConfig[]>([]);
   const [dismissedJobIds, setDismissedJobIds] = useState<string[]>([]);
   const [expandedJobId, setExpandedJobId] = useState<string | null>(null);
   const [expandedLogs, setExpandedLogs] = useState<LogLine[]>([]);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const logUnsubRef = useRef<(() => void) | null>(null);
+  const telemetryReqIdRef = useRef(0);
 
   const provisionJobs = jobs.filter((j) => j.type === 'new' && !dismissedJobIds.includes(j.id));
   const hasRetrying = provisionJobs.some((j) => j.status === 'retrying');
@@ -83,6 +126,83 @@ export const Devices: React.FC<DevicesProps> = ({
   useEffect(() => {
     return () => logUnsubRef.current?.();
   }, []);
+
+  const loadNodeConfigs = React.useCallback(async () => {
+    try {
+      const [lnRes, sshRes] = await Promise.all([api.getLocalNode(), api.listSSHNodes()]);
+      setLocalNodeState({
+        node: lnRes.node,
+        supported: lnRes.supported,
+        host_os: lnRes.host_os,
+      });
+      setSshNodes(sshRes.nodes || []);
+    } catch {
+      // ignore transient error
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadNodeConfigs();
+  }, [loadNodeConfigs]);
+
+  const handleToggleLocalNode = async () => {
+    if (!localNodeState) return;
+    setBusyAction('local-toggle');
+    try {
+      const nextCfg = { ...localNodeState.node, enabled: !localNodeState.node.enabled };
+      const res = await api.updateLocalNode(nextCfg);
+      setLocalNodeState({
+        node: res.node,
+        supported: res.supported,
+        host_os: res.host_os,
+      });
+      pushToast({
+        type: 'success',
+        title: res.node.enabled ? '已启用本机 Linux GPU 节点' : '已停用本机 Linux GPU 节点',
+      });
+      onRefresh();
+    } catch (err) {
+      pushToast({ type: 'error', title: '切换本机节点失败', detail: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setBusyAction('');
+    }
+  };
+
+  const handleTestSSHNode = async (id: string) => {
+    setBusyAction(`test-ssh:${id}`);
+    try {
+      const res = await api.testSSHNodeById(id);
+      if (res.ok) {
+        pushToast({
+          type: 'success',
+          title: `SSH 节点 ${id} 连通正常 (${res.latency_ms ?? 0}ms)`,
+          detail: `${res.os_info || ''} · ${res.gpu_names?.join(', ') || '未检测到 GPU'}`,
+        });
+        onRefresh();
+      } else {
+        pushToast({ type: 'error', title: `SSH 节点 ${id} 测试失败`, detail: res.error || res.message });
+      }
+    } catch (err) {
+      pushToast({ type: 'error', title: '测试 SSH 节点失败', detail: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setBusyAction('');
+    }
+  };
+
+  const handleDeleteSSHNode = async (node: SSHNodeConfig) => {
+    if (!confirm(`确定要移除私有 SSH 服务器 "${node.name}" (${node.host}) 吗？`)) return;
+    setBusyAction(`del-ssh:${node.id}`);
+    try {
+      await api.deleteSSHNode(node.id);
+      pushToast({ type: 'success', title: `已移除 SSH 节点 ${node.name}` });
+      await loadNodeConfigs();
+      onRefresh();
+    } catch (err) {
+      pushToast({ type: 'error', title: '移除 SSH 节点失败', detail: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setBusyAction('');
+    }
+  };
 
   const toggleJobLogs = async (job: Job) => {
     logUnsubRef.current?.();
@@ -145,20 +265,36 @@ export const Devices: React.FC<DevicesProps> = ({
 
   const fetchTelemetry = async (sessionKey: string, force = false) => {
     if (!sessionKey || sessionKey === '?' || sessionKey.endsWith('::?')) return;
+    const reqId = ++telemetryReqIdRef.current;
     setLoadingTel(true);
     try {
       const data = await api.telemetry(sessionKey, force);
+      if (telemetryReqIdRef.current !== reqId) return;
       setTelemetry(data);
     } catch (err) {
+      if (telemetryReqIdRef.current !== reqId) return;
       pushToast({
         type: 'error',
         title: `采集 ${sessionKey} 硬件遥测失败`,
         detail: err instanceof Error ? err.message : String(err),
       });
     } finally {
-      setLoadingTel(false);
+      if (telemetryReqIdRef.current === reqId) {
+        setLoadingTel(false);
+      }
     }
   };
+
+  useEffect(() => {
+    if (!selectedKey || !selectedSession || selectedSession.is_orphan) {
+      telemetryReqIdRef.current += 1;
+      setTelemetry(null);
+      setLoadingTel(false);
+      return;
+    }
+    setTelemetry(null);
+    void fetchTelemetry(selectedKey, false);
+  }, [selectedKey, selectedSession?.is_orphan]);
 
   const handleStop = async (session: SessionInfo) => {
     const key = getSessionKey(session);
@@ -209,35 +345,169 @@ export const Devices: React.FC<DevicesProps> = ({
     }
   };
 
+  const colabEnabled = Boolean(health?.colab_enabled);
+  const sourceSessions = allSessions || sessions;
+  const totalActiveNodeCount = sourceSessions.filter((s) => !s.is_orphan).length;
+  const hasReadyColabAccount = accounts.some(isAccountReadyForColab);
+  const localGroupCount = sourceSessions.filter((s) => s.provider === 'local').length;
+  const sshGroupCount = sourceSessions.filter((s) => s.provider === 'ssh').length;
+  const showLocalGroup = localGroupCount > 0 || Boolean(localNodeState?.node.enabled) || accountScope === 'provider:local';
+  const showSSHGroup = sshGroupCount > 0 || sshNodes.length > 0 || accountScope === 'provider:ssh';
+  const enabledColabAccounts = colabEnabled ? accounts.filter((a) => a.enabled) : [];
+  const showGroupTabs = (showLocalGroup ? 1 : 0) + (showSSHGroup ? 1 : 0) + enabledColabAccounts.length >= 1;
+
   return (
     <div className="space-y-6 max-w-7xl mx-auto">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-lg font-bold">设备与运行时管理</h2>
+          <h2 className="text-lg font-bold">算力节点管理</h2>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            管理全部活跃 Colab VM（支持 CPU/GPU/TPU、孤立会话识别、实时遥测与内核维护）
+            先添加设备成为算力节点（本机/SSH 直连，或 Colab 先登账号再建设备），随后即可部署与运行 Jasna
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
-            onClick={handleStopIdle}
-            disabled={busyAction === 'stop-idle' || sessions.every((s) => s.is_orphan || s.status === 'BUSY')}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium border border-rose-500/40 text-rose-400 hover:bg-rose-500/10 disabled:opacity-40 cursor-pointer"
+            type="button"
+            onClick={() => onOpenWizard()}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 shadow-sm cursor-pointer"
           >
-            <PowerOff className="w-3.5 h-3.5" />
-            一键释放闲置设备
+            <Sparkles className="w-4 h-4" /> 添加节点向导
           </button>
+          {localNodeState?.supported &&
+            (localNodeState.node.enabled ? (
+              <button
+                type="button"
+                onClick={handleToggleLocalNode}
+                disabled={busyAction === 'local-toggle'}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium border border-emerald-500/40 bg-emerald-500/10 text-emerald-500 hover:bg-emerald-500/20 cursor-pointer"
+              >
+                <Power className="w-3.5 h-3.5" />
+                本机 GPU 已启用
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => onOpenWizard('local')}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold border border-emerald-500/40 bg-emerald-500/10 text-emerald-500 hover:bg-emerald-500/20 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" /> 添加本机 GPU
+              </button>
+            ))}
           <button
-            onClick={onOpenCreate}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer"
+            type="button"
+            onClick={() => {
+              setEditingSSHNode(null);
+              setSshNodeModalOpen(true);
+            }}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold border border-sky-500/40 bg-sky-500/10 text-sky-500 hover:bg-sky-500/20 cursor-pointer"
           >
-            <Plus className="w-4 h-4" /> 新建设备
+            <Plus className="w-3.5 h-3.5" /> 添加 SSH 服务器
           </button>
+          {colabEnabled ? (
+            <>
+              <button
+                type="button"
+                onClick={() => onNavigate('accounts')}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <Users className="w-3.5 h-3.5 text-amber-500" /> Colab 账号
+              </button>
+              <button
+                type="button"
+                onClick={onOpenCreate}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold border border-amber-500/40 bg-amber-500/10 text-amber-500 hover:bg-amber-500/20 cursor-pointer"
+              >
+                <Cloud className="w-3.5 h-3.5" /> 新建 Colab
+              </button>
+              <button
+                onClick={handleStopIdle}
+                disabled={busyAction === 'stop-idle' || sessions.every((s) => s.is_orphan || s.status === 'BUSY' || (s.provider && s.provider !== 'colab'))}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium border border-rose-500/40 text-rose-400 hover:bg-rose-500/10 disabled:opacity-40 cursor-pointer"
+              >
+                <PowerOff className="w-3.5 h-3.5" />
+                释放闲置 Colab
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              onClick={() => onOpenWizard('colab')}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+            >
+              <Cloud className="w-3.5 h-3.5 text-amber-500" /> 接入 Google Colab
+            </button>
+          )}
         </div>
       </div>
 
-      {/* Quick Account Filter Bar */}
-      {accounts.length > 1 && (
+      {/* Configured Private SSH Servers & Local Node Bar */}
+      {sshNodes.length > 0 && (
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 p-4 space-y-2.5">
+          <div className="flex items-center justify-between">
+            <div className="text-xs font-semibold text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
+              <Server className="w-3.5 h-3.5 text-sky-500" />
+              已配置私有 SSH 服务器 ({sshNodes.length})
+            </div>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+            {sshNodes.map((n) => (
+              <div
+                key={n.id}
+                className={`rounded-xl border p-3 flex items-center justify-between gap-2 text-xs ${
+                  n.enabled
+                    ? 'border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60'
+                    : 'border-slate-200/60 dark:border-slate-800/50 opacity-60'
+                }`}
+              >
+                <div className="min-w-0">
+                  <div className="font-semibold truncate flex items-center gap-1.5">
+                    <span className={`w-2 h-2 rounded-full shrink-0 ${getAccountDotClass(n.color || 'sky')}`} />
+                    <span className="truncate">{n.name}</span>
+                    {!n.enabled && <span className="text-[10px] px-1.5 rounded bg-slate-700 text-slate-300 shrink-0">已禁用</span>}
+                  </div>
+                  <div className="text-[11px] text-slate-500 font-mono truncate">
+                    {n.user}@{n.host}:{n.port} ({n.auth_type})
+                  </div>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => void handleTestSSHNode(n.id)}
+                    disabled={busyAction === `test-ssh:${n.id}`}
+                    title="测试 SSH 连通性与 GPU"
+                    className="p-1.5 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-800 text-sky-500 cursor-pointer"
+                  >
+                    {busyAction === `test-ssh:${n.id}` ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Wifi className="w-3.5 h-3.5" />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingSSHNode(n);
+                      setSshNodeModalOpen(true);
+                    }}
+                    title="编辑 SSH 节点配置"
+                    className="p-1.5 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-800 text-slate-400 cursor-pointer"
+                  >
+                    <Edit3 className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleDeleteSSHNode(n)}
+                    disabled={busyAction === `del-ssh:${n.id}`}
+                    title="删除 SSH 节点"
+                    className="p-1.5 rounded-lg hover:bg-rose-500/15 text-rose-400 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Group & Account Filter Bar */}
+      {showGroupTabs && (
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
@@ -248,30 +518,60 @@ export const Devices: React.FC<DevicesProps> = ({
                 : 'border-slate-200 dark:border-slate-800 text-slate-500 hover:text-slate-900 dark:hover:text-slate-100'
             }`}
           >
-            全部账号 ({(allSessions || sessions).length})
+            全部分组 ({sourceSessions.length})
           </button>
-          {accounts
-            .filter((a) => a.enabled)
-            .map((acc) => {
-              const cnt = (allSessions || sessions).filter((s) => (s.account_id || 'default') === acc.id).length;
-              const active = accountScope === acc.id;
-              return (
-                <button
-                  key={acc.id}
-                  type="button"
-                  onClick={() => onChangeAccountScope?.(active ? 'all' : acc.id)}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium border transition-colors cursor-pointer ${
-                    active
-                      ? 'border-amber-500 bg-amber-500/15 text-amber-500'
-                      : 'border-slate-200 dark:border-slate-800 text-slate-500 hover:text-slate-900 dark:hover:text-slate-100'
-                  }`}
-                >
-                  <span className={`w-2 h-2 rounded-full ${getAccountDotClass(acc.color)}`} />
-                  <span>{acc.name}</span>
-                  <span className="text-[10px] opacity-75">({cnt})</span>
-                </button>
-              );
-            })}
+          {showLocalGroup && (
+            <button
+              type="button"
+              onClick={() => onChangeAccountScope?.(accountScope === 'provider:local' ? 'all' : 'provider:local')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium border transition-colors cursor-pointer ${
+                accountScope === 'provider:local'
+                  ? 'border-emerald-500 bg-emerald-500/15 text-emerald-500'
+                  : 'border-slate-200 dark:border-slate-800 text-slate-500 hover:text-slate-900 dark:hover:text-slate-100'
+              }`}
+            >
+              <Cpu className="w-3.5 h-3.5 text-emerald-500" />
+              <span>本机 GPU</span>
+              <span className="text-[10px] opacity-75">({localGroupCount})</span>
+            </button>
+          )}
+          {showSSHGroup && (
+            <button
+              type="button"
+              onClick={() => onChangeAccountScope?.(accountScope === 'provider:ssh' ? 'all' : 'provider:ssh')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium border transition-colors cursor-pointer ${
+                accountScope === 'provider:ssh'
+                  ? 'border-sky-500 bg-sky-500/15 text-sky-400'
+                  : 'border-slate-200 dark:border-slate-800 text-slate-500 hover:text-slate-900 dark:hover:text-slate-100'
+              }`}
+            >
+              <Server className="w-3.5 h-3.5 text-sky-500" />
+              <span>私有 SSH</span>
+              <span className="text-[10px] opacity-75">({sshGroupCount})</span>
+            </button>
+          )}
+          {enabledColabAccounts.map((acc) => {
+            const cnt = sourceSessions.filter(
+              (s) => isColabSession(s) && (s.account_id || 'default') === acc.id
+            ).length;
+            const active = accountScope === acc.id;
+            return (
+              <button
+                key={acc.id}
+                type="button"
+                onClick={() => onChangeAccountScope?.(active ? 'all' : acc.id)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium border transition-colors cursor-pointer ${
+                  active
+                    ? 'border-amber-500 bg-amber-500/15 text-amber-500'
+                    : 'border-slate-200 dark:border-slate-800 text-slate-500 hover:text-slate-900 dark:hover:text-slate-100'
+                }`}
+              >
+                <span className={`w-2 h-2 rounded-full ${getAccountDotClass(acc.color)}`} />
+                <span>{acc.name}</span>
+                <span className="text-[10px] opacity-75">({cnt})</span>
+              </button>
+            );
+          })}
         </div>
       )}
 
@@ -413,29 +713,127 @@ export const Devices: React.FC<DevicesProps> = ({
         {/* Session Table */}
         <div className="xl:col-span-2 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 overflow-hidden">
           {sessions.length === 0 ? (
-            <div className="p-12 text-center space-y-3">
-              <Server className="w-10 h-10 text-slate-400 mx-auto" />
-              <div className="text-sm font-medium">暂无活跃设备</div>
-              <button
-                onClick={onOpenCreate}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-amber-500 text-slate-950 hover:bg-amber-400 cursor-pointer"
-              >
-                <Plus className="w-4 h-4" /> 创建第一台设备
-              </button>
-            </div>
+            totalActiveNodeCount > 0 && accountScope !== 'all' ? (
+              <div className="p-4">
+                <NodeRequiredEmptyState
+                  featureTitle="算力节点列表"
+                  featureDesc="切换为全部算力节点或通过向导继续接入新设备。"
+                  totalNodeCount={totalActiveNodeCount}
+                  accountScope={accountScope}
+                  colabEnabled={colabEnabled}
+                  hasReadyColabAccount={hasReadyColabAccount}
+                  onResetScope={() => onChangeAccountScope?.('all')}
+                  onOpenWizard={onOpenWizard}
+                  onNavigate={onNavigate}
+                  onOpenCreateColab={onOpenCreate}
+                />
+              </div>
+            ) : (
+              <div className="p-7 sm:p-10 text-center space-y-5">
+                <Server className="w-10 h-10 text-amber-500 mx-auto" />
+                <div className="space-y-1">
+                  <div className="text-base font-semibold">添加第一台设备作为算力节点</div>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 max-w-lg mx-auto">
+                    需先接入至少一台在线算力节点，随后即可前往「Jasna 工作室」「文件管理」「实时终端」部署与运行任务。
+                  </p>
+                </div>
+
+                <div className={`grid grid-cols-1 ${localNodeState?.supported ? 'md:grid-cols-3' : 'md:grid-cols-2'} gap-3 text-left text-xs`}>
+                  {localNodeState?.supported && (
+                    <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3.5 space-y-2">
+                      <div className="flex items-center justify-between font-semibold">
+                        <span className="flex items-center gap-1.5">
+                          <Cpu className="w-3.5 h-3.5 text-emerald-500" /> 本机 Linux GPU
+                        </span>
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-500">直连节点</span>
+                      </div>
+                      <p className="text-[11px] text-slate-500">
+                        手动添加并启用当前 Linux 主机作为算力节点。
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => onOpenWizard('local')}
+                        className="text-[11px] font-semibold text-emerald-500 hover:underline cursor-pointer"
+                      >
+                        前往添加 →
+                      </button>
+                    </div>
+                  )}
+
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3.5 space-y-2">
+                    <div className="flex items-center justify-between font-semibold">
+                      <span className="flex items-center gap-1.5">
+                        <Server className="w-3.5 h-3.5 text-sky-500" /> 私有 SSH 服务器
+                      </span>
+                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-500">直连节点</span>
+                    </div>
+                    <p className="text-[11px] text-slate-500">
+                      Ubuntu / Debian GPU 主机保存并连通后即成为算力节点。
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => onOpenWizard('ssh')}
+                      className="text-[11px] font-semibold text-sky-500 hover:underline cursor-pointer"
+                    >
+                      接入 SSH →
+                    </button>
+                  </div>
+
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3.5 space-y-2">
+                    <div className="flex items-center justify-between font-semibold">
+                      <span className="flex items-center gap-1.5">
+                        <Cloud className="w-3.5 h-3.5 text-amber-500" /> Google Colab
+                      </span>
+                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-500">先账号再设备</span>
+                    </div>
+                    <p className="text-[11px] text-slate-500">
+                      先登录 Google 账号，再创建 GPU/TPU 设备成为算力节点。
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => onOpenWizard('colab')}
+                      className="text-[11px] font-semibold text-amber-500 hover:underline cursor-pointer"
+                    >
+                      引导接入 →
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => onOpenWizard()}
+                    className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl text-xs font-semibold bg-amber-500 text-slate-950 hover:bg-amber-400 cursor-pointer"
+                  >
+                    <Sparkles className="w-4 h-4" /> 启动创建向导
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingSSHNode(null);
+                      setSshNodeModalOpen(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-xs font-medium border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" /> 直接添加 SSH 服务器
+                  </button>
+                </div>
+              </div>
+            )
           ) : (
             <div className="divide-y divide-slate-200 dark:divide-slate-800">
               {sessions.map((s) => {
                 const sessionKey = getSessionKey(s);
                 const active = sessionKey === selectedKey && (!s.is_orphan || selectedSession?.endpoint === s.endpoint);
-                const runtimeStats = getSessionRuntimeStats(s.created_at, nowMs, runtimeAlertIntervalHours);
+                const hasLimit =
+                  s.capabilities?.has_runtime_limit !== undefined
+                    ? s.capabilities.has_runtime_limit
+                    : !s.provider || s.provider === 'colab';
+                const runtimeStats = hasLimit ? getSessionRuntimeStats(s.created_at, nowMs, runtimeAlertIntervalHours) : null;
                 return (
                   <div
                     key={`${sessionKey}-${s.endpoint}`}
-                    onClick={() => {
-                      setSelectedKey(sessionKey);
-                      setTelemetry(null);
-                    }}
+                    onClick={() => setSelectedKey(sessionKey)}
                     className={`p-4 cursor-pointer transition-colors ${
                       active ? 'bg-amber-500/5 border-l-4 border-l-amber-500' : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
                     }`}
@@ -443,18 +841,26 @@ export const Devices: React.FC<DevicesProps> = ({
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <div className="space-y-1 min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
+                          {s.provider === 'ssh' && s.account_color && (
+                            <span className={`w-2 h-2 rounded-full shrink-0 ${getAccountDotClass(s.account_color)}`} />
+                          )}
                           <span className="font-semibold text-sm">
                             {s.is_orphan ? '孤立服务端会话 [?]' : s.name}
                           </span>
-                          <AccountBadge
-                            name={s.account_name}
-                            color={s.account_color}
-                            email={s.account_email}
-                            compact
-                          />
+                          <ProviderBadge provider={s.provider} compact />
+                          {(!s.provider || s.provider === 'colab') && (
+                            <AccountBadge
+                              name={s.account_name}
+                              color={s.account_color}
+                              email={s.account_email}
+                              compact
+                            />
+                          )}
                           <span
                             className={`text-[11px] px-2 py-0.5 rounded-full font-medium ${
-                              s.status === 'BUSY'
+                              s.status === 'OFFLINE' || s.status === 'ERROR'
+                                ? 'bg-rose-500/20 text-rose-400'
+                                : s.status === 'BUSY'
                                 ? 'bg-amber-500/20 text-amber-400'
                                 : 'bg-emerald-500/20 text-emerald-400'
                             }`}
@@ -462,13 +868,22 @@ export const Devices: React.FC<DevicesProps> = ({
                             {s.status}
                             {s.running ? ` (${s.running})` : ''}
                           </span>
-                          <span className="text-[11px] px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 font-semibold">
-                            {s.hardware} · {s.shape}
-                          </span>
+                          {(s.hardware || s.os_info) && (
+                            <span className="text-[11px] px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 font-semibold">
+                              {[s.hardware, s.os_info || s.shape].filter(Boolean).join(' · ')}
+                            </span>
+                          )}
                         </div>
                         <div className="text-xs text-slate-500 font-mono">
-                          Endpoint: {s.endpoint} {s.kernel_id ? `· Kernel: ${s.kernel_id.slice(0, 8)}...` : ''}
+                          Endpoint: {s.endpoint}
+                          {s.work_dir ? ` · WorkDir: ${s.work_dir}` : ''}
+                          {s.kernel_id ? ` · Kernel: ${s.kernel_id.slice(0, 8)}...` : ''}
                         </div>
+                        {s.connection_error && (
+                          <div className="text-xs text-rose-400">
+                            连接异常: {s.connection_error}
+                          </div>
+                        )}
                         {runtimeStats && (
                           <div className="pt-1 space-y-1 max-w-md">
                             <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]">
@@ -520,60 +935,83 @@ export const Devices: React.FC<DevicesProps> = ({
                         {!s.is_orphan && (
                           <>
                             <button
-                              onClick={() => onNavigate('terminal', sessionKey)}
-                              title="打开 Web 终端"
-                              className="p-2 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-emerald-400 cursor-pointer"
+                              onClick={() => onNavigate('jasna', sessionKey)}
+                              title="在 Jasna 工作室中使用该节点"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-500 text-xs font-medium cursor-pointer"
                             >
-                              <TerminalSquare className="w-4 h-4" />
+                              <Film className="w-3.5 h-3.5" /> Jasna
                             </button>
                             <button
-                              onClick={() => onNavigate('workbench', sessionKey)}
-                              title="在工作台执行代码"
-                              className="p-2 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-sky-400 cursor-pointer"
+                              onClick={() => onNavigate('terminal', sessionKey)}
+                              title="打开实时终端"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-emerald-400 text-xs font-medium cursor-pointer"
                             >
-                              <Code2 className="w-4 h-4" />
+                              <TerminalSquare className="w-3.5 h-3.5" /> 终端
                             </button>
                             <button
                               onClick={() => onNavigate('files', sessionKey)}
-                              title="管理远程文件"
-                              className="p-2 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-amber-400 cursor-pointer"
+                              title="管理节点文件"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-amber-400 text-xs font-medium cursor-pointer"
                             >
-                              <FolderOpen className="w-4 h-4" />
+                              <FolderOpen className="w-3.5 h-3.5" /> 文件
                             </button>
                             <button
-                              onClick={() => setSshModalSession(sessionKey)}
-                              title="SSH 与 VS Code 连接配置"
-                              className="p-2 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-violet-400 cursor-pointer"
+                              onClick={() => setPreflightSession(sessionKey)}
+                              title="运行 Ubuntu/Debian/GPU 环境预检"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-sky-400 text-xs font-medium cursor-pointer"
                             >
-                              <KeyRound className="w-4 h-4" />
+                              <ShieldCheck className="w-3.5 h-3.5" /> 预检
                             </button>
-                            <button
-                              onClick={() => handleRestartKernel(s)}
-                              disabled={busyAction === `restart:${sessionKey}`}
-                              title="重启内核 (保留 VM)"
-                              className="p-2 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-300 cursor-pointer"
-                            >
-                              <RotateCcw className={`w-4 h-4 ${busyAction === `restart:${sessionKey}` ? 'animate-spin' : ''}`} />
-                            </button>
+                            {(s.capabilities?.supports_restart_kernel || s.provider !== 'local' || s.capabilities?.supports_colab_url || s.capabilities?.supports_stop) && (
+                              <span className="h-4 w-px bg-slate-200 dark:bg-slate-800 mx-0.5 hidden sm:inline-block" />
+                            )}
+                            {s.capabilities?.supports_restart_kernel && (
+                              <button
+                                onClick={() => onNavigate('workbench', sessionKey)}
+                                title="在 Notebook 工作台执行代码"
+                                className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-sky-400 cursor-pointer"
+                              >
+                                <Code2 className="w-4 h-4" />
+                              </button>
+                            )}
+                            {s.provider !== 'local' && (
+                              <button
+                                onClick={() => setSshModalSession(sessionKey)}
+                                title="SSH 与 VS Code 连接配置"
+                                className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-violet-400 cursor-pointer"
+                              >
+                                <KeyRound className="w-4 h-4" />
+                              </button>
+                            )}
+                            {s.capabilities?.supports_restart_kernel && (
+                              <button
+                                onClick={() => handleRestartKernel(s)}
+                                disabled={busyAction === `restart:${sessionKey}`}
+                                title="重启内核 (保留 VM)"
+                                className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-300 cursor-pointer"
+                              >
+                                <RotateCcw className={`w-4 h-4 ${busyAction === `restart:${sessionKey}` ? 'animate-spin' : ''}`} />
+                              </button>
+                            )}
                           </>
                         )}
-                        {s.connect_url && (
+                        {s.connect_url && s.capabilities?.supports_colab_url && (
                           <a
                             href={s.connect_url}
                             target="_blank"
                             rel="noreferrer"
                             title="在官方 Google Colab 网页中附着打开"
-                            className="p-2 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-amber-500"
+                            className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-amber-500"
                           >
                             <ExternalLink className="w-4 h-4" />
                           </a>
                         )}
-                        {!s.is_orphan && (
+                        {!s.is_orphan && s.capabilities?.supports_stop && (
                           <button
                             onClick={() => handleStop(s)}
                             disabled={busyAction === `stop:${sessionKey}`}
-                            title="停止并释放设备"
-                            className="p-2 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 cursor-pointer"
+                            title="停止并释放 Colab 设备"
+                            className="p-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 cursor-pointer"
                           >
                             <Square className="w-4 h-4 fill-current" />
                           </button>
@@ -614,17 +1052,24 @@ export const Devices: React.FC<DevicesProps> = ({
           </div>
 
           {!selectedSession ? (
-            <div className="text-xs text-slate-500 py-10 text-center">选择一台设备后点击“采集指标”查看实时资源占用</div>
+            <div className="text-xs text-slate-500 py-10 text-center">选择一台算力节点后将自动获取硬件遥测信息</div>
           ) : selectedSession.is_orphan ? (
             <div className="rounded-xl bg-amber-500/10 border border-amber-500/30 p-4 text-xs text-amber-200 space-y-2">
               <div className="font-semibold">孤立会话提示</div>
               <p>该设备存在于服务端但本地 sessions.json 无记录（可能由网页端或其他机器创建）。你可以点击右侧链接在浏览器打开接管。</p>
             </div>
           ) : !telemetry ? (
-            <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-800 p-8 text-center space-y-3">
-              <Activity className="w-8 h-8 text-slate-400 mx-auto" />
-              <div className="text-xs text-slate-500">点击右上角“采集指标”实时探查 GPU、显存、CPU、内存与磁盘状态</div>
-            </div>
+            loadingTel ? (
+              <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-800 p-8 text-center space-y-3">
+                <Loader2 className="w-6 h-6 animate-spin text-amber-500 mx-auto" />
+                <div className="text-xs text-slate-500">正在获取设备硬件遥测信息...</div>
+              </div>
+            ) : (
+              <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-800 p-8 text-center space-y-3">
+                <Activity className="w-8 h-8 text-slate-400 mx-auto" />
+                <div className="text-xs text-slate-500">未能获取硬件遥测，可点击右上角“采集指标”重试</div>
+              </div>
+            )
           ) : (
             <div className="space-y-4 text-xs">
               {telemetry.gpus.map((g, idx) => (
@@ -689,7 +1134,7 @@ export const Devices: React.FC<DevicesProps> = ({
                 <div>
                   <div className="flex justify-between mb-1">
                     <span className="inline-flex items-center gap-1.5 text-slate-400">
-                      <HardDrive className="w-3.5 h-3.5" /> /content 磁盘
+                      <HardDrive className="w-3.5 h-3.5" /> {selectedSession.work_dir || '/content'} 磁盘
                     </span>
                     <span className="font-mono">
                       {telemetry.disk_used_gb} / {telemetry.disk_total_gb} GB
@@ -717,12 +1162,14 @@ export const Devices: React.FC<DevicesProps> = ({
                     {telemetry.torch_cuda_available ? `可用 (${telemetry.cuda_version})` : '不可用'}
                   </span>
                 </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-500">Google Drive 挂载</span>
-                  <span className={telemetry.drive_mounted ? 'text-emerald-400' : 'text-slate-400'}>
-                    {telemetry.drive_mounted ? '已挂载' : '未挂载'}
-                  </span>
-                </div>
+                {(!selectedSession.provider || selectedSession.provider === 'colab') && (
+                  <div className="flex justify-between">
+                    <span className="text-slate-500">Google Drive 挂载</span>
+                    <span className={telemetry.drive_mounted ? 'text-emerald-400' : 'text-slate-400'}>
+                      {telemetry.drive_mounted ? '已挂载' : '未挂载'}
+                    </span>
+                  </div>
+                )}
                 <div className="flex justify-between">
                   <span className="text-slate-500">探测通道 / 主机</span>
                   <span className="font-mono">
@@ -735,6 +1182,36 @@ export const Devices: React.FC<DevicesProps> = ({
         </div>
       </div>
 
+      {preflightSession && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 overflow-y-auto">
+          <div className="w-full max-w-4xl rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl p-4 space-y-3 my-auto">
+            <div className="flex items-center justify-between">
+              <div className="text-sm font-semibold">节点环境预检 — {preflightSession}</div>
+              <button
+                type="button"
+                onClick={() => setPreflightSession(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <PreflightPanel session={preflightSession} />
+          </div>
+        </div>
+      )}
+
+      <SSHNodeModal
+        open={sshNodeModalOpen}
+        editing={editingSSHNode}
+        onClose={() => {
+          setSshNodeModalOpen(false);
+          setEditingSSHNode(null);
+        }}
+        onSaved={() => {
+          void loadNodeConfigs();
+          onRefresh();
+        }}
+      />
       <SSHConfigModal session={sshModalSession} onClose={() => setSshModalSession(null)} />
     </div>
   );

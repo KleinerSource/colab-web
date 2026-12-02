@@ -1,8 +1,12 @@
 package terminal
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"colab-web/internal/config"
+	"colab-web/internal/nodes"
 )
 
 func TestSanitizeTabID(t *testing.T) {
@@ -63,5 +67,51 @@ func TestBuildPersistentShellCommand(t *testing.T) {
 		if !strings.Contains(tCmd, `exec tmux attach-session -d -t "=$S"`) {
 			t.Fatalf("task tab %q should attach if tmux session still alive, got:\n%s", taskTab, tCmd)
 		}
+	}
+}
+
+func TestBuildPersistentShellCommandForDirAndSSHConfig(t *testing.T) {
+	_, cmd := buildPersistentShellCommandForDir("term-2", "~/jasna-workspace", 120, 32, false)
+	if !strings.Contains(cmd, `WORKDIR="$HOME/"'jasna-workspace'`) {
+		t.Fatalf("expected tilde workDir expansion, got:\n%s", cmd)
+	}
+	if !strings.Contains(cmd, `mkdir -p "$WORKDIR"`) {
+		t.Fatalf("expected command to auto-create missing workDir, got:\n%s", cmd)
+	}
+	if strings.Contains(cmd, "apt-get") {
+		t.Fatalf("expected no apt-get auto-install when autoInstallTmux=false, got:\n%s", cmd)
+	}
+
+	tmp := t.TempDir()
+	store, err := config.NewStore(filepath.Join(tmp, "config.json"), config.AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	node, err := store.AddSSHNode(config.SSHNodeConfig{
+		Name:     "Debian Server",
+		Enabled:  true,
+		Host:     "192.168.10.20",
+		Port:     2222,
+		User:     "ubuntu",
+		AuthType: config.SSHAuthPassword,
+		Password: "pw",
+		WorkDir:  "/data/videos",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	key := nodes.FormatSSHNodeKey(node.ID)
+	if !ValidateSession(key) || !ValidateSession(config.LocalNodeKey) {
+		t.Fatal("ValidateSession should accept ssh and local node keys")
+	}
+	bundle := BuildSSHConfig(store, key)
+	if !strings.Contains(bundle.SSHConfigText, "HostName 192.168.10.20") || !strings.Contains(bundle.SSHConfigText, "Port 2222") {
+		t.Fatalf("unexpected SSHConfigText:\n%s", bundle.SSHConfigText)
+	}
+	if !strings.Contains(bundle.VSCodeCommand, "/data/videos") {
+		t.Fatalf("expected VSCodeCommand with /data/videos, got %q", bundle.VSCodeCommand)
 	}
 }

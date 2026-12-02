@@ -13,20 +13,40 @@ import (
 	"colab-web/internal/eventlog"
 )
 
+func normalizeServerFilePath(p string) string {
+	trimmed := strings.TrimSpace(p)
+	if trimmed == "~" || strings.HasPrefix(trimmed, "~/") {
+		return path.Clean(trimmed)
+	}
+	return colab.NormalizeRemotePath(trimmed)
+}
+
 func (s *Server) handleListFiles(w http.ResponseWriter, r *http.Request) {
 	session := r.PathValue("name")
 	dirPath := r.URL.Query().Get("path")
-	if dirPath == "" {
-		dirPath = "/content"
+	if strings.TrimSpace(dirPath) == "" {
+		if s.fileSvc != nil {
+			dirPath = s.fileSvc.DefaultWorkDir(r.Context(), session)
+		} else {
+			dirPath = "/content"
+		}
 	}
 	detail := r.URL.Query().Get("detail") != "0"
-	entries, err := s.colabSvc.ListFiles(r.Context(), session, dirPath, detail)
+	var (
+		entries []colab.FileEntry
+		err     error
+	)
+	if s.fileSvc != nil {
+		entries, err = s.fileSvc.ListFiles(r.Context(), session, dirPath, detail)
+	} else {
+		entries, err = s.colabSvc.ListFiles(r.Context(), session, dirPath, detail)
+	}
 	if err != nil {
 		writeCLIError(w, http.StatusBadGateway, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"path":    colab.NormalizeRemotePath(dirPath),
+		"path":    normalizeServerFilePath(dirPath),
 		"entries": entries,
 	})
 }
@@ -38,13 +58,21 @@ func (s *Server) handleReadFileContent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "缺少 path 参数", "")
 		return
 	}
-	content, err := s.colabSvc.ReadTextFile(r.Context(), session, remotePath)
+	var (
+		content string
+		err     error
+	)
+	if s.fileSvc != nil {
+		content, err = s.fileSvc.ReadTextFile(r.Context(), session, remotePath)
+	} else {
+		content, err = s.colabSvc.ReadTextFile(r.Context(), session, remotePath)
+	}
 	if err != nil {
 		writeCLIError(w, http.StatusBadGateway, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"path":    colab.NormalizeRemotePath(remotePath),
+		"path":    normalizeServerFilePath(remotePath),
 		"content": content,
 	})
 }
@@ -63,12 +91,18 @@ func (s *Server) handleWriteFileContent(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, "缺少文件路径", "")
 		return
 	}
-	if err := s.colabSvc.WriteTextFile(r.Context(), session, body.Path, body.Content); err != nil {
-		s.recordEvent(eventlog.LevelError, eventlog.CategoryFile, "file.save_failed", "保存远端文件失败", colab.NormalizeRemotePath(body.Path)+" · "+extractErrDetail(err), session, "", "files")
+	var err error
+	if s.fileSvc != nil {
+		err = s.fileSvc.WriteTextFile(r.Context(), session, body.Path, body.Content)
+	} else {
+		err = s.colabSvc.WriteTextFile(r.Context(), session, body.Path, body.Content)
+	}
+	if err != nil {
+		s.recordEvent(eventlog.LevelError, eventlog.CategoryFile, "file.save_failed", "保存远端文件失败", normalizeServerFilePath(body.Path)+" · "+extractErrDetail(err), session, "", "files")
 		writeCLIError(w, http.StatusBadGateway, err)
 		return
 	}
-	savedPath := colab.NormalizeRemotePath(body.Path)
+	savedPath := normalizeServerFilePath(body.Path)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"saved": savedPath,
 	})
@@ -80,7 +114,11 @@ func (s *Server) handleUploadFiles(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "解析上传文件失败: "+err.Error(), "")
 		return
 	}
-	destDir := colab.NormalizeRemotePath(r.FormValue("dir"))
+	rawDir := strings.TrimSpace(r.FormValue("dir"))
+	if rawDir == "" && s.fileSvc != nil {
+		rawDir = s.fileSvc.DefaultWorkDir(r.Context(), session)
+	}
+	destDir := normalizeServerFilePath(rawDir)
 	files := r.MultipartForm.File["files"]
 	if len(files) == 0 {
 		files = r.MultipartForm.File["file"]
@@ -99,7 +137,11 @@ func (s *Server) handleUploadFiles(w http.ResponseWriter, r *http.Request) {
 		}
 		cleanName := path.Base(strings.ReplaceAll(hdr.Filename, "\\", "/"))
 		remotePath := path.Join(destDir, cleanName)
-		err = s.colabSvc.UploadFile(r.Context(), session, remotePath, cleanName, f)
+		if s.fileSvc != nil {
+			err = s.fileSvc.UploadFile(r.Context(), session, remotePath, cleanName, f)
+		} else {
+			err = s.colabSvc.UploadFile(r.Context(), session, remotePath, cleanName, f)
+		}
 		f.Close()
 		if err != nil {
 			s.recordEvent(eventlog.LevelError, eventlog.CategoryFile, "file.upload_failed", "上传文件到设备失败", remotePath+" · "+extractErrDetail(err), session, "", "files")
@@ -122,7 +164,15 @@ func (s *Server) handleStatFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "缺少 path 参数", "")
 		return
 	}
-	st, err := s.colabSvc.StatFile(r.Context(), session, remotePath)
+	var (
+		st  colab.FileStat
+		err error
+	)
+	if s.fileSvc != nil {
+		st, err = s.fileSvc.StatFile(r.Context(), session, remotePath)
+	} else {
+		st, err = s.colabSvc.StatFile(r.Context(), session, remotePath)
+	}
 	if err != nil {
 		writeCLIError(w, http.StatusBadRequest, err)
 		return
@@ -137,7 +187,18 @@ func (s *Server) handleDownloadFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "缺少 path 参数", "")
 		return
 	}
-	filename, size, rc, closeFn, err := s.colabSvc.OpenDownloadStream(r.Context(), session, remotePath)
+	var (
+		filename string
+		size     int64
+		rc       io.ReadCloser
+		closeFn  func()
+		err      error
+	)
+	if s.fileSvc != nil {
+		filename, size, rc, closeFn, err = s.fileSvc.OpenDownloadStream(r.Context(), session, remotePath)
+	} else {
+		filename, size, rc, closeFn, err = s.colabSvc.OpenDownloadStream(r.Context(), session, remotePath)
+	}
 	if err != nil {
 		writeCLIError(w, http.StatusBadGateway, err)
 		return
@@ -173,6 +234,10 @@ func (s *Server) handleDownloadFile(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSSHPoolStatus(w http.ResponseWriter, r *http.Request) {
 	session := r.PathValue("name")
+	if s.transport != nil {
+		writeJSON(w, http.StatusOK, s.transport.Status(session))
+		return
+	}
 	if s.sshPool == nil {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"session":          session,
@@ -191,7 +256,9 @@ func (s *Server) handleSSHPoolDisconnect(w http.ResponseWriter, r *http.Request)
 		s.jasna.OnSSHDisconnected(session)
 	}
 	disconnected := false
-	if s.sshPool != nil {
+	if s.transport != nil {
+		disconnected = s.transport.Disconnect(session)
+	} else if s.sshPool != nil {
 		disconnected = s.sshPool.Disconnect(session)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -213,12 +280,18 @@ func (s *Server) handleMakeDir(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "缺少目录路径", "")
 		return
 	}
-	if err := s.colabSvc.MakeDir(r.Context(), session, body.Path); err != nil {
-		s.recordEvent(eventlog.LevelError, eventlog.CategoryFile, "file.mkdir_failed", "创建远端目录失败", colab.NormalizeRemotePath(body.Path)+" · "+extractErrDetail(err), session, "", "files")
+	var err error
+	if s.fileSvc != nil {
+		err = s.fileSvc.MakeDir(r.Context(), session, body.Path)
+	} else {
+		err = s.colabSvc.MakeDir(r.Context(), session, body.Path)
+	}
+	if err != nil {
+		s.recordEvent(eventlog.LevelError, eventlog.CategoryFile, "file.mkdir_failed", "创建远端目录失败", normalizeServerFilePath(body.Path)+" · "+extractErrDetail(err), session, "", "files")
 		writeCLIError(w, http.StatusBadGateway, err)
 		return
 	}
-	createdDir := colab.NormalizeRemotePath(body.Path)
+	createdDir := normalizeServerFilePath(body.Path)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"created": createdDir,
 	})
@@ -231,12 +304,18 @@ func (s *Server) handleDeleteFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "缺少 path 参数", "")
 		return
 	}
-	if err := s.colabSvc.RemoveFile(r.Context(), session, remotePath); err != nil {
-		s.recordEvent(eventlog.LevelError, eventlog.CategoryFile, "file.delete_failed", "删除远端文件失败", colab.NormalizeRemotePath(remotePath)+" · "+extractErrDetail(err), session, "", "files")
+	var err error
+	if s.fileSvc != nil {
+		err = s.fileSvc.RemoveFile(r.Context(), session, remotePath)
+	} else {
+		err = s.colabSvc.RemoveFile(r.Context(), session, remotePath)
+	}
+	if err != nil {
+		s.recordEvent(eventlog.LevelError, eventlog.CategoryFile, "file.delete_failed", "删除远端文件失败", normalizeServerFilePath(remotePath)+" · "+extractErrDetail(err), session, "", "files")
 		writeCLIError(w, http.StatusBadGateway, err)
 		return
 	}
-	deletedPath := colab.NormalizeRemotePath(remotePath)
+	deletedPath := normalizeServerFilePath(remotePath)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"deleted": deletedPath,
 	})
@@ -259,7 +338,15 @@ func (s *Server) handleMoveFiles(w http.ResponseWriter, r *http.Request) {
 	if len(sources) == 0 && strings.TrimSpace(body.Source) != "" {
 		sources = []string{body.Source}
 	}
-	paths, err := s.colabSvc.MovePaths(r.Context(), session, sources, body.DestDir, body.NewName, body.Overwrite)
+	var (
+		paths []string
+		err   error
+	)
+	if s.fileSvc != nil {
+		paths, err = s.fileSvc.MovePaths(r.Context(), session, sources, body.DestDir, body.NewName, body.Overwrite)
+	} else {
+		paths, err = s.colabSvc.MovePaths(r.Context(), session, sources, body.DestDir, body.NewName, body.Overwrite)
+	}
 	if err != nil {
 		s.recordEvent(eventlog.LevelError, eventlog.CategoryFile, "file.move_failed", "移动/重命名文件失败", extractErrDetail(err), session, "", "files")
 		writeCLIError(w, http.StatusBadRequest, err)
@@ -284,7 +371,15 @@ func (s *Server) handleCopyFiles(w http.ResponseWriter, r *http.Request) {
 	if len(sources) == 0 && strings.TrimSpace(body.Source) != "" {
 		sources = []string{body.Source}
 	}
-	paths, err := s.colabSvc.CopyPaths(r.Context(), session, sources, body.DestDir, body.Overwrite)
+	var (
+		paths []string
+		err   error
+	)
+	if s.fileSvc != nil {
+		paths, err = s.fileSvc.CopyPaths(r.Context(), session, sources, body.DestDir, body.Overwrite)
+	} else {
+		paths, err = s.colabSvc.CopyPaths(r.Context(), session, sources, body.DestDir, body.Overwrite)
+	}
 	if err != nil {
 		s.recordEvent(eventlog.LevelError, eventlog.CategoryFile, "file.copy_failed", "复制文件失败", extractErrDetail(err), session, "", "files")
 		writeCLIError(w, http.StatusBadRequest, err)
@@ -302,7 +397,15 @@ func (s *Server) handleBatchDeleteFiles(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, "无效的批量删除请求体", "")
 		return
 	}
-	deleted, err := s.colabSvc.DeletePaths(r.Context(), session, body.Paths)
+	var (
+		deleted []string
+		err     error
+	)
+	if s.fileSvc != nil {
+		deleted, err = s.fileSvc.DeletePaths(r.Context(), session, body.Paths)
+	} else {
+		deleted, err = s.colabSvc.DeletePaths(r.Context(), session, body.Paths)
+	}
 	if err != nil {
 		s.recordEvent(eventlog.LevelError, eventlog.CategoryFile, "file.batch_delete_failed", "批量删除远端文件失败", extractErrDetail(err), session, "", "files")
 		writeCLIError(w, http.StatusBadRequest, err)
@@ -321,7 +424,15 @@ func (s *Server) handleExtractArchive(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "无效的解压请求体", "")
 		return
 	}
-	dest, err := s.colabSvc.ExtractArchive(r.Context(), session, body.Path, body.DestDir)
+	var (
+		dest string
+		err  error
+	)
+	if s.fileSvc != nil {
+		dest, err = s.fileSvc.ExtractArchive(r.Context(), session, body.Path, body.DestDir)
+	} else {
+		dest, err = s.colabSvc.ExtractArchive(r.Context(), session, body.Path, body.DestDir)
+	}
 	if err != nil {
 		s.recordEvent(eventlog.LevelError, eventlog.CategoryFile, "file.extract_failed", "解压归档失败", body.Path+" · "+extractErrDetail(err), session, "", "files")
 		writeCLIError(w, http.StatusBadRequest, err)
@@ -341,7 +452,15 @@ func (s *Server) handleCompressFiles(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "无效的打包请求体", "")
 		return
 	}
-	outPath, err := s.colabSvc.CompressPaths(r.Context(), session, body.Paths, body.OutputPath)
+	var (
+		outPath string
+		err     error
+	)
+	if s.fileSvc != nil {
+		outPath, err = s.fileSvc.CompressPaths(r.Context(), session, body.Paths, body.OutputPath)
+	} else {
+		outPath, err = s.colabSvc.CompressPaths(r.Context(), session, body.Paths, body.OutputPath)
+	}
 	if err != nil {
 		s.recordEvent(eventlog.LevelError, eventlog.CategoryFile, "file.compress_failed", "打包压缩文件失败", extractErrDetail(err), session, "", "files")
 		writeCLIError(w, http.StatusBadRequest, err)
@@ -361,7 +480,13 @@ func (s *Server) handleChmodFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "无效的权限修改请求体", "")
 		return
 	}
-	if err := s.colabSvc.ChmodPath(r.Context(), session, body.Path, body.Mode); err != nil {
+	var err error
+	if s.fileSvc != nil {
+		err = s.fileSvc.ChmodPath(r.Context(), session, body.Path, body.Mode)
+	} else {
+		err = s.colabSvc.ChmodPath(r.Context(), session, body.Path, body.Mode)
+	}
+	if err != nil {
 		s.recordEvent(eventlog.LevelError, eventlog.CategoryFile, "file.chmod_failed", "修改文件权限失败", body.Path+" · "+extractErrDetail(err), session, "", "files")
 		writeCLIError(w, http.StatusBadRequest, err)
 		return

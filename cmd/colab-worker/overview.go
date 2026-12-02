@@ -8,7 +8,9 @@ import (
 	"math"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -17,6 +19,7 @@ import (
 )
 
 type GPUStatus struct {
+	Index         int     `json:"index"`
 	Name          string  `json:"name"`
 	DriverVersion string  `json:"driver_version,omitempty"`
 	UtilPercent   float64 `json:"util_percent"`
@@ -37,6 +40,17 @@ type EnvStatus struct {
 	LegacyWaitingTasks         []string `json:"legacy_waiting_tasks,omitempty"`
 	WorkerUpgradePending       bool     `json:"worker_upgrade_pending,omitempty"`
 	WorkerUpgradeBlockedReason string   `json:"worker_upgrade_blocked_reason,omitempty"`
+	OSID                       string   `json:"os_id,omitempty"`
+	OSPrettyName               string   `json:"os_pretty_name,omitempty"`
+	Arch                       string   `json:"arch,omitempty"`
+	Username                   string   `json:"username,omitempty"`
+	IsRoot                     bool     `json:"is_root,omitempty"`
+	IsColab                    bool     `json:"is_colab,omitempty"`
+	WorkDir                    string   `json:"work_dir,omitempty"`
+	JasnaRoot                  string   `json:"jasna_root,omitempty"`
+	DriverMajor                int      `json:"driver_major,omitempty"`
+	DriverOK                   bool     `json:"driver_ok,omitempty"`
+	LibCUDAOK                  bool     `json:"libcuda_ok,omitempty"`
 	JasnaInstalled             bool     `json:"jasna_installed"`
 	JasnaVersion               string   `json:"jasna_version,omitempty"`
 	Activated                  bool     `json:"activated"`
@@ -196,6 +210,7 @@ func newWatchState() *watchState {
 
 type overviewPayload struct {
 	GPU          *GPUStatus        `json:"gpu"`
+	GPUs         []GPUStatus       `json:"gpus,omitempty"`
 	Env          EnvStatus         `json:"env"`
 	Deploy       *DeployStatus     `json:"deploy"`
 	DeployTail   string            `json:"deploy_tail"`
@@ -543,7 +558,7 @@ func hasResumeCache(t *TaskStatus, tdir string) bool {
 	}
 	wdir := t.WorkDir
 	if wdir == "" {
-		wdir = filepath.Join("/content/jasna-jobs", t.ID, ".jasna-work")
+		wdir = filepath.Join(resolveDefaultWorkDir(""), "jasna-jobs", t.ID, ".jasna-work")
 	}
 	if dirExists(wdir) {
 		found := false
@@ -571,13 +586,18 @@ func isActiveTaskStage(stage string) bool {
 }
 
 func cmdOverview(args []string) error {
-	var jasnaRoot string
+	var jasnaRoot, workDir string
 	maxConc := 3
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
 		case "--jasna-root":
 			if i+1 < len(args) {
 				jasnaRoot = args[i+1]
+				i++
+			}
+		case "--work-dir":
+			if i+1 < len(args) {
+				workDir = args[i+1]
 				i++
 			}
 		case "--max-conc":
@@ -587,7 +607,7 @@ func cmdOverview(args []string) error {
 			}
 		}
 	}
-	payload, _ := collectOverview(jasnaRoot, maxConc, nil)
+	payload, _ := collectOverviewWithWorkDir(jasnaRoot, workDir, maxConc, nil)
 	b, _ := json.Marshal(payload)
 	fmt.Println(overviewSentinel + string(b))
 	return nil
@@ -648,43 +668,68 @@ func resolveJasnaEnvStatus(jasnaRoot string, state *watchState) (string, bool) {
 }
 
 func collectOverview(jasnaRoot string, maxConc int, state *watchState) (overviewPayload, bool) {
+	return collectOverviewWithWorkDir(jasnaRoot, "", maxConc, state)
+}
+
+func collectOverviewWithWorkDir(jasnaRoot, workDir string, maxConc int, state *watchState) (overviewPayload, bool) {
 	jasnaRoot = resolveJasnaRoot(jasnaRoot)
+	workDir = resolveDefaultWorkDir(workDir)
 	maxConc = clampMaxConc(maxConc)
 
 	var gpu *GPUStatus
+	var gpus []GPUStatus
 	if hasCmd("nvidia-smi") {
 		if out, err := exec.Command("nvidia-smi",
-			"--query-gpu=name,driver_version,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw",
+			"--query-gpu=index,name,driver_version,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw",
 			"--format=csv,noheader,nounits").Output(); err == nil {
 			for _, ln := range strings.Split(strings.TrimSpace(string(out)), "\n") {
 				parts := strings.Split(ln, ",")
-				if len(parts) >= 7 {
+				if len(parts) >= 8 {
 					parseF := func(s string) float64 {
 						v, _ := strconv.ParseFloat(strings.TrimSpace(s), 64)
 						return v
 					}
-					gpu = &GPUStatus{
-						Name:          strings.TrimSpace(parts[0]),
-						DriverVersion: strings.TrimSpace(parts[1]),
-						UtilPercent:   parseF(parts[2]),
-						MemUsedMB:     parseF(parts[3]),
-						MemTotalMB:    parseF(parts[4]),
-						TempC:         parseF(parts[5]),
-						PowerW:        parseF(parts[6]),
+					idx, _ := strconv.Atoi(strings.TrimSpace(parts[0]))
+					item := GPUStatus{
+						Index:         idx,
+						Name:          strings.TrimSpace(parts[1]),
+						DriverVersion: strings.TrimSpace(parts[2]),
+						UtilPercent:   parseF(parts[3]),
+						MemUsedMB:     parseF(parts[4]),
+						MemTotalMB:    parseF(parts[5]),
+						TempC:         parseF(parts[6]),
+						PowerW:        parseF(parts[7]),
 					}
-					break
+					gpus = append(gpus, item)
 				}
+			}
+			if len(gpus) > 0 {
+				first := gpus[0]
+				gpu = &first
 			}
 		}
 	}
 
+	var osInfo osReleaseInfo
+	if raw, osErr := os.ReadFile("/etc/os-release"); osErr == nil {
+		osInfo = parseOSRelease(string(raw))
+	} else {
+		osInfo = osReleaseInfo{ID: runtime.GOOS, PrettyName: runtime.GOOS + "/" + runtime.GOARCH}
+	}
+	uname := ""
+	if u, uErr := user.Current(); uErr == nil {
+		uname = u.Username
+	}
+	drvMajor := 0
+	if gpu != nil {
+		drvMajor = parseDriverMajor(gpu.DriverVersion)
+	}
+	isColab := detectIsColabEnv()
+
 	var diskFreeGB, diskUsedGB, diskTotalGB float64
-	diskTarget := "/content"
-	if _, err := os.Stat(diskTarget); err != nil {
+	diskTarget := existingWritableAnchor(workDir)
+	if diskTarget == "/" && dirExists(jasnaRoot) {
 		diskTarget = jasnaRoot
-		if _, err2 := os.Stat(diskTarget); err2 != nil {
-			diskTarget = "/root"
-		}
 	}
 	if totalB, usedB, freeB, err := diskUsageBytes(diskTarget); err == nil {
 		if totalB > 0 {
@@ -712,6 +757,17 @@ func collectOverview(jasnaRoot string, maxConc int, state *watchState) (overview
 		LegacyScriptsDetected: legacyInfo.LegacyScriptsDetected,
 		LegacyRunningTasks:    legacyInfo.LegacyRunningTasks,
 		LegacyWaitingTasks:    legacyInfo.LegacyWaitingTasks,
+		OSID:                  osInfo.ID,
+		OSPrettyName:          osInfo.PrettyName,
+		Arch:                  runtime.GOARCH,
+		Username:              uname,
+		IsRoot:                isRootUser(),
+		IsColab:               isColab,
+		WorkDir:               workDir,
+		JasnaRoot:             jasnaRoot,
+		DriverMajor:           drvMajor,
+		DriverOK:              drvMajor >= 580,
+		LibCUDAOK:             hasStdLibcuda(),
 		JasnaInstalled:        isExecFile(filepath.Join(jasnaRoot, "current", "jasna")),
 		RcloneInstalled:       hasCmd("rclone"),
 		RcloneConfigured:      findRcloneConfigPath(jasnaRoot) != "",
@@ -914,6 +970,7 @@ func collectOverview(jasnaRoot string, maxConc int, state *watchState) (overview
 
 	payload := overviewPayload{
 		GPU:          gpu,
+		GPUs:         gpus,
 		Env:          env,
 		Deploy:       deploy,
 		DeployTail:   deployTail,

@@ -2,16 +2,24 @@ package jasna
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
 
 	"colab-web/internal/colab"
+	"colab-web/internal/nodes"
 	"colab-web/internal/workerbin"
 )
 
@@ -23,6 +31,7 @@ const (
 	workerBusySentinel        = "__COLAB_WEB_WORKER_BUSY__"
 	workerInstallBusySentinel = "__COLAB_WEB_WORKER_INSTALL_BUSY__"
 	workerRemoteVerSentinel   = "__COLAB_WEB_WORKER_VER__"
+	workerPathSentinel        = "__COLAB_WEB_WORKER_PATH__"
 )
 
 var minRequiredWorkerVersion = "1.3.0"
@@ -125,6 +134,74 @@ func isUnknownSubcommandResult(res colab.RunResult, err error) bool {
 
 func (m *Manager) isSSHReady() bool {
 	return m.sshPool != nil && m.store != nil && m.store.InspectSSHKeys().Ready
+}
+
+func (m *Manager) isTransportReadyForSession(session string) bool {
+	nk, err := nodes.ParseNodeKey(session)
+	if err == nil {
+		switch nk.Provider {
+		case nodes.ProviderLocal:
+			return m.transport != nil && runtime.GOOS == "linux"
+		case nodes.ProviderSSH:
+			if m.transport != nil && m.transport.IsReady(session) {
+				return true
+			}
+			if m.sshPool != nil && m.store != nil {
+				if _, ok := m.store.GetSSHNode(nk.ID); ok {
+					return true
+				}
+			}
+			return false
+		}
+	}
+	if m.transport != nil && m.transport.IsReady(session) {
+		return true
+	}
+	return m.isSSHReady()
+}
+
+func (m *Manager) execRemoteShell(ctx context.Context, session, command string, stdin io.Reader) (string, string, error) {
+	if m.transport != nil {
+		return m.transport.Exec(ctx, session, command, stdin)
+	}
+	if m.sshPool != nil {
+		return m.sshPool.Exec(ctx, session, command, stdin)
+	}
+	return "", "", errors.New("未配置远端执行传输通道")
+}
+
+func localWorkerStateBase() string {
+	if os.Geteuid() == 0 {
+		return jasnaStateBase
+	}
+	return fmt.Sprintf("/tmp/jasna-worker-%d/jasna", os.Getuid())
+}
+
+func (m *Manager) workerPathForSession(session string) string {
+	if nk, err := nodes.ParseNodeKey(session); err == nil && nk.Provider == nodes.ProviderLocal {
+		return localWorkerStateBase() + "/colab-worker"
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.workerPath != nil {
+		if p := strings.TrimSpace(m.workerPath[session]); p != "" {
+			return p
+		}
+	}
+	return workerRemotePath
+}
+
+func (m *Manager) setWorkerPathForSession(session, p string) {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return
+	}
+	m.mu.Lock()
+	if m.workerPath == nil {
+		m.workerPath = make(map[string]string)
+	}
+	m.workerPath[session] = p
+	m.mu.Unlock()
 }
 
 func (m *Manager) isAutoUpgradeWorkerEnabled() bool {
@@ -456,6 +533,239 @@ func buildSSHWorkerInstallCmd(jasnaRoot string) string {
 	)
 }
 
+func extractWorkerPath(stdout string) string {
+	for _, ln := range strings.Split(strings.ReplaceAll(stdout, "\r\n", "\n"), "\n") {
+		idx := strings.Index(ln, workerPathSentinel+":")
+		if idx >= 0 {
+			p := strings.TrimSpace(ln[idx+len(workerPathSentinel)+1:])
+			if p != "" {
+				return p
+			}
+		}
+	}
+	return ""
+}
+
+func resolveShellJasnaRootExpr(jasnaRoot string) string {
+	jasnaRoot = normalizeJasnaRootOrDefault(jasnaRoot)
+	if jasnaRoot == "~" {
+		return "\"$HOME\""
+	}
+	if strings.HasPrefix(jasnaRoot, "~/") {
+		return "\"$HOME/" + strings.TrimPrefix(jasnaRoot, "~/") + "\""
+	}
+	return shellQuote(jasnaRoot)
+}
+
+func buildDynamicStateBaseSnippet() string {
+	return `SB=/tmp/colab-web-jasna; if [ "$(id -u 2>/dev/null || echo 0)" -ne 0 ]; then SB="/tmp/jasna-worker-$(id -u)/jasna"; fi`
+}
+
+func buildSSHWorkerBusyDetectDynamic(jasnaRoot string, checkQueueLock bool) string {
+	rootExpr := resolveShellJasnaRootExpr(jasnaRoot)
+	queueLockCheck := ""
+	if checkQueueLock {
+		queueLockCheck = `if [ -z "$BUSY_DETAIL" ] && [ -f "$SB/queue.lock" ] && ! flock -n "$SB/queue.lock" true 2>/dev/null; then BUSY_DETAIL="queue.lock held"; fi; `
+	}
+	return fmt.Sprintf(
+		"_JR=%s; "+
+			"if [ -d /proc ]; then "+
+			"for _cf in /proc/[0-9]*/cmdline; do "+
+			"[ -r \"$_cf\" ] || continue; "+
+			"_pid=\"${_cf#/proc/}\"; _pid=\"${_pid%%/cmdline}\"; "+
+			"[ \"$_pid\" = \"$$\" ] || [ \"$_pid\" = \"$PPID\" ] && continue; "+
+			"_cmd=\"$(tr '\\000\\r\\n' '   ' < \"$_cf\" 2>/dev/null)\"; "+
+			"[ -z \"$_cmd\" ] && continue; "+
+			"case \"$_cmd\" in *%s*|*%s*) continue ;; esac; "+
+			"set -f; set -- $_cmd; set +f; "+
+			"if [ $# -gt 0 ] && [ \"${1##*/}\" = \"env\" ]; then "+
+			"shift; "+
+			"while [ $# -gt 0 ]; do "+
+			"case \"$1\" in "+
+			"--) shift; break ;; "+
+			"-u|--unset|-C|--chdir|-S|--split-string) shift 2 2>/dev/null || break ;; "+
+			"-*) shift ;; "+
+			"*=*) case \"$1\" in /*|.*) break ;; *) shift ;; esac ;; "+
+			"*) break ;; "+
+			"esac; "+
+			"done; "+
+			"fi; "+
+			"[ $# -gt 0 ] || continue; "+
+			"_base=\"${1##*/}\"; "+
+			"shift; "+
+			"_sub=\"${1:-}\"; "+
+			"case \"$_base\" in "+
+			"tmux|tmux:*) continue ;; "+
+			"colab-worker) case \"$_sub\" in task-run|deploy-run|download-run|retry-upload-run|post-export-hook|queue-dispatch) BUSY_DETAIL=\"PID $_pid: $(printf '%%.100s' \"$_cmd\")\"; break ;; esac ;; "+
+			"jasna) for _arg in \"$@\"; do case \"$_arg\" in run|trial|-i|--input|-o|--output|--online|--ltx-trial|--restoration-model-name|--working-directory|--input=*|--output=*|--restoration-model-name=*|--working-directory=*) BUSY_DETAIL=\"PID $_pid: $(printf '%%.100s' \"$_cmd\")\"; break ;; esac; done; [ -n \"$BUSY_DETAIL\" ] && break ;; "+
+			"sh|bash|dash|zsh|python|python3|python3.*) case \"$_cmd\" in *\"jasna.sh\"*|*\"run_task.sh\"*|*\"run_batch_queue.py\"*|*\"run_download.py\"*|*\"run_deploy.sh\"*) BUSY_DETAIL=\"PID $_pid: $(printf '%%.100s' \"$_cmd\")\"; break ;; esac ;; "+
+			"esac; "+
+			"done; "+
+			"fi; "+
+			"if [ -z \"$BUSY_DETAIL\" ] && command -v flock >/dev/null 2>&1; then "+
+			"%s"+
+			"if [ -z \"$BUSY_DETAIL\" ] && [ -f \"$_JR/install.lock\" ] && ! flock -n \"$_JR/install.lock\" true 2>/dev/null; then BUSY_DETAIL=\"install.lock held\"; fi; "+
+			"if [ -z \"$BUSY_DETAIL\" ] && [ -d \"$_JR/locks\" ]; then "+
+			"for _lf in \"$_JR/locks\"/slot_*.lock; do "+
+			"[ -f \"$_lf\" ] || continue; "+
+			"if ! flock -n \"$_lf\" true 2>/dev/null; then BUSY_DETAIL=\"slot lock held\"; break; fi; "+
+			"done; "+
+			"fi; "+
+			"fi",
+		rootExpr,
+		workerBusySentinel,
+		workerInstallBusySentinel,
+		queueLockCheck,
+	)
+}
+
+func buildSSHWorkerCheckCmdDynamic(wantSHA, jasnaRoot string) string {
+	return fmt.Sprintf(
+		"%s; P=\"$SB/colab-worker\"; WANT=%s; printf '%%s:%%s\\n' %s \"$P\"; "+
+			"if [ ! -x \"$P\" ]; then echo %s; "+
+			"elif sha256sum \"$P\" 2>/dev/null | grep -q \"^$WANT \"; then echo %s; "+
+			"else "+
+			"_rver=\"$(\"$P\" version 2>/dev/null | head -n 1 || true)\"; "+
+			"printf '%%s:%%s\\n' %s \"$_rver\"; "+
+			"BUSY_DETAIL=\"\"; "+
+			"%s; "+
+			"if [ -n \"$BUSY_DETAIL\" ]; then printf '%%s:%%s\\n' %s \"$BUSY_DETAIL\"; else echo %s; fi; "+
+			"fi",
+		buildDynamicStateBaseSnippet(),
+		shellQuote(wantSHA),
+		workerPathSentinel,
+		workerMissingSentinel,
+		workerReadySentinel,
+		workerRemoteVerSentinel,
+		buildSSHWorkerBusyDetectDynamic(jasnaRoot, true),
+		workerBusySentinel,
+		workerOutdatedSentinel,
+	)
+}
+
+func buildSSHWorkerInstallCmdDynamic(jasnaRoot string) string {
+	return fmt.Sprintf(
+		"set -e; %s; mkdir -p \"$SB\"; TMP=\"$SB/.colab-worker.tmp.$$\"; trap 'rm -f -- \"$TMP\"' EXIT; "+
+			"gzip -dc > \"$TMP\"; chmod 700 \"$TMP\"; P=\"$SB/colab-worker\"; printf '%%s:%%s\\n' %s \"$P\"; "+
+			"if [ -x \"$P\" ]; then "+
+			"if command -v flock >/dev/null 2>&1; then "+
+			"exec 9>>\"$SB/queue.lock\"; "+
+			"if ! flock -n 9; then printf '%%s:%%s\\n' %s \"queue.lock held\"; exit 0; fi; "+
+			"fi; "+
+			"BUSY_DETAIL=\"\"; "+
+			"%s; "+
+			"if [ -n \"$BUSY_DETAIL\" ]; then printf '%%s:%%s\\n' %s \"$BUSY_DETAIL\"; exit 0; fi; "+
+			"fi; "+
+			"mv -f -- \"$TMP\" \"$P\"; echo %s",
+		buildDynamicStateBaseSnippet(),
+		workerPathSentinel,
+		workerInstallBusySentinel,
+		buildSSHWorkerBusyDetectDynamic(jasnaRoot, false),
+		workerInstallBusySentinel,
+		workerReadySentinel,
+	)
+}
+
+func fileSHA256Hex(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func (m *Manager) ensureLocalWorker(ctx context.Context, session, wantSHA, jasnaRoot string, policy workerEnsurePolicy, alreadyMandatory bool, handleBusy func(string, bool) error) error {
+	if runtime.GOOS != "linux" {
+		return errors.New("本机计算节点仅支持 Linux 系统")
+	}
+	stateBase := localWorkerStateBase()
+	workerPath := filepath.Join(stateBase, "colab-worker")
+	m.setWorkerPathForSession(session, workerPath)
+
+	info, statErr := os.Stat(workerPath)
+	isMissing := statErr != nil || info.IsDir()
+	autoUpgrade := m.isAutoUpgradeWorkerEnabled()
+
+	if !isMissing {
+		if gotSHA, err := fileSHA256Hex(workerPath); err == nil && gotSHA == wantSHA {
+			if info.Mode()&0111 == 0 {
+				_ = os.Chmod(workerPath, 0700)
+			}
+			m.setWorkerCachedReady(session, wantSHA)
+			return nil
+		}
+		remoteVer := ""
+		if verOut, _, verErr := m.execRemoteShell(ctx, session, shellQuote(workerPath)+" version 2>/dev/null | head -n 1 || true", nil); verErr == nil {
+			remoteVer = strings.TrimSpace(strings.SplitN(verOut, "\n", 2)[0])
+		}
+		needsMandatory := policy == workerEnsureMandatory || alreadyMandatory || !isWorkerVersionCompatible(remoteVer, minRequiredWorkerVersion)
+		chkCmd := "BUSY_DETAIL=\"\"; " + buildSSHWorkerBusyDetectDynamic(jasnaRoot, true) + "; if [ -n \"$BUSY_DETAIL\" ]; then printf '%s:%s\\n' " + workerBusySentinel + " \"$BUSY_DETAIL\"; fi"
+		if chkOut, _, _ := m.execRemoteShell(ctx, session, chkCmd, nil); chkOut != "" {
+			if busy, detail := extractWorkerBusyDetail(chkOut); busy {
+				return handleBusy(detail, needsMandatory)
+			}
+		}
+		if policy == workerEnsureAuto && !autoUpgrade && !needsMandatory {
+			m.setWorkerManualHold(session, remoteVer)
+			return nil
+		}
+	}
+
+	if err := os.MkdirAll(stateBase, 0755); err != nil {
+		return fmt.Errorf("创建本机 worker 目录失败: %w", err)
+	}
+	gzReader, err := gzip.NewReader(bytes.NewReader(workerbin.Compressed()))
+	if err != nil {
+		return fmt.Errorf("解压内嵌 worker 失败: %w", err)
+	}
+	defer gzReader.Close()
+
+	tmpFile, err := os.CreateTemp(stateBase, ".colab-worker.tmp.*")
+	if err != nil {
+		return fmt.Errorf("创建本机 worker 临时文件失败: %w", err)
+	}
+	tmpPath := tmpFile.Name()
+	cleanupTmp := true
+	defer func() {
+		if cleanupTmp {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := io.Copy(tmpFile, gzReader); err != nil {
+		_ = tmpFile.Close()
+		return fmt.Errorf("写入本机 worker 失败: %w", err)
+	}
+	if err := tmpFile.Chmod(0700); err != nil {
+		_ = tmpFile.Close()
+		return fmt.Errorf("设置本机 worker 权限失败: %w", err)
+	}
+	if err := tmpFile.Close(); err != nil {
+		return err
+	}
+
+	if !isMissing {
+		needsMandatory := policy == workerEnsureMandatory || alreadyMandatory
+		chkCmd := "BUSY_DETAIL=\"\"; " + buildSSHWorkerBusyDetectDynamic(jasnaRoot, true) + "; if [ -n \"$BUSY_DETAIL\" ]; then printf '%s:%s\\n' " + workerBusySentinel + " \"$BUSY_DETAIL\"; fi"
+		if chkOut, _, _ := m.execRemoteShell(ctx, session, chkCmd, nil); chkOut != "" {
+			if busy, detail := extractWorkerBusyDetail(chkOut); busy {
+				return handleBusy(detail, needsMandatory)
+			}
+		}
+	}
+
+	if err := os.Rename(tmpPath, workerPath); err != nil {
+		return fmt.Errorf("安装本机 worker 失败: %w", err)
+	}
+	cleanupTmp = false
+	m.setWorkerCachedReady(session, wantSHA)
+	return nil
+}
+
 func buildPyWorkerDetectHelper(jasnaRoot, busyTag string, checkQueueLock bool) string {
 	jasnaRoot = normalizeJasnaRootOrDefault(jasnaRoot)
 	return fmt.Sprintf(`_busy_tag = %q
@@ -651,9 +961,71 @@ func (m *Manager) checkAndDeployWorker(ctx context.Context, session, wantSHA str
 	autoUpgrade := m.isAutoUpgradeWorkerEnabled()
 	alreadyMandatory := m.isWorkerUpgradeMandatory(session)
 
-	if m.isSSHReady() {
+	nk, nkErr := nodes.ParseNodeKey(session)
+	if nkErr == nil && nk.Provider == nodes.ProviderLocal {
+		return m.ensureLocalWorker(ctx, session, wantSHA, jasnaRoot, policy, alreadyMandatory, handleBusy)
+	}
+	if nkErr == nil && nk.Provider == nodes.ProviderSSH {
+		if !m.isTransportReadyForSession(session) {
+			return fmt.Errorf("SSH 节点 %s 的传输通道未就绪", session)
+		}
+		chkCmd := buildSSHWorkerCheckCmdDynamic(wantSHA, jasnaRoot)
+		stdout, stderr, err := m.execRemoteShell(ctx, session, chkCmd, nil)
+		if err != nil {
+			msg := strings.TrimSpace(stderr)
+			if msg == "" {
+				msg = strings.TrimSpace(stdout)
+			}
+			if msg != "" {
+				return fmt.Errorf("检查 SSH 节点 Worker 失败 (%s): %w", msg, err)
+			}
+			return fmt.Errorf("检查 SSH 节点 Worker 失败: %w", err)
+		}
+		if rp := extractWorkerPath(stdout); rp != "" {
+			m.setWorkerPathForSession(session, rp)
+		}
+		if strings.Contains(stdout, workerReadySentinel) {
+			m.setWorkerCachedReady(session, wantSHA)
+			return nil
+		}
+		isMissing := strings.Contains(stdout, workerMissingSentinel)
+		remoteVer := extractWorkerRemoteVersion(stdout)
+		needsMandatory := policy == workerEnsureMandatory || isMissing || alreadyMandatory || !isWorkerVersionCompatible(remoteVer, minRequiredWorkerVersion)
+		if busy, detail := extractWorkerBusyDetail(stdout); busy {
+			return handleBusy(detail, needsMandatory)
+		}
+		if !isMissing && policy == workerEnsureAuto && !autoUpgrade && !needsMandatory {
+			m.setWorkerManualHold(session, remoteVer)
+			return nil
+		}
+		installCmd := buildSSHWorkerInstallCmdDynamic(jasnaRoot)
+		stOut, stErr, iErr := m.execRemoteShell(ctx, session, installCmd, bytes.NewReader(workerbin.Compressed()))
+		if rp := extractWorkerPath(stOut); rp != "" {
+			m.setWorkerPathForSession(session, rp)
+		}
+		if iErr != nil {
+			msg := strings.TrimSpace(stErr)
+			if msg == "" {
+				msg = strings.TrimSpace(stOut)
+			}
+			if msg != "" {
+				return fmt.Errorf("部署远端 Worker 失败 (%s): %w", msg, iErr)
+			}
+			return fmt.Errorf("部署远端 Worker 失败: %w", iErr)
+		}
+		if busy, detail := extractWorkerBusyDetail(stOut); busy {
+			return handleBusy(detail, needsMandatory)
+		}
+		if strings.Contains(stOut, workerReadySentinel) {
+			m.setWorkerCachedReady(session, wantSHA)
+			return nil
+		}
+		return errors.New("向 SSH 节点部署原生控制程序 colab-worker 失败")
+	}
+
+	if m.isTransportReadyForSession(session) {
 		chkCmd := buildSSHWorkerCheckCmd(wantSHA, jasnaRoot)
-		if stdout, _, err := m.sshPool.Exec(ctx, session, chkCmd, nil); err == nil {
+		if stdout, _, err := m.execRemoteShell(ctx, session, chkCmd, nil); err == nil {
 			if strings.Contains(stdout, workerReadySentinel) {
 				m.setWorkerCachedReady(session, wantSHA)
 				return nil
@@ -670,7 +1042,7 @@ func (m *Manager) checkAndDeployWorker(ctx context.Context, session, wantSHA str
 					return nil
 				}
 				installCmd := buildSSHWorkerInstallCmd(jasnaRoot)
-				stOut, stErr, iErr := m.sshPool.Exec(ctx, session, installCmd, bytes.NewReader(workerbin.Compressed()))
+				stOut, stErr, iErr := m.execRemoteShell(ctx, session, installCmd, bytes.NewReader(workerbin.Compressed()))
 				if iErr == nil {
 					if busy, detail := extractWorkerBusyDetail(stOut); busy {
 						return handleBusy(detail, needsMandatory)
@@ -751,25 +1123,31 @@ func (m *Manager) execWorker(ctx context.Context, session string, args []string,
 		}
 	}
 
-	if m.isSSHReady() {
+	buildCmdLine := func() string {
+		wp := m.workerPathForSession(session)
+		quoted := make([]string, 0, len(args)+1)
+		quoted = append(quoted, shellQuote(wp))
+		for _, a := range args {
+			quoted = append(quoted, shellQuote(a))
+		}
+		return strings.Join(quoted, " ")
+	}
+
+	if m.isTransportReadyForSession(session) {
 		execCtx := ctx
 		var cancel context.CancelFunc
 		if timeoutSec > 0 {
 			execCtx, cancel = context.WithTimeout(ctx, time.Duration(timeoutSec)*time.Second)
 			defer cancel()
 		}
-		quoted := make([]string, 0, len(args)+1)
-		quoted = append(quoted, shellQuote(workerRemotePath))
-		for _, a := range args {
-			quoted = append(quoted, shellQuote(a))
-		}
-		cmdLine := strings.Join(quoted, " ")
-		stdout, stderr, err := m.sshPool.Exec(execCtx, session, cmdLine, bytes.NewReader(stdinBytes))
+		cmdLine := buildCmdLine()
+		stdout, stderr, err := m.execRemoteShell(execCtx, session, cmdLine, bytes.NewReader(stdinBytes))
 		if err != nil && isUnknownSubcommandResult(colab.RunResult{Stdout: stdout, Stderr: stderr}, err) {
 			m.markWorkerUpgradeMandatory(session, "当前操作需要新版 Worker，将在运行中任务结束后自动强制升级")
 			upErr := m.ensureWorkerWithPolicy(execCtx, session, workerEnsureMandatory)
 			if upErr == nil && m.isWorkerCachedReady(session) {
-				stdout, stderr, err = m.sshPool.Exec(execCtx, session, cmdLine, bytes.NewReader(stdinBytes))
+				cmdLine = buildCmdLine()
+				stdout, stderr, err = m.execRemoteShell(execCtx, session, cmdLine, bytes.NewReader(stdinBytes))
 			} else if upErr == nil && m.isWorkerUpgradeMandatory(session) {
 				return colab.RunResult{Stdout: stdout, Stderr: stderr}, errors.New("当前功能需要新版 colab-worker，因设备上有 Jasna 任务正在运行已保护性延后，将在任务空闲后自动强制升级（现有任务不受影响）")
 			}
@@ -778,7 +1156,8 @@ func (m *Manager) execWorker(ctx context.Context, session string, args []string,
 			delete(m.workerReady, session)
 			m.mu.Unlock()
 			if reErr := m.ensureWorkerWithPolicy(execCtx, session, workerEnsureMandatory); reErr == nil {
-				stdout, stderr, err = m.sshPool.Exec(execCtx, session, cmdLine, bytes.NewReader(stdinBytes))
+				cmdLine = buildCmdLine()
+				stdout, stderr, err = m.execRemoteShell(execCtx, session, cmdLine, bytes.NewReader(stdinBytes))
 			}
 		}
 		if err != nil {
@@ -792,6 +1171,10 @@ func (m *Manager) execWorker(ctx context.Context, session string, args []string,
 			return colab.RunResult{Stdout: stdout, Stderr: stderr}, fmt.Errorf("%s: %w", msg, err)
 		}
 		return colab.RunResult{Stdout: stdout, Stderr: stderr}, nil
+	}
+
+	if nk, err := nodes.ParseNodeKey(session); err == nil && (nk.Provider == nodes.ProviderLocal || nk.Provider == nodes.ProviderSSH) {
+		return colab.RunResult{}, fmt.Errorf("节点 %s 传输通道不可用", session)
 	}
 
 	// Fallback via `colab exec`: run worker binary directly via subprocess.

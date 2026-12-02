@@ -25,19 +25,24 @@ import type {
   JasnaTaskStatus,
   Job,
   JobDetail,
+  LocalNodeConfig,
   LogLine,
   NotificationRecord,
   OAuthExchangeResponse,
   OAuthStartResponse,
   PackageInfo,
+  PreflightReport,
   RuntimeAlertEvent,
   SessionInfo,
   SettingsResponse,
   SSHConfigBundle,
   SSHKeyStatus,
+  SSHNodeConfig,
+  SSHTestResult,
   SSHTunnelStatus,
   StreamConnectionState,
   TelegramConfig,
+  UploadMode,
   UsageInfo,
   WhoAmIInfo,
 } from '../types';
@@ -264,9 +269,88 @@ export const api = {
       }
     ),
 
-  listSessions: (force = false, account?: string) => {
+  listNodes: (force = false, provider?: string, account?: string) => {
     const qs = new URLSearchParams();
     if (force) qs.set('force', '1');
+    if (provider && provider !== 'all') qs.set('provider', provider);
+    if (account && account !== 'all') qs.set('account', account);
+    const suffix = qs.toString();
+    return request<{ nodes: SessionInfo[]; sessions: SessionInfo[] }>(`/api/nodes${suffix ? `?${suffix}` : ''}`);
+  },
+  getLocalNode: () =>
+    request<{
+      node: LocalNodeConfig;
+      supported: boolean;
+      host_os: string;
+      host_arch: string;
+      node_key: string;
+      resolved_dir?: string;
+    }>('/api/nodes/local'),
+  updateLocalNode: (cfg: LocalNodeConfig) =>
+    request<{ node: LocalNodeConfig; supported: boolean; host_os: string; node_key: string }>('/api/nodes/local', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(cfg),
+    }),
+  listSSHNodes: () => request<{ nodes: SSHNodeConfig[] }>('/api/nodes/ssh'),
+  createSSHNode: (node: Partial<SSHNodeConfig>) =>
+    request<{ node: SSHNodeConfig; node_key: string }>('/api/nodes/ssh', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(node),
+    }),
+  updateSSHNode: (
+    id: string,
+    node: Partial<SSHNodeConfig> & {
+      clear_password?: boolean;
+      clear_private_key?: boolean;
+      clear_passphrase?: boolean;
+      clear_rclone_config?: boolean;
+      reset_host_fingerprint?: boolean;
+    }
+  ) =>
+    request<{ node: SSHNodeConfig; node_key: string }>(`/api/nodes/ssh/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(node),
+    }),
+  deleteSSHNode: (id: string) =>
+    request<{ deleted: string; node_key: string }>(`/api/nodes/ssh/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+  testSSHNode: (node: Partial<SSHNodeConfig>) =>
+    request<SSHTestResult>('/api/nodes/ssh/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(node),
+    }),
+  testSSHNodeById: (id: string) =>
+    request<SSHTestResult>(`/api/nodes/ssh/${encodeURIComponent(id)}/test`, {
+      method: 'POST',
+    }),
+  installSSHNodeKey: (
+    id: string,
+    payload?: {
+      password?: string;
+      private_key_pem?: string;
+      key_path?: string;
+      passphrase?: string;
+      switch_to_managed_key?: boolean;
+    }
+  ) =>
+    request<{ ok: boolean; node: SSHNodeConfig; node_key: string }>(
+      `/api/nodes/ssh/${encodeURIComponent(id)}/install-key`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload || {}),
+      }
+    ),
+
+  listSessions: (force = false, account?: string, provider?: string) => {
+    const qs = new URLSearchParams();
+    if (force) qs.set('force', '1');
+    if (provider && provider !== 'all') qs.set('provider', provider);
     if (account && account !== 'all') qs.set('account', account);
     const suffix = qs.toString();
     return request<{ sessions: SessionInfo[] }>(`/api/sessions${suffix ? `?${suffix}` : ''}`);
@@ -585,6 +669,10 @@ export const api = {
     request<JasnaOverview>(
       `/api/sessions/${encodeURIComponent(session)}/jasna/overview${force ? '?force=1' : ''}`
     ),
+  jasnaPreflight: (session: string, force = false) =>
+    request<PreflightReport>(
+      `/api/nodes/${encodeURIComponent(session)}/jasna/preflight${force ? '?force=1' : ''}`
+    ),
   jasnaDeploy: (session: string, payload?: { version?: string; update?: boolean }) =>
     request<{ deploy: JasnaDeployStatus }>(`/api/sessions/${encodeURIComponent(session)}/jasna/deploy`, {
       method: 'POST',
@@ -605,9 +693,10 @@ export const api = {
   jasnaTestUpload: (
     session: string,
     payload?: {
-      upload_mode?: 'rclone' | 'drive_mount';
+      upload_mode?: UploadMode | string;
       drive_dest?: string;
       drive_mount_dir?: string;
+      local_copy_dir?: string;
       rclone_config?: string;
     }
   ) =>
@@ -644,10 +733,12 @@ export const api = {
       upscale?: string;
       upscale_height?: number;
       encoder_settings?: string;
+      gpu_index?: string;
       auto_upload?: boolean;
-      upload_mode?: 'rclone' | 'drive_mount';
+      upload_mode?: UploadMode | string;
       upload_suffix?: string;
       drive_dest?: string;
+      local_copy_dir?: string;
     }
   ) =>
     request<{ task: JasnaTaskStatus }>(`/api/sessions/${encodeURIComponent(session)}/jasna/tasks`, {

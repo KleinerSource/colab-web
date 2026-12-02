@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -59,11 +60,13 @@ type TaskManifest struct {
 	EncoderSettings string   `json:"encoder_settings,omitempty"`
 	AutoUpload      bool     `json:"auto_upload"`
 	UploadMode      string   `json:"upload_mode"`
+	LocalCopyDir    string   `json:"local_copy_dir,omitempty"`
 	UploadSuffix    string   `json:"upload_suffix,omitempty"`
 	DriveDest       string   `json:"drive_dest,omitempty"`
 	RcloneConfig    string   `json:"rclone_config,omitempty"`
 	DriveChunkSize  string   `json:"drive_chunk_size,omitempty"`
 	DriveTransfers  int      `json:"drive_transfers,omitempty"`
+	GPUIndex        string   `json:"gpu_index,omitempty"`
 	InputSource     string   `json:"input_source"`
 	InputPath       string   `json:"input_path,omitempty"`
 	InputPaths      []string `json:"input_paths,omitempty"`
@@ -118,9 +121,11 @@ type TaskStatus struct {
 	WorkDir          string           `json:"work_dir,omitempty"`
 	AutoUpload       bool             `json:"auto_upload"`
 	UploadMode       string           `json:"upload_mode"`
+	LocalCopyDir     string           `json:"local_copy_dir,omitempty"`
 	UploadSuffix     string           `json:"upload_suffix,omitempty"`
 	DriveDest        string           `json:"drive_dest,omitempty"`
 	RemotePath       string           `json:"remote_path,omitempty"`
+	GPUIndex         string           `json:"gpu_index,omitempty"`
 	Stage            string           `json:"stage"`
 	LastStage        string           `json:"last_stage,omitempty"`
 	Stages           []StageStep      `json:"stages,omitempty"`
@@ -358,6 +363,87 @@ func computeSpecSignatures(m *TaskManifest, inputPath, outputPath, curTarget str
 	return primarySig, compatLegacyWorkerSig
 }
 
+func selectBestGPU(gpus []GPUDeviceInfo, busyCounts map[string]int, requested string, isColab bool) (idx string, name string, autoPicked bool, err error) {
+	if isColab {
+		return "0", "", false, nil
+	}
+	req := strings.TrimSpace(requested)
+	if req != "" && !strings.EqualFold(req, "auto") {
+		if len(gpus) == 0 {
+			return req, "", false, nil
+		}
+		for _, g := range gpus {
+			if strconv.Itoa(g.Index) == req {
+				return req, g.Name, false, nil
+			}
+		}
+		avail := make([]string, 0, len(gpus))
+		for _, g := range gpus {
+			avail = append(avail, fmt.Sprintf("#%d (%s)", g.Index, g.Name))
+		}
+		return "", "", false, fmt.Errorf("指定的 GPU #%s 不存在，当前节点可用 GPU: %s", req, strings.Join(avail, ", "))
+	}
+	if len(gpus) == 0 {
+		return "0", "", false, nil
+	}
+	if len(gpus) == 1 {
+		return strconv.Itoa(gpus[0].Index), gpus[0].Name, false, nil
+	}
+	sorted := make([]GPUDeviceInfo, len(gpus))
+	copy(sorted, gpus)
+	sort.Slice(sorted, func(i, j int) bool {
+		idxI := strconv.Itoa(sorted[i].Index)
+		idxJ := strconv.Itoa(sorted[j].Index)
+		busyI := busyCounts[idxI]
+		busyJ := busyCounts[idxJ]
+		if busyI != busyJ {
+			return busyI < busyJ
+		}
+		freeI := sorted[i].MemTotalMB - sorted[i].MemUsedMB
+		freeJ := sorted[j].MemTotalMB - sorted[j].MemUsedMB
+		if freeI != freeJ {
+			return freeI > freeJ
+		}
+		if sorted[i].UtilPercent != sorted[j].UtilPercent {
+			return sorted[i].UtilPercent < sorted[j].UtilPercent
+		}
+		return sorted[i].Index < sorted[j].Index
+	})
+	chosen := sorted[0]
+	return strconv.Itoa(chosen.Index), chosen.Name, true, nil
+}
+
+func collectActiveTaskGPUCounts(excludeTaskID string) map[string]int {
+	counts := make(map[string]int)
+	paths, _ := filepath.Glob(filepath.Join(stateBase, "jasna_*", "status.json"))
+	for _, p := range paths {
+		var t TaskStatus
+		if loadJSON(p, &t) != nil {
+			continue
+		}
+		tid := t.ID
+		if tid == "" {
+			tid = filepath.Base(filepath.Dir(p))
+		}
+		if tid == excludeTaskID || !isActiveTaskStage(t.Stage) {
+			continue
+		}
+		tname := t.TmuxSession
+		if tname == "" {
+			tname = "cw_" + tid
+		}
+		if !tmuxAlive(tname) {
+			continue
+		}
+		gIdx := strings.TrimSpace(t.GPUIndex)
+		if gIdx == "" || strings.EqualFold(gIdx, "auto") {
+			gIdx = "0"
+		}
+		counts[gIdx]++
+	}
+	return counts
+}
+
 func runJasnaProcess(m *TaskManifest, taskID, inputPath, outputPath string, isDir bool, logBoth func(string), logLineRaw func(string, byte)) ([]string, int, error) {
 	jasnaRoot := resolveJasnaRoot(m.JasnaRoot)
 	curDir := filepath.Join(jasnaRoot, "current")
@@ -379,6 +465,8 @@ func runJasnaProcess(m *TaskManifest, taskID, inputPath, outputPath string, isDi
 		return nil, 1, err
 	}
 
+	inputPath = expandHomeTilde(inputPath)
+	outputPath = expandHomeTilde(outputPath)
 	absIn, err := filepath.Abs(inputPath)
 	if err == nil {
 		inputPath = absIn
@@ -509,11 +597,15 @@ func runJasnaProcess(m *TaskManifest, taskID, inputPath, outputPath string, isDi
 	if !hasCmd("nvidia-smi") || exec.Command("nvidia-smi").Run() != nil {
 		return nil, 1, errors.New("GPU 无法访问，先排查 NVIDIA 驱动。")
 	}
-	if err := testNVENC(jasnaRoot, m.Codec, "0"); err != nil {
+	gpuIdx := strings.TrimSpace(m.GPUIndex)
+	if gpuIdx == "" || strings.EqualFold(gpuIdx, "auto") {
+		gpuIdx = "0"
+	}
+	if err := testNVENC(jasnaRoot, m.Codec, gpuIdx); err != nil {
 		return nil, 1, err
 	}
 
-	if strings.HasPrefix(m.Model, "ltx") && (dirExists("/content") || os.Getenv("COLAB_RELEASE_TAG") != "" || os.Getenv("COLAB_GPU") != "") {
+	if strings.HasPrefix(m.Model, "ltx") && detectIsColabEnv() {
 		logBoth("[colab-web] 提示：Colab 非官方支持环境（Issue #768），已确保驱动库注册到 /usr/lib64/nvidia 与 ldconfig，继续运行官方程序。")
 	}
 
@@ -586,7 +678,11 @@ func runJasnaProcess(m *TaskManifest, taskID, inputPath, outputPath string, isDi
 
 	cmd := exec.Command(jasnaBin, jasnaArgs...)
 	cmd.Dir = curDir
-	cmd.Env = buildJasnaEnv(jasnaRoot, "", true)
+	env := buildJasnaEnv(jasnaRoot, "", true)
+	if gpuIdx != "" && gpuIdx != "auto" {
+		env = append(env, "CUDA_VISIBLE_DEVICES="+gpuIdx)
+	}
+	cmd.Env = env
 	tail, combined, rc, runErr := streamProcess(cmd, func(txt string, sep byte) {
 		if logLineRaw != nil {
 			logLineRaw(txt, sep)
@@ -776,6 +872,32 @@ func cmdTaskRun(args []string) error {
 	}
 	defer slotFile.Close()
 
+	rawRequestedGPU := strings.TrimSpace(m.GPUIndex)
+	wasExplicitGPU := rawRequestedGPU != "" && !strings.EqualFold(rawRequestedGPU, "auto")
+	resolvedGPU, resolvedGPUName, autoPickedGPU, gpuErr := selectBestGPU(
+		queryAllGPUs(),
+		collectActiveTaskGPUCounts(taskID),
+		rawRequestedGPU,
+		detectIsColabEnv(),
+	)
+	if gpuErr != nil {
+		logBoth("[colab-web] 错误：" + gpuErr.Error())
+		setStage("failed", 1, gpuErr.Error(), "", "")
+		return gpuErr
+	}
+	if !detectIsColabEnv() {
+		m.GPUIndex = resolvedGPU
+		_ = loadJSON(stPath, &st)
+		st.GPUIndex = resolvedGPU
+		st.UpdatedAt = utcNow()
+		_ = saveJSONAtomic(stPath, st)
+		if autoPickedGPU {
+			logBoth(fmt.Sprintf("[colab-web] 多卡自动调度：已选择空闲 GPU #%s (%s)", resolvedGPU, resolvedGPUName))
+		} else if wasExplicitGPU && resolvedGPUName != "" {
+			logBoth(fmt.Sprintf("[colab-web] 使用指定 GPU #%s (%s)", resolvedGPU, resolvedGPUName))
+		}
+	}
+
 	if _, err := syncRcloneConfig(m.JasnaRoot, m.RcloneConfig); err != nil {
 		logBoth("[colab-web] 同步 rclone.conf 失败: " + err.Error())
 	}
@@ -828,11 +950,12 @@ func runSingleMode(m *TaskManifest, st *TaskStatus, tdir, stPath string, setStag
 	}
 
 	remotePath := ""
-	if m.AutoUpload && m.Mode == "run" {
+	if m.AutoUpload && m.Mode == "run" && strings.ToLower(strings.TrimSpace(m.UploadMode)) != "none" {
 		setStage("uploading", 0, "", "", outputFile)
 		var upErr error
+		destTarget := effectiveUploadDest(m.UploadMode, m.DriveDest, m.LocalCopyDir)
 		remotePath, upErr = uploadOneFile(
-			outputFile, m.UploadMode, m.UploadSuffix, m.DriveDest, m.JasnaRoot,
+			outputFile, m.UploadMode, m.UploadSuffix, destTarget, m.JasnaRoot,
 			m.DriveChunkSize, m.DriveTransfers, "", logBoth,
 			func(renamed string) {
 				outputFile = renamed
@@ -861,7 +984,7 @@ func runBatchMode(m *TaskManifest, st *TaskStatus, tdir, stPath string, setStage
 	_ = os.MkdirAll(m.WorkDir, 0o700)
 
 	total := len(st.Items)
-	autoUpload := m.AutoUpload && m.Mode == "run"
+	autoUpload := m.AutoUpload && m.Mode == "run" && strings.ToLower(strings.TrimSpace(m.UploadMode)) != "none"
 	logBoth(fmt.Sprintf("[colab-web] 开始顺序队列处理: 共 %d 部视频 (模型: %s, 模式: %s)", total, m.Model, m.Mode))
 
 	for idx := 0; idx < total; idx++ {
@@ -949,10 +1072,11 @@ func runBatchMode(m *TaskManifest, st *TaskStatus, tdir, stPath string, setStage
 
 		if autoUpload {
 			it.Stage = "uploading"
-			it.Detail = "正在上传 Google Drive..."
+			it.Detail = "正在上传/归档输出..."
 			setStage("uploading", 0, "", st.RemotePath, outRef)
+			destTarget := effectiveUploadDest(m.UploadMode, m.DriveDest, m.LocalCopyDir)
 			rpath, upErr := uploadOneFile(
-				outPath, m.UploadMode, m.UploadSuffix, m.DriveDest, m.JasnaRoot,
+				outPath, m.UploadMode, m.UploadSuffix, destTarget, m.JasnaRoot,
 				m.DriveChunkSize, m.DriveTransfers, "", logBoth,
 				func(renamed string) {
 					outPath = renamed
@@ -1236,13 +1360,13 @@ func cmdPostExportHook(args []string) error {
 	}
 
 	var remotePath string
-	if m.AutoUpload && m.Mode == "run" {
+	if m.AutoUpload && m.Mode == "run" && strings.ToLower(strings.TrimSpace(m.UploadMode)) != "none" {
 		st.Items[idx].OutputPath = outFile
 		st.Items[idx].Stage = "uploading"
 		if st.Items[idx].Progress < 85 {
 			st.Items[idx].Progress = 85
 		}
-		st.Items[idx].Detail = "正在上传 Google Drive..."
+		st.Items[idx].Detail = "正在上传/归档输出..."
 		st.CurrentItemIndex = st.Items[idx].Index
 		st.CurrentItemName = filepath.Base(inFile)
 		st.Stage = "uploading"
@@ -1254,8 +1378,9 @@ func cmdPostExportHook(args []string) error {
 
 		stageDir := filepath.Join(tdir, ".upload_stage")
 		var upErr error
+		destTarget := effectiveUploadDest(m.UploadMode, m.DriveDest, m.LocalCopyDir)
 		remotePath, upErr = uploadOneFile(
-			outFile, m.UploadMode, m.UploadSuffix, m.DriveDest, m.JasnaRoot,
+			outFile, m.UploadMode, m.UploadSuffix, destTarget, m.JasnaRoot,
 			m.DriveChunkSize, m.DriveTransfers, stageDir, logBoth, nil,
 		)
 		if upErr != nil {

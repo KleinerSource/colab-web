@@ -49,6 +49,10 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	updated, err := s.store.Update(func(c *config.AppConfig) {
+		if body.ColabEnabled != nil {
+			v := *body.ColabEnabled
+			c.ColabEnabled = &v
+		}
 		c.ColabBin = body.ColabBin
 		c.AuthMode = body.AuthMode
 		c.OAuthConfigPath = body.OAuthConfigPath
@@ -76,7 +80,12 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "保存配置失败: "+err.Error(), "")
 		return
 	}
-	s.colabSvc.InvalidateAllCaches()
+	if s.colabSvc != nil {
+		s.colabSvc.InvalidateAllCaches()
+	}
+	if s.nodeReg != nil {
+		s.nodeReg.RefreshAsync()
+	}
 	bin, binErr := s.store.ResolveColabBin()
 	persisted := s.store.GetPersisted()
 	writeJSON(w, http.StatusOK, map[string]any{

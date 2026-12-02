@@ -2,29 +2,89 @@ package colab
 
 import "time"
 
+// NodeCapabilities describes supported operations for a compute node (local / ssh / colab).
+type NodeCapabilities struct {
+	CanExecNotebook  bool `json:"can_exec_notebook"`
+	CanDriveMount    bool `json:"can_drive_mount"`
+	CanStop          bool `json:"can_stop"`
+	CanRestartKernel bool `json:"can_restart_kernel"`
+	CanManagePip     bool `json:"can_manage_pip"`
+	HasRuntimeLimit  bool `json:"has_runtime_limit"`
+	SupportsTerminal bool `json:"supports_terminal"`
+	SupportsFiles    bool `json:"supports_files"`
+	SupportsJasna    bool `json:"supports_jasna"`
+	SupportsMultiGPU bool `json:"supports_multi_gpu"`
+}
+
+// DefaultCapabilitiesForProvider returns standard capabilities for "local", "ssh", or "colab" nodes.
+func DefaultCapabilitiesForProvider(provider string) *NodeCapabilities {
+	switch provider {
+	case "local", "ssh":
+		return &NodeCapabilities{
+			CanExecNotebook:  false,
+			CanDriveMount:    false,
+			CanStop:          false,
+			CanRestartKernel: false,
+			CanManagePip:     false,
+			HasRuntimeLimit:  false,
+			SupportsTerminal: true,
+			SupportsFiles:    true,
+			SupportsJasna:    true,
+			SupportsMultiGPU: true,
+		}
+	default:
+		return &NodeCapabilities{
+			CanExecNotebook:  true,
+			CanDriveMount:    true,
+			CanStop:          true,
+			CanRestartKernel: true,
+			CanManagePip:     true,
+			HasRuntimeLimit:  true,
+			SupportsTerminal: true,
+			SupportsFiles:    true,
+			SupportsJasna:    true,
+			SupportsMultiGPU: false,
+		}
+	}
+}
+
 // SessionInfo merges server assignment, CLI status, and sanitized local metadata.
-// Security: never includes runtime_proxy_token.
+// It also acts as the unified compute-node view across local, SSH, and Colab providers.
+// Security: never includes runtime_proxy_token or SSH credentials.
 type SessionInfo struct {
-	Key            string         `json:"key"`
-	AccountID      string         `json:"account_id"`
-	AccountName    string         `json:"account_name"`
-	AccountEmail   string         `json:"account_email,omitempty"`
-	AccountColor   string         `json:"account_color,omitempty"`
-	Name           string         `json:"name"`
-	Endpoint       string         `json:"endpoint"`
-	Hardware       string         `json:"hardware"`
-	Accelerator    string         `json:"accelerator"`
-	Shape          string         `json:"shape"`
-	Variant        string         `json:"variant"`
-	Status         string         `json:"status"` // IDLE, BUSY, ACTIVE, UNKNOWN
-	Running        string         `json:"running,omitempty"`
-	LastExecution  *LastExecution `json:"last_execution,omitempty"`
-	KernelID       string         `json:"kernel_id,omitempty"`
-	SessionID      string         `json:"session_id,omitempty"`
-	TokenExpiresAt *time.Time     `json:"token_expires_at,omitempty"`
-	CreatedAt      *time.Time     `json:"created_at,omitempty"`
-	IsOrphan       bool           `json:"is_orphan"`
-	ConnectURL     string         `json:"connect_url"`
+	Key             string            `json:"key"`
+	Provider        string            `json:"provider,omitempty"` // local | ssh | colab
+	NodeID          string            `json:"node_id,omitempty"`
+	Host            string            `json:"host,omitempty"`
+	Port            int               `json:"port,omitempty"`
+	User            string            `json:"user,omitempty"`
+	OSInfo          string            `json:"os_info,omitempty"`
+	Arch            string            `json:"arch,omitempty"`
+	WorkDir         string            `json:"work_dir,omitempty"`
+	JasnaRoot       string            `json:"jasna_root,omitempty"`
+	DownloadDir     string            `json:"download_dir,omitempty"`
+	GPUCount        int               `json:"gpu_count,omitempty"`
+	ConnectionError string            `json:"connection_error,omitempty"`
+	Capabilities    *NodeCapabilities `json:"capabilities,omitempty"`
+	AccountID       string            `json:"account_id"`
+	AccountName     string            `json:"account_name"`
+	AccountEmail    string            `json:"account_email,omitempty"`
+	AccountColor    string            `json:"account_color,omitempty"`
+	Name            string            `json:"name"`
+	Endpoint        string            `json:"endpoint"`
+	Hardware        string            `json:"hardware"`
+	Accelerator     string            `json:"accelerator"`
+	Shape           string            `json:"shape"`
+	Variant         string            `json:"variant"`
+	Status          string            `json:"status"` // IDLE, BUSY, ACTIVE, ONLINE, OFFLINE, UNKNOWN
+	Running         string            `json:"running,omitempty"`
+	LastExecution   *LastExecution    `json:"last_execution,omitempty"`
+	KernelID        string            `json:"kernel_id,omitempty"`
+	SessionID       string            `json:"session_id,omitempty"`
+	TokenExpiresAt  *time.Time        `json:"token_expires_at,omitempty"`
+	CreatedAt       *time.Time        `json:"created_at,omitempty"`
+	IsOrphan        bool              `json:"is_orphan"`
+	ConnectURL      string            `json:"connect_url"`
 }
 
 // LastExecution describes the most recent code execution recorded in sessions.json / status.

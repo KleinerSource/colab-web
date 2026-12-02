@@ -23,6 +23,7 @@ import {
   Rocket,
   RotateCcw,
   Settings2,
+  ShieldCheck,
   Square,
   TerminalSquare,
   Trash2,
@@ -32,20 +33,28 @@ import {
 } from 'lucide-react';
 import { api, subscribeJasnaLogsStream, subscribeJasnaStream } from '../api/client';
 import type {
+  AccountSummary,
   DownloadBatchStatus,
   DriveMountState,
+  HealthInfo,
   JasnaConfig,
   JasnaConfigResponse,
+  JasnaGPUStatus,
   JasnaOverview,
   JasnaStreamMode,
   JasnaTaskLogs,
   JasnaTaskStatus,
+  NavTab,
   SessionInfo,
   StreamConnectionState,
+  UploadMode,
+  WizardSource,
 } from '../types';
 import { pushRoute } from '../utils/router';
 import { getSessionRuntimeStats } from '../utils/runtime';
-import { formatSessionOptionLabel, getSessionKey } from '../components/AccountBadge';
+import { getProviderLabel, getSessionKey, isAccountReadyForColab, ProviderBadge } from '../components/AccountBadge';
+import { NodeRequiredEmptyState } from '../components/NodeRequiredEmptyState';
+import { PreflightPanel } from '../components/PreflightPanel';
 import { useToast } from '../components/Toast';
 import { VideoDownloadPanel } from '../components/VideoDownloadPanel';
 import { JasnaTaskDetailModal } from '../components/JasnaTaskDetailModal';
@@ -54,10 +63,13 @@ import { TaskStageStepper } from '../components/TaskStageProgress';
 import {
   ACTIVE_TASK_STAGES,
   formatBytes,
+  formatGPUOptionLabel,
+  formatGPUSummary,
   formatPctValue,
   formatTaskDuration,
   formatTaskTime,
   getTaskStageMeta,
+  isMultiGPUCapableNode,
   normalizeUploadSuffix,
   summarizeTaskTarget,
   UPLOAD_SUFFIX_PRESETS,
@@ -66,9 +78,17 @@ import {
 
 interface JasnaStudioProps {
   sessions: SessionInfo[];
+  allSessions?: SessionInfo[];
+  accounts?: AccountSummary[];
+  accountScope?: string;
+  onChangeAccountScope?: (scope: string) => void;
   initialSession?: string;
   visible?: boolean;
+  health?: HealthInfo | null;
   runtimeAlertIntervalHours?: number;
+  onOpenWizard: (source?: WizardSource) => void;
+  onOpenCreateColab?: () => void;
+  onNavigate: (tab: NavTab) => void;
   onOpenTerminal: (session: string, tabId: string, title: string) => void;
 }
 
@@ -116,16 +136,29 @@ function getProgressBarColor(stage: string): string {
 
 export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   sessions,
+  allSessions,
+  accounts = [],
+  accountScope = 'all',
+  onChangeAccountScope,
   initialSession,
   visible = true,
+  health,
   runtimeAlertIntervalHours = 6,
+  onOpenWizard,
+  onOpenCreateColab,
+  onNavigate,
   onOpenTerminal,
 }) => {
   const { pushToast } = useToast();
   const activeSessions = sessions.filter((s) => !s.is_orphan);
+  const totalActiveNodeCount = (allSessions ?? sessions).filter((s) => !s.is_orphan).length;
+  const colabEnabled = Boolean(health?.colab_enabled);
+  const hasReadyColabAccount = accounts.some(isAccountReadyForColab);
 
   const [nowMs, setNowMs] = useState(() => Date.now());
-  const hasRuntimeTracking = activeSessions.some((s) => Boolean(s.created_at));
+  const hasRuntimeTracking = activeSessions.some(
+    (s) => Boolean(s.created_at) && (!s.provider || s.provider === 'colab')
+  );
   useEffect(() => {
     if (!visible || !hasRuntimeTracking) return;
     setNowMs(Date.now());
@@ -143,10 +176,20 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   });
   const sessionExists = Boolean(session && activeSessions.some((s) => getSessionKey(s) === session));
   const selectedSessInfo = activeSessions.find((s) => getSessionKey(s) === session) || null;
+  const hasRuntimeLimit =
+    selectedSessInfo?.capabilities?.has_runtime_limit !== undefined
+      ? selectedSessInfo.capabilities.has_runtime_limit
+      : !selectedSessInfo?.provider || selectedSessInfo.provider === 'colab';
+  const supportsDriveMount =
+    selectedSessInfo?.capabilities?.supports_drive_mount !== undefined
+      ? selectedSessInfo.capabilities.supports_drive_mount
+      : !selectedSessInfo?.provider || selectedSessInfo.provider === 'colab';
+  const supportsMultiGPU = isMultiGPUCapableNode(selectedSessInfo);
   const runtimeStats = useMemo(
-    () => getSessionRuntimeStats(selectedSessInfo?.created_at, nowMs, runtimeAlertIntervalHours),
-    [selectedSessInfo?.created_at, nowMs, runtimeAlertIntervalHours]
+    () => (hasRuntimeLimit ? getSessionRuntimeStats(selectedSessInfo?.created_at, nowMs, runtimeAlertIntervalHours) : null),
+    [hasRuntimeLimit, selectedSessInfo?.created_at, nowMs, runtimeAlertIntervalHours]
   );
+  const [preflightOpen, setPreflightOpen] = useState(false);
   const lastInitialRef = useRef<string | undefined>(undefined);
 
   const [overview, setOverview] = useState<JasnaOverview | null>(null);
@@ -164,6 +207,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   // Modals state
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [createModalPresetId, setCreateModalPresetId] = useState<string | null>(null);
+  const [createModalGpuIndex, setCreateModalGpuIndex] = useState<string>('');
   const [detailTaskId, setDetailTaskId] = useState<string>('');
   const [downloadModalOpen, setDownloadModalOpen] = useState(false);
   const [cfgModalOpen, setCfgModalOpen] = useState(false);
@@ -499,6 +543,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   const concurrencyFull = activeTaskCount >= maxConcurrent;
   const hasRunningTasks = activeTaskCount > 0;
   const initialProbing = sessionExists && !overview;
+  const jasnaReady = Boolean(overview?.env.jasna_installed);
   const isLegacyMigration = Boolean(
     overview?.env.control_mode === 'hybrid' || (overview?.env.legacy_waiting_tasks?.length || 0) > 0
   );
@@ -587,8 +632,9 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
     setLogsOpen(true);
   };
 
-  const openCreateModal = (presetId: string | null = null) => {
+  const openCreateModal = (presetId: string | null = null, gpuIdx = '') => {
     setCreateModalPresetId(presetId);
+    setCreateModalGpuIndex(gpuIdx);
     setCreateModalOpen(true);
   };
 
@@ -1034,6 +1080,11 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
             <span className="font-mono text-[11px] font-semibold text-slate-300 truncate">
               {wt.id}
             </span>
+            {supportsMultiGPU && (wt.gpu_index || hasMultiGPU) && (
+              <span className="px-1.5 py-0.2 rounded bg-violet-500/15 text-violet-400 border border-violet-500/30 font-mono text-[10px] shrink-0">
+                {wt.gpu_index ? `GPU #${wt.gpu_index}` : 'GPU 自动'}
+              </span>
+            )}
           </div>
           <span
             title={getTaskStageMeta(wt).label}
@@ -1234,6 +1285,8 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   };
 
   const gpu = overview?.gpu;
+  const nodeGPUs = supportsMultiGPU ? overview?.gpus || [] : [];
+  const hasMultiGPU = supportsMultiGPU && nodeGPUs.length > 1;
   const env = overview?.env;
   const memUsedGB = gpu ? gpu.mem_used_mb / 1024 : 0;
   const memTotalGB = gpu ? gpu.mem_total_mb / 1024 : 0;
@@ -1264,54 +1317,56 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
         </div>
 
         <div className="w-full sm:w-auto flex flex-wrap items-center gap-2">
-          <select
-            value={session}
-            onChange={(e) => {
-              const next = e.target.value;
-              lastInitialRef.current = next;
-              setSession(next);
-              pushRoute('jasna', next || undefined, true);
-            }}
-            className="w-full sm:w-auto rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs"
-          >
-            {activeSessions.length === 0 ? (
-              <option value="">无可用在线设备</option>
-            ) : (
-              activeSessions.map((s) => {
-                const key = getSessionKey(s);
-                const rt = getSessionRuntimeStats(s.created_at, nowMs, runtimeAlertIntervalHours);
-                return (
-                  <option key={key} value={key}>
-                    {formatSessionOptionLabel(s)}
-                    {rt ? ` · 剩 ${rt.remainingText}` : ''}
-                  </option>
-                );
-              })
-            )}
-          </select>
+          {sessionExists && (
+            <>
+              <select
+                value={session}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  lastInitialRef.current = next;
+                  setSession(next);
+                  pushRoute('jasna', next || undefined, true);
+                }}
+                className="w-full sm:w-auto rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs"
+              >
+                {activeSessions.map((s) => {
+                  const key = getSessionKey(s);
+                  const hasDupName = activeSessions.filter((x) => x.name === s.name).length > 1;
+                  const optionLabel = hasDupName
+                    ? `${s.name} (${s.account_name || getProviderLabel(s.provider)})`
+                    : s.name;
+                  return (
+                    <option key={key} value={key}>
+                      {optionLabel}
+                    </option>
+                  );
+                })}
+              </select>
 
-          <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs border border-slate-300 dark:border-slate-700 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={autoPoll}
-              onChange={(e) => setAutoPoll(e.target.checked)}
-              className="accent-emerald-500"
-            />
-            <span>自动监听</span>
-          </label>
+              <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs border border-slate-300 dark:border-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={autoPoll}
+                  onChange={(e) => setAutoPoll(e.target.checked)}
+                  className="accent-emerald-500"
+                />
+                <span>自动监听</span>
+              </label>
 
-          <button
-            type="button"
-            onClick={() => {
-              void fetchOverview(false, true);
-              void fetchDownloads(false, true);
-            }}
-            disabled={!session || !sessionExists || loadingOverview}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loadingOverview ? 'animate-spin' : ''}`} />
-            刷新状态
-          </button>
+              <button
+                type="button"
+                onClick={() => {
+                  void fetchOverview(false, true);
+                  void fetchDownloads(false, true);
+                }}
+                disabled={loadingOverview}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loadingOverview ? 'animate-spin' : ''}`} />
+                刷新状态
+              </button>
+            </>
+          )}
 
           <button
             type="button"
@@ -1321,6 +1376,21 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
             <Settings2 className="w-3.5 h-3.5 text-amber-400" />
             凭证与配置
           </button>
+
+          {sessionExists && (
+            <button
+              type="button"
+              onClick={() => setPreflightOpen((v) => !v)}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium border cursor-pointer ${
+                preflightOpen
+                  ? 'border-sky-500 bg-sky-500/20 text-sky-400'
+                  : 'border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-sky-400'
+              }`}
+            >
+              <ShieldCheck className="w-3.5 h-3.5" />
+              环境预检
+            </button>
+          )}
 
           {sessionExists && (
             <button
@@ -1351,35 +1421,71 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
           )}
 
           {sessionExists && (
-            <button
-              type="button"
-              onClick={() => openCreateModal(null)}
-              disabled={initialProbing}
-              title={initialProbing ? '正在检测设备环境，请稍候...' : undefined}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-sm disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
-            >
-              <Plus className="w-4 h-4" />
-              新建任务
-            </button>
+            !initialProbing && !jasnaReady && overview?.deploy?.stage !== 'deploying' ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => void handleDeploy(false)}
+                  disabled={deploying || loadingOverview}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 shadow-sm disabled:opacity-50 cursor-pointer"
+                >
+                  {deploying ? <Loader2 className="w-4 h-4 animate-spin" /> : <Rocket className="w-4 h-4" />}
+                  一键部署 Jasna LTX
+                </button>
+                <button
+                  type="button"
+                  disabled
+                  title="请先在当前节点完成 Jasna LTX 环境部署"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium border border-slate-300 dark:border-slate-700 text-slate-400 opacity-50 cursor-not-allowed"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  新建任务
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={() => openCreateModal(null)}
+                disabled={initialProbing || !jasnaReady}
+                title={
+                  initialProbing
+                    ? '正在检测设备环境，请稍候...'
+                    : !jasnaReady
+                    ? '正在部署或尚未完成 Jasna 环境部署'
+                    : undefined
+                }
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-sm disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                新建任务
+              </button>
+            )
           )}
         </div>
       </div>
 
       {!session || !sessionExists ? (
-        <div className="rounded-2xl border border-dashed border-slate-300 dark:border-slate-800 p-12 text-center space-y-2">
-          <AlertTriangle className="w-9 h-9 text-amber-400 mx-auto" />
-          <div className="text-sm font-semibold">暂无可用的在线 Colab 设备</div>
-          <p className="text-xs text-slate-500 max-w-md mx-auto">
-            请先前往「设备管理」手动创建并启动一台 GPU 设备（推荐 G4 RTX PRO 6000 Blackwell），再返回此处进行 Jasna 部署与视频任务发布。
-          </p>
-        </div>
+        <NodeRequiredEmptyState
+          featureTitle="Jasna LTX 视频修复控制台"
+          featureDesc="请先接入一台算力节点（本机 Linux GPU、私有 SSH 服务器，或登录 Colab 账号后创建云端设备），随后即可在此一键部署 Jasna LTX 并运行推理任务。"
+          totalNodeCount={totalActiveNodeCount}
+          accountScope={accountScope}
+          colabEnabled={colabEnabled}
+          hasReadyColabAccount={hasReadyColabAccount}
+          onResetScope={() => onChangeAccountScope?.('all')}
+          onOpenWizard={onOpenWizard}
+          onNavigate={onNavigate}
+          onOpenCreateColab={onOpenCreateColab}
+        />
       ) : (
         <>
           {/* 1. Unified Compact GPU, System Telemetry & Environment Card */}
           <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 p-2.5 sm:p-3 space-y-2 shadow-sm">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="min-w-0 flex flex-wrap items-center gap-x-2 gap-y-0.5 flex-1">
-                <h3 className="text-sm sm:text-base font-bold tracking-tight shrink-0">{session}</h3>
+                <h3 className="text-sm sm:text-base font-bold tracking-tight shrink-0">
+                  {selectedSessInfo?.name || session}
+                </h3>
                 <span
                   className={`text-[10px] px-2 py-0.5 rounded-full font-semibold shrink-0 inline-flex items-center gap-1 ${
                     initialProbing
@@ -1401,16 +1507,20 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                   )}
                 </span>
                 <span
-                  className="text-[11px] text-slate-400 font-mono truncate max-w-full"
+                  className="text-[11px] text-slate-400 font-mono truncate max-w-full flex items-center gap-1.5"
                   title={
                     gpu
-                      ? `${gpu.name} (${Math.round(memTotalGB)}GB) · ${gpu.temp_c.toFixed(0)}°C · ${gpu.power_w.toFixed(0)}W${gpu.driver_version ? ` · Driver ${gpu.driver_version}` : ''}`
+                      ? `${hasMultiGPU ? formatGPUSummary(nodeGPUs, gpu) : `${gpu.name} (${Math.round(memTotalGB)}GB)`} · ${gpu.temp_c.toFixed(0)}°C · ${gpu.power_w.toFixed(0)}W${gpu.driver_version ? ` · Driver ${gpu.driver_version}` : ''}`
                       : selectedSessInfo?.hardware || ''
                   }
                 >
-                  {gpu
-                    ? `${gpu.name} (${Math.round(memTotalGB)}GB) · ${gpu.temp_c.toFixed(0)}°C · ${gpu.power_w.toFixed(0)}W`
-                    : selectedSessInfo?.hardware || '正在探测设备状态...'}
+                  {selectedSessInfo && <ProviderBadge provider={selectedSessInfo.provider} compact />}
+                  <span>
+                    {gpu
+                      ? `${hasMultiGPU ? formatGPUSummary(nodeGPUs, gpu) : `${gpu.name} (${Math.round(memTotalGB)}GB)`} · ${gpu.temp_c.toFixed(0)}°C · ${gpu.power_w.toFixed(0)}W`
+                      : selectedSessInfo?.hardware || '正在探测设备状态...'}
+                    {overview?.env.os_pretty_name ? ` · ${overview.env.os_pretty_name}` : ''}
+                  </span>
                 </span>
               </div>
 
@@ -1622,7 +1732,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                       <div
                         className={`h-full rounded-full transition-all duration-500 ${
                           runtimeStats.inFinalCountdown || runtimeStats.level === 'critical'
-                            ? `bg-rose-500${runtimeStats.inFinalCountdown ? ' animate-pulse' : ''}`
+                            ? 'bg-rose-500'
                             : runtimeStats.level === 'warning'
                             ? 'bg-amber-500'
                             : 'bg-emerald-500'
@@ -1704,22 +1814,29 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                   <button
                     type="button"
                     onClick={() => setCfgModalOpen(true)}
-                    title="点击配置 Google Drive / rclone 上传通道"
+                    title="点击配置归档 / 上传通道（本地保留、目录复制、rclone 或 Drive）"
                     className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full leading-4 font-medium cursor-pointer transition-colors ${
                       initialProbing
                         ? 'bg-slate-700/40 text-slate-400 hover:bg-slate-700/60'
-                        : overview?.env.rclone_configured || overview?.env.drive_mounted
+                        : overview?.env.rclone_configured ||
+                          overview?.env.drive_mounted ||
+                          cfgMeta?.config.upload_mode === 'none' ||
+                          cfgMeta?.config.upload_mode === 'local_dir'
                         ? 'bg-emerald-500/15 text-emerald-400 hover:bg-emerald-500/25'
                         : 'bg-amber-500/15 text-amber-400 hover:bg-amber-500/25'
                     }`}
                   >
                     {initialProbing
-                      ? 'Drive 检测中...'
+                      ? '传输检测中...'
                       : overview?.env.rclone_configured
                       ? 'rclone 就绪'
                       : overview?.env.drive_mounted
                       ? 'Drive 已挂载'
-                      : 'Drive 未配置'}
+                      : cfgMeta?.config.upload_mode === 'local_dir'
+                      ? '本地目录归档'
+                      : cfgMeta?.config.upload_mode === 'none'
+                      ? '本地保留 (不上传)'
+                      : '上传未配置'}
                   </button>
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5 ml-auto">
@@ -1733,6 +1850,86 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                   </span>
                 </div>
               </div>
+
+              {hasMultiGPU && (
+                <div className="pt-2 border-t border-slate-200/60 dark:border-slate-800/70 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <span className="font-medium text-slate-400">
+                      多 GPU 设备状态（共识别 {nodeGPUs.length} 张 · 单任务绑定单卡，多任务可跨卡并行）
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-2">
+                    {nodeGPUs.map((g, idx) => {
+                      const gpuIdxStr = String(g.index ?? idx);
+                      const tasksOnCard = activeTasks.filter((t) => ((t.gpu_index || '0').trim() || '0') === gpuIdxStr);
+                      const cardMemUsed = g.mem_used_mb / 1024;
+                      const cardMemTotal = g.mem_total_mb / 1024;
+                      const cardMemPct = cardMemTotal > 0 ? Math.min(100, Math.round((cardMemUsed / cardMemTotal) * 100)) : 0;
+                      const cardUtilPct = Math.min(100, Math.round(g.util_percent || 0));
+                      return (
+                        <div
+                          key={`multi-gpu-card-${gpuIdxStr}`}
+                          className={`rounded-lg border px-2.5 py-2 space-y-1.5 text-[11px] ${
+                            tasksOnCard.length > 0
+                              ? 'border-emerald-500/35 bg-emerald-500/5'
+                              : 'border-slate-200 dark:border-slate-800 bg-white/60 dark:bg-slate-900/50'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1.5">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span className="font-mono font-bold text-emerald-400 shrink-0">GPU #{gpuIdxStr}</span>
+                              <span
+                                className={`px-1.5 py-0.2 rounded-full text-[10px] font-medium shrink-0 ${
+                                  tasksOnCard.length > 0
+                                    ? 'bg-emerald-500/15 text-emerald-400'
+                                    : 'bg-slate-700/40 text-slate-400'
+                                }`}
+                                title={tasksOnCard.map((t) => t.id).join(', ')}
+                              >
+                                {tasksOnCard.length > 0 ? `运行中 (${tasksOnCard.length})` : '空闲'}
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={!overview?.env.jasna_installed}
+                              onClick={() => openCreateModal(null, gpuIdxStr)}
+                              className="px-1.5 py-0.5 rounded border border-emerald-500/35 text-emerald-400 hover:bg-emerald-500/15 disabled:opacity-40 text-[10px] font-medium shrink-0 cursor-pointer"
+                              title={`使用 GPU #${gpuIdxStr} 创建新任务`}
+                            >
+                              用此卡创建
+                            </button>
+                          </div>
+                          <div className="truncate text-[10px] text-slate-400 font-mono" title={g.name}>
+                            {g.name} · {g.temp_c.toFixed(0)}°C · {g.power_w.toFixed(0)}W
+                          </div>
+                          <div className="grid grid-cols-2 gap-2">
+                            <div className="space-y-0.5">
+                              <div className="flex justify-between text-[10px] font-mono">
+                                <span className="text-slate-500">负载</span>
+                                <span className="text-emerald-400">{cardUtilPct}%</span>
+                              </div>
+                              <div className="h-1 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                                <div className="h-full rounded-full bg-emerald-500" style={{ width: `${cardUtilPct}%` }} />
+                              </div>
+                            </div>
+                            <div className="space-y-0.5">
+                              <div className="flex justify-between text-[10px] font-mono">
+                                <span className="text-slate-500">显存</span>
+                                <span className="text-indigo-400">
+                                  {cardMemUsed.toFixed(1)}/{Math.round(cardMemTotal)}G
+                                </span>
+                              </div>
+                              <div className="h-1 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                                <div className="h-full rounded-full bg-indigo-500" style={{ width: `${cardMemPct}%` }} />
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
 
             {overview?.env.jasna_installed && !overview?.env.activated && (
@@ -1765,7 +1962,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
               <div className="space-y-1 pt-0.5">
                 <div className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
                   {(overview.deploy.progress || 0) <= 0 ? (
-                    <div className="h-full w-1/3 rounded-full bg-amber-500 animate-pulse" />
+                    <div className="h-full w-1/3 rounded-full bg-amber-500" />
                   ) : (
                     <div
                       className="h-full rounded-full bg-amber-500 transition-all duration-500"
@@ -1795,6 +1992,39 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
               </div>
             )}
           </div>
+
+          {preflightOpen && sessionExists && <PreflightPanel session={session} />}
+
+          {!initialProbing && !jasnaReady && overview?.deploy?.stage !== 'deploying' && (
+            <div className="rounded-2xl border border-amber-500/35 bg-amber-500/10 p-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="space-y-1 min-w-0">
+                <div className="text-sm font-semibold text-amber-600 dark:text-amber-300 flex items-center gap-2">
+                  <Rocket className="w-4 h-4 shrink-0" /> 前置步骤：部署 Jasna LTX 环境
+                </div>
+                <div className="text-xs text-slate-600 dark:text-slate-300">
+                  ① 算力节点已就绪 ✓ → ② 环境预检（可选） → ③ 一键部署 Jasna LTX → ④ 在线激活后即可新建推理任务（「批量下载」可提前使用）。
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setPreflightOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium border border-sky-500/40 bg-sky-500/10 text-sky-400 hover:bg-sky-500/20 cursor-pointer"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" /> 环境预检
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleDeploy(false)}
+                  disabled={deploying || loadingOverview}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 disabled:opacity-50 cursor-pointer"
+                >
+                  {deploying ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Rocket className="w-3.5 h-3.5" />}
+                  一键部署 Jasna LTX
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* 2. Running Tasks & Draggable Waiting Queue (Compact Cards -> Click for Detail Modal) */}
           <div className="space-y-4">
@@ -1836,6 +2066,11 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                             <span className="font-mono text-[11px] font-semibold text-slate-400 truncate">
                               {t.id}
                             </span>
+                            {supportsMultiGPU && (t.gpu_index || hasMultiGPU) && (
+                              <span className="px-1.5 py-0.2 rounded bg-violet-500/15 text-violet-400 border border-violet-500/30 text-[10px] font-mono shrink-0">
+                                {t.gpu_index ? `GPU #${t.gpu_index}` : 'GPU 自动'}
+                              </span>
+                            )}
                             {isBatchOrDir && (
                               <span className="px-1.5 py-0.2 rounded bg-sky-500/15 text-sky-400 border border-sky-500/30 text-[10px] font-mono shrink-0">
                                 {t.completed_items ?? 0}/{t.total_items || t.items?.length || 0}
@@ -1865,7 +2100,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                         <div className="space-y-1">
                           <div className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
                             {pctNum <= 0 ? (
-                              <div className={`h-full w-1/3 rounded-full ${getProgressBarColor(t.stage)} animate-pulse`} />
+                              <div className={`h-full w-1/3 rounded-full ${getProgressBarColor(t.stage)}`} />
                             ) : (
                               <div
                                 className={`h-full rounded-full transition-all duration-500 ${getProgressBarColor(t.stage)}`}
@@ -2078,6 +2313,11 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                                 推理
                               </span>
                               <span className="font-mono font-semibold">{t.id}</span>
+                              {supportsMultiGPU && t.gpu_index && (
+                                <span className="px-1.5 py-0.2 rounded bg-violet-500/15 text-violet-400 border border-violet-500/30 text-[10px] font-mono">
+                                  GPU #{t.gpu_index}
+                                </span>
+                              )}
                               <span className={`px-2 py-0.5 rounded-full border text-[10px] ${sm.cls}`}>
                                 {sm.label}
                               </span>
@@ -2450,6 +2690,8 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
       <JasnaTaskDetailModal
         task={detailTask}
         session={session}
+        gpus={nodeGPUs}
+        supportsMultiGPU={supportsMultiGPU}
         concurrencyFull={concurrencyFull}
         activeTaskCount={activeTaskCount}
         maxConcurrent={maxConcurrent}
@@ -2477,9 +2719,13 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
         open={createModalOpen}
         session={session}
         sessionExists={sessionExists}
+        selectedNode={selectedSessInfo}
+        gpus={nodeGPUs}
         overview={overview}
         cfgMeta={cfgMeta}
         initialPresetId={createModalPresetId}
+        initialGpuIndex={createModalGpuIndex}
+        activeTasks={activeTasks}
         activeTaskCount={activeTaskCount}
         maxConcurrent={maxConcurrent}
         hasRunningTasks={hasRunningTasks}
@@ -2498,7 +2744,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
 
       {/* Logs Modal Drawer */}
       {logsOpen && (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/70 backdrop-blur-sm p-2 sm:p-4">
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/70 p-2 sm:p-4">
           <div className="w-full max-w-4xl h-[88dvh] sm:h-[80vh] rounded-2xl border border-slate-800 bg-slate-900 flex flex-col shadow-2xl overflow-hidden">
             <div className="px-4 sm:px-5 py-3.5 border-b border-slate-800 flex items-center justify-between gap-3">
               <div className="flex items-center gap-3">
@@ -2622,7 +2868,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
       {/* Batch Video Downloader Modal (save-to-dir only) */}
       {downloadModalOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-2 sm:p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-2 sm:p-4"
           onClick={(e) => {
             if (e.target === e.currentTarget) setDownloadModalOpen(false);
           }}
@@ -2650,7 +2896,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                 showList={false}
                 frameless
                 externalBatches={downloadBatches}
-                defaultDir={cfgMeta?.config.download_dir}
+                defaultDir={selectedSessInfo?.download_dir || cfgMeta?.config.download_dir}
                 defaultConcurrency={cfgMeta?.config.download_concurrency}
                 activeBatchId={
                   downloadBatches.find((b) => b.stage === 'queued' || b.stage === 'downloading')?.id
@@ -2670,7 +2916,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
       {/* Update Scripts / Jasna Confirmation Modal */}
       {confirmUpdateOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-3"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-3"
           onClick={(e) => {
             if (e.target === e.currentTarget) setConfirmUpdateOpen(false);
           }}
@@ -2714,7 +2960,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
       {/* Cancel Jasna Task Confirmation Modal */}
       {confirmCancelTask && (
         <div
-          className="fixed inset-0 z-[70] flex items-center justify-center bg-black/70 backdrop-blur-sm p-3"
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-black/70 p-3"
           onClick={(e) => {
             if (e.target === e.currentTarget && !cancellingTaskId) {
               setConfirmCancelTask(null);
@@ -2781,7 +3027,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
       {/* Cancel Batch Download Confirmation Modal */}
       {confirmCancelDownload && (
         <div
-          className="fixed inset-0 z-[70] flex items-center justify-center bg-black/70 backdrop-blur-sm p-3"
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-black/70 p-3"
           onClick={(e) => {
             if (e.target === e.currentTarget && !cancellingDownloadId) {
               setConfirmCancelDownload(null);
@@ -2832,7 +3078,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
       {/* Delete Single Task / Download Record Confirmation Modal */}
       {confirmDeleteRecord && (
         <div
-          className="fixed inset-0 z-[70] flex items-center justify-center bg-black/70 backdrop-blur-sm p-3"
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-black/70 p-3"
           onClick={(e) => {
             if (e.target === e.currentTarget && !deletingRecordKey) {
               setConfirmDeleteRecord(null);
@@ -2905,6 +3151,10 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
           initialMeta={cfgMeta}
           session={session}
           sessionExists={sessionExists}
+          supportsDriveMount={supportsDriveMount}
+          supportsMultiGPU={supportsMultiGPU}
+          nodeGPUs={nodeGPUs}
+          activeTasks={activeTasks}
           env={overview?.env}
           onOpenTerminal={() => {
             setCfgModalOpen(false);
@@ -2929,6 +3179,10 @@ interface JasnaConfigModalProps {
   initialMeta: JasnaConfigResponse;
   session: string;
   sessionExists: boolean;
+  supportsDriveMount?: boolean;
+  supportsMultiGPU?: boolean;
+  nodeGPUs?: JasnaGPUStatus[];
+  activeTasks?: JasnaTaskStatus[];
   env?: JasnaOverview['env'];
   onOpenTerminal?: () => void;
   onOverviewRefresh?: () => void;
@@ -2940,12 +3194,17 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
   initialMeta,
   session,
   sessionExists,
+  supportsDriveMount = true,
+  supportsMultiGPU = false,
+  nodeGPUs = [],
+  activeTasks = [],
   env,
   onOpenTerminal,
   onOverviewRefresh,
   onClose,
   onSaved,
 }) => {
+  const hasMultiGPU = supportsMultiGPU && nodeGPUs.length > 1;
   const { pushToast } = useToast();
   const [form, setForm] = useState<JasnaConfig>({
     ...initialMeta.config,
@@ -3118,17 +3377,18 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
             upload_mode: form.upload_mode || 'rclone',
             drive_dest: form.drive_dest,
             drive_mount_dir: form.drive_mount_dir,
+            local_copy_dir: form.local_copy_dir,
             rclone_config: form.rclone_config.trim() ? form.rclone_config : undefined,
           });
           pushToast({
             type: res.ok ? 'success' : 'info',
-            title: res.ok ? '配置已保存并同步到当前设备' : '配置已保存（当前设备检测提示）',
+            title: res.ok ? '配置已保存并同步到当前节点' : '配置已保存（当前节点检测提示）',
             detail: res.message,
           });
         } catch (syncErr) {
           pushToast({
             type: 'info',
-            title: '配置已保存到本机，但同步当前设备失败',
+            title: '配置已保存到本机，但同步当前节点失败',
             detail: syncErr instanceof Error ? syncErr.message : String(syncErr),
           });
         }
@@ -3154,18 +3414,19 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
     try {
       const updated = await persistConfig();
       if (!updated) return;
-      const mode = (form.upload_mode || 'rclone') as 'rclone' | 'drive_mount';
+      const mode = (form.upload_mode || 'rclone') as UploadMode;
       const res = await api.jasnaTestUpload(session, {
         upload_mode: mode,
         drive_dest: form.drive_dest,
         drive_mount_dir: form.drive_mount_dir,
+        local_copy_dir: form.local_copy_dir,
         rclone_config: !clearRclone && form.rclone_config.trim() ? form.rclone_config : undefined,
       });
       setTestResult(res);
       onOverviewRefresh?.();
       pushToast({
         type: res.ok ? 'success' : 'error',
-        title: res.ok ? '配置已同步且 Google Drive 连通' : '配置已保存，Drive 检测未就绪',
+        title: res.ok ? '配置已同步且输出通道就绪' : '配置已保存，输出通道检测未就绪',
         detail: res.message,
       });
     } catch (err) {
@@ -3178,7 +3439,7 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-2 sm:p-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-2 sm:p-4">
       <form
         onSubmit={handleSave}
         className="w-full max-w-2xl rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden flex flex-col max-h-[90dvh] sm:max-h-[88vh]"
@@ -3241,17 +3502,21 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
             <div>
-              <label className="block font-semibold mb-1">默认上传通道</label>
+              <label className="block font-semibold mb-1">默认上传 / 归档通道</label>
               <select
                 value={form.upload_mode || 'rclone'}
                 onChange={(e) => {
-                  setForm({ ...form, upload_mode: e.target.value as 'rclone' | 'drive_mount' });
+                  setForm({ ...form, upload_mode: e.target.value as UploadMode });
                   setTestResult(null);
                 }}
                 className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2"
               >
-                <option value="rclone">rclone 无头上传（推荐）</option>
-                <option value="drive_mount">/content/drive 挂载盘拷贝</option>
+                <option value="none">不自动上传（仅保留输出文件）</option>
+                <option value="local_dir">本地目录归档 (local_dir)</option>
+                <option value="rclone">rclone 无头上传（网盘 / S3）</option>
+                {(supportsDriveMount || form.upload_mode === 'drive_mount') && (
+                  <option value="drive_mount">/content/drive Colab 挂载盘拷贝</option>
+                )}
               </select>
             </div>
             <div>
@@ -3285,6 +3550,48 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
                 }
                 className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono"
               />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block font-semibold mb-1">默认本地归档目录 (local_dir 模式用)</label>
+              <input
+                value={form.local_copy_dir || ''}
+                onChange={(e) => setForm({ ...form, local_copy_dir: e.target.value })}
+                placeholder="~/jasna-archive 或 /mnt/nas/jasna-out"
+                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">
+                默认 CUDA GPU（仅 SSH / 本机生效，留空=自动选空闲卡）
+              </label>
+              {hasMultiGPU ? (
+                <select
+                  value={form.gpu_index || ''}
+                  onChange={(e) => setForm({ ...form, gpu_index: e.target.value })}
+                  className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono"
+                >
+                  <option value="">自动选择空闲 GPU</option>
+                  {nodeGPUs.map((g, idx) => {
+                    const val = String(g.index ?? idx);
+                    const busyCnt = activeTasks.filter((t) => ((t.gpu_index || '0').trim() || '0') === val).length;
+                    return (
+                      <option key={val} value={val}>
+                        {formatGPUOptionLabel(g, idx, busyCnt)}
+                      </option>
+                    );
+                  })}
+                </select>
+              ) : (
+                <input
+                  value={form.gpu_index || ''}
+                  onChange={(e) => setForm({ ...form, gpu_index: e.target.value })}
+                  placeholder="留空=自动，或填单个索引如 0、1"
+                  className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono"
+                />
+              )}
             </div>
           </div>
 
@@ -3357,8 +3664,19 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
             </div>
           </div>
 
-          {/* Mode-specific Drive setup guide */}
-          {(form.upload_mode || 'rclone') === 'rclone' ? (
+          {/* Mode-specific upload / Drive setup guide */}
+          {(form.upload_mode || 'rclone') === 'none' || form.upload_mode === 'local_dir' ? (
+            <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/5 p-3 space-y-1.5 text-[11px] text-slate-400">
+              <div className="font-semibold text-emerald-400">
+                {form.upload_mode === 'local_dir' ? '本地目录归档模式 (local_dir)' : '仅本地保留模式 (none)'}
+              </div>
+              <p>
+                {form.upload_mode === 'local_dir'
+                  ? '适用于私有 Linux / Ubuntu 服务器：导出完成后将自动复制（可附带自定义后缀）到上方配置的归档目录（支持 NAS 挂载路径）。'
+                  : '任务导出后将直接保留在节点工作目录中，跳过远端上传步骤（最适合私有服务器直出本地文件）。'}
+              </p>
+            </div>
+          ) : (form.upload_mode || 'rclone') === 'rclone' ? (
             <div className="rounded-xl border border-sky-500/25 bg-sky-500/5 p-3 space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="font-semibold text-sky-400">rclone 无头上传配置方法（推荐，新开设备自动下发免网页）</div>

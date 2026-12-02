@@ -13,10 +13,157 @@ export type NavTab =
 
 export type AccountColor = 'amber' | 'sky' | 'emerald' | 'violet' | 'rose' | 'cyan' | 'indigo' | 'orange';
 
+export type NodeProvider = 'local' | 'ssh' | 'colab';
+
+export type WizardSource = 'local' | 'ssh' | 'colab';
+
+export type UploadMode = 'none' | 'local_dir' | 'rclone' | 'drive_mount';
+
+export interface NodeCapabilities {
+  can_exec_notebook?: boolean;
+  can_drive_mount?: boolean;
+  can_stop?: boolean;
+  can_restart_kernel?: boolean;
+  can_manage_pip?: boolean;
+  supports_terminal: boolean;
+  supports_files: boolean;
+  supports_jasna: boolean;
+  supports_multi_gpu?: boolean;
+  supports_stop: boolean;
+  supports_restart_kernel: boolean;
+  supports_packages: boolean;
+  supports_drive_mount: boolean;
+  supports_colab_url: boolean;
+  has_runtime_limit: boolean;
+}
+
+export interface LocalNodeConfig {
+  enabled: boolean;
+  name: string;
+  jasna_root?: string;
+  work_dir?: string;
+  download_dir?: string;
+  output_dir?: string;
+  http_proxy?: string;
+  https_proxy?: string;
+  no_proxy?: string;
+  max_concurrent?: number;
+  gpu_index?: string;
+}
+
+export interface SSHNodeConfig {
+  id: string;
+  name: string;
+  color: AccountColor | string;
+  enabled: boolean;
+  host: string;
+  port: number;
+  user: string;
+  auth_type: 'managed_key' | 'key_file' | 'private_key' | 'password' | string;
+  key_path?: string;
+  private_key_pem?: string;
+  passphrase?: string;
+  password?: string;
+  host_key_policy?: 'tofu' | 'insecure' | string;
+  host_fingerprint?: string;
+  jasna_root?: string;
+  work_dir?: string;
+  download_dir?: string;
+  output_dir?: string;
+  http_proxy?: string;
+  https_proxy?: string;
+  no_proxy?: string;
+  max_concurrent?: number;
+  gpu_index?: string;
+  jasna_override?: AccountJasnaOverride | null;
+  notes?: string;
+  created_at?: string;
+  has_password?: boolean;
+  has_private_key?: boolean;
+  has_passphrase?: boolean;
+  has_rclone_config?: boolean;
+}
+
+export interface SSHTestResult {
+  ok: boolean;
+  host?: string;
+  port?: number;
+  user?: string;
+  os_info?: string;
+  arch?: string;
+  home_dir?: string;
+  gpu_names?: string[];
+  driver_ver?: string;
+  host_fingerprint?: string;
+  latency_ms?: number;
+  message?: string;
+  error?: string;
+}
+
+export interface PreflightCheck {
+  key: string;
+  label: string;
+  status: 'pass' | 'warn' | 'fail' | string;
+  summary: string;
+  detail?: string;
+  remediation_cmd?: string;
+  remediation_doc?: string;
+}
+
+export interface GPUDeviceInfo {
+  index: number;
+  name: string;
+  driver_version: string;
+  mem_used_mb: number;
+  mem_total_mb: number;
+  util_percent: number;
+  temp_c: number;
+  power_w: number;
+}
+
+export interface PreflightReport {
+  session?: string;
+  node_key?: string;
+  provider?: string;
+  os_id: string;
+  os_version: string;
+  os_pretty_name: string;
+  kernel: string;
+  arch: string;
+  is_colab: boolean;
+  is_container: boolean;
+  package_manager: string;
+  username: string;
+  is_root: boolean;
+  has_sudo: boolean;
+  passwordless_sudo: boolean;
+  can_auto_install_dep: boolean;
+  gpus: GPUDeviceInfo[];
+  driver_version?: string;
+  driver_major: number;
+  libcuda_ok: boolean;
+  nvenc_codecs?: string[];
+  missing_deps?: string[];
+  jasna_root: string;
+  work_dir: string;
+  disk_free_gb: number;
+  disk_total_gb: number;
+  github_reachable: boolean;
+  latest_release_tag?: string;
+  jasna_installed: boolean;
+  jasna_version?: string;
+  activated: boolean;
+  ready_to_deploy: boolean;
+  ready_to_run: boolean;
+  checks: PreflightCheck[];
+  checked_at: string;
+}
+
 export interface AccountJasnaOverride {
-  upload_mode?: 'rclone' | 'drive_mount' | '';
+  upload_mode?: UploadMode | '';
   drive_dest?: string;
   drive_mount_dir?: string;
+  local_copy_dir?: string;
   rclone_config?: string;
   upload_suffix?: string | null;
 }
@@ -94,6 +241,19 @@ export interface LastExecution {
 
 export interface SessionInfo {
   key?: string;
+  provider?: NodeProvider | string;
+  node_id?: string;
+  host?: string;
+  port?: number;
+  user?: string;
+  os_info?: string;
+  arch?: string;
+  work_dir?: string;
+  jasna_root?: string;
+  download_dir?: string;
+  gpu_count?: number;
+  connection_error?: string;
+  capabilities?: NodeCapabilities;
   account_id?: string;
   account_name?: string;
   account_email?: string;
@@ -147,18 +307,25 @@ export interface WhoAmIInfo {
 
 export interface HealthInfo {
   status: string;
+  product_name?: string;
   app_version?: string;
   go_version: string;
   os: string;
+  colab_enabled?: boolean;
   colab_found: boolean;
   colab_bin: string;
   cli_version: string;
   latest_version?: string;
+  local_node_enabled?: boolean;
+  local_node_supported?: boolean;
+  ssh_node_count?: number;
+  enabled_ssh_count?: number;
   auth_mode: string;
   ssh_ready: boolean;
   telegram_enabled?: boolean;
   account_count?: number;
   enabled_account_count?: number;
+  colab_ready_account_count?: number;
   default_account_id?: string;
   time: string;
 }
@@ -324,9 +491,11 @@ export interface JasnaTaskPreset {
   upscale_height: number;
   encoder_settings: string;
   auto_upload: boolean;
-  upload_mode: 'rclone' | 'drive_mount';
+  upload_mode: UploadMode | string;
   upload_suffix: string;
   drive_dest: string;
+  local_copy_dir?: string;
+  gpu_index?: string;
 }
 
 export interface JasnaConfig {
@@ -350,14 +519,16 @@ export interface JasnaConfig {
   upscale_height: number;
   encoder_settings: string;
   auto_upload: boolean;
-  upload_mode: 'rclone' | 'drive_mount';
+  upload_mode: UploadMode | string;
   upload_suffix: string;
   drive_dest: string;
   drive_mount_dir: string;
+  local_copy_dir?: string;
   rclone_config: string;
   drive_chunk_size: string;
   drive_transfers: number;
   max_concurrent: number;
+  gpu_index?: string;
   download_dir?: string;
   download_concurrency?: number;
   auto_upgrade_worker?: boolean;
@@ -372,6 +543,7 @@ export interface JasnaConfigResponse {
 }
 
 export interface JasnaGPUStatus {
+  index?: number;
   name: string;
   driver_version?: string;
   util_percent: number;
@@ -393,6 +565,17 @@ export interface JasnaEnvStatus {
   worker_upgrade_pending?: boolean;
   worker_upgrade_mandatory?: boolean;
   worker_upgrade_blocked_reason?: string;
+  os_id?: string;
+  os_pretty_name?: string;
+  arch?: string;
+  username?: string;
+  is_root?: boolean;
+  is_colab?: boolean;
+  work_dir?: string;
+  jasna_root?: string;
+  driver_major?: number;
+  driver_ok?: boolean;
+  libcuda_ok?: boolean;
   jasna_installed: boolean;
   jasna_version?: string;
   activated: boolean;
@@ -504,10 +687,12 @@ export interface JasnaTaskStatus {
   output_dir?: string;
   output_pattern?: string;
   work_dir?: string;
+  gpu_index?: string;
   auto_upload: boolean;
-  upload_mode: 'rclone' | 'drive_mount';
+  upload_mode: UploadMode | string;
   upload_suffix?: string;
   drive_dest?: string;
+  local_copy_dir?: string;
   remote_path?: string;
   stage:
     | 'waiting'
@@ -563,6 +748,7 @@ export interface JasnaTmuxSession {
 export interface JasnaOverview {
   session: string;
   gpu?: JasnaGPUStatus;
+  gpus?: JasnaGPUStatus[];
   env: JasnaEnvStatus;
   deploy?: JasnaDeployStatus;
   active_task?: JasnaTaskStatus;
@@ -672,6 +858,7 @@ export interface RuntimeAlertEvent {
 }
 
 export interface AppConfig {
+  colab_enabled?: boolean;
   colab_bin: string;
   auth_mode: 'oauth2' | 'adc';
   oauth_config_path: string;
@@ -685,6 +872,8 @@ export interface AppConfig {
   auto_refresh_sec: number;
   language: string;
   telegram: TelegramConfig;
+  local_node?: LocalNodeConfig;
+  ssh_nodes?: SSHNodeConfig[];
 }
 
 export interface SettingsResponse {

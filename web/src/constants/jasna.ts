@@ -1,4 +1,4 @@
-import type { JasnaTaskStatus } from '../types';
+import type { JasnaGPUStatus, JasnaTaskStatus, SessionInfo } from '../types';
 
 export const JASNA_MODELS = [
   { value: 'ltx-undistilled', label: 'LTX Top Quality (ltx-undistilled)', desc: '最高画质未蒸馏模型，约 5x 标准耗时，推荐 G4 / H100' },
@@ -190,4 +190,38 @@ export function summarizeTaskTarget(task: JasnaTaskStatus): string {
   }
   const src = task.input_path || task.output_path || '';
   return src ? src.split('/').pop() || src : task.id;
+}
+
+export function isMultiGPUCapableNode(node?: SessionInfo | null): boolean {
+  if (!node) return false;
+  if (node.provider === 'colab') return false;
+  if (node.provider === 'local' || node.provider === 'ssh') return true;
+  return node.capabilities?.supports_multi_gpu === true;
+}
+
+export function formatGPUSummary(gpus?: JasnaGPUStatus[], fallbackGpu?: JasnaGPUStatus): string {
+  const list = gpus && gpus.length > 0 ? gpus : fallbackGpu ? [fallbackGpu] : [];
+  if (list.length === 0) return '';
+  if (list.length === 1) {
+    const g = list[0];
+    const memGB = Math.round(g.mem_total_mb / 1024);
+    return `${g.name} (${memGB}GB)`;
+  }
+  const uniqueNames = Array.from(new Set(list.map((g) => g.name.trim()).filter(Boolean)));
+  if (uniqueNames.length > 1) {
+    const shown = uniqueNames.slice(0, 2).join(' + ');
+    const suffix = uniqueNames.length > 2 ? ' 等' : '';
+    return `${list.length}× GPU (${shown}${suffix})`;
+  }
+  const memGB = Math.round(list[0].mem_total_mb / 1024);
+  return `${list[0].name} ×${list.length} (${memGB}GB)`;
+}
+
+export function formatGPUOptionLabel(g: JasnaGPUStatus, idx: number, activeTaskCountOnGpu: number): string {
+  const gpuId = String(g.index ?? idx);
+  const usedGB = (g.mem_used_mb / 1024).toFixed(1);
+  const totalGB = Math.round(g.mem_total_mb / 1024);
+  const util = Math.round(g.util_percent || 0);
+  const statusText = activeTaskCountOnGpu > 0 ? `运行中 (${activeTaskCountOnGpu} 任务)` : '空闲';
+  return `GPU #${gpuId} · ${g.name} · 显存 ${usedGB}/${totalGB} GB · 负载 ${util}% · ${statusText}`;
 }

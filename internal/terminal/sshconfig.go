@@ -7,9 +7,10 @@ import (
 
 	"colab-web/internal/colab"
 	"colab-web/internal/config"
+	"colab-web/internal/nodes"
 )
 
-// SSHConfigBundle provides ready-to-paste SSH configuration & IDE commands for a Colab session.
+// SSHConfigBundle provides ready-to-paste SSH configuration & IDE commands for a compute node.
 type SSHConfigBundle struct {
 	Session        string `json:"session"`
 	AccountID      string `json:"account_id,omitempty"`
@@ -25,6 +26,78 @@ type SSHConfigBundle struct {
 
 // BuildSSHConfig generates ~/.ssh/config snippet and VS Code / Cursor Remote-SSH helpers.
 func BuildSSHConfig(store *config.Store, rawSession string) SSHConfigBundle {
+	if nk, err := nodes.ParseNodeKey(rawSession); err == nil {
+		switch nk.Provider {
+		case nodes.ProviderLocal:
+			ln := store.GetLocalNode()
+			workDir := ln.WorkDir
+			if workDir == "" {
+				workDir = "~/jasna-workspace"
+			}
+			return SSHConfigBundle{
+				Session:        nk.Raw,
+				AccountID:      "local",
+				AccountName:    "本机",
+				HostAlias:      "localhost",
+				SSHConfigText:  "# 本机 GPU 节点直接通过本地 PTY / 本地文件系统运行，无需配置 SSH。",
+				CLIInteractive: fmt.Sprintf("cd %s", workDir),
+				VSCodeCommand:  fmt.Sprintf("code %s", workDir),
+				KeyReady:       true,
+			}
+		case nodes.ProviderSSH:
+			node, ok := store.GetSSHNode(nk.ID)
+			alias := "jasna-" + nk.ID
+			host := "<host>"
+			port := 22
+			user := "root"
+			workDir := "~/jasna-workspace"
+			keyPath := ""
+			if ok {
+				host = node.Host
+				if node.Port > 0 {
+					port = node.Port
+				}
+				if node.User != "" {
+					user = node.User
+				}
+				if node.WorkDir != "" {
+					workDir = node.WorkDir
+				}
+				if node.AuthType == config.SSHAuthKeyFile && node.KeyPath != "" {
+					keyPath = config.ExpandPath(node.KeyPath)
+				} else if node.AuthType == config.SSHAuthManagedKey {
+					keyPath = store.InspectSSHKeys().ActivePath
+				}
+			}
+			idLine := ""
+			if keyPath != "" {
+				idLine = fmt.Sprintf("    IdentityFile %s\n", keyPath)
+			}
+			snippet := strings.TrimSpace(fmt.Sprintf(`Host %s
+    HostName %s
+    Port %d
+    User %s
+%s    ServerAliveInterval 30
+`, alias, host, port, user, idLine))
+			cliCmd := fmt.Sprintf("ssh -p %d %s@%s", port, user, host)
+			if keyPath != "" {
+				cliCmd = fmt.Sprintf("ssh -i %q -p %d %s@%s", keyPath, port, user, host)
+			}
+			return SSHConfigBundle{
+				Session:        nk.Raw,
+				AccountID:      "ssh",
+				AccountName:    "私有服务器",
+				HostAlias:      alias,
+				SSHConfigText:  snippet,
+				CLIInteractive: cliCmd,
+				VSCodeCommand:  fmt.Sprintf("code --remote ssh-remote+%s %s", alias, workDir),
+				VSCodeURI:      fmt.Sprintf("vscode://vscode-remote/ssh-remote+%s%s", alias, workDir),
+				KeyReady:       true,
+				KeyPath:        keyPath,
+			}
+		}
+	}
+
 	ref, err := colab.ParseSessionRef(rawSession, config.DefaultSystemAccountID)
 	if err != nil {
 		ref = colab.SessionRef{AccountID: config.DefaultSystemAccountID, SessionName: rawSession}
@@ -110,6 +183,6 @@ Host %s
 
 // Ensure valid session usage check helper exported for handlers if needed.
 func ValidateSession(name string) bool {
-	_, err := colab.ParseSessionRef(name, config.DefaultSystemAccountID)
+	_, err := nodes.ParseNodeKey(name)
 	return err == nil
 }

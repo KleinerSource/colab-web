@@ -270,12 +270,29 @@ func resolveLocalOutput(expectedPath, uploadSuffix, fallbackSuffix string) strin
 	return ""
 }
 
+func effectiveUploadDest(uploadMode, driveDest, localCopyDir string) string {
+	switch strings.ToLower(strings.TrimSpace(uploadMode)) {
+	case "local_dir":
+		if d := expandHomeTilde(localCopyDir); d != "" {
+			return d
+		}
+		return expandHomeTilde(driveDest)
+	default:
+		return driveDest
+	}
+}
+
 func uploadOneFile(
 	filePath, uploadMode, uploadSuffix, driveDest, jasnaRoot, chunkSize string,
 	transfers int, stageInDir string, logFn func(string), onRenamed func(string),
 ) (string, error) {
+	mode := strings.ToLower(strings.TrimSpace(uploadMode))
+	if mode == "none" {
+		return "", nil
+	}
 	// Validate destination readiness BEFORE any rename so failed preconditions never alter local filenames.
-	if uploadMode == "drive_mount" {
+	switch mode {
+	case "drive_mount":
 		if !isMountPoint("/content/drive") && !dirExists("/content/drive/MyDrive") {
 			return "", errors.New("/content/drive 未挂载，无法拷贝到 Google Drive")
 		}
@@ -285,7 +302,15 @@ func uploadOneFile(
 		if err := os.MkdirAll(driveDest, 0o755); err != nil {
 			return "", err
 		}
-	} else {
+	case "local_dir":
+		driveDest = expandHomeTilde(driveDest)
+		if strings.TrimSpace(driveDest) == "" {
+			return "", errors.New("未指定本地归档拷贝目录 (local_copy_dir)")
+		}
+		if err := os.MkdirAll(driveDest, 0o755); err != nil {
+			return "", err
+		}
+	default:
 		if !hasCmd("rclone") {
 			return "", errors.New("缺少 rclone，请先完成部署")
 		}
@@ -326,13 +351,17 @@ func uploadOneFile(
 	}
 	srcForUpload = renamed
 
-	if uploadMode == "drive_mount" {
+	if mode == "drive_mount" || mode == "local_dir" {
 		dstTarget := filepath.Join(driveDest, filepath.Base(srcForUpload))
 		if err := copyToDriveMount(srcForUpload, dstTarget, logFn); err != nil {
 			return "", err
 		}
 		if logFn != nil {
-			logFn("[colab-web] 已备份到 Google Drive 挂载目录: " + dstTarget)
+			if mode == "local_dir" {
+				logFn("[jasna-studio] 已归档拷贝至本地目录: " + dstTarget)
+			} else {
+				logFn("[colab-web] 已备份到 Google Drive 挂载目录: " + dstTarget)
+			}
 		}
 		return dstTarget, nil
 	}
@@ -371,6 +400,7 @@ type RetryUploadManifest struct {
 	JasnaRoot      string `json:"jasna_root"`
 	MaxConcurrent  int    `json:"max_concurrent"`
 	UploadMode     string `json:"upload_mode"`
+	LocalCopyDir   string `json:"local_copy_dir,omitempty"`
 	UploadSuffix   string `json:"upload_suffix"`
 	DriveDest      string `json:"drive_dest"`
 	RcloneConfig   string `json:"rclone_config,omitempty"`
@@ -512,8 +542,9 @@ func cmdRetryUploadRun(args []string) error {
 			if isDirMode {
 				stageDir = filepath.Join(tdir, ".upload_stage")
 			}
+			destTarget := effectiveUploadDest(rm.UploadMode, rm.DriveDest, rm.LocalCopyDir)
 			rpath, upErr := uploadOneFile(
-				loc, rm.UploadMode, suf, rm.DriveDest, rm.JasnaRoot,
+				loc, rm.UploadMode, suf, destTarget, rm.JasnaRoot,
 				rm.DriveChunkSize, rm.DriveTransfers, stageDir, logBoth,
 				func(renamed string) {
 					it.OutputPath = renamed
@@ -571,8 +602,9 @@ func cmdRetryUploadRun(args []string) error {
 	logBoth("=== [COLAB_STAGE:uploading] ===")
 
 	curOut := loc
+	destTarget := effectiveUploadDest(rm.UploadMode, rm.DriveDest, rm.LocalCopyDir)
 	rpath, upErr := uploadOneFile(
-		loc, rm.UploadMode, suf, rm.DriveDest, rm.JasnaRoot,
+		loc, rm.UploadMode, suf, destTarget, rm.JasnaRoot,
 		rm.DriveChunkSize, rm.DriveTransfers, "", logBoth,
 		func(renamed string) {
 			curOut = renamed

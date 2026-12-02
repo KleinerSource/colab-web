@@ -417,3 +417,112 @@ func removeHopByHopHeaders(h http.Header) {
 		h.Del(hdr)
 	}
 }
+
+// DialThroughProxy opens a raw TCP tunnel to targetAddr (host:port) through an optional HTTP or SOCKS5 proxy URL.
+func DialThroughProxy(ctx context.Context, rawProxyURL, targetAddr string) (net.Conn, error) {
+	s := strings.TrimSpace(rawProxyURL)
+	if s == "" {
+		return (&net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}).DialContext(ctx, "tcp", targetAddr)
+	}
+	u, err := url.Parse(s)
+	if err != nil {
+		return nil, fmt.Errorf("invalid proxy URL: %w", err)
+	}
+	scheme := strings.ToLower(u.Scheme)
+	host := u.Hostname()
+	if host == "" {
+		return nil, errors.New("proxy URL missing host")
+	}
+	port := u.Port()
+	switch scheme {
+	case "socks5", "socks5h":
+		if port == "" {
+			port = "1080"
+		}
+		var username, password string
+		var hasAuth bool
+		if u.User != nil {
+			username = u.User.Username()
+			password, _ = u.User.Password()
+			hasAuth = true
+		}
+		b := &socksHTTPBridge{
+			proxyAddr: net.JoinHostPort(host, port),
+			username:  username,
+			password:  password,
+			hasAuth:   hasAuth,
+		}
+		return b.dialSOCKS5(ctx, "tcp", targetAddr)
+	case "http", "https":
+		if port == "" {
+			if scheme == "https" {
+				port = "443"
+			} else {
+				port = "8080"
+			}
+		}
+		proxyAddr := net.JoinHostPort(host, port)
+		conn, err := (&net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}).DialContext(ctx, "tcp", proxyAddr)
+		if err != nil {
+			return nil, fmt.Errorf("dial http proxy %s: %w", proxyAddr, err)
+		}
+		_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
+		reqLine := fmt.Sprintf("CONNECT %s HTTP/1.1\r\nHost: %s\r\n", targetAddr, targetAddr)
+		if u.User != nil {
+			user := u.User.Username()
+			pass, _ := u.User.Password()
+			reqLine += "Proxy-Authorization: Basic " + basicAuthHeader(user, pass) + "\r\n"
+		}
+		reqLine += "\r\n"
+		if _, err := io.WriteString(conn, reqLine); err != nil {
+			_ = conn.Close()
+			return nil, fmt.Errorf("write CONNECT request: %w", err)
+		}
+		buf := make([]byte, 4096)
+		n, err := conn.Read(buf)
+		if err != nil {
+			_ = conn.Close()
+			return nil, fmt.Errorf("read CONNECT response: %w", err)
+		}
+		respText := string(buf[:n])
+		firstLine, _, _ := strings.Cut(respText, "\r\n")
+		if !strings.Contains(firstLine, " 200 ") {
+			_ = conn.Close()
+			return nil, fmt.Errorf("http proxy CONNECT rejected: %s", strings.TrimSpace(firstLine))
+		}
+		_ = conn.SetDeadline(time.Time{})
+		return conn, nil
+	default:
+		return nil, fmt.Errorf("unsupported proxy scheme %q", u.Scheme)
+	}
+}
+
+func basicAuthHeader(user, pass string) string {
+	const b64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+	raw := []byte(user + ":" + pass)
+	var out strings.Builder
+	for i := 0; i < len(raw); i += 3 {
+		var b [3]byte
+		rem := len(raw) - i
+		b[0] = raw[i]
+		if rem > 1 {
+			b[1] = raw[i+1]
+		}
+		if rem > 2 {
+			b[2] = raw[i+2]
+		}
+		out.WriteByte(b64[b[0]>>2])
+		out.WriteByte(b64[((b[0]&0x03)<<4)|(b[1]>>4)])
+		if rem > 1 {
+			out.WriteByte(b64[((b[1]&0x0f)<<2)|(b[2]>>6)])
+		} else {
+			out.WriteByte('=')
+		}
+		if rem > 2 {
+			out.WriteByte(b64[b[2]&0x3f])
+		} else {
+			out.WriteByte('=')
+		}
+	}
+	return out.String()
+}

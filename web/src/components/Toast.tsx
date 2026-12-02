@@ -45,7 +45,7 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         {items.map((item) => (
           <div
             key={item.id}
-            className={`pointer-events-auto rounded-xl border p-3.5 shadow-xl backdrop-blur-md flex items-start gap-3 transition-all ${
+            className={`pointer-events-auto rounded-xl border p-3.5 shadow-xl flex items-start gap-3 transition-all ${
               item.type === 'error'
                 ? 'bg-rose-950/95 border-rose-700/60 text-rose-100'
                 : item.type === 'warning'

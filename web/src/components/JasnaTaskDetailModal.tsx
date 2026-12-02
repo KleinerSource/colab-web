@@ -13,7 +13,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { JasnaTaskStatus } from '../types';
+import type { JasnaGPUStatus, JasnaTaskStatus } from '../types';
 import { TaskStageProgress } from './TaskStageProgress';
 import {
   ACTIVE_TASK_STAGES,
@@ -27,6 +27,8 @@ import {
 interface JasnaTaskDetailModalProps {
   task: JasnaTaskStatus | null;
   session: string;
+  gpus?: JasnaGPUStatus[];
+  supportsMultiGPU?: boolean;
   concurrencyFull: boolean;
   activeTaskCount: number;
   maxConcurrent: number;
@@ -49,6 +51,8 @@ interface JasnaTaskDetailModalProps {
 export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
   task,
   session,
+  gpus = [],
+  supportsMultiGPU = false,
   concurrencyFull,
   activeTaskCount,
   maxConcurrent,
@@ -85,10 +89,15 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
   const pctText = task.stage === 'succeeded' ? '100%' : formatPctValue(task.progress);
   const isBatchOrDir =
     task.input_source === 'batch' || task.input_source === 'dir' || (task.total_items ?? 0) > 1;
+  const gpuIdxStr = (task.gpu_index || '').trim();
+  const matchedGPU =
+    supportsMultiGPU && gpuIdxStr
+      ? gpus.find((g, idx) => String(g.index ?? idx) === gpuIdxStr)
+      : undefined;
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-2 sm:p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-2 sm:p-4"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -109,6 +118,11 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
               >
                 {task.mode === 'trial' ? '试用测速' : '正式修复'}
               </span>
+              {supportsMultiGPU && gpuIdxStr && (
+                <span className="px-1.5 py-0.5 rounded-md bg-violet-500/15 text-violet-400 text-[10px] font-mono font-semibold border border-violet-500/30">
+                  GPU #{gpuIdxStr}
+                </span>
+              )}
               {isBatchOrDir && (
                 <span className="px-1.5 py-0.5 rounded-md bg-sky-500/15 text-sky-400 text-[10px] font-semibold border border-sky-500/30">
                   {task.input_source === 'dir' ? '目录批处理' : '顺序队列'}{' '}
@@ -221,6 +235,14 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
                 <div>
                   <span className="text-slate-500">tmux 会话: </span>
                   {task.tmux_session} ({task.tmux_alive ? '运行中' : '已退出'})
+                </div>
+              )}
+              {supportsMultiGPU && (gpuIdxStr || gpus.length > 1) && (
+                <div>
+                  <span className="text-slate-500">计算显卡: </span>
+                  {gpuIdxStr
+                    ? `GPU #${gpuIdxStr}${matchedGPU ? ` (${matchedGPU.name})` : ''}`
+                    : '自动选择空闲 GPU'}
                 </div>
               )}
             </div>

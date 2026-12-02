@@ -15,6 +15,7 @@ struct JasnaEnvCardView: View {
     let onConfirmDeploy: (String) -> Void
     var isLoadingOverview: Bool = false
     var onConfigureDrive: () -> Void = {}
+    var sessionCreatedAt: String? = nil
 
     private var shouldShowDeployBanner: Bool {
         guard let deploy = overview.deploy else { return false }
@@ -53,47 +54,53 @@ struct JasnaEnvCardView: View {
 
             unifiedMetricsPanel
 
-            FlowLayout(horizontalSpacing: 6, verticalSpacing: 6) {
-                StatusBadge(
-                    text: jasnaVersionBadgeText,
-                    color: overview.env.jasnaInstalled ? .green : .orange,
-                    icon: overview.env.jasnaInstalled ? "checkmark.circle.fill" : "arrow.down.circle",
-                    compact: true
-                )
-                StatusBadge(
-                    text: overview.env.activated ? "已激活" : "待激活",
-                    color: overview.env.activated ? .green : .orange,
-                    icon: overview.env.activated ? "key.fill" : "key",
-                    compact: true
-                )
-                Button(action: onConfigureDrive) {
+            HStack(alignment: .top, spacing: 8) {
+                FlowLayout(horizontalSpacing: 6, verticalSpacing: 6) {
                     StatusBadge(
-                        text: overview.env.rcloneConfigured
-                            ? "rclone Drive 就绪"
-                            : (overview.env.driveMounted ? "Drive 已挂载" : "Drive 待配置 · 去设置"),
-                        color: (overview.env.rcloneConfigured || overview.env.driveMounted) ? .green : .orange,
-                        icon: (overview.env.rcloneConfigured || overview.env.driveMounted) ? "externaldrive.fill" : "externaldrive",
+                        text: jasnaVersionBadgeText,
+                        color: overview.env.jasnaInstalled ? .green : .orange,
+                        icon: overview.env.jasnaInstalled ? "checkmark.circle.fill" : "arrow.down.circle",
                         compact: true
                     )
-                }
-                .buttonStyle(.plain)
-                StatusBadge(
-                    text: "并发 \(activeTaskCount)/\(maxConcurrent)",
-                    color: activeTaskCount >= maxConcurrent ? .orange : .secondary,
-                    compact: true
-                )
-                if overview.env.workerUpgradePending == true {
-                    StatusBadge(text: "Worker 待升级", color: .orange, compact: true)
-                } else if overview.env.controlMode == "hybrid" {
-                    StatusBadge(text: "兼容模式", color: .orange, compact: true)
-                } else if overview.env.workerReady == true {
-                    StatusBadge(text: "Worker 直控", color: .green, compact: true)
-                }
-                if waitingTaskCount > 0 {
                     StatusBadge(
-                        text: "等待 \(waitingTaskCount)",
-                        color: .orange,
-                        icon: "clock",
+                        text: overview.env.activated ? "已激活" : "待激活",
+                        color: overview.env.activated ? .green : .orange,
+                        icon: overview.env.activated ? "key.fill" : "key",
+                        compact: true
+                    )
+                    Button(action: onConfigureDrive) {
+                        StatusBadge(
+                            text: overview.env.rcloneConfigured
+                                ? "rclone Drive 就绪"
+                                : (overview.env.driveMounted ? "Drive 已挂载" : "Drive 未配置"),
+                            color: (overview.env.rcloneConfigured || overview.env.driveMounted) ? .green : .orange,
+                            icon: (overview.env.rcloneConfigured || overview.env.driveMounted) ? "externaldrive.fill" : "externaldrive",
+                            compact: true
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    if overview.env.workerUpgradePending == true {
+                        StatusBadge(text: "Worker 待升级", color: .orange, compact: true)
+                    } else if overview.env.controlMode == "hybrid" {
+                        StatusBadge(text: "兼容模式", color: .orange, compact: true)
+                    } else if overview.env.workerReady == true {
+                        StatusBadge(text: "Worker 直控", color: .green, compact: true)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                HStack(spacing: 6) {
+                    if waitingTaskCount > 0 {
+                        StatusBadge(
+                            text: "等待 \(waitingTaskCount)",
+                            color: .orange,
+                            icon: "clock",
+                            compact: true
+                        )
+                    }
+                    StatusBadge(
+                        text: "并发 \(activeTaskCount)/\(maxConcurrent)",
+                        color: activeTaskCount >= maxConcurrent ? .orange : .secondary,
                         compact: true
                     )
                 }
@@ -159,6 +166,10 @@ struct JasnaEnvCardView: View {
                 progress: disk.progress,
                 tint: disk.isLow ? .orange : .cyan
             )
+
+            if let createdAt = sessionCreatedAt, !createdAt.isEmpty {
+                JasnaRuntimeProgressRow(createdAt: createdAt)
+            }
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -350,6 +361,53 @@ struct JasnaEnvCardView: View {
                     action: onActivate
                 )
             }
+        }
+    }
+}
+
+private struct JasnaRuntimeProgressRow: View {
+    let createdAt: String
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 30)) { context in
+            if let stats = SessionRuntimeStats.compute(createdAt: createdAt, now: context.date) {
+                runtimeRowContent(stats)
+            }
+        }
+    }
+
+    private func runtimeRowContent(_ stats: SessionRuntimeStats) -> some View {
+        let tintColor: Color = {
+            if stats.inFinalCountdown || stats.level == .critical { return .red }
+            if stats.level == .warning { return .orange }
+            return .green
+        }()
+        let pctInt = Int((stats.remainingProgress * 100).rounded())
+
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                HStack(spacing: 4) {
+                    Image(systemName: "clock")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                    Text("剩余可用时长")
+                        .font(.caption.weight(.medium))
+                        .foregroundColor(.secondary)
+                    Text(stats.remainingText)
+                        .font(.caption.monospacedDigit().weight(.semibold))
+                        .foregroundColor(tintColor)
+                }
+                .lineLimit(1)
+
+                Spacer(minLength: 4)
+
+                Text("预计 \(stats.expiresAtText) 回收 · \(pctInt)%")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+            }
+
+            LinearProgressTrack(progress: stats.remainingProgress, tint: tintColor, height: 6)
         }
     }
 }

@@ -519,15 +519,17 @@ func collectOverview(jasnaRoot string, maxConc int, state *watchState) (overview
 				verStr = cachedVer
 				actVal = cache.Activated
 			}
-			ctx1, c1 := context.WithTimeout(context.Background(), 15*time.Second)
-			if verOut, verErrOut, vErr := runJasnaBinarySplit(ctx1, jasnaRoot, "", true, "--version"); vErr == nil {
-				if parsed := parseJasnaVersionOutput(verOut, verErrOut); parsed != "" {
+			if verStr == "" {
+				ctx1, c1 := context.WithTimeout(context.Background(), 15*time.Second)
+				if verOut, verErrOut, vErr := runJasnaBinarySplit(ctx1, jasnaRoot, "", true, "--version"); vErr == nil {
+					if parsed := parseJasnaVersionOutput(verOut, verErrOut); parsed != "" {
+						verStr = parsed
+					}
+				} else if parsed := parseJasnaVersionOutput(verOut, verErrOut); parsed != "" && verStr == "" {
 					verStr = parsed
 				}
-			} else if parsed := parseJasnaVersionOutput(verOut, verErrOut); parsed != "" && verStr == "" {
-				verStr = parsed
+				c1()
 			}
-			c1()
 
 			ctx2, c2 := context.WithTimeout(context.Background(), 20*time.Second)
 			_, _, aErr := runJasnaBinarySplit(ctx2, jasnaRoot, "", true, "--activation-status")

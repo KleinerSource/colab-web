@@ -156,6 +156,7 @@ func runJasnaBinary(ctx context.Context, jasnaRoot, licenseCode string, clearLic
 	cmd := exec.CommandContext(ctx, binPath, args...)
 	cmd.Dir = curDir
 	cmd.Env = buildJasnaEnv(jasnaRoot, licenseCode, clearLicense)
+	configureProcessGroupKill(cmd)
 	out, err := cmd.CombinedOutput()
 	return string(out), err
 }
@@ -166,6 +167,7 @@ func runJasnaBinarySplit(ctx context.Context, jasnaRoot, licenseCode string, cle
 	cmd := exec.CommandContext(ctx, binPath, args...)
 	cmd.Dir = curDir
 	cmd.Env = buildJasnaEnv(jasnaRoot, licenseCode, clearLicense)
+	configureProcessGroupKill(cmd)
 	var outBuf, errBuf bytes.Buffer
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &errBuf

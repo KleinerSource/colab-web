@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	workerVersion = "1.3.0"
+	workerVersion = "1.3.1"
 
 	overviewSentinel       = "__COLAB_WEB_JASNA_OVERVIEW__"
 	logsSentinel           = "__COLAB_WEB_JASNA_LOGS__"
@@ -321,7 +321,7 @@ func isTaskCmdline(cmdline string) bool {
 	case base == "colab-worker":
 		return sub == "task-run" || sub == "deploy-run" || sub == "download-run" || sub == "retry-upload-run"
 	case base == "jasna":
-		return sub == "run" || sub == "trial" || sub == ""
+		return !isReadOnlyJasnaProbeArgs(fields[1:])
 	case base == "sh" || base == "bash" || base == "dash" || base == "zsh" || strings.HasPrefix(base, "python"):
 		for _, pat := range []string{"jasna.sh", "run_task.sh", "run_batch_queue.py", "run_download.py", "run_deploy.sh"} {
 			if strings.Contains(cmdline, pat) {

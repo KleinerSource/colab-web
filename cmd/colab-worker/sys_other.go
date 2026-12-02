@@ -5,6 +5,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"syscall"
 	"time"
 )
@@ -73,6 +74,8 @@ func countHeldProcessSlots(_ string) int {
 func isInstallLockHeld(_ string) bool {
 	return false
 }
+
+func configureProcessGroupKill(_ *exec.Cmd) {}
 
 func detectRunningJasnaProcesses(_ string) []string {
 	return nil

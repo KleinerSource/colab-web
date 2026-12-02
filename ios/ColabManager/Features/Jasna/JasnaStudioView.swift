@@ -520,7 +520,8 @@ struct JasnaStudioView: View {
                     Task { await confirmTask("deploy", answer: ans) }
                 },
                 isLoadingOverview: loading,
-                onConfigureDrive: { showConfigSheet = true }
+                onConfigureDrive: { showConfigSheet = true },
+                sessionCreatedAt: selectedSessionObj?.createdAt
             )
         } else if loading {
             HStack(spacing: 10) {

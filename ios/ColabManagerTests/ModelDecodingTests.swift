@@ -788,4 +788,57 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertTrue(emptyRes.entries.isEmpty)
         XCTAssertEqual(emptyRes.latestSeq, 12)
     }
+
+    func testSessionCreatedAtAndRuntimeStats() throws {
+        let json = """
+        {
+          "sessions": [
+            {
+              "name": "g4",
+              "hardware": "G4",
+              "status": "ready",
+              "created_at": "2026-12-01T00:00:00Z"
+            },
+            {
+              "name": "legacy-no-ts",
+              "hardware": "T4",
+              "status": "ready"
+            }
+          ]
+        }
+        """.data(using: .utf8)!
+        let res = try JSONDecoder().decode(SessionsListResponse.self, from: json)
+        XCTAssertEqual(res.sessions.count, 2)
+        XCTAssertEqual(res.sessions[0].createdAt, "2026-12-01T00:00:00Z")
+        XCTAssertNil(res.sessions[1].createdAt)
+        XCTAssertNil(res.sessions[1].runtimeStats())
+
+        let base = try XCTUnwrap(DateFormatters.parseISO8601("2026-12-01T00:00:00Z"))
+
+        let normal = try XCTUnwrap(res.sessions[0].runtimeStats(now: base.addingTimeInterval(4 * 3600)))
+        XCTAssertEqual(normal.remainingText, "20h 0m")
+        XCTAssertEqual(normal.level, .normal)
+        XCTAssertFalse(normal.inFinalCountdown)
+        XCTAssertEqual(normal.remainingProgress, 20.0 / 24.0, accuracy: 0.001)
+
+        let warning = try XCTUnwrap(res.sessions[0].runtimeStats(now: base.addingTimeInterval(14 * 3600)))
+        XCTAssertEqual(warning.remainingText, "10h 0m")
+        XCTAssertEqual(warning.level, .warning)
+        XCTAssertFalse(warning.inFinalCountdown)
+
+        let critical = try XCTUnwrap(res.sessions[0].runtimeStats(now: base.addingTimeInterval(20 * 3600)))
+        XCTAssertEqual(critical.remainingText, "4h 0m")
+        XCTAssertEqual(critical.level, .critical)
+        XCTAssertFalse(critical.inFinalCountdown)
+
+        let finalCountdown = try XCTUnwrap(res.sessions[0].runtimeStats(now: base.addingTimeInterval(23.75 * 3600)))
+        XCTAssertEqual(finalCountdown.remainingText, "15m")
+        XCTAssertEqual(finalCountdown.level, .critical)
+        XCTAssertTrue(finalCountdown.inFinalCountdown)
+
+        let expired = try XCTUnwrap(res.sessions[0].runtimeStats(now: base.addingTimeInterval(25 * 3600)))
+        XCTAssertEqual(expired.remainingText, "已达上限")
+        XCTAssertEqual(expired.remainingProgress, 0, accuracy: 0.0001)
+        XCTAssertTrue(expired.inFinalCountdown)
+    }
 }

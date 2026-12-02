@@ -44,6 +44,7 @@ import type {
   StreamConnectionState,
 } from '../types';
 import { pushRoute } from '../utils/router';
+import { getSessionRuntimeStats } from '../utils/runtime';
 import { AccountBadge, formatSessionOptionLabel, getSessionKey } from '../components/AccountBadge';
 import { useToast } from '../components/Toast';
 import { VideoDownloadPanel } from '../components/VideoDownloadPanel';
@@ -67,6 +68,7 @@ interface JasnaStudioProps {
   sessions: SessionInfo[];
   initialSession?: string;
   visible?: boolean;
+  runtimeAlertIntervalHours?: number;
   onOpenTerminal: (session: string, tabId: string, title: string) => void;
 }
 
@@ -116,10 +118,20 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   sessions,
   initialSession,
   visible = true,
+  runtimeAlertIntervalHours = 6,
   onOpenTerminal,
 }) => {
   const { pushToast } = useToast();
   const activeSessions = sessions.filter((s) => !s.is_orphan);
+
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const hasRuntimeTracking = activeSessions.some((s) => Boolean(s.created_at));
+  useEffect(() => {
+    if (!visible || !hasRuntimeTracking) return;
+    setNowMs(Date.now());
+    const timer = window.setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, [visible, hasRuntimeTracking]);
 
   const [session, setSession] = useState(() => {
     if (initialSession) return initialSession;
@@ -131,6 +143,10 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   });
   const sessionExists = Boolean(session && activeSessions.some((s) => getSessionKey(s) === session));
   const selectedSessInfo = activeSessions.find((s) => getSessionKey(s) === session) || null;
+  const runtimeStats = useMemo(
+    () => getSessionRuntimeStats(selectedSessInfo?.created_at, nowMs, runtimeAlertIntervalHours),
+    [selectedSessInfo?.created_at, nowMs, runtimeAlertIntervalHours]
+  );
   const lastInitialRef = useRef<string | undefined>(undefined);
 
   const [overview, setOverview] = useState<JasnaOverview | null>(null);
@@ -1252,9 +1268,11 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
             ) : (
               activeSessions.map((s) => {
                 const key = getSessionKey(s);
+                const rt = getSessionRuntimeStats(s.created_at, nowMs, runtimeAlertIntervalHours);
                 return (
                   <option key={key} value={key}>
                     {formatSessionOptionLabel(s)}
+                    {rt ? ` · 剩 ${rt.remainingText}` : ''}
                   </option>
                 );
               })
@@ -1614,89 +1632,150 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-1.5 pt-1.5 border-t border-slate-200/60 dark:border-slate-800/70 text-[11px]">
-                <span
-                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-medium ${
-                    initialProbing
-                      ? 'bg-slate-700/40 text-slate-400'
-                      : overview?.env.jasna_installed
-                      ? 'bg-emerald-500/15 text-emerald-400'
-                      : 'bg-amber-500/15 text-amber-400'
-                  }`}
+              {runtimeStats && (
+                <div
+                  className="pt-1.5 border-t border-slate-200/60 dark:border-slate-800/70 space-y-1"
+                  title={`已运行 ${runtimeStats.elapsedText} / 24h · 剩余可用 ${runtimeStats.remainingText}（预计 ${runtimeStats.expiresAtText} 回收）${runtimeStats.nextAlertLabel ? ` · ${runtimeStats.nextAlertLabel}` : ''}`}
                 >
-                  {initialProbing ? (
-                    <>
-                      <Loader2 className="w-3 h-3 animate-spin" />
-                      Jasna 检测中...
-                    </>
-                  ) : overview?.env.jasna_installed ? (
-                    overview.env.jasna_version ? (
-                      /^jasna\b/i.test(overview.env.jasna_version) ? (
-                        overview.env.jasna_version
+                  <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px]">
+                    <span className="inline-flex items-center gap-1 text-slate-500">
+                      <Clock className="w-3 h-3 shrink-0" />
+                      <span>剩余可用时长</span>
+                      <strong
+                        className={`font-mono font-semibold tabular-nums ${
+                          runtimeStats.inFinalCountdown || runtimeStats.level === 'critical'
+                            ? 'text-rose-400'
+                            : runtimeStats.level === 'warning'
+                            ? 'text-amber-400'
+                            : 'text-emerald-400'
+                        }`}
+                      >
+                        {runtimeStats.remainingText}
+                      </strong>
+                      <span className="hidden sm:inline font-mono text-slate-500 tabular-nums">
+                        (已用 {runtimeStats.elapsedText} / 24h)
+                      </span>
+                    </span>
+                    <span className="inline-flex items-center gap-1.5 font-mono text-slate-400 tabular-nums">
+                      <span>预计 {runtimeStats.expiresAtText} 回收</span>
+                      {runtimeStats.nextAlertLabel && (
+                        <span className="hidden md:inline text-slate-500">· {runtimeStats.nextAlertLabel}</span>
+                      )}
+                      <span
+                        className={`font-semibold ${
+                          runtimeStats.inFinalCountdown || runtimeStats.level === 'critical'
+                            ? 'text-rose-400'
+                            : runtimeStats.level === 'warning'
+                            ? 'text-amber-400'
+                            : 'text-emerald-400'
+                        }`}
+                      >
+                        {Math.round(runtimeStats.remainingPercent)}%
+                      </span>
+                    </span>
+                  </div>
+                  <div className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                    <div
+                      className={`h-full rounded-full transition-all duration-500 ${
+                        runtimeStats.inFinalCountdown || runtimeStats.level === 'critical'
+                          ? `bg-rose-500${runtimeStats.inFinalCountdown ? ' animate-pulse' : ''}`
+                          : runtimeStats.level === 'warning'
+                          ? 'bg-amber-500'
+                          : 'bg-emerald-500'
+                      }`}
+                      style={{ width: `${runtimeStats.remainingPercent}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 pt-1.5 border-t border-slate-200/60 dark:border-slate-800/70 text-[11px]">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full leading-4 font-medium ${
+                      initialProbing
+                        ? 'bg-slate-700/40 text-slate-400'
+                        : overview?.env.jasna_installed
+                        ? 'bg-emerald-500/15 text-emerald-400'
+                        : 'bg-amber-500/15 text-amber-400'
+                    }`}
+                  >
+                    {initialProbing ? (
+                      <>
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                        Jasna 检测中...
+                      </>
+                    ) : overview?.env.jasna_installed ? (
+                      overview.env.jasna_version ? (
+                        /^jasna\b/i.test(overview.env.jasna_version) ? (
+                          overview.env.jasna_version
+                        ) : (
+                          `Jasna ${overview.env.jasna_version}`
+                        )
                       ) : (
-                        `Jasna ${overview.env.jasna_version}`
+                        'Jasna 已部署'
                       )
                     ) : (
-                      'Jasna 已部署'
-                    )
-                  ) : (
-                    'Jasna 未部署'
+                      'Jasna 未部署'
+                    )}
+                  </span>
+                  {overview?.env.activated && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full leading-4 font-medium bg-emerald-500/15 text-emerald-400">
+                      <CheckCircle2 className="w-3 h-3" /> 已激活
+                    </span>
                   )}
-                </span>
-                {overview?.env.activated && (
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-medium bg-emerald-500/15 text-emerald-400">
-                    <CheckCircle2 className="w-3 h-3" /> 已激活
-                  </span>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setCfgModalOpen(true)}
-                  title="点击配置 Google Drive / rclone 上传通道"
-                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-medium cursor-pointer transition-colors ${
-                    initialProbing
-                      ? 'bg-slate-700/40 text-slate-400 hover:bg-slate-700/60'
-                      : overview?.env.rclone_configured || overview?.env.drive_mounted
-                      ? 'bg-emerald-500/15 text-emerald-400 hover:bg-emerald-500/25'
-                      : 'bg-amber-500/15 text-amber-400 border border-amber-500/30 hover:bg-amber-500/25'
-                  }`}
-                >
-                  {initialProbing
-                    ? 'Drive 检测中...'
-                    : overview?.env.rclone_configured
-                    ? 'rclone 就绪'
-                    : overview?.env.drive_mounted
-                    ? 'Drive 已挂载'
-                    : 'Drive 待配置 · 点击设置'}
-                </button>
-                <span className="px-2 py-0.5 rounded-full font-mono bg-slate-800/70 text-slate-300">
-                  并发 {activeTaskCount}/{maxConcurrent}
-                </span>
-                {overview?.env && (
-                  <span
-                    className={`px-2 py-0.5 rounded-full font-medium ${
-                      overview.env.worker_upgrade_pending || overview.env.control_mode === 'hybrid'
-                        ? 'bg-amber-500/15 text-amber-400'
-                        : 'bg-emerald-500/15 text-emerald-400'
+                  <button
+                    type="button"
+                    onClick={() => setCfgModalOpen(true)}
+                    title="点击配置 Google Drive / rclone 上传通道"
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full leading-4 font-medium cursor-pointer transition-colors ${
+                      initialProbing
+                        ? 'bg-slate-700/40 text-slate-400 hover:bg-slate-700/60'
+                        : overview?.env.rclone_configured || overview?.env.drive_mounted
+                        ? 'bg-emerald-500/15 text-emerald-400 hover:bg-emerald-500/25'
+                        : 'bg-amber-500/15 text-amber-400 hover:bg-amber-500/25'
                     }`}
-                    title={
-                      overview.env.worker_upgrade_blocked_reason ||
-                      (overview.env.control_mode === 'hybrid'
-                        ? '当前设备存在旧脚本任务，正以兼容模式运行，空闲后可升级为纯 Worker'
-                        : `原生 Worker 直控模式${overview.env.worker_version ? ` (v${overview.env.worker_version})` : ''}`)
-                    }
                   >
-                    {overview.env.worker_upgrade_pending
-                      ? 'Worker 待升级'
-                      : overview.env.control_mode === 'hybrid'
-                      ? '兼容模式（旧脚本任务）'
-                      : 'Worker 直控'}
+                    {initialProbing
+                      ? 'Drive 检测中...'
+                      : overview?.env.rclone_configured
+                      ? 'rclone 就绪'
+                      : overview?.env.drive_mounted
+                      ? 'Drive 已挂载'
+                      : 'Drive 未配置'}
+                  </button>
+                  {overview?.env && (
+                    <span
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full leading-4 font-medium ${
+                        overview.env.worker_upgrade_pending || overview.env.control_mode === 'hybrid'
+                          ? 'bg-amber-500/15 text-amber-400'
+                          : 'bg-emerald-500/15 text-emerald-400'
+                      }`}
+                      title={
+                        overview.env.worker_upgrade_blocked_reason ||
+                        (overview.env.control_mode === 'hybrid'
+                          ? '当前设备存在旧脚本任务，正以兼容模式运行，空闲后可升级为纯 Worker'
+                          : `原生 Worker 直控模式${overview.env.worker_version ? ` (v${overview.env.worker_version})` : ''}`)
+                      }
+                    >
+                      {overview.env.worker_upgrade_pending
+                        ? 'Worker 待升级'
+                        : overview.env.control_mode === 'hybrid'
+                        ? '兼容模式（旧脚本任务）'
+                        : 'Worker 直控'}
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 ml-auto">
+                  {waitingTaskCount > 0 && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full leading-4 font-medium font-mono bg-amber-500/15 text-amber-400">
+                      等待 {waitingTaskCount}
+                    </span>
+                  )}
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full leading-4 font-medium font-mono bg-slate-200/80 dark:bg-slate-800/70 text-slate-700 dark:text-slate-300">
+                    并发 {activeTaskCount}/{maxConcurrent}
                   </span>
-                )}
-                {waitingTaskCount > 0 && (
-                  <span className="px-2 py-0.5 rounded-full font-mono bg-amber-500/15 text-amber-400">
-                    等待 {waitingTaskCount}
-                  </span>
-                )}
+                </div>
               </div>
             </div>
 

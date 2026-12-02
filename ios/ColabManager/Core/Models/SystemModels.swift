@@ -192,6 +192,12 @@ enum DateFormatters {
         return f
     }()
 
+    private static let monthDayHourMinute: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "MM-dd HH:mm"
+        return f
+    }()
+
     static func parseISO8601(_ raw: String?) -> Date? {
         guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
             return nil
@@ -202,6 +208,10 @@ enum DateFormatters {
     static func formatShort(_ raw: String?) -> String {
         guard let d = parseISO8601(raw) else { return "-" }
         return shortDisplay.string(from: d)
+    }
+
+    static func formatMonthDayHourMinute(_ date: Date) -> String {
+        monthDayHourMinute.string(from: date)
     }
 
     static func formatRelative(_ raw: String?) -> String {

@@ -209,61 +209,56 @@ func isInstallLockHeld(jasnaRoot string) bool {
 	return err == syscall.EWOULDBLOCK || err == syscall.EAGAIN
 }
 
+func configureProcessGroupKill(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if cmd.Process != nil && cmd.Process.Pid > 1 {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			return cmd.Process.Kill()
+		}
+		return nil
+	}
+	cmd.WaitDelay = 3 * time.Second
+}
+
 func detectRunningJasnaProcesses(jasnaRoot string) []string {
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
 		return nil
 	}
-	selfPID := os.Getpid()
-	seen := make(map[string]struct{})
-	var out []string
-	add := func(label string) {
-		if _, ok := seen[label]; !ok {
-			seen[label] = struct{}{}
-			out = append(out, label)
-		}
-	}
+	procs := make(map[int]procSnapshot)
 	for _, e := range entries {
 		if !e.IsDir() {
 			continue
 		}
 		pid, convErr := strconv.Atoi(e.Name())
-		if convErr != nil || pid <= 0 || pid == selfPID {
+		if convErr != nil || pid <= 0 {
 			continue
+		}
+		var state byte
+		var ppid int
+		if statRaw, sErr := os.ReadFile(filepath.Join("/proc", e.Name(), "stat")); sErr == nil {
+			if st, p, ok := parseProcStatMeta(string(statRaw)); ok {
+				state = st
+				ppid = p
+			}
 		}
 		raw, rErr := os.ReadFile(filepath.Join("/proc", e.Name(), "cmdline"))
-		if rErr != nil || len(raw) == 0 {
-			continue
-		}
-		parts := strings.Split(strings.TrimRight(string(raw), "\x00"), "\x00")
-		if len(parts) == 0 {
-			continue
-		}
-		arg0Base := filepath.Base(parts[0])
-		if arg0Base == "tmux" || strings.HasPrefix(arg0Base, "tmux:") {
-			continue
-		}
-		joined := strings.Join(parts, " ")
-		switch {
-		case arg0Base == "jasna" || strings.Contains(joined, "/current/jasna") || (strings.Contains(joined, "/releases/") && strings.Contains(joined, "/jasna")):
-			add(fmt.Sprintf("pid:%d(jasna)", pid))
-		case strings.Contains(joined, "jasna.sh"):
-			add(fmt.Sprintf("pid:%d(jasna.sh)", pid))
-		case strings.Contains(joined, "run_task.sh"):
-			add(fmt.Sprintf("pid:%d(run_task.sh)", pid))
-		case strings.Contains(joined, "run_batch_queue.py"):
-			add(fmt.Sprintf("pid:%d(run_batch_queue.py)", pid))
-		case strings.Contains(joined, "run_download.py"):
-			add(fmt.Sprintf("pid:%d(run_download.py)", pid))
-		case strings.Contains(joined, "run_deploy.sh"):
-			add(fmt.Sprintf("pid:%d(run_deploy.sh)", pid))
-		case strings.Contains(arg0Base, "colab-worker") && len(parts) > 1:
-			sub := parts[1]
-			if sub == "task-run" || sub == "deploy-run" || sub == "download-run" || sub == "retry-upload-run" {
-				add(fmt.Sprintf("pid:%d(colab-worker:%s)", pid, sub))
+		var parts []string
+		if rErr == nil && len(raw) > 0 {
+			for _, tok := range strings.Split(strings.TrimRight(string(raw), "\x00"), "\x00") {
+				if tok != "" {
+					parts = append(parts, tok)
+				}
 			}
+		}
+		procs[pid] = procSnapshot{
+			PID:   pid,
+			PPID:  ppid,
+			State: state,
+			Parts: parts,
 		}
 	}
 	_ = jasnaRoot
-	return out
+	return detectRunningJasnaFromSnapshots(procs, os.Getpid(), os.Getppid())
 }

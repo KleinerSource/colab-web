@@ -155,7 +155,7 @@ func (m *Manager) checkAndDeployWorker(ctx context.Context, session, wantSHA str
 				"case \"$_base\" in "+
 				"tmux|tmux:*) continue ;; "+
 				"colab-worker) case \"$_cmd\" in *\" task-run\"*|*\" deploy-run\"*|*\" download-run\"*|*\" retry-upload-run\"*) BUSY_DETAIL=\"PID $_pid: $(printf '%%.100s' \"$_cmd\")\"; break ;; esac ;; "+
-				"jasna) case \"$_cmd\" in *\" run\"*|*\" trial\"*) BUSY_DETAIL=\"PID $_pid: $(printf '%%.100s' \"$_cmd\")\"; break ;; esac ;; "+
+				"jasna) case \"$_cmd\" in *\" run\"*|*\" trial\"*|*\" --input\"*|*\" -i \"*|*\" --output\"*|*\" --online\"*) BUSY_DETAIL=\"PID $_pid: $(printf '%%.100s' \"$_cmd\")\"; break ;; esac ;; "+
 				"sh|bash|dash|zsh|python|python3|python3.*) case \"$_cmd\" in *\"jasna.sh\"*|*\"run_task.sh\"*|*\"run_batch_queue.py\"*|*\"run_download.py\"*) BUSY_DETAIL=\"PID $_pid: $(printf '%%.100s' \"$_cmd\")\"; break ;; esac ;; "+
 				"esac; "+
 				"done; "+
@@ -234,7 +234,7 @@ else:
                     _sub = _parts[1] if len(_parts) > 1 else ""
                     _matched = (
                         (_base == "colab-worker" and _sub in ("task-run", "deploy-run", "download-run", "retry-upload-run"))
-                        or (_base == "jasna" and _sub in ("run", "trial"))
+                        or (_base == "jasna" and (_sub in ("run", "trial") or any(a in ("--input", "-i", "--output", "-o", "--online") or a.startswith(("--input=", "--output=")) for a in _parts[1:])))
                         or ((_base in ("sh", "bash", "dash", "zsh") or _base.startswith("python")) and any(_k in _cmd for _k in ("jasna.sh", "run_task.sh", "run_batch_queue.py", "run_download.py")))
                     )
                     if _matched:

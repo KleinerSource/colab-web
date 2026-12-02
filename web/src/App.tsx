@@ -505,6 +505,7 @@ const AppInner: React.FC = () => {
             sessions={scopedSessions}
             initialSession={targetSession}
             visible={tab === 'jasna'}
+            runtimeAlertIntervalHours={runtimeAlertIntervalHours}
             onOpenTerminal={(sess, tabId, title) => {
               setAttachTabReq({ seq: Date.now(), session: sess, tabId, title });
               navigate('terminal', sess);

@@ -739,4 +739,55 @@ func TestParsePaneBusyLine(t *testing.T) {
 	if isTaskCmdline("tail -f /var/log/syslog") || isTaskCmdline("-bash") {
 		t.Fatalf("expected non-task shell/utility command not to match isTaskCmdline")
 	}
+	if !isTaskCmdline("/root/jasna-pipeline/current/jasna --input /a.mp4 --output /b.mkv") {
+		t.Fatalf("expected jasna --input/--output to match isTaskCmdline")
+	}
+	if isTaskCmdline("/root/jasna-pipeline/current/jasna --activation-status") || isTaskCmdline("/root/jasna-pipeline/current/jasna --version") {
+		t.Fatalf("expected read-only jasna probe commands NOT to match isTaskCmdline")
+	}
+}
+
+func TestDetectRunningJasnaFromSnapshots(t *testing.T) {
+	procs := map[int]procSnapshot{
+		// Self + parent shell + read-only worker watch
+		100: {PID: 100, PPID: 1, State: 'S', Parts: []string{"bash"}},
+		200: {PID: 200, PPID: 100, State: 'S', Parts: []string{"/tmp/colab-web-jasna/colab-worker", "deploy-start"}},
+		300: {PID: 300, PPID: 1, State: 'S', Parts: []string{"/tmp/colab-web-jasna/colab-worker", "watch", "--jasna-root", "/root/jasna-pipeline"}},
+		// Read-only probes (under watch and standalone) -> must be ignored
+		301: {PID: 301, PPID: 300, State: 'S', Parts: []string{"/root/jasna-pipeline/current/jasna", "--activation-status"}},
+		302: {PID: 302, PPID: 301, State: 'S', Parts: []string{"/root/jasna-pipeline/current/jasna"}}, // PyInstaller child under probe
+		303: {PID: 303, PPID: 1, State: 'S', Parts: []string{"/root/jasna-pipeline/current/jasna", "--version"}},
+		304: {PID: 304, PPID: 1, State: 'S', Parts: []string{"/root/jasna-pipeline/current/jasna", "--help"}},
+		// Zombie real task -> must be ignored
+		305: {PID: 305, PPID: 1, State: 'Z', Parts: []string{"/root/jasna-pipeline/current/jasna", "--input", "/content/a.mp4"}},
+		// Unrelated commands mentioning paths or tmux -> must be ignored
+		306: {PID: 306, PPID: 1, State: 'S', Parts: []string{"ls", "-la", "/root/jasna-pipeline/current/jasna"}},
+		307: {PID: 307, PPID: 1, State: 'S', Parts: []string{"grep", "jasna.sh", "foo.txt"}},
+		308: {PID: 308, PPID: 1, State: 'S', Parts: []string{"python3", "-c", "subprocess.run(['/root/jasna-pipeline/current/jasna', '--version'])"}},
+		309: {PID: 309, PPID: 1, State: 'S', Parts: []string{"tmux", "new-session", "-d", "/tmp/colab-web-jasna/colab-worker", "task-run"}},
+		// Read-only jasna.sh status -> must be ignored
+		310: {PID: 310, PPID: 1, State: 'S', Parts: []string{"bash", "/content/jasna-colab/jasna.sh", "status"}},
+		// Real active processes -> MUST be detected
+		401: {PID: 401, PPID: 1, State: 'R', Parts: []string{"/root/jasna-pipeline/current/jasna", "--input", "/content/a.mp4", "--output", "/content/b.mkv"}},
+		402: {PID: 402, PPID: 1, State: 'S', Parts: []string{"env", "XDG_CONFIG_HOME=/x", "./jasna", "--input", "/a.mp4"}},
+		403: {PID: 403, PPID: 1, State: 'S', Parts: []string{"/root/jasna-pipeline/current/jasna", "--online"}},
+		404: {PID: 404, PPID: 1, State: 'S', Parts: []string{"bash", "/content/jasna-colab/jasna.sh", "run", "/content/a.mp4"}},
+		405: {PID: 405, PPID: 1, State: 'S', Parts: []string{"/tmp/colab-web-jasna/colab-worker", "task-run", "--task-id", "jasna_1"}},
+		406: {PID: 406, PPID: 1, State: 'S', Parts: []string{"/tmp/colab-web-jasna/colab-worker", "download-run", "--batch-id", "dl_1"}},
+		407: {PID: 407, PPID: 1, State: 'S', Parts: []string{"python3", "/tmp/run_batch_queue.py"}},
+	}
+
+	got := detectRunningJasnaFromSnapshots(procs, 200, 100)
+	want := []string{
+		"pid:401(jasna)",
+		"pid:402(jasna)",
+		"pid:403(jasna)",
+		"pid:404(jasna.sh)",
+		"pid:405(colab-worker:task-run)",
+		"pid:406(colab-worker:download-run)",
+		"pid:407(run_batch_queue.py)",
+	}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("detectRunningJasnaFromSnapshots = %v, want %v", got, want)
+	}
 }

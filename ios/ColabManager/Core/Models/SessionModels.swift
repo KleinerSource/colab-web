@@ -40,6 +40,7 @@ struct SessionInfo: Codable, Identifiable, Hashable {
     let kernelId: String?
     let sessionId: String?
     let tokenExpiresAt: String?
+    let createdAt: String?
     let isOrphan: Bool
     let connectUrl: String
 
@@ -61,6 +62,7 @@ struct SessionInfo: Codable, Identifiable, Hashable {
         case kernelId = "kernel_id"
         case sessionId = "session_id"
         case tokenExpiresAt = "token_expires_at"
+        case createdAt = "created_at"
         case isOrphan = "is_orphan"
         case connectUrl = "connect_url"
     }
@@ -84,8 +86,72 @@ struct SessionInfo: Codable, Identifiable, Hashable {
         kernelId = try c.decodeIfPresent(String.self, forKey: .kernelId)
         sessionId = try c.decodeIfPresent(String.self, forKey: .sessionId)
         tokenExpiresAt = try c.decodeIfPresent(String.self, forKey: .tokenExpiresAt)
+        createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt)
         isOrphan = try c.decodeIfPresent(Bool.self, forKey: .isOrphan) ?? false
         connectUrl = try c.decodeIfPresent(String.self, forKey: .connectUrl) ?? ""
+    }
+
+    func runtimeStats(now: Date = Date()) -> SessionRuntimeStats? {
+        SessionRuntimeStats.compute(createdAt: createdAt, now: now)
+    }
+}
+
+struct SessionRuntimeStats: Equatable {
+    enum Level: Equatable {
+        case normal
+        case warning
+        case critical
+    }
+
+    static let maxColabRuntimeSec: TimeInterval = 24 * 60 * 60
+    static let finalAlertLeadSec: TimeInterval = 30 * 60
+
+    let elapsedSec: TimeInterval
+    let remainingSec: TimeInterval
+    let remainingProgress: Double
+    let elapsedText: String
+    let remainingText: String
+    let expiresAtText: String
+    let inFinalCountdown: Bool
+    let level: Level
+
+    static func formatDurationShort(_ sec: TimeInterval) -> String {
+        if sec <= 0 { return "0m" }
+        if sec < 60 { return "< 1m" }
+        let totalMinutes = Int(floor(sec / 60))
+        let hours = totalMinutes / 60
+        let minutes = totalMinutes % 60
+        if hours == 0 { return "\(minutes)m" }
+        return "\(hours)h \(minutes)m"
+    }
+
+    static func compute(createdAt: String?, now: Date = Date()) -> SessionRuntimeStats? {
+        guard let createdDate = DateFormatters.parseISO8601(createdAt) else { return nil }
+        let elapsedSec = max(0, now.timeIntervalSince(createdDate))
+        let expiresAt = createdDate.addingTimeInterval(maxColabRuntimeSec)
+        let remainingSec = max(0, expiresAt.timeIntervalSince(now))
+        let remainingProgress = max(0, min(1, remainingSec / maxColabRuntimeSec))
+        let inFinalCountdown = remainingSec <= finalAlertLeadSec
+
+        let level: Level
+        if remainingSec <= 6 * 3600 {
+            level = .critical
+        } else if remainingSec <= 12 * 3600 {
+            level = .warning
+        } else {
+            level = .normal
+        }
+
+        return SessionRuntimeStats(
+            elapsedSec: elapsedSec,
+            remainingSec: remainingSec,
+            remainingProgress: remainingProgress,
+            elapsedText: formatDurationShort(elapsedSec),
+            remainingText: remainingSec > 0 ? formatDurationShort(remainingSec) : "已达上限",
+            expiresAtText: DateFormatters.formatMonthDayHourMinute(expiresAt),
+            inFinalCountdown: inFinalCountdown,
+            level: level
+        )
     }
 }
 

@@ -45,7 +45,7 @@ import type {
 } from '../types';
 import { pushRoute } from '../utils/router';
 import { getSessionRuntimeStats } from '../utils/runtime';
-import { AccountBadge, formatSessionOptionLabel, getSessionKey } from '../components/AccountBadge';
+import { formatSessionOptionLabel, getSessionKey } from '../components/AccountBadge';
 import { useToast } from '../components/Toast';
 import { VideoDownloadPanel } from '../components/VideoDownloadPanel';
 import { JasnaTaskDetailModal } from '../components/JasnaTaskDetailModal';
@@ -1279,15 +1279,6 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
             )}
           </select>
 
-          {selectedSessInfo?.account_name && (
-            <AccountBadge
-              name={selectedSessInfo.account_name}
-              color={selectedSessInfo.account_color}
-              email={selectedSessInfo.account_email}
-              compact
-            />
-          )}
-
           <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs border border-slate-300 dark:border-slate-700 cursor-pointer">
             <input
               type="checkbox"
@@ -1669,6 +1660,31 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
 
               <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 pt-1.5 border-t border-slate-200/60 dark:border-slate-800/70 text-[11px]">
                 <div className="flex flex-wrap items-center gap-1.5">
+                  {overview?.env && (
+                    <span
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full leading-4 font-medium ${
+                        overview.env.worker_upgrade_pending || overview.env.control_mode === 'hybrid'
+                          ? 'bg-amber-500/15 text-amber-400'
+                          : 'bg-emerald-500/15 text-emerald-400'
+                      }`}
+                      title={
+                        overview.env.worker_upgrade_blocked_reason ||
+                        (overview.env.control_mode === 'hybrid'
+                          ? '当前设备存在旧脚本任务，正以兼容模式运行，空闲后可升级为纯 Worker'
+                          : `原生 Worker 直控模式${overview.env.worker_version ? ` (v${overview.env.worker_version})` : ''}`)
+                      }
+                    >
+                      {overview.env.worker_upgrade_pending
+                        ? 'Worker 待升级'
+                        : overview.env.control_mode === 'hybrid'
+                        ? '兼容模式（旧脚本任务）'
+                        : overview.env.worker_version
+                        ? /^worker\b/i.test(overview.env.worker_version)
+                          ? overview.env.worker_version
+                          : `Worker ${overview.env.worker_version.replace(/^v/i, '')}`
+                        : 'Worker 就绪'}
+                    </span>
+                  )}
                   <span
                     className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full leading-4 font-medium ${
                       initialProbing
@@ -1722,27 +1738,6 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                       ? 'Drive 已挂载'
                       : 'Drive 未配置'}
                   </button>
-                  {overview?.env && (
-                    <span
-                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full leading-4 font-medium ${
-                        overview.env.worker_upgrade_pending || overview.env.control_mode === 'hybrid'
-                          ? 'bg-amber-500/15 text-amber-400'
-                          : 'bg-emerald-500/15 text-emerald-400'
-                      }`}
-                      title={
-                        overview.env.worker_upgrade_blocked_reason ||
-                        (overview.env.control_mode === 'hybrid'
-                          ? '当前设备存在旧脚本任务，正以兼容模式运行，空闲后可升级为纯 Worker'
-                          : `原生 Worker 直控模式${overview.env.worker_version ? ` (v${overview.env.worker_version})` : ''}`)
-                      }
-                    >
-                      {overview.env.worker_upgrade_pending
-                        ? 'Worker 待升级'
-                        : overview.env.control_mode === 'hybrid'
-                        ? '兼容模式（旧脚本任务）'
-                        : 'Worker 直控'}
-                    </span>
-                  )}
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5 ml-auto">
                   {waitingTaskCount > 0 && (

@@ -33,6 +33,14 @@ struct JasnaEnvCardView: View {
         return "Jasna \(ver)"
     }
 
+    private var workerVersionBadgeText: String {
+        let ver = (overview.env.workerVersion ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if ver.isEmpty { return "Worker 就绪" }
+        if ver.lowercased().hasPrefix("worker") { return ver }
+        let normalized = ver.hasPrefix("v") || ver.hasPrefix("V") ? String(ver.dropFirst()) : ver
+        return normalized.isEmpty ? "Worker 就绪" : "Worker \(normalized)"
+    }
+
     private var diskMetrics: (usedGB: Double, totalGB: Double, freeGB: Double, progress: Double, valueText: String, isLow: Bool) {
         let free = max(0, overview.env.diskFreeGB)
         let total = max(0, overview.env.diskTotalGB ?? 0)
@@ -56,6 +64,13 @@ struct JasnaEnvCardView: View {
 
             HStack(alignment: .top, spacing: 8) {
                 FlowLayout(horizontalSpacing: 6, verticalSpacing: 6) {
+                    if overview.env.workerUpgradePending == true {
+                        StatusBadge(text: "Worker 待升级", color: .orange, compact: true)
+                    } else if overview.env.controlMode == "hybrid" {
+                        StatusBadge(text: "兼容模式", color: .orange, compact: true)
+                    } else if overview.env.workerReady == true {
+                        StatusBadge(text: workerVersionBadgeText, color: .green, compact: true)
+                    }
                     StatusBadge(
                         text: jasnaVersionBadgeText,
                         color: overview.env.jasnaInstalled ? .green : .orange,
@@ -79,13 +94,6 @@ struct JasnaEnvCardView: View {
                         )
                     }
                     .buttonStyle(.plain)
-                    if overview.env.workerUpgradePending == true {
-                        StatusBadge(text: "Worker 待升级", color: .orange, compact: true)
-                    } else if overview.env.controlMode == "hybrid" {
-                        StatusBadge(text: "兼容模式", color: .orange, compact: true)
-                    } else if overview.env.workerReady == true {
-                        StatusBadge(text: "Worker 直控", color: .green, compact: true)
-                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 

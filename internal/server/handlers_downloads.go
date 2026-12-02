@@ -40,15 +40,6 @@ func (s *Server) handleSubmitDownload(w http.ResponseWriter, r *http.Request) {
 		writeCLIError(w, http.StatusBadRequest, err)
 		return
 	}
-	title := fmt.Sprintf("已提交批量下载 (%d 条)", res.AddedCount)
-	if res.Merged {
-		title = fmt.Sprintf("已追加 %d 条下载链接至活跃队列", res.AddedCount)
-	}
-	detail := "保存目录: " + res.Batch.TargetDir
-	if res.SkippedDuplicates > 0 {
-		detail += fmt.Sprintf("，自动跳过 %d 条重复链接", res.SkippedDuplicates)
-	}
-	s.recordEvent(eventlog.LevelInfo, eventlog.CategoryDownload, "download.submitted", title, detail, session, res.Batch.ID, "files")
 	writeJSON(w, http.StatusAccepted, map[string]any{
 		"batch":              &res.Batch,
 		"merged":             res.Merged,
@@ -152,6 +143,5 @@ func (s *Server) handleDeleteDownload(w http.ResponseWriter, r *http.Request) {
 		writeCLIError(w, http.StatusBadRequest, err)
 		return
 	}
-	s.recordEvent(eventlog.LevelInfo, eventlog.CategoryDownload, "download.deleted", fmt.Sprintf("已删除批量下载记录 (%s)", batchID), "", session, batchID, "files")
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": batchID})
 }

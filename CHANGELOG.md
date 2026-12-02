@@ -2,6 +2,16 @@
 
 本项目所有重要版本变更均记录在此文件中。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，版本号遵循语义化版本规范。
 
+## [0.6.0] - 2026-12-02
+
+### 新增功能
+
+- **全栈持久化日志中心（Go 后端 + Web 控制台 + SwiftUI iOS 全端支持）**：
+  - **后端统一事件日志存储与 SSE 实时推送 (`internal/eventlog`)**：新增线程安全、原子落盘（`<ConfigDir>/event-logs.json`，默认保留最近 1,000 条）的事件日志存储引擎，提供 `GET /api/logs`（多维筛选、统计计数与游标分页）、`DELETE /api/logs` 及 `GET /api/logs/export`（`.txt` / `.json` 导出），并在 `/api/events/stream` 建连推送 `logs_snapshot`、实时广播 `log_entry` 与 `logs_cleared`。
+  - **全链路业务事件与异步状态解耦接入**：设备创建与抢卡重试里程碑、代码执行与包安装、Jasna LTX 推理完成/上传 Drive/失败、批量视频下载完成/部分失败/失败、文件操作、账号操作、运行时长/低余额预警、Telegram 推送审计与系统异常均统一入库（未开启 Telegram 同样完整留存，并对代理凭据与密钥严格脱敏）。
+  - **Web 控制台双入口零遗漏交互**：顶栏与侧边栏新增通知铃铛及未读/失败脉动角标（`localStorage` 持久化已读游标），点击滑出快捷抽屉 [`LogCenterDrawer`](web/src/components/LogCenterDrawer.tsx)；新增独立「日志中心」页面（`/logs`），集成操作事件统计卡片、分类/状态/未读/多账号筛选、关键词搜索、失败详情默认展开、导出/清空与 `colab.log` 原始日志标签页；增强 `Toast`（支持 `warning` 及「查看日志」快捷入口）并为后台异步终态自动弹窗提醒。
+  - **iOS 客户端原生日志中心**：新增 `ActivityLogModels`、`/api/logs*` 客户端与全局 SSE `logs_snapshot` / `log_entry` / `logs_cleared` 解析；`AppStore` 按服务器配置隔离持久化已读游标并驱动顶栏 `LogBellButton`、「更多」Tab 角标及可点击跳转的 Toast；新增 `LogCenterView`（操作事件与 `colab.log` 双视图、筛选、搜索、导出分享与清空）。
+
 ## [0.5.0] - 2026-12-01
 
 ### 新增功能

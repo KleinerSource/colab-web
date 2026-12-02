@@ -1,6 +1,6 @@
 # Colab Web — Google Colab CLI 全功能 Web 管理控制台
 
-> 当前版本：**v0.5.0** | 更新记录详见 [CHANGELOG.md](./CHANGELOG.md)
+> 当前版本：**v0.6.0** | 更新记录详见 [CHANGELOG.md](./CHANGELOG.md)
 
 基于 **Go 1.27** 与 **React 19 + TypeScript + Tailwind CSS + xterm.js** 构建的单二进制 Google Colab CLI (`google-colab-cli 0.8.0+`) Web 管理平台，方便在浏览器中一站式管理 Colab 设备、算力配额、代码执行、远程文件、独立批量视频下载、交互式 SSH 终端与 Jasna LTX 视频修复工作流。
 
@@ -16,6 +16,7 @@
 - **浏览器内置 Web SSH 终端 (`xterm.js`)**：基于 `colab ssh --proxy-mode` + Go 原生 `golang.org/x/crypto/ssh` 实现跨平台（无需 Windows ConPTY）Web 终端，内置快捷指令与 `~/.ssh/config` / VS Code Remote-SSH 配置导出。
 - **Python 包管理与自动化**：支持常用 AI/ML 包一键安装与 `requirements.txt` 安装，列出已安装包，并提供 Google Drive 挂载检测与引导。
 - **会话历史、导出与 Telegram 通知**：读取 `~/.config/colab-cli/history/*.jsonl` 时间线并一键导出 `.ipynb` / `.md` / `.txt` / `.jsonl`；支持设备与 Jasna 任务状态 Telegram 实时推送。
+- **全局日志中心**：持久化记录设备创建/抢卡重试、Jasna LTX 推理与上传、批量视频下载、文件操作、账号管理、运行时/余额预警与 Telegram 投递的成功与失败事件，支持 Web 顶栏铃铛抽屉、独立 `/logs` 页面与 iOS 端实时角标同步查看与导出。
 - **系统设置**：支持切换 `oauth2` / `adc`、多 `--config` 工作区隔离、子进程代理配置与连通性测试、Ed25519 SSH 密钥一键托管生成及 `colab.log` 日志查看。
 
 ## 快速构建与运行

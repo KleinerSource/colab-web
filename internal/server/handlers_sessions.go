@@ -110,8 +110,6 @@ func (s *Server) handleStopIdleSessions(w http.ResponseWriter, r *http.Request) 
 		s.recordAccountEvent(eventlog.LevelSuccess, eventlog.CategoryDevice, "device.stop_idle",
 			fmt.Sprintf("已批量释放 %d 台闲置设备", len(stopped)),
 			strings.Join(stopped, ", "), accountID, "", "devices")
-	} else {
-		s.recordAccountEvent(eventlog.LevelInfo, eventlog.CategoryDevice, "device.stop_idle_none", "批量释放闲置设备：当前无闲置设备", "", accountID, "", "devices")
 	}
 	for _, name := range stopped {
 		if s.telemetry != nil {
@@ -278,7 +276,6 @@ func (s *Server) handleDriveMountStart(w http.ResponseWriter, r *http.Request) {
 		writeCLIError(w, http.StatusBadRequest, err)
 		return
 	}
-	s.recordEvent(eventlog.LevelInfo, eventlog.CategoryDevice, "drive.mount_started", "已启动 Google Drive 挂载流程", st.MountPath, name, "", "packages")
 	writeJSON(w, http.StatusOK, map[string]any{"state": st})
 }
 
@@ -303,7 +300,6 @@ func (s *Server) handleDriveMountConfirm(w http.ResponseWriter, r *http.Request)
 func (s *Server) handleDriveMountCancel(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	st := s.colabSvc.CancelDriveMount(name)
-	s.recordEvent(eventlog.LevelWarning, eventlog.CategoryDevice, "drive.mount_cancelled", "已取消 Google Drive 挂载", st.MountPath, name, "", "packages")
 	writeJSON(w, http.StatusOK, map[string]any{"state": st})
 }
 

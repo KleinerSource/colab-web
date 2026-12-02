@@ -146,7 +146,7 @@ export const LogCenterDrawer: React.FC<LogCenterDrawerProps> = ({
                 )}
               </div>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                实时追踪成功、失败与后台事件（最多展示最近 100 条）
+                仅记录设备创建/回收、任务成败、在线激活与异常告警
               </p>
             </div>
           </div>

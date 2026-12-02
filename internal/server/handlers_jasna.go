@@ -106,7 +106,6 @@ func (s *Server) handleUpdateJasnaConfig(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusInternalServerError, "保存 Jasna 配置失败: "+err.Error(), "")
 		return
 	}
-	s.recordAccountEvent(eventlog.LevelSuccess, eventlog.CategoryJasna, "jasna.config_saved", "Jasna 默认配置已保存", "默认模型: "+updated.Jasna.DefaultModel, "", "", "jasna")
 
 	persisted := s.store.GetPersisted()
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -209,7 +208,6 @@ func (s *Server) handleJasnaDeploy(w http.ResponseWriter, r *http.Request) {
 		writeCLIError(w, http.StatusBadRequest, err)
 		return
 	}
-	s.recordEvent(eventlog.LevelInfo, eventlog.CategoryJasna, "jasna.deploy_started", "已启动 Jasna LTX 环境部署", "阶段: "+st.Stage, session, "deploy", "jasna")
 	writeJSON(w, http.StatusAccepted, map[string]any{"deploy": st})
 }
 
@@ -224,7 +222,6 @@ func (s *Server) handleJasnaUpgradeWorker(w http.ResponseWriter, r *http.Request
 		writeCLIError(w, http.StatusBadRequest, err)
 		return
 	}
-	s.recordEvent(eventlog.LevelSuccess, eventlog.CategoryJasna, "jasna.upgrade_worker", "远端 colab-worker 已升级", res.Message, session, "", "jasna")
 	writeJSON(w, http.StatusOK, res)
 }
 
@@ -267,13 +264,9 @@ func (s *Server) handleJasnaTestUpload(w http.ResponseWriter, r *http.Request) {
 		writeCLIError(w, http.StatusBadRequest, err)
 		return
 	}
-	lvl := eventlog.LevelSuccess
-	title := "Jasna Drive 上传测试成功"
 	if !ok {
-		lvl = eventlog.LevelError
-		title = "Jasna Drive 上传测试未通过"
+		s.recordEvent(eventlog.LevelError, eventlog.CategoryJasna, "jasna.test_upload", "Jasna Drive 上传测试未通过", msg, session, "", "jasna")
 	}
-	s.recordEvent(lvl, eventlog.CategoryJasna, "jasna.test_upload", title, msg, session, "", "jasna")
 	writeJSON(w, http.StatusOK, map[string]any{"ok": ok, "message": msg})
 }
 
@@ -293,11 +286,6 @@ func (s *Server) handleJasnaSubmitTask(w http.ResponseWriter, r *http.Request) {
 		writeCLIError(w, http.StatusBadRequest, err)
 		return
 	}
-	label := task.ModelLabel
-	if label == "" {
-		label = jasna.ModelDisplayName(task.Model)
-	}
-	s.recordEvent(eventlog.LevelInfo, eventlog.CategoryJasna, "jasna.task_submitted", fmt.Sprintf("已提交 Jasna 任务 · %s", label), fmt.Sprintf("任务 ID: %s (%s)", task.ID, task.Stage), session, task.ID, "jasna")
 	writeJSON(w, http.StatusAccepted, map[string]any{"task": task})
 }
 
@@ -401,7 +389,6 @@ func (s *Server) handleJasnaStartTask(w http.ResponseWriter, r *http.Request) {
 		writeCLIError(w, http.StatusBadRequest, err)
 		return
 	}
-	s.recordEvent(eventlog.LevelInfo, eventlog.CategoryJasna, "jasna.task_started", fmt.Sprintf("已启动 Jasna 任务 (%s)", taskID), "", session, taskID, "jasna")
 	writeJSON(w, http.StatusAccepted, map[string]any{"task": task, "started": taskID})
 }
 
@@ -431,7 +418,6 @@ func (s *Server) handleJasnaDeleteTask(w http.ResponseWriter, r *http.Request) {
 		writeCLIError(w, http.StatusBadRequest, err)
 		return
 	}
-	s.recordEvent(eventlog.LevelInfo, eventlog.CategoryJasna, "jasna.task_deleted", fmt.Sprintf("已删除 Jasna 任务记录 (%s)", taskID), "", session, taskID, "jasna")
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": taskID})
 }
 
@@ -447,7 +433,6 @@ func (s *Server) handleJasnaResumeTask(w http.ResponseWriter, r *http.Request) {
 		writeCLIError(w, http.StatusBadRequest, err)
 		return
 	}
-	s.recordEvent(eventlog.LevelInfo, eventlog.CategoryJasna, "jasna.task_resumed", fmt.Sprintf("已启动断点续传 (%s)", taskID), "", session, taskID, "jasna")
 	writeJSON(w, http.StatusAccepted, map[string]any{"task": task, "resumed": taskID})
 }
 
@@ -462,7 +447,6 @@ func (s *Server) handleJasnaRetryUpload(w http.ResponseWriter, r *http.Request) 
 		writeCLIError(w, http.StatusBadRequest, err)
 		return
 	}
-	s.recordEvent(eventlog.LevelInfo, eventlog.CategoryJasna, "jasna.retry_upload", fmt.Sprintf("已发起重试 Drive 上传 (%s)", taskID), "", session, taskID, "jasna")
 	writeJSON(w, http.StatusAccepted, map[string]any{"retrying": taskID})
 }
 

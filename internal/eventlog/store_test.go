@@ -21,26 +21,37 @@ func TestStoreRingBufferAndPersistence(t *testing.T) {
 			Timestamp: time.Now().Add(time.Duration(i) * time.Second),
 		})
 	}
+	s.Add(Entry{
+		Level:    LevelInfo,
+		Category: CategorySystem,
+		Action:   "system.started",
+		Title:    "Colab Web 控制台已启动 (v0.5.0)",
+	})
 	s.Shutdown()
 
 	reloaded := NewStore(path, 5)
 	defer reloaded.Shutdown()
 
 	res := reloaded.Query(QueryFilter{Limit: 10})
-	if len(res.Entries) != 5 {
-		t.Fatalf("expected 5 retained entries, got %d", len(res.Entries))
+	if len(res.Entries) != 4 {
+		t.Fatalf("expected 4 retained entries (with legacy system.started stripped), got %d", len(res.Entries))
 	}
-	// Newest first: seq 8..4
-	if res.Entries[0].Seq != 8 || res.Entries[4].Seq != 4 {
-		t.Fatalf("unexpected seq order: first=%d last=%d", res.Entries[0].Seq, res.Entries[4].Seq)
+	for _, e := range res.Entries {
+		if e.Action == "system.started" {
+			t.Fatalf("expected legacy system.started entry to be stripped on load")
+		}
+	}
+	// Newest first: seq 8..5
+	if res.Entries[0].Seq != 8 || res.Entries[3].Seq != 5 {
+		t.Fatalf("unexpected seq order: first=%d last=%d", res.Entries[0].Seq, res.Entries[3].Seq)
 	}
 	if res.LatestSeq != 8 {
 		t.Fatalf("expected LatestSeq=8, got %d", res.LatestSeq)
 	}
 
 	next := reloaded.Add(Entry{Level: LevelSuccess, Category: CategoryDevice, Title: "after reload"})
-	if next.Seq != 9 {
-		t.Fatalf("expected monotonic Seq=9 after reload, got %d", next.Seq)
+	if next.Seq != 10 {
+		t.Fatalf("expected monotonic Seq=10 after reload, got %d", next.Seq)
 	}
 }
 

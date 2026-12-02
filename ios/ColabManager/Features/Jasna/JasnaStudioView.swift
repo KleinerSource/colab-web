@@ -58,10 +58,12 @@ struct JasnaStudioView: View {
     @State private var resumingTaskIds: Set<String> = []
     @State private var startingTaskIds: Set<String> = []
     @State private var deletingTaskIds: Set<String> = []
+    @State private var cancellingDownloadIds: Set<String> = []
     @State private var retryingDownloadIds: Set<String> = []
     @State private var deletingDownloadIds: Set<String> = []
     @State private var historyFilter: JasnaHistoryFilter = .all
     @State private var selectedDetailTarget: JasnaTaskDetailTarget?
+    @State private var selectedDownloadDetailTarget: JasnaDownloadDetailTarget?
     @State private var selectedLogTarget: JasnaLogTarget?
 
     private var activeSessions: [SessionInfo] {
@@ -177,6 +179,7 @@ struct JasnaStudioView: View {
                 } label: {
                     Image(systemName: "arrow.down.circle")
                 }
+                .accessibilityLabel("批量下载")
                 .disabled(!sessionExists)
 
                 Button {
@@ -210,6 +213,7 @@ struct JasnaStudioView: View {
                 overview = nil
                 downloads = []
                 selectedDetailTarget = nil
+                selectedDownloadDetailTarget = nil
                 startStreaming()
             }
             .onChange(of: autoPoll) { enabled in
@@ -241,7 +245,7 @@ struct JasnaStudioView: View {
             }
     }
 
-    private var contentWithSheets: some View {
+    private var contentWithActionSheets: some View {
         contentWithLifecycle
             .sheet(isPresented: $showCreateTask) {
                 JasnaCreateTaskSheet(
@@ -279,6 +283,13 @@ struct JasnaStudioView: View {
                 )
                 .environmentObject(store)
             }
+            .sheet(isPresented: $showActivateSheet) {
+                activateLicenseSheet
+            }
+    }
+
+    private var contentWithDetailAndLogSheets: some View {
+        contentWithActionSheets
             .sheet(item: $selectedDetailTarget) { target in
                 let liveTask = overview?.tasks.first(where: { $0.id == target.id }) ?? target.initialTask
                 JasnaTaskDetailSheet(
@@ -316,6 +327,29 @@ struct JasnaStudioView: View {
                 )
                 .environmentObject(store)
             }
+            .sheet(item: $selectedDownloadDetailTarget) { target in
+                let liveBatch = downloads.first(where: { $0.id == target.id }) ?? target.initialBatch
+                JasnaDownloadDetailSheet(
+                    session: selectedSession,
+                    batch: liveBatch,
+                    isCancelling: cancellingDownloadIds.contains(liveBatch.id),
+                    isRetrying: retryingDownloadIds.contains(liveBatch.id),
+                    isDeleting: deletingDownloadIds.contains(liveBatch.id),
+                    onRetryFailed: {
+                        await retryFailedDownload(liveBatch)
+                    },
+                    onCancel: {
+                        await cancelDownload(liveBatch.id)
+                    },
+                    onDelete: {
+                        await deleteDownload(liveBatch.id)
+                    },
+                    onStateChanged: {
+                        Task { await loadOverview(silent: true) }
+                    }
+                )
+                .environmentObject(store)
+            }
             .sheet(item: $selectedLogTarget) { target in
                 JasnaTaskLogsSheet(
                     session: selectedSession,
@@ -326,13 +360,10 @@ struct JasnaStudioView: View {
                 )
                 .environmentObject(store)
             }
-            .sheet(isPresented: $showActivateSheet) {
-                activateLicenseSheet
-            }
     }
 
     private var contentWithTaskDialogs: some View {
-        contentWithSheets
+        contentWithDetailAndLogSheets
             .confirmationDialog(
                 "确认更新 Jasna 版本？",
                 isPresented: $confirmUpdate,
@@ -535,30 +566,19 @@ struct JasnaStudioView: View {
                 Text("当前暂无运行中或排队中的推理任务")
                     .font(.subheadline.weight(.semibold))
                     .foregroundColor(.primary)
-                Text("默认单槽位串行排队不占多余激活名额，可点击下方「新建任务」或上方预设快速发布，也可发起独立批量视频下载。")
+                Text("默认单槽位串行排队不占多余激活名额，可点击下方「新建视频任务」快速发布。")
                     .font(.caption)
                     .foregroundColor(.secondary)
                     .lineSpacing(2)
-                HStack(spacing: 8) {
-                    ActionPillButton(
-                        title: "新建视频任务",
-                        icon: "plus",
-                        tint: .accentColor,
-                        variant: .primary,
-                        size: .compact
-                    ) {
-                        createTaskPresetId = nil
-                        showCreateTask = true
-                    }
-                    ActionPillButton(
-                        title: "批量视频下载",
-                        icon: "arrow.down.circle",
-                        tint: .blue,
-                        variant: .tinted,
-                        size: .compact
-                    ) {
-                        showCreateDownload = true
-                    }
+                ActionPillButton(
+                    title: "新建视频任务",
+                    icon: "plus",
+                    tint: .accentColor,
+                    variant: .primary,
+                    size: .compact
+                ) {
+                    createTaskPresetId = nil
+                    showCreateTask = true
                 }
             }
             .appCard(padding: 14)
@@ -567,18 +587,7 @@ struct JasnaStudioView: View {
 
     @ViewBuilder
     private var historyAndDownloadsSection: some View {
-        SectionHeaderRow(title: "历史推理与下载记录", count: unifiedHistory.count) {
-            ActionPillButton(
-                title: "批量下载",
-                icon: "arrow.down.circle",
-                tint: .blue,
-                variant: .tinted,
-                size: .compact
-            ) {
-                showCreateDownload = true
-            }
-            .disabled(!sessionExists)
-        }
+        SectionHeaderRow(title: "历史推理与下载记录", count: unifiedHistory.count)
 
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
@@ -606,8 +615,12 @@ struct JasnaStudioView: View {
                 case .download(let batch):
                     JasnaDownloadCardView(
                         batch: batch,
+                        isCancelling: cancellingDownloadIds.contains(batch.id),
                         isRetrying: retryingDownloadIds.contains(batch.id),
                         isDeleting: deletingDownloadIds.contains(batch.id),
+                        onOpenDetail: {
+                            selectedDownloadDetailTarget = JasnaDownloadDetailTarget(id: batch.id, initialBatch: batch)
+                        },
                         onOpenLogs: {
                             selectedLogTarget = JasnaLogTarget(download: batch)
                         },
@@ -979,6 +992,8 @@ struct JasnaStudioView: View {
     }
 
     private func cancelDownload(_ batchId: String) async {
+        cancellingDownloadIds.insert(batchId)
+        defer { cancellingDownloadIds.remove(batchId) }
         do {
             try await store.api.cancelDownload(session: selectedSession, batchId: batchId)
             store.showToast(.info, title: "已停止下载批次 \(batchId)")
@@ -988,15 +1003,21 @@ struct JasnaStudioView: View {
         }
     }
 
-    private func deleteDownload(_ batchId: String) async {
+    @discardableResult
+    private func deleteDownload(_ batchId: String) async -> Bool {
         deletingDownloadIds.insert(batchId)
         defer { deletingDownloadIds.remove(batchId) }
         do {
             try await store.api.deleteDownload(session: selectedSession, batchId: batchId)
+            if selectedDownloadDetailTarget?.id == batchId {
+                selectedDownloadDetailTarget = nil
+            }
             store.showToast(.info, title: "已删除下载记录 \(batchId)", detail: "已下载的视频文件未受影响")
             await loadOverview(silent: true)
+            return true
         } catch {
             store.showToast(.error, title: "删除下载记录失败", detail: error.localizedDescription)
+            return false
         }
     }
 }

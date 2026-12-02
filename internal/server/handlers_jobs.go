@@ -99,7 +99,6 @@ func (s *Server) handleRetryNowJob(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error(), "")
 		return
 	}
-	s.recordAccountEvent(eventlog.LevelInfo, eventlog.CategoryJob, "job.retry_now", "已手动触发后台任务立即重试", "", "", id, "devices")
 	writeJSON(w, http.StatusOK, map[string]any{"retried": id})
 }
 

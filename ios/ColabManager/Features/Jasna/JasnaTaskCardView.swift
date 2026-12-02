@@ -413,6 +413,8 @@ struct JasnaTaskCardView: View {
             }
             .font(.caption2)
             .foregroundColor(.secondary)
+            .contentShape(Rectangle())
+            .onTapGesture(perform: onOpenDetail)
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {

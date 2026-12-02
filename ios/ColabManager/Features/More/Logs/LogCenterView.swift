@@ -203,7 +203,7 @@ struct LogCenterView: View {
                     EmptyStateView(
                         icon: "bell.slash",
                         title: "暂无匹配日志",
-                        message: "设备调度、Jasna 推理、批量下载、文件操作与告警结果都会自动持久记录在此。"
+                        message: "设备创建/回收、Jasna 任务与激活、批量下载及异常告警结果会自动持久记录在此。"
                     )
                     .padding(.top, 20)
                 } else {

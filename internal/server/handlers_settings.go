@@ -6,7 +6,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
 
@@ -77,7 +76,6 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "保存配置失败: "+err.Error(), "")
 		return
 	}
-	s.recordAccountEvent(eventlog.LevelSuccess, eventlog.CategorySystem, "settings.saved", "系统设置已保存", "认证模式: "+updated.AuthMode, "", "", "settings")
 	s.colabSvc.InvalidateAllCaches()
 	bin, binErr := s.store.ResolveColabBin()
 	persisted := s.store.GetPersisted()
@@ -107,7 +105,6 @@ func (s *Server) handleGenerateSSHKey(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "生成 Ed25519 密钥失败: "+err.Error(), "")
 		return
 	}
-	s.recordAccountEvent(eventlog.LevelSuccess, eventlog.CategorySystem, "ssh_key.generated", "已生成托管 Ed25519 SSH 密钥", info.Path, "", "", "settings")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"generated": info,
 		"status":    s.store.InspectSSHKeys(),
@@ -187,7 +184,6 @@ func (s *Server) handleTestProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp.Body.Close()
-	s.recordAccountEvent(eventlog.LevelSuccess, eventlog.CategorySystem, "proxy.test_ok", "全局代理连通性测试成功", redactProxyURL(proxyURLStr)+" · HTTP "+strconv.Itoa(resp.StatusCode)+" ("+strconv.FormatInt(latency, 10)+"ms)", "", "", "settings")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":         true,
 		"status":     resp.StatusCode,

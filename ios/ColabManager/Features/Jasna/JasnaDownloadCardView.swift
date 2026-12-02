@@ -4,8 +4,10 @@ struct JasnaDownloadCardView: View {
     @Environment(\.colorScheme) private var colorScheme
 
     let batch: DownloadBatchStatus
+    var isCancelling: Bool = false
     let isRetrying: Bool
     let isDeleting: Bool
+    let onOpenDetail: () -> Void
     let onOpenLogs: () -> Void
     let onOpenTerminal: () -> Void
     let onRetryFailed: () -> Void
@@ -16,8 +18,10 @@ struct JasnaDownloadCardView: View {
 
     init(
         batch: DownloadBatchStatus,
+        isCancelling: Bool = false,
         isRetrying: Bool,
         isDeleting: Bool,
+        onOpenDetail: @escaping () -> Void,
         onOpenLogs: @escaping () -> Void,
         onOpenTerminal: @escaping () -> Void,
         onRetryFailed: @escaping () -> Void,
@@ -25,8 +29,10 @@ struct JasnaDownloadCardView: View {
         onDelete: @escaping () -> Void
     ) {
         self.batch = batch
+        self.isCancelling = isCancelling
         self.isRetrying = isRetrying
         self.isDeleting = isDeleting
+        self.onOpenDetail = onOpenDetail
         self.onOpenLogs = onOpenLogs
         self.onOpenTerminal = onOpenTerminal
         self.onRetryFailed = onRetryFailed
@@ -101,28 +107,28 @@ struct JasnaDownloadCardView: View {
                         .foregroundColor(.red)
                         .lineLimit(2)
                 }
-            }
-            .contentShape(Rectangle())
-            .onTapGesture(perform: onOpenLogs)
 
-            if expanded && !batch.items.isEmpty {
-                VStack(spacing: 0) {
-                    ForEach(Array(batch.items.enumerated()), id: \.element.id) { idx, item in
-                        itemRow(item)
-                        if idx < batch.items.count - 1 {
-                            Divider().opacity(0.45)
+                if expanded && !batch.items.isEmpty {
+                    VStack(spacing: 0) {
+                        ForEach(Array(batch.items.enumerated()), id: \.element.id) { idx, item in
+                            itemRow(item)
+                            if idx < batch.items.count - 1 {
+                                Divider().opacity(0.45)
+                            }
                         }
                     }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(AppTheme.insetBackground)
+                    .clipShape(RoundedRectangle(cornerRadius: AppTheme.innerRadius, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: AppTheme.innerRadius, style: .continuous)
+                            .strokeBorder(AppTheme.hairlineBorder(for: colorScheme), lineWidth: 0.5)
+                    )
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(AppTheme.insetBackground)
-                .clipShape(RoundedRectangle(cornerRadius: AppTheme.innerRadius, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: AppTheme.innerRadius, style: .continuous)
-                        .strokeBorder(AppTheme.hairlineBorder(for: colorScheme), lineWidth: 0.5)
-                )
             }
+            .contentShape(Rectangle())
+            .onTapGesture(perform: onOpenDetail)
 
             Divider().opacity(0.45)
 
@@ -134,10 +140,21 @@ struct JasnaDownloadCardView: View {
                         Label(DateFormatters.formatShort(ts), systemImage: "calendar")
                             .lineLimit(1)
                     }
-                    Spacer(minLength: 0)
+                    Spacer(minLength: 4)
+                    Button(action: onOpenDetail) {
+                        HStack(spacing: 2) {
+                            Text("详情")
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 9, weight: .semibold))
+                        }
+                        .foregroundColor(.secondary)
+                    }
+                    .buttonStyle(.plain)
                 }
                 .font(.caption2)
                 .foregroundColor(.secondary)
+                .contentShape(Rectangle())
+                .onTapGesture(perform: onOpenDetail)
 
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
@@ -164,12 +181,14 @@ struct JasnaDownloadCardView: View {
                                 action: onOpenTerminal
                             )
                             ActionPillButton(
-                                title: "停止",
+                                title: isCancelling ? "停止中..." : "停止",
                                 icon: "stop.fill",
                                 variant: .destructive,
                                 size: .compact,
+                                isLoading: isCancelling,
                                 action: onCancel
                             )
+                            .disabled(isCancelling)
                         } else if !batch.isRunning {
                             if batch.hasFailedItems {
                                 ActionPillButton(
@@ -207,6 +226,36 @@ struct JasnaDownloadCardView: View {
             }
         }
         .appCard(padding: 14, tint: batch.isRunning ? .blue : (batch.stage == "failed" ? .red : nil))
+        .contextMenu {
+            Button(action: onOpenDetail) {
+                Label("查看下载详情", systemImage: "info.circle")
+            }
+            Button(action: onOpenLogs) {
+                Label("查看实时日志", systemImage: "doc.text")
+            }
+            if batch.tmuxAlive {
+                if !batch.tabId.isEmpty {
+                    Button(action: onOpenTerminal) {
+                        Label("远程终端", systemImage: "terminal")
+                    }
+                }
+                Button(role: .destructive, action: onCancel) {
+                    Label("停止下载", systemImage: "stop.circle")
+                }
+                .disabled(isCancelling)
+            } else if !batch.isRunning {
+                if batch.hasFailedItems && !isRetrying {
+                    Button(action: onRetryFailed) {
+                        Label("重试失败", systemImage: "arrow.clockwise.circle")
+                    }
+                }
+                Divider()
+                Button(role: .destructive, action: onDelete) {
+                    Label("删除下载记录", systemImage: "trash")
+                }
+                .disabled(isDeleting)
+            }
+        }
     }
 
     private func itemRow(_ item: DownloadItemStatus) -> some View {

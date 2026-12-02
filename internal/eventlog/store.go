@@ -446,7 +446,15 @@ func (s *Store) load() {
 	}
 	var maxSeq int64
 	loaded := make([]Entry, 0, len(parsed.Entries))
+	strippedLegacy := false
 	for _, e := range parsed.Entries {
+		if e.Action == "system.started" {
+			if e.Seq > maxSeq {
+				maxSeq = e.Seq
+			}
+			strippedLegacy = true
+			continue
+		}
 		e.Level = normalizeLevel(e.Level)
 		e.Category = normalizeCategory(e.Category)
 		if e.Seq <= 0 {
@@ -472,7 +480,11 @@ func (s *Store) load() {
 	}
 	s.entries = loaded
 	s.nextSeq = nextSeq
-	s.lastBytes = data
+	if strippedLegacy {
+		s.dirty = true
+	} else {
+		s.lastBytes = data
+	}
 }
 
 func matchesNonLevel(e Entry, cat Category, acc, sess, q string) bool {

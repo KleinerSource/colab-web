@@ -338,7 +338,7 @@ export const LogsPage: React.FC<LogsPageProps> = ({
             <span>全局日志中心</span>
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            持久记录设备调度、Jasna 推理、批量下载、文件操作、账号及预警告警的成功与失败结果
+            集中记录设备创建/回收、Jasna 任务、批量下载、在线激活与各类异常告警
           </p>
         </div>
 
@@ -540,7 +540,7 @@ export const LogsPage: React.FC<LogsPageProps> = ({
                 <ScrollText className="w-8 h-8 text-slate-400/50 mx-auto" />
                 <div className="text-sm font-medium text-slate-600 dark:text-slate-300">暂无匹配的日志记录</div>
                 <div className="text-xs text-slate-500">
-                  执行设备创建、Jasna 任务、文件上传、账号同步或系统设置修改后，结果将自动持久留存於此
+                  设备创建/释放、Jasna 推理与激活、批量下载或异常告警发生后，记录将自动留存于此
                 </div>
               </div>
             ) : (

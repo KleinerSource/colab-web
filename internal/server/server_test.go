@@ -932,14 +932,23 @@ func TestLogCenterAPIsAndLiveSSE(t *testing.T) {
 		t.Fatalf("expected 400, got %d", recErr.Code)
 	}
 
-	// Trigger a success action (save settings)
-	reqOk := httptest.NewRequest(http.MethodPut, "/api/settings", strings.NewReader(`{"auth_mode":"oauth2"}`))
-	reqOk.Header.Set("Authorization", "Bearer secret-123")
-	recOk := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(recOk, reqOk)
-	if recOk.Code != http.StatusOK {
-		t.Fatalf("expected 200 saving settings, got %d %s", recOk.Code, recOk.Body.String())
+	// Saving settings should NOT pollute notification/log center
+	reqSettings := httptest.NewRequest(http.MethodPut, "/api/settings", strings.NewReader(`{"auth_mode":"oauth2"}`))
+	reqSettings.Header.Set("Authorization", "Bearer secret-123")
+	recSettings := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recSettings, reqSettings)
+	if recSettings.Code != http.StatusOK {
+		t.Fatalf("expected 200 saving settings, got %d %s", recSettings.Code, recSettings.Body.String())
 	}
+
+	// Record a task/device success entry
+	evtStore.Add(eventlog.Entry{
+		Level:     eventlog.LevelSuccess,
+		Category:  eventlog.CategoryDevice,
+		Action:    "device.created",
+		Title:     "设备创建成功 · 创建设备 dev1 (T4)",
+		TargetTab: "devices",
+	})
 
 	// Query logs
 	reqList := httptest.NewRequest(http.MethodGet, "/api/logs?level=error", nil)
@@ -953,8 +962,8 @@ func TestLogCenterAPIsAndLiveSSE(t *testing.T) {
 	if err := json.Unmarshal(recList.Body.Bytes(), &listed); err != nil {
 		t.Fatal(err)
 	}
-	if listed.Counts.All < 2 || listed.Counts.Error < 1 || listed.Counts.Success < 1 || len(listed.Entries) != 1 {
-		t.Fatalf("unexpected log query result: %+v", listed)
+	if listed.Counts.All != 2 || listed.Counts.Error != 1 || listed.Counts.Success != 1 || len(listed.Entries) != 1 {
+		t.Fatalf("unexpected log query result (expected settings save skipped): %+v", listed)
 	}
 
 	// Export txt & json

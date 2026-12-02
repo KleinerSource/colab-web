@@ -69,7 +69,6 @@ func (s *Server) handleWriteFileContent(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	savedPath := colab.NormalizeRemotePath(body.Path)
-	s.recordEvent(eventlog.LevelSuccess, eventlog.CategoryFile, "file.saved", "已保存远端文件", savedPath, session, "", "files")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"saved": savedPath,
 	})
@@ -195,9 +194,6 @@ func (s *Server) handleSSHPoolDisconnect(w http.ResponseWriter, r *http.Request)
 	if s.sshPool != nil {
 		disconnected = s.sshPool.Disconnect(session)
 	}
-	if disconnected {
-		s.recordEvent(eventlog.LevelInfo, eventlog.CategoryDevice, "ssh.pool_disconnected", "已释放共享 SSH 隧道", "供 VS Code Remote-SSH 独占连接", session, "", "terminal")
-	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"session":      session,
 		"disconnected": disconnected,
@@ -223,7 +219,6 @@ func (s *Server) handleMakeDir(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	createdDir := colab.NormalizeRemotePath(body.Path)
-	s.recordEvent(eventlog.LevelSuccess, eventlog.CategoryFile, "file.mkdir", "已创建远端目录", createdDir, session, "", "files")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"created": createdDir,
 	})
@@ -242,7 +237,6 @@ func (s *Server) handleDeleteFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	deletedPath := colab.NormalizeRemotePath(remotePath)
-	s.recordEvent(eventlog.LevelSuccess, eventlog.CategoryFile, "file.deleted", "已删除远端文件", deletedPath, session, "", "files")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"deleted": deletedPath,
 	})
@@ -271,7 +265,6 @@ func (s *Server) handleMoveFiles(w http.ResponseWriter, r *http.Request) {
 		writeCLIError(w, http.StatusBadRequest, err)
 		return
 	}
-	s.recordEvent(eventlog.LevelSuccess, eventlog.CategoryFile, "file.moved", fmt.Sprintf("已移动/重命名 %d 项", len(paths)), strings.Join(paths, "\n"), session, "", "files")
 	writeJSON(w, http.StatusOK, map[string]any{"paths": paths})
 }
 
@@ -297,7 +290,6 @@ func (s *Server) handleCopyFiles(w http.ResponseWriter, r *http.Request) {
 		writeCLIError(w, http.StatusBadRequest, err)
 		return
 	}
-	s.recordEvent(eventlog.LevelSuccess, eventlog.CategoryFile, "file.copied", fmt.Sprintf("已复制 %d 项至 %s", len(paths), body.DestDir), strings.Join(paths, "\n"), session, "", "files")
 	writeJSON(w, http.StatusOK, map[string]any{"paths": paths})
 }
 
@@ -316,7 +308,6 @@ func (s *Server) handleBatchDeleteFiles(w http.ResponseWriter, r *http.Request) 
 		writeCLIError(w, http.StatusBadRequest, err)
 		return
 	}
-	s.recordEvent(eventlog.LevelSuccess, eventlog.CategoryFile, "file.batch_deleted", fmt.Sprintf("已批量删除 %d 个文件/目录", len(deleted)), strings.Join(deleted, "\n"), session, "", "files")
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": deleted})
 }
 
@@ -375,6 +366,5 @@ func (s *Server) handleChmodFile(w http.ResponseWriter, r *http.Request) {
 		writeCLIError(w, http.StatusBadRequest, err)
 		return
 	}
-	s.recordEvent(eventlog.LevelSuccess, eventlog.CategoryFile, "file.chmod", fmt.Sprintf("已修改权限 (%s)", body.Mode), body.Path, session, "", "files")
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

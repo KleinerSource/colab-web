@@ -728,4 +728,64 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertEqual(usage.accounts?.count, 1)
         XCTAssertEqual(usage.accounts?.first?.balance ?? 0, 82.5, accuracy: 0.001)
     }
+
+    func testDecodeActivityLogsResponseAndNullEntries() throws {
+        let json = """
+        {
+          "entries": [
+            {
+              "id": "evt_12_abcd",
+              "seq": 12,
+              "timestamp": "2026-12-02T08:10:00Z",
+              "level": "error",
+              "category": "jasna",
+              "action": "jasna.failed",
+              "title": "Jasna 任务失败 · LTX Top Quality",
+              "detail": "CUDA out of memory",
+              "account_id": "acc_1",
+              "account_name": "主力账号",
+              "account_color": "sky",
+              "session": "acc_1::g4",
+              "session_name": "g4",
+              "target_id": "jasna_12345678",
+              "target_tab": "jasna"
+            }
+          ],
+          "total": 1,
+          "has_more": false,
+          "latest_seq": 12,
+          "counts": {
+            "all": 5,
+            "success": 3,
+            "error": 1,
+            "warning": 1,
+            "info": 0
+          }
+        }
+        """.data(using: .utf8)!
+        let res = try JSONDecoder().decode(ActivityLogsResponse.self, from: json)
+        XCTAssertEqual(res.entries.count, 1)
+        XCTAssertEqual(res.entries[0].seq, 12)
+        XCTAssertEqual(res.entries[0].logLevel, .error)
+        XCTAssertEqual(res.entries[0].categoryLabel, "Jasna LTX")
+        XCTAssertEqual(res.entries[0].accountName, "主力账号")
+        XCTAssertEqual(res.entries[0].sessionName, "g4")
+        XCTAssertEqual(res.counts.all, 5)
+        XCTAssertEqual(res.counts.error, 1)
+        XCTAssertEqual(res.latestSeq, 12)
+        XCTAssertFalse(res.hasMore)
+
+        let nullJSON = """
+        {
+          "entries": null,
+          "total": 0,
+          "has_more": false,
+          "latest_seq": 12,
+          "counts": { "all": 0, "success": 0, "error": 0, "warning": 0, "info": 0 }
+        }
+        """.data(using: .utf8)!
+        let emptyRes = try JSONDecoder().decode(ActivityLogsResponse.self, from: nullJSON)
+        XCTAssertTrue(emptyRes.entries.isEmpty)
+        XCTAssertEqual(emptyRes.latestSeq, 12)
+    }
 }

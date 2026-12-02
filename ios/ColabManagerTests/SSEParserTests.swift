@@ -56,4 +56,37 @@ final class SSEParserTests: XCTestCase {
             XCTFail("Expected .downloads JasnaStreamEvent")
         }
     }
+
+    func testDecodeGlobalLogEvents() {
+        let snapEvt = SSEEvent(
+            event: "logs_snapshot",
+            data: #"{"entries":[{"id":"evt_1_aaaa","seq":1,"timestamp":"2026-12-02T08:00:00Z","level":"success","category":"device","title":"设备创建成功"}],"total":1,"has_more":false,"latest_seq":1,"counts":{"all":1,"success":1,"error":0,"warning":0,"info":0}}"#
+        )
+        if case .logsSnapshot(let snap)? = SSEClient.decodeGlobalEvent(snapEvt) {
+            XCTAssertEqual(snap.entries.count, 1)
+            XCTAssertEqual(snap.latestSeq, 1)
+            XCTAssertEqual(snap.entries[0].logLevel, .success)
+        } else {
+            XCTFail("Expected .logsSnapshot GlobalStreamEvent")
+        }
+
+        let entryEvt = SSEEvent(
+            event: "log_entry",
+            data: #"{"id":"evt_2_bbbb","seq":2,"timestamp":"2026-12-02T08:05:00Z","level":"error","category":"download","title":"批量下载失败"}"#
+        )
+        if case .logEntry(let entry)? = SSEClient.decodeGlobalEvent(entryEvt) {
+            XCTAssertEqual(entry.seq, 2)
+            XCTAssertEqual(entry.logLevel, .error)
+            XCTAssertEqual(entry.category, "download")
+        } else {
+            XCTFail("Expected .logEntry GlobalStreamEvent")
+        }
+
+        let clearedEvt = SSEEvent(event: "logs_cleared", data: #"{"latest_seq":2}"#)
+        if case .logsCleared(let latest)? = SSEClient.decodeGlobalEvent(clearedEvt) {
+            XCTAssertEqual(latest, 2)
+        } else {
+            XCTFail("Expected .logsCleared GlobalStreamEvent")
+        }
+    }
 }

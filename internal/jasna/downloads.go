@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"colab-web/internal/config"
+	"colab-web/internal/eventlog"
 )
 
 const (
@@ -369,8 +370,11 @@ func (m *Manager) executeAndStoreDownloads(ctx context.Context, session string, 
 	hub := m.streamHubs[session]
 	m.mu.Unlock()
 
-	if err == nil && res != nil && hub != nil {
-		hub.broadcast(SessionStreamEvent{Type: "downloads", Downloads: cloneDownloadBatches(res)})
+	if err == nil && res != nil {
+		m.checkAndNotifyDownloadTransitions(session, res)
+		if hub != nil {
+			hub.broadcast(SessionStreamEvent{Type: "downloads", Downloads: cloneDownloadBatches(res)})
+		}
 	}
 
 	call.res = res
@@ -380,6 +384,93 @@ func (m *Manager) executeAndStoreDownloads(ctx context.Context, session string, 
 		return nil, err
 	}
 	return cloneDownloadBatches(res), nil
+}
+
+func (m *Manager) checkAndNotifyDownloadTransitions(session string, batches []DownloadBatchStatus) {
+	m.mu.Lock()
+	hook := m.eventHook
+	if hook == nil {
+		m.mu.Unlock()
+		return
+	}
+	if m.notifiedDownloads == nil {
+		m.notifiedDownloads = make(map[string]string)
+	}
+	if m.downloadsSeeded == nil {
+		m.downloadsSeeded = make(map[string]bool)
+	}
+	if !m.downloadsSeeded[session] {
+		m.downloadsSeeded[session] = true
+		for _, b := range batches {
+			if b.Stage == "succeeded" || b.Stage == "partial" || b.Stage == "failed" || b.Stage == "cancelled" {
+				m.notifiedDownloads[session+":"+b.ID] = b.Stage
+			}
+		}
+		m.mu.Unlock()
+		return
+	}
+
+	var entries []eventlog.Entry
+	for _, b := range batches {
+		if b.Stage != "succeeded" && b.Stage != "partial" && b.Stage != "failed" {
+			continue
+		}
+		key := session + ":" + b.ID
+		if prev, seen := m.notifiedDownloads[key]; seen && prev == b.Stage {
+			continue
+		}
+		m.notifiedDownloads[key] = b.Stage
+
+		detail := fmt.Sprintf("完成 %d/%d", b.Completed, b.Total)
+		if b.Failed > 0 {
+			detail += fmt.Sprintf("，失败 %d 条", b.Failed)
+		}
+		if b.TargetDir != "" {
+			detail += " · 保存目录: " + b.TargetDir
+		}
+		if b.DurationSec > 0 {
+			detail += " · 耗时 " + FormatDurationCN(b.DurationSec)
+		}
+		if strings.TrimSpace(b.Error) != "" {
+			detail += "\n错误: " + strings.TrimSpace(b.Error)
+		}
+
+		var (
+			lvl    eventlog.Level
+			action string
+			title  string
+		)
+		switch b.Stage {
+		case "succeeded":
+			lvl = eventlog.LevelSuccess
+			action = "download.done"
+			title = fmt.Sprintf("批量视频下载完成 (%d/%d)", b.Completed, b.Total)
+		case "partial":
+			lvl = eventlog.LevelWarning
+			action = "download.partial"
+			title = fmt.Sprintf("批量视频下载部分失败 (成功 %d / 失败 %d)", b.Completed, b.Failed)
+		default:
+			lvl = eventlog.LevelError
+			action = "download.failed"
+			title = fmt.Sprintf("批量视频下载失败 (%s)", b.ID)
+		}
+
+		entries = append(entries, eventlog.Entry{
+			Level:     lvl,
+			Category:  eventlog.CategoryDownload,
+			Action:    action,
+			Title:     title,
+			Detail:    detail,
+			Session:   session,
+			TargetID:  b.ID,
+			TargetTab: "files",
+		})
+	}
+	m.mu.Unlock()
+
+	for _, e := range entries {
+		hook(e)
+	}
 }
 
 // ListDownloadBatches lists all remote batch download tasks on the given VM ordered newest first (using cache unless stale).

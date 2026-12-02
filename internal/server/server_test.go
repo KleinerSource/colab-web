@@ -14,6 +14,7 @@ import (
 
 	"colab-web/internal/colab"
 	"colab-web/internal/config"
+	"colab-web/internal/eventlog"
 	"colab-web/internal/jasna"
 	"colab-web/internal/jobs"
 	"colab-web/internal/telemetry"
@@ -890,5 +891,135 @@ func TestDriveMountRouteWiring(t *testing.T) {
 	srv.Handler().ServeHTTP(rec4, req4)
 	if rec4.Code != http.StatusOK {
 		t.Fatalf("expected 200 on drivemount/cancel, got %d %s", rec4.Code, rec4.Body.String())
+	}
+}
+
+func TestLogCenterAPIsAndLiveSSE(t *testing.T) {
+	tmp := t.TempDir()
+	store, err := config.NewStore(filepath.Join(tmp, "webcfg.json"), config.AppOverrides{
+		SessionConfigPath: filepath.Join(tmp, "sessions.json"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := &mockRunner{}
+	svc := colab.NewService(runner, store)
+	jm, err := jobs.NewManager(runner, filepath.Join(tmp, "jobs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer jm.Shutdown()
+
+	evtStore := eventlog.NewStore(filepath.Join(tmp, "event-logs.json"), 100)
+	defer evtStore.Shutdown()
+
+	srv := New(Options{
+		Store:     store,
+		ColabSvc:  svc,
+		Jobs:      jm,
+		Telemetry: telemetry.NewCollector(runner, store),
+		Terminal:  terminal.NewBridge(runner, store, nil),
+		EventLog:  evtStore,
+		AuthToken: "secret-123",
+	})
+
+	// Trigger a failed action via HTTP handler (e.g. drivemount start on missing session)
+	reqErr := httptest.NewRequest(http.MethodPost, "/api/sessions/missing-dev/drivemount/start", strings.NewReader(`{}`))
+	reqErr.Header.Set("Authorization", "Bearer secret-123")
+	recErr := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recErr, reqErr)
+	if recErr.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d", recErr.Code)
+	}
+
+	// Trigger a success action (save settings)
+	reqOk := httptest.NewRequest(http.MethodPut, "/api/settings", strings.NewReader(`{"auth_mode":"oauth2"}`))
+	reqOk.Header.Set("Authorization", "Bearer secret-123")
+	recOk := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recOk, reqOk)
+	if recOk.Code != http.StatusOK {
+		t.Fatalf("expected 200 saving settings, got %d %s", recOk.Code, recOk.Body.String())
+	}
+
+	// Query logs
+	reqList := httptest.NewRequest(http.MethodGet, "/api/logs?level=error", nil)
+	reqList.Header.Set("Authorization", "Bearer secret-123")
+	recList := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recList, reqList)
+	if recList.Code != http.StatusOK {
+		t.Fatalf("expected 200 on GET /api/logs, got %d", recList.Code)
+	}
+	var listed eventlog.QueryResult
+	if err := json.Unmarshal(recList.Body.Bytes(), &listed); err != nil {
+		t.Fatal(err)
+	}
+	if listed.Counts.All < 2 || listed.Counts.Error < 1 || listed.Counts.Success < 1 || len(listed.Entries) != 1 {
+		t.Fatalf("unexpected log query result: %+v", listed)
+	}
+
+	// Export txt & json
+	reqTxt := httptest.NewRequest(http.MethodGet, "/api/logs/export?format=txt", nil)
+	reqTxt.Header.Set("Authorization", "Bearer secret-123")
+	recTxt := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recTxt, reqTxt)
+	if recTxt.Code != http.StatusOK || !strings.Contains(recTxt.Body.String(), "[ERROR]") {
+		t.Fatalf("unexpected txt export: %d %s", recTxt.Code, recTxt.Body.String())
+	}
+
+	reqJSON := httptest.NewRequest(http.MethodGet, "/api/logs/export?format=json", nil)
+	reqJSON.Header.Set("Authorization", "Bearer secret-123")
+	recJSON := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recJSON, reqJSON)
+	if recJSON.Code != http.StatusOK || !strings.Contains(recJSON.Body.String(), `"entries"`) {
+		t.Fatalf("unexpected json export: %d %s", recJSON.Code, recJSON.Body.String())
+	}
+
+	// Live SSE logs_snapshot & log_entry
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	sseReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/api/events/stream?token=secret-123", nil)
+	sseResp, err := http.DefaultClient.Do(sseReq)
+	if err != nil {
+		t.Fatalf("SSE connect failed: %v", err)
+	}
+	defer sseResp.Body.Close()
+
+	sc := bufio.NewScanner(sseResp.Body)
+	seenSnapshot := false
+	for sc.Scan() {
+		if strings.HasPrefix(sc.Text(), "event: logs_snapshot") {
+			seenSnapshot = true
+			break
+		}
+	}
+	if !seenSnapshot {
+		t.Fatalf("expected logs_snapshot event on SSE connect, err=%v", sc.Err())
+	}
+
+	// Emit a new log entry and confirm live log_entry arrives
+	evtStore.Add(eventlog.Entry{Level: eventlog.LevelSuccess, Category: eventlog.CategoryDevice, Title: "live sse ping"})
+	seenLiveEntry := false
+	for sc.Scan() {
+		line := sc.Text()
+		if strings.HasPrefix(line, "event: log_entry") {
+			seenLiveEntry = true
+			break
+		}
+	}
+	if !seenLiveEntry {
+		t.Fatalf("expected live log_entry over SSE, err=%v", sc.Err())
+	}
+	cancel()
+
+	// Clear logs
+	reqClr := httptest.NewRequest(http.MethodDelete, "/api/logs", nil)
+	reqClr.Header.Set("Authorization", "Bearer secret-123")
+	recClr := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recClr, reqClr)
+	if recClr.Code != http.StatusOK || !strings.Contains(recClr.Body.String(), `"remaining":0`) {
+		t.Fatalf("expected logs cleared, got %d %s", recClr.Code, recClr.Body.String())
 	}
 }

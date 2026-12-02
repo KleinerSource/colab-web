@@ -10,6 +10,7 @@ export const TAB_TO_PATH: Record<NavTab, string> = {
   terminal: '/terminal',
   packages: '/packages',
   history: '/history',
+  logs: '/logs',
   settings: '/settings',
 };
 
@@ -23,6 +24,7 @@ export const TAB_TITLES: Record<NavTab, string> = {
   terminal: 'Web 终端',
   packages: '包与自动化',
   history: '历史与导出',
+  logs: '日志中心',
   settings: '系统设置',
 };
 
@@ -37,6 +39,7 @@ const PATH_TO_TAB: Record<string, NavTab> = {
   '/terminal': 'terminal',
   '/packages': 'packages',
   '/history': 'history',
+  '/logs': 'logs',
   '/settings': 'settings',
 };
 

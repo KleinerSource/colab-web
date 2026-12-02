@@ -261,6 +261,86 @@ final class APIClient {
         ])
     }
 
+    // MARK: - Activity Log Center
+
+    func buildActivityLogsQueryItems(
+        level: String? = nil,
+        category: String? = nil,
+        account: String? = nil,
+        session: String? = nil,
+        q: String? = nil,
+        beforeSeq: Int64? = nil,
+        limit: Int? = nil
+    ) -> [URLQueryItem] {
+        var query: [URLQueryItem] = []
+        if let level = level?.trimmingCharacters(in: .whitespacesAndNewlines), !level.isEmpty, level != "all" {
+            query.append(URLQueryItem(name: "level", value: level))
+        }
+        if let category = category?.trimmingCharacters(in: .whitespacesAndNewlines), !category.isEmpty, category != "all" {
+            query.append(URLQueryItem(name: "category", value: category))
+        }
+        if let account = account?.trimmingCharacters(in: .whitespacesAndNewlines), !account.isEmpty, account != "all" {
+            query.append(URLQueryItem(name: "account", value: account))
+        }
+        if let session = session?.trimmingCharacters(in: .whitespacesAndNewlines), !session.isEmpty {
+            query.append(URLQueryItem(name: "session", value: session))
+        }
+        if let q = q?.trimmingCharacters(in: .whitespacesAndNewlines), !q.isEmpty {
+            query.append(URLQueryItem(name: "q", value: q))
+        }
+        if let beforeSeq = beforeSeq, beforeSeq > 0 {
+            query.append(URLQueryItem(name: "before_seq", value: String(beforeSeq)))
+        }
+        if let limit = limit, limit > 0 {
+            query.append(URLQueryItem(name: "limit", value: String(limit)))
+        }
+        return query
+    }
+
+    func listActivityLogs(
+        level: String? = nil,
+        category: String? = nil,
+        account: String? = nil,
+        session: String? = nil,
+        q: String? = nil,
+        beforeSeq: Int64? = nil,
+        limit: Int = 80
+    ) async throws -> ActivityLogsResponse {
+        let query = buildActivityLogsQueryItems(
+            level: level,
+            category: category,
+            account: account,
+            session: session,
+            q: q,
+            beforeSeq: beforeSeq,
+            limit: limit
+        )
+        return try await request("/api/logs", query: query)
+    }
+
+    func clearActivityLogs(
+        level: String? = nil,
+        category: String? = nil,
+        account: String? = nil
+    ) async throws -> ClearLogsResponse {
+        let query = buildActivityLogsQueryItems(level: level, category: category, account: account)
+        return try await request("/api/logs", method: "DELETE", query: query)
+    }
+
+    func downloadExportedLogs(
+        format: String = "txt",
+        level: String? = nil,
+        category: String? = nil,
+        account: String? = nil,
+        q: String? = nil
+    ) async throws -> URL {
+        let fmt = format == "json" ? "json" : "txt"
+        var query = [URLQueryItem(name: "format", value: fmt)]
+        query.append(contentsOf: buildActivityLogsQueryItems(level: level, category: category, account: account, q: q))
+        let req = try buildRequest(path: "/api/logs/export", query: query, timeout: 60)
+        return try await downloadToTemp(request: req, suggestedFilename: "colab-web-logs.\(fmt)")
+    }
+
     // MARK: - Accounts Management
 
     func listAccounts() async throws -> AccountsListResponse {

@@ -10,6 +10,7 @@ import (
 
 	"colab-web/internal/colab"
 	"colab-web/internal/config"
+	"colab-web/internal/eventlog"
 	"colab-web/internal/workerbin"
 )
 
@@ -251,5 +252,60 @@ func TestSubmitDownloadBatchParsesMergedResult(t *testing.T) {
 	mgr.mu.Unlock()
 	if len(cached) != 1 || cached[0].ID != "dl_existing1" || cached[0].Total != 4 {
 		t.Fatalf("expected existing batch updated in-place in downloadsCache, got %+v", cached)
+	}
+}
+
+func TestJasnaAndDownloadEventHookTransitions(t *testing.T) {
+	tmp := t.TempDir()
+	store, err := config.NewStore(filepath.Join(tmp, "webcfg.json"), config.AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := NewManager(&spyRunner{}, store, nil, nil)
+	defer mgr.Shutdown()
+
+	var events []eventlog.Entry
+	mgr.SetEventHook(func(e eventlog.Entry) {
+		events = append(events, e)
+	})
+
+	// 1. Task transitions without Telegram notifier
+	mgr.checkAndNotifyTransitions("g4", []TaskStatus{
+		{ID: "jasna_11111111", Stage: "succeeded", Model: "ltx-undistilled", OutputPath: "/tmp/out.mp4", AutoUpload: true, RemotePath: "gdrive:Jasna/out.bin"},
+		{ID: "jasna_22222222", Stage: "failed", Model: "ltx-8step", Error: "CUDA OOM"},
+		{ID: "jasna_33333333", Stage: "succeeded", LocalOnly: true, Model: "ltx-8step"},
+	})
+	if len(events) != 3 {
+		t.Fatalf("expected 3 events (done, uploaded, failed), got %d: %+v", len(events), events)
+	}
+	// Repeat call must deduplicate
+	mgr.checkAndNotifyTransitions("g4", []TaskStatus{
+		{ID: "jasna_11111111", Stage: "succeeded", Model: "ltx-undistilled", OutputPath: "/tmp/out.mp4", AutoUpload: true, RemotePath: "gdrive:Jasna/out.bin"},
+		{ID: "jasna_22222222", Stage: "failed", Model: "ltx-8step", Error: "CUDA OOM"},
+	})
+	if len(events) != 3 {
+		t.Fatalf("expected deduplicated task events, got %d", len(events))
+	}
+
+	// 2. Download batch transitions: first call seeds existing terminal batches without emitting
+	events = nil
+	mgr.checkAndNotifyDownloadTransitions("g4", []DownloadBatchStatus{
+		{ID: "dl_old11111", Stage: "succeeded", Total: 2, Completed: 2},
+		{ID: "dl_run22222", Stage: "downloading", Total: 3, Completed: 1},
+	})
+	if len(events) != 0 {
+		t.Fatalf("expected 0 events on initial seed, got %d", len(events))
+	}
+
+	mgr.checkAndNotifyDownloadTransitions("g4", []DownloadBatchStatus{
+		{ID: "dl_old11111", Stage: "succeeded", Total: 2, Completed: 2},
+		{ID: "dl_run22222", Stage: "partial", Total: 3, Completed: 2, Failed: 1, TargetDir: "/content/v"},
+		{ID: "dl_new33333", Stage: "failed", Total: 1, Completed: 0, Failed: 1, Error: "HTTP 403"},
+	})
+	if len(events) != 2 {
+		t.Fatalf("expected 2 download transition events, got %d: %+v", len(events), events)
+	}
+	if events[0].Level != eventlog.LevelWarning || events[1].Level != eventlog.LevelError {
+		t.Fatalf("unexpected download event levels: %+v", events)
 	}
 }

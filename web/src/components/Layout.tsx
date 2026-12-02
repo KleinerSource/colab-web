@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   Activity,
+  Bell,
   Code2,
   Film,
   FolderOpen,
@@ -12,6 +13,7 @@ import {
   Package,
   Plus,
   RefreshCw,
+  ScrollText,
   Server,
   Settings,
   Sun,
@@ -46,6 +48,9 @@ interface LayoutProps {
   terminalConnectedCount?: number;
   terminalSession?: string;
   activeUploadsCount?: number;
+  unreadLogCount?: number;
+  unreadErrorCount?: number;
+  onOpenLogDrawer?: () => void;
   children: React.ReactNode;
 }
 
@@ -60,6 +65,7 @@ const NAV_ITEMS: { id: NavTab; label: string; shortLabel: string; icon: React.Co
   { id: 'terminal', label: 'Web 终端', shortLabel: '终端', icon: TerminalSquare },
   { id: 'packages', label: '包与自动化', shortLabel: '包管理', icon: Package },
   { id: 'history', label: '历史与导出', shortLabel: '历史', icon: History },
+  { id: 'logs', label: '日志中心', shortLabel: '日志', icon: ScrollText },
   { id: 'accounts', label: '账号管理', shortLabel: '账号', icon: Users },
   { id: 'settings', label: '系统设置', shortLabel: '设置', icon: Settings },
 ];
@@ -84,6 +90,9 @@ export const Layout: React.FC<LayoutProps> = ({
   terminalConnectedCount,
   terminalSession,
   activeUploadsCount,
+  unreadLogCount = 0,
+  unreadErrorCount = 0,
+  onOpenLogDrawer,
   children,
 }) => {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -146,6 +155,18 @@ export const Layout: React.FC<LayoutProps> = ({
           {item.id === 'files' && (activeUploadsCount || 0) > 0 && (
             <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-amber-500/20 text-amber-400 font-semibold animate-pulse">
               上传 {activeUploadsCount}
+            </span>
+          )}
+          {item.id === 'logs' && unreadLogCount > 0 && (
+            <span
+              title={unreadErrorCount > 0 ? `${unreadErrorCount} 条失败 / ${unreadLogCount} 条未读` : `${unreadLogCount} 条未读日志`}
+              className={`text-[10px] px-1.5 py-0.5 rounded-full font-semibold ${
+                unreadErrorCount > 0
+                  ? 'bg-rose-500/20 text-rose-500 dark:text-rose-400 animate-pulse'
+                  : 'bg-amber-500/20 text-amber-600 dark:text-amber-400'
+              }`}
+            >
+              {unreadLogCount > 99 ? '99+' : unreadLogCount}
             </span>
           )}
           {item.id === 'accounts' && accounts.length > 0 && (
@@ -316,6 +337,39 @@ export const Layout: React.FC<LayoutProps> = ({
                   <span className="text-amber-500 font-mono">({usage.usage_rate_hourly.toFixed(2)}/hr)</span>
                 )}
               </div>
+            )}
+
+            {onOpenLogDrawer && (
+              <button
+                type="button"
+                onClick={onOpenLogDrawer}
+                title={
+                  unreadErrorCount > 0
+                    ? `日志通知中心（${unreadErrorCount} 条失败 / ${unreadLogCount} 条未读）`
+                    : unreadLogCount > 0
+                    ? `日志通知中心（${unreadLogCount} 条未读）`
+                    : '打开日志通知中心'
+                }
+                aria-label="打开日志通知中心"
+                className={`relative p-1.5 sm:p-2 rounded-xl border transition-colors cursor-pointer ${
+                  unreadErrorCount > 0
+                    ? 'border-rose-500/50 bg-rose-500/10 text-rose-500 dark:text-rose-400 hover:bg-rose-500/20'
+                    : unreadLogCount > 0
+                    ? 'border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-400 hover:bg-amber-500/20'
+                    : 'border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                <Bell className="w-4 h-4" />
+                {unreadLogCount > 0 && (
+                  <span
+                    className={`absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-bold flex items-center justify-center text-white shadow-sm ${
+                      unreadErrorCount > 0 ? 'bg-rose-500 animate-pulse' : 'bg-amber-500 text-slate-950'
+                    }`}
+                  >
+                    {unreadLogCount > 99 ? '99+' : unreadLogCount}
+                  </span>
+                )}
+              </button>
             )}
 
             <button

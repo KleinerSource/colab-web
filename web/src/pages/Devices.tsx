@@ -471,21 +471,24 @@ export const Devices: React.FC<DevicesProps> = ({
                         </div>
                         {runtimeStats && (
                           <div className="pt-1 space-y-1 max-w-md">
-                            <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px]">
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]">
                               <span className="inline-flex items-center gap-1 text-slate-400">
                                 <Clock className="w-3 h-3" />
-                                已运行 <strong className="font-mono text-slate-200">{runtimeStats.elapsedText}</strong>
+                                剩余使用时间{' '}
+                                <strong
+                                  className={`font-mono ${
+                                    runtimeStats.inFinalCountdown || runtimeStats.level === 'critical'
+                                      ? 'text-rose-400'
+                                      : runtimeStats.level === 'warning'
+                                      ? 'text-amber-400'
+                                      : 'text-emerald-400'
+                                  }`}
+                                >
+                                  {runtimeStats.remainingText}
+                                </strong>
                               </span>
-                              <span
-                                className={`font-mono ${
-                                  runtimeStats.inFinalCountdown || runtimeStats.level === 'critical'
-                                    ? 'text-rose-400 font-semibold'
-                                    : runtimeStats.level === 'warning'
-                                    ? 'text-amber-400'
-                                    : 'text-emerald-400'
-                                }`}
-                              >
-                                24h 剩余 {runtimeStats.remainingText}（预计 {runtimeStats.expiresAtText} 回收）
+                              <span className="font-mono text-slate-400">
+                                （预计 {runtimeStats.expiresAtText} 回收）
                               </span>
                               {runtimeStats.nextAlertLabel && (
                                 <span className="text-slate-500">· {runtimeStats.nextAlertLabel}</span>
@@ -500,7 +503,7 @@ export const Devices: React.FC<DevicesProps> = ({
                                     ? 'bg-amber-500'
                                     : 'bg-emerald-500'
                                 }`}
-                                style={{ width: `${runtimeStats.percent}%` }}
+                                style={{ width: `${runtimeStats.remainingPercent}%` }}
                               />
                             </div>
                           </div>

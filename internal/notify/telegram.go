@@ -93,6 +93,8 @@ type TelegramNotifier struct {
 	runtimeStatePath      string
 	nowFn                 func() time.Time
 	httpClientOverride    *http.Client
+	onRecord              func(NotificationRecord)
+	onLowBalance          func(accountID string, usage colab.UsageInfo, threshold float64)
 }
 
 // NewTelegramNotifier initializes a TelegramNotifier backed by config.Store.
@@ -150,6 +152,20 @@ func (n *TelegramNotifier) sessionAccountLabel(rawSession string) (accountLabel,
 	return n.accountDisplayLabel(ref.AccountID), ref.SessionName
 }
 
+// SetRecordHook registers a callback invoked outside internal locks whenever a delivery record is logged.
+func (n *TelegramNotifier) SetRecordHook(fn func(NotificationRecord)) {
+	n.mu.Lock()
+	n.onRecord = fn
+	n.mu.Unlock()
+}
+
+// SetLowBalanceHook registers a callback invoked outside internal locks when a low-balance alert triggers.
+func (n *TelegramNotifier) SetLowBalanceHook(fn func(accountID string, usage colab.UsageInfo, threshold float64)) {
+	n.mu.Lock()
+	n.onLowBalance = fn
+	n.mu.Unlock()
+}
+
 // Records returns a newest-first copy of recent notification delivery attempts.
 func (n *TelegramNotifier) Records() []NotificationRecord {
 	n.mu.Lock()
@@ -171,10 +187,14 @@ func (n *TelegramNotifier) addRecord(eventType, title string, err error) {
 		rec.Error = err.Error()
 	}
 	n.mu.Lock()
-	defer n.mu.Unlock()
 	n.records = append([]NotificationRecord{rec}, n.records...)
 	if len(n.records) > n.maxRecords {
 		n.records = n.records[:n.maxRecords]
+	}
+	hook := n.onRecord
+	n.mu.Unlock()
+	if hook != nil {
+		hook(rec)
 	}
 }
 
@@ -385,9 +405,6 @@ func (n *TelegramNotifier) CheckLowBalanceForAccount(accountID string, usage col
 
 	cfg := n.store.Get()
 	tg := cfg.Telegram
-	if !tg.Enabled || !tg.NotifyLowBalance || tg.BotToken == "" || tg.ChatID == "" {
-		return
-	}
 
 	n.mu.Lock()
 	if n.lastLowBalanceAt == nil {
@@ -398,9 +415,16 @@ func (n *TelegramNotifier) CheckLowBalanceForAccount(accountID string, usage col
 		return
 	}
 	n.lastLowBalanceAt[accID] = time.Now()
+	lbHook := n.onLowBalance
 	n.mu.Unlock()
 
 	threshold := n.store.ResolveAccountAlertLowBalance(accID)
+	if lbHook != nil {
+		lbHook(accID, usage, threshold)
+	}
+	if !tg.Enabled || !tg.NotifyLowBalance || tg.BotToken == "" || tg.ChatID == "" {
+		return
+	}
 	accLabel := usage.AccountName
 	if accLabel == "" {
 		accLabel = n.accountDisplayLabel(accID)
@@ -739,11 +763,12 @@ func (n *TelegramNotifier) CheckSessionRuntimes(sessions []colab.SessionInfo) []
 			if strings.TrimSpace(ev.Hardware) != "" {
 				hwPart = fmt.Sprintf(" (%s)", ev.Hardware)
 			}
-			elapsedText := formatHoursMinutes(time.Duration(ev.ElapsedSec) * time.Second)
+			remainingShort := "0m"
 			remainingText := "已达 24h 上限，随时可能被回收"
 			if ev.RemainingSec > 0 {
+				remainingShort = formatHoursMinutes(time.Duration(ev.RemainingSec) * time.Second)
 				remainingText = fmt.Sprintf("约 %s（预计 %s 回收）",
-					formatHoursMinutes(time.Duration(ev.RemainingSec)*time.Second),
+					remainingShort,
 					ev.ExpiresAt.Local().Format("01-02 15:04"),
 				)
 			}
@@ -754,36 +779,39 @@ func (n *TelegramNotifier) CheckSessionRuntimes(sessions []colab.SessionInfo) []
 				title      string
 			)
 			if ev.AlertKind == "final_countdown" {
-				headerLine = fmt.Sprintf("🚨 <b>Colab 设备即将强制回收（最后 %d 分钟预警）</b>", ev.FinalLeadMinutes)
-				advice = "设备即将在 30 分钟内达到 Google Colab 24 小时强制回收上限并被直接销毁！请立即保存/导出数据、上传 Google Drive 或迁移任务至新设备"
-				title = fmt.Sprintf("%s 最后 %d 分钟预警", ev.SessionName, ev.FinalLeadMinutes)
+				headerLine = fmt.Sprintf("🚨 <b>Colab 设备即将强制回收（剩余不足 %d 分钟）</b>", ev.FinalLeadMinutes)
+				advice = "剩余使用时间不足 30 分钟，即将达到 Google Colab 24 小时强制回收上限并被直接销毁！请立即保存/导出数据、上传 Google Drive 或迁移任务至新设备"
+				title = fmt.Sprintf("%s 剩余不足 %d 分钟", ev.SessionName, ev.FinalLeadMinutes)
 			} else {
 				icon := "⏰"
-				advice = "设备持续运行中，Colab 单次运行时上限约 24 小时，请注意合理安排任务"
+				advice = "Colab 单次运行时上限约 24 小时，请根据剩余使用时间合理安排任务"
 				switch ev.Severity {
 				case "critical":
 					icon = "🚨"
-					advice = "已临近 Colab 24 小时强制回收上限，请及时保存数据、导出成品并避免新提交长耗时任务"
+					advice = "剩余使用时间不足 6 小时，已临近 24 小时强制回收上限，请及时保存数据、导出成品并避免新提交长耗时任务"
 				case "warning":
 					icon = "⚠️"
-					advice = "设备已运行过半，请注意规划后续长任务耗时"
+					advice = "剩余使用时间不足 12 小时，请注意规划后续长任务耗时"
 				}
-				headerLine = fmt.Sprintf("%s <b>Colab 设备运行时长预警（已达 %d 小时）</b>", icon, ev.MilestoneHours)
-				title = fmt.Sprintf("%s 运行满 %dh", ev.SessionName, ev.MilestoneHours)
+				if ev.RemainingSec > 0 {
+					headerLine = fmt.Sprintf("%s <b>Colab 设备剩余使用时间预警（剩余约 %s）</b>", icon, remainingShort)
+					title = fmt.Sprintf("%s 剩余使用时间 %s", ev.SessionName, remainingShort)
+				} else {
+					headerLine = fmt.Sprintf("%s <b>Colab 设备剩余使用时间预警（已达 24h 上限）</b>", icon)
+					title = fmt.Sprintf("%s 已达 24h 上限", ev.SessionName)
+				}
 			}
 
 			msg := fmt.Sprintf(
 				"%s%s\n"+
 					"• 设备：<code>%s</code>%s\n"+
-					"• 已运行时长：<code>%s</code>\n"+
-					"• 距 24h 上限剩余：<code>%s</code>\n"+
+					"• 剩余使用时间：<code>%s</code>\n"+
 					"• 创建时间：%s\n"+
 					"• 提示：%s",
 				headerLine,
 				accLine,
 				html.EscapeString(ev.SessionName),
 				html.EscapeString(hwPart),
-				elapsedText,
 				html.EscapeString(remainingText),
 				ev.CreatedAt.Local().Format("2006-01-02 15:04:05"),
 				html.EscapeString(advice),

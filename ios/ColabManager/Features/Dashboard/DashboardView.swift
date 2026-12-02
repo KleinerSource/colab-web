@@ -29,6 +29,8 @@ struct DashboardView: View {
                     serverSwitcherMenu
                 }
                 ToolbarItemGroup(placement: .navigationBarTrailing) {
+                    LogBellButton()
+
                     Button {
                         Task { await store.refreshAll() }
                     } label: {

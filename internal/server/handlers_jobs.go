@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"colab-web/internal/eventlog"
 	"colab-web/internal/jobs"
 )
 
@@ -58,6 +59,7 @@ func (s *Server) handleExecJob(w http.ResponseWriter, r *http.Request) {
 
 	job, err := s.jobs.StartExec(params)
 	if err != nil {
+		s.recordEvent(eventlog.LevelError, eventlog.CategoryJob, "job.exec_submit_failed", "提交代码执行失败", err.Error(), session, "", "workbench")
 		writeError(w, http.StatusBadRequest, err.Error(), "")
 		return
 	}
@@ -83,6 +85,7 @@ func (s *Server) handleGetJob(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleCancelJob(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if err := s.jobs.Cancel(id); err != nil {
+		s.recordAccountEvent(eventlog.LevelError, eventlog.CategoryJob, "job.cancel_failed", "取消后台任务失败", err.Error(), "", id, "devices")
 		writeError(w, http.StatusNotFound, err.Error(), "")
 		return
 	}
@@ -92,9 +95,11 @@ func (s *Server) handleCancelJob(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleRetryNowJob(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if err := s.jobs.RetryNow(id); err != nil {
+		s.recordAccountEvent(eventlog.LevelError, eventlog.CategoryJob, "job.retry_now_failed", "触发立即重试失败", err.Error(), "", id, "devices")
 		writeError(w, http.StatusBadRequest, err.Error(), "")
 		return
 	}
+	s.recordAccountEvent(eventlog.LevelInfo, eventlog.CategoryJob, "job.retry_now", "已手动触发后台任务立即重试", "", "", id, "devices")
 	writeJSON(w, http.StatusOK, map[string]any{"retried": id})
 }
 

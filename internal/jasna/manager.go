@@ -18,6 +18,7 @@ import (
 
 	"colab-web/internal/colab"
 	"colab-web/internal/config"
+	"colab-web/internal/eventlog"
 	"colab-web/internal/notify"
 	"colab-web/internal/sshpool"
 	"colab-web/internal/workerbin"
@@ -86,12 +87,15 @@ type Manager struct {
 	store     *config.Store
 	taskStore *TaskStore
 	notifier  *notify.TelegramNotifier
+	eventHook func(eventlog.Entry)
 	sshPool   *sshpool.Pool
 	logger    *slog.Logger
 
 	mu                   sync.Mutex
 	watchedSessions      map[string]struct{}
 	notified             map[string]string            // session:taskID -> last terminal event notified
+	notifiedDownloads    map[string]string            // session:batchID -> last terminal stage notified
+	downloadsSeeded      map[string]bool              // session -> initial download state seeded
 	workerReady          map[string]string            // session -> deployed worker sha256
 	workerDeploying      map[string]*workerDeployCall // session -> in-flight deploy
 	workerUpgradePending map[string]string            // session -> deferred upgrade reason
@@ -125,14 +129,17 @@ func NewManager(runner colab.Runner, store *config.Store, notifier *notify.Teleg
 		}
 	}
 	bgCtx, bgCancel := context.WithCancel(context.Background())
+	ts := NewTaskStore(taskStorePath)
 	return &Manager{
 		runner:               runner,
 		store:                store,
-		taskStore:            NewTaskStore(taskStorePath),
+		taskStore:            ts,
 		notifier:             notifier,
 		logger:               logger,
 		watchedSessions:      make(map[string]struct{}),
-		notified:             make(map[string]string),
+		notified:             ts.TerminalStages(),
+		notifiedDownloads:    make(map[string]string),
+		downloadsSeeded:      make(map[string]bool),
 		workerReady:          make(map[string]string),
 		workerDeploying:      make(map[string]*workerDeployCall),
 		workerUpgradePending: make(map[string]string),
@@ -148,6 +155,13 @@ func NewManager(runner colab.Runner, store *config.Store, notifier *notify.Teleg
 		bgCancel:             bgCancel,
 		stopCh:               make(chan struct{}),
 	}
+}
+
+// SetEventHook registers a callback invoked when Jasna tasks or download batches reach terminal states.
+func (m *Manager) SetEventHook(fn func(eventlog.Entry)) {
+	m.mu.Lock()
+	m.eventHook = fn
+	m.mu.Unlock()
 }
 
 // SetSSHPool attaches the shared single-tunnel SSH pool so probes & worker invocations execute in ~80ms
@@ -279,6 +293,13 @@ func (m *Manager) InvalidateSession(session string) {
 	delete(m.overviewCache, session)
 	delete(m.downloadsCache, session)
 	delete(m.sshWatchPaused, session)
+	delete(m.downloadsSeeded, session)
+	prefix := session + ":"
+	for k := range m.notifiedDownloads {
+		if strings.HasPrefix(k, prefix) {
+			delete(m.notifiedDownloads, k)
+		}
+	}
 	hub := m.streamHubs[session]
 	delete(m.streamHubs, session)
 	m.mu.Unlock()
@@ -1337,10 +1358,16 @@ func isTaskActive(stage string) bool {
 }
 
 func (m *Manager) checkAndNotifyTransitions(session string, tasks []TaskStatus) {
-	if m.notifier == nil {
+	m.mu.Lock()
+	hook := m.eventHook
+	m.mu.Unlock()
+	if m.notifier == nil && hook == nil {
 		return
 	}
 	for _, t := range tasks {
+		if t.LocalOnly {
+			continue
+		}
 		if t.Stage != "succeeded" && t.Stage != "failed" {
 			continue
 		}
@@ -1366,9 +1393,35 @@ func (m *Manager) checkAndNotifyTransitions(session string, tasks []TaskStatus) 
 			if t.DurationSec > 0 {
 				detail += "\n总耗时: " + FormatDurationCN(t.DurationSec)
 			}
-			m.notifier.NotifyJasnaEvent("done", session, t.ID, label, detail)
-			if t.AutoUpload && t.RemotePath != "" {
-				m.notifier.NotifyJasnaEvent("uploaded", session, t.ID, label, "Google Drive: "+t.RemotePath)
+			if hook != nil {
+				hook(eventlog.Entry{
+					Level:     eventlog.LevelSuccess,
+					Category:  eventlog.CategoryJasna,
+					Action:    "jasna.done",
+					Title:     fmt.Sprintf("Jasna 视频修复完成 · %s", label),
+					Detail:    detail,
+					Session:   session,
+					TargetID:  t.ID,
+					TargetTab: "jasna",
+				})
+				if t.AutoUpload && t.RemotePath != "" {
+					hook(eventlog.Entry{
+						Level:     eventlog.LevelSuccess,
+						Category:  eventlog.CategoryJasna,
+						Action:    "jasna.uploaded",
+						Title:     fmt.Sprintf("Jasna 成品已上传 Drive · %s", label),
+						Detail:    "Google Drive: " + t.RemotePath,
+						Session:   session,
+						TargetID:  t.ID,
+						TargetTab: "jasna",
+					})
+				}
+			}
+			if m.notifier != nil {
+				m.notifier.NotifyJasnaEvent("done", session, t.ID, label, detail)
+				if t.AutoUpload && t.RemotePath != "" {
+					m.notifier.NotifyJasnaEvent("uploaded", session, t.ID, label, "Google Drive: "+t.RemotePath)
+				}
 			}
 		} else {
 			errDetail := t.Error
@@ -1378,7 +1431,21 @@ func (m *Manager) checkAndNotifyTransitions(session string, tasks []TaskStatus) 
 			if t.DurationSec > 0 {
 				errDetail += " (耗时 " + FormatDurationCN(t.DurationSec) + ")"
 			}
-			m.notifier.NotifyJasnaEvent("failed", session, t.ID, label, errDetail)
+			if hook != nil {
+				hook(eventlog.Entry{
+					Level:     eventlog.LevelError,
+					Category:  eventlog.CategoryJasna,
+					Action:    "jasna.failed",
+					Title:     fmt.Sprintf("Jasna 任务失败 · %s", label),
+					Detail:    errDetail,
+					Session:   session,
+					TargetID:  t.ID,
+					TargetTab: "jasna",
+				})
+			}
+			if m.notifier != nil {
+				m.notifier.NotifyJasnaEvent("failed", session, t.ID, label, errDetail)
+			}
 		}
 	}
 }

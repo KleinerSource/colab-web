@@ -6,10 +6,12 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
 	"colab-web/internal/config"
+	"colab-web/internal/eventlog"
 )
 
 func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
@@ -71,9 +73,11 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		// Keep c.Jasna untouched when saving general/Telegram settings.
 	})
 	if err != nil {
+		s.recordAccountEvent(eventlog.LevelError, eventlog.CategorySystem, "settings.save_failed", "保存系统设置失败", err.Error(), "", "", "settings")
 		writeError(w, http.StatusInternalServerError, "保存配置失败: "+err.Error(), "")
 		return
 	}
+	s.recordAccountEvent(eventlog.LevelSuccess, eventlog.CategorySystem, "settings.saved", "系统设置已保存", "认证模式: "+updated.AuthMode, "", "", "settings")
 	s.colabSvc.InvalidateAllCaches()
 	bin, binErr := s.store.ResolveColabBin()
 	persisted := s.store.GetPersisted()
@@ -99,9 +103,11 @@ func (s *Server) handleGenerateSSHKey(w http.ResponseWriter, r *http.Request) {
 	_ = decodeJSON(r, &body)
 	info, err := s.store.GenerateManagedEd25519Key(body.Overwrite)
 	if err != nil {
+		s.recordAccountEvent(eventlog.LevelError, eventlog.CategorySystem, "ssh_key.generate_failed", "生成托管 Ed25519 SSH 密钥失败", err.Error(), "", "", "settings")
 		writeError(w, http.StatusInternalServerError, "生成 Ed25519 密钥失败: "+err.Error(), "")
 		return
 	}
+	s.recordAccountEvent(eventlog.LevelSuccess, eventlog.CategorySystem, "ssh_key.generated", "已生成托管 Ed25519 SSH 密钥", info.Path, "", "", "settings")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"generated": info,
 		"status":    s.store.InspectSSHKeys(),
@@ -171,6 +177,7 @@ func (s *Server) handleTestProxy(w http.ResponseWriter, r *http.Request) {
 	resp, err := client.Do(req)
 	latency := time.Since(start).Milliseconds()
 	if err != nil {
+		s.recordAccountEvent(eventlog.LevelError, eventlog.CategorySystem, "proxy.test_failed", "全局代理连通性测试失败", redactProxyURL(proxyURLStr)+" · "+err.Error(), "", "", "settings")
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":         false,
 			"latency_ms": latency,
@@ -180,6 +187,7 @@ func (s *Server) handleTestProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp.Body.Close()
+	s.recordAccountEvent(eventlog.LevelSuccess, eventlog.CategorySystem, "proxy.test_ok", "全局代理连通性测试成功", redactProxyURL(proxyURLStr)+" · HTTP "+strconv.Itoa(resp.StatusCode)+" ("+strconv.FormatInt(latency, 10)+"ms)", "", "", "settings")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":         true,
 		"status":     resp.StatusCode,

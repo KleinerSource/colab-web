@@ -34,12 +34,19 @@ struct MainTabView: View {
                 .tabItem {
                     Label("更多", systemImage: "square.grid.2x2")
                 }
+                .badge(store.unreadLogCount)
                 .tag(AppTab.more)
         }
         .tint(.accentColor)
         .sheet(isPresented: $store.showCreateDeviceSheet) {
             CreateDeviceSheet()
                 .environmentObject(store)
+        }
+        .sheet(isPresented: $store.showLogCenterSheet) {
+            NavigationStack {
+                LogCenterView(isSheet: true)
+            }
+            .environmentObject(store)
         }
     }
 }

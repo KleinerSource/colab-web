@@ -272,13 +272,19 @@ func TestCheckSessionRuntimesMilestonesAndFinalCountdown(t *testing.T) {
 		t.Fatalf("expected 0 alerts at 5h59m, got %+v", evs)
 	}
 
-	// 6h01m: 6h milestone ("info")
+	// 6h01m: 6h milestone ("info") -> shows remaining time (~17h 59m) rather than elapsed time
 	now = baseCreated.Add(6*time.Hour + time.Minute)
 	evs := n.CheckSessionRuntimes([]colab.SessionInfo{sess})
 	if len(evs) != 1 || evs[0].AlertKind != "milestone" || evs[0].MilestoneHours != 6 || evs[0].Severity != "info" {
 		t.Fatalf("unexpected 6h alert: %+v", evs)
 	}
 	waitForMsgCount(t, msgs, mu, 1)
+	mu.Lock()
+	firstText, _ := (*msgs)[0].Body["text"].(string)
+	mu.Unlock()
+	if !strings.Contains(firstText, "剩余使用时间") || !strings.Contains(firstText, "17h 59m") || strings.Contains(firstText, "已运行时长") {
+		t.Fatalf("expected 6h alert to focus on 剩余使用时间 (17h 59m) without 已运行时长, got: %s", firstText)
+	}
 
 	// 6h30m: deduplicated
 	now = baseCreated.Add(6*time.Hour + 30*time.Minute)
@@ -327,8 +333,8 @@ func TestCheckSessionRuntimesMilestonesAndFinalCountdown(t *testing.T) {
 	mu.Lock()
 	finalText, _ := (*msgs)[3].Body["text"].(string)
 	mu.Unlock()
-	if !strings.Contains(finalText, "最后 30 分钟") {
-		t.Fatalf("expected final alert text to mention 最后 30 分钟, got: %s", finalText)
+	if !strings.Contains(finalText, "剩余不足 30 分钟") || !strings.Contains(finalText, "剩余使用时间") || strings.Contains(finalText, "已运行时长") {
+		t.Fatalf("expected final alert text to mention 剩余不足 30 分钟 and 剩余使用时间, got: %s", finalText)
 	}
 
 	// 23h45m, after another restart, and 24h01m: must NOT duplicate or emit 24h milestone

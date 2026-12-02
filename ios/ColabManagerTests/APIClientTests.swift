@@ -79,4 +79,33 @@ final class APIClientTests: XCTestCase {
         store.delete(profile.id)
         defaults.removePersistentDomain(forName: suiteName)
     }
+
+    func testBuildActivityLogsRequestQueries() throws {
+        let suiteName = "APIClientTests.Logs.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        let store = ServerProfileStore(defaults: defaults)
+        let profile = ServerProfile(name: "Test", baseURL: "https://colab.local:8787")
+        store.upsert(profile, token: "tok", setActive: true)
+
+        let client = APIClient(profileStore: store)
+        let query = client.buildActivityLogsQueryItems(
+            level: "error",
+            category: "jasna",
+            account: "all",
+            q: "OOM",
+            beforeSeq: 25,
+            limit: 80
+        )
+        let req = try client.buildRequest(path: "/api/logs", query: query)
+        let urlStr = req.url?.absoluteString ?? ""
+        XCTAssertTrue(urlStr.contains("level=error"))
+        XCTAssertTrue(urlStr.contains("category=jasna"))
+        XCTAssertFalse(urlStr.contains("account=all"))
+        XCTAssertTrue(urlStr.contains("q=OOM"))
+        XCTAssertTrue(urlStr.contains("before_seq=25"))
+        XCTAssertTrue(urlStr.contains("limit=80"))
+
+        store.delete(profile.id)
+        defaults.removePersistentDomain(forName: suiteName)
+    }
 }

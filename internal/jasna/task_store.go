@@ -169,6 +169,19 @@ func FormatDurationCN(sec int64) string {
 	return fmt.Sprintf("%d分%d秒", m, s)
 }
 
+// TerminalStages returns a map of "session:taskID" -> stage for already-terminal persisted tasks.
+func (s *TaskStore) TerminalStages() map[string]string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make(map[string]string)
+	for key, t := range s.tasks {
+		if isTerminalStage(t.Stage) {
+			out[key] = t.Stage
+		}
+	}
+	return out
+}
+
 // Upsert merges and persists a single Jasna task status record.
 func (s *TaskStore) Upsert(task TaskStatus) {
 	if task.ID == "" || task.Session == "" {

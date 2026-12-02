@@ -3,6 +3,7 @@ import { Lock } from 'lucide-react';
 import { api, saveToken, subscribeGlobalEvents } from './api/client';
 import { CreateDeviceModal } from './components/CreateDeviceModal';
 import { Layout, type NavTab } from './components/Layout';
+import { LogCenterDrawer } from './components/LogCenterDrawer';
 import { ToastProvider, useToast } from './components/Toast';
 import { AccountsPage } from './pages/Accounts';
 import { Dashboard } from './pages/Dashboard';
@@ -10,11 +11,12 @@ import { Devices } from './pages/Devices';
 import { Files } from './pages/Files';
 import { HistoryPage } from './pages/History';
 import { JasnaStudio } from './pages/JasnaStudio';
+import { LogsPage } from './pages/Logs';
 import { Packages } from './pages/Packages';
 import { SettingsPage } from './pages/Settings';
 import { TerminalPage, type TerminalAttachRequest } from './pages/Terminal';
 import { Workbench } from './pages/Workbench';
-import type { AccountSummary, HealthInfo, Job, RuntimeAlertEvent, SessionInfo, UsageInfo } from './types';
+import type { AccountSummary, ActivityLogEntry, HealthInfo, Job, RuntimeAlertEvent, SessionInfo, UsageInfo } from './types';
 import { formatDurationShort } from './utils/runtime';
 import { parseRouteFromLocation, pushRoute, TAB_TITLES } from './utils/router';
 
@@ -53,7 +55,26 @@ const AppInner: React.FC = () => {
   const [filesUploads, setFilesUploads] = useState(0);
   const [openSplitSignal, setOpenSplitSignal] = useState(0);
   const [attachTabReq, setAttachTabReq] = useState<TerminalAttachRequest | null>(null);
+  const [recentLogs, setRecentLogs] = useState<ActivityLogEntry[]>([]);
+  const [latestLogSeq, setLatestLogSeq] = useState(0);
+  const [lastReadLogSeq, setLastReadLogSeq] = useState<number>(() => {
+    const raw = Number(localStorage.getItem('colab_logs_last_read_seq') || '0');
+    return Number.isFinite(raw) && raw > 0 ? raw : 0;
+  });
+  const [logDrawerOpen, setLogDrawerOpen] = useState(false);
+  const [latestLogEntry, setLatestLogEntry] = useState<ActivityLogEntry | null>(null);
+  const [logsClearedTick, setLogsClearedTick] = useState(0);
   const prevJobStatusRef = useRef<Record<string, Job['status']>>({});
+
+  const markAllLogsRead = useCallback(() => {
+    const target = Math.max(latestLogSeq, recentLogs[0]?.seq || 0);
+    setLastReadLogSeq(target);
+    localStorage.setItem('colab_logs_last_read_seq', String(target));
+  }, [latestLogSeq, recentLogs]);
+
+  const syncLatestLogSeq = useCallback((seq: number) => {
+    setLatestLogSeq((prev) => (seq > prev ? seq : prev));
+  }, []);
 
   useEffect(() => {
     if (tab === 'terminal') setTerminalMounted(true);
@@ -83,6 +104,8 @@ const AppInner: React.FC = () => {
               type: 'success',
               title: '后台设备创建成功',
               detail: `${job.title}（共尝试 ${job.attempt || 1} 次）`,
+              actionLabel: '查看日志',
+              onAction: () => setLogDrawerOpen(true),
             });
             shouldRefreshSessions = true;
           } else if (job.status === 'failed') {
@@ -90,6 +113,8 @@ const AppInner: React.FC = () => {
               type: 'error',
               title: '后台设备创建失败',
               detail: job.hint || job.error || `退出码 ${job.exit_code}`,
+              actionLabel: '查看日志',
+              onAction: () => setLogDrawerOpen(true),
             });
           }
         }
@@ -138,13 +163,14 @@ const AppInner: React.FC = () => {
     async (force = false) => {
       setRefreshing(true);
       try {
-        const [hRes, aRes, jRes, cfgRes, sRes, uRes] = await Promise.allSettled([
+        const [hRes, aRes, jRes, cfgRes, sRes, uRes, lRes] = await Promise.allSettled([
           api.health(),
           api.listAccounts(),
           api.listJobs(),
           api.getSettings(),
           api.listSessions(force),
           api.usage(force),
+          api.listActivityLogs({ limit: 50 }),
         ]);
         if (hRes.status === 'fulfilled') setHealth(hRes.value);
         if (aRes.status === 'fulfilled') {
@@ -166,6 +192,12 @@ const AppInner: React.FC = () => {
           setUsageError('');
         } else {
           setUsageError(uRes.reason instanceof Error ? uRes.reason.message : '获取失败');
+        }
+        if (lRes.status === 'fulfilled') {
+          setRecentLogs(lRes.value.entries || []);
+          if (lRes.value.latest_seq > 0) {
+            setLatestLogSeq((prev) => Math.max(prev, lRes.value.latest_seq));
+          }
         }
       } finally {
         setRefreshing(false);
@@ -228,16 +260,61 @@ const AppInner: React.FC = () => {
         if (alert.alert_kind === 'final_countdown') {
           pushToast({
             type: 'error',
-            title: `设备 ${accPrefix}${alert.session_name} 即将强制回收（剩余不足 ${alert.final_lead_minutes || 30} 分钟）`,
-            detail: `距 24h 上限仅剩 ${remainText}，请立即保存数据或迁移任务至新设备。`,
+            title: `设备 ${accPrefix}${alert.session_name} 剩余使用时间不足 ${alert.final_lead_minutes || 30} 分钟`,
+            detail: `当前剩余 ${remainText}，即将到达 24h 强制回收上限，请立即保存数据或迁移任务至新设备。`,
+            actionLabel: '查看日志',
+            onAction: () => setLogDrawerOpen(true),
           });
           return;
         }
         pushToast({
           type: alert.severity === 'critical' ? 'error' : 'info',
-          title: `设备 ${accPrefix}${alert.session_name} 已运行满 ${alert.milestone_hours} 小时`,
-          detail: `距 24h 强制回收上限约剩 ${remainText}，请合理安排长耗时任务。`,
+          title: `设备 ${accPrefix}${alert.session_name} 剩余使用时间约 ${remainText}`,
+          detail: `距离 24h 强制回收上限约剩 ${remainText}，请合理安排长耗时任务。`,
+          actionLabel: '查看日志',
+          onAction: () => setLogDrawerOpen(true),
         });
+      },
+      onLogsSnapshot: (snap) => {
+        setRecentLogs(snap.entries || []);
+        if (snap.latest_seq > 0) {
+          setLatestLogSeq((prev) => Math.max(prev, snap.latest_seq));
+        }
+      },
+      onLogEntry: (entry) => {
+        setRecentLogs((prev) => {
+          if (prev.some((x) => x.id === entry.id)) return prev;
+          return [entry, ...prev].slice(0, 100);
+        });
+        setLatestLogSeq((prev) => (entry.seq > prev ? entry.seq : prev));
+        setLatestLogEntry(entry);
+
+        const bgToastActions = new Set([
+          'jasna.done',
+          'jasna.uploaded',
+          'jasna.failed',
+          'download.done',
+          'download.partial',
+          'download.failed',
+          'alert.low_balance',
+        ]);
+        if (entry.action && bgToastActions.has(entry.action)) {
+          const scopePrefix = entry.account_name ? `[${entry.account_name}] ` : '';
+          pushToast({
+            type: entry.level,
+            title: `${scopePrefix}${entry.title}`,
+            detail: entry.detail,
+            actionLabel: '查看日志',
+            onAction: () => setLogDrawerOpen(true),
+          });
+        }
+      },
+      onLogsCleared: (payload) => {
+        setRecentLogs([]);
+        if (payload.latest_seq && payload.latest_seq > 0) {
+          setLatestLogSeq((prev) => Math.max(prev, payload.latest_seq || 0));
+        }
+        setLogsClearedTick((n) => n + 1);
       },
       onStateChange: (connected) => {
         setGlobalStreamConnected(connected);
@@ -357,6 +434,13 @@ const AppInner: React.FC = () => {
     );
   }
 
+  const unreadInRecent = recentLogs.filter((e) => e.seq > lastReadLogSeq);
+  const unreadLogCount =
+    latestLogSeq > lastReadLogSeq
+      ? Math.max(unreadInRecent.length, latestLogSeq - lastReadLogSeq)
+      : unreadInRecent.length;
+  const unreadErrorCount = unreadInRecent.filter((e) => e.level === 'error').length;
+
   return (
     <>
       <Layout
@@ -379,6 +463,9 @@ const AppInner: React.FC = () => {
         terminalConnectedCount={terminalConnectedCount}
         terminalSession={terminalSession}
         activeUploadsCount={terminalUploads + filesUploads}
+        unreadLogCount={unreadLogCount}
+        unreadErrorCount={unreadErrorCount}
+        onOpenLogDrawer={() => setLogDrawerOpen(true)}
       >
         {tab === 'dashboard' && (
           <Dashboard
@@ -454,6 +541,18 @@ const AppInner: React.FC = () => {
         )}
         {tab === 'packages' && <Packages sessions={scopedSessions} initialSession={targetSession} />}
         {tab === 'history' && <HistoryPage />}
+        {tab === 'logs' && (
+          <LogsPage
+            accountScope={accountScope}
+            lastReadSeq={lastReadLogSeq}
+            unreadCount={unreadLogCount}
+            latestLogEntry={latestLogEntry}
+            logsClearedTick={logsClearedTick}
+            onMarkAllRead={markAllLogsRead}
+            onSyncLatestSeq={syncLatestLogSeq}
+            onNavigate={navigate}
+          />
+        )}
         {tab === 'accounts' && (
           <AccountsPage
             accounts={accounts}
@@ -479,6 +578,18 @@ const AppInner: React.FC = () => {
           prevJobStatusRef.current[createdJob.id] = createdJob.status;
           refreshJobsOnly();
         }}
+      />
+
+      <LogCenterDrawer
+        open={logDrawerOpen}
+        onClose={() => setLogDrawerOpen(false)}
+        entries={recentLogs}
+        lastReadSeq={lastReadLogSeq}
+        unreadCount={unreadLogCount}
+        unreadErrorCount={unreadErrorCount}
+        onMarkAllRead={markAllLogsRead}
+        onOpenFullCenter={() => navigate('logs')}
+        onNavigate={navigate}
       />
     </>
   );

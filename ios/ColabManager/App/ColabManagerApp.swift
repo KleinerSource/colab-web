@@ -15,7 +15,9 @@ struct ColabManagerApp: App {
             }
             .environmentObject(store)
             .preferredColorScheme(store.preferences.colorScheme)
-            .toastBanner($store.toast)
+            .toastBanner($store.toast) {
+                store.showLogCenterSheet = true
+            }
             .task {
                 await store.bootstrap()
             }

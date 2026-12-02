@@ -629,6 +629,7 @@ func (h *sessionStreamHub) runSSHWatchOnce(ctx context.Context) (failReason stri
 					fetchedAt: now,
 				}
 				h.mgr.mu.Unlock()
+				h.mgr.checkAndNotifyDownloadTransitions(h.session, batches)
 				h.broadcast(SessionStreamEvent{
 					Type:      "downloads",
 					Downloads: batches,
@@ -780,6 +781,7 @@ func (h *sessionStreamHub) pollAndBroadcastOnceWithData(ctx context.Context, pre
 			fetchedAt: time.Now(),
 		}
 		h.mgr.mu.Unlock()
+		h.mgr.checkAndNotifyDownloadTransitions(h.session, dls)
 
 		if b, err := json.Marshal(dls); err == nil {
 			sum := sha256.Sum256(b)

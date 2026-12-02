@@ -5,6 +5,7 @@ export interface SessionRuntimeStats {
   elapsedMs: number;
   remainingMs: number;
   percent: number;
+  remainingPercent: number;
   elapsedText: string;
   remainingText: string;
   expiresAtText: string;
@@ -43,6 +44,7 @@ export function getSessionRuntimeStats(
   const expiresAtMs = createdMs + MAX_COLAB_RUNTIME_MS;
   const remainingMs = Math.max(0, expiresAtMs - nowMs);
   const percent = Math.min(100, Math.max(0, (elapsedMs / MAX_COLAB_RUNTIME_MS) * 100));
+  const remainingPercent = Math.max(0, Math.min(100, (remainingMs / MAX_COLAB_RUNTIME_MS) * 100));
 
   const elapsedHours = elapsedMs / 3_600_000;
   const safeInterval = intervalHours > 0 ? Math.min(24, Math.floor(intervalHours)) : 0;
@@ -59,7 +61,8 @@ export function getSessionRuntimeStats(
       if (nextMilestoneMs >= MAX_COLAB_RUNTIME_MS - FINAL_ALERT_LEAD_MS) {
         nextAlertLabel = '下次预警 剩 30m';
       } else {
-        nextAlertLabel = `下次预警 ${nextMilestoneHours}h`;
+        const nextRemainHours = Math.max(1, 24 - nextMilestoneHours);
+        nextAlertLabel = `下次预警 剩 ${nextRemainHours}h`;
       }
     }
   }
@@ -75,6 +78,7 @@ export function getSessionRuntimeStats(
     elapsedMs,
     remainingMs,
     percent,
+    remainingPercent,
     elapsedText: formatDurationShort(elapsedMs),
     remainingText: remainingMs > 0 ? formatDurationShort(remainingMs) : '已达上限',
     expiresAtText: formatLocalShortTime(expiresAtMs),

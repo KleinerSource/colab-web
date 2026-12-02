@@ -1,10 +1,12 @@
 package server
 
 import (
+	"fmt"
 	"net/http"
 	"strconv"
 	"time"
 
+	"colab-web/internal/eventlog"
 	"colab-web/internal/jasna"
 )
 
@@ -34,9 +36,19 @@ func (s *Server) handleSubmitDownload(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := s.jasna.SubmitDownloadBatchWithMeta(r.Context(), session, req)
 	if err != nil {
+		s.recordEvent(eventlog.LevelError, eventlog.CategoryDownload, "download.submit_failed", "提交批量视频下载失败", extractErrDetail(err), session, "", "files")
 		writeCLIError(w, http.StatusBadRequest, err)
 		return
 	}
+	title := fmt.Sprintf("已提交批量下载 (%d 条)", res.AddedCount)
+	if res.Merged {
+		title = fmt.Sprintf("已追加 %d 条下载链接至活跃队列", res.AddedCount)
+	}
+	detail := "保存目录: " + res.Batch.TargetDir
+	if res.SkippedDuplicates > 0 {
+		detail += fmt.Sprintf("，自动跳过 %d 条重复链接", res.SkippedDuplicates)
+	}
+	s.recordEvent(eventlog.LevelInfo, eventlog.CategoryDownload, "download.submitted", title, detail, session, res.Batch.ID, "files")
 	writeJSON(w, http.StatusAccepted, map[string]any{
 		"batch":              &res.Batch,
 		"merged":             res.Merged,
@@ -121,9 +133,11 @@ func (s *Server) handleCancelDownload(w http.ResponseWriter, r *http.Request) {
 	session := r.PathValue("name")
 	batchID := r.PathValue("batchId")
 	if err := s.jasna.CancelDownloadBatch(r.Context(), session, batchID); err != nil {
+		s.recordEvent(eventlog.LevelError, eventlog.CategoryDownload, "download.cancel_failed", "取消批量下载失败", extractErrDetail(err), session, batchID, "files")
 		writeCLIError(w, http.StatusBadRequest, err)
 		return
 	}
+	s.recordEvent(eventlog.LevelWarning, eventlog.CategoryDownload, "download.cancelled", fmt.Sprintf("已取消批量下载 (%s)", batchID), "", session, batchID, "files")
 	writeJSON(w, http.StatusOK, map[string]any{"cancelled": batchID})
 }
 
@@ -134,8 +148,10 @@ func (s *Server) handleDeleteDownload(w http.ResponseWriter, r *http.Request) {
 	session := r.PathValue("name")
 	batchID := r.PathValue("batchId")
 	if err := s.jasna.DeleteDownloadBatch(r.Context(), session, batchID); err != nil {
+		s.recordEvent(eventlog.LevelError, eventlog.CategoryDownload, "download.delete_failed", "删除下载记录失败", extractErrDetail(err), session, batchID, "files")
 		writeCLIError(w, http.StatusBadRequest, err)
 		return
 	}
+	s.recordEvent(eventlog.LevelInfo, eventlog.CategoryDownload, "download.deleted", fmt.Sprintf("已删除批量下载记录 (%s)", batchID), "", session, batchID, "files")
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": batchID})
 }

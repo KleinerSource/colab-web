@@ -8,6 +8,7 @@ export type NavTab =
   | 'terminal'
   | 'packages'
   | 'history'
+  | 'logs'
   | 'settings';
 
 export type AccountColor = 'amber' | 'sky' | 'emerald' | 'violet' | 'rose' | 'cyan' | 'indigo' | 'orange';
@@ -747,4 +748,51 @@ export interface DriveMountState {
   error?: string;
   mounted: boolean;
   updated_at: string;
+}
+
+export type LogLevel = 'success' | 'error' | 'warning' | 'info';
+
+export type LogCategory =
+  | 'device'
+  | 'jasna'
+  | 'download'
+  | 'job'
+  | 'file'
+  | 'account'
+  | 'alert'
+  | 'telegram'
+  | 'system';
+
+export interface ActivityLogEntry {
+  id: string;
+  seq: number;
+  timestamp: string;
+  level: LogLevel;
+  category: LogCategory | string;
+  action?: string;
+  title: string;
+  detail?: string;
+  account_id?: string;
+  account_name?: string;
+  account_color?: string;
+  session?: string;
+  session_name?: string;
+  target_id?: string;
+  target_tab?: string;
+}
+
+export interface ActivityLogCounts {
+  all: number;
+  success: number;
+  error: number;
+  warning: number;
+  info: number;
+}
+
+export interface ActivityLogsResponse {
+  entries: ActivityLogEntry[];
+  total: number;
+  has_more: boolean;
+  latest_seq: number;
+  counts: ActivityLogCounts;
 }

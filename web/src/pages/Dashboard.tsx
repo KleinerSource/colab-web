@@ -185,8 +185,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
             <div className="space-y-1 min-w-0">
               <div className="text-sm font-semibold">
                 {hasFinalCountdown
-                  ? '设备即将到达 24h 强制回收上限（最后不足 30 分钟）'
-                  : '设备连续运行时长预警（Colab 单次运行时上限约 24 小时）'}
+                  ? '设备即将到达 24h 强制回收上限（剩余使用时间不足 30 分钟）'
+                  : '设备剩余使用时间预警（Colab 单次运行时上限约 24 小时）'}
               </div>
               <div className="text-xs opacity-90 flex flex-wrap gap-x-3 gap-y-1">
                 {runtimeAlertItems.map(({ session: s, stats }) => {
@@ -194,7 +194,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                   return (
                     <span key={`${getSessionKey(s)}-${s.endpoint}`} className="font-mono">
                       {s.account_name ? `[${s.account_name}] ` : ''}
-                      {name}: 已运行 {stats.elapsedText} · 剩 {stats.remainingText}
+                      {name}: 剩余使用时间 {stats.remainingText}（预计 {stats.expiresAtText} 回收）
                       {stats.inFinalCountdown ? ' (最后30m!)' : ''}
                     </span>
                   );
@@ -438,18 +438,21 @@ export const Dashboard: React.FC<DashboardProps> = ({
                       <div className="flex items-center justify-between gap-2">
                         <span className="inline-flex items-center gap-1 text-slate-400">
                           <Clock className="w-3 h-3" />
-                          已运行 <strong className="font-mono text-slate-200">{runtimeStats.elapsedText}</strong>
+                          剩余使用时间{' '}
+                          <strong
+                            className={`font-mono ${
+                              runtimeStats.inFinalCountdown || runtimeStats.level === 'critical'
+                                ? 'text-rose-400'
+                                : runtimeStats.level === 'warning'
+                                ? 'text-amber-400'
+                                : 'text-emerald-400'
+                            }`}
+                          >
+                            {runtimeStats.remainingText}
+                          </strong>
                         </span>
-                        <span
-                          className={`font-mono ${
-                            runtimeStats.inFinalCountdown || runtimeStats.level === 'critical'
-                              ? 'text-rose-400 font-semibold'
-                              : runtimeStats.level === 'warning'
-                              ? 'text-amber-400'
-                              : 'text-slate-400'
-                          }`}
-                        >
-                          24h 剩余 {runtimeStats.remainingText}
+                        <span className="font-mono text-slate-400">
+                          预计 {runtimeStats.expiresAtText} 回收
                         </span>
                       </div>
                       <div className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
@@ -461,7 +464,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                               ? 'bg-amber-500'
                               : 'bg-emerald-500'
                           }`}
-                          style={{ width: `${runtimeStats.percent}%` }}
+                          style={{ width: `${runtimeStats.remainingPercent}%` }}
                         />
                       </div>
                     </div>

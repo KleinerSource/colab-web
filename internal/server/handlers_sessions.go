@@ -9,6 +9,7 @@ import (
 
 	"colab-web/internal/colab"
 	"colab-web/internal/config"
+	"colab-web/internal/eventlog"
 	"colab-web/internal/jobs"
 	"colab-web/internal/terminal"
 )
@@ -42,6 +43,7 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 	}
 	job, err := s.jobs.StartNewSession(req)
 	if err != nil {
+		s.recordAccountEvent(eventlog.LevelError, eventlog.CategoryDevice, "device.create_submit_failed", "提交创建设备任务失败", err.Error(), req.AccountID, "", "devices")
 		writeError(w, http.StatusBadRequest, err.Error(), "")
 		return
 	}
@@ -64,9 +66,11 @@ func (s *Server) handleStopSession(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	msg, err := s.colabSvc.StopSession(r.Context(), name)
 	if err != nil {
+		s.recordEvent(eventlog.LevelError, eventlog.CategoryDevice, "device.stop_failed", "停止设备失败", extractErrDetail(err), name, "", "devices")
 		writeCLIError(w, http.StatusBadGateway, err)
 		return
 	}
+	s.recordEvent(eventlog.LevelSuccess, eventlog.CategoryDevice, "device.stopped", "已停止并释放设备", msg, name, "", "devices")
 	if s.telemetry != nil {
 		s.telemetry.Invalidate(name)
 	}
@@ -94,8 +98,20 @@ func (s *Server) handleStopIdleSessions(w http.ResponseWriter, r *http.Request) 
 	}
 	stopped, errs, err := s.colabSvc.StopIdleSessions(r.Context(), accountID)
 	if err != nil {
+		s.recordAccountEvent(eventlog.LevelError, eventlog.CategoryDevice, "device.stop_idle_failed", "批量释放闲置设备失败", extractErrDetail(err), accountID, "", "devices")
 		writeCLIError(w, http.StatusBadGateway, err)
 		return
+	}
+	if len(errs) > 0 {
+		s.recordAccountEvent(eventlog.LevelWarning, eventlog.CategoryDevice, "device.stop_idle_partial",
+			fmt.Sprintf("批量释放闲置设备完成（成功 %d 台，失败 %d 台）", len(stopped), len(errs)),
+			strings.Join(errs, "; "), accountID, "", "devices")
+	} else if len(stopped) > 0 {
+		s.recordAccountEvent(eventlog.LevelSuccess, eventlog.CategoryDevice, "device.stop_idle",
+			fmt.Sprintf("已批量释放 %d 台闲置设备", len(stopped)),
+			strings.Join(stopped, ", "), accountID, "", "devices")
+	} else {
+		s.recordAccountEvent(eventlog.LevelInfo, eventlog.CategoryDevice, "device.stop_idle_none", "批量释放闲置设备：当前无闲置设备", "", accountID, "", "devices")
 	}
 	for _, name := range stopped {
 		if s.telemetry != nil {
@@ -123,9 +139,11 @@ func (s *Server) handleRestartKernel(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	msg, err := s.colabSvc.RestartKernel(r.Context(), name)
 	if err != nil {
+		s.recordEvent(eventlog.LevelError, eventlog.CategoryDevice, "device.restart_kernel_failed", "重启内核失败", extractErrDetail(err), name, "", "devices")
 		writeCLIError(w, http.StatusBadGateway, err)
 		return
 	}
+	s.recordEvent(eventlog.LevelSuccess, eventlog.CategoryDevice, "device.restart_kernel", "已重启设备内核", msg, name, "", "devices")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"restarted": name,
 		"message":   msg,
@@ -194,6 +212,7 @@ func (s *Server) handleInstallPackages(w http.ResponseWriter, r *http.Request) {
 		RequirementsTxt: req.RequirementsTxt,
 	})
 	if err != nil {
+		s.recordEvent(eventlog.LevelError, eventlog.CategoryJob, "job.install_submit_failed", "提交 Python 包安装失败", err.Error(), name, "", "packages")
 		writeError(w, http.StatusBadRequest, err.Error(), "")
 		return
 	}
@@ -255,9 +274,11 @@ func (s *Server) handleDriveMountStart(w http.ResponseWriter, r *http.Request) {
 		}
 	})
 	if err != nil {
+		s.recordEvent(eventlog.LevelError, eventlog.CategoryDevice, "drive.mount_start_failed", "启动 Google Drive 挂载失败", extractErrDetail(err), name, "", "packages")
 		writeCLIError(w, http.StatusBadRequest, err)
 		return
 	}
+	s.recordEvent(eventlog.LevelInfo, eventlog.CategoryDevice, "drive.mount_started", "已启动 Google Drive 挂载流程", st.MountPath, name, "", "packages")
 	writeJSON(w, http.StatusOK, map[string]any{"state": st})
 }
 
@@ -271,15 +292,18 @@ func (s *Server) handleDriveMountConfirm(w http.ResponseWriter, r *http.Request)
 	name := r.PathValue("name")
 	st, err := s.colabSvc.ConfirmDriveMount(name)
 	if err != nil {
+		s.recordEvent(eventlog.LevelError, eventlog.CategoryDevice, "drive.mount_confirm_failed", "确认 Google Drive 挂载失败", extractErrDetail(err), name, "", "packages")
 		writeCLIError(w, http.StatusBadRequest, err)
 		return
 	}
+	s.recordEvent(eventlog.LevelSuccess, eventlog.CategoryDevice, "drive.mount_confirmed", "已确认 Google Drive 挂载", st.MountPath, name, "", "packages")
 	writeJSON(w, http.StatusOK, map[string]any{"state": st})
 }
 
 func (s *Server) handleDriveMountCancel(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	st := s.colabSvc.CancelDriveMount(name)
+	s.recordEvent(eventlog.LevelWarning, eventlog.CategoryDevice, "drive.mount_cancelled", "已取消 Google Drive 挂载", st.MountPath, name, "", "packages")
 	writeJSON(w, http.StatusOK, map[string]any{"state": st})
 }
 

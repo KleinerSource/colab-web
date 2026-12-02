@@ -157,6 +157,8 @@ struct DevicesView: View {
             .navigationTitle("设备")
             .toolbar {
                 ToolbarItemGroup(placement: .navigationBarTrailing) {
+                    LogBellButton()
+
                     if !store.sessions.isEmpty {
                         Menu {
                             Button(role: .destructive) {

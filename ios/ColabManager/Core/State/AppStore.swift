@@ -28,11 +28,13 @@ struct ToastMessage: Identifiable, Equatable {
     let kind: Kind
     let title: String
     let detail: String?
+    let opensLogCenter: Bool
 
-    init(kind: Kind, title: String, detail: String? = nil) {
+    init(kind: Kind, title: String, detail: String? = nil, opensLogCenter: Bool = false) {
         self.kind = kind
         self.title = title
         self.detail = detail
+        self.opensLogCenter = opensLogCenter
     }
 }
 
@@ -69,6 +71,12 @@ final class AppStore: ObservableObject {
     @Published var selectedSessionForJasna: String?
     @Published var toast: ToastMessage?
     @Published var globalStreamConnected: Bool = false
+
+    @Published var recentLogs: [ActivityLogEntry] = []
+    @Published var latestLogSeq: Int64 = 0
+    @Published var lastReadLogSeq: Int64 = 0
+    @Published var showLogCenterSheet: Bool = false
+    @Published var logsClearedTick: Int = 0
 
     private var autoRefreshTask: Task<Void, Never>?
     private var globalStreamTask: Task<Void, Never>?
@@ -146,6 +154,44 @@ final class AppStore: ObservableObject {
         filteredJobs.filter { $0.type == "new" && $0.isActive }
     }
 
+    var unreadLogsInRecent: [ActivityLogEntry] {
+        recentLogs.filter { $0.seq > lastReadLogSeq }
+    }
+
+    var unreadLogCount: Int {
+        let recentCount = unreadLogsInRecent.count
+        if latestLogSeq > lastReadLogSeq {
+            return max(recentCount, Int(min(Int64(Int.max), latestLogSeq - lastReadLogSeq)))
+        }
+        return recentCount
+    }
+
+    var unreadErrorCount: Int {
+        unreadLogsInRecent.filter { $0.level == "error" }.count
+    }
+
+    private var lastReadSeqDefaultsKey: String {
+        let id = profileStore.activeProfile?.id.uuidString ?? "default"
+        return "colab.lastReadLogSeq.\(id)"
+    }
+
+    private func loadLastReadLogSeq() {
+        let raw = UserDefaults.standard.object(forKey: lastReadSeqDefaultsKey) as? NSNumber
+        lastReadLogSeq = raw?.int64Value ?? 0
+    }
+
+    func markAllLogsRead() {
+        let target = max(latestLogSeq, recentLogs.first?.seq ?? 0)
+        lastReadLogSeq = target
+        UserDefaults.standard.set(NSNumber(value: target), forKey: lastReadSeqDefaultsKey)
+    }
+
+    func syncLatestLogSeq(_ seq: Int64) {
+        if seq > latestLogSeq {
+            latestLogSeq = seq
+        }
+    }
+
     func bootstrap() async {
         guard profileStore.activeProfile != nil else {
             isConnected = false
@@ -177,6 +223,7 @@ final class AppStore: ObservableObject {
             isConnected = true
             isAuthenticated = true
             profileStore.markConnected(profile.id)
+            loadLastReadLogSeq()
             await refreshAll()
             startGlobalEventStream()
             startAutoRefreshLoop()
@@ -219,6 +266,7 @@ final class AppStore: ObservableObject {
             authRequired = status.required
             isConnected = true
             isAuthenticated = true
+            loadLastReadLogSeq()
             showToast(.success, title: "已连接服务器", detail: profile.name)
             await refreshAll()
             startGlobalEventStream()
@@ -241,6 +289,10 @@ final class AppStore: ObservableObject {
         usage = nil
         whoami = nil
         health = nil
+        recentLogs = []
+        latestLogSeq = 0
+        lastReadLogSeq = 0
+        showLogCenterSheet = false
         await checkAndConnectActiveProfile()
     }
 
@@ -248,6 +300,10 @@ final class AppStore: ObservableObject {
         autoRefreshTask?.cancel()
         globalStreamTask?.cancel()
         globalStreamConnected = false
+        recentLogs = []
+        latestLogSeq = 0
+        lastReadLogSeq = 0
+        showLogCenterSheet = false
         isConnected = false
         isAuthenticated = false
     }
@@ -270,8 +326,9 @@ final class AppStore: ObservableObject {
         }()
         let diagAcc = selectedAccountFilter != "all" ? selectedAccountFilter : nil
         async let wTask: WhoAmIInfo? = try? api.whoami(account: diagAcc)
+        async let lTask: ActivityLogsResponse? = try? api.listActivityLogs(limit: 50)
 
-        let (h, a, j, sRes, uRes, w) = await (hTask, aTask, jTask, sTask, uTask, wTask)
+        let (h, a, j, sRes, uRes, w, l) = await (hTask, aTask, jTask, sTask, uTask, wTask, lTask)
         if let h = h { health = h }
         if let a = a {
             applyAccountsList(a)
@@ -296,6 +353,10 @@ final class AppStore: ObservableObject {
             }
         }
         if let w = w { whoami = w }
+        if let l = l {
+            recentLogs = l.entries
+            syncLatestLogSeq(l.latestSeq)
+        }
     }
 
     func refreshAccountsOnly() async {
@@ -335,10 +396,10 @@ final class AppStore: ObservableObject {
             let prev = prevNewJobStatuses[job.id]
             if job.type == "new", let prev = prev, prev != job.status {
                 if job.status == "succeeded" {
-                    showToast(.success, title: "设备创建成功", detail: job.title)
+                    showToast(.success, title: "设备创建成功", detail: job.title, opensLogCenter: true)
                     shouldRefreshSessions = true
                 } else if job.status == "failed" {
-                    showToast(.error, title: "设备创建失败", detail: job.hint ?? job.error ?? "退出码 \(job.exitCode)")
+                    showToast(.error, title: "设备创建失败", detail: job.hint ?? job.error ?? "退出码 \(job.exitCode)", opensLogCenter: true)
                 }
             }
             prevNewJobStatuses[job.id] = job.status
@@ -374,6 +435,17 @@ final class AppStore: ObservableObject {
                             self.usageError = nil
                         case .accounts(let payload):
                             self.applyAccountsList(payload)
+                        case .logsSnapshot(let snap):
+                            self.recentLogs = snap.entries
+                            self.syncLatestLogSeq(snap.latestSeq)
+                        case .logEntry(let entry):
+                            self.handleIncomingLogEntry(entry)
+                        case .logsCleared(let latest):
+                            self.recentLogs = []
+                            if let latest = latest {
+                                self.syncLatestLogSeq(latest)
+                            }
+                            self.logsClearedTick += 1
                         }
                     }
                 } catch {
@@ -406,6 +478,57 @@ final class AppStore: ObservableObject {
         }
     }
 
+    private func handleIncomingLogEntry(_ entry: ActivityLogEntry) {
+        if !recentLogs.contains(where: { $0.id == entry.id }) {
+            recentLogs.insert(entry, at: 0)
+            if recentLogs.count > 100 {
+                recentLogs = Array(recentLogs.prefix(100))
+            }
+        }
+        syncLatestLogSeq(entry.seq)
+
+        let bgToastActions: Set<String> = [
+            "jasna.done",
+            "jasna.uploaded",
+            "jasna.failed",
+            "download.done",
+            "download.partial",
+            "download.failed",
+            "alert.low_balance",
+            "alert.runtime_final",
+            "alert.runtime_milestone",
+        ]
+        if let action = entry.action, bgToastActions.contains(action) {
+            let prefix = (entry.accountName?.isEmpty == false) ? "[\(entry.accountName!)] " : ""
+            showToast(entry.logLevel.toastKind, title: prefix + entry.title, detail: entry.detail, opensLogCenter: true)
+        }
+    }
+
+    func handleLogNavigation(targetTab: String?, session: String?) {
+        showLogCenterSheet = false
+        let raw = targetTab?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        switch raw {
+        case "dashboard":
+            selectedTab = .dashboard
+        case "devices":
+            selectedTab = .devices
+        case "jasna":
+            if let session = session, !session.isEmpty {
+                openJasna(session: session)
+            } else {
+                selectedTab = .jasna
+            }
+        case "terminal":
+            if let session = session, !session.isEmpty {
+                openTerminal(session: session)
+            } else {
+                selectedTab = .terminal
+            }
+        default:
+            selectedTab = .more
+        }
+    }
+
     func openTerminal(session: String, tabId: String = "main", title: String? = nil) {
         pendingTerminalAttach = TerminalAttachRequest(
             session: session,
@@ -420,10 +543,10 @@ final class AppStore: ObservableObject {
         selectedTab = .jasna
     }
 
-    func showToast(_ kind: ToastMessage.Kind, title: String, detail: String? = nil) {
+    func showToast(_ kind: ToastMessage.Kind, title: String, detail: String? = nil, opensLogCenter: Bool = false) {
         toastDismissTask?.cancel()
         withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
-            toast = ToastMessage(kind: kind, title: title, detail: detail)
+            toast = ToastMessage(kind: kind, title: title, detail: detail, opensLogCenter: opensLogCenter)
         }
         if preferences.hapticsEnabled {
             switch kind {
@@ -433,8 +556,9 @@ final class AppStore: ObservableObject {
             case .info: HapticManager.impact(.light)
             }
         }
+        let delayNs: UInt64 = kind == .error ? 4_500_000_000 : 3_200_000_000
         toastDismissTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 3_200_000_000)
+            try? await Task.sleep(nanoseconds: delayNs)
             guard !Task.isCancelled else { return }
             withAnimation(.spring(response: 0.3, dampingFraction: 0.9)) {
                 self?.toast = nil

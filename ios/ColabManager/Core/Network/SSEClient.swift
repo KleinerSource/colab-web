@@ -52,6 +52,9 @@ enum GlobalStreamEvent {
     case jobs([Job])
     case usage(UsageInfo)
     case accounts(AccountsListResponse)
+    case logsSnapshot(ActivityLogsResponse)
+    case logEntry(ActivityLogEntry)
+    case logsCleared(Int64?)
 }
 
 enum JasnaStreamEvent {
@@ -151,6 +154,42 @@ enum SSEClient {
         }
     }
 
+    static func decodeGlobalEvent(_ evt: SSEEvent, decoder: JSONDecoder = JSONDecoder()) -> GlobalStreamEvent? {
+        guard let data = evt.data.data(using: .utf8) else { return nil }
+        switch evt.event {
+        case "sessions":
+            if let res = try? decoder.decode(SessionsListResponse.self, from: data) {
+                return .sessions(res.sessions)
+            }
+        case "jobs":
+            if let res = try? decoder.decode(JobsListResponse.self, from: data) {
+                return .jobs(res.jobs)
+            }
+        case "usage":
+            if let info = try? decoder.decode(UsageInfo.self, from: data) {
+                return .usage(info)
+            }
+        case "accounts":
+            if let payload = try? decoder.decode(AccountsListResponse.self, from: data) {
+                return .accounts(payload)
+            }
+        case "logs_snapshot":
+            if let snap = try? decoder.decode(ActivityLogsResponse.self, from: data) {
+                return .logsSnapshot(snap)
+            }
+        case "log_entry":
+            if let entry = try? decoder.decode(ActivityLogEntry.self, from: data) {
+                return .logEntry(entry)
+            }
+        case "logs_cleared":
+            let payload = try? decoder.decode(LogsClearedPayload.self, from: data)
+            return .logsCleared(payload?.latestSeq)
+        default:
+            break
+        }
+        return nil
+    }
+
     static func streamGlobalEvents(request: URLRequest) -> AsyncThrowingStream<GlobalStreamEvent, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
@@ -158,26 +197,8 @@ enum SSEClient {
                 do {
                     for try await evt in streamRawEvents(request: request) {
                         if Task.isCancelled { break }
-                        guard let data = evt.data.data(using: .utf8) else { continue }
-                        switch evt.event {
-                        case "sessions":
-                            if let res = try? decoder.decode(SessionsListResponse.self, from: data) {
-                                continuation.yield(.sessions(res.sessions))
-                            }
-                        case "jobs":
-                            if let res = try? decoder.decode(JobsListResponse.self, from: data) {
-                                continuation.yield(.jobs(res.jobs))
-                            }
-                        case "usage":
-                            if let info = try? decoder.decode(UsageInfo.self, from: data) {
-                                continuation.yield(.usage(info))
-                            }
-                        case "accounts":
-                            if let payload = try? decoder.decode(AccountsListResponse.self, from: data) {
-                                continuation.yield(.accounts(payload))
-                            }
-                        default:
-                            break
+                        if let parsed = decodeGlobalEvent(evt, decoder: decoder) {
+                            continuation.yield(parsed)
                         }
                     }
                     continuation.finish()

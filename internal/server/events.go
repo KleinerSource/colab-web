@@ -9,7 +9,9 @@ import (
 	"time"
 
 	"colab-web/internal/colab"
+	"colab-web/internal/eventlog"
 	"colab-web/internal/jobs"
+	"colab-web/internal/notify"
 )
 
 type globalEvent struct {
@@ -81,6 +83,7 @@ func (s *Server) bindEventHooks() {
 				if s.notifier != nil {
 					for _, alert := range s.notifier.CheckSessionRuntimes(list) {
 						s.eventsHub.publish("runtime_alert", alert)
+						s.recordRuntimeAlert(alert)
 					}
 				}
 				if s.store != nil {
@@ -105,6 +108,77 @@ func (s *Server) bindEventHooks() {
 			s.eventsHub.publish("jobs", map[string]any{"jobs": list})
 		})
 	}
+	if s.eventLog != nil {
+		s.eventLog.SetHooks(
+			func(entry eventlog.Entry) {
+				s.eventsHub.publish("log_entry", entry)
+			},
+			func() {
+				s.eventsHub.publish("logs_cleared", map[string]any{
+					"latest_seq": s.eventLog.LatestSeq(),
+				})
+			},
+		)
+	}
+}
+
+func (s *Server) recordRuntimeAlert(alert notify.RuntimeAlertEvent) {
+	if s.eventLog == nil {
+		return
+	}
+	remainText := "已达 24h 上限"
+	if alert.RemainingSec > 0 {
+		remainText = fmt.Sprintf("%dm", max(1, int(alert.RemainingSec/60)))
+		if alert.RemainingSec >= 3600 {
+			remainText = fmt.Sprintf("%dh %dm", alert.RemainingSec/3600, (alert.RemainingSec%3600)/60)
+		}
+	}
+	var (
+		lvl    eventlog.Level
+		action string
+		title  string
+		detail string
+	)
+	if alert.AlertKind == "final_countdown" {
+		lvl = eventlog.LevelError
+		action = "alert.runtime_final"
+		title = fmt.Sprintf("设备 %s 即将强制回收（剩余不足 %d 分钟）", alert.SessionName, max(1, alert.FinalLeadMinutes))
+		detail = fmt.Sprintf("剩余使用时间约 %s，请立即保存数据或迁移任务。", remainText)
+	} else {
+		action = "alert.runtime_milestone"
+		switch alert.Severity {
+		case "critical":
+			lvl = eventlog.LevelError
+		case "warning":
+			lvl = eventlog.LevelWarning
+		default:
+			lvl = eventlog.LevelInfo
+		}
+		if alert.RemainingSec > 0 {
+			title = fmt.Sprintf("设备 %s 剩余使用时间约 %s", alert.SessionName, remainText)
+		} else {
+			title = fmt.Sprintf("设备 %s 剩余使用时间已耗尽", alert.SessionName)
+		}
+		detail = fmt.Sprintf("预计 %s 达到 24h 强制回收上限，请注意安排长耗时任务。", alert.ExpiresAt.Local().Format("01-02 15:04"))
+	}
+
+	var accColor string
+	if s.store != nil && alert.AccountID != "" {
+		accColor = s.store.ResolveAccount(alert.AccountID).Color
+	}
+	s.eventLog.Add(eventlog.Entry{
+		Level:        lvl,
+		Category:     eventlog.CategoryAlert,
+		Action:       action,
+		Title:        title,
+		Detail:       detail,
+		AccountID:    alert.AccountID,
+		AccountName:  alert.AccountName,
+		AccountColor: accColor,
+		Session:      alert.SessionKey,
+		SessionName:  alert.SessionName,
+		TargetTab:    "devices",
+	})
 }
 
 func initSSEWriter(w http.ResponseWriter) (http.Flusher, bool) {
@@ -181,6 +255,15 @@ func (s *Server) handleGlobalEventsStream(w http.ResponseWriter, r *http.Request
 	}
 	if s.store != nil {
 		if !writeSSEEvent(w, flusher, "accounts", s.buildAccountsPayload()) {
+			return
+		}
+	}
+	if s.eventLog != nil {
+		snap := s.eventLog.Query(eventlog.QueryFilter{Limit: 50})
+		if snap.Entries == nil {
+			snap.Entries = []eventlog.Entry{}
+		}
+		if !writeSSEEvent(w, flusher, "logs_snapshot", snap) {
 			return
 		}
 	}

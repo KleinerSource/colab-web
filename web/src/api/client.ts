@@ -1,6 +1,8 @@
 import type {
   AccountJasnaOverride,
   AccountSummary,
+  ActivityLogEntry,
+  ActivityLogsResponse,
   AppConfig,
   DetectedChat,
   DeviceTelemetry,
@@ -120,6 +122,49 @@ export const api = {
   checkUpdate: () => request<{ cli_version: string; latest_version?: string; update_available: boolean; message?: string }>('/api/update/check', { method: 'POST' }),
   systemLogs: (lines = 200, q = '') =>
     request<{ lines: string[]; count: number }>(`/api/system/logs?lines=${lines}&q=${encodeURIComponent(q)}`),
+  listActivityLogs: (params?: {
+    level?: string;
+    category?: string;
+    account?: string;
+    session?: string;
+    q?: string;
+    before_seq?: number;
+    limit?: number;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.level && params.level !== 'all') qs.set('level', params.level);
+    if (params?.category && params.category !== 'all') qs.set('category', params.category);
+    if (params?.account && params.account !== 'all') qs.set('account', params.account);
+    if (params?.session) qs.set('session', params.session);
+    if (params?.q) qs.set('q', params.q);
+    if (params?.before_seq) qs.set('before_seq', String(params.before_seq));
+    if (params?.limit) qs.set('limit', String(params.limit));
+    const suffix = qs.toString();
+    return request<ActivityLogsResponse>(`/api/logs${suffix ? `?${suffix}` : ''}`);
+  },
+  clearActivityLogs: (params?: { level?: string; category?: string; account?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.level && params.level !== 'all') qs.set('level', params.level);
+    if (params?.category && params.category !== 'all') qs.set('category', params.category);
+    if (params?.account && params.account !== 'all') qs.set('account', params.account);
+    const suffix = qs.toString();
+    return request<{ deleted: number; remaining: number }>(`/api/logs${suffix ? `?${suffix}` : ''}`, {
+      method: 'DELETE',
+    });
+  },
+  exportActivityLogsUrl: (
+    format: 'txt' | 'json',
+    params?: { level?: string; category?: string; account?: string; q?: string }
+  ) => {
+    const qs = new URLSearchParams({ format });
+    if (params?.level && params.level !== 'all') qs.set('level', params.level);
+    if (params?.category && params.category !== 'all') qs.set('category', params.category);
+    if (params?.account && params.account !== 'all') qs.set('account', params.account);
+    if (params?.q) qs.set('q', params.q);
+    const token = getSavedToken();
+    if (token) qs.set('token', token);
+    return `/api/logs/export?${qs.toString()}`;
+  },
 
   listAccounts: () =>
     request<{ accounts: AccountSummary[]; default_account_id: string }>('/api/accounts'),
@@ -954,6 +999,9 @@ export function subscribeGlobalEvents(handlers: {
   onUsage?: (usage: UsageInfo) => void;
   onAccounts?: (payload: { accounts: AccountSummary[]; default_account_id: string }) => void;
   onRuntimeAlert?: (alert: RuntimeAlertEvent) => void;
+  onLogsSnapshot?: (snapshot: ActivityLogsResponse) => void;
+  onLogEntry?: (entry: ActivityLogEntry) => void;
+  onLogsCleared?: (payload: { latest_seq?: number }) => void;
   onStateChange?: (connected: boolean) => void;
 }): () => void {
   let closed = false;
@@ -1026,6 +1074,37 @@ export function subscribeGlobalEvents(handlers: {
         }
       } catch {
         // ignore
+      }
+    });
+
+    es.addEventListener('logs_snapshot', (ev) => {
+      try {
+        const parsed = JSON.parse((ev as MessageEvent).data) as ActivityLogsResponse;
+        if (parsed && Array.isArray(parsed.entries)) {
+          handlers.onLogsSnapshot?.(parsed);
+        }
+      } catch {
+        // ignore
+      }
+    });
+
+    es.addEventListener('log_entry', (ev) => {
+      try {
+        const parsed = JSON.parse((ev as MessageEvent).data) as ActivityLogEntry;
+        if (parsed && parsed.id) {
+          handlers.onLogEntry?.(parsed);
+        }
+      } catch {
+        // ignore
+      }
+    });
+
+    es.addEventListener('logs_cleared', (ev) => {
+      try {
+        const parsed = JSON.parse((ev as MessageEvent).data) as { latest_seq?: number };
+        handlers.onLogsCleared?.(parsed || {});
+      } catch {
+        handlers.onLogsCleared?.({});
       }
     });
 

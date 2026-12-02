@@ -7,12 +7,14 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"colab-web/internal/colab"
 	"colab-web/internal/config"
+	"colab-web/internal/eventlog"
 )
 
 // AccountSummary combines sanitized AccountProfile config with live non-blocking cached state.
@@ -301,6 +303,7 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) {
 
 	latest := s.store.ResolveAccount(created.ID)
 	defID := s.store.Get().DefaultAccountID
+	s.recordAccountEvent(eventlog.LevelSuccess, eventlog.CategoryAccount, "account.created", "已添加账号: "+latest.Name, latest.Email, latest.ID, latest.ID, "accounts")
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"account": s.buildAccountSummary(latest, defID),
 	})
@@ -449,10 +452,12 @@ func (s *Server) handleUpdateAccount(w http.ResponseWriter, r *http.Request) {
 		}
 	})
 	if updateErr != nil {
+		s.recordAccountEvent(eventlog.LevelError, eventlog.CategoryAccount, "account.update_failed", "更新账号配置失败", updateErr.Error(), id, id, "accounts")
 		writeError(w, http.StatusBadRequest, updateErr.Error(), "")
 		return
 	}
 	if err != nil {
+		s.recordAccountEvent(eventlog.LevelError, eventlog.CategoryAccount, "account.update_failed", "更新账号配置失败", err.Error(), id, id, "accounts")
 		writeError(w, http.StatusBadRequest, err.Error(), "")
 		return
 	}
@@ -478,6 +483,7 @@ func (s *Server) handleUpdateAccount(w http.ResponseWriter, r *http.Request) {
 		}()
 	}
 	s.broadcastAccountsChanged()
+	s.recordAccountEvent(eventlog.LevelSuccess, eventlog.CategoryAccount, "account.updated", "已更新账号配置: "+updated.Name, updated.Email, updated.ID, updated.ID, "accounts")
 
 	defID := s.store.Get().DefaultAccountID
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -487,7 +493,8 @@ func (s *Server) handleUpdateAccount(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDeleteAccount(w http.ResponseWriter, r *http.Request) {
 	id := strings.ToLower(strings.TrimSpace(r.PathValue("id")))
-	if _, ok := s.store.GetAccount(id); !ok {
+	accProfile, ok := s.store.GetAccount(id)
+	if !ok {
 		writeError(w, http.StatusNotFound, "账号不存在", "")
 		return
 	}
@@ -503,6 +510,7 @@ func (s *Server) handleDeleteAccount(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := s.store.DeleteAccount(id); err != nil {
+		s.recordAccountEvent(eventlog.LevelError, eventlog.CategoryAccount, "account.delete_failed", "删除账号失败: "+accProfile.Name, err.Error(), id, id, "accounts")
 		writeError(w, http.StatusBadRequest, err.Error(), "")
 		return
 	}
@@ -517,6 +525,7 @@ func (s *Server) handleDeleteAccount(w http.ResponseWriter, r *http.Request) {
 		}()
 	}
 	s.broadcastAccountsChanged()
+	s.recordAccountEvent(eventlog.LevelWarning, eventlog.CategoryAccount, "account.deleted", "已删除托管账号: "+accProfile.Name, accProfile.Email, id, id, "accounts")
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"deleted":            id,
@@ -527,10 +536,12 @@ func (s *Server) handleDeleteAccount(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleSetDefaultAccount(w http.ResponseWriter, r *http.Request) {
 	id := strings.ToLower(strings.TrimSpace(r.PathValue("id")))
 	if err := s.store.SetDefaultAccount(id); err != nil {
+		s.recordAccountEvent(eventlog.LevelError, eventlog.CategoryAccount, "account.set_default_failed", "切换默认账号失败", err.Error(), id, id, "accounts")
 		writeError(w, http.StatusBadRequest, err.Error(), "")
 		return
 	}
 	s.broadcastAccountsChanged()
+	s.recordAccountEvent(eventlog.LevelSuccess, eventlog.CategoryAccount, "account.set_default", "已切换默认账号", "", id, id, "accounts")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"default_account_id": id,
 	})
@@ -549,8 +560,14 @@ func (s *Server) handleRefreshAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	latest := s.store.ResolveAccount(acc.ID)
 	defID := s.store.Get().DefaultAccountID
+	summary := s.buildAccountSummary(latest, defID)
+	if summary.LastError != "" {
+		s.recordAccountEvent(eventlog.LevelError, eventlog.CategoryAccount, "account.refresh_failed", "刷新账号状态异常: "+latest.Name, summary.LastError, latest.ID, latest.ID, "accounts")
+	} else {
+		s.recordAccountEvent(eventlog.LevelSuccess, eventlog.CategoryAccount, "account.refreshed", "已刷新账号状态与配额: "+latest.Name, latest.Email, latest.ID, latest.ID, "accounts")
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"account": s.buildAccountSummary(latest, defID),
+		"account": summary,
 	})
 }
 
@@ -630,6 +647,7 @@ func (s *Server) handleExchangeAccountOAuth(w http.ResponseWriter, r *http.Reque
 
 	exchRes, err := s.oauth.ExchangeCode(r.Context(), body.FlowID, body.Code, httpProxy, httpsProxy)
 	if err != nil {
+		s.recordAccountEvent(eventlog.LevelError, eventlog.CategoryAccount, "account.oauth_failed", "Google OAuth 授权换取凭据失败", err.Error(), targetID, targetID, "accounts")
 		writeError(w, http.StatusBadGateway, err.Error(), "请确认授权码完整粘贴、未过期，且当前代理可访问 oauth2.googleapis.com")
 		return
 	}
@@ -717,6 +735,7 @@ func (s *Server) handleExchangeAccountOAuth(w http.ResponseWriter, r *http.Reque
 
 	latest := s.store.ResolveAccount(targetID)
 	defID := s.store.Get().DefaultAccountID
+	s.recordAccountEvent(eventlog.LevelSuccess, eventlog.CategoryAccount, "account.oauth_bound", "Google OAuth 授权绑定成功: "+latest.Name, exchRes.Email, targetID, targetID, "accounts")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"account": s.buildAccountSummary(latest, defID),
 		"oauth": map[string]any{
@@ -787,6 +806,7 @@ func (s *Server) handleTestAccountProxy(w http.ResponseWriter, r *http.Request) 
 	resp, err := client.Do(req)
 	latency := time.Since(start).Milliseconds()
 	if err != nil {
+		s.recordAccountEvent(eventlog.LevelError, eventlog.CategoryAccount, "account.proxy_test_failed", "账号代理连通性测试失败", redactProxyURL(effectiveProxy)+" · "+err.Error(), id, id, "accounts")
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":         false,
 			"latency_ms": latency,
@@ -796,6 +816,7 @@ func (s *Server) handleTestAccountProxy(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	resp.Body.Close()
+	s.recordAccountEvent(eventlog.LevelSuccess, eventlog.CategoryAccount, "account.proxy_test_ok", "账号代理连通性测试成功", redactProxyURL(effectiveProxy)+" · HTTP "+strconv.Itoa(resp.StatusCode)+" ("+strconv.FormatInt(latency, 10)+"ms)", id, id, "accounts")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":         true,
 		"status":     resp.StatusCode,

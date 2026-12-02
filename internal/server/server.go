@@ -8,6 +8,7 @@ import (
 
 	"colab-web/internal/colab"
 	"colab-web/internal/config"
+	"colab-web/internal/eventlog"
 	"colab-web/internal/jasna"
 	"colab-web/internal/jobs"
 	"colab-web/internal/notify"
@@ -29,6 +30,7 @@ type Server struct {
 	jasna     *jasna.Manager
 	sshPool   *sshpool.Pool
 	oauth     *colab.OAuthFlowManager
+	eventLog  *eventlog.Store
 	eventsHub *globalEventHub
 	authToken string
 	mux       *http.ServeMux
@@ -46,6 +48,7 @@ type Options struct {
 	Jasna     *jasna.Manager
 	SSHPool   *sshpool.Pool
 	OAuth     *colab.OAuthFlowManager
+	EventLog  *eventlog.Store
 	AuthToken string
 	UIHandler http.Handler
 }
@@ -64,6 +67,10 @@ func New(opts Options) *Server {
 	if oauthMgr == nil && opts.Store != nil {
 		oauthMgr = colab.NewOAuthFlowManager(opts.Store)
 	}
+	evtLog := opts.EventLog
+	if evtLog == nil {
+		evtLog = eventlog.NewStore("", 500)
+	}
 
 	s := &Server{
 		logger:    logger,
@@ -76,6 +83,7 @@ func New(opts Options) *Server {
 		jasna:     opts.Jasna,
 		sshPool:   opts.SSHPool,
 		oauth:     oauthMgr,
+		eventLog:  evtLog,
 		eventsHub: newGlobalEventHub(),
 		authToken: opts.AuthToken,
 		mux:       http.NewServeMux(),
@@ -89,7 +97,7 @@ func New(opts Options) *Server {
 func (s *Server) Handler() http.Handler {
 	h := authMiddleware(s.authToken, s.mux)
 	h = loggingMiddleware(s.logger, h)
-	h = recoveryMiddleware(s.logger, h)
+	h = recoveryMiddleware(s.logger, s.eventLog, h)
 	return h
 }
 
@@ -104,6 +112,9 @@ func (s *Server) registerRoutes(ui http.Handler) {
 	s.mux.HandleFunc("GET /api/whoami", s.handleWhoAmI)
 	s.mux.HandleFunc("POST /api/update/check", s.handleCheckUpdate)
 	s.mux.HandleFunc("GET /api/system/logs", s.handleSystemLogs)
+	s.mux.HandleFunc("GET /api/logs", s.handleListLogs)
+	s.mux.HandleFunc("DELETE /api/logs", s.handleClearLogs)
+	s.mux.HandleFunc("GET /api/logs/export", s.handleExportLogs)
 	s.mux.HandleFunc("GET /api/events/stream", s.handleGlobalEventsStream)
 
 	// Multi-account management

@@ -72,6 +72,7 @@ struct MetricProgressBar: View {
 
 struct ToastBannerModifier: ViewModifier {
     @Binding var toast: ToastMessage?
+    var onOpenLogCenter: (() -> Void)? = nil
 
     func body(content: Content) -> some View {
         ZStack(alignment: .top) {
@@ -83,8 +84,12 @@ struct ToastBannerModifier: ViewModifier {
                     .transition(.move(edge: .top).combined(with: .opacity))
                     .zIndex(999)
                     .onTapGesture {
+                        let openLogs = toast.opensLogCenter
                         withAnimation(.spring(response: 0.3, dampingFraction: 0.9)) {
                             self.toast = nil
+                        }
+                        if openLogs {
+                            onOpenLogCenter?()
                         }
                     }
             }
@@ -117,6 +122,15 @@ struct ToastBannerModifier: ViewModifier {
                 }
             }
             Spacer(minLength: 0)
+            if toast.opensLogCenter && onOpenLogCenter != nil {
+                Text("查看")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundColor(iconAndColor.1)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(iconAndColor.1.opacity(0.15))
+                    .clipShape(Capsule())
+            }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
@@ -130,7 +144,7 @@ struct ToastBannerModifier: ViewModifier {
 }
 
 extension View {
-    func toastBanner(_ toast: Binding<ToastMessage?>) -> some View {
-        modifier(ToastBannerModifier(toast: toast))
+    func toastBanner(_ toast: Binding<ToastMessage?>, onOpenLogCenter: (() -> Void)? = nil) -> some View {
+        modifier(ToastBannerModifier(toast: toast, onOpenLogCenter: onOpenLogCenter))
     }
 }

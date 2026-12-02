@@ -4,12 +4,15 @@ import (
 	"bufio"
 	"crypto/subtle"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
 	"runtime/debug"
 	"strings"
 	"time"
+
+	"colab-web/internal/eventlog"
 )
 
 type statusRecorder struct {
@@ -40,11 +43,21 @@ func (sr *statusRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	return hj.Hijack()
 }
 
-func recoveryMiddleware(logger *slog.Logger, next http.Handler) http.Handler {
+func recoveryMiddleware(logger *slog.Logger, eventLog *eventlog.Store, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
 			if rec := recover(); rec != nil {
 				logger.Error("http panic recovered", "panic", rec, "stack", string(debug.Stack()))
+				if eventLog != nil {
+					eventLog.Add(eventlog.Entry{
+						Level:     eventlog.LevelError,
+						Category:  eventlog.CategorySystem,
+						Action:    "system.panic",
+						Title:     fmt.Sprintf("服务请求发生内部异常 (%s %s)", r.Method, r.URL.Path),
+						Detail:    fmt.Sprint(rec),
+						TargetTab: "logs",
+					})
+				}
 				writeError(w, http.StatusInternalServerError, "服务器内部错误", "")
 			}
 		}()

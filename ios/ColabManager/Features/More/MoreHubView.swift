@@ -31,6 +31,37 @@ struct MoreHubView: View {
 
                 Section("环境与历史") {
                     NavigationLink {
+                        LogCenterView(isSheet: false)
+                    } label: {
+                        HStack(spacing: 12) {
+                            IconBadgeTile(
+                                icon: "bell.badge.fill",
+                                color: store.unreadErrorCount > 0 ? .red : .orange,
+                                size: 32,
+                                cornerRadius: 8
+                            )
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("日志中心")
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundColor(.primary)
+                                    .lineLimit(1)
+                                Text("成功/失败事件追踪与 CLI 系统日志")
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 6)
+                            if store.unreadLogCount > 0 {
+                                StatusBadge(
+                                    text: store.unreadLogCount > 99 ? "99+" : "\(store.unreadLogCount)",
+                                    color: store.unreadErrorCount > 0 ? .red : .orange,
+                                    compact: true
+                                )
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                    NavigationLink {
                         PackagesView()
                     } label: {
                         menuRow(

@@ -142,7 +142,7 @@ struct SetupWizardSheet: View {
         case .sshConfig: return "添加私有 SSH 服务器"
         case .colabAuth: return "Colab 第一步：扩展与账号"
         case .colabCreate: return "Colab 第二步：创建实例"
-        case .ready: return "算力节点已就绪"
+        case .ready: return "算力节点已接入"
         }
     }
 

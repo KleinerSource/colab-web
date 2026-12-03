@@ -63,6 +63,7 @@ type SessionInfo struct {
 	WorkDir         string            `json:"work_dir,omitempty"`
 	JasnaRoot       string            `json:"jasna_root,omitempty"`
 	DownloadDir     string            `json:"download_dir,omitempty"`
+	OutputDir       string            `json:"output_dir,omitempty"`
 	GPUCount        int               `json:"gpu_count,omitempty"`
 	ConnectionError string            `json:"connection_error,omitempty"`
 	Capabilities    *NodeCapabilities `json:"capabilities,omitempty"`

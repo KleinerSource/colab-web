@@ -4,6 +4,8 @@ import type {
   ActivityLogEntry,
   ActivityLogsResponse,
   AppConfig,
+  BatchDeployRequest,
+  BatchDeployResponse,
   DetectedChat,
   DeviceTelemetry,
   DispatchPolicy,
@@ -39,6 +41,8 @@ import type {
   PublishTasksResponse,
   RuntimeAlertEvent,
   SessionInfo,
+  SessionJasnaConfigResponse,
+  SessionJasnaConfigUpdate,
   SettingsResponse,
   SSHConfigBundle,
   SSHKeyStatus,
@@ -681,6 +685,14 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(cfg),
     }),
+  getSessionJasnaConfig: (session: string) =>
+    request<SessionJasnaConfigResponse>(`/api/sessions/${encodeURIComponent(session)}/jasna/config`),
+  updateSessionJasnaConfig: (session: string, body: SessionJasnaConfigUpdate) =>
+    request<SessionJasnaConfigResponse>(`/api/sessions/${encodeURIComponent(session)}/jasna/config`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
   jasnaOverview: (session: string, force = false) =>
     request<JasnaOverview>(
       `/api/sessions/${encodeURIComponent(session)}/jasna/overview${force ? '?force=1' : ''}`
@@ -931,6 +943,12 @@ export const api = {
     }),
   jasnaNodesReadiness: () =>
     request<{ nodes: NodeScheduleCandidate[]; updated_at: string }>('/api/jasna/nodes/readiness'),
+  batchDeployJasnaNodes: (payload: BatchDeployRequest) =>
+    request<BatchDeployResponse>('/api/jasna/nodes/batch-deploy', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
 };
 
 export function subscribeJobStream(

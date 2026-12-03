@@ -13,7 +13,29 @@ struct JasnaConfigSheet: View {
     var driveMounted: Bool = false
     var onOverviewUpdated: (() -> Void)? = nil
 
-    @State private var draft = JasnaConfig()
+    @State private var nodeCfg: SessionJasnaConfigResponse?
+    @State private var loadingNodeCfg = false
+    @State private var loadError = ""
+
+    @State private var workDir = ""
+    @State private var jasnaRoot = ""
+    @State private var downloadDir = ""
+    @State private var outputDir = ""
+    @State private var releaseVersion = ""
+    @State private var maxConcurrent = 0
+    @State private var gpuIndex = ""
+
+    @State private var uploadMode = ""
+    @State private var localCopyDir = ""
+    @State private var uploadSuffixOverridden = false
+    @State private var uploadSuffix = ""
+
+    @State private var driveDest = ""
+    @State private var driveMountDir = ""
+    @State private var driveChunkSize = ""
+    @State private var driveTransfers = 0
+
+    @State private var rcloneConfigText = ""
     @State private var clearRclone = false
     @State private var saving = false
     @State private var testing = false
@@ -23,159 +45,224 @@ struct JasnaConfigSheet: View {
     @State private var mountBusy = false
     @State private var mountPollTask: Task<Void, Never>?
 
+    private var trimmedSession: String {
+        (session ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     private var hasActiveSession: Bool {
-        !(session ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        !trimmedSession.isEmpty
+    }
+
+    private var effectiveSupportsDriveMount: Bool {
+        nodeCfg?.supportsDriveMount ?? supportsDriveMount
+    }
+
+    private var effectiveSupportsGPUIndex: Bool {
+        nodeCfg?.supportsGPUIndex ?? false
+    }
+
+    private var effectiveSupportsWorkDir: Bool {
+        nodeCfg?.supportsWorkDir ?? false
     }
 
     private var isDriveMountedNow: Bool {
-        driveMounted || (mountState?.mounted == true)
+        effectiveSupportsDriveMount && (driveMounted || (mountState?.mounted == true))
+    }
+
+    private var effectiveUploadMode: String {
+        let mode = uploadMode.isEmpty ? (nodeCfg?.effective.uploadMode ?? "none") : uploadMode
+        return mode.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var providerScopeText: String {
+        guard let cfg = nodeCfg else { return effectiveSupportsDriveMount ? "Colab 节点" : "私有节点" }
+        switch cfg.provider {
+        case "local": return "本机 GPU 节点"
+        case "ssh": return "SSH 节点"
+        default:
+            if let acc = cfg.accountName, !acc.isEmpty {
+                return "Colab 账号 · \(acc)"
+            }
+            return "Colab 节点"
+        }
+    }
+
+    private func uploadModeLabel(_ mode: String) -> String {
+        switch mode.trimmingCharacters(in: .whitespacesAndNewlines) {
+        case "none": return "仅保留在节点本地"
+        case "local_dir": return "归档到节点本地目录"
+        case "rclone": return "Google Drive (rclone)"
+        case "drive_mount": return "Google Drive 挂载盘 (/content/drive)"
+        default: return "未设置"
+        }
     }
 
     var body: some View {
         NavigationStack {
             Form {
                 if hasActiveSession {
-                    Section("当前设备 Drive 状态") {
+                    Section("当前节点状态") {
                         HStack {
-                            Text(session ?? "")
-                                .font(.caption.monospaced())
-                                .foregroundStyle(.secondary)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(nodeCfg?.nodeName.isEmpty == false ? (nodeCfg?.nodeName ?? trimmedSession) : trimmedSession)
+                                    .font(.subheadline.weight(.semibold))
+                                Text("\(trimmedSession) · \(providerScopeText)")
+                                    .font(.caption.monospaced())
+                                    .foregroundStyle(.secondary)
+                            }
                             Spacer()
                             StatusBadge(
-                                text: rcloneConfigured ? "rclone 已就绪" : (isDriveMountedNow ? "/content/drive 已挂载" : "尚未配置"),
-                                color: (rcloneConfigured || isDriveMountedNow) ? .green : .orange,
+                                text: rcloneConfigured ? "rclone 已就绪" : (isDriveMountedNow ? "/content/drive 已挂载" : (effectiveUploadMode == "local_dir" ? "本地归档" : (effectiveUploadMode == "none" ? "本地保留" : "凭证未配置"))),
+                                color: (rcloneConfigured || isDriveMountedNow || effectiveUploadMode == "local_dir" || effectiveUploadMode == "none") ? .green : .orange,
                                 compact: true
                             )
                         }
-                    }
-                }
-
-                Section("远端路径与版本") {
-                    TextField("Jasna 根目录 (jasna_root)", text: $draft.jasnaRoot)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    TextField("指定 GPU 索引（可选，如 0 或 0,1）", text: $draft.gpuIndex)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    TextField("发行版本 (如 latest)", text: $draft.releaseVersion)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    Stepper("手动并行上限：\(draft.maxConcurrent)", value: $draft.maxConcurrent, in: 1...3)
-                    Text("默认单槽位串行排队；仅手动点击「并行执行」时可同时运行多任务（单激活码最多 3 个在线并发）。")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                    Toggle("自动升级远端 Worker", isOn: $draft.autoUpgradeWorker)
-                    Text("关闭后，兼容版本的远端 Worker 将改为手动点击「升级 Worker」；若远端缺失、低于最低兼容版本或功能需要新版支持，仍会在任务空闲后自动强制升级。")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-
-                Section("输出归档与上传通道") {
-                    Picker("默认输出/上传通道", selection: $draft.uploadMode) {
-                        Text("rclone 无头上传（推荐）").tag("rclone")
-                        Text("本地/挂载目录归档 (local_dir)").tag("local_dir")
-                        Text("仅本地输出目录 (none)").tag("none")
-                        if supportsDriveMount || draft.uploadMode == "drive_mount" {
-                            Text("/content/drive 挂载盘").tag("drive_mount")
-                        }
-                    }
-                    TextField("本地归档目录 (local_copy_dir，可选)", text: $draft.localCopyDir)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    TextField("Drive 目标路径", text: $draft.driveDest)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    if supportsDriveMount || draft.uploadMode == "drive_mount" {
-                        TextField("Drive 挂载输出目录", text: $draft.driveMountDir)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                    }
-                    TextField("上传前修改后缀（留空不修改，如 .bin）", text: $draft.uploadSuffix)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    TextField("rclone 分块大小 (如 64M)", text: $draft.driveChunkSize)
-                        .textInputAutocapitalization(.never)
-                    Stepper("rclone 并发传输：\(draft.driveTransfers)", value: $draft.driveTransfers, in: 1...16)
-
-                    if cfgMeta?.rcloneConfigSet == true && !clearRclone {
-                        Label("已配置本机 rclone.conf", systemImage: "checkmark.circle.fill")
-                            .font(.caption)
-                            .foregroundColor(.green)
-                    }
-                    TextEditor(text: $draft.rcloneConfig)
-                        .font(.caption.monospaced())
-                        .frame(minHeight: 110)
-                    if cfgMeta?.rcloneConfigSet == true {
-                        Toggle("保存时清除已存储的 rclone.conf", isOn: $clearRclone)
-                            .tint(.red)
-                    }
-                }
-
-                Section("Drive 配置方法") {
-                    if draft.uploadMode == "drive_mount" {
-                        Text("注意：不要在浏览器打开的 Colab scratchpad 网页挂载（那会连到另一台新的临时虚拟机）。请直接点击下方按钮，由系统通过 CLI 将 Google Drive 挂载到当前设备：")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        if let sess = session, !sess.isEmpty {
-                            let activeStage = mountState?.stage ?? "idle"
-                            let mountInFlight = activeStage == "starting" || activeStage == "awaiting_auth" || activeStage == "mounting"
-                            Button {
-                                Task { await startDirectDriveMount(session: sess) }
-                            } label: {
-                                HStack {
-                                    if mountBusy || activeStage == "starting" || activeStage == "mounting" {
-                                        ProgressView().padding(.trailing, 4)
-                                    }
-                                    Text(isDriveMountedNow ? "重新验证 / 挂载 /content/drive" : "一键挂载 Drive 到当前设备")
-                                        .fontWeight(.semibold)
-                                }
-                            }
-                            .disabled(mountBusy || mountInFlight)
-
-                            if mountInFlight {
-                                Button("取消挂载", role: .destructive) {
-                                    Task { await cancelDirectDriveMount(session: sess) }
-                                }
-                            }
-
-                            if activeStage == "awaiting_auth",
-                               let authStr = mountState?.authUrl,
-                               let authURL = URL(string: authStr) {
-                                Link(destination: authURL) {
-                                    Label("1. 打开 Google Drive 授权页", systemImage: "safari")
-                                }
-                                Button {
-                                    UIPasteboard.general.string = authStr
-                                    store.showToast(.success, title: "已复制 Google 授权链接")
-                                } label: {
-                                    Label("复制授权链接", systemImage: "doc.on.doc")
-                                }
-                                Button {
-                                    Task { await confirmDirectDriveMount(session: sess) }
-                                } label: {
-                                    Label("2. 我已完成授权，继续挂载", systemImage: "checkmark.circle.fill")
-                                        .fontWeight(.semibold)
-                                }
-                                .disabled(mountBusy)
-                            } else if activeStage == "succeeded" {
-                                Label("已成功挂载到 \(mountState?.mountPath ?? "/content/drive")", systemImage: "checkmark.circle.fill")
-                                    .font(.caption)
-                                    .foregroundColor(.green)
-                            } else if activeStage == "failed", let err = mountState?.error, !err.isEmpty {
-                                Label(err, systemImage: "exclamationmark.triangle.fill")
-                                    .font(.caption)
-                                    .foregroundColor(.orange)
-                            }
-                        } else {
-                            Text("请先选择并启动在线设备后再进行挂载。")
-                                .font(.caption)
+                        if let eff = nodeCfg?.effective {
+                            Text("生效路径：\(eff.jasnaRoot)\(eff.outputDir.isEmpty ? "" : " · 输出 \(eff.outputDir)")")
+                                .font(.caption.monospaced())
                                 .foregroundStyle(.secondary)
                         }
-                        Button("切换为 rclone 无头模式（推荐）") {
-                            draft.uploadMode = "rclone"
+                    }
+                }
+
+                if loadingNodeCfg && nodeCfg == nil {
+                    Section {
+                        HStack(spacing: 10) {
+                            ProgressView()
+                            Text("正在读取节点独立配置...")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
                         }
-                    } else {
-                        Text("1. 在有浏览器的电脑安装 rclone 并运行 rclone authorize \"drive\"，或在终端运行 rclone config 创建 [gdrive] 远程。\n2. 将完整 [gdrive] 配置粘贴到上方输入框，确保远程名与 Drive 目标路径前缀（如 gdrive:）一致。\n3. 点击下方「保存并同步测试」即可写入当前设备并校验连通性。")
+                    }
+                } else if !loadError.isEmpty && nodeCfg == nil {
+                    Section("读取配置失败") {
+                        Text(loadError)
+                            .font(.caption)
+                            .foregroundColor(.orange)
+                        Button("重试读取") {
+                            Task { await loadNodeConfig() }
+                        }
+                    }
+                } else if nodeCfg != nil {
+                    Section {
+                        if effectiveSupportsWorkDir {
+                            TextField("节点工作目录 (work_dir)", text: $workDir)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                        } else {
+                            HStack {
+                                Text("工作目录 (work_dir)")
+                                Spacer()
+                                Text("/content (Colab 固定)")
+                                    .font(.caption.monospaced())
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        TextField("Jasna 安装目录 (jasna_root)", text: $jasnaRoot)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        TextField("默认下载 / 输入目录 (download_dir)", text: $downloadDir)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        TextField("默认输出目录 (output_dir)", text: $outputDir)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        TextField("指定 Jasna 版本 (留空跟随默认)", text: $releaseVersion)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        Picker("手动并行上限", selection: $maxConcurrent) {
+                            Text("跟随默认 (当前 \(nodeCfg?.effective.maxConcurrent ?? 1))").tag(0)
+                            Text("1 个并发槽位").tag(1)
+                            Text("2 个并发槽位").tag(2)
+                            Text("3 个并发槽位").tag(3)
+                        }
+                        if effectiveSupportsGPUIndex {
+                            TextField("默认 CUDA GPU (留空=自动选空闲卡)", text: $gpuIndex)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                        }
+                    } header: {
+                        Text("Jasna 环境与文件路径")
+                    } footer: {
+                        Text("支持 / 绝对路径或 ~/ 路径；留空项沿用默认配置。批量部署参数请在任务中心「批量部署 Jasna」统一维护。")
+                    }
+
+                    Section("输出归档通道与文件后缀") {
+                        Picker("上传 / 归档通道", selection: $uploadMode) {
+                            Text("跟随默认 (\(uploadModeLabel(nodeCfg?.effective.uploadMode ?? "none")))").tag("")
+                            Text("仅保留在节点本地").tag("none")
+                            Text("归档到节点本地目录").tag("local_dir")
+                            Text("Google Drive (rclone)").tag("rclone")
+                            if effectiveSupportsDriveMount {
+                                Text("Google Drive 挂载盘 (/content/drive)").tag("drive_mount")
+                            }
+                        }
+                        if uploadMode == "local_dir" || (uploadMode.isEmpty && nodeCfg?.effective.uploadMode == "local_dir") || !localCopyDir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            TextField("本地归档目录 (local_copy_dir)", text: $localCopyDir)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                        }
+                        Toggle("自定义输出后缀", isOn: $uploadSuffixOverridden)
+                        if uploadSuffixOverridden {
+                            TextField("输出文件后缀 (留空=无后缀)", text: $uploadSuffix)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                        } else {
+                            HStack {
+                                Text("当前继承后缀")
+                                Spacer()
+                                Text((nodeCfg?.effective.uploadSuffix ?? "").isEmpty ? "(无后缀)" : (nodeCfg?.effective.uploadSuffix ?? ""))
+                                    .font(.caption.monospaced())
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+
+                    Section {
+                        TextField(effectiveSupportsDriveMount ? "Google Drive 目标路径 (rclone)" : "rclone 目标路径 (如 gdrive:Jasna/output)", text: $driveDest)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        if effectiveSupportsDriveMount {
+                            TextField("Drive 挂载输出目录", text: $driveMountDir)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                        }
+                        TextField("rclone 分块大小 (如 64M)", text: $driveChunkSize)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        Stepper(
+                            driveTransfers == 0 ? "rclone 并发传输：跟随默认 (\(nodeCfg?.effective.driveTransfers ?? 4))" : "rclone 并发传输：\(driveTransfers)",
+                            value: $driveTransfers,
+                            in: 0...16
+                        )
+                    } header: {
+                        Text(effectiveSupportsDriveMount ? "Colab Drive 目标与传输参数" : "单节点 rclone 目标与传输参数")
+                    } footer: {
+                        Text(
+                            effectiveSupportsDriveMount
+                                ? "Colab 节点支持交互式 /content/drive 挂载盘与 rclone 无头上传。"
+                                : "SSH 与本机节点仅支持 rclone 上传（不支持 /content/drive 交互式挂载）。"
+                        )
+                    }
+
+                    Section("rclone.conf 凭证（节点独立配置）") {
+                        if nodeCfg?.nodeRcloneConfigSet == true && !clearRclone {
+                            Label("当前节点已配置独立 rclone.conf", systemImage: "checkmark.circle.fill")
+                                .font(.caption)
+                                .foregroundColor(.green)
+                        } else if nodeCfg?.globalRcloneConfigSet == true {
+                            Label("当前继承共享 rclone.conf（粘贴新内容可覆盖）", systemImage: "arrow.triangle.branch")
+                                .font(.caption)
+                                .foregroundColor(.blue)
+                        }
+                        TextEditor(text: $rcloneConfigText)
+                            .font(.caption.monospaced())
+                            .frame(minHeight: 100)
+                        if nodeCfg?.nodeRcloneConfigSet == true {
+                            Toggle("保存时清除当前节点的独立 rclone.conf", isOn: $clearRclone)
+                                .tint(.red)
+                        }
+                        Text("在有浏览器的电脑运行 rclone authorize \"drive\"，或粘贴完整 [gdrive] 配置区块。")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         Button {
@@ -185,30 +272,94 @@ struct JasnaConfigSheet: View {
                             Label("复制 rclone authorize 命令", systemImage: "doc.on.doc")
                         }
                     }
-                }
 
-                if hasActiveSession {
-                    Section("同步到当前设备") {
-                        Button {
-                            Task { await saveAndTest() }
-                        } label: {
-                            HStack {
-                                if testing { ProgressView().padding(.trailing, 4) }
-                                Text(testing ? "同步测试中..." : "保存并同步测试当前设备")
-                                    .fontWeight(.semibold)
+                    if effectiveSupportsDriveMount {
+                        Section("/content/drive 挂载（仅 Colab 单节点）") {
+                            Text("请直接点击下方按钮，由系统通过 CLI 将 Google Drive 挂载到当前设备（不要在 Colab scratchpad 网页挂载）：")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            if hasActiveSession {
+                                let sess = trimmedSession
+                                let activeStage = mountState?.stage ?? "idle"
+                                let mountInFlight = activeStage == "starting" || activeStage == "awaiting_auth" || activeStage == "mounting"
+                                Button {
+                                    Task { await startDirectDriveMount(session: sess) }
+                                } label: {
+                                    HStack {
+                                        if mountBusy || activeStage == "starting" || activeStage == "mounting" {
+                                            ProgressView().padding(.trailing, 4)
+                                        }
+                                        Text(isDriveMountedNow ? "重新验证 / 挂载 /content/drive" : "一键挂载 Drive 到当前设备")
+                                            .fontWeight(.semibold)
+                                    }
+                                }
+                                .disabled(mountBusy || mountInFlight)
+
+                                if mountInFlight {
+                                    Button("取消挂载", role: .destructive) {
+                                        Task { await cancelDirectDriveMount(session: sess) }
+                                    }
+                                }
+
+                                if activeStage == "awaiting_auth",
+                                   let authStr = mountState?.authUrl,
+                                   let authURL = URL(string: authStr) {
+                                    Link(destination: authURL) {
+                                        Label("1. 打开 Google Drive 授权页", systemImage: "safari")
+                                    }
+                                    Button {
+                                        UIPasteboard.general.string = authStr
+                                        store.showToast(.success, title: "已复制 Google 授权链接")
+                                    } label: {
+                                        Label("复制授权链接", systemImage: "doc.on.doc")
+                                    }
+                                    Button {
+                                        Task { await confirmDirectDriveMount(session: sess) }
+                                    } label: {
+                                        Label("2. 我已完成授权，继续挂载", systemImage: "checkmark.circle.fill")
+                                            .fontWeight(.semibold)
+                                    }
+                                    .disabled(mountBusy)
+                                } else if activeStage == "succeeded" {
+                                    Label("已成功挂载到 \(mountState?.mountPath ?? "/content/drive")", systemImage: "checkmark.circle.fill")
+                                        .font(.caption)
+                                        .foregroundColor(.green)
+                                } else if activeStage == "failed", let err = mountState?.error, !err.isEmpty {
+                                    Label(err, systemImage: "exclamationmark.triangle.fill")
+                                        .font(.caption)
+                                        .foregroundColor(.orange)
+                                }
+                            } else {
+                                Text("请先选择并启动在线设备后再进行挂载。")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
                             }
                         }
-                        .disabled(saving || testing)
+                    }
 
-                        if let ok = testResultOK {
-                            Label(testResultMessage, systemImage: ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                                .font(.caption)
-                                .foregroundColor(ok ? .green : .orange)
+                    if hasActiveSession {
+                        Section("同步到当前设备") {
+                            Button {
+                                Task { await saveAndTest() }
+                            } label: {
+                                HStack {
+                                    if testing { ProgressView().padding(.trailing, 4) }
+                                    Text(testing ? "同步测试中..." : "保存并同步测试当前节点")
+                                        .fontWeight(.semibold)
+                                }
+                            }
+                            .disabled(loadingNodeCfg || nodeCfg == nil || saving || testing)
+
+                            if let ok = testResultOK {
+                                Label(testResultMessage, systemImage: ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                                    .font(.caption)
+                                    .foregroundColor(ok ? .green : .orange)
+                            }
                         }
                     }
                 }
             }
-            .navigationTitle("Jasna 全局配置")
+            .navigationTitle("节点凭证与 Jasna 配置")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -220,16 +371,11 @@ struct JasnaConfigSheet: View {
                     } label: {
                         if saving { ProgressView() } else { Text("保存").fontWeight(.semibold) }
                     }
-                    .disabled(saving || testing)
+                    .disabled(loadingNodeCfg || nodeCfg == nil || saving || testing)
                 }
             }
-            .onAppear {
-                if let cfg = cfgMeta?.config {
-                    draft = cfg
-                    if draft.uploadMode.isEmpty {
-                        draft.uploadMode = "rclone"
-                    }
-                }
+            .task(id: trimmedSession) {
+                await loadNodeConfig()
             }
             .onDisappear {
                 mountPollTask?.cancel()
@@ -238,43 +384,97 @@ struct JasnaConfigSheet: View {
         }
     }
 
-    private func persistConfig() async throws -> JasnaConfigResponse {
-        var payload = draft
-        if payload.uploadMode.isEmpty {
-            payload.uploadMode = "rclone"
+    private func applyResponse(_ res: SessionJasnaConfigResponse) {
+        nodeCfg = res
+        workDir = res.config.workDir
+        jasnaRoot = res.config.jasnaRoot
+        downloadDir = res.config.downloadDir
+        outputDir = res.config.outputDir
+        releaseVersion = res.config.releaseVersion
+        maxConcurrent = res.config.maxConcurrent
+        gpuIndex = res.config.gpuIndex
+        uploadMode = res.config.uploadMode
+        localCopyDir = res.config.localCopyDir
+        uploadSuffixOverridden = res.config.uploadSuffixOverridden
+        uploadSuffix = res.config.uploadSuffix
+        driveDest = res.config.driveDest
+        driveMountDir = res.supportsDriveMount ? res.config.driveMountDir : ""
+        driveChunkSize = res.config.driveChunkSize
+        driveTransfers = res.config.driveTransfers
+    }
+
+    private func loadNodeConfig() async {
+        guard hasActiveSession else { return }
+        loadingNodeCfg = true
+        loadError = ""
+        defer { loadingNodeCfg = false }
+        do {
+            let res = try await store.api.getSessionJasnaConfig(session: trimmedSession)
+            applyResponse(res)
+        } catch {
+            loadError = error.localizedDescription
         }
-        payload.licenseCode = ""
-        if let existingPresets = cfgMeta?.config.taskPresets {
-            payload.taskPresets = existingPresets
+    }
+
+    private func persistConfig() async throws -> SessionJasnaConfigResponse {
+        guard hasActiveSession, let cur = nodeCfg else {
+            throw APIError.server("尚未选择在线节点")
         }
-        let res = try await store.api.updateJasnaConfig(payload, clearLicenseCode: false, clearRcloneConfig: clearRclone)
-        cfgMeta = res
+        var body = SessionJasnaConfigUpdateBody(
+            workDir: cur.supportsWorkDir ? workDir.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
+            jasnaRoot: jasnaRoot.trimmingCharacters(in: .whitespacesAndNewlines),
+            downloadDir: downloadDir.trimmingCharacters(in: .whitespacesAndNewlines),
+            outputDir: outputDir.trimmingCharacters(in: .whitespacesAndNewlines),
+            releaseVersion: releaseVersion.trimmingCharacters(in: .whitespacesAndNewlines),
+            maxConcurrent: maxConcurrent,
+            gpuIndex: cur.supportsGPUIndex ? gpuIndex.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
+            uploadMode: (!cur.supportsDriveMount && uploadMode == "drive_mount") ? "" : uploadMode,
+            localCopyDir: localCopyDir.trimmingCharacters(in: .whitespacesAndNewlines),
+            uploadSuffix: uploadSuffixOverridden ? uploadSuffix.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
+            clearUploadSuffix: uploadSuffixOverridden ? false : true,
+            driveDest: driveDest.trimmingCharacters(in: .whitespacesAndNewlines),
+            driveMountDir: cur.supportsDriveMount ? driveMountDir.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
+            driveChunkSize: driveChunkSize.trimmingCharacters(in: .whitespacesAndNewlines),
+            driveTransfers: driveTransfers,
+            rcloneConfig: rcloneConfigText,
+            clearRcloneConfig: clearRclone
+        )
+        if !cur.supportsDriveMount {
+            body.driveMountDir = nil
+        }
+        let res = try await store.api.updateSessionJasnaConfig(session: trimmedSession, body: body)
+        applyResponse(res)
+        rcloneConfigText = ""
+        clearRclone = false
         return res
     }
 
     private func save() async {
         saving = true
         defer { saving = false }
+        let trimmedRclone = rcloneConfigText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let didClearRclone = clearRclone
         do {
             let res = try await persistConfig()
-            let trimmedRclone = draft.rcloneConfig.trimmingCharacters(in: .whitespacesAndNewlines)
-            if let sess = session, !sess.isEmpty, !clearRclone,
-               (!trimmedRclone.isEmpty || (draft.uploadMode == "rclone" && res.rcloneConfigSet && !rcloneConfigured)) {
+            let effMode = res.effective.uploadMode.lowercased()
+            if hasActiveSession, effMode == "rclone", !didClearRclone,
+               (!trimmedRclone.isEmpty || (res.rcloneConfigSet && !rcloneConfigured)) {
                 if let testRes = try? await store.api.jasnaTestUpload(
-                    session: sess,
-                    uploadMode: draft.uploadMode,
-                    driveDest: draft.driveDest,
-                    driveMountDir: draft.driveMountDir,
-                    localCopyDir: draft.localCopyDir,
+                    session: trimmedSession,
+                    uploadMode: "rclone",
+                    driveDest: res.effective.driveDest,
+                    driveMountDir: res.supportsDriveMount ? res.effective.driveMountDir : nil,
+                    localCopyDir: nil,
                     rcloneConfig: trimmedRclone.isEmpty ? nil : trimmedRclone
                 ) {
                     onOverviewUpdated?()
-                    store.showToast(testRes.ok ? .success : .warning, title: testRes.ok ? "配置已保存并同步到设备" : "配置已保存（设备检测提示）", detail: testRes.message)
+                    store.showToast(testRes.ok ? .success : .warning, title: testRes.ok ? "节点配置已保存并同步凭证" : "节点配置已保存（检测提示）", detail: testRes.message)
                     dismiss()
                     return
                 }
             }
-            store.showToast(.success, title: "Jasna 配置已保存")
+            onOverviewUpdated?()
+            store.showToast(.success, title: "节点 Jasna 与通道配置已保存")
             dismiss()
         } catch {
             store.showToast(.error, title: "保存失败", detail: error.localizedDescription)
@@ -282,24 +482,32 @@ struct JasnaConfigSheet: View {
     }
 
     private func saveAndTest() async {
-        guard let sess = session, !sess.isEmpty else { return }
+        guard hasActiveSession else { return }
         testing = true
         defer { testing = false }
+        let trimmedRclone = rcloneConfigText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let didClearRclone = clearRclone
         do {
-            _ = try await persistConfig()
-            let trimmedRclone = draft.rcloneConfig.trimmingCharacters(in: .whitespacesAndNewlines)
+            let resCfg = try await persistConfig()
+            var testMode = resCfg.effective.uploadMode.lowercased()
+            if !resCfg.supportsDriveMount && testMode == "drive_mount" {
+                testMode = "rclone"
+            }
+            if resCfg.supportsDriveMount && isDriveMountedNow && !rcloneConfigured && trimmedRclone.isEmpty && testMode == "rclone" {
+                testMode = "drive_mount"
+            }
             let res = try await store.api.jasnaTestUpload(
-                session: sess,
-                uploadMode: draft.uploadMode,
-                driveDest: draft.driveDest,
-                driveMountDir: draft.driveMountDir,
-                localCopyDir: draft.localCopyDir,
-                rcloneConfig: (!clearRclone && !trimmedRclone.isEmpty) ? trimmedRclone : nil
+                session: trimmedSession,
+                uploadMode: testMode,
+                driveDest: resCfg.effective.driveDest,
+                driveMountDir: resCfg.supportsDriveMount ? resCfg.effective.driveMountDir : nil,
+                localCopyDir: resCfg.effective.localCopyDir,
+                rcloneConfig: (!didClearRclone && !trimmedRclone.isEmpty) ? trimmedRclone : nil
             )
             testResultOK = res.ok
             testResultMessage = res.message
             onOverviewUpdated?()
-            store.showToast(res.ok ? .success : .warning, title: res.ok ? "Drive 通道就绪" : "Drive 检测未通过", detail: res.message)
+            store.showToast(res.ok ? .success : .warning, title: res.ok ? "配置已保存且通道就绪" : "配置已保存（检测未通过）", detail: res.message)
         } catch {
             testResultOK = false
             testResultMessage = error.localizedDescription

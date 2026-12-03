@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -131,6 +132,7 @@ type Manager struct {
 	overviewInflight       map[string]*overviewInflightCall
 	downloadsCache         map[string]downloadsCacheEntry
 	downloadsInflight      map[string]*downloadsInflightCall
+	pendingDeploys         map[string]*DeployStatus
 	lastActivity           map[string]SessionActivitySummary
 	streamHubs             map[string]*sessionStreamHub
 	sshWatchPaused         map[string]bool
@@ -184,6 +186,7 @@ func NewManager(runner colab.Runner, store *config.Store, notifier *notify.Teleg
 		overviewInflight:       make(map[string]*overviewInflightCall),
 		downloadsCache:         make(map[string]downloadsCacheEntry),
 		downloadsInflight:      make(map[string]*downloadsInflightCall),
+		pendingDeploys:         make(map[string]*DeployStatus),
 		lastActivity:           make(map[string]SessionActivitySummary),
 		streamHubs:             make(map[string]*sessionStreamHub),
 		sshWatchPaused:         make(map[string]bool),
@@ -471,7 +474,7 @@ func (m *Manager) StartWatcher() {
 		}
 		m.pollOnlineSessions()
 
-		ticker := time.NewTicker(8 * time.Second)
+		ticker := time.NewTicker(4 * time.Second)
 		defer ticker.Stop()
 		for {
 			select {
@@ -515,6 +518,154 @@ func (m *Manager) watchSession(session string) {
 	m.mu.Unlock()
 }
 
+// GoBackground launches fn inside a managed goroutine tied to Manager lifecycle and Shutdown().
+func (m *Manager) GoBackground(fn func(ctx context.Context)) bool {
+	if fn == nil {
+		return false
+	}
+	m.mu.Lock()
+	if m.stopped {
+		m.mu.Unlock()
+		return false
+	}
+	m.bgWG.Add(1)
+	ctx := m.bgCtx
+	m.mu.Unlock()
+
+	go func() {
+		defer m.bgWG.Done()
+		fn(ctx)
+	}()
+	return true
+}
+
+func cloneDeployStatus(src *DeployStatus) *DeployStatus {
+	if src == nil {
+		return nil
+	}
+	cp := *src
+	return &cp
+}
+
+// MarkDeployQueued marks session as having a background deploy dispatch queued before remote execution starts.
+func (m *Manager) MarkDeployQueued(session, step string) {
+	session = strings.TrimSpace(session)
+	if session == "" {
+		return
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	s := strings.TrimSpace(step)
+	if s == "" {
+		s = "正在后台下发部署"
+	}
+	m.mu.Lock()
+	if m.pendingDeploys == nil {
+		m.pendingDeploys = make(map[string]*DeployStatus)
+	}
+	m.pendingDeploys[session] = &DeployStatus{
+		Stage:     "queued",
+		Step:      s,
+		StartedAt: now,
+		UpdatedAt: now,
+	}
+	m.watchedSessions[session] = struct{}{}
+	if ce, ok := m.overviewCache[session]; ok {
+		ce.fetchedAt = time.Time{}
+		m.overviewCache[session] = ce
+	}
+	m.mu.Unlock()
+}
+
+// MarkDeployFailed records a failed background deploy dispatch for session and pushes an immediate task pool update.
+func (m *Manager) MarkDeployFailed(session, errMsg string) {
+	session = strings.TrimSpace(session)
+	if session == "" {
+		return
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	m.mu.Lock()
+	if m.pendingDeploys == nil {
+		m.pendingDeploys = make(map[string]*DeployStatus)
+	}
+	m.pendingDeploys[session] = &DeployStatus{
+		Stage:      "failed",
+		Step:       "下发部署失败",
+		Error:      strings.TrimSpace(errMsg),
+		UpdatedAt:  now,
+		FinishedAt: now,
+	}
+	m.mu.Unlock()
+	m.EmitTaskPoolSnapshot()
+}
+
+// MarkDeploySucceeded stores a short-lived completed deploy status for session and pushes an immediate task pool update.
+func (m *Manager) MarkDeploySucceeded(session string, st *DeployStatus) {
+	session = strings.TrimSpace(session)
+	if session == "" {
+		return
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	cp := cloneDeployStatus(st)
+	if cp == nil {
+		cp = &DeployStatus{}
+	}
+	cp.Stage = "succeeded"
+	if cp.Progress == 0 {
+		cp.Progress = 100
+	}
+	if cp.Step == "" {
+		cp.Step = "Jasna 已是最新版本"
+	}
+	if cp.FinishedAt == "" {
+		cp.FinishedAt = now
+	}
+	cp.UpdatedAt = now
+	m.mu.Lock()
+	if m.pendingDeploys == nil {
+		m.pendingDeploys = make(map[string]*DeployStatus)
+	}
+	m.pendingDeploys[session] = cp
+	m.mu.Unlock()
+	m.EmitTaskPoolSnapshot()
+}
+
+// ClearPendingDeploy removes any optimistic/transient deploy status entry for session.
+func (m *Manager) ClearPendingDeploy(session string) {
+	session = strings.TrimSpace(session)
+	if session == "" {
+		return
+	}
+	m.mu.Lock()
+	delete(m.pendingDeploys, session)
+	m.mu.Unlock()
+}
+
+// GetPendingDeploy returns a copy of any active/transient deploy status for session.
+func (m *Manager) GetPendingDeploy(session string) *DeployStatus {
+	session = strings.TrimSpace(session)
+	if session == "" {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	pd, ok := m.pendingDeploys[session]
+	if !ok || pd == nil {
+		return nil
+	}
+	if pd.Stage == "succeeded" && pd.FinishedAt != "" {
+		if ts, err := time.Parse(time.RFC3339, pd.FinishedAt); err == nil && time.Since(ts) > 2*time.Minute {
+			delete(m.pendingDeploys, session)
+			return nil
+		}
+	}
+	return cloneDeployStatus(pd)
+}
+
+func isColabNodeKey(session string) bool {
+	nk, err := nodes.ParseNodeKey(session)
+	return err == nil && nk.Provider == nodes.ProviderColab
+}
+
 func (m *Manager) parseSessionRef(rawSession string) (colab.SessionRef, error) {
 	return colab.ParseSessionRef(rawSession, config.DefaultSystemAccountID)
 }
@@ -538,30 +689,45 @@ func (m *Manager) sessionJasnaConfig(rawSession string) config.JasnaConfig {
 }
 
 func (m *Manager) sessionWorkDir(rawSession string) string {
+	wd, _, _, _ := m.sessionNodePaths(rawSession)
+	return wd
+}
+
+func (m *Manager) sessionNodePaths(rawSession string) (workDir, jasnaRoot, downloadDir, outputDir string) {
 	if m.nodeReg != nil {
-		workDir, _, _ := m.nodeReg.ResolveNodePaths(rawSession)
-		if strings.TrimSpace(workDir) != "" {
-			return strings.TrimRight(strings.TrimSpace(workDir), "/")
+		wd, jr, dl, od := m.nodeReg.ResolveNodePathsFull(rawSession)
+		if strings.TrimSpace(wd) != "" {
+			return strings.TrimRight(strings.TrimSpace(wd), "/"),
+				strings.TrimRight(strings.TrimSpace(jr), "/"),
+				strings.TrimRight(strings.TrimSpace(dl), "/"),
+				strings.TrimRight(strings.TrimSpace(od), "/")
 		}
 	}
 	if nk, err := nodes.ParseNodeKey(rawSession); err == nil && m.store != nil {
 		switch nk.Provider {
 		case nodes.ProviderLocal:
 			ln := m.store.GetLocalNode()
-			if wd := strings.TrimRight(strings.TrimSpace(ln.WorkDir), "/"); wd != "" {
-				return wd
+			wd := strings.TrimRight(strings.TrimSpace(ln.WorkDir), "/")
+			if wd == "" {
+				wd = "~/jasna-work"
 			}
-			return "~/jasna-work"
+			return wd, strings.TrimRight(strings.TrimSpace(ln.JasnaRoot), "/"),
+				strings.TrimRight(strings.TrimSpace(ln.DownloadDir), "/"),
+				strings.TrimRight(strings.TrimSpace(ln.OutputDir), "/")
 		case nodes.ProviderSSH:
 			if n, ok := m.store.GetSSHNode(nk.ID); ok {
-				if wd := strings.TrimRight(strings.TrimSpace(n.WorkDir), "/"); wd != "" {
-					return wd
+				wd := strings.TrimRight(strings.TrimSpace(n.WorkDir), "/")
+				if wd == "" {
+					wd = "~/jasna-work"
 				}
+				return wd, strings.TrimRight(strings.TrimSpace(n.JasnaRoot), "/"),
+					strings.TrimRight(strings.TrimSpace(n.DownloadDir), "/"),
+					strings.TrimRight(strings.TrimSpace(n.OutputDir), "/")
 			}
-			return "~/jasna-work"
+			return "~/jasna-work", "", "", ""
 		}
 	}
-	return "/content"
+	return "/content", "", "", ""
 }
 
 func (m *Manager) sessionNodeProxyEnv(rawSession string) (httpProxy, httpsProxy, noProxy string) {
@@ -638,6 +804,7 @@ func (m *Manager) InvalidateSession(session string) {
 	delete(m.preflightCache, session)
 	delete(m.overviewCache, session)
 	delete(m.downloadsCache, session)
+	delete(m.pendingDeploys, session)
 	delete(m.lastActivity, canonicalSessionKey(session))
 	delete(m.sshWatchPaused, session)
 	delete(m.downloadsSeeded, session)
@@ -794,6 +961,11 @@ func (m *Manager) pollOnlineSessions() {
 			delete(m.downloadsCache, s)
 		}
 	}
+	for s := range m.pendingDeploys {
+		if _, ok := onlineSet[s]; !ok {
+			delete(m.pendingDeploys, s)
+		}
+	}
 	for s := range m.lastActivity {
 		if _, ok := onlineSet[s]; !ok {
 			delete(m.lastActivity, s)
@@ -803,11 +975,17 @@ func (m *Manager) pollOnlineSessions() {
 	for _, sess := range online {
 		_, watched := m.watchedSessions[sess]
 		ce, hasOv := m.overviewCache[sess]
+		pd := m.pendingDeploys[sess]
+		deploying := (hasOv && ce.data != nil && ((ce.data.Deploy != nil && ce.data.Deploy.Stage == "deploying") || ce.data.Env.InstallLocked)) ||
+			(pd != nil && pd.Stage == "queued")
 		ovActive := watched ||
-			(hasOv && ce.data != nil && (ce.data.ActiveTask != nil || ce.data.WaitingTaskCount > 0 || (ce.data.Deploy != nil && ce.data.Deploy.Stage == "deploying"))) ||
+			deploying ||
+			(hasOv && ce.data != nil && (ce.data.ActiveTask != nil || ce.data.WaitingTaskCount > 0)) ||
 			m.computeSessionActivityLocked(sess).Busy
 		ovInterval := 25 * time.Second
-		if ovActive {
+		if deploying {
+			ovInterval = 3 * time.Second
+		} else if ovActive {
 			ovInterval = 6 * time.Second
 		}
 		if !hasOv || now.Sub(ce.fetchedAt) >= ovInterval {
@@ -942,6 +1120,7 @@ func (m *Manager) Deploy(ctx context.Context, session string, req DeployRequest)
 				}
 				m.mu.Lock()
 				delete(m.envCompatCache, session)
+				delete(m.pendingDeploys, session)
 				m.mu.Unlock()
 				m.markOverviewStaleAndRefresh(session, nil)
 				return &upToDateStatus, nil
@@ -962,6 +1141,7 @@ func (m *Manager) Deploy(ctx context.Context, session string, req DeployRequest)
 	}
 	m.mu.Lock()
 	delete(m.envCompatCache, session)
+	delete(m.pendingDeploys, session)
 	if ce, ok := m.overviewCache[session]; ok && ce.data != nil {
 		cloned := cloneOverview(ce.data)
 		deployCopy := initialStatus
@@ -1061,6 +1241,12 @@ func (m *Manager) TestUpload(ctx context.Context, session string, override *Test
 	case "none", "local_dir", "drive_mount", "rclone":
 	default:
 		uploadMode = "rclone"
+	}
+	if nk, err := nodes.ParseNodeKey(session); err == nil && (nk.Provider == nodes.ProviderSSH || nk.Provider == nodes.ProviderLocal) {
+		if uploadMode == "drive_mount" {
+			return false, "", errors.New("SSH 和本机节点仅支持 rclone，不支持 /content/drive 挂载盘")
+		}
+		driveMountDir = ""
 	}
 
 	payload := map[string]string{
@@ -1175,25 +1361,62 @@ func (m *Manager) submitTaskToNode(ctx context.Context, session string, req Subm
 	if req.Mode == "trial" {
 		autoUpload = false
 	}
-	uploadMode := req.UploadMode
-	if uploadMode == "" {
-		uploadMode = cfg.UploadMode
+	isNonColab := false
+	if nk, err := nodes.ParseNodeKey(session); err == nil && (nk.Provider == nodes.ProviderSSH || nk.Provider == nodes.ProviderLocal) {
+		isNonColab = true
+	}
+	uploadMode := strings.ToLower(strings.TrimSpace(req.UploadMode))
+	if !autoUpload {
+		uploadMode = "none"
+	} else if uploadMode == "" {
+		uploadMode = strings.ToLower(strings.TrimSpace(cfg.UploadMode))
+	}
+	if isNonColab && uploadMode == "drive_mount" {
+		if strings.TrimSpace(cfg.RcloneConfig) != "" {
+			uploadMode = "rclone"
+		} else {
+			uploadMode = "none"
+		}
 	}
 	uploadSuffix := cfg.UploadSuffix
 	if req.UploadSuffix != nil {
 		uploadSuffix = *req.UploadSuffix
 	}
+	nodeWorkDir, _, nodeDownloadDir, nodeOutputDir := m.sessionNodePaths(session)
+	nodeWorkDir = strings.TrimRight(nodeWorkDir, "/")
+	if nodeWorkDir == "" {
+		nodeWorkDir = "/content"
+	}
+
 	driveDest := strings.TrimSpace(req.DriveDest)
+	if req.PoolTaskID != "" {
+		// Pool tasks never carry upload destination/path overrides; resolve strictly from target node config.
+		switch uploadMode {
+		case "drive_mount":
+			if !isNonColab {
+				driveDest = cfg.DriveMountDir
+			} else {
+				driveDest = ""
+			}
+		case "rclone":
+			driveDest = cfg.DriveDest
+		default:
+			driveDest = ""
+		}
+	}
 	if driveDest == "" {
-		if uploadMode == "drive_mount" {
+		if uploadMode == "drive_mount" && !isNonColab {
 			driveDest = cfg.DriveMountDir
-		} else {
+		} else if uploadMode == "rclone" {
 			driveDest = cfg.DriveDest
 		}
 	}
-	localCopyDir := strings.TrimSpace(req.LocalCopyDir)
-	if localCopyDir == "" {
-		localCopyDir = strings.TrimSpace(cfg.LocalCopyDir)
+	localCopyDir := strings.TrimSpace(cfg.LocalCopyDir)
+	if req.PoolTaskID == "" && strings.TrimSpace(req.LocalCopyDir) != "" {
+		localCopyDir = strings.TrimSpace(req.LocalCopyDir)
+	}
+	if localCopyDir == "" && uploadMode == "local_dir" && strings.TrimSpace(nodeOutputDir) != "" {
+		localCopyDir = strings.TrimSpace(nodeOutputDir)
 	}
 	gpuIndex := strings.TrimSpace(req.GPUIndex)
 	if gpuIndex == "" {
@@ -1231,12 +1454,16 @@ func (m *Manager) submitTaskToNode(ctx context.Context, session string, req Subm
 
 	taskID := "jasna_" + randomHex(4)
 	tmuxName := "cw_" + taskID
-	nodeWorkDir := strings.TrimRight(m.sessionWorkDir(session), "/")
-	if nodeWorkDir == "" {
-		nodeWorkDir = "/content"
-	}
 	jobWorkBase := nodeWorkDir + "/jasna-jobs/" + taskID
 	workDir := jobWorkBase + "/.jasna-work"
+	stageDir := ""
+	if req.PoolTaskID != "" {
+		if strings.TrimSpace(nodeDownloadDir) != "" {
+			stageDir = path.Join(strings.TrimRight(nodeDownloadDir, "/"), ".jasna-stage", taskID)
+		} else {
+			stageDir = jobWorkBase + "/inputs"
+		}
+	}
 
 	cleanupStaged := false
 	if req.CleanupStagedInput != nil {
@@ -1301,16 +1528,37 @@ func (m *Manager) submitTaskToNode(ctx context.Context, session string, req Subm
 		"input_file_name":      req.InputFileName,
 		"input_rclone_path":    req.InputRclonePath,
 		"work_dir":             workDir,
+		"stage_dir":            stageDir,
 		"jasna_root":           cfg.JasnaRoot,
 		"max_concurrent":       maxConc,
 		"cleanup_staged_input": cleanupStaged,
 		"force_start":          req.ForceStart,
 	}
 
+	resolvePoolOutputDir := func() string {
+		if strings.TrimSpace(nodeOutputDir) != "" {
+			return path.Join(strings.TrimRight(nodeOutputDir, "/"), taskID)
+		}
+		return jobWorkBase + "/outputs"
+	}
+	resolvePoolOutputFile := func(stem string) string {
+		suffix := ""
+		if req.Mode == "trial" {
+			suffix = "-trial"
+		}
+		if strings.TrimSpace(nodeOutputDir) != "" {
+			shortID := strings.TrimPrefix(taskID, "jasna_")
+			return fmt.Sprintf("%s/%s-LTX%s-%s.%s", strings.TrimRight(nodeOutputDir, "/"), stem, suffix, shortID, outputFormat)
+		}
+		return fmt.Sprintf("%s/%s-LTX%s.%s", jobWorkBase, stem, suffix, outputFormat)
+	}
+
 	switch req.InputSource {
 	case "batch":
 		outDir := strings.TrimSpace(req.OutputDir)
-		if outDir == "" {
+		if req.PoolTaskID != "" {
+			outDir = resolvePoolOutputDir()
+		} else if outDir == "" {
 			outDir = jobWorkBase + "/outputs"
 		}
 		outPattern := strings.TrimSpace(req.OutputPattern)
@@ -1355,7 +1603,12 @@ func (m *Manager) submitTaskToNode(ctx context.Context, session string, req Subm
 
 	case "dir":
 		outDir := strings.TrimSpace(req.OutputDir)
-		if outDir == "" {
+		if req.PoolTaskID != "" {
+			outDir = resolvePoolOutputDir()
+			if outDir == req.InputDir {
+				outDir = path.Join(outDir, "outputs")
+			}
+		} else if outDir == "" {
 			outDir = jobWorkBase + "/outputs"
 		}
 		outPattern := strings.TrimSpace(req.OutputPattern)
@@ -1380,7 +1633,9 @@ func (m *Manager) submitTaskToNode(ctx context.Context, session string, req Subm
 			RclonePath: req.InputRclonePath,
 		})
 		outputPath := req.OutputPath
-		if outputPath == "" {
+		if req.PoolTaskID != "" {
+			outputPath = resolvePoolOutputFile(videoStem)
+		} else if outputPath == "" {
 			if req.Mode == "trial" {
 				outputPath = fmt.Sprintf("%s/%s-LTX-trial.%s", jobWorkBase, videoStem, outputFormat)
 			} else {
@@ -1400,7 +1655,9 @@ func (m *Manager) submitTaskToNode(ctx context.Context, session string, req Subm
 		_, videoStem := DeriveVideoNames(req.InputSource, "", req.InputPath)
 		inputPath := req.InputPath
 		outputPath := req.OutputPath
-		if outputPath == "" {
+		if req.PoolTaskID != "" {
+			outputPath = resolvePoolOutputFile(videoStem)
+		} else if outputPath == "" {
 			if req.Mode == "trial" {
 				outputPath = fmt.Sprintf("%s/%s-LTX-trial.%s", jobWorkBase, videoStem, outputFormat)
 			} else {
@@ -1638,6 +1895,13 @@ func (m *Manager) executeAndStoreOverview(ctx context.Context, session string, c
 		m.overviewCache[session] = overviewCacheEntry{
 			data:      res,
 			fetchedAt: time.Now(),
+		}
+		if pd, ok := m.pendingDeploys[session]; ok && pd != nil {
+			if res.Deploy != nil && res.Deploy.Stage == "deploying" {
+				delete(m.pendingDeploys, session)
+			} else if pd.Stage != "queued" && res.Deploy != nil && (res.Deploy.Stage == "succeeded" || res.Deploy.Stage == "failed") {
+				delete(m.pendingDeploys, session)
+			}
 		}
 	}
 	hub := m.streamHubs[session]
@@ -1930,14 +2194,19 @@ func (m *Manager) hydrateRawOverview(ctx context.Context, session string, raw ra
 	if ov.TmuxSessions == nil {
 		ov.TmuxSessions = []TmuxSessionInfo{}
 	}
-	if m.transport != nil {
-		st := m.transport.Status(session)
-		ov.SSHTunnelActive = st.Active
-		ov.SSHChannels = st.ActiveChannels
-	} else if m.sshPool != nil {
-		st := m.sshPool.Status(session)
-		ov.SSHTunnelActive = st.Active
-		ov.SSHChannels = st.ActiveChannels
+	if isColabNodeKey(session) {
+		if m.transport != nil {
+			st := m.transport.Status(session)
+			ov.SSHTunnelActive = st.Active
+			ov.SSHChannels = st.ActiveChannels
+		} else if m.sshPool != nil {
+			st := m.sshPool.Status(session)
+			ov.SSHTunnelActive = st.Active
+			ov.SSHChannels = st.ActiveChannels
+		}
+	} else {
+		ov.SSHTunnelActive = false
+		ov.SSHChannels = 0
 	}
 
 	return ov
@@ -3109,4 +3378,11 @@ func (m *Manager) EvaluateNodeReadiness(ctx context.Context) []NodeScheduleCandi
 		return []NodeScheduleCandidate{}
 	}
 	return m.scheduler.EvaluateNodes(ctx)
+}
+
+// EmitTaskPoolSnapshot immediately pushes an updated multi-node task pool snapshot to SSE subscribers.
+func (m *Manager) EmitTaskPoolSnapshot() {
+	if m.scheduler != nil {
+		m.scheduler.emitSnapshot(true)
+	}
 }

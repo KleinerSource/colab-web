@@ -109,14 +109,15 @@ struct JasnaEnvCardView: View {
                         icon: jasnaBadge.icon,
                         compact: true
                     )
-                    if nodeProvider == "colab" || overview.env.rcloneConfigured || overview.env.driveMounted {
+                    let envDriveMounted = nodeProvider == "colab" && overview.env.driveMounted
+                    if nodeProvider == "colab" || overview.env.rcloneConfigured || envDriveMounted {
                         Button(action: onConfigureDrive) {
                             StatusBadge(
                                 text: overview.env.rcloneConfigured
                                     ? "rclone 就绪"
-                                    : (overview.env.driveMounted ? "Drive 已挂载" : "上传未配置"),
-                                color: (overview.env.rcloneConfigured || overview.env.driveMounted) ? .green : .orange,
-                                icon: (overview.env.rcloneConfigured || overview.env.driveMounted) ? "externaldrive.fill" : "externaldrive",
+                                    : (envDriveMounted ? "Drive 已挂载" : "上传未配置"),
+                                color: (overview.env.rcloneConfigured || envDriveMounted) ? .green : .orange,
+                                icon: (overview.env.rcloneConfigured || envDriveMounted) ? "externaldrive.fill" : "externaldrive",
                                 compact: true
                             )
                         }
@@ -229,6 +230,57 @@ struct JasnaEnvCardView: View {
                     tint: disk.isLow ? .orange : .cyan
                 )
             }
+
+            if overview.gpuList.count > 1 {
+                Divider().opacity(0.45)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("多 GPU 设备状态 (\(overview.gpuList.count) 张)")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundColor(.secondary)
+                    ForEach(Array(overview.gpuList.enumerated()), id: \.offset) { idx, card in
+                        let cardIdx = card.index ?? idx
+                        let memUsedGB = card.memUsedMB / 1024.0
+                        let memTotalGB = card.memTotalMB / 1024.0
+                        let utilPct = min(100, max(0, Int((card.utilPercent).rounded())))
+                        let hot = card.tempC >= 80
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 6) {
+                                Text("GPU #\(cardIdx)")
+                                    .font(.caption2.monospacedDigit().weight(.bold))
+                                    .foregroundColor(.accentColor)
+                                    .fixedSize(horizontal: true, vertical: false)
+                                Text(card.name)
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(1)
+                                Spacer(minLength: 4)
+                                HStack(spacing: 6) {
+                                    Text("\(Int(card.tempC.rounded()))°C")
+                                        .foregroundColor(hot ? .red : .orange)
+                                    Text("\(Int(card.powerW.rounded()))W")
+                                        .foregroundColor(.blue)
+                                }
+                                .font(.caption2.monospacedDigit().weight(.semibold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(hot ? Color.red.opacity(0.12) : AppTheme.canvasBackground.opacity(0.6))
+                                .clipShape(Capsule())
+                                .fixedSize(horizontal: true, vertical: false)
+                            }
+                            HStack(spacing: 12) {
+                                Text("负载 \(utilPct)%")
+                                    .foregroundColor(.green)
+                                Text(String(format: "显存 %.1f/%.0fG", memUsedGB, memTotalGB))
+                                    .foregroundColor(.indigo)
+                            }
+                            .font(.caption2.monospacedDigit())
+                        }
+                        .padding(8)
+                        .background(AppTheme.canvasBackground.opacity(0.45))
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+                }
+            }
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -274,9 +326,9 @@ struct JasnaEnvCardView: View {
 
             Spacer(minLength: 6)
 
-            if let gpu = overview.gpu {
+            if overview.gpuList.count <= 1, let gpu = overview.gpu {
                 let hot = gpu.tempC >= 80
-                Text(String(format: "%.0f°C · %.0fW", gpu.tempC, gpu.powerW))
+                Text(String(format: "%.0f°C  %.0fW", gpu.tempC, gpu.powerW))
                     .font(.caption2.monospacedDigit().weight(.semibold))
                     .foregroundColor(hot ? .red : .secondary)
                     .padding(.horizontal, 8)

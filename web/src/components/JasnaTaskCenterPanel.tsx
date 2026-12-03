@@ -13,10 +13,10 @@ import {
   Play,
   Plus,
   RefreshCw,
+  Rocket,
   RotateCcw,
   Send,
   Server,
-  Settings,
   Square,
   Trash2,
 } from 'lucide-react';
@@ -34,6 +34,7 @@ import {
   formatPctValue,
   formatTaskDuration,
   formatTaskTime,
+  isNodeLocalManagedTask,
   managedTaskToJasnaStatus,
 } from '../constants/jasna';
 
@@ -44,7 +45,7 @@ interface JasnaTaskCenterPanelProps {
   busyTaskId?: string;
   onRefresh: () => void;
   onOpenCreate: () => void;
-  onOpenConfig: () => void;
+  onOpenBatchDeploy: () => void;
   onOpenNodeManage: (nodeKey: string) => void;
   onSelectTask: (task: ManagedTask) => void;
   onOpenLogs: (taskId: string) => void;
@@ -76,26 +77,50 @@ function getReadinessBadge(node: NodeScheduleCandidate): {
       cls: 'border-slate-600/40 bg-slate-800 text-slate-400',
     };
   }
-  if (node.deploy_busy) {
+  if (node.deploy_stage === 'queued') {
+    return {
+      label: '下发部署中',
+      cls: 'border-sky-500/30 bg-sky-500/15 text-sky-400',
+    };
+  }
+  if (node.deploy_busy || node.deploy_stage === 'deploying') {
     return {
       label: '部署中',
       cls: 'border-sky-500/30 bg-sky-500/15 text-sky-400',
     };
   }
-  if (node.eligible_for_run) {
+  if (node.deploy_stage === 'failed' && !node.jasna_installed) {
     return {
-      label: '配置完整',
-      cls: 'border-emerald-500/30 bg-emerald-500/15 text-emerald-400',
+      label: '部署失败',
+      cls: 'border-rose-500/30 bg-rose-500/15 text-rose-400',
     };
   }
-  if (node.eligible_for_trial) {
+  if (!node.overview_ready) {
     return {
-      label: '仅试用',
+      label: '环境探测中',
+      cls: 'border-sky-500/30 bg-sky-500/15 text-sky-400',
+    };
+  }
+  if (!node.jasna_installed) {
+    return {
+      label: '未部署 Jasna',
+      cls: 'border-rose-500/30 bg-rose-500/15 text-rose-400',
+    };
+  }
+  if (!node.activated) {
+    return {
+      label: '未激活',
       cls: 'border-amber-500/30 bg-amber-500/15 text-amber-400',
     };
   }
+  if (node.eligible_for_run) {
+    return {
+      label: '已就绪',
+      cls: 'border-emerald-500/30 bg-emerald-500/15 text-emerald-400',
+    };
+  }
   return {
-    label: '待部署/激活',
+    label: '未就绪',
     cls: 'border-rose-500/30 bg-rose-500/15 text-rose-400',
   };
 }
@@ -107,7 +132,7 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
   busyTaskId = '',
   onRefresh,
   onOpenCreate,
-  onOpenConfig,
+  onOpenBatchDeploy,
   onOpenNodeManage,
   onSelectTask,
   onOpenLogs,
@@ -225,11 +250,16 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
           </button>
           <button
             type="button"
-            onClick={onOpenConfig}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium cursor-pointer"
+            onClick={onOpenBatchDeploy}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20 text-xs font-semibold cursor-pointer"
           >
-            <Settings className="w-3.5 h-3.5 text-slate-400" />
-            默认配置
+            <Rocket className="w-3.5 h-3.5" />
+            {(() => {
+              const pendingCnt = nodes.filter(
+                (n) => n.online && n.overview_ready && !n.jasna_installed,
+              ).length;
+              return pendingCnt > 0 ? `批量部署 Jasna (${pendingCnt})` : '批量部署 Jasna';
+            })()}
           </button>
           <button
             type="button"
@@ -244,13 +274,13 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
 
       {/* Node Readiness Strip */}
       <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-2.5">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="text-xs font-semibold text-slate-300 flex items-center gap-1.5">
             <Server className="w-3.5 h-3.5 text-emerald-400" />
             算力节点就绪概览（点击节点进入环境管理）
           </div>
           <span className="text-[11px] text-slate-500">
-            仅「配置完整」节点参与自动调度；未就绪时新任务会持久化在本地等待
+            仅「已就绪」节点参与自动调度；未部署 Jasna / 未激活节点不可调度
           </span>
         </div>
         {nodes.length === 0 ? (
@@ -262,17 +292,37 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
             {nodes.map((node) => {
               const badge = getReadinessBadge(node);
               const gpuText = formatGPUSummary(node.gpus);
+              const isDeploying =
+                node.deploy_busy ||
+                node.deploy_stage === 'queued' ||
+                node.deploy_stage === 'deploying';
+              const deployPct = Math.max(0, Math.min(100, Math.round(node.deploy_progress || 0)));
+              const deployFailed = node.deploy_stage === 'failed';
+              const showExtraReason =
+                !isDeploying &&
+                !deployFailed &&
+                !node.eligible_for_run &&
+                badge.label === '未就绪' &&
+                Boolean(node.ineligible_reasons && node.ineligible_reasons.length > 0);
               return (
                 <button
                   key={node.node_key}
                   type="button"
                   onClick={() => onOpenNodeManage(node.node_key)}
                   title={
-                    node.ineligible_reasons && node.ineligible_reasons.length > 0
+                    node.deploy_error
+                      ? node.deploy_error
+                      : node.ineligible_reasons && node.ineligible_reasons.length > 0
                       ? node.ineligible_reasons.join('；')
                       : '点击管理该节点环境'
                   }
-                  className="text-left rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 hover:border-emerald-500/40 p-3 space-y-1.5 cursor-pointer transition-colors"
+                  className={`text-left rounded-xl border bg-slate-50/70 dark:bg-slate-950/60 hover:border-emerald-500/40 p-3 space-y-1.5 cursor-pointer transition-colors ${
+                    isDeploying
+                      ? 'border-sky-500/40'
+                      : deployFailed && !node.jasna_installed
+                      ? 'border-rose-500/40'
+                      : 'border-slate-200 dark:border-slate-800'
+                  }`}
                 >
                   <div className="flex items-center justify-between gap-2">
                     <div className="min-w-0 flex items-center gap-1.5">
@@ -285,19 +335,66 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                       {badge.label}
                     </span>
                   </div>
-                  <div className="flex items-center justify-between text-[11px] font-mono text-slate-400">
-                    <span>
-                      槽位 {node.active_slots}/{node.auto_dispatch_limit || node.max_concurrent || 1}
+                  <div className="flex items-center justify-between gap-2 text-[11px] font-mono text-slate-400">
+                    <span className="truncate">
+                      {node.eligible_for_run
+                        ? `槽位 ${node.active_slots}/${node.auto_dispatch_limit || node.max_concurrent || 1}`
+                        : gpuText || '待探测 GPU'}
                     </span>
-                    <span>磁盘 {node.disk_free_gb > 0 ? `${node.disk_free_gb.toFixed(1)}G` : '--'}</span>
+                    <span className="shrink-0">
+                      磁盘 {node.disk_free_gb > 0 ? `${node.disk_free_gb.toFixed(1)}G` : '--'}
+                    </span>
                   </div>
-                  {gpuText ? (
+                  {node.eligible_for_run && gpuText && (
                     <div className="text-[10px] text-slate-400 truncate">{gpuText}</div>
-                  ) : node.ineligible_reasons && node.ineligible_reasons.length > 0 ? (
+                  )}
+                  {isDeploying ? (
+                    <div className="space-y-1 pt-0.5">
+                      <div className="flex items-center justify-between gap-2 text-[10px]">
+                        <span className="text-sky-400 truncate">
+                          {node.deploy_step ||
+                            (node.deploy_stage === 'queued' ? '正在后台下发部署' : '正在部署 Jasna')}
+                        </span>
+                        <span className="font-mono text-sky-300 shrink-0">
+                          {deployPct > 0
+                            ? `${deployPct}%`
+                            : node.deploy_stage === 'queued'
+                            ? '下发中'
+                            : '进行中'}
+                        </span>
+                      </div>
+                      <div className="w-full h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-sky-500 transition-all duration-300"
+                          style={{ width: `${Math.max(deployPct, 8)}%` }}
+                        />
+                      </div>
+                      {node.deploy_needs_confirm && (
+                        <div className="text-[10px] text-amber-400 truncate">
+                          等待确认（点击进入节点处理）
+                        </div>
+                      )}
+                    </div>
+                  ) : deployFailed ? (
+                    <div
+                      className="text-[10px] text-rose-400 truncate"
+                      title={node.deploy_error || node.deploy_step || '部署失败'}
+                    >
+                      部署失败: {node.deploy_error || node.deploy_step || '点击进入查看日志'}
+                    </div>
+                  ) : showExtraReason ? (
                     <div className="text-[10px] text-amber-400/90 truncate">
-                      {node.ineligible_reasons[0]}
+                      {node.ineligible_reasons![0]}
                     </div>
                   ) : null}
+                  {(node.output_dir || node.work_dir) && (
+                    <div
+                      className="text-[10px] font-mono text-slate-500 truncate"
+                      title={`工作: ${node.work_dir || '-'} | 输出: ${node.output_dir || '工作目录'}`}
+                    >
+                      输出: {node.output_dir || `${node.work_dir}/jasna-jobs`}
+                    </div>
+                  )}
                 </button>
               );
             })}
@@ -486,7 +583,7 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                           <Pause className="w-3 h-3" /> 暂停
                         </button>
                       )}
-                      {readyList.length > 0 && (
+                      {readyList.length > 0 && !isNodeLocalManagedTask(mt) ? (
                         <div className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-1.5 py-0.5">
                           <select
                             value={selectedTarget}
@@ -514,7 +611,16 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                             立即派发
                           </button>
                         </div>
-                      )}
+                      ) : readyList.some((n) => n.node_key === mt.dispatch.target_node) ? (
+                        <button
+                          type="button"
+                          disabled={busyTaskId === mt.id}
+                          onClick={() => onDispatchNow(mt)}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-500/20 text-emerald-400 hover:bg-emerald-500/30 text-[11px] font-medium cursor-pointer"
+                        >
+                          立即派发
+                        </button>
+                      ) : null}
                       <button
                         type="button"
                         onClick={() => onEditTask(mt)}
@@ -663,9 +769,10 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                         onClick={() => onRetryTask(mt, 'redispatch')}
                         className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-500/15 text-emerald-400 hover:bg-emerald-500/25 text-[11px] cursor-pointer"
                       >
-                        <Send className="w-3 h-3" /> 自动重派
+                        <Send className="w-3 h-3" />{' '}
+                        {isNodeLocalManagedTask(mt) ? '原节点重跑' : '自动重派'}
                       </button>
-                      {readyList.length > 0 && (
+                      {!isNodeLocalManagedTask(mt) && readyList.length > 0 && (
                         <div className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-1.5 py-0.5">
                           <select
                             value={targetNode}

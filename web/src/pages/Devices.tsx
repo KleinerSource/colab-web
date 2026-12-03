@@ -106,15 +106,46 @@ export const Devices: React.FC<DevicesProps> = ({
     host_os: string;
   } | null>(null);
   const [sshNodes, setSshNodes] = useState<SSHNodeConfig[]>([]);
-  const [dismissedJobIds, setDismissedJobIds] = useState<string[]>([]);
+  const [dismissedJobIds, setDismissedJobIds] = useState<string[]>(() => {
+    try {
+      const raw = sessionStorage.getItem('colab_dismissed_provision_jobs');
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+    } catch {
+      return [];
+    }
+  });
   const [expandedJobId, setExpandedJobId] = useState<string | null>(null);
   const [expandedLogs, setExpandedLogs] = useState<LogLine[]>([]);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const logUnsubRef = useRef<(() => void) | null>(null);
   const telemetryReqIdRef = useRef(0);
 
-  const provisionJobs = jobs.filter((j) => j.type === 'new' && !dismissedJobIds.includes(j.id));
+  const provisionJobs = jobs.filter(
+    (j) =>
+      j.type === 'new' &&
+      j.status !== 'succeeded' &&
+      j.status !== 'cancelled' &&
+      !dismissedJobIds.includes(j.id)
+  );
   const hasRetrying = provisionJobs.some((j) => j.status === 'retrying');
+
+  useEffect(() => {
+    try {
+      sessionStorage.setItem('colab_dismissed_provision_jobs', JSON.stringify(dismissedJobIds));
+    } catch {
+      // ignore storage error
+    }
+  }, [dismissedJobIds]);
+
+  useEffect(() => {
+    if (expandedJobId && !provisionJobs.some((j) => j.id === expandedJobId)) {
+      logUnsubRef.current?.();
+      logUnsubRef.current = null;
+      setExpandedJobId(null);
+      setExpandedLogs([]);
+    }
+  }, [expandedJobId, provisionJobs]);
 
   useEffect(() => {
     if (!hasRetrying && sessions.length === 0) return;
@@ -252,12 +283,33 @@ export const Devices: React.FC<DevicesProps> = ({
   };
 
   useEffect(() => {
-    if (!selectedKey && sessions.length > 0) {
+    if (sessions.length === 0) return;
+    if (!selectedKey) {
       const firstManaged = sessions.find((s) => !s.is_orphan) || sessions[0];
       setSelectedKey(getSessionKey(firstManaged));
-    } else if (selectedKey && !sessions.some((s) => getSessionKey(s) === selectedKey)) {
-      setSelectedKey(sessions[0] ? getSessionKey(sessions[0]) : '');
+      return;
+    }
+    const cur = sessions.find((s) => getSessionKey(s) === selectedKey);
+    if (!cur) {
+      // If selected orphan key disappeared after sessions.json reconciliation, match by endpoint or pick first non-orphan.
+      const orphanMarkerIdx = selectedKey.indexOf('::orphan::');
+      const prevEndpoint = orphanMarkerIdx >= 0 ? selectedKey.slice(orphanMarkerIdx + '::orphan::'.length) : '';
+      const matched =
+        (prevEndpoint && sessions.find((s) => !s.is_orphan && s.endpoint === prevEndpoint)) ||
+        sessions.find((s) => !s.is_orphan) ||
+        sessions[0];
+      setSelectedKey(matched ? getSessionKey(matched) : '');
       setTelemetry(null);
+      return;
+    }
+    if (cur.is_orphan) {
+      const sameEndpointManaged =
+        (cur.endpoint && sessions.find((s) => !s.is_orphan && s.endpoint === cur.endpoint)) ||
+        sessions.find((s) => !s.is_orphan);
+      if (sameEndpointManaged) {
+        setSelectedKey(getSessionKey(sameEndpointManaged));
+        setTelemetry(null);
+      }
     }
   }, [sessions, selectedKey]);
 

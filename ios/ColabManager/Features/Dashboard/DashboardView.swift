@@ -458,7 +458,7 @@ struct DashboardView: View {
                             Spacer(minLength: 6)
 
                             StatusBadge(
-                                text: sess.status.isEmpty ? "ready" : sess.status,
+                                text: sess.status.isEmpty ? "UNKNOWN" : sess.status,
                                 color: sess.connectionError?.isEmpty == false ? .red : .green,
                                 compact: true,
                                 dot: true

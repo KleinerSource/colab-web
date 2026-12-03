@@ -108,7 +108,7 @@ func (s *Server) bindEventHooks() {
 		s.colabSvc.SetChangeHooks(
 			func(list []colab.SessionInfo) {
 				if s.nodeReg != nil {
-					s.nodeReg.EmitSnapshot()
+					s.nodeReg.EmitSnapshotWithColab(list)
 					return
 				}
 				s.eventsHub.publish("sessions", map[string]any{"sessions": list})
@@ -281,9 +281,16 @@ func (s *Server) handleGlobalEventsStream(w http.ResponseWriter, r *http.Request
 
 	// Immediately push available cached snapshots (zero blocking).
 	if s.nodeReg != nil {
-		if list, err := s.nodeReg.ListNodes(r.Context(), false, "", ""); err == nil {
-			if !writeSSEEvent(w, flusher, "sessions", map[string]any{"sessions": list}) {
-				return
+		if !writeSSEEvent(w, flusher, "sessions", map[string]any{"sessions": s.nodeReg.CachedNodes()}) {
+			return
+		}
+		if s.colabSvc != nil && (s.store == nil || s.store.IsColabEnabled()) {
+			if _, has := s.colabSvc.CachedSessions(); !has {
+				go func() {
+					ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+					defer cancel()
+					_, _ = s.colabSvc.ListSessionsWithOptions(ctx, false)
+				}()
 			}
 		}
 	} else if s.colabSvc != nil {

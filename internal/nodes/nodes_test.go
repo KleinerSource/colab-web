@@ -2,7 +2,9 @@ package nodes
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 
 	"jasna-studio/internal/colab"
@@ -116,4 +118,109 @@ func TestRegistryListsSSHNodesWithoutColab(t *testing.T) {
 		t.Fatalf("expected empty colab list when disabled, got %d err=%v", len(colabOnly), err)
 	}
 	_ = colab.SessionInfo{}
+}
+
+type regColabFallbackRunner struct {
+	fail atomic.Bool
+}
+
+func (r *regColabFallbackRunner) BuildCommandArgs(args ...string) []string { return args }
+func (r *regColabFallbackRunner) BuildCommandArgsForAccount(_ string, args ...string) []string {
+	return args
+}
+func (r *regColabFallbackRunner) Run(_ context.Context, _ colab.RunOptions, args ...string) (colab.RunResult, error) {
+	if len(args) > 0 && args[0] == "sessions" {
+		if r.fail.Load() {
+			return colab.RunResult{}, errors.New("colab cli timeout")
+		}
+		return colab.RunResult{Stdout: "[g_colab] m-s-colab1 | Hardware: T4 | Shape: Standard | Variant: GPU\n"}, nil
+	}
+	if len(args) > 0 && args[0] == "status" {
+		return colab.RunResult{Stdout: "[g_colab] m-s-colab1 | Hardware: T4 | Shape: Standard | Variant: GPU | Status: IDLE\n"}, nil
+	}
+	return colab.RunResult{}, nil
+}
+func (r *regColabFallbackRunner) RunStream(ctx context.Context, opts colab.RunOptions, _ colab.StreamCallback, args ...string) (colab.RunResult, error) {
+	return r.Run(ctx, opts, args...)
+}
+
+func TestRegistryListNodesAndEmitSnapshotPreserveColabOnErrorAndInvalidation(t *testing.T) {
+	tmp := t.TempDir()
+	store, err := config.NewStore(filepath.Join(tmp, "config.json"), config.AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	_, err = store.Update(func(c *config.AppConfig) {
+		v := true
+		c.ColabEnabled = &v
+		c.LocalNode.Enabled = false
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sshNode, err := store.AddSSHNode(config.SSHNodeConfig{
+		ID:       "srv_test",
+		Name:     "SSH Node",
+		Enabled:  true,
+		Host:     "10.1.1.1",
+		User:     "root",
+		AuthType: config.SSHAuthManagedKey,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	runner := &regColabFallbackRunner{}
+	colabSvc := colab.NewService(runner, store)
+	defer colabSvc.Shutdown()
+
+	reg := NewRegistry(store, colabSvc)
+	reg.SetProbeFunc(func(_ context.Context, _ string) (ProbeSummary, error) {
+		return ProbeSummary{Online: true, HomeDir: "/root"}, nil
+	})
+
+	var lastEmitted []colab.SessionInfo
+	reg.SetChangeHook(func(list []colab.SessionInfo) {
+		lastEmitted = append([]colab.SessionInfo(nil), list...)
+	})
+
+	initial, err := reg.ListNodes(context.Background(), true, "", "")
+	if err != nil || len(initial) != 2 {
+		t.Fatalf("expected 2 initial nodes (ssh + colab), got len=%d err=%v", len(initial), err)
+	}
+
+	// 1. InvalidateSessions must not cause EmitSnapshot to drop Colab nodes.
+	colabSvc.InvalidateSessions()
+	reg.EmitSnapshot()
+	hasSSH, hasColab := false, false
+	for _, item := range lastEmitted {
+		if item.Key == FormatSSHNodeKey(sshNode.ID) {
+			hasSSH = true
+		}
+		if item.Key == "g_colab" && item.Provider == string(ProviderColab) {
+			hasColab = true
+		}
+	}
+	if !hasSSH || !hasColab {
+		t.Fatalf("EmitSnapshot after InvalidateSessions dropped node: hasSSH=%v hasColab=%v emitted=%+v", hasSSH, hasColab, lastEmitted)
+	}
+
+	// 2. Subsequent Colab CLI failure during ListNodes(force=true) must still keep cached Colab node.
+	runner.fail.Store(true)
+	listAfterErr, err := reg.ListNodes(context.Background(), true, "", "")
+	if err != nil {
+		t.Fatalf("expected ListNodes to succeed with SSH + cached Colab, got err=%v", err)
+	}
+	hasColabAfterErr := false
+	for _, item := range listAfterErr {
+		if item.Key == "g_colab" {
+			hasColabAfterErr = true
+		}
+	}
+	if !hasColabAfterErr {
+		t.Fatalf("expected ListNodes to fall back to cached Colab session on CLI error, got %+v", listAfterErr)
+	}
 }

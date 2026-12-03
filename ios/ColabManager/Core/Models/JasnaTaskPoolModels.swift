@@ -514,6 +514,12 @@ struct ManagedTask: Codable, Identifiable, Equatable, Hashable {
         return (state == .failed || state == .cancelled) && !assignedNode.isEmpty && !remoteTaskId.isEmpty
     }
 
+    var usesNodeLocalInput: Bool {
+        if inputSource == "remote" || inputSource == "dir" { return true }
+        if inputItem?.source == "remote" { return true }
+        return inputItems.contains(where: { $0.source == "remote" })
+    }
+
     func asJasnaTaskStatus() -> JasnaTaskStatus {
         JasnaTaskStatus(
             id: remoteTaskId.isEmpty ? id : remoteTaskId,
@@ -589,10 +595,19 @@ struct NodeScheduleCandidate: Codable, Identifiable, Equatable, Hashable {
     let workerVersion: String?
     let supportsStaging: Bool
     let deployBusy: Bool
+    let deployStage: String?
+    let deployStep: String?
+    let deployProgress: Double
+    let deployProgressText: String?
+    let deployError: String?
+    let deployNeedsConfirm: Bool
     let rcloneInstalled: Bool
     let rcloneReady: Bool
     let driveMounted: Bool
     let diskFreeGB: Double
+    let workDir: String?
+    let downloadDir: String?
+    let outputDir: String?
     let gpuCount: Int
     let gpus: [JasnaGPUStatus]
     let activeSlots: Int
@@ -621,10 +636,19 @@ struct NodeScheduleCandidate: Codable, Identifiable, Equatable, Hashable {
         case workerVersion = "worker_version"
         case supportsStaging = "supports_staging"
         case deployBusy = "deploy_busy"
+        case deployStage = "deploy_stage"
+        case deployStep = "deploy_step"
+        case deployProgress = "deploy_progress"
+        case deployProgressText = "deploy_progress_text"
+        case deployError = "deploy_error"
+        case deployNeedsConfirm = "deploy_needs_confirm"
         case rcloneInstalled = "rclone_installed"
         case rcloneReady = "rclone_ready"
         case driveMounted = "drive_mounted"
         case diskFreeGB = "disk_free_gb"
+        case workDir = "work_dir"
+        case downloadDir = "download_dir"
+        case outputDir = "output_dir"
         case gpuCount = "gpu_count"
         case gpus
         case activeSlots = "active_slots"
@@ -655,10 +679,19 @@ struct NodeScheduleCandidate: Codable, Identifiable, Equatable, Hashable {
         workerVersion = try c.decodeIfPresent(String.self, forKey: .workerVersion)
         supportsStaging = try c.decodeIfPresent(Bool.self, forKey: .supportsStaging) ?? false
         deployBusy = try c.decodeIfPresent(Bool.self, forKey: .deployBusy) ?? false
+        deployStage = try c.decodeIfPresent(String.self, forKey: .deployStage)
+        deployStep = try c.decodeIfPresent(String.self, forKey: .deployStep)
+        deployProgress = try c.decodeIfPresent(Double.self, forKey: .deployProgress) ?? 0
+        deployProgressText = try c.decodeIfPresent(String.self, forKey: .deployProgressText)
+        deployError = try c.decodeIfPresent(String.self, forKey: .deployError)
+        deployNeedsConfirm = try c.decodeIfPresent(Bool.self, forKey: .deployNeedsConfirm) ?? false
         rcloneInstalled = try c.decodeIfPresent(Bool.self, forKey: .rcloneInstalled) ?? false
         rcloneReady = try c.decodeIfPresent(Bool.self, forKey: .rcloneReady) ?? false
         driveMounted = try c.decodeIfPresent(Bool.self, forKey: .driveMounted) ?? false
         diskFreeGB = try c.decodeIfPresent(Double.self, forKey: .diskFreeGB) ?? 0
+        workDir = try c.decodeIfPresent(String.self, forKey: .workDir)
+        downloadDir = try c.decodeIfPresent(String.self, forKey: .downloadDir)
+        outputDir = try c.decodeIfPresent(String.self, forKey: .outputDir)
         gpuCount = try c.decodeIfPresent(Int.self, forKey: .gpuCount) ?? 0
         gpus = try c.decodeIfPresent([JasnaGPUStatus].self, forKey: .gpus) ?? []
         activeSlots = try c.decodeIfPresent(Int.self, forKey: .activeSlots) ?? 0
@@ -926,5 +959,87 @@ struct NodeReadinessResponse: Codable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         nodes = try c.decodeIfPresent([NodeScheduleCandidate].self, forKey: .nodes) ?? []
         updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt) ?? ""
+    }
+}
+
+struct BatchDeployNodesRequest: Encodable {
+    let nodes: [String]
+    let update: Bool
+    let applyConfig: Bool
+    let jasnaRoot: String?
+    let outputDir: String?
+    let uploadMode: String?
+    let localCopyDir: String?
+    let releaseVersion: String?
+    let maxConcurrent: Int?
+    let autoUpgradeWorker: Bool?
+    let syncRcloneConfig: Bool
+    let rcloneConfig: String?
+
+    enum CodingKeys: String, CodingKey {
+        case nodes
+        case update
+        case applyConfig = "apply_config"
+        case jasnaRoot = "jasna_root"
+        case outputDir = "output_dir"
+        case uploadMode = "upload_mode"
+        case localCopyDir = "local_copy_dir"
+        case releaseVersion = "release_version"
+        case maxConcurrent = "max_concurrent"
+        case autoUpgradeWorker = "auto_upgrade_worker"
+        case syncRcloneConfig = "sync_rclone_config"
+        case rcloneConfig = "rclone_config"
+    }
+}
+
+struct BatchDeployNodeResult: Codable, Identifiable {
+    var id: String { nodeKey }
+    let nodeKey: String
+    let name: String
+    let ok: Bool
+    let stage: String
+    let message: String
+    let error: String
+
+    enum CodingKeys: String, CodingKey {
+        case nodeKey = "node_key"
+        case name
+        case ok
+        case stage
+        case message
+        case error
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        nodeKey = try c.decodeIfPresent(String.self, forKey: .nodeKey) ?? ""
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        ok = try c.decodeIfPresent(Bool.self, forKey: .ok) ?? false
+        stage = try c.decodeIfPresent(String.self, forKey: .stage) ?? ""
+        message = try c.decodeIfPresent(String.self, forKey: .message) ?? ""
+        error = try c.decodeIfPresent(String.self, forKey: .error) ?? ""
+    }
+}
+
+struct BatchDeployNodesResponse: Codable {
+    let total: Int
+    let started: Int
+    let succeeded: Int
+    let failed: Int
+    let queued: Bool
+    let results: [BatchDeployNodeResult]
+
+    enum CodingKeys: String, CodingKey {
+        case total, started, succeeded, failed, queued, results
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        total = try c.decodeIfPresent(Int.self, forKey: .total) ?? 0
+        started = try c.decodeIfPresent(Int.self, forKey: .started) ?? 0
+        succeeded = try c.decodeIfPresent(Int.self, forKey: .succeeded) ?? 0
+        failed = try c.decodeIfPresent(Int.self, forKey: .failed) ?? 0
+        queued = try c.decodeIfPresent(Bool.self, forKey: .queued) ?? false
+        results = try c.decodeIfPresent([BatchDeployNodeResult].self, forKey: .results) ?? []
     }
 }

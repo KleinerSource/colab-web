@@ -226,6 +226,22 @@ func sanitizeAccountJasnaOverrideInput(ov *config.AccountJasnaOverride) (*config
 		return nil, nil
 	}
 	cp := *ov
+	var err error
+	if cp.JasnaRoot, err = validateNodeUnixDir(cp.JasnaRoot, "Jasna 安装目录"); err != nil {
+		return nil, err
+	}
+	if cp.DownloadDir, err = validateNodeUnixDir(cp.DownloadDir, "默认下载 / 输入目录"); err != nil {
+		return nil, err
+	}
+	if cp.OutputDir, err = validateNodeUnixDir(cp.OutputDir, "默认输出目录"); err != nil {
+		return nil, err
+	}
+	if cp.LocalCopyDir, err = validateNodeUnixDir(cp.LocalCopyDir, "本地归档目录"); err != nil {
+		return nil, err
+	}
+	if cp.DriveMountDir, err = validateNodeUnixDir(cp.DriveMountDir, "Drive 挂载盘目录"); err != nil {
+		return nil, err
+	}
 	if cp.UploadSuffix != nil {
 		norm, err := config.NormalizeUploadSuffix(*cp.UploadSuffix)
 		if err != nil {

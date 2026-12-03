@@ -26,10 +26,12 @@ import {
   ShieldCheck,
   Square,
   TerminalSquare,
+  Thermometer,
   Trash2,
   Unplug,
   Upload,
   X,
+  Zap,
 } from 'lucide-react';
 import {
   api,
@@ -42,19 +44,18 @@ import type {
   DownloadBatchStatus,
   DriveMountState,
   HealthInfo,
-  JasnaConfig,
   ManagedTask,
   TaskPoolSnapshot,
   JasnaConfigResponse,
-  JasnaGPUStatus,
   JasnaOverview,
   JasnaStreamMode,
   JasnaTaskLogs,
   JasnaTaskStatus,
   NavTab,
   SessionInfo,
+  SessionJasnaConfigResponse,
+  SessionJasnaConfigUpdate,
   StreamConnectionState,
-  UploadMode,
   WizardSource,
 } from '../types';
 import { pushRoute } from '../utils/router';
@@ -67,21 +68,18 @@ import { VideoDownloadPanel } from '../components/VideoDownloadPanel';
 import { JasnaTaskDetailModal } from '../components/JasnaTaskDetailModal';
 import { JasnaCreateTaskModal } from '../components/JasnaCreateTaskModal';
 import { JasnaTaskCenterPanel } from '../components/JasnaTaskCenterPanel';
+import { JasnaBatchDeployModal } from '../components/JasnaBatchDeployModal';
 import { TaskStageStepper } from '../components/TaskStageProgress';
 import {
   ACTIVE_TASK_STAGES,
   formatBytes,
-  formatGPUOptionLabel,
   formatGPUSummary,
   formatPctValue,
   formatTaskDuration,
   formatTaskTime,
   getTaskStageMeta,
   isMultiGPUCapableNode,
-  normalizeUploadSuffix,
   summarizeTaskTarget,
-  UPLOAD_SUFFIX_PRESETS,
-  validateUploadSuffix,
 } from '../constants/jasna';
 
 interface JasnaStudioProps {
@@ -96,6 +94,7 @@ interface JasnaStudioProps {
   runtimeAlertIntervalHours?: number;
   taskPool?: TaskPoolSnapshot | null;
   onTaskPoolChange?: (snap: TaskPoolSnapshot) => void;
+  onSelectSession?: (session: string) => void;
   onOpenWizard: (source?: WizardSource) => void;
   onOpenCreateColab?: () => void;
   onNavigate: (tab: NavTab) => void;
@@ -156,56 +155,25 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   runtimeAlertIntervalHours = 6,
   taskPool,
   onTaskPoolChange,
+  onSelectSession,
   onOpenWizard,
   onOpenCreateColab,
   onNavigate,
   onOpenTerminal,
 }) => {
   const { pushToast } = useToast();
-  const activeSessions = sessions.filter((s) => !s.is_orphan);
-  const totalActiveNodeCount = (allSessions ?? sessions).filter((s) => !s.is_orphan).length;
+  const activeSessions = useMemo(() => sessions.filter((s) => !s.is_orphan), [sessions]);
+  const allActiveSessions = useMemo(
+    () => (allSessions ?? sessions).filter((s) => !s.is_orphan),
+    [allSessions, sessions]
+  );
   const colabEnabled = Boolean(health?.colab_enabled);
   const hasReadyColabAccount = accounts.some(isAccountReadyForColab);
 
   const [nowMs, setNowMs] = useState(() => Date.now());
-  const hasRuntimeTracking = activeSessions.some(
-    (s) => Boolean(s.created_at) && (!s.provider || s.provider === 'colab')
-  );
-  useEffect(() => {
-    if (!visible || !hasRuntimeTracking) return;
-    setNowMs(Date.now());
-    const timer = window.setInterval(() => setNowMs(Date.now()), 30_000);
-    return () => window.clearInterval(timer);
-  }, [visible, hasRuntimeTracking]);
-
-  const [session, setSession] = useState(() => {
-    if (initialSession) return initialSession;
-    try {
-      return localStorage.getItem('jasna_selected_session') || '';
-    } catch {
-      return '';
-    }
-  });
-  const sessionExists = Boolean(session && activeSessions.some((s) => getSessionKey(s) === session));
-  const selectedSessInfo = activeSessions.find((s) => getSessionKey(s) === session) || null;
-  const hasRuntimeLimit =
-    selectedSessInfo?.capabilities?.has_runtime_limit !== undefined
-      ? selectedSessInfo.capabilities.has_runtime_limit
-      : !selectedSessInfo?.provider || selectedSessInfo.provider === 'colab';
-  const supportsDriveMount =
-    selectedSessInfo?.capabilities?.supports_drive_mount !== undefined
-      ? selectedSessInfo.capabilities.supports_drive_mount
-      : !selectedSessInfo?.provider || selectedSessInfo.provider === 'colab';
-  const supportsMultiGPU = isMultiGPUCapableNode(selectedSessInfo);
-  const runtimeStats = useMemo(
-    () => (hasRuntimeLimit ? getSessionRuntimeStats(selectedSessInfo?.created_at, nowMs, runtimeAlertIntervalHours) : null),
-    [hasRuntimeLimit, selectedSessInfo?.created_at, nowMs, runtimeAlertIntervalHours]
-  );
-  const [preflightOpen, setPreflightOpen] = useState(false);
-  const lastInitialRef = useRef<string | undefined>(undefined);
-
   const [overview, setOverview] = useState<JasnaOverview | null>(null);
   const [cfgMeta, setCfgMeta] = useState<JasnaConfigResponse | null>(null);
+  const [sessionCfgMeta, setSessionCfgMeta] = useState<SessionJasnaConfigResponse | null>(null);
   const [loadingOverview, setLoadingOverview] = useState(false);
   const [autoPoll, setAutoPoll] = useState(true);
   const [streamMode, setStreamMode] = useState<JasnaStreamMode | null>(null);
@@ -230,6 +198,104 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   const [editManagedTask, setEditManagedTask] = useState<ManagedTask | null>(null);
   const [downloadModalOpen, setDownloadModalOpen] = useState(false);
   const [cfgModalOpen, setCfgModalOpen] = useState(false);
+  const [batchDeployOpen, setBatchDeployOpen] = useState(false);
+
+  const effectiveTaskPool = taskPool ?? localTaskPool;
+
+  // Keep node-management selector aligned with Task Center node overview across account scopes and SSE updates.
+  const manageableSessions = useMemo<SessionInfo[]>(() => {
+    const seen = new Set<string>();
+    const list: SessionInfo[] = [];
+    const appendSession = (s: SessionInfo) => {
+      const key = getSessionKey(s);
+      if (!key || seen.has(key)) return;
+      seen.add(key);
+      list.push(s);
+    };
+    for (const s of activeSessions) appendSession(s);
+    for (const s of allActiveSessions) appendSession(s);
+    for (const n of effectiveTaskPool?.nodes || []) {
+      const key = (n.node_key || '').trim();
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      const prov = n.provider || (key.startsWith('local::') ? 'local' : key.startsWith('ssh::') ? 'ssh' : 'colab');
+      const isColab = prov === 'colab';
+      const firstGpu = n.gpus && n.gpus.length > 0 ? n.gpus[0].name : '';
+      list.push({
+        key,
+        provider: prov,
+        account_id: n.account_id || (isColab ? 'default' : prov),
+        account_name: n.account_name || (prov === 'local' ? '本机' : prov === 'ssh' ? '私有服务器' : 'Colab'),
+        account_color: n.account_color || 'amber',
+        name: n.name || key,
+        endpoint: '',
+        hardware: firstGpu,
+        accelerator: firstGpu,
+        shape: '',
+        variant: '',
+        status: n.status || (n.online ? 'IDLE' : 'OFFLINE'),
+        work_dir: n.work_dir,
+        download_dir: n.download_dir,
+        output_dir: n.output_dir,
+        gpu_count: n.gpu_count,
+        is_orphan: false,
+        connect_url: '',
+        capabilities: {
+          supports_terminal: true,
+          supports_files: true,
+          supports_jasna: true,
+          supports_stop: isColab,
+          supports_restart_kernel: isColab,
+          supports_packages: true,
+          supports_drive_mount: isColab,
+          supports_colab_url: isColab,
+          has_runtime_limit: isColab,
+        },
+      });
+    }
+    return list;
+  }, [activeSessions, allActiveSessions, effectiveTaskPool?.nodes]);
+
+  const totalActiveNodeCount = manageableSessions.length;
+
+  const hasRuntimeTracking = manageableSessions.some(
+    (s) => Boolean(s.created_at) && (!s.provider || s.provider === 'colab')
+  );
+  useEffect(() => {
+    if (!visible || !hasRuntimeTracking) return;
+    setNowMs(Date.now());
+    const timer = window.setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, [visible, hasRuntimeTracking]);
+
+  const [session, setSession] = useState(() => {
+    if (initialSession) return initialSession;
+    try {
+      return localStorage.getItem('jasna_selected_session') || '';
+    } catch {
+      return '';
+    }
+  });
+  const sessionExists = Boolean(session && manageableSessions.some((s) => getSessionKey(s) === session));
+  const selectedSessInfo = manageableSessions.find((s) => getSessionKey(s) === session) || null;
+  const isNonColabKey = session.startsWith('ssh::') || session.startsWith('local::');
+  const hasRuntimeLimit = isNonColabKey
+    ? false
+    : selectedSessInfo?.capabilities?.has_runtime_limit !== undefined
+    ? selectedSessInfo.capabilities.has_runtime_limit
+    : !selectedSessInfo?.provider || selectedSessInfo.provider === 'colab';
+  const supportsDriveMount = isNonColabKey
+    ? false
+    : selectedSessInfo?.capabilities?.supports_drive_mount !== undefined
+    ? selectedSessInfo.capabilities.supports_drive_mount
+    : !selectedSessInfo?.provider || selectedSessInfo.provider === 'colab';
+  const supportsMultiGPU = isMultiGPUCapableNode(selectedSessInfo);
+  const runtimeStats = useMemo(
+    () => (hasRuntimeLimit ? getSessionRuntimeStats(selectedSessInfo?.created_at, nowMs, runtimeAlertIntervalHours) : null),
+    [hasRuntimeLimit, selectedSessInfo?.created_at, nowMs, runtimeAlertIntervalHours]
+  );
+  const [preflightOpen, setPreflightOpen] = useState(false);
+  const lastInitialRef = useRef<string | undefined>(undefined);
 
   // Task actions & confirmations
   const [deploying, setDeploying] = useState(false);
@@ -288,8 +354,6 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   const [logsData, setLogsData] = useState<JasnaTaskLogs | null>(null);
   const [loadingLogs, setLoadingLogs] = useState(false);
 
-  const effectiveTaskPool = taskPool ?? localTaskPool;
-
   const fetchTaskPool = useCallback(
     async (silent = false) => {
       if (!silent) setLoadingTaskPool(true);
@@ -319,6 +383,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
 
   useEffect(() => {
     setOverview(null);
+    setSessionCfgMeta(null);
     setDownloadBatches([]);
     setDetailTaskId('');
     setConfirmDeleteRecord(null);
@@ -334,6 +399,23 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
     setDragBoxSize(null);
     document.body.style.userSelect = '';
   }, [session]);
+
+  useEffect(() => {
+    if (!sessionExists) {
+      setPreflightOpen(false);
+    }
+  }, [sessionExists]);
+
+  useEffect(() => {
+    if (!preflightOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setPreflightOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [preflightOpen]);
 
   useEffect(() => {
     return () => {
@@ -354,16 +436,35 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
 
   useEffect(() => {
     if (visible && initialSession && initialSession !== lastInitialRef.current) {
-      if (activeSessions.some((s) => getSessionKey(s) === initialSession)) {
+      if (manageableSessions.some((s) => getSessionKey(s) === initialSession)) {
         lastInitialRef.current = initialSession;
         setSession(initialSession);
         return;
       }
     }
-    if ((!session || !activeSessions.some((s) => getSessionKey(s) === session)) && activeSessions.length > 0) {
-      setSession(getSessionKey(activeSessions[0]));
+    if ((!session || !manageableSessions.some((s) => getSessionKey(s) === session)) && manageableSessions.length > 0) {
+      setSession(getSessionKey(manageableSessions[0]));
     }
-  }, [visible, initialSession, activeSessions, session]);
+  }, [visible, initialSession, manageableSessions, session]);
+
+  const selectNodeSession = useCallback(
+    (nextKey: string, switchToNodeMode = false) => {
+      if (
+        nextKey &&
+        !activeSessions.some((s) => getSessionKey(s) === nextKey) &&
+        allActiveSessions.some((s) => getSessionKey(s) === nextKey)
+      ) {
+        onChangeAccountScope?.('all');
+      }
+      setSession(nextKey);
+      if (switchToNodeMode) {
+        setWorkspaceMode('node');
+      }
+      onSelectSession?.(nextKey);
+      pushRoute('jasna', nextKey || undefined, true);
+    },
+    [activeSessions, allActiveSessions, onChangeAccountScope, onSelectSession]
+  );
 
   const loadConfig = useCallback(async () => {
     try {
@@ -374,9 +475,28 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
     }
   }, []);
 
+  const loadSessionConfig = useCallback(async () => {
+    if (!session || !sessionExists) {
+      setSessionCfgMeta(null);
+      return;
+    }
+    try {
+      const res = await api.getSessionJasnaConfig(session);
+      setSessionCfgMeta(res);
+    } catch {
+      // ignore session config preload error
+    }
+  }, [session, sessionExists]);
+
   useEffect(() => {
     void loadConfig();
   }, [loadConfig]);
+
+  useEffect(() => {
+    if (visible && workspaceMode === 'node' && session && sessionExists) {
+      void loadSessionConfig();
+    }
+  }, [visible, workspaceMode, session, sessionExists, loadSessionConfig]);
 
   const fetchOverview = useCallback(
     async (silent = false, force = false) => {
@@ -1498,21 +1618,21 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   return (
     <div className="space-y-4 sm:space-y-5 max-w-7xl mx-auto">
       {/* Header Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="text-base sm:text-lg font-bold flex items-center gap-2">
-            <Film className="w-5 h-5 text-emerald-400" /> Jasna LTX 视频修复控制台
-          </h2>
-          <p className="text-xs text-slate-500">
-            {workspaceMode === 'center'
-              ? '本地持久化中央任务池、智能节点分配与跨设备并行调度'
-              : 'GPU 遥测、多卡片并发监控与节点环境管理'}
-          </p>
-        </div>
+      <div className="space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0">
+            <h2 className="text-base sm:text-lg font-bold flex items-center gap-2">
+              <Film className="w-5 h-5 text-emerald-400 shrink-0" /> Jasna LTX 视频修复控制台
+            </h2>
+            <p className="text-xs text-slate-500">
+              {workspaceMode === 'center'
+                ? '本地持久化中央任务池、智能节点分配与跨设备并行调度'
+                : 'GPU 遥测、多卡片并发监控与节点环境管理'}
+            </p>
+          </div>
 
-        <div className="w-full sm:w-auto flex flex-wrap items-center gap-2">
-          {/* Mode Switcher */}
-          <div className="inline-flex rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-100/70 dark:bg-slate-900 p-0.5 text-xs">
+          {/* Mode Switcher (pinned on top-right) */}
+          <div className="inline-flex shrink-0 ml-auto rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-100/70 dark:bg-slate-900 p-0.5 text-xs">
             <button
               type="button"
               onClick={() => setWorkspaceMode('center')}
@@ -1536,167 +1656,165 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
               节点环境管理
             </button>
           </div>
-
-          {workspaceMode === 'node' && sessionExists && (
-            <>
-              <select
-                value={session}
-                onChange={(e) => {
-                  const next = e.target.value;
-                  lastInitialRef.current = next;
-                  setSession(next);
-                  pushRoute('jasna', next || undefined, true);
-                }}
-                className="w-full sm:w-auto rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs"
-              >
-                {activeSessions.map((s) => {
-                  const key = getSessionKey(s);
-                  return (
-                    <option key={key} value={key}>
-                      {formatSessionOptionLabel(s, activeSessions)}
-                    </option>
-                  );
-                })}
-              </select>
-
-              <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs border border-slate-300 dark:border-slate-700 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={autoPoll}
-                  onChange={(e) => setAutoPoll(e.target.checked)}
-                  className="accent-emerald-500"
-                />
-                <span>自动监听</span>
-              </label>
-
-              <button
-                type="button"
-                onClick={() => {
-                  void fetchOverview(false, true);
-                  void fetchDownloads(false, true);
-                }}
-                disabled={loadingOverview}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${loadingOverview ? 'animate-spin' : ''}`} />
-                刷新状态
-              </button>
-            </>
-          )}
-
-          {workspaceMode === 'node' && (
-            <button
-              type="button"
-              onClick={() => setCfgModalOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-100 cursor-pointer"
-            >
-              <Settings2 className="w-3.5 h-3.5 text-amber-400" />
-              凭证与配置
-            </button>
-          )}
-
-          {workspaceMode === 'node' && sessionExists && (
-            <button
-              type="button"
-              onClick={() => setPreflightOpen((v) => !v)}
-              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium border cursor-pointer ${
-                preflightOpen
-                  ? 'border-sky-500 bg-sky-500/20 text-sky-400'
-                  : 'border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-sky-400'
-              }`}
-            >
-              <ShieldCheck className="w-3.5 h-3.5" />
-              环境预检
-            </button>
-          )}
-
-          {workspaceMode === 'node' && sessionExists && (
-            <button
-              type="button"
-              onClick={() => setDownloadModalOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium border border-sky-500/40 bg-sky-500/10 text-sky-400 hover:bg-sky-500/20 cursor-pointer"
-            >
-              <Download className="w-3.5 h-3.5" />
-              批量下载
-              {activeDownloadCount > 0 && (
-                <span className="px-1.5 py-0.2 rounded-full bg-sky-500 text-slate-950 text-[10px] font-bold">
-                  {activeDownloadCount}
-                </span>
-              )}
-            </button>
-          )}
-
-          {workspaceMode === 'node' && overview?.ssh_tunnel_active && (
-            <button
-              type="button"
-              onClick={handleReleaseSharedSSH}
-              title="释放共享 SSH 管道给 VS Code 使用，远端任务与状态监控不受影响"
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs border border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20 cursor-pointer"
-            >
-              <Unplug className="w-3.5 h-3.5" />
-              SSH 释放 ({overview.ssh_channels})
-            </button>
-          )}
-
-          {workspaceMode === 'node' && sessionExists && (
-            !initialProbing && !jasnaReady && overview?.deploy?.stage !== 'deploying' ? (
-              <>
-                <button
-                  type="button"
-                  onClick={() => void handleDeploy(false)}
-                  disabled={deploying || loadingOverview}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 shadow-sm disabled:opacity-50 cursor-pointer"
-                >
-                  {deploying ? <Loader2 className="w-4 h-4 animate-spin" /> : <Rocket className="w-4 h-4" />}
-                  一键部署 Jasna LTX
-                </button>
-                <button
-                  type="button"
-                  disabled
-                  title="请先在当前节点完成 Jasna LTX 环境部署"
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium border border-slate-300 dark:border-slate-700 text-slate-400 opacity-50 cursor-not-allowed"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  新建任务
-                </button>
-              </>
-            ) : (
-              <button
-                type="button"
-                onClick={() => openCreateModal(null)}
-                disabled={initialProbing || !jasnaReady}
-                title={
-                  initialProbing
-                    ? '正在检测设备环境，请稍候...'
-                    : !jasnaReady
-                    ? '正在部署或尚未完成 Jasna 环境部署'
-                    : undefined
-                }
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-sm disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
-              >
-                <Plus className="w-4 h-4" />
-                新建任务
-              </button>
-            )
-          )}
         </div>
+
+        {workspaceMode === 'node' && (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            {sessionExists && (
+              <div className="w-full sm:w-auto flex flex-wrap items-center gap-2">
+                <select
+                  value={session}
+                  onChange={(e) => selectNodeSession(e.target.value)}
+                  className="w-full sm:w-auto rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs"
+                >
+                  {manageableSessions.map((s) => {
+                    const key = getSessionKey(s);
+                    return (
+                      <option key={key} value={key}>
+                        {formatSessionOptionLabel(s, manageableSessions)}
+                      </option>
+                    );
+                  })}
+                </select>
+
+                <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs border border-slate-300 dark:border-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={autoPoll}
+                    onChange={(e) => setAutoPoll(e.target.checked)}
+                    className="accent-emerald-500"
+                  />
+                  <span>自动监听</span>
+                </label>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center gap-2 ml-auto">
+              {sessionExists && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void fetchOverview(false, true);
+                    void fetchDownloads(false, true);
+                  }}
+                  disabled={loadingOverview}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${loadingOverview ? 'animate-spin' : ''}`} />
+                  刷新状态
+                </button>
+              )}
+
+              <button
+                type="button"
+                disabled={!sessionExists}
+                title={!sessionExists ? '请先选择在线节点' : '配置当前节点的 Jasna、路径与上传凭证'}
+                onClick={() => setCfgModalOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-100 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                <Settings2 className="w-3.5 h-3.5 text-amber-400" />
+                凭证与配置
+              </button>
+
+              {sessionExists && (
+                <button
+                  type="button"
+                  onClick={() => setPreflightOpen(true)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium border cursor-pointer ${
+                    preflightOpen
+                      ? 'border-sky-500 bg-sky-500/20 text-sky-400'
+                      : 'border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-sky-400'
+                  }`}
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  环境预检
+                </button>
+              )}
+
+              {sessionExists && (
+                <button
+                  type="button"
+                  onClick={() => setDownloadModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium border border-sky-500/40 bg-sky-500/10 text-sky-400 hover:bg-sky-500/20 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  批量下载
+                  {activeDownloadCount > 0 && (
+                    <span className="px-1.5 py-0.2 rounded-full bg-sky-500 text-slate-950 text-[10px] font-bold">
+                      {activeDownloadCount}
+                    </span>
+                  )}
+                </button>
+              )}
+
+              {overview?.ssh_tunnel_active && (
+                <button
+                  type="button"
+                  onClick={handleReleaseSharedSSH}
+                  title="释放共享 SSH 管道给 VS Code 使用，远端任务与状态监控不受影响"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs border border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20 cursor-pointer"
+                >
+                  <Unplug className="w-3.5 h-3.5" />
+                  SSH 释放 ({overview.ssh_channels})
+                </button>
+              )}
+
+              {sessionExists && (
+                !initialProbing && !jasnaReady && overview?.deploy?.stage !== 'deploying' ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => void handleDeploy(false)}
+                      disabled={deploying || loadingOverview}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 shadow-sm disabled:opacity-50 cursor-pointer"
+                    >
+                      {deploying ? <Loader2 className="w-4 h-4 animate-spin" /> : <Rocket className="w-4 h-4" />}
+                      一键部署 Jasna LTX
+                    </button>
+                    <button
+                      type="button"
+                      disabled
+                      title="请先在当前节点完成 Jasna LTX 环境部署"
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium border border-slate-300 dark:border-slate-700 text-slate-400 opacity-50 cursor-not-allowed"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      新建任务
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => openCreateModal(null)}
+                    disabled={initialProbing || !jasnaReady}
+                    title={
+                      initialProbing
+                        ? '正在检测设备环境，请稍候...'
+                        : !jasnaReady
+                        ? '正在部署或尚未完成 Jasna 环境部署'
+                        : undefined
+                    }
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-sm disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4" />
+                    新建任务
+                  </button>
+                )
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
       {workspaceMode === 'center' ? (
         <JasnaTaskCenterPanel
           taskPool={effectiveTaskPool}
-          sessions={allSessions ?? activeSessions}
+          sessions={manageableSessions}
           loading={loadingTaskPool}
           busyTaskId={busyPoolTaskId}
           onRefresh={() => void fetchTaskPool(false)}
           onOpenCreate={() => openCreateModal(null)}
-          onOpenConfig={() => setCfgModalOpen(true)}
-          onOpenNodeManage={(nodeKey) => {
-            lastInitialRef.current = nodeKey;
-            setSession(nodeKey);
-            setWorkspaceMode('node');
-            pushRoute('jasna', nodeKey || undefined, true);
-          }}
+          onOpenBatchDeploy={() => setBatchDeployOpen(true)}
+          onOpenNodeManage={(nodeKey) => selectNodeSession(nodeKey, true)}
           onSelectTask={(mt) => setDetailManagedTaskId(mt.id)}
           onOpenLogs={(id) => openManagedLogs(id)}
           onEditTask={openEditManagedModal}
@@ -1736,6 +1854,14 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                   className={`text-[10px] px-2 py-0.5 rounded-full font-semibold shrink-0 inline-flex items-center gap-1 ${
                     initialProbing
                       ? 'bg-sky-500/15 text-sky-400'
+                      : overview?.deploy?.stage === 'deploying'
+                      ? 'bg-amber-500/15 text-amber-400'
+                      : hasRunningTasks
+                      ? 'bg-emerald-500/15 text-emerald-500'
+                      : !overview?.env.jasna_installed
+                      ? 'bg-rose-500/15 text-rose-400'
+                      : !overview?.env.activated
+                      ? 'bg-amber-500/15 text-amber-400'
                       : 'bg-emerald-500/15 text-emerald-500'
                   }`}
                 >
@@ -1744,10 +1870,14 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                       <Loader2 className="w-2.5 h-2.5 animate-spin" />
                       环境检测中...
                     </>
-                  ) : hasRunningTasks ? (
-                    `运行中 ${activeTaskCount}/${maxConcurrent}`
                   ) : overview?.deploy?.stage === 'deploying' ? (
                     '部署中'
+                  ) : hasRunningTasks ? (
+                    `运行中 ${activeTaskCount}/${maxConcurrent}`
+                  ) : !overview?.env.jasna_installed ? (
+                    '未部署 Jasna'
+                  ) : !overview?.env.activated ? (
+                    '未激活'
                   ) : (
                     '在线就绪'
                   )}
@@ -1756,16 +1886,20 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                   className="text-[11px] text-slate-400 font-mono truncate max-w-full flex items-center gap-1.5"
                   title={
                     gpu
-                      ? `${hasMultiGPU ? formatGPUSummary(nodeGPUs, gpu) : `${gpu.name} (${Math.round(memTotalGB)}GB)`} · ${gpu.temp_c.toFixed(0)}°C · ${gpu.power_w.toFixed(0)}W${gpu.driver_version ? ` · Driver ${gpu.driver_version}` : ''}`
+                      ? hasMultiGPU
+                        ? `${formatGPUSummary(nodeGPUs, gpu)}${gpu.driver_version ? ` / Driver ${gpu.driver_version}` : ''}`
+                        : `${gpu.name} (${Math.round(memTotalGB)}GB) ${gpu.temp_c.toFixed(0)}°C ${gpu.power_w.toFixed(0)}W${gpu.driver_version ? ` / Driver ${gpu.driver_version}` : ''}`
                       : selectedSessInfo?.hardware || ''
                   }
                 >
                   {selectedSessInfo && <ProviderBadge provider={selectedSessInfo.provider} compact />}
                   <span>
                     {gpu
-                      ? `${hasMultiGPU ? formatGPUSummary(nodeGPUs, gpu) : `${gpu.name} (${Math.round(memTotalGB)}GB)`} · ${gpu.temp_c.toFixed(0)}°C · ${gpu.power_w.toFixed(0)}W`
+                      ? hasMultiGPU
+                        ? formatGPUSummary(nodeGPUs, gpu)
+                        : `${gpu.name} (${Math.round(memTotalGB)}GB) ${gpu.temp_c.toFixed(0)}°C ${gpu.power_w.toFixed(0)}W`
                       : selectedSessInfo?.hardware || '正在探测设备状态...'}
-                    {overview?.env.os_pretty_name ? ` · ${overview.env.os_pretty_name}` : ''}
+                    {overview?.env.os_pretty_name ? ` / ${overview.env.os_pretty_name}` : ''}
                   </span>
                 </span>
               </div>
@@ -2057,33 +2191,42 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                       </>
                     )}
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => setCfgModalOpen(true)}
-                    title="点击配置归档 / 上传通道（本地保留、目录复制、rclone 或 Drive）"
-                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full leading-4 font-medium cursor-pointer transition-colors ${
-                      initialProbing
-                        ? 'bg-slate-700/40 text-slate-400 hover:bg-slate-700/60'
-                        : overview?.env.rclone_configured ||
-                          overview?.env.drive_mounted ||
-                          cfgMeta?.config.upload_mode === 'none' ||
-                          cfgMeta?.config.upload_mode === 'local_dir'
-                        ? 'bg-emerald-500/15 text-emerald-400 hover:bg-emerald-500/25'
-                        : 'bg-amber-500/15 text-amber-400 hover:bg-amber-500/25'
-                    }`}
-                  >
-                    {initialProbing
-                      ? '传输检测中...'
-                      : overview?.env.rclone_configured
-                      ? 'rclone 就绪'
-                      : overview?.env.drive_mounted
-                      ? 'Drive 已挂载'
-                      : cfgMeta?.config.upload_mode === 'local_dir'
-                      ? '本地目录归档'
-                      : cfgMeta?.config.upload_mode === 'none'
-                      ? '本地保留 (不上传)'
-                      : '上传未配置'}
-                  </button>
+                  {(() => {
+                    const effectiveNodeUploadMode = sessionCfgMeta?.effective.upload_mode || cfgMeta?.config.upload_mode;
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => setCfgModalOpen(true)}
+                        title={
+                          supportsDriveMount
+                            ? '点击配置当前 Colab 节点 Jasna 参数、Google Drive (/content/drive) 与 rclone'
+                            : '点击配置当前节点 Jasna 参数、目录路径与 rclone 凭证'
+                        }
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full leading-4 font-medium cursor-pointer transition-colors ${
+                          initialProbing
+                            ? 'bg-slate-700/40 text-slate-400 hover:bg-slate-700/60'
+                            : overview?.env.rclone_configured ||
+                              (supportsDriveMount && overview?.env.drive_mounted) ||
+                              effectiveNodeUploadMode === 'none' ||
+                              effectiveNodeUploadMode === 'local_dir'
+                            ? 'bg-emerald-500/15 text-emerald-400 hover:bg-emerald-500/25'
+                            : 'bg-amber-500/15 text-amber-400 hover:bg-amber-500/25'
+                        }`}
+                      >
+                        {initialProbing
+                          ? '传输检测中...'
+                          : overview?.env.rclone_configured
+                          ? 'rclone 就绪'
+                          : supportsDriveMount && overview?.env.drive_mounted
+                          ? 'Drive 已挂载'
+                          : effectiveNodeUploadMode === 'local_dir'
+                          ? '本地目录归档'
+                          : effectiveNodeUploadMode === 'none'
+                          ? '本地保留 (不上传)'
+                          : '上传未配置'}
+                      </button>
+                    );
+                  })()}
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5 ml-auto">
                   {waitingTaskCount > 0 && (
@@ -2145,8 +2288,28 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                               用此卡创建
                             </button>
                           </div>
-                          <div className="truncate text-[10px] text-slate-400 font-mono" title={g.name}>
-                            {g.name} · {g.temp_c.toFixed(0)}°C · {g.power_w.toFixed(0)}W
+                          <div className="flex items-center justify-between gap-2 text-[10px] font-mono">
+                            <span className="min-w-0 flex-1 truncate text-slate-400" title={g.name}>
+                              {g.name}
+                            </span>
+                            <span className="shrink-0 inline-flex items-center gap-1.5 tabular-nums">
+                              <span
+                                className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-slate-200/70 dark:bg-slate-800/80 ${
+                                  g.temp_c >= 80 ? 'text-rose-400 font-semibold' : 'text-amber-500 dark:text-amber-300'
+                                }`}
+                                title="GPU 温度"
+                              >
+                                <Thermometer className="w-2.5 h-2.5" />
+                                {Math.round(g.temp_c)}°C
+                              </span>
+                              <span
+                                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-slate-200/70 dark:bg-slate-800/80 text-sky-500 dark:text-sky-300"
+                                title="GPU 功耗"
+                              >
+                                <Zap className="w-2.5 h-2.5" />
+                                {Math.round(g.power_w)}W
+                              </span>
+                            </span>
                           </div>
                           <div className="grid grid-cols-2 gap-2">
                             <div className="space-y-0.5">
@@ -2239,8 +2402,6 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
             )}
           </div>
 
-          {preflightOpen && sessionExists && <PreflightPanel session={session} />}
-
           {!initialProbing && !jasnaReady && overview?.deploy?.stage !== 'deploying' && (
             <div className="rounded-2xl border border-amber-500/35 bg-amber-500/10 p-4 flex flex-wrap items-center justify-between gap-3">
               <div className="space-y-1 min-w-0">
@@ -2248,7 +2409,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                   <Rocket className="w-4 h-4 shrink-0" /> 前置步骤：部署 Jasna LTX 环境
                 </div>
                 <div className="text-xs text-slate-600 dark:text-slate-300">
-                  ① 算力节点已就绪 ✓ → ② 环境预检（可选） → ③ 一键部署 Jasna LTX → ④ 在线激活后即可新建推理任务（「批量下载」可提前使用）。
+                  ① 算力节点已连接 ✓ → ② 环境预检（可选） → ③ 一键部署 Jasna LTX → ④ 在线激活后节点即就绪，可新建推理任务（「批量下载」可提前使用）。
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -2990,7 +3151,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
         session={session}
         sessionExists={sessionExists}
         selectedNode={selectedSessInfo}
-        allSessions={allSessions ?? activeSessions}
+        allSessions={manageableSessions}
         nodeCandidates={effectiveTaskPool?.nodes || []}
         gpus={nodeGPUs}
         overview={overview}
@@ -3022,12 +3183,6 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
         }}
         onConfigUpdated={(updated) => setCfgMeta(updated)}
         onRefreshOverview={() => void fetchOverview(true, true)}
-        onOpenConfig={() => {
-          setCreateModalOpen(false);
-          setCloneManagedTask(null);
-          setEditManagedTask(null);
-          setCfgModalOpen(true);
-        }}
       />
 
       {/* Logs Modal Drawer */}
@@ -3439,16 +3594,14 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
         </div>
       )}
 
-      {/* Jasna Config Modal */}
-      {cfgModalOpen && cfgMeta && (
+      {/* Jasna Config Modal (Single-Node 凭证与配置) */}
+      {workspaceMode === 'node' && cfgModalOpen && session && sessionExists && (
         <JasnaConfigModal
-          initialMeta={cfgMeta}
+          key={session}
           session={session}
           sessionExists={sessionExists}
+          initialSessionConfig={sessionCfgMeta?.session === session ? sessionCfgMeta : null}
           supportsDriveMount={supportsDriveMount}
-          supportsMultiGPU={supportsMultiGPU}
-          nodeGPUs={nodeGPUs}
-          activeTasks={activeTasks}
           env={overview?.env}
           onOpenTerminal={() => {
             setCfgModalOpen(false);
@@ -3458,54 +3611,127 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
           }}
           onOverviewRefresh={() => void fetchOverview(true, true)}
           onClose={() => setCfgModalOpen(false)}
-          onSaved={async () => {
+          onSaved={async (updatedSessionCfg) => {
+            setSessionCfgMeta(updatedSessionCfg);
             setCfgModalOpen(false);
-            await loadConfig();
-            await fetchOverview(true, true);
+            await Promise.allSettled([fetchOverview(true, true), fetchTaskPool(true), loadConfig()]);
           }}
         />
+      )}
+
+      {batchDeployOpen && (
+        <JasnaBatchDeployModal
+          nodes={effectiveTaskPool?.nodes || []}
+          initialConfig={cfgMeta?.config}
+          rcloneConfigSet={cfgMeta?.rclone_config_set}
+          onClose={() => setBatchDeployOpen(false)}
+          onOpenNodeManage={(nodeKey) => selectNodeSession(nodeKey, true)}
+          onDeployed={() => {
+            void fetchTaskPool(true);
+            void loadConfig();
+          }}
+        />
+      )}
+
+      {/* Node Environment Preflight Modal */}
+      {preflightOpen && sessionExists && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/70 overflow-y-auto"
+          onClick={() => setPreflightOpen(false)}
+        >
+          <div
+            className="w-full max-w-4xl max-h-[90vh] flex flex-col rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden my-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-slate-200 dark:border-slate-800 shrink-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <ShieldCheck className="w-4 h-4 text-sky-400 shrink-0" />
+                <span className="text-sm font-semibold truncate">节点环境预检</span>
+                <span className="text-xs font-mono px-2 py-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 truncate">
+                  {selectedSessInfo?.name || session}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreflightOpen(false)}
+                aria-label="关闭环境预检"
+                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex-1 min-h-0 overflow-y-auto p-4">
+              <PreflightPanel session={session} />
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );
 };
 
+function formatUploadModeLabel(mode?: string): string {
+  switch ((mode || '').trim()) {
+    case 'none':
+      return '仅保留在节点本地';
+    case 'local_dir':
+      return '归档到节点本地目录';
+    case 'rclone':
+      return 'Google Drive (rclone)';
+    case 'drive_mount':
+      return 'Google Drive 挂载盘 (/content/drive)';
+    default:
+      return '未设置';
+  }
+}
+
 interface JasnaConfigModalProps {
-  initialMeta: JasnaConfigResponse;
   session: string;
   sessionExists: boolean;
+  initialSessionConfig?: SessionJasnaConfigResponse | null;
   supportsDriveMount?: boolean;
-  supportsMultiGPU?: boolean;
-  nodeGPUs?: JasnaGPUStatus[];
-  activeTasks?: JasnaTaskStatus[];
   env?: JasnaOverview['env'];
   onOpenTerminal?: () => void;
   onOverviewRefresh?: () => void;
   onClose: () => void;
-  onSaved: () => void;
+  onSaved: (updated: SessionJasnaConfigResponse) => void;
 }
 
 const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
-  initialMeta,
   session,
   sessionExists,
+  initialSessionConfig = null,
   supportsDriveMount = true,
-  supportsMultiGPU = false,
-  nodeGPUs = [],
-  activeTasks = [],
   env,
   onOpenTerminal,
   onOverviewRefresh,
   onClose,
   onSaved,
 }) => {
-  const hasMultiGPU = supportsMultiGPU && nodeGPUs.length > 1;
   const { pushToast } = useToast();
-  const [form, setForm] = useState<JasnaConfig>({
-    ...initialMeta.config,
-    upload_mode: initialMeta.config.upload_mode || 'rclone',
-    license_code: '',
-    rclone_config: '',
-  });
+  const [nodeCfg, setNodeCfg] = useState<SessionJasnaConfigResponse | null>(initialSessionConfig);
+  const [loadingNodeCfg, setLoadingNodeCfg] = useState(!initialSessionConfig);
+  const [loadError, setLoadError] = useState('');
+
+  const [workDir, setWorkDir] = useState(initialSessionConfig?.config.work_dir || '');
+  const [jasnaRoot, setJasnaRoot] = useState(initialSessionConfig?.config.jasna_root || '');
+  const [downloadDir, setDownloadDir] = useState(initialSessionConfig?.config.download_dir || '');
+  const [outputDir, setOutputDir] = useState(initialSessionConfig?.config.output_dir || '');
+  const [releaseVersion, setReleaseVersion] = useState(initialSessionConfig?.config.release_version || '');
+  const [maxConcurrent, setMaxConcurrent] = useState<number>(initialSessionConfig?.config.max_concurrent ?? 0);
+  const [gpuIndex, setGpuIndex] = useState(initialSessionConfig?.config.gpu_index || '');
+  const [uploadMode, setUploadMode] = useState(initialSessionConfig?.config.upload_mode || '');
+  const [localCopyDir, setLocalCopyDir] = useState(initialSessionConfig?.config.local_copy_dir || '');
+  const [uploadSuffixOverridden, setUploadSuffixOverridden] = useState(
+    Boolean(initialSessionConfig?.config.upload_suffix_overridden)
+  );
+  const [uploadSuffix, setUploadSuffix] = useState(initialSessionConfig?.config.upload_suffix || '');
+  const [driveDest, setDriveDest] = useState(initialSessionConfig?.config.drive_dest || '');
+  const [driveMountDir, setDriveMountDir] = useState(initialSessionConfig?.config.drive_mount_dir || '');
+  const [driveChunkSize, setDriveChunkSize] = useState(initialSessionConfig?.config.drive_chunk_size || '');
+  const [driveTransfers, setDriveTransfers] = useState<number>(initialSessionConfig?.config.drive_transfers ?? 0);
+
+  const [rcloneConfigText, setRcloneConfigText] = useState('');
   const [clearRclone, setClearRclone] = useState(false);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -3515,8 +3741,48 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
   const mountPollRef = useRef<number | null>(null);
   const rcloneFileInputRef = useRef<HTMLInputElement | null>(null);
 
+  const applyResponseToForm = useCallback((res: SessionJasnaConfigResponse) => {
+    setNodeCfg(res);
+    setWorkDir(res.config.work_dir || '');
+    setJasnaRoot(res.config.jasna_root || '');
+    setDownloadDir(res.config.download_dir || '');
+    setOutputDir(res.config.output_dir || '');
+    setReleaseVersion(res.config.release_version || '');
+    setMaxConcurrent(res.config.max_concurrent ?? 0);
+    setGpuIndex(res.config.gpu_index || '');
+    setUploadMode(res.config.upload_mode || '');
+    setLocalCopyDir(res.config.local_copy_dir || '');
+    setUploadSuffixOverridden(Boolean(res.config.upload_suffix_overridden));
+    setUploadSuffix(res.config.upload_suffix || '');
+    setDriveDest(res.config.drive_dest || '');
+    setDriveMountDir(res.supports_drive_mount ? res.config.drive_mount_dir || '' : '');
+    setDriveChunkSize(res.config.drive_chunk_size || '');
+    setDriveTransfers(res.config.drive_transfers ?? 0);
+  }, []);
+
+  const fetchNodeConfig = useCallback(async () => {
+    setLoadingNodeCfg(true);
+    setLoadError('');
+    try {
+      const res = await api.getSessionJasnaConfig(session);
+      applyResponseToForm(res);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoadingNodeCfg(false);
+    }
+  }, [session, applyResponseToForm]);
+
+  useEffect(() => {
+    void fetchNodeConfig();
+  }, [fetchNodeConfig]);
+
+  const effectiveSupportsDriveMount = nodeCfg ? nodeCfg.supports_drive_mount : supportsDriveMount;
+  const effectiveSupportsGPUIndex = nodeCfg ? nodeCfg.supports_gpu_index : false;
+  const effectiveSupportsWorkDir = nodeCfg ? nodeCfg.supports_work_dir : false;
   const rcloneReady = Boolean(env?.rclone_configured);
-  const driveMounted = Boolean(env?.drive_mounted || mountState?.mounted);
+  const driveMounted = effectiveSupportsDriveMount && Boolean(env?.drive_mounted || mountState?.mounted);
+  const effectiveUploadMode = uploadMode || nodeCfg?.effective.upload_mode || 'none';
 
   const stopMountPoll = useCallback(() => {
     if (mountPollRef.current !== null) {
@@ -3622,7 +3888,7 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
         pushToast({ type: 'error', title: '所选文件为空' });
         return;
       }
-      setForm((prev) => ({ ...prev, rclone_config: content }));
+      setRcloneConfigText(content);
       setClearRclone(false);
       setTestResult(null);
       pushToast({ type: 'success', title: `已载入 ${file.name}` });
@@ -3631,65 +3897,83 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
     e.target.value = '';
   };
 
-  const persistConfig = async () => {
-    const suffixErr = validateUploadSuffix(form.upload_suffix ?? '');
-    if (suffixErr) {
-      pushToast({
-        type: 'error',
-        title: '默认上传后缀格式无效',
-        detail: suffixErr,
-      });
-      return null;
-    }
-    return api.updateJasnaConfig({
-      ...form,
-      auto_upgrade_worker: form.auto_upgrade_worker ?? true,
-      upload_mode: form.upload_mode || 'rclone',
-      upload_suffix: normalizeUploadSuffix(form.upload_suffix ?? ''),
-      task_presets: initialMeta.config.task_presets,
-      license_code: '',
-      clear_license_code: true,
+  const persistNodeConfig = async (): Promise<SessionJasnaConfigResponse | null> => {
+    if (!nodeCfg) return null;
+    const payload: SessionJasnaConfigUpdate = {
+      jasna_root: jasnaRoot.trim(),
+      download_dir: downloadDir.trim(),
+      output_dir: outputDir.trim(),
+      release_version: releaseVersion.trim(),
+      max_concurrent: maxConcurrent,
+      upload_mode: !effectiveSupportsDriveMount && uploadMode === 'drive_mount' ? '' : uploadMode,
+      local_copy_dir: localCopyDir.trim(),
+      drive_dest: driveDest.trim(),
+      drive_chunk_size: driveChunkSize.trim(),
+      drive_transfers: driveTransfers,
+      rclone_config: rcloneConfigText,
       clear_rclone_config: clearRclone,
-    });
+    };
+    if (effectiveSupportsWorkDir) {
+      payload.work_dir = workDir.trim();
+    }
+    if (effectiveSupportsGPUIndex) {
+      payload.gpu_index = gpuIndex.trim();
+    }
+    if (effectiveSupportsDriveMount) {
+      payload.drive_mount_dir = driveMountDir.trim();
+    }
+    if (uploadSuffixOverridden) {
+      payload.upload_suffix = uploadSuffix.trim();
+    } else {
+      payload.clear_upload_suffix = true;
+    }
+
+    const updated = await api.updateSessionJasnaConfig(session, payload);
+    applyResponseToForm(updated);
+    setRcloneConfigText('');
+    setClearRclone(false);
+    return updated;
   };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!nodeCfg) return;
     setSaving(true);
     try {
-      const updated = await persistConfig();
+      const updated = await persistNodeConfig();
       if (!updated) return;
-      const shouldSyncActiveVM =
+      const effMode = (updated.effective.upload_mode || 'none').toLowerCase();
+      const shouldSyncRclone =
         sessionExists &&
-        Boolean(session) &&
+        effMode === 'rclone' &&
         !clearRclone &&
-        (form.rclone_config.trim() !== '' ||
-          ((form.upload_mode || 'rclone') === 'rclone' && updated.rclone_config_set && !rcloneReady));
-      if (shouldSyncActiveVM) {
+        (rcloneConfigText.trim() !== '' || (updated.rclone_config_set && !rcloneReady));
+      if (shouldSyncRclone) {
         try {
           const res = await api.jasnaTestUpload(session, {
-            upload_mode: form.upload_mode || 'rclone',
-            drive_dest: form.drive_dest,
-            drive_mount_dir: form.drive_mount_dir,
-            local_copy_dir: form.local_copy_dir,
-            rclone_config: form.rclone_config.trim() ? form.rclone_config : undefined,
+            upload_mode: 'rclone',
+            drive_dest: updated.effective.drive_dest,
+            rclone_config: rcloneConfigText.trim() ? rcloneConfigText : undefined,
           });
           pushToast({
             type: res.ok ? 'success' : 'info',
-            title: res.ok ? '配置已保存并同步到当前节点' : '配置已保存（当前节点检测提示）',
+            title: res.ok ? '节点配置已保存并同步 rclone 凭证' : '节点配置已保存（通道检测提示）',
             detail: res.message,
           });
         } catch (syncErr) {
           pushToast({
             type: 'info',
-            title: '配置已保存到本机，但同步当前节点失败',
+            title: '节点配置已保存，但同步 rclone 检测失败',
             detail: syncErr instanceof Error ? syncErr.message : String(syncErr),
           });
         }
       } else {
-        pushToast({ type: 'success', title: 'Jasna 默认配置与凭证已安全保存' });
+        pushToast({
+          type: 'success',
+          title: '节点 Jasna 与通道配置已保存',
+        });
       }
-      onSaved();
+      onSaved(updated);
     } catch (err) {
       pushToast({
         type: 'error',
@@ -3702,489 +3986,569 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
   };
 
   const handleSaveAndTest = async () => {
-    if (!sessionExists || !session) return;
+    if (!sessionExists || !session || !nodeCfg) return;
     setTesting(true);
     setTestResult(null);
     try {
-      const updated = await persistConfig();
+      const updated = await persistNodeConfig();
       if (!updated) return;
-      const mode = (form.upload_mode || 'rclone') as UploadMode;
+      let testMode = (updated.effective.upload_mode || 'none').toLowerCase();
+      if (!updated.supports_drive_mount && testMode === 'drive_mount') {
+        testMode = 'rclone';
+      }
+      if (
+        updated.supports_drive_mount &&
+        driveMounted &&
+        !rcloneReady &&
+        !rcloneConfigText.trim() &&
+        testMode === 'rclone'
+      ) {
+        testMode = 'drive_mount';
+      }
       const res = await api.jasnaTestUpload(session, {
-        upload_mode: mode,
-        drive_dest: form.drive_dest,
-        drive_mount_dir: form.drive_mount_dir,
-        local_copy_dir: form.local_copy_dir,
-        rclone_config: !clearRclone && form.rclone_config.trim() ? form.rclone_config : undefined,
+        upload_mode: testMode,
+        drive_dest: updated.effective.drive_dest,
+        drive_mount_dir: updated.supports_drive_mount ? updated.effective.drive_mount_dir : undefined,
+        local_copy_dir: updated.effective.local_copy_dir,
+        rclone_config: !clearRclone && rcloneConfigText.trim() ? rcloneConfigText : undefined,
       });
       setTestResult(res);
       onOverviewRefresh?.();
       pushToast({
         type: res.ok ? 'success' : 'error',
-        title: res.ok ? '配置已同步且输出通道就绪' : '配置已保存，输出通道检测未就绪',
+        title: res.ok ? '配置已保存且输出通道就绪' : '配置已保存，但通道检测未就绪',
         detail: res.message,
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       setTestResult({ ok: false, message: msg });
-      pushToast({ type: 'error', title: '同步测试失败', detail: msg });
+      pushToast({ type: 'error', title: '保存并检测失败', detail: msg });
     } finally {
       setTesting(false);
     }
   };
 
+  const providerBadgeText =
+    nodeCfg?.provider === 'local'
+      ? '本机 GPU 节点'
+      : nodeCfg?.provider === 'ssh'
+      ? 'SSH 节点'
+      : nodeCfg?.account_name
+      ? `Colab 账号 · ${nodeCfg.account_name}`
+      : 'Colab 节点';
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-2 sm:p-4">
       <form
         onSubmit={handleSave}
-        className="w-full max-w-2xl rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden flex flex-col max-h-[90dvh] sm:max-h-[88vh]"
+        className="w-full max-w-3xl rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden flex flex-col max-h-[90dvh] sm:max-h-[88vh]"
       >
         <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <KeyRound className="w-5 h-5 text-amber-400" />
-            <div>
-              <h3 className="text-base font-bold">Jasna 环境与 Google Drive 上传配置</h3>
+          <div className="flex items-center gap-2.5 min-w-0">
+            <KeyRound className="w-5 h-5 text-amber-400 shrink-0" />
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-base font-bold truncate">
+                  节点凭证与 Jasna 配置 · {nodeCfg?.node_name || session}
+                </h3>
+                <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
+                  {providerBadgeText}
+                </span>
+              </div>
               <p className="text-xs text-slate-500">
-                rclone.conf 仅存于本机 0600 配置文件并按需下发至 VM，界面不回显明文；Jasna 激活码不落盘
+                {effectiveSupportsDriveMount
+                  ? '独立调整当前 Colab 所属账号的 Jasna 目录、并行上限、rclone 与 /content/drive 挂载盘配置（留空项继承部署默认策略）'
+                  : '独立调整当前 SSH / 本机节点的 Jasna 目录、工作区、CUDA GPU、本地归档与 rclone 凭证（不支持 /content/drive 挂载）'}
               </p>
             </div>
           </div>
-          <button type="button" onClick={onClose} className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-800">
+          <button type="button" onClick={onClose} className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-800 shrink-0">
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        <div className="p-4 sm:p-6 overflow-y-auto space-y-4 text-xs">
-          {sessionExists && (
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 px-3 py-2 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <span className="text-slate-500">当前设备 ({session}) Drive 状态：</span>
-                <span
-                  className={`px-2 py-0.5 rounded-full font-medium ${
-                    rcloneReady || driveMounted
-                      ? 'bg-emerald-500/15 text-emerald-400'
-                      : 'bg-amber-500/15 text-amber-400'
-                  }`}
-                >
-                  {rcloneReady ? 'rclone 已就绪' : driveMounted ? '/content/drive 已挂载' : '尚未配置'}
-                </span>
-              </div>
-              <span className="text-[11px] text-slate-500">
-                {rcloneReady ? '新任务可无头自动上传至 Google Drive' : '完成下方设置后点击「保存并同步测试」即可生效'}
-              </span>
+        <div className="p-4 sm:p-6 overflow-y-auto space-y-5 text-xs">
+          {loadingNodeCfg && !nodeCfg ? (
+            <div className="py-12 flex items-center justify-center gap-2 text-slate-400">
+              <Loader2 className="w-4 h-4 animate-spin text-amber-400" />
+              正在读取节点独立配置...
             </div>
-          )}
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block font-semibold mb-1">JASNA_ROOT</label>
-              <input
-                value={form.jasna_root}
-                onChange={(e) => setForm({ ...form, jasna_root: e.target.value })}
-                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono"
-              />
-            </div>
-            <div>
-              <label className="block font-semibold mb-1">指定版本 (留空=最新)</label>
-              <input
-                value={form.release_version}
-                onChange={(e) => setForm({ ...form, release_version: e.target.value })}
-                placeholder="例如 v0.12.3"
-                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono"
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-            <div>
-              <label className="block font-semibold mb-1">默认上传 / 归档通道</label>
-              <select
-                value={form.upload_mode || 'rclone'}
-                onChange={(e) => {
-                  setForm({ ...form, upload_mode: e.target.value as UploadMode });
-                  setTestResult(null);
-                }}
-                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2"
+          ) : loadError && !nodeCfg ? (
+            <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-4 space-y-2 text-rose-300">
+              <div className="font-semibold">读取节点配置失败：{loadError}</div>
+              <button
+                type="button"
+                onClick={() => void fetchNodeConfig()}
+                className="px-3 py-1.5 rounded-lg border border-rose-500/40 hover:bg-rose-500/20 cursor-pointer"
               >
-                <option value="none">不自动上传（仅保留输出文件）</option>
-                <option value="local_dir">本地目录归档 (local_dir)</option>
-                <option value="rclone">rclone 无头上传（网盘 / S3）</option>
-                {(supportsDriveMount || form.upload_mode === 'drive_mount') && (
-                  <option value="drive_mount">/content/drive Colab 挂载盘拷贝</option>
-                )}
-              </select>
-            </div>
-            <div>
-              <label className="block font-semibold mb-1">默认输出格式 (后缀)</label>
-              <select
-                value={form.output_format || 'mp4'}
-                onChange={(e) => setForm({ ...form, output_format: e.target.value as 'mp4' | 'mkv' })}
-                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono"
-              >
-                <option value="mp4">.mp4 (默认推荐)</option>
-                <option value="mkv">.mkv</option>
-              </select>
-            </div>
-            <div>
-              <label
-                className="block font-semibold mb-1"
-                title="默认单槽位串行排队，仅手动点击「并行执行」时最高开启此数量（单激活码最多 3 个在线并发）"
-              >
-                手动并行上限 (1-3)
-              </label>
-              <input
-                type="number"
-                min={1}
-                max={3}
-                value={form.max_concurrent || 3}
-                onChange={(e) =>
-                  setForm({
-                    ...form,
-                    max_concurrent: Math.max(1, Math.min(3, Number(e.target.value) || 3)),
-                  })
-                }
-                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono"
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block font-semibold mb-1">默认本地归档目录 (local_dir 模式用)</label>
-              <input
-                value={form.local_copy_dir || ''}
-                onChange={(e) => setForm({ ...form, local_copy_dir: e.target.value })}
-                placeholder="~/jasna-archive 或 /mnt/nas/jasna-out"
-                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono"
-              />
-            </div>
-            <div>
-              <label className="block font-semibold mb-1">
-                默认 CUDA GPU（仅 SSH / 本机生效，留空=自动选空闲卡）
-              </label>
-              {hasMultiGPU ? (
-                <select
-                  value={form.gpu_index || ''}
-                  onChange={(e) => setForm({ ...form, gpu_index: e.target.value })}
-                  className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono"
-                >
-                  <option value="">自动选择空闲 GPU</option>
-                  {nodeGPUs.map((g, idx) => {
-                    const val = String(g.index ?? idx);
-                    const busyCnt = activeTasks.filter((t) => ((t.gpu_index || '0').trim() || '0') === val).length;
-                    return (
-                      <option key={val} value={val}>
-                        {formatGPUOptionLabel(g, idx, busyCnt)}
-                      </option>
-                    );
-                  })}
-                </select>
-              ) : (
-                <input
-                  value={form.gpu_index || ''}
-                  onChange={(e) => setForm({ ...form, gpu_index: e.target.value })}
-                  placeholder="留空=自动，或填单个索引如 0、1"
-                  className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono"
-                />
-              )}
-            </div>
-          </div>
-
-          <label className="flex items-start gap-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={form.auto_upgrade_worker ?? true}
-              onChange={(e) => setForm({ ...form, auto_upgrade_worker: e.target.checked })}
-              className="mt-0.5 rounded border-slate-400 text-sky-500 focus:ring-sky-500"
-            />
-            <div className="space-y-0.5">
-              <div className="font-semibold text-slate-900 dark:text-slate-100">
-                自动升级远端 Worker (<span className="font-mono">colab-worker</span>)
-              </div>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                关闭后，兼容版本的远端 Worker 将改为手动点击「升级 Worker」更新；若远端缺失、低于最低兼容版本或功能需要新版支持，仍会在任务空闲后自动强制升级（绝不中断运行中任务）。
-              </p>
-            </div>
-          </label>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block font-semibold mb-1">默认 Google Drive (rclone)</label>
-              <input
-                value={form.drive_dest}
-                onChange={(e) => setForm({ ...form, drive_dest: e.target.value })}
-                placeholder="gdrive:Jasna/output"
-                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono"
-              />
-            </div>
-            <div>
-              <label className="block font-semibold mb-1">默认 Drive 挂载盘目录</label>
-              <input
-                value={form.drive_mount_dir}
-                onChange={(e) => setForm({ ...form, drive_mount_dir: e.target.value })}
-                placeholder="/content/drive/MyDrive/Jasna/output"
-                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono"
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block font-semibold mb-1">默认上传前修改后缀 (留空不修改)</label>
-              <input
-                value={form.upload_suffix ?? ''}
-                onChange={(e) => setForm({ ...form, upload_suffix: e.target.value })}
-                placeholder="如 .bin / .dat（留空不修改）"
-                spellCheck={false}
-                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono"
-              />
-            </div>
-            <div className="flex items-end gap-1.5 pb-1">
-              {UPLOAD_SUFFIX_PRESETS.map((preset) => (
-                <button
-                  key={preset.label}
-                  type="button"
-                  onClick={() => setForm({ ...form, upload_suffix: preset.value })}
-                  className={`px-2.5 py-1.5 rounded-lg text-xs font-mono border cursor-pointer transition-colors ${
-                    (preset.value === ''
-                      ? (form.upload_suffix ?? '').trim() === ''
-                      : normalizeUploadSuffix(form.upload_suffix ?? '') === preset.value)
-                      ? 'bg-emerald-500 text-slate-950 border-emerald-500 font-semibold'
-                      : 'border-slate-300 dark:border-slate-700 text-slate-400 hover:bg-slate-800'
-                  }`}
-                >
-                  {preset.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Mode-specific upload / Drive setup guide */}
-          {(form.upload_mode || 'rclone') === 'none' || form.upload_mode === 'local_dir' ? (
-            <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/5 p-3 space-y-1.5 text-[11px] text-slate-400">
-              <div className="font-semibold text-emerald-400">
-                {form.upload_mode === 'local_dir' ? '本地目录归档模式 (local_dir)' : '仅本地保留模式 (none)'}
-              </div>
-              <p>
-                {form.upload_mode === 'local_dir'
-                  ? '适用于私有 Linux / Ubuntu 服务器：导出完成后将自动复制（可附带自定义后缀）到上方配置的归档目录（支持 NAS 挂载路径）。'
-                  : '任务导出后将直接保留在节点工作目录中，跳过远端上传步骤（最适合私有服务器直出本地文件）。'}
-              </p>
-            </div>
-          ) : (form.upload_mode || 'rclone') === 'rclone' ? (
-            <div className="rounded-xl border border-sky-500/25 bg-sky-500/5 p-3 space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="font-semibold text-sky-400">rclone 无头上传配置方法（推荐，新开设备自动下发免网页）</div>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => void copySnippet('rclone authorize "drive"', 'rclone authorize 命令')}
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-sky-500/30 text-sky-300 hover:bg-sky-500/15 cursor-pointer"
-                  >
-                    <Copy className="w-3 h-3" /> 复制授权命令
-                  </button>
-                  {sessionExists && onOpenTerminal && (
-                    <button
-                      type="button"
-                      onClick={onOpenTerminal}
-                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-700 text-slate-200 hover:bg-slate-800 cursor-pointer"
-                    >
-                      <TerminalSquare className="w-3 h-3" /> 打开终端运行 rclone config
-                    </button>
-                  )}
-                </div>
-              </div>
-              <ol className="list-decimal list-inside space-y-1 text-[11px] text-slate-400 leading-relaxed">
-                <li>
-                  在有浏览器的本机安装 rclone 后执行{' '}
-                  <code className="px-1 py-0.5 rounded bg-slate-900 text-sky-300 font-mono">
-                    rclone authorize "drive"
-                  </code>
-                  ，完成 Google 登录即可得到 token；或直接粘贴本机 <code className="font-mono">rclone.conf</code> 中完整{' '}
-                  <code className="font-mono">[gdrive]</code> 区块。
-                </li>
-                <li>
-                  确保「默认 Google Drive (rclone)」冒号前的远程名（默认{' '}
-                  <code className="font-mono text-slate-200">gdrive:</code>）与配置中的 <code className="font-mono">[section]</code>{' '}
-                  名称一致。多账号各自独立 Drive 可在顶部「账号管理」里按账号单独覆盖配置。
-                </li>
-                <li>粘贴或导入文件后，点击右下角「保存并同步测试」即可立刻写入当前设备并验证连通性。</li>
-              </ol>
+                重试读取
+              </button>
             </div>
           ) : (
-            <div className="rounded-xl border border-amber-500/25 bg-amber-500/5 p-3 space-y-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="font-semibold text-amber-400">/content/drive 挂载盘一键直连挂载</div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setForm({ ...form, upload_mode: 'rclone' });
-                    setTestResult(null);
-                  }}
-                  className="px-2 py-1 rounded-lg bg-sky-500/15 text-sky-300 hover:bg-sky-500/25 cursor-pointer"
-                >
-                  切换为 rclone 无头模式（推荐）
-                </button>
+            <>
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 px-3 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-slate-500 font-mono">{session}</span>
+                  <span
+                    className={`px-2 py-0.5 rounded-full font-medium ${
+                      rcloneReady || driveMounted || effectiveUploadMode === 'local_dir' || effectiveUploadMode === 'none'
+                        ? 'bg-emerald-500/15 text-emerald-400'
+                        : 'bg-amber-500/15 text-amber-400'
+                    }`}
+                  >
+                    {rcloneReady
+                      ? 'rclone 已就绪'
+                      : driveMounted
+                      ? '/content/drive 已挂载'
+                      : effectiveUploadMode === 'local_dir'
+                      ? '本地目录归档'
+                      : effectiveUploadMode === 'none'
+                      ? '仅节点本地保留'
+                      : '上传凭证未就绪'}
+                  </span>
+                </div>
+                {nodeCfg && (
+                  <span className="text-[11px] text-slate-500 font-mono truncate max-w-full">
+                    当前生效路径：{nodeCfg.effective.jasna_root}
+                    {nodeCfg.effective.output_dir ? ` · 输出 ${nodeCfg.effective.output_dir}` : ''}
+                  </span>
+                )}
               </div>
-              <p className="text-[11px] text-slate-400 leading-relaxed">
-                注意：不要通过浏览器打开的 Colab <code className="font-mono">scratchpad</code> 网页运行 <code className="font-mono">drive.mount</code>（那往往会连到另一台新的临时虚拟机，不会挂载到当前设备）。请直接点击下方按钮，由本控台通过 CLI 将 Google Drive 挂载到当前设备 <span className="font-mono text-slate-200">{session || '当前设备'}</span>：
-              </p>
 
-              {sessionExists ? (
-                <div className="space-y-2">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={
-                        mountBusy ||
-                        mountState?.stage === 'starting' ||
-                        mountState?.stage === 'awaiting_auth' ||
-                        mountState?.stage === 'mounting'
-                      }
-                      onClick={() => void handleStartDriveMount()}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold cursor-pointer disabled:opacity-50"
-                    >
-                      {(mountBusy || mountState?.stage === 'starting' || mountState?.stage === 'mounting') && (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      )}
-                      {driveMounted ? '重新验证 / 挂载 /content/drive' : '一键挂载 Drive 到当前设备'}
-                    </button>
-                    {(mountState?.stage === 'starting' ||
-                      mountState?.stage === 'awaiting_auth' ||
-                      mountState?.stage === 'mounting') && (
-                      <button
-                        type="button"
-                        onClick={() => void handleCancelDriveMount()}
-                        className="px-2.5 py-1.5 rounded-lg border border-slate-700 text-slate-300 hover:bg-slate-800 cursor-pointer"
-                      >
-                        取消挂载
-                      </button>
-                    )}
-                  </div>
+              {/* Section 1: Jasna & Path Params */}
+              <div className="space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="font-semibold text-sm">Jasna 环境与文件路径</div>
+                  <span className="text-[11px] text-slate-500">支持 / 绝对路径或 ~/ 用户目录路径；留空则沿用默认配置</span>
+                </div>
 
-                  {mountState?.stage === 'awaiting_auth' && mountState.auth_url && (
-                    <div className="rounded-lg border border-sky-500/35 bg-sky-500/10 p-2.5 space-y-2 text-[11px]">
-                      <div className="font-semibold text-sky-300">需要 Google Drive 授权（两步完成）</div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <a
-                          href={mountState.auth_url}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-500 text-slate-950 font-semibold hover:bg-sky-400"
-                        >
-                          <ExternalLink className="w-3 h-3" /> 1. 打开 Google Drive 授权页
-                        </a>
-                        <button
-                          type="button"
-                          onClick={() => void copySnippet(mountState.auth_url || '', 'Google 授权链接')}
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-sky-500/30 text-sky-300 hover:bg-sky-500/15 cursor-pointer"
-                        >
-                          <Copy className="w-3 h-3" /> 复制授权链接
-                        </button>
-                        <button
-                          type="button"
-                          disabled={mountBusy}
-                          onClick={() => void handleConfirmDriveMount()}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold cursor-pointer"
-                        >
-                          2. 我已完成授权，继续挂载
-                        </button>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {effectiveSupportsWorkDir ? (
+                    <div>
+                      <label className="block font-semibold mb-1">节点工作目录 (work_dir)</label>
+                      <input
+                        value={workDir}
+                        onChange={(e) => setWorkDir(e.target.value)}
+                        placeholder={nodeCfg?.effective.work_dir || '~/jasna-workspace'}
+                        className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono"
+                      />
+                    </div>
+                  ) : (
+                    <div>
+                      <label className="block font-semibold mb-1">节点工作目录 (work_dir)</label>
+                      <div className="w-full rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-100/70 dark:bg-slate-950/60 px-3 py-2 font-mono text-slate-500">
+                        /content（Colab 固定工作目录）
                       </div>
                     </div>
                   )}
 
-                  {(mountState?.stage === 'starting' || mountState?.stage === 'mounting') && (
-                    <div className="text-[11px] text-sky-300 flex items-center gap-1.5">
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      {mountState.stage === 'starting'
-                        ? `正在向设备 ${session} 发起 drive.mount('/content/drive')，若需首次授权将在此处弹出链接...`
-                        : '正在将 Google Drive 凭证写入当前虚拟机并完成挂载...'}
-                    </div>
-                  )}
+                  <div>
+                    <label className="block font-semibold mb-1">Jasna 安装目录 (jasna_root)</label>
+                    <input
+                      value={jasnaRoot}
+                      onChange={(e) => setJasnaRoot(e.target.value)}
+                      placeholder={nodeCfg?.effective.jasna_root || '~/jasna-pipeline'}
+                      className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono"
+                    />
+                  </div>
 
-                  {mountState?.stage === 'succeeded' && (
-                    <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] text-emerald-300">
-                      已成功挂载到 <code className="font-mono">{mountState.mount_path}</code>，现在可直接点击「保存并同步测试」或提交任务。
-                    </div>
-                  )}
+                  <div>
+                    <label className="block font-semibold mb-1">默认下载 / 输入目录 (download_dir)</label>
+                    <input
+                      value={downloadDir}
+                      onChange={(e) => setDownloadDir(e.target.value)}
+                      placeholder={nodeCfg?.effective.download_dir || '~/jasna-workspace/inputs'}
+                      className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono"
+                    />
+                  </div>
 
-                  {mountState?.stage === 'failed' && mountState.error && (
-                    <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-300 whitespace-pre-wrap">
-                      挂载失败：{mountState.error}
+                  <div>
+                    <label className="block font-semibold mb-1">默认输出目录 (output_dir)</label>
+                    <input
+                      value={outputDir}
+                      onChange={(e) => setOutputDir(e.target.value)}
+                      placeholder={nodeCfg?.effective.output_dir || '留空跟随任务默认输出目录'}
+                      className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold mb-1">指定 Jasna 版本 (release_version)</label>
+                    <input
+                      value={releaseVersion}
+                      onChange={(e) => setReleaseVersion(e.target.value)}
+                      placeholder={nodeCfg?.effective.release_version || '留空跟随全局或最新 Release，如 v2.3.0'}
+                      className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold mb-1">单节点手动并行上限 (max_concurrent)</label>
+                    <select
+                      value={maxConcurrent}
+                      onChange={(e) => setMaxConcurrent(Number(e.target.value))}
+                      className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2"
+                    >
+                      <option value={0}>跟随默认 / 自动 (当前生效：{nodeCfg?.effective.max_concurrent || 1})</option>
+                      <option value={1}>1 个并发槽位</option>
+                      <option value={2}>2 个并发槽位</option>
+                      <option value={3}>3 个并发槽位</option>
+                    </select>
+                  </div>
+
+                  {effectiveSupportsGPUIndex && (
+                    <div className="sm:col-span-2">
+                      <label className="block font-semibold mb-1">默认 CUDA GPU (gpu_index，仅当前节点生效)</label>
+                      <input
+                        value={gpuIndex}
+                        onChange={(e) => setGpuIndex(e.target.value)}
+                        placeholder="留空 = 自动挑选显存最充裕空闲卡；多卡可填 0 或 1"
+                        className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono"
+                      />
                     </div>
                   )}
                 </div>
-              ) : (
-                <div className="text-[11px] text-slate-400">
-                  请先选择或启动一台在线设备后再点击挂载，或在本地终端执行：<code className="font-mono text-amber-300">colab drivemount -s {'<设备名>'} /content/drive</code>
-                </div>
-              )}
-            </div>
-          )}
+              </div>
 
-          <div>
-            <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
-              <label className="font-semibold">rclone.conf 内容 (保存时按需下发至设备)</label>
-              <div className="flex items-center gap-2">
-                {initialMeta.rclone_config_set && !clearRclone && (
-                  <span className="text-emerald-400">本机已存储默认 rclone.conf</span>
+              {/* Section 2: Upload & Output Suffix */}
+              <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-3">
+                <div className="font-semibold text-sm">输出归档通道与文件后缀</div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-semibold mb-1">默认上传 / 归档通道 (upload_mode)</label>
+                    <select
+                      value={uploadMode}
+                      onChange={(e) => setUploadMode(e.target.value)}
+                      className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2"
+                    >
+                      <option value="">
+                        跟随默认（当前生效：{formatUploadModeLabel(nodeCfg?.effective.upload_mode)}）
+                      </option>
+                      <option value="none">仅保留在节点本地（不自动上传）</option>
+                      <option value="local_dir">归档到节点本地目录 (local_dir)</option>
+                      <option value="rclone">Google Drive (rclone)</option>
+                      {effectiveSupportsDriveMount && (
+                        <option value="drive_mount">Google Drive 挂载盘 (/content/drive)</option>
+                      )}
+                    </select>
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <label className="font-semibold">输出文件后缀 (upload_suffix)</label>
+                      <label className="inline-flex items-center gap-1 text-[11px] text-slate-400 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={!uploadSuffixOverridden}
+                          onChange={(e) => {
+                            const inherit = e.target.checked;
+                            setUploadSuffixOverridden(!inherit);
+                            if (!inherit && uploadSuffix === '') {
+                              setUploadSuffix(nodeCfg?.effective.upload_suffix || '');
+                            }
+                          }}
+                        />
+                        继承默认
+                      </label>
+                    </div>
+                    <input
+                      value={uploadSuffixOverridden ? uploadSuffix : ''}
+                      disabled={!uploadSuffixOverridden}
+                      onChange={(e) => setUploadSuffix(e.target.value)}
+                      placeholder={
+                        uploadSuffixOverridden
+                          ? '留空表示不追加后缀'
+                          : `继承默认：${nodeCfg?.effective.upload_suffix || '(无后缀)'}`
+                      }
+                      className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono disabled:opacity-50"
+                    />
+                  </div>
+
+                  {(uploadMode === 'local_dir' ||
+                    (!uploadMode && nodeCfg?.effective.upload_mode === 'local_dir') ||
+                    localCopyDir.trim() !== '') && (
+                    <div className="sm:col-span-2">
+                      <label className="block font-semibold mb-1">本地归档目录 (local_copy_dir)</label>
+                      <input
+                        value={localCopyDir}
+                        onChange={(e) => setLocalCopyDir(e.target.value)}
+                        placeholder={nodeCfg?.effective.local_copy_dir || '~/jasna-archive'}
+                        className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono"
+                      />
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Section 3: Drive / rclone Channel */}
+              <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-3">
+                <div className="font-semibold text-sm">
+                  {effectiveSupportsDriveMount ? 'Google Drive 与 rclone 通道参数' : 'rclone 远程目标与凭证'}
+                </div>
+
+                <div className={`grid grid-cols-1 ${effectiveSupportsDriveMount ? 'sm:grid-cols-2' : ''} gap-3`}>
+                  <div>
+                    <label className="block font-semibold mb-1">Google Drive 目标路径 (rclone)</label>
+                    <input
+                      value={driveDest}
+                      onChange={(e) => setDriveDest(e.target.value)}
+                      placeholder={nodeCfg?.effective.drive_dest || 'gdrive:Jasna/output'}
+                      className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono"
+                    />
+                  </div>
+                  {effectiveSupportsDriveMount && (
+                    <div>
+                      <label className="block font-semibold mb-1">Drive 挂载盘目录</label>
+                      <input
+                        value={driveMountDir}
+                        onChange={(e) => setDriveMountDir(e.target.value)}
+                        placeholder={nodeCfg?.effective.drive_mount_dir || '/content/drive/MyDrive/Jasna/output'}
+                        className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono"
+                      />
+                    </div>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-semibold mb-1">rclone 分块大小 (drive_chunk_size)</label>
+                    <input
+                      value={driveChunkSize}
+                      onChange={(e) => setDriveChunkSize(e.target.value)}
+                      placeholder={nodeCfg?.effective.drive_chunk_size || '64M'}
+                      className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold mb-1">rclone 并发传输数 (drive_transfers)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={16}
+                      value={driveTransfers}
+                      onChange={(e) => {
+                        const raw = Number(e.target.value);
+                        setDriveTransfers(Number.isFinite(raw) ? Math.max(0, Math.min(16, raw)) : 0);
+                      }}
+                      placeholder={`0=跟随默认(${nodeCfg?.effective.drive_transfers || 4})`}
+                      className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono"
+                    />
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      0 表示跟随默认（当前生效：{nodeCfg?.effective.drive_transfers || 4}）
+                    </p>
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-sky-500/25 bg-sky-500/5 p-3 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="font-semibold text-sky-400">rclone 无头上传配置方法（可独立写入当前节点）</div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => void copySnippet('rclone authorize "drive"', 'rclone authorize 命令')}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-sky-500/30 text-sky-300 hover:bg-sky-500/15 cursor-pointer"
+                      >
+                        <Copy className="w-3 h-3" /> 复制授权命令
+                      </button>
+                      {sessionExists && onOpenTerminal && (
+                        <button
+                          type="button"
+                          onClick={onOpenTerminal}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-700 text-slate-200 hover:bg-slate-800 cursor-pointer"
+                        >
+                          <TerminalSquare className="w-3 h-3" /> 打开终端运行 rclone config
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <ol className="list-decimal list-inside space-y-1 text-[11px] text-slate-400 leading-relaxed">
+                    <li>
+                      在有浏览器的本机执行{' '}
+                      <code className="px-1 py-0.5 rounded bg-slate-900 text-sky-300 font-mono">
+                        rclone authorize "drive"
+                      </code>
+                      ，或粘贴完整 <code className="font-mono">[gdrive]</code> 配置区块。
+                    </li>
+                    <li>
+                      确保上方「Google Drive 目标路径」冒号前的远程名与配置中的{' '}
+                      <code className="font-mono">[section]</code> 一致。
+                    </li>
+                  </ol>
+                </div>
+
+                {effectiveSupportsDriveMount && (
+                  <div className="rounded-xl border border-amber-500/25 bg-amber-500/5 p-3 space-y-2.5">
+                    <div className="font-semibold text-amber-400">/content/drive 挂载盘直连挂载（仅单节点 Colab）</div>
+                    <p className="text-[11px] text-slate-400 leading-relaxed">
+                      请直接点击下方按钮，由本控台通过 CLI 将 Google Drive 挂载到当前设备{' '}
+                      <span className="font-mono text-slate-200">{session || '当前设备'}</span>（不要在浏览器 Colab scratchpad 网页挂载）：
+                    </p>
+
+                    {sessionExists ? (
+                      <div className="space-y-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={
+                              mountBusy ||
+                              mountState?.stage === 'starting' ||
+                              mountState?.stage === 'awaiting_auth' ||
+                              mountState?.stage === 'mounting'
+                            }
+                            onClick={() => void handleStartDriveMount()}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold cursor-pointer disabled:opacity-50"
+                          >
+                            {(mountBusy || mountState?.stage === 'starting' || mountState?.stage === 'mounting') && (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            )}
+                            {driveMounted ? '重新验证 / 挂载 /content/drive' : '一键挂载 Drive 到当前设备'}
+                          </button>
+                          {(mountState?.stage === 'starting' ||
+                            mountState?.stage === 'awaiting_auth' ||
+                            mountState?.stage === 'mounting') && (
+                            <button
+                              type="button"
+                              onClick={() => void handleCancelDriveMount()}
+                              className="px-2.5 py-1.5 rounded-lg border border-slate-700 text-slate-300 hover:bg-slate-800 cursor-pointer"
+                            >
+                              取消挂载
+                            </button>
+                          )}
+                        </div>
+
+                        {mountState?.stage === 'awaiting_auth' && mountState.auth_url && (
+                          <div className="rounded-lg border border-sky-500/35 bg-sky-500/10 p-2.5 space-y-2 text-[11px]">
+                            <div className="font-semibold text-sky-300">需要 Google Drive 授权（两步完成）</div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <a
+                                href={mountState.auth_url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-500 text-slate-950 font-semibold hover:bg-sky-400"
+                              >
+                                <ExternalLink className="w-3 h-3" /> 1. 打开 Google Drive 授权页
+                              </a>
+                              <button
+                                type="button"
+                                onClick={() => void copySnippet(mountState.auth_url || '', 'Google 授权链接')}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-sky-500/30 text-sky-300 hover:bg-sky-500/15 cursor-pointer"
+                              >
+                                <Copy className="w-3 h-3" /> 复制授权链接
+                              </button>
+                              <button
+                                type="button"
+                                disabled={mountBusy}
+                                onClick={() => void handleConfirmDriveMount()}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold cursor-pointer"
+                              >
+                                2. 我已完成授权，继续挂载
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
+                        {(mountState?.stage === 'starting' || mountState?.stage === 'mounting') && (
+                          <div className="text-[11px] text-sky-300 flex items-center gap-1.5">
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            {mountState.stage === 'starting'
+                              ? `正在向设备 ${session} 发起 drive.mount('/content/drive')...`
+                              : '正在将 Google Drive 凭证写入当前虚拟机并完成挂载...'}
+                          </div>
+                        )}
+
+                        {mountState?.stage === 'succeeded' && (
+                          <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] text-emerald-300">
+                            已成功挂载到 <code className="font-mono">{mountState.mount_path}</code>，现在可直接点击「保存并同步测试」。
+                          </div>
+                        )}
+
+                        {mountState?.stage === 'failed' && mountState.error && (
+                          <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-300 whitespace-pre-wrap">
+                            挂载失败：{mountState.error}
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="text-[11px] text-slate-400">
+                        请先选择在线设备后再挂载，或执行：<code className="font-mono text-amber-300">colab drivemount -s {'<设备名>'} /content/drive</code>
+                      </div>
+                    )}
+                  </div>
                 )}
-                <input
-                  ref={rcloneFileInputRef}
-                  type="file"
-                  accept=".conf,.txt,text/plain"
-                  className="hidden"
-                  onChange={handleRcloneFileChange}
-                />
-                <button
-                  type="button"
-                  onClick={() => rcloneFileInputRef.current?.click()}
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                >
-                  <Upload className="w-3 h-3" /> 导入 .conf 文件
-                </button>
-              </div>
-            </div>
-            <textarea
-              rows={5}
-              value={form.rclone_config}
-              onChange={(e) => {
-                setForm({ ...form, rclone_config: e.target.value });
-                setClearRclone(false);
-                setTestResult(null);
-              }}
-              placeholder={
-                initialMeta.rclone_config_set
-                  ? '留空表示保留本机已保存的 rclone.conf；如需更换请粘贴或导入完整 [gdrive] 配置区块'
-                  : '[gdrive]\ntype = drive\nscope = drive\ntoken = {"access_token":"...","token_type":"Bearer","refresh_token":"...","expiry":"..."}'
-              }
-              spellCheck={false}
-              className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-950 text-slate-100 p-3 font-mono text-[11px]"
-            />
-            {initialMeta.rclone_config_set && (
-              <label className="mt-1 inline-flex items-center gap-1.5 text-rose-400 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={clearRclone}
-                  onChange={(e) => setClearRclone(e.target.checked)}
-                />
-                清除已保存的 rclone.conf
-              </label>
-            )}
-          </div>
 
-          {testResult && (
-            <div
-              className={`rounded-xl border px-3 py-2.5 text-[11px] whitespace-pre-wrap leading-relaxed ${
-                testResult.ok
-                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-                  : 'border-rose-500/30 bg-rose-500/10 text-rose-300'
-              }`}
-            >
-              <div className="font-semibold mb-0.5">
-                {testResult.ok ? 'Google Drive 连通正常' : 'Google Drive 测试未通过'}
+                <div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                    <label className="font-semibold">rclone.conf 凭证（当前节点独立配置）</label>
+                    <div className="flex items-center gap-2">
+                      {nodeCfg?.node_rclone_config_set && !clearRclone ? (
+                        <span className="text-emerald-400">当前节点已配置独立 rclone.conf</span>
+                      ) : nodeCfg?.global_rclone_config_set ? (
+                        <span className="text-sky-400">当前继承共享 rclone.conf</span>
+                      ) : (
+                        <span className="text-slate-500">尚未配置 rclone.conf</span>
+                      )}
+                      <input
+                        ref={rcloneFileInputRef}
+                        type="file"
+                        accept=".conf,.txt,text/plain"
+                        className="hidden"
+                        onChange={handleRcloneFileChange}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => rcloneFileInputRef.current?.click()}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                      >
+                        <Upload className="w-3 h-3" /> 导入 .conf 文件
+                      </button>
+                    </div>
+                  </div>
+                  <textarea
+                    rows={4}
+                    value={rcloneConfigText}
+                    onChange={(e) => {
+                      setRcloneConfigText(e.target.value);
+                      setClearRclone(false);
+                      setTestResult(null);
+                    }}
+                    placeholder={
+                      nodeCfg?.node_rclone_config_set
+                        ? '留空表示保留当前节点已存储的 rclone.conf；粘贴新内容将覆盖当前节点配置'
+                        : nodeCfg?.global_rclone_config_set
+                        ? '当前继承批量部署共享 rclone.conf；如需为本节点单独指定凭证，请粘贴 [gdrive] 区块'
+                        : '[gdrive]\ntype = drive\nscope = drive\ntoken = {"access_token":"...","token_type":"Bearer","refresh_token":"...","expiry":"..."}'
+                    }
+                    spellCheck={false}
+                    className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-950 text-slate-100 p-3 font-mono text-[11px]"
+                  />
+                  {nodeCfg?.node_rclone_config_set && (
+                    <label className="mt-1 inline-flex items-center gap-1.5 text-rose-400 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={clearRclone}
+                        onChange={(e) => setClearRclone(e.target.checked)}
+                      />
+                      清除当前节点的独立 rclone.conf
+                    </label>
+                  )}
+                </div>
+
+                {testResult && (
+                  <div
+                    className={`rounded-xl border px-3 py-2.5 text-[11px] whitespace-pre-wrap leading-relaxed ${
+                      testResult.ok
+                        ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                        : 'border-rose-500/30 bg-rose-500/10 text-rose-300'
+                    }`}
+                  >
+                    <div className="font-semibold mb-0.5">
+                      {testResult.ok ? '输出通道连通正常' : '输出通道测试未通过'}
+                    </div>
+                    {testResult.message}
+                  </div>
+                )}
               </div>
-              {testResult.message}
-            </div>
+            </>
           )}
         </div>
 
@@ -4199,7 +4563,7 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
           {sessionExists && (
             <button
               type="button"
-              disabled={saving || testing}
+              disabled={loadingNodeCfg || !nodeCfg || saving || testing}
               onClick={() => void handleSaveAndTest()}
               className="px-4 py-2 rounded-xl text-xs font-semibold border border-sky-500/40 bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 cursor-pointer disabled:opacity-50"
             >
@@ -4208,10 +4572,10 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
           )}
           <button
             type="submit"
-            disabled={saving || testing}
+            disabled={loadingNodeCfg || !nodeCfg || saving || testing}
             className="px-4 py-2 rounded-xl text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer disabled:opacity-50"
           >
-            {saving ? '保存中...' : '保存配置'}
+            {saving ? '保存中...' : '保存节点配置'}
           </button>
         </div>
       </form>

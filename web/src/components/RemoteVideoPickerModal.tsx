@@ -9,13 +9,29 @@ import {
   Film,
   Folder,
   FolderOpen,
+  History,
   Loader2,
+  Plus,
   RefreshCw,
   Search,
+  Star,
+  Trash2,
   X,
 } from 'lucide-react';
 import { api } from '../api/client';
 import type { FileEntry } from '../types';
+import {
+  addCustomQuickDir,
+  clearDirHistory,
+  getBuiltinQuickDirs,
+  loadCustomQuickDirs,
+  loadDirHistory,
+  normalizeQuickDirPath,
+  recordDirHistory,
+  removeCustomQuickDir,
+  removeDirHistoryItem,
+  type QuickDirItem,
+} from '../utils/quickDirs';
 
 export interface RemoteVideoPickerModalProps {
   open: boolean;
@@ -24,6 +40,7 @@ export interface RemoteVideoPickerModalProps {
   mode?: 'file' | 'multi-file' | 'dir';
   currentPath?: string;
   initialSelectedPaths?: string[];
+  nodeQuickDirs?: QuickDirItem[];
   title?: string;
   confirmLabel?: string;
   onSelect: (path: string) => void;
@@ -49,13 +66,6 @@ const VIDEO_EXTENSIONS = new Set([
   '.rmvb',
   '.vob',
 ]);
-
-const QUICK_DIRS = [
-  { label: '/content', path: '/content' },
-  { label: '/content/jasna-inputs', path: '/content/jasna-inputs' },
-  { label: 'Google Drive', path: '/content/drive/MyDrive' },
-  { label: '根目录 /', path: '/' },
-];
 
 function getFileExt(name: string): string {
   const dot = name.lastIndexOf('.');
@@ -83,9 +93,13 @@ function parentDir(p: string): string {
   return idx <= 0 ? '/' : clean.slice(0, idx);
 }
 
-function inferInitialDir(currentPath?: string, mode: 'file' | 'multi-file' | 'dir' = 'file'): string {
+function inferInitialDir(
+  currentPath?: string,
+  mode: 'file' | 'multi-file' | 'dir' = 'file',
+  fallbackDir = '/content'
+): string {
   const trimmed = (currentPath || '').trim();
-  if (!trimmed.startsWith('/')) return '/content';
+  if (!trimmed.startsWith('/')) return fallbackDir || '/content';
   const clean = trimmed.replace(/\/+$/, '') || '/';
   if (mode === 'dir') {
     return clean;
@@ -105,19 +119,32 @@ export const RemoteVideoPickerModal: React.FC<RemoteVideoPickerModalProps> = ({
   mode = 'file',
   currentPath,
   initialSelectedPaths,
+  nodeQuickDirs,
   title,
   confirmLabel,
   onSelect,
   onSelectMultiple,
   onClose,
 }) => {
-  const [cwd, setCwd] = useState('/content');
-  const [pathDraft, setPathDraft] = useState('/content');
+  const defaultRoot = useMemo(() => {
+    const firstValid = (nodeQuickDirs || []).find((d) => d.path.startsWith('/'))?.path;
+    if (firstValid) return firstValid;
+    return session.startsWith('ssh::') || session.startsWith('local::') ? '/' : '/content';
+  }, [nodeQuickDirs, session]);
+
+  const [cwd, setCwd] = useState(defaultRoot);
+  const [pathDraft, setPathDraft] = useState(defaultRoot);
   const [entries, setEntries] = useState<FileEntry[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
+  const [customQuickDirs, setCustomQuickDirs] = useState<QuickDirItem[]>(() => loadCustomQuickDirs(session));
+  const [dirHistory, setDirHistory] = useState<string[]>(() => loadDirHistory(session));
+  const [addingQuickDir, setAddingQuickDir] = useState(false);
+  const [newQuickPath, setNewQuickPath] = useState('');
+  const [newQuickLabel, setNewQuickLabel] = useState('');
+  const builtinQuickDirs = useMemo(() => getBuiltinQuickDirs(session, nodeQuickDirs), [session, nodeQuickDirs]);
   const [videoOnly, setVideoOnly] = useState(true);
   const [selectedPath, setSelectedPath] = useState('');
   const [selectedPaths, setSelectedPaths] = useState<string[]>([]);
@@ -138,7 +165,7 @@ export const RemoteVideoPickerModal: React.FC<RemoteVideoPickerModalProps> = ({
         setEntries([]);
         return;
       }
-      const normalized = targetDir.trim() || '/content';
+      const normalized = targetDir.trim() || defaultRoot;
       const seq = ++reqSeqRef.current;
       setLoading(true);
       setError('');
@@ -150,18 +177,20 @@ export const RemoteVideoPickerModal: React.FC<RemoteVideoPickerModalProps> = ({
         setCwd(resolved);
         setPathDraft(resolved);
         setEntries(res.entries || []);
+        setDirHistory(recordDirHistory(session, resolved));
       } catch (err) {
         if (seq !== reqSeqRef.current) return;
         const msg = err instanceof Error ? err.message : String(err);
-        if (allowFallback && normalized !== '/content') {
-          setNotice(`目录 ${normalized} 不可访问，已自动切换至 /content`);
+        if (allowFallback && normalized !== defaultRoot) {
+          setNotice(`目录 ${normalized} 不可访问，已自动切换至 ${defaultRoot}`);
           try {
-            const fallbackRes = await api.listFiles(session, '/content', true);
+            const fallbackRes = await api.listFiles(session, defaultRoot, true);
             if (seq !== reqSeqRef.current) return;
-            const resolved = fallbackRes.path || '/content';
+            const resolved = fallbackRes.path || defaultRoot;
             setCwd(resolved);
             setPathDraft(resolved);
             setEntries(fallbackRes.entries || []);
+            setDirHistory(recordDirHistory(session, resolved));
             return;
           } catch (fallbackErr) {
             if (seq !== reqSeqRef.current) return;
@@ -178,8 +207,13 @@ export const RemoteVideoPickerModal: React.FC<RemoteVideoPickerModalProps> = ({
         }
       }
     },
-    [session, sessionExists]
+    [session, sessionExists, defaultRoot]
   );
+
+  useEffect(() => {
+    setCustomQuickDirs(loadCustomQuickDirs(session));
+    setDirHistory(loadDirHistory(session));
+  }, [session, open]);
 
   useEffect(() => {
     if (!open) {
@@ -193,7 +227,7 @@ export const RemoteVideoPickerModal: React.FC<RemoteVideoPickerModalProps> = ({
     }
     const activeMode = modeRef.current;
     const rawPath = (currentPathRef.current || '').trim();
-    const initDir = inferInitialDir(rawPath, activeMode);
+    const initDir = inferInitialDir(rawPath, activeMode, defaultRoot);
     setSelectedPath(activeMode === 'file' && rawPath.startsWith('/') ? rawPath : '');
     const initMulti = Array.isArray(initialSelectedPathsRef.current)
       ? initialSelectedPathsRef.current.filter((p) => typeof p === 'string' && p.startsWith('/')).slice(0, 50)
@@ -201,8 +235,11 @@ export const RemoteVideoPickerModal: React.FC<RemoteVideoPickerModalProps> = ({
     setSelectedPaths(initMulti);
     setSearchQuery('');
     setNotice('');
+    setAddingQuickDir(false);
+    setNewQuickPath('');
+    setNewQuickLabel('');
     void loadDirectory(initDir, true);
-  }, [open, loadDirectory]);
+  }, [open, loadDirectory, defaultRoot]);
 
   useEffect(() => {
     if (!open) return;
@@ -280,11 +317,13 @@ export const RemoteVideoPickerModal: React.FC<RemoteVideoPickerModalProps> = ({
 
   const handleConfirm = () => {
     if (mode === 'dir') {
+      setDirHistory(recordDirHistory(session, cwd));
       onSelect(cwd);
       return;
     }
     if (mode === 'multi-file') {
       if (selectedPaths.length === 0) return;
+      setDirHistory(recordDirHistory(session, cwd));
       if (onSelectMultiple) {
         onSelectMultiple(selectedPaths);
       } else {
@@ -293,7 +332,33 @@ export const RemoteVideoPickerModal: React.FC<RemoteVideoPickerModalProps> = ({
       return;
     }
     if (!selectedPath) return;
+    setDirHistory(recordDirHistory(session, cwd));
     onSelect(selectedPath);
+  };
+
+  const normalizedCwd = normalizeQuickDirPath(cwd);
+  const isCurrentPinned = Boolean(normalizedCwd && customQuickDirs.some((q) => q.path === normalizedCwd));
+
+  const handleTogglePinCurrent = () => {
+    if (!normalizedCwd) return;
+    if (isCurrentPinned) {
+      setCustomQuickDirs(removeCustomQuickDir(session, normalizedCwd));
+    } else {
+      setCustomQuickDirs(addCustomQuickDir(session, normalizedCwd));
+    }
+  };
+
+  const handleAddQuickDirSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const norm = normalizeQuickDirPath(newQuickPath);
+    if (!norm) {
+      setNotice('快捷目录路径必须以 / 或 ~ 开头');
+      return;
+    }
+    setCustomQuickDirs(addCustomQuickDir(session, norm, newQuickLabel));
+    setAddingQuickDir(false);
+    setNewQuickPath('');
+    setNewQuickLabel('');
   };
 
   const toggleMultiPath = (path: string) => {
@@ -375,17 +440,18 @@ export const RemoteVideoPickerModal: React.FC<RemoteVideoPickerModalProps> = ({
           </button>
         </div>
 
-        {/* Quick directories & Path input */}
-        <div className="px-5 py-3 border-b border-slate-200 dark:border-slate-800 space-y-2.5 bg-slate-50/70 dark:bg-slate-950/50">
+        {/* Quick directories, History & Path input */}
+        <div className="px-5 py-3 border-b border-slate-200 dark:border-slate-800 space-y-2 bg-slate-50/70 dark:bg-slate-950/50">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="text-[11px] text-slate-500 mr-1">快捷目录:</span>
-            {QUICK_DIRS.map((q) => (
+            {builtinQuickDirs.map((q) => (
               <button
-                key={q.path}
+                key={`builtin-${q.path}`}
                 type="button"
+                title={q.path}
                 onClick={() => void loadDirectory(q.path, false)}
                 className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border cursor-pointer transition-colors ${
-                  cwd === q.path
+                  normalizedCwd === q.path
                     ? 'border-amber-500/50 bg-amber-500/15 text-amber-500'
                     : 'border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
                 }`}
@@ -393,7 +459,151 @@ export const RemoteVideoPickerModal: React.FC<RemoteVideoPickerModalProps> = ({
                 {q.label}
               </button>
             ))}
+            {customQuickDirs.map((q) => (
+              <div
+                key={`custom-${q.path}`}
+                className={`inline-flex items-center rounded-lg border text-[11px] font-medium transition-colors ${
+                  normalizedCwd === q.path
+                    ? 'border-amber-500/60 bg-amber-500/15 text-amber-400'
+                    : 'border-sky-500/35 bg-sky-500/10 text-sky-300 hover:bg-sky-500/15'
+                }`}
+              >
+                <button
+                  type="button"
+                  title={`自定义快捷目录: ${q.path}`}
+                  onClick={() => void loadDirectory(q.path, false)}
+                  className="inline-flex items-center gap-1 pl-2 pr-1.5 py-1 cursor-pointer"
+                >
+                  <Star className="w-2.5 h-2.5 fill-current" />
+                  <span>{q.label}</span>
+                </button>
+                <button
+                  type="button"
+                  title={`移除快捷目录 ${q.path}`}
+                  onClick={() => setCustomQuickDirs(removeCustomQuickDir(session, q.path))}
+                  className="pr-1.5 pl-0.5 py-1 text-slate-400 hover:text-rose-400 cursor-pointer"
+                >
+                  <X className="w-2.5 h-2.5" />
+                </button>
+              </div>
+            ))}
+            <button
+              type="button"
+              onClick={handleTogglePinCurrent}
+              disabled={!normalizedCwd}
+              title={isCurrentPinned ? '从快捷目录移除当前目录' : '收藏当前目录到快捷目录'}
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] border cursor-pointer disabled:opacity-40 ${
+                isCurrentPinned
+                  ? 'border-amber-500/50 bg-amber-500/15 text-amber-400'
+                  : 'border-slate-300 dark:border-slate-700 text-slate-500 hover:text-amber-400 hover:border-amber-500/40'
+              }`}
+            >
+              <Star className={`w-3 h-3 ${isCurrentPinned ? 'fill-current' : ''}`} />
+              {isCurrentPinned ? '已收藏' : '收藏当前'}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setAddingQuickDir((v) => {
+                  const next = !v;
+                  if (next) {
+                    setNewQuickPath(pathDraft || cwd);
+                    setNewQuickLabel('');
+                  }
+                  return next;
+                });
+              }}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] border border-dashed border-slate-400 dark:border-slate-600 text-slate-500 dark:text-slate-300 hover:border-sky-500/50 hover:text-sky-400 cursor-pointer"
+            >
+              <Plus className="w-3 h-3" /> 添加目录
+            </button>
           </div>
+
+          {addingQuickDir && (
+            <form onSubmit={handleAddQuickDirSubmit} className="flex flex-wrap items-center gap-1.5 pt-0.5">
+              <input
+                value={newQuickPath}
+                onChange={(e) => setNewQuickPath(e.target.value)}
+                placeholder="输入目录路径，如 /content/videos 或 ~/data"
+                className="flex-1 min-w-[200px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 text-[11px] font-mono"
+              />
+              <input
+                value={newQuickLabel}
+                onChange={(e) => setNewQuickLabel(e.target.value)}
+                placeholder="显示名称（可选）"
+                className="w-32 sm:w-40 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 text-[11px]"
+              />
+              <button
+                type="submit"
+                className="px-2.5 py-1 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-[11px] cursor-pointer"
+              >
+                保存
+              </button>
+              <button
+                type="button"
+                onClick={() => setAddingQuickDir(false)}
+                className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 text-[11px] text-slate-400 hover:text-slate-200 cursor-pointer"
+              >
+                取消
+              </button>
+            </form>
+          )}
+
+          {dirHistory.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="inline-flex items-center gap-1 text-[11px] text-slate-500 mr-0.5">
+                <History className="w-3 h-3" /> 最近历史:
+              </span>
+              {dirHistory.map((hp) => {
+                const pinned = customQuickDirs.some((q) => q.path === hp);
+                return (
+                  <div
+                    key={`hist-${hp}`}
+                    className={`inline-flex items-center rounded-lg border text-[11px] font-mono ${
+                      normalizedCwd === hp
+                        ? 'border-emerald-500/45 bg-emerald-500/10 text-emerald-400'
+                        : 'border-slate-300/80 dark:border-slate-800 bg-white/60 dark:bg-slate-900/70 text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      title={hp}
+                      onClick={() => void loadDirectory(hp, false)}
+                      className="pl-2 pr-1 py-0.5 max-w-[180px] truncate hover:text-slate-200 cursor-pointer"
+                    >
+                      {hp}
+                    </button>
+                    {!pinned && (
+                      <button
+                        type="button"
+                        title={`收藏 ${hp} 到快捷目录`}
+                        onClick={() => setCustomQuickDirs(addCustomQuickDir(session, hp))}
+                        className="px-0.5 py-0.5 text-slate-500 hover:text-amber-400 cursor-pointer"
+                      >
+                        <Star className="w-2.5 h-2.5" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      title={`删除历史记录 ${hp}`}
+                      onClick={() => setDirHistory(removeDirHistoryItem(session, hp))}
+                      className="pr-1.5 pl-0.5 py-0.5 text-slate-500 hover:text-rose-400 cursor-pointer"
+                    >
+                      <X className="w-2.5 h-2.5" />
+                    </button>
+                  </div>
+                );
+              })}
+              <button
+                type="button"
+                onClick={() => setDirHistory(clearDirHistory(session))}
+                title="清空最近目录历史"
+                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] text-slate-500 hover:text-rose-400 cursor-pointer ml-auto"
+              >
+                <Trash2 className="w-2.5 h-2.5" /> 清空
+              </button>
+            </div>
+          )}
 
           <form onSubmit={handleJumpSubmit} className="flex items-center gap-2">
             <button

@@ -331,10 +331,10 @@ func (m *Manager) isSSHWatchPaused(session string) bool {
 	return m.sshWatchPaused[session]
 }
 
-// OnSSHDisconnected pauses the SSH watch stream for session so manually released 1/1 SSH slots
+// OnSSHDisconnected pauses the SSH watch stream for Colab sessions so manually released 1/1 SSH slots
 // (e.g. for local VS Code) are never immediately reclaimed by background auto-reconnect.
 func (m *Manager) OnSSHDisconnected(session string) {
-	if session == "" {
+	if session == "" || !isColabNodeKey(session) {
 		return
 	}
 	m.mu.Lock()

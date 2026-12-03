@@ -297,3 +297,354 @@ func TestSchedulerEligibilityScoringAndDispatch(t *testing.T) {
 		t.Fatalf("marshal TaskPoolSnapshot failed: %v", err)
 	}
 }
+
+func TestPublishStripsNodePathsAndEnforcesPinnedInputs(t *testing.T) {
+	// 1. Auto/pool must reject remote, batch, and dir
+	for _, dm := range []DispatchMode{DispatchModeAuto, DispatchModePool} {
+		cand := []string{}
+		if dm == DispatchModePool {
+			cand = []string{"ssh::n1"}
+		}
+		if err := ValidatePublishRequest(&PublishTasksRequest{
+			InputSource: "remote",
+			InputPath:   "/mnt/local/a.mp4",
+			Mode:        "run",
+			Model:       "ltx",
+			Dispatch:    DispatchPolicy{Mode: dm, CandidateNodes: cand},
+		}); err == nil {
+			t.Fatalf("expected error for mode %s with remote input", dm)
+		}
+		if err := ValidatePublishRequest(&PublishTasksRequest{
+			InputSource: "batch",
+			InputPaths:  []string{"/mnt/local/a.mp4", "/mnt/local/b.mp4"},
+			Mode:        "run",
+			Model:       "ltx",
+			Dispatch:    DispatchPolicy{Mode: dm, CandidateNodes: cand},
+		}); err == nil {
+			t.Fatalf("expected error for mode %s with batch remote paths", dm)
+		}
+		if err := ValidatePublishRequest(&PublishTasksRequest{
+			InputSource: "dir",
+			InputDir:    "/mnt/local/in",
+			Mode:        "run",
+			Model:       "ltx",
+			Dispatch:    DispatchPolicy{Mode: dm, CandidateNodes: cand},
+		}); err == nil {
+			t.Fatalf("expected error for mode %s with dir input", dm)
+		}
+	}
+
+	// 2. Reject drive_mount on publish, and strip all node-local paths & drive_dest
+	if err := ValidatePublishRequest(&PublishTasksRequest{
+		InputSource: "url",
+		URLs:        []string{"https://example.com/v1.mp4"},
+		Mode:        "run",
+		Model:       "ltx",
+		UploadMode:  "drive_mount",
+		Dispatch:    DispatchPolicy{Mode: DispatchModeAuto},
+	}); err == nil {
+		t.Fatalf("expected error when UploadMode=drive_mount on publish")
+	}
+
+	req := PublishTasksRequest{
+		InputSource:  "url",
+		URLs:         []string{"https://example.com/v1.mp4"},
+		Mode:         "run",
+		Model:        "ltx",
+		OutputPath:   "/tmp/custom-out.mp4",
+		OutputDir:    "/tmp/custom-dir",
+		LocalCopyDir: "/tmp/custom-archive",
+		UploadMode:   "local_dir",
+		DriveDest:    "/content/drive/MyDrive/hacked",
+		Dispatch:     DispatchPolicy{Mode: DispatchModeAuto},
+	}
+	if err := ValidatePublishRequest(&req); err != nil {
+		t.Fatalf("ValidatePublishRequest(url/local_dir) failed: %v", err)
+	}
+	if req.OutputPath != "" || req.OutputDir != "" || req.LocalCopyDir != "" || req.DriveDest != "" {
+		t.Fatalf("expected node-local paths and driveDest stripped, got outPath=%q outDir=%q localCopy=%q driveDest=%q",
+			req.OutputPath, req.OutputDir, req.LocalCopyDir, req.DriveDest)
+	}
+
+	reqRclone := PublishTasksRequest{
+		InputSource: "rclone",
+		Inputs:      []TaskInputItem{{Source: "rclone", RclonePath: "gdrive:in/a.mp4"}},
+		Mode:        "run",
+		Model:       "ltx",
+		UploadMode:  "rclone",
+		DriveDest:   "gdrive:Jasna/custom",
+		Dispatch:    DispatchPolicy{Mode: DispatchModeAuto},
+	}
+	if err := ValidatePublishRequest(&reqRclone); err != nil {
+		t.Fatalf("ValidatePublishRequest(rclone) failed: %v", err)
+	}
+	if reqRclone.DriveDest != "" {
+		t.Fatalf("expected DriveDest stripped even when UploadMode=rclone, got %q", reqRclone.DriveDest)
+	}
+
+	// Verify empty UploadMode follows node config during eligibility checks
+	if ok, reason := checkNodeEligibleForTask(NodeScheduleCandidate{
+		NodeKey:         "ssh::n1",
+		Online:          true,
+		OverviewReady:   true,
+		JasnaInstalled:  true,
+		Activated:       true,
+		SupportsStaging: true,
+		RcloneReady:     false,
+		DiskFreeGB:      50,
+		FreeSlots:       1,
+	}, ManagedTask{
+		InputSource: "url",
+		Spec:        TaskSpec{Mode: "run", AutoUpload: true, UploadMode: ""},
+		Dispatch:    DispatchPolicy{Mode: DispatchModeAuto},
+	}, config.JasnaConfig{UploadMode: "rclone"}); ok || !strings.Contains(reason, "rclone") {
+		t.Fatalf("expected empty UploadMode with node UploadMode=rclone and !RcloneReady to reject, got ok=%v reason=%q", ok, reason)
+	}
+	if ok, reason := checkNodeEligibleForTask(NodeScheduleCandidate{
+		NodeKey:         "ssh::n1",
+		Online:          true,
+		OverviewReady:   true,
+		JasnaInstalled:  true,
+		Activated:       true,
+		SupportsStaging: true,
+		RcloneReady:     true,
+		DiskFreeGB:      50,
+		FreeSlots:       1,
+	}, ManagedTask{
+		InputSource: "url",
+		Spec:        TaskSpec{Mode: "run", AutoUpload: true, UploadMode: ""},
+		Dispatch:    DispatchPolicy{Mode: DispatchModeAuto},
+	}, config.JasnaConfig{UploadMode: "rclone"}); !ok {
+		t.Fatalf("expected empty UploadMode with node UploadMode=rclone and RcloneReady=true to pass, got reason=%q", reason)
+	}
+}
+
+func TestSchedulerGuardsNodeLocalReassignmentAndDiskCheck(t *testing.T) {
+	cfgDir := t.TempDir()
+	store, err := config.NewStore(filepath.Join(cfgDir, "config.json"), config.AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	_, err = store.AddSSHNode(config.SSHNodeConfig{
+		ID:        "n1",
+		Name:      "Node-1",
+		Enabled:   true,
+		Host:      "10.0.0.1",
+		User:      "ubuntu",
+		WorkDir:   "/mnt/nvme/work",
+		OutputDir: "/mnt/nvme/out",
+	})
+	if err != nil {
+		t.Fatalf("AddSSHNode failed: %v", err)
+	}
+	reg := nodes.NewRegistry(store, nil)
+	mgr := NewManager(&spyRunner{}, store, nil, nil)
+	mgr.SetRegistry(reg)
+	defer mgr.Shutdown()
+
+	// Verify node-configured paths resolve independently per node
+	wd, _, _, od := mgr.sessionNodePaths("ssh::n1")
+	if wd != "/mnt/nvme/work" || od != "/mnt/nvme/out" {
+		t.Fatalf("unexpected resolved paths for ssh::n1: work=%q out=%q", wd, od)
+	}
+
+	// Verify disk space check applies even to non-staging (shared_path) tasks, and local_dir requires node config
+	lowDisk := NodeScheduleCandidate{
+		NodeKey:        "ssh::n1",
+		Online:         true,
+		OverviewReady:  true,
+		JasnaInstalled: true,
+		Activated:      true,
+		DiskFreeGB:     3.5,
+		FreeSlots:      1,
+	}
+	ok, reason := checkNodeEligibleForTask(lowDisk, ManagedTask{
+		InputSource: "shared_path",
+		Spec:        TaskSpec{Mode: "run", UploadMode: "none"},
+		Dispatch:    DispatchPolicy{Mode: DispatchModeAuto},
+	}, config.JasnaConfig{})
+	if ok || !strings.Contains(reason, "磁盘空间不足") {
+		t.Fatalf("expected low disk rejection for non-staging task, got ok=%v reason=%q", ok, reason)
+	}
+
+	ok, reason = checkNodeEligibleForTask(NodeScheduleCandidate{
+		NodeKey:         "ssh::n1",
+		Online:          true,
+		OverviewReady:   true,
+		JasnaInstalled:  true,
+		Activated:       true,
+		SupportsStaging: true,
+		DiskFreeGB:      50,
+		FreeSlots:       1,
+	}, ManagedTask{
+		InputSource: "url",
+		Spec:        TaskSpec{Mode: "run", AutoUpload: true, UploadMode: "local_dir"},
+		Dispatch:    DispatchPolicy{Mode: DispatchModeAuto},
+	}, config.JasnaConfig{})
+	if ok || !strings.Contains(reason, "未配置本地输出/归档目录") {
+		t.Fatalf("expected local_dir missing output dir rejection, got ok=%v reason=%q", ok, reason)
+	}
+
+	noUpload := false
+	// Configure distinct node/batch defaults before publishing to ensure PublishManagedTasks does NOT overwrite them.
+	if _, err := store.Update(func(c *config.AppConfig) {
+		c.Jasna.OutputFormat = "mkv"
+		c.Jasna.UploadMode = "local_dir"
+		c.Jasna.DriveDest = "gdrive:Jasna/node-kept"
+	}); err != nil {
+		t.Fatalf("store.Update failed: %v", err)
+	}
+	// Publish a pinned batch(remote) task targeting offline node ssh::n1
+	resp, err := mgr.PublishManagedTasks(context.Background(), PublishTasksRequest{
+		InputSource:  "batch",
+		InputPaths:   []string{"/data/a.mp4", "/data/b.mp4"},
+		SplitMode:    SplitModeSingleBatch,
+		Mode:         "run",
+		Model:        "ltx-4step",
+		OutputFormat: "mp4",
+		AutoUpload:   &noUpload,
+		UploadMode:   "none",
+		OutputDir:    "/should/be/stripped",
+		DriveDest:    "gdrive:Jasna/should-not-overwrite",
+		Dispatch:     DispatchPolicy{Mode: DispatchModePinned, TargetNode: "ssh::n1"},
+	})
+	if err != nil {
+		t.Fatalf("PublishManagedTasks pinned batch failed: %v", err)
+	}
+	mt := resp.Tasks[0]
+	if mt.Spec.OutputDir != "" || mt.Spec.OutputPath != "" || mt.Spec.LocalCopyDir != "" || mt.Spec.DriveDest != "" {
+		t.Fatalf("expected TaskSpec node paths and driveDest empty, got %+v", mt.Spec)
+	}
+	afterCfg := store.Get().Jasna
+	if afterCfg.OutputFormat != "mp4" || afterCfg.UploadMode != "local_dir" || afterCfg.DriveDest != "gdrive:Jasna/node-kept" {
+		t.Fatalf("expected PublishManagedTasks to save OutputFormat=mp4 without overwriting batch/node upload defaults, got fmt=%q uploadMode=%q driveDest=%q",
+			afterCfg.OutputFormat, afterCfg.UploadMode, afterCfg.DriveDest)
+	}
+
+	// UpdateTask must block switching batch(remote) to auto or another node
+	if _, err := mgr.UpdateManagedTask(context.Background(), mt.ID, UpdateManagedTaskRequest{
+		Dispatch: &DispatchPolicy{Mode: DispatchModeAuto},
+	}); err == nil {
+		t.Fatalf("expected UpdateManagedTask to reject switching node-local batch to auto")
+	}
+	if _, err := mgr.UpdateManagedTask(context.Background(), mt.ID, UpdateManagedTaskRequest{
+		Dispatch: &DispatchPolicy{Mode: DispatchModePinned, TargetNode: "ssh::n2"},
+	}); err == nil {
+		t.Fatalf("expected UpdateManagedTask to reject changing target node for node-local batch")
+	}
+
+	// DispatchNow must block dispatching node-local task to a different node
+	if _, err := mgr.DispatchNowManagedTask(context.Background(), mt.ID, DispatchNowRequest{
+		TargetNode: "ssh::n2",
+	}); err == nil {
+		t.Fatalf("expected DispatchNowManagedTask to reject dispatching node-local task to ssh::n2")
+	}
+
+	// Cancel then attempt RetryTask with cross-node or auto dispatch
+	if _, err := mgr.CancelManagedTask(context.Background(), mt.ID); err != nil {
+		t.Fatalf("CancelManagedTask failed: %v", err)
+	}
+	if _, err := mgr.RetryManagedTask(context.Background(), mt.ID, RetryManagedTaskRequest{
+		Mode:     "redispatch",
+		Dispatch: &DispatchPolicy{Mode: DispatchModeAuto},
+	}); err == nil {
+		t.Fatalf("expected RetryManagedTask to reject switching node-local task to auto")
+	}
+	if _, err := mgr.RetryManagedTask(context.Background(), mt.ID, RetryManagedTaskRequest{
+		Mode:     "redispatch",
+		Dispatch: &DispatchPolicy{Mode: DispatchModePinned, TargetNode: "ssh::n2"},
+	}); err == nil {
+		t.Fatalf("expected RetryManagedTask to reject cross-node target ssh::n2")
+	}
+}
+
+func TestBuildSnapshotExcludesUndeployedAndUnactivatedNodes(t *testing.T) {
+	store, err := config.NewStore(filepath.Join(t.TempDir(), "config.json"), config.AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	for _, n := range []config.SSHNodeConfig{
+		{ID: "raw", Name: "Raw Node (No Jasna)", Host: "10.0.1.1", User: "root", Enabled: true, MaxConcurrent: 2},
+		{ID: "unact", Name: "Unactivated Node", Host: "10.0.1.2", User: "root", Enabled: true, MaxConcurrent: 2},
+		{ID: "ready", Name: "Ready Node", Host: "10.0.1.3", User: "root", Enabled: true, MaxConcurrent: 2},
+	} {
+		if _, err := store.AddSSHNode(n); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	reg := nodes.NewRegistry(store, nil)
+	now := time.Now().Unix()
+	reg.UpdateProbeCache("ssh::raw", nodes.ProbeSummary{Online: true, GPUNames: []string{"RTX 4090"}, GPUCount: 1, ProbedAtSec: now})
+	reg.UpdateProbeCache("ssh::unact", nodes.ProbeSummary{Online: true, GPUNames: []string{"RTX 4090"}, GPUCount: 1, ProbedAtSec: now})
+	reg.UpdateProbeCache("ssh::ready", nodes.ProbeSummary{Online: true, GPUNames: []string{"RTX 4090"}, GPUCount: 1, ProbedAtSec: now})
+
+	mgr := NewManager(&spyRunner{}, store, nil, nil)
+	mgr.SetRegistry(reg)
+	defer mgr.Shutdown()
+
+	mgr.mu.Lock()
+	mgr.overviewCache["ssh::raw"] = overviewCacheEntry{
+		fetchedAt: time.Now(),
+		data: &DeviceOverview{
+			Session:       "ssh::raw",
+			MaxConcurrent: 2,
+			GPUs:          []GPUStatus{{Index: 0, Name: "RTX 4090", MemTotalMB: 24576}},
+			Env:           EnvStatus{JasnaInstalled: false, Activated: false, DiskFreeGB: 100},
+		},
+	}
+	mgr.overviewCache["ssh::unact"] = overviewCacheEntry{
+		fetchedAt: time.Now(),
+		data: &DeviceOverview{
+			Session:       "ssh::unact",
+			MaxConcurrent: 2,
+			GPUs:          []GPUStatus{{Index: 0, Name: "RTX 4090", MemTotalMB: 24576}},
+			Env:           EnvStatus{JasnaInstalled: true, Activated: false, WorkerReady: true, WorkerVersion: "2.2.1", DiskFreeGB: 100},
+		},
+	}
+	mgr.overviewCache["ssh::ready"] = overviewCacheEntry{
+		fetchedAt: time.Now(),
+		data: &DeviceOverview{
+			Session:       "ssh::ready",
+			MaxConcurrent: 2,
+			GPUs:          []GPUStatus{{Index: 0, Name: "RTX 4090", MemTotalMB: 24576}},
+			Env:           EnvStatus{JasnaInstalled: true, Activated: true, WorkerReady: true, WorkerVersion: "2.2.1", DiskFreeGB: 100},
+		},
+	}
+	mgr.mu.Unlock()
+
+	snap := mgr.GetTaskPoolSnapshot(context.Background())
+	if snap.Summary.TotalNodes != 3 {
+		t.Fatalf("expected TotalNodes=3, got %d", snap.Summary.TotalNodes)
+	}
+	if snap.Summary.ReadyNodes != 1 {
+		t.Fatalf("expected ReadyNodes=1 (excluding raw and unactivated), got %d", snap.Summary.ReadyNodes)
+	}
+	if snap.Summary.FreeSlots != 1 {
+		t.Fatalf("expected FreeSlots=1 (only from ssh::ready), got %d", snap.Summary.FreeSlots)
+	}
+
+	byKey := make(map[string]NodeScheduleCandidate, len(snap.Nodes))
+	for _, n := range snap.Nodes {
+		byKey[n.NodeKey] = n
+	}
+	raw := byKey["ssh::raw"]
+	if raw.EligibleForRun || raw.EligibleForTrial || raw.FreeSlots != 0 {
+		t.Fatalf("expected undeployed node not eligible and 0 free slots, got %+v", raw)
+	}
+	if !strings.Contains(strings.Join(raw.IneligibleReasons, ","), "未部署 Jasna") {
+		t.Fatalf("expected未部署 Jasna reason, got %+v", raw.IneligibleReasons)
+	}
+
+	unact := byKey["ssh::unact"]
+	if unact.EligibleForRun {
+		t.Fatalf("expected unactivated node EligibleForRun=false, got %+v", unact)
+	}
+	if !strings.Contains(strings.Join(unact.IneligibleReasons, ","), "未在线激活") {
+		t.Fatalf("expected 未在线激活 reason, got %+v", unact.IneligibleReasons)
+	}
+}

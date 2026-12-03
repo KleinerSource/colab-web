@@ -4,7 +4,7 @@ struct JasnaTaskCenterView: View {
     @EnvironmentObject private var store: AppStore
 
     var onOpenPublish: () -> Void
-    var onOpenConfig: () -> Void
+    var onOpenBatchDeploy: () -> Void
     var onSelectNodeManage: (String) -> Void
     var onSelectTask: (ManagedTask) -> Void
     var onOpenLogs: (ManagedTask) -> Void
@@ -92,11 +92,8 @@ struct JasnaTaskCenterView: View {
                     StatusBadge(text: "失败 \(pool.summary.failed)", color: .red)
                 }
                 Spacer()
-                Button {
-                    onOpenConfig()
-                } label: {
-                    Image(systemName: "gearshape")
-                        .font(.caption)
+                ActionPillButton(title: "批量部署", tint: .orange, size: .compact) {
+                    onOpenBatchDeploy()
                 }
             }
         }
@@ -120,6 +117,9 @@ struct JasnaTaskCenterView: View {
                     HStack(spacing: 10) {
                         ForEach(pool.nodes) { node in
                             let badge = readinessBadge(node)
+                            let isDeploying = node.deployBusy || node.deployStage == "queued" || node.deployStage == "deploying"
+                            let deployPct = max(0, min(100, Int(node.deployProgress.rounded())))
+                            let deployFailed = node.deployStage == "failed"
                             Button {
                                 onSelectNodeManage(node.nodeKey)
                             } label: {
@@ -132,17 +132,53 @@ struct JasnaTaskCenterView: View {
                                         Spacer()
                                         StatusBadge(text: badge.label, color: badge.color, dot: node.eligibleForRun)
                                     }
-                                    Text("\(node.provider.uppercased()) · 槽位 \(node.activeSlots)/\(max(1, node.autoDispatchLimit))")
+                                    Text(
+                                        node.eligibleForRun
+                                            ? "\(node.provider.uppercased()) | 槽位 \(node.activeSlots)/\(max(1, node.autoDispatchLimit))"
+                                            : node.provider.uppercased()
+                                    )
                                         .font(.caption2.monospacedDigit())
                                         .foregroundColor(.secondary)
-                                    if let reason = node.ineligibleReasons.first, !node.eligibleForRun {
+                                    if isDeploying {
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            HStack(spacing: 6) {
+                                                Text(
+                                                    (node.deployStep?.isEmpty == false ? node.deployStep : nil)
+                                                        ?? (node.deployStage == "queued" ? "正在后台下发部署" : "正在部署 Jasna")
+                                                )
+                                                .font(.caption2)
+                                                .foregroundColor(.blue)
+                                                .lineLimit(1)
+                                                Spacer()
+                                                Text(
+                                                    deployPct > 0
+                                                        ? "\(deployPct)%"
+                                                        : (node.deployStage == "queued" ? "下发中" : "进行中")
+                                                )
+                                                .font(.caption2.monospacedDigit())
+                                                .foregroundColor(.blue)
+                                            }
+                                            LinearProgressTrack(progress: max(0.08, Double(deployPct) / 100.0), tint: .blue)
+                                            if node.deployNeedsConfirm {
+                                                Text("等待确认（点击进入节点处理）")
+                                                    .font(.caption2)
+                                                    .foregroundColor(.orange)
+                                                    .lineLimit(1)
+                                            }
+                                        }
+                                    } else if deployFailed {
+                                        Text("部署失败: \((node.deployError?.isEmpty == false ? node.deployError : node.deployStep) ?? "点击进入查看日志")")
+                                            .font(.caption2)
+                                            .foregroundColor(.red)
+                                            .lineLimit(1)
+                                    } else if badge.label == "未就绪", let reason = node.ineligibleReasons.first, !node.eligibleForRun {
                                         Text(reason)
                                             .font(.caption2)
                                             .foregroundColor(.orange)
                                             .lineLimit(1)
                                     }
                                 }
-                                .frame(width: 210)
+                                .frame(width: 220)
                                 .appCard(padding: 12)
                             }
                             .buttonStyle(.plain)
@@ -366,7 +402,7 @@ struct JasnaTaskCenterView: View {
                         }
                     }
                 }
-                ActionPillButton(title: "自动重派", tint: .green, isLoading: busyTaskId == mt.id) {
+                ActionPillButton(title: mt.usesNodeLocalInput ? "原节点重跑" : "自动重派", tint: .green, isLoading: busyTaskId == mt.id) {
                     Task {
                         await runAction(mt.id) {
                             _ = try await store.api.retryManagedTask(
@@ -392,10 +428,14 @@ struct JasnaTaskCenterView: View {
 
     private func readinessBadge(_ node: NodeScheduleCandidate) -> (label: String, color: Color) {
         if !node.online { return ("离线", .secondary) }
-        if node.deployBusy { return ("部署中", .blue) }
-        if node.eligibleForRun { return ("配置完整", .green) }
-        if node.eligibleForTrial { return ("仅试用", .orange) }
-        return ("待部署", .red)
+        if node.deployStage == "queued" { return ("下发部署中", .blue) }
+        if node.deployBusy || node.deployStage == "deploying" { return ("部署中", .blue) }
+        if node.deployStage == "failed" && !node.jasnaInstalled { return ("部署失败", .red) }
+        if !node.overviewReady { return ("探测中", .blue) }
+        if !node.jasnaInstalled { return ("未部署 Jasna", .red) }
+        if !node.activated { return ("未激活", .orange) }
+        if node.eligibleForRun { return ("已就绪", .green) }
+        return ("未就绪", .red)
     }
 
     private func moveQueued(_ idx: Int, delta: Int) {

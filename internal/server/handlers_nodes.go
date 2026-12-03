@@ -222,6 +222,13 @@ func (s *Server) handleUpdateLocalNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body.GPUIndex = normGPU
+	if body.JasnaOverride != nil {
+		if strings.EqualFold(strings.TrimSpace(body.JasnaOverride.UploadMode), "drive_mount") {
+			writeError(w, http.StatusBadRequest, "SSH 和本机节点仅支持 rclone，不支持 /content/drive 挂载盘", "")
+			return
+		}
+		body.JasnaOverride.DriveMountDir = ""
+	}
 
 	updated, err := s.store.UpdateLocalNode(func(ln *config.LocalNodeConfig) {
 		*ln = body
@@ -270,6 +277,9 @@ func validateSSHNodeRequest(n config.SSHNodeConfig) string {
 	}
 	if _, err := config.NormalizeGPUIndex(n.GPUIndex); err != nil {
 		return err.Error()
+	}
+	if n.JasnaOverride != nil && strings.EqualFold(strings.TrimSpace(n.JasnaOverride.UploadMode), "drive_mount") {
+		return "SSH 和本机节点仅支持 rclone，不支持 /content/drive 挂载盘"
 	}
 	return ""
 }

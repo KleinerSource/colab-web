@@ -16,14 +16,17 @@ import {
   Folder,
   FolderInput,
   FolderPlus,
+  History,
   Loader2,
   MoreHorizontal,
   Pencil,
+  Plus,
   RefreshCw,
   Save,
   Scissors,
   Search,
   ShieldCheck,
+  Star,
   Terminal,
   Trash2,
   Upload,
@@ -33,6 +36,18 @@ import {
 import { api } from '../api/client';
 import type { FileEntry } from '../types';
 import { useToast } from './Toast';
+import {
+  addCustomQuickDir,
+  clearDirHistory,
+  getBuiltinQuickDirs,
+  loadCustomQuickDirs,
+  loadDirHistory,
+  normalizeQuickDirPath,
+  recordDirHistory,
+  removeCustomQuickDir,
+  removeDirHistoryItem,
+  type QuickDirItem,
+} from '../utils/quickDirs';
 
 export interface FileManagerPanelProps {
   session: string;
@@ -125,9 +140,23 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
   const [downloadingPath, setDownloadingPath] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
   const [uploads, setUploads] = useState<UploadTask[]>([]);
+  const [customQuickDirs, setCustomQuickDirs] = useState<QuickDirItem[]>(() => loadCustomQuickDirs(session));
+  const [dirHistory, setDirHistory] = useState<string[]>(() => loadDirHistory(session));
+  const [addingQuickDir, setAddingQuickDir] = useState(false);
+  const [newQuickPath, setNewQuickPath] = useState('');
+  const [newQuickLabel, setNewQuickLabel] = useState('');
+  const builtinQuickDirs = useMemo(() => {
+    const extra = defaultPath ? [{ label: '节点目录', path: defaultPath }] : [];
+    return getBuiltinQuickDirs(session, extra);
+  }, [session, defaultPath]);
 
   const uploadChangeRef = useRef(onUploadCountChange);
   uploadChangeRef.current = onUploadCountChange;
+
+  useEffect(() => {
+    setCustomQuickDirs(loadCustomQuickDirs(session));
+    setDirHistory(loadDirHistory(session));
+  }, [session]);
 
   useEffect(() => {
     const active = uploads.filter((u) => u.phase === 'uploading' || u.phase === 'syncing').length;
@@ -150,6 +179,7 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
       const res = await api.listFiles(targetSession, targetPath, true);
       setCwd(res.path);
       setEntries(res.entries || []);
+      setDirHistory(recordDirHistory(targetSession, res.path));
     } catch (err) {
       pushToast({ type: 'error', title: '读取目录失败', detail: err instanceof Error ? err.message : String(err) });
     } finally {
@@ -611,6 +641,202 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
           复制路径
         </button>
       </div>
+
+      {/* Quick Directories & Recent History */}
+      {!compact && sessionExists && (() => {
+        const normCwd = normalizeQuickDirPath(cwd);
+        const isCwdPinned = Boolean(normCwd && customQuickDirs.some((q) => q.path === normCwd));
+        return (
+          <div className="pb-2 border-b border-slate-200 dark:border-slate-800 space-y-1.5 text-[11px] shrink-0">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-slate-500 mr-0.5">快捷目录:</span>
+              {builtinQuickDirs.map((q) => (
+                <button
+                  key={`fm-builtin-${q.path}`}
+                  type="button"
+                  disabled={actionsDisabled}
+                  title={q.path}
+                  onClick={() => void loadDir(session, q.path)}
+                  className={`px-2 py-0.5 rounded-lg border cursor-pointer disabled:opacity-40 transition-colors ${
+                    normCwd === q.path
+                      ? 'border-amber-500/50 bg-amber-500/15 text-amber-400'
+                      : 'border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  {q.label}
+                </button>
+              ))}
+              {customQuickDirs.map((q) => (
+                <div
+                  key={`fm-custom-${q.path}`}
+                  className={`inline-flex items-center rounded-lg border transition-colors ${
+                    normCwd === q.path
+                      ? 'border-amber-500/60 bg-amber-500/15 text-amber-400'
+                      : 'border-sky-500/35 bg-sky-500/10 text-sky-300'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    disabled={actionsDisabled}
+                    title={`自定义快捷目录: ${q.path}`}
+                    onClick={() => void loadDir(session, q.path)}
+                    className="inline-flex items-center gap-1 pl-2 pr-1 py-0.5 cursor-pointer disabled:opacity-40"
+                  >
+                    <Star className="w-2.5 h-2.5 fill-current" />
+                    <span>{q.label}</span>
+                  </button>
+                  <button
+                    type="button"
+                    title={`移除快捷目录 ${q.path}`}
+                    onClick={() => setCustomQuickDirs(removeCustomQuickDir(session, q.path))}
+                    className="pr-1.5 pl-0.5 py-0.5 text-slate-400 hover:text-rose-400 cursor-pointer"
+                  >
+                    <X className="w-2.5 h-2.5" />
+                  </button>
+                </div>
+              ))}
+              <button
+                type="button"
+                disabled={actionsDisabled || !normCwd}
+                onClick={() => {
+                  if (!normCwd) return;
+                  if (isCwdPinned) {
+                    setCustomQuickDirs(removeCustomQuickDir(session, normCwd));
+                  } else {
+                    setCustomQuickDirs(addCustomQuickDir(session, normCwd));
+                  }
+                }}
+                title={isCwdPinned ? '从快捷目录移除当前目录' : '收藏当前目录到快捷目录'}
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border cursor-pointer disabled:opacity-40 ${
+                  isCwdPinned
+                    ? 'border-amber-500/50 bg-amber-500/15 text-amber-400'
+                    : 'border-slate-300 dark:border-slate-700 text-slate-500 hover:text-amber-400 hover:border-amber-500/40'
+                }`}
+              >
+                <Star className={`w-2.5 h-2.5 ${isCwdPinned ? 'fill-current' : ''}`} />
+                {isCwdPinned ? '已收藏' : '收藏当前'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAddingQuickDir((v) => {
+                    const next = !v;
+                    if (next) {
+                      setNewQuickPath(cwd);
+                      setNewQuickLabel('');
+                    }
+                    return next;
+                  });
+                }}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border border-dashed border-slate-400 dark:border-slate-600 text-slate-500 dark:text-slate-300 hover:border-sky-500/50 hover:text-sky-400 cursor-pointer"
+              >
+                <Plus className="w-2.5 h-2.5" /> 添加目录
+              </button>
+            </div>
+
+            {addingQuickDir && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const norm = normalizeQuickDirPath(newQuickPath);
+                  if (!norm) {
+                    pushToast({ type: 'error', title: '路径必须以 / 或 ~ 开头' });
+                    return;
+                  }
+                  setCustomQuickDirs(addCustomQuickDir(session, norm, newQuickLabel));
+                  setAddingQuickDir(false);
+                  setNewQuickPath('');
+                  setNewQuickLabel('');
+                }}
+                className="flex flex-wrap items-center gap-1.5"
+              >
+                <input
+                  value={newQuickPath}
+                  onChange={(e) => setNewQuickPath(e.target.value)}
+                  placeholder="输入目录路径，如 /content/videos 或 ~/work"
+                  className="flex-1 min-w-[200px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 font-mono"
+                />
+                <input
+                  value={newQuickLabel}
+                  onChange={(e) => setNewQuickLabel(e.target.value)}
+                  placeholder="显示名称（可选）"
+                  className="w-32 sm:w-40 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1"
+                />
+                <button
+                  type="submit"
+                  className="px-2.5 py-1 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold cursor-pointer"
+                >
+                  保存
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAddingQuickDir(false)}
+                  className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-400 hover:text-slate-200 cursor-pointer"
+                >
+                  取消
+                </button>
+              </form>
+            )}
+
+            {dirHistory.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="inline-flex items-center gap-1 text-slate-500 mr-0.5">
+                  <History className="w-3 h-3" /> 最近历史:
+                </span>
+                {dirHistory.map((hp) => {
+                  const pinned = customQuickDirs.some((q) => q.path === hp);
+                  return (
+                    <div
+                      key={`fm-hist-${hp}`}
+                      className={`inline-flex items-center rounded-lg border font-mono ${
+                        normCwd === hp
+                          ? 'border-emerald-500/45 bg-emerald-500/10 text-emerald-400'
+                          : 'border-slate-300/80 dark:border-slate-800 bg-white/60 dark:bg-slate-900/70 text-slate-500 dark:text-slate-400'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        disabled={actionsDisabled}
+                        title={hp}
+                        onClick={() => void loadDir(session, hp)}
+                        className="pl-2 pr-1 py-0.5 max-w-[180px] truncate hover:text-slate-200 cursor-pointer disabled:opacity-40"
+                      >
+                        {hp}
+                      </button>
+                      {!pinned && (
+                        <button
+                          type="button"
+                          title={`收藏 ${hp} 到快捷目录`}
+                          onClick={() => setCustomQuickDirs(addCustomQuickDir(session, hp))}
+                          className="px-0.5 py-0.5 text-slate-500 hover:text-amber-400 cursor-pointer"
+                        >
+                          <Star className="w-2.5 h-2.5" />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        title={`删除历史记录 ${hp}`}
+                        onClick={() => setDirHistory(removeDirHistoryItem(session, hp))}
+                        className="pr-1.5 pl-0.5 py-0.5 text-slate-500 hover:text-rose-400 cursor-pointer"
+                      >
+                        <X className="w-2.5 h-2.5" />
+                      </button>
+                    </div>
+                  );
+                })}
+                <button
+                  type="button"
+                  onClick={() => setDirHistory(clearDirHistory(session))}
+                  title="清空最近目录历史"
+                  className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] text-slate-500 hover:text-rose-400 cursor-pointer ml-auto"
+                >
+                  <Trash2 className="w-2.5 h-2.5" /> 清空
+                </button>
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Clipboard Bar */}
       {clipboard && (

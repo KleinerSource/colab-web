@@ -73,7 +73,7 @@ interface PersistedTab {
   session: string;
 }
 
-function loadSavedTerminalState(initialSession?: string): {
+function loadSavedTerminalState(): {
   tabs: TerminalTab[];
   activeTabId: string;
   maxSeq: number;
@@ -83,16 +83,23 @@ function loadSavedTerminalState(initialSession?: string): {
     if (raw) {
       const parsed = JSON.parse(raw) as { tabs?: PersistedTab[]; activeTabId?: string };
       if (Array.isArray(parsed.tabs) && parsed.tabs.length > 0) {
-        let maxSeq = 1;
+        let maxSeq = 0;
         const restored: TerminalTab[] = parsed.tabs
-          .filter((t) => t && typeof t.id === 'string' && typeof t.title === 'string')
+          .filter(
+            (t) =>
+              t &&
+              typeof t.id === 'string' &&
+              typeof t.title === 'string' &&
+              typeof t.session === 'string' &&
+              t.session.trim().length > 0
+          )
           .map((t) => {
             const m = /^term-(\d+)$/.exec(t.id);
             if (m) maxSeq = Math.max(maxSeq, Number(m[1]));
             return {
               id: t.id,
               title: t.title,
-              session: typeof t.session === 'string' ? t.session : '',
+              session: t.session.trim(),
               status: 'disconnected' as TerminalStatus,
               connectSeq: 0,
             };
@@ -110,17 +117,9 @@ function loadSavedTerminalState(initialSession?: string): {
     // ignore malformed saved tabs
   }
   return {
-    tabs: [
-      {
-        id: 'term-1',
-        title: '终端 1',
-        session: initialSession || '',
-        status: 'disconnected',
-        connectSeq: 0,
-      },
-    ],
-    activeTabId: 'term-1',
-    maxSeq: 1,
+    tabs: [],
+    activeTabId: '',
+    maxSeq: 0,
   };
 }
 
@@ -157,11 +156,12 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
 
   const initialSavedRef = useRef<ReturnType<typeof loadSavedTerminalState> | null>(null);
   if (!initialSavedRef.current) {
-    initialSavedRef.current = loadSavedTerminalState(initialSession);
+    initialSavedRef.current = loadSavedTerminalState();
   }
 
   const [tabs, setTabs] = useState<TerminalTab[]>(() => initialSavedRef.current!.tabs);
   const [activeTabId, setActiveTabId] = useState<string>(() => initialSavedRef.current!.activeTabId);
+  const [selectedNode, setSelectedNode] = useState<string>(initialSession || '');
   const [renamingTabId, setRenamingTabId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
   const [sshModalSession, setSshModalSession] = useState<string | null>(null);
@@ -195,6 +195,7 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
     }
     lastAttachSeqRef.current = attachTabRequest.seq;
     lastAppliedInitialRef.current = attachTabRequest.session;
+    setSelectedNode(attachTabRequest.session);
     setTabs((prev) => {
       const idx = prev.findIndex((t) => t.id === attachTabRequest.tabId);
       if (idx >= 0) {
@@ -216,12 +217,15 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
     setActiveTabId(attachTabRequest.tabId);
   }, [attachTabRequest]);
 
-  const activeTab = tabs.find((t) => t.id === activeTabId) || tabs[0];
-  const session = activeTab.session;
+  const activeTab: TerminalTab | null = tabs.find((t) => t.id === activeTabId) || tabs[0] || null;
+  const session = activeTab?.session || '';
   const activeSessionObj = activeSessions.find((s) => getSessionKey(s) === session) || null;
   const sessionExists = Boolean(activeSessionObj);
-  const connected = activeTab.status === 'connected';
-  const connecting = activeTab.status === 'connecting';
+  const connected = activeTab?.status === 'connected';
+  const connecting = activeTab?.status === 'connecting';
+  const filesSession = session || selectedNode;
+  const filesSessionObj = activeSessions.find((s) => getSessionKey(s) === filesSession) || null;
+  const filesSessionExists = Boolean(filesSessionObj);
 
   useEffect(() => {
     if (openSplitSignal > 0) {
@@ -231,52 +235,29 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
     }
   }, [openSplitSignal]);
 
+  // Only synchronize the target-node picker (`selectedNode`) — never auto-create a terminal tab or mutate existing tabs.
   useEffect(() => {
     if (visible && initialSession && initialSession !== lastAppliedInitialRef.current) {
       if (activeSessions.some((s) => getSessionKey(s) === initialSession)) {
         lastAppliedInitialRef.current = initialSession;
-        const matched = tabs.find((t) => t.session === initialSession);
-        if (matched) {
-          setActiveTabId(matched.id);
-        } else if (tabs.length === 1 && !tabs[0].session) {
-          setTabs((prev) =>
-            prev.map((t, idx) => (idx === 0 ? { ...t, session: initialSession } : t))
-          );
-        } else {
-          tabSeqRef.current += 1;
-          const nextId = `term-${tabSeqRef.current}`;
-          setTabs((prev) => [
-            ...prev,
-            {
-              id: nextId,
-              title: `终端 ${tabSeqRef.current}`,
-              session: initialSession,
-              status: 'disconnected',
-              connectSeq: 0,
-            },
-          ]);
-          setActiveTabId(nextId);
-        }
+        setSelectedNode(initialSession);
         return;
       }
     }
-    if (!activeTab.session && activeSessions.length > 0) {
-      const fallback = getSessionKey(activeSessions[0]);
-      setTabs((prev) =>
-        prev.map((t) => (t.id === activeTab.id && !t.session ? { ...t, session: fallback } : t))
-      );
+    if (!selectedNode || !activeSessions.some((s) => getSessionKey(s) === selectedNode)) {
+      setSelectedNode(activeSessions[0] ? getSessionKey(activeSessions[0]) : '');
     }
-  }, [visible, initialSession, activeSessions, tabs, activeTab.id, activeTab.session]);
+  }, [visible, initialSession, activeSessions, selectedNode]);
 
   useEffect(() => {
     if (!sessionsLoaded) return;
     const validKeySet = new Set(allActiveSessions.map((s) => getSessionKey(s)));
-    const hasDeletedTab = tabs.some((t) => Boolean(t.session) && !validKeySet.has(t.session));
+    const hasDeletedTab = tabs.some((t) => !t.session || !validKeySet.has(t.session));
     if (!hasDeletedTab) return;
 
-    const remaining = tabs.filter((t) => !t.session || validKeySet.has(t.session));
+    const remaining = tabs.filter((t) => Boolean(t.session) && validKeySet.has(t.session));
+    setTabs(remaining);
     if (remaining.length > 0) {
-      setTabs(remaining);
       if (!remaining.some((t) => t.id === activeTabId)) {
         const next = remaining[0];
         setActiveTabId(next.id);
@@ -287,27 +268,16 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
       return;
     }
 
-    const fallback = activeSessions[0] ? getSessionKey(activeSessions[0]) : '';
-    tabSeqRef.current = 1;
-    setTabs([
-      {
-        id: 'term-1',
-        title: '终端 1',
-        session: fallback,
-        status: 'disconnected',
-        connectSeq: 0,
-      },
-    ]);
-    setActiveTabId('term-1');
+    setActiveTabId('');
     if (visible) {
-      pushRoute('terminal', fallback || undefined, true);
+      pushRoute('terminal', undefined, true);
     }
-  }, [sessionsLoaded, allActiveSessions, activeSessions, tabs, activeTabId, visible]);
+  }, [sessionsLoaded, allActiveSessions, tabs, activeTabId, visible]);
 
   useEffect(() => {
     const connectedCount = tabs.filter((t) => t.status === 'connected').length;
-    connCbRef.current?.(connectedCount > 0, activeTab.session, connectedCount);
-  }, [tabs, activeTab.session]);
+    connCbRef.current?.(connectedCount > 0, activeTab?.session || '', connectedCount);
+  }, [tabs, activeTab?.session]);
 
   useEffect(() => {
     try {
@@ -399,6 +369,7 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
   };
 
   const attachOrSwitchRemoteTab = (tabId: string, title: string) => {
+    if (!session) return;
     setTabs((prev) => {
       const exists = prev.some((t) => t.id === tabId);
       if (exists) return prev;
@@ -421,8 +392,11 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
   }, []);
 
   const createNewTab = (targetSession?: string) => {
-    const chosenSession =
-      targetSession ?? ((sessionExists ? activeTab.session : '') || (activeSessions[0] ? getSessionKey(activeSessions[0]) : ''));
+    const chosenSession = targetSession || selectedNode;
+    if (!chosenSession || !activeSessions.some((s) => getSessionKey(s) === chosenSession)) {
+      pushToast({ type: 'error', title: '请先选择可用的算力节点' });
+      return;
+    }
     tabSeqRef.current += 1;
     const nextId = `term-${tabSeqRef.current}`;
     setTabs((prev) => [
@@ -436,6 +410,7 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
       },
     ]);
     setActiveTabId(nextId);
+    pushRoute('terminal', chosenSession, true);
   };
 
   const closeTab = (tabId: string) => {
@@ -450,26 +425,14 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
       return;
     }
 
-    if (tabs.length <= 1) {
-      if (!target.session) return;
-      tabSeqRef.current = 1;
-      setTabs([
-        {
-          id: 'term-1',
-          title: '终端 1',
-          session: '',
-          status: 'disconnected',
-          connectSeq: 0,
-        },
-      ]);
-      setActiveTabId('term-1');
-      pushRoute('terminal', undefined, true);
-      return;
-    }
-
     const idx = tabs.findIndex((t) => t.id === tabId);
     const remaining = tabs.filter((t) => t.id !== tabId);
     setTabs(remaining);
+    if (remaining.length === 0) {
+      setActiveTabId('');
+      pushRoute('terminal', undefined, true);
+      return;
+    }
     if (activeTabId === tabId) {
       const next = remaining[Math.max(0, idx - 1)] || remaining[0];
       setActiveTabId(next.id);
@@ -488,12 +451,13 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
 
   const sendToTerminal = useCallback(
     (data: string) => {
-      const ok = paneRefs.current[activeTab.id]?.sendInput(data);
+      const activeId = activeTab?.id;
+      const ok = activeId ? paneRefs.current[activeId]?.sendInput(data) : false;
       if (!ok) {
         pushToast({ type: 'error', title: '当前子终端未连接，请等待连接后再发送' });
       }
     },
-    [activeTab.id, pushToast]
+    [activeTab?.id, pushToast]
   );
 
   const toggleFilesPane = () => {
@@ -553,69 +517,75 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
   return (
     <div className="w-full space-y-3 h-[calc(100dvh-9.5rem)] lg:h-[calc(100vh-7.25rem)] flex flex-col min-h-0">
       <div className="flex flex-wrap items-center justify-between gap-3 shrink-0">
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
           <h2 className="text-lg font-bold flex items-center gap-2">
             <TerminalSquare className="w-5 h-5 text-emerald-400" /> 实时交互终端
           </h2>
-          <span
-            className={`inline-flex items-center gap-1 text-xs px-2.5 py-0.5 rounded-full font-medium ${
-              connected
-                ? 'bg-emerald-500/15 text-emerald-400'
-                : connecting
-                ? 'bg-amber-500/15 text-amber-400'
-                : 'bg-slate-700 text-slate-300'
-            }`}
-          >
-            {connected ? <Wifi className="w-3 h-3" /> : <WifiOff className="w-3 h-3" />}
-            {connected ? '已连接 (断线保活)' : connecting ? '连接中...' : '未连接'}
-          </span>
+          {activeTab ? (
+            <>
+              <span
+                className={`inline-flex items-center gap-1 text-xs px-2.5 py-0.5 rounded-full font-medium ${
+                  connected
+                    ? 'bg-emerald-500/15 text-emerald-400'
+                    : connecting
+                    ? 'bg-amber-500/15 text-amber-400'
+                    : 'bg-slate-700 text-slate-300'
+                }`}
+              >
+                {connected ? <Wifi className="w-3 h-3" /> : <WifiOff className="w-3 h-3" />}
+                {connected ? '已连接 (断线保活)' : connecting ? '连接中...' : '未连接'}
+              </span>
+              {activeSessionObj && <ProviderBadge provider={activeSessionObj.provider} compact />}
+              {activeSessionObj?.account_name && (!activeSessionObj.provider || activeSessionObj.provider === 'colab') && (
+                <AccountBadge
+                  name={activeSessionObj.account_name}
+                  color={activeSessionObj.account_color}
+                  email={activeSessionObj.account_email}
+                  compact
+                />
+              )}
+            </>
+          ) : (
+            <span className="inline-flex items-center gap-1 text-xs px-2.5 py-0.5 rounded-full font-medium bg-slate-200 dark:bg-slate-800 text-slate-500 dark:text-slate-400">
+              未打开终端
+            </span>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <select
-            value={session}
-            onChange={(e) => {
-              const next = e.target.value;
-              lastAppliedInitialRef.current = next;
-              setTabs((prev) => prev.map((t) => (t.id === activeTab.id ? { ...t, session: next } : t)));
-              pushRoute('terminal', next || undefined, true);
-            }}
-            className="rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs"
-          >
-            {activeSessions.length === 0 ? (
-              <option value="">无可用活跃设备</option>
-            ) : (
-              <>
-                {session && !sessionExists && (
-                  <option value={session} disabled>
-                    {session} (已离线 / 被回收)
-                  </option>
-                )}
-                {activeSessions.map((s) => {
+          <div className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900/90 p-1">
+            <select
+              value={selectedNode}
+              onChange={(e) => setSelectedNode(e.target.value)}
+              aria-label="选择目标节点"
+              className="rounded-lg bg-transparent px-2 py-1 text-xs focus:outline-none"
+            >
+              {activeSessions.length === 0 ? (
+                <option value="">无可用活跃设备</option>
+              ) : (
+                activeSessions.map((s) => {
                   const key = getSessionKey(s);
                   return (
-                    <option key={key} value={key}>
+                    <option key={key} value={key} className="bg-white dark:bg-slate-900">
                       {formatSessionOptionLabel(s, activeSessions)}
                     </option>
                   );
-                })}
-              </>
-            )}
-          </select>
-
-          {activeSessionObj && <ProviderBadge provider={activeSessionObj.provider} compact />}
-          {activeSessionObj?.account_name && (!activeSessionObj.provider || activeSessionObj.provider === 'colab') && (
-            <AccountBadge
-              name={activeSessionObj.account_name}
-              color={activeSessionObj.account_color}
-              email={activeSessionObj.account_email}
-              compact
-            />
-          )}
+                })
+              )}
+            </select>
+            <button
+              type="button"
+              onClick={() => createNewTab(selectedNode)}
+              disabled={!selectedNode}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer shrink-0"
+            >
+              <Plus className="w-3.5 h-3.5" /> 创建终端
+            </button>
+          </div>
 
           <button
             onClick={() => setShowMonitorBar((v) => !v)}
-            disabled={!session || !sessionExists}
+            disabled={!activeTab || !session || !sessionExists}
             title="实时监控该设备全部运行中的 Jasna 与 tmux 并行任务"
             className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border cursor-pointer disabled:opacity-40 ${
               showMonitorBar
@@ -653,11 +623,12 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
 
           <button
             onClick={() =>
+              activeTab &&
               setTabs((prev) =>
                 prev.map((t) => (t.id === activeTab.id ? { ...t, connectSeq: t.connectSeq + 1 } : t))
               )
             }
-            disabled={!session || !sessionExists}
+            disabled={!activeTab || !session || !sessionExists}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
           >
             <RefreshCw className="w-3.5 h-3.5" /> 重新连接
@@ -666,7 +637,7 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
           {activeSessionObj?.provider !== 'local' && (
             <button
               onClick={() => session && setSshModalSession(session)}
-              disabled={!session || !sessionExists}
+              disabled={!activeTab || !session || !sessionExists}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs bg-slate-800 text-slate-200 hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
             >
               <KeyRound className="w-3.5 h-3.5 text-amber-400" /> 本地 SSH / VS Code
@@ -676,18 +647,20 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
       </div>
 
       {/* Quick command bar */}
-      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-        <span className="text-xs text-slate-500 mr-1">快捷指令:</span>
-        {QUICK_CMDS.map((q) => (
-          <button
-            key={q.label}
-            onClick={() => sendToTerminal(q.cmd)}
-            className="text-[11px] font-mono px-2.5 py-1 rounded-lg bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 cursor-pointer"
-          >
-            {q.label}
-          </button>
-        ))}
-      </div>
+      {tabs.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+          <span className="text-xs text-slate-500 mr-1">快捷指令:</span>
+          {QUICK_CMDS.map((q) => (
+            <button
+              key={q.label}
+              onClick={() => sendToTerminal(q.cmd)}
+              className="text-[11px] font-mono px-2.5 py-1 rounded-lg bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 cursor-pointer"
+            >
+              {q.label}
+            </button>
+          ))}
+        </div>
+      )}
 
       {/* Live Multi-Task Monitor Strip */}
       {showMonitorBar && sessionExists && (
@@ -759,121 +732,152 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
       {/* Main Split Area: Multi-tab Terminal + Resizable File Manager */}
       <div className="flex-1 min-h-0 flex flex-col lg:flex-row gap-3 lg:gap-0 overflow-hidden">
         <div className="flex-1 min-w-0 min-h-[300px] lg:min-h-0 flex flex-col gap-2">
-          {/* Sub-tab bar */}
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 shrink-0">
-            {tabs.map((tab) => {
-              const isActive = tab.id === activeTab.id;
-              const isRenaming = renamingTabId === tab.id;
-              return (
-                <div
-                  key={tab.id}
-                  onClick={() => {
-                    if (!isRenaming) {
-                      setActiveTabId(tab.id);
-                      if (tab.session) {
-                        pushRoute('terminal', tab.session, true);
-                      }
-                    }
-                  }}
-                  title="单击切换子终端，双击名称重命名"
-                  className={`group flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs shrink-0 transition-colors cursor-pointer ${
-                    isActive
-                      ? 'border-amber-500/50 bg-amber-500/15 text-amber-300 font-medium'
-                      : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
-                  }`}
+          {tabs.length === 0 ? (
+            <div className="flex-1 min-h-0 rounded-2xl border border-dashed border-slate-300 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 flex flex-col items-center justify-center p-6 text-center gap-4">
+              <div className="w-12 h-12 rounded-2xl bg-emerald-500/10 border border-emerald-500/25 flex items-center justify-center text-emerald-400">
+                <TerminalSquare className="w-6 h-6" />
+              </div>
+              <div className="space-y-1 max-w-md">
+                <h3 className="text-sm font-semibold text-slate-800 dark:text-slate-100">当前没有打开的终端</h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  请先选择目标节点，再点击「创建终端」开启交互式终端（支持多节点并行多标签）
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <select
+                  value={selectedNode}
+                  onChange={(e) => setSelectedNode(e.target.value)}
+                  aria-label="选择目标节点"
+                  className="rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs"
                 >
-                  <span
-                    className={`w-2 h-2 rounded-full shrink-0 ${
-                      tab.status === 'connected'
-                        ? 'bg-emerald-400'
-                        : tab.status === 'connecting'
-                        ? 'bg-amber-400'
-                        : 'bg-slate-500'
-                    }`}
-                  />
-                  {isRenaming ? (
-                    <input
-                      autoFocus
-                      value={renameDraft}
-                      onChange={(e) => setRenameDraft(e.target.value)}
-                      onClick={(e) => e.stopPropagation()}
-                      onBlur={() => commitRename(tab.id)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') commitRename(tab.id);
-                        if (e.key === 'Escape') {
-                          setRenamingTabId(null);
-                          setRenameDraft('');
+                  {activeSessions.map((s) => {
+                    const key = getSessionKey(s);
+                    return (
+                      <option key={key} value={key}>
+                        {formatSessionOptionLabel(s, activeSessions)}
+                      </option>
+                    );
+                  })}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => createNewTab(selectedNode)}
+                  disabled={!selectedNode}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" /> 创建终端
+                </button>
+              </div>
+            </div>
+          ) : (
+            <>
+              {/* Sub-tab bar */}
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 shrink-0">
+                {tabs.map((tab) => {
+                  const isActive = tab.id === activeTab?.id;
+                  const isRenaming = renamingTabId === tab.id;
+                  return (
+                    <div
+                      key={tab.id}
+                      onClick={() => {
+                        if (!isRenaming) {
+                          setActiveTabId(tab.id);
+                          if (tab.session) {
+                            pushRoute('terminal', tab.session, true);
+                          }
                         }
                       }}
-                      className="w-24 bg-slate-950 border border-amber-500 rounded px-1.5 py-0 text-xs text-slate-100 outline-none"
-                    />
-                  ) : (
-                    <span
-                      onDoubleClick={(e) => {
-                        e.stopPropagation();
-                        setRenamingTabId(tab.id);
-                        setRenameDraft(tab.title);
-                      }}
-                      className="truncate max-w-[120px]"
+                      title="单击切换子终端，双击名称重命名"
+                      className={`group flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs shrink-0 transition-colors cursor-pointer ${
+                        isActive
+                          ? 'border-amber-500/50 bg-amber-500/15 text-amber-300 font-medium'
+                          : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+                      }`}
                     >
-                      {tab.title}
-                    </span>
-                  )}
-                  {tab.session && (
-                    <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800/80 text-slate-300">
-                      {tab.session}
-                    </span>
-                  )}
-                  {(tabs.length > 1 || Boolean(tab.session)) && (
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        closeTab(tab.id);
-                      }}
-                      title="关闭该子终端"
-                      className="p-0.5 rounded hover:bg-rose-500/20 text-slate-400 hover:text-rose-400 cursor-pointer"
-                    >
-                      <X className="w-3 h-3" />
-                    </button>
-                  )}
-                </div>
-              );
-            })}
-
-            <button
-              onClick={() => createNewTab()}
-              title="新建并行子终端"
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 text-xs text-slate-500 dark:text-slate-300 hover:border-amber-500 hover:text-amber-400 shrink-0 cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" /> 新建终端
-            </button>
-          </div>
-
-          {/* All terminal sub-tabs mounted concurrently so switching preserves running processes */}
-          {tabs.map((tab) => {
-            const tabSessExists = Boolean(tab.session && activeSessions.some((s) => getSessionKey(s) === tab.session));
-            const isTabActive = visible && tab.id === activeTab.id;
-            return (
-              <div
-                key={tab.id}
-                className={tab.id === activeTab.id ? 'flex-1 min-h-0 flex flex-col' : 'hidden'}
-              >
-                <TerminalPane
-                  ref={(el) => {
-                    paneRefs.current[tab.id] = el;
-                  }}
-                  tabId={tab.id}
-                  session={tab.session}
-                  sessionExists={tabSessExists}
-                  active={isTabActive}
-                  connectSeq={tab.connectSeq}
-                  resizeNonce={resizeNonce}
-                  onStatusChange={(st) => updateTabStatus(tab.id, st)}
-                  onClose={() => closeTab(tab.id)}
-                />
+                      <span
+                        className={`w-2 h-2 rounded-full shrink-0 ${
+                          tab.status === 'connected'
+                            ? 'bg-emerald-400'
+                            : tab.status === 'connecting'
+                            ? 'bg-amber-400'
+                            : 'bg-slate-500'
+                        }`}
+                      />
+                      {isRenaming ? (
+                        <input
+                          autoFocus
+                          value={renameDraft}
+                          onChange={(e) => setRenameDraft(e.target.value)}
+                          onClick={(e) => e.stopPropagation()}
+                          onBlur={() => commitRename(tab.id)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') commitRename(tab.id);
+                            if (e.key === 'Escape') {
+                              setRenamingTabId(null);
+                              setRenameDraft('');
+                            }
+                          }}
+                          className="w-24 bg-slate-950 border border-amber-500 rounded px-1.5 py-0 text-xs text-slate-100 outline-none"
+                        />
+                      ) : (
+                        <span
+                          onDoubleClick={(e) => {
+                            e.stopPropagation();
+                            setRenamingTabId(tab.id);
+                            setRenameDraft(tab.title);
+                          }}
+                          className="truncate max-w-[120px]"
+                        >
+                          {tab.title}
+                        </span>
+                      )}
+                      {tab.session && (
+                        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800/80 text-slate-300">
+                          {tab.session}
+                        </span>
+                      )}
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          closeTab(tab.id);
+                        }}
+                        title="关闭该子终端"
+                        className="p-0.5 rounded hover:bg-rose-500/20 text-slate-400 hover:text-rose-400 cursor-pointer"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
+                  );
+                })}
               </div>
-            );
-          })}
+
+              {/* All terminal sub-tabs mounted concurrently so switching preserves running processes */}
+              {tabs.map((tab) => {
+                const tabSessExists = Boolean(tab.session && activeSessions.some((s) => getSessionKey(s) === tab.session));
+                const isTabActive = visible && tab.id === activeTab?.id;
+                return (
+                  <div
+                    key={tab.id}
+                    className={tab.id === activeTab?.id ? 'flex-1 min-h-0 flex flex-col' : 'hidden'}
+                  >
+                    <TerminalPane
+                      ref={(el) => {
+                        paneRefs.current[tab.id] = el;
+                      }}
+                      tabId={tab.id}
+                      session={tab.session}
+                      sessionExists={tabSessExists}
+                      active={isTabActive}
+                      connectSeq={tab.connectSeq}
+                      resizeNonce={resizeNonce}
+                      onStatusChange={(st) => updateTabStatus(tab.id, st)}
+                      onClose={() => closeTab(tab.id)}
+                    />
+                  </div>
+                );
+              })}
+            </>
+          )}
         </div>
 
         {showFilesPane && (
@@ -891,9 +895,9 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
               className="shrink-0 h-[360px] lg:h-full w-full lg:w-[var(--files-pane-w)] flex flex-col min-h-0"
             >
               <FileManagerPanel
-                session={session}
-                sessionExists={sessionExists}
-                defaultPath={activeSessionObj?.work_dir}
+                session={filesSession}
+                sessionExists={filesSessionExists}
+                defaultPath={filesSessionObj?.work_dir}
                 compact
                 onSendToTerminal={sendToTerminal}
                 onUploadCountChange={onUploadCountChange}

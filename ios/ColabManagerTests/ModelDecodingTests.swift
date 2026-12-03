@@ -1143,6 +1143,9 @@ final class ModelDecodingTests: XCTestCase {
               "jasna_installed": true,
               "activated": true,
               "supports_staging": true,
+              "work_dir": "/data/jasna",
+              "download_dir": "/data/jasna/downloads",
+              "output_dir": "/data/jasna/outputs",
               "disk_free_gb": 120.5,
               "eligible_for_run": true,
               "eligible_for_trial": true,
@@ -1159,9 +1162,72 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertEqual(snap.tasks[0].stage, "downloading")
         XCTAssertEqual(snap.tasks[0].stages.first?.label, "拉取影片")
         XCTAssertEqual(snap.tasks[0].attempts.count, 1)
+        XCTAssertFalse(snap.tasks[0].usesNodeLocalInput)
         XCTAssertEqual(snap.nodes.count, 1)
+        XCTAssertEqual(snap.nodes[0].workDir, "/data/jasna")
+        XCTAssertEqual(snap.nodes[0].downloadDir, "/data/jasna/downloads")
+        XCTAssertEqual(snap.nodes[0].outputDir, "/data/jasna/outputs")
         XCTAssertTrue(snap.nodes[0].eligibleForRun)
         XCTAssertEqual(snap.summary.readyNodes, 1)
         XCTAssertEqual(JasnaHelpers.stageLabel("downloading"), "拉取影片中")
+
+        let nodeLocalJson = """
+        {
+          "id": "pool_local",
+          "title": "local-dir-job",
+          "input_source": "batch",
+          "input_items": [{"source": "remote", "path": "/data/in/a.mp4"}],
+          "spec": {"mode": "run", "model": "ltx-undistilled"},
+          "dispatch": {"mode": "pinned", "target_node": "ssh::gpu-1"},
+          "state": "pending",
+          "created_at": "2026-12-03T01:00:00Z",
+          "updated_at": "2026-12-03T01:00:00Z"
+        }
+        """.data(using: .utf8)!
+        let localTask = try JSONDecoder().decode(ManagedTask.self, from: nodeLocalJson)
+        XCTAssertTrue(localTask.usesNodeLocalInput)
+    }
+
+    func testDecodeBatchDeployResponseAndJasnaConfigOutputDir() throws {
+        let cfgJSON = """
+        {
+          "config": {
+            "jasna_root": "~/jasna-pipeline",
+            "output_dir": "~/jasna-work/outputs",
+            "upload_mode": "rclone",
+            "local_copy_dir": "~/jasna-archive",
+            "release_version": "v0.12.9",
+            "output_format": "mkv",
+            "max_concurrent": 2
+          },
+          "license_set": false,
+          "license_masked": "",
+          "rclone_config_set": true
+        }
+        """.data(using: .utf8)!
+        let cfgResp = try JSONDecoder().decode(JasnaConfigResponse.self, from: cfgJSON)
+        XCTAssertEqual(cfgResp.config.outputDir, "~/jasna-work/outputs")
+        XCTAssertEqual(cfgResp.config.outputFormat, "mkv")
+        XCTAssertTrue(cfgResp.rcloneConfigSet)
+
+        let deployJSON = """
+        {
+          "total": 2,
+          "started": 1,
+          "succeeded": 0,
+          "failed": 1,
+          "results": [
+            {"node_key": "ssh::gpu1", "name": "GPU-1", "ok": true, "stage": "deploying", "message": "已启动后台部署"},
+            {"node_key": "ssh::gpu2", "name": "GPU-2", "ok": false, "stage": "failed", "error": "SSH 离线"}
+          ]
+        }
+        """.data(using: .utf8)!
+        let res = try JSONDecoder().decode(BatchDeployNodesResponse.self, from: deployJSON)
+        XCTAssertEqual(res.total, 2)
+        XCTAssertEqual(res.started, 1)
+        XCTAssertEqual(res.failed, 1)
+        XCTAssertEqual(res.results.count, 2)
+        XCTAssertTrue(res.results[0].ok)
+        XCTAssertFalse(res.results[1].ok)
     }
 }

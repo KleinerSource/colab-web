@@ -1058,6 +1058,16 @@ final class APIClient {
         )
     }
 
+    func getSessionJasnaConfig(session: String) async throws -> SessionJasnaConfigResponse {
+        let seg = Self.encodePathSegment(session)
+        return try await request("/api/sessions/\(seg)/jasna/config")
+    }
+
+    func updateSessionJasnaConfig(session: String, body: SessionJasnaConfigUpdateBody) async throws -> SessionJasnaConfigResponse {
+        let seg = Self.encodePathSegment(session)
+        return try await request("/api/sessions/\(seg)/jasna/config", method: "PUT", body: body)
+    }
+
     func jasnaOverview(session: String, force: Bool = false) async throws -> JasnaOverview {
         let seg = Self.encodePathSegment(session)
         let query = force ? [URLQueryItem(name: "force", value: "1")] : []
@@ -1342,6 +1352,10 @@ final class APIClient {
 
     func jasnaNodesReadiness() async throws -> NodeReadinessResponse {
         return try await request("/api/jasna/nodes/readiness")
+    }
+
+    func batchDeployJasnaNodes(_ payload: BatchDeployNodesRequest) async throws -> BatchDeployNodesResponse {
+        return try await request("/api/jasna/nodes/batch-deploy", method: "POST", body: payload, timeout: 60)
     }
 
     // MARK: - Independent Batch Downloads

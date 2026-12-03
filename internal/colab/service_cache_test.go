@@ -2,10 +2,12 @@ package colab
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"jasna-studio/internal/config"
 )
@@ -325,5 +327,263 @@ func TestServiceActivityOverlayAndStopIdleProtection(t *testing.T) {
 	stopped, errs, err = svc.StopIdleSessions(ctx, "")
 	if err != nil || len(errs) != 0 || len(stopped) != 0 || runner.stopCalls.Load() != 0 || preStopCalled.Load() != 1 {
 		t.Fatalf("expected preStopBusyCheck to protect session, got stopped=%v stopCalls=%d preStopCalled=%d", stopped, runner.stopCalls.Load(), preStopCalled.Load())
+	}
+}
+
+type blockingOrphanRunner struct {
+	callCount atomic.Int32
+	slowGate  chan struct{}
+	slowStart chan struct{}
+}
+
+func (r *blockingOrphanRunner) BuildCommandArgs(args ...string) []string { return args }
+func (r *blockingOrphanRunner) BuildCommandArgsForAccount(_ string, args ...string) []string {
+	return args
+}
+
+func (r *blockingOrphanRunner) Run(ctx context.Context, opts RunOptions, args ...string) (RunResult, error) {
+	if len(args) > 0 && args[0] == "sessions" {
+		n := r.callCount.Add(1)
+		if n == 1 {
+			close(r.slowStart)
+			select {
+			case <-r.slowGate:
+			case <-ctx.Done():
+				return RunResult{}, ctx.Err()
+			}
+			return RunResult{Stdout: "[?] m-s-new999 | Hardware: T4 | Shape: Standard | Variant: GPU\n"}, nil
+		}
+		return RunResult{Stdout: "[gpu1] m-s-new999 | Hardware: T4 | Shape: Standard | Variant: GPU\n"}, nil
+	}
+	if len(args) > 0 && args[0] == "status" {
+		return RunResult{Stdout: "[gpu1] m-s-new999 | Hardware: T4 | Shape: Standard | Variant: GPU | Status: IDLE\n"}, nil
+	}
+	return RunResult{}, nil
+}
+
+func (r *blockingOrphanRunner) RunStream(ctx context.Context, opts RunOptions, onLine StreamCallback, args ...string) (RunResult, error) {
+	return r.Run(ctx, opts, args...)
+}
+
+func TestCachedSlotInvalidateDiscardsStaleInflightAndForceStartsFresh(t *testing.T) {
+	tmp := t.TempDir()
+	sessFile := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessFile, []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "webcfg.json"), config.AppOverrides{
+		SessionConfigPath: sessFile,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	runner := &blockingOrphanRunner{
+		slowGate:  make(chan struct{}),
+		slowStart: make(chan struct{}),
+	}
+	svc := NewService(runner, store)
+	defer svc.Shutdown()
+
+	// Start a stale fetch that will return [?] orphan once released.
+	staleDone := make(chan struct{})
+	go func() {
+		_, _ = svc.ListSessionsWithOptions(context.Background(), false)
+		close(staleDone)
+	}()
+
+	select {
+	case <-runner.slowStart:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for slow fetch start")
+	}
+
+	// Simulate JobNew succeeding & invalidating sessions, then forcing a fresh probe.
+	if err := os.WriteFile(sessFile, []byte(`{"gpu1":{"name":"gpu1","endpoint":"m-s-new999"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	svc.InvalidateSessions()
+	fresh, err := svc.ListSessionsWithOptions(context.Background(), true)
+	if err != nil {
+		t.Fatalf("force ListSessionsWithOptions failed: %v", err)
+	}
+	if len(fresh) != 1 || fresh[0].Name != "gpu1" || fresh[0].IsOrphan {
+		t.Fatalf("expected fresh named session gpu1 (non-orphan), got %+v", fresh)
+	}
+
+	// Release slow inflight; cache must NOT be overwritten by stale [?] orphan result.
+	close(runner.slowGate)
+	select {
+	case <-staleDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for stale fetch to finish")
+	}
+
+	cached, ok := svc.CachedSessions()
+	if !ok || len(cached) != 1 || cached[0].Name != "gpu1" || cached[0].IsOrphan {
+		t.Fatalf("expected cache to keep gpu1 (not stale [?]), got ok=%v cached=%+v", ok, cached)
+	}
+}
+
+type orphanReconcileRunner struct{}
+
+func (r *orphanReconcileRunner) BuildCommandArgs(args ...string) []string { return args }
+func (r *orphanReconcileRunner) BuildCommandArgsForAccount(_ string, args ...string) []string {
+	return args
+}
+func (r *orphanReconcileRunner) Run(_ context.Context, _ RunOptions, args ...string) (RunResult, error) {
+	if len(args) > 0 && args[0] == "sessions" {
+		return RunResult{Stdout: "[?] m-s-ep777 | Hardware: L4 | Shape: Standard | Variant: GPU\n"}, nil
+	}
+	if len(args) > 0 && args[0] == "status" {
+		return RunResult{Stdout: "[g_reconciled] m-s-ep777 | Hardware: L4 | Shape: Standard | Variant: GPU | Status: IDLE\n"}, nil
+	}
+	return RunResult{}, nil
+}
+func (r *orphanReconcileRunner) RunStream(ctx context.Context, opts RunOptions, _ StreamCallback, args ...string) (RunResult, error) {
+	return r.Run(ctx, opts, args...)
+}
+
+func TestFetchSessionsReconcilesOrphanByLocalEndpoint(t *testing.T) {
+	tmp := t.TempDir()
+	sessFile := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessFile, []byte(`{"g_reconciled":{"name":"g_reconciled","endpoint":"m-s-ep777"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "webcfg.json"), config.AppOverrides{
+		SessionConfigPath: sessFile,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	svc := NewService(&orphanReconcileRunner{}, store)
+	defer svc.Shutdown()
+
+	list, err := svc.ListSessionsWithOptions(context.Background(), true)
+	if err != nil {
+		t.Fatalf("ListSessionsWithOptions failed: %v", err)
+	}
+	if len(list) != 1 || list[0].Name != "g_reconciled" || list[0].IsOrphan || list[0].Key != "g_reconciled" {
+		t.Fatalf("expected endpoint match to reconcile orphan to g_reconciled, got %+v", list)
+	}
+}
+
+func TestInvalidatePreservesCachedSessionsUntilFreshFetch(t *testing.T) {
+	store, err := config.NewStore(filepath.Join(t.TempDir(), "webcfg.json"), config.AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	runner := &cacheMockRunner{}
+	svc := NewService(runner, store)
+	defer svc.Shutdown()
+
+	list, err := svc.ListSessionsWithOptions(context.Background(), false)
+	if err != nil || len(list) != 1 {
+		t.Fatalf("initial ListSessionsWithOptions failed: len=%d err=%v", len(list), err)
+	}
+	beforeCalls := runner.sessionsCalls.Load()
+
+	// InvalidateSessions marks caches stale without dropping the last-known snapshot from CachedSessions.
+	svc.InvalidateSessions()
+
+	cached, ok := svc.CachedSessions()
+	if !ok || len(cached) != 1 || cached[0].Name != "g4" {
+		t.Fatalf("expected CachedSessions to preserve g4 during invalidation window, got ok=%v cached=%+v", ok, cached)
+	}
+	if _, okAcc := svc.CachedSessionsForAccount(config.DefaultSystemAccountID); !okAcc {
+		t.Fatal("expected CachedSessionsForAccount to preserve fallback after invalidation")
+	}
+
+	// Non-forced ListSessionsWithOptions must still refetch because slot/agg caches were marked stale.
+	list2, err := svc.ListSessionsWithOptions(context.Background(), false)
+	if err != nil || len(list2) != 1 {
+		t.Fatalf("refetch ListSessionsWithOptions failed: len=%d err=%v", len(list2), err)
+	}
+	if runner.sessionsCalls.Load() <= beforeCalls {
+		t.Fatalf("expected ListSessionsWithOptions after InvalidateSessions to trigger CLI fetch (calls=%d before=%d)",
+			runner.sessionsCalls.Load(), beforeCalls)
+	}
+}
+
+type partialAccountFailRunner struct {
+	failAcc2 atomic.Bool
+}
+
+func (r *partialAccountFailRunner) BuildCommandArgs(args ...string) []string { return args }
+func (r *partialAccountFailRunner) BuildCommandArgsForAccount(_ string, args ...string) []string {
+	return args
+}
+func (r *partialAccountFailRunner) Run(_ context.Context, opts RunOptions, args ...string) (RunResult, error) {
+	if len(args) > 0 && args[0] == "sessions" {
+		if opts.AccountID == "acc_two" {
+			if r.failAcc2.Load() {
+				return RunResult{}, errors.New("temporary colab api timeout")
+			}
+			return RunResult{Stdout: "[g_acc2] m-s-acc2 | Hardware: L4 | Shape: Standard | Variant: GPU\n"}, nil
+		}
+		return RunResult{Stdout: "[g_def] m-s-def | Hardware: T4 | Shape: Standard | Variant: GPU\n"}, nil
+	}
+	if len(args) > 0 && args[0] == "status" {
+		if opts.AccountID == "acc_two" {
+			return RunResult{Stdout: "[g_acc2] m-s-acc2 | Hardware: L4 | Shape: Standard | Variant: GPU | Status: IDLE\n"}, nil
+		}
+		return RunResult{Stdout: "[g_def] m-s-def | Hardware: T4 | Shape: Standard | Variant: GPU | Status: IDLE\n"}, nil
+	}
+	return RunResult{}, nil
+}
+func (r *partialAccountFailRunner) RunStream(ctx context.Context, opts RunOptions, _ StreamCallback, args ...string) (RunResult, error) {
+	return r.Run(ctx, opts, args...)
+}
+
+func TestListSessionsPartialAccountFailurePreservesFailedAccountCache(t *testing.T) {
+	tmp := t.TempDir()
+	store, err := config.NewStore(filepath.Join(tmp, "webcfg.json"), config.AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	_, err = store.AddAccount(config.AccountProfile{
+		ID:              "acc_two",
+		Name:            "Account Two",
+		Enabled:         true,
+		AuthType:        config.AuthTypeADCFile,
+		CredentialsPath: "/tmp/creds.json",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	runner := &partialAccountFailRunner{}
+	svc := NewService(runner, store)
+	defer svc.Shutdown()
+
+	initial, err := svc.ListSessionsWithOptions(context.Background(), true)
+	if err != nil || len(initial) != 2 {
+		t.Fatalf("expected 2 initial sessions across both accounts, got len=%d err=%v (%+v)", len(initial), err, initial)
+	}
+
+	// Simulate transient failure on acc_two while default account succeeds.
+	runner.failAcc2.Store(true)
+	partial, err := svc.ListSessionsWithOptions(context.Background(), true)
+	if err != nil {
+		t.Fatalf("expected partial refresh to succeed using fallback for acc_two, got err=%v", err)
+	}
+	if len(partial) != 2 {
+		t.Fatalf("expected both accounts' sessions preserved on partial failure, got len=%d (%+v)", len(partial), partial)
+	}
+	foundAcc2 := false
+	for _, s := range partial {
+		if s.Key == "acc_two::g_acc2" {
+			foundAcc2 = true
+		}
+	}
+	if !foundAcc2 {
+		t.Fatalf("expected fallback session acc_two::g_acc2 to be preserved, got %+v", partial)
 	}
 }

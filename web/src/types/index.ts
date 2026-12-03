@@ -256,6 +256,7 @@ export interface SessionInfo {
   work_dir?: string;
   jasna_root?: string;
   download_dir?: string;
+  output_dir?: string;
   gpu_count?: number;
   connection_error?: string;
   capabilities?: NodeCapabilities;
@@ -529,6 +530,7 @@ export interface JasnaConfig {
   drive_dest: string;
   drive_mount_dir: string;
   local_copy_dir?: string;
+  output_dir?: string;
   rclone_config: string;
   drive_chunk_size: string;
   drive_transfers: number;
@@ -548,6 +550,77 @@ export interface JasnaConfigResponse {
   license_set: boolean;
   license_masked: string;
   rclone_config_set: boolean;
+}
+
+export interface SessionJasnaConfigValues {
+  work_dir: string;
+  jasna_root: string;
+  download_dir: string;
+  output_dir: string;
+  release_version: string;
+  max_concurrent: number;
+  gpu_index: string;
+  upload_mode: string;
+  local_copy_dir: string;
+  upload_suffix: string;
+  upload_suffix_overridden: boolean;
+  drive_dest: string;
+  drive_mount_dir: string;
+  drive_chunk_size: string;
+  drive_transfers: number;
+}
+
+export interface SessionJasnaEffectiveValues {
+  work_dir: string;
+  jasna_root: string;
+  download_dir: string;
+  output_dir: string;
+  release_version: string;
+  max_concurrent: number;
+  gpu_index: string;
+  upload_mode: string;
+  local_copy_dir: string;
+  upload_suffix: string;
+  drive_dest: string;
+  drive_mount_dir: string;
+  drive_chunk_size: string;
+  drive_transfers: number;
+}
+
+export interface SessionJasnaConfigResponse {
+  session: string;
+  provider: string;
+  node_name: string;
+  account_id?: string;
+  account_name?: string;
+  supports_drive_mount: boolean;
+  supports_gpu_index: boolean;
+  supports_work_dir: boolean;
+  config: SessionJasnaConfigValues;
+  effective: SessionJasnaEffectiveValues;
+  node_rclone_config_set: boolean;
+  global_rclone_config_set: boolean;
+  rclone_config_set: boolean;
+}
+
+export interface SessionJasnaConfigUpdate {
+  work_dir?: string;
+  jasna_root?: string;
+  download_dir?: string;
+  output_dir?: string;
+  release_version?: string;
+  max_concurrent?: number;
+  gpu_index?: string;
+  upload_mode?: string;
+  local_copy_dir?: string;
+  upload_suffix?: string;
+  clear_upload_suffix?: boolean;
+  drive_dest?: string;
+  drive_mount_dir?: string;
+  drive_chunk_size?: string;
+  drive_transfers?: number;
+  rclone_config?: string;
+  clear_rclone_config?: boolean;
 }
 
 export interface JasnaGPUStatus {
@@ -1142,10 +1215,19 @@ export interface NodeScheduleCandidate {
   worker_version?: string;
   supports_staging: boolean;
   deploy_busy: boolean;
+  deploy_stage?: 'idle' | 'queued' | 'deploying' | 'succeeded' | 'failed' | string;
+  deploy_step?: string;
+  deploy_progress?: number;
+  deploy_progress_text?: string;
+  deploy_error?: string;
+  deploy_needs_confirm?: boolean;
   rclone_installed: boolean;
   rclone_ready: boolean;
   drive_mounted: boolean;
   disk_free_gb: number;
+  work_dir?: string;
+  download_dir?: string;
+  output_dir?: string;
   gpu_count: number;
   gpus?: JasnaGPUStatus[];
   active_slots: number;
@@ -1220,4 +1302,37 @@ export interface PublishTasksResponse {
   tasks: ManagedTask[];
   batch_id?: string;
   snapshot: TaskPoolSnapshot;
+}
+
+export interface BatchDeployRequest {
+  nodes: string[];
+  update?: boolean;
+  apply_config?: boolean;
+  jasna_root?: string;
+  output_dir?: string;
+  upload_mode?: 'none' | 'local_dir' | 'rclone' | '';
+  local_copy_dir?: string;
+  release_version?: string;
+  max_concurrent?: number;
+  auto_upgrade_worker?: boolean;
+  sync_rclone_config?: boolean;
+  rclone_config?: string;
+}
+
+export interface BatchDeployNodeResult {
+  node_key: string;
+  name?: string;
+  ok: boolean;
+  stage?: string;
+  message?: string;
+  error?: string;
+}
+
+export interface BatchDeployResponse {
+  total: number;
+  started: number;
+  succeeded: number;
+  failed: number;
+  queued?: boolean;
+  results: BatchDeployNodeResult[];
 }

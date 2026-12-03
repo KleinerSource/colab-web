@@ -64,7 +64,9 @@ type cachedInflight[T any] struct {
 
 type cachedSlot[T any] struct {
 	mu        sync.Mutex
+	gen       uint64
 	has       bool
+	stale     bool
 	val       T
 	fetchedAt time.Time
 	inflight  *cachedInflight[T]
@@ -86,12 +88,15 @@ func (s *cachedSlot[T]) peek(clone func(T) T) (T, bool) {
 
 func (s *cachedSlot[T]) invalidate() {
 	s.mu.Lock()
-	s.has = false
+	s.gen++
+	s.stale = true
 	s.fetchedAt = time.Time{}
+	s.inflight = nil
 	s.mu.Unlock()
 }
 
 func (s *cachedSlot[T]) startRefresh(fetch func(context.Context) (T, error)) *cachedInflight[T] {
+	myGen := s.gen
 	call := &cachedInflight[T]{done: make(chan struct{})}
 	s.inflight = call
 	go func() {
@@ -100,8 +105,9 @@ func (s *cachedSlot[T]) startRefresh(fetch func(context.Context) (T, error)) *ca
 		val, err := fetch(ctx)
 
 		s.mu.Lock()
-		if err == nil {
+		if err == nil && s.gen == myGen {
 			s.has = true
+			s.stale = false
 			s.val = val
 			s.fetchedAt = time.Now()
 		}
@@ -129,7 +135,7 @@ func (s *cachedSlot[T]) get(
 	}
 
 	s.mu.Lock()
-	if !force && s.has {
+	if !force && s.has && !s.stale {
 		stale := time.Since(s.fetchedAt) >= ttlFn(s.val)
 		out := s.val
 		if clone != nil {
@@ -147,7 +153,10 @@ func (s *cachedSlot[T]) get(
 		return zero, err
 	}
 	call := s.inflight
-	if call == nil {
+	if force || call == nil {
+		if force {
+			s.gen++
+		}
 		call = s.startRefresh(fetch)
 	}
 	s.mu.Unlock()
@@ -242,9 +251,11 @@ type Service struct {
 	aggMu             sync.RWMutex
 	aggSessions       []SessionInfo
 	hasAggSessions    bool
+	aggSessionsStale  bool
 	aggUsage          UsageInfo
 	hasAggUsage       bool
 	aggInflightMu     sync.Mutex
+	aggSessionsGen    uint64
 	aggSessionsFlight *cachedInflight[[]SessionInfo]
 	aggUsageFlight    *cachedInflight[UsageInfo]
 
@@ -382,6 +393,24 @@ func (s *Service) CachedSessions() ([]SessionInfo, bool) {
 	out := cloneSessions(s.aggSessions)
 	s.aggMu.RUnlock()
 	return s.enrichSessionsWithActivity(out), true
+}
+
+// CachedSessionsForAccount returns the latest cached session list for one account overlaid with live activity.
+func (s *Service) CachedSessionsForAccount(accountID string) ([]SessionInfo, bool) {
+	acc := s.resolveAccount(accountID)
+	c := s.getAccountCache(acc.ID)
+	list, ok := c.sessionsCache.peek(cloneSessions)
+	if !ok {
+		return nil, false
+	}
+	return s.enrichSessionsWithActivity(list), true
+}
+
+func (s *Service) isAggSessionsStale() bool {
+	s.aggMu.RLock()
+	stale := s.aggSessionsStale
+	s.aggMu.RUnlock()
+	return stale
 }
 
 // CachedUsage returns the latest cached aggregated compute-unit usage without blocking on CLI execution.
@@ -583,29 +612,37 @@ func (s *Service) Shutdown() {
 	})
 }
 
-// InvalidateSessions clears the cached session list for all accounts.
+// InvalidateSessions marks the cached session list for all accounts as stale while preserving fallback data.
 func (s *Service) InvalidateSessions() {
 	s.acctMu.Lock()
 	for _, c := range s.accountCaches {
 		c.sessionsCache.invalidate()
 	}
 	s.acctMu.Unlock()
+	s.aggInflightMu.Lock()
+	s.aggSessionsGen++
+	s.aggSessionsFlight = nil
+	s.aggInflightMu.Unlock()
 	s.aggMu.Lock()
-	s.hasAggSessions = false
+	s.aggSessionsStale = true
 	s.aggMu.Unlock()
 }
 
-// InvalidateSessionsForAccount clears the cached session list for one account.
+// InvalidateSessionsForAccount marks the cached session list for one account as stale while preserving fallback data.
 func (s *Service) InvalidateSessionsForAccount(accountID string) {
 	acc := s.resolveAccount(accountID)
 	c := s.getAccountCache(acc.ID)
 	c.sessionsCache.invalidate()
+	s.aggInflightMu.Lock()
+	s.aggSessionsGen++
+	s.aggSessionsFlight = nil
+	s.aggInflightMu.Unlock()
 	s.aggMu.Lock()
-	s.hasAggSessions = false
+	s.aggSessionsStale = true
 	s.aggMu.Unlock()
 }
 
-// InvalidateAccount clears all cached CLI responses for a specific account.
+// InvalidateAccount clears/stales cached CLI responses for a specific account.
 func (s *Service) InvalidateAccount(accountID string) {
 	acc := s.resolveAccount(accountID)
 	c := s.getAccountCache(acc.ID)
@@ -615,8 +652,12 @@ func (s *Service) InvalidateAccount(accountID string) {
 	c.setSessionError("")
 	c.setUsageResult("", false)
 
+	s.aggInflightMu.Lock()
+	s.aggSessionsGen++
+	s.aggSessionsFlight = nil
+	s.aggInflightMu.Unlock()
 	s.aggMu.Lock()
-	s.hasAggSessions = false
+	s.aggSessionsStale = true
 	s.hasAggUsage = false
 	s.aggMu.Unlock()
 }
@@ -629,13 +670,31 @@ func (s *Service) RemoveAccountState(accountID string) {
 		delete(s.accountCaches, id)
 		s.acctMu.Unlock()
 	}
+	s.aggInflightMu.Lock()
+	s.aggSessionsGen++
+	s.aggSessionsFlight = nil
+	s.aggInflightMu.Unlock()
 	s.aggMu.Lock()
-	s.hasAggSessions = false
+	if id != "" && len(s.aggSessions) > 0 {
+		filtered := make([]SessionInfo, 0, len(s.aggSessions))
+		for _, sess := range s.aggSessions {
+			accID := strings.ToLower(strings.TrimSpace(sess.AccountID))
+			if accID == "" {
+				accID = config.DefaultSystemAccountID
+			}
+			if accID == id {
+				continue
+			}
+			filtered = append(filtered, sess)
+		}
+		s.aggSessions = filtered
+	}
+	s.aggSessionsStale = true
 	s.hasAggUsage = false
 	s.aggMu.Unlock()
 }
 
-// InvalidateAllCaches clears all cached CLI responses across all accounts.
+// InvalidateAllCaches marks all cached CLI responses across all accounts as stale.
 func (s *Service) InvalidateAllCaches() {
 	s.acctMu.Lock()
 	for _, c := range s.accountCaches {
@@ -644,8 +703,12 @@ func (s *Service) InvalidateAllCaches() {
 		c.whoamiCache.invalidate()
 	}
 	s.acctMu.Unlock()
+	s.aggInflightMu.Lock()
+	s.aggSessionsGen++
+	s.aggSessionsFlight = nil
+	s.aggInflightMu.Unlock()
 	s.aggMu.Lock()
-	s.hasAggSessions = false
+	s.aggSessionsStale = true
 	s.hasAggUsage = false
 	s.aggMu.Unlock()
 	s.versionCache.invalidate()
@@ -702,14 +765,14 @@ func (s *Service) ListSessionsWithOptions(ctx context.Context, force bool) ([]Se
 		ctx = context.Background()
 	}
 	if !force {
-		if cached, ok := s.CachedSessions(); ok {
+		if cached, ok := s.CachedSessions(); ok && !s.isAggSessionsStale() {
 			// Check whether any enabled account cache is missing or stale; if all warm, return immediately.
 			accounts := s.enabledAccounts()
 			allFresh := true
 			for _, acc := range accounts {
 				c := s.getAccountCache(acc.ID)
 				c.sessionsCache.mu.Lock()
-				fresh := c.sessionsCache.has && time.Since(c.sessionsCache.fetchedAt) < 15*time.Second
+				fresh := c.sessionsCache.has && !c.sessionsCache.stale && time.Since(c.sessionsCache.fetchedAt) < 15*time.Second
 				c.sessionsCache.mu.Unlock()
 				if !fresh {
 					allFresh = false
@@ -736,6 +799,10 @@ func (s *Service) ListSessionsWithOptions(ctx context.Context, force bool) ([]Se
 			return nil, ctx.Err()
 		}
 	}
+	if force {
+		s.aggSessionsGen++
+	}
+	myGen := s.aggSessionsGen
 	flight := &cachedInflight[[]SessionInfo]{done: make(chan struct{})}
 	s.aggSessionsFlight = flight
 	s.aggInflightMu.Unlock()
@@ -763,10 +830,15 @@ func (s *Service) ListSessionsWithOptions(ctx context.Context, force bool) ([]Se
 	merged := make([]SessionInfo, 0)
 	var firstErr error
 	anySucceeded := false
-	for _, res := range results {
+	usedFallback := false
+	for i, res := range results {
 		if res.err != nil {
 			if firstErr == nil {
 				firstErr = res.err
+			}
+			if cachedAcc, ok := s.getAccountCache(accounts[i].ID).sessionsCache.peek(cloneSessions); ok {
+				merged = append(merged, cachedAcc...)
+				usedFallback = true
 			}
 			continue
 		}
@@ -774,28 +846,32 @@ func (s *Service) ListSessionsWithOptions(ctx context.Context, force bool) ([]Se
 		merged = append(merged, res.list...)
 	}
 
+	s.aggInflightMu.Lock()
+	staleGen := s.aggSessionsGen != myGen
+	if s.aggSessionsFlight == flight {
+		s.aggSessionsFlight = nil
+	}
+	s.aggInflightMu.Unlock()
+
 	var outErr error
 	var enriched []SessionInfo
 	if !anySucceeded && firstErr != nil {
 		outErr = firstErr
 	} else {
-		s.aggMu.Lock()
-		s.aggSessions = cloneSessions(merged)
-		s.hasAggSessions = true
-		s.aggMu.Unlock()
 		enriched = s.enrichSessionsWithActivity(cloneSessions(merged))
-		s.notifySessionsChanged(enriched)
+		if !staleGen {
+			s.aggMu.Lock()
+			s.aggSessions = cloneSessions(merged)
+			s.hasAggSessions = true
+			s.aggSessionsStale = usedFallback
+			s.aggMu.Unlock()
+			s.notifySessionsChanged(enriched)
+		}
 	}
 
 	flight.val = cloneSessions(merged)
 	flight.err = outErr
 	close(flight.done)
-
-	s.aggInflightMu.Lock()
-	if s.aggSessionsFlight == flight {
-		s.aggSessionsFlight = nil
-	}
-	s.aggInflightMu.Unlock()
 
 	if outErr != nil {
 		return nil, outErr
@@ -822,6 +898,13 @@ func (s *Service) fetchSessionsForAccount(ctx context.Context, acc config.Accoun
 
 	// Read local sessions.json strictly read-only and strip sensitive token.
 	localMap, _ := loadLocalSessions(s.resolveSessionFilePath(acc.ID))
+	endpointToLocal := make(map[string]string, len(localMap))
+	for name, loc := range localMap {
+		ep := strings.TrimSpace(loc.Endpoint)
+		if ep != "" && name != "" && name != "?" {
+			endpointToLocal[ep] = name
+		}
+	}
 
 	merged := make([]SessionInfo, 0, len(serverSessions))
 	for _, srv := range serverSessions {
@@ -829,6 +912,12 @@ func (s *Service) fetchSessionsForAccount(ctx context.Context, acc config.Accoun
 		srv.AccountName = acc.Name
 		srv.AccountEmail = acc.Email
 		srv.AccountColor = acc.Color
+		if (srv.IsOrphan || srv.Name == "?") && strings.TrimSpace(srv.Endpoint) != "" {
+			if localName, ok := endpointToLocal[strings.TrimSpace(srv.Endpoint)]; ok {
+				srv.Name = localName
+				srv.IsOrphan = false
+			}
+		}
 		if srv.IsOrphan {
 			srv.Key = FormatOrphanSessionKey(acc.ID, srv.Endpoint)
 		} else {

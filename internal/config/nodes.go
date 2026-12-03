@@ -30,17 +30,18 @@ var reSSHNodeID = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
 
 // LocalNodeConfig configures optional direct execution on the local Linux host.
 type LocalNodeConfig struct {
-	Enabled       bool   `json:"enabled"`
-	Name          string `json:"name"`
-	JasnaRoot     string `json:"jasna_root,omitempty"`
-	WorkDir       string `json:"work_dir,omitempty"`
-	DownloadDir   string `json:"download_dir,omitempty"`
-	OutputDir     string `json:"output_dir,omitempty"`
-	HTTPProxy     string `json:"http_proxy,omitempty"`
-	HTTPSProxy    string `json:"https_proxy,omitempty"`
-	NoProxy       string `json:"no_proxy,omitempty"`
-	MaxConcurrent int    `json:"max_concurrent,omitempty"`
-	GPUIndex      string `json:"gpu_index,omitempty"`
+	Enabled       bool                  `json:"enabled"`
+	Name          string                `json:"name"`
+	JasnaRoot     string                `json:"jasna_root,omitempty"`
+	WorkDir       string                `json:"work_dir,omitempty"`
+	DownloadDir   string                `json:"download_dir,omitempty"`
+	OutputDir     string                `json:"output_dir,omitempty"`
+	HTTPProxy     string                `json:"http_proxy,omitempty"`
+	HTTPSProxy    string                `json:"https_proxy,omitempty"`
+	NoProxy       string                `json:"no_proxy,omitempty"`
+	MaxConcurrent int                   `json:"max_concurrent,omitempty"`
+	GPUIndex      string                `json:"gpu_index,omitempty"`
+	JasnaOverride *AccountJasnaOverride `json:"jasna_override,omitempty"`
 }
 
 // SSHNodeConfig stores connection, authentication, path, and Jasna overrides for a remote Linux server.
@@ -137,6 +138,51 @@ func cleanOptionalUnixDir(raw string) string {
 	return ""
 }
 
+func normalizeNodeJasnaOverride(raw *AccountJasnaOverride) *AccountJasnaOverride {
+	if raw == nil {
+		return nil
+	}
+	ov := cloneJasnaOverride(raw)
+	// Paths and MaxConcurrent live at top-level on LocalNodeConfig / SSHNodeConfig.
+	ov.JasnaRoot = ""
+	ov.DownloadDir = ""
+	ov.OutputDir = ""
+	ov.MaxConcurrent = 0
+	ov.ReleaseVersion = strings.TrimSpace(ov.ReleaseVersion)
+	ov.UploadMode = normalizeUploadMode(ov.UploadMode, true)
+	if ov.UploadMode == "drive_mount" {
+		ov.UploadMode = ""
+	}
+	ov.LocalCopyDir = strings.TrimSpace(ov.LocalCopyDir)
+	ov.DriveDest = strings.TrimSpace(ov.DriveDest)
+	ov.DriveMountDir = ""
+	ov.RcloneConfig = strings.ReplaceAll(strings.TrimSpace(ov.RcloneConfig), "\r\n", "\n")
+	ov.DriveChunkSize = strings.TrimSpace(ov.DriveChunkSize)
+	if ov.DriveTransfers < 0 {
+		ov.DriveTransfers = 0
+	} else if ov.DriveTransfers > 16 {
+		ov.DriveTransfers = 16
+	}
+	if ov.UploadSuffix != nil {
+		if norm, err := NormalizeUploadSuffix(*ov.UploadSuffix); err == nil {
+			ov.UploadSuffix = &norm
+		} else {
+			ov.UploadSuffix = nil
+		}
+	}
+	if ov.ReleaseVersion == "" &&
+		ov.UploadMode == "" &&
+		ov.LocalCopyDir == "" &&
+		ov.DriveDest == "" &&
+		ov.RcloneConfig == "" &&
+		ov.DriveChunkSize == "" &&
+		ov.DriveTransfers == 0 &&
+		ov.UploadSuffix == nil {
+		return nil
+	}
+	return ov
+}
+
 func normalizeLocalNodeConfig(cfg *LocalNodeConfig) {
 	cfg.Name = strings.TrimSpace(cfg.Name)
 	if cfg.Name == "" {
@@ -159,6 +205,7 @@ func normalizeLocalNodeConfig(cfg *LocalNodeConfig) {
 	} else {
 		cfg.GPUIndex = ""
 	}
+	cfg.JasnaOverride = normalizeNodeJasnaOverride(cfg.JasnaOverride)
 }
 
 func normalizeSSHNodeConfig(node SSHNodeConfig, idx int) (SSHNodeConfig, bool) {
@@ -223,26 +270,7 @@ func normalizeSSHNodeConfig(node SSHNodeConfig, idx int) (SSHNodeConfig, bool) {
 	} else {
 		node.GPUIndex = ""
 	}
-	if node.JasnaOverride != nil {
-		ov := cloneJasnaOverride(node.JasnaOverride)
-		ov.UploadMode = normalizeUploadMode(ov.UploadMode, true)
-		ov.LocalCopyDir = strings.TrimSpace(ov.LocalCopyDir)
-		ov.DriveDest = strings.TrimSpace(ov.DriveDest)
-		ov.DriveMountDir = strings.TrimSpace(ov.DriveMountDir)
-		ov.RcloneConfig = strings.ReplaceAll(strings.TrimSpace(ov.RcloneConfig), "\r\n", "\n")
-		if ov.UploadSuffix != nil {
-			if norm, err := NormalizeUploadSuffix(*ov.UploadSuffix); err == nil {
-				ov.UploadSuffix = &norm
-			} else {
-				ov.UploadSuffix = nil
-			}
-		}
-		if ov.UploadMode == "" && ov.LocalCopyDir == "" && ov.DriveDest == "" && ov.DriveMountDir == "" && ov.RcloneConfig == "" && ov.UploadSuffix == nil {
-			node.JasnaOverride = nil
-		} else {
-			node.JasnaOverride = ov
-		}
-	}
+	node.JasnaOverride = normalizeNodeJasnaOverride(node.JasnaOverride)
 	node.HasPassword = false
 	node.HasSudoPassword = false
 	node.HasPrivateKey = false
@@ -554,7 +582,7 @@ func (s *Store) DeleteSSHNode(id string) error {
 	return err
 }
 
-func applyNonColabDefaults(j JasnaConfig, jasnaRoot, workDir, dlDir string, maxConc int, gpuIndex string, ov *AccountJasnaOverride) JasnaConfig {
+func applyNonColabDefaults(j JasnaConfig, jasnaRoot, workDir, dlDir, outputDir string, maxConc int, gpuIndex string, ov *AccountJasnaOverride) JasnaConfig {
 	if jasnaRoot != "" {
 		j.JasnaRoot = jasnaRoot
 	} else if j.JasnaRoot == "" || j.JasnaRoot == "/root/jasna-pipeline" {
@@ -570,12 +598,20 @@ func applyNonColabDefaults(j JasnaConfig, jasnaRoot, workDir, dlDir string, maxC
 	if maxConc > 0 {
 		j.MaxConcurrent = maxConc
 	}
-	if gpuIndex != "" {
-		j.GPUIndex = gpuIndex
+	// Default CUDA GPU is strictly per-node; never inherit global cfg.Jasna.GPUIndex.
+	j.GPUIndex = strings.TrimSpace(gpuIndex)
+	if strings.TrimSpace(outputDir) == "" && strings.TrimSpace(j.OutputDir) != "" {
+		outputDir = strings.TrimSpace(j.OutputDir)
 	}
+	j.OutputDir = strings.TrimSpace(outputDir)
+	// SSH and local nodes never support Colab /content/drive mount; clear DriveMountDir.
+	j.DriveMountDir = ""
 	hasExplicitUpload := false
 	if ov != nil {
-		if ov.UploadMode != "" {
+		if ov.ReleaseVersion != "" {
+			j.ReleaseVersion = ov.ReleaseVersion
+		}
+		if ov.UploadMode != "" && ov.UploadMode != "drive_mount" {
 			j.UploadMode = ov.UploadMode
 			hasExplicitUpload = true
 		}
@@ -585,20 +621,32 @@ func applyNonColabDefaults(j JasnaConfig, jasnaRoot, workDir, dlDir string, maxC
 		if ov.DriveDest != "" {
 			j.DriveDest = ov.DriveDest
 		}
-		if ov.DriveMountDir != "" {
-			j.DriveMountDir = ov.DriveMountDir
-		}
 		if ov.RcloneConfig != "" {
 			j.RcloneConfig = ov.RcloneConfig
 			hasExplicitUpload = true
+		}
+		if ov.DriveChunkSize != "" {
+			j.DriveChunkSize = ov.DriveChunkSize
+		}
+		if ov.DriveTransfers > 0 {
+			j.DriveTransfers = ov.DriveTransfers
 		}
 		if ov.UploadSuffix != nil {
 			j.UploadSuffix = *ov.UploadSuffix
 		}
 	}
+	if j.UploadMode == "drive_mount" {
+		if strings.TrimSpace(j.RcloneConfig) != "" {
+			j.UploadMode = "rclone"
+			j.AutoUpload = true
+		} else {
+			j.UploadMode = "none"
+			j.AutoUpload = false
+		}
+	}
 	if !hasExplicitUpload {
 		// Private servers default to keeping outputs locally unless rclone or local_dir is configured.
-		if j.UploadMode == "drive_mount" || (j.UploadMode == "rclone" && strings.TrimSpace(j.RcloneConfig) == "") {
+		if j.UploadMode == "rclone" && strings.TrimSpace(j.RcloneConfig) == "" {
 			j.UploadMode = "none"
 			j.AutoUpload = false
 		}
@@ -607,6 +655,9 @@ func applyNonColabDefaults(j JasnaConfig, jasnaRoot, workDir, dlDir string, maxC
 	} else if j.UploadMode == "rclone" || j.UploadMode == "local_dir" {
 		j.AutoUpload = true
 	}
+	if strings.TrimSpace(j.LocalCopyDir) == "" && strings.TrimSpace(outputDir) != "" && j.UploadMode == "local_dir" {
+		j.LocalCopyDir = strings.TrimSpace(outputDir)
+	}
 	return j
 }
 
@@ -614,10 +665,16 @@ func applyNonColabDefaults(j JasnaConfig, jasnaRoot, workDir, dlDir string, maxC
 func (s *Store) ResolveLocalNodeJasnaConfig() JasnaConfig {
 	cfg := s.Get()
 	ln := cfg.LocalNode
-	j := applyNonColabDefaults(cfg.Jasna, ln.JasnaRoot, ln.WorkDir, ln.DownloadDir, ln.MaxConcurrent, ln.GPUIndex, nil)
+	j := applyNonColabDefaults(cfg.Jasna, ln.JasnaRoot, ln.WorkDir, ln.DownloadDir, ln.OutputDir, ln.MaxConcurrent, ln.GPUIndex, ln.JasnaOverride)
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
 		j.JasnaRoot = ExpandUnixTilde(j.JasnaRoot, home)
 		j.DownloadDir = ExpandUnixTilde(j.DownloadDir, home)
+		if j.OutputDir != "" {
+			j.OutputDir = ExpandUnixTilde(j.OutputDir, home)
+		}
+		if j.LocalCopyDir != "" {
+			j.LocalCopyDir = ExpandUnixTilde(j.LocalCopyDir, home)
+		}
 	}
 	return j
 }
@@ -628,9 +685,9 @@ func (s *Store) ResolveSSHNodeJasnaConfig(nodeID string) JasnaConfig {
 	j := cfg.Jasna
 	node, ok := s.GetSSHNode(nodeID)
 	if !ok {
-		return applyNonColabDefaults(j, "", "", "", 0, "", nil)
+		return applyNonColabDefaults(j, "", "", "", "", 0, "", nil)
 	}
-	return applyNonColabDefaults(j, node.JasnaRoot, node.WorkDir, node.DownloadDir, node.MaxConcurrent, node.GPUIndex, node.JasnaOverride)
+	return applyNonColabDefaults(j, node.JasnaRoot, node.WorkDir, node.DownloadDir, node.OutputDir, node.MaxConcurrent, node.GPUIndex, node.JasnaOverride)
 }
 
 // ExpandUnixTilde expands leading "~" or "~/" using homeDir.

@@ -1193,6 +1193,15 @@ export const SettingsPage: React.FC<{ onUpdated: () => void }> = ({
                             className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 font-mono"
                           />
                         </div>
+                        <div>
+                          <label className="block text-slate-500 mb-1">成品输出目录 (output_dir，由节点控制)</label>
+                          <input
+                            value={localNode.output_dir || ''}
+                            onChange={(e) => setLocalNode({ ...localNode, output_dir: e.target.value })}
+                            placeholder="~/jasna-work/outputs"
+                            className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 font-mono"
+                          />
+                        </div>
                       </div>
 
                       <div className="flex flex-wrap items-center justify-between gap-2 pt-1">

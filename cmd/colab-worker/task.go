@@ -92,6 +92,7 @@ type TaskManifest struct {
 	OutputPattern      string                  `json:"output_pattern,omitempty"`
 	OutputFormat       string                  `json:"output_format,omitempty"`
 	WorkDir            string                  `json:"work_dir"`
+	StageDir           string                  `json:"stage_dir,omitempty"`
 	JasnaRoot          string                  `json:"jasna_root"`
 	MaxConcurrent      int                     `json:"max_concurrent"`
 	CleanupStagedInput bool                    `json:"cleanup_staged_input,omitempty"`
@@ -1183,10 +1184,29 @@ func cleanupStagedFileIfSafe(stageDir, stagedPath string, logBoth func(string)) 
 	}
 }
 
+func resolveTaskStageDir(m *TaskManifest) string {
+	if m != nil && strings.TrimSpace(m.StageDir) != "" {
+		return expandHomeTilde(strings.TrimSpace(m.StageDir))
+	}
+	if m != nil && strings.TrimSpace(m.WorkDir) != "" {
+		return filepath.Join(filepath.Dir(m.WorkDir), "inputs")
+	}
+	return filepath.Join(stateBase, "inputs")
+}
+
 func runSingleMode(ctx context.Context, m *TaskManifest, st *TaskStatus, tdir, stPath string, setStage func(string, int, string, string, string), logBoth func(string), logRaw func(string, byte)) error {
 	outputFile := m.OutputPath
 	inferDoneFile := filepath.Join(tdir, "infer.done")
-	stageDir := filepath.Join(filepath.Dir(m.WorkDir), "inputs")
+	stageDir := resolveTaskStageDir(m)
+	if outputFile != "" {
+		outParent := filepath.Dir(outputFile)
+		if err := os.MkdirAll(outParent, 0o755); err != nil {
+			errMsg := fmt.Sprintf("创建输出目录失败 (%s): %v", outParent, err)
+			logBoth("[jasna-studio] " + errMsg)
+			setStage("failed", 1, errMsg, "", "")
+			return errors.New(errMsg)
+		}
+	}
 	var resolvedOut string
 	if fileExists(inferDoneFile) {
 		resolvedOut = resolveLocalOutput(outputFile, m.UploadSuffix, "")
@@ -1278,10 +1298,20 @@ func runSingleMode(ctx context.Context, m *TaskManifest, st *TaskStatus, tdir, s
 
 func runBatchMode(ctx context.Context, m *TaskManifest, st *TaskStatus, tdir, stPath string, setStage func(string, int, string, string, string), logBoth func(string), logRaw func(string, byte)) error {
 	if m.OutputDir != "" {
-		_ = os.MkdirAll(m.OutputDir, 0o755)
+		if err := os.MkdirAll(m.OutputDir, 0o755); err != nil {
+			errMsg := fmt.Sprintf("创建批量输出目录失败 (%s): %v", m.OutputDir, err)
+			logBoth("[jasna-studio] " + errMsg)
+			setStage("failed", 1, errMsg, "", "")
+			return errors.New(errMsg)
+		}
 	}
-	_ = os.MkdirAll(m.WorkDir, 0o700)
-	stageDir := filepath.Join(filepath.Dir(m.WorkDir), "inputs")
+	if err := os.MkdirAll(m.WorkDir, 0o700); err != nil {
+		errMsg := fmt.Sprintf("创建工作目录失败 (%s): %v", m.WorkDir, err)
+		logBoth("[jasna-studio] " + errMsg)
+		setStage("failed", 1, errMsg, "", "")
+		return errors.New(errMsg)
+	}
+	stageDir := resolveTaskStageDir(m)
 
 	total := len(st.Items)
 	autoUpload := m.AutoUpload && m.Mode == "run" && strings.ToLower(strings.TrimSpace(m.UploadMode)) != "none"
@@ -1480,6 +1510,14 @@ func runBatchMode(ctx context.Context, m *TaskManifest, st *TaskStatus, tdir, st
 }
 
 func runDirMode(m *TaskManifest, st *TaskStatus, tdir, stPath string, setStage func(string, int, string, string, string), logBoth func(string), logRaw func(string, byte)) error {
+	if m.OutputDir != "" {
+		if err := os.MkdirAll(m.OutputDir, 0o755); err != nil {
+			errMsg := fmt.Sprintf("创建批量输出目录失败 (%s): %v", m.OutputDir, err)
+			logBoth("[jasna-studio] " + errMsg)
+			setStage("failed", 1, errMsg, "", m.OutputDir)
+			return errors.New(errMsg)
+		}
+	}
 	scanDirItems(st, m.InputDir, m.OutputDir, m.OutputPattern, m.OutputFormat, stPath)
 	setStage("processing", 0, "", "", m.OutputDir)
 

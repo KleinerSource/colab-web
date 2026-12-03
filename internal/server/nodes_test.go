@@ -258,3 +258,89 @@ func TestLocalNodeConfigEndpoint(t *testing.T) {
 		t.Fatalf("unexpected local node persisted state: %+v", out.Node)
 	}
 }
+
+func TestNonColabNodesRejectDriveMountAndEmitSnapshotWithColab(t *testing.T) {
+	srv, store := newNodesTestServer(t)
+	h := srv.Handler()
+
+	// Reject drive_mount on SSH node create
+	recSSH := httptest.NewRecorder()
+	h.ServeHTTP(recSSH, httptest.NewRequest(http.MethodPost, "/api/nodes/ssh", bytes.NewBufferString(`{
+		"name": "Bad SSH",
+		"enabled": true,
+		"host": "10.0.0.2",
+		"user": "root",
+		"auth_type": "managed_key",
+		"jasna_override": {"upload_mode": "drive_mount"}
+	}`)))
+	if recSSH.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when SSH node sets upload_mode=drive_mount, got %d body=%s", recSSH.Code, recSSH.Body.String())
+	}
+
+	// Reject drive_mount on Local node update
+	recLocal := httptest.NewRecorder()
+	h.ServeHTTP(recLocal, httptest.NewRequest(http.MethodPut, "/api/nodes/local", bytes.NewBufferString(`{
+		"enabled": true,
+		"name": "Local",
+		"jasna_override": {"upload_mode": "drive_mount"}
+	}`)))
+	if recLocal.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when Local node sets upload_mode=drive_mount, got %d body=%s", recLocal.Code, recLocal.Body.String())
+	}
+
+	// Reject interactive /drivemount-guide and /drivemount/start on SSH and Local nodes
+	for _, path := range []string{
+		"/api/sessions/ssh::n1/drivemount-guide",
+		"/api/sessions/ssh::n1/drivemount/start",
+		"/api/sessions/ssh::n1/drivemount/confirm",
+		"/api/sessions/local::host/drivemount-guide",
+		"/api/sessions/local::host/drivemount/start",
+	} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, path, bytes.NewBufferString(`{}`)))
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for %s, got %d body=%s", path, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Verify Registry.EmitSnapshotWithColab immediately emits non-orphan Colab sessions alongside SSH nodes without blocking
+	colabOn := true
+	if _, err := store.Update(func(c *config.AppConfig) {
+		c.ColabEnabled = &colabOn
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AddSSHNode(config.SSHNodeConfig{
+		ID:       "n1",
+		Name:     "SSH 1",
+		Enabled:  true,
+		Host:     "10.0.0.3",
+		User:     "root",
+		AuthType: config.SSHAuthManagedKey,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var got []colab.SessionInfo
+	srv.nodeReg.SetChangeHook(func(list []colab.SessionInfo) {
+		got = append([]colab.SessionInfo(nil), list...)
+	})
+	srv.nodeReg.EmitSnapshotWithColab([]colab.SessionInfo{
+		{Name: "gpu1", Endpoint: "m-s-fresh", Status: "IDLE", IsOrphan: false},
+	})
+	if len(got) == 0 {
+		t.Fatalf("expected EmitSnapshotWithColab to emit sessions")
+	}
+	foundSSH := false
+	foundColab := false
+	for _, s := range got {
+		if s.Key == "ssh::n1" && s.Provider == "ssh" {
+			foundSSH = true
+		}
+		if s.Name == "gpu1" && !s.IsOrphan {
+			foundColab = true
+		}
+	}
+	if !foundSSH || !foundColab {
+		t.Fatalf("expected both ssh::n1 and fresh gpu1 in emitted snapshot, got %+v", got)
+	}
+}

@@ -1,15 +1,19 @@
 package server
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
+	"jasna-studio/internal/config"
 	"jasna-studio/internal/eventlog"
 	"jasna-studio/internal/jasna"
+	"jasna-studio/internal/nodes"
 )
 
 func (s *Server) handleListManagedTasks(w http.ResponseWriter, r *http.Request) {
@@ -309,4 +313,349 @@ func (s *Server) handleJasnaNodesReadiness(w http.ResponseWriter, r *http.Reques
 		"nodes":      nodesList,
 		"updated_at": time.Now().UTC().Format(time.RFC3339),
 	})
+}
+
+type batchDeployNodesRequest struct {
+	Nodes            []string `json:"nodes"`
+	Update           bool     `json:"update,omitempty"`
+	ApplyConfig      bool     `json:"apply_config,omitempty"`
+	JasnaRoot        string   `json:"jasna_root,omitempty"`
+	OutputDir        string   `json:"output_dir,omitempty"`
+	UploadMode       string   `json:"upload_mode,omitempty"`
+	LocalCopyDir     string   `json:"local_copy_dir,omitempty"`
+	ReleaseVersion   string   `json:"release_version,omitempty"`
+	MaxConcurrent     int      `json:"max_concurrent,omitempty"`
+	AutoUpgradeWorker *bool    `json:"auto_upgrade_worker,omitempty"`
+	SyncRcloneConfig  bool     `json:"sync_rclone_config,omitempty"`
+	RcloneConfig     string   `json:"rclone_config,omitempty"`
+}
+
+type batchDeployNodeResult struct {
+	NodeKey string              `json:"node_key"`
+	Name    string              `json:"name,omitempty"`
+	OK      bool                `json:"ok"`
+	Stage   string              `json:"stage,omitempty"`
+	Message string              `json:"message,omitempty"`
+	Error   string              `json:"error,omitempty"`
+	Deploy  *jasna.DeployStatus `json:"deploy,omitempty"`
+}
+
+type batchDeployNodesResponse struct {
+	Total     int                     `json:"total"`
+	Started   int                     `json:"started"`
+	Succeeded int                     `json:"succeeded"`
+	Failed    int                     `json:"failed"`
+	Queued    bool                    `json:"queued,omitempty"`
+	Results   []batchDeployNodeResult `json:"results"`
+}
+
+func validateBatchUnixDir(raw, label string) (string, error) {
+	return validateNodeUnixDir(raw, label)
+}
+
+func applyBatchDeployNodeOverride(ov **config.AccountJasnaOverride, uploadMode, localCopyDir, sharedRclone string, applyCfg, syncRclone bool) {
+	if *ov == nil {
+		*ov = &config.AccountJasnaOverride{}
+	}
+	if applyCfg {
+		if uploadMode != "" {
+			(*ov).UploadMode = uploadMode
+		}
+		if localCopyDir != "" {
+			(*ov).LocalCopyDir = localCopyDir
+		}
+	}
+	if syncRclone && sharedRclone != "" {
+		(*ov).RcloneConfig = sharedRclone
+	}
+}
+
+func (s *Server) handleBatchDeployNodes(w http.ResponseWriter, r *http.Request) {
+	if !s.requireJasna(w) {
+		return
+	}
+	var req batchDeployNodesRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "无效的批量部署请求体", "")
+		return
+	}
+
+	seen := make(map[string]struct{}, len(req.Nodes))
+	selectedKeys := make([]string, 0, len(req.Nodes))
+	for _, raw := range req.Nodes {
+		key := strings.TrimSpace(raw)
+		if key == "" {
+			continue
+		}
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		selectedKeys = append(selectedKeys, key)
+	}
+	if len(selectedKeys) == 0 {
+		writeError(w, http.StatusBadRequest, "请至少选择一个算力节点", "")
+		return
+	}
+
+	uploadMode := strings.ToLower(strings.TrimSpace(req.UploadMode))
+	switch uploadMode {
+	case "", "none", "local_dir", "rclone":
+	case "drive_mount":
+		writeError(w, http.StatusBadRequest, "Google Drive 挂载目录仅支持在单个节点中独立配置", "")
+		return
+	default:
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("不支持的上传通道 %q，仅支持 none / local_dir / rclone", req.UploadMode), "")
+		return
+	}
+
+	jasnaRoot, err := validateBatchUnixDir(req.JasnaRoot, "Jasna 安装目录")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error(), "")
+		return
+	}
+	outputDir, err := validateBatchUnixDir(req.OutputDir, "默认输出目录")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error(), "")
+		return
+	}
+	localCopyDir, err := validateBatchUnixDir(req.LocalCopyDir, "上传 / 归档目录")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error(), "")
+		return
+	}
+
+	releaseVersion := strings.TrimSpace(req.ReleaseVersion)
+	maxConc := req.MaxConcurrent
+	if maxConc > 3 {
+		maxConc = 3
+	} else if maxConc < 0 {
+		maxConc = 0
+	}
+
+	inlineRclone := strings.ReplaceAll(strings.TrimSpace(req.RcloneConfig), "\r\n", "\n")
+	sharedRclone := inlineRclone
+	if req.SyncRcloneConfig && sharedRclone == "" && s.store != nil {
+		sharedRclone = strings.TrimSpace(s.store.GetPersisted().Jasna.RcloneConfig)
+	}
+	if req.SyncRcloneConfig && sharedRclone == "" {
+		writeError(w, http.StatusBadRequest, "尚未填写或保存共享 rclone.conf 凭证", "")
+		return
+	}
+
+	if s.store != nil && (req.ApplyConfig || req.SyncRcloneConfig || inlineRclone != "") {
+		selectedSSH := make(map[string]struct{})
+		localSelected := false
+		for _, k := range selectedKeys {
+			if nk, err := nodes.ParseNodeKey(k); err == nil {
+				if nk.Provider == nodes.ProviderLocal {
+					localSelected = true
+				} else if nk.Provider == nodes.ProviderSSH && nk.ID != "" {
+					selectedSSH[nk.ID] = struct{}{}
+				}
+			}
+		}
+
+		if _, err := s.store.Update(func(c *config.AppConfig) {
+			if req.ApplyConfig {
+				if jasnaRoot != "" {
+					c.Jasna.JasnaRoot = jasnaRoot
+				}
+				if outputDir != "" {
+					c.Jasna.OutputDir = outputDir
+				}
+				if uploadMode != "" {
+					c.Jasna.UploadMode = uploadMode
+					c.Jasna.AutoUpload = uploadMode != "none"
+				}
+				if localCopyDir != "" {
+					c.Jasna.LocalCopyDir = localCopyDir
+				}
+				if releaseVersion != "" {
+					c.Jasna.ReleaseVersion = releaseVersion
+				}
+				if maxConc > 0 {
+					c.Jasna.MaxConcurrent = maxConc
+				}
+				if req.AutoUpgradeWorker != nil {
+					c.Jasna.AutoUpgradeWorker = *req.AutoUpgradeWorker
+				}
+			}
+			if inlineRclone != "" {
+				c.Jasna.RcloneConfig = inlineRclone
+			}
+
+			if localSelected && (req.ApplyConfig || req.SyncRcloneConfig) {
+				if req.ApplyConfig {
+					if jasnaRoot != "" {
+						c.LocalNode.JasnaRoot = jasnaRoot
+					}
+					if outputDir != "" {
+						c.LocalNode.OutputDir = outputDir
+					}
+					if maxConc > 0 {
+						c.LocalNode.MaxConcurrent = maxConc
+					}
+				}
+				if (req.ApplyConfig && (uploadMode != "" || localCopyDir != "")) || (req.SyncRcloneConfig && sharedRclone != "") {
+					applyBatchDeployNodeOverride(&c.LocalNode.JasnaOverride, uploadMode, localCopyDir, sharedRclone, req.ApplyConfig, req.SyncRcloneConfig)
+				}
+			}
+
+			if len(selectedSSH) > 0 && (req.ApplyConfig || req.SyncRcloneConfig) {
+				for i := range c.SSHNodes {
+					if _, ok := selectedSSH[c.SSHNodes[i].ID]; !ok {
+						continue
+					}
+					if req.ApplyConfig {
+						if jasnaRoot != "" {
+							c.SSHNodes[i].JasnaRoot = jasnaRoot
+						}
+						if outputDir != "" {
+							c.SSHNodes[i].OutputDir = outputDir
+						}
+						if maxConc > 0 {
+							c.SSHNodes[i].MaxConcurrent = maxConc
+						}
+					}
+					if (req.ApplyConfig && (uploadMode != "" || localCopyDir != "")) || (req.SyncRcloneConfig && sharedRclone != "") {
+						applyBatchDeployNodeOverride(&c.SSHNodes[i].JasnaOverride, uploadMode, localCopyDir, sharedRclone, req.ApplyConfig, req.SyncRcloneConfig)
+					}
+				}
+			}
+		}); err != nil {
+			writeError(w, http.StatusInternalServerError, "保存批量部署配置失败: "+err.Error(), "")
+			return
+		}
+
+		if req.ApplyConfig && req.AutoUpgradeWorker != nil && s.jasna != nil {
+			s.jasna.OnAutoUpgradeWorkerChanged(*req.AutoUpgradeWorker)
+		}
+	}
+
+	nameByKey := make(map[string]string, len(selectedKeys))
+	if s.store != nil {
+		cfg := s.store.Get()
+		nameByKey[config.LocalNodeKey] = cfg.LocalNode.Name
+		for _, n := range cfg.SSHNodes {
+			nameByKey[nodes.FormatSSHNodeKey(n.ID)] = n.Name
+		}
+	}
+
+	results := make([]batchDeployNodeResult, 0, len(selectedKeys))
+	for _, key := range selectedKeys {
+		results = append(results, batchDeployNodeResult{
+			NodeKey: key,
+			Name:    nameByKey[key],
+			OK:      true,
+			Stage:   "queued",
+			Message: "已转入后台下发部署",
+		})
+		s.jasna.MarkDeployQueued(key, "正在后台下发部署")
+	}
+
+	s.recordEvent(
+		eventlog.LevelInfo,
+		eventlog.CategoryJasna,
+		"jasna.batch_deploy_queued",
+		fmt.Sprintf("已提交批量部署后台任务（共 %d 台节点）", len(selectedKeys)),
+		"",
+		"",
+		"",
+		"jasna",
+	)
+	s.jasna.EmitTaskPoolSnapshot()
+
+	applyConfig := req.ApplyConfig
+	doUpdate := req.Update
+	keysCopy := append([]string(nil), selectedKeys...)
+	s.jasna.GoBackground(func(bgCtx context.Context) {
+		ctx, cancel := context.WithTimeout(bgCtx, 5*time.Minute)
+		defer cancel()
+
+		var (
+			wg        sync.WaitGroup
+			mu        sync.Mutex
+			started   int
+			succeeded int
+			failed    int
+		)
+		sem := make(chan struct{}, 4)
+		for _, nodeKey := range keysCopy {
+			wg.Add(1)
+			go func(key string) {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+
+				if applyConfig {
+					s.ensureNodeConfiguredDirs(key)
+				}
+				st, err := s.jasna.Deploy(ctx, key, jasna.DeployRequest{
+					Version: releaseVersion,
+					Update:  doUpdate,
+				})
+				if err != nil {
+					mu.Lock()
+					failed++
+					mu.Unlock()
+					s.jasna.MarkDeployFailed(key, err.Error())
+					label := nameByKey[key]
+					if label == "" {
+						label = key
+					}
+					s.recordEvent(
+						eventlog.LevelError,
+						eventlog.CategoryJasna,
+						"jasna.batch_deploy_node_failed",
+						fmt.Sprintf("节点批量部署下发失败 (%s)", label),
+						err.Error(),
+						key,
+						"",
+						"jasna",
+					)
+					return
+				}
+				if st != nil && st.Stage == "succeeded" {
+					mu.Lock()
+					succeeded++
+					mu.Unlock()
+					s.jasna.MarkDeploySucceeded(key, st)
+					return
+				}
+				mu.Lock()
+				started++
+				mu.Unlock()
+				s.jasna.ClearPendingDeploy(key)
+				s.jasna.EmitTaskPoolSnapshot()
+			}(nodeKey)
+		}
+		wg.Wait()
+
+		s.jasna.EmitTaskPoolSnapshot()
+		lvl := eventlog.LevelInfo
+		if failed > 0 && started == 0 && succeeded == 0 {
+			lvl = eventlog.LevelError
+		} else if failed > 0 {
+			lvl = eventlog.LevelWarning
+		}
+		s.recordEvent(
+			lvl,
+			eventlog.CategoryJasna,
+			"jasna.batch_deploy",
+			fmt.Sprintf("批量部署下发完成（共 %d 台，启动 %d，已最新 %d，失败 %d）", len(keysCopy), started, succeeded, failed),
+			"",
+			"",
+			"",
+			"jasna",
+		)
+	})
+
+	resp := batchDeployNodesResponse{
+		Total:   len(results),
+		Started: len(results),
+		Queued:  true,
+		Results: results,
+	}
+	writeJSON(w, http.StatusOK, resp)
 }

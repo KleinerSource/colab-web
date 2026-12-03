@@ -6,6 +6,7 @@ struct JasnaPublishTaskSheet: View {
 
     @Binding var cfgMeta: JasnaConfigResponse?
     let initialSession: String
+    var initialDispatchMode: DispatchMode? = nil
     var initialCloneTask: ManagedTask? = nil
     var editTask: ManagedTask? = nil
     var onPublished: (([ManagedTask]) -> Void)? = nil
@@ -45,12 +46,7 @@ struct JasnaPublishTaskSheet: View {
     @State private var encoderSettings = ""
 
     @State private var autoUpload = true
-    @State private var uploadMode = "rclone"
-    @State private var driveDest = "gdrive:Jasna/output"
-    @State private var localCopyDir = ""
     @State private var uploadSuffix = ".bin"
-    @State private var outputPath = ""
-    @State private var outputDir = ""
     @State private var cleanupStagedInput = true
 
     @State private var advancedOpen = false
@@ -61,6 +57,7 @@ struct JasnaPublishTaskSheet: View {
     @State private var showInputDirPicker = false
 
     private var isEditing: Bool { editTask != nil }
+    private var editingNodeLocal: Bool { editTask?.usesNodeLocalInput == true }
 
     private var candidates: [NodeScheduleCandidate] {
         store.taskPool?.nodes ?? []
@@ -72,10 +69,16 @@ struct JasnaPublishTaskSheet: View {
                 let badge: String
                 if !c.online {
                     badge = "离线"
+                } else if c.deployBusy {
+                    badge = "部署中"
+                } else if !c.overviewReady {
+                    badge = "探测中"
+                } else if !c.jasnaInstalled {
+                    badge = "未部署 Jasna"
+                } else if !c.activated {
+                    badge = "未激活"
                 } else if c.eligibleForRun {
-                    badge = "配置完整"
-                } else if c.eligibleForTrial {
-                    badge = "仅试用"
+                    badge = "已就绪"
                 } else {
                     badge = "未就绪"
                 }
@@ -89,6 +92,22 @@ struct JasnaPublishTaskSheet: View {
 
     private var selectedCandidate: NodeScheduleCandidate? {
         candidates.first(where: { $0.nodeKey == targetNode })
+    }
+
+    private var selectedSessionObj: SessionInfo? {
+        store.sessions.first(where: { $0.apiKey == targetNode || $0.name == targetNode })
+    }
+
+    private var nodeResolvedWorkDir: String {
+        selectedCandidate?.workDir ?? selectedSessionObj?.workDir ?? ""
+    }
+
+    private var nodeResolvedDownloadDir: String {
+        selectedCandidate?.downloadDir ?? selectedSessionObj?.downloadDir ?? ""
+    }
+
+    private var nodeResolvedOutputDir: String {
+        selectedCandidate?.outputDir ?? selectedSessionObj?.outputDir ?? ""
     }
 
     private var effectiveSourceOptions: [(value: String, label: String)] {
@@ -245,6 +264,17 @@ struct JasnaPublishTaskSheet: View {
                 }
             }
             .pickerStyle(.segmented)
+            .disabled(editingNodeLocal)
+
+            if editingNodeLocal {
+                Text("当前任务使用节点本地文件或目录，已锁定在原节点运行，不可切换到自动分配或节点池。")
+                    .font(.caption)
+                    .foregroundColor(.orange)
+            } else if dispatchMode != .pinned {
+                Text("自动分配 / 自选节点池仅支持 URL 直链、rclone 远端或共享存储路径；输入与导出目录均由执行节点自身配置控制。")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
 
             if dispatchMode == .pinned {
                 Picker("目标节点", selection: $targetNode) {
@@ -253,6 +283,33 @@ struct JasnaPublishTaskSheet: View {
                         Text(item.name).tag(item.key)
                     }
                 }
+                .disabled(editingNodeLocal)
+
+                if !targetNode.isEmpty,
+                   !nodeResolvedWorkDir.isEmpty || !nodeResolvedDownloadDir.isEmpty || !nodeResolvedOutputDir.isEmpty {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("节点路径配置（只读，由节点控制）")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundColor(.secondary)
+                        if !nodeResolvedWorkDir.isEmpty {
+                            Text("工作目录: \(nodeResolvedWorkDir)")
+                                .font(.caption2.monospaced())
+                                .foregroundColor(.secondary)
+                        }
+                        if !nodeResolvedDownloadDir.isEmpty {
+                            Text("暂存目录: \(nodeResolvedDownloadDir)")
+                                .font(.caption2.monospaced())
+                                .foregroundColor(.secondary)
+                        }
+                        if !nodeResolvedOutputDir.isEmpty {
+                            Text("输出目录: \(nodeResolvedOutputDir)")
+                                .font(.caption2.monospaced())
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+
                 if let node = selectedCandidate, node.gpus.count > 1 {
                     Picker("计算显卡", selection: $targetGPU) {
                         Text("自动选择空闲 GPU").tag("")
@@ -284,7 +341,8 @@ struct JasnaPublishTaskSheet: View {
                                 Text(c.name)
                                     .font(.subheadline)
                                 Spacer()
-                                Text(c.eligibleForRun ? "配置完整" : (c.online ? "待就绪" : "离线"))
+                                let badgeLabel = !c.online ? "离线" : (c.deployBusy ? "部署中" : (!c.overviewReady ? "探测中" : (!c.jasnaInstalled ? "未部署 Jasna" : (!c.activated ? "未激活" : (c.eligibleForRun ? "已就绪" : "未就绪")))))
+                                Text(badgeLabel)
                                     .font(.caption2)
                                     .foregroundColor(c.eligibleForRun ? .green : .secondary)
                             }
@@ -414,22 +472,23 @@ struct JasnaPublishTaskSheet: View {
 
     private var uploadAndCleanupSection: some View {
         Section("上传与暂存清理") {
-            Toggle("完成后自动上传/归档", isOn: $autoUpload)
-            if autoUpload {
-                Picker("上传方式", selection: $uploadMode) {
-                    Text("rclone 远端同步").tag("rclone")
-                    Text("Google Drive 挂载目录").tag("drive_mount")
-                    Text("仅保存本机路径").tag("local_only")
-                }
-                if uploadMode == "local_only" {
-                    TextField("本机保存目录", text: $localCopyDir)
+            if mode == "trial" {
+                Text("trial 试用测速模式仅保留临时校验结果，不执行上传或归档。")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            } else {
+                Toggle("完成后按执行节点配置自动上传/归档", isOn: $autoUpload)
+                Text(
+                    autoUpload
+                        ? "上传/归档通道与目录由执行节点独立配置，发布任务不携带路径或 Google Drive 挂载配置。"
+                        : "导出视频将仅保留在执行节点自身的 output_dir。"
+                )
+                .font(.caption)
+                .foregroundColor(.secondary)
+                if autoUpload {
+                    TextField("防拦截后缀（如 .bin，可留空）", text: $uploadSuffix)
                         .font(.caption.monospaced())
-                } else {
-                    TextField("Drive 目标路径", text: $driveDest)
-                        .font(.caption.monospaced())
                 }
-                TextField("防拦截后缀（如 .bin，可留空）", text: $uploadSuffix)
-                    .font(.caption.monospaced())
             }
             Toggle("完成后清理节点拉取的暂存影片", isOn: $cleanupStagedInput)
         }
@@ -458,10 +517,9 @@ struct JasnaPublishTaskSheet: View {
                 TextField("VAE Encoder", text: $vaeEncoder).font(.caption.monospaced())
                 TextField("VAE Decoder", text: $vaeDecoder).font(.caption.monospaced())
                 TextField("自定义编码参数", text: $encoderSettings).font(.caption.monospaced())
-                TextField("指定输出目录（可选）", text: $outputDir).font(.caption.monospaced())
-                if inputSource != "batch" && inputSource != "dir" {
-                    TextField("指定输出文件路径（可选）", text: $outputPath).font(.caption.monospaced())
-                }
+                Text("输出路径、暂存目录与磁盘安全检查均由执行节点配置自动决定。")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
             }
         }
     }
@@ -517,14 +575,12 @@ struct JasnaPublishTaskSheet: View {
             upscale = s.upscale
             upscaleHeight = s.upscaleHeight
             encoderSettings = s.encoderSettings
-            autoUpload = s.autoUpload
-            uploadMode = s.uploadMode
-            driveDest = s.driveDest
-            localCopyDir = s.localCopyDir
+            autoUpload = s.uploadMode == "none" ? false : s.autoUpload
             uploadSuffix = s.uploadSuffix
-            outputPath = s.outputPath
-            outputDir = s.outputDir
             cleanupStagedInput = s.cleanupStagedInput
+            if src.usesNodeLocalInput {
+                dispatchMode = .pinned
+            }
             return
         }
 
@@ -548,13 +604,13 @@ struct JasnaPublishTaskSheet: View {
             upscaleHeight = cfg.upscaleHeight
             encoderSettings = cfg.encoderSettings
             autoUpload = cfg.autoUpload
-            uploadMode = cfg.uploadMode
-            driveDest = cfg.driveDest
-            localCopyDir = cfg.localCopyDir
             uploadSuffix = cfg.uploadSuffix
             if let s = cfg.inputSource, ["url", "rclone", "shared_path"].contains(s) {
                 inputSource = s
             }
+        }
+        if let initMode = initialDispatchMode {
+            dispatchMode = initMode
         }
     }
 
@@ -570,6 +626,8 @@ struct JasnaPublishTaskSheet: View {
             allowAutoReassign: allowAutoReassign,
             maxRetries: 2
         )
+        let effectiveAutoUpload = (mode == "run") && autoUpload
+        let effectiveUploadMode = effectiveAutoUpload ? "" : "none"
 
         do {
             if let edit = editTask {
@@ -589,13 +647,13 @@ struct JasnaPublishTaskSheet: View {
                     upscale: upscale,
                     upscaleHeight: upscaleHeight,
                     encoderSettings: encoderSettings,
-                    autoUpload: autoUpload,
-                    uploadMode: uploadMode,
-                    localCopyDir: localCopyDir,
+                    autoUpload: effectiveAutoUpload,
+                    uploadMode: effectiveUploadMode,
+                    localCopyDir: "",
                     uploadSuffix: uploadSuffix,
-                    driveDest: driveDest,
-                    outputPath: outputPath,
-                    outputDir: outputDir,
+                    driveDest: "",
+                    outputPath: "",
+                    outputDir: "",
                     outputPattern: edit.spec.outputPattern,
                     gpuIndex: dispatchMode == .pinned ? targetGPU : "",
                     cleanupStagedInput: cleanupStagedInput
@@ -646,13 +704,13 @@ struct JasnaPublishTaskSheet: View {
                 upscale: upscale,
                 upscaleHeight: upscaleHeight,
                 encoderSettings: encoderSettings.isEmpty ? nil : encoderSettings,
-                autoUpload: autoUpload,
-                uploadMode: uploadMode,
-                localCopyDir: localCopyDir.isEmpty ? nil : localCopyDir,
+                autoUpload: effectiveAutoUpload,
+                uploadMode: effectiveUploadMode,
+                localCopyDir: nil,
                 uploadSuffix: uploadSuffix,
-                driveDest: driveDest.isEmpty ? nil : driveDest,
-                outputPath: outputPath.isEmpty ? nil : outputPath,
-                outputDir: outputDir.isEmpty ? nil : outputDir,
+                driveDest: nil,
+                outputPath: nil,
+                outputDir: nil,
                 outputPattern: nil,
                 cleanupStagedInput: cleanupStagedInput,
                 dispatch: policy

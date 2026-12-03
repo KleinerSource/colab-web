@@ -196,3 +196,191 @@ func TestTaskPoolHTTPHandlersAndSSE(t *testing.T) {
 		t.Fatalf("expected initial event: task_pool on /api/events/stream")
 	}
 }
+
+func TestHandleBatchDeployNodesValidationAndApplyConfig(t *testing.T) {
+	tmp := t.TempDir()
+	store, err := config.NewStore(filepath.Join(tmp, "config.json"), config.AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	_, _ = store.Update(func(c *config.AppConfig) {
+		c.Jasna.GPUIndex = "3"
+		c.Jasna.RcloneConfig = "[gdrive]\ntype = drive\ntoken = SHARED_SECRET"
+	})
+
+	_, _ = store.AddSSHNode(config.SSHNodeConfig{
+		ID:       "gpu1",
+		Name:     "GPU-1",
+		Host:     "10.10.0.1",
+		User:     "root",
+		Enabled:  true,
+		GPUIndex: "1",
+		JasnaOverride: &config.AccountJasnaOverride{
+			DriveDest:     "gd1:custom-dir",
+			DriveMountDir: "/mnt/gd1",
+		},
+	})
+	_, _ = store.AddSSHNode(config.SSHNodeConfig{
+		ID:      "gpu2",
+		Name:    "GPU-2",
+		Host:    "10.10.0.2",
+		User:    "root",
+		Enabled: true,
+	})
+	_, _ = store.AddSSHNode(config.SSHNodeConfig{
+		ID:      "gpu3",
+		Name:    "GPU-3 (Untouched)",
+		Host:    "10.10.0.3",
+		User:    "root",
+		Enabled: true,
+	})
+
+	runner := &mockRunner{}
+	colabSvc := colab.NewService(runner, store)
+	nodeReg := nodes.NewRegistry(store, colabSvc)
+	jasnaMgr := jasna.NewManager(runner, store, nil, nil)
+	jasnaMgr.SetRegistry(nodeReg)
+	defer jasnaMgr.Shutdown()
+
+	srv := New(Options{
+		Store:    store,
+		ColabSvc: colabSvc,
+		NodeReg:  nodeReg,
+		Jasna:    jasnaMgr,
+		EventLog: eventlog.NewStore("", 100),
+	})
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// 1. Empty nodes list must fail 400
+	respEmpty, err := http.Post(ts.URL+"/api/jasna/nodes/batch-deploy", "application/json", strings.NewReader(`{"nodes":[]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = respEmpty.Body.Close()
+	if respEmpty.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for empty nodes, got %d", respEmpty.StatusCode)
+	}
+
+	// 2. drive_mount must fail 400 in batch deploy
+	respMount, err := http.Post(ts.URL+"/api/jasna/nodes/batch-deploy", "application/json", strings.NewReader(`{"nodes":["ssh::gpu1"],"apply_config":true,"upload_mode":"drive_mount"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = respMount.Body.Close()
+	if respMount.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for upload_mode=drive_mount in batch deploy, got %d", respMount.StatusCode)
+	}
+
+	// 3. Valid apply_config + sync_rclone_config updates allowed fields + rclone without overwriting per-node GPU/DriveDest/DriveMountDir
+	body := `{
+		"nodes": ["ssh::gpu1", "ssh::gpu2"],
+		"apply_config": true,
+		"jasna_root": "/opt/jasna-pipeline",
+		"output_dir": "/data/outputs",
+		"upload_mode": "rclone",
+		"local_copy_dir": "/data/archive",
+		"release_version": "v0.12.9",
+		"max_concurrent": 2,
+		"sync_rclone_config": true
+	}`
+	respOK, err := http.Post(ts.URL+"/api/jasna/nodes/batch-deploy", "application/json", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var resPayload struct {
+		Total   int  `json:"total"`
+		Queued  bool `json:"queued"`
+		Results []struct {
+			NodeKey string `json:"node_key"`
+		} `json:"results"`
+	}
+	_ = json.NewDecoder(respOK.Body).Decode(&resPayload)
+	_ = respOK.Body.Close()
+	if respOK.StatusCode != http.StatusOK || !resPayload.Queued || resPayload.Total != 2 || len(resPayload.Results) != 2 {
+		t.Fatalf("unexpected batch deploy response status=%d payload=%+v", respOK.StatusCode, resPayload)
+	}
+
+	gpu1, ok := store.GetSSHNode("gpu1")
+	if !ok {
+		t.Fatal("gpu1 missing")
+	}
+	if gpu1.JasnaRoot != "/opt/jasna-pipeline" || gpu1.OutputDir != "/data/outputs" || gpu1.MaxConcurrent != 2 {
+		t.Fatalf("unexpected gpu1 paths/concurrency after batch apply: %+v", gpu1)
+	}
+	if gpu1.GPUIndex != "1" {
+		t.Fatalf("expected gpu1 GPUIndex preserved as 1, got %q", gpu1.GPUIndex)
+	}
+	if gpu1.JasnaOverride == nil ||
+		gpu1.JasnaOverride.UploadMode != "rclone" ||
+		gpu1.JasnaOverride.LocalCopyDir != "/data/archive" ||
+		!strings.Contains(gpu1.JasnaOverride.RcloneConfig, "SHARED_SECRET") ||
+		gpu1.JasnaOverride.DriveDest != "gd1:custom-dir" ||
+		gpu1.JasnaOverride.DriveMountDir != "" {
+		t.Fatalf("unexpected gpu1 JasnaOverride after batch apply: %+v", gpu1.JasnaOverride)
+	}
+
+	gpu2, _ := store.GetSSHNode("gpu2")
+	if gpu2.GPUIndex != "" || store.ResolveSSHNodeJasnaConfig("gpu2").GPUIndex != "" {
+		t.Fatalf("expected gpu2 GPUIndex to stay empty (auto) without inheriting global 3, got %q", gpu2.GPUIndex)
+	}
+	gpu3, _ := store.GetSSHNode("gpu3")
+	if gpu3.JasnaRoot != "" || gpu3.OutputDir != "" || gpu3.JasnaOverride != nil {
+		t.Fatalf("expected unselected gpu3 to remain untouched, got %+v", gpu3)
+	}
+}
+
+func TestNodeScheduleCandidateReflectsLiveDeployStatus(t *testing.T) {
+	tmp := t.TempDir()
+	store, err := config.NewStore(filepath.Join(tmp, "config.json"), config.AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	_, _ = store.AddSSHNode(config.SSHNodeConfig{
+		ID:      "gpu1",
+		Name:    "GPU-1",
+		Host:    "10.10.0.1",
+		User:    "root",
+		Enabled: true,
+	})
+
+	runner := &mockRunner{}
+	colabSvc := colab.NewService(runner, store)
+	nodeReg := nodes.NewRegistry(store, colabSvc)
+	jasnaMgr := jasna.NewManager(runner, store, nil, nil)
+	jasnaMgr.SetRegistry(nodeReg)
+	defer jasnaMgr.Shutdown()
+
+	jasnaMgr.MarkDeployQueued("ssh::gpu1", "正在后台下发部署")
+	snap := jasnaMgr.GetTaskPoolSnapshot(t.Context())
+	findGPU1 := func(nodes []jasna.NodeScheduleCandidate) *jasna.NodeScheduleCandidate {
+		for i := range nodes {
+			if nodes[i].NodeKey == "ssh::gpu1" {
+				return &nodes[i]
+			}
+		}
+		return nil
+	}
+	n := findGPU1(snap.Nodes)
+	if n == nil {
+		t.Fatalf("expected ssh::gpu1 candidate in %+v", snap.Nodes)
+	}
+	if !n.DeployBusy || n.DeployStage != "queued" || n.DeployStep != "正在后台下发部署" {
+		t.Fatalf("expected queued deploy state on node candidate, got %+v", *n)
+	}
+
+	jasnaMgr.MarkDeployFailed("ssh::gpu1", "ssh timeout")
+	snapAfterFail := jasnaMgr.GetTaskPoolSnapshot(t.Context())
+	nFail := findGPU1(snapAfterFail.Nodes)
+	if nFail == nil {
+		t.Fatalf("expected ssh::gpu1 candidate in %+v", snapAfterFail.Nodes)
+	}
+	if nFail.DeployBusy || nFail.DeployStage != "failed" || nFail.DeployError != "ssh timeout" {
+		t.Fatalf("expected failed deploy state on node candidate, got %+v", *nFail)
+	}
+}

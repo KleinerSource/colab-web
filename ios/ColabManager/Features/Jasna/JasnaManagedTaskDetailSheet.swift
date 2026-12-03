@@ -225,7 +225,12 @@ struct JasnaManagedTaskDetailSheet: View {
                 }
                 GridRow {
                     Text("上传与清理").foregroundColor(.secondary)
-                    Text("\(s.autoUpload ? s.uploadMode : "不上传") · \(s.cleanupStagedInput ? "自动清理暂存" : "保留暂存")").font(.caption.monospaced())
+                    let uploadLabel = !s.autoUpload ? "不上传" : (s.uploadMode.isEmpty ? "按节点配置" : s.uploadMode)
+                    Text("\(uploadLabel) · \(s.cleanupStagedInput ? "自动清理暂存" : "保留暂存")").font(.caption.monospaced())
+                }
+                GridRow {
+                    Text("路径策略").foregroundColor(.secondary)
+                    Text("由执行节点配置决定").font(.caption).foregroundColor(.secondary)
                 }
             }
             .font(.caption)
@@ -330,7 +335,7 @@ struct JasnaManagedTaskDetailSheet: View {
                             }
                         }
                     }
-                    ActionPillButton(title: "自动重派", tint: .green, isLoading: busy) {
+                    ActionPillButton(title: liveTask.usesNodeLocalInput ? "原节点重跑" : "自动重派", tint: .green, isLoading: busy) {
                         Task {
                             await perform {
                                 _ = try await store.api.retryManagedTask(
@@ -346,7 +351,7 @@ struct JasnaManagedTaskDetailSheet: View {
                 }
             }
 
-            if liveTask.state.isTerminal && !readyNodes.isEmpty {
+            if liveTask.state.isTerminal && !liveTask.usesNodeLocalInput && !readyNodes.isEmpty {
                 HStack(spacing: 8) {
                     Picker("换节点重跑", selection: $reassignTargetNode) {
                         Text("选择目标节点...").tag("")

@@ -15,6 +15,7 @@ interface WorkbenchProps {
   onChangeAccountScope?: (scope: string) => void;
   health?: HealthInfo | null;
   initialSession?: string;
+  onSelectSession?: (session: string) => void;
   onOpenWizard: (source?: WizardSource) => void;
   onOpenCreateColab?: () => void;
   onNavigate: (tab: NavTab) => void;
@@ -59,6 +60,7 @@ export const Workbench: React.FC<WorkbenchProps> = ({
   onChangeAccountScope,
   health,
   initialSession,
+  onSelectSession,
   onOpenWizard,
   onOpenCreateColab,
   onNavigate,
@@ -84,11 +86,17 @@ export const Workbench: React.FC<WorkbenchProps> = ({
   const logEndRef = useRef<HTMLDivElement>(null);
 
   const selectedSession = activeSessions.find((s) => getSessionKey(s) === session) || null;
+  const lastAppliedInitialRef = useRef<string | undefined>(undefined);
 
   useEffect(() => {
-    if (initialSession && activeSessions.some((s) => getSessionKey(s) === initialSession)) {
-      setSession(initialSession);
-    } else if ((!session || !selectedSession) && activeSessions.length > 0) {
+    if (initialSession && initialSession !== lastAppliedInitialRef.current) {
+      if (activeSessions.some((s) => getSessionKey(s) === initialSession)) {
+        lastAppliedInitialRef.current = initialSession;
+        setSession(initialSession);
+        return;
+      }
+    }
+    if ((!session || !selectedSession) && activeSessions.length > 0) {
       setSession(getSessionKey(activeSessions[0]));
     }
   }, [initialSession, activeSessions, session, selectedSession]);
@@ -171,8 +179,11 @@ export const Workbench: React.FC<WorkbenchProps> = ({
             <select
               value={session}
               onChange={(e) => {
-                setSession(e.target.value);
-                pushRoute('workbench', e.target.value || undefined, true);
+                const next = e.target.value;
+                lastAppliedInitialRef.current = next || undefined;
+                setSession(next);
+                onSelectSession?.(next);
+                pushRoute('workbench', next || undefined, true);
               }}
               className="rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-medium"
             >

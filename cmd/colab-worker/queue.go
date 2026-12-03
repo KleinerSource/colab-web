@@ -260,13 +260,20 @@ func cmdTaskSubmit() error {
 		return err
 	}
 	if m.WorkDir != "" {
-		_ = os.MkdirAll(m.WorkDir, 0o700)
+		if err := os.MkdirAll(m.WorkDir, 0o700); err != nil {
+			return fmt.Errorf("创建工作目录失败 (%s): %w", m.WorkDir, err)
+		}
 	}
 	if m.OutputDir != "" {
-		_ = os.MkdirAll(m.OutputDir, 0o755)
+		if err := os.MkdirAll(m.OutputDir, 0o755); err != nil {
+			return fmt.Errorf("创建输出目录失败 (%s): %w", m.OutputDir, err)
+		}
 	}
 	if m.OutputPath != "" {
-		_ = os.MkdirAll(filepath.Dir(m.OutputPath), 0o755)
+		outParent := filepath.Dir(m.OutputPath)
+		if err := os.MkdirAll(outParent, 0o755); err != nil {
+			return fmt.Errorf("创建输出父目录失败 (%s): %w", outParent, err)
+		}
 	}
 	if _, err := syncRcloneConfig(m.JasnaRoot, m.RcloneConfig); err != nil {
 		return err

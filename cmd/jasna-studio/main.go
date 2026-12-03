@@ -133,11 +133,26 @@ func main() {
 			} else {
 				svc.InvalidateSessions()
 			}
-			go func() {
+			go func(j jobs.Job) {
 				ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
-				defer cancel()
-				_, _ = svc.ListSessionsWithOptions(ctx, true)
-			}()
+				list, err := svc.ListSessionsWithOptions(ctx, true)
+				cancel()
+				if j.Type == jobs.JobNew && j.Status == jobs.StatusSucceeded && err == nil {
+					hasOrphanForAccount := false
+					for _, sess := range list {
+						if sess.IsOrphan && (j.AccountID == "" || sess.AccountID == j.AccountID) {
+							hasOrphanForAccount = true
+							break
+						}
+					}
+					if hasOrphanForAccount {
+						time.Sleep(1500 * time.Millisecond)
+						ctx2, cancel2 := context.WithTimeout(context.Background(), 25*time.Second)
+						_, _ = svc.ListSessionsWithOptions(ctx2, true)
+						cancel2()
+					}
+				}
+			}(job)
 		}
 		notifier.NotifyJobFinished(job)
 		recordJobFinishedEvent(addEvent, job)

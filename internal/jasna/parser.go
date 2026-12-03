@@ -1925,16 +1925,8 @@ func ValidatePublishRequest(req *PublishTasksRequest) error {
 		}
 		req.InputDir = inDir
 		req.InputPath = inDir
-		if strings.TrimSpace(req.OutputDir) != "" {
-			od, err := cleanAbsRemotePath(req.OutputDir, "批量输出目录")
-			if err != nil {
-				return err
-			}
-			if od == inDir {
-				return errors.New("输出目录不能与输入目录相同")
-			}
-			req.OutputDir = od
-		}
+		// Node output directory is strictly controlled by compute node configuration.
+		req.OutputDir = ""
 		pat, err := validateOutputPattern(req.OutputPattern)
 		if err != nil {
 			return err
@@ -1942,6 +1934,9 @@ func ValidatePublishRequest(req *PublishTasksRequest) error {
 		req.OutputPattern = pat
 
 	case "url", "rclone", "shared_path", "remote", "batch":
+		if req.Dispatch.Mode != DispatchModePinned && req.InputSource == "remote" {
+			return errors.New("「节点已有路径」仅支持在「指定单节点」模式下使用，自动或节点池模式请使用 URL 直链、rclone 路径或共享路径")
+		}
 		if len(req.Inputs) == 0 {
 			return errors.New("请至少提供 1 个有效视频输入")
 		}
@@ -2008,13 +2003,8 @@ func ValidatePublishRequest(req *PublishTasksRequest) error {
 		if req.Mode == "trial" && len(req.Inputs) > 1 {
 			return errors.New("试用测速模式 (trial) 仅支持单个视频，不支持多视频队列")
 		}
-		if strings.TrimSpace(req.OutputDir) != "" {
-			od, err := cleanAbsRemotePath(req.OutputDir, "输出目录")
-			if err != nil {
-				return err
-			}
-			req.OutputDir = od
-		}
+		// Node output directory is strictly controlled by compute node configuration.
+		req.OutputDir = ""
 		pat, err := validateOutputPattern(req.OutputPattern)
 		if err != nil {
 			return err
@@ -2085,15 +2075,11 @@ func ValidatePublishRequest(req *PublishTasksRequest) error {
 		}
 		req.EncoderSettings = &trimmedEnc
 	}
-	if req.OutputPath != "" {
-		op := strings.TrimSpace(req.OutputPath)
-		lower := strings.ToLower(op)
-		isTilde := strings.HasPrefix(op, "~/")
-		if (!strings.HasPrefix(op, "/") && !isTilde) || strings.ContainsAny(op, "\r\n\x00") || (!strings.HasSuffix(lower, ".mkv") && !strings.HasSuffix(lower, ".mp4")) {
-			return errors.New("输出路径必须是以 / 或 ~/ 开头且扩展名为 .mkv 或 .mp4 的文件")
-		}
-		req.OutputPath = op
-	}
+	// Node-local paths and upload destinations are always controlled by compute-node config, never by the task publisher.
+	req.OutputPath = ""
+	req.OutputDir = ""
+	req.LocalCopyDir = ""
+	req.DriveDest = ""
 	if req.OutputFormat != "" {
 		fmtLow := strings.ToLower(strings.TrimSpace(req.OutputFormat))
 		if fmtLow != "mp4" && fmtLow != "mkv" {
@@ -2101,40 +2087,14 @@ func ValidatePublishRequest(req *PublishTasksRequest) error {
 		}
 		req.OutputFormat = fmtLow
 	}
-	if req.UploadMode != "" && req.UploadMode != "none" && req.UploadMode != "local_dir" && req.UploadMode != "rclone" && req.UploadMode != "drive_mount" {
-		return errors.New("输出方式仅支持 none、local_dir、rclone 或 drive_mount")
+	uploadModeLow := strings.ToLower(strings.TrimSpace(req.UploadMode))
+	if uploadModeLow == "drive_mount" {
+		return errors.New("发布任务不支持 Google Drive 挂载拷贝，请由执行节点独立配置")
 	}
-	if req.UploadMode == "local_dir" && strings.TrimSpace(req.LocalCopyDir) != "" {
-		lcd, err := cleanAbsRemotePath(req.LocalCopyDir, "本地归档拷贝目录")
-		if err != nil {
-			return err
-		}
-		req.LocalCopyDir = lcd
+	if uploadModeLow != "" && uploadModeLow != "none" && uploadModeLow != "local_dir" && uploadModeLow != "rclone" {
+		return errors.New("输出方式仅支持 none、local_dir、rclone 或留空跟随节点配置")
 	}
-	if req.UploadSuffix != nil {
-		norm, err := config.NormalizeUploadSuffix(*req.UploadSuffix)
-		if err != nil {
-			return err
-		}
-		*req.UploadSuffix = norm
-	}
-	if strings.TrimSpace(req.DriveDest) != "" {
-		dest := strings.TrimSpace(req.DriveDest)
-		if req.UploadMode == "drive_mount" {
-			if !strings.HasPrefix(dest, "/") || strings.ContainsAny(dest, "\r\n\x00") {
-				return errors.New("挂载盘目标目录必须是以 / 开头的路径")
-			}
-		} else if req.UploadMode == "local_dir" {
-			if _, err := cleanAbsRemotePath(dest, "本地归档拷贝目录"); err != nil {
-				return err
-			}
-		} else if req.UploadMode != "none" {
-			if !reRemoteSafe.MatchString(dest) {
-				return errors.New("rclone 远程目录格式应类似 gdrive:Jasna/output")
-			}
-		}
-		req.DriveDest = dest
-	}
+	req.UploadMode = uploadModeLow
 	return nil
 }
 

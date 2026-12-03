@@ -26,17 +26,12 @@ struct JasnaCreateTaskSheet: View {
     @State private var inputPaths: [String] = []
     @State private var manualBatchPath = ""
     @State private var inputDir = "/content/jasna-inputs"
-    @State private var outputPath = ""
-    @State private var outputDir = ""
     @State private var outputFormat = "mp4"
 
     @State private var model = "ltx-undistilled"
     @State private var gpuIndex = ""
     @State private var autoUpload = true
-    @State private var uploadMode = "rclone"
     @State private var uploadSuffix = ".bin"
-    @State private var driveDest = "gdrive:Jasna/output"
-    @State private var localCopyDir = ""
 
     @State private var advancedOpen = false
     @State private var codec = "hevc"
@@ -53,11 +48,9 @@ struct JasnaCreateTaskSheet: View {
     @State private var hydrated = false
     @State private var autoSaveTask: Task<Void, Never>?
     @State private var submitting = false
-    @State private var testingUpload = false
     @State private var showVideoPicker = false
     @State private var showMultiVideoPicker = false
     @State private var showInputDirPicker = false
-    @State private var showOutputDirPicker = false
 
     private var presets: [JasnaTaskPreset] {
         cfgMeta?.config.taskPresets ?? []
@@ -75,24 +68,20 @@ struct JasnaCreateTaskSheet: View {
 
     private var defaultOutputPreview: String {
         if inputSource == "dir" {
-            let trimmedOut = outputDir.trimmingCharacters(in: .whitespacesAndNewlines)
-            let effectiveOutDir = trimmedOut.isEmpty ? "\(resolvedWorkDir)/jasna-jobs/<task>/outputs" : trimmedOut
-            return "\(effectiveOutDir)/{original}-LTX.\(outputFormat)"
+            return "<执行节点输出目录>/{original}-LTX.\(outputFormat)"
         }
         if inputSource == "batch" {
             let count = inputPaths.count
-            let trimmedOut = outputDir.trimmingCharacters(in: .whitespacesAndNewlines)
-            let effectiveOutDir = trimmedOut.isEmpty ? "\(resolvedWorkDir)/jasna-jobs/<task>/outputs" : trimmedOut
             let sample = inputPaths.first ?? "\(resolvedWorkDir)/video.mp4"
             let stem = JasnaHelpers.deriveStem(inputSource: "remote", videoURL: "", inputPath: sample)
             let suffix = mode == "trial" ? "-LTX-trial" : "-LTX"
             return count > 0
-                ? "共 \(count) 个视频，例如 \(effectiveOutDir)/\(stem)\(suffix).\(outputFormat)"
+                ? "共 \(count) 个视频，例如 <执行节点输出目录>/\(stem)\(suffix).\(outputFormat)"
                 : "请先添加至少 1 个远程视频到顺序队列"
         }
         let stem = JasnaHelpers.deriveStem(inputSource: "remote", videoURL: "", inputPath: inputPath)
         let suffix = mode == "trial" ? "-LTX-trial" : "-LTX"
-        return "\(resolvedWorkDir)/\(stem)\(suffix).\(outputFormat)"
+        return "<执行节点输出目录>/\(stem)\(suffix).\(outputFormat)"
     }
 
     var body: some View {
@@ -298,18 +287,6 @@ struct JasnaCreateTaskSheet: View {
                                     }
                                 }
                             }
-
-                            HStack {
-                                TextField("输出目录（留空自动生成）", text: $outputDir)
-                                    .textInputAutocapitalization(.never)
-                                    .autocorrectionDisabled()
-                                Button("浏览") {
-                                    showOutputDirPicker = true
-                                }
-                                .buttonStyle(.bordered)
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-                            }
                         }
                     } else if inputSource == "dir" {
                         VStack(alignment: .leading, spacing: 10) {
@@ -325,19 +302,7 @@ struct JasnaCreateTaskSheet: View {
                                 .fixedSize(horizontal: true, vertical: false)
                             }
 
-                            HStack {
-                                TextField("输出目录（留空自动生成）", text: $outputDir)
-                                    .textInputAutocapitalization(.never)
-                                    .autocorrectionDisabled()
-                                Button("浏览") {
-                                    showOutputDirPicker = true
-                                }
-                                .buttonStyle(.bordered)
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-                            }
-
-                            Text("原生目录模式仅加载一次模型，逐片导出后触发上传。")
+                            Text("原生目录模式仅加载一次模型，逐片导出后按执行节点配置触发上传。")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -371,12 +336,6 @@ struct JasnaCreateTaskSheet: View {
                             }
                         }
                     }
-
-                    if inputSource != "dir" && inputSource != "batch" {
-                        TextField("自定义输出路径（留空则自动命名）", text: $outputPath)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                    }
                 } header: {
                     Text("模型与输出")
                 } footer: {
@@ -384,42 +343,24 @@ struct JasnaCreateTaskSheet: View {
                 }
 
                 Section("输出归档与上传") {
-                    Picker("输出处理方式", selection: $uploadMode) {
-                        Text("仅本地保存").tag("none")
-                        Text("本地目录归档").tag("local_dir")
-                        Text("rclone 上传").tag("rclone")
-                        if supportsDriveMount || uploadMode == "drive_mount" {
-                            Text("Drive 挂载盘").tag("drive_mount")
+                    if mode == "trial" {
+                        Text("试用测速模式仅保留临时结果，不执行上传或归档。")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    } else {
+                        Toggle("完成后按执行节点配置自动上传/归档", isOn: $autoUpload)
+                        Text(
+                            autoUpload
+                                ? "输出目录、上传/归档通道与目标路径由执行节点配置决定，提交任务不携带路径或 Google Drive 挂载参数。"
+                                : "导出视频将仅保留在执行节点自身的 output_dir。"
+                        )
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        if autoUpload {
+                            TextField("上传前修改后缀（留空不修改，如 .bin）", text: $uploadSuffix)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
                         }
-                    }
-
-                    if uploadMode == "local_dir" {
-                        TextField("归档目标目录 (local_copy_dir)", text: $localCopyDir)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                    } else if uploadMode == "rclone" || uploadMode == "drive_mount" {
-                        TextField("目标路径 (如 gdrive:Jasna/output)", text: $driveDest)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-
-                        TextField("上传前修改后缀（留空不修改，如 .bin）", text: $uploadSuffix)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                    }
-
-                    if uploadMode != "none" {
-                        Button {
-                            Task { await testUploadChannel() }
-                        } label: {
-                            HStack {
-                                Label(uploadMode == "local_dir" ? "检测归档目录" : "测试上传通道", systemImage: "checkmark.icloud")
-                                if testingUpload {
-                                    Spacer()
-                                    ProgressView()
-                                }
-                            }
-                        }
-                        .disabled(testingUpload)
                     }
                 }
 
@@ -516,22 +457,7 @@ struct JasnaCreateTaskSheet: View {
             .onChange(of: outputFormat) { _ in scheduleAutoSave() }
             .onChange(of: gpuIndex) { _ in scheduleAutoSave() }
             .onChange(of: autoUpload) { _ in scheduleAutoSave() }
-            .onChange(of: uploadMode) { nextUploadMode in
-                autoUpload = nextUploadMode != "none"
-                if hydrated && !applyingPreset, let cfg = cfgMeta?.config {
-                    if nextUploadMode == "drive_mount" {
-                        driveDest = cfg.driveMountDir
-                    } else if nextUploadMode == "rclone" {
-                        driveDest = cfg.driveDest
-                    } else if nextUploadMode == "local_dir" && localCopyDir.isEmpty {
-                        localCopyDir = cfg.localCopyDir
-                    }
-                }
-                scheduleAutoSave()
-            }
             .onChange(of: uploadSuffix) { _ in scheduleAutoSave() }
-            .onChange(of: driveDest) { _ in scheduleAutoSave() }
-            .onChange(of: localCopyDir) { _ in scheduleAutoSave() }
             .onChange(of: codec) { nextCodec in
                 let maxCQ = nextCodec == "av1" ? 63 : 51
                 if cq > maxCQ {
@@ -571,12 +497,6 @@ struct JasnaCreateTaskSheet: View {
                 }
                 .environmentObject(store)
             }
-            .sheet(isPresented: $showOutputDirPicker) {
-                RemoteVideoPickerSheet(session: session, mode: .directory) { pickedDir in
-                    outputDir = pickedDir
-                }
-                .environmentObject(store)
-            }
             .confirmationDialog(
                 "确认删除选中的任务预设？",
                 isPresented: $confirmDeletePreset,
@@ -608,10 +528,6 @@ struct JasnaCreateTaskSheet: View {
         guard !hydrated, let cfg = cfgMeta?.config else {
             inputPath = "\(resolvedWorkDir)/input.mp4"
             inputDir = resolvedDownloadDir
-            if !supportsDriveMount {
-                uploadMode = "none"
-                autoUpload = false
-            }
             if !envActivated {
                 mode = "trial"
                 if !model.hasPrefix("ltx") {
@@ -649,14 +565,10 @@ struct JasnaCreateTaskSheet: View {
         if inputPath == "/content/input.mp4" || inputPath.isEmpty {
             inputPath = "\(resolvedWorkDir)/input.mp4"
         }
-        let cfgDL = cfg.downloadDir.trimmingCharacters(in: .whitespacesAndNewlines)
-        inputDir = (cfgDL.isEmpty || (!supportsDriveMount && cfgDL == "/content/jasna-inputs"))
-            ? resolvedDownloadDir
-            : cfgDL
-        outputDir = ""
+        inputDir = resolvedDownloadDir
         let rawModel = cfg.defaultModel.isEmpty ? "ltx-undistilled" : cfg.defaultModel
         model = (nextMode == "trial" && !rawModel.hasPrefix("ltx")) ? "ltx-undistilled" : rawModel
-        gpuIndex = cfg.gpuIndex
+        gpuIndex = ""
         outputFormat = cfg.outputFormat == "mkv" ? "mkv" : "mp4"
         let nextCodec = ["hevc", "h264", "av1"].contains(cfg.codec) ? cfg.codec : "hevc"
         codec = nextCodec
@@ -670,18 +582,8 @@ struct JasnaCreateTaskSheet: View {
         upscale = ["none", "span", "realplksr", "rtx-super-res"].contains(cfg.upscale) ? cfg.upscale : "none"
         upscaleHeight = [1080, 1440, 2160].contains(cfg.upscaleHeight) ? cfg.upscaleHeight : 1080
         encoderSettings = cfg.encoderSettings
-        var resolvedMode = ["none", "local_dir", "rclone", "drive_mount"].contains(cfg.uploadMode) ? cfg.uploadMode : "rclone"
-        if !supportsDriveMount && resolvedMode == "drive_mount" {
-            resolvedMode = "none"
-        }
-        if !cfg.autoUpload && resolvedMode == "rclone" && !supportsDriveMount {
-            resolvedMode = "none"
-        }
-        uploadMode = resolvedMode
-        autoUpload = resolvedMode != "none"
+        autoUpload = cfg.autoUpload
         uploadSuffix = cfg.uploadSuffix
-        driveDest = resolvedMode == "drive_mount" ? cfg.driveMountDir : cfg.driveDest
-        localCopyDir = cfg.localCopyDir
         selectedPresetId = ""
         presetNameInput = ""
         DispatchQueue.main.async { applyingPreset = false }
@@ -694,12 +596,10 @@ struct JasnaCreateTaskSheet: View {
         mode = nextMode
         inputSource = nextMode == "trial" ? "remote" : (["remote", "batch", "dir"].contains(preset.inputSource) ? preset.inputSource : "remote")
         let trimmedInDir = preset.inputDir.trimmingCharacters(in: .whitespacesAndNewlines)
-        let defaultInDir = cfgMeta?.config.downloadDir.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        inputDir = !trimmedInDir.isEmpty ? trimmedInDir : (!defaultInDir.isEmpty ? defaultInDir : resolvedDownloadDir)
-        outputDir = preset.outputDir.trimmingCharacters(in: .whitespacesAndNewlines)
+        inputDir = !trimmedInDir.isEmpty ? trimmedInDir : resolvedDownloadDir
         let rawModel = preset.model.isEmpty ? "ltx-undistilled" : preset.model
         model = (nextMode == "trial" && !rawModel.hasPrefix("ltx")) ? "ltx-undistilled" : rawModel
-        gpuIndex = preset.gpuIndex
+        gpuIndex = ""
         outputFormat = preset.outputFormat == "mkv" ? "mkv" : "mp4"
         let nextCodec = ["hevc", "h264", "av1"].contains(preset.codec) ? preset.codec : "hevc"
         codec = nextCodec
@@ -713,19 +613,8 @@ struct JasnaCreateTaskSheet: View {
         upscale = ["none", "span", "realplksr", "rtx-super-res"].contains(preset.upscale) ? preset.upscale : "none"
         upscaleHeight = [1080, 1440, 2160].contains(preset.upscaleHeight) ? preset.upscaleHeight : 1080
         encoderSettings = preset.encoderSettings
-        var resolvedMode = ["none", "local_dir", "rclone", "drive_mount"].contains(preset.uploadMode) ? preset.uploadMode : "rclone"
-        if !supportsDriveMount && resolvedMode == "drive_mount" {
-            resolvedMode = "none"
-        }
-        uploadMode = resolvedMode
-        autoUpload = resolvedMode != "none" && preset.autoUpload
+        autoUpload = preset.uploadMode == "none" ? false : preset.autoUpload
         uploadSuffix = preset.uploadSuffix
-        if !preset.driveDest.isEmpty {
-            driveDest = preset.driveDest
-        } else if let cfg = cfgMeta?.config {
-            driveDest = uploadMode == "drive_mount" ? cfg.driveMountDir : cfg.driveDest
-        }
-        localCopyDir = preset.localCopyDir
         selectedPresetId = preset.id
         presetNameInput = preset.name
         DispatchQueue.main.async { applyingPreset = false }
@@ -739,7 +628,6 @@ struct JasnaCreateTaskSheet: View {
 
     private func validatePresetDirs() -> String? {
         let trimIn = inputDir.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimOut = outputDir.trimmingCharacters(in: .whitespacesAndNewlines)
         let normTrim: (String) -> String = { s in
             guard s.count > 1 else { return s }
             var trimmed = s
@@ -752,14 +640,6 @@ struct JasnaCreateTaskSheet: View {
             if !trimIn.hasPrefix("/") || normTrim(trimIn) == "/" {
                 return "输入目录必须是以 / 开头的有效远端路径且不能为根目录 /"
             }
-        }
-        if (inputSource == "dir" || inputSource == "batch") && !trimOut.isEmpty {
-            if !trimOut.hasPrefix("/") || normTrim(trimOut) == "/" {
-                return "输出目录必须是以 / 开头的有效远端路径且不能为根目录 /"
-            }
-        }
-        if inputSource == "dir" && !trimIn.isEmpty && !trimOut.isEmpty && normTrim(trimIn) == normTrim(trimOut) {
-            return "输出目录不能与输入目录相同"
         }
         return nil
     }
@@ -776,7 +656,7 @@ struct JasnaCreateTaskSheet: View {
             mode: safeMode,
             inputSource: safeSource,
             inputDir: safeSource == "dir" ? inputDir.trimmingCharacters(in: .whitespacesAndNewlines) : "",
-            outputDir: (safeSource == "dir" || safeSource == "batch") ? outputDir.trimmingCharacters(in: .whitespacesAndNewlines) : "",
+            outputDir: "",
             model: safeModel,
             outputFormat: outputFormat == "mkv" ? "mkv" : "mp4",
             codec: codec,
@@ -789,12 +669,12 @@ struct JasnaCreateTaskSheet: View {
             upscale: upscale,
             upscaleHeight: upscaleHeight,
             encoderSettings: encoderSettings.trimmingCharacters(in: .whitespacesAndNewlines),
-            autoUpload: uploadMode != "none",
-            uploadMode: ["none", "local_dir", "rclone", "drive_mount"].contains(uploadMode) ? uploadMode : "rclone",
+            autoUpload: autoUpload,
+            uploadMode: autoUpload ? "" : "none",
             uploadSuffix: uploadSuffix.trimmingCharacters(in: .whitespacesAndNewlines),
-            driveDest: driveDest.trimmingCharacters(in: .whitespacesAndNewlines),
-            localCopyDir: localCopyDir.trimmingCharacters(in: .whitespacesAndNewlines),
-            gpuIndex: gpuIndex.trimmingCharacters(in: .whitespacesAndNewlines)
+            driveDest: "",
+            localCopyDir: "",
+            gpuIndex: ""
         )
     }
 
@@ -882,7 +762,6 @@ struct JasnaCreateTaskSheet: View {
         next.defaultMode = envActivated ? mode : (cfgMeta?.config.defaultMode ?? "run")
         next.inputSource = (mode == "trial") ? (cfgMeta?.config.inputSource ?? inputSource) : inputSource
         next.defaultModel = (mode == "trial" && !model.hasPrefix("ltx")) ? "ltx-undistilled" : model
-        next.outputFormat = outputFormat
         next.codec = codec
         let maxCQ = codec == "av1" ? 63 : 51
         next.cq = min(maxCQ, max(1, cq))
@@ -894,43 +773,12 @@ struct JasnaCreateTaskSheet: View {
         next.upscale = upscale
         next.upscaleHeight = upscaleHeight
         next.encoderSettings = encoderSettings.trimmingCharacters(in: .whitespacesAndNewlines)
-        next.gpuIndex = gpuIndex.trimmingCharacters(in: .whitespacesAndNewlines)
-        next.autoUpload = uploadMode != "none"
-        next.uploadMode = uploadMode
-        next.uploadSuffix = uploadSuffix.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedLocalCopy = localCopyDir.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedLocalCopy.isEmpty {
-            next.localCopyDir = trimmedLocalCopy
-        }
-        let trimmedDest = driveDest.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedDest.isEmpty {
-            if uploadMode == "drive_mount" {
-                next.driveMountDir = trimmedDest
-            } else if uploadMode == "rclone" {
-                next.driveDest = trimmedDest
-            }
+        if mode == "run" {
+            next.autoUpload = autoUpload
+            next.uploadSuffix = uploadSuffix.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         if let updated = try? await store.api.updateJasnaConfig(next, clearLicenseCode: false, clearRcloneConfig: false, includeTaskPresets: false) {
             cfgMeta = updated
-        }
-    }
-
-    private func testUploadChannel() async {
-        testingUpload = true
-        defer { testingUpload = false }
-        do {
-            let trimmedDest = driveDest.trimmingCharacters(in: .whitespacesAndNewlines)
-            let trimmedLocalCopy = localCopyDir.trimmingCharacters(in: .whitespacesAndNewlines)
-            let res = try await store.api.jasnaTestUpload(
-                session: session,
-                uploadMode: uploadMode,
-                driveDest: uploadMode == "rclone" ? trimmedDest : nil,
-                driveMountDir: uploadMode == "drive_mount" ? trimmedDest : nil,
-                localCopyDir: uploadMode == "local_dir" ? trimmedLocalCopy : nil
-            )
-            store.showToast(res.ok ? .success : .warning, title: res.ok ? "上传/归档通道正常" : "通道检测异常", detail: res.message)
-        } catch {
-            store.showToast(.error, title: "通道检测失败", detail: error.localizedDescription)
         }
     }
 
@@ -941,8 +789,6 @@ struct JasnaCreateTaskSheet: View {
         }
         let trimmedPath = inputPath.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedInDir = inputDir.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedOutDir = outputDir.trimmingCharacters(in: .whitespacesAndNewlines)
-        let customOut = outputPath.trimmingCharacters(in: .whitespacesAndNewlines)
 
         let effectiveSource = (mode == "trial") ? "remote" : (["remote", "batch", "dir"].contains(inputSource) ? inputSource : "remote")
         if mode == "trial" && inputSource != "remote" {
@@ -966,6 +812,7 @@ struct JasnaCreateTaskSheet: View {
         submitting = true
         defer { submitting = false }
 
+        let effectiveAutoUpload = (mode == "run") && autoUpload
         let req = JasnaSubmitTaskRequest(
             mode: mode,
             inputSource: effectiveSource,
@@ -973,8 +820,8 @@ struct JasnaCreateTaskSheet: View {
             inputPath: effectiveSource == "remote" ? trimmedPath : nil,
             inputPaths: effectiveSource == "batch" ? inputPaths : nil,
             inputDir: effectiveSource == "dir" ? trimmedInDir : nil,
-            outputPath: effectiveSource == "remote" && !customOut.isEmpty ? customOut : nil,
-            outputDir: (effectiveSource == "dir" || effectiveSource == "batch") && !trimmedOutDir.isEmpty ? trimmedOutDir : nil,
+            outputPath: nil,
+            outputDir: nil,
             outputPattern: nil,
             outputFormat: outputFormat,
             model: model,
@@ -989,11 +836,11 @@ struct JasnaCreateTaskSheet: View {
             upscale: upscale,
             upscaleHeight: upscaleHeight,
             encoderSettings: encoderSettings.trimmingCharacters(in: .whitespacesAndNewlines),
-            autoUpload: uploadMode != "none",
-            uploadMode: uploadMode,
+            autoUpload: effectiveAutoUpload,
+            uploadMode: effectiveAutoUpload ? "" : "none",
             uploadSuffix: uploadSuffix.trimmingCharacters(in: .whitespacesAndNewlines),
-            driveDest: driveDest.trimmingCharacters(in: .whitespacesAndNewlines),
-            localCopyDir: localCopyDir.trimmingCharacters(in: .whitespacesAndNewlines),
+            driveDest: "",
+            localCopyDir: "",
             gpuIndex: gpuIndex.trimmingCharacters(in: .whitespacesAndNewlines)
         )
 

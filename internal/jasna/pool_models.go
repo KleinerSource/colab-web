@@ -164,12 +164,21 @@ type NodeScheduleCandidate struct {
 	JasnaVersion      string      `json:"jasna_version,omitempty"`
 	Activated         bool        `json:"activated"`
 	WorkerVersion     string      `json:"worker_version,omitempty"`
-	SupportsStaging   bool        `json:"supports_staging"`
-	DeployBusy        bool        `json:"deploy_busy"`
-	RcloneInstalled   bool        `json:"rclone_installed"`
+	SupportsStaging    bool        `json:"supports_staging"`
+	DeployBusy         bool        `json:"deploy_busy"`
+	DeployStage        string      `json:"deploy_stage,omitempty"`
+	DeployStep         string      `json:"deploy_step,omitempty"`
+	DeployProgress     float64     `json:"deploy_progress,omitempty"`
+	DeployProgressText string      `json:"deploy_progress_text,omitempty"`
+	DeployError        string      `json:"deploy_error,omitempty"`
+	DeployNeedsConfirm bool        `json:"deploy_needs_confirm,omitempty"`
+	RcloneInstalled    bool        `json:"rclone_installed"`
 	RcloneReady       bool        `json:"rclone_ready"`
 	DriveMounted      bool        `json:"drive_mounted"`
 	DiskFreeGB        float64     `json:"disk_free_gb"`
+	WorkDir           string      `json:"work_dir,omitempty"`
+	DownloadDir       string      `json:"download_dir,omitempty"`
+	OutputDir         string      `json:"output_dir,omitempty"`
 	GPUCount          int         `json:"gpu_count"`
 	GPUs              []GPUStatus `json:"gpus,omitempty"`
 	ActiveSlots       int         `json:"active_slots"`

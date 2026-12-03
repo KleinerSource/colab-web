@@ -107,7 +107,7 @@ func (r *Registry) StartBackground() {
 			return
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		_, _ = r.ListNodes(ctx, true, "", "")
+		_ = r.refreshLocalAndSSHNodes(ctx, true)
 		cancel()
 
 		ticker := time.NewTicker(30 * time.Second)
@@ -118,11 +118,9 @@ func (r *Registry) StartBackground() {
 				return
 			case <-ticker.C:
 				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-				list, err := r.ListNodes(ctx, true, "", "")
+				list := r.refreshLocalAndSSHNodes(ctx, true)
 				cancel()
-				if err == nil {
-					r.emitChanged(list)
-				}
+				r.emitChanged(list)
 			}
 		}
 	}()
@@ -144,31 +142,146 @@ func (r *Registry) emitChanged(list []colab.SessionInfo) {
 	}
 }
 
-// RefreshAsync refreshes node probes in the background and notifies onChange.
+// RefreshAsync refreshes local and SSH node probes in the background while keeping cached Colab nodes, then notifies onChange.
 func (r *Registry) RefreshAsync() {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		if list, err := r.ListNodes(ctx, true, "", ""); err == nil {
-			r.emitChanged(list)
-		}
+		list := r.refreshLocalAndSSHNodes(ctx, true)
+		r.emitChanged(list)
 	}()
+}
+
+func normalizeColabSessions(list []colab.SessionInfo) []colab.SessionInfo {
+	if len(list) == 0 {
+		return nil
+	}
+	out := make([]colab.SessionInfo, len(list))
+	copy(out, list)
+	for i := range out {
+		if out[i].Provider == "" {
+			out[i].Provider = string(ProviderColab)
+		}
+		if out[i].Capabilities == nil {
+			out[i].Capabilities = colab.DefaultCapabilitiesForProvider("colab")
+		}
+		if out[i].WorkDir == "" {
+			out[i].WorkDir = "/content"
+		}
+	}
+	return out
+}
+
+func (r *Registry) composeSnapshot(colabList []colab.SessionInfo) []colab.SessionInfo {
+	if r == nil {
+		return []colab.SessionInfo{}
+	}
+	r.mu.RLock()
+	probeSnapshot := make(map[string]ProbeSummary, len(r.probeCache))
+	for k, v := range r.probeCache {
+		probeSnapshot[k] = v
+	}
+	r.mu.RUnlock()
+
+	var out []colab.SessionInfo
+	if r.store != nil {
+		ln := r.store.GetLocalNode()
+		if runtime.GOOS == "linux" && ln.Enabled {
+			out = append(out, r.buildLocalNodeSessionWithSummary(ln, probeSnapshot[config.LocalNodeKey]))
+		}
+		sshNodes := r.store.EnabledSSHNodes()
+		for _, n := range sshNodes {
+			key := FormatSSHNodeKey(n.ID)
+			out = append(out, r.buildSSHNodeSessionWithSummary(n, probeSnapshot[key]))
+		}
+	}
+	if r.colabSvc != nil && (r.store == nil || r.store.IsColabEnabled()) {
+		out = append(out, normalizeColabSessions(colabList)...)
+	}
+	if out == nil {
+		out = []colab.SessionInfo{}
+	}
+	return out
+}
+
+// CachedNodes returns the current unified node snapshot strictly from cached probes and cached Colab sessions (non-blocking).
+func (r *Registry) CachedNodes() []colab.SessionInfo {
+	if r == nil {
+		return []colab.SessionInfo{}
+	}
+	var colabList []colab.SessionInfo
+	if r.colabSvc != nil && (r.store == nil || r.store.IsColabEnabled()) {
+		if cached, ok := r.colabSvc.CachedSessions(); ok {
+			colabList = cached
+		}
+	}
+	return r.composeSnapshot(colabList)
 }
 
 // EmitSnapshot emits the latest cached unified node list via onChange without blocking on network probes.
 func (r *Registry) EmitSnapshot() {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	if list, err := r.ListNodes(ctx, false, "", ""); err == nil {
-		r.emitChanged(list)
+	var colabList []colab.SessionInfo
+	if r.colabSvc != nil && (r.store == nil || r.store.IsColabEnabled()) {
+		if cached, ok := r.colabSvc.CachedSessions(); ok {
+			colabList = cached
+		}
 	}
+	r.EmitSnapshotWithColab(colabList)
+}
+
+// EmitSnapshotWithColab immediately emits local + SSH nodes (from cached probes only, zero network blocking)
+// combined with the already-fresh colabList over onChange.
+func (r *Registry) EmitSnapshotWithColab(colabList []colab.SessionInfo) {
+	if r == nil {
+		return
+	}
+	r.emitChanged(r.composeSnapshot(colabList))
+}
+
+func (r *Registry) refreshLocalAndSSHNodes(ctx context.Context, forceProbes bool) []colab.SessionInfo {
+	if r == nil {
+		return []colab.SessionInfo{}
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var out []colab.SessionInfo
+	if r.store != nil {
+		ln := r.store.GetLocalNode()
+		if runtime.GOOS == "linux" && ln.Enabled {
+			out = append(out, r.buildLocalNodeSession(ctx, ln, forceProbes))
+		}
+		sshNodes := r.store.EnabledSSHNodes()
+		if len(sshNodes) > 0 {
+			out = append(out, r.buildSSHNodeSessions(ctx, sshNodes, forceProbes)...)
+		}
+	}
+	if r.colabSvc != nil && (r.store == nil || r.store.IsColabEnabled()) {
+		if cached, ok := r.colabSvc.CachedSessions(); ok {
+			out = append(out, normalizeColabSessions(cached)...)
+		} else if list, err := r.colabSvc.ListSessionsWithOptions(ctx, false); err == nil {
+			out = append(out, normalizeColabSessions(list)...)
+		} else if cached, ok := r.colabSvc.CachedSessions(); ok {
+			out = append(out, normalizeColabSessions(cached)...)
+		}
+	}
+	if out == nil {
+		out = []colab.SessionInfo{}
+	}
+	return out
 }
 
 // ResolveNodePaths returns effective (workDir, jasnaRoot, downloadDir) for any node key.
 func (r *Registry) ResolveNodePaths(rawKey string) (workDir, jasnaRoot, downloadDir string) {
+	workDir, jasnaRoot, downloadDir, _ = r.ResolveNodePathsFull(rawKey)
+	return workDir, jasnaRoot, downloadDir
+}
+
+// ResolveNodePathsFull returns effective (workDir, jasnaRoot, downloadDir, outputDir) for any node key.
+func (r *Registry) ResolveNodePathsFull(rawKey string) (workDir, jasnaRoot, downloadDir, outputDir string) {
 	nk, err := ParseNodeKey(rawKey)
 	if err != nil {
-		return "/content", "/root/jasna-pipeline", "/content/jasna-inputs"
+		return "/content", "/root/jasna-pipeline", "/content/jasna-inputs", ""
 	}
 	switch nk.Provider {
 	case ProviderLocal:
@@ -186,7 +299,12 @@ func (r *Registry) ResolveNodePaths(rawKey string) (workDir, jasnaRoot, download
 		}
 		jasnaRoot = config.ExpandUnixTilde(jCfg.JasnaRoot, home)
 		downloadDir = config.ExpandUnixTilde(jCfg.DownloadDir, home)
-		return workDir, jasnaRoot, downloadDir
+		outputDir = ln.OutputDir
+		if strings.TrimSpace(outputDir) == "" {
+			outputDir = jCfg.OutputDir
+		}
+		outputDir = config.ExpandUnixTilde(outputDir, home)
+		return workDir, jasnaRoot, downloadDir, outputDir
 
 	case ProviderSSH:
 		node, ok := r.store.GetSSHNode(nk.ID)
@@ -204,8 +322,13 @@ func (r *Registry) ResolveNodePaths(rawKey string) (workDir, jasnaRoot, download
 			}
 		}
 		workDir = ""
+		outputDir = ""
 		if ok {
 			workDir = node.WorkDir
+			outputDir = node.OutputDir
+		}
+		if strings.TrimSpace(outputDir) == "" {
+			outputDir = jCfg.OutputDir
 		}
 		if workDir == "" {
 			workDir = "~/jasna-workspace"
@@ -214,15 +337,16 @@ func (r *Registry) ResolveNodePaths(rawKey string) (workDir, jasnaRoot, download
 			workDir = config.ExpandUnixTilde(workDir, home)
 			jasnaRoot = config.ExpandUnixTilde(jCfg.JasnaRoot, home)
 			downloadDir = config.ExpandUnixTilde(jCfg.DownloadDir, home)
+			outputDir = config.ExpandUnixTilde(outputDir, home)
 		} else {
 			jasnaRoot = jCfg.JasnaRoot
 			downloadDir = jCfg.DownloadDir
 		}
-		return workDir, jasnaRoot, downloadDir
+		return workDir, jasnaRoot, downloadDir, outputDir
 
 	default:
 		jCfg := r.store.ResolveAccountJasnaConfig(nk.AccountID)
-		return "/content", jCfg.JasnaRoot, jCfg.DownloadDir
+		return "/content", jCfg.JasnaRoot, jCfg.DownloadDir, strings.TrimSpace(jCfg.OutputDir)
 	}
 }
 
@@ -302,22 +426,24 @@ func (r *Registry) ListNodes(ctx context.Context, force bool, providerFilter, ac
 			colabList, err = r.colabSvc.ListSessionsWithOptions(ctx, force)
 		}
 		if err == nil {
-			for i := range colabList {
-				if colabList[i].Provider == "" {
-					colabList[i].Provider = string(ProviderColab)
-				}
-				if colabList[i].Capabilities == nil {
-					colabList[i].Capabilities = colab.DefaultCapabilitiesForProvider("colab")
-				}
-				if colabList[i].WorkDir == "" {
-					colabList[i].WorkDir = "/content"
-				}
+			out = append(out, normalizeColabSessions(colabList)...)
+		} else {
+			var (
+				fallback []colab.SessionInfo
+				hasFB    bool
+			)
+			if aFilter != "" {
+				fallback, hasFB = r.colabSvc.CachedSessionsForAccount(aFilter)
+			} else {
+				fallback, hasFB = r.colabSvc.CachedSessions()
 			}
-			out = append(out, colabList...)
-		} else if pFilter == string(ProviderColab) && len(out) == 0 {
-			// Only surface Colab CLI error if the user specifically asked for Colab only and nothing else exists.
-			if _, binErr := r.store.ResolveColabBin(); binErr == nil {
-				return nil, err
+			if hasFB {
+				out = append(out, normalizeColabSessions(fallback)...)
+			} else if pFilter == string(ProviderColab) && len(out) == 0 {
+				// Only surface Colab CLI error if the user specifically asked for Colab only and no cached fallback exists.
+				if _, binErr := r.store.ResolveColabBin(); binErr == nil {
+					return nil, err
+				}
 			}
 		}
 	}
@@ -404,8 +530,12 @@ func formatHardwareLabel(sum ProbeSummary, fallback string) (hardware, accel str
 
 func (r *Registry) buildLocalNodeSession(ctx context.Context, ln config.LocalNodeConfig, force bool) colab.SessionInfo {
 	sum := r.getOrProbe(ctx, config.LocalNodeKey, force)
+	return r.buildLocalNodeSessionWithSummary(ln, sum)
+}
+
+func (r *Registry) buildLocalNodeSessionWithSummary(ln config.LocalNodeConfig, sum ProbeSummary) colab.SessionInfo {
 	hw, accel := formatHardwareLabel(sum, "Local Linux")
-	workDir, jasnaRoot, dlDir := r.ResolveNodePaths(config.LocalNodeKey)
+	workDir, jasnaRoot, dlDir, outDir := r.ResolveNodePathsFull(config.LocalNodeKey)
 
 	status := "IDLE"
 	if !sum.Online && sum.Error != "" {
@@ -434,6 +564,7 @@ func (r *Registry) buildLocalNodeSession(ctx context.Context, ln config.LocalNod
 		WorkDir:         workDir,
 		JasnaRoot:       jasnaRoot,
 		DownloadDir:     dlDir,
+		OutputDir:       outDir,
 		GPUCount:        sum.GPUCount,
 		ConnectionError: sum.Error,
 		Capabilities:    colab.DefaultCapabilitiesForProvider("local"),
@@ -474,60 +605,66 @@ func (r *Registry) buildSSHNodeSessions(ctx context.Context, list []config.SSHNo
 				sum = r.getOrProbe(ctx, key, false)
 			}
 
-			hw, accel := formatHardwareLabel(sum, fmt.Sprintf("%s@%s", n.User, n.Host))
-			workDir, jasnaRoot, dlDir := r.ResolveNodePaths(key)
-
-			status := "UNKNOWN"
-			if sum.ProbedAtSec > 0 {
-				if sum.Online {
-					status = "IDLE"
-				} else {
-					status = "OFFLINE"
-				}
-			}
-			busy, label := r.resolveActivity(key)
-			if busy {
-				status = "BUSY"
-			}
-			port := n.Port
-			if port <= 0 {
-				port = 22
-			}
-			createdAt := n.CreatedAt
-			var createdPtr *time.Time
-			if !createdAt.IsZero() {
-				createdPtr = &createdAt
-			}
-			out[idx] = colab.SessionInfo{
-				Key:             key,
-				Provider:        string(ProviderSSH),
-				NodeID:          n.ID,
-				Host:            n.Host,
-				Port:            port,
-				User:            n.User,
-				OSInfo:          sum.OSInfo,
-				Arch:            sum.Arch,
-				WorkDir:         workDir,
-				JasnaRoot:       jasnaRoot,
-				DownloadDir:     dlDir,
-				GPUCount:        sum.GPUCount,
-				ConnectionError: sum.Error,
-				Capabilities:    colab.DefaultCapabilitiesForProvider("ssh"),
-				AccountID:       "ssh",
-				AccountName:     "私有服务器",
-				AccountColor:    n.Color,
-				Name:            n.Name,
-				Endpoint:        fmt.Sprintf("%s@%s:%d", n.User, n.Host, port),
-				Hardware:        hw,
-				Accelerator:     accel,
-				Shape:           sum.DriverVer,
-				Variant:         sum.OSInfo,
-				Status:          status,
-				Running:         label,
-				CreatedAt:       createdPtr,
-			}
+			out[idx] = r.buildSSHNodeSessionWithSummary(n, sum)
 		}(i, node)
 	}
 	wg.Wait()
 	return out
+}
+
+func (r *Registry) buildSSHNodeSessionWithSummary(n config.SSHNodeConfig, sum ProbeSummary) colab.SessionInfo {
+	key := FormatSSHNodeKey(n.ID)
+	hw, accel := formatHardwareLabel(sum, fmt.Sprintf("%s@%s", n.User, n.Host))
+	workDir, jasnaRoot, dlDir, outDir := r.ResolveNodePathsFull(key)
+
+	status := "UNKNOWN"
+	if sum.ProbedAtSec > 0 {
+		if sum.Online {
+			status = "IDLE"
+		} else {
+			status = "OFFLINE"
+		}
+	}
+	busy, label := r.resolveActivity(key)
+	if busy {
+		status = "BUSY"
+	}
+	port := n.Port
+	if port <= 0 {
+		port = 22
+	}
+	createdAt := n.CreatedAt
+	var createdPtr *time.Time
+	if !createdAt.IsZero() {
+		createdPtr = &createdAt
+	}
+	return colab.SessionInfo{
+		Key:             key,
+		Provider:        string(ProviderSSH),
+		NodeID:          n.ID,
+		Host:            n.Host,
+		Port:            port,
+		User:            n.User,
+		OSInfo:          sum.OSInfo,
+		Arch:            sum.Arch,
+		WorkDir:         workDir,
+		JasnaRoot:       jasnaRoot,
+		DownloadDir:     dlDir,
+		OutputDir:       outDir,
+		GPUCount:        sum.GPUCount,
+		ConnectionError: sum.Error,
+		Capabilities:    colab.DefaultCapabilitiesForProvider("ssh"),
+		AccountID:       "ssh",
+		AccountName:     "私有服务器",
+		AccountColor:    n.Color,
+		Name:            n.Name,
+		Endpoint:        fmt.Sprintf("%s@%s:%d", n.User, n.Host, port),
+		Hardware:        hw,
+		Accelerator:     accel,
+		Shape:           sum.DriverVer,
+		Variant:         sum.OSInfo,
+		Status:          status,
+		Running:         label,
+		CreatedAt:       createdPtr,
+	}
 }

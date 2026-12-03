@@ -89,6 +89,7 @@ type JasnaConfig struct {
 	AutoUpload          bool              `json:"auto_upload"`
 	UploadMode          string            `json:"upload_mode"`
 	LocalCopyDir        string            `json:"local_copy_dir,omitempty"`
+	OutputDir           string            `json:"output_dir,omitempty"`
 	UploadSuffix        string            `json:"upload_suffix"`
 	DriveDest           string            `json:"drive_dest"`
 	DriveMountDir       string            `json:"drive_mount_dir"`
@@ -630,6 +631,11 @@ func Sanitized(cfg AppConfig) AppConfig {
 		}
 		cfg.Accounts = accs
 	}
+	if cfg.LocalNode.JasnaOverride != nil {
+		ov := cloneJasnaOverride(cfg.LocalNode.JasnaOverride)
+		ov.RcloneConfig = ""
+		cfg.LocalNode.JasnaOverride = ov
+	}
 	if cfg.SSHNodes != nil {
 		nodes := cloneSSHNodes(cfg.SSHNodes)
 		for i := range nodes {
@@ -659,6 +665,7 @@ func cloneAppConfig(cfg AppConfig) AppConfig {
 		cfg.Jasna.TaskPresets = presets
 	}
 	cfg.Accounts = cloneAccounts(cfg.Accounts)
+	cfg.LocalNode.JasnaOverride = cloneJasnaOverride(cfg.LocalNode.JasnaOverride)
 	cfg.SSHNodes = cloneSSHNodes(cfg.SSHNodes)
 	return cfg
 }

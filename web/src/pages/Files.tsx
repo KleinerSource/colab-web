@@ -16,6 +16,7 @@ interface FilesProps {
   health?: HealthInfo | null;
   initialSession?: string;
   visible?: boolean;
+  onSelectSession?: (session: string) => void;
   onOpenWizard: (source?: WizardSource) => void;
   onNavigate: (tab: NavTab) => void;
   onOpenTerminalSplit?: (session: string) => void;
@@ -31,6 +32,7 @@ export const Files: React.FC<FilesProps> = ({
   health,
   initialSession,
   visible = true,
+  onSelectSession,
   onOpenWizard,
   onNavigate,
   onOpenTerminalSplit,
@@ -104,8 +106,9 @@ export const Files: React.FC<FilesProps> = ({
               value={session}
               onChange={(e) => {
                 const next = e.target.value;
-                lastAppliedInitialRef.current = next;
+                lastAppliedInitialRef.current = next || undefined;
                 setSession(next);
+                onSelectSession?.(next);
                 pushRoute('files', next || undefined, true);
               }}
               className="rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs"

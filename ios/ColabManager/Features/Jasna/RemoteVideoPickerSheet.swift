@@ -1,5 +1,130 @@
 import SwiftUI
 
+private struct QuickDirEntry: Codable, Hashable, Identifiable {
+    var id: String { path }
+    let label: String
+    let path: String
+}
+
+private enum RemoteQuickDirStore {
+    private static let maxCustomDirs = 20
+    private static let maxHistory = 12
+
+    static func normalizePath(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        while s.contains("//") {
+            s = s.replacingOccurrences(of: "//", with: "/")
+        }
+        guard !s.isEmpty, s.hasPrefix("/") || s.hasPrefix("~") else { return "" }
+        if s == "/" || s == "~" { return s }
+        while s.count > 1 && s.hasSuffix("/") {
+            s.removeLast()
+        }
+        return s
+    }
+
+    static func defaultLabel(for path: String) -> String {
+        let norm = normalizePath(path)
+        if norm == "/" { return "根目录 /" }
+        if norm == "~" { return "主目录 ~" }
+        if norm == "/content/drive/MyDrive" { return "Google Drive" }
+        return (norm as NSString).lastPathComponent.isEmpty ? norm : (norm as NSString).lastPathComponent
+    }
+
+    static func builtinDirs(for session: String) -> [QuickDirEntry] {
+        let isNonColab = session.hasPrefix("ssh::") || session.hasPrefix("local::")
+        if isNonColab {
+            return [QuickDirEntry(label: "根目录 /", path: "/")]
+        }
+        return [
+            QuickDirEntry(label: "/content", path: "/content"),
+            QuickDirEntry(label: "/content/jasna-inputs", path: "/content/jasna-inputs"),
+            QuickDirEntry(label: "Google Drive", path: "/content/drive/MyDrive"),
+            QuickDirEntry(label: "根目录 /", path: "/")
+        ]
+    }
+
+    private static func customKey(session: String) -> String {
+        "jasna_custom_quick_dirs_\(session.isEmpty ? "default" : session)"
+    }
+
+    private static func historyKey(session: String) -> String {
+        "jasna_dir_history_\(session.isEmpty ? "default" : session)"
+    }
+
+    static func loadCustom(session: String) -> [QuickDirEntry] {
+        guard let data = UserDefaults.standard.data(forKey: customKey(session: session)),
+              let decoded = try? JSONDecoder().decode([QuickDirEntry].self, from: data) else {
+            return []
+        }
+        var seen = Set<String>()
+        return decoded.compactMap { item in
+            let p = normalizePath(item.path)
+            guard !p.isEmpty, seen.insert(p).inserted else { return nil }
+            let lbl = item.label.trimmingCharacters(in: .whitespacesAndNewlines)
+            return QuickDirEntry(label: lbl.isEmpty ? defaultLabel(for: p) : lbl, path: p)
+        }
+    }
+
+    static func addCustom(session: String, path: String, label: String? = nil) -> [QuickDirEntry] {
+        let p = normalizePath(path)
+        guard !p.isEmpty else { return loadCustom(session: session) }
+        let trimmedLabel = (label ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedLabel = trimmedLabel.isEmpty ? defaultLabel(for: p) : trimmedLabel
+        var next = loadCustom(session: session).filter { $0.path != p }
+        next.append(QuickDirEntry(label: resolvedLabel, path: p))
+        if next.count > maxCustomDirs {
+            next = Array(next.suffix(maxCustomDirs))
+        }
+        if let encoded = try? JSONEncoder().encode(next) {
+            UserDefaults.standard.set(encoded, forKey: customKey(session: session))
+        }
+        return next
+    }
+
+    static func removeCustom(session: String, path: String) -> [QuickDirEntry] {
+        let p = normalizePath(path)
+        let next = loadCustom(session: session).filter { $0.path != p }
+        if let encoded = try? JSONEncoder().encode(next) {
+            UserDefaults.standard.set(encoded, forKey: customKey(session: session))
+        }
+        return next
+    }
+
+    static func loadHistory(session: String) -> [String] {
+        let raw = UserDefaults.standard.stringArray(forKey: historyKey(session: session)) ?? []
+        var seen = Set<String>()
+        return raw.compactMap { item in
+            let p = normalizePath(item)
+            guard !p.isEmpty, seen.insert(p).inserted else { return nil }
+            return p
+        }
+    }
+
+    static func recordHistory(session: String, path: String) -> [String] {
+        let p = normalizePath(path)
+        guard !p.isEmpty else { return loadHistory(session: session) }
+        var next = [p] + loadHistory(session: session).filter { $0 != p }
+        if next.count > maxHistory {
+            next = Array(next.prefix(maxHistory))
+        }
+        UserDefaults.standard.set(next, forKey: historyKey(session: session))
+        return next
+    }
+
+    static func removeHistory(session: String, path: String) -> [String] {
+        let p = normalizePath(path)
+        let next = loadHistory(session: session).filter { $0 != p }
+        UserDefaults.standard.set(next, forKey: historyKey(session: session))
+        return next
+    }
+
+    static func clearHistory(session: String) -> [String] {
+        UserDefaults.standard.set([String](), forKey: historyKey(session: session))
+        return []
+    }
+}
+
 struct RemoteVideoPickerSheet: View {
     enum PickerMode {
         case singleFile
@@ -21,6 +146,11 @@ struct RemoteVideoPickerSheet: View {
     @State private var loading = false
     @State private var errorMsg: String?
     @State private var selectedPaths: [String] = []
+    @State private var customQuickDirs: [QuickDirEntry] = []
+    @State private var dirHistory: [String] = []
+    @State private var showAddQuickDirAlert = false
+    @State private var newQuickDirPath = ""
+    @State private var newQuickDirLabel = ""
 
     init(
         session: String,
@@ -34,11 +164,18 @@ struct RemoteVideoPickerSheet: View {
         self.initialSelectedPaths = initialSelectedPaths
         self.onSelect = onSelect
         self.onSelectMultiple = onSelectMultiple
+        let initialDir = (session.hasPrefix("ssh::") || session.hasPrefix("local::")) ? "/" : "/content"
+        _currentPath = State(initialValue: initialDir)
         _selectedPaths = State(initialValue: initialSelectedPaths)
     }
 
     private var videoEntries: [FileEntry] {
         entries.filter { !$0.isDir && $0.isVideo }
+    }
+
+    private var isCurrentPinned: Bool {
+        let norm = RemoteQuickDirStore.normalizePath(currentPath)
+        return !norm.isEmpty && customQuickDirs.contains(where: { $0.path == norm })
     }
 
     private var navigationTitleText: String {
@@ -85,6 +222,124 @@ struct RemoteVideoPickerSheet: View {
                 .padding(.horizontal)
                 .padding(.vertical, 8)
                 .background(Color(.secondarySystemGroupedBackground))
+
+                VStack(alignment: .leading, spacing: 6) {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            Text("快捷")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                            ForEach(RemoteQuickDirStore.builtinDirs(for: session)) { q in
+                                Button {
+                                    loadDirectory(q.path)
+                                } label: {
+                                    Text(q.label)
+                                        .font(.caption2.weight(.medium))
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 4)
+                                        .background(currentPath == q.path ? Color.accentColor.opacity(0.18) : Color(.tertiarySystemGroupedBackground))
+                                        .foregroundColor(currentPath == q.path ? .accentColor : .primary)
+                                        .clipShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            ForEach(customQuickDirs) { q in
+                                Button {
+                                    loadDirectory(q.path)
+                                } label: {
+                                    HStack(spacing: 3) {
+                                        Image(systemName: "star.fill")
+                                            .font(.caption2)
+                                        Text(q.label)
+                                    }
+                                    .font(.caption2.weight(.medium))
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(currentPath == q.path ? Color.orange.opacity(0.22) : Color.blue.opacity(0.14))
+                                    .foregroundColor(currentPath == q.path ? .orange : .blue)
+                                    .clipShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+                                .contextMenu {
+                                    Button("移除快捷目录", role: .destructive) {
+                                        customQuickDirs = RemoteQuickDirStore.removeCustom(session: session, path: q.path)
+                                    }
+                                }
+                            }
+                            Button {
+                                if isCurrentPinned {
+                                    customQuickDirs = RemoteQuickDirStore.removeCustom(session: session, path: currentPath)
+                                } else {
+                                    customQuickDirs = RemoteQuickDirStore.addCustom(session: session, path: currentPath)
+                                }
+                            } label: {
+                                Label(isCurrentPinned ? "已收藏" : "收藏当前", systemImage: isCurrentPinned ? "star.fill" : "star")
+                                    .font(.caption2.weight(.medium))
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(Color.orange.opacity(0.14))
+                                    .foregroundColor(.orange)
+                                    .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            Button {
+                                newQuickDirPath = currentPath
+                                newQuickDirLabel = ""
+                                showAddQuickDirAlert = true
+                            } label: {
+                                Label("添加", systemImage: "plus")
+                                    .font(.caption2.weight(.medium))
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(Color(.tertiarySystemGroupedBackground))
+                                    .foregroundColor(.accentColor)
+                                    .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    if !dirHistory.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                Label("历史", systemImage: "clock.arrow.circlepath")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                ForEach(dirHistory, id: \.self) { hp in
+                                    Button {
+                                        loadDirectory(hp)
+                                    } label: {
+                                        Text(hp)
+                                            .font(.caption2.monospaced())
+                                            .lineLimit(1)
+                                            .padding(.horizontal, 7)
+                                            .padding(.vertical, 3)
+                                            .background(currentPath == hp ? Color.green.opacity(0.16) : Color(.tertiarySystemGroupedBackground))
+                                            .foregroundColor(currentPath == hp ? .green : .secondary)
+                                            .clipShape(Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .contextMenu {
+                                        Button("添加到快捷目录") {
+                                            customQuickDirs = RemoteQuickDirStore.addCustom(session: session, path: hp)
+                                        }
+                                        Button("删除此历史记录", role: .destructive) {
+                                            dirHistory = RemoteQuickDirStore.removeHistory(session: session, path: hp)
+                                        }
+                                    }
+                                }
+                                Button("清空") {
+                                    dirHistory = RemoteQuickDirStore.clearHistory(session: session)
+                                }
+                                .font(.caption2)
+                                .foregroundColor(.red)
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal)
+                .padding(.vertical, 6)
+                .background(Color(.secondarySystemGroupedBackground).opacity(0.7))
 
                 if loading && entries.isEmpty {
                     Spacer()
@@ -197,12 +452,14 @@ struct RemoteVideoPickerSheet: View {
                         switch mode {
                         case .multiFile:
                             Button("加入队列 (\(selectedPaths.count))") {
+                                dirHistory = RemoteQuickDirStore.recordHistory(session: session, path: currentPath)
                                 onSelectMultiple?(selectedPaths)
                                 dismiss()
                             }
                             .disabled(selectedPaths.isEmpty)
                         case .directory:
                             Button("选当前目录") {
+                                dirHistory = RemoteQuickDirStore.recordHistory(session: session, path: currentPath)
                                 onSelect(currentPath)
                                 dismiss()
                             }
@@ -213,9 +470,27 @@ struct RemoteVideoPickerSheet: View {
                 }
             }
             .onAppear {
+                customQuickDirs = RemoteQuickDirStore.loadCustom(session: session)
+                dirHistory = RemoteQuickDirStore.loadHistory(session: session)
                 if entries.isEmpty {
                     loadDirectory(currentPath)
                 }
+            }
+            .alert("添加快捷目录", isPresented: $showAddQuickDirAlert) {
+                TextField("目录路径（如 /content/videos 或 ~/work）", text: $newQuickDirPath)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                TextField("显示名称（可选）", text: $newQuickDirLabel)
+                Button("保存") {
+                    customQuickDirs = RemoteQuickDirStore.addCustom(
+                        session: session,
+                        path: newQuickDirPath,
+                        label: newQuickDirLabel
+                    )
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("快捷目录与历史记录按节点独立保存。")
             }
         }
     }
@@ -234,6 +509,7 @@ struct RemoteVideoPickerSheet: View {
     private func handleVideoTap(_ entry: FileEntry) {
         switch mode {
         case .singleFile:
+            dirHistory = RemoteQuickDirStore.recordHistory(session: session, path: currentPath)
             onSelect(entry.path)
             dismiss()
         case .multiFile:
@@ -276,6 +552,7 @@ struct RemoteVideoPickerSheet: View {
             let res = try await store.api.listFiles(session: session, path: path, detail: true)
             currentPath = res.path
             entries = res.entries
+            dirHistory = RemoteQuickDirStore.recordHistory(session: session, path: res.path)
             loading = false
         } catch {
             if !error.isRequestCancellation {

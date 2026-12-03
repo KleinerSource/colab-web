@@ -215,21 +215,25 @@ func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 		online := statusUpper != "OFFLINE" && statusUpper != "ERROR" && statusUpper != "STOPPED"
 
 		nodeCfg := s.mgr.sessionJasnaConfig(nodeKey)
+		nodeWorkDir, _, nodeDownloadDir, nodeOutputDir := s.mgr.sessionNodePaths(nodeKey)
 		maxConc := effectiveMaxConcurrent(nodeCfg)
 		ov := s.mgr.cachedOverviewClone(nodeKey)
 
 		cand := NodeScheduleCandidate{
-			NodeKey:      nodeKey,
-			Name:         sess.Name,
-			Provider:     provider,
-			AccountID:    sess.AccountID,
-			AccountName:  sess.AccountName,
-			AccountColor: sess.AccountColor,
-			Status:       sess.Status,
-			Online:       online,
+			NodeKey:       nodeKey,
+			Name:          sess.Name,
+			Provider:      provider,
+			AccountID:     sess.AccountID,
+			AccountName:   sess.AccountName,
+			AccountColor:  sess.AccountColor,
+			Status:        sess.Status,
+			Online:        online,
+			WorkDir:       nodeWorkDir,
+			DownloadDir:   nodeDownloadDir,
+			OutputDir:     nodeOutputDir,
 			MaxConcurrent: maxConc,
 			InFlightSlots: inFlightCopy[nodeKey],
-			GPUCount:     sess.GPUCount,
+			GPUCount:      sess.GPUCount,
 		}
 		if cand.Name == "" {
 			cand.Name = nodeKey
@@ -241,9 +245,35 @@ func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 			continue
 		}
 
+		pendingDeploy := s.mgr.GetPendingDeploy(nodeKey)
+		var ovDeploy *DeployStatus
+		if ov != nil {
+			ovDeploy = ov.Deploy
+		}
+		effDeploy := resolveEffectiveDeployStatus(pendingDeploy, ovDeploy)
+		if effDeploy != nil {
+			cand.DeployStage = effDeploy.Stage
+			cand.DeployStep = effDeploy.Step
+			cand.DeployProgress = effDeploy.Progress
+			cand.DeployProgressText = effDeploy.ProgressText
+			cand.DeployError = effDeploy.Error
+			cand.DeployNeedsConfirm = effDeploy.NeedsConfirm
+			cand.DeployBusy = effDeploy.Stage == "queued" || effDeploy.Stage == "deploying"
+		}
+
 		if ov == nil {
 			cand.OverviewReady = false
-			cand.IneligibleReasons = append(cand.IneligibleReasons, "正在探测节点环境")
+			if cand.DeployBusy {
+				reason := cand.DeployStep
+				if reason == "" {
+					reason = "正在后台下发部署"
+				}
+				cand.IneligibleReasons = append(cand.IneligibleReasons, reason)
+			} else if cand.DeployStage == "failed" {
+				cand.IneligibleReasons = append(cand.IneligibleReasons, "部署下发失败")
+			} else {
+				cand.IneligibleReasons = append(cand.IneligibleReasons, "正在探测节点环境")
+			}
 			needRefresh = append(needRefresh, nodeKey)
 			out = append(out, cand)
 			continue
@@ -254,7 +284,10 @@ func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 		cand.JasnaVersion = ov.Env.JasnaVersion
 		cand.Activated = ov.Env.Activated
 		cand.WorkerVersion = ov.Env.WorkerVersion
-		cand.DeployBusy = (ov.Deploy != nil && ov.Deploy.Stage == "deploying") || ov.Env.InstallLocked
+		cand.DeployBusy = cand.DeployBusy || ov.Env.InstallLocked
+		if ov.Env.InstallLocked && cand.DeployStage == "" {
+			cand.DeployStage = "deploying"
+		}
 		cand.RcloneInstalled = ov.Env.RcloneInstalled
 		cand.RcloneReady = ov.Env.RcloneInstalled && (ov.Env.RcloneConfigured || strings.TrimSpace(nodeCfg.RcloneConfig) != "")
 		cand.DriveMounted = ov.Env.DriveMounted
@@ -286,7 +319,6 @@ func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 			remoteActive = ov.Env.ActiveSlots
 		}
 		cand.ActiveSlots = remoteActive + cand.InFlightSlots
-		cand.FreeSlots = max(0, autoLimit-cand.ActiveSlots)
 
 		// Base completeness checks
 		var trialReasons []string
@@ -296,14 +328,20 @@ func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 		if cand.DeployBusy {
 			trialReasons = append(trialReasons, "正在部署中")
 		}
-		cand.EligibleForTrial = len(trialReasons) == 0
+		cand.EligibleForTrial = cand.Online && cand.OverviewReady && cand.JasnaInstalled && !cand.DeployBusy && len(trialReasons) == 0
 
 		runReasons := append([]string(nil), trialReasons...)
 		if cand.JasnaInstalled && !cand.Activated {
 			runReasons = append(runReasons, "未在线激活")
 		}
 		cand.IneligibleReasons = runReasons
-		cand.EligibleForRun = len(runReasons) == 0
+		cand.EligibleForRun = cand.Online && cand.OverviewReady && cand.JasnaInstalled && cand.Activated && !cand.DeployBusy && len(runReasons) == 0
+
+		if !cand.JasnaInstalled || cand.DeployBusy {
+			cand.FreeSlots = 0
+		} else {
+			cand.FreeSlots = max(0, autoLimit-cand.ActiveSlots)
+		}
 		if cand.EligibleForRun && cand.FreeSlots == 0 {
 			cand.IneligibleReasons = append(cand.IneligibleReasons, fmt.Sprintf("算力槽位已满 (%d/%d)", cand.ActiveSlots, autoLimit))
 		}
@@ -358,6 +396,21 @@ func taskRequiresStaging(task ManagedTask) bool {
 	return false
 }
 
+func taskUsesNodeLocalInput(task ManagedTask) bool {
+	if task.InputSource == "remote" || task.InputSource == "dir" {
+		return true
+	}
+	if task.InputItem != nil && strings.ToLower(strings.TrimSpace(task.InputItem.Source)) == "remote" {
+		return true
+	}
+	for _, it := range task.InputItems {
+		if strings.ToLower(strings.TrimSpace(it.Source)) == "remote" {
+			return true
+		}
+	}
+	return false
+}
+
 func taskRequiresRcloneInput(task ManagedTask) bool {
 	if task.InputSource == "rclone" {
 		return true
@@ -389,13 +442,14 @@ func checkNodeEligibleForTask(cand NodeScheduleCandidate, task ManagedTask, node
 	if task.Spec.Mode != "trial" && !cand.Activated {
 		return false, "未在线激活"
 	}
-	if taskRequiresStaging(task) {
-		if !cand.SupportsStaging {
-			return false, fmt.Sprintf("需升级 Worker (>= %s)", minWorkerVersionForStaging)
-		}
-		if cand.DiskFreeGB > 0 && cand.DiskFreeGB < 5.0 {
-			return false, fmt.Sprintf("磁盘空间不足 (%.1f GB)", cand.DiskFreeGB)
-		}
+	if taskUsesNodeLocalInput(task) && (task.Dispatch.Mode != DispatchModePinned || cand.NodeKey != task.Dispatch.TargetNode) {
+		return false, "节点本地文件/目录任务仅限原指定节点执行"
+	}
+	if cand.DiskFreeGB > 0 && cand.DiskFreeGB < 5.0 {
+		return false, fmt.Sprintf("磁盘空间不足 (%.1f GB)", cand.DiskFreeGB)
+	}
+	if taskRequiresStaging(task) && !cand.SupportsStaging {
+		return false, fmt.Sprintf("需升级 Worker (>= %s)", minWorkerVersionForStaging)
 	}
 	if taskRequiresRcloneInput(task) && !cand.RcloneReady {
 		return false, "rclone 未配置"
@@ -403,6 +457,9 @@ func checkNodeEligibleForTask(cand NodeScheduleCandidate, task ManagedTask, node
 
 	// Resolve effective upload mode for this task on this candidate node.
 	effUploadMode := strings.ToLower(strings.TrimSpace(task.Spec.UploadMode))
+	if effUploadMode == "" && task.Spec.AutoUpload && task.Spec.Mode == "run" {
+		effUploadMode = strings.ToLower(strings.TrimSpace(nodeCfg.UploadMode))
+	}
 	effAutoUpload := task.Spec.AutoUpload && task.Spec.Mode == "run" && effUploadMode != "" && effUploadMode != "none"
 	if effAutoUpload {
 		switch effUploadMode {
@@ -413,6 +470,10 @@ func checkNodeEligibleForTask(cand NodeScheduleCandidate, task ManagedTask, node
 		case "drive_mount":
 			if !cand.DriveMounted {
 				return false, "Google Drive 未挂载"
+			}
+		case "local_dir":
+			if strings.TrimSpace(nodeCfg.LocalCopyDir) == "" && strings.TrimSpace(cand.OutputDir) == "" && strings.TrimSpace(nodeCfg.OutputDir) == "" {
+				return false, "节点未配置本地输出/归档目录"
 			}
 		}
 	}
@@ -737,6 +798,19 @@ func (s *Scheduler) executeDispatch(taskID, nodeKey, nodeName, provider string) 
 	s.emitSnapshot(true)
 }
 
+func resolveEffectiveDeployStatus(pendingDeploy, ovDeploy *DeployStatus) *DeployStatus {
+	if pendingDeploy != nil && pendingDeploy.Stage == "queued" {
+		return pendingDeploy
+	}
+	if ovDeploy != nil && ovDeploy.Stage != "" && ovDeploy.Stage != "idle" {
+		return ovDeploy
+	}
+	if pendingDeploy != nil && pendingDeploy.Stage != "" && pendingDeploy.Stage != "idle" {
+		return pendingDeploy
+	}
+	return nil
+}
+
 // SyncNodeOverview reconciles remote TaskStatus entries from a node's DeviceOverview into local ManagedTask records.
 func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 	if s.poolStore == nil || ov == nil {
@@ -746,12 +820,17 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 	delete(s.nodeOfflineStreak, nodeKey)
 	s.mu.Unlock()
 
+	deploying := (ov.Deploy != nil && ov.Deploy.Stage == "deploying") || ov.Env.InstallLocked
 	running := s.poolStore.RunningTasksForNode(nodeKey)
 	if len(running) == 0 {
-		if ov.Env.JasnaInstalled && !(ov.Deploy != nil && ov.Deploy.Stage == "deploying") && !ov.Env.InstallLocked {
+		if ov.Env.JasnaInstalled && !deploying {
 			if len(s.poolStore.PendingTasksOrdered()) > 0 {
 				s.Nudge()
 			}
+			s.emitSnapshot(false)
+			return
+		}
+		if deploying || (ov.Deploy != nil && (ov.Deploy.Stage == "failed" || ov.Deploy.Stage == "succeeded")) {
 			s.emitSnapshot(false)
 		}
 		return
@@ -767,7 +846,7 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 	}
 
 	stateChanged := false
-	progressChanged := false
+	progressChanged := deploying || (ov.Deploy != nil && (ov.Deploy.Stage == "failed" || ov.Deploy.Stage == "succeeded"))
 	freedSlot := false
 	now := time.Now()
 	nowISO := now.UTC().Format(time.RFC3339)
@@ -1120,8 +1199,6 @@ func (s *Scheduler) BuildSnapshot(ctx context.Context) TaskPoolSnapshot {
 	for _, n := range nodesList {
 		if n.EligibleForRun {
 			sum.ReadyNodes++
-		}
-		if n.Online && n.OverviewReady && n.JasnaInstalled && !n.DeployBusy {
 			sum.FreeSlots += n.FreeSlots
 		}
 	}
@@ -1146,13 +1223,16 @@ func buildSubmitTaskRequestFromManaged(task ManagedTask) SubmitTaskRequest {
 		gpuIdx = strings.TrimSpace(task.Dispatch.TargetGPU)
 	}
 
+	uploadMode := strings.ToLower(strings.TrimSpace(task.Spec.UploadMode))
+	if uploadMode == "drive_mount" {
+		uploadMode = ""
+	}
+
 	req := SubmitTaskRequest{
 		PoolTaskID:         task.ID,
 		Mode:               task.Spec.Mode,
 		InputSource:        task.InputSource,
 		InputDir:           task.InputDir,
-		OutputPath:         task.Spec.OutputPath,
-		OutputDir:          task.Spec.OutputDir,
 		OutputPattern:      task.Spec.OutputPattern,
 		OutputFormat:       task.Spec.OutputFormat,
 		Model:              task.Spec.Model,
@@ -1168,10 +1248,9 @@ func buildSubmitTaskRequestFromManaged(task ManagedTask) SubmitTaskRequest {
 		UpscaleHeight:      task.Spec.UpscaleHeight,
 		EncoderSettings:    &encSettings,
 		AutoUpload:         &autoUpload,
-		UploadMode:         task.Spec.UploadMode,
-		LocalCopyDir:       task.Spec.LocalCopyDir,
+		UploadMode:         uploadMode,
 		UploadSuffix:       &uploadSuffix,
-		DriveDest:          task.Spec.DriveDest,
+		DriveDest:          "",
 		GPUIndex:           gpuIdx,
 		CleanupStagedInput: &cleanup,
 		ForceStart:         true,
@@ -1281,26 +1360,17 @@ func (s *Scheduler) PublishTasks(ctx context.Context, req PublishTasksRequest) (
 	if req.Mode == "trial" {
 		autoUpload = false
 	}
-	uploadMode := strings.TrimSpace(req.UploadMode)
-	if uploadMode == "" {
-		uploadMode = baseCfg.UploadMode
+	uploadMode := strings.ToLower(strings.TrimSpace(req.UploadMode))
+	if !autoUpload || req.Mode == "trial" {
+		uploadMode = "none"
+	} else if uploadMode == "drive_mount" {
+		uploadMode = ""
 	}
 	uploadSuffix := baseCfg.UploadSuffix
 	if req.UploadSuffix != nil {
 		uploadSuffix = *req.UploadSuffix
 	}
-	driveDest := strings.TrimSpace(req.DriveDest)
-	if driveDest == "" {
-		if uploadMode == "drive_mount" {
-			driveDest = baseCfg.DriveMountDir
-		} else {
-			driveDest = baseCfg.DriveDest
-		}
-	}
-	localCopyDir := strings.TrimSpace(req.LocalCopyDir)
-	if localCopyDir == "" {
-		localCopyDir = strings.TrimSpace(baseCfg.LocalCopyDir)
-	}
+	driveDest := ""
 	cleanupStaged := true
 	if baseCfg.CleanupStagedInput != nil {
 		cleanupStaged = *baseCfg.CleanupStagedInput
@@ -1331,11 +1401,8 @@ func (s *Scheduler) PublishTasks(ctx context.Context, req PublishTasksRequest) (
 		EncoderSettings:    encSettings,
 		AutoUpload:         autoUpload,
 		UploadMode:         uploadMode,
-		LocalCopyDir:       localCopyDir,
 		UploadSuffix:       uploadSuffix,
 		DriveDest:          driveDest,
-		OutputPath:         strings.TrimSpace(req.OutputPath),
-		OutputDir:          strings.TrimSpace(req.OutputDir),
 		OutputPattern:      outPattern,
 		GPUIndex:           req.Dispatch.TargetGPU,
 		CleanupStagedInput: cleanupStaged,
@@ -1438,7 +1505,7 @@ func (s *Scheduler) PublishTasks(ctx context.Context, req PublishTasksRequest) (
 
 	created := s.poolStore.AddBatch(toCreate)
 
-	// Persist form defaults locally
+	// Persist task-form preferences locally without overwriting batch-deploy or per-node defaults
 	if s.mgr != nil && s.mgr.store != nil {
 		_, _ = s.mgr.store.Update(func(c *config.AppConfig) {
 			c.Jasna.DefaultMode = spec.Mode
@@ -1458,19 +1525,6 @@ func (s *Scheduler) PublishTasks(ctx context.Context, req PublishTasksRequest) (
 			if spec.Mode == "run" {
 				c.Jasna.AutoUpload = spec.AutoUpload
 				c.Jasna.UploadSuffix = spec.UploadSuffix
-			}
-			if spec.UploadMode == "rclone" || spec.UploadMode == "drive_mount" || spec.UploadMode == "local_dir" || spec.UploadMode == "none" {
-				c.Jasna.UploadMode = spec.UploadMode
-			}
-			if spec.DriveDest != "" {
-				if spec.UploadMode == "drive_mount" {
-					c.Jasna.DriveMountDir = spec.DriveDest
-				} else if spec.UploadMode == "rclone" {
-					c.Jasna.DriveDest = spec.DriveDest
-				}
-			}
-			if spec.LocalCopyDir != "" {
-				c.Jasna.LocalCopyDir = spec.LocalCopyDir
 			}
 			c.Jasna.DefaultDispatchMode = string(dispatch.Mode)
 			c.Jasna.DefaultSplitMode = string(req.SplitMode)
@@ -1543,17 +1597,37 @@ func (s *Scheduler) UpdateTask(ctx context.Context, id string, req UpdateManaged
 			if dp.Mode == DispatchModePool && len(dp.CandidateNodes) == 0 {
 				return errors.New("自定义节点池模式下请至少选择一个候选节点")
 			}
-			if dp.Mode != DispatchModePinned && (t.InputSource == "remote" || t.InputSource == "dir") {
-				return errors.New("节点本地路径/目录任务仅支持指定单节点调度")
+			if taskUsesNodeLocalInput(*t) {
+				if dp.Mode != DispatchModePinned {
+					return errors.New("节点本地文件/目录任务仅支持指定单节点调度")
+				}
+				origNode := strings.TrimSpace(t.Dispatch.TargetNode)
+				if origNode == "" {
+					origNode = strings.TrimSpace(t.AssignedNode)
+				}
+				if origNode != "" && dp.TargetNode != origNode {
+					return errors.New("节点本地文件/目录任务不可更换执行节点，如需换节点请改用 URL / rclone / 共享路径重新发布")
+				}
 			}
 			t.Dispatch = dp
 			t.Spec.GPUIndex = dp.TargetGPU
 		}
 		if req.Spec != nil {
 			sp := *req.Spec
+			if strings.EqualFold(strings.TrimSpace(sp.UploadMode), "drive_mount") {
+				return errors.New("发布任务不支持 Google Drive 挂载拷贝，请由执行节点独立配置")
+			}
 			if sp.Model != "" {
 				sp.ModelLabel = ModelDisplayName(sp.Model)
 			}
+			sp.UploadMode = strings.ToLower(strings.TrimSpace(sp.UploadMode))
+			if !sp.AutoUpload || sp.Mode == "trial" {
+				sp.UploadMode = "none"
+			}
+			sp.OutputPath = ""
+			sp.OutputDir = ""
+			sp.LocalCopyDir = ""
+			sp.DriveDest = ""
 			t.Spec = sp
 		}
 		t.UpdatedAt = nowISO
@@ -1628,6 +1702,15 @@ func (s *Scheduler) DispatchNow(ctx context.Context, id string, req DispatchNowR
 		t.State = StatePending
 		t.Priority = max(t.Priority, 10)
 		if targetNode != "" {
+			if taskUsesNodeLocalInput(*t) {
+				origNode := strings.TrimSpace(t.Dispatch.TargetNode)
+				if origNode == "" {
+					origNode = strings.TrimSpace(t.AssignedNode)
+				}
+				if origNode != "" && targetNode != origNode {
+					return errors.New("节点本地文件/目录任务不可派发至其他节点")
+				}
+			}
 			t.Dispatch.Mode = DispatchModePinned
 			t.Dispatch.TargetNode = targetNode
 			t.Dispatch.TargetGPU = targetGPU
@@ -1755,8 +1838,29 @@ func (s *Scheduler) RetryTask(ctx context.Context, id string, req RetryManagedTa
 			if dp.Mode == DispatchModePool && len(dp.CandidateNodes) == 0 {
 				return errors.New("自定义节点池模式下请至少选择一个候选节点")
 			}
+			if taskUsesNodeLocalInput(*t) {
+				if dp.Mode != DispatchModePinned {
+					return errors.New("节点本地文件/目录任务仅支持在原指定节点重跑")
+				}
+				origNode := strings.TrimSpace(t.Dispatch.TargetNode)
+				if origNode == "" {
+					origNode = strings.TrimSpace(t.AssignedNode)
+				}
+				if origNode != "" && dp.TargetNode != origNode {
+					return errors.New("节点本地文件/目录任务不可换节点重跑，如需换节点请改用 URL / rclone / 共享路径重新发布")
+				}
+			}
 			t.Dispatch = dp
 			t.Spec.GPUIndex = dp.TargetGPU
+		} else if taskUsesNodeLocalInput(*t) {
+			origNode := strings.TrimSpace(t.Dispatch.TargetNode)
+			if origNode == "" {
+				origNode = strings.TrimSpace(t.AssignedNode)
+			}
+			if origNode != "" {
+				t.Dispatch.Mode = DispatchModePinned
+				t.Dispatch.TargetNode = origNode
+			}
 		}
 		t.State = StatePending
 		t.QueueOrder = nextOrder

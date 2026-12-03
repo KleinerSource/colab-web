@@ -15,6 +15,7 @@ interface PackagesProps {
   onChangeAccountScope?: (scope: string) => void;
   health?: HealthInfo | null;
   initialSession?: string;
+  onSelectSession?: (session: string) => void;
   onOpenWizard: (source?: WizardSource) => void;
   onOpenCreateColab?: () => void;
   onNavigate: (tab: NavTab) => void;
@@ -41,6 +42,7 @@ export const Packages: React.FC<PackagesProps> = ({
   onChangeAccountScope,
   health,
   initialSession,
+  onSelectSession,
   onOpenWizard,
   onOpenCreateColab,
   onNavigate,
@@ -79,11 +81,18 @@ export const Packages: React.FC<PackagesProps> = ({
   useEffect(() => stopMountPoll, [stopMountPoll]);
 
   const selectedSession = activeSessions.find((s) => getSessionKey(s) === session) || null;
+  const lastAppliedInitialRef = useRef<string | undefined>(undefined);
 
   useEffect(() => {
-    if (initialSession && activeSessions.some((s) => getSessionKey(s) === initialSession)) {
-      setSession(initialSession);
-    } else if ((!session || !selectedSession) && activeSessions.length > 0) {
+    let applied = false;
+    if (initialSession && initialSession !== lastAppliedInitialRef.current) {
+      if (activeSessions.some((s) => getSessionKey(s) === initialSession)) {
+        lastAppliedInitialRef.current = initialSession;
+        setSession(initialSession);
+        applied = true;
+      }
+    }
+    if (!applied && (!session || !selectedSession) && activeSessions.length > 0) {
       setSession(getSessionKey(activeSessions[0]));
     }
     return () => unsubRef.current?.();
@@ -163,8 +172,11 @@ export const Packages: React.FC<PackagesProps> = ({
             <select
               value={session}
               onChange={(e) => {
-                setSession(e.target.value);
-                pushRoute('packages', e.target.value || undefined, true);
+                const next = e.target.value;
+                lastAppliedInitialRef.current = next || undefined;
+                setSession(next);
+                onSelectSession?.(next);
+                pushRoute('packages', next || undefined, true);
               }}
               className="rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs"
             >

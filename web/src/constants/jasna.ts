@@ -264,6 +264,13 @@ export function formatInputSourceLabel(source?: string): string {
   }
 }
 
+export function isNodeLocalManagedTask(mt?: ManagedTask | null): boolean {
+  if (!mt) return false;
+  if (mt.input_source === 'remote' || mt.input_source === 'dir') return true;
+  if (mt.input_item?.source === 'remote') return true;
+  return Boolean(mt.input_items?.some((it) => it.source === 'remote'));
+}
+
 export function managedTaskToJasnaStatus(mt: ManagedTask): JasnaTaskStatus {
   const rawStage =
     mt.stage ||

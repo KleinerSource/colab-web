@@ -11,8 +11,14 @@ import (
 	"jasna-studio/internal/config"
 	"jasna-studio/internal/eventlog"
 	"jasna-studio/internal/jobs"
+	"jasna-studio/internal/nodes"
 	"jasna-studio/internal/terminal"
 )
+
+func isNonColabNodeKey(raw string) bool {
+	nk, err := nodes.ParseNodeKey(raw)
+	return err == nil && (nk.Provider == nodes.ProviderSSH || nk.Provider == nodes.ProviderLocal)
+}
 
 func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 	force := r.URL.Query().Get("force") == "1"
@@ -241,6 +247,10 @@ func (s *Server) handleInstallPackages(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDriveMountGuide(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
+	if isNonColabNodeKey(name) {
+		writeError(w, http.StatusBadRequest, "SSH 和本机节点仅支持 rclone，不支持 /content/drive 交互式挂载", "")
+		return
+	}
 	var req struct {
 		MountPath string `json:"mount_path"`
 	}
@@ -280,6 +290,10 @@ func (s *Server) handleDriveMountGuide(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDriveMountStart(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
+	if isNonColabNodeKey(name) {
+		writeError(w, http.StatusBadRequest, "SSH 和本机节点仅支持 rclone，不支持 /content/drive 交互式挂载", "")
+		return
+	}
 	var req struct {
 		MountPath string `json:"mount_path"`
 	}
@@ -301,12 +315,26 @@ func (s *Server) handleDriveMountStart(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDriveMountStatus(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
+	if isNonColabNodeKey(name) {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"state": colab.DriveMountState{
+				Session: name,
+				Stage:   "idle",
+				Mounted: false,
+			},
+		})
+		return
+	}
 	st := s.colabSvc.GetDriveMountStatus(name)
 	writeJSON(w, http.StatusOK, map[string]any{"state": st})
 }
 
 func (s *Server) handleDriveMountConfirm(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
+	if isNonColabNodeKey(name) {
+		writeError(w, http.StatusBadRequest, "SSH 和本机节点仅支持 rclone，不支持 /content/drive 交互式挂载", "")
+		return
+	}
 	st, err := s.colabSvc.ConfirmDriveMount(name)
 	if err != nil {
 		s.recordEvent(eventlog.LevelError, eventlog.CategoryDevice, "drive.mount_confirm_failed", "确认 Google Drive 挂载失败", extractErrDetail(err), name, "", "packages")
@@ -319,6 +347,16 @@ func (s *Server) handleDriveMountConfirm(w http.ResponseWriter, r *http.Request)
 
 func (s *Server) handleDriveMountCancel(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
+	if isNonColabNodeKey(name) {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"state": colab.DriveMountState{
+				Session: name,
+				Stage:   "idle",
+				Mounted: false,
+			},
+		})
+		return
+	}
 	st := s.colabSvc.CancelDriveMount(name)
 	writeJSON(w, http.StatusOK, map[string]any{"state": st})
 }

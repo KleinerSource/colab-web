@@ -11,6 +11,7 @@ import (
 
 	"jasna-studio/internal/colab"
 	"jasna-studio/internal/eventlog"
+	"jasna-studio/internal/nodes"
 )
 
 func normalizeServerFilePath(p string) string {
@@ -234,6 +235,15 @@ func (s *Server) handleDownloadFile(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSSHPoolStatus(w http.ResponseWriter, r *http.Request) {
 	session := r.PathValue("name")
+	if nk, err := nodes.ParseNodeKey(session); err == nil && nk.Provider != nodes.ProviderColab {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"session":          session,
+			"active":           false,
+			"active_channels":  0,
+			"idle_timeout_sec": 0,
+		})
+		return
+	}
 	if s.transport != nil {
 		writeJSON(w, http.StatusOK, s.transport.Status(session))
 		return
@@ -252,6 +262,13 @@ func (s *Server) handleSSHPoolStatus(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSSHPoolDisconnect(w http.ResponseWriter, r *http.Request) {
 	session := r.PathValue("name")
+	if nk, err := nodes.ParseNodeKey(session); err == nil && nk.Provider != nodes.ProviderColab {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"session":      session,
+			"disconnected": false,
+		})
+		return
+	}
 	if s.jasna != nil {
 		s.jasna.OnSSHDisconnected(session)
 	}

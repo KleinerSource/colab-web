@@ -76,6 +76,16 @@ const AppInner: React.FC = () => {
   const [logsClearedTick, setLogsClearedTick] = useState(0);
   const prevJobStatusRef = useRef<Record<string, Job['status']>>({});
   const pendingMarkReadSeqRef = useRef<number>(0);
+  const postCreateRefreshTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (postCreateRefreshTimerRef.current !== null) {
+        window.clearTimeout(postCreateRefreshTimerRef.current);
+        postCreateRefreshTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const syncLatestLogSeq = useCallback((seq: number) => {
     setLatestLogSeq((prev) => (seq > prev ? seq : prev));
@@ -175,11 +185,29 @@ const AppInner: React.FC = () => {
     [pushToast]
   );
 
-  const refreshSessionsOnly = useCallback(async () => {
+  const refreshSessionsOnly = useCallback(async (force = false) => {
     try {
-      const res = await api.listSessions();
-      setSessions(res.sessions || []);
+      const res = await api.listSessions(force);
+      const nextList = res.sessions || [];
+      setSessions(nextList);
       setSessionsLoaded(true);
+      if (force && nextList.some((s) => s.is_orphan)) {
+        if (postCreateRefreshTimerRef.current !== null) {
+          window.clearTimeout(postCreateRefreshTimerRef.current);
+        }
+        postCreateRefreshTimerRef.current = window.setTimeout(() => {
+          postCreateRefreshTimerRef.current = null;
+          void api
+            .listSessions(true)
+            .then((followRes) => {
+              setSessions(followRes.sessions || []);
+              setSessionsLoaded(true);
+            })
+            .catch(() => {
+              // ignore background retry error
+            });
+        }, 2000);
+      }
     } catch {
       // ignore background refresh error
     }
@@ -268,7 +296,7 @@ const AppInner: React.FC = () => {
   const refreshJobsOnly = useCallback(async () => {
     try {
       const j = await api.listJobs();
-      syncJobsWithNotify(j.jobs || [], refreshSessionsOnly);
+      syncJobsWithNotify(j.jobs || [], () => void refreshSessionsOnly(true));
     } catch {
       // ignore
     }
@@ -301,7 +329,7 @@ const AppInner: React.FC = () => {
         setSessionsLoaded(true);
       },
       onJobs: (nextJobs) => {
-        syncJobsWithNotify(nextJobs, refreshSessionsOnly);
+        syncJobsWithNotify(nextJobs, () => void refreshSessionsOnly(true));
       },
       onUsage: (nextUsage) => {
         setUsage(nextUsage);
@@ -638,6 +666,7 @@ const AppInner: React.FC = () => {
             runtimeAlertIntervalHours={runtimeAlertIntervalHours}
             taskPool={taskPool}
             onTaskPoolChange={setTaskPool}
+            onSelectSession={(sess) => setTargetSession(sess || undefined)}
             onOpenWizard={openWizard}
             onOpenCreateColab={() => openCreateColab()}
             onNavigate={navigate}
@@ -656,6 +685,7 @@ const AppInner: React.FC = () => {
             onChangeAccountScope={setAccountScope}
             health={health}
             initialSession={targetSession}
+            onSelectSession={(sess) => setTargetSession(sess || undefined)}
             onOpenWizard={openWizard}
             onOpenCreateColab={() => openCreateColab()}
             onNavigate={navigate}
@@ -672,6 +702,7 @@ const AppInner: React.FC = () => {
               health={health}
               initialSession={targetSession}
               visible={tab === 'files'}
+              onSelectSession={(sess) => setTargetSession(sess || undefined)}
               onOpenWizard={openWizard}
               onNavigate={navigate}
               onUploadCountChange={setFilesUploads}
@@ -712,6 +743,7 @@ const AppInner: React.FC = () => {
             onChangeAccountScope={setAccountScope}
             health={health}
             initialSession={targetSession}
+            onSelectSession={(sess) => setTargetSession(sess || undefined)}
             onOpenWizard={openWizard}
             onOpenCreateColab={() => openCreateColab()}
             onNavigate={navigate}

@@ -425,7 +425,7 @@ struct DevicesView: View {
                 ProgressView()
             } else {
                 StatusBadge(
-                    text: sess.status.isEmpty ? "ready" : sess.status,
+                    text: sess.status.isEmpty ? "UNKNOWN" : sess.status,
                     color: sess.connectionError?.isEmpty == false ? .red : (sess.isOrphan ? .orange : .green),
                     compact: true,
                     dot: true

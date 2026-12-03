@@ -42,14 +42,21 @@ var (
 	}
 )
 
-// AccountJasnaOverride allows a Colab account or SSH node to override global Jasna upload settings.
+// AccountJasnaOverride allows a Colab account or compute node to override default Jasna settings.
 type AccountJasnaOverride struct {
-	UploadMode    string  `json:"upload_mode,omitempty"`
-	LocalCopyDir  string  `json:"local_copy_dir,omitempty"`
-	DriveDest     string  `json:"drive_dest,omitempty"`
-	DriveMountDir string  `json:"drive_mount_dir,omitempty"`
-	RcloneConfig  string  `json:"rclone_config,omitempty"`
-	UploadSuffix  *string `json:"upload_suffix,omitempty"`
+	JasnaRoot      string  `json:"jasna_root,omitempty"`
+	DownloadDir    string  `json:"download_dir,omitempty"`
+	OutputDir      string  `json:"output_dir,omitempty"`
+	ReleaseVersion string  `json:"release_version,omitempty"`
+	MaxConcurrent  int     `json:"max_concurrent,omitempty"`
+	UploadMode     string  `json:"upload_mode,omitempty"`
+	LocalCopyDir   string  `json:"local_copy_dir,omitempty"`
+	DriveDest      string  `json:"drive_dest,omitempty"`
+	DriveMountDir  string  `json:"drive_mount_dir,omitempty"`
+	RcloneConfig   string  `json:"rclone_config,omitempty"`
+	DriveChunkSize string  `json:"drive_chunk_size,omitempty"`
+	DriveTransfers int     `json:"drive_transfers,omitempty"`
+	UploadSuffix   *string `json:"upload_suffix,omitempty"`
 }
 
 // AccountProfile stores identity, auth isolation, proxy override, and Jasna Drive override for one Colab account.
@@ -181,11 +188,26 @@ func normalizeAccountProfile(acc AccountProfile, idx int) (AccountProfile, bool)
 
 	if acc.JasnaOverride != nil {
 		ov := cloneJasnaOverride(acc.JasnaOverride)
+		ov.JasnaRoot = cleanOptionalUnixDir(ov.JasnaRoot)
+		ov.DownloadDir = cleanOptionalUnixDir(ov.DownloadDir)
+		ov.OutputDir = cleanOptionalUnixDir(ov.OutputDir)
+		ov.ReleaseVersion = strings.TrimSpace(ov.ReleaseVersion)
+		if ov.MaxConcurrent < 0 {
+			ov.MaxConcurrent = 0
+		} else if ov.MaxConcurrent > 3 {
+			ov.MaxConcurrent = 3
+		}
 		ov.UploadMode = normalizeUploadMode(ov.UploadMode, true)
 		ov.LocalCopyDir = strings.TrimSpace(ov.LocalCopyDir)
 		ov.DriveDest = strings.TrimSpace(ov.DriveDest)
 		ov.DriveMountDir = strings.TrimSpace(ov.DriveMountDir)
 		ov.RcloneConfig = strings.ReplaceAll(strings.TrimSpace(ov.RcloneConfig), "\r\n", "\n")
+		ov.DriveChunkSize = strings.TrimSpace(ov.DriveChunkSize)
+		if ov.DriveTransfers < 0 {
+			ov.DriveTransfers = 0
+		} else if ov.DriveTransfers > 16 {
+			ov.DriveTransfers = 16
+		}
 		if ov.UploadSuffix != nil {
 			if norm, err := NormalizeUploadSuffix(*ov.UploadSuffix); err == nil {
 				ov.UploadSuffix = &norm
@@ -193,7 +215,19 @@ func normalizeAccountProfile(acc AccountProfile, idx int) (AccountProfile, bool)
 				ov.UploadSuffix = nil
 			}
 		}
-		if ov.UploadMode == "" && ov.LocalCopyDir == "" && ov.DriveDest == "" && ov.DriveMountDir == "" && ov.RcloneConfig == "" && ov.UploadSuffix == nil {
+		if ov.JasnaRoot == "" &&
+			ov.DownloadDir == "" &&
+			ov.OutputDir == "" &&
+			ov.ReleaseVersion == "" &&
+			ov.MaxConcurrent == 0 &&
+			ov.UploadMode == "" &&
+			ov.LocalCopyDir == "" &&
+			ov.DriveDest == "" &&
+			ov.DriveMountDir == "" &&
+			ov.RcloneConfig == "" &&
+			ov.DriveChunkSize == "" &&
+			ov.DriveTransfers == 0 &&
+			ov.UploadSuffix == nil {
 			acc.JasnaOverride = nil
 		} else {
 			acc.JasnaOverride = ov
@@ -589,8 +623,24 @@ func (s *Store) ResolveAccountJasnaConfig(accountID string) JasnaConfig {
 		return j
 	}
 	ov := acc.JasnaOverride
+	if ov.JasnaRoot != "" {
+		j.JasnaRoot = ov.JasnaRoot
+	}
+	if ov.DownloadDir != "" {
+		j.DownloadDir = ov.DownloadDir
+	}
+	if ov.OutputDir != "" {
+		j.OutputDir = ov.OutputDir
+	}
+	if ov.ReleaseVersion != "" {
+		j.ReleaseVersion = ov.ReleaseVersion
+	}
+	if ov.MaxConcurrent > 0 {
+		j.MaxConcurrent = ov.MaxConcurrent
+	}
 	if ov.UploadMode != "" {
 		j.UploadMode = ov.UploadMode
+		j.AutoUpload = ov.UploadMode != "none"
 	}
 	if ov.LocalCopyDir != "" {
 		j.LocalCopyDir = ov.LocalCopyDir
@@ -603,6 +653,12 @@ func (s *Store) ResolveAccountJasnaConfig(accountID string) JasnaConfig {
 	}
 	if ov.RcloneConfig != "" {
 		j.RcloneConfig = ov.RcloneConfig
+	}
+	if ov.DriveChunkSize != "" {
+		j.DriveChunkSize = ov.DriveChunkSize
+	}
+	if ov.DriveTransfers > 0 {
+		j.DriveTransfers = ov.DriveTransfers
 	}
 	if ov.UploadSuffix != nil {
 		j.UploadSuffix = *ov.UploadSuffix

@@ -449,6 +449,16 @@ export const SSHNodeForm: React.FC<SSHNodeFormProps> = ({
                 />
               </div>
               <div>
+                <label className="block text-xs text-slate-500 mb-1">成品输出目录 (output_dir，由节点控制)</label>
+                <input
+                  type="text"
+                  value={form.output_dir || ''}
+                  onChange={(e) => setForm((p) => ({ ...p, output_dir: e.target.value }))}
+                  placeholder="~/jasna-work/outputs"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs font-mono"
+                />
+              </div>
+              <div>
                 <label className="block text-xs text-slate-500 mb-1">节点出口代理 (http_proxy / https_proxy，可选)</label>
                 <input
                   type="text"

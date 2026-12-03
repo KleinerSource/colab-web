@@ -257,4 +257,71 @@ func TestNodeGPUIndexOverridesGlobal(t *testing.T) {
 	if sshNode2.GPUIndex != "" {
 		t.Fatalf("expected invalid gpu_index '0,1' normalized to empty, got %q", sshNode2.GPUIndex)
 	}
+
+	// Empty per-node GPUIndex must NOT inherit global cfg.Jasna.GPUIndex ("0"),
+	// and empty node OutputDir must fall back to global cfg.Jasna.OutputDir.
+	if _, err := store.Update(func(c *AppConfig) {
+		c.Jasna.OutputDir = "~/pool-outputs"
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sshAutoGPU, err := store.AddSSHNode(SSHNodeConfig{
+		Name:    "Auto GPU Box",
+		Enabled: true,
+		Host:    "10.0.0.101",
+		User:    "root",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	autoCfg := store.ResolveSSHNodeJasnaConfig(sshAutoGPU.ID)
+	if autoCfg.GPUIndex != "" {
+		t.Fatalf("expected node without gpu_index to remain empty (auto), not inherit global %q, got %q", "0", autoCfg.GPUIndex)
+	}
+	if autoCfg.OutputDir != "~/pool-outputs" {
+		t.Fatalf("expected fallback OutputDir=~/pool-outputs, got %q", autoCfg.OutputDir)
+	}
+
+	// LocalNode.JasnaOverride.RcloneConfig must be redacted by Sanitized().
+	if _, err := store.UpdateLocalNode(func(l *LocalNodeConfig) {
+		l.JasnaOverride = &AccountJasnaOverride{
+			UploadMode:   "rclone",
+			RcloneConfig: "[gdrive]\ntoken = SECRET",
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sanCfg := Sanitized(store.Get())
+	if sanCfg.LocalNode.JasnaOverride == nil || sanCfg.LocalNode.JasnaOverride.RcloneConfig != "" {
+		t.Fatalf("expected Sanitized to strip LocalNode.JasnaOverride.RcloneConfig, got %+v", sanCfg.LocalNode.JasnaOverride)
+	}
+
+	// SSH & Local nodes must never keep drive_mount or drive_mount_dir even if inherited from global Jasna defaults.
+	if _, err := store.Update(func(c *AppConfig) {
+		c.Jasna.UploadMode = "drive_mount"
+		c.Jasna.DriveMountDir = "/content/drive/MyDrive/Jasna/out"
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sshNode3, err := store.AddSSHNode(SSHNodeConfig{
+		Name:    "SSH Rclone Only",
+		Enabled: true,
+		Host:    "10.0.0.102",
+		User:    "root",
+		JasnaOverride: &AccountJasnaOverride{
+			UploadMode:    "drive_mount",
+			DriveMountDir: "/content/drive/MyDrive/hijack",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolvedSSH := store.ResolveSSHNodeJasnaConfig(sshNode3.ID)
+	if resolvedSSH.UploadMode == "drive_mount" || resolvedSSH.DriveMountDir != "" {
+		t.Fatalf("expected SSH node to disallow drive_mount and clear DriveMountDir, got mode=%q mountDir=%q", resolvedSSH.UploadMode, resolvedSSH.DriveMountDir)
+	}
+	resolvedLocal := store.ResolveLocalNodeJasnaConfig()
+	if resolvedLocal.UploadMode == "drive_mount" || resolvedLocal.DriveMountDir != "" {
+		t.Fatalf("expected Local node to disallow drive_mount and clear DriveMountDir, got mode=%q mountDir=%q", resolvedLocal.UploadMode, resolvedLocal.DriveMountDir)
+	}
 }

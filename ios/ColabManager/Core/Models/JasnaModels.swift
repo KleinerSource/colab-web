@@ -160,6 +160,7 @@ struct JasnaConfig: Codable, Equatable {
     var driveDest: String
     var driveMountDir: String
     var localCopyDir: String
+    var outputDir: String
     var rcloneConfig: String
     var driveChunkSize: String
     var driveTransfers: Int
@@ -199,6 +200,7 @@ struct JasnaConfig: Codable, Equatable {
         case driveDest = "drive_dest"
         case driveMountDir = "drive_mount_dir"
         case localCopyDir = "local_copy_dir"
+        case outputDir = "output_dir"
         case rcloneConfig = "rclone_config"
         case driveChunkSize = "drive_chunk_size"
         case driveTransfers = "drive_transfers"
@@ -239,6 +241,7 @@ struct JasnaConfig: Codable, Equatable {
         driveDest: String = "gdrive:Jasna/output",
         driveMountDir: String = "/content/drive/MyDrive/Jasna/output",
         localCopyDir: String = "",
+        outputDir: String = "",
         rcloneConfig: String = "",
         driveChunkSize: String = "64M",
         driveTransfers: Int = 4,
@@ -277,6 +280,7 @@ struct JasnaConfig: Codable, Equatable {
         self.driveDest = driveDest
         self.driveMountDir = driveMountDir
         self.localCopyDir = localCopyDir
+        self.outputDir = outputDir
         self.rcloneConfig = rcloneConfig
         self.driveChunkSize = driveChunkSize
         self.driveTransfers = driveTransfers
@@ -318,6 +322,7 @@ struct JasnaConfig: Codable, Equatable {
         driveDest = try c.decodeIfPresent(String.self, forKey: .driveDest) ?? "gdrive:Jasna/output"
         driveMountDir = try c.decodeIfPresent(String.self, forKey: .driveMountDir) ?? "/content/drive/MyDrive/Jasna/output"
         localCopyDir = try c.decodeIfPresent(String.self, forKey: .localCopyDir) ?? ""
+        outputDir = try c.decodeIfPresent(String.self, forKey: .outputDir) ?? ""
         rcloneConfig = try c.decodeIfPresent(String.self, forKey: .rcloneConfig) ?? ""
         driveChunkSize = try c.decodeIfPresent(String.self, forKey: .driveChunkSize) ?? "64M"
         driveTransfers = try c.decodeIfPresent(Int.self, forKey: .driveTransfers) ?? 4
@@ -359,6 +364,7 @@ struct JasnaConfigUpdateBody: Encodable {
     let driveDest: String
     let driveMountDir: String
     let localCopyDir: String
+    let outputDir: String
     let rcloneConfig: String
     let driveChunkSize: String
     let driveTransfers: Int
@@ -400,6 +406,7 @@ struct JasnaConfigUpdateBody: Encodable {
         self.driveDest = config.driveDest
         self.driveMountDir = config.driveMountDir
         self.localCopyDir = config.localCopyDir
+        self.outputDir = config.outputDir
         self.rcloneConfig = config.rcloneConfig
         self.driveChunkSize = config.driveChunkSize
         self.driveTransfers = config.driveTransfers
@@ -442,6 +449,7 @@ struct JasnaConfigUpdateBody: Encodable {
         case driveDest = "drive_dest"
         case driveMountDir = "drive_mount_dir"
         case localCopyDir = "local_copy_dir"
+        case outputDir = "output_dir"
         case rcloneConfig = "rclone_config"
         case driveChunkSize = "drive_chunk_size"
         case driveTransfers = "drive_transfers"
@@ -470,6 +478,148 @@ struct JasnaConfigResponse: Codable {
         case licenseSet = "license_set"
         case licenseMasked = "license_masked"
         case rcloneConfigSet = "rclone_config_set"
+    }
+}
+
+struct SessionJasnaConfigValues: Codable {
+    var workDir: String
+    var jasnaRoot: String
+    var downloadDir: String
+    var outputDir: String
+    var releaseVersion: String
+    var maxConcurrent: Int
+    var gpuIndex: String
+    var uploadMode: String
+    var localCopyDir: String
+    var uploadSuffix: String
+    var uploadSuffixOverridden: Bool
+    var driveDest: String
+    var driveMountDir: String
+    var driveChunkSize: String
+    var driveTransfers: Int
+
+    enum CodingKeys: String, CodingKey {
+        case workDir = "work_dir"
+        case jasnaRoot = "jasna_root"
+        case downloadDir = "download_dir"
+        case outputDir = "output_dir"
+        case releaseVersion = "release_version"
+        case maxConcurrent = "max_concurrent"
+        case gpuIndex = "gpu_index"
+        case uploadMode = "upload_mode"
+        case localCopyDir = "local_copy_dir"
+        case uploadSuffix = "upload_suffix"
+        case uploadSuffixOverridden = "upload_suffix_overridden"
+        case driveDest = "drive_dest"
+        case driveMountDir = "drive_mount_dir"
+        case driveChunkSize = "drive_chunk_size"
+        case driveTransfers = "drive_transfers"
+    }
+}
+
+struct SessionJasnaEffectiveValues: Codable {
+    var workDir: String
+    var jasnaRoot: String
+    var downloadDir: String
+    var outputDir: String
+    var releaseVersion: String
+    var maxConcurrent: Int
+    var gpuIndex: String
+    var uploadMode: String
+    var localCopyDir: String
+    var uploadSuffix: String
+    var driveDest: String
+    var driveMountDir: String
+    var driveChunkSize: String
+    var driveTransfers: Int
+
+    enum CodingKeys: String, CodingKey {
+        case workDir = "work_dir"
+        case jasnaRoot = "jasna_root"
+        case downloadDir = "download_dir"
+        case outputDir = "output_dir"
+        case releaseVersion = "release_version"
+        case maxConcurrent = "max_concurrent"
+        case gpuIndex = "gpu_index"
+        case uploadMode = "upload_mode"
+        case localCopyDir = "local_copy_dir"
+        case uploadSuffix = "upload_suffix"
+        case driveDest = "drive_dest"
+        case driveMountDir = "drive_mount_dir"
+        case driveChunkSize = "drive_chunk_size"
+        case driveTransfers = "drive_transfers"
+    }
+}
+
+struct SessionJasnaConfigResponse: Codable {
+    var session: String
+    var provider: String
+    var nodeName: String
+    var accountId: String?
+    var accountName: String?
+    var supportsDriveMount: Bool
+    var supportsGPUIndex: Bool
+    var supportsWorkDir: Bool
+    var config: SessionJasnaConfigValues
+    var effective: SessionJasnaEffectiveValues
+    var nodeRcloneConfigSet: Bool
+    var globalRcloneConfigSet: Bool
+    var rcloneConfigSet: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case session
+        case provider
+        case nodeName = "node_name"
+        case accountId = "account_id"
+        case accountName = "account_name"
+        case supportsDriveMount = "supports_drive_mount"
+        case supportsGPUIndex = "supports_gpu_index"
+        case supportsWorkDir = "supports_work_dir"
+        case config
+        case effective
+        case nodeRcloneConfigSet = "node_rclone_config_set"
+        case globalRcloneConfigSet = "global_rclone_config_set"
+        case rcloneConfigSet = "rclone_config_set"
+    }
+}
+
+struct SessionJasnaConfigUpdateBody: Encodable {
+    var workDir: String?
+    var jasnaRoot: String?
+    var downloadDir: String?
+    var outputDir: String?
+    var releaseVersion: String?
+    var maxConcurrent: Int?
+    var gpuIndex: String?
+    var uploadMode: String?
+    var localCopyDir: String?
+    var uploadSuffix: String?
+    var clearUploadSuffix: Bool?
+    var driveDest: String?
+    var driveMountDir: String?
+    var driveChunkSize: String?
+    var driveTransfers: Int?
+    var rcloneConfig: String?
+    var clearRcloneConfig: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case workDir = "work_dir"
+        case jasnaRoot = "jasna_root"
+        case downloadDir = "download_dir"
+        case outputDir = "output_dir"
+        case releaseVersion = "release_version"
+        case maxConcurrent = "max_concurrent"
+        case gpuIndex = "gpu_index"
+        case uploadMode = "upload_mode"
+        case localCopyDir = "local_copy_dir"
+        case uploadSuffix = "upload_suffix"
+        case clearUploadSuffix = "clear_upload_suffix"
+        case driveDest = "drive_dest"
+        case driveMountDir = "drive_mount_dir"
+        case driveChunkSize = "drive_chunk_size"
+        case driveTransfers = "drive_transfers"
+        case rcloneConfig = "rclone_config"
+        case clearRcloneConfig = "clear_rclone_config"
     }
 }
 

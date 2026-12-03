@@ -10,9 +10,11 @@ import (
 	"strings"
 	"time"
 
+	"jasna-studio/internal/colab"
 	"jasna-studio/internal/config"
 	"jasna-studio/internal/eventlog"
 	"jasna-studio/internal/jasna"
+	"jasna-studio/internal/nodes"
 )
 
 func (s *Server) handleGetJasnaConfig(w http.ResponseWriter, r *http.Request) {
@@ -140,6 +142,585 @@ func (s *Server) handleUpdateJasnaConfig(w http.ResponseWriter, r *http.Request)
 		"license_masked":    "",
 		"rclone_config_set": persisted.Jasna.RcloneConfig != "",
 	})
+}
+
+type sessionJasnaConfigValues struct {
+	WorkDir                string `json:"work_dir"`
+	JasnaRoot              string `json:"jasna_root"`
+	DownloadDir            string `json:"download_dir"`
+	OutputDir              string `json:"output_dir"`
+	ReleaseVersion         string `json:"release_version"`
+	MaxConcurrent          int    `json:"max_concurrent"`
+	GPUIndex               string `json:"gpu_index"`
+	UploadMode             string `json:"upload_mode"`
+	LocalCopyDir           string `json:"local_copy_dir"`
+	UploadSuffix           string `json:"upload_suffix"`
+	UploadSuffixOverridden bool   `json:"upload_suffix_overridden"`
+	DriveDest              string `json:"drive_dest"`
+	DriveMountDir          string `json:"drive_mount_dir"`
+	DriveChunkSize         string `json:"drive_chunk_size"`
+	DriveTransfers         int    `json:"drive_transfers"`
+}
+
+type sessionJasnaEffectiveValues struct {
+	WorkDir        string `json:"work_dir"`
+	JasnaRoot      string `json:"jasna_root"`
+	DownloadDir    string `json:"download_dir"`
+	OutputDir      string `json:"output_dir"`
+	ReleaseVersion string `json:"release_version"`
+	MaxConcurrent  int    `json:"max_concurrent"`
+	GPUIndex       string `json:"gpu_index"`
+	UploadMode     string `json:"upload_mode"`
+	LocalCopyDir   string `json:"local_copy_dir"`
+	UploadSuffix   string `json:"upload_suffix"`
+	DriveDest      string `json:"drive_dest"`
+	DriveMountDir  string `json:"drive_mount_dir"`
+	DriveChunkSize string `json:"drive_chunk_size"`
+	DriveTransfers int    `json:"drive_transfers"`
+}
+
+type sessionJasnaConfigResponse struct {
+	Session               string                      `json:"session"`
+	Provider              string                      `json:"provider"`
+	NodeName              string                      `json:"node_name"`
+	AccountID             string                      `json:"account_id,omitempty"`
+	AccountName           string                      `json:"account_name,omitempty"`
+	SupportsDriveMount    bool                        `json:"supports_drive_mount"`
+	SupportsGPUIndex      bool                        `json:"supports_gpu_index"`
+	SupportsWorkDir       bool                        `json:"supports_work_dir"`
+	Config                sessionJasnaConfigValues    `json:"config"`
+	Effective             sessionJasnaEffectiveValues `json:"effective"`
+	NodeRcloneConfigSet   bool                        `json:"node_rclone_config_set"`
+	GlobalRcloneConfigSet bool                        `json:"global_rclone_config_set"`
+	RcloneConfigSet       bool                        `json:"rclone_config_set"`
+}
+
+type sessionJasnaConfigUpdateRequest struct {
+	WorkDir           *string `json:"work_dir"`
+	JasnaRoot         *string `json:"jasna_root"`
+	DownloadDir       *string `json:"download_dir"`
+	OutputDir         *string `json:"output_dir"`
+	ReleaseVersion    *string `json:"release_version"`
+	MaxConcurrent     *int    `json:"max_concurrent"`
+	GPUIndex          *string `json:"gpu_index"`
+	UploadMode        *string `json:"upload_mode"`
+	LocalCopyDir      *string `json:"local_copy_dir"`
+	UploadSuffix      *string `json:"upload_suffix"`
+	ClearUploadSuffix bool    `json:"clear_upload_suffix"`
+	DriveDest         *string `json:"drive_dest"`
+	DriveMountDir     *string `json:"drive_mount_dir"`
+	DriveChunkSize    *string `json:"drive_chunk_size"`
+	DriveTransfers    *int    `json:"drive_transfers"`
+	RcloneConfig      *string `json:"rclone_config"`
+	ClearRcloneConfig bool    `json:"clear_rclone_config"`
+}
+
+func validateNodeUnixDir(raw, label string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", nil
+	}
+	if strings.ContainsAny(s, "\r\n\x00") {
+		return "", fmt.Errorf("%s 不能包含换行或非法控制字符", label)
+	}
+	if s == "~" {
+		return "~", nil
+	}
+	if !strings.HasPrefix(s, "/") && !strings.HasPrefix(s, "~/") {
+		return "", fmt.Errorf("%s 必须是以 / 或 ~/ 开头的有效节点路径且不能为根目录 /", label)
+	}
+	if strings.HasPrefix(s, "/") && path.Clean(s) == "/" {
+		return "", fmt.Errorf("%s 必须是以 / 或 ~/ 开头的有效节点路径且不能为根目录 /", label)
+	}
+	return s, nil
+}
+
+func validateOptionalNodeDir(raw *string, label string) (string, bool, error) {
+	if raw == nil {
+		return "", false, nil
+	}
+	cleaned, err := validateNodeUnixDir(*raw, label)
+	if err != nil {
+		return "", false, err
+	}
+	return cleaned, true, nil
+}
+
+func populateConfigOverrideValues(cfgVal *sessionJasnaConfigValues, ov *config.AccountJasnaOverride, includeDriveMount bool) bool {
+	if ov == nil {
+		return false
+	}
+	cfgVal.ReleaseVersion = ov.ReleaseVersion
+	cfgVal.UploadMode = ov.UploadMode
+	if !includeDriveMount && strings.EqualFold(cfgVal.UploadMode, "drive_mount") {
+		cfgVal.UploadMode = ""
+	}
+	cfgVal.LocalCopyDir = ov.LocalCopyDir
+	cfgVal.DriveDest = ov.DriveDest
+	if includeDriveMount {
+		cfgVal.DriveMountDir = ov.DriveMountDir
+	}
+	cfgVal.DriveChunkSize = ov.DriveChunkSize
+	cfgVal.DriveTransfers = ov.DriveTransfers
+	if ov.UploadSuffix != nil {
+		cfgVal.UploadSuffix = *ov.UploadSuffix
+		cfgVal.UploadSuffixOverridden = true
+	}
+	return strings.TrimSpace(ov.RcloneConfig) != ""
+}
+
+func makeEffectiveJasnaValues(j config.JasnaConfig, workDir, jasnaRoot, downloadDir, outputDir string, includeDriveMount bool) sessionJasnaEffectiveValues {
+	driveMountDir := ""
+	if includeDriveMount {
+		driveMountDir = j.DriveMountDir
+	}
+	maxConc := j.MaxConcurrent
+	if maxConc <= 0 {
+		maxConc = 1
+	} else if maxConc > 3 {
+		maxConc = 3
+	}
+	return sessionJasnaEffectiveValues{
+		WorkDir:        workDir,
+		JasnaRoot:      jasnaRoot,
+		DownloadDir:    downloadDir,
+		OutputDir:      outputDir,
+		ReleaseVersion: j.ReleaseVersion,
+		MaxConcurrent:  maxConc,
+		GPUIndex:       j.GPUIndex,
+		UploadMode:     j.UploadMode,
+		LocalCopyDir:   j.LocalCopyDir,
+		UploadSuffix:   j.UploadSuffix,
+		DriveDest:      j.DriveDest,
+		DriveMountDir:  driveMountDir,
+		DriveChunkSize: j.DriveChunkSize,
+		DriveTransfers: j.DriveTransfers,
+	}
+}
+
+func (s *Server) buildSessionJasnaConfigResponse(session string) (sessionJasnaConfigResponse, int, error) {
+	raw := strings.TrimSpace(session)
+	if raw == "" {
+		return sessionJasnaConfigResponse{}, http.StatusBadRequest, errors.New("请指定算力节点标识")
+	}
+	nk, err := nodes.ParseNodeKey(raw)
+	if err != nil {
+		return sessionJasnaConfigResponse{}, http.StatusBadRequest, err
+	}
+	persisted := s.store.GetPersisted()
+	globalRcloneSet := strings.TrimSpace(persisted.Jasna.RcloneConfig) != ""
+
+	resolvePaths := func(effCfg config.JasnaConfig, fallbackWorkDir string) (workDir, jasnaRoot, dlDir, outDir string) {
+		if s.nodeReg != nil {
+			wd, jr, dl, od := s.nodeReg.ResolveNodePathsFull(nk.Raw)
+			if strings.TrimSpace(wd) != "" {
+				return wd, jr, dl, od
+			}
+		}
+		return fallbackWorkDir, effCfg.JasnaRoot, effCfg.DownloadDir, strings.TrimSpace(effCfg.OutputDir)
+	}
+
+	switch nk.Provider {
+	case nodes.ProviderLocal:
+		ln := s.store.GetLocalNode()
+		eff := s.store.ResolveLocalNodeJasnaConfig()
+		wdFallback := strings.TrimSpace(ln.WorkDir)
+		if wdFallback == "" {
+			wdFallback = "~/jasna-workspace"
+		}
+		wd, jr, dl, od := resolvePaths(eff, wdFallback)
+		cfgVal := sessionJasnaConfigValues{
+			WorkDir:       ln.WorkDir,
+			JasnaRoot:     ln.JasnaRoot,
+			DownloadDir:   ln.DownloadDir,
+			OutputDir:     ln.OutputDir,
+			MaxConcurrent: ln.MaxConcurrent,
+			GPUIndex:      ln.GPUIndex,
+		}
+		nodeRcloneSet := populateConfigOverrideValues(&cfgVal, ln.JasnaOverride, false)
+		return sessionJasnaConfigResponse{
+			Session:               config.LocalNodeKey,
+			Provider:              string(nodes.ProviderLocal),
+			NodeName:              ln.Name,
+			SupportsDriveMount:    false,
+			SupportsGPUIndex:      true,
+			SupportsWorkDir:       true,
+			Config:                cfgVal,
+			Effective:             makeEffectiveJasnaValues(eff, wd, jr, dl, od, false),
+			NodeRcloneConfigSet:   nodeRcloneSet,
+			GlobalRcloneConfigSet: globalRcloneSet,
+			RcloneConfigSet:       nodeRcloneSet || globalRcloneSet,
+		}, http.StatusOK, nil
+
+	case nodes.ProviderSSH:
+		node, ok := s.store.GetSSHNode(nk.ID)
+		if !ok {
+			return sessionJasnaConfigResponse{}, http.StatusNotFound, fmt.Errorf("SSH 节点 %q 不存在", nk.ID)
+		}
+		eff := s.store.ResolveSSHNodeJasnaConfig(nk.ID)
+		wdFallback := strings.TrimSpace(node.WorkDir)
+		if wdFallback == "" {
+			wdFallback = "~/jasna-workspace"
+		}
+		wd, jr, dl, od := resolvePaths(eff, wdFallback)
+		cfgVal := sessionJasnaConfigValues{
+			WorkDir:       node.WorkDir,
+			JasnaRoot:     node.JasnaRoot,
+			DownloadDir:   node.DownloadDir,
+			OutputDir:     node.OutputDir,
+			MaxConcurrent: node.MaxConcurrent,
+			GPUIndex:      node.GPUIndex,
+		}
+		nodeRcloneSet := populateConfigOverrideValues(&cfgVal, node.JasnaOverride, false)
+		return sessionJasnaConfigResponse{
+			Session:               nk.Raw,
+			Provider:              string(nodes.ProviderSSH),
+			NodeName:              node.Name,
+			SupportsDriveMount:    false,
+			SupportsGPUIndex:      true,
+			SupportsWorkDir:       true,
+			Config:                cfgVal,
+			Effective:             makeEffectiveJasnaValues(eff, wd, jr, dl, od, false),
+			NodeRcloneConfigSet:   nodeRcloneSet,
+			GlobalRcloneConfigSet: globalRcloneSet,
+			RcloneConfigSet:       nodeRcloneSet || globalRcloneSet,
+		}, http.StatusOK, nil
+
+	default:
+		ref, parseErr := colab.ParseSessionRef(raw, config.DefaultSystemAccountID)
+		if parseErr != nil {
+			return sessionJasnaConfigResponse{}, http.StatusBadRequest, parseErr
+		}
+		acc := s.store.ResolveAccount(ref.AccountID)
+		eff := s.store.ResolveAccountJasnaConfig(acc.ID)
+		wd, jr, dl, od := resolvePaths(eff, "/content")
+		cfgVal := sessionJasnaConfigValues{
+			WorkDir: "/content",
+		}
+		if acc.JasnaOverride != nil {
+			cfgVal.JasnaRoot = acc.JasnaOverride.JasnaRoot
+			cfgVal.DownloadDir = acc.JasnaOverride.DownloadDir
+			cfgVal.OutputDir = acc.JasnaOverride.OutputDir
+			cfgVal.MaxConcurrent = acc.JasnaOverride.MaxConcurrent
+		}
+		nodeRcloneSet := populateConfigOverrideValues(&cfgVal, acc.JasnaOverride, true)
+		return sessionJasnaConfigResponse{
+			Session:               ref.StorageKey(),
+			Provider:              string(nodes.ProviderColab),
+			NodeName:              ref.SessionName,
+			AccountID:             acc.ID,
+			AccountName:           acc.Name,
+			SupportsDriveMount:    true,
+			SupportsGPUIndex:      false,
+			SupportsWorkDir:       false,
+			Config:                cfgVal,
+			Effective:             makeEffectiveJasnaValues(eff, wd, jr, dl, od, true),
+			NodeRcloneConfigSet:   nodeRcloneSet,
+			GlobalRcloneConfigSet: globalRcloneSet,
+			RcloneConfigSet:       nodeRcloneSet || globalRcloneSet,
+		}, http.StatusOK, nil
+	}
+}
+
+func (s *Server) handleGetSessionJasnaConfig(w http.ResponseWriter, r *http.Request) {
+	session := r.PathValue("name")
+	resp, status, err := s.buildSessionJasnaConfigResponse(session)
+	if err != nil {
+		writeError(w, status, err.Error(), "")
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func applyCommonSessionOverrideUpdate(ov *config.AccountJasnaOverride, req sessionJasnaConfigUpdateRequest, normUploadMode string, hasUploadMode bool, normLocalCopyDir string, hasLocalCopyDir bool, normDriveMountDir string, hasDriveMountDir bool, normSuffix string, allowDriveMount bool) {
+	if req.ReleaseVersion != nil {
+		ov.ReleaseVersion = strings.TrimSpace(*req.ReleaseVersion)
+	}
+	if hasUploadMode {
+		ov.UploadMode = normUploadMode
+	}
+	if hasLocalCopyDir {
+		ov.LocalCopyDir = normLocalCopyDir
+	}
+	if req.DriveDest != nil {
+		ov.DriveDest = strings.TrimSpace(*req.DriveDest)
+	}
+	if allowDriveMount {
+		if hasDriveMountDir {
+			ov.DriveMountDir = normDriveMountDir
+		}
+	} else {
+		ov.DriveMountDir = ""
+	}
+	if req.DriveChunkSize != nil {
+		ov.DriveChunkSize = strings.TrimSpace(*req.DriveChunkSize)
+	}
+	if req.DriveTransfers != nil {
+		tr := *req.DriveTransfers
+		if tr < 0 {
+			tr = 0
+		} else if tr > 16 {
+			tr = 16
+		}
+		ov.DriveTransfers = tr
+	}
+	if req.ClearUploadSuffix {
+		ov.UploadSuffix = nil
+	} else if req.UploadSuffix != nil {
+		v := normSuffix
+		ov.UploadSuffix = &v
+	}
+	if req.ClearRcloneConfig {
+		ov.RcloneConfig = ""
+	} else if req.RcloneConfig != nil && strings.TrimSpace(*req.RcloneConfig) != "" {
+		ov.RcloneConfig = strings.ReplaceAll(strings.TrimSpace(*req.RcloneConfig), "\r\n", "\n")
+	}
+}
+
+func (s *Server) handleUpdateSessionJasnaConfig(w http.ResponseWriter, r *http.Request) {
+	session := strings.TrimSpace(r.PathValue("name"))
+	if session == "" {
+		writeError(w, http.StatusBadRequest, "请指定算力节点标识", "")
+		return
+	}
+	nk, err := nodes.ParseNodeKey(session)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error(), "")
+		return
+	}
+
+	var req sessionJasnaConfigUpdateRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "无效的节点配置 JSON", "")
+		return
+	}
+
+	allowDriveMount := nk.Provider == nodes.ProviderColab
+
+	normUploadMode := ""
+	hasUploadMode := req.UploadMode != nil
+	if hasUploadMode {
+		normUploadMode = strings.ToLower(strings.TrimSpace(*req.UploadMode))
+		switch normUploadMode {
+		case "", "none", "local_dir", "rclone":
+		case "drive_mount":
+			if !allowDriveMount {
+				writeError(w, http.StatusBadRequest, "SSH 和本机节点仅支持 rclone，不支持 /content/drive 挂载盘", "")
+				return
+			}
+		default:
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("不支持的上传通道 %q", *req.UploadMode), "")
+			return
+		}
+	}
+
+	workDir, hasWorkDir, err := validateOptionalNodeDir(req.WorkDir, "工作目录")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error(), "")
+		return
+	}
+	jasnaRoot, hasJasnaRoot, err := validateOptionalNodeDir(req.JasnaRoot, "Jasna 安装目录")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error(), "")
+		return
+	}
+	downloadDir, hasDownloadDir, err := validateOptionalNodeDir(req.DownloadDir, "默认下载 / 输入目录")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error(), "")
+		return
+	}
+	outputDir, hasOutputDir, err := validateOptionalNodeDir(req.OutputDir, "默认输出目录")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error(), "")
+		return
+	}
+	localCopyDir, hasLocalCopyDir, err := validateOptionalNodeDir(req.LocalCopyDir, "本地归档目录")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error(), "")
+		return
+	}
+	driveMountDir, hasDriveMountDir, err := validateOptionalNodeDir(req.DriveMountDir, "Drive 挂载盘目录")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error(), "")
+		return
+	}
+
+	normGPU := ""
+	if req.GPUIndex != nil {
+		normGPU, err = config.NormalizeGPUIndex(*req.GPUIndex)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error(), "")
+			return
+		}
+	}
+
+	normSuffix := ""
+	if !req.ClearUploadSuffix && req.UploadSuffix != nil {
+		normSuffix, err = config.NormalizeUploadSuffix(*req.UploadSuffix)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error(), "")
+			return
+		}
+	}
+
+	switch nk.Provider {
+	case nodes.ProviderLocal:
+		updated, err := s.store.UpdateLocalNode(func(ln *config.LocalNodeConfig) {
+			if hasWorkDir {
+				ln.WorkDir = workDir
+			}
+			if hasJasnaRoot {
+				ln.JasnaRoot = jasnaRoot
+			}
+			if hasDownloadDir {
+				ln.DownloadDir = downloadDir
+			}
+			if hasOutputDir {
+				ln.OutputDir = outputDir
+			}
+			if req.MaxConcurrent != nil {
+				mc := *req.MaxConcurrent
+				if mc < 0 {
+					mc = 0
+				} else if mc > 3 {
+					mc = 3
+				}
+				ln.MaxConcurrent = mc
+			}
+			if req.GPUIndex != nil {
+				ln.GPUIndex = normGPU
+			}
+			if ln.JasnaOverride == nil {
+				ln.JasnaOverride = &config.AccountJasnaOverride{}
+			}
+			applyCommonSessionOverrideUpdate(
+				ln.JasnaOverride,
+				req,
+				normUploadMode, hasUploadMode,
+				localCopyDir, hasLocalCopyDir,
+				"", false,
+				normSuffix,
+				false,
+			)
+		})
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "保存本机节点 Jasna 配置失败: "+err.Error(), "")
+			return
+		}
+		s.invalidateNodeCaches(config.LocalNodeKey)
+		if updated.Enabled {
+			go s.ensureNodeConfiguredDirs(config.LocalNodeKey)
+		}
+		s.recordEvent(eventlog.LevelSuccess, eventlog.CategoryJasna, "jasna.node_config_updated", "已更新本机节点 Jasna 与通道配置", updated.Name, config.LocalNodeKey, "", "jasna")
+
+	case nodes.ProviderSSH:
+		if _, ok := s.store.GetSSHNode(nk.ID); !ok {
+			writeError(w, http.StatusNotFound, fmt.Sprintf("SSH 节点 %q 不存在", nk.ID), "")
+			return
+		}
+		updated, err := s.store.UpdateSSHNode(nk.ID, func(n *config.SSHNodeConfig) {
+			if hasWorkDir {
+				n.WorkDir = workDir
+			}
+			if hasJasnaRoot {
+				n.JasnaRoot = jasnaRoot
+			}
+			if hasDownloadDir {
+				n.DownloadDir = downloadDir
+			}
+			if hasOutputDir {
+				n.OutputDir = outputDir
+			}
+			if req.MaxConcurrent != nil {
+				mc := *req.MaxConcurrent
+				if mc < 0 {
+					mc = 0
+				} else if mc > 3 {
+					mc = 3
+				}
+				n.MaxConcurrent = mc
+			}
+			if req.GPUIndex != nil {
+				n.GPUIndex = normGPU
+			}
+			if n.JasnaOverride == nil {
+				n.JasnaOverride = &config.AccountJasnaOverride{}
+			}
+			applyCommonSessionOverrideUpdate(
+				n.JasnaOverride,
+				req,
+				normUploadMode, hasUploadMode,
+				localCopyDir, hasLocalCopyDir,
+				"", false,
+				normSuffix,
+				false,
+			)
+		})
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "保存 SSH 节点 Jasna 配置失败: "+err.Error(), "")
+			return
+		}
+		s.invalidateNodeCaches(nk.Raw)
+		if updated.Enabled {
+			go s.ensureNodeConfiguredDirs(nk.Raw)
+		}
+		s.recordEvent(eventlog.LevelSuccess, eventlog.CategoryJasna, "jasna.node_config_updated", "已更新 SSH 节点 Jasna 与通道配置", updated.Name, nk.Raw, "", "jasna")
+
+	default:
+		ref, parseErr := colab.ParseSessionRef(session, config.DefaultSystemAccountID)
+		if parseErr != nil {
+			writeError(w, http.StatusBadRequest, parseErr.Error(), "")
+			return
+		}
+		acc, err := s.store.UpdateAccount(ref.AccountID, func(a *config.AccountProfile) {
+			if a.JasnaOverride == nil {
+				a.JasnaOverride = &config.AccountJasnaOverride{}
+			}
+			if hasJasnaRoot {
+				a.JasnaOverride.JasnaRoot = jasnaRoot
+			}
+			if hasDownloadDir {
+				a.JasnaOverride.DownloadDir = downloadDir
+			}
+			if hasOutputDir {
+				a.JasnaOverride.OutputDir = outputDir
+			}
+			if req.MaxConcurrent != nil {
+				mc := *req.MaxConcurrent
+				if mc < 0 {
+					mc = 0
+				} else if mc > 3 {
+					mc = 3
+				}
+				a.JasnaOverride.MaxConcurrent = mc
+			}
+			applyCommonSessionOverrideUpdate(
+				a.JasnaOverride,
+				req,
+				normUploadMode, hasUploadMode,
+				localCopyDir, hasLocalCopyDir,
+				driveMountDir, hasDriveMountDir,
+				normSuffix,
+				true,
+			)
+		})
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "保存 Colab 账号 Jasna 配置失败: "+err.Error(), "")
+			return
+		}
+		if s.jasna != nil {
+			s.jasna.InvalidateAccount(acc.ID)
+		}
+		s.broadcastAccountsChanged()
+		s.recordAccountEvent(eventlog.LevelSuccess, eventlog.CategoryJasna, "jasna.node_config_updated", "已更新 Colab 节点 Jasna 与通道配置", ref.SessionName, acc.ID, ref.StorageKey(), "jasna")
+	}
+
+	resp, status, err := s.buildSessionJasnaConfigResponse(session)
+	if err != nil {
+		writeError(w, status, err.Error(), "")
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) requireJasna(w http.ResponseWriter) bool {

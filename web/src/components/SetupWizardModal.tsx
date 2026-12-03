@@ -97,6 +97,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
     work_dir: '~/jasna-work',
     jasna_root: '~/jasna-pipeline',
     download_dir: '~/jasna-work/inputs',
+    output_dir: '~/jasna-work/outputs',
   });
   const [loadingLocal, setLoadingLocal] = useState(false);
   const [savingLocal, setSavingLocal] = useState(false);
@@ -215,6 +216,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
             work_dir: res.node.work_dir || '~/jasna-work',
             jasna_root: res.node.jasna_root || '~/jasna-pipeline',
             download_dir: res.node.download_dir || '~/jasna-work/inputs',
+            output_dir: res.node.output_dir || '~/jasna-work/outputs',
           });
         }
       })
@@ -245,12 +247,12 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
           { id: 'source', label: '选择算力来源' },
           { id: 'colab_auth', label: '开启并登录账号' },
           { id: 'colab_create', label: '创建 Colab 设备' },
-          { id: 'ready', label: '节点就绪' },
+          { id: 'ready', label: '节点已接入' },
         ]
       : [
           { id: 'source', label: '选择算力来源' },
           { id: source === 'local' ? 'local_config' : 'ssh_config', label: '配置并接入节点' },
-          { id: 'ready', label: '节点就绪' },
+          { id: 'ready', label: '节点已接入' },
         ];
 
   const currentStepIdx = Math.max(0, stepMetaList.findIndex((s) => s.id === step));
@@ -672,6 +674,15 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                       value={localForm.download_dir || ''}
                       onChange={(e) => setLocalForm((p) => ({ ...p, download_dir: e.target.value }))}
                       placeholder="~/jasna-work/inputs"
+                      className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-500 mb-1">成品输出目录 (output_dir)</label>
+                    <input
+                      value={localForm.output_dir || ''}
+                      onChange={(e) => setLocalForm((p) => ({ ...p, output_dir: e.target.value }))}
+                      placeholder="~/jasna-work/outputs"
                       className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono"
                     />
                   </div>
@@ -1171,7 +1182,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                     <CheckCircle2 className="w-6 h-6 text-emerald-500 shrink-0" />
                     <div>
                       <div className="text-base font-bold text-slate-900 dark:text-slate-100">
-                        算力节点已就绪！
+                        算力节点已接入（待部署 Jasna）
                       </div>
                       <div className="text-xs text-slate-500 dark:text-slate-300 flex items-center gap-2 mt-0.5">
                         <ProviderBadge provider={readyProvider} compact />

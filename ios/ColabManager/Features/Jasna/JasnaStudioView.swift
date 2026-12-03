@@ -31,6 +31,7 @@ private struct JasnaPublishSheetTarget: Identifiable {
     let id = UUID()
     let cloneTask: ManagedTask?
     let editTask: ManagedTask?
+    var initialDispatchMode: DispatchMode? = nil
 }
 
 struct JasnaStudioView: View {
@@ -47,10 +48,9 @@ struct JasnaStudioView: View {
     @State private var streamMode: JasnaStreamMode?
     @State private var streamConnected = false
 
-    @State private var showCreateTask = false
-    @State private var createTaskPresetId: String? = nil
     @State private var showCreateDownload = false
     @State private var showConfigSheet = false
+    @State private var showBatchDeploySheet = false
     @State private var showPreflightSheet = false
     @State private var showActivateSheet = false
     @State private var inlineLicenseCode = ""
@@ -78,7 +78,19 @@ struct JasnaStudioView: View {
     @State private var selectedManagedTask: ManagedTask?
 
     private var activeSessions: [SessionInfo] {
-        store.filteredActiveSessions
+        var result: [SessionInfo] = []
+        var seen = Set<String>()
+        for sess in store.sessions where !sess.isOrphan {
+            if seen.insert(sess.apiKey).inserted {
+                result.append(sess)
+            }
+        }
+        for node in store.taskPool?.nodes ?? [] {
+            let k = node.nodeKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !k.isEmpty, seen.insert(k).inserted else { continue }
+            result.append(SessionInfo(taskPoolNode: node))
+        }
+        return result
     }
 
     private var selectedSessionObj: SessionInfo? {
@@ -173,8 +185,8 @@ struct JasnaStudioView: View {
                         onOpenPublish: {
                             publishTarget = JasnaPublishSheetTarget(cloneTask: nil, editTask: nil)
                         },
-                        onOpenConfig: {
-                            showConfigSheet = true
+                        onOpenBatchDeploy: {
+                            showBatchDeploySheet = true
                         },
                         onSelectNodeManage: { nodeKey in
                             selectedSession = nodeKey
@@ -240,15 +252,23 @@ struct JasnaStudioView: View {
                     }
                     .accessibilityLabel("批量下载")
                     .disabled(!sessionExists)
-                }
 
-                Button {
-                    showConfigSheet = true
-                } label: {
-                    Image(systemName: "gearshape")
+                    Button {
+                        showConfigSheet = true
+                    } label: {
+                        Image(systemName: "gearshape")
+                    }
+                    .disabled(!sessionExists)
                 }
 
                 if workspaceMode == 0 {
+                    Button {
+                        showBatchDeploySheet = true
+                    } label: {
+                        Image(systemName: "square.stack.3d.up")
+                    }
+                    .accessibilityLabel("批量部署 Jasna")
+
                     Button {
                         publishTarget = JasnaPublishSheetTarget(cloneTask: nil, editTask: nil)
                     } label: {
@@ -257,11 +277,15 @@ struct JasnaStudioView: View {
                     .accessibilityLabel("发布任务")
                 } else {
                     Button {
-                        createTaskPresetId = nil
-                        showCreateTask = true
+                        publishTarget = JasnaPublishSheetTarget(
+                            cloneTask: nil,
+                            editTask: nil,
+                            initialDispatchMode: .pinned
+                        )
                     } label: {
                         Image(systemName: "plus.circle.fill")
                     }
+                    .accessibilityLabel("发布到当前节点")
                     .disabled(!sessionExists || !jasnaReady)
                 }
             }
@@ -320,25 +344,6 @@ struct JasnaStudioView: View {
 
     private var contentWithActionSheets: some View {
         contentWithLifecycle
-            .sheet(isPresented: $showCreateTask) {
-                let nodeWork = selectedSessionObj?.effectiveWorkDir ?? "/content"
-                let nodeDL = selectedSessionObj?.effectiveDownloadDir
-                    ?? (cfgMeta?.config.downloadDir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? cfgMeta!.config.downloadDir : "\(nodeWork)/jasna-inputs")
-                JasnaCreateTaskSheet(
-                    session: selectedSession,
-                    cfgMeta: $cfgMeta,
-                    envActivated: overview?.env.activated ?? false,
-                    initialPresetId: createTaskPresetId,
-                    defaultWorkDir: nodeWork,
-                    defaultDownloadDir: nodeDL,
-                    supportsDriveMount: selectedSessionObj?.supportsDriveMount ?? false,
-                    availableGPUs: overview?.gpuList ?? [],
-                    onSubmitted: { _ in
-                        Task { await loadOverview() }
-                    }
-                )
-                .environmentObject(store)
-            }
             .sheet(isPresented: $showCreateDownload) {
                 let fallbackDL = selectedSessionObj?.effectiveDownloadDir ?? "/content/jasna-inputs"
                 JasnaCreateDownloadSheet(
@@ -352,15 +357,31 @@ struct JasnaStudioView: View {
                 .environmentObject(store)
             }
             .sheet(isPresented: $showConfigSheet) {
+                let allowDriveMount = !selectedSession.hasPrefix("ssh::") && !selectedSession.hasPrefix("local::") && (selectedSessionObj?.supportsDriveMount ?? false)
                 JasnaConfigSheet(
                     cfgMeta: $cfgMeta,
                     session: sessionExists ? selectedSession : nil,
                     connectUrl: selectedSessionObj?.connectUrl,
-                    supportsDriveMount: selectedSessionObj?.supportsDriveMount ?? false,
+                    supportsDriveMount: allowDriveMount,
                     rcloneConfigured: overview?.env.rcloneConfigured ?? false,
                     driveMounted: overview?.env.driveMounted ?? false,
                     onOverviewUpdated: {
-                        Task { await loadOverview(silent: true) }
+                        Task {
+                            await loadOverview(silent: true)
+                            await store.refreshTaskPool()
+                        }
+                    }
+                )
+                .environmentObject(store)
+            }
+            .sheet(isPresented: $showBatchDeploySheet) {
+                JasnaBatchDeploySheet(
+                    cfgMeta: $cfgMeta,
+                    onOpenNodeManage: { nodeKey in
+                        selectedSession = nodeKey
+                        store.selectedSessionForJasna = nodeKey
+                        workspaceMode = 1
+                        Task { await loadOverview() }
                     }
                 )
                 .environmentObject(store)
@@ -465,6 +486,7 @@ struct JasnaStudioView: View {
                 JasnaPublishTaskSheet(
                     cfgMeta: $cfgMeta,
                     initialSession: selectedSession,
+                    initialDispatchMode: target.initialDispatchMode,
                     initialCloneTask: target.cloneTask,
                     editTask: target.editTask,
                     onPublished: { published in
@@ -610,6 +632,7 @@ struct JasnaStudioView: View {
         Menu {
             ForEach(activeSessions) { sess in
                 Button {
+                    store.selectedSessionForJasna = nil
                     selectedSession = sess.apiKey
                     Task { await loadOverview() }
                 } label: {
@@ -762,8 +785,11 @@ struct JasnaStudioView: View {
                         variant: .primary,
                         size: .compact
                     ) {
-                        createTaskPresetId = nil
-                        showCreateTask = true
+                        publishTarget = JasnaPublishSheetTarget(
+                            cloneTask: nil,
+                            editTask: nil,
+                            initialDispatchMode: .pinned
+                        )
                     }
                 }
                 .frame(maxWidth: .infinity)

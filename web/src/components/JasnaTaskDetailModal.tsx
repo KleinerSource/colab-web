@@ -33,6 +33,7 @@ import {
   formatTaskTime,
   getTaskItemStageBadge,
   getTaskStageMeta,
+  isNodeLocalManagedTask,
   managedTaskToJasnaStatus,
 } from '../constants/jasna';
 
@@ -285,10 +286,10 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
                   <span className="text-slate-500">输入来源: </span>
                   {sourceDisplay}
                 </div>
-                {(managedTask.output_path || spec.output_path || spec.output_dir) && (
+                {managedTask.output_path && (
                   <div>
-                    <span className="text-slate-500">输出路径: </span>
-                    {managedTask.output_path || spec.output_path || spec.output_dir}
+                    <span className="text-slate-500">实际输出路径: </span>
+                    {managedTask.output_path}
                   </div>
                 )}
                 {managedTask.remote_path && (
@@ -344,9 +345,13 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
                 <div className="rounded-lg bg-slate-900/60 border border-slate-800 px-2.5 py-1.5">
                   <div className="text-slate-500">上传 & 清理</div>
                   <div className="font-mono text-slate-200 truncate">
-                    {spec.auto_upload ? spec.upload_mode || 'auto' : '不自动上传'} ·{' '}
+                    {spec.auto_upload ? spec.upload_mode || '按节点配置' : '不自动上传'} ·{' '}
                     {spec.cleanup_staged_input ? '清理暂存' : '保留暂存'}
                   </div>
+                </div>
+                <div className="rounded-lg bg-slate-900/60 border border-slate-800 px-2.5 py-1.5">
+                  <div className="text-slate-500">路径策略</div>
+                  <div className="text-slate-300 truncate">由执行节点配置决定</div>
                 </div>
               </div>
               <div className="flex flex-wrap gap-2 text-[11px] text-slate-400">
@@ -356,9 +361,6 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
                     {managedTask.dispatch.allow_auto_reassign ? '允许' : '禁用'}
                   </strong>
                 </span>
-                {spec.drive_dest && (
-                  <span className="font-mono">Drive 目标: {spec.drive_dest}</span>
-                )}
                 {spec.upload_suffix && (
                   <span className="font-mono">后缀: {spec.upload_suffix}</span>
                 )}
@@ -559,10 +561,11 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
                     onClick={() => onRetryManaged(managedTask, 'redispatch')}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/20 text-emerald-400 hover:bg-emerald-500/30 disabled:opacity-40 cursor-pointer font-semibold"
                   >
-                    <Send className="w-3.5 h-3.5" /> 自动重派
+                    <Send className="w-3.5 h-3.5" />{' '}
+                    {isNodeLocalManagedTask(managedTask) ? '原节点重跑' : '自动重派'}
                   </button>
 
-                  {selectableNodes.length > 0 && (
+                  {!isNodeLocalManagedTask(managedTask) && selectableNodes.length > 0 && (
                     <div className="inline-flex items-center gap-1 rounded-xl border border-slate-700 bg-slate-900/70 px-1.5 py-0.5">
                       <select
                         value={reassignNode}

@@ -41,6 +41,7 @@ struct SessionInfo: Codable, Identifiable, Hashable {
     let workDir: String?
     let jasnaRoot: String?
     let downloadDir: String?
+    let outputDir: String?
     let gpuCount: Int?
     let connectionError: String?
     let capabilities: NodeCapabilities?
@@ -76,6 +77,7 @@ struct SessionInfo: Codable, Identifiable, Hashable {
         case workDir = "work_dir"
         case jasnaRoot = "jasna_root"
         case downloadDir = "download_dir"
+        case outputDir = "output_dir"
         case gpuCount = "gpu_count"
         case connectionError = "connection_error"
         case capabilities
@@ -113,6 +115,7 @@ struct SessionInfo: Codable, Identifiable, Hashable {
         workDir = try c.decodeIfPresent(String.self, forKey: .workDir)
         jasnaRoot = try c.decodeIfPresent(String.self, forKey: .jasnaRoot)
         downloadDir = try c.decodeIfPresent(String.self, forKey: .downloadDir)
+        outputDir = try c.decodeIfPresent(String.self, forKey: .outputDir)
         gpuCount = try c.decodeIfPresent(Int.self, forKey: .gpuCount)
         connectionError = try c.decodeIfPresent(String.self, forKey: .connectionError)
         capabilities = try c.decodeIfPresent(NodeCapabilities.self, forKey: .capabilities)
@@ -135,6 +138,57 @@ struct SessionInfo: Codable, Identifiable, Hashable {
         createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt)
         isOrphan = try c.decodeIfPresent(Bool.self, forKey: .isOrphan) ?? false
         connectUrl = try c.decodeIfPresent(String.self, forKey: .connectUrl) ?? ""
+    }
+
+    init(taskPoolNode node: NodeScheduleCandidate) {
+        let trimmedKey = node.nodeKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let prov = node.provider.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let isColab = prov.isEmpty ? (!trimmedKey.hasPrefix("local::") && !trimmedKey.hasPrefix("ssh::")) : prov == "colab"
+        let firstGpu = node.gpus.first?.name ?? ""
+        self.key = trimmedKey
+        self.provider = prov.isEmpty ? (isColab ? "colab" : "ssh") : prov
+        self.nodeId = nil
+        self.host = nil
+        self.port = nil
+        self.user = nil
+        self.osInfo = nil
+        self.arch = nil
+        self.workDir = node.workDir
+        self.jasnaRoot = nil
+        self.downloadDir = node.downloadDir
+        self.outputDir = node.outputDir
+        self.gpuCount = node.gpuCount
+        self.connectionError = nil
+        self.capabilities = NodeCapabilities(
+            supportsTerminal: true,
+            supportsFiles: true,
+            supportsJasna: true,
+            supportsStop: isColab,
+            supportsRestartKernel: isColab,
+            supportsPackages: isColab,
+            supportsDriveMount: isColab,
+            supportsColabUrl: isColab,
+            hasRuntimeLimit: isColab
+        )
+        self.accountId = node.accountId
+        self.accountName = node.accountName
+        self.accountEmail = nil
+        self.accountColor = node.accountColor
+        self.name = node.name.isEmpty ? trimmedKey : node.name
+        self.endpoint = ""
+        self.hardware = firstGpu
+        self.accelerator = firstGpu
+        self.shape = ""
+        self.variant = ""
+        self.status = node.status.isEmpty ? (node.online ? "IDLE" : "OFFLINE") : node.status
+        self.running = nil
+        self.lastExecution = nil
+        self.kernelId = nil
+        self.sessionId = nil
+        self.tokenExpiresAt = nil
+        self.createdAt = nil
+        self.isOrphan = false
+        self.connectUrl = ""
     }
 
     var effectiveProvider: String {

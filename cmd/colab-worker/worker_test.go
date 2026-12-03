@@ -1195,3 +1195,14 @@ func TestStageTaskInputSharedAndCleanup(t *testing.T) {
 		t.Fatalf("unexpected rclone filename: %q", got)
 	}
 }
+
+func TestResolveTaskStageDir(t *testing.T) {
+	m := &TaskManifest{WorkDir: "/data/node/jasna-jobs/jasna_1/.jasna-work"}
+	if got := resolveTaskStageDir(m); got != filepath.Join("/data/node/jasna-jobs/jasna_1", "inputs") {
+		t.Fatalf("unexpected fallback stage dir: %q", got)
+	}
+	m.StageDir = "/mnt/fast-nvme/inputs/.jasna-stage/jasna_1"
+	if got := resolveTaskStageDir(m); got != "/mnt/fast-nvme/inputs/.jasna-stage/jasna_1" {
+		t.Fatalf("unexpected custom stage dir: %q", got)
+	}
+}

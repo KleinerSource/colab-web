@@ -121,7 +121,7 @@ struct FlowLayout: Layout {
             usedWidth = max(usedWidth, currentX - horizontalSpacing)
         }
         let totalHeight = sanitized(currentY + lineHeight)
-        let finalWidth = hasBoundedWidth ? maxWidth : sanitized(usedWidth)
+        let finalWidth = hasBoundedWidth ? min(maxWidth, sanitized(usedWidth)) : sanitized(usedWidth)
         return CGSize(width: finalWidth, height: totalHeight)
     }
 

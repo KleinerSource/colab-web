@@ -2,6 +2,34 @@
 
 本项目所有重要版本变更均记录在此文件中。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，版本号遵循语义化版本规范。
 
+## [0.8.0] - 2026-12-03
+
+### 新增功能
+
+- **跨节点任务池调度中心（`colab-worker` + 后端 + Web + iOS）**：
+  - 支持跨算力节点统一创建、队列调度与实时追踪 Jasna LTX 视频修复任务；支持在发布任务时将候选算力节点按「就绪 > 已安装 > 未部署」自动排序、禁用未部署 Jasna 的节点并清晰提示不可选原因。
+  - 新增 `StageDir` 清单字段与 `resolveTaskStageDir`，允许将任务输入暂存目录分配至独立磁盘空间（未配置时回退至 `work_dir` 同级 `inputs` 目录）。
+- **Web 端设备并行后台会话交互式终端弹窗**：
+  - 新增 [`TerminalModal`](web/src/components/TerminalModal.tsx) 组件并接入 [`JasnaStudio`](web/src/pages/JasnaStudio.tsx)，在后台会话卡片点击「终端」直接打开模态终端交互而不再跳转至独立实时终端页面。
+  - 内置连接状态徽标、快捷键发送（`Ctrl+C`、`y`、清屏、重连）、窗口最大化与切换「实时终端页」入口；关闭弹窗仅断开当前终端视图，远端 `tmux` 后台任务会话持续运行。
+
+### 性能优化
+
+- **解除 SSH 直连与本机节点沿用 Colab 受限监听策略（`colab-worker v2.3.0` + 后端全链路）**：
+  - **SSH 连接池泳道隔离与横向扩容**：保留 Google Colab 节点单一 `1/1` 多路复用隧道与 `90s` 闲置回收保护；`ssh::` 直连节点改为 `control` 与 `data`（交互终端、文件读写流）双泳道隔离（`10m` 闲置回收），并发通道达到上限（`6`）或 `NewSession` 受拒时自动扩容溢出连接。同时后端接口与 iOS 详情页统一仅限 Colab 节点展示连接池状态。
+  - **本机 Linux 节点二进制直执行**：新增 `OpenBinaryStream` 与 `ExecBinary`，直接派生本机 `colab-worker` 进程，跳过 `bash -lc` 登录 shell 加载开销。
+  - **常驻持久化 `watch` 流与快速探测**：为已启用的 `local::` / `ssh::` 节点常驻后台 `watch` 长连接（活跃 `1000ms`、空闲 `2000ms`、离线重连退避封顶 `30s`），无订阅者不断流，收到 `overview` 帧时自动续期下载缓存并同步至 `nodes.Registry.MergeLiveProbe`；健康流期间跳过短连接轮询与 45 秒内 SSH 重复探测，并将 SSH 节点并发探测上限提升至 `min(n, 16)`；新增或更新启用节点后立即触发持久流。
+  - **遥测零开销合成与 Worker 帧采集减负**：`telemetry.Collector` 优先复用健康 `watch` 实况快照与 10 分钟静态环境缓存直接合成 `DeviceTelemetry` 与 `CachedBusyGPU`，消除每 20 秒执行 `python3 + import torch` 的进程风暴；`colab-worker v2.3.0` 单帧内以单次 `tmux list-sessions` 替代 N+1 `tmux has-session` 派生，跳过 `cw_jasna_` / `cw_dl_` 冗余 `capture-pane`，并对 OS/Arch/用户名/工具存在性加入 60 秒静态缓存。
+
+### 修复与改进
+
+- **iOS 客户端稳定性与终端体验修复**：
+  - 修复 `FlowLayout` 在超大建议宽度下返回极大值导致启动连接服务器首页及存在新版本时点击「检查应用更新」崩溃闪退的问题。
+  - 修复亮色模式下终端页面底部导航栏变黑显示异常，并取消进入终端页及切换设备时自动连接终端的行为（改为手动点击「连接并打开终端」触发）。
+  - 合并 iOS 算力集群总览为单组自适应筛选栏并修复点击响应；修复 `managedTaskLogsStreamRequest` 参数调用与 Swift 编译问题，更新 `SSEParserTests` 并优化 GitHub Actions 模拟器串行构建测试（`macos-15`）。
+- **节点目录与会话缓存健壮性**：
+  - 修复 `MkdirAll` 创建目录失败被静默忽略的问题，改为立即透传带路径的错误；为 Colab 会话缓存引入代数与陈旧兜底标记避免刷新期间列表闪空，并优化新任务完成后的孤儿会话补偿刷新时机。
+
 ## [0.7.1] - 2026-12-03
 
 ### 新增功能与优化修复

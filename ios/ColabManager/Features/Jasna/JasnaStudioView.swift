@@ -263,13 +263,6 @@ struct JasnaStudioView: View {
 
                 if workspaceMode == 0 {
                     Button {
-                        showBatchDeploySheet = true
-                    } label: {
-                        Image(systemName: "square.stack.3d.up")
-                    }
-                    .accessibilityLabel("批量部署 Jasna")
-
-                    Button {
                         publishTarget = JasnaPublishSheetTarget(cloneTask: nil, editTask: nil)
                     } label: {
                         Image(systemName: "plus.circle.fill")
@@ -661,7 +654,7 @@ struct JasnaStudioView: View {
     @ViewBuilder
     private var deviceAndEnvSection: some View {
         SectionHeaderRow(title: "运行环境与 GPU") {
-            if sessionExists {
+            if sessionExists && overview == nil {
                 ActionPillButton(
                     title: "环境预检",
                     icon: "checkmark.shield",
@@ -739,38 +732,20 @@ struct JasnaStudioView: View {
 
         if activeTasks.isEmpty && waitingTasks.isEmpty, let ov = overview {
             if !ov.env.jasnaInstalled {
-                SectionHeaderRow(title: "前置步骤：部署 Jasna LTX 环境")
-                VStack(alignment: .center, spacing: 12) {
-                    Text("当前算力节点尚未部署 Jasna LTX 运行环境，请先执行环境预检并一键部署后再创建视频推理任务。")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundColor(.secondary)
-                        .multilineTextAlignment(.center)
-                    HStack(spacing: 10) {
-                        ActionPillButton(
-                            title: "环境预检",
-                            icon: "checkmark.shield",
-                            tint: .teal,
-                            variant: .tinted,
-                            size: .compact
-                        ) {
-                            showPreflightSheet = true
-                        }
-                        ActionPillButton(
-                            title: deploying ? "部署中..." : "一键部署 Jasna LTX",
-                            icon: "arrow.down.circle.fill",
-                            tint: .accentColor,
-                            variant: .primary,
-                            size: .compact,
-                            isLoading: deploying
-                        ) {
-                            Task { await deploy(update: false) }
-                        }
-                        .disabled(deploying)
-                    }
+                SectionHeaderRow(title: "当前推理任务", count: 0)
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: ov.deploy?.stage == "deploying" ? "arrow.down.circle.fill" : "info.circle.fill")
+                        .font(.subheadline)
+                        .foregroundColor(ov.deploy?.stage == "deploying" ? .accentColor : .orange)
+                    Text(
+                        ov.deploy?.stage == "deploying"
+                            ? "Jasna LTX 正在后台部署中，可在上方环境卡片查看实时进度与日志。"
+                            : "当前节点尚未部署 Jasna LTX，请在上方环境卡片完成环境预检与一键部署后创建视频任务。"
+                    )
+                    .font(.caption)
+                    .foregroundColor(.secondary)
                 }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 6)
-                .appCard(padding: 16)
+                .appCard(padding: 14)
             } else {
                 SectionHeaderRow(title: "当前推理任务", count: 0)
                 VStack(alignment: .center, spacing: 12) {

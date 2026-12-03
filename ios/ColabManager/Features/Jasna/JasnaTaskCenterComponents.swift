@@ -1,0 +1,893 @@
+import SwiftUI
+
+enum TaskCenterHistoryFilter: String, CaseIterable, Identifiable {
+    case all = "全部"
+    case succeeded = "已完成"
+    case failed = "失败"
+    case cancelled = "已取消"
+
+    var id: String { rawValue }
+}
+
+enum TaskCenterHelpers {
+    static func nodeSortRank(_ node: NodeScheduleCandidate) -> Int {
+        if node.eligibleForRun { return 0 }
+        if node.deployBusy || node.deployStage == "queued" || node.deployStage == "deploying" { return 1 }
+        if node.online && !node.overviewReady { return 2 }
+        if node.online && node.jasnaInstalled && !node.activated { return 3 }
+        if node.online && !node.jasnaInstalled { return 4 }
+        if node.online { return 5 }
+        return 6
+    }
+
+    static func sortedNodes(_ nodes: [NodeScheduleCandidate]) -> [NodeScheduleCandidate] {
+        nodes.sorted { lhs, rhs in
+            let rl = nodeSortRank(lhs)
+            let rr = nodeSortRank(rhs)
+            if rl != rr { return rl < rr }
+            if lhs.freeSlots != rhs.freeSlots { return lhs.freeSlots > rhs.freeSlots }
+            return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+        }
+    }
+
+    static func gpuSummary(_ gpus: [JasnaGPUStatus], fallbackCount: Int) -> String {
+        if let first = gpus.first {
+            let trimmed = first.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if gpus.count == 1 {
+                return trimmed
+            }
+            let allSame = gpus.allSatisfy { $0.name.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed }
+            if allSame && !trimmed.isEmpty {
+                return "\(gpus.count)x \(trimmed)"
+            }
+            return trimmed.isEmpty ? "\(gpus.count) 张 GPU" : "\(trimmed) + \(gpus.count - 1) 张"
+        }
+        if fallbackCount > 0 {
+            return "\(fallbackCount) 张 GPU"
+        }
+        return "待探测 GPU"
+    }
+
+    static func formatDuration(_ seconds: Double) -> String {
+        guard seconds.isFinite, seconds > 0 else { return "" }
+        let total = Int(seconds.rounded())
+        if total < 60 {
+            return "\(total)s"
+        }
+        let mins = total / 60
+        let secs = total % 60
+        if mins < 60 {
+            return String(format: "%dm %02ds", mins, secs)
+        }
+        let hours = mins / 60
+        let remMins = mins % 60
+        return String(format: "%dh %02dm", hours, remMins)
+    }
+
+    static func readinessBadge(_ node: NodeScheduleCandidate) -> (label: String, color: Color) {
+        if !node.online { return ("离线", .secondary) }
+        if node.deployStage == "queued" { return ("下发部署中", .blue) }
+        if node.deployBusy || node.deployStage == "deploying" { return ("部署中", .blue) }
+        if node.deployStage == "failed" && !node.jasnaInstalled { return ("部署失败", .red) }
+        if !node.overviewReady { return ("探测中", .blue) }
+        if !node.jasnaInstalled { return ("未部署 Jasna", .red) }
+        if !node.activated { return ("未激活", .orange) }
+        if node.eligibleForRun { return ("已就绪", .green) }
+        return ("未就绪", .red)
+    }
+
+    static func filterHistoryTasks(
+        _ tasks: [ManagedTask],
+        stateFilter: TaskCenterHistoryFilter,
+        nodeFilter: String,
+        query: String
+    ) -> [ManagedTask] {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let nodeWant = nodeFilter.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        return tasks
+            .filter { mt in
+                guard mt.state.isTerminal else { return false }
+                switch stateFilter {
+                case .all:
+                    break
+                case .succeeded:
+                    if mt.state != .succeeded { return false }
+                case .failed:
+                    if mt.state != .failed { return false }
+                case .cancelled:
+                    if mt.state != .cancelled { return false }
+                }
+                if !nodeWant.isEmpty && nodeWant != "all" && mt.assignedNode != nodeWant {
+                    return false
+                }
+                if !needle.isEmpty {
+                    let fields: [String?] = [
+                        mt.title,
+                        mt.assignedNodeName,
+                        mt.assignedNode,
+                        mt.spec.model,
+                        mt.spec.modelLabel,
+                        mt.inputItem?.displayValue,
+                        mt.inputDir,
+                        mt.outputPath,
+                        mt.remotePath
+                    ]
+                    let matched = fields.contains { raw in
+                        guard let s = raw?.lowercased(), !s.isEmpty else { return false }
+                        return s.contains(needle)
+                    }
+                    if !matched { return false }
+                }
+                return true
+            }
+            .sorted { ($0.finishedAt ?? $0.updatedAt) > ($1.finishedAt ?? $1.updatedAt) }
+    }
+}
+
+struct TaskCenterKPIStrip: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    let summary: TaskPoolSummary
+    var onSelectRunning: () -> Void
+    var onSelectQueued: () -> Void
+    var onToggleNodes: () -> Void
+    var onSelectHistory: (_ failedOnly: Bool) -> Void
+
+    private let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: 4)
+
+    var body: some View {
+        let activeCount = summary.running + summary.dispatching
+        let queuedCount = summary.pending + summary.paused
+        let hasFailures = summary.failed > 0
+
+        LazyVGrid(columns: columns, spacing: 8) {
+            kpiCell(
+                title: "运行中",
+                value: "\(activeCount)",
+                sublabel: activeCount > 0 ? "执行中" : "空闲",
+                tint: activeCount > 0 ? .accentColor : .secondary,
+                action: onSelectRunning
+            )
+            kpiCell(
+                title: "待调度",
+                value: "\(queuedCount)",
+                sublabel: summary.paused > 0 ? "含暂停 \(summary.paused)" : "队列中",
+                tint: queuedCount > 0 ? .orange : .secondary,
+                action: onSelectQueued
+            )
+            kpiCell(
+                title: "空闲槽位",
+                value: "\(summary.freeSlots)",
+                sublabel: "就绪 \(summary.readyNodes)/\(summary.totalNodes)",
+                tint: summary.freeSlots > 0 ? .green : (summary.readyNodes > 0 ? .orange : .secondary),
+                action: onToggleNodes
+            )
+            kpiCell(
+                title: hasFailures ? "完成/失败" : "已完成",
+                value: hasFailures ? "\(summary.succeeded)/\(summary.failed)" : "\(summary.succeeded)",
+                sublabel: hasFailures ? "点按查失败" : "查看历史",
+                tint: hasFailures ? .red : .green,
+                action: { onSelectHistory(hasFailures) }
+            )
+        }
+    }
+
+    private func kpiCell(
+        title: String,
+        value: String,
+        sublabel: String,
+        tint: Color,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+                Text(value)
+                    .font(.system(size: 18, weight: .bold).monospacedDigit())
+                    .foregroundColor(tint == .secondary ? .primary : tint)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                Text(sublabel)
+                    .font(.system(size: 9.5, weight: .medium).monospacedDigit())
+                    .foregroundColor(tint == .red ? .red : .secondary)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(AppTheme.insetBackground)
+            .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .strokeBorder(
+                        tint == .secondary ? AppTheme.hairlineBorder(for: colorScheme) : tint.opacity(colorScheme == .dark ? 0.28 : 0.22),
+                        lineWidth: 0.6
+                    )
+            )
+        }
+        .buttonStyle(ScalePillButtonStyle())
+    }
+}
+
+struct TaskCenterNodeCard: View {
+    let node: NodeScheduleCandidate
+    let onSelect: () -> Void
+
+    private var badge: (label: String, color: Color) {
+        TaskCenterHelpers.readinessBadge(node)
+    }
+
+    private var providerIcon: String {
+        switch node.provider.lowercased() {
+        case "local": return "desktopcomputer"
+        case "ssh": return "server.rack"
+        default: return "cloud.fill"
+        }
+    }
+
+    private var isDeploying: Bool {
+        node.deployBusy || node.deployStage == "queued" || node.deployStage == "deploying"
+    }
+
+    private var deployPct: Int {
+        max(0, min(100, Int(node.deployProgress.rounded())))
+    }
+
+    private var deployFailed: Bool {
+        node.deployStage == "failed"
+    }
+
+    var body: some View {
+        let slotLimit = max(1, node.autoDispatchLimit)
+        let slotRatio = Double(max(0, node.activeSlots)) / Double(slotLimit)
+        let gpuText = TaskCenterHelpers.gpuSummary(node.gpus, fallbackCount: node.gpuCount)
+        let cardTint: Color? = isDeploying ? .blue : ((deployFailed && !node.jasnaInstalled) ? .red : nil)
+
+        Button(action: onSelect) {
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 6) {
+                    Image(systemName: providerIcon)
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(badge.color)
+                    Text(node.name)
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(.primary)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    StatusBadge(
+                        text: badge.label,
+                        color: badge.color,
+                        compact: true,
+                        dot: node.eligibleForRun
+                    )
+                }
+
+                HStack(spacing: 6) {
+                    Text(gpuText)
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Text(node.diskFreeGB > 0 ? String(format: "剩 %.0fG", node.diskFreeGB) : "--")
+                        .font(.caption2.monospacedDigit().weight(.medium))
+                        .foregroundColor(node.diskFreeGB > 0 && node.diskFreeGB < 10 ? .orange : .secondary)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+
+                if isDeploying {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 6) {
+                            Text(
+                                (node.deployStep?.isEmpty == false ? node.deployStep : nil)
+                                    ?? (node.deployStage == "queued" ? "正在后台下发部署" : "正在部署 Jasna")
+                            )
+                            .font(.caption2)
+                            .foregroundColor(.blue)
+                            .lineLimit(1)
+                            Spacer()
+                            Text(
+                                deployPct > 0
+                                    ? "\(deployPct)%"
+                                    : (node.deployStage == "queued" ? "下发中" : "进行中")
+                            )
+                            .font(.caption2.monospacedDigit().weight(.semibold))
+                            .foregroundColor(.blue)
+                        }
+                        LinearProgressTrack(progress: max(0.08, Double(deployPct) / 100.0), tint: .blue, height: 5)
+                        if node.deployNeedsConfirm {
+                            Text("等待确认 (点按进入处理)")
+                                .font(.caption2)
+                                .foregroundColor(.orange)
+                                .lineLimit(1)
+                        }
+                    }
+                } else if deployFailed && !node.jasnaInstalled {
+                    Text("部署失败: \((node.deployError?.isEmpty == false ? node.deployError : node.deployStep) ?? "点击进入查看日志")")
+                        .font(.caption2)
+                        .foregroundColor(.red)
+                        .lineLimit(1)
+                } else if node.eligibleForRun {
+                    VStack(alignment: .leading, spacing: 4) {
+                        LinearProgressTrack(
+                            progress: slotRatio,
+                            tint: node.freeSlots > 0 ? .green : .orange,
+                            height: 5
+                        )
+                        HStack(spacing: 6) {
+                            Text("槽位 \(node.activeSlots)/\(slotLimit)")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundColor(.secondary)
+                            Spacer()
+                            if let ver = node.jasnaVersion, !ver.isEmpty {
+                                Text(ver)
+                                    .font(.caption2.monospaced())
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                    }
+                } else if let reason = node.ineligibleReasons.first, !reason.isEmpty {
+                    Text(reason)
+                        .font(.caption2)
+                        .foregroundColor(.orange)
+                        .lineLimit(1)
+                } else {
+                    Text(node.provider.uppercased())
+                        .font(.caption2.monospaced())
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            .frame(width: 244, alignment: .leading)
+            .appCard(padding: 12, tint: cardTint)
+        }
+        .buttonStyle(ScalePillButtonStyle())
+    }
+}
+
+struct TaskCenterStageStrip: View {
+    let stages: [JasnaStageStep]
+    let progressText: String?
+
+    var body: some View {
+        HStack(spacing: 5) {
+            ForEach(stages) { step in
+                let stepColor = color(for: step.status)
+                let stepDetail = step.detail ?? ((step.status == "active" || step.status == "failed") ? progressText : nil)
+                let ratio = step.key == "processing" ? JasnaHelpers.parseSubStage(stepDetail).ratio : ""
+                let title = ratio.isEmpty ? step.label : "\(step.label) \(ratio)"
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Capsule()
+                        .fill(step.status == "pending" ? Color.primary.opacity(0.10) : stepColor)
+                        .frame(height: 4)
+                    Text(title)
+                        .font(.system(size: 10, weight: step.status == "active" ? .semibold : .medium))
+                        .foregroundColor(step.status == "pending" ? .secondary : stepColor)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.72)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+
+    private func color(for status: String) -> Color {
+        switch status {
+        case "done": return .green
+        case "active": return .accentColor
+        case "failed": return .red
+        default: return .secondary
+        }
+    }
+}
+
+struct RunningManagedTaskCard: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    let task: ManagedTask
+    let isBusy: Bool
+    let onOpenDetail: () -> Void
+    let onOpenLogs: () -> Void
+    let onConfirm: () -> Void
+    let onRequestStop: () -> Void
+
+    private var stageLabel: String {
+        JasnaHelpers.stageLabel(task.effectiveStage, model: task.spec.model, mode: task.spec.mode)
+    }
+
+    private var modelBadgeText: String {
+        let label = task.spec.modelLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        return label.isEmpty ? task.spec.model : label
+    }
+
+    private var detailText: String {
+        let cleaned = JasnaHelpers.cleanProgressDetail(
+            task.progressText,
+            currentItemName: task.currentItemName,
+            hasFileIndicator: task.totalItems > 0 || !(task.currentItemName ?? "").isEmpty
+        )
+        if !cleaned.isEmpty {
+            return cleaned
+        }
+        if let cur = task.currentItemName, !cur.isEmpty, task.totalItems > 0 {
+            return "当前处理: \(cur) (\(min(task.totalItems, task.currentItemIndex + 1))/\(task.totalItems))"
+        }
+        return ""
+    }
+
+    var body: some View {
+        let durationText = TaskCenterHelpers.formatDuration(task.durationSec)
+
+        VStack(alignment: .leading, spacing: 11) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .center, spacing: 8) {
+                    Text(task.title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(.primary)
+                        .lineLimit(1)
+                    Spacer(minLength: 6)
+                    Text(JasnaHelpers.formatPct(task.progress))
+                        .font(.subheadline.monospacedDigit().bold())
+                        .foregroundColor(.accentColor)
+                }
+
+                FlowLayout(horizontalSpacing: 6, verticalSpacing: 5) {
+                    if !task.assignedNode.isEmpty {
+                        StatusBadge(
+                            text: task.assignedNodeName.isEmpty ? task.assignedNode : task.assignedNodeName,
+                            color: .green,
+                            icon: "server.rack",
+                            compact: true,
+                            dot: true,
+                            flexibleWidth: true
+                        )
+                    } else {
+                        StatusBadge(text: "派发中", color: .blue, compact: true, dot: true)
+                    }
+                    if !task.assignedGPU.isEmpty {
+                        StatusBadge(text: "GPU #\(task.assignedGPU)", color: .purple, compact: true)
+                    }
+                    StatusBadge(text: modelBadgeText, color: .secondary, compact: true)
+                    if task.batchTotal > 1 {
+                        StatusBadge(text: "批次 \(max(1, task.batchIndex))/\(task.batchTotal)", color: .cyan, compact: true)
+                    }
+                }
+
+                if !task.stages.isEmpty {
+                    TaskCenterStageStrip(stages: task.stages, progressText: task.progressText)
+                } else {
+                    LinearProgressTrack(progress: task.progress / 100.0, tint: .accentColor, height: 6)
+                }
+
+                HStack(spacing: 6) {
+                    Text(detailText.isEmpty ? stageLabel : "\(stageLabel) | \(detailText)")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    if !durationText.isEmpty {
+                        Text(durationText)
+                            .font(.caption2.monospacedDigit())
+                            .foregroundColor(.secondary)
+                    }
+                }
+            }
+            .contentShape(Rectangle())
+            .onTapGesture(perform: onOpenDetail)
+
+            if task.needsConfirm {
+                HStack(spacing: 8) {
+                    Text("等待确认: \(task.confirmPrompt ?? "[y/N]")")
+                        .font(.caption2.weight(.medium))
+                        .foregroundColor(.orange)
+                        .lineLimit(2)
+                    Spacer(minLength: 6)
+                    ActionPillButton(title: "发送 y", icon: "checkmark", tint: .orange, variant: .primary, size: .compact) {
+                        onConfirm()
+                    }
+                }
+                .padding(10)
+                .background(Color.orange.opacity(colorScheme == .dark ? 0.14 : 0.08))
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+
+            Divider().opacity(0.45)
+
+            HStack(spacing: 8) {
+                if !task.remoteTaskId.isEmpty {
+                    ActionPillButton(title: "实时日志", icon: "doc.text", tint: .blue, variant: .tinted, size: .compact) {
+                        onOpenLogs()
+                    }
+                }
+                ActionPillButton(title: "详情", icon: "info.circle", tint: .secondary, variant: .neutral, size: .compact) {
+                    onOpenDetail()
+                }
+                Spacer()
+                ActionPillButton(title: "停止", icon: "stop.fill", variant: .destructive, size: .compact, isLoading: isBusy) {
+                    onRequestStop()
+                }
+            }
+        }
+        .appCard(tint: .accentColor)
+        .contextMenu {
+            Button(action: onOpenDetail) {
+                Label("查看任务详情", systemImage: "info.circle")
+            }
+            if !task.remoteTaskId.isEmpty {
+                Button(action: onOpenLogs) {
+                    Label("查看实时日志", systemImage: "doc.text")
+                }
+            }
+            Divider()
+            Button(role: .destructive, action: onRequestStop) {
+                Label("停止任务", systemImage: "stop.circle")
+            }
+        }
+    }
+}
+
+struct QueuedManagedTaskCard: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    let task: ManagedTask
+    let index: Int
+    let totalCount: Int
+    let readyNodes: [NodeScheduleCandidate]
+    let resolvedTargetName: String?
+    let isBusy: Bool
+    let onOpenDetail: () -> Void
+    let onMoveUp: () -> Void
+    let onMoveDown: () -> Void
+    let onTogglePause: () -> Void
+    let onDispatchNow: (_ targetNode: String?) -> Void
+    let onEdit: () -> Void
+    let onClone: () -> Void
+    let onRequestCancel: () -> Void
+
+    private var canDispatchTargeted: Bool {
+        !task.usesNodeLocalInput && readyNodes.count > 1
+    }
+
+    private var showDispatchButton: Bool {
+        if task.usesNodeLocalInput {
+            return readyNodes.contains(where: { $0.nodeKey == task.dispatch.targetNode })
+        }
+        return !readyNodes.isEmpty
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 7) {
+                    Text("#\(index + 1)")
+                        .font(.caption.monospacedDigit().bold())
+                        .foregroundColor(.orange)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(Color.orange.opacity(0.14))
+                        .clipShape(Capsule())
+                    Text(task.title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(.primary)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    StatusBadge(
+                        text: task.state.label,
+                        color: task.state == .paused ? .secondary : .orange,
+                        compact: true
+                    )
+                    Menu {
+                        if totalCount > 1 {
+                            Button(action: onMoveUp) {
+                                Label("上移优先", systemImage: "arrow.up")
+                            }
+                            .disabled(index == 0 || isBusy)
+                            Button(action: onMoveDown) {
+                                Label("下移延后", systemImage: "arrow.down")
+                            }
+                            .disabled(index == totalCount - 1 || isBusy)
+                            Divider()
+                        }
+                        Button(action: onEdit) {
+                            Label("编辑调度策略", systemImage: "slider.horizontal.3")
+                        }
+                        Button(action: onClone) {
+                            Label("复用参数新建", systemImage: "doc.on.doc")
+                        }
+                        Divider()
+                        Button(role: .destructive, action: onRequestCancel) {
+                            Label("取消等待", systemImage: "xmark.circle")
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundColor(.secondary)
+                            .frame(width: 28, height: 28)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                FlowLayout(horizontalSpacing: 6, verticalSpacing: 5) {
+                    let dispatchText: String = {
+                        let base = JasnaHelpers.dispatchModeLabel(task.dispatch.mode)
+                        if task.dispatch.mode == "pinned", let target = resolvedTargetName, !target.isEmpty {
+                            return "\(base): \(target)"
+                        }
+                        return base
+                    }()
+                    StatusBadge(text: dispatchText, color: .blue, compact: true, flexibleWidth: true)
+                    StatusBadge(text: JasnaHelpers.inputSourceLabel(task.inputSource), color: .secondary, compact: true)
+                    StatusBadge(text: task.spec.modelLabel.isEmpty ? task.spec.model : task.spec.modelLabel, color: .secondary, compact: true)
+                    if task.spec.mode == "trial" {
+                        StatusBadge(text: "片段试用", color: .purple, compact: true)
+                    }
+                }
+
+                if let reason = task.waitReason, !reason.isEmpty {
+                    HStack(spacing: 6) {
+                        Image(systemName: "clock")
+                            .font(.caption2)
+                            .foregroundColor(.orange)
+                        Text(reason)
+                            .font(.caption2)
+                            .foregroundColor(.orange)
+                            .lineLimit(2)
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.orange.opacity(colorScheme == .dark ? 0.12 : 0.08))
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+            }
+            .contentShape(Rectangle())
+            .onTapGesture(perform: onOpenDetail)
+
+            Divider().opacity(0.45)
+
+            HStack(spacing: 8) {
+                ActionPillButton(
+                    title: task.state == .paused ? "恢复" : "暂停",
+                    icon: task.state == .paused ? "play.fill" : "pause.fill",
+                    tint: task.state == .paused ? .green : .orange,
+                    variant: .tinted,
+                    size: .compact,
+                    isLoading: isBusy
+                ) {
+                    onTogglePause()
+                }
+
+                if showDispatchButton {
+                    if canDispatchTargeted {
+                        Menu {
+                            Button {
+                                onDispatchNow(nil)
+                            } label: {
+                                Label("自动选择最优节点", systemImage: "wand.and.stars")
+                            }
+                            Divider()
+                            ForEach(readyNodes) { node in
+                                Button {
+                                    onDispatchNow(node.nodeKey)
+                                } label: {
+                                    Text("\(node.name) (余 \(node.freeSlots) 槽)")
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "bolt.fill")
+                                    .font(.caption2.weight(.semibold))
+                                Text("立即派发")
+                                    .font(.caption.weight(.semibold))
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 9, weight: .bold))
+                            }
+                            .foregroundColor(.green)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 6.5)
+                            .background(Color.green.opacity(colorScheme == .dark ? 0.18 : 0.12))
+                            .clipShape(Capsule())
+                            .overlay(
+                                Capsule()
+                                    .strokeBorder(Color.green.opacity(colorScheme == .dark ? 0.34 : 0.25), lineWidth: 0.75)
+                            )
+                        }
+                        .buttonStyle(ScalePillButtonStyle())
+                        .disabled(isBusy)
+                    } else {
+                        ActionPillButton(
+                            title: "立即派发",
+                            icon: "bolt.fill",
+                            tint: .green,
+                            variant: .tinted,
+                            size: .compact,
+                            isLoading: isBusy
+                        ) {
+                            onDispatchNow(nil)
+                        }
+                    }
+                }
+
+                Spacer()
+
+                if totalCount > 1 {
+                    HStack(spacing: 2) {
+                        Button(action: onMoveUp) {
+                            Image(systemName: "arrow.up")
+                                .font(.caption2.weight(.semibold))
+                                .frame(width: 28, height: 28)
+                        }
+                        .disabled(index == 0 || isBusy)
+                        Button(action: onMoveDown) {
+                            Image(systemName: "arrow.down")
+                                .font(.caption2.weight(.semibold))
+                                .frame(width: 28, height: 28)
+                        }
+                        .disabled(index == totalCount - 1 || isBusy)
+                    }
+                    .foregroundColor(.primary)
+                    .background(AppTheme.insetBackground)
+                    .clipShape(Capsule())
+                }
+            }
+        }
+        .appCard(tint: task.state == .paused ? nil : .orange)
+        .contextMenu {
+            Button(action: onOpenDetail) {
+                Label("查看任务详情", systemImage: "info.circle")
+            }
+            Button(action: onEdit) {
+                Label("编辑调度策略", systemImage: "slider.horizontal.3")
+            }
+            Button(action: onClone) {
+                Label("复用参数新建", systemImage: "doc.on.doc")
+            }
+            Divider()
+            Button(role: .destructive, action: onRequestCancel) {
+                Label("取消等待", systemImage: "xmark.circle")
+            }
+        }
+    }
+}
+
+struct HistoryManagedTaskCard: View {
+    let task: ManagedTask
+    let isBusy: Bool
+    let onOpenDetail: () -> Void
+    let onResumeInPlace: () -> Void
+    let onRedispatch: () -> Void
+    let onClone: () -> Void
+    let onRequestDelete: () -> Void
+
+    private var stateMeta: (color: Color, icon: String) {
+        switch task.state {
+        case .succeeded: return (.green, "checkmark.circle.fill")
+        case .failed: return (.red, "xmark.circle.fill")
+        default: return (.secondary, "slash.circle")
+        }
+    }
+
+    var body: some View {
+        let meta = stateMeta
+        let durationText = TaskCenterHelpers.formatDuration(task.durationSec)
+
+        VStack(alignment: .leading, spacing: 9) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 7) {
+                    Image(systemName: meta.icon)
+                        .font(.subheadline)
+                        .foregroundColor(meta.color)
+                    Text(task.title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(.primary)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    StatusBadge(text: task.state.label, color: meta.color, compact: true)
+                    Menu {
+                        Button(action: onOpenDetail) {
+                            Label("查看任务详情", systemImage: "info.circle")
+                        }
+                        Button(action: onClone) {
+                            Label("复用配置新建", systemImage: "doc.on.doc")
+                        }
+                        Divider()
+                        Button(role: .destructive, action: onRequestDelete) {
+                            Label("删除历史记录", systemImage: "trash")
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundColor(.secondary)
+                            .frame(width: 28, height: 28)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                FlowLayout(horizontalSpacing: 6, verticalSpacing: 5) {
+                    if !task.assignedNode.isEmpty {
+                        StatusBadge(
+                            text: task.assignedNodeName.isEmpty ? task.assignedNode : task.assignedNodeName,
+                            color: .secondary,
+                            icon: "server.rack",
+                            compact: true,
+                            flexibleWidth: true
+                        )
+                    }
+                    StatusBadge(
+                        text: "\(task.spec.model) / \(task.spec.outputFormat.uppercased())",
+                        color: .secondary,
+                        compact: true
+                    )
+                    if !durationText.isEmpty {
+                        StatusBadge(text: durationText, color: .secondary, icon: "clock", compact: true)
+                    }
+                }
+
+                if let err = task.error, !err.isEmpty {
+                    Text(JasnaHelpers.cleanErrorMessage(err))
+                        .font(.caption2)
+                        .foregroundColor(.red)
+                        .lineLimit(2)
+                } else if let remote = task.remotePath, !remote.isEmpty {
+                    Text("GD: \(remote)")
+                        .font(.caption2.monospaced())
+                        .foregroundColor(.indigo)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                } else if let out = task.outputPath, !out.isEmpty {
+                    Text(out)
+                        .font(.caption2.monospaced())
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            }
+            .contentShape(Rectangle())
+            .onTapGesture(perform: onOpenDetail)
+
+            Divider().opacity(0.45)
+
+            HStack(spacing: 8) {
+                if task.canResumeInPlace {
+                    ActionPillButton(title: "原节点续传", icon: "arrow.clockwise", tint: .orange, variant: .tinted, size: .compact, isLoading: isBusy) {
+                        onResumeInPlace()
+                    }
+                }
+                ActionPillButton(
+                    title: task.usesNodeLocalInput ? "原节点重跑" : "自动重派",
+                    icon: "arrow.triangle.2.circlepath",
+                    tint: .green,
+                    variant: .tinted,
+                    size: .compact,
+                    isLoading: isBusy
+                ) {
+                    onRedispatch()
+                }
+                Spacer()
+                ActionPillButton(title: "复用配置", icon: "doc.on.doc", tint: .blue, variant: .neutral, size: .compact) {
+                    onClone()
+                }
+            }
+        }
+        .appCard(tint: task.state == .failed ? .red : nil)
+        .contextMenu {
+            Button(action: onOpenDetail) {
+                Label("查看任务详情", systemImage: "info.circle")
+            }
+            Button(action: onClone) {
+                Label("复用配置新建", systemImage: "doc.on.doc")
+            }
+            Divider()
+            Button(role: .destructive, action: onRequestDelete) {
+                Label("删除历史记录", systemImage: "trash")
+            }
+        }
+    }
+}

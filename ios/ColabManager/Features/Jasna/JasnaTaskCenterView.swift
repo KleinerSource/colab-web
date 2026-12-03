@@ -2,6 +2,7 @@ import SwiftUI
 
 struct JasnaTaskCenterView: View {
     @EnvironmentObject private var store: AppStore
+    @Environment(\.colorScheme) private var colorScheme
 
     var onOpenPublish: () -> Void
     var onOpenBatchDeploy: () -> Void
@@ -11,20 +12,36 @@ struct JasnaTaskCenterView: View {
     var onEditTask: (ManagedTask) -> Void
     var onCloneTask: (ManagedTask) -> Void
 
-    enum HistoryFilter: String, CaseIterable, Identifiable {
-        case all = "全部"
-        case succeeded = "已完成"
-        case failed = "失败"
-        case cancelled = "已取消"
+    enum WorkspaceTab: String, CaseIterable, Identifiable {
+        case activeQueue = "活跃队列"
+        case history = "历史记录"
 
         var id: String { rawValue }
     }
 
-    @State private var historyFilter: HistoryFilter = .all
+    @State private var workspaceTab: WorkspaceTab = .activeQueue
+    @State private var nodesExpanded: Bool = true
+    @State private var historyFilter: TaskCenterHistoryFilter = .all
+    @State private var historyNodeFilter: String = "all"
+    @State private var historySearchText: String = ""
     @State private var busyTaskId = ""
+
+    @State private var taskPendingStop: ManagedTask?
+    @State private var taskPendingCancel: ManagedTask?
+    @State private var taskPendingDelete: ManagedTask?
 
     private var pool: TaskPoolSnapshot {
         store.taskPool ?? TaskPoolSnapshot()
+    }
+
+    private var sortedNodes: [NodeScheduleCandidate] {
+        TaskCenterHelpers.sortedNodes(pool.nodes)
+    }
+
+    private var pendingDeployCount: Int {
+        pool.nodes.filter {
+            $0.online && $0.overviewReady && !$0.jasnaInstalled && !$0.deployBusy && $0.deployStage != "queued" && $0.deployStage != "deploying"
+        }.count
     }
 
     private var runningTasks: [ManagedTask] {
@@ -37,405 +54,483 @@ struct JasnaTaskCenterView: View {
             .sorted { $0.queueOrder < $1.queueOrder }
     }
 
-    private var historyTasks: [ManagedTask] {
-        pool.tasks
-            .filter {
-                guard $0.state.isTerminal else { return false }
-                switch historyFilter {
-                case .all: return true
-                case .succeeded: return $0.state == .succeeded
-                case .failed: return $0.state == .failed
-                case .cancelled: return $0.state == .cancelled
-                }
+    private var allTerminalTasks: [ManagedTask] {
+        pool.tasks.filter { $0.state.isTerminal }
+    }
+
+    private var historyNodes: [(key: String, name: String)] {
+        var seen: [String: String] = [:]
+        var order: [String] = []
+        for mt in allTerminalTasks where !mt.assignedNode.isEmpty {
+            if seen[mt.assignedNode] == nil {
+                seen[mt.assignedNode] = mt.assignedNodeName.isEmpty ? mt.assignedNode : mt.assignedNodeName
+                order.append(mt.assignedNode)
             }
-            .sorted { ($0.finishedAt ?? $0.updatedAt) > ($1.finishedAt ?? $1.updatedAt) }
+        }
+        return order.map { ($0, seen[$0] ?? $0) }
+    }
+
+    private var filteredHistoryTasks: [ManagedTask] {
+        TaskCenterHelpers.filterHistoryTasks(
+            pool.tasks,
+            stateFilter: historyFilter,
+            nodeFilter: historyNodeFilter,
+            query: historySearchText
+        )
     }
 
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 14) {
-                summaryHeaderCard
+                overviewDashboardCard
                 nodeReadinessSection
-                runningSection
-                queuedSection
-                historySection
+                workspaceTabBar
+                if workspaceTab == .activeQueue {
+                    activeWorkspaceContent
+                } else {
+                    historyWorkspaceContent
+                }
             }
-            .padding()
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
             .background(AlwaysBounceVerticalAnchor())
         }
+        .background(AppTheme.canvasBackground)
         .alwaysBounceVertically()
         .reliableRefreshable {
             await store.refreshTaskPool()
         }
+        .confirmationDialog(
+            "确认停止正在运行的任务？",
+            isPresented: Binding(
+                get: { taskPendingStop != nil },
+                set: { if !$0 { taskPendingStop = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: taskPendingStop
+        ) { mt in
+            Button("确认停止任务", role: .destructive) {
+                taskPendingStop = nil
+                Task { await runAction(mt.id) { _ = try await store.api.cancelManagedTask(id: mt.id) } }
+            }
+            Button("保留运行", role: .cancel) { taskPendingStop = nil }
+        } message: { mt in
+            Text("将中断「\(mt.title)」，断点缓存会保留，停止后可在历史记录点击「原节点续传」。")
+        }
+        .confirmationDialog(
+            "确认取消该排队任务？",
+            isPresented: Binding(
+                get: { taskPendingCancel != nil },
+                set: { if !$0 { taskPendingCancel = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: taskPendingCancel
+        ) { mt in
+            Button("确认取消等待", role: .destructive) {
+                taskPendingCancel = nil
+                Task { await runAction(mt.id) { _ = try await store.api.cancelManagedTask(id: mt.id) } }
+            }
+            Button("继续保留", role: .cancel) { taskPendingCancel = nil }
+        } message: { mt in
+            Text("将移出待调度队列并标记为已取消：\(mt.title)")
+        }
+        .confirmationDialog(
+            "确认删除该条任务记录？",
+            isPresented: Binding(
+                get: { taskPendingDelete != nil },
+                set: { if !$0 { taskPendingDelete = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: taskPendingDelete
+        ) { mt in
+            Button("删除记录", role: .destructive) {
+                taskPendingDelete = nil
+                Task { await runAction(mt.id) { try await store.api.deleteManagedTask(id: mt.id) } }
+            }
+            Button("保留记录", role: .cancel) { taskPendingDelete = nil }
+        } message: { mt in
+            Text("仅移除任务池本地记录「\(mt.title)」，不会删除节点或网盘上已产出的视频文件。")
+        }
     }
 
-    private var summaryHeaderCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("本地中央任务池 · 多节点调度")
+    private var overviewDashboardCard: some View {
+        VStack(alignment: .leading, spacing: 11) {
+            HStack(alignment: .center, spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("多节点中央任务池")
                         .font(.subheadline.weight(.bold))
-                    Text("就绪节点 \(pool.summary.readyNodes)/\(pool.summary.totalNodes) · 空闲槽位 \(pool.summary.freeSlots)")
-                        .font(.caption.monospacedDigit())
+                        .foregroundColor(.primary)
+                    Text("跨设备统一排队、自动派发与断线迁移")
+                        .font(.caption2)
                         .foregroundColor(.secondary)
                 }
                 Spacer()
-                ActionPillButton(title: "发布任务", tint: .green, variant: .primary, size: .compact) {
-                    onOpenPublish()
-                }
+                StatusBadge(
+                    text: "就绪 \(pool.summary.readyNodes)/\(pool.summary.totalNodes)",
+                    color: pool.summary.readyNodes > 0 ? .green : .orange,
+                    compact: true,
+                    dot: pool.summary.readyNodes > 0
+                )
             }
-            HStack(spacing: 8) {
-                StatusBadge(text: "运行中 \(pool.summary.running + pool.summary.dispatching)", color: .accentColor)
-                StatusBadge(text: "待调度 \(pool.summary.pending + pool.summary.paused)", color: .orange)
-                StatusBadge(text: "已完成 \(pool.summary.succeeded)", color: .green)
-                if pool.summary.failed > 0 {
-                    StatusBadge(text: "失败 \(pool.summary.failed)", color: .red)
+
+            TaskCenterKPIStrip(
+                summary: pool.summary,
+                onSelectRunning: {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        workspaceTab = .activeQueue
+                    }
+                },
+                onSelectQueued: {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        workspaceTab = .activeQueue
+                    }
+                },
+                onToggleNodes: {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        nodesExpanded = true
+                    }
+                },
+                onSelectHistory: { failedOnly in
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        historyFilter = failedOnly ? .failed : .all
+                        workspaceTab = .history
+                    }
                 }
-                Spacer()
-                ActionPillButton(title: "批量部署", tint: .orange, size: .compact) {
-                    onOpenBatchDeploy()
+            )
+
+            if pendingDeployCount > 0 {
+                Button(action: onOpenBatchDeploy) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "square.stack.3d.up.fill")
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(.orange)
+                        Text("\(pendingDeployCount) 台在线节点尚未部署 Jasna，点击批量配置部署")
+                            .font(.caption.weight(.medium))
+                            .foregroundColor(.primary)
+                            .lineLimit(1)
+                        Spacer()
+                        Text("批量部署")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundColor(.orange)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Color.orange.opacity(0.16))
+                            .clipShape(Capsule())
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(Color.orange.opacity(colorScheme == .dark ? 0.14 : 0.08))
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                .buttonStyle(ScalePillButtonStyle())
+            } else if !pool.nodes.isEmpty {
+                HStack(spacing: 8) {
+                    Text("自动调度仅投递至「已就绪」且有空闲槽位的节点")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                    Spacer()
+                    ActionPillButton(title: "批量部署", icon: "square.stack.3d.up", tint: .orange, variant: .neutral, size: .compact) {
+                        onOpenBatchDeploy()
+                    }
                 }
             }
         }
-        .appCard()
+        .appCard(padding: 13)
     }
 
     private var nodeReadinessSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            SectionHeaderRow(title: "算力节点就绪状态") {
-                Text("点击进入节点管理")
-                    .font(.caption2)
-                    .foregroundColor(.secondary)
+            SectionHeaderRow(title: "算力节点状态", count: sortedNodes.count) {
+                if !sortedNodes.isEmpty {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            nodesExpanded.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text(nodesExpanded ? "收起" : "展开")
+                            Image(systemName: nodesExpanded ? "chevron.up" : "chevron.down")
+                                .font(.system(size: 10, weight: .semibold))
+                        }
+                        .font(.caption.weight(.medium))
+                        .foregroundColor(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
             }
-            if pool.nodes.isEmpty {
-                Text("暂无算力节点，仍可先发布任务保存在本地队列，待连接/创建就绪节点后自动派发。")
+
+            if sortedNodes.isEmpty {
+                Text("暂无在线算力节点；仍可先点右上角 + 发布任务暂存在本地队列，待接入就绪节点后自动派发。")
                     .font(.caption)
                     .foregroundColor(.secondary)
                     .appCard(padding: 12)
-            } else {
+            } else if nodesExpanded {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 10) {
-                        ForEach(pool.nodes) { node in
-                            let badge = readinessBadge(node)
-                            let isDeploying = node.deployBusy || node.deployStage == "queued" || node.deployStage == "deploying"
-                            let deployPct = max(0, min(100, Int(node.deployProgress.rounded())))
-                            let deployFailed = node.deployStage == "failed"
-                            Button {
+                        ForEach(sortedNodes) { node in
+                            TaskCenterNodeCard(node: node) {
                                 onSelectNodeManage(node.nodeKey)
-                            } label: {
-                                VStack(alignment: .leading, spacing: 6) {
-                                    HStack(spacing: 6) {
-                                        Text(node.name)
-                                            .font(.caption.weight(.semibold))
-                                            .foregroundColor(.primary)
-                                            .lineLimit(1)
-                                        Spacer()
-                                        StatusBadge(text: badge.label, color: badge.color, dot: node.eligibleForRun)
-                                    }
-                                    Text(
-                                        node.eligibleForRun
-                                            ? "\(node.provider.uppercased()) | 槽位 \(node.activeSlots)/\(max(1, node.autoDispatchLimit))"
-                                            : node.provider.uppercased()
-                                    )
-                                        .font(.caption2.monospacedDigit())
-                                        .foregroundColor(.secondary)
-                                    if isDeploying {
-                                        VStack(alignment: .leading, spacing: 4) {
-                                            HStack(spacing: 6) {
-                                                Text(
-                                                    (node.deployStep?.isEmpty == false ? node.deployStep : nil)
-                                                        ?? (node.deployStage == "queued" ? "正在后台下发部署" : "正在部署 Jasna")
-                                                )
-                                                .font(.caption2)
-                                                .foregroundColor(.blue)
-                                                .lineLimit(1)
-                                                Spacer()
-                                                Text(
-                                                    deployPct > 0
-                                                        ? "\(deployPct)%"
-                                                        : (node.deployStage == "queued" ? "下发中" : "进行中")
-                                                )
-                                                .font(.caption2.monospacedDigit())
-                                                .foregroundColor(.blue)
-                                            }
-                                            LinearProgressTrack(progress: max(0.08, Double(deployPct) / 100.0), tint: .blue)
-                                            if node.deployNeedsConfirm {
-                                                Text("等待确认（点击进入节点处理）")
-                                                    .font(.caption2)
-                                                    .foregroundColor(.orange)
-                                                    .lineLimit(1)
-                                            }
+                            }
+                        }
+                    }
+                    .padding(.vertical, 1)
+                }
+            }
+        }
+    }
+
+    private var workspaceTabBar: some View {
+        let activeTotal = runningTasks.count + queuedTasks.count
+        return Picker("任务视图", selection: $workspaceTab) {
+            Text("活跃队列 (\(activeTotal))").tag(WorkspaceTab.activeQueue)
+            Text("历史记录 (\(allTerminalTasks.count))").tag(WorkspaceTab.history)
+        }
+        .pickerStyle(.segmented)
+    }
+
+    @ViewBuilder
+    private var activeWorkspaceContent: some View {
+        if runningTasks.isEmpty && queuedTasks.isEmpty {
+            VStack(spacing: 12) {
+                IconBadgeTile(icon: "tray.and.arrow.down", color: .accentColor, size: 42, cornerRadius: 12)
+                Text("当前没有运行或排队中的任务")
+                    .font(.subheadline.weight(.semibold))
+                Text("提交视频、URL 或网盘路径后，系统将根据负载与空闲槽位自动择优执行。")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .multilineTextAlignment(.center)
+                ActionPillButton(title: "发布新任务", icon: "plus", tint: .accentColor, variant: .primary, size: .regular) {
+                    onOpenPublish()
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .appCard(padding: 20)
+        } else {
+            if !runningTasks.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    SectionHeaderRow(title: "跨节点运行中", count: runningTasks.count)
+                    ForEach(runningTasks) { mt in
+                        RunningManagedTaskCard(
+                            task: mt,
+                            isBusy: busyTaskId == mt.id,
+                            onOpenDetail: { onSelectTask(mt) },
+                            onOpenLogs: { onOpenLogs(mt) },
+                            onConfirm: {
+                                Task { await runAction(mt.id) { try await store.api.confirmManagedTask(id: mt.id, answer: "y") } }
+                            },
+                            onRequestStop: {
+                                taskPendingStop = mt
+                            }
+                        )
+                    }
+                }
+            }
+
+            if !queuedTasks.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    SectionHeaderRow(title: "待调度队列", count: queuedTasks.count)
+                    ForEach(Array(queuedTasks.enumerated()), id: \.element.id) { idx, mt in
+                        QueuedManagedTaskCard(
+                            task: mt,
+                            index: idx,
+                            totalCount: queuedTasks.count,
+                            readyNodes: readyNodesForMode(mt.spec.mode),
+                            resolvedTargetName: resolveNodeName(mt.dispatch.targetNode),
+                            isBusy: busyTaskId == mt.id,
+                            onOpenDetail: { onSelectTask(mt) },
+                            onMoveUp: { moveQueued(idx, delta: -1) },
+                            onMoveDown: { moveQueued(idx, delta: 1) },
+                            onTogglePause: {
+                                Task {
+                                    await runAction(mt.id) {
+                                        if mt.state == .paused {
+                                            _ = try await store.api.unpauseManagedTask(id: mt.id)
+                                        } else {
+                                            _ = try await store.api.pauseManagedTask(id: mt.id)
                                         }
-                                    } else if deployFailed {
-                                        Text("部署失败: \((node.deployError?.isEmpty == false ? node.deployError : node.deployStep) ?? "点击进入查看日志")")
-                                            .font(.caption2)
-                                            .foregroundColor(.red)
-                                            .lineLimit(1)
-                                    } else if badge.label == "未就绪", let reason = node.ineligibleReasons.first, !node.eligibleForRun {
-                                        Text(reason)
-                                            .font(.caption2)
-                                            .foregroundColor(.orange)
-                                            .lineLimit(1)
                                     }
                                 }
-                                .frame(width: 220)
-                                .appCard(padding: 12)
-                            }
-                            .buttonStyle(.plain)
-                        }
+                            },
+                            onDispatchNow: { targetNode in
+                                Task {
+                                    await runAction(mt.id) {
+                                        _ = try await store.api.dispatchNowManagedTask(id: mt.id, targetNode: targetNode)
+                                    }
+                                }
+                            },
+                            onEdit: { onEditTask(mt) },
+                            onClone: { onCloneTask(mt) },
+                            onRequestCancel: { taskPendingCancel = mt }
+                        )
                     }
                 }
             }
         }
     }
 
-    private var runningSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            SectionHeaderRow(title: "跨节点运行中 (\(runningTasks.count))") {
-                EmptyView()
-            }
-            if runningTasks.isEmpty {
-                Text("当前无正在运行的跨节点任务")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                    .appCard(padding: 12)
-            } else {
-                ForEach(runningTasks) { mt in
-                    runningTaskCard(mt)
-                }
-            }
-        }
-    }
-
-    private func runningTaskCard(_ mt: ManagedTask) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text(mt.title)
-                    .font(.subheadline.weight(.semibold))
-                    .lineLimit(1)
-                Spacer()
-                if !mt.assignedNode.isEmpty {
-                    StatusBadge(text: mt.assignedNodeName.isEmpty ? mt.assignedNode : mt.assignedNodeName, color: .green)
-                }
-                if !mt.assignedGPU.isEmpty {
-                    StatusBadge(text: "GPU #\(mt.assignedGPU)", color: .purple)
-                }
-            }
-            HStack {
-                Text(JasnaHelpers.stageLabel(mt.effectiveStage, model: mt.spec.model, mode: mt.spec.mode))
-                    .font(.caption)
-                    .foregroundColor(.accentColor)
-                Spacer()
-                Text(JasnaHelpers.formatPct(mt.progress))
-                    .font(.caption.monospacedDigit().bold())
-            }
-            LinearProgressTrack(progress: mt.progress / 100.0, tint: .accentColor)
-            if mt.needsConfirm {
-                HStack {
-                    Text("需确认: \(mt.confirmPrompt ?? "[y/N]")")
-                        .font(.caption2)
-                        .foregroundColor(.orange)
-                        .lineLimit(1)
-                    Spacer()
-                    ActionPillButton(title: "发送 y", tint: .orange, variant: .primary, size: .compact) {
-                        Task { await runAction(mt.id) { try await store.api.confirmManagedTask(id: mt.id, answer: "y") } }
-                    }
-                }
-            }
+    @ViewBuilder
+    private var historyWorkspaceContent: some View {
+        VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                if !mt.remoteTaskId.isEmpty {
-                    ActionPillButton(title: "日志", tint: .blue) {
-                        onOpenLogs(mt)
-                    }
-                }
-                ActionPillButton(title: "详情", tint: .secondary) {
-                    onSelectTask(mt)
-                }
-                Spacer()
-                ActionPillButton(title: "停止", variant: .destructive, isLoading: busyTaskId == mt.id) {
-                    Task { await runAction(mt.id) { _ = try await store.api.cancelManagedTask(id: mt.id) } }
-                }
-            }
-        }
-        .contentShape(Rectangle())
-        .onTapGesture { onSelectTask(mt) }
-        .appCard(tint: .accentColor)
-    }
-
-    private var queuedSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            SectionHeaderRow(title: "本地待调度队列 (\(queuedTasks.count))") {
-                EmptyView()
-            }
-            if queuedTasks.isEmpty {
-                Text("待调度队列为空，点击右上角「发布任务」提交任务")
-                    .font(.caption)
+                Image(systemName: "magnifyingglass")
+                    .font(.caption.weight(.medium))
                     .foregroundColor(.secondary)
-                    .appCard(padding: 12)
-            } else {
-                ForEach(Array(queuedTasks.enumerated()), id: \.element.id) { idx, mt in
-                    queuedTaskCard(mt, index: idx)
-                }
-            }
-        }
-    }
-
-    private func queuedTaskCard(_ mt: ManagedTask, index idx: Int) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("#\(idx + 1)")
-                    .font(.caption.monospacedDigit().bold())
-                    .foregroundColor(.orange)
-                Text(mt.title)
-                    .font(.subheadline.weight(.semibold))
-                    .lineLimit(1)
-                Spacer()
-                StatusBadge(text: mt.state.label, color: mt.state == .paused ? .secondary : .orange)
-            }
-            FlowLayout(horizontalSpacing: 6, verticalSpacing: 6) {
-                StatusBadge(text: JasnaHelpers.dispatchModeLabel(mt.dispatch.mode), color: .blue)
-                StatusBadge(text: JasnaHelpers.inputSourceLabel(mt.inputSource), color: .secondary)
-                StatusBadge(text: mt.spec.model, color: .secondary)
-            }
-            if let reason = mt.waitReason, !reason.isEmpty {
-                Text(reason)
-                    .font(.caption2)
-                    .foregroundColor(.orange)
-                    .lineLimit(2)
-            }
-            HStack(spacing: 6) {
-                if queuedTasks.count > 1 {
+                TextField("搜索标题、模型或执行节点...", text: $historySearchText)
+                    .font(.subheadline)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                if !historySearchText.isEmpty {
                     Button {
-                        moveQueued(idx, delta: -1)
+                        historySearchText = ""
                     } label: {
-                        Image(systemName: "arrow.up")
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.subheadline)
+                            .foregroundColor(.secondary)
                     }
-                    .disabled(idx == 0 || busyTaskId == mt.id)
-                    Button {
-                        moveQueued(idx, delta: 1)
-                    } label: {
-                        Image(systemName: "arrow.down")
-                    }
-                    .disabled(idx == queuedTasks.count - 1 || busyTaskId == mt.id)
-                }
-                if mt.state == .paused {
-                    ActionPillButton(title: "恢复", tint: .green, isLoading: busyTaskId == mt.id) {
-                        Task { await runAction(mt.id) { _ = try await store.api.unpauseManagedTask(id: mt.id) } }
-                    }
-                } else {
-                    ActionPillButton(title: "暂停", tint: .orange, isLoading: busyTaskId == mt.id) {
-                        Task { await runAction(mt.id) { _ = try await store.api.pauseManagedTask(id: mt.id) } }
-                    }
-                }
-                if pool.summary.readyNodes > 0 {
-                    ActionPillButton(title: "立即派发", tint: .green, isLoading: busyTaskId == mt.id) {
-                        Task { await runAction(mt.id) { _ = try await store.api.dispatchNowManagedTask(id: mt.id) } }
-                    }
-                }
-                ActionPillButton(title: "编辑", tint: .blue) {
-                    onEditTask(mt)
-                }
-                Spacer()
-                ActionPillButton(title: "取消", variant: .destructive, isLoading: busyTaskId == mt.id) {
-                    Task { await runAction(mt.id) { _ = try await store.api.cancelManagedTask(id: mt.id) } }
+                    .buttonStyle(.plain)
                 }
             }
-        }
-        .contentShape(Rectangle())
-        .onTapGesture { onSelectTask(mt) }
-        .appCard()
-    }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(AppTheme.cardBackground)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(AppTheme.hairlineBorder(for: colorScheme), lineWidth: 0.5)
+            )
 
-    private var historySection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            SectionHeaderRow(title: "本地持久化历史 (\(historyTasks.count))") {
-                Picker("过滤", selection: $historyFilter) {
-                    ForEach(HistoryFilter.allCases) { f in
-                        Text(f.rawValue).tag(f)
-                    }
-                }
-                .pickerStyle(.menu)
-            }
-            if historyTasks.isEmpty {
-                Text("暂无匹配的历史记录")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                    .appCard(padding: 12)
-            } else {
-                ForEach(historyTasks) { mt in
-                    historyTaskCard(mt)
-                }
-            }
-        }
-    }
-
-    private func historyTaskCard(_ mt: ManagedTask) -> some View {
-        let color: Color = mt.state == .succeeded ? .green : (mt.state == .failed ? .red : .secondary)
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                StatusBadge(text: mt.state.label, color: color)
-                Text(mt.title)
-                    .font(.subheadline.weight(.semibold))
-                    .lineLimit(1)
-                Spacer()
-                if !mt.assignedNode.isEmpty {
-                    StatusBadge(text: mt.assignedNodeName.isEmpty ? mt.assignedNode : mt.assignedNodeName, color: .secondary)
-                }
-            }
-            if let err = mt.error, !err.isEmpty {
-                Text(err).font(.caption2).foregroundColor(.red).lineLimit(2)
-            } else if let remote = mt.remotePath, !remote.isEmpty {
-                Text("GD: \(remote)").font(.caption2.monospaced()).foregroundColor(.indigo).lineLimit(1)
-            } else if let out = mt.outputPath, !out.isEmpty {
-                Text(out).font(.caption2.monospaced()).foregroundColor(.secondary).lineLimit(1)
-            }
             HStack(spacing: 8) {
-                if mt.canResumeInPlace {
-                    ActionPillButton(title: "原节点续传", tint: .orange, isLoading: busyTaskId == mt.id) {
-                        Task {
-                            await runAction(mt.id) {
-                                _ = try await store.api.retryManagedTask(
-                                    id: mt.id,
-                                    payload: RetryManagedTaskRequest(mode: "resume_in_place")
-                                )
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(TaskCenterHistoryFilter.allCases) { f in
+                            let selected = historyFilter == f
+                            ActionPillButton(
+                                title: f.rawValue,
+                                tint: f == .failed ? .red : .accentColor,
+                                variant: selected ? .primary : .neutral,
+                                size: .compact
+                            ) {
+                                historyFilter = f
                             }
                         }
                     }
                 }
-                ActionPillButton(title: mt.usesNodeLocalInput ? "原节点重跑" : "自动重派", tint: .green, isLoading: busyTaskId == mt.id) {
-                    Task {
-                        await runAction(mt.id) {
-                            _ = try await store.api.retryManagedTask(
-                                id: mt.id,
-                                payload: RetryManagedTaskRequest(mode: "redispatch")
-                            )
+
+                if historyNodes.count > 1 || historyNodeFilter != "all" {
+                    Menu {
+                        Button {
+                            historyNodeFilter = "all"
+                        } label: {
+                            HStack {
+                                Text("全部节点")
+                                if historyNodeFilter == "all" {
+                                    Image(systemName: "checkmark")
+                                }
+                            }
+                        }
+                        Divider()
+                        ForEach(historyNodes, id: \.key) { item in
+                            Button {
+                                historyNodeFilter = item.key
+                            } label: {
+                                HStack {
+                                    Text(item.name)
+                                    if historyNodeFilter == item.key {
+                                        Image(systemName: "checkmark")
+                                    }
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "server.rack")
+                                .font(.caption2)
+                            Text(historyNodeFilter == "all" ? "节点" : (resolveNodeName(historyNodeFilter) ?? "节点"))
+                                .font(.caption.weight(.medium))
+                                .lineLimit(1)
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 9, weight: .semibold))
+                        }
+                        .foregroundColor(historyNodeFilter == "all" ? .secondary : .accentColor)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 6)
+                        .background(AppTheme.cardBackground)
+                        .clipShape(Capsule())
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(AppTheme.hairlineBorder(for: colorScheme), lineWidth: 0.5)
+                        )
+                    }
+                }
+            }
+
+            if filteredHistoryTasks.isEmpty {
+                VStack(spacing: 8) {
+                    Image(systemName: "clock.arrow.circlepath")
+                        .font(.title3)
+                        .foregroundColor(.secondary)
+                    Text(allTerminalTasks.isEmpty ? "暂无历史执行记录" : "当前筛选条件下无匹配记录")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                    if historyFilter != .all || historyNodeFilter != "all" || !historySearchText.isEmpty {
+                        ActionPillButton(title: "重置筛选", tint: .accentColor, variant: .neutral, size: .compact) {
+                            historyFilter = .all
+                            historyNodeFilter = "all"
+                            historySearchText = ""
                         }
                     }
                 }
-                ActionPillButton(title: "复用配置", tint: .blue) {
-                    onCloneTask(mt)
-                }
-                Spacer()
-                ActionPillButton(title: "删除", variant: .destructive, isLoading: busyTaskId == mt.id) {
-                    Task { await runAction(mt.id) { try await store.api.deleteManagedTask(id: mt.id) } }
+                .frame(maxWidth: .infinity)
+                .appCard(padding: 18)
+            } else {
+                ForEach(filteredHistoryTasks) { mt in
+                    HistoryManagedTaskCard(
+                        task: mt,
+                        isBusy: busyTaskId == mt.id,
+                        onOpenDetail: { onSelectTask(mt) },
+                        onResumeInPlace: {
+                            Task {
+                                await runAction(mt.id) {
+                                    _ = try await store.api.retryManagedTask(
+                                        id: mt.id,
+                                        payload: RetryManagedTaskRequest(mode: "resume_in_place")
+                                    )
+                                }
+                            }
+                        },
+                        onRedispatch: {
+                            Task {
+                                await runAction(mt.id) {
+                                    _ = try await store.api.retryManagedTask(
+                                        id: mt.id,
+                                        payload: RetryManagedTaskRequest(mode: "redispatch")
+                                    )
+                                }
+                            }
+                        },
+                        onClone: { onCloneTask(mt) },
+                        onRequestDelete: { taskPendingDelete = mt }
+                    )
                 }
             }
         }
-        .contentShape(Rectangle())
-        .onTapGesture { onSelectTask(mt) }
-        .appCard()
     }
 
-    private func readinessBadge(_ node: NodeScheduleCandidate) -> (label: String, color: Color) {
-        if !node.online { return ("离线", .secondary) }
-        if node.deployStage == "queued" { return ("下发部署中", .blue) }
-        if node.deployBusy || node.deployStage == "deploying" { return ("部署中", .blue) }
-        if node.deployStage == "failed" && !node.jasnaInstalled { return ("部署失败", .red) }
-        if !node.overviewReady { return ("探测中", .blue) }
-        if !node.jasnaInstalled { return ("未部署 Jasna", .red) }
-        if !node.activated { return ("未激活", .orange) }
-        if node.eligibleForRun { return ("已就绪", .green) }
-        return ("未就绪", .red)
+    private func readyNodesForMode(_ mode: String) -> [NodeScheduleCandidate] {
+        sortedNodes.filter { mode == "trial" ? $0.eligibleForTrial : $0.eligibleForRun }
+    }
+
+    private func resolveNodeName(_ key: String) -> String? {
+        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if let hit = pool.nodes.first(where: { $0.nodeKey == trimmed }) {
+            return hit.name
+        }
+        if let hit = allTerminalTasks.first(where: { $0.assignedNode == trimmed && !$0.assignedNodeName.isEmpty }) {
+            return hit.assignedNodeName
+        }
+        return trimmed
     }
 
     private func moveQueued(_ idx: Int, delta: Int) {

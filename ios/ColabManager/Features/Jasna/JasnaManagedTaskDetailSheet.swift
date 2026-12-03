@@ -12,6 +12,8 @@ struct JasnaManagedTaskDetailSheet: View {
 
     @State private var busy = false
     @State private var reassignTargetNode = ""
+    @State private var dispatchTargetNode = ""
+    @State private var confirmStop = false
     @State private var confirmDelete = false
 
     private var liveTask: ManagedTask {
@@ -90,6 +92,14 @@ struct JasnaManagedTaskDetailSheet: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") { dismiss() }
                 }
+            }
+            .confirmationDialog("确认停止正在运行的任务？", isPresented: $confirmStop, titleVisibility: .visible) {
+                Button("确认停止任务", role: .destructive) {
+                    Task { await perform { _ = try await store.api.cancelManagedTask(id: liveTask.id) } }
+                }
+                Button("保留运行", role: .cancel) {}
+            } message: {
+                Text("停止后断点缓存会保留，可随时在历史记录点击「原节点续传」。")
             }
             .confirmationDialog("确认删除本地任务记录？", isPresented: $confirmDelete, titleVisibility: .visible) {
                 Button("删除记录", role: .destructive) {
@@ -190,7 +200,7 @@ struct JasnaManagedTaskDetailSheet: View {
                 }
                 Text("创建: \(liveTask.createdAt)")
                 if let fin = liveTask.finishedAt, !fin.isEmpty {
-                    Text("结束: \(fin) · 耗时 \(Int(liveTask.durationSec))s")
+                    Text("结束: \(fin) | 耗时 \(Int(liveTask.durationSec))s")
                 }
             }
             .font(.caption2.monospaced())
@@ -213,7 +223,7 @@ struct JasnaManagedTaskDetailSheet: View {
                 }
                 GridRow {
                     Text("编码").foregroundColor(.secondary)
-                    Text("\(s.outputFormat) · \(s.codec) · CQ \(s.cq)").font(.caption.monospaced())
+                    Text("\(s.outputFormat) / \(s.codec) / CQ \(s.cq)").font(.caption.monospaced())
                 }
                 GridRow {
                     Text("超分").foregroundColor(.secondary)
@@ -226,7 +236,7 @@ struct JasnaManagedTaskDetailSheet: View {
                 GridRow {
                     Text("上传与清理").foregroundColor(.secondary)
                     let uploadLabel = !s.autoUpload ? "不上传" : (s.uploadMode.isEmpty ? "按节点配置" : s.uploadMode)
-                    Text("\(uploadLabel) · \(s.cleanupStagedInput ? "自动清理暂存" : "保留暂存")").font(.caption.monospaced())
+                    Text("\(uploadLabel) | \(s.cleanupStagedInput ? "自动清理暂存" : "保留暂存")").font(.caption.monospaced())
                 }
                 GridRow {
                     Text("路径策略").foregroundColor(.secondary)
@@ -249,7 +259,7 @@ struct JasnaManagedTaskDetailSheet: View {
                         .font(.caption2.monospaced())
                         .lineLimit(1)
                     Spacer()
-                    Text("\(it.stage) · \(JasnaHelpers.formatPct(it.progress))")
+                    Text("\(it.stage) (\(JasnaHelpers.formatPct(it.progress)))")
                         .font(.caption2.monospaced())
                         .foregroundColor(it.stage == "failed" ? .red : .secondary)
                 }
@@ -266,7 +276,7 @@ struct JasnaManagedTaskDetailSheet: View {
             ForEach(liveTask.attempts) { att in
                 VStack(alignment: .leading, spacing: 3) {
                     HStack {
-                        Text("#\(att.attempt) · \(att.nodeName)")
+                        Text("#\(att.attempt) \(att.nodeName)")
                             .font(.caption.weight(.medium))
                         if !att.gpuIndex.isEmpty {
                             Text("GPU #\(att.gpuIndex)")
@@ -320,7 +330,7 @@ struct JasnaManagedTaskDetailSheet: View {
                     }
                 } else if liveTask.state.isActive {
                     ActionPillButton(title: "停止任务", variant: .destructive, isLoading: busy) {
-                        Task { await perform { _ = try await store.api.cancelManagedTask(id: liveTask.id) } }
+                        confirmStop = true
                     }
                 } else {
                     if liveTask.canResumeInPlace {
@@ -347,6 +357,28 @@ struct JasnaManagedTaskDetailSheet: View {
                     }
                     ActionPillButton(title: "删除记录", variant: .destructive, isLoading: busy) {
                         confirmDelete = true
+                    }
+                }
+            }
+
+            if liveTask.state.isQueued && !readyNodes.isEmpty && (!liveTask.usesNodeLocalInput || readyNodes.contains(where: { $0.nodeKey == liveTask.dispatch.targetNode })) {
+                HStack(spacing: 8) {
+                    if !liveTask.usesNodeLocalInput {
+                        Picker("立即派发节点", selection: $dispatchTargetNode) {
+                            Text("自动选点").tag("")
+                            ForEach(readyNodes) { n in
+                                Text("\(n.name) (余 \(n.freeSlots) 槽)").tag(n.nodeKey)
+                            }
+                        }
+                        .pickerStyle(.menu)
+                    }
+                    ActionPillButton(title: "立即派发", icon: "bolt.fill", tint: .green, variant: .tinted, isLoading: busy) {
+                        let target = liveTask.usesNodeLocalInput ? nil : (dispatchTargetNode.isEmpty ? nil : dispatchTargetNode)
+                        Task {
+                            await perform {
+                                _ = try await store.api.dispatchNowManagedTask(id: liveTask.id, targetNode: target)
+                            }
+                        }
                     }
                 }
             }

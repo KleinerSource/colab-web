@@ -81,10 +81,15 @@ struct JasnaConfigSheet: View {
         case "ssh": return "SSH 节点"
         default:
             if let acc = cfg.accountName, !acc.isEmpty {
-                return "Colab 账号 · \(acc)"
+                return "Colab 账号 (\(acc))"
             }
             return "Colab 节点"
         }
+    }
+
+    private func effectiveOrFallback(_ raw: String?, _ fallback: String) -> String {
+        let trimmed = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? fallback : trimmed
     }
 
     private func uploadModeLabel(_ mode: String) -> String {
@@ -106,7 +111,7 @@ struct JasnaConfigSheet: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(nodeCfg?.nodeName.isEmpty == false ? (nodeCfg?.nodeName ?? trimmedSession) : trimmedSession)
                                     .font(.subheadline.weight(.semibold))
-                                Text("\(trimmedSession) · \(providerScopeText)")
+                                Text("\(trimmedSession) | \(providerScopeText)")
                                     .font(.caption.monospaced())
                                     .foregroundStyle(.secondary)
                             }
@@ -118,9 +123,30 @@ struct JasnaConfigSheet: View {
                             )
                         }
                         if let eff = nodeCfg?.effective {
-                            Text("生效路径：\(eff.jasnaRoot)\(eff.outputDir.isEmpty ? "" : " · 输出 \(eff.outputDir)")")
-                                .font(.caption.monospaced())
-                                .foregroundStyle(.secondary)
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 6) {
+                                    Text("生效安装")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundColor(.secondary)
+                                    Text(eff.jasnaRoot)
+                                        .font(.caption2.monospaced())
+                                        .foregroundColor(.primary)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                }
+                                if !eff.outputDir.isEmpty {
+                                    HStack(spacing: 6) {
+                                        Text("生效输出")
+                                            .font(.caption2.weight(.semibold))
+                                            .foregroundColor(.secondary)
+                                        Text(eff.outputDir)
+                                            .font(.caption2.monospaced())
+                                            .foregroundColor(.primary)
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -143,53 +169,102 @@ struct JasnaConfigSheet: View {
                             Task { await loadNodeConfig() }
                         }
                     }
-                } else if nodeCfg != nil {
+                } else if let cfg = nodeCfg {
+                    let eff = cfg.effective
                     Section {
                         if effectiveSupportsWorkDir {
-                            TextField("节点工作目录 (work_dir)", text: $workDir)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
+                            JasnaLabeledField(
+                                title: "节点工作目录",
+                                keyTag: "work_dir",
+                                icon: "folder.badge.gearshape",
+                                placeholder: "默认: \(effectiveOrFallback(eff.workDir, "~/jasna-work"))",
+                                text: $workDir
+                            )
                         } else {
-                            HStack {
-                                Text("工作目录 (work_dir)")
-                                Spacer()
-                                Text("/content (Colab 固定)")
-                                    .font(.caption.monospaced())
-                                    .foregroundStyle(.secondary)
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "folder.badge.gearshape")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundColor(.secondary)
+                                        .frame(width: 16)
+                                    Text("节点工作目录")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundColor(.primary)
+                                    Spacer(minLength: 4)
+                                    Text("work_dir")
+                                        .font(.caption2.monospaced())
+                                        .foregroundColor(.secondary)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(AppTheme.insetBackground)
+                                        .clipShape(Capsule())
+                                    Text("Colab 固定")
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundColor(.secondary)
+                                }
+                                Text("/content")
+                                    .font(.callout.monospaced())
+                                    .foregroundColor(.secondary)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 8)
+                                    .background(AppTheme.insetBackground)
+                                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
                             }
+                            .padding(.vertical, 3)
                         }
-                        TextField("Jasna 安装目录 (jasna_root)", text: $jasnaRoot)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                        TextField("默认下载 / 输入目录 (download_dir)", text: $downloadDir)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                        TextField("默认输出目录 (output_dir)", text: $outputDir)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                        TextField("指定 Jasna 版本 (留空跟随默认)", text: $releaseVersion)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
+                        JasnaLabeledField(
+                            title: "Jasna 安装目录",
+                            keyTag: "jasna_root",
+                            icon: "shippingbox",
+                            placeholder: "默认: \(effectiveOrFallback(eff.jasnaRoot, "~/jasna"))",
+                            text: $jasnaRoot
+                        )
+                        JasnaLabeledField(
+                            title: "默认下载 / 输入目录",
+                            keyTag: "download_dir",
+                            icon: "arrow.down.doc",
+                            placeholder: "默认: \(effectiveOrFallback(eff.downloadDir, "跟随工作目录"))",
+                            text: $downloadDir
+                        )
+                        JasnaLabeledField(
+                            title: "默认输出目录",
+                            keyTag: "output_dir",
+                            icon: "film.stack",
+                            placeholder: "默认: \(effectiveOrFallback(eff.outputDir, "跟随工作目录"))",
+                            text: $outputDir
+                        )
+                        JasnaLabeledField(
+                            title: "指定 Jasna 版本",
+                            keyTag: "release_version",
+                            icon: "tag",
+                            placeholder: effectiveOrFallback(eff.releaseVersion, "留空跟随默认版本"),
+                            text: $releaseVersion
+                        )
                         Picker("手动并行上限", selection: $maxConcurrent) {
-                            Text("跟随默认 (当前 \(nodeCfg?.effective.maxConcurrent ?? 1))").tag(0)
+                            Text("跟随默认 (当前 \(eff.maxConcurrent))").tag(0)
                             Text("1 个并发槽位").tag(1)
                             Text("2 个并发槽位").tag(2)
                             Text("3 个并发槽位").tag(3)
                         }
                         if effectiveSupportsGPUIndex {
-                            TextField("默认 CUDA GPU (留空=自动选空闲卡)", text: $gpuIndex)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
+                            JasnaLabeledField(
+                                title: "默认 CUDA GPU",
+                                keyTag: "gpu_index",
+                                icon: "cpu",
+                                placeholder: effectiveOrFallback(eff.gpuIndex, "留空自动选空闲卡 (如 0 或 0,1)"),
+                                text: $gpuIndex
+                            )
                         }
                     } header: {
                         Text("Jasna 环境与文件路径")
                     } footer: {
-                        Text("支持 / 绝对路径或 ~/ 路径；留空项沿用默认配置。批量部署参数请在任务中心「批量部署 Jasna」统一维护。")
+                        Text("支持 / 绝对路径或 ~/ 路径；留空项自动继承默认配置并显示生效默认值。批量部署参数请在任务中心「批量部署」统一维护。")
                     }
 
                     Section("输出归档通道与文件后缀") {
                         Picker("上传 / 归档通道", selection: $uploadMode) {
-                            Text("跟随默认 (\(uploadModeLabel(nodeCfg?.effective.uploadMode ?? "none")))").tag("")
+                            Text("跟随默认 (\(uploadModeLabel(eff.uploadMode)))").tag("")
                             Text("仅保留在节点本地").tag("none")
                             Text("归档到节点本地目录").tag("local_dir")
                             Text("Google Drive (rclone)").tag("rclone")
@@ -197,21 +272,30 @@ struct JasnaConfigSheet: View {
                                 Text("Google Drive 挂载盘 (/content/drive)").tag("drive_mount")
                             }
                         }
-                        if uploadMode == "local_dir" || (uploadMode.isEmpty && nodeCfg?.effective.uploadMode == "local_dir") || !localCopyDir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            TextField("本地归档目录 (local_copy_dir)", text: $localCopyDir)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
+                        if uploadMode == "local_dir" || (uploadMode.isEmpty && eff.uploadMode == "local_dir") || !localCopyDir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            JasnaLabeledField(
+                                title: "本地归档目录",
+                                keyTag: "local_copy_dir",
+                                icon: "externaldrive",
+                                placeholder: effectiveOrFallback(eff.localCopyDir, "输入节点本地归档目录"),
+                                text: $localCopyDir
+                            )
                         }
                         Toggle("自定义输出后缀", isOn: $uploadSuffixOverridden)
                         if uploadSuffixOverridden {
-                            TextField("输出文件后缀 (留空=无后缀)", text: $uploadSuffix)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
+                            JasnaLabeledField(
+                                title: "输出文件后缀",
+                                keyTag: "upload_suffix",
+                                icon: "doc.badge.ellipsis",
+                                placeholder: "留空为无后缀 (如 .bin)",
+                                text: $uploadSuffix,
+                                showInheritedBadge: false
+                            )
                         } else {
                             HStack {
                                 Text("当前继承后缀")
                                 Spacer()
-                                Text((nodeCfg?.effective.uploadSuffix ?? "").isEmpty ? "(无后缀)" : (nodeCfg?.effective.uploadSuffix ?? ""))
+                                Text(eff.uploadSuffix.isEmpty ? "(无后缀)" : eff.uploadSuffix)
                                     .font(.caption.monospaced())
                                     .foregroundStyle(.secondary)
                             }
@@ -219,19 +303,31 @@ struct JasnaConfigSheet: View {
                     }
 
                     Section {
-                        TextField(effectiveSupportsDriveMount ? "Google Drive 目标路径 (rclone)" : "rclone 目标路径 (如 gdrive:Jasna/output)", text: $driveDest)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
+                        JasnaLabeledField(
+                            title: effectiveSupportsDriveMount ? "Google Drive 目标路径" : "rclone 目标路径",
+                            keyTag: "drive_dest",
+                            icon: "icloud.and.arrow.up",
+                            placeholder: effectiveOrFallback(eff.driveDest, "如 gdrive:Jasna/output"),
+                            text: $driveDest
+                        )
                         if effectiveSupportsDriveMount {
-                            TextField("Drive 挂载输出目录", text: $driveMountDir)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
+                            JasnaLabeledField(
+                                title: "Drive 挂载输出目录",
+                                keyTag: "drive_mount_dir",
+                                icon: "folder.fill",
+                                placeholder: effectiveOrFallback(eff.driveMountDir, "如 /content/drive/MyDrive/Jasna"),
+                                text: $driveMountDir
+                            )
                         }
-                        TextField("rclone 分块大小 (如 64M)", text: $driveChunkSize)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
+                        JasnaLabeledField(
+                            title: "rclone 分块大小",
+                            keyTag: "drive_chunk_size",
+                            icon: "square.split.2x2",
+                            placeholder: effectiveOrFallback(eff.driveChunkSize, "如 64M"),
+                            text: $driveChunkSize
+                        )
                         Stepper(
-                            driveTransfers == 0 ? "rclone 并发传输：跟随默认 (\(nodeCfg?.effective.driveTransfers ?? 4))" : "rclone 并发传输：\(driveTransfers)",
+                            driveTransfers == 0 ? "rclone 并发传输：跟随默认 (\(eff.driveTransfers))" : "rclone 并发传输：\(driveTransfers)",
                             value: $driveTransfers,
                             in: 0...16
                         )
@@ -578,5 +674,81 @@ struct JasnaConfigSheet: View {
                 }
             }
         }
+    }
+}
+
+private struct JasnaLabeledField: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    let title: String
+    let keyTag: String
+    let icon: String
+    let placeholder: String
+    @Binding var text: String
+    var showInheritedBadge: Bool = true
+    var keyboardType: UIKeyboardType = .default
+
+    private var isCustomized: Bool {
+        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: icon)
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(isCustomized ? .accentColor : .secondary)
+                    .frame(width: 16)
+                Text(title)
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(.primary)
+                Spacer(minLength: 4)
+                Text(keyTag)
+                    .font(.caption2.monospaced())
+                    .foregroundColor(.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(AppTheme.insetBackground)
+                    .clipShape(Capsule())
+                if showInheritedBadge {
+                    Text(isCustomized ? "已自定义" : "继承默认")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(isCustomized ? .accentColor : .secondary)
+                }
+            }
+
+            HStack(spacing: 6) {
+                TextField(placeholder, text: $text)
+                    .font(.callout.monospaced())
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(keyboardType)
+                if isCustomized {
+                    Button {
+                        text = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.subheadline)
+                            .foregroundColor(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("清除\(title)")
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(AppTheme.insetBackground)
+            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .strokeBorder(
+                        isCustomized
+                            ? Color.accentColor.opacity(colorScheme == .dark ? 0.42 : 0.32)
+                            : AppTheme.hairlineBorder(for: colorScheme),
+                        lineWidth: isCustomized ? 0.9 : 0.5
+                    )
+            )
+        }
+        .padding(.vertical, 3)
     }
 }

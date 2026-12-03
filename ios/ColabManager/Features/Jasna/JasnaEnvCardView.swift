@@ -422,30 +422,30 @@ struct JasnaEnvCardView: View {
     }
 
     private var actionBar: some View {
-        HStack(spacing: 8) {
+        VStack(alignment: .leading, spacing: 8) {
             if let deploy = overview.deploy, deploy.stage == "deploying" {
-                ActionPillButton(
-                    title: "部署中 · 查看日志",
-                    tint: .accentColor,
-                    variant: .tinted,
-                    size: .compact,
-                    isLoading: true
-                ) {
-                    onOpenDeployLogs(deploy)
-                }
-            } else if !overview.env.jasnaInstalled {
-                if (overview.env.workerUpgradePending == true || overview.env.controlMode == "hybrid"), let onUpgradeWorker {
+                FlowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
                     ActionPillButton(
-                        title: overview.env.controlMode == "hybrid" ? "升级为 Worker" : "升级 Worker",
-                        icon: "arrow.up.circle.fill",
-                        tint: .indigo,
+                        title: "部署中 (查看日志)",
+                        tint: .accentColor,
                         variant: .tinted,
                         size: .compact,
-                        isLoading: upgradingWorker,
-                        action: onUpgradeWorker
-                    )
-                    .disabled(upgradingWorker || activeTaskCount > 0 || isLoadingOverview)
+                        isLoading: true
+                    ) {
+                        onOpenDeployLogs(deploy)
+                    }
+                    if let onPreflight {
+                        ActionPillButton(
+                            title: "环境预检",
+                            icon: "checkmark.shield",
+                            tint: .teal,
+                            variant: .tinted,
+                            size: .compact,
+                            action: onPreflight
+                        )
+                    }
                 }
+            } else if !overview.env.jasnaInstalled {
                 ActionPillButton(
                     title: deploying ? "启动部署中..." : "一键部署 Jasna LTX",
                     icon: "rocket.fill",
@@ -457,8 +457,31 @@ struct JasnaEnvCardView: View {
                     action: onDeploy
                 )
                 .disabled(deploying || isLoadingOverview)
-            } else {
-                if (overview.env.workerUpgradePending == true || overview.env.controlMode == "hybrid"), let onUpgradeWorker {
+
+                if let onPreflight {
+                    FlowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
+                        if (overview.env.workerUpgradePending == true || overview.env.controlMode == "hybrid"), let onUpgradeWorker {
+                            ActionPillButton(
+                                title: overview.env.controlMode == "hybrid" ? "升级为 Worker" : "升级 Worker",
+                                icon: "arrow.up.circle.fill",
+                                tint: .indigo,
+                                variant: .tinted,
+                                size: .compact,
+                                isLoading: upgradingWorker,
+                                action: onUpgradeWorker
+                            )
+                            .disabled(upgradingWorker || activeTaskCount > 0 || isLoadingOverview)
+                        }
+                        ActionPillButton(
+                            title: "环境预检",
+                            icon: "checkmark.shield",
+                            tint: .teal,
+                            variant: .tinted,
+                            size: .compact,
+                            action: onPreflight
+                        )
+                    }
+                } else if (overview.env.workerUpgradePending == true || overview.env.controlMode == "hybrid"), let onUpgradeWorker {
                     ActionPillButton(
                         title: overview.env.controlMode == "hybrid" ? "升级为 Worker" : "升级 Worker",
                         icon: "arrow.up.circle.fill",
@@ -470,47 +493,59 @@ struct JasnaEnvCardView: View {
                     )
                     .disabled(upgradingWorker || activeTaskCount > 0 || isLoadingOverview)
                 }
-                ActionPillButton(
-                    title: "更新 Jasna 版本",
-                    icon: "arrow.triangle.2.circlepath",
-                    tint: .accentColor,
-                    variant: .neutral,
-                    size: .compact,
-                    isLoading: deploying,
-                    action: onUpdate
-                )
-                .disabled(deploying || activeTaskCount > 0 || isLoadingOverview)
+            } else {
+                FlowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
+                    if (overview.env.workerUpgradePending == true || overview.env.controlMode == "hybrid"), let onUpgradeWorker {
+                        ActionPillButton(
+                            title: overview.env.controlMode == "hybrid" ? "升级为 Worker" : "升级 Worker",
+                            icon: "arrow.up.circle.fill",
+                            tint: .indigo,
+                            variant: .tinted,
+                            size: .compact,
+                            isLoading: upgradingWorker,
+                            action: onUpgradeWorker
+                        )
+                        .disabled(upgradingWorker || activeTaskCount > 0 || isLoadingOverview)
+                    }
+                    ActionPillButton(
+                        title: "更新 Jasna 版本",
+                        icon: "arrow.triangle.2.circlepath",
+                        tint: .accentColor,
+                        variant: .neutral,
+                        size: .compact,
+                        isLoading: deploying,
+                        action: onUpdate
+                    )
+                    .disabled(deploying || activeTaskCount > 0 || isLoadingOverview)
+
+                    if !overview.env.activated {
+                        ActionPillButton(
+                            title: "在线激活",
+                            icon: "key.fill",
+                            tint: .orange,
+                            variant: .tinted,
+                            size: .compact,
+                            action: onActivate
+                        )
+                    }
+
+                    if let onPreflight {
+                        ActionPillButton(
+                            title: "环境预检",
+                            icon: "checkmark.shield",
+                            tint: .teal,
+                            variant: .tinted,
+                            size: .compact,
+                            action: onPreflight
+                        )
+                    }
+                }
 
                 if activeTaskCount > 0 {
-                    Text("任务运行中暂不可更新")
+                    Text("任务运行中暂不可更新 Jasna 版本")
                         .font(.caption2)
                         .foregroundColor(.secondary)
-                        .lineLimit(1)
                 }
-            }
-
-            Spacer(minLength: 4)
-
-            if overview.env.jasnaInstalled && !overview.env.activated {
-                ActionPillButton(
-                    title: "在线激活",
-                    icon: "key.fill",
-                    tint: .orange,
-                    variant: .tinted,
-                    size: .compact,
-                    action: onActivate
-                )
-            }
-
-            if let onPreflight {
-                ActionPillButton(
-                    title: "预检",
-                    icon: "checkmark.shield",
-                    tint: .teal,
-                    variant: .neutral,
-                    size: .compact,
-                    action: onPreflight
-                )
             }
         }
     }

@@ -26,6 +26,26 @@ type GPUInfo struct {
 	PowerW      float64 `json:"power_w"`
 }
 
+// LiveNodeSnapshot holds recent host and GPU metrics fed by a persistent worker watch stream.
+type LiveNodeSnapshot struct {
+	Session         string
+	Streaming       bool
+	CollectedAt     time.Time
+	Hostname        string
+	OSInfo          string
+	CPUCores        int
+	CPUUsagePercent float64
+	RAMUsedGB       float64
+	RAMTotalGB      float64
+	DiskUsedGB      float64
+	DiskTotalGB     float64
+	DriveMounted    bool
+	GPUs            []GPUInfo
+}
+
+// LiveSnapshotProvider returns a cached live node snapshot if available and fresher than maxAge.
+type LiveSnapshotProvider func(session string, maxAge time.Duration) (*LiveNodeSnapshot, bool)
+
 // DeviceTelemetry contains live CPU/RAM/Disk/GPU/runtime metrics for a Colab VM.
 type DeviceTelemetry struct {
 	Session            string    `json:"session"`
@@ -51,7 +71,7 @@ type DeviceTelemetry struct {
 
 const sentinel = "__COLAB_WEB_TELEMETRY__"
 
-const probeScript = `import json, os, platform, shutil, subprocess, sys
+const probeScriptCommon = `import json, os, platform, shutil, subprocess, sys
 _res = {
     "hostname": platform.node(),
     "os_info": f"{platform.system()} {platform.release()}",
@@ -135,7 +155,9 @@ try:
                 })
 except Exception:
     pass
-try:
+`
+
+const torchProbeSnippet = `try:
     import importlib.util
     if importlib.util.find_spec("torch") is not None:
         import torch
@@ -144,12 +166,27 @@ try:
         _res["cuda_version"] = getattr(torch.version, "cuda", "") or ""
 except Exception:
     pass
-print("` + sentinel + `" + json.dumps(_res))
 `
+
+const probeFooter = `print("` + sentinel + `" + json.dumps(_res))
+`
+
+const fastProbeScript = probeScriptCommon + probeFooter
+const fullProbeScript = probeScriptCommon + torchProbeSnippet + probeFooter
 
 type cacheEntry struct {
 	data      *DeviceTelemetry
 	expiresAt time.Time
+}
+
+type staticEnvEntry struct {
+	hostname           string
+	osInfo             string
+	pythonVersion      string
+	cudaVersion        string
+	torchVersion       string
+	torchCUDAAvailable bool
+	expiresAt          time.Time
 }
 
 type inflightCall struct {
@@ -158,7 +195,11 @@ type inflightCall struct {
 	err  error
 }
 
-const gpuBusyThresholdPercent = 15.0
+const (
+	gpuBusyThresholdPercent = 15.0
+	staticEnvCacheTTL       = 10 * time.Minute
+	liveSnapshotMaxAge      = 15 * time.Second
+)
 
 // Collector gathers hardware telemetry from compute nodes (local Linux, SSH servers, and Colab VMs) with TTL caching and deduplication.
 type Collector struct {
@@ -167,9 +208,12 @@ type Collector struct {
 	sshExec              colab.SSHExecutor
 	transport            *transport.Executor
 	nodeReg              *nodes.Registry
+	liveProvider         LiveSnapshotProvider
 	ttl                  time.Duration
 	mu                   sync.Mutex
 	cache                map[string]cacheEntry
+	staticEnvCache       map[string]staticEnvEntry
+	staticInflight       map[string]bool
 	inflight             map[string]*inflightCall
 	lastGPUBusy          map[string]bool
 	onGPUActivityChanged func(session string)
@@ -180,13 +224,15 @@ type Collector struct {
 // NewCollector creates a Telemetry Collector.
 func NewCollector(runner colab.Runner, store *config.Store) *Collector {
 	return &Collector{
-		runner:      runner,
-		store:       store,
-		ttl:         10 * time.Second,
-		cache:       make(map[string]cacheEntry),
-		inflight:    make(map[string]*inflightCall),
-		lastGPUBusy: make(map[string]bool),
-		stopCh:      make(chan struct{}),
+		runner:         runner,
+		store:          store,
+		ttl:            10 * time.Second,
+		cache:          make(map[string]cacheEntry),
+		staticEnvCache: make(map[string]staticEnvEntry),
+		staticInflight: make(map[string]bool),
+		inflight:       make(map[string]*inflightCall),
+		lastGPUBusy:    make(map[string]bool),
+		stopCh:         make(chan struct{}),
 	}
 }
 
@@ -208,6 +254,13 @@ func (c *Collector) SetTransport(t *transport.Executor) {
 func (c *Collector) SetRegistry(r *nodes.Registry) {
 	c.mu.Lock()
 	c.nodeReg = r
+	c.mu.Unlock()
+}
+
+// SetLiveSnapshotProvider attaches a non-blocking live overview provider (e.g. from persistent worker watch streams).
+func (c *Collector) SetLiveSnapshotProvider(fn LiveSnapshotProvider) {
+	c.mu.Lock()
+	c.liveProvider = fn
 	c.mu.Unlock()
 }
 
@@ -260,7 +313,23 @@ func (c *Collector) CachedBusyGPU(rawSession string, maxAge time.Duration) (floa
 
 	c.mu.Lock()
 	ce, ok := c.cache[session]
+	liveProvider := c.liveProvider
 	c.mu.Unlock()
+
+	if liveProvider != nil {
+		if snap, snapOK := liveProvider(session, maxAge); snapOK && snap != nil && snap.Streaming {
+			if !ok || ce.data == nil || snap.CollectedAt.After(ce.data.CollectedAt) {
+				maxUtil := 0.0
+				for _, g := range snap.GPUs {
+					if g.UtilPercent > maxUtil {
+						maxUtil = g.UtilPercent
+					}
+				}
+				return maxUtil, maxUtil >= gpuBusyThresholdPercent
+			}
+		}
+	}
+
 	if !ok || ce.data == nil {
 		return 0, false
 	}
@@ -275,6 +344,7 @@ func (c *Collector) Invalidate(session string) {
 	session = c.canonicalKey(session)
 	c.mu.Lock()
 	delete(c.cache, session)
+	delete(c.staticEnvCache, session)
 	wasBusy := c.lastGPUBusy[session]
 	delete(c.lastGPUBusy, session)
 	hook := c.onGPUActivityChanged
@@ -298,10 +368,19 @@ func (c *Collector) InvalidateAccount(accountID string) {
 		}
 		if ref, err := colab.ParseSessionRef(k, config.DefaultSystemAccountID); err == nil && ref.AccountID == want {
 			delete(c.cache, k)
+			delete(c.staticEnvCache, k)
 			if c.lastGPUBusy[k] {
 				changedSessions = append(changedSessions, k)
 			}
 			delete(c.lastGPUBusy, k)
+		}
+	}
+	for k := range c.staticEnvCache {
+		if nk, err := nodes.ParseNodeKey(k); err == nil && nk.Provider != nodes.ProviderColab {
+			continue
+		}
+		if ref, err := colab.ParseSessionRef(k, config.DefaultSystemAccountID); err == nil && ref.AccountID == want {
+			delete(c.staticEnvCache, k)
 		}
 	}
 	hook := c.onGPUActivityChanged
@@ -368,14 +447,50 @@ func (c *Collector) pollOnlineSessions() {
 	}
 
 	now := time.Now()
-	var toRefresh []string
 	c.mu.Lock()
+	liveProvider := c.liveProvider
 	for k := range c.cache {
 		if _, ok := onlineSet[k]; !ok {
 			delete(c.cache, k)
 		}
 	}
+	for k := range c.staticEnvCache {
+		if _, ok := onlineSet[k]; !ok {
+			delete(c.staticEnvCache, k)
+		}
+	}
+	c.mu.Unlock()
+
+	liveSnapshots := make(map[string]*LiveNodeSnapshot)
+	if liveProvider != nil {
+		for _, n := range names {
+			if snap, ok := liveProvider(n, 20*time.Second); ok && snap != nil && snap.Streaming {
+				liveSnapshots[n] = snap
+			}
+		}
+	}
+
+	var toRefresh []string
+	var toRefreshStatic []string
+	var gpuChangedHooks []func()
+
+	c.mu.Lock()
 	for _, n := range names {
+		if snap, ok := liveSnapshots[n]; ok {
+			tel, needStatic := c.synthesizeFromLiveSnapshotLocked(n, snap, now)
+			c.cache[n] = cacheEntry{
+				data:      tel,
+				expiresAt: now.Add(c.ttl),
+			}
+			if changed, hook := c.updateGPUBusyLocked(n, tel); changed && hook != nil {
+				sessCopy := n
+				gpuChangedHooks = append(gpuChangedHooks, func() { hook(sessCopy) })
+			}
+			if needStatic {
+				toRefreshStatic = append(toRefreshStatic, n)
+			}
+			continue
+		}
 		ce, ok := c.cache[n]
 		if !ok || now.After(ce.expiresAt) {
 			toRefresh = append(toRefresh, n)
@@ -383,17 +498,24 @@ func (c *Collector) pollOnlineSessions() {
 	}
 	c.mu.Unlock()
 
+	for _, fn := range gpuChangedHooks {
+		fn()
+	}
+	for _, n := range toRefreshStatic {
+		c.refreshStaticAsync(n)
+	}
 	for _, n := range toRefresh {
-		c.refreshAsync(n)
+		c.refreshAsync(n, false)
 	}
 }
 
-func (c *Collector) refreshAsync(session string) {
+func (c *Collector) refreshAsync(session string, forceFull bool) {
 	c.mu.Lock()
 	if _, ok := c.inflight[session]; ok {
 		c.mu.Unlock()
 		return
 	}
+	includeTorch := forceFull || !c.hasFreshStaticEnvLocked(session, time.Now())
 	call := &inflightCall{done: make(chan struct{})}
 	c.inflight[session] = call
 	c.mu.Unlock()
@@ -401,13 +523,156 @@ func (c *Collector) refreshAsync(session string) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 		defer cancel()
-		c.executeAndStore(ctx, session, call)
+		c.executeAndStore(ctx, session, call, includeTorch)
 	}()
 }
 
-func (c *Collector) executeAndStore(ctx context.Context, session string, call *inflightCall) (*DeviceTelemetry, error) {
-	res, err := c.probe(ctx, session)
+func (c *Collector) refreshStaticAsync(session string) {
+	c.mu.Lock()
+	if c.staticInflight == nil {
+		c.staticInflight = make(map[string]bool)
+	}
+	if c.staticInflight[session] {
+		c.mu.Unlock()
+		return
+	}
+	c.staticInflight[session] = true
+	c.mu.Unlock()
 
+	go func() {
+		defer func() {
+			c.mu.Lock()
+			delete(c.staticInflight, session)
+			c.mu.Unlock()
+		}()
+		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+		defer cancel()
+		res, err := c.probeWithOptions(ctx, session, true)
+		if err != nil || res == nil {
+			return
+		}
+		now := time.Now()
+		c.mu.Lock()
+		c.recordStaticEnvLocked(session, res, now)
+		if ce, ok := c.cache[session]; ok && ce.data != nil {
+			c.applyStaticEnvLocked(session, ce.data, now)
+		}
+		c.mu.Unlock()
+	}()
+}
+
+func (c *Collector) hasFreshStaticEnvLocked(session string, now time.Time) bool {
+	if c.staticEnvCache == nil {
+		return false
+	}
+	st, ok := c.staticEnvCache[session]
+	return ok && now.Before(st.expiresAt)
+}
+
+func (c *Collector) recordStaticEnvLocked(session string, res *DeviceTelemetry, now time.Time) {
+	if res == nil {
+		return
+	}
+	if c.staticEnvCache == nil {
+		c.staticEnvCache = make(map[string]staticEnvEntry)
+	}
+	prev := c.staticEnvCache[session]
+	entry := staticEnvEntry{
+		hostname:           firstNonEmpty(res.Hostname, prev.hostname),
+		osInfo:             firstNonEmpty(res.OSInfo, prev.osInfo),
+		pythonVersion:      firstNonEmpty(res.PythonVersion, prev.pythonVersion),
+		cudaVersion:        firstNonEmpty(res.CUDAVersion, prev.cudaVersion),
+		torchVersion:       firstNonEmpty(res.TorchVersion, prev.torchVersion),
+		torchCUDAAvailable: res.TorchCUDAAvailable || (res.TorchVersion == "" && prev.torchCUDAAvailable),
+		expiresAt:          now.Add(staticEnvCacheTTL),
+	}
+	c.staticEnvCache[session] = entry
+}
+
+func (c *Collector) applyStaticEnvLocked(session string, tel *DeviceTelemetry, now time.Time) bool {
+	if tel == nil || c.staticEnvCache == nil {
+		return true
+	}
+	st, ok := c.staticEnvCache[session]
+	if !ok {
+		return true
+	}
+	if tel.Hostname == "" {
+		tel.Hostname = st.hostname
+	}
+	if tel.OSInfo == "" {
+		tel.OSInfo = st.osInfo
+	}
+	if tel.PythonVersion == "" {
+		tel.PythonVersion = st.pythonVersion
+	}
+	if tel.CUDAVersion == "" {
+		tel.CUDAVersion = st.cudaVersion
+	}
+	if tel.TorchVersion == "" {
+		tel.TorchVersion = st.torchVersion
+	}
+	if !tel.TorchCUDAAvailable && st.torchCUDAAvailable {
+		tel.TorchCUDAAvailable = true
+	}
+	return now.After(st.expiresAt)
+}
+
+func (c *Collector) synthesizeFromLiveSnapshotLocked(session string, snap *LiveNodeSnapshot, now time.Time) (*DeviceTelemetry, bool) {
+	gpus := make([]GPUInfo, len(snap.GPUs))
+	copy(gpus, snap.GPUs)
+	collectedAt := snap.CollectedAt
+	if collectedAt.IsZero() {
+		collectedAt = now
+	}
+	tel := &DeviceTelemetry{
+		Session:         session,
+		Hostname:        snap.Hostname,
+		OSInfo:          snap.OSInfo,
+		CPUCores:        snap.CPUCores,
+		CPUUsagePercent: snap.CPUUsagePercent,
+		RAMUsedMB:       snap.RAMUsedGB * 1024.0,
+		RAMTotalMB:      snap.RAMTotalGB * 1024.0,
+		DiskUsedGB:      snap.DiskUsedGB,
+		DiskTotalGB:     snap.DiskTotalGB,
+		DriveMounted:    snap.DriveMounted,
+		GPUs:            gpus,
+		ProbeMethod:     "watch",
+		CollectedAt:     collectedAt,
+	}
+	needStatic := c.applyStaticEnvLocked(session, tel, now)
+	return tel, needStatic
+}
+
+func (c *Collector) updateGPUBusyLocked(session string, res *DeviceTelemetry) (bool, func(string)) {
+	if res == nil {
+		return false, nil
+	}
+	if c.lastGPUBusy == nil {
+		c.lastGPUBusy = make(map[string]bool)
+	}
+	_, nextBusy := maxGPUUtilPercent(res)
+	prevBusy, existed := c.lastGPUBusy[session]
+	gpuChanged := (!existed && nextBusy) || (existed && prevBusy != nextBusy)
+	if nextBusy {
+		c.lastGPUBusy[session] = true
+	} else {
+		delete(c.lastGPUBusy, session)
+	}
+	return gpuChanged, c.onGPUActivityChanged
+}
+
+func firstNonEmpty(a, b string) string {
+	if strings.TrimSpace(a) != "" {
+		return a
+	}
+	return b
+}
+
+func (c *Collector) executeAndStore(ctx context.Context, session string, call *inflightCall, includeTorch bool) (*DeviceTelemetry, error) {
+	res, err := c.probeWithOptions(ctx, session, includeTorch)
+
+	now := time.Now()
 	c.mu.Lock()
 	if cur, ok := c.inflight[session]; ok && cur == call {
 		delete(c.inflight, session)
@@ -415,22 +680,16 @@ func (c *Collector) executeAndStore(ctx context.Context, session string, call *i
 	gpuChanged := false
 	var hook func(string)
 	if err == nil && res != nil {
+		if includeTorch {
+			c.recordStaticEnvLocked(session, res, now)
+		} else {
+			c.applyStaticEnvLocked(session, res, now)
+		}
 		c.cache[session] = cacheEntry{
 			data:      res,
-			expiresAt: time.Now().Add(c.ttl),
+			expiresAt: now.Add(c.ttl),
 		}
-		if c.lastGPUBusy == nil {
-			c.lastGPUBusy = make(map[string]bool)
-		}
-		_, nextBusy := maxGPUUtilPercent(res)
-		prevBusy, existed := c.lastGPUBusy[session]
-		gpuChanged = (!existed && nextBusy) || (existed && prevBusy != nextBusy)
-		if nextBusy {
-			c.lastGPUBusy[session] = true
-		} else {
-			delete(c.lastGPUBusy, session)
-		}
-		hook = c.onGPUActivityChanged
+		gpuChanged, hook = c.updateGPUBusyLocked(session, res)
 	}
 	c.mu.Unlock()
 
@@ -506,13 +765,38 @@ func (c *Collector) Collect(ctx context.Context, rawSession string, force bool) 
 	}
 
 	c.mu.Lock()
+	liveProvider := c.liveProvider
+	c.mu.Unlock()
+
+	if !force && liveProvider != nil {
+		if snap, ok := liveProvider(session, liveSnapshotMaxAge); ok && snap != nil && snap.Streaming {
+			now := time.Now()
+			c.mu.Lock()
+			tel, needStatic := c.synthesizeFromLiveSnapshotLocked(session, snap, now)
+			c.cache[session] = cacheEntry{
+				data:      tel,
+				expiresAt: now.Add(c.ttl),
+			}
+			gpuChanged, hook := c.updateGPUBusyLocked(session, tel)
+			c.mu.Unlock()
+			if gpuChanged && hook != nil {
+				hook(session)
+			}
+			if needStatic {
+				c.refreshStaticAsync(session)
+			}
+			return tel, nil
+		}
+	}
+
+	c.mu.Lock()
 	if !force {
 		if ce, ok := c.cache[session]; ok {
 			expired := time.Now().After(ce.expiresAt)
 			cached := ce.data
 			c.mu.Unlock()
 			if expired {
-				c.refreshAsync(session)
+				c.refreshAsync(session, false)
 			}
 			return cached, nil
 		}
@@ -526,17 +810,27 @@ func (c *Collector) Collect(ctx context.Context, rawSession string, force bool) 
 			return nil, ctx.Err()
 		}
 	}
+	includeTorch := force || !c.hasFreshStaticEnvLocked(session, time.Now())
 	call := &inflightCall{done: make(chan struct{})}
 	c.inflight[session] = call
 	c.mu.Unlock()
 
-	return c.executeAndStore(ctx, session, call)
+	return c.executeAndStore(ctx, session, call, includeTorch)
 }
 
 func (c *Collector) probe(ctx context.Context, rawSession string) (*DeviceTelemetry, error) {
+	return c.probeWithOptions(ctx, rawSession, true)
+}
+
+func (c *Collector) probeWithOptions(ctx context.Context, rawSession string, includeTorch bool) (*DeviceTelemetry, error) {
 	session, provider, workDir, ref, err := c.resolveNodeAvailabilityAndWorkDir(rawSession)
 	if err != nil {
 		return nil, err
+	}
+
+	script := fastProbeScript
+	if includeTorch {
+		script = fullProbeScript
 	}
 
 	probeCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
@@ -554,7 +848,7 @@ func (c *Collector) probe(ctx context.Context, rawSession string) (*DeviceTeleme
 		}
 		cmd := "JASNA_WORK_DIR=" + shellQuote(workDir) + " python3 -"
 		if tExec != nil {
-			stdout, stderr, execErr := tExec.Exec(probeCtx, session, cmd, strings.NewReader(probeScript))
+			stdout, stderr, execErr := tExec.Exec(probeCtx, session, cmd, strings.NewReader(script))
 			if execErr != nil {
 				return nil, fmt.Errorf("采集节点遥测失败 (%s): %w", strings.TrimSpace(stderr), execErr)
 			}
@@ -564,7 +858,7 @@ func (c *Collector) probe(ctx context.Context, rawSession string) (*DeviceTeleme
 			return nil, errors.New("未收到有效的节点遥测 JSON 数据")
 		}
 		if sExec != nil {
-			stdout, stderr, execErr := sExec.Exec(probeCtx, session, cmd, strings.NewReader(probeScript))
+			stdout, stderr, execErr := sExec.Exec(probeCtx, session, cmd, strings.NewReader(script))
 			if execErr != nil {
 				return nil, fmt.Errorf("采集节点遥测失败 (%s): %w", strings.TrimSpace(stderr), execErr)
 			}
@@ -579,13 +873,13 @@ func (c *Collector) probe(ctx context.Context, rawSession string) (*DeviceTeleme
 	// Colab: prefer the single-tunnel multiplexed SSH pool / transport (~60ms, zero Jupyter kernel blocking),
 	// falling back to `colab exec` if SSH keys are not configured or external 429 occurs.
 	if tExec != nil && c.store != nil && c.store.InspectSSHKeys().Ready {
-		if stdout, _, err := tExec.Exec(probeCtx, session, "python3 -", strings.NewReader(probeScript)); err == nil {
+		if stdout, _, err := tExec.Exec(probeCtx, session, "python3 -", strings.NewReader(script)); err == nil {
 			if tel, ok := parseTelemetry(stdout, session, "ssh"); ok {
 				return tel, nil
 			}
 		}
 	} else if sExec != nil && c.store != nil && c.store.InspectSSHKeys().Ready {
-		if stdout, _, err := sExec.Exec(probeCtx, session, "python3 -", strings.NewReader(probeScript)); err == nil {
+		if stdout, _, err := sExec.Exec(probeCtx, session, "python3 -", strings.NewReader(script)); err == nil {
 			if tel, ok := parseTelemetry(stdout, session, "ssh"); ok {
 				return tel, nil
 			}
@@ -597,7 +891,7 @@ func (c *Collector) probe(ctx context.Context, rawSession string) (*DeviceTeleme
 	}
 	res, err := c.runner.Run(
 		probeCtx,
-		colab.RunOptions{AccountID: ref.AccountID, Stdin: strings.NewReader(probeScript)},
+		colab.RunOptions{AccountID: ref.AccountID, Stdin: strings.NewReader(script)},
 		"exec", "-s", ref.SessionName, "--timeout", "20",
 	)
 	if err != nil {

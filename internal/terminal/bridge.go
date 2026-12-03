@@ -235,26 +235,38 @@ func (b *Bridge) HandleWS(w http.ResponseWriter, r *http.Request, sessionName st
 		}
 	}
 
-	poolStatus := b.pool.Status(sessionKey)
-	if poolStatus.Active {
-		sendStatus(fmt.Sprintf("正在复用节点 %s 的共享 SSH 管道（当前已复用 %d 个通道）...", sessionKey, poolStatus.ActiveChannels))
+	var (
+		lease   *sshpool.Lease
+		session *ssh.Session
+	)
+	if nk.Provider == nodes.ProviderSSH {
+		sendStatus(fmt.Sprintf("正在连接私有 SSH 节点 %s...", sessionKey))
+		lease, session, err = b.pool.OpenTerminalSession(ctx, sessionKey, autoKey)
 	} else {
-		sendStatus(fmt.Sprintf("正在建立节点 %s 共享 SSH 管道...", sessionKey))
+		poolStatus := b.pool.Status(sessionKey)
+		if poolStatus.Active {
+			sendStatus(fmt.Sprintf("正在复用节点 %s 的共享 SSH 管道（当前已复用 %d 个通道）...", sessionKey, poolStatus.ActiveChannels))
+		} else {
+			sendStatus(fmt.Sprintf("正在建立节点 %s 共享 SSH 管道...", sessionKey))
+		}
+		lease, err = b.pool.Acquire(ctx, sessionKey, autoKey)
+		if err == nil {
+			session, err = lease.Client().NewSession()
+			if err != nil {
+				lease.Release()
+				lease = nil
+			}
+		}
 	}
-
-	lease, err := b.pool.Acquire(ctx, sessionKey, autoKey)
 	if err != nil {
 		sendErr(err.Error())
+		if lease != nil {
+			lease.Release()
+		}
 		_ = ws.Close(websocket.StatusNormalClosure, "ssh tunnel failed")
 		return
 	}
 	defer lease.Release()
-
-	session, err := lease.Client().NewSession()
-	if err != nil {
-		sendErr("复用 SSH 通道失败: " + err.Error())
-		return
-	}
 	defer session.Close()
 
 	modes := ssh.TerminalModes{

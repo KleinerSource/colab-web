@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	workerVersion = "2.2.1"
+	workerVersion = "2.3.0"
 
 	overviewSentinel       = "__COLAB_WEB_JASNA_OVERVIEW__"
 	logsSentinel           = "__COLAB_WEB_JASNA_LOGS__"

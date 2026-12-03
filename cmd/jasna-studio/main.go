@@ -184,8 +184,6 @@ func main() {
 	telCollector.SetSSHExecutor(sshPool)
 	telCollector.SetTransport(execTransport)
 	telCollector.SetRegistry(nodeReg)
-	telCollector.StartBackground()
-	defer telCollector.Shutdown()
 
 	termBridge := terminal.NewBridge(runner, store, sshPool)
 	jasnaMgr := jasna.NewManager(runner, store, notifier, logger)
@@ -193,6 +191,55 @@ func main() {
 	jasnaMgr.SetSSHPool(sshPool)
 	jasnaMgr.SetTransport(execTransport)
 	jasnaMgr.SetRegistry(nodeReg)
+
+	telCollector.SetLiveSnapshotProvider(func(session string, maxAge time.Duration) (*telemetry.LiveNodeSnapshot, bool) {
+		ov, ok := jasnaMgr.FreshOverviewSnapshot(session, maxAge)
+		if !ok || ov == nil {
+			return nil, false
+		}
+		gpus := make([]telemetry.GPUInfo, 0, len(ov.GPUs))
+		for _, g := range ov.GPUs {
+			gpus = append(gpus, telemetry.GPUInfo{
+				Name:        g.Name,
+				UtilPercent: g.UtilPercent,
+				MemUsedMB:   g.MemUsedMB,
+				MemTotalMB:  g.MemTotalMB,
+				TempC:       g.TempC,
+				PowerW:      g.PowerW,
+			})
+		}
+		if len(gpus) == 0 && ov.GPU != nil {
+			gpus = append(gpus, telemetry.GPUInfo{
+				Name:        ov.GPU.Name,
+				UtilPercent: ov.GPU.UtilPercent,
+				MemUsedMB:   ov.GPU.MemUsedMB,
+				MemTotalMB:  ov.GPU.MemTotalMB,
+				TempC:       ov.GPU.TempC,
+				PowerW:      ov.GPU.PowerW,
+			})
+		}
+		osInfo := strings.TrimSpace(ov.Env.OSPrettyName)
+		if osInfo == "" {
+			osInfo = strings.TrimSpace(ov.Env.OSID)
+		}
+		return &telemetry.LiveNodeSnapshot{
+			Session:         ov.Session,
+			Streaming:       jasnaMgr.IsStreamHealthy(session),
+			CollectedAt:     ov.CollectedAt,
+			OSInfo:          osInfo,
+			CPUCores:        ov.Env.CPUCores,
+			CPUUsagePercent: ov.Env.CPUUsagePercent,
+			RAMUsedGB:       ov.Env.RAMUsedGB,
+			RAMTotalGB:      ov.Env.RAMTotalGB,
+			DiskUsedGB:      ov.Env.DiskUsedGB,
+			DiskTotalGB:     ov.Env.DiskTotalGB,
+			DriveMounted:    ov.Env.DriveMounted,
+			GPUs:            gpus,
+		}, true
+	})
+
+	telCollector.StartBackground()
+	defer telCollector.Shutdown()
 	jasnaMgr.StartWatcher()
 	defer jasnaMgr.Shutdown()
 

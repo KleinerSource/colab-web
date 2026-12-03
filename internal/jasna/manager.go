@@ -904,8 +904,18 @@ func (m *Manager) pollOnlineSessions() {
 	now := time.Now()
 	var refreshOverviews []string
 	var refreshDownloads []string
+	var ensureWatch []string
+	var staleHubs []*sessionStreamHub
 
 	m.mu.Lock()
+	for s, hub := range m.streamHubs {
+		if _, ok := onlineSet[s]; !ok {
+			if hub != nil {
+				staleHubs = append(staleHubs, hub)
+			}
+			delete(m.streamHubs, s)
+		}
+	}
 	for s := range m.watchedSessions {
 		if _, ok := onlineSet[s]; !ok {
 			delete(m.watchedSessions, s)
@@ -973,6 +983,13 @@ func (m *Manager) pollOnlineSessions() {
 	}
 
 	for _, sess := range online {
+		hub := m.streamHubs[sess]
+		streamHealthy := hub != nil && hub.isStreamingHealthy()
+		unrestricted := isUnrestrictedNodeKey(sess)
+		if unrestricted && m.canStreamSSHFor(sess) {
+			ensureWatch = append(ensureWatch, sess)
+		}
+
 		_, watched := m.watchedSessions[sess]
 		ce, hasOv := m.overviewCache[sess]
 		pd := m.pendingDeploys[sess]
@@ -988,8 +1005,11 @@ func (m *Manager) pollOnlineSessions() {
 		} else if ovActive {
 			ovInterval = 6 * time.Second
 		}
-		if !hasOv || now.Sub(ce.fetchedAt) >= ovInterval {
-			refreshOverviews = append(refreshOverviews, sess)
+		if !streamHealthy && (!hasOv || now.Sub(ce.fetchedAt) >= ovInterval) {
+			// Skip extra cold probe on the very tick we launch a persistent stream for an unrestricted node.
+			if !(unrestricted && hub == nil && m.canStreamSSHFor(sess)) {
+				refreshOverviews = append(refreshOverviews, sess)
+			}
 		}
 
 		de, hasDl := m.downloadsCache[sess]
@@ -1006,18 +1026,103 @@ func (m *Manager) pollOnlineSessions() {
 		if dlActive {
 			dlInterval = 6 * time.Second
 		}
-		if !hasDl || now.Sub(de.fetchedAt) >= dlInterval {
-			refreshDownloads = append(refreshDownloads, sess)
+		if !streamHealthy && (!hasDl || now.Sub(de.fetchedAt) >= dlInterval) {
+			if !(unrestricted && hub == nil && m.canStreamSSHFor(sess)) {
+				refreshDownloads = append(refreshDownloads, sess)
+			}
 		}
 	}
 	m.mu.Unlock()
 
+	for _, hub := range staleHubs {
+		hub.stop()
+	}
+	for _, sess := range ensureWatch {
+		m.EnsurePersistentWatch(sess)
+	}
 	for _, sess := range refreshOverviews {
 		m.refreshOverviewAsync(sess)
 	}
 	for _, sess := range refreshDownloads {
 		m.refreshDownloadsAsync(sess)
 	}
+}
+
+// EnsurePersistentWatch ensures an always-on watch stream hub is running for enabled local/SSH nodes.
+func (m *Manager) EnsurePersistentWatch(session string) {
+	if !isUnrestrictedNodeKey(session) {
+		return
+	}
+	if !m.canStreamSSHFor(session) || m.requireOnlineSession(session) != nil {
+		return
+	}
+	m.mu.Lock()
+	if m.stopped {
+		m.mu.Unlock()
+		return
+	}
+	hub := m.streamHubs[session]
+	if hub == nil || hub.isStopped() {
+		hub = newSessionStreamHub(m, session, true)
+		m.streamHubs[session] = hub
+		m.mu.Unlock()
+		return
+	}
+	m.mu.Unlock()
+	if !hub.isStreamingHealthy() {
+		hub.nudge()
+	}
+}
+
+// IsStreamHealthy reports whether session currently has an active, frame-delivering watch stream.
+func (m *Manager) IsStreamHealthy(session string) bool {
+	m.mu.Lock()
+	hub := m.streamHubs[session]
+	m.mu.Unlock()
+	return hub != nil && hub.isStreamingHealthy()
+}
+
+// FreshOverviewSnapshot returns a cloned cached overview when it was fetched within maxAge.
+func (m *Manager) FreshOverviewSnapshot(session string, maxAge time.Duration) (*DeviceOverview, bool) {
+	m.mu.Lock()
+	ce, ok := m.overviewCache[session]
+	m.mu.Unlock()
+	if !ok || ce.data == nil {
+		return nil, false
+	}
+	if maxAge > 0 && time.Since(ce.fetchedAt) > maxAge {
+		return nil, false
+	}
+	return cloneOverview(ce.data), true
+}
+
+func (m *Manager) syncProbeCacheFromOverview(session string, ov *DeviceOverview) {
+	if m.nodeReg == nil || ov == nil || !isUnrestrictedNodeKey(session) {
+		return
+	}
+	gpus := ov.GPUs
+	if len(gpus) == 0 && ov.GPU != nil {
+		gpus = []GPUStatus{*ov.GPU}
+	}
+	names := make([]string, 0, len(gpus))
+	driverVer := ""
+	for _, g := range gpus {
+		if name := strings.TrimSpace(g.Name); name != "" {
+			names = append(names, name)
+		}
+		if driverVer == "" && strings.TrimSpace(g.DriverVersion) != "" {
+			driverVer = strings.TrimSpace(g.DriverVersion)
+		}
+	}
+	m.nodeReg.MergeLiveProbe(session, nodes.ProbeSummary{
+		Online:      true,
+		OSInfo:      strings.TrimSpace(ov.Env.OSPrettyName),
+		Arch:        strings.TrimSpace(ov.Env.Arch),
+		GPUNames:    names,
+		GPUCount:    len(names),
+		DriverVer:   driverVer,
+		ProbedAtSec: time.Now().Unix(),
+	})
 }
 
 func (m *Manager) requireOnlineSession(session string) error {
@@ -1949,12 +2054,21 @@ func (m *Manager) GetOverviewWithOptions(ctx context.Context, session string, fo
 				}
 			}
 		} else {
+			streamHealthy := false
+			if hub := m.streamHubs[session]; hub != nil && hub.isStreamingHealthy() {
+				streamHealthy = true
+			}
 			if ce, ok := m.overviewCache[session]; ok && ce.data != nil {
 				freshTTL := 12 * time.Second
-				if ce.data.ActiveTask != nil || ce.data.WaitingTaskCount > 0 || (ce.data.Deploy != nil && ce.data.Deploy.Stage == "deploying") {
+				if streamHealthy {
+					freshTTL = 10 * time.Second
+				} else if ce.data.ActiveTask != nil || ce.data.WaitingTaskCount > 0 || (ce.data.Deploy != nil && ce.data.Deploy.Stage == "deploying") {
 					freshTTL = 1500 * time.Millisecond
 				}
-				stale := time.Since(ce.fetchedAt) >= freshTTL
+				stale := !streamHealthy && time.Since(ce.fetchedAt) >= freshTTL
+				if streamHealthy && time.Since(ce.fetchedAt) >= freshTTL {
+					stale = true
+				}
 				cached := cloneOverview(ce.data)
 				m.mu.Unlock()
 				if stale {

@@ -1143,14 +1143,24 @@ func (m *Manager) execWorker(ctx context.Context, session string, args []string,
 			execCtx, cancel = context.WithTimeout(ctx, time.Duration(timeoutSec)*time.Second)
 			defer cancel()
 		}
-		cmdLine := buildCmdLine()
-		stdout, stderr, err := m.execRemoteShell(execCtx, session, cmdLine, bytes.NewReader(stdinBytes))
+		var (
+			stdout, stderr string
+			err            error
+		)
+		nk, nkErr := nodes.ParseNodeKey(session)
+		isLocal := nkErr == nil && nk.Provider == nodes.ProviderLocal
+		runWorkerCmd := func() (string, string, error) {
+			if isLocal && m.transport != nil {
+				return m.transport.ExecBinary(execCtx, session, m.workerPathForSession(session), args, bytes.NewReader(stdinBytes))
+			}
+			return m.execRemoteShell(execCtx, session, buildCmdLine(), bytes.NewReader(stdinBytes))
+		}
+		stdout, stderr, err = runWorkerCmd()
 		if err != nil && isUnknownSubcommandResult(colab.RunResult{Stdout: stdout, Stderr: stderr}, err) {
 			m.markWorkerUpgradeMandatory(session, "当前操作需要新版 Worker，将在运行中任务结束后自动强制升级")
 			upErr := m.ensureWorkerWithPolicy(execCtx, session, workerEnsureMandatory)
 			if upErr == nil && m.isWorkerCachedReady(session) {
-				cmdLine = buildCmdLine()
-				stdout, stderr, err = m.execRemoteShell(execCtx, session, cmdLine, bytes.NewReader(stdinBytes))
+				stdout, stderr, err = runWorkerCmd()
 			} else if upErr == nil && m.isWorkerUpgradeMandatory(session) {
 				return colab.RunResult{Stdout: stdout, Stderr: stderr}, errors.New("当前功能需要新版 colab-worker，因设备上有 Jasna 任务正在运行已保护性延后，将在任务空闲后自动强制升级（现有任务不受影响）")
 			}
@@ -1159,8 +1169,7 @@ func (m *Manager) execWorker(ctx context.Context, session string, args []string,
 			delete(m.workerReady, session)
 			m.mu.Unlock()
 			if reErr := m.ensureWorkerWithPolicy(execCtx, session, workerEnsureMandatory); reErr == nil {
-				cmdLine = buildCmdLine()
-				stdout, stderr, err = m.execRemoteShell(execCtx, session, cmdLine, bytes.NewReader(stdinBytes))
+				stdout, stderr, err = runWorkerCmd()
 			}
 		}
 		if err != nil {

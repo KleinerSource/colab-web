@@ -15,6 +15,7 @@ import (
 
 	"jasna-studio/internal/colab"
 	"jasna-studio/internal/config"
+	"jasna-studio/internal/nodes"
 	"jasna-studio/internal/sshpool"
 )
 
@@ -364,5 +365,166 @@ func TestSubscribeTaskLogsStreamsAndStopsOnDone(t *testing.T) {
 	}
 	if events[0].TaskLogs == nil || !strings.Contains(events[0].TaskLogs.LogText, "step 5/20") {
 		t.Fatalf("unexpected first task log payload: %+v", events[0].TaskLogs)
+	}
+}
+
+func TestPersistentSSHWatchKeepsAliveWithoutSubscribersAndSkipsPolling(t *testing.T) {
+	tmp := t.TempDir()
+	store, err := config.NewStore(filepath.Join(tmp, "cfg.json"), config.AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sshNode, err := store.AddSSHNode(config.SSHNodeConfig{
+		Name:    "node-1",
+		Host:    "10.0.0.21",
+		User:    "ubuntu",
+		Enabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	nodeKey := nodes.FormatSSHNodeKey(sshNode.ID)
+
+	runner := &spyRunner{}
+	nodeReg := nodes.NewRegistry(store, nil)
+	defer nodeReg.Shutdown()
+
+	mgr := NewManager(runner, store, nil, nil)
+	mgr.SetRegistry(nodeReg)
+	mgr.idleGraceOverride = 35 * time.Millisecond
+	defer mgr.Shutdown()
+
+	var streamOpens atomic.Int32
+	var streamClosed atomic.Int32
+
+	mgr.openStreamFn = func(ctx context.Context, session, command string) (*sshpool.CommandStream, error) {
+		streamOpens.Add(1)
+		if !strings.Contains(command, "'--idle-ms' '2000'") && !strings.Contains(command, "--idle-ms 2000") {
+			t.Errorf("expected persistent ssh watch command to use --idle-ms 2000, got %q", command)
+		}
+		pr, pw := io.Pipe()
+		go func() {
+			defer pw.Close()
+			ov1, _ := json.Marshal(map[string]any{
+				"type": "overview",
+				"ts":   time.Now().Unix(),
+				"data": rawOverviewPayload{
+					Env: EnvStatus{
+						JasnaInstalled: true,
+						Activated:      true,
+						OSPrettyName:   "Ubuntu 24.04",
+						CPUCores:       16,
+						RAMTotalGB:     64,
+						DiskFreeGB:     500,
+						WorkerReady:    true,
+						WorkerVersion:  "2.3.0",
+					},
+					GPUs: []GPUStatus{{Index: 0, Name: "RTX 4090", UtilPercent: 30, MemUsedMB: 4000, MemTotalMB: 24576}},
+					Tasks: []TaskStatus{
+						{ID: "jasna_ssh01", Session: session, Mode: "run", Model: "ltx", Stage: "denoising", TmuxAlive: true},
+					},
+				},
+			})
+			dlFrame, _ := json.Marshal(map[string]any{
+				"type": "downloads",
+				"ts":   time.Now().Unix(),
+				"data": []DownloadBatchStatus{
+					{ID: "dl_ssh01", Session: session, Stage: "downloading", Total: 3, Completed: 1},
+				},
+			})
+			ov2, _ := json.Marshal(map[string]any{
+				"type": "overview",
+				"ts":   time.Now().Unix(),
+				"data": rawOverviewPayload{
+					Env: EnvStatus{JasnaInstalled: true, Activated: true, CPUCores: 16},
+					GPUs: []GPUStatus{{Index: 0, Name: "RTX 4090", UtilPercent: 55}},
+				},
+			})
+			_, _ = pw.Write(append(ov1, '\n'))
+			_, _ = pw.Write(append(dlFrame, '\n'))
+			time.Sleep(25 * time.Millisecond)
+			_, _ = pw.Write(append(ov2, '\n'))
+			<-ctx.Done()
+		}()
+		return &sshpool.CommandStream{
+			Stdout:         pr,
+			StderrSnapshot: func() string { return "" },
+			Wait:           func() error { return nil },
+			Close: func() {
+				streamClosed.Add(1)
+				_ = pr.Close()
+			},
+		}, nil
+	}
+
+	mgr.EnsurePersistentWatch(nodeKey)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if mgr.IsStreamHealthy(nodeKey) {
+			if _, ok := mgr.FreshOverviewSnapshot(nodeKey, 5*time.Second); ok {
+				mgr.mu.Lock()
+				dlEnt, hasDL := mgr.downloadsCache[nodeKey]
+				mgr.mu.Unlock()
+				if hasDL && !dlEnt.fetchedAt.IsZero() {
+					break
+				}
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !mgr.IsStreamHealthy(nodeKey) {
+		t.Fatalf("expected persistent ssh watch stream to report healthy")
+	}
+
+	// Confirm staying past idleGraceOverride with 0 subscribers does NOT tear down the persistent SSH hub.
+	time.Sleep(90 * time.Millisecond)
+	if closed := streamClosed.Load(); closed != 0 {
+		t.Fatalf("expected persistent ssh stream to stay alive with 0 subscribers past idleGrace, closed=%d", closed)
+	}
+	if opens := streamOpens.Load(); opens != 1 {
+		t.Fatalf("expected single persistent ssh stream open, got %d", opens)
+	}
+
+	// Verify downloadsCache.fetchedAt was renewed by subsequent overview frame (wait > 25ms then confirm freshness)
+	mgr.mu.Lock()
+	dlFetched := mgr.downloadsCache[nodeKey].fetchedAt
+	mgr.mu.Unlock()
+	if dlFetched.IsZero() {
+		t.Fatalf("expected downloadsCache.fetchedAt to be populated and renewed on overview frames")
+	}
+
+	// Verify nodes.Registry received live probe summary from MergeLiveProbe
+	probedNodes, err := nodeReg.ListNodes(context.Background(), false, "", "")
+	if err != nil {
+		t.Fatalf("nodeReg.ListNodes failed: %v", err)
+	}
+	var foundNode bool
+	for _, n := range probedNodes {
+		if n.Key == nodeKey {
+			foundNode = true
+			if n.OSInfo != "Ubuntu 24.04" || n.GPUCount != 1 {
+				t.Fatalf("expected MergeLiveProbe to populate node summary (os_info=Ubuntu 24.04, gpu_count=1), got %+v", n)
+			}
+		}
+	}
+	if !foundNode {
+		t.Fatalf("expected %q in nodeReg.ListNodes", nodeKey)
+	}
+
+	// pollOnlineSessions must skip redundant refreshOverviews / refreshDownloads while stream is healthy.
+	runner.mu.Lock()
+	callsBefore := len(runner.calls)
+	runner.mu.Unlock()
+	mgr.pollOnlineSessions()
+	time.Sleep(30 * time.Millisecond)
+	runner.mu.Lock()
+	callsAfter := len(runner.calls)
+	runner.mu.Unlock()
+	if callsAfter != callsBefore {
+		t.Fatalf("expected pollOnlineSessions to skip RPC refresh when persistent stream is healthy (before=%d after=%d)", callsBefore, callsAfter)
+	}
+	if _, err := mgr.GetOverviewWithOptions(context.Background(), nodeKey, false); err != nil {
+		t.Fatalf("GetOverviewWithOptions while streaming healthy failed: %v", err)
 	}
 }

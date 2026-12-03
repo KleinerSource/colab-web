@@ -1206,3 +1206,34 @@ func TestResolveTaskStageDir(t *testing.T) {
 		t.Fatalf("unexpected custom stage dir: %q", got)
 	}
 }
+
+func TestParseTmuxSessionsOutputAndStaticHostMetadataCache(t *testing.T) {
+	snap := parseTmuxSessionsOutput("cw_main|bash\ncw_jasna_11112222|python3\n\ncw_term_1|zsh\n")
+	if !snap.ok {
+		t.Fatalf("expected parseTmuxSessionsOutput ok=true")
+	}
+	if len(snap.order) != 3 || snap.order[0] != "cw_main" || snap.order[1] != "cw_jasna_11112222" {
+		t.Fatalf("unexpected tmux order slice: %v", snap.order)
+	}
+	if snap.commands["cw_jasna_11112222"] != "python3" || snap.commands["cw_term_1"] != "zsh" {
+		t.Fatalf("unexpected tmux command map: %+v", snap.commands)
+	}
+
+	ws := &watchState{
+		staticFetchedAt: time.Now(),
+		osInfo: osReleaseInfo{
+			ID:         "ubuntu",
+			PrettyName: "Ubuntu 24.04 LTS",
+		},
+		username:   "cached-user",
+		isRoot:     false,
+		isColab:    false,
+		hasLibCUDA: true,
+		hasRclone:  true,
+		hasTmux:    true,
+	}
+	got := ws.readStaticHostMetadata()
+	if got.username != "cached-user" || got.osInfo.PrettyName != "Ubuntu 24.04 LTS" || !got.hasTmux {
+		t.Fatalf("expected cached staticHostMetadata within 60s TTL, got %+v", got)
+	}
+}

@@ -241,6 +241,9 @@ func (s *Server) handleUpdateLocalNode(w http.ResponseWriter, r *http.Request) {
 	s.invalidateNodeCaches(config.LocalNodeKey)
 	if updated.Enabled {
 		go s.ensureNodeConfiguredDirs(config.LocalNodeKey)
+		if s.jasna != nil {
+			s.jasna.EnsurePersistentWatch(config.LocalNodeKey)
+		}
 	}
 	s.recordEvent(eventlog.LevelSuccess, eventlog.CategorySystem, "node.local_updated", "已更新本机 GPU 节点配置", updated.Name, config.LocalNodeKey, "", "devices")
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -304,6 +307,9 @@ func (s *Server) handleCreateSSHNode(w http.ResponseWriter, r *http.Request) {
 	s.invalidateNodeCaches(nodeKey)
 	if created.Enabled {
 		go s.ensureNodeConfiguredDirs(nodeKey)
+		if s.jasna != nil {
+			s.jasna.EnsurePersistentWatch(nodeKey)
+		}
 	}
 	s.recordEvent(eventlog.LevelSuccess, eventlog.CategoryDevice, "node.ssh_created", "已添加私有 SSH 服务器", created.Name+" ("+created.Host+")", nodeKey, "", "devices")
 	writeJSON(w, http.StatusCreated, map[string]any{
@@ -396,6 +402,9 @@ func (s *Server) handleUpdateSSHNode(w http.ResponseWriter, r *http.Request) {
 	s.invalidateNodeCaches(nodeKey)
 	if updated.Enabled {
 		go s.ensureNodeConfiguredDirs(nodeKey)
+		if s.jasna != nil {
+			s.jasna.EnsurePersistentWatch(nodeKey)
+		}
 	}
 	s.recordEvent(eventlog.LevelSuccess, eventlog.CategoryDevice, "node.ssh_updated", "已更新私有 SSH 服务器", updated.Name, nodeKey, "", "devices")
 	writeJSON(w, http.StatusOK, map[string]any{

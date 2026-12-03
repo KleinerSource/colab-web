@@ -30,8 +30,15 @@ struct TerminalContainerView: View {
         activeSessions.first(where: { $0.apiKey == selectedSession })
     }
 
+    private var currentSessionTabs: [TerminalTabItem] {
+        tabs.filter { $0.session == selectedSession }
+    }
+
     private var activeTab: TerminalTabItem? {
-        tabs.first(where: { $0.id == activeTabKey })
+        guard let tab = tabs.first(where: { $0.id == activeTabKey }), tab.session == selectedSession else {
+            return nil
+        }
+        return tab
     }
 
     private var activeController: TerminalController? {
@@ -51,38 +58,36 @@ struct TerminalContainerView: View {
                         )
                     }
                     .background(AppTheme.canvasBackground)
-                } else {
+                } else if let tab = activeTab {
                     VStack(spacing: 0) {
                         tabStripBar
                         Divider()
-                        if let tab = activeTab {
-                            let ctrl = controller(for: tab)
-                            TerminalPaneHost(
-                                controller: ctrl,
-                                fontSize: store.preferences.terminalFontSize,
-                                onReconnect: {
-                                    ctrl.connect(api: store.api, session: tab.session, tabId: tab.tabId, force: true)
-                                },
-                                onOpenQuickCommands: { showQuickCommands = true }
-                            )
-                            .id(tab.id)
-                            .onAppear {
-                                ctrl.onOpenLink = { url in safariItem = SafariURLItem(url: url) }
-                                ctrl.onCopyClipboard = { _ in
-                                    store.showToast(.info, title: "已复制终端选区")
-                                }
-                                ctrl.connect(api: store.api, session: tab.session, tabId: tab.tabId, force: false)
+                        let ctrl = controller(for: tab)
+                        TerminalPaneHost(
+                            controller: ctrl,
+                            fontSize: store.preferences.terminalFontSize,
+                            onReconnect: {
+                                ctrl.connect(api: store.api, session: tab.session, tabId: tab.tabId, force: true)
+                            },
+                            onOpenQuickCommands: { showQuickCommands = true }
+                        )
+                        .id(tab.id)
+                        .onAppear {
+                            ctrl.onOpenLink = { url in safariItem = SafariURLItem(url: url) }
+                            ctrl.onCopyClipboard = { _ in
+                                store.showToast(.info, title: "已复制终端选区")
                             }
-                        } else {
-                            Spacer()
-                            ProgressView()
-                            Spacer()
+                            ctrl.connect(api: store.api, session: tab.session, tabId: tab.tabId, force: false)
                         }
                     }
+                } else {
+                    emptyTerminalLaunchView
                 }
             }
             .navigationTitle(selectedSessionObj?.isLocalNode == true ? "本机终端" : (activeSessions.isEmpty ? "实时终端" : "远程终端"))
             .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(AppTheme.cardBackground, for: .tabBar)
+            .toolbarBackground(.visible, for: .tabBar)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
                     deviceMenu
@@ -173,7 +178,7 @@ struct TerminalContainerView: View {
     private var tabStripBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                ForEach(tabs.filter { $0.session == selectedSession }) { tab in
+                ForEach(currentSessionTabs) { tab in
                     let isSelected = tab.id == activeTabKey
                     HStack(spacing: 6) {
                         Button {
@@ -184,14 +189,12 @@ struct TerminalContainerView: View {
                                 .foregroundColor(isSelected ? .primary : .secondary)
                                 .lineLimit(1)
                         }
-                        if tabs.filter({ $0.session == selectedSession }).count > 1 {
-                            Button {
-                                closeTab(tab)
-                            } label: {
-                                Image(systemName: "xmark")
-                                    .font(.system(size: 9, weight: .bold))
-                                    .foregroundColor(.secondary)
-                            }
+                        Button {
+                            closeTab(tab)
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 9, weight: .bold))
+                                .foregroundColor(.secondary)
                         }
                     }
                     .padding(.horizontal, 10)
@@ -218,6 +221,82 @@ struct TerminalContainerView: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
         }
+        .background(AppTheme.cardBackground)
+    }
+
+    private var emptyTerminalLaunchView: some View {
+        RefreshableEmptyScrollView(onRefresh: { await store.refreshAll() }) {
+            VStack(spacing: 14) {
+                IconBadgeTile(icon: "terminal.fill", color: .accentColor, size: 52, cornerRadius: 14)
+
+                Text("尚未连接终端")
+                    .font(.headline)
+
+                Text("选择目标算力节点后手动打开终端会话，进入页面或切换节点不会自动占用连接。")
+                    .font(.subheadline)
+                    .foregroundColor(.secondary)
+                    .multilineTextAlignment(.center)
+
+                Menu {
+                    ForEach(activeSessions) { sess in
+                        Button {
+                            switchSession(to: sess.apiKey)
+                        } label: {
+                            HStack {
+                                Text(sess.selectorLabel(in: activeSessions))
+                                if sess.apiKey == selectedSession {
+                                    Image(systemName: "checkmark")
+                                }
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: selectedSessionObj?.isLocalNode == true ? "desktopcomputer" : (selectedSessionObj?.isSSHNode == true ? "server.rack" : "cpu"))
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(selectedSessionObj.map { AccountColorPalette.color(for: $0.accountColor) } ?? .accentColor)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(selectedSessionObj?.name ?? "请选择算力节点")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundColor(.primary)
+                                .lineLimit(1)
+                            if let provider = selectedSessionObj?.providerDisplayName, !provider.isEmpty {
+                                Text(provider)
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(.secondary)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .background(AppTheme.insetBackground)
+                    .clipShape(RoundedRectangle(cornerRadius: AppTheme.innerRadius, style: .continuous))
+                }
+                .disabled(activeSessions.isEmpty)
+
+                ActionPillButton(
+                    title: "连接并打开终端",
+                    icon: "terminal",
+                    tint: .accentColor,
+                    variant: .primary,
+                    size: .regular,
+                    fullWidth: true
+                ) {
+                    addNewTab()
+                }
+                .disabled(selectedSession.isEmpty)
+            }
+            .padding(20)
+            .appCard(padding: 0)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 24)
+        }
+        .background(AppTheme.canvasBackground)
     }
 
     private var quickCommandsSheet: some View {
@@ -280,28 +359,35 @@ struct TerminalContainerView: View {
     }
 
     private func syncSessions() {
-        guard !activeSessions.isEmpty else { return }
+        guard !activeSessions.isEmpty else {
+            selectedSession = ""
+            return
+        }
         if selectedSession.isEmpty || !activeSessions.contains(where: { $0.apiKey == selectedSession }) {
-            switchSession(to: activeSessions[0].apiKey)
+            selectedSession = activeSessions[0].apiKey
+            activeTabKey = tabs.first(where: { $0.session == selectedSession })?.id ?? ""
         }
     }
 
     private func switchSession(to sessionName: String) {
         selectedSession = sessionName
-        if let existing = tabs.first(where: { $0.session == sessionName }) {
-            activeTabKey = existing.id
-        } else {
-            let item = TerminalTabItem(id: "\(sessionName)::main", title: "主终端", session: sessionName, tabId: "main")
-            tabs.append(item)
-            activeTabKey = item.id
-        }
+        activeTabKey = tabs.first(where: { $0.session == sessionName })?.id ?? ""
     }
 
     private func addNewTab() {
         guard !selectedSession.isEmpty else { return }
-        let count = tabs.filter { $0.session == selectedSession }.count + 1
-        let tabId = "tab\(count)"
-        let item = TerminalTabItem(id: "\(selectedSession)::\(tabId)", title: "终端 \(count)", session: selectedSession, tabId: tabId)
+        let existingIds = Set(currentSessionTabs.map(\.tabId))
+        let item: TerminalTabItem
+        if !existingIds.contains("main") {
+            item = TerminalTabItem(id: "\(selectedSession)::main", title: "主终端", session: selectedSession, tabId: "main")
+        } else {
+            var idx = 2
+            while existingIds.contains("tab\(idx)") {
+                idx += 1
+            }
+            let tabId = "tab\(idx)"
+            item = TerminalTabItem(id: "\(selectedSession)::\(tabId)", title: "终端 \(idx)", session: selectedSession, tabId: tabId)
+        }
         tabs.append(item)
         activeTabKey = item.id
     }
@@ -360,7 +446,8 @@ private struct TerminalPaneHost: View {
             .background(Color(UIColor.secondarySystemBackground))
 
             SwiftTermRepresentable(controller: controller, fontSize: fontSize)
-                .background(Color(red: 0.008, green: 0.024, blue: 0.090))
+                .background(Color(red: 0.008, green: 0.024, blue: 0.090), ignoresSafeAreaEdges: [])
+            Divider()
         }
     }
 

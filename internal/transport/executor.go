@@ -146,6 +146,30 @@ func (e *Executor) OpenCommandStream(ctx context.Context, nodeKey, command strin
 	return e.pool.OpenCommandStream(ctx, nk.Raw, command)
 }
 
+// OpenBinaryStream launches a long-lived streaming binary directly on local Linux hosts (bypassing bash -lc)
+// or via safely quoted SSH execution on remote SSH / Colab nodes.
+func (e *Executor) OpenBinaryStream(ctx context.Context, nodeKey, binPath string, args []string) (*sshpool.CommandStream, error) {
+	nk, err := nodes.ParseNodeKey(nodeKey)
+	if err != nil {
+		return nil, err
+	}
+	if nk.Provider == nodes.ProviderLocal {
+		if e.store == nil || !e.store.GetLocalNode().Enabled {
+			return nil, errors.New("本机 GPU 节点未启用")
+		}
+		return openLocalBinaryStream(ctx, binPath, args)
+	}
+	if e.pool == nil {
+		return nil, errors.New("SSH 连接池未初始化")
+	}
+	quoted := make([]string, 0, len(args)+1)
+	quoted = append(quoted, shellQuote(binPath))
+	for _, a := range args {
+		quoted = append(quoted, shellQuote(a))
+	}
+	return e.pool.OpenCommandStream(ctx, nk.Raw, strings.Join(quoted, " "))
+}
+
 // OpenReadStream opens a streaming file reader for remotePath on the target node.
 func (e *Executor) OpenReadStream(ctx context.Context, nodeKey, remotePath string) (int64, io.ReadCloser, func(), error) {
 	nk, err := nodes.ParseNodeKey(nodeKey)

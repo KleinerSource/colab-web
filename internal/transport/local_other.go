@@ -27,6 +27,10 @@ func openLocalCommandStream(_ context.Context, _ string) (*sshpool.CommandStream
 	return nil, errLocalLinuxOnly
 }
 
+func openLocalBinaryStream(_ context.Context, _ string, _ []string) (*sshpool.CommandStream, error) {
+	return nil, errLocalLinuxOnly
+}
+
 func openLocalReadStream(_ string) (int64, io.ReadCloser, func(), error) {
 	return 0, nil, nil, errLocalLinuxOnly
 }

@@ -13,21 +13,31 @@ import (
 	"time"
 
 	"jasna-studio/internal/colab"
+	"jasna-studio/internal/nodes"
 	"jasna-studio/internal/sshpool"
 	"jasna-studio/internal/workerbin"
 )
 
 const (
-	defaultHubIdleGrace      = 15 * time.Second
-	defaultWatchActiveMs     = 1000
-	defaultWatchIdleMs       = 3000
-	defaultLogsWatchMs       = 500
-	defaultFallbackActiveMs  = 1500
-	defaultFallbackExecMs    = 2500
-	defaultFallbackIdleMs    = 6000
-	defaultFallbackLogsMs    = 1500
-	maxScannerLineBytes      = 8 * 1024 * 1024
+	defaultHubIdleGrace            = 15 * time.Second
+	defaultWatchActiveMs           = 1000
+	defaultWatchIdleMs             = 3000
+	defaultUnrestrictedWatchIdleMs = 2000
+	defaultLogsWatchMs             = 500
+	defaultFallbackActiveMs        = 1500
+	defaultFallbackExecMs          = 2500
+	defaultFallbackIdleMs          = 6000
+	defaultFallbackLogsMs          = 1500
+	maxScannerLineBytes            = 8 * 1024 * 1024
 )
+
+func isUnrestrictedNodeKey(session string) bool {
+	nk, err := nodes.ParseNodeKey(session)
+	if err != nil {
+		return false
+	}
+	return nk.Provider == nodes.ProviderLocal || nk.Provider == nodes.ProviderSSH
+}
 
 // StreamModeInfo describes the active transport powering a Jasna real-time SSE stream.
 type StreamModeInfo struct {
@@ -66,14 +76,17 @@ type workerNDJSONFrame struct {
 }
 
 type sessionStreamHub struct {
-	mgr       *Manager
-	session   string
-	idleGrace time.Duration
+	mgr        *Manager
+	session    string
+	idleGrace  time.Duration
+	persistent bool
 
-	mu           sync.Mutex
-	subs         map[chan SessionStreamEvent]struct{}
-	stopped      bool
-	idleTimer    *time.Timer
+	mu                 sync.Mutex
+	subs               map[chan SessionStreamEvent]struct{}
+	stopped            bool
+	streamingActive    bool
+	receivedDownloads  bool
+	idleTimer          *time.Timer
 	lastMode           *StreamModeInfo
 	lastAutoUpgrade    time.Time
 	autoUpgradeRunning bool
@@ -84,7 +97,7 @@ type sessionStreamHub struct {
 	doneCh chan struct{}
 }
 
-func newSessionStreamHub(mgr *Manager, session string) *sessionStreamHub {
+func newSessionStreamHub(mgr *Manager, session string, persistent bool) *sessionStreamHub {
 	grace := defaultHubIdleGrace
 	if mgr != nil && mgr.idleGraceOverride > 0 {
 		grace = mgr.idleGraceOverride
@@ -94,6 +107,7 @@ func newSessionStreamHub(mgr *Manager, session string) *sessionStreamHub {
 		mgr:        mgr,
 		session:    session,
 		idleGrace:  grace,
+		persistent: persistent,
 		subs:       make(map[chan SessionStreamEvent]struct{}),
 		pumpCancel: cancel,
 		wakeCh:     make(chan struct{}, 1),
@@ -106,6 +120,36 @@ func newSessionStreamHub(mgr *Manager, session string) *sessionStreamHub {
 		h.pump(ctx)
 	}()
 	return h
+}
+
+func (h *sessionStreamHub) isStreamingHealthy() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return !h.stopped && h.streamingActive
+}
+
+func (h *sessionStreamHub) setStreamingActive(active bool) {
+	h.mu.Lock()
+	h.streamingActive = active
+	h.mu.Unlock()
+}
+
+func (h *sessionStreamHub) markReceivedDownloads() {
+	h.mu.Lock()
+	h.receivedDownloads = true
+	h.mu.Unlock()
+}
+
+func (h *sessionStreamHub) hasReceivedDownloads() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.receivedDownloads
+}
+
+func (h *sessionStreamHub) hasSubscribers() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.subs) > 0
 }
 
 func (h *sessionStreamHub) stop() {
@@ -228,7 +272,7 @@ func (h *sessionStreamHub) addSubscriber(initial []SessionStreamEvent) (<-chan S
 func (h *sessionStreamHub) removeSubscriber(ch chan SessionStreamEvent) {
 	h.mu.Lock()
 	delete(h.subs, ch)
-	empty := len(h.subs) == 0 && !h.stopped
+	empty := !h.persistent && len(h.subs) == 0 && !h.stopped
 	if empty && h.idleTimer == nil {
 		grace := h.idleGrace
 		h.idleTimer = time.AfterFunc(grace, func() {
@@ -325,6 +369,29 @@ func (m *Manager) openCommandStream(ctx context.Context, session, command string
 	return m.sshPool.OpenCommandStream(ctx, session, command)
 }
 
+func (m *Manager) openWorkerBinaryStream(ctx context.Context, session, binPath string, args []string) (*sshpool.CommandStream, error) {
+	if m.openStreamFn != nil {
+		quoted := make([]string, 0, len(args)+1)
+		quoted = append(quoted, shellQuote(binPath))
+		for _, a := range args {
+			quoted = append(quoted, shellQuote(a))
+		}
+		return m.openStreamFn(ctx, session, strings.Join(quoted, " "))
+	}
+	if m.transport != nil {
+		return m.transport.OpenBinaryStream(ctx, session, binPath, args)
+	}
+	quoted := make([]string, 0, len(args)+1)
+	quoted = append(quoted, shellQuote(binPath))
+	for _, a := range args {
+		quoted = append(quoted, shellQuote(a))
+	}
+	if m.sshPool == nil {
+		return nil, errors.New("SSH pool not configured")
+	}
+	return m.sshPool.OpenCommandStream(ctx, session, strings.Join(quoted, " "))
+}
+
 func (m *Manager) isSSHWatchPaused(session string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -401,7 +468,7 @@ func (m *Manager) SubscribeSession(ctx context.Context, session string) (*Sessio
 
 		hub := m.streamHubs[session]
 		if hub == nil {
-			hub = newSessionStreamHub(m, session)
+			hub = newSessionStreamHub(m, session, isUnrestrictedNodeKey(session))
 			m.streamHubs[session] = hub
 		}
 		m.mu.Unlock()
@@ -503,7 +570,7 @@ func (h *sessionStreamHub) pump(ctx context.Context) {
 			backoff = time.Second
 		}
 
-		// Brief fallback poll round after disconnect, then retry SSH stream with backoff.
+		// Brief fallback poll round after disconnect only when frontend subscribers are watching, then retry SSH stream with backoff.
 		h.broadcast(SessionStreamEvent{
 			Type: "mode",
 			Mode: &StreamModeInfo{
@@ -512,8 +579,14 @@ func (h *sessionStreamHub) pump(ctx context.Context) {
 				Reason:     reason,
 			},
 		})
-		h.pollAndBroadcastOnce(ctx)
+		if h.hasSubscribers() {
+			h.pollAndBroadcastOnce(ctx)
+		}
 
+		maxBackoff := 8 * time.Second
+		if h.persistent {
+			maxBackoff = 30 * time.Second
+		}
 		timer := time.NewTimer(backoff)
 		select {
 		case <-ctx.Done():
@@ -523,8 +596,11 @@ func (h *sessionStreamHub) pump(ctx context.Context) {
 			timer.Stop()
 			backoff = time.Second
 		case <-timer.C:
-			if backoff < 8*time.Second {
+			if backoff < maxBackoff {
 				backoff *= 2
+				if backoff > maxBackoff {
+					backoff = maxBackoff
+				}
 			}
 		}
 	}
@@ -536,6 +612,7 @@ func (h *sessionStreamHub) runSSHWatchOnce(ctx context.Context) (failReason stri
 	h.streamCancel = streamCancel
 	h.mu.Unlock()
 	defer func() {
+		h.setStreamingActive(false)
 		streamCancel()
 		h.mu.Lock()
 		h.streamCancel = nil
@@ -558,17 +635,20 @@ func (h *sessionStreamHub) runSSHWatchOnce(ctx context.Context) (failReason stri
 	maxConc := effectiveMaxConcurrent(cfg)
 	wp := h.mgr.workerPathForSession(h.session)
 
-	cmdLine := fmt.Sprintf(
-		"%s watch --jasna-root %s --work-dir %s --max-conc %d --active-ms %d --idle-ms %d",
-		shellQuote(wp),
-		shellQuote(jasnaRoot),
-		shellQuote(workDir),
-		maxConc,
-		defaultWatchActiveMs,
-		defaultWatchIdleMs,
-	)
+	idleMs := defaultWatchIdleMs
+	if h.persistent {
+		idleMs = defaultUnrestrictedWatchIdleMs
+	}
+	watchArgs := []string{
+		"watch",
+		"--jasna-root", jasnaRoot,
+		"--work-dir", workDir,
+		"--max-conc", fmt.Sprintf("%d", maxConc),
+		"--active-ms", fmt.Sprintf("%d", defaultWatchActiveMs),
+		"--idle-ms", fmt.Sprintf("%d", idleMs),
+	}
 
-	stream, err := h.mgr.openCommandStream(streamCtx, h.session, cmdLine)
+	stream, err := h.mgr.openWorkerBinaryStream(streamCtx, h.session, wp, watchArgs)
 	if err != nil {
 		return err.Error(), false, false
 	}
@@ -597,16 +677,25 @@ func (h *sessionStreamHub) runSSHWatchOnce(ctx context.Context) (failReason stri
 			continue
 		}
 		receivedFrame = true
+		h.setStreamingActive(true)
 
 		switch frame.Type {
 		case "overview":
 			var raw rawOverviewPayload
 			if err := json.Unmarshal(frame.Data, &raw); err == nil {
 				ov := h.mgr.hydrateRawOverview(streamCtx, h.session, raw)
+				now := time.Now()
+				dlRenewed := h.hasReceivedDownloads()
 				h.mgr.mu.Lock()
 				h.mgr.overviewCache[h.session] = overviewCacheEntry{
 					data:      cloneOverview(ov),
-					fetchedAt: time.Now(),
+					fetchedAt: now,
+				}
+				if dlRenewed {
+					if de, ok := h.mgr.downloadsCache[h.session]; ok {
+						de.fetchedAt = now
+						h.mgr.downloadsCache[h.session] = de
+					}
 				}
 				pendingUpgrade := h.mgr.workerUpgradePending[h.session] != ""
 				mandatoryUpgrade := h.mgr.workerUpgradeMandatory[h.session]
@@ -620,6 +709,7 @@ func (h *sessionStreamHub) runSSHWatchOnce(ctx context.Context) (failReason stri
 					}
 				}
 				h.mgr.mu.Unlock()
+				h.mgr.syncProbeCacheFromOverview(h.session, ov)
 				h.mgr.maybeNotifyActivityChanged(h.session)
 				if h.mgr.scheduler != nil {
 					h.mgr.scheduler.SyncNodeOverview(h.session, ov)
@@ -642,6 +732,7 @@ func (h *sessionStreamHub) runSSHWatchOnce(ctx context.Context) (failReason stri
 		case "downloads":
 			var batches []DownloadBatchStatus
 			if err := json.Unmarshal(frame.Data, &batches); err == nil {
+				h.markReceivedDownloads()
 				now := time.Now()
 				for i := range batches {
 					enrichDownloadTiming(&batches[i], now)
@@ -898,15 +989,14 @@ func (m *Manager) runSSHLogsWatch(
 			return true, false
 		}
 	}
-	cmdLine := fmt.Sprintf(
-		"%s logs-watch --kind %s --id %s --tail %d --interval-ms %d",
-		shellQuote(m.workerPathForSession(session)),
-		shellQuote(kind),
-		shellQuote(id),
-		tailLines,
-		defaultLogsWatchMs,
-	)
-	stream, err := m.openCommandStream(ctx, session, cmdLine)
+	logArgs := []string{
+		"logs-watch",
+		"--kind", kind,
+		"--id", id,
+		"--tail", fmt.Sprintf("%d", tailLines),
+		"--interval-ms", fmt.Sprintf("%d", defaultLogsWatchMs),
+	}
+	stream, err := m.openWorkerBinaryStream(ctx, session, m.workerPathForSession(session), logArgs)
 	if err != nil {
 		return true, false
 	}

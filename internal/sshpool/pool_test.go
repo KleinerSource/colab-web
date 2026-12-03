@@ -17,6 +17,7 @@ import (
 
 	"jasna-studio/internal/colab"
 	"jasna-studio/internal/config"
+	"jasna-studio/internal/nodes"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -235,5 +236,156 @@ func TestOpenCommandStreamStreamsAndReleasesOnClose(t *testing.T) {
 	}
 	if st := pool.Status("g4"); st.ActiveChannels != 0 {
 		t.Fatalf("expected ActiveChannels=0 after Close, got %+v", st)
+	}
+}
+
+func TestDirectSSHLaneIsolationOverflowAndDisconnect(t *testing.T) {
+	_, hostPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostSigner, err := ssh.NewSignerFromKey(hostPriv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvCfg := &ssh.ServerConfig{NoClientAuth: true}
+	srvCfg.AddHostKey(hostSigner)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	go func() {
+		for {
+			conn, acceptErr := ln.Accept()
+			if acceptErr != nil {
+				return
+			}
+			_, chans, reqs, hsErr := ssh.NewServerConn(conn, srvCfg)
+			if hsErr != nil {
+				_ = conn.Close()
+				continue
+			}
+			go ssh.DiscardRequests(reqs)
+			go func() {
+				for newChan := range chans {
+					if newChan.ChannelType() != "session" {
+						_ = newChan.Reject(ssh.UnknownChannelType, "unsupported")
+						continue
+					}
+					ch, chReqs, chErr := newChan.Accept()
+					if chErr != nil {
+						continue
+					}
+					go func(ch ssh.Channel, reqs <-chan *ssh.Request) {
+						defer ch.Close()
+						for req := range reqs {
+							if req.WantReply {
+								_ = req.Reply(true, nil)
+							}
+						}
+					}(ch, chReqs)
+				}
+			}()
+		}
+	}()
+
+	tmp := t.TempDir()
+	store, err := config.NewStore(filepath.Join(tmp, "cfg.json"), config.AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, err := store.AddSSHNode(config.SSHNodeConfig{
+		Name:    "gpu-box",
+		Host:    "10.0.0.10",
+		User:    "ubuntu",
+		Enabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	nodeKey := nodes.FormatSSHNodeKey(node.ID)
+
+	pool := NewPool(&noopRunner{}, store)
+	pool.directMaxChannels = 2
+	pool.idleGrace = 200 * time.Millisecond
+	defer pool.Shutdown()
+
+	var dialCount atomic.Int32
+	var cleanCount atomic.Int32
+	pool.dialFn = func(ctx context.Context, session string, autoKey bool) (*ssh.Client, func(), error) {
+		dialCount.Add(1)
+		c, dialErr := ssh.Dial("tcp", ln.Addr().String(), &ssh.ClientConfig{
+			User:            "ubuntu",
+			HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+			Timeout:         3 * time.Second,
+		})
+		if dialErr != nil {
+			return nil, nil, dialErr
+		}
+		return c, func() {
+			cleanCount.Add(1)
+			_ = c.Close()
+		}, nil
+	}
+
+	ctx := context.Background()
+	ctrlLease, err := pool.Acquire(ctx, nodeKey, false)
+	if err != nil {
+		t.Fatalf("Acquire(control) failed: %v", err)
+	}
+	defer ctrlLease.Release()
+
+	data1, err := pool.AcquireForData(ctx, nodeKey, false)
+	if err != nil {
+		t.Fatalf("AcquireForData 1 failed: %v", err)
+	}
+	defer data1.Release()
+
+	// Control and data lanes must live on distinct SSH clients.
+	if ctrlLease.Client() == data1.Client() {
+		t.Fatalf("expected direct SSH control and data lanes to use separate clients")
+	}
+
+	// Second data lease shares primary data connection (capacity=2).
+	data2, err := pool.AcquireForData(ctx, nodeKey, false)
+	if err != nil {
+		t.Fatalf("AcquireForData 2 failed: %v", err)
+	}
+	defer data2.Release()
+	if data1.Client() != data2.Client() {
+		t.Fatalf("expected 2nd data lease to multiplex onto primary data client")
+	}
+
+	// 3rd data/terminal lease overflows directMaxChannels=2 and scales out to a fresh SSH client.
+	termLease, termSess, err := pool.OpenTerminalSession(ctx, nodeKey, false)
+	if err != nil {
+		t.Fatalf("OpenTerminalSession overflow failed: %v", err)
+	}
+	defer func() {
+		_ = termSess.Close()
+		termLease.Release()
+	}()
+	if termLease.Client() == data1.Client() || termLease.Client() == ctrlLease.Client() {
+		t.Fatalf("expected OpenTerminalSession to scale out to an overflow data client when primary hit capacity")
+	}
+	if got := dialCount.Load(); got != 3 {
+		t.Fatalf("expected 3 SSH clients (1 control + 1 primary data + 1 overflow data), got %d", got)
+	}
+	if st := pool.Status(nodeKey); !st.Active || st.ActiveChannels != 4 {
+		t.Fatalf("expected aggregated ActiveChannels=4 across direct lanes, got %+v", st)
+	}
+
+	// Disconnect tears down every control and data lane client for nodeKey.
+	if !pool.Disconnect(nodeKey) {
+		t.Fatalf("expected Disconnect to return true for direct SSH node")
+	}
+	if got := cleanCount.Load(); got != 3 {
+		t.Fatalf("expected all 3 direct SSH clients cleaned on Disconnect, got %d", got)
+	}
+	if st := pool.Status(nodeKey); st.Active {
+		t.Fatalf("expected Active=false after Disconnect, got %+v", st)
 	}
 }

@@ -229,5 +229,11 @@ final class AppUpdateTests: XCTestCase {
         dashHost.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
         dashHost.view.setNeedsLayout()
         dashHost.view.layoutIfNeeded()
+
+        let termHost = UIHostingController(rootView: TerminalContainerView().environmentObject(store))
+        termHost.overrideUserInterfaceStyle = .light
+        termHost.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        termHost.view.setNeedsLayout()
+        termHost.view.layoutIfNeeded()
     }
 }

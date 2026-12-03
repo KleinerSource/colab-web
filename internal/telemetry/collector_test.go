@@ -2,6 +2,7 @@ package telemetry
 
 import (
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	"jasna-studio/internal/colab"
 	"jasna-studio/internal/config"
+	"jasna-studio/internal/nodes"
 )
 
 type spyRunner struct {
@@ -129,4 +131,176 @@ func TestCollectorStaleWhileRevalidateAndInvalidate(t *testing.T) {
 	if afterInvalidate <= totalCalls {
 		t.Fatalf("expected Collect after Invalidate to trigger fresh probe (prev=%d, after=%d)", totalCalls, afterInvalidate)
 	}
+}
+
+type spySSHExecutor struct {
+	mu      sync.Mutex
+	scripts []string
+}
+
+func (s *spySSHExecutor) Exec(ctx context.Context, session, command string, stdin io.Reader) (string, string, error) {
+	var body string
+	if stdin != nil {
+		b, _ := io.ReadAll(stdin)
+		body = string(b)
+	}
+	s.mu.Lock()
+	s.scripts = append(s.scripts, body)
+	s.mu.Unlock()
+	return sentinel + `{"hostname":"gpu-node","os_info":"Ubuntu 24.04","python_version":"3.11.9","cuda_version":"12.4","torch_version":"2.5.1","torch_cuda_available":true,"cpu_cores":16,"load_1m":1.2,"cpu_usage_percent":7.5,"ram_used_mb":2048,"ram_total_mb":65536,"disk_used_gb":50,"disk_total_gb":500,"uptime_sec":1200,"drive_mounted":false,"gpus":[{"name":"RTX 4090","util_percent":10,"mem_used_mb":512,"mem_total_mb":24576,"temp_c":38,"power_w":45}]}` + "\n", "", nil
+}
+
+func (s *spySSHExecutor) OpenReadStream(ctx context.Context, session, remotePath string) (int64, io.ReadCloser, func(), error) {
+	return 0, nil, nil, nil
+}
+
+func (s *spySSHExecutor) OpenWriteStream(ctx context.Context, session, remotePath string, r io.Reader) error {
+	return nil
+}
+
+func TestCollectorSynthesizesFromLiveSnapshotAndSplitsTorchProbe(t *testing.T) {
+	tmp := t.TempDir()
+	sessFile := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessFile, []byte(`{"active1":{"name":"active1","endpoint":"m-s-1"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "webcfg.json"), config.AppOverrides{
+		SessionConfigPath: sessFile,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sshNode, err := store.AddSSHNode(config.SSHNodeConfig{
+		Name:    "ssh-fast",
+		Host:    "10.0.0.9",
+		User:    "ubuntu",
+		Enabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sshKey := nodes.FormatSSHNodeKey(sshNode.ID)
+
+	sshExec := &spySSHExecutor{}
+	runner := &spyRunner{}
+	collector := NewCollector(runner, store)
+	collector.SetSSHExecutor(sshExec)
+	collector.ttl = 20 * time.Millisecond
+	defer collector.Shutdown()
+
+	collector.SetLiveSnapshotProvider(func(session string, maxAge time.Duration) (*LiveNodeSnapshot, bool) {
+		if session != sshKey {
+			return nil, false
+		}
+		return &LiveNodeSnapshot{
+			Session:         sshKey,
+			Streaming:       true,
+			CollectedAt:     time.Now(),
+			OSInfo:          "Ubuntu 24.04",
+			CPUCores:        16,
+			CPUUsagePercent: 18.5,
+			RAMUsedGB:       8.0,
+			RAMTotalGB:      64.0,
+			DiskUsedGB:      100.0,
+			DiskTotalGB:     500.0,
+			GPUs:            []GPUInfo{{Name: "RTX 4090", UtilPercent: 42.0, MemUsedMB: 6000, MemTotalMB: 24576}},
+		}, true
+	})
+
+	// 1. CachedBusyGPU reads directly from LiveSnapshotProvider even before any Collect calls.
+	if util, busy := collector.CachedBusyGPU(sshKey, 5*time.Second); !busy || util != 42.0 {
+		t.Fatalf("expected CachedBusyGPU to synthesize busy=true util=42 from live snapshot, got busy=%v util=%.1f", busy, util)
+	}
+
+	// 2. Force probe once warms staticEnvCache via fullProbeScript (contains import torch).
+	ctx := context.Background()
+	if _, err := collector.Collect(ctx, sshKey, true); err != nil {
+		t.Fatalf("Collect(force=true) failed: %v", err)
+	}
+	sshExec.mu.Lock()
+	if len(sshExec.scripts) != 1 || !strings.Contains(sshExec.scripts[0], `import torch`) {
+		sshExec.mu.Unlock()
+		t.Fatalf("expected force probe to execute fullProbeScript with torch")
+	}
+	sshExec.mu.Unlock()
+
+	// 3. Subsequent non-force Collect and pollOnlineSessions synthesize from live snapshot with 0 additional probes.
+	tel, err := collector.Collect(ctx, sshKey, false)
+	if err != nil {
+		t.Fatalf("Collect(force=false) failed: %v", err)
+	}
+	if tel.ProbeMethod != "watch" || tel.TorchVersion != "2.5.1" || len(tel.GPUs) != 1 || tel.GPUs[0].UtilPercent != 42.0 {
+		t.Fatalf("unexpected synthesized telemetry: %+v", tel)
+	}
+	collector.pollOnlineSessions()
+	sshExec.mu.Lock()
+	afterPollCount := len(sshExec.scripts)
+	sshExec.mu.Unlock()
+	if afterPollCount != 1 {
+		t.Fatalf("expected 0 extra SSH probes on streaming node during Collect/pollOnlineSessions, got %d", afterPollCount)
+	}
+
+	// 4. For non-streaming Colab session, stale background refresh uses fastProbeScript (omits import torch) while staticEnvCache is warm.
+	var colabScripts []string
+	var colabMu sync.Mutex
+	collector.runner = &scriptCaptureRunner{
+		inner: runner,
+		onRun: func(stdin string) {
+			colabMu.Lock()
+			colabScripts = append(colabScripts, stdin)
+			colabMu.Unlock()
+		},
+	}
+	if _, err := collector.Collect(ctx, "active1", true); err != nil {
+		t.Fatalf("colab Collect(force=true) failed: %v", err)
+	}
+	time.Sleep(35 * time.Millisecond)
+	collector.pollOnlineSessions()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		colabMu.Lock()
+		n := len(colabScripts)
+		colabMu.Unlock()
+		if n >= 2 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	colabMu.Lock()
+	defer colabMu.Unlock()
+	if len(colabScripts) < 2 {
+		t.Fatalf("expected 2 colab probes (initial force + stale background refresh), got %d", len(colabScripts))
+	}
+	if !strings.Contains(colabScripts[0], "import torch") {
+		t.Fatalf("expected initial forced probe to include torch")
+	}
+	if strings.Contains(colabScripts[1], "import torch") {
+		t.Fatalf("expected stale background refresh to use fastProbeScript without import torch")
+	}
+}
+
+type scriptCaptureRunner struct {
+	inner colab.Runner
+	onRun func(stdin string)
+}
+
+func (r *scriptCaptureRunner) BuildCommandArgs(args ...string) []string {
+	return r.inner.BuildCommandArgs(args...)
+}
+func (r *scriptCaptureRunner) BuildCommandArgsForAccount(a string, args ...string) []string {
+	return r.inner.BuildCommandArgsForAccount(a, args...)
+}
+func (r *scriptCaptureRunner) Run(ctx context.Context, opts colab.RunOptions, args ...string) (colab.RunResult, error) {
+	if r.onRun != nil {
+		var s string
+		if opts.Stdin != nil {
+			b, _ := io.ReadAll(opts.Stdin)
+			s = string(b)
+		}
+		r.onRun(s)
+	}
+	return r.inner.Run(ctx, opts, args...)
+}
+func (r *scriptCaptureRunner) RunStream(ctx context.Context, opts colab.RunOptions, onLine colab.StreamCallback, args ...string) (colab.RunResult, error) {
+	return r.inner.RunStream(ctx, opts, onLine, args...)
 }

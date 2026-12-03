@@ -83,8 +83,16 @@ func execLocalBinary(ctx context.Context, binPath string, args []string, stdin i
 }
 
 func openLocalCommandStream(ctx context.Context, command string) (*sshpool.CommandStream, error) {
+	return openLocalExecStream(ctx, "bash", []string{"-lc", command})
+}
+
+func openLocalBinaryStream(ctx context.Context, binPath string, args []string) (*sshpool.CommandStream, error) {
+	return openLocalExecStream(ctx, binPath, args)
+}
+
+func openLocalExecStream(ctx context.Context, name string, args []string) (*sshpool.CommandStream, error) {
 	procCtx, procCancel := context.WithCancel(context.Background())
-	cmd := exec.CommandContext(procCtx, "bash", "-lc", command)
+	cmd := exec.CommandContext(procCtx, name, args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
 		if cmd.Process != nil && cmd.Process.Pid > 1 {

@@ -199,6 +199,127 @@ type watchState struct {
 	lastActivated    bool
 	lastConfigFP     string
 	hasLastEnv       bool
+
+	staticFetchedAt time.Time
+	osInfo          osReleaseInfo
+	username        string
+	isRoot          bool
+	isColab         bool
+	hasLibCUDA      bool
+	hasRclone       bool
+	hasTmux         bool
+}
+
+type staticHostMetadata struct {
+	osInfo     osReleaseInfo
+	username   string
+	isRoot     bool
+	isColab    bool
+	hasLibCUDA bool
+	hasRclone  bool
+	hasTmux    bool
+}
+
+func (s *watchState) readStaticHostMetadata() staticHostMetadata {
+	const staticCacheTTL = 60 * time.Second
+	if s != nil && !s.staticFetchedAt.IsZero() && time.Since(s.staticFetchedAt) < staticCacheTTL {
+		return staticHostMetadata{
+			osInfo:     s.osInfo,
+			username:   s.username,
+			isRoot:     s.isRoot,
+			isColab:    s.isColab,
+			hasLibCUDA: s.hasLibCUDA,
+			hasRclone:  s.hasRclone,
+			hasTmux:    s.hasTmux,
+		}
+	}
+
+	var osInfo osReleaseInfo
+	if raw, osErr := os.ReadFile("/etc/os-release"); osErr == nil {
+		osInfo = parseOSRelease(string(raw))
+	} else {
+		osInfo = osReleaseInfo{ID: runtime.GOOS, PrettyName: runtime.GOOS + "/" + runtime.GOARCH}
+	}
+	uname := ""
+	if u, uErr := user.Current(); uErr == nil {
+		uname = u.Username
+	}
+	meta := staticHostMetadata{
+		osInfo:     osInfo,
+		username:   uname,
+		isRoot:     isRootUser(),
+		isColab:    detectIsColabEnv(),
+		hasLibCUDA: hasStdLibcuda(),
+		hasRclone:  hasCmd("rclone"),
+		hasTmux:    hasCmd("tmux"),
+	}
+	if s != nil {
+		s.staticFetchedAt = time.Now()
+		s.osInfo = meta.osInfo
+		s.username = meta.username
+		s.isRoot = meta.isRoot
+		s.isColab = meta.isColab
+		s.hasLibCUDA = meta.hasLibCUDA
+		s.hasRclone = meta.hasRclone
+		s.hasTmux = meta.hasTmux
+	}
+	return meta
+}
+
+type tmuxSessionSnapshot struct {
+	commands map[string]string
+	order    []string
+	ok       bool
+}
+
+func parseTmuxSessionsOutput(raw string) tmuxSessionSnapshot {
+	snap := tmuxSessionSnapshot{
+		commands: make(map[string]string),
+		ok:       true,
+	}
+	for _, row := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
+		row = strings.TrimSpace(row)
+		if row == "" {
+			continue
+		}
+		parts := strings.SplitN(row, "|", 2)
+		sname := strings.TrimSpace(parts[0])
+		if sname == "" {
+			continue
+		}
+		cmdName := ""
+		if len(parts) > 1 {
+			cmdName = strings.TrimSpace(parts[1])
+		}
+		if _, exists := snap.commands[sname]; !exists {
+			snap.order = append(snap.order, sname)
+		}
+		snap.commands[sname] = cmdName
+	}
+	return snap
+}
+
+func snapshotTmuxSessions(tmuxAvailable bool) tmuxSessionSnapshot {
+	if !tmuxAvailable {
+		return tmuxSessionSnapshot{commands: map[string]string{}}
+	}
+	out, err := exec.Command("tmux", "list-sessions", "-F", "#{session_name}|#{pane_current_command}").Output()
+	if err != nil {
+		// tmux list-sessions exits non-zero when no tmux server is running yet ("no server running").
+		return tmuxSessionSnapshot{commands: map[string]string{}, ok: true}
+	}
+	return parseTmuxSessionsOutput(string(out))
+}
+
+func (snap tmuxSessionSnapshot) isAlive(name string) bool {
+	if name == "" {
+		return false
+	}
+	if snap.ok {
+		_, exists := snap.commands[name]
+		return exists
+	}
+	return tmuxAlive(name)
 }
 
 func newWatchState() *watchState {
@@ -710,21 +831,16 @@ func collectOverviewWithWorkDir(jasnaRoot, workDir string, maxConc int, state *w
 		}
 	}
 
-	var osInfo osReleaseInfo
-	if raw, osErr := os.ReadFile("/etc/os-release"); osErr == nil {
-		osInfo = parseOSRelease(string(raw))
-	} else {
-		osInfo = osReleaseInfo{ID: runtime.GOOS, PrettyName: runtime.GOOS + "/" + runtime.GOARCH}
-	}
-	uname := ""
-	if u, uErr := user.Current(); uErr == nil {
-		uname = u.Username
-	}
+	staticMeta := state.readStaticHostMetadata()
+	osInfo := staticMeta.osInfo
+	uname := staticMeta.username
 	drvMajor := 0
 	if gpu != nil {
 		drvMajor = parseDriverMajor(gpu.DriverVersion)
 	}
-	isColab := detectIsColabEnv()
+	isColab := staticMeta.isColab
+
+	tmuxSnap := snapshotTmuxSessions(staticMeta.hasTmux)
 
 	var diskFreeGB, diskUsedGB, diskTotalGB float64
 	diskTarget := existingWritableAnchor(workDir)
@@ -746,7 +862,11 @@ func collectOverviewWithWorkDir(jasnaRoot, workDir string, maxConc int, state *w
 
 	legacyInfo := inspectLegacyState(jasnaRoot)
 	activeSlots := countHeldProcessSlots(jasnaRoot)
-	installBusy := isInstallLockHeld(jasnaRoot) || isDeployRunning()
+	deployRunning := false
+	if tmuxSnap.isAlive(deployTmuxName) {
+		deployRunning = isTmuxSessionBusy(deployTmuxName)
+	}
+	installBusy := isInstallLockHeld(jasnaRoot) || deployRunning
 
 	env := EnvStatus{
 		ScriptsReady:          true,
@@ -761,15 +881,15 @@ func collectOverviewWithWorkDir(jasnaRoot, workDir string, maxConc int, state *w
 		OSPrettyName:          osInfo.PrettyName,
 		Arch:                  runtime.GOARCH,
 		Username:              uname,
-		IsRoot:                isRootUser(),
+		IsRoot:                staticMeta.isRoot,
 		IsColab:               isColab,
 		WorkDir:               workDir,
 		JasnaRoot:             jasnaRoot,
 		DriverMajor:           drvMajor,
 		DriverOK:              drvMajor >= 580,
-		LibCUDAOK:             hasStdLibcuda(),
+		LibCUDAOK:             staticMeta.hasLibCUDA,
 		JasnaInstalled:        isExecFile(filepath.Join(jasnaRoot, "current", "jasna")),
-		RcloneInstalled:       hasCmd("rclone"),
+		RcloneInstalled:       staticMeta.hasRclone,
 		RcloneConfigured:      findRcloneConfigPath(jasnaRoot) != "",
 		DriveMounted:          isMountPoint("/content/drive") || dirExists("/content/drive/MyDrive"),
 		InstallLocked:         installBusy,
@@ -780,7 +900,7 @@ func collectOverviewWithWorkDir(jasnaRoot, workDir string, maxConc int, state *w
 		DiskUsedGB:            diskUsedGB,
 		DiskTotalGB:           diskTotalGB,
 		DiskFreeGB:            diskFreeGB,
-		TmuxReady:             hasCmd("tmux"),
+		TmuxReady:             staticMeta.hasTmux,
 	}
 
 	if env.JasnaInstalled {
@@ -797,7 +917,7 @@ func collectOverviewWithWorkDir(jasnaRoot, workDir string, maxConc int, state *w
 			if tname == "" {
 				tname = deployTmuxName
 			}
-			d.TmuxAlive = tmuxAlive(tname)
+			d.TmuxAlive = tmuxSnap.isAlive(tname)
 			deploy = &d
 			deployTail = buildSmartTailCached(filepath.Join(stateBase, "deploy", "deploy.log"), tname, state)
 		}
@@ -824,7 +944,7 @@ func collectOverviewWithWorkDir(jasnaRoot, workDir string, maxConc int, state *w
 		if tname == "" {
 			tname = "cw_" + tid
 		}
-		alive := tmuxAlive(tname)
+		alive := tmuxSnap.isAlive(tname)
 		t.TmuxAlive = alive
 		tdir := filepath.Dir(stPath)
 		runnerOK := hasTaskRunner(tdir)
@@ -931,41 +1051,36 @@ func collectOverviewWithWorkDir(jasnaRoot, workDir string, maxConc int, state *w
 	}
 
 	tmuxSessions := []TmuxSessionInfo{}
-	if hasCmd("tmux") {
-		if out, err := exec.Command("tmux", "list-sessions", "-F", "#{session_name}|#{pane_current_command}").Output(); err == nil {
-			for _, row := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-				parts := strings.SplitN(row, "|", 2)
-				sname := strings.TrimSpace(parts[0])
-				if !strings.HasPrefix(sname, "cw_") {
-					continue
-				}
-				cmdName := ""
-				if len(parts) > 1 {
-					cmdName = strings.TrimSpace(parts[1])
-				}
-				tabID := strings.TrimPrefix(sname, "cw_")
-				lastLines := ""
-				if capTxt := captureTmuxPane(sname, -12); capTxt != "" {
-					var nonEmpty []string
-					for _, ln := range strings.Split(capTxt, "\n") {
-						if t := strings.TrimSpace(ln); t != "" {
-							nonEmpty = append(nonEmpty, t)
-						}
+	for _, sname := range tmuxSnap.order {
+		if !strings.HasPrefix(sname, "cw_") {
+			continue
+		}
+		cmdName := tmuxSnap.commands[sname]
+		tabID := strings.TrimPrefix(sname, "cw_")
+		isJasna := strings.HasPrefix(tabID, "jasna_")
+		isDownload := strings.HasPrefix(tabID, "dl_")
+		lastLines := ""
+		if !isJasna && !isDownload {
+			if capTxt := captureTmuxPane(sname, -12); capTxt != "" {
+				var nonEmpty []string
+				for _, ln := range strings.Split(capTxt, "\n") {
+					if t := strings.TrimSpace(ln); t != "" {
+						nonEmpty = append(nonEmpty, t)
 					}
-					if len(nonEmpty) > 3 {
-						nonEmpty = nonEmpty[len(nonEmpty)-3:]
-					}
-					lastLines = strings.Join(nonEmpty, "\n")
 				}
-				tmuxSessions = append(tmuxSessions, TmuxSessionInfo{
-					Name:      sname,
-					TabID:     tabID,
-					Command:   cmdName,
-					IsJasna:   strings.HasPrefix(tabID, "jasna_"),
-					LastLines: lastLines,
-				})
+				if len(nonEmpty) > 3 {
+					nonEmpty = nonEmpty[len(nonEmpty)-3:]
+				}
+				lastLines = strings.Join(nonEmpty, "\n")
 			}
 		}
+		tmuxSessions = append(tmuxSessions, TmuxSessionInfo{
+			Name:      sname,
+			TabID:     tabID,
+			Command:   cmdName,
+			IsJasna:   isJasna,
+			LastLines: lastLines,
+		})
 	}
 
 	payload := overviewPayload{

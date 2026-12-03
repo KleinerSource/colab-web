@@ -71,28 +71,42 @@ type poolEntry struct {
 	closed      bool
 }
 
+const (
+	laneControl               = "control"
+	laneData                  = "data"
+	defaultDirectSSHIdleGrace = 10 * time.Minute
+	defaultDirectMaxChannels  = 6
+)
+
 // Pool enforces at most one underlying `colab ssh --proxy-mode` tunnel per Colab device
-// and multiplexes SSH channels (terminals, streaming files, fast probes) over it.
+// and multiplexes SSH channels (terminals, streaming files, fast probes) over it, while allowing
+// direct SSH nodes (`ssh::`) isolated control/data connections and automatic multi-connection scale-out.
 type Pool struct {
-	runner    colab.Runner
-	store     *config.Store
-	idleGrace time.Duration
+	runner            colab.Runner
+	store             *config.Store
+	idleGrace         time.Duration
+	directIdleGrace   time.Duration
+	directMaxChannels int
 
 	mu       sync.Mutex
-	entries  map[string]*poolEntry
+	entries  map[string]*poolEntry   // Colab single-tunnel pool: session -> entry
+	sshLanes map[string][]*poolEntry // Direct SSH multi-lane pool: session::lane -> entries
 	inflight map[string]*dialCall
 
 	dialFn func(ctx context.Context, session string, autoKey bool) (*ssh.Client, func(), error)
 }
 
-// NewPool creates a per-device single-tunnel SSH multiplexing pool.
+// NewPool creates a per-device SSH pool (strict single-tunnel for Colab, multi-lane for direct SSH).
 func NewPool(runner colab.Runner, store *config.Store) *Pool {
 	p := &Pool{
-		runner:    runner,
-		store:     store,
-		idleGrace: 90 * time.Second,
-		entries:   make(map[string]*poolEntry),
-		inflight:  make(map[string]*dialCall),
+		runner:            runner,
+		store:             store,
+		idleGrace:         90 * time.Second,
+		directIdleGrace:   defaultDirectSSHIdleGrace,
+		directMaxChannels: defaultDirectMaxChannels,
+		entries:           make(map[string]*poolEntry),
+		sshLanes:          make(map[string][]*poolEntry),
+		inflight:          make(map[string]*dialCall),
 	}
 	p.dialFn = p.dialReal
 	return p
@@ -137,11 +151,14 @@ func (p *Pool) requireOnlineTarget(rawSession string) (nodes.NodeKey, error) {
 	}
 }
 
-// Acquire returns a Lease on the device's single shared SSH tunnel, coalescing concurrent dials.
+// Acquire returns a Lease on the device's control SSH tunnel (strict 1/1 for Colab; isolated control lane for direct SSH).
 func (p *Pool) Acquire(ctx context.Context, rawSession string, autoKey bool) (*Lease, error) {
 	nk, err := p.requireOnlineTarget(rawSession)
 	if err != nil {
 		return nil, err
+	}
+	if nk.Provider == nodes.ProviderSSH {
+		return p.acquireDirectSSH(ctx, nk.Raw, laneControl, autoKey, false)
 	}
 	session := nk.Raw
 
@@ -200,6 +217,293 @@ func (p *Pool) Acquire(ctx context.Context, rawSession string, autoKey bool) (*L
 		go p.watchEntry(session, ent)
 		return p.newLease(session, ent), nil
 	}
+}
+
+// AcquireForData acquires a Lease for bulk file reads/writes. Colab shares the single 1/1 tunnel;
+// direct SSH uses the dedicated data lane isolated from control/watch streams.
+func (p *Pool) AcquireForData(ctx context.Context, rawSession string, autoKey bool) (*Lease, error) {
+	nk, err := p.requireOnlineTarget(rawSession)
+	if err != nil {
+		return nil, err
+	}
+	if nk.Provider == nodes.ProviderSSH {
+		return p.acquireDirectSSH(ctx, nk.Raw, laneData, autoKey, false)
+	}
+	return p.Acquire(ctx, nk.Raw, autoKey)
+}
+
+// AcquireForTerminal acquires a Lease for an interactive PTY terminal. Colab shares the single 1/1 tunnel;
+// direct SSH uses the dedicated data lane isolated from monitoring streams.
+func (p *Pool) AcquireForTerminal(ctx context.Context, rawSession string, autoKey bool) (*Lease, error) {
+	nk, err := p.requireOnlineTarget(rawSession)
+	if err != nil {
+		return nil, err
+	}
+	if nk.Provider == nodes.ProviderSSH {
+		return p.acquireDirectSSH(ctx, nk.Raw, laneData, autoKey, false)
+	}
+	return p.Acquire(ctx, nk.Raw, autoKey)
+}
+
+// OpenTerminalSession acquires a terminal Lease and opens an SSH session, automatically scaling out
+// to a fresh overflow connection if a reused direct SSH connection rejects opening a new session.
+func (p *Pool) OpenTerminalSession(ctx context.Context, rawSession string, autoKey bool) (*Lease, *ssh.Session, error) {
+	lease, err := p.AcquireForTerminal(ctx, rawSession, autoKey)
+	if err != nil {
+		return nil, nil, err
+	}
+	return p.openSessionWithScaleOut(ctx, rawSession, laneData, lease)
+}
+
+func (p *Pool) acquireDirectSSH(ctx context.Context, session, lane string, autoKey, forceNew bool) (*Lease, error) {
+	laneKey := session + "::" + lane
+	maxCh := p.directMaxChannels
+	if maxCh <= 0 {
+		maxCh = defaultDirectMaxChannels
+	}
+
+	for {
+		p.mu.Lock()
+		list := p.sshLanes[laneKey]
+		if !forceNew {
+			var best *poolEntry
+			for _, ent := range list {
+				if ent.closed || ent.refs >= maxCh {
+					continue
+				}
+				if best == nil || ent.refs < best.refs {
+					best = ent
+				}
+			}
+			if best != nil {
+				if best.idleTimer != nil {
+					best.idleTimer.Stop()
+					best.idleTimer = nil
+				}
+				best.refs++
+				p.mu.Unlock()
+				return p.newDirectLease(laneKey, best), nil
+			}
+		}
+
+		// Coalesce initial concurrent dials only when the lane has no active entries yet and !forceNew.
+		if !forceNew && len(list) == 0 {
+			if call, ok := p.inflight[laneKey]; ok {
+				p.mu.Unlock()
+				select {
+				case <-call.done:
+					if call.err != nil {
+						return nil, call.err
+					}
+					continue
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			}
+		}
+
+		var call *dialCall
+		if !forceNew && len(list) == 0 {
+			call = &dialCall{done: make(chan struct{})}
+			p.inflight[laneKey] = call
+		}
+		p.mu.Unlock()
+
+		client, cleanup, err := p.dialFn(ctx, session, autoKey)
+
+		p.mu.Lock()
+		if call != nil {
+			if cur, ok := p.inflight[laneKey]; ok && cur == call {
+				delete(p.inflight, laneKey)
+			}
+		}
+		if err != nil {
+			if call != nil {
+				call.err = err
+				close(call.done)
+			}
+			p.mu.Unlock()
+			return nil, err
+		}
+
+		ent := &poolEntry{
+			session:     session,
+			client:      client,
+			cleanup:     cleanup,
+			connectedAt: time.Now(),
+			refs:        1,
+		}
+		p.sshLanes[laneKey] = append(p.sshLanes[laneKey], ent)
+		if call != nil {
+			call.res = &dialResult{client: client, cleanup: cleanup}
+			close(call.done)
+		}
+		p.mu.Unlock()
+
+		go p.watchDirectEntry(laneKey, ent)
+		return p.newDirectLease(laneKey, ent), nil
+	}
+}
+
+func (p *Pool) newDirectLease(laneKey string, ent *poolEntry) *Lease {
+	return &Lease{
+		client: ent.client,
+		releaseFn: func() {
+			p.releaseDirectEntry(laneKey, ent)
+		},
+	}
+}
+
+func (p *Pool) releaseDirectEntry(laneKey string, ent *poolEntry) {
+	p.mu.Lock()
+	if ent.closed {
+		p.mu.Unlock()
+		return
+	}
+	if ent.refs > 0 {
+		ent.refs--
+	}
+	if ent.refs == 0 {
+		grace := p.directIdleGrace
+		if grace <= 0 {
+			p.removeDirectEntryLocked(laneKey, ent)
+			ent.closed = true
+			p.mu.Unlock()
+			if ent.cleanup != nil {
+				ent.cleanup()
+			}
+			return
+		}
+		ent.idleTimer = time.AfterFunc(grace, func() {
+			p.closeDirectIfIdle(laneKey, ent)
+		})
+	}
+	p.mu.Unlock()
+}
+
+func (p *Pool) removeDirectEntryLocked(laneKey string, ent *poolEntry) {
+	list := p.sshLanes[laneKey]
+	if len(list) == 0 {
+		return
+	}
+	filtered := list[:0]
+	for _, item := range list {
+		if item != ent {
+			filtered = append(filtered, item)
+		}
+	}
+	if len(filtered) == 0 {
+		delete(p.sshLanes, laneKey)
+	} else {
+		p.sshLanes[laneKey] = filtered
+	}
+}
+
+func (p *Pool) closeDirectIfIdle(laneKey string, ent *poolEntry) {
+	p.mu.Lock()
+	if ent.closed || ent.refs > 0 {
+		p.mu.Unlock()
+		return
+	}
+	p.removeDirectEntryLocked(laneKey, ent)
+	ent.closed = true
+	p.mu.Unlock()
+
+	if ent.cleanup != nil {
+		ent.cleanup()
+	}
+}
+
+func (p *Pool) evictDirectEntry(laneKey string, ent *poolEntry) {
+	p.mu.Lock()
+	if ent.closed {
+		p.mu.Unlock()
+		return
+	}
+	if ent.idleTimer != nil {
+		ent.idleTimer.Stop()
+		ent.idleTimer = nil
+	}
+	p.removeDirectEntryLocked(laneKey, ent)
+	ent.closed = true
+	p.mu.Unlock()
+
+	if ent.cleanup != nil {
+		ent.cleanup()
+	}
+}
+
+func (p *Pool) watchDirectEntry(laneKey string, ent *poolEntry) {
+	if ent.client == nil {
+		return
+	}
+	waitDone := make(chan error, 1)
+	go func() {
+		waitDone <- ent.client.Wait()
+	}()
+
+	ticker := time.NewTicker(25 * time.Second)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-waitDone:
+			p.evictDirectEntry(laneKey, ent)
+			return
+		case <-ticker.C:
+			p.mu.Lock()
+			isClosed := ent.closed
+			p.mu.Unlock()
+			if isClosed {
+				return
+			}
+			probeDone := make(chan error, 1)
+			go func() {
+				_, _, err := ent.client.SendRequest("keepalive@openssh.com", true, nil)
+				probeDone <- err
+			}()
+			timer := time.NewTimer(10 * time.Second)
+			select {
+			case err := <-probeDone:
+				timer.Stop()
+				if err != nil {
+					p.evictDirectEntry(laneKey, ent)
+					return
+				}
+			case <-timer.C:
+				p.evictDirectEntry(laneKey, ent)
+				return
+			case <-waitDone:
+				timer.Stop()
+				p.evictDirectEntry(laneKey, ent)
+				return
+			}
+		}
+	}
+}
+
+func isDirectSSHSession(session string) bool {
+	nk, err := nodes.ParseNodeKey(session)
+	return err == nil && nk.Provider == nodes.ProviderSSH
+}
+
+func (p *Pool) openSessionWithScaleOut(ctx context.Context, session, lane string, lease *Lease) (*Lease, *ssh.Session, error) {
+	sess, err := lease.Client().NewSession()
+	if err == nil || !isDirectSSHSession(session) {
+		return lease, sess, err
+	}
+	// On direct SSH nodes, server MaxSessions may be lower than directMaxChannels; open an overflow client and retry.
+	overflowLease, acqErr := p.acquireDirectSSH(ctx, session, lane, false, true)
+	if acqErr != nil {
+		return lease, nil, err
+	}
+	sess2, err2 := overflowLease.Client().NewSession()
+	if err2 != nil {
+		overflowLease.Release()
+		return lease, nil, err2
+	}
+	lease.Release()
+	return overflowLease, sess2, nil
 }
 
 func (p *Pool) newLease(session string, ent *poolEntry) *Lease {
@@ -310,12 +614,29 @@ func (p *Pool) probeAndEvictIfHung(rawSession string, client *ssh.Client) {
 	}
 	session := canonicalSessionKey(rawSession)
 	p.mu.Lock()
-	ent, ok := p.entries[session]
-	if !ok || ent.closed || ent.client != client {
-		p.mu.Unlock()
-		return
+	var targetEnt *poolEntry
+	var directLaneKey string
+	if ent, ok := p.entries[session]; ok && !ent.closed && ent.client == client {
+		targetEnt = ent
+	} else {
+		for _, lane := range []string{laneControl, laneData} {
+			lk := session + "::" + lane
+			for _, ent := range p.sshLanes[lk] {
+				if !ent.closed && ent.client == client {
+					targetEnt = ent
+					directLaneKey = lk
+					break
+				}
+			}
+			if targetEnt != nil {
+				break
+			}
+		}
 	}
 	p.mu.Unlock()
+	if targetEnt == nil {
+		return
+	}
 
 	probeDone := make(chan error, 1)
 	go func() {
@@ -328,10 +649,18 @@ func (p *Pool) probeAndEvictIfHung(rawSession string, client *ssh.Client) {
 	select {
 	case err := <-probeDone:
 		if err != nil {
-			p.evictEntry(session, ent)
+			if directLaneKey != "" {
+				p.evictDirectEntry(directLaneKey, targetEnt)
+			} else {
+				p.evictEntry(session, targetEnt)
+			}
 		}
 	case <-timer.C:
-		p.evictEntry(session, ent)
+		if directLaneKey != "" {
+			p.evictDirectEntry(directLaneKey, targetEnt)
+		} else {
+			p.evictEntry(session, targetEnt)
+		}
 	}
 }
 
@@ -356,51 +685,98 @@ func (p *Pool) evictEntry(session string, ent *poolEntry) {
 	}
 }
 
-// Status returns the current tunnel state for a session.
+// Status returns the current tunnel state for a session (Colab single tunnel; non-Colab aggregates lanes if active).
 func (p *Pool) Status(rawSession string) TunnelStatus {
 	session := canonicalSessionKey(rawSession)
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	ent, ok := p.entries[session]
-	if !ok || ent.closed {
+	if ent, ok := p.entries[session]; ok && !ent.closed {
+		ts := ent.connectedAt
 		return TunnelStatus{
 			Session:        session,
-			Active:         false,
+			Active:         true,
+			ActiveChannels: ent.refs,
+			ConnectedAt:    &ts,
 			IdleTimeoutSec: int(p.idleGrace.Seconds()),
 		}
 	}
-	ts := ent.connectedAt
+	if isDirectSSHSession(session) {
+		var totalRefs int
+		var earliest *time.Time
+		active := false
+		for _, lane := range []string{laneControl, laneData} {
+			for _, ent := range p.sshLanes[session+"::"+lane] {
+				if ent.closed {
+					continue
+				}
+				active = true
+				totalRefs += ent.refs
+				ts := ent.connectedAt
+				if earliest == nil || ts.Before(*earliest) {
+					earliest = &ts
+				}
+			}
+		}
+		if active {
+			return TunnelStatus{
+				Session:        session,
+				Active:         true,
+				ActiveChannels: totalRefs,
+				ConnectedAt:    earliest,
+				IdleTimeoutSec: int(p.directIdleGrace.Seconds()),
+			}
+		}
+		return TunnelStatus{
+			Session:        session,
+			Active:         false,
+			IdleTimeoutSec: int(p.directIdleGrace.Seconds()),
+		}
+	}
 	return TunnelStatus{
 		Session:        session,
-		Active:         true,
-		ActiveChannels: ent.refs,
-		ConnectedAt:    &ts,
+		Active:         false,
 		IdleTimeoutSec: int(p.idleGrace.Seconds()),
 	}
 }
 
-// Disconnect closes the active shared SSH tunnel for a session so external tools (e.g. VS Code)
-// can use Colab's 1/1 SSH slot. Remote tmux processes keep running undisturbed.
+// Disconnect closes all active pooled SSH connections for a session. For Colab this frees the 1/1 SSH slot;
+// for direct SSH nodes it tears down both control and data lanes. Remote tmux processes keep running undisturbed.
 func (p *Pool) Disconnect(rawSession string) bool {
 	session := canonicalSessionKey(rawSession)
 	p.mu.Lock()
-	ent, ok := p.entries[session]
-	if !ok || ent.closed {
-		p.mu.Unlock()
-		return false
+	var toClose []*poolEntry
+	if ent, ok := p.entries[session]; ok && !ent.closed {
+		if ent.idleTimer != nil {
+			ent.idleTimer.Stop()
+			ent.idleTimer = nil
+		}
+		delete(p.entries, session)
+		ent.closed = true
+		toClose = append(toClose, ent)
 	}
-	if ent.idleTimer != nil {
-		ent.idleTimer.Stop()
-		ent.idleTimer = nil
+	for _, lane := range []string{laneControl, laneData} {
+		lk := session + "::" + lane
+		for _, ent := range p.sshLanes[lk] {
+			if ent.closed {
+				continue
+			}
+			if ent.idleTimer != nil {
+				ent.idleTimer.Stop()
+				ent.idleTimer = nil
+			}
+			ent.closed = true
+			toClose = append(toClose, ent)
+		}
+		delete(p.sshLanes, lk)
 	}
-	delete(p.entries, session)
-	ent.closed = true
 	p.mu.Unlock()
 
-	if ent.cleanup != nil {
-		ent.cleanup()
+	for _, ent := range toClose {
+		if ent.cleanup != nil {
+			ent.cleanup()
+		}
 	}
-	return true
+	return len(toClose) > 0
 }
 
 // DisconnectAccount closes all pooled SSH tunnels belonging to accountID and returns the closed count.
@@ -446,6 +822,17 @@ func (p *Pool) Shutdown() {
 		ent.closed = true
 		delete(p.entries, k)
 		list = append(list, ent)
+	}
+	for lk, ents := range p.sshLanes {
+		for _, ent := range ents {
+			if ent.idleTimer != nil {
+				ent.idleTimer.Stop()
+				ent.idleTimer = nil
+			}
+			ent.closed = true
+			list = append(list, ent)
+		}
+		delete(p.sshLanes, lk)
 	}
 	p.mu.Unlock()
 
@@ -599,28 +986,35 @@ func (p *Pool) dialReal(ctx context.Context, rawSession string, autoKey bool) (*
 	return client, cleanup, nil
 }
 
-// Exec runs a short-lived non-PTY command on an ephemeral channel over the session's shared SSH tunnel.
+// Exec runs a short-lived non-PTY command on an ephemeral channel over the session's control SSH tunnel.
 func (p *Pool) Exec(ctx context.Context, session, command string, stdin io.Reader) (string, string, error) {
 	lease, err := p.Acquire(ctx, session, false)
 	if err != nil {
 		return "", "", err
 	}
-	defer lease.Release()
+	defer func() {
+		if lease != nil {
+			lease.Release()
+		}
+	}()
 
-	client := lease.Client()
 	type newSessionResult struct {
-		sess *ssh.Session
-		err  error
+		lease *Lease
+		sess  *ssh.Session
+		err   error
 	}
 	sessCh := make(chan newSessionResult, 1)
-	go func() {
-		s, err := client.NewSession()
-		sessCh <- newSessionResult{sess: s, err: err}
-	}()
+	go func(curLease *Lease) {
+		nextLease, s, sErr := p.openSessionWithScaleOut(ctx, session, laneControl, curLease)
+		sessCh <- newSessionResult{lease: nextLease, sess: s, err: sErr}
+	}(lease)
 
 	var sess *ssh.Session
 	select {
 	case res := <-sessCh:
+		if res.lease != nil {
+			lease = res.lease
+		}
 		if res.err != nil {
 			return "", "", res.err
 		}
@@ -632,11 +1026,12 @@ func (p *Pool) Exec(ctx context.Context, session, command string, stdin io.Reade
 			}
 		}()
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			go p.probeAndEvictIfHung(session, client)
+			go p.probeAndEvictIfHung(session, lease.Client())
 		}
 		return "", "", ctx.Err()
 	}
 	defer sess.Close()
+	client := lease.Client()
 
 	var stdout, stderr bytes.Buffer
 	sess.Stdout = &stdout
@@ -665,13 +1060,14 @@ func (p *Pool) Exec(ctx context.Context, session, command string, stdin io.Reade
 
 // OpenReadStream stats a remote file and returns a zero-buffering binary stream with exact byte size.
 func (p *Pool) OpenReadStream(ctx context.Context, session, remotePath string) (int64, io.ReadCloser, func(), error) {
-	lease, err := p.Acquire(ctx, session, false)
+	lease, err := p.AcquireForData(ctx, session, false)
 	if err != nil {
 		return 0, nil, nil, err
 	}
 
-	// Step 1: exact stat over multiplexed channel
-	statSess, err := lease.Client().NewSession()
+	// Step 1: exact stat over data/shared channel
+	var statSess *ssh.Session
+	lease, statSess, err = p.openSessionWithScaleOut(ctx, session, laneData, lease)
 	if err != nil {
 		lease.Release()
 		return 0, nil, nil, err
@@ -707,7 +1103,8 @@ func (p *Pool) OpenReadStream(ctx context.Context, session, remotePath string) (
 	}
 
 	// Step 2: open streaming binary `cat` channel
-	streamSess, err := lease.Client().NewSession()
+	var streamSess *ssh.Session
+	lease, streamSess, err = p.openSessionWithScaleOut(ctx, session, laneData, lease)
 	if err != nil {
 		lease.Release()
 		return 0, nil, nil, err
@@ -743,13 +1140,18 @@ func (p *Pool) OpenReadStream(ctx context.Context, session, remotePath string) (
 // It acquires the SSH lease and starts the remote write process BEFORE reading any byte from r
 // so callers can safely fall back if SSH setup fails.
 func (p *Pool) OpenWriteStream(ctx context.Context, session, remotePath string, r io.Reader) error {
-	lease, err := p.Acquire(ctx, session, false)
+	lease, err := p.AcquireForData(ctx, session, false)
 	if err != nil {
 		return err
 	}
-	defer lease.Release()
+	defer func() {
+		if lease != nil {
+			lease.Release()
+		}
+	}()
 
-	sess, err := lease.Client().NewSession()
+	var sess *ssh.Session
+	lease, sess, err = p.openSessionWithScaleOut(ctx, session, laneData, lease)
 	if err != nil {
 		return err
 	}
@@ -859,7 +1261,8 @@ func (p *Pool) OpenCommandStream(ctx context.Context, session, command string) (
 		return nil, err
 	}
 
-	sess, err := lease.Client().NewSession()
+	var sess *ssh.Session
+	lease, sess, err = p.openSessionWithScaleOut(ctx, session, laneControl, lease)
 	if err != nil {
 		lease.Release()
 		return nil, err

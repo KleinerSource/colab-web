@@ -77,6 +77,8 @@ struct MainTabView: View {
                     .tag(AppTab.jasna)
 
                 TerminalContainerView()
+                    .toolbarBackground(AppTheme.cardBackground, for: .tabBar)
+                    .toolbarBackground(.visible, for: .tabBar)
                     .tabItem {
                         Label("终端", systemImage: "terminal")
                     }

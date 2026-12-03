@@ -79,6 +79,40 @@ func (r *Registry) UpdateProbeCache(nodeKey string, summary ProbeSummary) {
 	r.mu.Unlock()
 }
 
+// MergeLiveProbe merges fresh online OS/arch/GPU telemetry pushed by Jasna's persistent watch stream
+// into probeCache while preserving existing HomeDir / LatencyMs metadata so background SSH probes can be skipped.
+func (r *Registry) MergeLiveProbe(nodeKey string, update ProbeSummary) {
+	if r == nil || strings.TrimSpace(nodeKey) == "" {
+		return
+	}
+	if update.ProbedAtSec == 0 {
+		update.ProbedAtSec = time.Now().Unix()
+	}
+	r.mu.Lock()
+	prev := r.probeCache[nodeKey]
+	if update.HomeDir == "" {
+		update.HomeDir = prev.HomeDir
+	}
+	if update.LatencyMs == 0 {
+		update.LatencyMs = prev.LatencyMs
+	}
+	if update.OSInfo == "" {
+		update.OSInfo = prev.OSInfo
+	}
+	if update.Arch == "" {
+		update.Arch = prev.Arch
+	}
+	if len(update.GPUNames) == 0 && len(prev.GPUNames) > 0 {
+		update.GPUNames = append([]string(nil), prev.GPUNames...)
+		update.GPUCount = prev.GPUCount
+	}
+	if update.DriverVer == "" {
+		update.DriverVer = prev.DriverVer
+	}
+	r.probeCache[nodeKey] = update
+	r.mu.Unlock()
+}
+
 // InvalidateNode drops cached probe metadata for nodeKey.
 func (r *Registry) InvalidateNode(nodeKey string) {
 	if r == nil {
@@ -118,7 +152,7 @@ func (r *Registry) StartBackground() {
 				return
 			case <-ticker.C:
 				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-				list := r.refreshLocalAndSSHNodes(ctx, true)
+				list := r.refreshLocalAndSSHNodesWithSkip(ctx, true, 45*time.Second)
 				cancel()
 				r.emitChanged(list)
 			}
@@ -239,6 +273,10 @@ func (r *Registry) EmitSnapshotWithColab(colabList []colab.SessionInfo) {
 }
 
 func (r *Registry) refreshLocalAndSSHNodes(ctx context.Context, forceProbes bool) []colab.SessionInfo {
+	return r.refreshLocalAndSSHNodesWithSkip(ctx, forceProbes, 0)
+}
+
+func (r *Registry) refreshLocalAndSSHNodesWithSkip(ctx context.Context, forceProbes bool, skipFreshOnlineTTL time.Duration) []colab.SessionInfo {
 	if r == nil {
 		return []colab.SessionInfo{}
 	}
@@ -249,11 +287,11 @@ func (r *Registry) refreshLocalAndSSHNodes(ctx context.Context, forceProbes bool
 	if r.store != nil {
 		ln := r.store.GetLocalNode()
 		if runtime.GOOS == "linux" && ln.Enabled {
-			out = append(out, r.buildLocalNodeSession(ctx, ln, forceProbes))
+			out = append(out, r.buildLocalNodeSessionWithSkip(ctx, ln, forceProbes, skipFreshOnlineTTL))
 		}
 		sshNodes := r.store.EnabledSSHNodes()
 		if len(sshNodes) > 0 {
-			out = append(out, r.buildSSHNodeSessions(ctx, sshNodes, forceProbes)...)
+			out = append(out, r.buildSSHNodeSessionsWithSkip(ctx, sshNodes, forceProbes, skipFreshOnlineTTL)...)
 		}
 	}
 	if r.colabSvc != nil && (r.store == nil || r.store.IsColabEnabled()) {
@@ -455,6 +493,10 @@ func (r *Registry) ListNodes(ctx context.Context, force bool, providerFilter, ac
 }
 
 func (r *Registry) getOrProbe(ctx context.Context, key string, force bool) ProbeSummary {
+	return r.getOrProbeWithSkip(ctx, key, force, 0)
+}
+
+func (r *Registry) getOrProbeWithSkip(ctx context.Context, key string, force bool, skipFreshOnlineTTL time.Duration) ProbeSummary {
 	r.mu.RLock()
 	cached, hasCached := r.probeCache[key]
 	probeFn := r.probeFn
@@ -462,6 +504,12 @@ func (r *Registry) getOrProbe(ctx context.Context, key string, force bool) Probe
 
 	if !force && hasCached && time.Now().Unix()-cached.ProbedAtSec < 45 {
 		return cached
+	}
+	if force && skipFreshOnlineTTL > 0 && hasCached && cached.Online {
+		ageSec := time.Now().Unix() - cached.ProbedAtSec
+		if ageSec >= 0 && ageSec < int64(skipFreshOnlineTTL.Seconds()) {
+			return cached
+		}
 	}
 	if probeFn == nil {
 		return cached
@@ -529,7 +577,11 @@ func formatHardwareLabel(sum ProbeSummary, fallback string) (hardware, accel str
 }
 
 func (r *Registry) buildLocalNodeSession(ctx context.Context, ln config.LocalNodeConfig, force bool) colab.SessionInfo {
-	sum := r.getOrProbe(ctx, config.LocalNodeKey, force)
+	return r.buildLocalNodeSessionWithSkip(ctx, ln, force, 0)
+}
+
+func (r *Registry) buildLocalNodeSessionWithSkip(ctx context.Context, ln config.LocalNodeConfig, force bool, skipFreshOnlineTTL time.Duration) colab.SessionInfo {
+	sum := r.getOrProbeWithSkip(ctx, config.LocalNodeKey, force, skipFreshOnlineTTL)
 	return r.buildLocalNodeSessionWithSummary(ln, sum)
 }
 
@@ -583,8 +635,19 @@ func (r *Registry) buildLocalNodeSessionWithSummary(ln config.LocalNodeConfig, s
 }
 
 func (r *Registry) buildSSHNodeSessions(ctx context.Context, list []config.SSHNodeConfig, force bool) []colab.SessionInfo {
+	return r.buildSSHNodeSessionsWithSkip(ctx, list, force, 0)
+}
+
+func (r *Registry) buildSSHNodeSessionsWithSkip(ctx context.Context, list []config.SSHNodeConfig, force bool, skipFreshOnlineTTL time.Duration) []colab.SessionInfo {
 	out := make([]colab.SessionInfo, len(list))
-	sem := make(chan struct{}, 4)
+	conc := len(list)
+	if conc > 16 {
+		conc = 16
+	}
+	if conc < 1 {
+		conc = 1
+	}
+	sem := make(chan struct{}, conc)
 	var wg sync.WaitGroup
 
 	for i, node := range list {
@@ -596,7 +659,7 @@ func (r *Registry) buildSSHNodeSessions(ctx context.Context, list []config.SSHNo
 			if force {
 				select {
 				case sem <- struct{}{}:
-					sum = r.getOrProbe(ctx, key, true)
+					sum = r.getOrProbeWithSkip(ctx, key, true, skipFreshOnlineTTL)
 					<-sem
 				case <-ctx.Done():
 					sum = r.getOrProbe(ctx, key, false)

@@ -6,6 +6,12 @@ struct DashboardView: View {
     @State private var selectedJobForLog: Job?
     @State private var showServerProfiles = false
 
+    private var showsColabSections: Bool {
+        store.colabEnabled
+            && store.selectedAccountFilter != "provider:ssh"
+            && store.selectedAccountFilter != "provider:local"
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -14,7 +20,7 @@ struct DashboardView: View {
                         zeroNodeGuideCard
                     }
                     providerSummarySection
-                    if store.colabEnabled {
+                    if showsColabSections {
                         quotaSection
                         accountSection
                     }
@@ -104,97 +110,12 @@ struct DashboardView: View {
 
     @ViewBuilder
     private var providerSummarySection: some View {
-        let localCount = store.sessions.filter { $0.isLocalNode }.count
-        let sshCount = store.sessions.filter { $0.isSSHNode }.count
-        let colabCount = store.sessions.filter { $0.isColabNode }.count
-
         SectionHeaderRow(title: "算力集群总览", count: store.activeSessions.count)
-
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                providerChip(title: "全部节点 (\(store.sessions.count))", filter: "all", tint: .accentColor)
-                if localCount > 0 || store.selectedAccountFilter == "provider:local" {
-                    providerChip(title: "本机 GPU (\(localCount))", filter: "provider:local", tint: .green)
-                }
-                if !store.sshNodes.isEmpty || sshCount > 0 {
-                    providerChip(title: "SSH 服务器 (\(sshCount))", filter: "provider:ssh", tint: .cyan)
-                }
-                if store.colabEnabled || colabCount > 0 {
-                    providerChip(title: "Colab (\(colabCount))", filter: "provider:colab", tint: .orange)
-                }
-            }
-        }
-    }
-
-    private func providerChip(title: String, filter: String, tint: Color) -> some View {
-        let selected = store.selectedAccountFilter == filter
-        return Button {
-            store.selectedAccountFilter = (filter != "all" && selected) ? "all" : filter
-        } label: {
-            Text(title)
-                .font(.caption.weight(.semibold))
-                .lineLimit(1)
-                .padding(.horizontal, 11)
-                .padding(.vertical, 6)
-                .foregroundColor(selected ? .white : .primary)
-                .background(selected ? tint : AppTheme.cardBackground)
-                .clipShape(Capsule())
-        }
-        .buttonStyle(.plain)
+        ClusterScopeBar(showAccountBalance: true)
     }
 
     @ViewBuilder
     private var quotaSection: some View {
-        if store.accounts.count > 1 {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    Button {
-                        store.selectedAccountFilter = "all"
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "square.stack.3d.up.fill")
-                                .font(.caption2)
-                            Text("全部账号 (\(store.sessions.count))")
-                                .font(.caption.weight(.semibold))
-                        }
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 6)
-                        .foregroundColor(store.selectedAccountFilter == "all" ? .white : .primary)
-                        .background(store.selectedAccountFilter == "all" ? Color.accentColor : AppTheme.cardBackground)
-                        .clipShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-
-                    ForEach(store.enabledAccounts) { acc in
-                        let selected = store.selectedAccountFilter == acc.id
-                        Button {
-                            store.selectedAccountFilter = selected ? "all" : acc.id
-                        } label: {
-                            HStack(spacing: 6) {
-                                Circle()
-                                    .fill(AccountColorPalette.color(for: acc.color))
-                                    .frame(width: 7, height: 7)
-                                Text(acc.name)
-                                    .font(.caption.weight(.semibold))
-                                    .lineLimit(1)
-                                if let bal = acc.balance {
-                                    Text(String(format: "%.1f", bal))
-                                        .font(.caption2.monospacedDigit())
-                                        .foregroundColor(selected ? .white.opacity(0.9) : .secondary)
-                                }
-                            }
-                            .padding(.horizontal, 11)
-                            .padding(.vertical, 6)
-                            .foregroundColor(selected ? .white : .primary)
-                            .background(selected ? AccountColorPalette.color(for: acc.color) : AppTheme.cardBackground)
-                            .clipShape(Capsule())
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-            }
-        }
-
         SectionHeaderRow(title: "算力配额")
 
         if let usage = store.filteredUsage {

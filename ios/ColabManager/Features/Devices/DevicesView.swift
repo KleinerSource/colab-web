@@ -36,7 +36,8 @@ struct DevicesView: View {
                 if (store.filteredActiveSessions.isEmpty && visibleOrphanSessions.isEmpty && store.activeProvisionJobs.isEmpty && store.sshNodes.isEmpty && !(store.localNodeConfig?.enabled == true)) || showFilteredEmptyOverlay {
                     VStack(spacing: 0) {
                         if showProviderFilterBar {
-                            accountFilterBar(horizontalPadding: 16)
+                            ClusterScopeBar(showAccountBalance: false)
+                                .padding(.horizontal, 16)
                                 .padding(.top, 8)
                                 .padding(.bottom, 8)
                         }
@@ -55,9 +56,10 @@ struct DevicesView: View {
                     List {
                         if showProviderFilterBar {
                             Section {
-                                accountFilterBar()
+                                ClusterScopeBar(showAccountBalance: false)
                             }
-                            .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
+                            .listRowBackground(Color.clear)
+                            .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
                         }
 
                         if store.localNodeSupported, let localCfg = store.localNodeConfig, localCfg.enabled {
@@ -370,92 +372,6 @@ struct DevicesView: View {
                 Button("取消", role: .cancel) {}
             }
         }
-    }
-
-    private func accountFilterBar(horizontalPadding: CGFloat = 0) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                filterPill(
-                    title: "全部分组 (\(store.sessions.count))",
-                    selected: store.selectedAccountFilter == "all",
-                    tint: .accentColor
-                ) {
-                    store.selectedAccountFilter = "all"
-                }
-
-                if store.sessions.contains(where: { $0.isLocalNode }) || store.selectedAccountFilter == "provider:local" {
-                    let localCount = store.sessions.filter { $0.isLocalNode }.count
-                    filterPill(
-                        title: "本机 (\(localCount))",
-                        selected: store.selectedAccountFilter == "provider:local",
-                        tint: .green
-                    ) {
-                        store.selectedAccountFilter = store.selectedAccountFilter == "provider:local" ? "all" : "provider:local"
-                    }
-                }
-
-                if !store.sshNodes.isEmpty || store.sessions.contains(where: { $0.isSSHNode }) {
-                    let sshCount = store.sessions.filter { $0.isSSHNode }.count
-                    filterPill(
-                        title: "SSH (\(sshCount))",
-                        selected: store.selectedAccountFilter == "provider:ssh",
-                        tint: .cyan
-                    ) {
-                        store.selectedAccountFilter = store.selectedAccountFilter == "provider:ssh" ? "all" : "provider:ssh"
-                    }
-                }
-
-                if store.colabEnabled {
-                    let colabCount = store.sessions.filter { $0.isColabNode }.count
-                    filterPill(
-                        title: "Colab (\(colabCount))",
-                        selected: store.selectedAccountFilter == "provider:colab",
-                        tint: .orange
-                    ) {
-                        store.selectedAccountFilter = store.selectedAccountFilter == "provider:colab" ? "all" : "provider:colab"
-                    }
-
-                    ForEach(store.enabledAccounts) { acc in
-                        let selected = store.selectedAccountFilter == acc.id
-                        let cnt = store.sessions.filter { $0.isColabNode && ($0.accountId ?? "default") == acc.id }.count
-                        let tint = AccountColorPalette.color(for: acc.color)
-                        Button {
-                            store.selectedAccountFilter = selected ? "all" : acc.id
-                        } label: {
-                            HStack(spacing: 5) {
-                                Circle()
-                                    .fill(tint)
-                                    .frame(width: 7, height: 7)
-                                Text("\(acc.name) (\(cnt))")
-                                    .font(.caption.weight(.semibold))
-                                    .lineLimit(1)
-                            }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .foregroundColor(selected ? .white : .primary)
-                            .background(selected ? tint : Color.secondary.opacity(0.14))
-                            .clipShape(Capsule())
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-            }
-            .padding(.horizontal, horizontalPadding)
-        }
-    }
-
-    private func filterPill(title: String, selected: Bool, tint: Color, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.caption.weight(.semibold))
-                .lineLimit(1)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .foregroundColor(selected ? .white : .primary)
-                .background(selected ? tint : Color.secondary.opacity(0.14))
-                .clipShape(Capsule())
-        }
-        .buttonStyle(.plain)
     }
 
     private func sessionRow(_ sess: SessionInfo) -> some View {

@@ -69,6 +69,7 @@ import { JasnaTaskDetailModal } from '../components/JasnaTaskDetailModal';
 import { JasnaCreateTaskModal } from '../components/JasnaCreateTaskModal';
 import { JasnaTaskCenterPanel } from '../components/JasnaTaskCenterPanel';
 import { JasnaBatchDeployModal } from '../components/JasnaBatchDeployModal';
+import { TerminalModal, TerminalModalTarget } from '../components/TerminalModal';
 import { TaskStageStepper } from '../components/TaskStageProgress';
 import {
   ACTIVE_TASK_STAGES,
@@ -183,6 +184,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   const [expandedDownloads, setExpandedDownloads] = useState<Record<string, boolean>>({});
   const [historyFilter, setHistoryFilter] = useState<'all' | 'inference' | 'download'>('all');
   const [tmuxExpanded, setTmuxExpanded] = useState(false);
+  const [terminalModalTarget, setTerminalModalTarget] = useState<TerminalModalTarget | null>(null);
 
   // Modals state
   const [workspaceMode, setWorkspaceMode] = useState<'center' | 'node'>('center');
@@ -278,6 +280,9 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   });
   const sessionExists = Boolean(session && manageableSessions.some((s) => getSessionKey(s) === session));
   const selectedSessInfo = manageableSessions.find((s) => getSessionKey(s) === session) || null;
+  const terminalModalSessionExists = Boolean(
+    terminalModalTarget && manageableSessions.some((s) => getSessionKey(s) === terminalModalTarget.session)
+  );
   const isNonColabKey = session.startsWith('ssh::') || session.startsWith('local::');
   const isColabNode = !isNonColabKey && (!selectedSessInfo?.provider || selectedSessInfo.provider === 'colab');
   const hasRuntimeLimit = isNonColabKey
@@ -3065,19 +3070,26 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                               )}
                               <button
                                 type="button"
+                                title="在弹窗中打开交互终端（不离开当前页）"
                                 onClick={() =>
-                                  onOpenTerminal(
+                                  setTerminalModalTarget({
                                     session,
-                                    ts.tab_id,
-                                    matchedTask
+                                    tabId: ts.tab_id,
+                                    title: matchedTask
                                       ? `Jasna-${ts.tab_id.slice(-4)}`
                                       : matchedDownload
                                       ? `下载-${matchedDownload.id.slice(-4)}`
-                                      : ts.tab_id
-                                  )
+                                      : ts.tab_id,
+                                    subtitle: matchedTask
+                                      ? summarizeTaskTarget(matchedTask) || matchedTask.model_label || matchedTask.model
+                                      : matchedDownload
+                                      ? '批量下载后台会话'
+                                      : undefined,
+                                  })
                                 }
-                                className="text-[11px] px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-400 hover:bg-emerald-500/30 cursor-pointer font-medium"
+                                className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-400 hover:bg-emerald-500/30 cursor-pointer font-medium"
                               >
+                                <TerminalSquare className="w-3 h-3" />
                                 终端
                               </button>
                             </div>
@@ -3188,6 +3200,17 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
         }}
         onConfigUpdated={(updated) => setCfgMeta(updated)}
         onRefreshOverview={() => void fetchOverview(true, true)}
+      />
+
+      {/* Modal Terminal Drawer for Device Background Sessions */}
+      <TerminalModal
+        target={terminalModalTarget}
+        sessionExists={terminalModalSessionExists}
+        onClose={() => setTerminalModalTarget(null)}
+        onOpenInFullPage={(sess, tabId, title) => {
+          setTerminalModalTarget(null);
+          onOpenTerminal(sess, tabId, title);
+        }}
       />
 
       {/* Logs Modal Drawer */}

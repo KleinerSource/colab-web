@@ -221,6 +221,9 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
   const session = activeTab?.session || '';
   const activeSessionObj = activeSessions.find((s) => getSessionKey(s) === session) || null;
   const sessionExists = Boolean(activeSessionObj);
+  const isColabActiveSession = Boolean(
+    activeSessionObj && (!activeSessionObj.provider || activeSessionObj.provider === 'colab')
+  );
   const connected = activeTab?.status === 'connected';
   const connecting = activeTab?.status === 'connecting';
   const filesSession = session || selectedNode;
@@ -298,7 +301,7 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
   }, [visible, showFilesPane, filesWidth, showMonitorBar]);
 
   useEffect(() => {
-    if (!visible || !session || !sessionExists) {
+    if (!visible || !session || !sessionExists || !isColabActiveSession) {
       setPoolStatus(null);
       return;
     }
@@ -317,7 +320,7 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [visible, session, sessionExists]);
+  }, [visible, session, sessionExists, isColabActiveSession]);
 
   const refreshMonitor = useCallback(
     async (silent = false) => {
@@ -342,6 +345,10 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
       onOverview: (ov) => {
         setMonitorOverview(ov);
         setLoadingMonitor(false);
+        if (!isColabActiveSession) {
+          setPoolStatus(null);
+          return;
+        }
         setPoolStatus((prev) =>
           prev
             ? { ...prev, active: ov.ssh_tunnel_active, active_channels: ov.ssh_channels }
@@ -350,7 +357,7 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
       },
     });
     return unsub;
-  }, [visible, showMonitorBar, session, sessionExists, refreshMonitor]);
+  }, [visible, showMonitorBar, session, sessionExists, isColabActiveSession, refreshMonitor]);
 
   const handleReleaseSharedSSH = async () => {
     if (!session) return;
@@ -597,7 +604,7 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
             多任务总览{monitorOverview?.tmux_sessions?.length ? ` (${monitorOverview.tmux_sessions.length})` : ''}
           </button>
 
-          {poolStatus?.active && activeSessionObj?.provider !== 'local' && (
+          {isColabActiveSession && poolStatus?.active && (
             <button
               onClick={handleReleaseSharedSSH}
               title={`共享 SSH 单管道已复用 ${poolStatus.active_channels} 个通道；点击释放给 VS Code 使用（远端 tmux 任务不停止）`}

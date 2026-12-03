@@ -63,9 +63,39 @@ struct JasnaPublishTaskSheet: View {
         store.taskPool?.nodes ?? []
     }
 
+    private func candidateRank(_ c: NodeScheduleCandidate) -> Int {
+        let ready = (mode == "trial") ? c.eligibleForTrial : c.eligibleForRun
+        if ready { return 0 }
+        if c.jasnaInstalled { return 1 }
+        return 2
+    }
+
+    private var sortedCandidates: [NodeScheduleCandidate] {
+        candidates.sorted { a, b in
+            let ra = candidateRank(a)
+            let rb = candidateRank(b)
+            if ra != rb { return ra < rb }
+            if a.online != b.online { return a.online && !b.online }
+            if a.freeSlots != b.freeSlots { return a.freeSlots > b.freeSlots }
+            return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
+        }
+    }
+
+    private var installedCandidates: [NodeScheduleCandidate] {
+        sortedCandidates.filter(\.jasnaInstalled)
+    }
+
+    private var undeployedCandidates: [NodeScheduleCandidate] {
+        sortedCandidates.filter { !$0.jasnaInstalled }
+    }
+
     private var availableNodesList: [(key: String, name: String, badge: String, gpus: [JasnaGPUStatus])] {
         if !candidates.isEmpty {
-            return candidates.map { c in
+            let filtered = installedCandidates.filter { $0.jasnaInstalled || (editingNodeLocal && $0.nodeKey == targetNode) }
+            let list = editingNodeLocal
+                ? sortedCandidates.filter { $0.jasnaInstalled || $0.nodeKey == targetNode }
+                : filtered
+            return list.map { c in
                 let badge: String
                 if !c.online {
                     badge = "离线"
@@ -285,6 +315,12 @@ struct JasnaPublishTaskSheet: View {
                 }
                 .disabled(editingNodeLocal)
 
+                if !undeployedCandidates.isEmpty {
+                    Text("不可选（未部署 Jasna）：\(undeployedCandidates.map(\.name).joined(separator: "、"))")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                }
+
                 if !targetNode.isEmpty,
                    !nodeResolvedWorkDir.isEmpty || !nodeResolvedDownloadDir.isEmpty || !nodeResolvedOutputDir.isEmpty {
                     VStack(alignment: .leading, spacing: 4) {
@@ -324,15 +360,20 @@ struct JasnaPublishTaskSheet: View {
             }
 
             if dispatchMode == .pool {
-                if candidates.isEmpty {
+                if sortedCandidates.isEmpty {
                     Text("暂无可选算力节点，请先连接或创建节点")
                         .font(.caption)
                         .foregroundColor(.secondary)
                 } else {
-                    ForEach(candidates) { c in
+                    ForEach(sortedCandidates) { c in
+                        let isDisabled = !c.jasnaInstalled
+                        let badgeLabel = isDisabled
+                            ? (c.deployBusy ? "部署中 (不可选)" : (!c.overviewReady && c.online ? "探测中 (不可选)" : "未部署 Jasna (不可选)"))
+                            : (!c.online ? "离线" : (!c.activated ? "未激活" : (c.eligibleForRun ? "已就绪" : "未就绪")))
                         Toggle(isOn: Binding(
-                            get: { candidateNodes.contains(c.nodeKey) },
+                            get: { !isDisabled && candidateNodes.contains(c.nodeKey) },
                             set: { checked in
+                                guard !isDisabled else { return }
                                 if checked { candidateNodes.insert(c.nodeKey) }
                                 else { candidateNodes.remove(c.nodeKey) }
                             }
@@ -341,12 +382,13 @@ struct JasnaPublishTaskSheet: View {
                                 Text(c.name)
                                     .font(.subheadline)
                                 Spacer()
-                                let badgeLabel = !c.online ? "离线" : (c.deployBusy ? "部署中" : (!c.overviewReady ? "探测中" : (!c.jasnaInstalled ? "未部署 Jasna" : (!c.activated ? "未激活" : (c.eligibleForRun ? "已就绪" : "未就绪")))))
                                 Text(badgeLabel)
                                     .font(.caption2)
                                     .foregroundColor(c.eligibleForRun ? .green : .secondary)
                             }
                         }
+                        .disabled(isDisabled)
+                        .opacity(isDisabled ? 0.5 : 1.0)
                     }
                 }
             }
@@ -584,7 +626,13 @@ struct JasnaPublishTaskSheet: View {
             return
         }
 
-        targetNode = initialSession
+        let installedSet = Set(installedCandidates.map(\.nodeKey))
+        if candidates.isEmpty || installedSet.contains(initialSession) {
+            targetNode = initialSession
+        } else {
+            targetNode = installedCandidates.first?.nodeKey ?? ""
+        }
+        candidateNodes = installedSet
         if let cfg = cfgMeta?.config {
             dispatchMode = DispatchMode(rawValue: cfg.defaultDispatchMode) ?? .auto
             splitMode = SplitMode(rawValue: cfg.defaultSplitMode) ?? .split
@@ -615,6 +663,25 @@ struct JasnaPublishTaskSheet: View {
     }
 
     private func submit() async {
+        let installedSet = Set(installedCandidates.map(\.nodeKey))
+        if dispatchMode == .pinned {
+            if targetNode.isEmpty {
+                store.showToast(.error, title: "请选择目标算力节点")
+                return
+            }
+            if !editingNodeLocal, let c = candidates.first(where: { $0.nodeKey == targetNode }), !c.jasnaInstalled {
+                store.showToast(.error, title: "该节点尚未部署 Jasna，禁止选择")
+                return
+            }
+        }
+        let filteredPool = candidates.isEmpty
+            ? Array(candidateNodes)
+            : candidateNodes.filter { installedSet.contains($0) }
+        if dispatchMode == .pool && filteredPool.isEmpty {
+            store.showToast(.error, title: "请至少选择一个已部署 Jasna 的算力节点")
+            return
+        }
+
         submitting = true
         defer { submitting = false }
 
@@ -622,7 +689,7 @@ struct JasnaPublishTaskSheet: View {
             mode: dispatchMode.rawValue,
             targetNode: dispatchMode == .pinned ? targetNode : "",
             targetGPU: dispatchMode == .pinned ? targetGPU : "",
-            candidateNodes: dispatchMode == .pool ? Array(candidateNodes) : [],
+            candidateNodes: dispatchMode == .pool ? filteredPool : [],
             allowAutoReassign: allowAutoReassign,
             maxRetries: 2
         )

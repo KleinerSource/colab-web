@@ -279,6 +279,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   const sessionExists = Boolean(session && manageableSessions.some((s) => getSessionKey(s) === session));
   const selectedSessInfo = manageableSessions.find((s) => getSessionKey(s) === session) || null;
   const isNonColabKey = session.startsWith('ssh::') || session.startsWith('local::');
+  const isColabNode = !isNonColabKey && (!selectedSessInfo?.provider || selectedSessInfo.provider === 'colab');
   const hasRuntimeLimit = isNonColabKey
     ? false
     : selectedSessInfo?.capabilities?.has_runtime_limit !== undefined
@@ -1747,7 +1748,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                 </button>
               )}
 
-              {overview?.ssh_tunnel_active && (
+              {isColabNode && overview?.ssh_tunnel_active && (
                 <button
                   type="button"
                   onClick={handleReleaseSharedSSH}
@@ -3002,7 +3003,11 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                   设备并行后台会话 (tmux / {overview?.tmux_sessions?.length || 0})
                 </span>
                 <span className="text-[11px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">
-                  {overview?.ssh_tunnel_active
+                  {selectedSessInfo?.provider === 'local'
+                    ? '本机直连'
+                    : selectedSessInfo?.provider === 'ssh'
+                    ? 'SSH 直连（并发不受限）'
+                    : overview?.ssh_tunnel_active
                     ? `单 SSH 管道 (${overview.ssh_channels} 通道)`
                     : 'Jupyter 通道'}
                 </span>

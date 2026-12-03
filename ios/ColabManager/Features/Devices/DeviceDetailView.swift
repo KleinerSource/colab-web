@@ -256,8 +256,8 @@ struct DeviceDetailView: View {
     }
 
     private var sshTunnelSection: some View {
-        Section("SSH 连接池与远程配置") {
-            if let pool = poolStatus {
+        Section(session.isColabNode ? "SSH 单管道与远程配置" : "SSH 远程连接配置") {
+            if session.isColabNode, let pool = poolStatus {
                 HStack {
                     Text("单隧道多路复用")
                     Spacer()
@@ -336,7 +336,7 @@ struct DeviceDetailView: View {
             do { return .success(try await store.api.telemetry(session.apiKey, force: forceTelemetry)) }
             catch { return .failure(error) }
         }()
-        async let poolTask: SSHTunnelStatus? = session.isLocalNode ? nil : (try? store.api.sshPoolStatus(session.apiKey))
+        async let poolTask: SSHTunnelStatus? = session.isColabNode ? (try? store.api.sshPoolStatus(session.apiKey)) : nil
         let (tRes, p) = await (telTask, poolTask)
         switch tRes {
         case .success(let t):
@@ -351,7 +351,11 @@ struct DeviceDetailView: View {
                 telemetryError = err.localizedDescription
             }
         }
-        if let p = p, poolStatus != p { poolStatus = p }
+        if session.isColabNode {
+            if let p = p, poolStatus != p { poolStatus = p }
+        } else {
+            poolStatus = nil
+        }
     }
 
     private func startTelemetryPolling() {
@@ -364,7 +368,7 @@ struct DeviceDetailView: View {
                    telemetry?.hasSameContent(as: t) != true {
                     telemetry = t
                 }
-                if !session.isLocalNode,
+                if session.isColabNode,
                    let p = try? await store.api.sshPoolStatus(session.apiKey),
                    poolStatus != p {
                     poolStatus = p

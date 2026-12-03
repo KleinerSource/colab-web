@@ -226,6 +226,34 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
   const presets = cfgMeta?.config.task_presets || [];
   const uploadSuffixErr = useMemo(() => validateUploadSuffix(uploadSuffix), [uploadSuffix]);
 
+  // Sort nodes: ready first, then installed (unactivated/busy/offline), then undeployed at the bottom.
+  const sortedNodeCandidates = useMemo(() => {
+    const rank = (n: NodeScheduleCandidate): number => {
+      const ready = mode === 'trial' ? n.eligible_for_trial : n.eligible_for_run;
+      if (ready) return 0;
+      if (n.jasna_installed) return 1;
+      return 2;
+    };
+    return [...nodeCandidates].sort((a, b) => {
+      const ra = rank(a);
+      const rb = rank(b);
+      if (ra !== rb) return ra - rb;
+      if (a.online !== b.online) return a.online ? -1 : 1;
+      if (a.free_slots !== b.free_slots) return b.free_slots - a.free_slots;
+      return (a.name || a.node_key).localeCompare(b.name || b.node_key);
+    });
+  }, [nodeCandidates, mode]);
+
+  const installedNodeCandidates = useMemo(
+    () => sortedNodeCandidates.filter((n) => n.jasna_installed),
+    [sortedNodeCandidates]
+  );
+
+  const installedNodeKeySet = useMemo(
+    () => new Set(installedNodeCandidates.map((n) => n.node_key)),
+    [installedNodeCandidates]
+  );
+
   // Scoped node readiness feedback
   const scopedCandidates = useMemo(() => {
     if (dispatchMode === 'pinned') {
@@ -308,8 +336,16 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
       const lockedNodeLocal = forEdit && isNodeLocalManagedTask(mt);
       setTaskTitle(forEdit ? mt.title : `${mt.title} (副本)`);
       setDispatchMode(lockedNodeLocal ? 'pinned' : mt.dispatch.mode || 'auto');
-      setTargetNode(mt.dispatch.target_node || mt.assigned_node || session || nodeCandidates[0]?.node_key || '');
-      setCandidateNodes(mt.dispatch.candidate_nodes || []);
+      const preferredTarget = mt.dispatch.target_node || mt.assigned_node || session || '';
+      const safeTarget =
+        lockedNodeLocal || !preferredTarget || installedNodeKeySet.has(preferredTarget) || nodeCandidates.length === 0
+          ? preferredTarget || installedNodeCandidates[0]?.node_key || ''
+          : installedNodeCandidates[0]?.node_key || '';
+      setTargetNode(safeTarget);
+      const savedPool = (mt.dispatch.candidate_nodes || []).filter(
+        (k) => nodeCandidates.length === 0 || installedNodeKeySet.has(k)
+      );
+      setCandidateNodes(savedPool);
       setAllowAutoReassign(lockedNodeLocal ? false : mt.dispatch.allow_auto_reassign ?? true);
       setCleanupStagedInput(mt.spec.cleanup_staged_input ?? true);
       setSplitMode(mt.input_source === 'batch' ? 'single_batch' : 'split');
@@ -379,7 +415,7 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
       setSelectedPresetId('');
       setPresetNameInput('');
     },
-    [session, nodeCandidates, nodeDownloadDir, nodeWorkBase]
+    [session, nodeCandidates, installedNodeCandidates, installedNodeKeySet, nodeDownloadDir, nodeWorkBase]
   );
 
   const applyConfigDefaults = useCallback(
@@ -399,8 +435,12 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
       setSplitMode(cfg.default_split_mode === 'single_batch' ? 'single_batch' : 'split');
       setCleanupStagedInput(cfg.cleanup_staged_input ?? true);
       setAllowAutoReassign(true);
-      setTargetNode(session || nodeCandidates[0]?.node_key || '');
-      setCandidateNodes(nodeCandidates.map((n) => n.node_key));
+      const preferredTarget =
+        session && (nodeCandidates.length === 0 || installedNodeKeySet.has(session))
+          ? session
+          : installedNodeCandidates[0]?.node_key || '';
+      setTargetNode(preferredTarget);
+      setCandidateNodes(installedNodeCandidates.map((n) => n.node_key));
       setTaskTitle('');
       setUrlLinesText('');
       setRcloneLinesText('');
@@ -429,8 +469,23 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
       setSelectedPresetId('');
       setPresetNameInput('');
     },
-    [nodeDownloadDir, nodeWorkBase, session, nodeCandidates]
+    [nodeDownloadDir, nodeWorkBase, session, nodeCandidates, installedNodeCandidates, installedNodeKeySet]
   );
+
+  // Continuously strip undeployed nodes from active selections
+  useEffect(() => {
+    if (!open || editingNodeLocal || nodeCandidates.length === 0) return;
+    setCandidateNodes((prev) => {
+      const next = prev.filter((k) => installedNodeKeySet.has(k));
+      return next.length === prev.length ? prev : next;
+    });
+    if (targetNode && !installedNodeKeySet.has(targetNode)) {
+      const matched = nodeCandidates.find((n) => n.node_key === targetNode);
+      if (matched && !matched.jasna_installed) {
+        setTargetNode(installedNodeCandidates[0]?.node_key || '');
+      }
+    }
+  }, [open, editingNodeLocal, nodeCandidates, installedNodeCandidates, installedNodeKeySet, targetNode]);
 
   // Enforce pinned-only inputs when switching away from pinned
   useEffect(() => {
@@ -667,6 +722,7 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
   };
 
   const togglePoolCandidate = (nodeKey: string) => {
+    if (nodeCandidates.length > 0 && !installedNodeKeySet.has(nodeKey)) return;
     setCandidateNodes((prev) =>
       prev.includes(nodeKey) ? prev.filter((k) => k !== nodeKey) : [...prev, nodeKey]
     );
@@ -679,12 +735,23 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
       pushToast({ type: 'error', title: '上传后缀格式无效', detail: uploadSuffixErr });
       return;
     }
-    if (dispatchMode === 'pinned' && !targetNode.trim()) {
-      pushToast({ type: 'error', title: '请选择目标算力节点' });
-      return;
+    if (dispatchMode === 'pinned') {
+      if (!targetNode.trim()) {
+        pushToast({ type: 'error', title: '请选择目标算力节点' });
+        return;
+      }
+      const targetCand = nodeCandidates.find((n) => n.node_key === targetNode.trim());
+      if (targetCand && !targetCand.jasna_installed) {
+        pushToast({ type: 'error', title: '该节点尚未部署 Jasna，禁止选择' });
+        return;
+      }
     }
-    if (dispatchMode === 'pool' && candidateNodes.length === 0) {
-      pushToast({ type: 'error', title: '请至少选择一个节点池算力节点' });
+    const validPoolNodes =
+      nodeCandidates.length > 0
+        ? candidateNodes.filter((k) => installedNodeKeySet.has(k))
+        : candidateNodes;
+    if (dispatchMode === 'pool' && validPoolNodes.length === 0) {
+      pushToast({ type: 'error', title: '请至少选择一个已部署 Jasna 的算力节点' });
       return;
     }
 
@@ -692,7 +759,7 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
       mode: dispatchMode,
       target_node: dispatchMode === 'pinned' ? targetNode.trim() : undefined,
       target_gpu: dispatchMode === 'pinned' && supportsMultiGPU ? gpuIndex.trim() || undefined : undefined,
-      candidate_nodes: dispatchMode === 'pool' ? candidateNodes : undefined,
+      candidate_nodes: dispatchMode === 'pool' ? validPoolNodes : undefined,
       allow_auto_reassign: dispatchMode !== 'pinned' ? allowAutoReassign : false,
       max_retries: dispatchMode !== 'pinned' && allowAutoReassign ? 2 : 0,
     };
@@ -959,13 +1026,15 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
               {dispatchMode === 'pool' && (
                 <div className="space-y-2">
                   <div className="flex items-center justify-between text-[11px] text-slate-400">
-                    <span>勾选允许参与自动调度的算力节点（{candidateNodes.length}/{nodeCandidates.length}）：</span>
+                    <span>
+                      勾选允许参与自动调度的算力节点（{candidateNodes.length}/{installedNodeCandidates.length}）：
+                    </span>
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
                         onClick={() =>
                           setCandidateNodes(
-                            nodeCandidates
+                            sortedNodeCandidates
                               .filter((n) => (mode === 'trial' ? n.eligible_for_trial : n.eligible_for_run))
                               .map((n) => n.node_key)
                           )
@@ -976,35 +1045,50 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
                       </button>
                       <button
                         type="button"
-                        onClick={() => setCandidateNodes(nodeCandidates.map((n) => n.node_key))}
+                        onClick={() => setCandidateNodes(installedNodeCandidates.map((n) => n.node_key))}
                         className="text-sky-400 hover:underline cursor-pointer"
                       >
-                        全选
+                        全选已部署
                       </button>
                     </div>
                   </div>
-                  {nodeCandidates.length === 0 ? (
+                  {sortedNodeCandidates.length === 0 ? (
                     <div className="text-[11px] text-slate-500 py-2">暂无已配置的在线算力节点</div>
                   ) : (
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-36 overflow-y-auto">
-                      {nodeCandidates.map((n) => {
-                        const checked = candidateNodes.includes(n.node_key);
+                      {sortedNodeCandidates.map((n) => {
+                        const disabled = !n.jasna_installed;
+                        const checked = !disabled && candidateNodes.includes(n.node_key);
                         const ready = mode === 'trial' ? n.eligible_for_trial : n.eligible_for_run;
+                        const statusBadge = disabled
+                          ? n.deploy_busy
+                            ? '部署中 (不可选)'
+                            : !n.overview_ready && n.online
+                            ? '探测中 (不可选)'
+                            : '未部署 Jasna (不可选)'
+                          : n.eligible_for_run
+                          ? `空闲 ${n.free_slots}/${n.auto_dispatch_limit || 1}`
+                          : mode === 'trial' && n.eligible_for_trial && !n.activated
+                          ? '未激活 (仅试用)'
+                          : n.ineligible_reasons?.[0] || '未就绪';
                         return (
                           <label
                             key={n.node_key}
-                            className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-xs cursor-pointer ${
-                              checked
-                                ? 'border-amber-500/50 bg-amber-500/10'
-                                : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900'
+                            className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-xs ${
+                              disabled
+                                ? 'opacity-50 cursor-not-allowed border-slate-200 dark:border-slate-800 bg-slate-100/60 dark:bg-slate-950/40'
+                                : checked
+                                ? 'cursor-pointer border-amber-500/50 bg-amber-500/10'
+                                : 'cursor-pointer border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900'
                             }`}
                           >
                             <span className="flex items-center gap-2 min-w-0">
                               <input
                                 type="checkbox"
+                                disabled={disabled}
                                 checked={checked}
-                                onChange={() => togglePoolCandidate(n.node_key)}
-                                className="accent-amber-500"
+                                onChange={() => !disabled && togglePoolCandidate(n.node_key)}
+                                className="accent-amber-500 disabled:cursor-not-allowed"
                               />
                               <span className="truncate font-medium">{n.name}</span>
                             </span>
@@ -1016,11 +1100,7 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
                               }`}
                               title={n.ineligible_reasons?.join('；')}
                             >
-                              {n.eligible_for_run
-                                ? `空闲 ${n.free_slots}/${n.auto_dispatch_limit || 1}`
-                                : mode === 'trial' && n.eligible_for_trial && !n.activated
-                                ? '未激活·仅试用'
-                                : n.ineligible_reasons?.[0] || '未就绪'}
+                              {statusBadge}
                             </span>
                           </label>
                         );
@@ -1042,15 +1122,22 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
                         className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs disabled:opacity-60"
                       >
                         <option value="">-- 请选择算力节点 --</option>
-                        {nodeCandidates.map((n) => {
-                          const statusText = n.eligible_for_run
+                        {sortedNodeCandidates.map((n) => {
+                          const disabled = !n.jasna_installed;
+                          const statusText = disabled
+                            ? n.deploy_busy
+                              ? '部署中 (不可选)'
+                              : !n.overview_ready && n.online
+                              ? '探测中 (不可选)'
+                              : '未部署 Jasna (不可选)'
+                            : n.eligible_for_run
                             ? `已就绪 (${n.free_slots}/${n.auto_dispatch_limit || 1} 空闲)`
                             : mode === 'trial' && n.eligible_for_trial && !n.activated
-                            ? '未激活·仅试用'
+                            ? '未激活 (仅试用)'
                             : n.ineligible_reasons?.[0] || '未就绪';
                           return (
-                            <option key={n.node_key} value={n.node_key}>
-                              {n.name} · {statusText}
+                            <option key={n.node_key} value={n.node_key} disabled={disabled}>
+                              {n.name} - {statusText}
                             </option>
                           );
                         })}
@@ -1059,8 +1146,8 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
                           .map((s) => {
                             const k = s.key || s.name;
                             return (
-                              <option key={k} value={k}>
-                                {s.name} ({s.status})
+                              <option key={k} value={k} disabled={nodeCandidates.length > 0}>
+                                {s.name} ({s.status}{nodeCandidates.length > 0 ? ' / 未部署 Jasna 不可选' : ''})
                               </option>
                             );
                           })}

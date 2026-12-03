@@ -305,6 +305,25 @@ func TestServerSecurityAndSessionsRedaction(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST /ssh-pool/disconnect failed: %d %s", rec.Code, rec.Body.String())
 	}
+
+	// Non-Colab nodes (ssh & local) must never expose single-tunnel multiplexing limits or release state
+	for _, nonColabKey := range []string{"ssh::gpu1", "local::host"} {
+		req = httptest.NewRequest(http.MethodGet, "/api/sessions/"+nonColabKey+"/ssh-pool", nil)
+		req.Header.Set("Authorization", "Bearer secret-123")
+		rec = httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"active":false`) || !strings.Contains(rec.Body.String(), `"active_channels":0`) {
+			t.Fatalf("GET non-colab /ssh-pool (%s) failed: %d %s", nonColabKey, rec.Code, rec.Body.String())
+		}
+
+		req = httptest.NewRequest(http.MethodPost, "/api/sessions/"+nonColabKey+"/ssh-pool/disconnect", nil)
+		req.Header.Set("Authorization", "Bearer secret-123")
+		rec = httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"disconnected":false`) {
+			t.Fatalf("POST non-colab /ssh-pool/disconnect (%s) failed: %d %s", nonColabKey, rec.Code, rec.Body.String())
+		}
+	}
 }
 
 func TestTerminalWebSocketUpgrade(t *testing.T) {

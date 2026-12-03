@@ -933,6 +933,8 @@ final class AppStore: ObservableObject {
                 availableUpdate = release
                 latestCheckedRelease = release
                 if manual {
+                    isCheckingAppUpdate = false
+                    await Task.yield()
                     showAppUpdateSheet = true
                 }
             case .upToDate(let release):

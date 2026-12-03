@@ -1,3 +1,5 @@
+import SwiftUI
+import UIKit
 import XCTest
 @testable import ColabManager
 
@@ -170,5 +172,62 @@ final class AppUpdateTests: XCTestCase {
         XCTAssertNil(TrollStoreURLBuilder.installURL(for: "ftp://example.com/app.ipa"))
         XCTAssertEqual(TrollStoreURLBuilder.normalizeRepo("https://github.com/foo/bar/"), "foo/bar")
         XCTAssertEqual(TrollStoreURLBuilder.normalizeRepo("invalid"), AppUpdateService.defaultRepo)
+    }
+
+    @MainActor
+    func testFlowLayoutAndUpdateViewsRenderWithoutOverflow() {
+        let flow = FlowLayout(horizontalSpacing: 6, verticalSpacing: 5) {
+            StatusBadge(text: "v0.7.1-build.42", color: .indigo, icon: "tag", compact: true)
+            StatusBadge(text: "4.8 MB", color: .secondary, icon: "doc.zipper", compact: true)
+            StatusBadge(text: "12-03 13:25", color: .secondary, icon: "calendar", compact: true)
+        }
+        let flowHost = UIHostingController(rootView: flow)
+        for proposed in [
+            CGSize.zero,
+            CGSize(width: 390, height: 844),
+            UIView.layoutFittingExpandedSize
+        ] {
+            let fitted = flowHost.sizeThatFits(in: proposed)
+            XCTAssertTrue(fitted.width.isFinite && fitted.width < 10_000, "FlowLayout returned non-finite/huge width: \(fitted.width)")
+            XCTAssertTrue(fitted.height.isFinite && fitted.height < 10_000, "FlowLayout returned non-finite/huge height: \(fitted.height)")
+        }
+
+        let store = AppStore()
+        let release = AppUpdateRelease(
+            tagName: "v0.7.1-build.42",
+            name: "Jasna Studio v0.7.1 (Build #42)",
+            version: AppVersion(rawVersion: "0.7.1", components: [0, 7, 1], buildNumber: 42),
+            body: "## Jasna Studio iOS (Unsigned IPA)\n- **构建号 (Build)**: `42`",
+            publishedAt: "2026-12-03T05:25:59Z",
+            htmlURL: "https://github.com/KleinerSource/colab-web/releases/tag/v0.7.1-build.42",
+            ipaAssetName: "JasnaStudio-v0.7.1-unsigned.ipa",
+            ipaDownloadURL: "https://github.com/KleinerSource/colab-web/releases/download/v0.7.1-build.42/JasnaStudio-v0.7.1-unsigned.ipa",
+            ipaSizeBytes: 5_067_921,
+            sha256: "8dc2312c2762aab317e95b068902fc4d546196cad5219c5ad05d2810670289ca"
+        )
+        store.availableUpdate = release
+        store.latestCheckedRelease = release
+
+        let sheetHost = UIHostingController(rootView: AppUpdateSheet().environmentObject(store))
+        sheetHost.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        let sheetSize = sheetHost.sizeThatFits(in: CGSize(width: 390, height: 844))
+        XCTAssertTrue(sheetSize.width.isFinite && sheetSize.width < 10_000)
+        XCTAssertTrue(sheetSize.height.isFinite && sheetSize.height < 10_000)
+        sheetHost.view.setNeedsLayout()
+        sheetHost.view.layoutIfNeeded()
+
+        let scopeHost = UIHostingController(rootView: ClusterScopeBar(showAccountBalance: true).environmentObject(store))
+        let scopeZero = scopeHost.sizeThatFits(in: .zero)
+        let scopePhone = scopeHost.sizeThatFits(in: CGSize(width: 390, height: 844))
+        XCTAssertTrue(scopeZero.width.isFinite && scopeZero.width < 10_000)
+        XCTAssertTrue(scopePhone.width.isFinite && scopePhone.width < 10_000)
+        scopeHost.view.frame = CGRect(x: 0, y: 0, width: 390, height: 200)
+        scopeHost.view.setNeedsLayout()
+        scopeHost.view.layoutIfNeeded()
+
+        let dashHost = UIHostingController(rootView: DashboardView().environmentObject(store))
+        dashHost.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        dashHost.view.setNeedsLayout()
+        dashHost.view.layoutIfNeeded()
     }
 }

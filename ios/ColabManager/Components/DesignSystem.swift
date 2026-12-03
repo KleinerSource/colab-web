@@ -66,17 +66,35 @@ struct FlowLayout: Layout {
     var horizontalSpacing: CGFloat = 6
     var verticalSpacing: CGFloat = 6
 
+    private func sanitized(_ value: CGFloat) -> CGFloat {
+        (value.isFinite && value > 0) ? value : 0
+    }
+
     func sizeThatFits(
         proposal: ProposedViewSize,
         subviews: Subviews,
         cache: inout ()
     ) -> CGSize {
+        guard !subviews.isEmpty else { return .zero }
+
+        let hasBoundedWidth: Bool
         let maxWidth: CGFloat
-        if let w = proposal.width, w.isFinite, w > 0 {
-            maxWidth = w
+        if let w = proposal.width, w.isFinite {
+            if w > 0 {
+                hasBoundedWidth = true
+                maxWidth = w
+            } else {
+                hasBoundedWidth = false
+                maxWidth = 0
+            }
         } else {
+            hasBoundedWidth = false
             maxWidth = .greatestFiniteMagnitude
         }
+
+        let itemProposal: ProposedViewSize = hasBoundedWidth
+            ? ProposedViewSize(width: maxWidth, height: nil)
+            : .unspecified
 
         var currentX: CGFloat = 0
         var currentY: CGFloat = 0
@@ -84,22 +102,26 @@ struct FlowLayout: Layout {
         var usedWidth: CGFloat = 0
 
         for subview in subviews {
-            let size = subview.sizeThatFits(.unspecified)
-            if currentX > 0 && currentX + size.width > maxWidth {
+            let rawSize = subview.sizeThatFits(itemProposal)
+            let w = sanitized(rawSize.width)
+            let h = sanitized(rawSize.height)
+            let clampedW = hasBoundedWidth ? min(w, maxWidth) : w
+
+            if currentX > 0 && currentX + clampedW > maxWidth {
                 usedWidth = max(usedWidth, currentX - horizontalSpacing)
                 currentX = 0
                 currentY += lineHeight + verticalSpacing
                 lineHeight = 0
             }
-            currentX += size.width + horizontalSpacing
-            lineHeight = max(lineHeight, size.height)
+            currentX += clampedW + horizontalSpacing
+            lineHeight = max(lineHeight, h)
         }
 
         if currentX > 0 {
             usedWidth = max(usedWidth, currentX - horizontalSpacing)
         }
-        let totalHeight = subviews.isEmpty ? 0 : currentY + lineHeight
-        let finalWidth = maxWidth.isFinite ? maxWidth : usedWidth
+        let totalHeight = sanitized(currentY + lineHeight)
+        let finalWidth = hasBoundedWidth ? maxWidth : sanitized(usedWidth)
         return CGSize(width: finalWidth, height: totalHeight)
     }
 
@@ -109,14 +131,25 @@ struct FlowLayout: Layout {
         subviews: Subviews,
         cache: inout ()
     ) {
-        let maxWidth = bounds.width > 0 ? bounds.width : .greatestFiniteMagnitude
+        guard !subviews.isEmpty else { return }
+
+        let hasBoundedWidth = bounds.width.isFinite && bounds.width > 0
+        let maxWidth = hasBoundedWidth ? bounds.width : .greatestFiniteMagnitude
+        let itemProposal: ProposedViewSize = hasBoundedWidth
+            ? ProposedViewSize(width: maxWidth, height: nil)
+            : .unspecified
+
         var currentX = bounds.minX
         var currentY = bounds.minY
         var lineHeight: CGFloat = 0
 
         for subview in subviews {
-            let size = subview.sizeThatFits(.unspecified)
-            if currentX > bounds.minX && currentX + size.width > bounds.minX + maxWidth {
+            let rawSize = subview.sizeThatFits(itemProposal)
+            let w = sanitized(rawSize.width)
+            let h = sanitized(rawSize.height)
+            let clampedW = hasBoundedWidth ? min(w, maxWidth) : w
+
+            if currentX > bounds.minX && currentX + clampedW > bounds.minX + maxWidth {
                 currentX = bounds.minX
                 currentY += lineHeight + verticalSpacing
                 lineHeight = 0
@@ -124,10 +157,10 @@ struct FlowLayout: Layout {
             subview.place(
                 at: CGPoint(x: currentX, y: currentY),
                 anchor: .topLeading,
-                proposal: .unspecified
+                proposal: ProposedViewSize(width: clampedW, height: h)
             )
-            currentX += size.width + horizontalSpacing
-            lineHeight = max(lineHeight, size.height)
+            currentX += clampedW + horizontalSpacing
+            lineHeight = max(lineHeight, h)
         }
     }
 }

@@ -1339,9 +1339,13 @@ final class APIClient {
 
     func managedTaskLogsStreamRequest(id: String, tail: Int = 300) throws -> URLRequest {
         let tSeg = Self.encodePathSegment(id)
-        return try sseRequest("/api/jasna/tasks/\(tSeg)/logs/stream", query: [
-            URLQueryItem(name: "tail", value: String(tail))
-        ])
+        var req = try buildRequest(
+            path: "/api/jasna/tasks/\(tSeg)/logs/stream",
+            query: [URLQueryItem(name: "tail", value: String(tail))],
+            timeout: 3600
+        )
+        req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        return req
     }
 
     func deleteManagedTask(id: String) async throws {

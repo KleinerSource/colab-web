@@ -109,7 +109,7 @@ struct JasnaManagedTaskDetailSheet: View {
                     .font(.title2.monospacedDigit().bold())
                     .foregroundColor(stateColor)
             }
-            FlowLayout(spacing: 6) {
+            FlowLayout(horizontalSpacing: 6, verticalSpacing: 6) {
                 StatusBadge(text: liveTask.spec.mode == "trial" ? "试用测速" : "正式修复", color: liveTask.spec.mode == "trial" ? .orange : .green)
                 StatusBadge(text: JasnaHelpers.dispatchModeLabel(liveTask.dispatch.mode), color: .blue)
                 StatusBadge(text: JasnaHelpers.inputSourceLabel(liveTask.inputSource), color: .secondary)
@@ -290,7 +290,7 @@ struct JasnaManagedTaskDetailSheet: View {
 
     private var actionsCard: some View {
         VStack(alignment: .leading, spacing: 10) {
-            FlowLayout(spacing: 8) {
+            FlowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
                 if !liveTask.remoteTaskId.isEmpty {
                     ActionPillButton(title: "查看日志", tint: .blue) {
                         dismiss()

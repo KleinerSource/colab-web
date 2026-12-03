@@ -292,7 +292,7 @@ struct JasnaTaskCenterView: View {
                 Spacer()
                 StatusBadge(text: mt.state.label, color: mt.state == .paused ? .secondary : .orange)
             }
-            FlowLayout(spacing: 6) {
+            FlowLayout(horizontalSpacing: 6, verticalSpacing: 6) {
                 StatusBadge(text: JasnaHelpers.dispatchModeLabel(mt.dispatch.mode), color: .blue)
                 StatusBadge(text: JasnaHelpers.inputSourceLabel(mt.inputSource), color: .secondary)
                 StatusBadge(text: mt.spec.model, color: .secondary)

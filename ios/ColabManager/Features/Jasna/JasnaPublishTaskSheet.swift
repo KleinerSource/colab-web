@@ -91,10 +91,9 @@ struct JasnaPublishTaskSheet: View {
 
     private var availableNodesList: [(key: String, name: String, badge: String, gpus: [JasnaGPUStatus])] {
         if !candidates.isEmpty {
-            let filtered = installedCandidates.filter { $0.jasnaInstalled || (editingNodeLocal && $0.nodeKey == targetNode) }
             let list = editingNodeLocal
                 ? sortedCandidates.filter { $0.jasnaInstalled || $0.nodeKey == targetNode }
-                : filtered
+                : installedCandidates
             return list.map { c in
                 let badge: String
                 if !c.online {
@@ -115,7 +114,7 @@ struct JasnaPublishTaskSheet: View {
                 return (c.nodeKey, "\(c.name) (\(badge))", badge, c.gpus)
             }
         }
-        return store.sessions.filter(\.isActive).map { s in
+        return store.sessions.filter { !$0.isOrphan }.map { s in
             (s.apiKey, "\(s.name) (\(s.provider))", s.status, [])
         }
     }
@@ -349,8 +348,9 @@ struct JasnaPublishTaskSheet: View {
                 if let node = selectedCandidate, node.gpus.count > 1 {
                     Picker("计算显卡", selection: $targetGPU) {
                         Text("自动选择空闲 GPU").tag("")
-                        ForEach(node.gpus, id: \.index) { g in
-                            Text("GPU #\(g.index) · \(g.name)").tag(String(g.index))
+                        ForEach(Array(node.gpus.enumerated()), id: \.offset) { offset, g in
+                            let idxVal = g.index ?? offset
+                            Text("GPU #\(idxVal) - \(g.name)").tag(String(idxVal))
                         }
                     }
                 } else if !targetNode.isEmpty {

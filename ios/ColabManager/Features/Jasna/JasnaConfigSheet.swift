@@ -418,7 +418,7 @@ struct JasnaConfigSheet: View {
 
     private func persistConfig() async throws -> SessionJasnaConfigResponse {
         guard hasActiveSession, let cur = nodeCfg else {
-            throw APIError.server("尚未选择在线节点")
+            throw APIError.serverError(status: 400, message: "尚未选择在线节点", hint: nil)
         }
         var body = SessionJasnaConfigUpdateBody(
             workDir: cur.supportsWorkDir ? workDir.trimmingCharacters(in: .whitespacesAndNewlines) : nil,

@@ -1,0 +1,746 @@
+import React, { useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowDown,
+  ArrowUp,
+  CheckCircle2,
+  Clock,
+  Copy,
+  Edit3,
+  FileText,
+  Film,
+  Pause,
+  Play,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Send,
+  Server,
+  Settings,
+  Square,
+  Trash2,
+} from 'lucide-react';
+import type {
+  ManagedTask,
+  NodeScheduleCandidate,
+  SessionInfo,
+  TaskPoolSnapshot,
+} from '../types';
+import { TaskStageProgress } from './TaskStageProgress';
+import {
+  formatDispatchModeLabel,
+  formatGPUSummary,
+  formatInputSourceLabel,
+  formatPctValue,
+  formatTaskDuration,
+  formatTaskTime,
+  managedTaskToJasnaStatus,
+} from '../constants/jasna';
+
+interface JasnaTaskCenterPanelProps {
+  taskPool: TaskPoolSnapshot | null;
+  sessions: SessionInfo[];
+  loading?: boolean;
+  busyTaskId?: string;
+  onRefresh: () => void;
+  onOpenCreate: () => void;
+  onOpenConfig: () => void;
+  onOpenNodeManage: (nodeKey: string) => void;
+  onSelectTask: (task: ManagedTask) => void;
+  onOpenLogs: (taskId: string) => void;
+  onEditTask: (task: ManagedTask) => void;
+  onCloneTask: (task: ManagedTask) => void;
+  onReorderTasks: (taskIds: string[]) => void;
+  onPauseTask: (task: ManagedTask) => void;
+  onUnpauseTask: (task: ManagedTask) => void;
+  onDispatchNow: (task: ManagedTask, targetNode?: string) => void;
+  onCancelTask: (task: ManagedTask) => void;
+  onRetryTask: (
+    task: ManagedTask,
+    mode: 'redispatch' | 'resume_in_place',
+    targetNode?: string,
+  ) => void;
+  onConfirmTask: (taskId: string, answer?: string) => void;
+  onDeleteTask: (task: ManagedTask) => void;
+}
+
+type HistoryFilter = 'all' | 'succeeded' | 'failed' | 'cancelled';
+
+function getReadinessBadge(node: NodeScheduleCandidate): {
+  label: string;
+  cls: string;
+} {
+  if (!node.online) {
+    return {
+      label: '离线',
+      cls: 'border-slate-600/40 bg-slate-800 text-slate-400',
+    };
+  }
+  if (node.deploy_busy) {
+    return {
+      label: '部署中',
+      cls: 'border-sky-500/30 bg-sky-500/15 text-sky-400',
+    };
+  }
+  if (node.eligible_for_run) {
+    return {
+      label: '配置完整',
+      cls: 'border-emerald-500/30 bg-emerald-500/15 text-emerald-400',
+    };
+  }
+  if (node.eligible_for_trial) {
+    return {
+      label: '仅试用',
+      cls: 'border-amber-500/30 bg-amber-500/15 text-amber-400',
+    };
+  }
+  return {
+    label: '待部署/激活',
+    cls: 'border-rose-500/30 bg-rose-500/15 text-rose-400',
+  };
+}
+
+export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
+  taskPool,
+  sessions,
+  loading = false,
+  busyTaskId = '',
+  onRefresh,
+  onOpenCreate,
+  onOpenConfig,
+  onOpenNodeManage,
+  onSelectTask,
+  onOpenLogs,
+  onEditTask,
+  onCloneTask,
+  onReorderTasks,
+  onPauseTask,
+  onUnpauseTask,
+  onDispatchNow,
+  onCancelTask,
+  onRetryTask,
+  onConfirmTask,
+  onDeleteTask,
+}) => {
+  const [historyFilter, setHistoryFilter] = useState<HistoryFilter>('all');
+  const [historyNodeFilter, setHistoryNodeFilter] = useState<string>('all');
+  const [dispatchPickerByTask, setDispatchPickerByTask] = useState<Record<string, string>>({});
+
+  const tasks = taskPool?.tasks || [];
+  const nodes = taskPool?.nodes || [];
+  const summary = taskPool?.summary || {
+    total: 0,
+    pending: 0,
+    paused: 0,
+    dispatching: 0,
+    running: 0,
+    succeeded: 0,
+    failed: 0,
+    cancelled: 0,
+    ready_nodes: 0,
+    total_nodes: nodes.length || sessions.length,
+    free_slots: 0,
+  };
+
+  const runningTasks = useMemo(
+    () => tasks.filter((t) => t.state === 'running' || t.state === 'dispatching'),
+    [tasks],
+  );
+
+  const queuedTasks = useMemo(
+    () =>
+      tasks
+        .filter((t) => t.state === 'pending' || t.state === 'paused')
+        .sort((a, b) => a.queue_order - b.queue_order),
+    [tasks],
+  );
+
+  const historyTasks = useMemo(() => {
+    return tasks
+      .filter((t) => {
+        if (t.state !== 'succeeded' && t.state !== 'failed' && t.state !== 'cancelled') {
+          return false;
+        }
+        if (historyFilter !== 'all' && t.state !== historyFilter) return false;
+        if (historyNodeFilter !== 'all' && t.assigned_node !== historyNodeFilter) return false;
+        return true;
+      })
+      .sort((a, b) => (b.finished_at || b.updated_at).localeCompare(a.finished_at || a.updated_at));
+  }, [tasks, historyFilter, historyNodeFilter]);
+
+  const historyNodes = useMemo(() => {
+    const map = new Map<string, string>();
+    tasks.forEach((t) => {
+      if (t.assigned_node) {
+        map.set(t.assigned_node, t.assigned_node_name || t.assigned_node);
+      }
+    });
+    return Array.from(map.entries());
+  }, [tasks]);
+
+  const moveQueuedTask = (idx: number, delta: -1 | 1) => {
+    const target = idx + delta;
+    if (target < 0 || target >= queuedTasks.length) return;
+    const ids = queuedTasks.map((t) => t.id);
+    const [item] = ids.splice(idx, 1);
+    ids.splice(target, 0, item);
+    onReorderTasks(ids);
+  };
+
+  const readyNodesForMode = (mode: string) =>
+    nodes.filter((n) => (mode === 'trial' ? n.eligible_for_trial : n.eligible_for_run));
+
+  return (
+    <div className="space-y-4">
+      {/* Top Action & Summary Bar */}
+      <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-sm font-bold">本地中央任务池 · 多节点自动调度</span>
+            <span className="text-[11px] px-2 py-0.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 text-emerald-400 font-mono">
+              就绪节点 {summary.ready_nodes}/{summary.total_nodes} · 空闲槽位 {summary.free_slots}
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
+            <span>运行中 {summary.running + summary.dispatching}</span>
+            <span>/</span>
+            <span>待调度 {summary.pending + summary.paused}</span>
+            <span>/</span>
+            <span className="text-emerald-400">已完成 {summary.succeeded}</span>
+            <span>/</span>
+            <span className={summary.failed > 0 ? 'text-rose-400' : ''}>
+              失败 {summary.failed}
+            </span>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={onRefresh}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            刷新状态
+          </button>
+          <button
+            type="button"
+            onClick={onOpenConfig}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium cursor-pointer"
+          >
+            <Settings className="w-3.5 h-3.5 text-slate-400" />
+            默认配置
+          </button>
+          <button
+            type="button"
+            onClick={onOpenCreate}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold cursor-pointer shadow-sm"
+          >
+            <Plus className="w-4 h-4" />
+            发布任务
+          </button>
+        </div>
+      </div>
+
+      {/* Node Readiness Strip */}
+      <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-2.5">
+        <div className="flex items-center justify-between">
+          <div className="text-xs font-semibold text-slate-300 flex items-center gap-1.5">
+            <Server className="w-3.5 h-3.5 text-emerald-400" />
+            算力节点就绪概览（点击节点进入环境管理）
+          </div>
+          <span className="text-[11px] text-slate-500">
+            仅「配置完整」节点参与自动调度；未就绪时新任务会持久化在本地等待
+          </span>
+        </div>
+        {nodes.length === 0 ? (
+          <div className="text-xs text-slate-500 py-2">
+            暂无算力节点，仍可先发布任务保存在本地队列，待创建或连接节点后自动分配执行。
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2.5">
+            {nodes.map((node) => {
+              const badge = getReadinessBadge(node);
+              const gpuText = formatGPUSummary(node.gpus);
+              return (
+                <button
+                  key={node.node_key}
+                  type="button"
+                  onClick={() => onOpenNodeManage(node.node_key)}
+                  title={
+                    node.ineligible_reasons && node.ineligible_reasons.length > 0
+                      ? node.ineligible_reasons.join('；')
+                      : '点击管理该节点环境'
+                  }
+                  className="text-left rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 hover:border-emerald-500/40 p-3 space-y-1.5 cursor-pointer transition-colors"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0 flex items-center gap-1.5">
+                      <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">
+                        {node.provider}
+                      </span>
+                      <span className="font-semibold text-xs truncate">{node.name}</span>
+                    </div>
+                    <span className={`px-1.5 py-0.5 rounded-full border text-[10px] shrink-0 ${badge.cls}`}>
+                      {badge.label}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between text-[11px] font-mono text-slate-400">
+                    <span>
+                      槽位 {node.active_slots}/{node.auto_dispatch_limit || node.max_concurrent || 1}
+                    </span>
+                    <span>磁盘 {node.disk_free_gb > 0 ? `${node.disk_free_gb.toFixed(1)}G` : '--'}</span>
+                  </div>
+                  {gpuText ? (
+                    <div className="text-[10px] text-slate-400 truncate">{gpuText}</div>
+                  ) : node.ineligible_reasons && node.ineligible_reasons.length > 0 ? (
+                    <div className="text-[10px] text-amber-400/90 truncate">
+                      {node.ineligible_reasons[0]}
+                    </div>
+                  ) : null}
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Running Across Nodes */}
+      <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
+        <div className="text-xs font-semibold text-slate-300 flex items-center gap-1.5">
+          <Play className="w-3.5 h-3.5 text-emerald-400 fill-current" />
+          跨节点运行中 ({runningTasks.length})
+        </div>
+
+        {runningTasks.length === 0 ? (
+          <div className="text-xs text-slate-500 py-2">当前无正在运行的跨节点任务</div>
+        ) : (
+          <div className="space-y-2.5">
+            {runningTasks.map((mt) => {
+              const adapted = managedTaskToJasnaStatus(mt);
+              return (
+                <div
+                  key={mt.id}
+                  onClick={() => onSelectTask(mt)}
+                  className="rounded-xl border border-emerald-500/30 bg-slate-50/70 dark:bg-slate-950/60 hover:border-emerald-500/50 p-3.5 space-y-2.5 cursor-pointer"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0 flex flex-wrap items-center gap-1.5">
+                      <Film className="w-4 h-4 text-emerald-400 shrink-0" />
+                      <span className="font-semibold text-sm truncate max-w-[260px]">
+                        {mt.title}
+                      </span>
+                      <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 text-[10px] font-mono">
+                        {mt.assigned_node_name || mt.assigned_node || '派发中'}
+                      </span>
+                      {mt.assigned_gpu && (
+                        <span className="px-1.5 py-0.5 rounded bg-violet-500/15 text-violet-400 border border-violet-500/30 text-[10px] font-mono">
+                          GPU #{mt.assigned_gpu}
+                        </span>
+                      )}
+                      {(mt.batch_total ?? 0) > 1 && (
+                        <span className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-400 border border-sky-500/30 text-[10px] font-mono">
+                          #{mt.batch_index || 1}/{mt.batch_total}
+                        </span>
+                      )}
+                    </div>
+                    <div
+                      className="flex items-center gap-1.5"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      {mt.remote_task_id && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenLogs(mt.id)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-700 hover:bg-slate-800 text-[11px] cursor-pointer"
+                        >
+                          <FileText className="w-3 h-3 text-sky-400" /> 日志
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={busyTaskId === mt.id}
+                        onClick={() => onCancelTask(mt)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-500/15 text-rose-400 hover:bg-rose-500/25 disabled:opacity-40 text-[11px] cursor-pointer"
+                      >
+                        <Square className="w-3 h-3 fill-current" /> 停止
+                      </button>
+                    </div>
+                  </div>
+
+                  <TaskStageProgress task={adapted} />
+
+                  {mt.needs_confirm && (
+                    <div
+                      className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <span className="text-amber-300 truncate">
+                        等待确认：{mt.confirm_prompt}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => onConfirmTask(mt.id, 'y')}
+                        className="px-2.5 py-1 rounded-lg bg-amber-500 text-slate-950 font-semibold shrink-0 cursor-pointer"
+                      >
+                        发送 y
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Local Pending / Paused Queue */}
+      <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
+        <div className="text-xs font-semibold text-slate-300 flex items-center gap-1.5">
+          <Clock className="w-3.5 h-3.5 text-amber-400" />
+          本地待调度队列 ({queuedTasks.length})
+        </div>
+
+        {queuedTasks.length === 0 ? (
+          <div className="text-xs text-slate-500 py-2">
+            待调度队列为空，点击右上角「发布任务」即可向多节点任务池投递任务
+          </div>
+        ) : (
+          <div className="space-y-2">
+            {queuedTasks.map((mt, idx) => {
+              const readyList = readyNodesForMode(mt.spec.mode);
+              const selectedTarget =
+                dispatchPickerByTask[mt.id] ?? mt.dispatch.target_node ?? '';
+              return (
+                <div
+                  key={mt.id}
+                  onClick={() => onSelectTask(mt)}
+                  className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 hover:border-amber-500/40 p-3 space-y-2 cursor-pointer"
+                >
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div className="min-w-0 flex flex-wrap items-center gap-1.5">
+                      <span className="font-mono text-[11px] text-amber-400 font-semibold">
+                        #{idx + 1}
+                      </span>
+                      <span className="font-semibold text-xs truncate max-w-[240px]">
+                        {mt.title}
+                      </span>
+                      <span
+                        className={`px-1.5 py-0.5 rounded border text-[10px] ${
+                          mt.state === 'paused'
+                            ? 'border-slate-600/40 bg-slate-800 text-slate-300'
+                            : 'border-amber-500/30 bg-amber-500/15 text-amber-400'
+                        }`}
+                      >
+                        {mt.state === 'paused' ? '已暂停' : '等待调度'}
+                      </span>
+                      <span className="px-1.5 py-0.5 rounded border border-sky-500/30 bg-sky-500/10 text-sky-400 text-[10px]">
+                        {formatDispatchModeLabel(mt.dispatch.mode)}
+                        {mt.dispatch.mode === 'pinned' && mt.dispatch.target_node
+                          ? ` (${mt.dispatch.target_node})`
+                          : ''}
+                      </span>
+                      <span className="px-1.5 py-0.5 rounded border border-slate-700 bg-slate-900 text-slate-400 text-[10px]">
+                        {formatInputSourceLabel(mt.input_source)}
+                      </span>
+                    </div>
+
+                    <div
+                      className="flex flex-wrap items-center gap-1.5"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <button
+                        type="button"
+                        disabled={idx === 0 || busyTaskId === mt.id}
+                        onClick={() => moveQueuedTask(idx, -1)}
+                        className="p-1 rounded-lg border border-slate-700 hover:bg-slate-800 disabled:opacity-30 cursor-pointer"
+                        title="上移"
+                      >
+                        <ArrowUp className="w-3 h-3" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={idx === queuedTasks.length - 1 || busyTaskId === mt.id}
+                        onClick={() => moveQueuedTask(idx, 1)}
+                        className="p-1 rounded-lg border border-slate-700 hover:bg-slate-800 disabled:opacity-30 cursor-pointer"
+                        title="下移"
+                      >
+                        <ArrowDown className="w-3 h-3" />
+                      </button>
+                      {mt.state === 'paused' ? (
+                        <button
+                          type="button"
+                          disabled={busyTaskId === mt.id}
+                          onClick={() => onUnpauseTask(mt)}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-500/15 text-emerald-400 hover:bg-emerald-500/25 text-[11px] cursor-pointer"
+                        >
+                          <Play className="w-3 h-3" /> 恢复
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={busyTaskId === mt.id}
+                          onClick={() => onPauseTask(mt)}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-500/15 text-amber-400 hover:bg-amber-500/25 text-[11px] cursor-pointer"
+                        >
+                          <Pause className="w-3 h-3" /> 暂停
+                        </button>
+                      )}
+                      {readyList.length > 0 && (
+                        <div className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-1.5 py-0.5">
+                          <select
+                            value={selectedTarget}
+                            onChange={(e) =>
+                              setDispatchPickerByTask((prev) => ({
+                                ...prev,
+                                [mt.id]: e.target.value,
+                              }))
+                            }
+                            className="bg-transparent text-[10px] text-slate-200 focus:outline-none max-w-[110px]"
+                          >
+                            <option value="">自动选点</option>
+                            {readyList.map((n) => (
+                              <option key={n.node_key} value={n.node_key}>
+                                {n.name}
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            disabled={busyTaskId === mt.id}
+                            onClick={() => onDispatchNow(mt, selectedTarget || undefined)}
+                            className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-400 hover:bg-emerald-500/30 text-[10px] font-medium cursor-pointer"
+                          >
+                            立即派发
+                          </button>
+                        </div>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => onEditTask(mt)}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-700 hover:bg-slate-800 text-[11px] cursor-pointer"
+                      >
+                        <Edit3 className="w-3 h-3 text-sky-400" /> 编辑
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyTaskId === mt.id}
+                        onClick={() => onCancelTask(mt)}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-rose-500/15 text-rose-400 hover:bg-rose-500/25 text-[11px] cursor-pointer"
+                      >
+                        取消
+                      </button>
+                    </div>
+                  </div>
+
+                  {mt.wait_reason && (
+                    <div className="text-[11px] text-amber-400/90 flex items-center gap-1">
+                      <AlertTriangle className="w-3 h-3 shrink-0" />
+                      <span className="truncate">{mt.wait_reason}</span>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Persistent Local History */}
+      <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="text-xs font-semibold text-slate-300 flex items-center gap-1.5">
+            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+            本地持久化任务历史 ({historyTasks.length})
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {(['all', 'succeeded', 'failed', 'cancelled'] as HistoryFilter[]).map((f) => (
+              <button
+                key={f}
+                type="button"
+                onClick={() => setHistoryFilter(f)}
+                className={`px-2.5 py-1 rounded-lg text-[11px] cursor-pointer border ${
+                  historyFilter === f
+                    ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-400 font-semibold'
+                    : 'border-slate-700 text-slate-400 hover:bg-slate-800'
+                }`}
+              >
+                {f === 'all'
+                  ? '全部'
+                  : f === 'succeeded'
+                  ? '已完成'
+                  : f === 'failed'
+                  ? '失败'
+                  : '已取消'}
+              </button>
+            ))}
+            {historyNodes.length > 0 && (
+              <select
+                value={historyNodeFilter}
+                onChange={(e) => setHistoryNodeFilter(e.target.value)}
+                className="rounded-lg border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-300 focus:outline-none"
+              >
+                <option value="all">全部节点</option>
+                {historyNodes.map(([key, name]) => (
+                  <option key={key} value={key}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
+        </div>
+
+        {historyTasks.length === 0 ? (
+          <div className="text-xs text-slate-500 py-2">暂无匹配的历史任务记录</div>
+        ) : (
+          <div className="space-y-2">
+            {historyTasks.map((mt) => {
+              const readyList = readyNodesForMode(mt.spec.mode);
+              const targetNode = dispatchPickerByTask[mt.id] ?? '';
+              return (
+                <div
+                  key={mt.id}
+                  onClick={() => onSelectTask(mt)}
+                  className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 hover:border-slate-600 p-3 space-y-2 cursor-pointer"
+                >
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div className="min-w-0 flex flex-wrap items-center gap-1.5">
+                      <span
+                        className={`px-1.5 py-0.5 rounded border text-[10px] font-medium ${
+                          mt.state === 'succeeded'
+                            ? 'border-emerald-500/30 bg-emerald-500/15 text-emerald-400'
+                            : mt.state === 'failed'
+                            ? 'border-rose-500/30 bg-rose-500/15 text-rose-400'
+                            : 'border-slate-600/40 bg-slate-800 text-slate-300'
+                        }`}
+                      >
+                        {mt.state === 'succeeded'
+                          ? '已完成'
+                          : mt.state === 'failed'
+                          ? '失败'
+                          : '已取消'}
+                      </span>
+                      <span className="font-semibold text-xs truncate max-w-[240px]">
+                        {mt.title}
+                      </span>
+                      {mt.assigned_node && (
+                        <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 text-[10px] font-mono">
+                          {mt.assigned_node_name || mt.assigned_node}
+                        </span>
+                      )}
+                      <span className="text-[11px] font-mono text-slate-400">
+                        {mt.state === 'succeeded' ? '100%' : formatPctValue(mt.progress)} ·{' '}
+                        {formatTaskDuration(mt.duration_sec)}
+                      </span>
+                      {(mt.attempts?.length ?? 0) > 1 && (
+                        <span className="text-[10px] text-amber-400">
+                          {mt.attempts?.length} 次尝试
+                        </span>
+                      )}
+                    </div>
+
+                    <div
+                      className="flex flex-wrap items-center gap-1.5"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      {(mt.resumable ||
+                        ((mt.state === 'failed' || mt.state === 'cancelled') &&
+                          !!mt.assigned_node &&
+                          !!mt.remote_task_id)) && (
+                        <button
+                          type="button"
+                          disabled={busyTaskId === mt.id}
+                          onClick={() => onRetryTask(mt, 'resume_in_place')}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-500/15 text-amber-400 hover:bg-amber-500/25 text-[11px] cursor-pointer"
+                        >
+                          <RotateCcw className="w-3 h-3" /> 原节点续传
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={busyTaskId === mt.id}
+                        onClick={() => onRetryTask(mt, 'redispatch')}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-500/15 text-emerald-400 hover:bg-emerald-500/25 text-[11px] cursor-pointer"
+                      >
+                        <Send className="w-3 h-3" /> 自动重派
+                      </button>
+                      {readyList.length > 0 && (
+                        <div className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-1.5 py-0.5">
+                          <select
+                            value={targetNode}
+                            onChange={(e) =>
+                              setDispatchPickerByTask((prev) => ({
+                                ...prev,
+                                [mt.id]: e.target.value,
+                              }))
+                            }
+                            className="bg-transparent text-[10px] text-slate-200 focus:outline-none max-w-[100px]"
+                          >
+                            <option value="">换节点...</option>
+                            {readyList.map((n) => (
+                              <option key={n.node_key} value={n.node_key}>
+                                {n.name}
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            disabled={!targetNode || busyTaskId === mt.id}
+                            onClick={() => onRetryTask(mt, 'redispatch', targetNode)}
+                            className="px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-400 hover:bg-sky-500/30 disabled:opacity-40 text-[10px] cursor-pointer"
+                          >
+                            重跑
+                          </button>
+                        </div>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => onCloneTask(mt)}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-700 hover:bg-slate-800 text-[11px] cursor-pointer"
+                      >
+                        <Copy className="w-3 h-3 text-emerald-400" /> 复用配置
+                      </button>
+                      {mt.remote_task_id && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenLogs(mt.id)}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-700 hover:bg-slate-800 text-[11px] cursor-pointer"
+                        >
+                          <FileText className="w-3 h-3 text-sky-400" /> 日志
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={busyTaskId === mt.id}
+                        onClick={() => onDeleteTask(mt)}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-rose-500/15 text-rose-400 hover:bg-rose-500/25 text-[11px] cursor-pointer"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {(mt.remote_path || mt.output_path || mt.error) && (
+                    <div className="text-[11px] font-mono break-all text-slate-400">
+                      {mt.error ? (
+                        <span className="text-rose-400">{mt.error}</span>
+                      ) : mt.remote_path ? (
+                        <span className="text-indigo-400">GD: {mt.remote_path}</span>
+                      ) : (
+                        mt.output_path
+                      )}
+                    </div>
+                  )}
+                  <div className="text-[10px] font-mono text-slate-500">
+                    结束时间: {formatTaskTime(mt.finished_at || mt.updated_at)}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

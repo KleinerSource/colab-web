@@ -248,8 +248,11 @@ func cmdTaskSubmit() error {
 	if m.Mode != "trial" && !isJasnaActivatedFast(m.JasnaRoot) {
 		return errors.New("当前设备尚未完成 Jasna 在线激活，未激活状态下禁止创建正式修复任务，仅允许创建试用测速 (trial)；请先在主界面完成在线激活")
 	}
-	if m.Mode == "trial" && m.InputSource != "" && m.InputSource != "remote" {
+	if m.Mode == "trial" && (m.InputSource == "batch" || m.InputSource == "dir") {
 		return errors.New("试用测速模式 (trial) 仅支持单个视频，不支持多视频队列或目录批处理")
+	}
+	if m.PoolTaskID != "" && st.PoolTaskID == "" {
+		st.PoolTaskID = m.PoolTaskID
 	}
 
 	tdir := filepath.Join(stateBase, taskID)
@@ -293,7 +296,8 @@ func cmdTaskSubmit() error {
 		deploying := isDeployOrInstallBusy(m.JasnaRoot)
 		now := utcNow()
 
-		if runningCnt == 0 && !deploying {
+		canStartNow := !deploying && (runningCnt == 0 || (m.ForceStart && runningCnt < maxConc))
+		if canStartNow {
 			if err := ensureTmux(); err != nil {
 				return err
 			}

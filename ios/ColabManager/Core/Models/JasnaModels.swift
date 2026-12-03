@@ -168,6 +168,9 @@ struct JasnaConfig: Codable, Equatable {
     var downloadDir: String
     var downloadConcurrency: Int
     var autoUpgradeWorker: Bool
+    var defaultDispatchMode: String
+    var defaultSplitMode: String
+    var cleanupStagedInput: Bool
     var taskPresets: [JasnaTaskPreset]
 
     enum CodingKeys: String, CodingKey {
@@ -204,6 +207,9 @@ struct JasnaConfig: Codable, Equatable {
         case downloadDir = "download_dir"
         case downloadConcurrency = "download_concurrency"
         case autoUpgradeWorker = "auto_upgrade_worker"
+        case defaultDispatchMode = "default_dispatch_mode"
+        case defaultSplitMode = "default_split_mode"
+        case cleanupStagedInput = "cleanup_staged_input"
         case taskPresets = "task_presets"
     }
 
@@ -241,6 +247,9 @@ struct JasnaConfig: Codable, Equatable {
         downloadDir: String = "/content/jasna-inputs",
         downloadConcurrency: Int = 2,
         autoUpgradeWorker: Bool = true,
+        defaultDispatchMode: String = "auto",
+        defaultSplitMode: String = "split",
+        cleanupStagedInput: Bool = true,
         taskPresets: [JasnaTaskPreset] = []
     ) {
         self.scriptDir = scriptDir
@@ -276,6 +285,9 @@ struct JasnaConfig: Codable, Equatable {
         self.downloadDir = downloadDir
         self.downloadConcurrency = downloadConcurrency
         self.autoUpgradeWorker = autoUpgradeWorker
+        self.defaultDispatchMode = defaultDispatchMode
+        self.defaultSplitMode = defaultSplitMode
+        self.cleanupStagedInput = cleanupStagedInput
         self.taskPresets = taskPresets
     }
 
@@ -314,6 +326,9 @@ struct JasnaConfig: Codable, Equatable {
         downloadDir = try c.decodeIfPresent(String.self, forKey: .downloadDir) ?? "/content/jasna-inputs"
         downloadConcurrency = try c.decodeIfPresent(Int.self, forKey: .downloadConcurrency) ?? 2
         autoUpgradeWorker = try c.decodeIfPresent(Bool.self, forKey: .autoUpgradeWorker) ?? true
+        defaultDispatchMode = try c.decodeIfPresent(String.self, forKey: .defaultDispatchMode) ?? "auto"
+        defaultSplitMode = try c.decodeIfPresent(String.self, forKey: .defaultSplitMode) ?? "split"
+        cleanupStagedInput = try c.decodeIfPresent(Bool.self, forKey: .cleanupStagedInput) ?? true
         taskPresets = try c.decodeIfPresent([JasnaTaskPreset].self, forKey: .taskPresets) ?? []
     }
 }
@@ -352,6 +367,9 @@ struct JasnaConfigUpdateBody: Encodable {
     let downloadDir: String
     let downloadConcurrency: Int
     let autoUpgradeWorker: Bool
+    let defaultDispatchMode: String
+    let defaultSplitMode: String
+    let cleanupStagedInput: Bool
     let taskPresets: [JasnaTaskPreset]?
     let clearLicenseCode: Bool
     let clearRcloneConfig: Bool
@@ -390,6 +408,9 @@ struct JasnaConfigUpdateBody: Encodable {
         self.downloadDir = config.downloadDir
         self.downloadConcurrency = config.downloadConcurrency
         self.autoUpgradeWorker = config.autoUpgradeWorker
+        self.defaultDispatchMode = config.defaultDispatchMode
+        self.defaultSplitMode = config.defaultSplitMode
+        self.cleanupStagedInput = config.cleanupStagedInput
         self.taskPresets = includeTaskPresets ? config.taskPresets : nil
         self.clearLicenseCode = clearLicenseCode
         self.clearRcloneConfig = clearRcloneConfig
@@ -429,6 +450,9 @@ struct JasnaConfigUpdateBody: Encodable {
         case downloadDir = "download_dir"
         case downloadConcurrency = "download_concurrency"
         case autoUpgradeWorker = "auto_upgrade_worker"
+        case defaultDispatchMode = "default_dispatch_mode"
+        case defaultSplitMode = "default_split_mode"
+        case cleanupStagedInput = "cleanup_staged_input"
         case taskPresets = "task_presets"
         case clearLicenseCode = "clear_license_code"
         case clearRcloneConfig = "clear_rclone_config"
@@ -651,6 +675,7 @@ struct JasnaTaskItemStatus: Codable, Identifiable, Hashable {
 
 struct JasnaTaskStatus: Codable, Identifiable, Hashable {
     let id: String
+    let poolTaskId: String?
     let tabId: String
     let tmuxSession: String
     let session: String
@@ -659,6 +684,7 @@ struct JasnaTaskStatus: Codable, Identifiable, Hashable {
     let modelLabel: String
     let inputSource: String
     let videoURL: String?
+    let inputRclonePath: String?
     let inputPath: String?
     let inputPaths: [String]?
     let inputDir: String?
@@ -701,8 +727,117 @@ struct JasnaTaskStatus: Codable, Identifiable, Hashable {
     let exitCode: Int
     let error: String?
 
+    init(
+        id: String,
+        poolTaskId: String? = nil,
+        tabId: String = "",
+        tmuxSession: String = "",
+        session: String = "",
+        mode: String = "run",
+        model: String = "",
+        modelLabel: String = "",
+        inputSource: String = "remote",
+        videoURL: String? = nil,
+        inputRclonePath: String? = nil,
+        inputPath: String? = nil,
+        inputPaths: [String]? = nil,
+        inputDir: String? = nil,
+        outputPath: String? = nil,
+        outputDir: String? = nil,
+        outputPattern: String? = nil,
+        workDir: String? = nil,
+        gpuIndex: String? = nil,
+        autoUpload: Bool = false,
+        uploadMode: String = "rclone",
+        uploadSuffix: String? = nil,
+        driveDest: String? = nil,
+        localCopyDir: String? = nil,
+        remotePath: String? = nil,
+        stage: String = "queued",
+        lastStage: String? = nil,
+        stages: [JasnaStageStep] = [],
+        progress: Double = 0,
+        progressText: String? = nil,
+        totalItems: Int = 0,
+        completedItems: Int = 0,
+        failedItems: Int = 0,
+        currentItemIndex: Int = 0,
+        currentItemName: String? = nil,
+        items: [JasnaTaskItemStatus]? = nil,
+        resumeCount: Int = 0,
+        resumable: Bool = false,
+        hasResumeCache: Bool = false,
+        queuedAt: String? = nil,
+        queuePosition: Int? = nil,
+        needsConfirm: Bool? = nil,
+        confirmPrompt: String? = nil,
+        tmuxAlive: Bool = false,
+        localOnly: Bool? = nil,
+        createdAt: String? = nil,
+        startedAt: String? = nil,
+        updatedAt: String? = nil,
+        finishedAt: String? = nil,
+        durationSec: Double? = nil,
+        exitCode: Int = 0,
+        error: String? = nil
+    ) {
+        self.id = id
+        self.poolTaskId = poolTaskId
+        self.tabId = tabId
+        self.tmuxSession = tmuxSession
+        self.session = session
+        self.mode = mode
+        self.model = model
+        self.modelLabel = modelLabel
+        self.inputSource = inputSource
+        self.videoURL = videoURL
+        self.inputRclonePath = inputRclonePath
+        self.inputPath = inputPath
+        self.inputPaths = inputPaths
+        self.inputDir = inputDir
+        self.outputPath = outputPath
+        self.outputDir = outputDir
+        self.outputPattern = outputPattern
+        self.workDir = workDir
+        self.gpuIndex = gpuIndex
+        self.autoUpload = autoUpload
+        self.uploadMode = uploadMode
+        self.uploadSuffix = uploadSuffix
+        self.driveDest = driveDest
+        self.localCopyDir = localCopyDir
+        self.remotePath = remotePath
+        self.stage = stage
+        self.lastStage = lastStage
+        self.stages = stages
+        self.progress = progress
+        self.progressText = progressText
+        self.totalItems = totalItems
+        self.completedItems = completedItems
+        self.failedItems = failedItems
+        self.currentItemIndex = currentItemIndex
+        self.currentItemName = currentItemName
+        self.items = items
+        self.resumeCount = resumeCount
+        self.resumable = resumable
+        self.hasResumeCache = hasResumeCache
+        self.queuedAt = queuedAt
+        self.queuePosition = queuePosition
+        self.needsConfirm = needsConfirm
+        self.confirmPrompt = confirmPrompt
+        self.tmuxAlive = tmuxAlive
+        self.localOnly = localOnly
+        self.createdAt = createdAt
+        self.startedAt = startedAt
+        self.updatedAt = updatedAt
+        self.finishedAt = finishedAt
+        self.durationSec = durationSec
+        self.exitCode = exitCode
+        self.error = error
+    }
+
     enum CodingKeys: String, CodingKey {
         case id
+        case poolTaskId = "pool_task_id"
         case tabId = "tab_id"
         case tmuxSession = "tmux_session"
         case session
@@ -711,6 +846,7 @@ struct JasnaTaskStatus: Codable, Identifiable, Hashable {
         case modelLabel = "model_label"
         case inputSource = "input_source"
         case videoURL = "video_url"
+        case inputRclonePath = "input_rclone_path"
         case inputPath = "input_path"
         case inputPaths = "input_paths"
         case inputDir = "input_dir"
@@ -757,6 +893,7 @@ struct JasnaTaskStatus: Codable, Identifiable, Hashable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
+        poolTaskId = try c.decodeIfPresent(String.self, forKey: .poolTaskId)
         tabId = try c.decodeIfPresent(String.self, forKey: .tabId) ?? ""
         tmuxSession = try c.decodeIfPresent(String.self, forKey: .tmuxSession) ?? ""
         session = try c.decodeIfPresent(String.self, forKey: .session) ?? ""
@@ -765,6 +902,7 @@ struct JasnaTaskStatus: Codable, Identifiable, Hashable {
         modelLabel = try c.decodeIfPresent(String.self, forKey: .modelLabel) ?? model
         inputSource = try c.decodeIfPresent(String.self, forKey: .inputSource) ?? "remote"
         videoURL = try c.decodeIfPresent(String.self, forKey: .videoURL)
+        inputRclonePath = try c.decodeIfPresent(String.self, forKey: .inputRclonePath)
         inputPath = try c.decodeIfPresent(String.self, forKey: .inputPath)
         inputPaths = try c.decodeIfPresent([String].self, forKey: .inputPaths)
         inputDir = try c.decodeIfPresent(String.self, forKey: .inputDir)
@@ -1116,7 +1254,7 @@ enum JasnaHelpers {
         switch stage {
         case "waiting": return "等待排队"
         case "queued": return "排队启动中"
-        case "downloading": return "下载输入视频"
+        case "downloading": return "拉取影片中"
         case "activating": return "在线激活校验"
         case "scanning": return "检测扫描中"
         case "encoding": return "VAE 编码中"
@@ -1129,6 +1267,26 @@ enum JasnaHelpers {
         case "failed": return "失败"
         case "cancelled": return "已取消"
         default: return stage
+        }
+    }
+
+    static func dispatchModeLabel(_ mode: String) -> String {
+        switch mode {
+        case "pool": return "自定义节点池"
+        case "pinned": return "指定节点"
+        default: return "系统自动分配"
+        }
+    }
+
+    static func inputSourceLabel(_ source: String) -> String {
+        switch source {
+        case "url": return "URL 直链"
+        case "rclone": return "rclone 远端"
+        case "shared_path": return "共享存储路径"
+        case "remote": return "节点本地文件"
+        case "batch": return "多文件队列"
+        case "dir": return "目录批处理"
+        default: return source
         }
     }
 

@@ -6,6 +6,7 @@ import type {
   AppConfig,
   DetectedChat,
   DeviceTelemetry,
+  DispatchPolicy,
   DriveGuide,
   DriveMountState,
   DownloadBatchStatus,
@@ -27,11 +28,15 @@ import type {
   JobDetail,
   LocalNodeConfig,
   LogLine,
+  ManagedTask,
+  NodeScheduleCandidate,
   NotificationRecord,
   OAuthExchangeResponse,
   OAuthStartResponse,
   PackageInfo,
   PreflightReport,
+  PublishTasksRequest,
+  PublishTasksResponse,
   RuntimeAlertEvent,
   SessionInfo,
   SettingsResponse,
@@ -41,6 +46,8 @@ import type {
   SSHTestResult,
   SSHTunnelStatus,
   StreamConnectionState,
+  TaskPoolSnapshot,
+  TaskSpec,
   TelegramConfig,
   UploadMode,
   UsageInfo,
@@ -841,6 +848,89 @@ export const api = {
       `/api/sessions/${encodeURIComponent(session)}/downloads/${encodeURIComponent(batchId)}`,
       { method: 'DELETE' }
     ),
+
+  // Multi-node central task pool & intelligent scheduler APIs
+  listManagedTasks: (params?: { state?: string; node?: string; batch_id?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.state && params.state !== 'all') qs.set('state', params.state);
+    if (params?.node) qs.set('node', params.node);
+    if (params?.batch_id) qs.set('batch_id', params.batch_id);
+    const suffix = qs.toString();
+    return request<TaskPoolSnapshot>(`/api/jasna/tasks${suffix ? `?${suffix}` : ''}`);
+  },
+  publishManagedTasks: (payload: PublishTasksRequest) =>
+    request<PublishTasksResponse>('/api/jasna/tasks', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  getManagedTask: (id: string) =>
+    request<{ task: ManagedTask }>(`/api/jasna/tasks/${encodeURIComponent(id)}`),
+  updateManagedTask: (
+    id: string,
+    payload: { title?: string; priority?: number; dispatch?: DispatchPolicy; spec?: TaskSpec }
+  ) =>
+    request<{ task: ManagedTask }>(`/api/jasna/tasks/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  reorderManagedTasks: (taskIds: string[]) =>
+    request<{ task_ids: string[] }>('/api/jasna/tasks/reorder', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ task_ids: taskIds }),
+    }),
+  pauseManagedTask: (id: string) =>
+    request<{ task: ManagedTask }>(`/api/jasna/tasks/${encodeURIComponent(id)}/pause`, {
+      method: 'POST',
+    }),
+  unpauseManagedTask: (id: string) =>
+    request<{ task: ManagedTask }>(`/api/jasna/tasks/${encodeURIComponent(id)}/resume-queue`, {
+      method: 'POST',
+    }),
+  dispatchNowManagedTask: (id: string, payload?: { target_node?: string; target_gpu?: string }) =>
+    request<{ task: ManagedTask }>(`/api/jasna/tasks/${encodeURIComponent(id)}/dispatch-now`, {
+      method: 'POST',
+      ...(payload
+        ? {
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          }
+        : {}),
+    }),
+  cancelManagedTask: (id: string) =>
+    request<{ task: ManagedTask; cancelled: string }>(`/api/jasna/tasks/${encodeURIComponent(id)}/cancel`, {
+      method: 'POST',
+    }),
+  retryManagedTask: (id: string, payload?: { mode?: 'redispatch' | 'resume_in_place'; dispatch?: DispatchPolicy }) =>
+    request<{ task: ManagedTask }>(`/api/jasna/tasks/${encodeURIComponent(id)}/retry`, {
+      method: 'POST',
+      ...(payload
+        ? {
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          }
+        : {}),
+    }),
+  retryUploadManagedTask: (id: string) =>
+    request<{ retrying: string }>(`/api/jasna/tasks/${encodeURIComponent(id)}/retry-upload`, {
+      method: 'POST',
+    }),
+  confirmManagedTask: (id: string, answer = 'y') =>
+    request<{ ok: boolean }>(`/api/jasna/tasks/${encodeURIComponent(id)}/confirm`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ answer }),
+    }),
+  managedTaskLogs: (id: string, tail = 300) =>
+    request<JasnaTaskLogs>(`/api/jasna/tasks/${encodeURIComponent(id)}/logs?tail=${tail}`),
+  deleteManagedTask: (id: string) =>
+    request<{ deleted: string }>(`/api/jasna/tasks/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+  jasnaNodesReadiness: () =>
+    request<{ nodes: NodeScheduleCandidate[]; updated_at: string }>('/api/jasna/nodes/readiness'),
 };
 
 export function subscribeJobStream(
@@ -1093,6 +1183,78 @@ export function subscribeJasnaLogsStream(
   };
 }
 
+export function subscribeManagedTaskLogsStream(
+  taskId: string,
+  tail = 300,
+  handlers: {
+    onTaskLogs?: (logs: JasnaTaskLogs) => void;
+    onDone?: () => void;
+    onError?: (msg: string) => void;
+  }
+): () => void {
+  let closed = false;
+  let es: EventSource | null = null;
+  let retryTimer: number | null = null;
+  let retryMs = 1000;
+
+  const basePath = `/api/jasna/tasks/${encodeURIComponent(taskId)}/logs/stream?tail=${tail}`;
+  const connect = () => {
+    if (closed) return;
+    es = new EventSource(buildStreamUrl(basePath));
+    es.onopen = () => {
+      retryMs = 1000;
+    };
+    es.addEventListener('logs', (ev) => {
+      try {
+        handlers.onTaskLogs?.(JSON.parse((ev as MessageEvent).data) as JasnaTaskLogs);
+      } catch {
+        // ignore
+      }
+    });
+    es.addEventListener('done', (ev) => {
+      try {
+        handlers.onTaskLogs?.(JSON.parse((ev as MessageEvent).data) as JasnaTaskLogs);
+      } catch {
+        // ignore
+      } finally {
+        closed = true;
+        es?.close();
+        es = null;
+        handlers.onDone?.();
+      }
+    });
+    es.addEventListener('error', (ev) => {
+      const data = (ev as MessageEvent).data;
+      if (typeof data === 'string' && data.trim()) {
+        try {
+          const parsed = JSON.parse(data) as { error?: string };
+          if (parsed.error) handlers.onError?.(parsed.error);
+        } catch {
+          // ignore
+        }
+      }
+    });
+    es.onerror = () => {
+      if (closed) return;
+      es?.close();
+      es = null;
+      const delay = retryMs;
+      retryMs = Math.min(8000, retryMs * 2);
+      retryTimer = window.setTimeout(connect, delay);
+    };
+  };
+  connect();
+  return () => {
+    closed = true;
+    if (retryTimer !== null) {
+      window.clearTimeout(retryTimer);
+      retryTimer = null;
+    }
+    es?.close();
+    es = null;
+  };
+}
+
 export function subscribeGlobalEvents(handlers: {
   onSessions?: (sessions: SessionInfo[]) => void;
   onJobs?: (jobs: Job[]) => void;
@@ -1103,6 +1265,7 @@ export function subscribeGlobalEvents(handlers: {
   onLogEntry?: (entry: ActivityLogEntry) => void;
   onLogsCleared?: (payload: { latest_seq?: number; last_read_seq?: number }) => void;
   onLogsRead?: (payload: { last_read_seq: number; latest_seq?: number }) => void;
+  onTaskPool?: (snapshot: TaskPoolSnapshot) => void;
   onStateChange?: (connected: boolean) => void;
 }): () => void {
   let closed = false;
@@ -1214,6 +1377,17 @@ export function subscribeGlobalEvents(handlers: {
         const parsed = JSON.parse((ev as MessageEvent).data) as { last_read_seq?: number; latest_seq?: number };
         if (typeof parsed?.last_read_seq === 'number') {
           handlers.onLogsRead?.({ last_read_seq: parsed.last_read_seq, latest_seq: parsed.latest_seq });
+        }
+      } catch {
+        // ignore
+      }
+    });
+
+    es.addEventListener('task_pool', (ev) => {
+      try {
+        const parsed = JSON.parse((ev as MessageEvent).data) as TaskPoolSnapshot;
+        if (parsed && Array.isArray(parsed.tasks)) {
+          handlers.onTaskPool?.(parsed);
         }
       } catch {
         // ignore

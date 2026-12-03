@@ -50,6 +50,7 @@ interface LayoutProps {
   activeUploadsCount?: number;
   unreadLogCount?: number;
   unreadErrorCount?: number;
+  jasnaActiveCount?: number;
   onOpenLogDrawer?: () => void;
   children: React.ReactNode;
 }
@@ -122,6 +123,7 @@ export const Layout: React.FC<LayoutProps> = ({
   activeUploadsCount,
   unreadLogCount = 0,
   unreadErrorCount = 0,
+  jasnaActiveCount = 0,
   onOpenLogDrawer,
   children,
 }) => {
@@ -184,7 +186,12 @@ export const Layout: React.FC<LayoutProps> = ({
             {accounts.filter((a) => a.enabled).length}/{accounts.length}
           </span>
         )}
-        {isWorkspaceItem && zeroNodesGlobal && !(item.id === 'terminal' && terminalConnected) && !(item.id === 'files' && (activeUploadsCount || 0) > 0) && (
+        {item.id === 'jasna' && jasnaActiveCount > 0 && (
+          <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-amber-500/20 text-amber-500 dark:text-amber-400 font-semibold shrink-0">
+            {jasnaActiveCount}
+          </span>
+        )}
+        {isWorkspaceItem && zeroNodesGlobal && !(item.id === 'jasna' && jasnaActiveCount > 0) && !(item.id === 'terminal' && terminalConnected) && !(item.id === 'files' && (activeUploadsCount || 0) > 0) && (
           <span
             title="请先在「算力节点」接入设备或运行创建向导"
             className="text-[10px] px-1.5 py-0.5 rounded-full bg-slate-200/80 dark:bg-slate-800/90 text-slate-500 dark:text-slate-400 font-medium shrink-0"

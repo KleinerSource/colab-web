@@ -10,6 +10,11 @@ export interface TaskStageProgressProps {
 }
 
 const STAGE_THEME: Record<string, { bar: string; activePill: string; text: string }> = {
+  downloading: {
+    bar: 'bg-sky-500',
+    activePill: 'border-sky-500/40 bg-sky-500/15 text-sky-400',
+    text: 'text-sky-400',
+  },
   activating: {
     bar: 'bg-amber-500',
     activePill: 'border-amber-500/40 bg-amber-500/15 text-amber-400',
@@ -148,6 +153,8 @@ export interface TaskStageStepperProps {
 
 function getCompactStepLabel(st: JasnaStageStep, task: JasnaTaskStatus): string {
   switch (st.key) {
+    case 'downloading':
+      return '拉取';
     case 'activating':
       return '激活';
     case 'scanning':
@@ -170,7 +177,7 @@ function getCompactStepLabel(st: JasnaStageStep, task: JasnaTaskStatus): string 
 }
 
 export const TaskStageStepper: React.FC<TaskStageStepperProps> = ({ task, compact = false }) => {
-  const providedStages = (task.stages || []).filter((s) => s.key !== 'downloading');
+  const providedStages = task.stages || [];
   const stages = providedStages.length > 0 ? providedStages : buildFallbackStages(task);
 
   return (
@@ -226,7 +233,7 @@ export const TaskStageProgress: React.FC<TaskStageProgressProps> = ({
   showStepper = true,
   showPercent = true,
 }) => {
-  const providedStages = (task.stages || []).filter((s) => s.key !== 'downloading');
+  const providedStages = task.stages || [];
   const stages = providedStages.length > 0 ? providedStages : buildFallbackStages(task);
   const activeStep =
     stages.find((s) => s.status === 'active') ||

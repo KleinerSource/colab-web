@@ -99,4 +99,18 @@ final class SSEParserTests: XCTestCase {
             XCTFail("Expected .logsCleared GlobalStreamEvent")
         }
     }
+
+    func testDecodeGlobalTaskPoolEvent() {
+        let poolEvt = SSEEvent(
+            event: "task_pool",
+            data: #"{"tasks":[],"summary":{"total":0,"pending":0,"paused":0,"dispatching":0,"running":0,"succeeded":0,"failed":0,"cancelled":0,"ready_nodes":2,"total_nodes":3,"free_slots":4},"nodes":[],"updated_at":"2026-12-03T01:20:00Z"}"#
+        )
+        if case .taskPool(let snap)? = SSEClient.decodeGlobalEvent(poolEvt) {
+            XCTAssertEqual(snap.summary.readyNodes, 2)
+            XCTAssertEqual(snap.summary.totalNodes, 3)
+            XCTAssertEqual(snap.summary.freeSlots, 4)
+        } else {
+            XCTFail("Expected .taskPool GlobalStreamEvent")
+        }
+    }
 }

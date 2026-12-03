@@ -115,11 +115,13 @@ func ValidateSubmitRequest(req *SubmitTaskRequest) error {
 		return errors.New("运行模式仅支持 run（正式修复）或 trial（测速试用）")
 	}
 	if req.InputSource == "url" || strings.TrimSpace(req.VideoURL) != "" {
-		return errors.New("新建视频任务仅支持处理已保存在设备上的视频，请先上传或批量下载到指定目录后再提交修复")
+		if req.PoolTaskID == "" {
+			return errors.New("新建视频任务仅支持处理已保存在设备上的视频，请先上传或批量下载到指定目录后再提交修复")
+		}
 	}
 	if req.InputSource == "" {
 		switch {
-		case len(req.InputPaths) > 0:
+		case len(req.InputPaths) > 0 || len(req.InputItems) > 0:
 			req.InputSource = "batch"
 		case strings.TrimSpace(req.InputDir) != "":
 			req.InputSource = "dir"
@@ -128,6 +130,24 @@ func ValidateSubmitRequest(req *SubmitTaskRequest) error {
 		}
 	}
 	switch req.InputSource {
+	case "url":
+		u := strings.TrimSpace(req.VideoURL)
+		if (!strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://")) || strings.ContainsAny(u, "\r\n\t \x00") {
+			return errors.New("视频直链 URL 必须为不含空白的 http:// 或 https:// 链接")
+		}
+		req.VideoURL = u
+	case "rclone":
+		rp := strings.TrimSpace(req.InputRclonePath)
+		if !reRemoteSafe.MatchString(rp) {
+			return errors.New("rclone 源视频路径格式应类似 gdrive:Jasna/raw/video.mp4")
+		}
+		req.InputRclonePath = rp
+	case "shared_path":
+		p, err := cleanAbsRemotePath(req.InputPath, "共享源视频路径")
+		if err != nil {
+			return err
+		}
+		req.InputPath = p
 	case "remote":
 		p, err := cleanAbsRemotePath(req.InputPath, "输入视频路径")
 		if err != nil {
@@ -135,6 +155,49 @@ func ValidateSubmitRequest(req *SubmitTaskRequest) error {
 		}
 		req.InputPath = p
 	case "batch":
+		if len(req.InputItems) > 0 && len(req.InputPaths) == 0 {
+			for i := range req.InputItems {
+				it := &req.InputItems[i]
+				switch strings.ToLower(strings.TrimSpace(it.Source)) {
+				case "url":
+					u := strings.TrimSpace(it.URL)
+					if (!strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://")) || strings.ContainsAny(u, "\r\n\t \x00") {
+						return fmt.Errorf("第 %d 项视频直链无效", i+1)
+					}
+					it.URL = u
+				case "rclone":
+					rp := strings.TrimSpace(it.RclonePath)
+					if !reRemoteSafe.MatchString(rp) {
+						return fmt.Errorf("第 %d 项 rclone 路径格式无效", i+1)
+					}
+					it.RclonePath = rp
+				case "shared_path", "remote", "":
+					p, err := cleanAbsRemotePath(it.Path, "队列输入视频路径")
+					if err != nil {
+						return err
+					}
+					it.Path = p
+				default:
+					return fmt.Errorf("不支持的输入条目类型 %q", it.Source)
+				}
+			}
+			if len(req.InputItems) > maxBatchTaskItems {
+				return fmt.Errorf("多视频队列单次最多支持 %d 个视频", maxBatchTaskItems)
+			}
+			if strings.TrimSpace(req.OutputDir) != "" {
+				od, err := cleanAbsRemotePath(req.OutputDir, "批量输出目录")
+				if err != nil {
+					return err
+				}
+				req.OutputDir = od
+			}
+			pat, err := validateOutputPattern(req.OutputPattern)
+			if err != nil {
+				return err
+			}
+			req.OutputPattern = pat
+			break
+		}
 		if len(req.InputPaths) == 0 {
 			return errors.New("多视频队列至少需要 1 个远端视频路径")
 		}
@@ -207,7 +270,7 @@ func ValidateSubmitRequest(req *SubmitTaskRequest) error {
 		return errors.New("无效的输入来源类型，仅支持单视频、多视频队列或目录批处理")
 	}
 
-	if req.Mode == "trial" && req.InputSource != "remote" {
+	if req.Mode == "trial" && (req.InputSource == "batch" || req.InputSource == "dir") {
 		return errors.New("试用测速模式 (trial) 仅支持单个视频，不支持多视频队列或目录批处理")
 	}
 
@@ -541,7 +604,11 @@ func ParseTaskStageAndProgressForModel(stage, mode, model, upscale, rawText stri
 			if v, err := strconv.ParseFloat(m[2], 64); err == nil {
 				progress = clampPct(v)
 			}
-			parts := []string{"已上传 " + strings.TrimSpace(m[1])}
+			prefixVerb := "已上传 "
+			if stage == "downloading" {
+				prefixVerb = "已拉取 "
+			}
+			parts := []string{prefixVerb + strings.TrimSpace(m[1])}
 			if len(m) >= 4 && strings.TrimSpace(m[3]) != "" {
 				parts = append(parts, "速度 "+strings.TrimSpace(m[3]))
 			}
@@ -1299,14 +1366,32 @@ func clampProcessingPct(v float64) float64 {
 	return c
 }
 
-// BuildTaskStages builds the ordered stage steps (model-aware: LTX uses scanning -> encoding -> denoising -> [upscaling] -> exporting -> [uploading],
-// while non-LTX uses processing -> [upscaling] -> exporting -> [uploading]) with completion state and per-stage progress details.
+func taskHasStagingStage(t *TaskStatus) bool {
+	if t == nil {
+		return false
+	}
+	if t.PoolTaskID == "" && t.InputRclonePath == "" {
+		return false
+	}
+	src := strings.ToLower(strings.TrimSpace(t.InputSource))
+	if src == "url" || src == "rclone" {
+		return true
+	}
+	if t.InputRclonePath != "" || t.VideoURL != "" {
+		return true
+	}
+	return t.Stage == "downloading" || t.LastStage == "downloading"
+}
+
+// BuildTaskStages builds the ordered stage steps (model-aware: [downloading] -> [activating] -> LTX scanning/encoding/denoising -> [upscaling] -> exporting -> [uploading])
+// with completion state and per-stage progress details.
 func BuildTaskStages(t *TaskStatus, rawTail string) []StageStep {
 	if t == nil {
 		return nil
 	}
 	isLTX := isLTXModel(t.Model)
 	isTrial := strings.EqualFold(strings.TrimSpace(t.Mode), "trial")
+	hasStaging := taskHasStagingStage(t)
 
 	hasActualActivation := false
 	if strings.Contains(rawTail, stageMarkerPrefix+"activating] ===") {
@@ -1346,6 +1431,9 @@ func BuildTaskStages(t *TaskStatus, rawTail string) []StageStep {
 	}
 
 	var steps []StageStep
+	if hasStaging {
+		steps = append(steps, StageStep{Key: "downloading", Label: "拉取影片"})
+	}
 	if t.Mode == "run" && isLTX && includeActivating {
 		steps = append(steps, StageStep{Key: "activating", Label: "在线激活"})
 	}
@@ -1687,3 +1775,386 @@ func ComputeBatchProgress(t *TaskStatus, activeItemPct float64, activeItemDetail
 		t.ProgressText = prefix
 	}
 }
+
+// ValidatePublishRequest validates and normalizes a PublishTasksRequest for the central task pool.
+func ValidatePublishRequest(req *PublishTasksRequest) error {
+	if req == nil {
+		return errors.New("发布任务请求不能为空")
+	}
+	req.Mode = strings.ToLower(strings.TrimSpace(req.Mode))
+	if req.Mode == "" {
+		req.Mode = "run"
+	}
+	if req.Mode != "run" && req.Mode != "trial" {
+		return errors.New("运行模式仅支持 run（正式修复）或 trial（测速试用）")
+	}
+
+	req.Dispatch.Mode = DispatchMode(strings.ToLower(strings.TrimSpace(string(req.Dispatch.Mode))))
+	if req.Dispatch.Mode == "" {
+		req.Dispatch.Mode = DispatchModeAuto
+	}
+	switch req.Dispatch.Mode {
+	case DispatchModeAuto, DispatchModePool, DispatchModePinned:
+	default:
+		return errors.New("调度模式仅支持 auto（系统自动）、pool（自定义节点池）或 pinned（指定节点）")
+	}
+	req.Dispatch.TargetNode = strings.TrimSpace(req.Dispatch.TargetNode)
+	req.Dispatch.TargetGPU = strings.TrimSpace(req.Dispatch.TargetGPU)
+	if req.Dispatch.TargetGPU != "" {
+		normGPU, err := config.NormalizeGPUIndex(req.Dispatch.TargetGPU)
+		if err != nil {
+			return err
+		}
+		req.Dispatch.TargetGPU = normGPU
+	}
+	if req.Dispatch.Mode == DispatchModePinned && req.Dispatch.TargetNode == "" {
+		return errors.New("指定节点模式下必须选择目标算力节点")
+	}
+	if len(req.Dispatch.CandidateNodes) > 0 {
+		seenNodes := make(map[string]struct{}, len(req.Dispatch.CandidateNodes))
+		cleanNodes := make([]string, 0, len(req.Dispatch.CandidateNodes))
+		for _, n := range req.Dispatch.CandidateNodes {
+			t := strings.TrimSpace(n)
+			if t == "" {
+				continue
+			}
+			if _, ok := seenNodes[t]; ok {
+				continue
+			}
+			seenNodes[t] = struct{}{}
+			cleanNodes = append(cleanNodes, t)
+		}
+		req.Dispatch.CandidateNodes = cleanNodes
+	}
+	if req.Dispatch.Mode == DispatchModePool && len(req.Dispatch.CandidateNodes) == 0 {
+		return errors.New("自定义节点池模式下请至少选择一个候选算力节点")
+	}
+	if req.Dispatch.MaxRetries < 0 {
+		req.Dispatch.MaxRetries = 0
+	} else if req.Dispatch.MaxRetries > 5 {
+		req.Dispatch.MaxRetries = 5
+	}
+
+	req.SplitMode = SplitMode(strings.ToLower(strings.TrimSpace(string(req.SplitMode))))
+	if req.SplitMode == "" {
+		req.SplitMode = SplitModeSplit
+	}
+	if req.SplitMode != SplitModeSplit && req.SplitMode != SplitModeSingleBatch {
+		return errors.New("多影片调度方式仅支持 split（拆分为独立任务）或 single_batch（合并为单节点批处理）")
+	}
+
+	req.InputSource = strings.ToLower(strings.TrimSpace(req.InputSource))
+	if req.InputSource == "" {
+		switch {
+		case len(req.URLs) > 0:
+			req.InputSource = "url"
+		case len(req.Inputs) > 0:
+			req.InputSource = strings.ToLower(strings.TrimSpace(req.Inputs[0].Source))
+		case len(req.InputPaths) > 0:
+			req.InputSource = "batch"
+		case strings.TrimSpace(req.InputDir) != "":
+			req.InputSource = "dir"
+		default:
+			req.InputSource = "remote"
+		}
+	}
+
+	// Expand convenience URLs lines into structured Inputs
+	if len(req.URLs) > 0 {
+		for _, rawLine := range req.URLs {
+			line := strings.TrimSpace(rawLine)
+			if line == "" || strings.HasPrefix(line, "#") {
+				continue
+			}
+			uPart := line
+			fPart := ""
+			if idx := strings.Index(line, "|"); idx >= 0 {
+				uPart = strings.TrimSpace(line[:idx])
+				fPart = strings.TrimSpace(line[idx+1:])
+			}
+			if uPart == "" {
+				continue
+			}
+			req.Inputs = append(req.Inputs, TaskInputItem{
+				Source:   "url",
+				URL:      uPart,
+				FileName: fPart,
+			})
+		}
+	}
+
+	// Expand convenience InputPath / InputPaths into structured Inputs when Inputs is empty
+	if len(req.Inputs) == 0 {
+		switch req.InputSource {
+		case "remote":
+			if strings.TrimSpace(req.InputPath) != "" {
+				req.Inputs = append(req.Inputs, TaskInputItem{Source: "remote", Path: strings.TrimSpace(req.InputPath)})
+			}
+		case "shared_path":
+			if strings.TrimSpace(req.InputPath) != "" {
+				req.Inputs = append(req.Inputs, TaskInputItem{Source: "shared_path", Path: strings.TrimSpace(req.InputPath)})
+			}
+		case "batch":
+			for _, p := range req.InputPaths {
+				p = strings.TrimSpace(p)
+				if p != "" {
+					req.Inputs = append(req.Inputs, TaskInputItem{Source: "remote", Path: p})
+				}
+			}
+		}
+	}
+
+	switch req.InputSource {
+	case "dir":
+		if req.Dispatch.Mode != DispatchModePinned {
+			return errors.New("目录批处理仅支持在「指定单节点」模式下使用，自动或节点池模式请使用 URL 直链、rclone 路径或共享路径")
+		}
+		if req.Mode == "trial" {
+			return errors.New("试用测速模式 (trial) 仅支持单个视频，不支持目录批处理")
+		}
+		rawDir := strings.TrimSpace(req.InputDir)
+		if rawDir == "" {
+			rawDir = strings.TrimSpace(req.InputPath)
+		}
+		inDir, err := cleanAbsRemotePath(rawDir, "远端输入目录")
+		if err != nil {
+			return err
+		}
+		if inDir == "/" {
+			return errors.New("输入目录不能为根目录 /")
+		}
+		req.InputDir = inDir
+		req.InputPath = inDir
+		if strings.TrimSpace(req.OutputDir) != "" {
+			od, err := cleanAbsRemotePath(req.OutputDir, "批量输出目录")
+			if err != nil {
+				return err
+			}
+			if od == inDir {
+				return errors.New("输出目录不能与输入目录相同")
+			}
+			req.OutputDir = od
+		}
+		pat, err := validateOutputPattern(req.OutputPattern)
+		if err != nil {
+			return err
+		}
+		req.OutputPattern = pat
+
+	case "url", "rclone", "shared_path", "remote", "batch":
+		if len(req.Inputs) == 0 {
+			return errors.New("请至少提供 1 个有效视频输入")
+		}
+		if len(req.Inputs) > maxBatchTaskItems {
+			return fmt.Errorf("单次发布最多支持 %d 个视频", maxBatchTaskItems)
+		}
+		cleaned := make([]TaskInputItem, 0, len(req.Inputs))
+		for i, raw := range req.Inputs {
+			src := strings.ToLower(strings.TrimSpace(raw.Source))
+			if src == "" {
+				if req.InputSource == "batch" {
+					src = "remote"
+				} else {
+					src = req.InputSource
+				}
+			}
+			switch src {
+			case "url":
+				u := strings.TrimSpace(raw.URL)
+				if (!strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://")) || strings.ContainsAny(u, "\r\n\t \x00") {
+					return fmt.Errorf("第 %d 条视频直链无效（仅支持不含空白的 http:// 或 https:// 链接）", i+1)
+				}
+				cleaned = append(cleaned, TaskInputItem{
+					Source:   "url",
+					URL:      u,
+					FileName: strings.TrimSpace(raw.FileName),
+				})
+			case "rclone":
+				rp := strings.TrimSpace(raw.RclonePath)
+				if !reRemoteSafe.MatchString(rp) {
+					return fmt.Errorf("第 %d 条 rclone 路径格式应类似 gdrive:Jasna/raw/video.mp4", i+1)
+				}
+				cleaned = append(cleaned, TaskInputItem{
+					Source:     "rclone",
+					RclonePath: rp,
+					FileName:   strings.TrimSpace(raw.FileName),
+				})
+			case "shared_path":
+				p, err := cleanAbsRemotePath(raw.Path, fmt.Sprintf("第 %d 条共享视频路径", i+1))
+				if err != nil {
+					return err
+				}
+				cleaned = append(cleaned, TaskInputItem{
+					Source: "shared_path",
+					Path:   p,
+				})
+			case "remote":
+				if req.Dispatch.Mode != DispatchModePinned {
+					return errors.New("「节点已有路径」仅支持在「指定单节点」模式下使用，自动或节点池模式请使用 URL 直链、rclone 路径或共享路径")
+				}
+				p, err := cleanAbsRemotePath(raw.Path, fmt.Sprintf("第 %d 条节点视频路径", i+1))
+				if err != nil {
+					return err
+				}
+				cleaned = append(cleaned, TaskInputItem{
+					Source: "remote",
+					Path:   p,
+				})
+			default:
+				return fmt.Errorf("第 %d 条输入来源类型 %q 不受支持", i+1, src)
+			}
+		}
+		req.Inputs = cleaned
+		if req.Mode == "trial" && len(req.Inputs) > 1 {
+			return errors.New("试用测速模式 (trial) 仅支持单个视频，不支持多视频队列")
+		}
+		if strings.TrimSpace(req.OutputDir) != "" {
+			od, err := cleanAbsRemotePath(req.OutputDir, "输出目录")
+			if err != nil {
+				return err
+			}
+			req.OutputDir = od
+		}
+		pat, err := validateOutputPattern(req.OutputPattern)
+		if err != nil {
+			return err
+		}
+		req.OutputPattern = pat
+	default:
+		return errors.New("不支持的输入来源类型")
+	}
+
+	if req.Model == "" {
+		req.Model = "ltx-undistilled"
+	}
+	switch req.Model {
+	case "ltx", "ltx-basic", "ltx-4step", "ltx-8step", "ltx-undistilled", "basicvsrpp":
+	default:
+		return fmt.Errorf("不支持的处理模型 %q", req.Model)
+	}
+	if req.Mode == "trial" && !strings.HasPrefix(req.Model, "ltx") {
+		return errors.New("试用测速模式 (trial) 仅支持 LTX 系列模型")
+	}
+	if req.Codec != "" && req.Codec != "hevc" && req.Codec != "h264" && req.Codec != "av1" {
+		return errors.New("输出编码格式仅支持 hevc、h264 或 av1")
+	}
+	if req.CQ != 0 {
+		maxCQ := 51
+		if req.Codec == "av1" {
+			maxCQ = 63
+		}
+		if req.CQ < 1 || req.CQ > maxCQ {
+			return fmt.Errorf("CQ 质量值必须在 1 到 %d 之间", maxCQ)
+		}
+	}
+	if req.LTXOverlap != 0 {
+		switch req.LTXOverlap {
+		case 17, 25, 33, 41, 49:
+		default:
+			return errors.New("LTX Overlap 仅支持 17、25、33、41、49")
+		}
+	}
+	if req.LTXVAEEncoder != "" {
+		switch req.LTXVAEEncoder {
+		case "auto", "full", "half", "max":
+		default:
+			return errors.New("LTX VAE Encoder 仅支持 auto/full/half/max")
+		}
+	}
+	if req.LTXVAEDecoder != "" {
+		switch req.LTXVAEDecoder {
+		case "auto", "full", "half", "max":
+		default:
+			return errors.New("LTX VAE Decoder 仅支持 auto/full/half/max")
+		}
+	}
+	if req.Upscale != "" {
+		switch req.Upscale {
+		case "none", "span", "realplksr", "rtx-super-res":
+		default:
+			return errors.New("超分算法仅支持 none、span、realplksr 或 rtx-super-res")
+		}
+	}
+	if req.UpscaleHeight != 0 && req.UpscaleHeight != 1080 && req.UpscaleHeight != 1440 && req.UpscaleHeight != 2160 {
+		return errors.New("超分目标高度仅支持 1080、1440 或 2160")
+	}
+	if req.EncoderSettings != nil {
+		trimmedEnc := strings.TrimSpace(*req.EncoderSettings)
+		if trimmedEnc != "" && !reEncoderSafe.MatchString(trimmedEnc) {
+			return errors.New("EncoderSettings 包含非法字符")
+		}
+		req.EncoderSettings = &trimmedEnc
+	}
+	if req.OutputPath != "" {
+		op := strings.TrimSpace(req.OutputPath)
+		lower := strings.ToLower(op)
+		isTilde := strings.HasPrefix(op, "~/")
+		if (!strings.HasPrefix(op, "/") && !isTilde) || strings.ContainsAny(op, "\r\n\x00") || (!strings.HasSuffix(lower, ".mkv") && !strings.HasSuffix(lower, ".mp4")) {
+			return errors.New("输出路径必须是以 / 或 ~/ 开头且扩展名为 .mkv 或 .mp4 的文件")
+		}
+		req.OutputPath = op
+	}
+	if req.OutputFormat != "" {
+		fmtLow := strings.ToLower(strings.TrimSpace(req.OutputFormat))
+		if fmtLow != "mp4" && fmtLow != "mkv" {
+			return errors.New("输出文件后缀仅支持 mp4 或 mkv")
+		}
+		req.OutputFormat = fmtLow
+	}
+	if req.UploadMode != "" && req.UploadMode != "none" && req.UploadMode != "local_dir" && req.UploadMode != "rclone" && req.UploadMode != "drive_mount" {
+		return errors.New("输出方式仅支持 none、local_dir、rclone 或 drive_mount")
+	}
+	if req.UploadMode == "local_dir" && strings.TrimSpace(req.LocalCopyDir) != "" {
+		lcd, err := cleanAbsRemotePath(req.LocalCopyDir, "本地归档拷贝目录")
+		if err != nil {
+			return err
+		}
+		req.LocalCopyDir = lcd
+	}
+	if req.UploadSuffix != nil {
+		norm, err := config.NormalizeUploadSuffix(*req.UploadSuffix)
+		if err != nil {
+			return err
+		}
+		*req.UploadSuffix = norm
+	}
+	if strings.TrimSpace(req.DriveDest) != "" {
+		dest := strings.TrimSpace(req.DriveDest)
+		if req.UploadMode == "drive_mount" {
+			if !strings.HasPrefix(dest, "/") || strings.ContainsAny(dest, "\r\n\x00") {
+				return errors.New("挂载盘目标目录必须是以 / 开头的路径")
+			}
+		} else if req.UploadMode == "local_dir" {
+			if _, err := cleanAbsRemotePath(dest, "本地归档拷贝目录"); err != nil {
+				return err
+			}
+		} else if req.UploadMode != "none" {
+			if !reRemoteSafe.MatchString(dest) {
+				return errors.New("rclone 远程目录格式应类似 gdrive:Jasna/output")
+			}
+		}
+		req.DriveDest = dest
+	}
+	return nil
+}
+
+// DeriveInputItemName returns a clean display name and stem for any TaskInputItem.
+func DeriveInputItemName(it TaskInputItem) (fileName, stem string) {
+	if strings.TrimSpace(it.FileName) != "" {
+		_, s := DeriveVideoNames("remote", "", it.FileName)
+		return strings.TrimSpace(it.FileName), s
+	}
+	switch strings.ToLower(strings.TrimSpace(it.Source)) {
+	case "url":
+		return DeriveVideoNames("url", it.URL, "")
+	case "rclone":
+		rp := strings.TrimSpace(it.RclonePath)
+		if idx := strings.Index(rp, ":"); idx >= 0 {
+			rp = rp[idx+1:]
+		}
+		return DeriveVideoNames("remote", "", rp)
+	default:
+		return DeriveVideoNames("remote", "", it.Path)
+	}
+}
+

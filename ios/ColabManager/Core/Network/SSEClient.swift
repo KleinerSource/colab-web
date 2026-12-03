@@ -52,6 +52,7 @@ enum GlobalStreamEvent {
     case jobs([Job])
     case usage(UsageInfo)
     case accounts(AccountsListResponse)
+    case taskPool(TaskPoolSnapshot)
     case logsSnapshot(ActivityLogsResponse)
     case logEntry(ActivityLogEntry)
     case logsCleared(latestSeq: Int64?, lastReadSeq: Int64?)
@@ -173,6 +174,10 @@ enum SSEClient {
         case "accounts":
             if let payload = try? decoder.decode(AccountsListResponse.self, from: data) {
                 return .accounts(payload)
+            }
+        case "task_pool":
+            if let snap = try? decoder.decode(TaskPoolSnapshot.self, from: data) {
+                return .taskPool(snap)
             }
         case "logs_snapshot":
             if let snap = try? decoder.decode(ActivityLogsResponse.self, from: data) {

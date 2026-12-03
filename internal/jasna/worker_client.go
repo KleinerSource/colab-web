@@ -34,7 +34,10 @@ const (
 	workerPathSentinel        = "__COLAB_WEB_WORKER_PATH__"
 )
 
-var minRequiredWorkerVersion = "1.3.0"
+var (
+	minRequiredWorkerVersion   = "1.3.0"
+	minWorkerVersionForStaging = "2.2.0"
+)
 
 type workerEnsurePolicy int
 

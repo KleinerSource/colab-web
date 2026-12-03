@@ -100,6 +100,9 @@ type JasnaConfig struct {
 	DownloadConcurrency int               `json:"download_concurrency"`
 	GPUIndex            string            `json:"gpu_index,omitempty"`
 	AutoUpgradeWorker   bool              `json:"auto_upgrade_worker"`
+	DefaultDispatchMode string            `json:"default_dispatch_mode,omitempty"`
+	DefaultSplitMode    string            `json:"default_split_mode,omitempty"`
+	CleanupStagedInput  *bool             `json:"cleanup_staged_input,omitempty"`
 	TaskPresets         []JasnaTaskPreset `json:"task_presets,omitempty"`
 }
 
@@ -174,6 +177,9 @@ func DefaultConfig() AppConfig {
 			DownloadDir:         "/content/jasna-inputs",
 			DownloadConcurrency: 2,
 			AutoUpgradeWorker:   true,
+			DefaultDispatchMode: "auto",
+			DefaultSplitMode:    "split",
+			CleanupStagedInput:  boolPtr(true),
 		},
 	}
 }
@@ -465,6 +471,21 @@ func normalizeConfig(cfg *AppConfig) {
 	} else if j.MaxConcurrent > 3 {
 		j.MaxConcurrent = 3
 	}
+	j.DefaultDispatchMode = strings.ToLower(strings.TrimSpace(j.DefaultDispatchMode))
+	switch j.DefaultDispatchMode {
+	case "auto", "pool", "pinned":
+	default:
+		j.DefaultDispatchMode = "auto"
+	}
+	j.DefaultSplitMode = strings.ToLower(strings.TrimSpace(j.DefaultSplitMode))
+	switch j.DefaultSplitMode {
+	case "split", "single_batch":
+	default:
+		j.DefaultSplitMode = "split"
+	}
+	if j.CleanupStagedInput == nil {
+		j.CleanupStagedInput = boolPtr(true)
+	}
 	if len(j.TaskPresets) > 0 {
 		cleaned := make([]JasnaTaskPreset, 0, len(j.TaskPresets))
 		seenIDs := make(map[string]struct{}, len(j.TaskPresets))
@@ -619,10 +640,18 @@ func Sanitized(cfg AppConfig) AppConfig {
 	return cfg
 }
 
+func boolPtr(v bool) *bool {
+	return &v
+}
+
 func cloneAppConfig(cfg AppConfig) AppConfig {
 	if cfg.ColabEnabled != nil {
 		v := *cfg.ColabEnabled
 		cfg.ColabEnabled = &v
+	}
+	if cfg.Jasna.CleanupStagedInput != nil {
+		v := *cfg.Jasna.CleanupStagedInput
+		cfg.Jasna.CleanupStagedInput = &v
 	}
 	if cfg.Jasna.TaskPresets != nil {
 		presets := make([]JasnaTaskPreset, len(cfg.Jasna.TaskPresets))

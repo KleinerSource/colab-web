@@ -1,0 +1,930 @@
+import Foundation
+
+enum DispatchMode: String, Codable, CaseIterable, Identifiable {
+    case auto
+    case pool
+    case pinned
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .auto: return "系统自动分配"
+        case .pool: return "自定义节点池"
+        case .pinned: return "指定单个节点"
+        }
+    }
+}
+
+enum SplitMode: String, Codable, CaseIterable, Identifiable {
+    case split
+    case singleBatch = "single_batch"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .split: return "拆分为独立任务并行"
+        case .singleBatch: return "合并为单节点队列"
+        }
+    }
+}
+
+enum ManagedTaskState: String, Codable {
+    case pending
+    case paused
+    case dispatching
+    case running
+    case succeeded
+    case failed
+    case cancelled
+
+    var isQueued: Bool {
+        self == .pending || self == .paused
+    }
+
+    var isActive: Bool {
+        self == .dispatching || self == .running
+    }
+
+    var isTerminal: Bool {
+        self == .succeeded || self == .failed || self == .cancelled
+    }
+
+    var label: String {
+        switch self {
+        case .pending: return "等待调度"
+        case .paused: return "已暂停"
+        case .dispatching: return "派发中"
+        case .running: return "运行中"
+        case .succeeded: return "已完成"
+        case .failed: return "失败"
+        case .cancelled: return "已取消"
+        }
+    }
+}
+
+struct TaskInputItem: Codable, Equatable, Hashable {
+    var source: String
+    var url: String?
+    var fileName: String?
+    var rclonePath: String?
+    var path: String?
+
+    enum CodingKeys: String, CodingKey {
+        case source
+        case url
+        case fileName = "file_name"
+        case rclonePath = "rclone_path"
+        case path
+    }
+
+    init(
+        source: String,
+        url: String? = nil,
+        fileName: String? = nil,
+        rclonePath: String? = nil,
+        path: String? = nil
+    ) {
+        self.source = source
+        self.url = url
+        self.fileName = fileName
+        self.rclonePath = rclonePath
+        self.path = path
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        source = try c.decodeIfPresent(String.self, forKey: .source) ?? "remote"
+        url = try c.decodeIfPresent(String.self, forKey: .url)
+        fileName = try c.decodeIfPresent(String.self, forKey: .fileName)
+        rclonePath = try c.decodeIfPresent(String.self, forKey: .rclonePath)
+        path = try c.decodeIfPresent(String.self, forKey: .path)
+    }
+
+    var displayValue: String {
+        url ?? rclonePath ?? path ?? fileName ?? "-"
+    }
+}
+
+struct TaskSpec: Codable, Equatable, Hashable {
+    var mode: String
+    var model: String
+    var modelLabel: String
+    var outputFormat: String
+    var codec: String
+    var cq: Int
+    var ltxFast: Bool
+    var ltxLargeCanvas: Bool
+    var ltxOverlap: Int
+    var ltxVaeEncoder: String
+    var ltxVaeDecoder: String
+    var ltxSeed: Int
+    var upscale: String
+    var upscaleHeight: Int
+    var encoderSettings: String
+    var autoUpload: Bool
+    var uploadMode: String
+    var localCopyDir: String
+    var uploadSuffix: String
+    var driveDest: String
+    var outputPath: String
+    var outputDir: String
+    var outputPattern: String
+    var gpuIndex: String
+    var cleanupStagedInput: Bool
+
+    init(
+        mode: String = "run",
+        model: String = "ltx-undistilled",
+        modelLabel: String = "",
+        outputFormat: String = "mp4",
+        codec: String = "hevc",
+        cq: Int = 20,
+        ltxFast: Bool = false,
+        ltxLargeCanvas: Bool = false,
+        ltxOverlap: Int = 17,
+        ltxVaeEncoder: String = "auto",
+        ltxVaeDecoder: String = "auto",
+        ltxSeed: Int = 0,
+        upscale: String = "none",
+        upscaleHeight: Int = 1080,
+        encoderSettings: String = "",
+        autoUpload: Bool = true,
+        uploadMode: String = "rclone",
+        localCopyDir: String = "",
+        uploadSuffix: String = ".bin",
+        driveDest: String = "gdrive:Jasna/output",
+        outputPath: String = "",
+        outputDir: String = "",
+        outputPattern: String = "",
+        gpuIndex: String = "",
+        cleanupStagedInput: Bool = true
+    ) {
+        self.mode = mode
+        self.model = model
+        self.modelLabel = modelLabel
+        self.outputFormat = outputFormat
+        self.codec = codec
+        self.cq = cq
+        self.ltxFast = ltxFast
+        self.ltxLargeCanvas = ltxLargeCanvas
+        self.ltxOverlap = ltxOverlap
+        self.ltxVaeEncoder = ltxVaeEncoder
+        self.ltxVaeDecoder = ltxVaeDecoder
+        self.ltxSeed = ltxSeed
+        self.upscale = upscale
+        self.upscaleHeight = upscaleHeight
+        self.encoderSettings = encoderSettings
+        self.autoUpload = autoUpload
+        self.uploadMode = uploadMode
+        self.localCopyDir = localCopyDir
+        self.uploadSuffix = uploadSuffix
+        self.driveDest = driveDest
+        self.outputPath = outputPath
+        self.outputDir = outputDir
+        self.outputPattern = outputPattern
+        self.gpuIndex = gpuIndex
+        self.cleanupStagedInput = cleanupStagedInput
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case mode
+        case model
+        case modelLabel = "model_label"
+        case outputFormat = "output_format"
+        case codec
+        case cq
+        case ltxFast = "ltx_fast"
+        case ltxLargeCanvas = "ltx_large_canvas"
+        case ltxOverlap = "ltx_overlap"
+        case ltxVaeEncoder = "ltx_vae_encoder"
+        case ltxVaeDecoder = "ltx_vae_decoder"
+        case ltxSeed = "ltx_seed"
+        case upscale
+        case upscaleHeight = "upscale_height"
+        case encoderSettings = "encoder_settings"
+        case autoUpload = "auto_upload"
+        case uploadMode = "upload_mode"
+        case localCopyDir = "local_copy_dir"
+        case uploadSuffix = "upload_suffix"
+        case driveDest = "drive_dest"
+        case outputPath = "output_path"
+        case outputDir = "output_dir"
+        case outputPattern = "output_pattern"
+        case gpuIndex = "gpu_index"
+        case cleanupStagedInput = "cleanup_staged_input"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        mode = try c.decodeIfPresent(String.self, forKey: .mode) ?? "run"
+        model = try c.decodeIfPresent(String.self, forKey: .model) ?? "ltx-undistilled"
+        modelLabel = try c.decodeIfPresent(String.self, forKey: .modelLabel) ?? model
+        outputFormat = try c.decodeIfPresent(String.self, forKey: .outputFormat) ?? "mp4"
+        codec = try c.decodeIfPresent(String.self, forKey: .codec) ?? "hevc"
+        cq = try c.decodeIfPresent(Int.self, forKey: .cq) ?? 20
+        ltxFast = try c.decodeIfPresent(Bool.self, forKey: .ltxFast) ?? false
+        ltxLargeCanvas = try c.decodeIfPresent(Bool.self, forKey: .ltxLargeCanvas) ?? false
+        ltxOverlap = try c.decodeIfPresent(Int.self, forKey: .ltxOverlap) ?? 17
+        ltxVaeEncoder = try c.decodeIfPresent(String.self, forKey: .ltxVaeEncoder) ?? "auto"
+        ltxVaeDecoder = try c.decodeIfPresent(String.self, forKey: .ltxVaeDecoder) ?? "auto"
+        ltxSeed = try c.decodeIfPresent(Int.self, forKey: .ltxSeed) ?? 0
+        upscale = try c.decodeIfPresent(String.self, forKey: .upscale) ?? "none"
+        upscaleHeight = try c.decodeIfPresent(Int.self, forKey: .upscaleHeight) ?? 1080
+        encoderSettings = try c.decodeIfPresent(String.self, forKey: .encoderSettings) ?? ""
+        autoUpload = try c.decodeIfPresent(Bool.self, forKey: .autoUpload) ?? true
+        uploadMode = try c.decodeIfPresent(String.self, forKey: .uploadMode) ?? "rclone"
+        localCopyDir = try c.decodeIfPresent(String.self, forKey: .localCopyDir) ?? ""
+        uploadSuffix = try c.decodeIfPresent(String.self, forKey: .uploadSuffix) ?? ""
+        driveDest = try c.decodeIfPresent(String.self, forKey: .driveDest) ?? ""
+        outputPath = try c.decodeIfPresent(String.self, forKey: .outputPath) ?? ""
+        outputDir = try c.decodeIfPresent(String.self, forKey: .outputDir) ?? ""
+        outputPattern = try c.decodeIfPresent(String.self, forKey: .outputPattern) ?? ""
+        gpuIndex = try c.decodeIfPresent(String.self, forKey: .gpuIndex) ?? ""
+        cleanupStagedInput = try c.decodeIfPresent(Bool.self, forKey: .cleanupStagedInput) ?? true
+    }
+}
+
+struct DispatchPolicy: Codable, Equatable, Hashable {
+    var mode: String
+    var targetNode: String
+    var targetGPU: String
+    var candidateNodes: [String]
+    var allowAutoReassign: Bool
+    var maxRetries: Int
+
+    enum CodingKeys: String, CodingKey {
+        case mode
+        case targetNode = "target_node"
+        case targetGPU = "target_gpu"
+        case candidateNodes = "candidate_nodes"
+        case allowAutoReassign = "allow_auto_reassign"
+        case maxRetries = "max_retries"
+    }
+
+    init(
+        mode: String = "auto",
+        targetNode: String = "",
+        targetGPU: String = "",
+        candidateNodes: [String] = [],
+        allowAutoReassign: Bool = true,
+        maxRetries: Int = 2
+    ) {
+        self.mode = mode
+        self.targetNode = targetNode
+        self.targetGPU = targetGPU
+        self.candidateNodes = candidateNodes
+        self.allowAutoReassign = allowAutoReassign
+        self.maxRetries = maxRetries
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        mode = try c.decodeIfPresent(String.self, forKey: .mode) ?? "auto"
+        targetNode = try c.decodeIfPresent(String.self, forKey: .targetNode) ?? ""
+        targetGPU = try c.decodeIfPresent(String.self, forKey: .targetGPU) ?? ""
+        candidateNodes = try c.decodeIfPresent([String].self, forKey: .candidateNodes) ?? []
+        allowAutoReassign = try c.decodeIfPresent(Bool.self, forKey: .allowAutoReassign) ?? true
+        maxRetries = try c.decodeIfPresent(Int.self, forKey: .maxRetries) ?? 2
+    }
+}
+
+struct TaskAttempt: Codable, Equatable, Hashable, Identifiable {
+    var id: Int { attempt }
+    let attempt: Int
+    let nodeKey: String
+    let nodeName: String
+    let provider: String
+    let gpuIndex: String
+    let remoteTaskId: String
+    let startedAt: String
+    let finishedAt: String?
+    let status: String
+    let error: String?
+    let durationSec: Double
+
+    enum CodingKeys: String, CodingKey {
+        case attempt
+        case nodeKey = "node_key"
+        case nodeName = "node_name"
+        case provider
+        case gpuIndex = "gpu_index"
+        case remoteTaskId = "remote_task_id"
+        case startedAt = "started_at"
+        case finishedAt = "finished_at"
+        case status
+        case error
+        case durationSec = "duration_sec"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        attempt = try c.decodeIfPresent(Int.self, forKey: .attempt) ?? 1
+        nodeKey = try c.decodeIfPresent(String.self, forKey: .nodeKey) ?? ""
+        nodeName = try c.decodeIfPresent(String.self, forKey: .nodeName) ?? nodeKey
+        provider = try c.decodeIfPresent(String.self, forKey: .provider) ?? ""
+        gpuIndex = try c.decodeIfPresent(String.self, forKey: .gpuIndex) ?? ""
+        remoteTaskId = try c.decodeIfPresent(String.self, forKey: .remoteTaskId) ?? ""
+        startedAt = try c.decodeIfPresent(String.self, forKey: .startedAt) ?? ""
+        finishedAt = try c.decodeIfPresent(String.self, forKey: .finishedAt)
+        status = try c.decodeIfPresent(String.self, forKey: .status) ?? "running"
+        error = try c.decodeIfPresent(String.self, forKey: .error)
+        durationSec = try c.decodeIfPresent(Double.self, forKey: .durationSec) ?? 0
+    }
+}
+
+struct ManagedTask: Codable, Identifiable, Equatable, Hashable {
+    let id: String
+    let title: String
+    let batchId: String
+    let batchName: String
+    let batchIndex: Int
+    let batchTotal: Int
+    let inputSource: String
+    let inputItem: TaskInputItem?
+    let inputItems: [TaskInputItem]
+    let inputDir: String
+    let spec: TaskSpec
+    let dispatch: DispatchPolicy
+    let state: ManagedTaskState
+    let queueOrder: Int
+    let priority: Int
+    let waitReason: String?
+    let assignedNode: String
+    let assignedNodeName: String
+    let assignedProvider: String
+    let assignedGPU: String
+    let remoteTaskId: String
+    let stage: String
+    let lastStage: String?
+    let stages: [JasnaStageStep]
+    let progress: Double
+    let progressText: String?
+    let needsConfirm: Bool
+    let confirmPrompt: String?
+    let tmuxAlive: Bool
+    let outputPath: String?
+    let remotePath: String?
+    let totalItems: Int
+    let completedItems: Int
+    let failedItems: Int
+    let currentItemIndex: Int
+    let currentItemName: String?
+    let items: [JasnaTaskItemStatus]
+    let resumable: Bool
+    let hasResumeCache: Bool
+    let resumeCount: Int
+    let retryCount: Int
+    let error: String?
+    let exitCode: Int
+    let attempts: [TaskAttempt]
+    let createdAt: String
+    let queuedAt: String?
+    let dispatchedAt: String?
+    let startedAt: String?
+    let updatedAt: String
+    let finishedAt: String?
+    let durationSec: Double
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case title
+        case batchId = "batch_id"
+        case batchName = "batch_name"
+        case batchIndex = "batch_index"
+        case batchTotal = "batch_total"
+        case inputSource = "input_source"
+        case inputItem = "input_item"
+        case inputItems = "input_items"
+        case inputDir = "input_dir"
+        case spec
+        case dispatch
+        case state
+        case queueOrder = "queue_order"
+        case priority
+        case waitReason = "wait_reason"
+        case assignedNode = "assigned_node"
+        case assignedNodeName = "assigned_node_name"
+        case assignedProvider = "assigned_provider"
+        case assignedGPU = "assigned_gpu"
+        case remoteTaskId = "remote_task_id"
+        case stage
+        case lastStage = "last_stage"
+        case stages
+        case progress
+        case progressText = "progress_text"
+        case needsConfirm = "needs_confirm"
+        case confirmPrompt = "confirm_prompt"
+        case tmuxAlive = "tmux_alive"
+        case outputPath = "output_path"
+        case remotePath = "remote_path"
+        case totalItems = "total_items"
+        case completedItems = "completed_items"
+        case failedItems = "failed_items"
+        case currentItemIndex = "current_item_index"
+        case currentItemName = "current_item_name"
+        case items
+        case resumable
+        case hasResumeCache = "has_resume_cache"
+        case resumeCount = "resume_count"
+        case retryCount = "retry_count"
+        case error
+        case exitCode = "exit_code"
+        case attempts
+        case createdAt = "created_at"
+        case queuedAt = "queued_at"
+        case dispatchedAt = "dispatched_at"
+        case startedAt = "started_at"
+        case updatedAt = "updated_at"
+        case finishedAt = "finished_at"
+        case durationSec = "duration_sec"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? id
+        batchId = try c.decodeIfPresent(String.self, forKey: .batchId) ?? ""
+        batchName = try c.decodeIfPresent(String.self, forKey: .batchName) ?? ""
+        batchIndex = try c.decodeIfPresent(Int.self, forKey: .batchIndex) ?? 0
+        batchTotal = try c.decodeIfPresent(Int.self, forKey: .batchTotal) ?? 0
+        inputSource = try c.decodeIfPresent(String.self, forKey: .inputSource) ?? "remote"
+        inputItem = try c.decodeIfPresent(TaskInputItem.self, forKey: .inputItem)
+        inputItems = try c.decodeIfPresent([TaskInputItem].self, forKey: .inputItems) ?? []
+        inputDir = try c.decodeIfPresent(String.self, forKey: .inputDir) ?? ""
+        spec = try c.decode(TaskSpec.self, forKey: .spec)
+        dispatch = try c.decodeIfPresent(DispatchPolicy.self, forKey: .dispatch) ?? DispatchPolicy()
+        let rawState = try c.decodeIfPresent(String.self, forKey: .state) ?? "pending"
+        state = ManagedTaskState(rawValue: rawState) ?? .pending
+        queueOrder = try c.decodeIfPresent(Int.self, forKey: .queueOrder) ?? 0
+        priority = try c.decodeIfPresent(Int.self, forKey: .priority) ?? 0
+        waitReason = try c.decodeIfPresent(String.self, forKey: .waitReason)
+        assignedNode = try c.decodeIfPresent(String.self, forKey: .assignedNode) ?? ""
+        assignedNodeName = try c.decodeIfPresent(String.self, forKey: .assignedNodeName) ?? assignedNode
+        assignedProvider = try c.decodeIfPresent(String.self, forKey: .assignedProvider) ?? ""
+        assignedGPU = try c.decodeIfPresent(String.self, forKey: .assignedGPU) ?? ""
+        remoteTaskId = try c.decodeIfPresent(String.self, forKey: .remoteTaskId) ?? ""
+        stage = try c.decodeIfPresent(String.self, forKey: .stage) ?? ""
+        lastStage = try c.decodeIfPresent(String.self, forKey: .lastStage)
+        stages = try c.decodeIfPresent([JasnaStageStep].self, forKey: .stages) ?? []
+        progress = try c.decodeIfPresent(Double.self, forKey: .progress) ?? 0
+        progressText = try c.decodeIfPresent(String.self, forKey: .progressText)
+        needsConfirm = try c.decodeIfPresent(Bool.self, forKey: .needsConfirm) ?? false
+        confirmPrompt = try c.decodeIfPresent(String.self, forKey: .confirmPrompt)
+        tmuxAlive = try c.decodeIfPresent(Bool.self, forKey: .tmuxAlive) ?? false
+        outputPath = try c.decodeIfPresent(String.self, forKey: .outputPath)
+        remotePath = try c.decodeIfPresent(String.self, forKey: .remotePath)
+        totalItems = try c.decodeIfPresent(Int.self, forKey: .totalItems) ?? 0
+        completedItems = try c.decodeIfPresent(Int.self, forKey: .completedItems) ?? 0
+        failedItems = try c.decodeIfPresent(Int.self, forKey: .failedItems) ?? 0
+        currentItemIndex = try c.decodeIfPresent(Int.self, forKey: .currentItemIndex) ?? 0
+        currentItemName = try c.decodeIfPresent(String.self, forKey: .currentItemName)
+        items = try c.decodeIfPresent([JasnaTaskItemStatus].self, forKey: .items) ?? []
+        resumable = try c.decodeIfPresent(Bool.self, forKey: .resumable) ?? false
+        hasResumeCache = try c.decodeIfPresent(Bool.self, forKey: .hasResumeCache) ?? false
+        resumeCount = try c.decodeIfPresent(Int.self, forKey: .resumeCount) ?? 0
+        retryCount = try c.decodeIfPresent(Int.self, forKey: .retryCount) ?? 0
+        error = try c.decodeIfPresent(String.self, forKey: .error)
+        exitCode = try c.decodeIfPresent(Int.self, forKey: .exitCode) ?? 0
+        attempts = try c.decodeIfPresent([TaskAttempt].self, forKey: .attempts) ?? []
+        createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
+        queuedAt = try c.decodeIfPresent(String.self, forKey: .queuedAt)
+        dispatchedAt = try c.decodeIfPresent(String.self, forKey: .dispatchedAt)
+        startedAt = try c.decodeIfPresent(String.self, forKey: .startedAt)
+        updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt) ?? ""
+        finishedAt = try c.decodeIfPresent(String.self, forKey: .finishedAt)
+        durationSec = try c.decodeIfPresent(Double.self, forKey: .durationSec) ?? 0
+    }
+
+    var effectiveStage: String {
+        if !stage.isEmpty { return stage }
+        switch state {
+        case .pending, .paused: return "waiting"
+        case .dispatching: return "queued"
+        case .running: return "scanning"
+        case .succeeded: return "succeeded"
+        case .failed: return "failed"
+        case .cancelled: return "cancelled"
+        }
+    }
+
+    var canResumeInPlace: Bool {
+        if resumable { return true }
+        return (state == .failed || state == .cancelled) && !assignedNode.isEmpty && !remoteTaskId.isEmpty
+    }
+
+    func asJasnaTaskStatus() -> JasnaTaskStatus {
+        JasnaTaskStatus(
+            id: remoteTaskId.isEmpty ? id : remoteTaskId,
+            poolTaskId: id,
+            tabId: "",
+            tmuxSession: "",
+            session: assignedNode,
+            mode: spec.mode,
+            model: spec.model,
+            modelLabel: spec.modelLabel.isEmpty ? spec.model : spec.modelLabel,
+            inputSource: inputSource,
+            videoURL: inputItem?.url,
+            inputRclonePath: inputItem?.rclonePath,
+            inputPath: inputItem?.path ?? inputItem?.url ?? inputItem?.rclonePath,
+            inputPaths: inputItems.compactMap { $0.path ?? $0.url ?? $0.rclonePath },
+            inputDir: inputDir.isEmpty ? nil : inputDir,
+            outputPath: outputPath ?? (spec.outputPath.isEmpty ? nil : spec.outputPath),
+            outputDir: spec.outputDir.isEmpty ? nil : spec.outputDir,
+            outputPattern: spec.outputPattern.isEmpty ? nil : spec.outputPattern,
+            workDir: nil,
+            gpuIndex: assignedGPU.isEmpty ? (spec.gpuIndex.isEmpty ? nil : spec.gpuIndex) : assignedGPU,
+            autoUpload: spec.autoUpload,
+            uploadMode: spec.uploadMode,
+            uploadSuffix: spec.uploadSuffix.isEmpty ? nil : spec.uploadSuffix,
+            driveDest: spec.driveDest.isEmpty ? nil : spec.driveDest,
+            localCopyDir: spec.localCopyDir.isEmpty ? nil : spec.localCopyDir,
+            remotePath: remotePath,
+            stage: effectiveStage,
+            lastStage: lastStage,
+            stages: stages,
+            progress: progress,
+            progressText: progressText,
+            totalItems: totalItems,
+            completedItems: completedItems,
+            failedItems: failedItems,
+            currentItemIndex: currentItemIndex,
+            currentItemName: currentItemName,
+            items: items.isEmpty ? nil : items,
+            resumeCount: resumeCount,
+            resumable: resumable,
+            hasResumeCache: hasResumeCache,
+            queuedAt: queuedAt,
+            queuePosition: nil,
+            needsConfirm: needsConfirm,
+            confirmPrompt: confirmPrompt,
+            tmuxAlive: tmuxAlive,
+            localOnly: nil,
+            createdAt: createdAt.isEmpty ? nil : createdAt,
+            startedAt: startedAt,
+            updatedAt: updatedAt.isEmpty ? nil : updatedAt,
+            finishedAt: finishedAt,
+            durationSec: durationSec,
+            exitCode: exitCode,
+            error: error
+        )
+    }
+}
+
+struct NodeScheduleCandidate: Codable, Identifiable, Equatable, Hashable {
+    var id: String { nodeKey }
+    let nodeKey: String
+    let name: String
+    let provider: String
+    let accountId: String?
+    let accountName: String?
+    let accountColor: String?
+    let status: String
+    let online: Bool
+    let overviewReady: Bool
+    let jasnaInstalled: Bool
+    let jasnaVersion: String?
+    let activated: Bool
+    let workerVersion: String?
+    let supportsStaging: Bool
+    let deployBusy: Bool
+    let rcloneInstalled: Bool
+    let rcloneReady: Bool
+    let driveMounted: Bool
+    let diskFreeGB: Double
+    let gpuCount: Int
+    let gpus: [JasnaGPUStatus]
+    let activeSlots: Int
+    let inFlightSlots: Int
+    let autoDispatchLimit: Int
+    let maxConcurrent: Int
+    let freeSlots: Int
+    let eligibleForRun: Bool
+    let eligibleForTrial: Bool
+    let ineligibleReasons: [String]
+    let score: Double
+
+    enum CodingKeys: String, CodingKey {
+        case nodeKey = "node_key"
+        case name
+        case provider
+        case accountId = "account_id"
+        case accountName = "account_name"
+        case accountColor = "account_color"
+        case status
+        case online
+        case overviewReady = "overview_ready"
+        case jasnaInstalled = "jasna_installed"
+        case jasnaVersion = "jasna_version"
+        case activated
+        case workerVersion = "worker_version"
+        case supportsStaging = "supports_staging"
+        case deployBusy = "deploy_busy"
+        case rcloneInstalled = "rclone_installed"
+        case rcloneReady = "rclone_ready"
+        case driveMounted = "drive_mounted"
+        case diskFreeGB = "disk_free_gb"
+        case gpuCount = "gpu_count"
+        case gpus
+        case activeSlots = "active_slots"
+        case inFlightSlots = "in_flight_slots"
+        case autoDispatchLimit = "auto_dispatch_limit"
+        case maxConcurrent = "max_concurrent"
+        case freeSlots = "free_slots"
+        case eligibleForRun = "eligible_for_run"
+        case eligibleForTrial = "eligible_for_trial"
+        case ineligibleReasons = "ineligible_reasons"
+        case score
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        nodeKey = try c.decode(String.self, forKey: .nodeKey)
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? nodeKey
+        provider = try c.decodeIfPresent(String.self, forKey: .provider) ?? ""
+        accountId = try c.decodeIfPresent(String.self, forKey: .accountId)
+        accountName = try c.decodeIfPresent(String.self, forKey: .accountName)
+        accountColor = try c.decodeIfPresent(String.self, forKey: .accountColor)
+        status = try c.decodeIfPresent(String.self, forKey: .status) ?? ""
+        online = try c.decodeIfPresent(Bool.self, forKey: .online) ?? false
+        overviewReady = try c.decodeIfPresent(Bool.self, forKey: .overviewReady) ?? false
+        jasnaInstalled = try c.decodeIfPresent(Bool.self, forKey: .jasnaInstalled) ?? false
+        jasnaVersion = try c.decodeIfPresent(String.self, forKey: .jasnaVersion)
+        activated = try c.decodeIfPresent(Bool.self, forKey: .activated) ?? false
+        workerVersion = try c.decodeIfPresent(String.self, forKey: .workerVersion)
+        supportsStaging = try c.decodeIfPresent(Bool.self, forKey: .supportsStaging) ?? false
+        deployBusy = try c.decodeIfPresent(Bool.self, forKey: .deployBusy) ?? false
+        rcloneInstalled = try c.decodeIfPresent(Bool.self, forKey: .rcloneInstalled) ?? false
+        rcloneReady = try c.decodeIfPresent(Bool.self, forKey: .rcloneReady) ?? false
+        driveMounted = try c.decodeIfPresent(Bool.self, forKey: .driveMounted) ?? false
+        diskFreeGB = try c.decodeIfPresent(Double.self, forKey: .diskFreeGB) ?? 0
+        gpuCount = try c.decodeIfPresent(Int.self, forKey: .gpuCount) ?? 0
+        gpus = try c.decodeIfPresent([JasnaGPUStatus].self, forKey: .gpus) ?? []
+        activeSlots = try c.decodeIfPresent(Int.self, forKey: .activeSlots) ?? 0
+        inFlightSlots = try c.decodeIfPresent(Int.self, forKey: .inFlightSlots) ?? 0
+        autoDispatchLimit = try c.decodeIfPresent(Int.self, forKey: .autoDispatchLimit) ?? 1
+        maxConcurrent = try c.decodeIfPresent(Int.self, forKey: .maxConcurrent) ?? 1
+        freeSlots = try c.decodeIfPresent(Int.self, forKey: .freeSlots) ?? 0
+        eligibleForRun = try c.decodeIfPresent(Bool.self, forKey: .eligibleForRun) ?? false
+        eligibleForTrial = try c.decodeIfPresent(Bool.self, forKey: .eligibleForTrial) ?? false
+        ineligibleReasons = try c.decodeIfPresent([String].self, forKey: .ineligibleReasons) ?? []
+        score = try c.decodeIfPresent(Double.self, forKey: .score) ?? 0
+    }
+}
+
+struct TaskPoolSummary: Codable, Equatable {
+    let total: Int
+    let pending: Int
+    let paused: Int
+    let dispatching: Int
+    let running: Int
+    let succeeded: Int
+    let failed: Int
+    let cancelled: Int
+    let readyNodes: Int
+    let totalNodes: Int
+    let freeSlots: Int
+
+    enum CodingKeys: String, CodingKey {
+        case total
+        case pending
+        case paused
+        case dispatching
+        case running
+        case succeeded
+        case failed
+        case cancelled
+        case readyNodes = "ready_nodes"
+        case totalNodes = "total_nodes"
+        case freeSlots = "free_slots"
+    }
+
+    init(
+        total: Int = 0,
+        pending: Int = 0,
+        paused: Int = 0,
+        dispatching: Int = 0,
+        running: Int = 0,
+        succeeded: Int = 0,
+        failed: Int = 0,
+        cancelled: Int = 0,
+        readyNodes: Int = 0,
+        totalNodes: Int = 0,
+        freeSlots: Int = 0
+    ) {
+        self.total = total
+        self.pending = pending
+        self.paused = paused
+        self.dispatching = dispatching
+        self.running = running
+        self.succeeded = succeeded
+        self.failed = failed
+        self.cancelled = cancelled
+        self.readyNodes = readyNodes
+        self.totalNodes = totalNodes
+        self.freeSlots = freeSlots
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        total = try c.decodeIfPresent(Int.self, forKey: .total) ?? 0
+        pending = try c.decodeIfPresent(Int.self, forKey: .pending) ?? 0
+        paused = try c.decodeIfPresent(Int.self, forKey: .paused) ?? 0
+        dispatching = try c.decodeIfPresent(Int.self, forKey: .dispatching) ?? 0
+        running = try c.decodeIfPresent(Int.self, forKey: .running) ?? 0
+        succeeded = try c.decodeIfPresent(Int.self, forKey: .succeeded) ?? 0
+        failed = try c.decodeIfPresent(Int.self, forKey: .failed) ?? 0
+        cancelled = try c.decodeIfPresent(Int.self, forKey: .cancelled) ?? 0
+        readyNodes = try c.decodeIfPresent(Int.self, forKey: .readyNodes) ?? 0
+        totalNodes = try c.decodeIfPresent(Int.self, forKey: .totalNodes) ?? 0
+        freeSlots = try c.decodeIfPresent(Int.self, forKey: .freeSlots) ?? 0
+    }
+}
+
+struct TaskPoolSnapshot: Codable, Equatable {
+    let tasks: [ManagedTask]
+    let summary: TaskPoolSummary
+    let nodes: [NodeScheduleCandidate]
+    let updatedAt: String
+
+    enum CodingKeys: String, CodingKey {
+        case tasks
+        case summary
+        case nodes
+        case updatedAt = "updated_at"
+    }
+
+    init(
+        tasks: [ManagedTask] = [],
+        summary: TaskPoolSummary = TaskPoolSummary(),
+        nodes: [NodeScheduleCandidate] = [],
+        updatedAt: String = ""
+    ) {
+        self.tasks = tasks
+        self.summary = summary
+        self.nodes = nodes
+        self.updatedAt = updatedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        tasks = try c.decodeIfPresent([ManagedTask].self, forKey: .tasks) ?? []
+        summary = try c.decodeIfPresent(TaskPoolSummary.self, forKey: .summary) ?? TaskPoolSummary()
+        nodes = try c.decodeIfPresent([NodeScheduleCandidate].self, forKey: .nodes) ?? []
+        updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt) ?? ""
+    }
+}
+
+struct PublishTasksRequest: Encodable {
+    let title: String?
+    let batchName: String?
+    let splitMode: String?
+    let inputSource: String
+    let urls: [String]?
+    let inputs: [TaskInputItem]?
+    let inputPath: String?
+    let inputPaths: [String]?
+    let inputDir: String?
+    let mode: String
+    let model: String
+    let outputFormat: String?
+    let codec: String?
+    let cq: Int?
+    let ltxFast: Bool?
+    let ltxLargeCanvas: Bool?
+    let ltxOverlap: Int?
+    let ltxVaeEncoder: String?
+    let ltxVaeDecoder: String?
+    let ltxSeed: Int?
+    let upscale: String?
+    let upscaleHeight: Int?
+    let encoderSettings: String?
+    let autoUpload: Bool?
+    let uploadMode: String?
+    let localCopyDir: String?
+    let uploadSuffix: String?
+    let driveDest: String?
+    let outputPath: String?
+    let outputDir: String?
+    let outputPattern: String?
+    let cleanupStagedInput: Bool?
+    let dispatch: DispatchPolicy
+
+    enum CodingKeys: String, CodingKey {
+        case title
+        case batchName = "batch_name"
+        case splitMode = "split_mode"
+        case inputSource = "input_source"
+        case urls
+        case inputs
+        case inputPath = "input_path"
+        case inputPaths = "input_paths"
+        case inputDir = "input_dir"
+        case mode
+        case model
+        case outputFormat = "output_format"
+        case codec
+        case cq
+        case ltxFast = "ltx_fast"
+        case ltxLargeCanvas = "ltx_large_canvas"
+        case ltxOverlap = "ltx_overlap"
+        case ltxVaeEncoder = "ltx_vae_encoder"
+        case ltxVaeDecoder = "ltx_vae_decoder"
+        case ltxSeed = "ltx_seed"
+        case upscale
+        case upscaleHeight = "upscale_height"
+        case encoderSettings = "encoder_settings"
+        case autoUpload = "auto_upload"
+        case uploadMode = "upload_mode"
+        case localCopyDir = "local_copy_dir"
+        case uploadSuffix = "upload_suffix"
+        case driveDest = "drive_dest"
+        case outputPath = "output_path"
+        case outputDir = "output_dir"
+        case outputPattern = "output_pattern"
+        case cleanupStagedInput = "cleanup_staged_input"
+        case dispatch
+    }
+}
+
+struct PublishTasksResponse: Codable {
+    let tasks: [ManagedTask]
+    let batchId: String?
+    let snapshot: TaskPoolSnapshot
+
+    enum CodingKeys: String, CodingKey {
+        case tasks
+        case batchId = "batch_id"
+        case snapshot
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        tasks = try c.decodeIfPresent([ManagedTask].self, forKey: .tasks) ?? []
+        batchId = try c.decodeIfPresent(String.self, forKey: .batchId)
+        snapshot = try c.decodeIfPresent(TaskPoolSnapshot.self, forKey: .snapshot) ?? TaskPoolSnapshot()
+    }
+}
+
+struct UpdateManagedTaskRequest: Encodable {
+    let title: String?
+    let dispatch: DispatchPolicy?
+    let spec: TaskSpec?
+    let priority: Int?
+
+    init(title: String? = nil, dispatch: DispatchPolicy? = nil, spec: TaskSpec? = nil, priority: Int? = nil) {
+        self.title = title
+        self.dispatch = dispatch
+        self.spec = spec
+        self.priority = priority
+    }
+}
+
+struct RetryManagedTaskRequest: Encodable {
+    let mode: String
+    let dispatch: DispatchPolicy?
+
+    init(mode: String = "redispatch", dispatch: DispatchPolicy? = nil) {
+        self.mode = mode
+        self.dispatch = dispatch
+    }
+}
+
+struct DispatchNowRequest: Encodable {
+    let targetNode: String?
+    let targetGPU: String?
+
+    enum CodingKeys: String, CodingKey {
+        case targetNode = "target_node"
+        case targetGPU = "target_gpu"
+    }
+}
+
+struct ReorderManagedTasksRequest: Encodable {
+    let taskIds: [String]
+
+    enum CodingKeys: String, CodingKey {
+        case taskIds = "task_ids"
+    }
+}
+
+struct ManagedTaskWrapperResponse: Codable {
+    let task: ManagedTask
+}
+
+struct NodeReadinessResponse: Codable {
+    let nodes: [NodeScheduleCandidate]
+    let updatedAt: String
+
+    enum CodingKeys: String, CodingKey {
+        case nodes
+        case updatedAt = "updated_at"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        nodes = try c.decodeIfPresent([NodeScheduleCandidate].self, forKey: .nodes) ?? []
+        updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt) ?? ""
+    }
+}

@@ -537,6 +537,9 @@ export interface JasnaConfig {
   download_dir?: string;
   download_concurrency?: number;
   auto_upgrade_worker?: boolean;
+  default_dispatch_mode?: DispatchMode;
+  default_split_mode?: SplitMode;
+  cleanup_staged_input?: boolean;
   task_presets?: JasnaTaskPreset[];
 }
 
@@ -635,6 +638,7 @@ export interface JasnaDeployStatus {
 
 export interface JasnaStageStep {
   key:
+    | 'downloading'
     | 'activating'
     | 'scanning'
     | 'encoding'
@@ -677,14 +681,16 @@ export interface JasnaTaskItemStatus {
 
 export interface JasnaTaskStatus {
   id: string;
+  pool_task_id?: string;
   tab_id: string;
   tmux_session: string;
   session: string;
   mode: 'run' | 'trial';
   model: string;
   model_label: string;
-  input_source: 'url' | 'remote' | 'batch' | 'dir';
+  input_source: 'url' | 'rclone' | 'shared_path' | 'remote' | 'batch' | 'dir';
   video_url?: string;
+  input_rclone_path?: string;
   input_path?: string;
   input_paths?: string[];
   input_dir?: string;
@@ -702,6 +708,7 @@ export interface JasnaTaskStatus {
   stage:
     | 'waiting'
     | 'queued'
+    | 'downloading'
     | 'activating'
     | 'scanning'
     | 'encoding'
@@ -992,4 +999,225 @@ export interface ActivityLogsResponse {
   latest_seq: number;
   last_read_seq?: number;
   counts: ActivityLogCounts;
+}
+
+export type DispatchMode = 'auto' | 'pool' | 'pinned';
+export type SplitMode = 'split' | 'single_batch';
+export type ManagedTaskState =
+  | 'pending'
+  | 'paused'
+  | 'dispatching'
+  | 'running'
+  | 'succeeded'
+  | 'failed'
+  | 'cancelled';
+
+export interface TaskInputItem {
+  source: 'url' | 'rclone' | 'shared_path' | 'remote' | string;
+  url?: string;
+  file_name?: string;
+  rclone_path?: string;
+  path?: string;
+}
+
+export interface TaskSpec {
+  mode: 'run' | 'trial';
+  model: string;
+  model_label?: string;
+  output_format: 'mp4' | 'mkv' | string;
+  codec: string;
+  cq: number;
+  ltx_fast: boolean;
+  ltx_large_canvas: boolean;
+  ltx_overlap: number;
+  ltx_vae_encoder: string;
+  ltx_vae_decoder: string;
+  ltx_seed: number;
+  upscale: string;
+  upscale_height: number;
+  encoder_settings?: string;
+  auto_upload: boolean;
+  upload_mode: UploadMode | string;
+  local_copy_dir?: string;
+  upload_suffix?: string;
+  drive_dest?: string;
+  output_path?: string;
+  output_dir?: string;
+  output_pattern?: string;
+  gpu_index?: string;
+  cleanup_staged_input: boolean;
+}
+
+export interface DispatchPolicy {
+  mode: DispatchMode;
+  target_node?: string;
+  target_gpu?: string;
+  candidate_nodes?: string[];
+  allow_auto_reassign: boolean;
+  max_retries: number;
+}
+
+export interface TaskAttempt {
+  attempt: number;
+  node_key: string;
+  node_name?: string;
+  provider?: string;
+  gpu_index?: string;
+  remote_task_id?: string;
+  started_at: string;
+  finished_at?: string;
+  status: 'running' | 'succeeded' | 'failed' | 'cancelled' | string;
+  error?: string;
+  duration_sec: number;
+}
+
+export interface ManagedTask {
+  id: string;
+  title: string;
+  batch_id?: string;
+  batch_name?: string;
+  batch_index?: number;
+  batch_total?: number;
+  input_source: 'url' | 'rclone' | 'shared_path' | 'remote' | 'batch' | 'dir' | string;
+  input_item?: TaskInputItem;
+  input_items?: TaskInputItem[];
+  input_dir?: string;
+  spec: TaskSpec;
+  dispatch: DispatchPolicy;
+  state: ManagedTaskState;
+  queue_order: number;
+  priority?: number;
+  wait_reason?: string;
+  assigned_node?: string;
+  assigned_node_name?: string;
+  assigned_provider?: string;
+  assigned_gpu?: string;
+  remote_task_id?: string;
+  stage?: string;
+  last_stage?: string;
+  stages?: JasnaStageStep[];
+  progress: number;
+  progress_text?: string;
+  needs_confirm?: boolean;
+  confirm_prompt?: string;
+  tmux_alive: boolean;
+  output_path?: string;
+  remote_path?: string;
+  total_items?: number;
+  completed_items?: number;
+  failed_items?: number;
+  current_item_index?: number;
+  current_item_name?: string;
+  items?: JasnaTaskItemStatus[];
+  resumable?: boolean;
+  has_resume_cache?: boolean;
+  resume_count?: number;
+  retry_count?: number;
+  error?: string;
+  exit_code: number;
+  log_excerpt?: string;
+  attempts?: TaskAttempt[];
+  created_at: string;
+  queued_at?: string;
+  dispatched_at?: string;
+  started_at?: string;
+  updated_at: string;
+  finished_at?: string;
+  duration_sec: number;
+}
+
+export interface NodeScheduleCandidate {
+  node_key: string;
+  name: string;
+  provider: string;
+  account_id?: string;
+  account_name?: string;
+  account_color?: string;
+  status: string;
+  online: boolean;
+  overview_ready: boolean;
+  jasna_installed: boolean;
+  jasna_version?: string;
+  activated: boolean;
+  worker_version?: string;
+  supports_staging: boolean;
+  deploy_busy: boolean;
+  rclone_installed: boolean;
+  rclone_ready: boolean;
+  drive_mounted: boolean;
+  disk_free_gb: number;
+  gpu_count: number;
+  gpus?: JasnaGPUStatus[];
+  active_slots: number;
+  in_flight_slots: number;
+  auto_dispatch_limit: number;
+  max_concurrent: number;
+  free_slots: number;
+  eligible_for_run: boolean;
+  eligible_for_trial: boolean;
+  ineligible_reasons?: string[];
+  score: number;
+}
+
+export interface TaskPoolSummary {
+  total: number;
+  pending: number;
+  paused: number;
+  dispatching: number;
+  running: number;
+  succeeded: number;
+  failed: number;
+  cancelled: number;
+  ready_nodes: number;
+  total_nodes: number;
+  free_slots: number;
+}
+
+export interface TaskPoolSnapshot {
+  tasks: ManagedTask[];
+  summary: TaskPoolSummary;
+  nodes: NodeScheduleCandidate[];
+  updated_at: string;
+}
+
+export interface PublishTasksRequest {
+  title?: string;
+  batch_name?: string;
+  split_mode?: SplitMode;
+  input_source: 'url' | 'rclone' | 'shared_path' | 'remote' | 'batch' | 'dir';
+  urls?: string[];
+  inputs?: TaskInputItem[];
+  input_path?: string;
+  input_paths?: string[];
+  input_dir?: string;
+  mode: 'run' | 'trial';
+  model: string;
+  output_format?: 'mp4' | 'mkv';
+  codec?: string;
+  cq?: number;
+  ltx_fast?: boolean;
+  ltx_large_canvas?: boolean;
+  ltx_overlap?: number;
+  ltx_vae_encoder?: string;
+  ltx_vae_decoder?: string;
+  ltx_seed?: number;
+  upscale?: string;
+  upscale_height?: number;
+  encoder_settings?: string;
+  auto_upload?: boolean;
+  upload_mode?: UploadMode | string;
+  local_copy_dir?: string;
+  upload_suffix?: string;
+  drive_dest?: string;
+  output_path?: string;
+  output_dir?: string;
+  output_pattern?: string;
+  cleanup_staged_input?: boolean;
+  dispatch: DispatchPolicy;
+}
+
+export interface PublishTasksResponse {
+  tasks: ManagedTask[];
+  batch_id?: string;
+  snapshot: TaskPoolSnapshot;
 }

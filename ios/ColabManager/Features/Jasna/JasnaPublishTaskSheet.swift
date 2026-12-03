@@ -1,0 +1,670 @@
+import SwiftUI
+
+struct JasnaPublishTaskSheet: View {
+    @EnvironmentObject private var store: AppStore
+    @Environment(\.dismiss) private var dismiss
+
+    @Binding var cfgMeta: JasnaConfigResponse?
+    let initialSession: String
+    var initialCloneTask: ManagedTask? = nil
+    var editTask: ManagedTask? = nil
+    var onPublished: (([ManagedTask]) -> Void)? = nil
+
+    @State private var titleInput = ""
+    @State private var batchName = ""
+
+    @State private var dispatchMode: DispatchMode = .auto
+    @State private var targetNode = ""
+    @State private var targetGPU = ""
+    @State private var candidateNodes: Set<String> = []
+    @State private var allowAutoReassign = true
+
+    @State private var inputSource = "url"
+    @State private var urlsText = ""
+    @State private var rclonePathsText = ""
+    @State private var sharedPathsText = ""
+    @State private var remoteFilePath = "/content/input.mp4"
+    @State private var batchPaths: [String] = []
+    @State private var inputDir = "/content/jasna-inputs"
+    @State private var manualBatchPath = ""
+    @State private var splitMode: SplitMode = .split
+
+    @State private var mode = "run"
+    @State private var model = "ltx-undistilled"
+    @State private var outputFormat = "mp4"
+    @State private var codec = "hevc"
+    @State private var cq = 20
+    @State private var ltxFast = false
+    @State private var ltxLargeCanvas = false
+    @State private var ltxOverlap = 17
+    @State private var vaeEncoder = "auto"
+    @State private var vaeDecoder = "auto"
+    @State private var ltxSeed = 0
+    @State private var upscale = "none"
+    @State private var upscaleHeight = 1080
+    @State private var encoderSettings = ""
+
+    @State private var autoUpload = true
+    @State private var uploadMode = "rclone"
+    @State private var driveDest = "gdrive:Jasna/output"
+    @State private var localCopyDir = ""
+    @State private var uploadSuffix = ".bin"
+    @State private var outputPath = ""
+    @State private var outputDir = ""
+    @State private var cleanupStagedInput = true
+
+    @State private var advancedOpen = false
+    @State private var hydrated = false
+    @State private var submitting = false
+    @State private var showVideoPicker = false
+    @State private var showMultiVideoPicker = false
+    @State private var showInputDirPicker = false
+
+    private var isEditing: Bool { editTask != nil }
+
+    private var candidates: [NodeScheduleCandidate] {
+        store.taskPool?.nodes ?? []
+    }
+
+    private var availableNodesList: [(key: String, name: String, badge: String, gpus: [JasnaGPUStatus])] {
+        if !candidates.isEmpty {
+            return candidates.map { c in
+                let badge: String
+                if !c.online {
+                    badge = "离线"
+                } else if c.eligibleForRun {
+                    badge = "配置完整"
+                } else if c.eligibleForTrial {
+                    badge = "仅试用"
+                } else {
+                    badge = "未就绪"
+                }
+                return (c.nodeKey, "\(c.name) (\(badge))", badge, c.gpus)
+            }
+        }
+        return store.sessions.filter(\.isActive).map { s in
+            (s.apiKey, "\(s.name) (\(s.provider))", s.status, [])
+        }
+    }
+
+    private var selectedCandidate: NodeScheduleCandidate? {
+        candidates.first(where: { $0.nodeKey == targetNode })
+    }
+
+    private var effectiveSourceOptions: [(value: String, label: String)] {
+        if dispatchMode == .pinned {
+            return [
+                ("url", "URL 直链"),
+                ("rclone", "rclone 远端"),
+                ("shared_path", "共享存储"),
+                ("remote", "节点单文件"),
+                ("batch", "节点多文件"),
+                ("dir", "节点目录"),
+            ]
+        }
+        return [
+            ("url", "URL 直链"),
+            ("rclone", "rclone 远端"),
+            ("shared_path", "共享存储"),
+        ]
+    }
+
+    private var parsedURLItems: [TaskInputItem] {
+        urlsText
+            .split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .map { line in
+                if let sep = line.range(of: "|") {
+                    let u = String(line[..<sep.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+                    let name = String(line[sep.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                    return TaskInputItem(source: "url", url: u, fileName: name.isEmpty ? nil : name)
+                }
+                return TaskInputItem(source: "url", url: line)
+            }
+    }
+
+    private var parsedLineItems: [TaskInputItem] {
+        let raw = inputSource == "rclone" ? rclonePathsText : sharedPathsText
+        return raw
+            .split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .map { line in
+                if inputSource == "rclone" {
+                    return TaskInputItem(source: "rclone", rclonePath: line)
+                }
+                return TaskInputItem(source: "shared_path", path: line)
+            }
+    }
+
+    private var multiItemCount: Int {
+        switch inputSource {
+        case "url": return parsedURLItems.count
+        case "rclone", "shared_path": return parsedLineItems.count
+        case "batch": return batchPaths.count
+        default: return 1
+        }
+    }
+
+    private var canSubmit: Bool {
+        if submitting { return false }
+        if isEditing { return true }
+        if dispatchMode == .pinned && targetNode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return false
+        }
+        if dispatchMode == .pool && candidateNodes.isEmpty {
+            return false
+        }
+        switch inputSource {
+        case "url": return !parsedURLItems.isEmpty
+        case "rclone", "shared_path": return !parsedLineItems.isEmpty
+        case "remote": return !remoteFilePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        case "batch": return !batchPaths.isEmpty
+        case "dir": return !inputDir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        default: return false
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if !isEditing {
+                    dispatchPolicySection
+                    inputSourceSection
+                } else {
+                    Section("编辑调度策略") {
+                        TextField("任务标题", text: $titleInput)
+                    }
+                    dispatchPolicySection
+                }
+
+                inferenceParamsSection
+                uploadAndCleanupSection
+                advancedParamsSection
+            }
+            .navigationTitle(isEditing ? "编辑调度策略与参数" : "发布多节点任务")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button {
+                        Task { await submit() }
+                    } label: {
+                        if submitting {
+                            ProgressView()
+                        } else {
+                            Text(isEditing ? "保存修改" : "发布")
+                                .fontWeight(.semibold)
+                        }
+                    }
+                    .disabled(!canSubmit)
+                }
+            }
+            .onAppear { hydrateIfNeeded() }
+            .onChange(of: dispatchMode) { newMode in
+                if newMode != .pinned && ["remote", "batch", "dir"].contains(inputSource) {
+                    inputSource = "url"
+                }
+            }
+            .sheet(isPresented: $showVideoPicker) {
+                RemoteVideoPickerSheet(session: targetNode, mode: .singleFile) { picked in
+                    remoteFilePath = picked
+                }
+                .environmentObject(store)
+            }
+            .sheet(isPresented: $showMultiVideoPicker) {
+                RemoteVideoPickerSheet(
+                    session: targetNode,
+                    mode: .multiFile,
+                    initialSelectedPaths: batchPaths,
+                    onSelectMultiple: { picked in
+                        for p in picked where !batchPaths.contains(p) {
+                            batchPaths.append(p)
+                        }
+                    }
+                )
+                .environmentObject(store)
+            }
+            .sheet(isPresented: $showInputDirPicker) {
+                RemoteVideoPickerSheet(session: targetNode, mode: .directory) { dir in
+                    inputDir = dir
+                }
+                .environmentObject(store)
+            }
+        }
+    }
+
+    private var dispatchPolicySection: some View {
+        Section {
+            Picker("调度策略", selection: $dispatchMode) {
+                ForEach(DispatchMode.allCases) { m in
+                    Text(m.label).tag(m)
+                }
+            }
+            .pickerStyle(.segmented)
+
+            if dispatchMode == .pinned {
+                Picker("目标节点", selection: $targetNode) {
+                    Text("请选择节点").tag("")
+                    ForEach(availableNodesList, id: \.key) { item in
+                        Text(item.name).tag(item.key)
+                    }
+                }
+                if let node = selectedCandidate, node.gpus.count > 1 {
+                    Picker("计算显卡", selection: $targetGPU) {
+                        Text("自动选择空闲 GPU").tag("")
+                        ForEach(node.gpus, id: \.index) { g in
+                            Text("GPU #\(g.index) · \(g.name)").tag(String(g.index))
+                        }
+                    }
+                } else if !targetNode.isEmpty {
+                    TextField("指定 GPU 编号（留空自动）", text: $targetGPU)
+                        .font(.caption.monospaced())
+                }
+            }
+
+            if dispatchMode == .pool {
+                if candidates.isEmpty {
+                    Text("暂无可选算力节点，请先连接或创建节点")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                } else {
+                    ForEach(candidates) { c in
+                        Toggle(isOn: Binding(
+                            get: { candidateNodes.contains(c.nodeKey) },
+                            set: { checked in
+                                if checked { candidateNodes.insert(c.nodeKey) }
+                                else { candidateNodes.remove(c.nodeKey) }
+                            }
+                        )) {
+                            HStack {
+                                Text(c.name)
+                                    .font(.subheadline)
+                                Spacer()
+                                Text(c.eligibleForRun ? "配置完整" : (c.online ? "待就绪" : "离线"))
+                                    .font(.caption2)
+                                    .foregroundColor(c.eligibleForRun ? .green : .secondary)
+                            }
+                        }
+                    }
+                }
+            }
+
+            if dispatchMode != .pinned {
+                Toggle("节点故障/超限时自动改派其他就绪节点", isOn: $allowAutoReassign)
+            }
+        } header: {
+            Text("节点调度")
+        } footer: {
+            Text("新任务立即写入服务端本地中央任务池，若暂无「配置完整」的可用节点，任务会持久排队等待直到节点上线就绪。")
+        }
+    }
+
+    private var inputSourceSection: some View {
+        Section("影片输入源") {
+            Picker("来源方式", selection: $inputSource) {
+                ForEach(effectiveSourceOptions, id: \.value) { opt in
+                    Text(opt.label).tag(opt.value)
+                }
+            }
+
+            if inputSource == "url" {
+                Text("每行一条直链，支持「URL | 自定义文件名.mp4」")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+                TextEditor(text: $urlsText)
+                    .font(.caption.monospaced())
+                    .frame(minHeight: 88)
+            } else if inputSource == "rclone" {
+                Text("每行一个 rclone 远端路径（如 gdrive:inputs/demo.mp4）")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+                TextEditor(text: $rclonePathsText)
+                    .font(.caption.monospaced())
+                    .frame(minHeight: 88)
+            } else if inputSource == "shared_path" {
+                Text("每行一个所有节点可访问的共享路径（如 /mnt/nas/a.mp4）")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+                TextEditor(text: $sharedPathsText)
+                    .font(.caption.monospaced())
+                    .frame(minHeight: 88)
+            } else if inputSource == "remote" {
+                HStack {
+                    TextField("节点文件路径", text: $remoteFilePath)
+                        .font(.caption.monospaced())
+                    Button("浏览") { showVideoPicker = true }
+                        .disabled(targetNode.isEmpty)
+                }
+            } else if inputSource == "batch" {
+                HStack {
+                    TextField("输入节点文件路径后添加", text: $manualBatchPath)
+                        .font(.caption.monospaced())
+                    Button("添加") {
+                        let p = manualBatchPath.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !p.isEmpty && !batchPaths.contains(p) {
+                            batchPaths.append(p)
+                            manualBatchPath = ""
+                        }
+                    }
+                    Button("浏览多选") { showMultiVideoPicker = true }
+                        .disabled(targetNode.isEmpty)
+                }
+                if !batchPaths.isEmpty {
+                    ForEach(batchPaths, id: \.self) { path in
+                        HStack {
+                            Text(path)
+                                .font(.caption2.monospaced())
+                                .lineLimit(1)
+                            Spacer()
+                            Button(role: .destructive) {
+                                batchPaths.removeAll { $0 == path }
+                            } label: {
+                                Image(systemName: "minus.circle.fill")
+                            }
+                        }
+                    }
+                }
+            } else if inputSource == "dir" {
+                HStack {
+                    TextField("节点输入目录", text: $inputDir)
+                        .font(.caption.monospaced())
+                    Button("浏览") { showInputDirPicker = true }
+                        .disabled(targetNode.isEmpty)
+                }
+            }
+
+            if multiItemCount > 1 && inputSource != "dir" {
+                Picker("多影片处理方式", selection: $splitMode) {
+                    ForEach(SplitMode.allCases) { sm in
+                        Text(sm.label).tag(sm)
+                    }
+                }
+                TextField("批次名称（可选）", text: $batchName)
+            } else if !isEditing {
+                TextField("任务标题（可选，留空按文件名生成）", text: $titleInput)
+            }
+        }
+    }
+
+    private var inferenceParamsSection: some View {
+        Section("模型与运行模式") {
+            Picker("执行模式", selection: $mode) {
+                Text("正式修复 (run)").tag("run")
+                Text("试用测速 (trial)").tag("trial")
+            }
+            .pickerStyle(.segmented)
+
+            Picker("模型", selection: $model) {
+                ForEach(JasnaModelOption.all) { opt in
+                    Text(opt.label).tag(opt.value)
+                }
+            }
+
+            Picker("输出格式", selection: $outputFormat) {
+                Text("MP4").tag("mp4")
+                Text("MKV").tag("mkv")
+            }
+            .pickerStyle(.segmented)
+        }
+    }
+
+    private var uploadAndCleanupSection: some View {
+        Section("上传与暂存清理") {
+            Toggle("完成后自动上传/归档", isOn: $autoUpload)
+            if autoUpload {
+                Picker("上传方式", selection: $uploadMode) {
+                    Text("rclone 远端同步").tag("rclone")
+                    Text("Google Drive 挂载目录").tag("drive_mount")
+                    Text("仅保存本机路径").tag("local_only")
+                }
+                if uploadMode == "local_only" {
+                    TextField("本机保存目录", text: $localCopyDir)
+                        .font(.caption.monospaced())
+                } else {
+                    TextField("Drive 目标路径", text: $driveDest)
+                        .font(.caption.monospaced())
+                }
+                TextField("防拦截后缀（如 .bin，可留空）", text: $uploadSuffix)
+                    .font(.caption.monospaced())
+            }
+            Toggle("完成后清理节点拉取的暂存影片", isOn: $cleanupStagedInput)
+        }
+    }
+
+    private var advancedParamsSection: some View {
+        Section("编码与高级参数") {
+            DisclosureGroup("编码器 / 超分 / LTX 细节", isExpanded: $advancedOpen) {
+                Picker("视频编码器", selection: $codec) {
+                    Text("HEVC (H.265)").tag("hevc")
+                    Text("H.264").tag("h264")
+                    Text("AV1").tag("av1")
+                }
+                Stepper("画质 CQ: \(cq)", value: $cq, in: 10...40)
+                Picker("超分放大", selection: $upscale) {
+                    Text("关闭 (none)").tag("none")
+                    Text("RealESRGAN x2").tag("realesrgan")
+                    Text("Lanczos").tag("lanczos")
+                }
+                if upscale != "none" {
+                    Stepper("目标高度: \(upscaleHeight)p", value: $upscaleHeight, in: 480...4320, step: 120)
+                }
+                Toggle("LTX Fast 快速模式", isOn: $ltxFast)
+                Toggle("LTX Large Canvas 大画幅", isOn: $ltxLargeCanvas)
+                Stepper("LTX Overlap: \(ltxOverlap)", value: $ltxOverlap, in: 1...64)
+                TextField("VAE Encoder", text: $vaeEncoder).font(.caption.monospaced())
+                TextField("VAE Decoder", text: $vaeDecoder).font(.caption.monospaced())
+                TextField("自定义编码参数", text: $encoderSettings).font(.caption.monospaced())
+                TextField("指定输出目录（可选）", text: $outputDir).font(.caption.monospaced())
+                if inputSource != "batch" && inputSource != "dir" {
+                    TextField("指定输出文件路径（可选）", text: $outputPath).font(.caption.monospaced())
+                }
+            }
+        }
+    }
+
+    private func hydrateIfNeeded() {
+        guard !hydrated else { return }
+        hydrated = true
+
+        if let src = editTask ?? initialCloneTask {
+            titleInput = src.title
+            batchName = src.batchName
+            dispatchMode = DispatchMode(rawValue: src.dispatch.mode) ?? .auto
+            targetNode = src.dispatch.targetNode.isEmpty ? initialSession : src.dispatch.targetNode
+            targetGPU = src.dispatch.targetGPU
+            candidateNodes = Set(src.dispatch.candidateNodes)
+            allowAutoReassign = src.dispatch.allowAutoReassign
+
+            inputSource = src.inputSource
+            if src.inputSource == "url" {
+                let items = src.inputItems.isEmpty ? (src.inputItem.map { [$0] } ?? []) : src.inputItems
+                urlsText = items.map { it in
+                    if let fn = it.fileName, !fn.isEmpty {
+                        return "\(it.url ?? "") | \(fn)"
+                    }
+                    return it.url ?? ""
+                }.joined(separator: "\n")
+            } else if src.inputSource == "rclone" {
+                let items = src.inputItems.isEmpty ? (src.inputItem.map { [$0] } ?? []) : src.inputItems
+                rclonePathsText = items.compactMap(\.rclonePath).joined(separator: "\n")
+            } else if src.inputSource == "shared_path" {
+                let items = src.inputItems.isEmpty ? (src.inputItem.map { [$0] } ?? []) : src.inputItems
+                sharedPathsText = items.compactMap(\.path).joined(separator: "\n")
+            } else if src.inputSource == "remote" {
+                remoteFilePath = src.inputItem?.path ?? ""
+            } else if src.inputSource == "batch" {
+                batchPaths = src.inputItems.compactMap(\.path)
+            } else if src.inputSource == "dir" {
+                inputDir = src.inputDir
+            }
+
+            let s = src.spec
+            mode = s.mode
+            model = s.model
+            outputFormat = s.outputFormat
+            codec = s.codec
+            cq = s.cq
+            ltxFast = s.ltxFast
+            ltxLargeCanvas = s.ltxLargeCanvas
+            ltxOverlap = s.ltxOverlap
+            vaeEncoder = s.ltxVaeEncoder
+            vaeDecoder = s.ltxVaeDecoder
+            ltxSeed = s.ltxSeed
+            upscale = s.upscale
+            upscaleHeight = s.upscaleHeight
+            encoderSettings = s.encoderSettings
+            autoUpload = s.autoUpload
+            uploadMode = s.uploadMode
+            driveDest = s.driveDest
+            localCopyDir = s.localCopyDir
+            uploadSuffix = s.uploadSuffix
+            outputPath = s.outputPath
+            outputDir = s.outputDir
+            cleanupStagedInput = s.cleanupStagedInput
+            return
+        }
+
+        targetNode = initialSession
+        if let cfg = cfgMeta?.config {
+            dispatchMode = DispatchMode(rawValue: cfg.defaultDispatchMode) ?? .auto
+            splitMode = SplitMode(rawValue: cfg.defaultSplitMode) ?? .split
+            cleanupStagedInput = cfg.cleanupStagedInput
+            mode = cfg.defaultMode ?? "run"
+            model = cfg.defaultModel
+            outputFormat = cfg.outputFormat
+            codec = cfg.codec
+            cq = cfg.cq
+            ltxFast = cfg.ltxFast
+            ltxLargeCanvas = cfg.ltxLargeCanvas
+            ltxOverlap = cfg.ltxOverlap
+            vaeEncoder = cfg.ltxVaeEncoder
+            vaeDecoder = cfg.ltxVaeDecoder
+            ltxSeed = cfg.ltxSeed
+            upscale = cfg.upscale
+            upscaleHeight = cfg.upscaleHeight
+            encoderSettings = cfg.encoderSettings
+            autoUpload = cfg.autoUpload
+            uploadMode = cfg.uploadMode
+            driveDest = cfg.driveDest
+            localCopyDir = cfg.localCopyDir
+            uploadSuffix = cfg.uploadSuffix
+            if let s = cfg.inputSource, ["url", "rclone", "shared_path"].contains(s) {
+                inputSource = s
+            }
+        }
+    }
+
+    private func submit() async {
+        submitting = true
+        defer { submitting = false }
+
+        let policy = DispatchPolicy(
+            mode: dispatchMode.rawValue,
+            targetNode: dispatchMode == .pinned ? targetNode : "",
+            targetGPU: dispatchMode == .pinned ? targetGPU : "",
+            candidateNodes: dispatchMode == .pool ? Array(candidateNodes) : [],
+            allowAutoReassign: allowAutoReassign,
+            maxRetries: 2
+        )
+
+        do {
+            if let edit = editTask {
+                let spec = TaskSpec(
+                    mode: mode,
+                    model: model,
+                    modelLabel: JasnaModelOption.all.first(where: { $0.value == model })?.label ?? model,
+                    outputFormat: outputFormat,
+                    codec: codec,
+                    cq: cq,
+                    ltxFast: ltxFast,
+                    ltxLargeCanvas: ltxLargeCanvas,
+                    ltxOverlap: ltxOverlap,
+                    ltxVaeEncoder: vaeEncoder,
+                    ltxVaeDecoder: vaeDecoder,
+                    ltxSeed: ltxSeed,
+                    upscale: upscale,
+                    upscaleHeight: upscaleHeight,
+                    encoderSettings: encoderSettings,
+                    autoUpload: autoUpload,
+                    uploadMode: uploadMode,
+                    localCopyDir: localCopyDir,
+                    uploadSuffix: uploadSuffix,
+                    driveDest: driveDest,
+                    outputPath: outputPath,
+                    outputDir: outputDir,
+                    outputPattern: edit.spec.outputPattern,
+                    gpuIndex: dispatchMode == .pinned ? targetGPU : "",
+                    cleanupStagedInput: cleanupStagedInput
+                )
+                let updated = try await store.api.updateManagedTask(
+                    id: edit.id,
+                    payload: UpdateManagedTaskRequest(
+                        title: titleInput.trimmingCharacters(in: .whitespacesAndNewlines),
+                        dispatch: policy,
+                        spec: spec
+                    )
+                )
+                store.showToast(.success, title: "已更新任务配置", detail: updated.title)
+                await store.refreshTaskPool()
+                onPublished?([updated])
+                dismiss()
+                return
+            }
+
+            let itemsPayload: [TaskInputItem]?
+            switch inputSource {
+            case "url": itemsPayload = parsedURLItems
+            case "rclone", "shared_path": itemsPayload = parsedLineItems
+            default: itemsPayload = nil
+            }
+
+            let req = PublishTasksRequest(
+                title: titleInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : titleInput.trimmingCharacters(in: .whitespacesAndNewlines),
+                batchName: batchName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : batchName.trimmingCharacters(in: .whitespacesAndNewlines),
+                splitMode: multiItemCount > 1 ? splitMode.rawValue : "split",
+                inputSource: inputSource,
+                urls: nil,
+                inputs: itemsPayload,
+                inputPath: inputSource == "remote" ? remoteFilePath.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
+                inputPaths: inputSource == "batch" ? batchPaths : nil,
+                inputDir: inputSource == "dir" ? inputDir.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
+                mode: mode,
+                model: model,
+                outputFormat: outputFormat,
+                codec: codec,
+                cq: cq,
+                ltxFast: ltxFast,
+                ltxLargeCanvas: ltxLargeCanvas,
+                ltxOverlap: ltxOverlap,
+                ltxVaeEncoder: vaeEncoder,
+                ltxVaeDecoder: vaeDecoder,
+                ltxSeed: ltxSeed,
+                upscale: upscale,
+                upscaleHeight: upscaleHeight,
+                encoderSettings: encoderSettings.isEmpty ? nil : encoderSettings,
+                autoUpload: autoUpload,
+                uploadMode: uploadMode,
+                localCopyDir: localCopyDir.isEmpty ? nil : localCopyDir,
+                uploadSuffix: uploadSuffix,
+                driveDest: driveDest.isEmpty ? nil : driveDest,
+                outputPath: outputPath.isEmpty ? nil : outputPath,
+                outputDir: outputDir.isEmpty ? nil : outputDir,
+                outputPattern: nil,
+                cleanupStagedInput: cleanupStagedInput,
+                dispatch: policy
+            )
+
+            let res = try await store.api.publishManagedTasks(req)
+            store.taskPool = res.snapshot
+            store.showToast(.success, title: "已发布 \(res.tasks.count) 个任务", detail: "已持久保存在本地中央任务池")
+            onPublished?(res.tasks)
+            dismiss()
+        } catch {
+            store.showToast(.error, title: isEditing ? "更新任务失败" : "发布任务失败", detail: error.localizedDescription)
+        }
+    }
+}

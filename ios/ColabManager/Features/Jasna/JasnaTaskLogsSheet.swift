@@ -5,6 +5,7 @@ struct JasnaLogTarget: Identifiable {
         case task
         case deploy
         case download
+        case managed
     }
 
     let id: String
@@ -42,6 +43,16 @@ struct JasnaLogTarget: Identifiable {
         self.tabId = download.tabId
         self.initialStage = download.stage
         self.title = "下载日志 (\(download.id))"
+        self.localOnly = false
+    }
+
+    init(managedTask: ManagedTask) {
+        self.id = "pool_\(managedTask.id)"
+        self.kind = .managed
+        self.taskId = managedTask.id
+        self.tabId = ""
+        self.initialStage = managedTask.effectiveStage
+        self.title = managedTask.title.isEmpty ? "任务日志" : managedTask.title
         self.localOnly = false
     }
 }
@@ -155,8 +166,11 @@ struct JasnaTaskLogsSheet: View {
                                             case .deploy: shortTitle = "Jasna部署"
                                             case .download: shortTitle = "下载-\(target.taskId.suffix(4))"
                                             case .task: shortTitle = "Jasna-\(target.taskId.prefix(6))"
+                                            case .managed: shortTitle = "任务-\(target.taskId.prefix(6))"
                                             }
-                                            store.openTerminal(session: session, tabId: target.tabId, title: shortTitle)
+                                            if target.kind != .managed && !session.isEmpty && !target.tabId.isEmpty {
+                                                store.openTerminal(session: session, tabId: target.tabId, title: shortTitle)
+                                            }
                                         }
                                     }
                                 }
@@ -257,9 +271,15 @@ struct JasnaTaskLogsSheet: View {
             while !Task.isCancelled && !streamDone {
                 do {
                     let isDownload = (target.kind == .download)
-                    let req = isDownload
-                        ? try store.api.downloadLogsStreamRequest(session: session, batchId: target.taskId, tail: 300)
-                        : try store.api.jasnaTaskLogsStreamRequest(session: session, taskId: target.taskId, tail: 300)
+                    let req: URLRequest
+                    switch target.kind {
+                    case .download:
+                        req = try store.api.downloadLogsStreamRequest(session: session, batchId: target.taskId, tail: 300)
+                    case .managed:
+                        req = try store.api.managedTaskLogsStreamRequest(id: target.taskId, tail: 300)
+                    case .task, .deploy:
+                        req = try store.api.jasnaTaskLogsStreamRequest(session: session, taskId: target.taskId, tail: 300)
+                    }
 
                     for try await evt in SSEClient.streamJasnaLogs(request: req, isDownload: isDownload) {
                         if Task.isCancelled { return }
@@ -305,7 +325,8 @@ struct JasnaTaskLogsSheet: View {
     private func loadLogs(silent: Bool = false) async {
         if !silent { loading = true }
         defer { if !silent { loading = false } }
-        if target.kind == .download {
+        switch target.kind {
+        case .download:
             if let res = try? await store.api.downloadLogs(session: session, batchId: target.taskId, tail: 300) {
                 logs = JasnaTaskLogs(
                     taskId: res.batchId,
@@ -319,14 +340,24 @@ struct JasnaTaskLogsSheet: View {
                     paneText: res.paneText
                 )
             }
-        } else if let res = try? await store.api.jasnaTaskLogs(session: session, taskId: target.taskId, tail: 300) {
-            logs = res
+        case .managed:
+            if let res = try? await store.api.managedTaskLogs(id: target.taskId, tail: 300) {
+                logs = res
+            }
+        case .task, .deploy:
+            if let res = try? await store.api.jasnaTaskLogs(session: session, taskId: target.taskId, tail: 300) {
+                logs = res
+            }
         }
     }
 
     private func sendConfirm(_ ans: String) async {
         do {
-            try await store.api.jasnaConfirmTask(session: session, taskId: target.taskId, answer: ans)
+            if target.kind == .managed {
+                try await store.api.confirmManagedTask(id: target.taskId, answer: ans)
+            } else {
+                try await store.api.jasnaConfirmTask(session: session, taskId: target.taskId, answer: ans)
+            }
             store.showToast(.success, title: "已发送确认 (\(ans.uppercased()))")
             await loadLogs()
         } catch {
@@ -341,6 +372,10 @@ struct JasnaTaskLogsSheet: View {
             if target.kind == .download {
                 try await store.api.cancelDownload(session: session, batchId: target.taskId)
                 store.showToast(.info, title: "已停止批量下载", detail: "已完成的视频与 .part 临时文件已保留")
+            } else if target.kind == .managed {
+                _ = try await store.api.cancelManagedTask(id: target.taskId)
+                store.showToast(.info, title: "已停止任务", detail: "已发送终止指令")
+                await store.refreshTaskPool()
             } else {
                 try await store.api.jasnaCancelTask(session: session, taskId: target.taskId)
                 store.showToast(.info, title: "已停止任务", detail: "工作目录与断点缓存已保留，可随时点击「断点续传」恢复")
@@ -356,7 +391,12 @@ struct JasnaTaskLogsSheet: View {
         resuming = true
         defer { resuming = false }
         do {
-            _ = try await store.api.jasnaResumeTask(session: session, taskId: target.taskId)
+            if target.kind == .managed {
+                _ = try await store.api.retryManagedTask(id: target.taskId, payload: RetryManagedTaskRequest(mode: "resume_in_place"))
+                await store.refreshTaskPool()
+            } else {
+                _ = try await store.api.jasnaResumeTask(session: session, taskId: target.taskId)
+            }
             store.showToast(.success, title: "已从断点恢复任务")
             await loadLogs()
             onTaskStateChanged?()

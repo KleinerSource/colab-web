@@ -173,6 +173,7 @@ type TaskItemStatus struct {
 // TaskStatus represents a published Jasna video processing task tracked on the remote VM.
 type TaskStatus struct {
 	ID               string           `json:"id"`
+	PoolTaskID       string           `json:"pool_task_id,omitempty"`
 	TabID            string           `json:"tab_id"`
 	TmuxSession      string           `json:"tmux_session"`
 	Session          string           `json:"session"`
@@ -180,8 +181,9 @@ type TaskStatus struct {
 	Model            string           `json:"model"`
 	ModelLabel       string           `json:"model_label"`
 	Upscale          string           `json:"upscale,omitempty"`
-	InputSource      string           `json:"input_source"` // remote | batch | dir (legacy: url)
+	InputSource      string           `json:"input_source"` // remote | batch | dir | url | rclone | shared_path
 	VideoURL         string           `json:"video_url,omitempty"`
+	InputRclonePath  string           `json:"input_rclone_path,omitempty"`
 	InputPath        string           `json:"input_path,omitempty"`
 	InputPaths       []string         `json:"input_paths,omitempty"`
 	InputDir         string           `json:"input_dir,omitempty"`
@@ -262,37 +264,52 @@ type DeployRequest struct {
 	Update  bool   `json:"update,omitempty"`
 }
 
+// TaskInputManifestItem describes a single input source item passed to colab-worker.
+type TaskInputManifestItem struct {
+	Source     string `json:"source"` // url | rclone | shared_path | remote
+	URL        string `json:"url,omitempty"`
+	FileName   string `json:"file_name,omitempty"`
+	RclonePath string `json:"rclone_path,omitempty"`
+	Path       string `json:"path,omitempty"`
+}
+
 // SubmitTaskRequest specifies parameters to publish a Jasna video processing job.
 type SubmitTaskRequest struct {
-	Mode                string   `json:"mode"`         // run | trial
-	InputSource         string   `json:"input_source"` // remote | batch | dir
-	VideoURL            string   `json:"video_url,omitempty"`
-	InputPath           string   `json:"input_path,omitempty"`
-	InputPaths          []string `json:"input_paths,omitempty"`
-	InputDir            string   `json:"input_dir,omitempty"`
-	OutputPath          string   `json:"output_path,omitempty"`
-	OutputDir           string   `json:"output_dir,omitempty"`
-	OutputPattern       string   `json:"output_pattern,omitempty"`
-	OutputFormat        string   `json:"output_format,omitempty"`
-	Model               string   `json:"model"`
-	Codec               string   `json:"codec,omitempty"`
-	CQ                  int      `json:"cq,omitempty"`
-	LTXFast             *bool    `json:"ltx_fast,omitempty"`
-	LTXLargeCanvas      *bool    `json:"ltx_large_canvas,omitempty"`
-	LTXOverlap          int      `json:"ltx_overlap,omitempty"`
-	LTXVAEEncoder       string   `json:"ltx_vae_encoder,omitempty"`
-	LTXVAEDecoder       string   `json:"ltx_vae_decoder,omitempty"`
-	LTXSeed             int64    `json:"ltx_seed,omitempty"`
-	Upscale             string   `json:"upscale,omitempty"`
-	UpscaleHeight       int      `json:"upscale_height,omitempty"`
-	EncoderSettings     *string  `json:"encoder_settings,omitempty"`
-	AllowUnsupportedLTX *bool    `json:"allow_unsupported_ltx,omitempty"`
-	AutoUpload          *bool    `json:"auto_upload,omitempty"`
-	UploadMode          string   `json:"upload_mode,omitempty"`
-	LocalCopyDir        string   `json:"local_copy_dir,omitempty"`
-	UploadSuffix        *string  `json:"upload_suffix,omitempty"`
-	DriveDest           string   `json:"drive_dest,omitempty"`
-	GPUIndex            string   `json:"gpu_index,omitempty"`
+	PoolTaskID          string                  `json:"pool_task_id,omitempty"`
+	Mode                string                  `json:"mode"`         // run | trial
+	InputSource         string                  `json:"input_source"` // remote | batch | dir | url | rclone | shared_path
+	VideoURL            string                  `json:"video_url,omitempty"`
+	InputFileName       string                  `json:"input_file_name,omitempty"`
+	InputRclonePath     string                  `json:"input_rclone_path,omitempty"`
+	InputPath           string                  `json:"input_path,omitempty"`
+	InputPaths          []string                `json:"input_paths,omitempty"`
+	InputItems          []TaskInputManifestItem `json:"input_items,omitempty"`
+	InputDir            string                  `json:"input_dir,omitempty"`
+	OutputPath          string                  `json:"output_path,omitempty"`
+	OutputDir           string                  `json:"output_dir,omitempty"`
+	OutputPattern       string                  `json:"output_pattern,omitempty"`
+	OutputFormat        string                  `json:"output_format,omitempty"`
+	Model               string                  `json:"model"`
+	Codec               string                  `json:"codec,omitempty"`
+	CQ                  int                     `json:"cq,omitempty"`
+	LTXFast             *bool                   `json:"ltx_fast,omitempty"`
+	LTXLargeCanvas      *bool                   `json:"ltx_large_canvas,omitempty"`
+	LTXOverlap          int                     `json:"ltx_overlap,omitempty"`
+	LTXVAEEncoder       string                  `json:"ltx_vae_encoder,omitempty"`
+	LTXVAEDecoder       string                  `json:"ltx_vae_decoder,omitempty"`
+	LTXSeed             int64                   `json:"ltx_seed,omitempty"`
+	Upscale             string                  `json:"upscale,omitempty"`
+	UpscaleHeight       int                     `json:"upscale_height,omitempty"`
+	EncoderSettings     *string                 `json:"encoder_settings,omitempty"`
+	AllowUnsupportedLTX *bool                   `json:"allow_unsupported_ltx,omitempty"`
+	AutoUpload          *bool                   `json:"auto_upload,omitempty"`
+	UploadMode          string                  `json:"upload_mode,omitempty"`
+	LocalCopyDir        string                  `json:"local_copy_dir,omitempty"`
+	UploadSuffix        *string                 `json:"upload_suffix,omitempty"`
+	DriveDest           string                  `json:"drive_dest,omitempty"`
+	GPUIndex            string                  `json:"gpu_index,omitempty"`
+	CleanupStagedInput  *bool                   `json:"cleanup_staged_input,omitempty"`
+	ForceStart          bool                    `json:"force_start,omitempty"`
 }
 
 // TaskLogsResponse returns combined log file tail + live tmux screen capture.

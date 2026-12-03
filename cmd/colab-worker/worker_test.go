@@ -1146,3 +1146,52 @@ func TestSelectBestGPUAndEnvDedup(t *testing.T) {
 		}
 	}
 }
+
+func TestStageTaskInputSharedAndCleanup(t *testing.T) {
+	tmp := t.TempDir()
+	sharedDir := filepath.Join(tmp, "shared")
+	stageDir := filepath.Join(tmp, "stage")
+	_ = os.MkdirAll(sharedDir, 0o755)
+	_ = os.MkdirAll(stageDir, 0o755)
+
+	sharedFile := filepath.Join(sharedDir, "ep01.mp4")
+	_ = os.WriteFile(sharedFile, []byte("shared-video"), 0o600)
+
+	m := &TaskManifest{
+		ID:          "jasna_12345678",
+		InputSource: "shared_path",
+		InputPath:   sharedFile,
+		WorkDir:     filepath.Join(tmp, "work"),
+	}
+	gotPath, staged, err := stageTaskInput(context.Background(), m, TaskInputManifestItem{
+		Source: "shared_path",
+		Path:   sharedFile,
+	}, stageDir, 0, nil, nil)
+	if err != nil {
+		t.Fatalf("stageTaskInput(shared_path) failed: %v", err)
+	}
+	if staged || gotPath != sharedFile {
+		t.Fatalf("expected non-staged shared path %q, got %q (staged=%v)", sharedFile, gotPath, staged)
+	}
+	// cleanupStagedFileIfSafe must NEVER delete files outside stageDir
+	cleanupStagedFileIfSafe(stageDir, sharedFile, nil)
+	if !fileExists(sharedFile) {
+		t.Fatalf("shared source file outside stageDir must never be deleted")
+	}
+
+	// File inside stageDir is cleaned up safely
+	tempStaged := filepath.Join(stageDir, "temp.mp4")
+	_ = os.WriteFile(tempStaged, []byte("temp"), 0o600)
+	cleanupStagedFileIfSafe(stageDir, tempStaged, nil)
+	if fileExists(tempStaged) {
+		t.Fatalf("expected temp staged file to be removed")
+	}
+
+	// resolveStageFileName parses URL & rclone paths cleanly
+	if got := resolveStageFileName(TaskInputManifestItem{Source: "url", URL: "https://cdn.example.com/a/b/clip%2001.mkv?token=1"}, 0); got != "clip 01.mkv" {
+		t.Fatalf("unexpected url filename: %q", got)
+	}
+	if got := resolveStageFileName(TaskInputManifestItem{Source: "rclone", RclonePath: "gdrive:Raw/ep02"}, 0); got != "ep02.mp4" {
+		t.Fatalf("unexpected rclone filename: %q", got)
+	}
+}

@@ -18,7 +18,7 @@ import { Packages } from './pages/Packages';
 import { SettingsPage } from './pages/Settings';
 import { TerminalPage, type TerminalAttachRequest } from './pages/Terminal';
 import { Workbench } from './pages/Workbench';
-import type { AccountSummary, ActivityLogEntry, HealthInfo, Job, RuntimeAlertEvent, SessionInfo, UsageInfo, WizardSource } from './types';
+import type { AccountSummary, ActivityLogEntry, HealthInfo, Job, RuntimeAlertEvent, SessionInfo, TaskPoolSnapshot, UsageInfo, WizardSource } from './types';
 import { formatDurationShort } from './utils/runtime';
 import { isRootPath, parseRouteFromLocation, pushRoute, TAB_TITLES } from './utils/router';
 
@@ -65,6 +65,7 @@ const AppInner: React.FC = () => {
   const [openSplitSignal, setOpenSplitSignal] = useState(0);
   const [attachTabReq, setAttachTabReq] = useState<TerminalAttachRequest | null>(null);
   const [recentLogs, setRecentLogs] = useState<ActivityLogEntry[]>([]);
+  const [taskPool, setTaskPool] = useState<TaskPoolSnapshot | null>(null);
   const [latestLogSeq, setLatestLogSeq] = useState(0);
   const [lastReadLogSeq, setLastReadLogSeq] = useState<number>(() => {
     const raw = Number(localStorage.getItem('colab_logs_last_read_seq') || '0');
@@ -215,7 +216,7 @@ const AppInner: React.FC = () => {
     async (force = false) => {
       setRefreshing(true);
       try {
-        const [hRes, aRes, jRes, cfgRes, sRes, uRes, lRes] = await Promise.allSettled([
+        const [hRes, aRes, jRes, cfgRes, sRes, uRes, lRes, tpRes] = await Promise.allSettled([
           api.health(),
           api.listAccounts(),
           api.listJobs(),
@@ -223,6 +224,7 @@ const AppInner: React.FC = () => {
           api.listSessions(force),
           api.usage(force),
           api.listActivityLogs({ limit: 50 }),
+          api.listManagedTasks(),
         ]);
         if (hRes.status === 'fulfilled') setHealth(hRes.value);
         if (aRes.status === 'fulfilled') {
@@ -252,6 +254,9 @@ const AppInner: React.FC = () => {
             setLatestLogSeq((prev) => Math.max(prev, lRes.value.latest_seq));
           }
           syncLastReadLogSeq(lRes.value.last_read_seq);
+        }
+        if (tpRes.status === 'fulfilled') {
+          setTaskPool(tpRes.value);
         }
       } finally {
         setRefreshing(false);
@@ -378,6 +383,9 @@ const AppInner: React.FC = () => {
         if (payload.latest_seq && payload.latest_seq > 0) {
           syncLatestLogSeq(payload.latest_seq);
         }
+      },
+      onTaskPool: (snap) => {
+        setTaskPool(snap);
       },
       onStateChange: (connected) => {
         setGlobalStreamConnected(connected);
@@ -578,6 +586,7 @@ const AppInner: React.FC = () => {
         activeUploadsCount={terminalUploads + filesUploads}
         unreadLogCount={unreadLogCount}
         unreadErrorCount={unreadErrorCount}
+        jasnaActiveCount={(taskPool?.summary.running || 0) + (taskPool?.summary.dispatching || 0) + (taskPool?.summary.pending || 0)}
         onOpenLogDrawer={() => setLogDrawerOpen(true)}
       >
         {tab === 'dashboard' && (
@@ -627,6 +636,8 @@ const AppInner: React.FC = () => {
             visible={tab === 'jasna'}
             health={health}
             runtimeAlertIntervalHours={runtimeAlertIntervalHours}
+            taskPool={taskPool}
+            onTaskPoolChange={setTaskPool}
             onOpenWizard={openWizard}
             onOpenCreateColab={() => openCreateColab()}
             onNavigate={navigate}

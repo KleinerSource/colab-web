@@ -62,7 +62,9 @@ func (s *TaskStore) load() {
 		if t.ID == "" || t.Session == "" {
 			continue
 		}
-		t.Stages = stripLegacyDownloadingStage(t.Stages)
+		if !taskHasStagingStage(&t) {
+			t.Stages = stripLegacyDownloadingStage(t.Stages)
+		}
 		EnrichTaskTiming(&t, now)
 		s.tasks[taskStoreKey(t.Session, t.ID)] = t
 	}
@@ -341,7 +343,9 @@ func (s *TaskStore) MergeSessionTasks(session string, remoteTasks []TaskStatus, 
 			}
 			lt.Stages = BuildTaskStages(&lt, "")
 		} else {
-			lt.Stages = stripLegacyDownloadingStage(lt.Stages)
+			if !taskHasStagingStage(&lt) {
+				lt.Stages = stripLegacyDownloadingStage(lt.Stages)
+			}
 		}
 		EnrichTaskTiming(&lt, now)
 		s.tasks[key] = lt

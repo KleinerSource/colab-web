@@ -10,6 +10,7 @@ import (
 
 	"jasna-studio/internal/colab"
 	"jasna-studio/internal/eventlog"
+	"jasna-studio/internal/jasna"
 	"jasna-studio/internal/jobs"
 	"jasna-studio/internal/notify"
 )
@@ -137,6 +138,9 @@ func (s *Server) bindEventHooks() {
 	if s.jasna != nil {
 		s.jasna.SetActivityHook(func(_ string) {
 			s.emitSessionsUpdate()
+		})
+		s.jasna.SetTaskPoolHook(func(snap jasna.TaskPoolSnapshot) {
+			s.eventsHub.publish("task_pool", snap)
 		})
 	}
 	if s.telemetry != nil {
@@ -330,6 +334,12 @@ func (s *Server) handleGlobalEventsStream(w http.ResponseWriter, r *http.Request
 			snap.Entries = []eventlog.Entry{}
 		}
 		if !writeSSEEvent(w, flusher, "logs_snapshot", snap) {
+			return
+		}
+	}
+	if s.jasna != nil {
+		snap := s.jasna.GetTaskPoolSnapshot(r.Context())
+		if !writeSSEEvent(w, flusher, "task_pool", snap) {
 			return
 		}
 	}

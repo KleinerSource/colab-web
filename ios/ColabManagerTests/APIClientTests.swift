@@ -129,6 +129,51 @@ final class APIClientTests: XCTestCase {
         let wsURL = try client.terminalWebSocketURL(session: localSeg, cols: 100, rows: 30)
         XCTAssertTrue(wsURL.absoluteString.contains("/ws/terminal/local::host") == true)
 
+        let logsReq = try client.managedTaskLogsStreamRequest(id: "pool_abcd", tail: 200)
+        XCTAssertTrue(logsReq.url?.absoluteString.contains("/api/jasna/tasks/pool_abcd/logs/stream") == true)
+        XCTAssertTrue(logsReq.url?.absoluteString.contains("tail=200") == true)
+
+        let payload = PublishTasksRequest(
+            title: "demo",
+            batchName: nil,
+            splitMode: "split",
+            inputSource: "url",
+            urls: nil,
+            inputs: [TaskInputItem(source: "url", url: "https://cdn.test/demo.mp4")],
+            inputPath: nil,
+            inputPaths: nil,
+            inputDir: nil,
+            mode: "run",
+            model: "ltx-undistilled",
+            outputFormat: "mp4",
+            codec: "hevc",
+            cq: 20,
+            ltxFast: false,
+            ltxLargeCanvas: false,
+            ltxOverlap: 17,
+            ltxVaeEncoder: "auto",
+            ltxVaeDecoder: "auto",
+            ltxSeed: 0,
+            upscale: "none",
+            upscaleHeight: 1080,
+            encoderSettings: nil,
+            autoUpload: true,
+            uploadMode: "rclone",
+            localCopyDir: nil,
+            uploadSuffix: ".bin",
+            driveDest: "gdrive:Jasna/output",
+            outputPath: nil,
+            outputDir: nil,
+            outputPattern: nil,
+            cleanupStagedInput: true,
+            dispatch: DispatchPolicy(mode: "auto")
+        )
+        let encoded = try JSONEncoder().encode(payload)
+        let dict = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        XCTAssertEqual(dict["input_source"] as? String, "url")
+        XCTAssertEqual(dict["split_mode"] as? String, "split")
+        XCTAssertEqual(dict["cleanup_staged_input"] as? Bool, true)
+
         store.delete(profile.id)
         defaults.removePersistentDomain(forName: suiteName)
     }

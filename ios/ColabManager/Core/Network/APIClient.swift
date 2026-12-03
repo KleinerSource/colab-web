@@ -1232,6 +1232,118 @@ final class APIClient {
         let _: Resp = try await request("/api/sessions/\(sSeg)/jasna/tasks/\(tSeg)", method: "DELETE")
     }
 
+    // MARK: - Multi-Node Task Pool
+
+    func listManagedTasks(state: String? = nil, node: String? = nil, batchId: String? = nil) async throws -> TaskPoolSnapshot {
+        var items: [URLQueryItem] = []
+        if let state, !state.isEmpty {
+            items.append(URLQueryItem(name: "state", value: state))
+        }
+        if let node, !node.isEmpty {
+            items.append(URLQueryItem(name: "node", value: node))
+        }
+        if let batchId, !batchId.isEmpty {
+            items.append(URLQueryItem(name: "batch_id", value: batchId))
+        }
+        return try await request("/api/jasna/tasks", query: items)
+    }
+
+    func publishManagedTasks(_ payload: PublishTasksRequest) async throws -> PublishTasksResponse {
+        return try await request("/api/jasna/tasks", method: "POST", body: payload, timeout: 60)
+    }
+
+    func getManagedTask(id: String) async throws -> ManagedTask {
+        let tSeg = Self.encodePathSegment(id)
+        let res: ManagedTaskWrapperResponse = try await request("/api/jasna/tasks/\(tSeg)")
+        return res.task
+    }
+
+    func updateManagedTask(id: String, payload: UpdateManagedTaskRequest) async throws -> ManagedTask {
+        let tSeg = Self.encodePathSegment(id)
+        let res: ManagedTaskWrapperResponse = try await request("/api/jasna/tasks/\(tSeg)", method: "PATCH", body: payload)
+        return res.task
+    }
+
+    func reorderManagedTasks(taskIds: [String]) async throws {
+        struct Resp: Codable {
+            let taskIds: [String]?
+            enum CodingKeys: String, CodingKey { case taskIds = "task_ids" }
+        }
+        let _: Resp = try await request(
+            "/api/jasna/tasks/reorder",
+            method: "POST",
+            body: ReorderManagedTasksRequest(taskIds: taskIds)
+        )
+    }
+
+    func pauseManagedTask(id: String) async throws -> ManagedTask {
+        let tSeg = Self.encodePathSegment(id)
+        let res: ManagedTaskWrapperResponse = try await request("/api/jasna/tasks/\(tSeg)/pause", method: "POST")
+        return res.task
+    }
+
+    func unpauseManagedTask(id: String) async throws -> ManagedTask {
+        let tSeg = Self.encodePathSegment(id)
+        let res: ManagedTaskWrapperResponse = try await request("/api/jasna/tasks/\(tSeg)/resume-queue", method: "POST")
+        return res.task
+    }
+
+    func dispatchNowManagedTask(id: String, targetNode: String? = nil, targetGPU: String? = nil) async throws -> ManagedTask {
+        let tSeg = Self.encodePathSegment(id)
+        let body = DispatchNowRequest(targetNode: targetNode, targetGPU: targetGPU)
+        let res: ManagedTaskWrapperResponse = try await request("/api/jasna/tasks/\(tSeg)/dispatch-now", method: "POST", body: body, timeout: 60)
+        return res.task
+    }
+
+    func cancelManagedTask(id: String) async throws -> ManagedTask {
+        let tSeg = Self.encodePathSegment(id)
+        let res: ManagedTaskWrapperResponse = try await request("/api/jasna/tasks/\(tSeg)/cancel", method: "POST")
+        return res.task
+    }
+
+    func retryManagedTask(id: String, payload: RetryManagedTaskRequest) async throws -> ManagedTask {
+        let tSeg = Self.encodePathSegment(id)
+        let res: ManagedTaskWrapperResponse = try await request("/api/jasna/tasks/\(tSeg)/retry", method: "POST", body: payload, timeout: 60)
+        return res.task
+    }
+
+    func retryUploadManagedTask(id: String) async throws {
+        struct Resp: Codable { let retrying: String? }
+        let tSeg = Self.encodePathSegment(id)
+        let _: Resp = try await request("/api/jasna/tasks/\(tSeg)/retry-upload", method: "POST")
+    }
+
+    func confirmManagedTask(id: String, answer: String = "y") async throws {
+        struct Body: Encodable { let answer: String }
+        struct Resp: Codable { let confirmed: Bool? }
+        let tSeg = Self.encodePathSegment(id)
+        let _: Resp = try await request("/api/jasna/tasks/\(tSeg)/confirm", method: "POST", body: Body(answer: answer))
+    }
+
+    func managedTaskLogs(id: String, tail: Int = 300) async throws -> JasnaTaskLogs {
+        let tSeg = Self.encodePathSegment(id)
+        return try await request("/api/jasna/tasks/\(tSeg)/logs", query: [
+            URLQueryItem(name: "tail", value: String(tail))
+        ])
+    }
+
+    func managedTaskLogsStreamRequest(id: String, tail: Int = 300) throws -> URLRequest {
+        let tSeg = Self.encodePathSegment(id)
+        return try sseRequest("/api/jasna/tasks/\(tSeg)/logs/stream", query: [
+            URLQueryItem(name: "tail", value: String(tail))
+        ])
+    }
+
+    func deleteManagedTask(id: String) async throws {
+        struct Resp: Codable { let deleted: String? }
+        let tSeg = Self.encodePathSegment(id)
+        let _: Resp = try await request("/api/jasna/tasks/\(tSeg)", method: "DELETE")
+    }
+
+    func jasnaNodesReadiness() async throws -> NodeReadinessResponse {
+        return try await request("/api/jasna/nodes/readiness")
+    }
+
     // MARK: - Independent Batch Downloads
 
     func listDownloads(session: String, force: Bool = false) async throws -> [DownloadBatchStatus] {

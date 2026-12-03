@@ -1,31 +1,45 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Clock,
   CloudUpload,
+  Copy,
+  Edit3,
   FileText,
   Film,
   Loader2,
   Play,
   RotateCcw,
+  Send,
+  Server,
   Square,
   TerminalSquare,
   Trash2,
   X,
 } from 'lucide-react';
-import type { JasnaGPUStatus, JasnaTaskStatus } from '../types';
+import type {
+  JasnaGPUStatus,
+  JasnaTaskStatus,
+  ManagedTask,
+  NodeScheduleCandidate,
+} from '../types';
 import { TaskStageProgress } from './TaskStageProgress';
 import {
   ACTIVE_TASK_STAGES,
+  formatDispatchModeLabel,
+  formatInputSourceLabel,
   formatPctValue,
   formatTaskDuration,
   formatTaskTime,
   getTaskItemStageBadge,
   getTaskStageMeta,
+  managedTaskToJasnaStatus,
 } from '../constants/jasna';
 
 interface JasnaTaskDetailModalProps {
   task: JasnaTaskStatus | null;
+  managedTask?: ManagedTask | null;
+  nodeCandidates?: NodeScheduleCandidate[];
   session: string;
   gpus?: JasnaGPUStatus[];
   supportsMultiGPU?: boolean;
@@ -46,10 +60,24 @@ interface JasnaTaskDetailModalProps {
   onResumeTask: (task: JasnaTaskStatus) => void;
   onRetryUpload: (taskId: string) => void;
   onDeleteTask?: (task: JasnaTaskStatus) => void;
+  onRetryManaged?: (
+    task: ManagedTask,
+    mode: 'redispatch' | 'resume_in_place',
+    targetNode?: string,
+  ) => void;
+  onCancelManaged?: (task: ManagedTask) => void;
+  onDeleteManaged?: (task: ManagedTask) => void;
+  onCloneManaged?: (task: ManagedTask) => void;
+  onEditManaged?: (task: ManagedTask) => void;
+  onRetryUploadManaged?: (id: string) => void;
+  onConfirmManaged?: (id: string, answer?: string) => void;
+  onOpenManagedLogs?: (id: string) => void;
 }
 
 export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
   task,
+  managedTask = null,
+  nodeCandidates = [],
   session,
   gpus = [],
   supportsMultiGPU = false,
@@ -70,9 +98,23 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
   onResumeTask,
   onRetryUpload,
   onDeleteTask,
+  onRetryManaged,
+  onCancelManaged,
+  onDeleteManaged,
+  onCloneManaged,
+  onEditManaged,
+  onRetryUploadManaged,
+  onConfirmManaged,
+  onOpenManagedLogs,
 }) => {
+  const [reassignNode, setReassignNode] = useState('');
+
   useEffect(() => {
-    if (!task) return;
+    setReassignNode('');
+  }, [managedTask?.id]);
+
+  useEffect(() => {
+    if (!task && !managedTask) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         onClose();
@@ -80,7 +122,508 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [task, onClose]);
+  }, [task, managedTask, onClose]);
+
+  const adaptedManaged = useMemo(
+    () => (managedTask ? managedTaskToJasnaStatus(managedTask) : null),
+    [managedTask],
+  );
+
+  if (managedTask && adaptedManaged) {
+    const stageMeta = getTaskStageMeta(adaptedManaged);
+    const isRunning = managedTask.state === 'running' || managedTask.state === 'dispatching';
+    const isQueued = managedTask.state === 'pending' || managedTask.state === 'paused';
+    const isTerminal =
+      managedTask.state === 'succeeded' ||
+      managedTask.state === 'failed' ||
+      managedTask.state === 'cancelled';
+    const pctText =
+      managedTask.state === 'succeeded' ? '100%' : formatPctValue(managedTask.progress);
+    const readyCandidates = nodeCandidates.filter((n) =>
+      managedTask.spec.mode === 'trial' ? n.eligible_for_trial : n.eligible_for_run,
+    );
+    const selectableNodes =
+      readyCandidates.length > 0
+        ? readyCandidates
+        : nodeCandidates.filter((n) => n.online && n.jasna_installed);
+    const spec = managedTask.spec;
+    const sourceDisplay =
+      managedTask.input_item?.url ||
+      managedTask.input_item?.rclone_path ||
+      managedTask.input_item?.path ||
+      managedTask.input_dir ||
+      (managedTask.input_items && managedTask.input_items.length > 0
+        ? `${managedTask.input_items.length} 个输入 (${managedTask.input_items
+            .slice(0, 2)
+            .map((i) => i.file_name || i.path || i.rclone_path || i.url)
+            .filter(Boolean)
+            .join(', ')})`
+        : '-');
+
+    return (
+      <div
+        className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-2 sm:p-4"
+        onClick={(e) => {
+          if (e.target === e.currentTarget) onClose();
+        }}
+      >
+        <div className="w-full max-w-3xl max-h-[90dvh] rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-col shadow-2xl overflow-hidden">
+          {/* Header */}
+          <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-start justify-between gap-3">
+            <div className="min-w-0 flex-1 space-y-1">
+              <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                <Film className="w-4 h-4 text-emerald-400 shrink-0" />
+                <span className="font-mono font-semibold text-slate-300">{managedTask.id}</span>
+                <span
+                  className={`px-1.5 py-0.5 rounded-md border text-[10px] font-medium ${
+                    spec.mode === 'trial'
+                      ? 'border-amber-500/30 bg-amber-500/15 text-amber-400'
+                      : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-400'
+                  }`}
+                >
+                  {spec.mode === 'trial' ? '试用测速' : '正式修复'}
+                </span>
+                <span className="px-1.5 py-0.5 rounded-md border border-sky-500/30 bg-sky-500/10 text-sky-400 text-[10px] font-medium">
+                  {formatDispatchModeLabel(managedTask.dispatch.mode)}
+                </span>
+                <span className="px-1.5 py-0.5 rounded-md border border-slate-600/40 bg-slate-800 text-slate-300 text-[10px]">
+                  {formatInputSourceLabel(managedTask.input_source)}
+                </span>
+                {managedTask.assigned_node && (
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-500/15 text-emerald-400 text-[10px] font-mono border border-emerald-500/30">
+                    <Server className="w-3 h-3" />
+                    {managedTask.assigned_node_name || managedTask.assigned_node}
+                  </span>
+                )}
+                {managedTask.assigned_gpu && (
+                  <span className="px-1.5 py-0.5 rounded-md bg-violet-500/15 text-violet-400 text-[10px] font-mono font-semibold border border-violet-500/30">
+                    GPU #{managedTask.assigned_gpu}
+                  </span>
+                )}
+                {(managedTask.batch_total ?? 0) > 1 && (
+                  <span className="px-1.5 py-0.5 rounded-md bg-sky-500/15 text-sky-400 text-[10px] font-semibold border border-sky-500/30">
+                    批次 #{managedTask.batch_index || 1}/{managedTask.batch_total}
+                  </span>
+                )}
+                {(managedTask.resume_count ?? 0) > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-md bg-amber-500/15 text-amber-400 text-[10px] font-semibold border border-amber-500/30">
+                    已续传 {managedTask.resume_count} 次
+                  </span>
+                )}
+              </div>
+              <div className="text-base font-bold truncate" title={managedTask.title}>
+                {managedTask.title || spec.model_label || spec.model}
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2.5 shrink-0">
+              <span
+                className={`text-xs px-2.5 py-0.5 rounded-full border font-medium ${
+                  managedTask.state === 'paused'
+                    ? 'bg-slate-600/25 text-slate-300 border-slate-600/40'
+                    : stageMeta.cls
+                }`}
+              >
+                {managedTask.state === 'paused' ? '已暂停' : stageMeta.label}
+              </span>
+              <span
+                className={`text-xl font-bold font-mono ${
+                  managedTask.state === 'failed'
+                    ? 'text-rose-400'
+                    : managedTask.state === 'cancelled' || managedTask.state === 'paused'
+                    ? 'text-slate-400'
+                    : isQueued
+                    ? 'text-amber-400'
+                    : 'text-emerald-400'
+                }`}
+              >
+                {pctText}
+              </span>
+              <button
+                type="button"
+                onClick={onClose}
+                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                title="关闭详情"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          {/* Body */}
+          <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
+            <TaskStageProgress task={adaptedManaged} showPercent={false} />
+
+            {managedTask.wait_reason && isQueued && (
+              <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-300">
+                调度状态：{managedTask.wait_reason}
+              </div>
+            )}
+
+            {/* Timing & Paths */}
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3 space-y-2 text-xs">
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] font-mono text-slate-400">
+                <span className="inline-flex items-center gap-1">
+                  <Clock className="w-3 h-3 text-slate-500" />
+                  创建: {formatTaskTime(managedTask.created_at)}
+                </span>
+                {managedTask.dispatched_at && (
+                  <span>派发: {formatTaskTime(managedTask.dispatched_at)}</span>
+                )}
+                <span>
+                  结束: {managedTask.finished_at ? formatTaskTime(managedTask.finished_at) : '--'}
+                </span>
+                <span className="text-emerald-400">
+                  {isQueued
+                    ? '耗时: 待调度'
+                    : `${isRunning ? '已耗时' : '总耗时'}: ${formatTaskDuration(managedTask.duration_sec)}`}
+                </span>
+              </div>
+
+              <div className="space-y-1 text-[11px] font-mono text-slate-400 break-all">
+                <div>
+                  <span className="text-slate-500">输入来源: </span>
+                  {sourceDisplay}
+                </div>
+                {(managedTask.output_path || spec.output_path || spec.output_dir) && (
+                  <div>
+                    <span className="text-slate-500">输出路径: </span>
+                    {managedTask.output_path || spec.output_path || spec.output_dir}
+                  </div>
+                )}
+                {managedTask.remote_path && (
+                  <div className="text-indigo-400">
+                    <span className="text-slate-500">Google Drive: </span>
+                    {managedTask.remote_path}
+                  </div>
+                )}
+                {managedTask.remote_task_id && (
+                  <div>
+                    <span className="text-slate-500">远端任务 ID: </span>
+                    {managedTask.remote_task_id}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Full Local TaskSpec Parameter Grid */}
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3 space-y-2">
+              <div className="text-xs font-semibold text-slate-300">本地持久化任务参数 (TaskSpec)</div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11px]">
+                <div className="rounded-lg bg-slate-900/60 border border-slate-800 px-2.5 py-1.5">
+                  <div className="text-slate-500">模型</div>
+                  <div className="font-mono text-slate-200 truncate">{spec.model}</div>
+                </div>
+                <div className="rounded-lg bg-slate-900/60 border border-slate-800 px-2.5 py-1.5">
+                  <div className="text-slate-500">封装 / 编码 / CQ</div>
+                  <div className="font-mono text-slate-200">
+                    {spec.output_format || 'mp4'} · {spec.codec || 'hevc'} · CQ {spec.cq ?? 18}
+                  </div>
+                </div>
+                <div className="rounded-lg bg-slate-900/60 border border-slate-800 px-2.5 py-1.5">
+                  <div className="text-slate-500">超分设定</div>
+                  <div className="font-mono text-slate-200">
+                    {spec.upscale || 'none'}
+                    {spec.upscale_height ? ` (${spec.upscale_height}p)` : ''}
+                  </div>
+                </div>
+                <div className="rounded-lg bg-slate-900/60 border border-slate-800 px-2.5 py-1.5">
+                  <div className="text-slate-500">LTX 选项</div>
+                  <div className="font-mono text-slate-200">
+                    {spec.ltx_fast ? 'fast ' : ''}
+                    {spec.ltx_large_canvas ? 'large ' : ''}
+                    ovlp={spec.ltx_overlap ?? 8} seed={spec.ltx_seed ?? 0}
+                  </div>
+                </div>
+                <div className="rounded-lg bg-slate-900/60 border border-slate-800 px-2.5 py-1.5">
+                  <div className="text-slate-500">VAE (Enc / Dec)</div>
+                  <div className="font-mono text-slate-200 truncate">
+                    {spec.ltx_vae_encoder || 'default'} / {spec.ltx_vae_decoder || 'default'}
+                  </div>
+                </div>
+                <div className="rounded-lg bg-slate-900/60 border border-slate-800 px-2.5 py-1.5">
+                  <div className="text-slate-500">上传 & 清理</div>
+                  <div className="font-mono text-slate-200 truncate">
+                    {spec.auto_upload ? spec.upload_mode || 'auto' : '不自动上传'} ·{' '}
+                    {spec.cleanup_staged_input ? '清理暂存' : '保留暂存'}
+                  </div>
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-2 text-[11px] text-slate-400">
+                <span>
+                  故障重派:{' '}
+                  <strong className="text-slate-200">
+                    {managedTask.dispatch.allow_auto_reassign ? '允许' : '禁用'}
+                  </strong>
+                </span>
+                {spec.drive_dest && (
+                  <span className="font-mono">Drive 目标: {spec.drive_dest}</span>
+                )}
+                {spec.upload_suffix && (
+                  <span className="font-mono">后缀: {spec.upload_suffix}</span>
+                )}
+                {managedTask.dispatch.candidate_nodes &&
+                  managedTask.dispatch.candidate_nodes.length > 0 && (
+                    <span className="font-mono">
+                      节点池: {managedTask.dispatch.candidate_nodes.join(', ')}
+                    </span>
+                  )}
+              </div>
+            </div>
+
+            {managedTask.needs_confirm && (
+              <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 flex items-center justify-between gap-2 text-xs">
+                <span className="text-amber-300">检测到等待交互确认：{managedTask.confirm_prompt}</span>
+                {onConfirmManaged && (
+                  <button
+                    type="button"
+                    onClick={() => onConfirmManaged(managedTask.id, 'y')}
+                    className="px-3 py-1 rounded-lg bg-amber-500 text-slate-950 font-semibold shrink-0 cursor-pointer"
+                  >
+                    发送 y 确认
+                  </button>
+                )}
+              </div>
+            )}
+
+            {/* Batch / Dir Items Breakdown */}
+            {managedTask.items && managedTask.items.length > 0 && (
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 overflow-hidden">
+                <div className="px-3.5 py-2 border-b border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-400">
+                  多部处理明细（已完成 {managedTask.completed_items ?? 0}/
+                  {managedTask.total_items || managedTask.items.length}
+                  {(managedTask.failed_items ?? 0) > 0 ? `，失败 ${managedTask.failed_items}` : ''}）
+                </div>
+                <div className="max-h-56 overflow-y-auto divide-y divide-slate-200/70 dark:divide-slate-800/80 px-3.5">
+                  {managedTask.items.map((it) => {
+                    const itemLabel = getTaskItemStageBadge(it.stage, spec.model);
+                    const baseName = it.input_path.split('/').pop() || it.input_path;
+                    return (
+                      <div key={`${managedTask.id}-it-${it.index}`} className="py-2 space-y-0.5 text-[11px]">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                            <span className="font-mono text-slate-400">#{it.index + 1}</span>
+                            <span className="font-mono truncate font-medium" title={it.input_path}>
+                              {baseName}
+                            </span>
+                            <span className={`px-1.5 py-0.2 rounded-full border text-[10px] shrink-0 ${itemLabel.cls}`}>
+                              {itemLabel.text}
+                            </span>
+                          </div>
+                          <span className="font-mono text-slate-400 shrink-0">
+                            {formatPctValue(it.progress)}
+                          </span>
+                        </div>
+                        {(it.remote_path || it.error || it.detail) && (
+                          <div
+                            className={`font-mono text-[10px] break-all ${
+                              it.stage === 'failed' ? 'text-rose-400' : 'text-slate-500'
+                            }`}
+                          >
+                            {it.error || (it.remote_path ? `GD: ${it.remote_path}` : it.detail)}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Attempts Timeline */}
+            {managedTask.attempts && managedTask.attempts.length > 0 && (
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 overflow-hidden">
+                <div className="px-3.5 py-2 border-b border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-400">
+                  调度执行记录（共 {managedTask.attempts.length} 次尝试）
+                </div>
+                <div className="divide-y divide-slate-200/70 dark:divide-slate-800/80 px-3.5">
+                  {managedTask.attempts.map((att) => (
+                    <div
+                      key={`${managedTask.id}-att-${att.attempt}`}
+                      className="py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-1 text-[11px]"
+                    >
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-mono text-slate-400">#{att.attempt}</span>
+                        <span className="font-mono font-semibold text-slate-200">
+                          {att.node_name || att.node_key}
+                        </span>
+                        {att.gpu_index && (
+                          <span className="font-mono text-violet-400">GPU #{att.gpu_index}</span>
+                        )}
+                        <span
+                          className={`px-1.5 py-0.5 rounded border text-[10px] ${
+                            att.status === 'succeeded'
+                              ? 'border-emerald-500/30 bg-emerald-500/15 text-emerald-400'
+                              : att.status === 'failed'
+                              ? 'border-rose-500/30 bg-rose-500/15 text-rose-400'
+                              : att.status === 'cancelled'
+                              ? 'border-slate-600/40 bg-slate-800 text-slate-300'
+                              : 'border-sky-500/30 bg-sky-500/15 text-sky-400'
+                          }`}
+                        >
+                          {att.status}
+                        </span>
+                      </div>
+                      <div className="font-mono text-[10px] text-slate-500">
+                        {formatTaskTime(att.started_at)}
+                        {att.duration_sec > 0 ? ` · ${formatTaskDuration(att.duration_sec)}` : ''}
+                      </div>
+                      {att.error && (
+                        <div className="text-[10px] text-rose-400 break-all sm:col-span-2">
+                          {att.error}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {managedTask.error && (managedTask.state === 'failed' || isQueued) && (
+              <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-300 break-words flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-400" />
+                <span>{managedTask.error}</span>
+              </div>
+            )}
+          </div>
+
+          {/* Footer Actions */}
+          <div className="px-4 sm:px-5 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              {managedTask.remote_task_id && onOpenManagedLogs && (
+                <button
+                  type="button"
+                  onClick={() => onOpenManagedLogs(managedTask.id)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer font-medium"
+                >
+                  <FileText className="w-3.5 h-3.5 text-sky-400" /> 处理日志
+                </button>
+              )}
+              {onCloneManaged && (
+                <button
+                  type="button"
+                  onClick={() => onCloneManaged(managedTask)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer font-medium"
+                >
+                  <Copy className="w-3.5 h-3.5 text-emerald-400" /> 复用配置
+                </button>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {isQueued && onEditManaged && (
+                <button
+                  type="button"
+                  onClick={() => onEditManaged(managedTask)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-sky-500/15 text-sky-400 hover:bg-sky-500/25 cursor-pointer font-medium"
+                >
+                  <Edit3 className="w-3.5 h-3.5" /> 编辑策略
+                </button>
+              )}
+
+              {(isQueued || isRunning) && onCancelManaged && (
+                <button
+                  type="button"
+                  disabled={cancellingTaskId === managedTask.id}
+                  onClick={() => onCancelManaged(managedTask)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-500/15 text-rose-400 hover:bg-rose-500/25 disabled:opacity-40 cursor-pointer font-semibold"
+                >
+                  {cancellingTaskId === managedTask.id ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Square className="w-3.5 h-3.5 fill-current" />
+                  )}
+                  {isQueued ? '取消等待' : '停止任务'}
+                </button>
+              )}
+
+              {isTerminal && onRetryManaged && (
+                <>
+                  {(managedTask.resumable ||
+                    ((managedTask.state === 'failed' || managedTask.state === 'cancelled') &&
+                      !!managedTask.assigned_node &&
+                      !!managedTask.remote_task_id)) && (
+                    <button
+                      type="button"
+                      disabled={resumingTaskId === managedTask.id}
+                      onClick={() => onRetryManaged(managedTask, 'resume_in_place')}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500/20 text-amber-400 hover:bg-amber-500/30 disabled:opacity-40 cursor-pointer font-semibold"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" /> 原节点续传
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    disabled={resumingTaskId === managedTask.id}
+                    onClick={() => onRetryManaged(managedTask, 'redispatch')}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/20 text-emerald-400 hover:bg-emerald-500/30 disabled:opacity-40 cursor-pointer font-semibold"
+                  >
+                    <Send className="w-3.5 h-3.5" /> 自动重派
+                  </button>
+
+                  {selectableNodes.length > 0 && (
+                    <div className="inline-flex items-center gap-1 rounded-xl border border-slate-700 bg-slate-900/70 px-1.5 py-0.5">
+                      <select
+                        value={reassignNode}
+                        onChange={(e) => setReassignNode(e.target.value)}
+                        className="bg-transparent text-[11px] text-slate-200 focus:outline-none max-w-[140px]"
+                      >
+                        <option value="">选择节点...</option>
+                        {selectableNodes.map((n) => (
+                          <option key={n.node_key} value={n.node_key}>
+                            {n.name}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        disabled={!reassignNode || resumingTaskId === managedTask.id}
+                        onClick={() => onRetryManaged(managedTask, 'redispatch', reassignNode)}
+                        className="px-2 py-1 rounded-lg bg-sky-500/20 text-sky-400 hover:bg-sky-500/30 disabled:opacity-40 cursor-pointer text-[11px] font-medium"
+                      >
+                        换节点重跑
+                      </button>
+                    </div>
+                  )}
+                </>
+              )}
+
+              {isTerminal &&
+                managedTask.assigned_node &&
+                managedTask.output_path &&
+                spec.mode === 'run' &&
+                onRetryUploadManaged && (
+                  <button
+                    type="button"
+                    onClick={() => onRetryUploadManaged(managedTask.id)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-500/15 text-indigo-400 hover:bg-indigo-500/25 cursor-pointer font-medium"
+                  >
+                    <CloudUpload className="w-3.5 h-3.5" /> 重试上传
+                  </button>
+                )}
+
+              {isTerminal && onDeleteManaged && (
+                <button
+                  type="button"
+                  disabled={deletingTaskId === managedTask.id}
+                  onClick={() => onDeleteManaged(managedTask)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-500/15 text-rose-400 hover:bg-rose-500/25 disabled:opacity-40 cursor-pointer font-medium"
+                >
+                  {deletingTaskId === managedTask.id ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Trash2 className="w-3.5 h-3.5" />
+                  )}
+                  删除记录
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   if (!task) return null;
 

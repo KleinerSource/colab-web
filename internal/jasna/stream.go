@@ -621,6 +621,9 @@ func (h *sessionStreamHub) runSSHWatchOnce(ctx context.Context) (failReason stri
 				}
 				h.mgr.mu.Unlock()
 				h.mgr.maybeNotifyActivityChanged(h.session)
+				if h.mgr.scheduler != nil {
+					h.mgr.scheduler.SyncNodeOverview(h.session, ov)
+				}
 				h.broadcast(SessionStreamEvent{
 					Type:     "overview",
 					Overview: ov,
@@ -785,6 +788,9 @@ func (h *sessionStreamHub) pollAndBroadcastOnceWithData(ctx context.Context, pre
 			fetchedAt: time.Now(),
 		}
 		h.mgr.mu.Unlock()
+		if h.mgr.scheduler != nil {
+			h.mgr.scheduler.SyncNodeOverview(h.session, ov)
+		}
 		h.broadcast(SessionStreamEvent{
 			Type:     "overview",
 			Overview: ov,

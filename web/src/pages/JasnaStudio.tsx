@@ -31,13 +31,20 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { api, subscribeJasnaLogsStream, subscribeJasnaStream } from '../api/client';
+import {
+  api,
+  subscribeJasnaLogsStream,
+  subscribeJasnaStream,
+  subscribeManagedTaskLogsStream,
+} from '../api/client';
 import type {
   AccountSummary,
   DownloadBatchStatus,
   DriveMountState,
   HealthInfo,
   JasnaConfig,
+  ManagedTask,
+  TaskPoolSnapshot,
   JasnaConfigResponse,
   JasnaGPUStatus,
   JasnaOverview,
@@ -59,6 +66,7 @@ import { useToast } from '../components/Toast';
 import { VideoDownloadPanel } from '../components/VideoDownloadPanel';
 import { JasnaTaskDetailModal } from '../components/JasnaTaskDetailModal';
 import { JasnaCreateTaskModal } from '../components/JasnaCreateTaskModal';
+import { JasnaTaskCenterPanel } from '../components/JasnaTaskCenterPanel';
 import { TaskStageStepper } from '../components/TaskStageProgress';
 import {
   ACTIVE_TASK_STAGES,
@@ -86,6 +94,8 @@ interface JasnaStudioProps {
   visible?: boolean;
   health?: HealthInfo | null;
   runtimeAlertIntervalHours?: number;
+  taskPool?: TaskPoolSnapshot | null;
+  onTaskPoolChange?: (snap: TaskPoolSnapshot) => void;
   onOpenWizard: (source?: WizardSource) => void;
   onOpenCreateColab?: () => void;
   onNavigate: (tab: NavTab) => void;
@@ -144,6 +154,8 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   visible = true,
   health,
   runtimeAlertIntervalHours = 6,
+  taskPool,
+  onTaskPoolChange,
   onOpenWizard,
   onOpenCreateColab,
   onNavigate,
@@ -205,10 +217,17 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   const [tmuxExpanded, setTmuxExpanded] = useState(false);
 
   // Modals state
+  const [workspaceMode, setWorkspaceMode] = useState<'center' | 'node'>('center');
+  const [localTaskPool, setLocalTaskPool] = useState<TaskPoolSnapshot | null>(null);
+  const [loadingTaskPool, setLoadingTaskPool] = useState(false);
+  const [busyPoolTaskId, setBusyPoolTaskId] = useState('');
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [createModalPresetId, setCreateModalPresetId] = useState<string | null>(null);
   const [createModalGpuIndex, setCreateModalGpuIndex] = useState<string>('');
   const [detailTaskId, setDetailTaskId] = useState<string>('');
+  const [detailManagedTaskId, setDetailManagedTaskId] = useState<string>('');
+  const [cloneManagedTask, setCloneManagedTask] = useState<ManagedTask | null>(null);
+  const [editManagedTask, setEditManagedTask] = useState<ManagedTask | null>(null);
   const [downloadModalOpen, setDownloadModalOpen] = useState(false);
   const [cfgModalOpen, setCfgModalOpen] = useState(false);
 
@@ -264,10 +283,39 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
 
   // Logs modal state
   const [logsTargetId, setLogsTargetId] = useState<string>('');
-  const [logsKind, setLogsKind] = useState<'task' | 'download'>('task');
+  const [logsKind, setLogsKind] = useState<'task' | 'download' | 'managed'>('task');
   const [logsOpen, setLogsOpen] = useState(false);
   const [logsData, setLogsData] = useState<JasnaTaskLogs | null>(null);
   const [loadingLogs, setLoadingLogs] = useState(false);
+
+  const effectiveTaskPool = taskPool ?? localTaskPool;
+
+  const fetchTaskPool = useCallback(
+    async (silent = false) => {
+      if (!silent) setLoadingTaskPool(true);
+      try {
+        const snap = await api.listManagedTasks();
+        setLocalTaskPool(snap);
+        onTaskPoolChange?.(snap);
+      } catch (err) {
+        if (!silent) {
+          pushToast({
+            type: 'error',
+            title: '读取多节点任务池失败',
+            detail: err instanceof Error ? err.message : String(err),
+          });
+        }
+      } finally {
+        if (!silent) setLoadingTaskPool(false);
+      }
+    },
+    [onTaskPoolChange, pushToast]
+  );
+
+  useEffect(() => {
+    if (!visible || taskPool) return;
+    void fetchTaskPool(true);
+  }, [visible, taskPool, fetchTaskPool]);
 
   useEffect(() => {
     setOverview(null);
@@ -428,11 +476,19 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   }, [visible, autoPoll, session, sessionExists, streamState, streamMode?.transport, fetchOverview, fetchDownloads]);
 
   const fetchLogs = useCallback(
-    async (targetId: string, kind: 'task' | 'download' = 'task', silent = false) => {
-      if (!session || !sessionExists || !targetId) return;
+    async (
+      targetId: string,
+      kind: 'task' | 'download' | 'managed' = 'task',
+      silent = false
+    ) => {
+      if (!targetId) return;
+      if (kind !== 'managed' && (!session || !sessionExists)) return;
       if (!silent) setLoadingLogs(true);
       try {
-        if (kind === 'download') {
+        if (kind === 'managed') {
+          const res = await api.managedTaskLogs(targetId, 300);
+          setLogsData(res);
+        } else if (kind === 'download') {
           const res = await api.downloadLogs(session, targetId, 300);
           setLogsData({
             task_id: res.batch_id,
@@ -462,7 +518,23 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   );
 
   useEffect(() => {
-    if (!visible || !logsOpen || !logsTargetId || !session || !sessionExists) return;
+    if (!visible || !logsOpen || !logsTargetId) return;
+    if (logsKind === 'managed') {
+      setLoadingLogs(true);
+      return subscribeManagedTaskLogsStream(logsTargetId, 300, {
+        onTaskLogs: (res) => {
+          setLogsData(res);
+          setLoadingLogs(false);
+        },
+        onDone: () => {
+          setLoadingLogs(false);
+        },
+        onError: () => {
+          setLoadingLogs(false);
+        },
+      });
+    }
+    if (!session || !sessionExists) return;
     setLoadingLogs(true);
     const unsub = subscribeJasnaLogsStream(session, logsTargetId, logsKind, 300, {
       onTaskLogs: (res) => {
@@ -560,6 +632,14 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
     [detailTaskId, overview?.tasks]
   );
 
+  const detailManagedTask = useMemo(
+    () =>
+      detailManagedTaskId
+        ? effectiveTaskPool?.tasks.find((t) => t.id === detailManagedTaskId) ?? null
+        : null,
+    [detailManagedTaskId, effectiveTaskPool?.tasks]
+  );
+
   const currentLogId =
     logsTargetId ||
     overview?.active_task?.id ||
@@ -632,10 +712,122 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
     setLogsOpen(true);
   };
 
+  const openManagedLogs = (taskId: string) => {
+    if (!taskId) return;
+    setLogsKind('managed');
+    setLogsTargetId(taskId);
+    setLogsData(null);
+    setLogsOpen(true);
+  };
+
   const openCreateModal = (presetId: string | null = null, gpuIdx = '') => {
+    setCloneManagedTask(null);
+    setEditManagedTask(null);
     setCreateModalPresetId(presetId);
     setCreateModalGpuIndex(gpuIdx);
     setCreateModalOpen(true);
+  };
+
+  const openCloneManagedModal = (mt: ManagedTask) => {
+    setEditManagedTask(null);
+    setCloneManagedTask(mt);
+    setCreateModalOpen(true);
+  };
+
+  const openEditManagedModal = (mt: ManagedTask) => {
+    setCloneManagedTask(null);
+    setEditManagedTask(mt);
+    setCreateModalOpen(true);
+  };
+
+  const runManagedAction = useCallback(
+    async (taskId: string, errTitle: string, fn: () => Promise<unknown>, okTitle?: string) => {
+      setBusyPoolTaskId(taskId);
+      try {
+        await fn();
+        if (okTitle) {
+          pushToast({ type: 'success', title: okTitle });
+        }
+        await fetchTaskPool(true);
+      } catch (err) {
+        pushToast({
+          type: 'error',
+          title: errTitle,
+          detail: err instanceof Error ? err.message : String(err),
+        });
+      } finally {
+        setBusyPoolTaskId('');
+      }
+    },
+    [fetchTaskPool, pushToast]
+  );
+
+  const handleReorderManagedTasks = (taskIds: string[]) => {
+    void runManagedAction(taskIds[0] || 'reorder', '调整队列顺序失败', () =>
+      api.reorderManagedTasks(taskIds)
+    );
+  };
+
+  const handlePauseManagedTask = (mt: ManagedTask) => {
+    void runManagedAction(mt.id, '暂停任务失败', () => api.pauseManagedTask(mt.id), '任务已暂停');
+  };
+
+  const handleUnpauseManagedTask = (mt: ManagedTask) => {
+    void runManagedAction(mt.id, '恢复调度失败', () => api.unpauseManagedTask(mt.id), '已恢复自动调度');
+  };
+
+  const handleDispatchNowManagedTask = (mt: ManagedTask, targetNode?: string) => {
+    void runManagedAction(
+      mt.id,
+      '立即派发失败',
+      () => api.dispatchNowManagedTask(mt.id, targetNode ? { target_node: targetNode } : {}),
+      '已触发派发'
+    );
+  };
+
+  const handleCancelManagedTask = (mt: ManagedTask) => {
+    void runManagedAction(mt.id, '取消/停止任务失败', () => api.cancelManagedTask(mt.id), '已发送取消/停止指令');
+  };
+
+  const handleRetryManagedTask = (
+    mt: ManagedTask,
+    mode: 'redispatch' | 'resume_in_place',
+    targetNode?: string
+  ) => {
+    void runManagedAction(
+      mt.id,
+      mode === 'resume_in_place' ? '原节点续传失败' : '重派任务失败',
+      () =>
+        api.retryManagedTask(mt.id, {
+          mode,
+          ...(targetNode
+            ? {
+                dispatch: {
+                  ...mt.dispatch,
+                  mode: 'pinned',
+                  target_node: targetNode,
+                },
+              }
+            : {}),
+        }),
+      mode === 'resume_in_place' ? '已发起原节点续传' : targetNode ? '已指定节点重跑' : '已加入重派队列'
+    );
+  };
+
+  const handleRetryUploadManagedTask = (id: string) => {
+    void runManagedAction(id, '重试上传失败', () => api.retryUploadManagedTask(id), '已触发重试上传');
+  };
+
+  const handleConfirmManagedTask = (id: string, answer = 'y') => {
+    void runManagedAction(id, '发送交互确认失败', () => api.confirmManagedTask(id, answer), '已发送确认');
+  };
+
+  const handleDeleteManagedTask = (mt: ManagedTask) => {
+    if (!window.confirm(`确认删除任务「${mt.title || mt.id}」的本地记录？`)) return;
+    if (detailManagedTaskId === mt.id) {
+      setDetailManagedTaskId('');
+    }
+    void runManagedAction(mt.id, '删除任务记录失败', () => api.deleteManagedTask(mt.id), '已删除记录');
   };
 
   const handleDeploy = async (update = false) => {
@@ -1312,12 +1504,40 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
             <Film className="w-5 h-5 text-emerald-400" /> Jasna LTX 视频修复控制台
           </h2>
           <p className="text-xs text-slate-500">
-            GPU 遥测、多卡片并发监控与等待队列拖拽调序
+            {workspaceMode === 'center'
+              ? '本地持久化中央任务池、智能节点分配与跨设备并行调度'
+              : 'GPU 遥测、多卡片并发监控与节点环境管理'}
           </p>
         </div>
 
         <div className="w-full sm:w-auto flex flex-wrap items-center gap-2">
-          {sessionExists && (
+          {/* Mode Switcher */}
+          <div className="inline-flex rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-100/70 dark:bg-slate-900 p-0.5 text-xs">
+            <button
+              type="button"
+              onClick={() => setWorkspaceMode('center')}
+              className={`px-3 py-1.5 rounded-lg font-medium cursor-pointer transition-colors ${
+                workspaceMode === 'center'
+                  ? 'bg-emerald-600 text-white shadow-sm'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              多节点任务中心
+            </button>
+            <button
+              type="button"
+              onClick={() => setWorkspaceMode('node')}
+              className={`px-3 py-1.5 rounded-lg font-medium cursor-pointer transition-colors ${
+                workspaceMode === 'node'
+                  ? 'bg-emerald-600 text-white shadow-sm'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              节点环境管理
+            </button>
+          </div>
+
+          {workspaceMode === 'node' && sessionExists && (
             <>
               <select
                 value={session}
@@ -1364,16 +1584,18 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
             </>
           )}
 
-          <button
-            type="button"
-            onClick={() => setCfgModalOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-100 cursor-pointer"
-          >
-            <Settings2 className="w-3.5 h-3.5 text-amber-400" />
-            凭证与配置
-          </button>
+          {workspaceMode === 'node' && (
+            <button
+              type="button"
+              onClick={() => setCfgModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-100 cursor-pointer"
+            >
+              <Settings2 className="w-3.5 h-3.5 text-amber-400" />
+              凭证与配置
+            </button>
+          )}
 
-          {sessionExists && (
+          {workspaceMode === 'node' && sessionExists && (
             <button
               type="button"
               onClick={() => setPreflightOpen((v) => !v)}
@@ -1388,7 +1610,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
             </button>
           )}
 
-          {sessionExists && (
+          {workspaceMode === 'node' && sessionExists && (
             <button
               type="button"
               onClick={() => setDownloadModalOpen(true)}
@@ -1404,7 +1626,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
             </button>
           )}
 
-          {overview?.ssh_tunnel_active && (
+          {workspaceMode === 'node' && overview?.ssh_tunnel_active && (
             <button
               type="button"
               onClick={handleReleaseSharedSSH}
@@ -1416,7 +1638,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
             </button>
           )}
 
-          {sessionExists && (
+          {workspaceMode === 'node' && sessionExists && (
             !initialProbing && !jasnaReady && overview?.deploy?.stage !== 'deploying' ? (
               <>
                 <button
@@ -1460,7 +1682,35 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
         </div>
       </div>
 
-      {!session || !sessionExists ? (
+      {workspaceMode === 'center' ? (
+        <JasnaTaskCenterPanel
+          taskPool={effectiveTaskPool}
+          sessions={allSessions ?? activeSessions}
+          loading={loadingTaskPool}
+          busyTaskId={busyPoolTaskId}
+          onRefresh={() => void fetchTaskPool(false)}
+          onOpenCreate={() => openCreateModal(null)}
+          onOpenConfig={() => setCfgModalOpen(true)}
+          onOpenNodeManage={(nodeKey) => {
+            lastInitialRef.current = nodeKey;
+            setSession(nodeKey);
+            setWorkspaceMode('node');
+            pushRoute('jasna', nodeKey || undefined, true);
+          }}
+          onSelectTask={(mt) => setDetailManagedTaskId(mt.id)}
+          onOpenLogs={(id) => openManagedLogs(id)}
+          onEditTask={openEditManagedModal}
+          onCloneTask={openCloneManagedModal}
+          onReorderTasks={handleReorderManagedTasks}
+          onPauseTask={handlePauseManagedTask}
+          onUnpauseTask={handleUnpauseManagedTask}
+          onDispatchNow={handleDispatchNowManagedTask}
+          onCancelTask={handleCancelManagedTask}
+          onRetryTask={handleRetryManagedTask}
+          onConfirmTask={handleConfirmManagedTask}
+          onDeleteTask={handleDeleteManagedTask}
+        />
+      ) : !session || !sessionExists ? (
         <NodeRequiredEmptyState
           featureTitle="Jasna LTX 视频修复控制台"
           featureDesc="请先接入一台算力节点（本机 Linux GPU、私有 SSH 服务器，或登录 Colab 账号后创建云端设备），随后即可在此一键部署 Jasna LTX 并运行推理任务。"
@@ -2685,6 +2935,8 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
       {/* Task Detail Modal (opened on clicking any running/waiting/history inference card) */}
       <JasnaTaskDetailModal
         task={detailTask}
+        managedTask={detailManagedTask}
+        nodeCandidates={effectiveTaskPool?.nodes || []}
         session={session}
         gpus={nodeGPUs}
         supportsMultiGPU={supportsMultiGPU}
@@ -2693,12 +2945,20 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
         maxConcurrent={maxConcurrent}
         hasRunningTasks={hasRunningTasks}
         startingTaskId={startingTaskId}
-        cancellingTaskId={cancellingTaskId}
-        resumingTaskId={resumingTaskId}
-        deletingTaskId={deletingRecordKey.startsWith('inf:') ? deletingRecordKey.slice(4) : ''}
-        onClose={() => setDetailTaskId('')}
+        cancellingTaskId={cancellingTaskId || busyPoolTaskId}
+        resumingTaskId={resumingTaskId || busyPoolTaskId}
+        deletingTaskId={
+          deletingRecordKey.startsWith('inf:')
+            ? deletingRecordKey.slice(4)
+            : busyPoolTaskId
+        }
+        onClose={() => {
+          setDetailTaskId('');
+          setDetailManagedTaskId('');
+        }}
         onOpenTerminal={(sess, tabId, title) => {
           setDetailTaskId('');
+          setDetailManagedTaskId('');
           onOpenTerminal(sess, tabId, title);
         }}
         onOpenLogs={(taskId) => openTaskLogs(taskId)}
@@ -2708,6 +2968,20 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
         onResumeTask={(t) => void handleResumeTask(t)}
         onRetryUpload={(taskId) => void handleRetryUpload(taskId)}
         onDeleteTask={(t) => setConfirmDeleteRecord({ kind: 'inference', task: t })}
+        onRetryManaged={handleRetryManagedTask}
+        onCancelManaged={handleCancelManagedTask}
+        onDeleteManaged={handleDeleteManagedTask}
+        onCloneManaged={(mt) => {
+          setDetailManagedTaskId('');
+          openCloneManagedModal(mt);
+        }}
+        onEditManaged={(mt) => {
+          setDetailManagedTaskId('');
+          openEditManagedModal(mt);
+        }}
+        onRetryUploadManaged={handleRetryUploadManagedTask}
+        onConfirmManaged={handleConfirmManagedTask}
+        onOpenManagedLogs={(id) => openManagedLogs(id)}
       />
 
       {/* Create Task + Presets Modal */}
@@ -2716,24 +2990,42 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
         session={session}
         sessionExists={sessionExists}
         selectedNode={selectedSessInfo}
+        allSessions={allSessions ?? activeSessions}
+        nodeCandidates={effectiveTaskPool?.nodes || []}
         gpus={nodeGPUs}
         overview={overview}
         cfgMeta={cfgMeta}
         initialPresetId={createModalPresetId}
         initialGpuIndex={createModalGpuIndex}
+        initialCloneTask={cloneManagedTask}
+        editTask={editManagedTask}
         activeTasks={activeTasks}
         activeTaskCount={activeTaskCount}
         maxConcurrent={maxConcurrent}
         hasRunningTasks={hasRunningTasks}
-        onClose={() => setCreateModalOpen(false)}
+        onClose={() => {
+          setCreateModalOpen(false);
+          setCloneManagedTask(null);
+          setEditManagedTask(null);
+        }}
         onSubmitted={(created) => {
           setDetailTaskId(created.id);
           void fetchOverview(true, true);
+        }}
+        onPublished={(published) => {
+          setCloneManagedTask(null);
+          setEditManagedTask(null);
+          if (published.length === 1) {
+            setDetailManagedTaskId(published[0].id);
+          }
+          void fetchTaskPool(true);
         }}
         onConfigUpdated={(updated) => setCfgMeta(updated)}
         onRefreshOverview={() => void fetchOverview(true, true)}
         onOpenConfig={() => {
           setCreateModalOpen(false);
+          setCloneManagedTask(null);
+          setEditManagedTask(null);
           setCfgModalOpen(true);
         }}
       />
@@ -2769,10 +3061,16 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                 </div>
               </div>
               <div className="flex items-center gap-2">
-                {logsKind === 'task' && logsData?.needs_confirm && (
+                {(logsKind === 'task' || logsKind === 'managed') && logsData?.needs_confirm && (
                   <button
                     type="button"
-                    onClick={() => void handleConfirmPrompt(logsTargetId || currentLogId, 'y')}
+                    onClick={() => {
+                      if (logsKind === 'managed') {
+                        handleConfirmManagedTask(logsTargetId, 'y');
+                      } else {
+                        void handleConfirmPrompt(logsTargetId || currentLogId, 'y');
+                      }
+                    }}
                     className="px-3 py-1 rounded-lg bg-amber-500 text-slate-950 text-xs font-semibold cursor-pointer"
                   >
                     发送 y 确认

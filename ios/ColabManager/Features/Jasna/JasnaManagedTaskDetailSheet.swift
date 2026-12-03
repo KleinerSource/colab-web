@@ -1,0 +1,414 @@
+import SwiftUI
+
+struct JasnaManagedTaskDetailSheet: View {
+    @EnvironmentObject private var store: AppStore
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
+
+    let task: ManagedTask
+    var onOpenLogs: (ManagedTask) -> Void
+    var onEdit: (ManagedTask) -> Void
+    var onClone: (ManagedTask) -> Void
+
+    @State private var busy = false
+    @State private var reassignTargetNode = ""
+    @State private var confirmDelete = false
+
+    private var liveTask: ManagedTask {
+        store.taskPool?.tasks.first(where: { $0.id == task.id }) ?? task
+    }
+
+    private var readyNodes: [NodeScheduleCandidate] {
+        (store.taskPool?.nodes ?? []).filter {
+            liveTask.spec.mode == "trial" ? $0.eligibleForTrial : $0.eligibleForRun
+        }
+    }
+
+    private var pctText: String {
+        liveTask.state == .succeeded ? "100%" : JasnaHelpers.formatPct(liveTask.progress)
+    }
+
+    private var stateColor: Color {
+        switch liveTask.state {
+        case .succeeded: return .green
+        case .failed: return .red
+        case .cancelled, .paused: return .secondary
+        case .pending: return .orange
+        case .dispatching, .running: return .accentColor
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    headerCard
+                    if let wait = liveTask.waitReason, !wait.isEmpty, liveTask.state.isQueued {
+                        HStack(spacing: 8) {
+                            Image(systemName: "clock.badge.exclamationmark")
+                                .foregroundColor(.orange)
+                            Text("调度等待原因：\(wait)")
+                                .font(.caption)
+                                .foregroundColor(.orange)
+                        }
+                        .appCard(padding: 12, tint: .orange)
+                    }
+                    if liveTask.needsConfirm {
+                        confirmCard
+                    }
+                    stageCard
+                    pathsAndTimingCard
+                    specCard
+                    if !liveTask.items.isEmpty {
+                        itemsCard
+                    }
+                    if !liveTask.attempts.isEmpty {
+                        attemptsCard
+                    }
+                    if let err = liveTask.error, !err.isEmpty {
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundColor(.red)
+                            Text(err)
+                                .font(.caption)
+                                .foregroundColor(.red)
+                        }
+                        .appCard(padding: 12, tint: .red)
+                    }
+                    actionsCard
+                }
+                .padding()
+                .background(AlwaysBounceVerticalAnchor())
+            }
+            .alwaysBounceVertically()
+            .reliableRefreshable {
+                await store.refreshTaskPool()
+            }
+            .navigationTitle(liveTask.title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+            .confirmationDialog("确认删除本地任务记录？", isPresented: $confirmDelete, titleVisibility: .visible) {
+                Button("删除记录", role: .destructive) {
+                    Task { await deleteTask() }
+                }
+                Button("取消", role: .cancel) {}
+            }
+        }
+    }
+
+    private var headerCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                StatusBadge(text: liveTask.state.label, color: stateColor, dot: liveTask.state.isActive)
+                Spacer()
+                Text(pctText)
+                    .font(.title2.monospacedDigit().bold())
+                    .foregroundColor(stateColor)
+            }
+            FlowLayout(spacing: 6) {
+                StatusBadge(text: liveTask.spec.mode == "trial" ? "试用测速" : "正式修复", color: liveTask.spec.mode == "trial" ? .orange : .green)
+                StatusBadge(text: JasnaHelpers.dispatchModeLabel(liveTask.dispatch.mode), color: .blue)
+                StatusBadge(text: JasnaHelpers.inputSourceLabel(liveTask.inputSource), color: .secondary)
+                if !liveTask.assignedNode.isEmpty {
+                    StatusBadge(text: liveTask.assignedNodeName.isEmpty ? liveTask.assignedNode : liveTask.assignedNodeName, color: .green)
+                }
+                if !liveTask.assignedGPU.isEmpty {
+                    StatusBadge(text: "GPU #\(liveTask.assignedGPU)", color: .purple)
+                }
+                if liveTask.batchTotal > 1 {
+                    StatusBadge(text: "批次 #\(max(1, liveTask.batchIndex))/\(liveTask.batchTotal)", color: .cyan)
+                }
+                if liveTask.resumeCount > 0 {
+                    StatusBadge(text: "已续传 \(liveTask.resumeCount) 次", color: .orange)
+                }
+            }
+        }
+        .appCard()
+    }
+
+    private var confirmCard: some View {
+        HStack(spacing: 10) {
+            Text("等待交互确认：\(liveTask.confirmPrompt ?? "[y/N]")")
+                .font(.caption)
+                .foregroundColor(.orange)
+            Spacer()
+            ActionPillButton(title: "发送 y", tint: .orange, variant: .primary, size: .compact) {
+                Task { await sendConfirm() }
+            }
+        }
+        .appCard(padding: 12, tint: .orange)
+    }
+
+    private var stageCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(JasnaHelpers.stageLabel(liveTask.effectiveStage, model: liveTask.spec.model, mode: liveTask.spec.mode))
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                if let pt = liveTask.progressText, !pt.isEmpty {
+                    Text(pt)
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            LinearProgressTrack(progress: (liveTask.state == .succeeded ? 100.0 : liveTask.progress) / 100.0, tint: stateColor)
+            if !liveTask.stages.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(liveTask.stages) { step in
+                            let c: Color = step.status == "done" ? .green : (step.status == "active" ? .accentColor : (step.status == "failed" ? .red : .secondary))
+                            StatusBadge(text: step.label, color: c)
+                        }
+                    }
+                }
+            }
+        }
+        .appCard()
+    }
+
+    private var pathsAndTimingCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("路径与时间")
+                .font(.caption.weight(.semibold))
+                .foregroundColor(.secondary)
+            Group {
+                if let item = liveTask.inputItem {
+                    Text("输入源: \(item.displayValue)")
+                } else if !liveTask.inputDir.isEmpty {
+                    Text("输入目录: \(liveTask.inputDir)")
+                }
+                if let out = liveTask.outputPath, !out.isEmpty {
+                    Text("输出路径: \(out)")
+                }
+                if let remote = liveTask.remotePath, !remote.isEmpty {
+                    Text("Google Drive: \(remote)").foregroundColor(.indigo)
+                }
+                Text("创建: \(liveTask.createdAt)")
+                if let fin = liveTask.finishedAt, !fin.isEmpty {
+                    Text("结束: \(fin) · 耗时 \(Int(liveTask.durationSec))s")
+                }
+            }
+            .font(.caption2.monospaced())
+            .foregroundColor(.secondary)
+            .textSelection(.enabled)
+        }
+        .appCard()
+    }
+
+    private var specCard: some View {
+        let s = liveTask.spec
+        return VStack(alignment: .leading, spacing: 8) {
+            Text("本地持久化参数 (TaskSpec)")
+                .font(.caption.weight(.semibold))
+                .foregroundColor(.secondary)
+            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 6) {
+                GridRow {
+                    Text("模型").foregroundColor(.secondary)
+                    Text(s.model).font(.caption.monospaced())
+                }
+                GridRow {
+                    Text("编码").foregroundColor(.secondary)
+                    Text("\(s.outputFormat) · \(s.codec) · CQ \(s.cq)").font(.caption.monospaced())
+                }
+                GridRow {
+                    Text("超分").foregroundColor(.secondary)
+                    Text("\(s.upscale)\(s.upscaleHeight > 0 ? " (\(s.upscaleHeight)p)" : "")").font(.caption.monospaced())
+                }
+                GridRow {
+                    Text("LTX 参数").foregroundColor(.secondary)
+                    Text("fast=\(s.ltxFast ? "Y" : "N") large=\(s.ltxLargeCanvas ? "Y" : "N") overlap=\(s.ltxOverlap)").font(.caption.monospaced())
+                }
+                GridRow {
+                    Text("上传与清理").foregroundColor(.secondary)
+                    Text("\(s.autoUpload ? s.uploadMode : "不上传") · \(s.cleanupStagedInput ? "自动清理暂存" : "保留暂存")").font(.caption.monospaced())
+                }
+            }
+            .font(.caption)
+        }
+        .appCard()
+    }
+
+    private var itemsCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("批处理明细 (\(liveTask.completedItems)/\(max(liveTask.totalItems, liveTask.items.count)))")
+                .font(.caption.weight(.semibold))
+                .foregroundColor(.secondary)
+            ForEach(liveTask.items) { it in
+                HStack {
+                    Text("#\(it.index + 1) \(it.name)")
+                        .font(.caption2.monospaced())
+                        .lineLimit(1)
+                    Spacer()
+                    Text("\(it.stage) · \(JasnaHelpers.formatPct(it.progress))")
+                        .font(.caption2.monospaced())
+                        .foregroundColor(it.stage == "failed" ? .red : .secondary)
+                }
+            }
+        }
+        .appCard()
+    }
+
+    private var attemptsCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("调度执行记录 (\(liveTask.attempts.count) 次)")
+                .font(.caption.weight(.semibold))
+                .foregroundColor(.secondary)
+            ForEach(liveTask.attempts) { att in
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack {
+                        Text("#\(att.attempt) · \(att.nodeName)")
+                            .font(.caption.weight(.medium))
+                        if !att.gpuIndex.isEmpty {
+                            Text("GPU #\(att.gpuIndex)")
+                                .font(.caption2.monospaced())
+                                .foregroundColor(.purple)
+                        }
+                        Spacer()
+                        StatusBadge(
+                            text: att.status,
+                            color: att.status == "succeeded" ? .green : (att.status == "failed" ? .red : .secondary)
+                        )
+                    }
+                    if let err = att.error, !err.isEmpty {
+                        Text(err).font(.caption2).foregroundColor(.red)
+                    }
+                }
+            }
+        }
+        .appCard()
+    }
+
+    private var actionsCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            FlowLayout(spacing: 8) {
+                if !liveTask.remoteTaskId.isEmpty {
+                    ActionPillButton(title: "查看日志", tint: .blue) {
+                        dismiss()
+                        onOpenLogs(liveTask)
+                    }
+                }
+                ActionPillButton(title: "复用配置", tint: .green) {
+                    dismiss()
+                    onClone(liveTask)
+                }
+                if liveTask.state.isQueued {
+                    ActionPillButton(title: "编辑策略", tint: .accentColor) {
+                        dismiss()
+                        onEdit(liveTask)
+                    }
+                    if liveTask.state == .paused {
+                        ActionPillButton(title: "恢复调度", tint: .green, isLoading: busy) {
+                            Task { await perform { _ = try await store.api.unpauseManagedTask(id: liveTask.id) } }
+                        }
+                    } else {
+                        ActionPillButton(title: "暂停调度", tint: .orange, isLoading: busy) {
+                            Task { await perform { _ = try await store.api.pauseManagedTask(id: liveTask.id) } }
+                        }
+                    }
+                    ActionPillButton(title: "取消等待", variant: .destructive, isLoading: busy) {
+                        Task { await perform { _ = try await store.api.cancelManagedTask(id: liveTask.id) } }
+                    }
+                } else if liveTask.state.isActive {
+                    ActionPillButton(title: "停止任务", variant: .destructive, isLoading: busy) {
+                        Task { await perform { _ = try await store.api.cancelManagedTask(id: liveTask.id) } }
+                    }
+                } else {
+                    if liveTask.canResumeInPlace {
+                        ActionPillButton(title: "原节点续传", tint: .orange, isLoading: busy) {
+                            Task {
+                                await perform {
+                                    _ = try await store.api.retryManagedTask(
+                                        id: liveTask.id,
+                                        payload: RetryManagedTaskRequest(mode: "resume_in_place")
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    ActionPillButton(title: "自动重派", tint: .green, isLoading: busy) {
+                        Task {
+                            await perform {
+                                _ = try await store.api.retryManagedTask(
+                                    id: liveTask.id,
+                                    payload: RetryManagedTaskRequest(mode: "redispatch")
+                                )
+                            }
+                        }
+                    }
+                    ActionPillButton(title: "删除记录", variant: .destructive, isLoading: busy) {
+                        confirmDelete = true
+                    }
+                }
+            }
+
+            if liveTask.state.isTerminal && !readyNodes.isEmpty {
+                HStack(spacing: 8) {
+                    Picker("换节点重跑", selection: $reassignTargetNode) {
+                        Text("选择目标节点...").tag("")
+                        ForEach(readyNodes) { n in
+                            Text(n.name).tag(n.nodeKey)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    ActionPillButton(title: "换节点重跑", tint: .blue, isLoading: busy) {
+                        guard !reassignTargetNode.isEmpty else { return }
+                        Task {
+                            await perform {
+                                var p = liveTask.dispatch
+                                p.mode = "pinned"
+                                p.targetNode = reassignTargetNode
+                                _ = try await store.api.retryManagedTask(
+                                    id: liveTask.id,
+                                    payload: RetryManagedTaskRequest(mode: "redispatch", dispatch: p)
+                                )
+                            }
+                        }
+                    }
+                    .disabled(reassignTargetNode.isEmpty || busy)
+                }
+            }
+        }
+        .appCard()
+    }
+
+    private func sendConfirm() async {
+        busy = true
+        defer { busy = false }
+        do {
+            try await store.api.confirmManagedTask(id: liveTask.id, answer: "y")
+            store.showToast(.success, title: "已发送确认")
+            await store.refreshTaskPool()
+        } catch {
+            store.showToast(.error, title: "确认失败", detail: error.localizedDescription)
+        }
+    }
+
+    private func perform(_ work: () async throws -> Void) async {
+        busy = true
+        defer { busy = false }
+        do {
+            try await work()
+            await store.refreshTaskPool()
+        } catch {
+            store.showToast(.error, title: "操作失败", detail: error.localizedDescription)
+        }
+    }
+
+    private func deleteTask() async {
+        busy = true
+        defer { busy = false }
+        do {
+            try await store.api.deleteManagedTask(id: liveTask.id)
+            store.showToast(.success, title: "已删除任务记录")
+            await store.refreshTaskPool()
+            dismiss()
+        } catch {
+            store.showToast(.error, title: "删除失败", detail: error.localizedDescription)
+        }
+    }
+}

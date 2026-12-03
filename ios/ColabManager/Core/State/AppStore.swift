@@ -75,6 +75,7 @@ final class AppStore: ObservableObject {
     @Published var whoamiAccounts: [WhoAmIInfo] = []
     @Published var sessions: [SessionInfo] = []
     @Published var jobs: [Job] = []
+    @Published var taskPool: TaskPoolSnapshot? = nil
     @Published var isRefreshing: Bool = false
 
     @Published var selectedTab: AppTab = .dashboard
@@ -457,6 +458,7 @@ final class AppStore: ObservableObject {
         sshNodes = []
         sessions = []
         jobs = []
+        taskPool = nil
         hasCompletedInitialLoad = false
         usage = nil
         whoami = nil
@@ -474,6 +476,7 @@ final class AppStore: ObservableObject {
         autoRefreshTask?.cancel()
         globalStreamTask?.cancel()
         globalStreamConnected = false
+        taskPool = nil
         recentLogs = []
         latestLogSeq = 0
         lastReadLogSeq = 0
@@ -518,9 +521,10 @@ final class AppStore: ObservableObject {
             do { return .success(try await api.listSessions()) }
             catch { return .failure(error) }
         }()
+        async let tpTask: TaskPoolSnapshot? = try? api.listManagedTasks()
         async let lTask: ActivityLogsResponse? = try? api.listActivityLogs(limit: 50)
 
-        let (h, localRes, sshRes, j, sRes, l) = await (hTask, localTask, sshTask, jTask, sTask, lTask)
+        let (h, localRes, sshRes, j, sRes, tpRes, l) = await (hTask, localTask, sshTask, jTask, sTask, tpTask, lTask)
         if let h = h, health?.hasSameContent(as: h) != true {
             health = h
         }
@@ -536,6 +540,9 @@ final class AppStore: ObservableObject {
         if let j = j { syncJobsWithNotifications(j) }
         if case .success(let list) = sRes, sessions != list {
             sessions = list
+        }
+        if let tp = tpRes, taskPool != tp {
+            taskPool = tp
         }
 
         if h?.colabEnabled ?? colabEnabled {
@@ -779,6 +786,10 @@ final class AppStore: ObservableObject {
                             }
                         case .accounts(let payload):
                             self.applyAccountsList(payload)
+                        case .taskPool(let snap):
+                            if self.taskPool != snap {
+                                self.taskPool = snap
+                            }
                         case .logsSnapshot(let snap):
                             if self.recentLogs != snap.entries {
                                 self.recentLogs = snap.entries
@@ -952,6 +963,13 @@ final class AppStore: ObservableObject {
 
     func clearIgnoredUpdate() {
         preferences.ignoredUpdateTag = ""
+    }
+
+    func refreshTaskPool() async {
+        guard isAuthenticated else { return }
+        if let snap = try? await api.listManagedTasks(), taskPool != snap {
+            taskPool = snap
+        }
     }
 
     func showToast(_ kind: ToastMessage.Kind, title: String, detail: String? = nil, opensLogCenter: Bool = false) {

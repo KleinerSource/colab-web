@@ -1067,4 +1067,101 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertTrue(list.accounts[1].isReadyForColab)
         XCTAssertFalse(list.accounts[2].isReadyForColab)
     }
+
+    func testDecodeTaskPoolSnapshotWithDownloadingStage() throws {
+        let json = """
+        {
+          "tasks": [
+            {
+              "id": "pool_1234",
+              "title": "clip-1",
+              "input_source": "url",
+              "input_item": {
+                "source": "url",
+                "url": "https://cdn.test/clip-1.mp4",
+                "file_name": "clip-1.mp4"
+              },
+              "spec": {
+                "mode": "run",
+                "model": "ltx-undistilled",
+                "output_format": "mp4",
+                "codec": "hevc",
+                "cq": 20,
+                "cleanup_staged_input": true
+              },
+              "dispatch": {
+                "mode": "auto",
+                "allow_auto_reassign": true
+              },
+              "state": "running",
+              "assigned_node": "ssh::gpu-1",
+              "assigned_node_name": "gpu-1",
+              "assigned_gpu": "0",
+              "remote_task_id": "jtask_1",
+              "stage": "downloading",
+              "stages": [
+                {"key": "downloading", "label": "拉取影片", "status": "active", "progress": 35.5},
+                {"key": "scanning", "label": "检测扫描", "status": "pending", "progress": 0}
+              ],
+              "progress": 35.5,
+              "tmux_alive": true,
+              "attempts": [
+                {
+                  "attempt": 1,
+                  "node_key": "ssh::gpu-1",
+                  "node_name": "gpu-1",
+                  "status": "running",
+                  "started_at": "2026-12-03T01:00:00Z",
+                  "duration_sec": 12.5
+                }
+              ],
+              "created_at": "2026-12-03T01:00:00Z",
+              "updated_at": "2026-12-03T01:00:12Z"
+            }
+          ],
+          "summary": {
+            "total": 1,
+            "pending": 0,
+            "paused": 0,
+            "dispatching": 0,
+            "running": 1,
+            "succeeded": 0,
+            "failed": 0,
+            "cancelled": 0,
+            "ready_nodes": 1,
+            "total_nodes": 1,
+            "free_slots": 2
+          },
+          "nodes": [
+            {
+              "node_key": "ssh::gpu-1",
+              "name": "gpu-1",
+              "provider": "ssh",
+              "status": "ready",
+              "online": true,
+              "overview_ready": true,
+              "jasna_installed": true,
+              "activated": true,
+              "supports_staging": true,
+              "disk_free_gb": 120.5,
+              "eligible_for_run": true,
+              "eligible_for_trial": true,
+              "score": 88.2
+            }
+          ],
+          "updated_at": "2026-12-03T01:00:12Z"
+        }
+        """.data(using: .utf8)!
+        let snap = try JSONDecoder().decode(TaskPoolSnapshot.self, from: json)
+        XCTAssertEqual(snap.tasks.count, 1)
+        XCTAssertEqual(snap.tasks[0].id, "pool_1234")
+        XCTAssertEqual(snap.tasks[0].state, .running)
+        XCTAssertEqual(snap.tasks[0].stage, "downloading")
+        XCTAssertEqual(snap.tasks[0].stages.first?.label, "拉取影片")
+        XCTAssertEqual(snap.tasks[0].attempts.count, 1)
+        XCTAssertEqual(snap.nodes.count, 1)
+        XCTAssertTrue(snap.nodes[0].eligibleForRun)
+        XCTAssertEqual(snap.summary.readyNodes, 1)
+        XCTAssertEqual(JasnaHelpers.stageLabel("downloading"), "拉取影片中")
+    }
 }

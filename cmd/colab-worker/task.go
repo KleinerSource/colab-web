@@ -1,14 +1,17 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -40,44 +43,59 @@ var (
 	activeChildCmd  *exec.Cmd
 )
 
+type TaskInputManifestItem struct {
+	Source     string `json:"source"` // url | rclone | shared_path | remote
+	URL        string `json:"url,omitempty"`
+	FileName   string `json:"file_name,omitempty"`
+	RclonePath string `json:"rclone_path,omitempty"`
+	Path       string `json:"path,omitempty"`
+}
+
 type TaskManifest struct {
-	Runner          string   `json:"runner,omitempty"`
-	ScriptDir       string   `json:"script_dir,omitempty"`
-	ID              string   `json:"id"`
-	Session         string   `json:"session"`
-	Mode            string   `json:"mode"`
-	Model           string   `json:"model"`
-	Codec           string   `json:"codec"`
-	CQ              int      `json:"cq"`
-	LTXFast         bool     `json:"ltx_fast"`
-	LTXLargeCanvas  bool     `json:"ltx_large_canvas"`
-	LTXOverlap      int      `json:"ltx_overlap"`
-	LTXVAEEncoder   string   `json:"ltx_vae_encoder"`
-	LTXVAEDecoder   string   `json:"ltx_vae_decoder"`
-	LTXSeed         int64    `json:"ltx_seed"`
-	Upscale         string   `json:"upscale"`
-	UpscaleHeight   int      `json:"upscale_height"`
-	EncoderSettings string   `json:"encoder_settings,omitempty"`
-	AutoUpload      bool     `json:"auto_upload"`
-	UploadMode      string   `json:"upload_mode"`
-	LocalCopyDir    string   `json:"local_copy_dir,omitempty"`
-	UploadSuffix    string   `json:"upload_suffix,omitempty"`
-	DriveDest       string   `json:"drive_dest,omitempty"`
-	RcloneConfig    string   `json:"rclone_config,omitempty"`
-	DriveChunkSize  string   `json:"drive_chunk_size,omitempty"`
-	DriveTransfers  int      `json:"drive_transfers,omitempty"`
-	GPUIndex        string   `json:"gpu_index,omitempty"`
-	InputSource     string   `json:"input_source"`
-	InputPath       string   `json:"input_path,omitempty"`
-	InputPaths      []string `json:"input_paths,omitempty"`
-	InputDir        string   `json:"input_dir,omitempty"`
-	OutputPath      string   `json:"output_path,omitempty"`
-	OutputDir       string   `json:"output_dir,omitempty"`
-	OutputPattern   string   `json:"output_pattern,omitempty"`
-	OutputFormat    string   `json:"output_format,omitempty"`
-	WorkDir         string   `json:"work_dir"`
-	JasnaRoot       string   `json:"jasna_root"`
-	MaxConcurrent   int      `json:"max_concurrent"`
+	Runner             string                  `json:"runner,omitempty"`
+	ScriptDir          string                  `json:"script_dir,omitempty"`
+	ID                 string                  `json:"id"`
+	PoolTaskID         string                  `json:"pool_task_id,omitempty"`
+	Session            string                  `json:"session"`
+	Mode               string                  `json:"mode"`
+	Model              string                  `json:"model"`
+	Codec              string                  `json:"codec"`
+	CQ                 int                     `json:"cq"`
+	LTXFast            bool                    `json:"ltx_fast"`
+	LTXLargeCanvas     bool                    `json:"ltx_large_canvas"`
+	LTXOverlap         int                     `json:"ltx_overlap"`
+	LTXVAEEncoder      string                  `json:"ltx_vae_encoder"`
+	LTXVAEDecoder      string                  `json:"ltx_vae_decoder"`
+	LTXSeed            int64                   `json:"ltx_seed"`
+	Upscale            string                  `json:"upscale"`
+	UpscaleHeight      int                     `json:"upscale_height"`
+	EncoderSettings    string                  `json:"encoder_settings,omitempty"`
+	AutoUpload         bool                    `json:"auto_upload"`
+	UploadMode         string                  `json:"upload_mode"`
+	LocalCopyDir       string                  `json:"local_copy_dir,omitempty"`
+	UploadSuffix       string                  `json:"upload_suffix,omitempty"`
+	DriveDest          string                  `json:"drive_dest,omitempty"`
+	RcloneConfig       string                  `json:"rclone_config,omitempty"`
+	DriveChunkSize     string                  `json:"drive_chunk_size,omitempty"`
+	DriveTransfers     int                     `json:"drive_transfers,omitempty"`
+	GPUIndex           string                  `json:"gpu_index,omitempty"`
+	InputSource        string                  `json:"input_source"`
+	InputURL           string                  `json:"input_url,omitempty"`
+	InputFileName      string                  `json:"input_file_name,omitempty"`
+	InputRclonePath    string                  `json:"input_rclone_path,omitempty"`
+	InputPath          string                  `json:"input_path,omitempty"`
+	InputPaths         []string                `json:"input_paths,omitempty"`
+	InputItems         []TaskInputManifestItem `json:"input_items,omitempty"`
+	InputDir           string                  `json:"input_dir,omitempty"`
+	OutputPath         string                  `json:"output_path,omitempty"`
+	OutputDir          string                  `json:"output_dir,omitempty"`
+	OutputPattern      string                  `json:"output_pattern,omitempty"`
+	OutputFormat       string                  `json:"output_format,omitempty"`
+	WorkDir            string                  `json:"work_dir"`
+	JasnaRoot          string                  `json:"jasna_root"`
+	MaxConcurrent      int                     `json:"max_concurrent"`
+	CleanupStagedInput bool                    `json:"cleanup_staged_input,omitempty"`
+	ForceStart         bool                    `json:"force_start,omitempty"`
 }
 
 type StageStep struct {
@@ -103,6 +121,7 @@ type TaskItemStatus struct {
 
 type TaskStatus struct {
 	ID               string           `json:"id"`
+	PoolTaskID       string           `json:"pool_task_id,omitempty"`
 	TabID            string           `json:"tab_id"`
 	TmuxSession      string           `json:"tmux_session"`
 	Session          string           `json:"session"`
@@ -112,6 +131,7 @@ type TaskStatus struct {
 	Upscale          string           `json:"upscale,omitempty"`
 	InputSource      string           `json:"input_source"`
 	VideoURL         string           `json:"video_url,omitempty"`
+	InputRclonePath  string           `json:"input_rclone_path,omitempty"`
 	InputPath        string           `json:"input_path,omitempty"`
 	InputPaths       []string         `json:"input_paths,omitempty"`
 	InputDir         string           `json:"input_dir,omitempty"`
@@ -801,12 +821,16 @@ func cmdTaskRun(args []string) error {
 		tmuxName = "cw_" + taskID
 	}
 
+	taskCtx, taskCancel := context.WithCancel(context.Background())
+	defer taskCancel()
+
 	cancelRequested.Store(false)
 	sigCh := make(chan os.Signal, 2)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 	go func() {
 		for sig := range sigCh {
 			cancelRequested.Store(true)
+			taskCancel()
 			msg := fmt.Sprintf("[jasna-studio] 收到停止信号 (%v)，正在优雅中断当前视频以保留断点缓存...", sig)
 			fmt.Println(msg)
 			appendLog(logPath, msg)
@@ -913,28 +937,299 @@ func cmdTaskRun(args []string) error {
 
 	switch m.InputSource {
 	case "batch":
-		return runBatchMode(&m, &st, tdir, stPath, setStage, logBoth, logRaw)
+		return runBatchMode(taskCtx, &m, &st, tdir, stPath, setStage, logBoth, logRaw)
 	case "dir":
 		return runDirMode(&m, &st, tdir, stPath, setStage, logBoth, logRaw)
 	default:
-		return runSingleMode(&m, &st, tdir, stPath, setStage, logBoth, logRaw)
+		return runSingleMode(taskCtx, &m, &st, tdir, stPath, setStage, logBoth, logRaw)
 	}
 }
 
-func runSingleMode(m *TaskManifest, st *TaskStatus, tdir, stPath string, setStage func(string, int, string, string, string), logBoth func(string), logRaw func(string, byte)) error {
+func sanitizeStageFileName(raw string) string {
+	raw = strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/")
+	if raw == "" {
+		return ""
+	}
+	base := path.Base(raw)
+	var b strings.Builder
+	for _, r := range base {
+		if r < 32 || r == '/' || r == '\\' || r == 127 || r == ':' || r == '*' || r == '?' || r == '"' || r == '<' || r == '>' || r == '|' {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	clean := strings.TrimLeft(strings.TrimSpace(b.String()), ".")
+	if clean == "" || clean == "." || clean == ".." {
+		return ""
+	}
+	return clean
+}
+
+func resolveStageFileName(item TaskInputManifestItem, fallbackIdx int) string {
+	if name := sanitizeStageFileName(item.FileName); name != "" {
+		if !strings.Contains(name, ".") {
+			return name + ".mp4"
+		}
+		return name
+	}
+	switch strings.ToLower(strings.TrimSpace(item.Source)) {
+	case "url":
+		if u, err := url.Parse(strings.TrimSpace(item.URL)); err == nil {
+			p := strings.TrimSpace(u.Path)
+			if p != "" && p != "/" {
+				base := path.Base(p)
+				if dec, err := url.PathUnescape(base); err == nil && dec != "" {
+					base = dec
+				}
+				if clean := sanitizeStageFileName(base); clean != "" {
+					if !strings.Contains(clean, ".") {
+						return clean + ".mp4"
+					}
+					return clean
+				}
+			}
+		}
+	case "rclone":
+		rp := strings.TrimSpace(item.RclonePath)
+		if idx := strings.Index(rp, ":"); idx >= 0 {
+			rp = rp[idx+1:]
+		}
+		if clean := sanitizeStageFileName(path.Base(strings.ReplaceAll(rp, "\\", "/"))); clean != "" {
+			if !strings.Contains(clean, ".") {
+				return clean + ".mp4"
+			}
+			return clean
+		}
+	}
+	if fallbackIdx > 0 {
+		return fmt.Sprintf("video_%d.mp4", fallbackIdx)
+	}
+	return "input.mp4"
+}
+
+func stageTaskInput(
+	ctx context.Context,
+	m *TaskManifest,
+	item TaskInputManifestItem,
+	stageDir string,
+	idxHint int,
+	logBoth func(string),
+	logRaw func(string, byte),
+) (localPath string, staged bool, err error) {
+	srcType := strings.ToLower(strings.TrimSpace(item.Source))
+	if srcType == "" {
+		srcType = strings.ToLower(strings.TrimSpace(m.InputSource))
+	}
+	switch srcType {
+	case "", "remote", "shared_path":
+		p := expandHomeTilde(strings.TrimSpace(item.Path))
+		if p == "" {
+			p = expandHomeTilde(strings.TrimSpace(m.InputPath))
+		}
+		if p == "" {
+			return "", false, errors.New("输入视频路径为空")
+		}
+		if absP, absErr := filepath.Abs(p); absErr == nil {
+			p = absP
+		}
+		if !fileExists(p) {
+			return "", false, fmt.Errorf("输入视频不存在: %s", p)
+		}
+		return p, false, nil
+
+	case "url":
+		rawURL := strings.TrimSpace(item.URL)
+		if rawURL == "" {
+			return "", false, errors.New("视频直链 URL 不能为空")
+		}
+		if stageDir == "" {
+			stageDir = filepath.Join(filepath.Dir(m.WorkDir), "inputs")
+		}
+		if err := os.MkdirAll(stageDir, 0o755); err != nil {
+			return "", false, err
+		}
+		fileName := resolveStageFileName(item, idxHint)
+		if idxHint > 0 {
+			ext := filepath.Ext(fileName)
+			stem := strings.TrimSuffix(fileName, ext)
+			fileName = fmt.Sprintf("%02d_%s%s", idxHint, stem, ext)
+		}
+		dst := filepath.Join(stageDir, fileName)
+		if st, stErr := os.Stat(dst); stErr == nil && !st.IsDir() && st.Size() > 0 {
+			if ffprobeHasVideo(dst) {
+				if logBoth != nil {
+					logBoth("[jasna-studio] 检测到已拉取的视频缓存，跳过重复下载: " + dst)
+				}
+				return dst, true, nil
+			}
+			_ = os.Remove(dst)
+		}
+		if logBoth != nil {
+			logBoth(fmt.Sprintf("[jasna-studio] 正在从直链拉取视频: %s -> %s", rawURL, dst))
+		}
+		dlErr := downloadFileHTTP(ctx, rawURL, dst, false, func(msg string) {
+			if logBoth != nil {
+				logBoth("[jasna-studio] " + msg)
+			}
+		}, func(pct float64, detail string) {
+			if logBoth != nil {
+				logBoth(fmt.Sprintf("%.1f%%|%s", pct, detail))
+			}
+		})
+		if dlErr != nil {
+			return "", false, dlErr
+		}
+		return dst, true, nil
+
+	case "rclone":
+		rclonePath := strings.TrimSpace(item.RclonePath)
+		if rclonePath == "" {
+			rclonePath = strings.TrimSpace(m.InputRclonePath)
+		}
+		if rclonePath == "" {
+			return "", false, errors.New("rclone 远程路径不能为空")
+		}
+		if !hasCmd("rclone") {
+			return "", false, errors.New("当前节点未安装 rclone，无法拉取远程文件")
+		}
+		if stageDir == "" {
+			stageDir = filepath.Join(filepath.Dir(m.WorkDir), "inputs")
+		}
+		if err := os.MkdirAll(stageDir, 0o755); err != nil {
+			return "", false, err
+		}
+		fileName := resolveStageFileName(item, idxHint)
+		if idxHint > 0 {
+			ext := filepath.Ext(fileName)
+			stem := strings.TrimSuffix(fileName, ext)
+			fileName = fmt.Sprintf("%02d_%s%s", idxHint, stem, ext)
+		}
+		dst := filepath.Join(stageDir, fileName)
+		if st, stErr := os.Stat(dst); stErr == nil && !st.IsDir() && st.Size() > 0 {
+			if ffprobeHasVideo(dst) {
+				if logBoth != nil {
+					logBoth("[jasna-studio] 检测到已拉取的 rclone 视频缓存，跳过重复拉取: " + dst)
+				}
+				return dst, true, nil
+			}
+			_ = os.Remove(dst)
+		}
+		if _, err := syncRcloneConfig(m.JasnaRoot, m.RcloneConfig); err != nil && logBoth != nil {
+			logBoth("[jasna-studio] 同步 rclone.conf 警告: " + err.Error())
+		}
+		rcPath := findRcloneConfigPath(m.JasnaRoot)
+		if rcPath == "" {
+			return "", false, errors.New("当前节点缺少有效的 rclone.conf 配置")
+		}
+		tmpDst := dst + ".part"
+		_ = os.Remove(tmpDst)
+		if logBoth != nil {
+			logBoth(fmt.Sprintf("[jasna-studio] 正在通过 rclone 拉取视频: %s -> %s", rclonePath, dst))
+		}
+		cmd := exec.CommandContext(ctx, "rclone", "copyto", rclonePath, tmpDst,
+			"--retries", "5", "--low-level-retries", "10",
+			"--stats", "2s", "--stats-one-line", "--stats-log-level", "NOTICE",
+		)
+		_ = os.Chmod(rcPath, 0o600)
+		cmd.Env = append(os.Environ(), "RCLONE_CONFIG="+rcPath)
+		_, _, rc, runErr := streamProcess(cmd, func(txt string, sep byte) {
+			if logRaw != nil {
+				logRaw(txt, sep)
+			} else if logBoth != nil {
+				logBoth(txt)
+			}
+		})
+		if cancelRequested.Load() || ctx.Err() != nil {
+			_ = os.Remove(tmpDst)
+			return "", false, errors.New("用户手动取消")
+		}
+		if runErr != nil || rc != 0 {
+			_ = os.Remove(tmpDst)
+			return "", false, fmt.Errorf("rclone 拉取视频失败 (退出码 %d)", rc)
+		}
+		if !ffprobeHasVideo(tmpDst) {
+			_ = os.Remove(tmpDst)
+			return "", false, errors.New("rclone 拉取的文件不是有效视频或缺少视频流")
+		}
+		if err := os.Rename(tmpDst, dst); err != nil {
+			_ = os.Remove(tmpDst)
+			return "", false, err
+		}
+		if logBoth != nil {
+			logBoth("[jasna-studio] rclone 拉取完成: " + dst)
+		}
+		return dst, true, nil
+
+	default:
+		return "", false, fmt.Errorf("不支持的输入来源类型: %s", srcType)
+	}
+}
+
+func cleanupStagedFileIfSafe(stageDir, stagedPath string, logBoth func(string)) {
+	if stageDir == "" || stagedPath == "" {
+		return
+	}
+	absDir, err1 := filepath.Abs(stageDir)
+	absFile, err2 := filepath.Abs(stagedPath)
+	if err1 != nil || err2 != nil {
+		return
+	}
+	rel, err := filepath.Rel(absDir, absFile)
+	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+		return
+	}
+	if err := os.Remove(absFile); err == nil && logBoth != nil {
+		logBoth("[jasna-studio] 已自动清理临时拉取的源视频: " + absFile)
+	}
+}
+
+func runSingleMode(ctx context.Context, m *TaskManifest, st *TaskStatus, tdir, stPath string, setStage func(string, int, string, string, string), logBoth func(string), logRaw func(string, byte)) error {
 	outputFile := m.OutputPath
 	inferDoneFile := filepath.Join(tdir, "infer.done")
+	stageDir := filepath.Join(filepath.Dir(m.WorkDir), "inputs")
 	var resolvedOut string
 	if fileExists(inferDoneFile) {
 		resolvedOut = resolveLocalOutput(outputFile, m.UploadSuffix, "")
 	}
 
+	stagedSource := false
+	inputPath := m.InputPath
 	if resolvedOut != "" {
 		outputFile = resolvedOut
 		logBoth("[jasna-studio] 检测到推理已完成，跳过推理直接继续后续阶段: " + outputFile)
 	} else {
+		srcType := strings.ToLower(strings.TrimSpace(m.InputSource))
+		if srcType == "url" || srcType == "rclone" || srcType == "shared_path" {
+			item := TaskInputManifestItem{
+				Source:     srcType,
+				URL:        m.InputURL,
+				FileName:   m.InputFileName,
+				RclonePath: m.InputRclonePath,
+				Path:       m.InputPath,
+			}
+			if srcType == "url" || srcType == "rclone" {
+				setStage("downloading", 0, "", "", "")
+			}
+			var stageErr error
+			inputPath, stagedSource, stageErr = stageTaskInput(ctx, m, item, stageDir, 0, logBoth, logRaw)
+			if cancelRequested.Load() {
+				setStage("cancelled", 130, "用户手动取消", "", "")
+				return errors.New("用户手动取消")
+			}
+			if stageErr != nil {
+				logBoth("[jasna-studio] 拉取输入视频失败: " + stageErr.Error())
+				setStage("failed", 1, stageErr.Error(), "", "")
+				return stageErr
+			}
+			m.InputPath = inputPath
+			_ = loadJSON(stPath, st)
+			st.InputPath = inputPath
+			st.UpdatedAt = utcNow()
+			_ = saveJSONAtomic(stPath, st)
+		}
+
 		setStage("processing", 0, "", "", "")
-		_, rc, err := runJasnaProcess(m, m.ID, m.InputPath, outputFile, false, logBoth, logRaw)
+		_, rc, err := runJasnaProcess(m, m.ID, inputPath, outputFile, false, logBoth, logRaw)
 		if cancelRequested.Load() {
 			setStage("cancelled", 130, "用户手动取消", "", "")
 			return errors.New("用户手动取消")
@@ -972,16 +1267,21 @@ func runSingleMode(m *TaskManifest, st *TaskStatus, tdir, stPath string, setStag
 		}
 	}
 
+	if m.CleanupStagedInput && stagedSource {
+		cleanupStagedFileIfSafe(stageDir, inputPath, logBoth)
+	}
+
 	setStage("succeeded", 0, "", remotePath, outputFile)
 	logBoth("[jasna-studio] Jasna 任务完成！输出文件: " + outputFile)
 	return nil
 }
 
-func runBatchMode(m *TaskManifest, st *TaskStatus, tdir, stPath string, setStage func(string, int, string, string, string), logBoth func(string), logRaw func(string, byte)) error {
+func runBatchMode(ctx context.Context, m *TaskManifest, st *TaskStatus, tdir, stPath string, setStage func(string, int, string, string, string), logBoth func(string), logRaw func(string, byte)) error {
 	if m.OutputDir != "" {
 		_ = os.MkdirAll(m.OutputDir, 0o755)
 	}
 	_ = os.MkdirAll(m.WorkDir, 0o700)
+	stageDir := filepath.Join(filepath.Dir(m.WorkDir), "inputs")
 
 	total := len(st.Items)
 	autoUpload := m.AutoUpload && m.Mode == "run" && strings.ToLower(strings.TrimSpace(m.UploadMode)) != "none"
@@ -1004,12 +1304,11 @@ func runBatchMode(m *TaskManifest, st *TaskStatus, tdir, stPath string, setStage
 		inPath := it.InputPath
 		outPath := it.OutputPath
 		stemName := filepath.Base(inPath)
+		if stemName == "" || stemName == "." {
+			stemName = fmt.Sprintf("item_%d", idx+1)
+		}
 		st.CurrentItemIndex = idx
 		st.CurrentItemName = stemName
-		it.Stage = "processing"
-		it.Error = ""
-		it.Progress = 0
-		it.Detail = "准备处理 " + stemName
 		if it.StartedAt == "" {
 			it.StartedAt = utcNow()
 		}
@@ -1018,8 +1317,6 @@ func runBatchMode(m *TaskManifest, st *TaskStatus, tdir, stPath string, setStage
 		if outRef == "" {
 			outRef = outPath
 		}
-		setStage("processing", 0, "", st.RemotePath, outRef)
-		logBoth(fmt.Sprintf("[jasna-studio] [%d/%d] 开始处理: %s -> %s", idx+1, total, inPath, outPath))
 
 		inferMarker := filepath.Join(tdir, fmt.Sprintf("infer_done_%d", idx))
 		var existingOut string
@@ -1027,11 +1324,58 @@ func runBatchMode(m *TaskManifest, st *TaskStatus, tdir, stPath string, setStage
 			existingOut = resolveLocalOutput(outPath, m.UploadSuffix, "")
 		}
 
+		stagedSource := false
 		if existingOut != "" {
 			outPath = existingOut
 			it.OutputPath = outPath
 			logBoth(fmt.Sprintf("[jasna-studio] [%d/%d] 检测到已完成推理输出 (%s)，跳过推理直接进入后续阶段", idx+1, total, outPath))
 		} else {
+			if idx < len(m.InputItems) {
+				itemCfg := m.InputItems[idx]
+				srcType := strings.ToLower(strings.TrimSpace(itemCfg.Source))
+				if srcType == "url" || srcType == "rclone" || srcType == "shared_path" {
+					if srcType == "url" || srcType == "rclone" {
+						it.Stage = "downloading"
+						it.Error = ""
+						it.Progress = 0
+						it.Detail = "正在拉取源视频 " + stemName
+						setStage("downloading", 0, "", st.RemotePath, outRef)
+					}
+					resolvedIn, isStaged, stageErr := stageTaskInput(ctx, m, itemCfg, stageDir, idx+1, logBoth, logRaw)
+					if cancelRequested.Load() {
+						it.Stage = "cancelled"
+						it.Error = "用户手动取消"
+						it.FinishedAt = utcNow()
+						setStage("cancelled", 130, "用户手动取消", "", "")
+						return errors.New("用户手动取消")
+					}
+					if stageErr != nil {
+						errMsg := truncateStr(stageErr.Error(), 400)
+						it.Stage = "failed"
+						it.Error = errMsg
+						it.Detail = errMsg
+						it.FinishedAt = utcNow()
+						recomputeTaskCounts(st)
+						st.UpdatedAt = utcNow()
+						_ = saveJSONAtomic(stPath, st)
+						logBoth(fmt.Sprintf("[jasna-studio] [%d/%d] 拉取失败: %s", idx+1, total, errMsg))
+						continue
+					}
+					inPath = resolvedIn
+					stagedSource = isStaged
+					it.InputPath = inPath
+					stemName = filepath.Base(inPath)
+					st.CurrentItemName = stemName
+				}
+			}
+
+			it.Stage = "processing"
+			it.Error = ""
+			it.Progress = 0
+			it.Detail = "准备处理 " + stemName
+			setStage("processing", 0, "", st.RemotePath, outRef)
+			logBoth(fmt.Sprintf("[jasna-studio] [%d/%d] 开始处理: %s -> %s", idx+1, total, inPath, outPath))
+
 			tail, rc, runErr := runJasnaProcess(m, m.ID, inPath, outPath, false, logBoth, logRaw)
 			if cancelRequested.Load() {
 				it.Stage = "cancelled"
@@ -1099,6 +1443,10 @@ func runBatchMode(m *TaskManifest, st *TaskStatus, tdir, stPath string, setStage
 			if rpath != "" {
 				st.RemotePath = rpath
 			}
+		}
+
+		if m.CleanupStagedInput && stagedSource {
+			cleanupStagedFileIfSafe(stageDir, inPath, logBoth)
 		}
 
 		it.Stage = "succeeded"

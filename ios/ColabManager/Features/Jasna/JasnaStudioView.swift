@@ -27,6 +27,12 @@ private enum JasnaHistoryEntry: Identifiable {
     }
 }
 
+private struct JasnaPublishSheetTarget: Identifiable {
+    let id = UUID()
+    let cloneTask: ManagedTask?
+    let editTask: ManagedTask?
+}
+
 struct JasnaStudioView: View {
     @EnvironmentObject private var store: AppStore
     @Environment(\.scenePhase) private var scenePhase
@@ -67,6 +73,9 @@ struct JasnaStudioView: View {
     @State private var selectedDetailTarget: JasnaTaskDetailTarget?
     @State private var selectedDownloadDetailTarget: JasnaDownloadDetailTarget?
     @State private var selectedLogTarget: JasnaLogTarget?
+    @State private var workspaceMode: Int = 0
+    @State private var publishTarget: JasnaPublishSheetTarget?
+    @State private var selectedManagedTask: ManagedTask?
 
     private var activeSessions: [SessionInfo] {
         store.filteredActiveSessions
@@ -147,47 +156,91 @@ struct JasnaStudioView: View {
     }
 
     private var mainContent: some View {
-        Group {
-            if activeSessions.isEmpty {
-                RefreshableEmptyScrollView(onRefresh: { await store.refreshAll() }) {
-                    NodeRequiredEmptyStateView(
-                        icon: "film.stack",
-                        title: "请先配置或连接算力节点",
-                        message: "Jasna LTX 支持本机 Linux GPU、私有 Ubuntu/Debian SSH 服务器与可选 Google Colab 实例，请先通过向导接入至少一台节点。"
+        VStack(spacing: 0) {
+            Picker("工作区模式", selection: $workspaceMode) {
+                Text("任务中心").tag(0)
+                Text("节点管理").tag(1)
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            .padding(.bottom, 6)
+            .background(AppTheme.canvasBackground)
+
+            Group {
+                if workspaceMode == 0 {
+                    JasnaTaskCenterView(
+                        onOpenPublish: {
+                            publishTarget = JasnaPublishSheetTarget(cloneTask: nil, editTask: nil)
+                        },
+                        onOpenConfig: {
+                            showConfigSheet = true
+                        },
+                        onSelectNodeManage: { nodeKey in
+                            selectedSession = nodeKey
+                            store.selectedSessionForJasna = nodeKey
+                            workspaceMode = 1
+                            Task { await loadOverview() }
+                        },
+                        onSelectTask: { mt in
+                            selectedManagedTask = mt
+                        },
+                        onOpenLogs: { mt in
+                            selectedLogTarget = JasnaLogTarget(managedTask: mt)
+                        },
+                        onEditTask: { mt in
+                            publishTarget = JasnaPublishSheetTarget(cloneTask: nil, editTask: mt)
+                        },
+                        onCloneTask: { mt in
+                            publishTarget = JasnaPublishSheetTarget(cloneTask: mt, editTask: nil)
+                        }
                     )
-                }
-                .background(AppTheme.canvasBackground)
-            } else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 12) {
-                        deviceAndEnvSection
-                        activeAndWaitingTasksSection
-                        historyAndDownloadsSection
+                    .environmentObject(store)
+                } else if activeSessions.isEmpty {
+                    RefreshableEmptyScrollView(onRefresh: { await store.refreshAll() }) {
+                        NodeRequiredEmptyStateView(
+                            icon: "film.stack",
+                            title: "请先配置或连接算力节点",
+                            message: "Jasna LTX 支持本机 Linux GPU、私有 Ubuntu/Debian SSH 服务器与可选 Google Colab 实例，请先通过向导接入至少一台节点。"
+                        )
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 12)
-                    .background(AlwaysBounceVerticalAnchor())
+                    .background(AppTheme.canvasBackground)
+                } else {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 12) {
+                            deviceAndEnvSection
+                            activeAndWaitingTasksSection
+                            historyAndDownloadsSection
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
+                        .background(AlwaysBounceVerticalAnchor())
+                    }
+                    .alwaysBounceVertically()
+                    .reliableRefreshable {
+                        await loadOverview(isPullRefresh: true)
+                    }
+                    .background(AppTheme.canvasBackground)
                 }
-                .alwaysBounceVertically()
-                .reliableRefreshable {
-                    await loadOverview(isPullRefresh: true)
-                }
-                .background(AppTheme.canvasBackground)
             }
         }
         .navigationTitle("Jasna LTX")
         .toolbar {
             ToolbarItem(placement: .navigationBarLeading) {
-                devicePickerMenu
+                if workspaceMode == 1 {
+                    devicePickerMenu
+                }
             }
             ToolbarItemGroup(placement: .navigationBarTrailing) {
-                Button {
-                    showCreateDownload = true
-                } label: {
-                    Image(systemName: "arrow.down.circle")
+                if workspaceMode == 1 {
+                    Button {
+                        showCreateDownload = true
+                    } label: {
+                        Image(systemName: "arrow.down.circle")
+                    }
+                    .accessibilityLabel("批量下载")
+                    .disabled(!sessionExists)
                 }
-                .accessibilityLabel("批量下载")
-                .disabled(!sessionExists)
 
                 Button {
                     showConfigSheet = true
@@ -195,13 +248,22 @@ struct JasnaStudioView: View {
                     Image(systemName: "gearshape")
                 }
 
-                Button {
-                    createTaskPresetId = nil
-                    showCreateTask = true
-                } label: {
-                    Image(systemName: "plus.circle.fill")
+                if workspaceMode == 0 {
+                    Button {
+                        publishTarget = JasnaPublishSheetTarget(cloneTask: nil, editTask: nil)
+                    } label: {
+                        Image(systemName: "plus.circle.fill")
+                    }
+                    .accessibilityLabel("发布任务")
+                } else {
+                    Button {
+                        createTaskPresetId = nil
+                        showCreateTask = true
+                    } label: {
+                        Image(systemName: "plus.circle.fill")
+                    }
+                    .disabled(!sessionExists || !jasnaReady)
                 }
-                .disabled(!sessionExists || !jasnaReady)
             }
         }
     }
@@ -211,6 +273,10 @@ struct JasnaStudioView: View {
             .onAppear {
                 syncSessionSelection()
                 startStreaming()
+                Task {
+                    await loadConfig()
+                    await store.refreshTaskPool()
+                }
             }
             .onDisappear {
                 streamTask?.cancel()
@@ -387,7 +453,51 @@ struct JasnaStudioView: View {
                     session: selectedSession,
                     target: target,
                     onTaskStateChanged: {
-                        Task { await loadOverview(silent: true) }
+                        Task {
+                            await loadOverview(silent: true)
+                            await store.refreshTaskPool()
+                        }
+                    }
+                )
+                .environmentObject(store)
+            }
+            .sheet(item: $publishTarget) { target in
+                JasnaPublishTaskSheet(
+                    cfgMeta: $cfgMeta,
+                    initialSession: selectedSession,
+                    initialCloneTask: target.cloneTask,
+                    editTask: target.editTask,
+                    onPublished: { published in
+                        if published.count == 1, target.editTask == nil {
+                            let first = published[0]
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                                selectedManagedTask = first
+                            }
+                        }
+                    }
+                )
+                .environmentObject(store)
+            }
+            .sheet(item: $selectedManagedTask) { mt in
+                JasnaManagedTaskDetailSheet(
+                    task: mt,
+                    onOpenLogs: { targetTask in
+                        selectedManagedTask = nil
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                            selectedLogTarget = JasnaLogTarget(managedTask: targetTask)
+                        }
+                    },
+                    onEdit: { targetTask in
+                        selectedManagedTask = nil
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                            publishTarget = JasnaPublishSheetTarget(cloneTask: nil, editTask: targetTask)
+                        }
+                    },
+                    onClone: { targetTask in
+                        selectedManagedTask = nil
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                            publishTarget = JasnaPublishSheetTarget(cloneTask: targetTask, editTask: nil)
+                        }
                     }
                 )
                 .environmentObject(store)

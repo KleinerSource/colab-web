@@ -35,7 +35,7 @@ struct JasnaTaskDetailSheet: View {
     @State private var confirmDelete = false
 
     private var visibleStages: [JasnaStageStep] {
-        task.stages.filter { $0.key != "downloading" }
+        task.stages
     }
 
     private var activeStep: JasnaStageStep? {

@@ -1,4 +1,9 @@
-import type { JasnaGPUStatus, JasnaTaskStatus, SessionInfo } from '../types';
+import type {
+  JasnaGPUStatus,
+  JasnaTaskStatus,
+  ManagedTask,
+  SessionInfo,
+} from '../types';
 
 export const JASNA_MODELS = [
   { value: 'ltx-undistilled', label: 'LTX Top Quality (ltx-undistilled)', desc: '最高画质未蒸馏模型，约 5x 标准耗时，推荐 G4 / H100' },
@@ -12,6 +17,7 @@ export const JASNA_MODELS = [
 export const STAGE_LABELS: Record<string, { label: string; cls: string }> = {
   waiting: { label: '等待排队', cls: 'bg-amber-500/15 text-amber-400 border-amber-500/30' },
   queued: { label: '排队启动中', cls: 'bg-sky-500/15 text-sky-400 border-sky-500/30' },
+  downloading: { label: '拉取影片中', cls: 'bg-sky-500/15 text-sky-400 border-sky-500/30' },
   activating: { label: '在线激活校验', cls: 'bg-amber-500/15 text-amber-400 border-amber-500/30' },
   scanning: { label: '检测扫描中', cls: 'bg-sky-500/15 text-sky-400 border-sky-500/30' },
   encoding: { label: 'VAE 编码中', cls: 'bg-violet-500/15 text-violet-400 border-violet-500/30' },
@@ -28,6 +34,7 @@ export const STAGE_LABELS: Record<string, { label: string; cls: string }> = {
 export const COMPACT_STAGE_LABELS: Record<string, string> = {
   waiting: '排队中',
   queued: '启动中',
+  downloading: '拉取中',
   activating: '激活中',
   scanning: '检测中',
   encoding: '编码中',
@@ -43,6 +50,7 @@ export const COMPACT_STAGE_LABELS: Record<string, string> = {
 
 export const ACTIVE_TASK_STAGES = new Set([
   'queued',
+  'downloading',
   'activating',
   'scanning',
   'encoding',
@@ -224,4 +232,125 @@ export function formatGPUOptionLabel(g: JasnaGPUStatus, idx: number, activeTaskC
   const util = Math.round(g.util_percent || 0);
   const statusText = activeTaskCountOnGpu > 0 ? `运行中 (${activeTaskCountOnGpu} 任务)` : '空闲';
   return `GPU #${gpuId} · ${g.name} · 显存 ${usedGB}/${totalGB} GB · 负载 ${util}% · ${statusText}`;
+}
+
+export function formatDispatchModeLabel(mode?: string): string {
+  switch (mode) {
+    case 'pool':
+      return '自定义节点池';
+    case 'pinned':
+      return '指定节点';
+    default:
+      return '系统自动分配';
+  }
+}
+
+export function formatInputSourceLabel(source?: string): string {
+  switch (source) {
+    case 'url':
+      return 'URL 直链';
+    case 'rclone':
+      return 'rclone 远端';
+    case 'shared_path':
+      return '共享存储路径';
+    case 'remote':
+      return '节点本地文件';
+    case 'batch':
+      return '多文件顺序队列';
+    case 'dir':
+      return '目录批处理';
+    default:
+      return source || '-';
+  }
+}
+
+export function managedTaskToJasnaStatus(mt: ManagedTask): JasnaTaskStatus {
+  const rawStage =
+    mt.stage ||
+    (mt.state === 'pending' || mt.state === 'paused'
+      ? 'waiting'
+      : mt.state === 'dispatching'
+      ? 'queued'
+      : mt.state === 'succeeded' || mt.state === 'failed' || mt.state === 'cancelled'
+      ? mt.state
+      : 'scanning');
+
+  const stage = (
+    [
+      'waiting',
+      'queued',
+      'downloading',
+      'activating',
+      'scanning',
+      'encoding',
+      'denoising',
+      'processing',
+      'upscaling',
+      'exporting',
+      'uploading',
+      'succeeded',
+      'failed',
+      'cancelled',
+    ].includes(rawStage)
+      ? rawStage
+      : 'scanning'
+  ) as JasnaTaskStatus['stage'];
+
+  const inputSource = (
+    ['url', 'rclone', 'shared_path', 'remote', 'batch', 'dir'].includes(mt.input_source)
+      ? mt.input_source
+      : 'remote'
+  ) as JasnaTaskStatus['input_source'];
+
+  return {
+    id: mt.remote_task_id || mt.id,
+    pool_task_id: mt.id,
+    tab_id: '',
+    tmux_session: '',
+    session: mt.assigned_node || '',
+    mode: mt.spec.mode,
+    stage,
+    last_stage: mt.last_stage,
+    stages: mt.stages,
+    progress: mt.progress ?? 0,
+    progress_text: mt.progress_text,
+    needs_confirm: mt.needs_confirm,
+    confirm_prompt: mt.confirm_prompt,
+    model: mt.spec.model,
+    model_label: mt.spec.model_label || mt.spec.model,
+    input_source: inputSource,
+    video_url: mt.input_item?.url,
+    input_rclone_path: mt.input_item?.rclone_path,
+    input_path: mt.input_item?.path || mt.input_item?.url || mt.input_item?.rclone_path,
+    input_paths: mt.input_items?.map((i) => i.path || i.url || i.rclone_path || '').filter(Boolean),
+    input_dir: mt.input_dir,
+    output_path: mt.output_path || mt.spec.output_path,
+    output_dir: mt.spec.output_dir,
+    output_pattern: mt.spec.output_pattern,
+    gpu_index: mt.assigned_gpu || mt.spec.gpu_index,
+    auto_upload: mt.spec.auto_upload,
+    upload_mode: mt.spec.upload_mode,
+    local_copy_dir: mt.spec.local_copy_dir,
+    upload_suffix: mt.spec.upload_suffix,
+    drive_dest: mt.spec.drive_dest,
+    remote_path: mt.remote_path,
+    total_items: mt.total_items,
+    completed_items: mt.completed_items,
+    failed_items: mt.failed_items,
+    current_item_index: mt.current_item_index,
+    current_item_name: mt.current_item_name,
+    items: mt.items,
+    resumable: mt.resumable,
+    has_resume_cache: mt.has_resume_cache,
+    resume_count: mt.resume_count,
+    tmux_alive: mt.tmux_alive,
+    created_at: mt.created_at,
+    queued_at: mt.queued_at,
+    started_at: mt.started_at || mt.created_at,
+    updated_at: mt.updated_at,
+    finished_at: mt.finished_at,
+    duration_sec: mt.duration_sec,
+    exit_code: mt.exit_code,
+    error: mt.error,
+  };
 }

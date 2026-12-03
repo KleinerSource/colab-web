@@ -103,6 +103,8 @@ type Manager struct {
 	runner       colab.Runner
 	store        *config.Store
 	taskStore    *TaskStore
+	poolStore    *TaskPoolStore
+	scheduler    *Scheduler
 	notifier     *notify.TelegramNotifier
 	eventHook    func(eventlog.Entry)
 	activityHook func(session string)
@@ -148,17 +150,21 @@ func NewManager(runner colab.Runner, store *config.Store, notifier *notify.Teleg
 		logger = slog.Default()
 	}
 	taskStorePath := ""
+	taskPoolPath := ""
 	if store != nil {
 		if dir := strings.TrimSpace(store.ConfigDir()); dir != "" && dir != "." {
 			taskStorePath = filepath.Join(dir, "jasna-tasks.json")
+			taskPoolPath = filepath.Join(dir, "jasna-task-pool.json")
 		}
 	}
 	bgCtx, bgCancel := context.WithCancel(context.Background())
 	ts := NewTaskStore(taskStorePath)
-	return &Manager{
+	ps := NewTaskPoolStore(taskPoolPath)
+	mgr := &Manager{
 		runner:               runner,
 		store:                store,
 		taskStore:            ts,
+		poolStore:            ps,
 		notifier:             notifier,
 		logger:               logger,
 		watchedSessions:      make(map[string]struct{}),
@@ -185,6 +191,8 @@ func NewManager(runner colab.Runner, store *config.Store, notifier *notify.Teleg
 		bgCancel:               bgCancel,
 		stopCh:                 make(chan struct{}),
 	}
+	mgr.scheduler = NewScheduler(mgr, ps)
+	return mgr
 }
 
 // SetTransport attaches a unified multi-provider transport executor to the manager.
@@ -432,6 +440,13 @@ func (m *Manager) SetSSHPool(pool *sshpool.Pool) {
 	m.sshPool = pool
 }
 
+// SetTaskPoolHook registers a callback invoked when the local multi-node task pool changes.
+func (m *Manager) SetTaskPoolHook(fn func(TaskPoolSnapshot)) {
+	if m.scheduler != nil {
+		m.scheduler.SetChangeHook(fn)
+	}
+}
+
 // StartWatcher starts a background poller that warms and refreshes Jasna overview and download
 // caches for all online sessions, keeping Telegram alerts and browser refresh instant & active.
 func (m *Manager) StartWatcher() {
@@ -442,6 +457,10 @@ func (m *Manager) StartWatcher() {
 	}
 	m.bgWG.Add(1)
 	m.mu.Unlock()
+
+	if m.scheduler != nil {
+		m.scheduler.Start()
+	}
 
 	go func() {
 		defer m.bgWG.Done()
@@ -484,6 +503,9 @@ func (m *Manager) Shutdown() {
 			m.bgCancel()
 		}
 	})
+	if m.scheduler != nil {
+		m.scheduler.Shutdown()
+	}
 	m.bgWG.Wait()
 }
 
@@ -630,6 +652,9 @@ func (m *Manager) InvalidateSession(session string) {
 	m.mu.Unlock()
 	if hub != nil {
 		hub.stop()
+	}
+	if m.scheduler != nil {
+		m.scheduler.OnNodeOffline(session)
 	}
 	m.maybeNotifyActivityChanged(session)
 }
@@ -989,6 +1014,9 @@ func (m *Manager) ActivateOnline(ctx context.Context, session, overrideCode stri
 	delete(m.envCompatCache, session)
 	m.mu.Unlock()
 	m.markOverviewStaleAndRefresh(session, nil)
+	if m.scheduler != nil {
+		m.scheduler.Nudge()
+	}
 	return out, nil
 }
 
@@ -1067,6 +1095,10 @@ func (m *Manager) TestUpload(ctx context.Context, session string, override *Test
 
 // SubmitTask publishes a Jasna video restoration pipeline into a persistent remote tmux session via colab-worker.
 func (m *Manager) SubmitTask(ctx context.Context, session string, req SubmitTaskRequest) (*TaskStatus, error) {
+	return m.submitTaskToNode(ctx, session, req)
+}
+
+func (m *Manager) submitTaskToNode(ctx context.Context, session string, req SubmitTaskRequest) (*TaskStatus, error) {
 	if err := m.requireOnlineSession(session); err != nil {
 		return nil, err
 	}
@@ -1206,60 +1238,73 @@ func (m *Manager) SubmitTask(ctx context.Context, session string, req SubmitTask
 	jobWorkBase := nodeWorkDir + "/jasna-jobs/" + taskID
 	workDir := jobWorkBase + "/.jasna-work"
 
+	cleanupStaged := false
+	if req.CleanupStagedInput != nil {
+		cleanupStaged = *req.CleanupStagedInput
+	}
+
 	nowISO := time.Now().UTC().Format(time.RFC3339)
 	status := TaskStatus{
-		ID:           taskID,
-		TabID:        taskID,
-		TmuxSession:  tmuxName,
-		Session:      session,
-		Mode:         req.Mode,
-		Model:        req.Model,
-		ModelLabel:   ModelDisplayName(req.Model),
-		Upscale:      upscale,
-		GPUIndex:     gpuIndex,
-		InputSource:  req.InputSource,
-		VideoURL:     req.VideoURL,
-		WorkDir:      workDir,
-		AutoUpload:   autoUpload,
-		UploadMode:   uploadMode,
-		UploadSuffix: uploadSuffix,
-		DriveDest:    driveDest,
-		LocalCopyDir: localCopyDir,
-		Stage:        "waiting",
-		QueuedAt:     nowISO,
-		CreatedAt:    nowISO,
-		UpdatedAt:    nowISO,
+		ID:              taskID,
+		PoolTaskID:      req.PoolTaskID,
+		TabID:           taskID,
+		TmuxSession:     tmuxName,
+		Session:         session,
+		Mode:            req.Mode,
+		Model:           req.Model,
+		ModelLabel:      ModelDisplayName(req.Model),
+		Upscale:         upscale,
+		GPUIndex:        gpuIndex,
+		InputSource:     req.InputSource,
+		VideoURL:        req.VideoURL,
+		InputRclonePath: req.InputRclonePath,
+		WorkDir:         workDir,
+		AutoUpload:      autoUpload,
+		UploadMode:      uploadMode,
+		UploadSuffix:    uploadSuffix,
+		DriveDest:       driveDest,
+		LocalCopyDir:    localCopyDir,
+		Stage:           "waiting",
+		QueuedAt:        nowISO,
+		CreatedAt:       nowISO,
+		UpdatedAt:       nowISO,
 	}
 
 	manifestObj := map[string]any{
-		"id":               taskID,
-		"session":          session,
-		"mode":             req.Mode,
-		"model":            req.Model,
-		"codec":            codec,
-		"cq":               cq,
-		"ltx_fast":         ltxFast,
-		"ltx_large_canvas": ltxLarge,
-		"ltx_overlap":      overlap,
-		"ltx_vae_encoder":  vaeEnc,
-		"ltx_vae_decoder":  vaeDec,
-		"ltx_seed":         seed,
-		"upscale":          upscale,
-		"upscale_height":   upscaleH,
-		"encoder_settings": encSettings,
-		"gpu_index":        gpuIndex,
-		"auto_upload":      autoUpload,
-		"upload_mode":      uploadMode,
-		"upload_suffix":    uploadSuffix,
-		"drive_dest":       driveDest,
-		"local_copy_dir":   localCopyDir,
-		"rclone_config":    cfg.RcloneConfig,
-		"drive_chunk_size": cfg.DriveChunkSize,
-		"drive_transfers":  cfg.DriveTransfers,
-		"input_source":     req.InputSource,
-		"work_dir":         workDir,
-		"jasna_root":       cfg.JasnaRoot,
-		"max_concurrent":   maxConc,
+		"id":                   taskID,
+		"pool_task_id":         req.PoolTaskID,
+		"session":              session,
+		"mode":                 req.Mode,
+		"model":                req.Model,
+		"codec":                codec,
+		"cq":                   cq,
+		"ltx_fast":             ltxFast,
+		"ltx_large_canvas":     ltxLarge,
+		"ltx_overlap":          overlap,
+		"ltx_vae_encoder":      vaeEnc,
+		"ltx_vae_decoder":      vaeDec,
+		"ltx_seed":             seed,
+		"upscale":              upscale,
+		"upscale_height":       upscaleH,
+		"encoder_settings":     encSettings,
+		"gpu_index":            gpuIndex,
+		"auto_upload":          autoUpload,
+		"upload_mode":          uploadMode,
+		"upload_suffix":        uploadSuffix,
+		"drive_dest":           driveDest,
+		"local_copy_dir":       localCopyDir,
+		"rclone_config":        cfg.RcloneConfig,
+		"drive_chunk_size":     cfg.DriveChunkSize,
+		"drive_transfers":      cfg.DriveTransfers,
+		"input_source":         req.InputSource,
+		"input_url":            req.VideoURL,
+		"input_file_name":      req.InputFileName,
+		"input_rclone_path":    req.InputRclonePath,
+		"work_dir":             workDir,
+		"jasna_root":           cfg.JasnaRoot,
+		"max_concurrent":       maxConc,
+		"cleanup_staged_input": cleanupStaged,
+		"force_start":          req.ForceStart,
 	}
 
 	switch req.InputSource {
@@ -1268,10 +1313,33 @@ func (m *Manager) SubmitTask(ctx context.Context, session string, req SubmitTask
 		if outDir == "" {
 			outDir = jobWorkBase + "/outputs"
 		}
-		outPattern := DefaultOutputPattern(req.Mode)
-		items := BuildBatchTaskItems(req.InputPaths, outDir, outPattern, outputFormat, req.Mode)
-		status.InputPaths = append([]string(nil), req.InputPaths...)
-		status.InputPath = req.InputPaths[0]
+		outPattern := strings.TrimSpace(req.OutputPattern)
+		if outPattern == "" {
+			outPattern = DefaultOutputPattern(req.Mode)
+		}
+		var items []TaskItemStatus
+		if len(req.InputItems) > 0 {
+			derivedPaths := make([]string, 0, len(req.InputItems))
+			for _, it := range req.InputItems {
+				fname, _ := DeriveInputItemName(TaskInputItem(it))
+				if it.Source == "remote" || it.Source == "shared_path" {
+					derivedPaths = append(derivedPaths, it.Path)
+				} else {
+					derivedPaths = append(derivedPaths, fname)
+				}
+			}
+			items = BuildBatchTaskItems(derivedPaths, outDir, outPattern, outputFormat, req.Mode)
+			manifestObj["input_items"] = req.InputItems
+			status.InputPaths = derivedPaths
+			if len(derivedPaths) > 0 {
+				status.InputPath = derivedPaths[0]
+			}
+		} else {
+			items = BuildBatchTaskItems(req.InputPaths, outDir, outPattern, outputFormat, req.Mode)
+			status.InputPaths = append([]string(nil), req.InputPaths...)
+			status.InputPath = req.InputPaths[0]
+			manifestObj["input_paths"] = status.InputPaths
+		}
 		status.OutputDir = outDir
 		status.OutputPath = outDir
 		status.OutputPattern = outPattern
@@ -1281,7 +1349,6 @@ func (m *Manager) SubmitTask(ctx context.Context, session string, req SubmitTask
 			_, firstStem := DeriveVideoNames("remote", "", items[0].InputPath)
 			status.CurrentItemName = firstStem
 		}
-		manifestObj["input_paths"] = status.InputPaths
 		manifestObj["output_dir"] = outDir
 		manifestObj["output_pattern"] = outPattern
 		manifestObj["output_format"] = outputFormat
@@ -1291,7 +1358,10 @@ func (m *Manager) SubmitTask(ctx context.Context, session string, req SubmitTask
 		if outDir == "" {
 			outDir = jobWorkBase + "/outputs"
 		}
-		outPattern := DefaultOutputPattern(req.Mode)
+		outPattern := strings.TrimSpace(req.OutputPattern)
+		if outPattern == "" {
+			outPattern = DefaultOutputPattern(req.Mode)
+		}
 		status.InputDir = req.InputDir
 		status.InputPath = req.InputDir
 		status.OutputDir = outDir
@@ -1300,6 +1370,30 @@ func (m *Manager) SubmitTask(ctx context.Context, session string, req SubmitTask
 		manifestObj["input_dir"] = req.InputDir
 		manifestObj["output_dir"] = outDir
 		manifestObj["output_pattern"] = outPattern
+		manifestObj["output_format"] = outputFormat
+
+	case "url", "rclone":
+		_, videoStem := DeriveInputItemName(TaskInputItem{
+			Source:     req.InputSource,
+			URL:        req.VideoURL,
+			FileName:   req.InputFileName,
+			RclonePath: req.InputRclonePath,
+		})
+		outputPath := req.OutputPath
+		if outputPath == "" {
+			if req.Mode == "trial" {
+				outputPath = fmt.Sprintf("%s/%s-LTX-trial.%s", jobWorkBase, videoStem, outputFormat)
+			} else {
+				outputPath = fmt.Sprintf("%s/%s-LTX.%s", jobWorkBase, videoStem, outputFormat)
+			}
+		}
+		if req.InputSource == "url" {
+			status.InputPath = req.VideoURL
+		} else {
+			status.InputPath = req.InputRclonePath
+		}
+		status.OutputPath = outputPath
+		manifestObj["output_path"] = outputPath
 		manifestObj["output_format"] = outputFormat
 
 	default:
@@ -1361,7 +1455,9 @@ func (m *Manager) SubmitTask(ctx context.Context, session string, req SubmitTask
 			skipDrivePersistence = acc.JasnaOverride != nil
 		}
 	}
-	m.persistTaskDefaultsWithDriveSkip(req, outputFormat, codec, cq, ltxFast, ltxLarge, overlap, vaeEnc, vaeDec, seed, upscale, upscaleH, encSettings, autoUpload, uploadMode, uploadSuffix, driveDest, skipDrivePersistence)
+	if req.PoolTaskID == "" {
+		m.persistTaskDefaultsWithDriveSkip(req, outputFormat, codec, cq, ltxFast, ltxLarge, overlap, vaeEnc, vaeDec, seed, upscale, upscaleH, encSettings, autoUpload, uploadMode, uploadSuffix, driveDest, skipDrivePersistence)
+	}
 	m.watchSession(session)
 	m.markOverviewStaleAndRefresh(session, &launched)
 	return &launched, nil
@@ -1552,6 +1648,9 @@ func (m *Manager) executeAndStoreOverview(ctx context.Context, session string, c
 	}
 	if err == nil && res != nil {
 		m.maybeNotifyActivityChanged(session)
+		if m.scheduler != nil {
+			m.scheduler.SyncNodeOverview(session, res)
+		}
 	}
 
 	call.res = res
@@ -1940,7 +2039,7 @@ func (m *Manager) checkAndNotifyTransitions(session string, tasks []TaskStatus) 
 		return
 	}
 	for _, t := range tasks {
-		if t.LocalOnly {
+		if t.LocalOnly || t.PoolTaskID != "" {
 			continue
 		}
 		if t.Stage != "succeeded" && t.Stage != "failed" {
@@ -2806,4 +2905,208 @@ print(%q + json.dumps(_res))
 	m.sysMetricsCompatCache[session] = entry
 	m.mu.Unlock()
 	return entry, true
+}
+
+func (m *Manager) listKnownSessionKeys() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	seen := make(map[string]struct{})
+	var out []string
+	for k := range m.overviewCache {
+		if _, ok := seen[k]; !ok {
+			seen[k] = struct{}{}
+			out = append(out, k)
+		}
+	}
+	for k := range m.watchedSessions {
+		if _, ok := seen[k]; !ok {
+			seen[k] = struct{}{}
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// GetTaskPoolSnapshot returns the local multi-node task pool snapshot and node readiness evaluations.
+func (m *Manager) GetTaskPoolSnapshot(ctx context.Context) TaskPoolSnapshot {
+	if m.scheduler == nil {
+		return TaskPoolSnapshot{
+			Tasks:     []ManagedTask{},
+			Nodes:     []NodeScheduleCandidate{},
+			UpdatedAt: time.Now().UTC().Format(time.RFC3339),
+		}
+	}
+	return m.scheduler.BuildSnapshot(ctx)
+}
+
+// PublishManagedTasks persists one or more tasks into the local task pool and triggers multi-node dispatch.
+func (m *Manager) PublishManagedTasks(ctx context.Context, req PublishTasksRequest) (*PublishTasksResponse, error) {
+	if m.scheduler == nil {
+		return nil, errors.New("多节点调度器未初始化")
+	}
+	return m.scheduler.PublishTasks(ctx, req)
+}
+
+// GetManagedTask returns a single locally persisted task by ID.
+func (m *Manager) GetManagedTask(id string) (ManagedTask, bool) {
+	if m.poolStore == nil {
+		return ManagedTask{}, false
+	}
+	return m.poolStore.Get(id)
+}
+
+// UpdateManagedTask updates mutable fields on a non-running task.
+func (m *Manager) UpdateManagedTask(ctx context.Context, id string, req UpdateManagedTaskRequest) (*ManagedTask, error) {
+	if m.scheduler == nil {
+		return nil, errors.New("多节点调度器未初始化")
+	}
+	return m.scheduler.UpdateTask(ctx, id, req)
+}
+
+// ReorderManagedTasks updates queue order for pending/paused tasks.
+func (m *Manager) ReorderManagedTasks(ids []string) ([]string, error) {
+	if m.poolStore == nil || m.scheduler == nil {
+		return nil, errors.New("多节点调度器未初始化")
+	}
+	ordered, err := m.poolStore.ReorderPending(ids)
+	if err != nil {
+		return nil, err
+	}
+	m.scheduler.emitSnapshot(true)
+	m.scheduler.Nudge()
+	return ordered, nil
+}
+
+// PauseManagedTask pauses a pending task in local storage.
+func (m *Manager) PauseManagedTask(id string) (*ManagedTask, error) {
+	if m.scheduler == nil {
+		return nil, errors.New("多节点调度器未初始化")
+	}
+	return m.scheduler.PauseTask(id)
+}
+
+// UnpauseManagedTask resumes a paused task into pending queue.
+func (m *Manager) UnpauseManagedTask(id string) (*ManagedTask, error) {
+	if m.scheduler == nil {
+		return nil, errors.New("多节点调度器未初始化")
+	}
+	return m.scheduler.UnpauseTask(id)
+}
+
+// DispatchNowManagedTask triggers immediate evaluation (and optional node/GPU pinning) for a queued task.
+func (m *Manager) DispatchNowManagedTask(ctx context.Context, id string, req DispatchNowRequest) (*ManagedTask, error) {
+	if m.scheduler == nil {
+		return nil, errors.New("多节点调度器未初始化")
+	}
+	return m.scheduler.DispatchNow(ctx, id, req)
+}
+
+// CancelManagedTask cancels a local pending/paused task or running remote task.
+func (m *Manager) CancelManagedTask(ctx context.Context, id string) (*ManagedTask, error) {
+	if m.scheduler == nil {
+		return nil, errors.New("多节点调度器未初始化")
+	}
+	return m.scheduler.CancelTask(ctx, id)
+}
+
+// RetryManagedTask resumes a failed/cancelled task in-place or re-queues it for multi-node dispatch.
+func (m *Manager) RetryManagedTask(ctx context.Context, id string, req RetryManagedTaskRequest) (*ManagedTask, error) {
+	if m.scheduler == nil {
+		return nil, errors.New("多节点调度器未初始化")
+	}
+	return m.scheduler.RetryTask(ctx, id, req)
+}
+
+// RetryUploadManagedTask proxies retry-upload to the task's assigned node.
+func (m *Manager) RetryUploadManagedTask(ctx context.Context, id string) error {
+	t, ok := m.GetManagedTask(id)
+	if !ok {
+		return fmt.Errorf("未找到任务 %q", id)
+	}
+	if t.AssignedNode == "" || t.RemoteTaskID == "" {
+		return errors.New("该任务尚未分配到执行节点")
+	}
+	return m.RetryUpload(ctx, t.AssignedNode, t.RemoteTaskID)
+}
+
+// ConfirmManagedTask sends an interactive confirmation answer to the task's assigned node.
+func (m *Manager) ConfirmManagedTask(ctx context.Context, id, answer string) error {
+	t, ok := m.GetManagedTask(id)
+	if !ok {
+		return fmt.Errorf("未找到任务 %q", id)
+	}
+	if t.AssignedNode == "" || t.RemoteTaskID == "" {
+		return errors.New("该任务尚未分配到执行节点")
+	}
+	return m.SendConfirm(ctx, t.AssignedNode, t.RemoteTaskID, answer)
+}
+
+// GetManagedTaskLogs fetches logs from the assigned node (falling back to local excerpt if offline).
+func (m *Manager) GetManagedTaskLogs(ctx context.Context, id string, tailLines int) (*TaskLogsResponse, error) {
+	t, ok := m.GetManagedTask(id)
+	if !ok {
+		return nil, fmt.Errorf("未找到任务 %q", id)
+	}
+	if t.AssignedNode != "" && t.RemoteTaskID != "" {
+		res, err := m.GetTaskLogs(ctx, t.AssignedNode, t.RemoteTaskID, tailLines)
+		if err == nil {
+			return res, nil
+		}
+		if t.State == StateRunning || t.State == StateDispatching {
+			return nil, err
+		}
+	}
+	logText := t.LogExcerpt
+	if logText == "" && t.Error != "" {
+		logText = "[错误摘要] " + t.Error
+	}
+	return &TaskLogsResponse{
+		TaskID:       t.ID,
+		TmuxAlive:    false,
+		Stage:        t.Stage,
+		Progress:     t.Progress,
+		ProgressText: t.ProgressText,
+		LogText:      logText,
+	}, nil
+}
+
+// SubscribeManagedTaskLogs streams live logs from the task's assigned node.
+func (m *Manager) SubscribeManagedTaskLogs(ctx context.Context, id string, tailLines int) (<-chan LogStreamEvent, error) {
+	t, ok := m.GetManagedTask(id)
+	if !ok {
+		return nil, fmt.Errorf("未找到任务 %q", id)
+	}
+	if t.AssignedNode == "" || t.RemoteTaskID == "" {
+		ch := make(chan LogStreamEvent, 1)
+		ch <- LogStreamEvent{
+			Type: "done",
+			TaskLogs: &TaskLogsResponse{
+				TaskID:       t.ID,
+				TmuxAlive:    false,
+				Stage:        t.Stage,
+				Progress:     t.Progress,
+				ProgressText: t.ProgressText,
+				LogText:      t.LogExcerpt,
+			},
+		}
+		close(ch)
+		return ch, nil
+	}
+	return m.SubscribeTaskLogs(ctx, t.AssignedNode, t.RemoteTaskID, tailLines)
+}
+
+// DeleteManagedTask deletes a finished/failed/cancelled task from local storage.
+func (m *Manager) DeleteManagedTask(ctx context.Context, id string) error {
+	if m.scheduler == nil {
+		return errors.New("多节点调度器未初始化")
+	}
+	return m.scheduler.DeleteTask(ctx, id)
+}
+
+// EvaluateNodeReadiness returns live configuration completeness and scheduling scores across all nodes.
+func (m *Manager) EvaluateNodeReadiness(ctx context.Context) []NodeScheduleCandidate {
+	if m.scheduler == nil {
+		return []NodeScheduleCandidate{}
+	}
+	return m.scheduler.EvaluateNodes(ctx)
 }

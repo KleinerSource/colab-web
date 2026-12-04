@@ -1573,11 +1573,6 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                 {wt.gpu_index ? `GPU #${wt.gpu_index}` : 'GPU 自动'}
               </span>
             )}
-            {linkedMt && (linkedMt.batch_total ?? 0) > 1 && (
-              <span className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-400 border border-sky-500/30 font-mono text-[10px] shrink-0">
-                #{linkedMt.batch_index || 1}/{linkedMt.batch_total}
-              </span>
-            )}
           </div>
           <span
             title={getTaskStageMeta(wt).label}
@@ -2751,15 +2746,11 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                                 {t.gpu_index ? `GPU #${t.gpu_index}` : 'GPU 自动'}
                               </span>
                             )}
-                            {linkedMt && (linkedMt.batch_total ?? 0) > 1 ? (
-                              <span className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-400 border border-sky-500/30 text-[10px] font-mono shrink-0">
-                                #{linkedMt.batch_index || 1}/{linkedMt.batch_total}
-                              </span>
-                            ) : isBatchOrDir ? (
+                            {isBatchOrDir && (
                               <span className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-400 border border-sky-500/30 text-[10px] font-mono shrink-0">
                                 {t.completed_items ?? 0}/{t.total_items || t.items?.length || 0}
                               </span>
-                            ) : null}
+                            )}
                           </div>
                           <div className="flex items-center gap-1.5 shrink-0">
                             <span

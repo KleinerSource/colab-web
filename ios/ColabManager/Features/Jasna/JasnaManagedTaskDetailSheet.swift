@@ -142,9 +142,6 @@ struct JasnaManagedTaskDetailSheet: View {
                 if liveTask.external {
                     StatusBadge(text: "节点独立", color: .orange)
                 }
-                if liveTask.batchTotal > 1 {
-                    StatusBadge(text: "批次 #\(max(1, liveTask.batchIndex))/\(liveTask.batchTotal)", color: .cyan)
-                }
                 if liveTask.resumeCount > 0 {
                     StatusBadge(text: "已续传 \(liveTask.resumeCount) 次", color: .orange)
                 }

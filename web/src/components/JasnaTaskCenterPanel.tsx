@@ -473,11 +473,6 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
             <span className="px-1.5 py-0.5 rounded border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-900 text-slate-600 dark:text-slate-400 text-[10px]">
               {formatInputSourceLabel(mt.input_source)}
             </span>
-            {(mt.batch_total ?? 0) > 1 && (
-              <span className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-600 dark:text-sky-400 border border-sky-500/30 text-[10px] font-mono">
-                #{mt.batch_index || 1}/{mt.batch_total}
-              </span>
-            )}
           </div>
         </div>
 
@@ -761,22 +756,12 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                 >
                   <div className="flex items-center justify-between gap-2">
                     <div className="min-w-0 flex items-center gap-1.5">
-                      <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
+                      <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 shrink-0">
                         {node.provider}
                       </span>
                       <span className="font-semibold text-xs truncate">{node.name}</span>
                     </div>
-                    <span className={`px-1.5 py-0.5 rounded-full border text-[10px] shrink-0 ${badge.cls}`}>
-                      {badge.label}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between gap-2 text-[11px] font-mono text-slate-400">
-                    <span className="truncate">
-                      {node.eligible_for_run || node.eligible_for_trial
-                        ? `槽位 ${node.active_slots}/${node.auto_dispatch_limit || node.max_concurrent || 1}`
-                        : gpuText || '待探测 GPU'}
-                    </span>
-                    <div className="flex items-center gap-1.5 shrink-0">
+                    <div className="flex items-center gap-1 shrink-0">
                       {node.online && node.overview_ready && node.jasna_installed && !isDeploying && (
                         isRunningRepair ? (
                           <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border border-emerald-500/35 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[10px] font-sans font-medium">
@@ -789,13 +774,23 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                           </span>
                         )
                       )}
-                      <span
-                        className={`shrink-0 ${isDiskLow ? 'text-amber-400' : ''}`}
-                        title={diskTooltip}
-                      >
-                        {diskLabel}
+                      <span className={`px-1.5 py-0.5 rounded-full border text-[10px] shrink-0 ${badge.cls}`}>
+                        {badge.label}
                       </span>
                     </div>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 text-[11px] font-mono text-slate-400">
+                    <span className="truncate">
+                      {node.eligible_for_run || node.eligible_for_trial
+                        ? `槽位 ${node.active_slots}/${node.auto_dispatch_limit || node.max_concurrent || 1}`
+                        : gpuText || '待探测 GPU'}
+                    </span>
+                    <span
+                      className={`shrink-0 ${isDiskLow ? 'text-amber-400' : ''}`}
+                      title={diskTooltip}
+                    >
+                      {diskLabel}
+                    </span>
                   </div>
                   {node.eligible_for_run && gpuText && (
                     <div className="text-[10px] text-slate-400 truncate">{gpuText}</div>
@@ -915,11 +910,6 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                         {mt.external && (
                           <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30 text-[10px]">
                             节点独立
-                          </span>
-                        )}
-                        {(mt.batch_total ?? 0) > 1 && (
-                          <span className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-600 dark:text-sky-400 border border-sky-500/30 text-[10px] font-mono">
-                            #{mt.batch_index || 1}/{mt.batch_total}
                           </span>
                         )}
                       </div>

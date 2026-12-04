@@ -216,11 +216,6 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
                 节点独立
               </span>
             )}
-            {(managedTask.batch_total ?? 0) > 1 && (
-              <span className="px-1.5 py-0.5 rounded-md bg-sky-500/15 text-sky-700 dark:text-sky-400 text-[10px] font-semibold border border-sky-500/30">
-                批次 #{managedTask.batch_index || 1}/{managedTask.batch_total}
-              </span>
-            )}
             {(managedTask.resume_count ?? 0) > 0 && (
               <span className="px-1.5 py-0.5 rounded-md bg-amber-500/15 text-amber-700 dark:text-amber-400 text-[10px] font-semibold border border-amber-500/30">
                 已续传 {managedTask.resume_count} 次

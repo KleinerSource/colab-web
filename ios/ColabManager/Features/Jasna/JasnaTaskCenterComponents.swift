@@ -301,6 +301,14 @@ struct TaskCenterNodeCard: View {
                     .foregroundColor(.primary)
                     .lineLimit(1)
                 Spacer(minLength: 4)
+                if node.online && node.overviewReady && node.jasnaInstalled && !isDeploying {
+                    StatusBadge(
+                        text: isRunningTask ? runningTaskBadgeLabel : "空闲",
+                        color: isRunningTask ? .green : .secondary,
+                        compact: true,
+                        dot: isRunningTask
+                    )
+                }
                 StatusBadge(
                     text: badge.label,
                     color: badge.color,
@@ -315,14 +323,6 @@ struct TaskCenterNodeCard: View {
                     .foregroundColor(.secondary)
                     .lineLimit(1)
                 Spacer(minLength: 4)
-                if node.online && node.overviewReady && node.jasnaInstalled && !isDeploying {
-                    StatusBadge(
-                        text: isRunningTask ? runningTaskBadgeLabel : "空闲",
-                        color: isRunningTask ? .green : .secondary,
-                        compact: true,
-                        dot: isRunningTask
-                    )
-                }
                 Text(node.compactDiskSummaryText)
                     .font(.caption2.monospacedDigit().weight(.medium))
                     .foregroundColor(node.isDiskLow ? .orange : .secondary)
@@ -558,9 +558,6 @@ struct RunningManagedTaskCard: View {
                         StatusBadge(text: "节点独立", color: .orange, compact: true)
                     }
                     StatusBadge(text: modelBadgeText, color: .secondary, compact: true)
-                    if task.batchTotal > 1 {
-                        StatusBadge(text: "批次 \(max(1, task.batchIndex))/\(task.batchTotal)", color: .cyan, compact: true)
-                    }
                 }
 
                 if !task.stages.isEmpty {

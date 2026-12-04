@@ -46,11 +46,13 @@ struct WorkbenchView: View {
             } else {
                 Form {
                     Section("目标设备") {
-                        Picker("设备", selection: $selectedSession) {
-                            ForEach(activeSessions) { sess in
-                                Text(sess.selectorLabel(in: activeSessions)).tag(sess.apiKey)
-                            }
-                        }
+                        NodePickerMenu(
+                            sessions: activeSessions,
+                            allSessions: store.sessions,
+                            selection: $selectedSession,
+                            capability: .workbench,
+                            emptyPlaceholder: "暂无可用 Colab 设备"
+                        )
                     }
 
                     Section {

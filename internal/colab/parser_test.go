@@ -123,6 +123,21 @@ func TestTranslateErrorAndRetryable(t *testing.T) {
 	if !strings.Contains(wsClosedHint, "WebSocket 通道连接中断") {
 		t.Fatalf("expected WebSocketConnectionClosedException hint, got %q", wsClosedHint)
 	}
+
+	ssh403Hint := TranslateError("[colab] Forbidden (HTTP 403): the server refused this request; the runtime-proxy token may lack permission for this action.", "", 1)
+	if !strings.Contains(ssh403Hint, "runtime-proxy token 无 SSH 权限") || strings.Contains(ssh403Hint, "身份凭据无效") {
+		t.Fatalf("expected /colab/ssh 403 hint without auth scope misattribution, got %q", ssh403Hint)
+	}
+
+	ssh401Hint := TranslateError("[colab] Authentication failed (HTTP 401): the runtime-proxy token is invalid.", "", 1)
+	if !strings.Contains(ssh401Hint, "runtime-proxy token 已过期") || strings.Contains(ssh401Hint, "身份凭据无效") {
+		t.Fatalf("expected /colab/ssh 401 hint without auth scope misattribution, got %q", ssh401Hint)
+	}
+
+	ssh404Hint := TranslateError("[colab] Endpoint not found (HTTP 404): this runtime does not expose the /colab/ssh endpoint.", "", 1)
+	if !strings.Contains(ssh404Hint, "未开启 SSH 端点") {
+		t.Fatalf("expected /colab/ssh 404 hint, got %q", ssh404Hint)
+	}
 }
 
 func TestIsRetryableProvisionErrorScopeWarning(t *testing.T) {

@@ -1244,7 +1244,7 @@ final class APIClient {
 
     // MARK: - Multi-Node Task Pool
 
-    func listManagedTasks(state: String? = nil, node: String? = nil, batchId: String? = nil) async throws -> TaskPoolSnapshot {
+    func listManagedTasks(state: String? = nil, node: String? = nil, batchId: String? = nil, refresh: Bool = false) async throws -> TaskPoolSnapshot {
         var items: [URLQueryItem] = []
         if let state, !state.isEmpty {
             items.append(URLQueryItem(name: "state", value: state))
@@ -1254,6 +1254,9 @@ final class APIClient {
         }
         if let batchId, !batchId.isEmpty {
             items.append(URLQueryItem(name: "batch_id", value: batchId))
+        }
+        if refresh {
+            items.append(URLQueryItem(name: "refresh", value: "1"))
         }
         return try await request("/api/jasna/tasks", query: items)
     }

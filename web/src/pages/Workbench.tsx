@@ -2,7 +2,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Download, FileUp, Image as ImageIcon, Loader2, Play, Plus, Square, Trash2 } from 'lucide-react';
 import { api, subscribeJobStream } from '../api/client';
 import type { AccountSummary, HealthInfo, Job, LogLine, NavTab, SessionInfo, WizardSource } from '../types';
-import { AccountBadge, formatSessionOptionLabel, getSessionKey, isAccountReadyForColab, isColabSession } from '../components/AccountBadge';
+import { getSessionKey, isAccountReadyForColab, isColabSession } from '../components/AccountBadge';
+import { NodeSelect } from '../components/NodeSelect';
 import { NodeRequiredEmptyState } from '../components/NodeRequiredEmptyState';
 import { pushRoute } from '../utils/router';
 import { useToast } from '../components/Toast';
@@ -176,35 +177,17 @@ export const Workbench: React.FC<WorkbenchProps> = ({
 
         {activeSessions.length > 0 && (
           <div className="flex flex-wrap items-center gap-2">
-            <select
+            <NodeSelect
+              sessions={activeSessions}
+              allSessions={allSessions}
               value={session}
-              onChange={(e) => {
-                const next = e.target.value;
+              onChange={(next) => {
                 lastAppliedInitialRef.current = next || undefined;
                 setSession(next);
                 onSelectSession?.(next);
                 pushRoute('workbench', next || undefined, true);
               }}
-              className="rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-medium"
-            >
-              {activeSessions.map((s) => {
-                const key = getSessionKey(s);
-                return (
-                  <option key={key} value={key}>
-                    {formatSessionOptionLabel(s, activeSessions)}
-                  </option>
-                );
-              })}
-            </select>
-
-            {selectedSession?.account_name && (
-              <AccountBadge
-                name={selectedSession.account_name}
-                color={selectedSession.account_color}
-                email={selectedSession.account_email}
-                compact
-              />
-            )}
+            />
 
             {isRunning ? (
               <button

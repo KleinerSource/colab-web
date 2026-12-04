@@ -41,9 +41,7 @@ struct JasnaConfigSheet: View {
     @State private var testing = false
     @State private var testResultOK: Bool?
     @State private var testResultMessage: String = ""
-    @State private var mountState: DriveMountState?
-    @State private var mountBusy = false
-    @State private var mountPollTask: Task<Void, Never>?
+    @State private var localDriveMounted = false
 
     private var trimmedSession: String {
         (session ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -66,7 +64,7 @@ struct JasnaConfigSheet: View {
     }
 
     private var isDriveMountedNow: Bool {
-        effectiveSupportsDriveMount && (driveMounted || (mountState?.mounted == true))
+        effectiveSupportsDriveMount && (driveMounted || localDriveMounted)
     }
 
     private var effectiveUploadMode: String {
@@ -375,55 +373,14 @@ struct JasnaConfigSheet: View {
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                             if hasActiveSession {
-                                let sess = trimmedSession
-                                let activeStage = mountState?.stage ?? "idle"
-                                let mountInFlight = activeStage == "starting" || activeStage == "awaiting_auth" || activeStage == "mounting"
-                                Button {
-                                    Task { await startDirectDriveMount(session: sess) }
-                                } label: {
-                                    HStack {
-                                        if mountBusy || activeStage == "starting" || activeStage == "mounting" {
-                                            ProgressView().padding(.trailing, 4)
-                                        }
-                                        Text(isDriveMountedNow ? "重新验证 / 挂载 /content/drive" : "一键挂载 Drive 到当前设备")
-                                            .fontWeight(.semibold)
-                                    }
-                                }
-                                .disabled(mountBusy || mountInFlight)
-
-                                if mountInFlight {
-                                    Button("取消挂载", role: .destructive) {
-                                        Task { await cancelDirectDriveMount(session: sess) }
-                                    }
-                                }
-
-                                if activeStage == "awaiting_auth",
-                                   let authStr = mountState?.authUrl,
-                                   let authURL = URL(string: authStr) {
-                                    Link(destination: authURL) {
-                                        Label("1. 打开 Google Drive 授权页", systemImage: "safari")
-                                    }
-                                    Button {
-                                        UIPasteboard.general.string = authStr
-                                        store.showToast(.success, title: "已复制 Google 授权链接")
-                                    } label: {
-                                        Label("复制授权链接", systemImage: "doc.on.doc")
-                                    }
-                                    Button {
-                                        Task { await confirmDirectDriveMount(session: sess) }
-                                    } label: {
-                                        Label("2. 我已完成授权，继续挂载", systemImage: "checkmark.circle.fill")
-                                            .fontWeight(.semibold)
-                                    }
-                                    .disabled(mountBusy)
-                                } else if activeStage == "succeeded" {
-                                    Label("已成功挂载到 \(mountState?.mountPath ?? "/content/drive")", systemImage: "checkmark.circle.fill")
-                                        .font(.caption)
-                                        .foregroundColor(.green)
-                                } else if activeStage == "failed", let err = mountState?.error, !err.isEmpty {
-                                    Label(err, systemImage: "exclamationmark.triangle.fill")
-                                        .font(.caption)
-                                        .foregroundColor(.orange)
+                                let effectiveMountDir = driveMountDir.trimmingCharacters(in: .whitespacesAndNewlines)
+                                DriveMountSection(
+                                    session: trimmedSession,
+                                    mountPath: effectiveMountDir.isEmpty ? "/content/drive" : effectiveMountDir,
+                                    mounted: isDriveMountedNow
+                                ) { _ in
+                                    localDriveMounted = true
+                                    onOverviewUpdated?()
                                 }
                             } else {
                                 Text("请先选择并启动在线设备后再进行挂载。")
@@ -472,10 +429,6 @@ struct JasnaConfigSheet: View {
             }
             .task(id: trimmedSession) {
                 await loadNodeConfig()
-            }
-            .onDisappear {
-                mountPollTask?.cancel()
-                mountPollTask = nil
             }
         }
     }
@@ -608,71 +561,6 @@ struct JasnaConfigSheet: View {
             testResultOK = false
             testResultMessage = error.localizedDescription
             store.showToast(.error, title: "同步测试失败", detail: error.localizedDescription)
-        }
-    }
-
-    private func startDirectDriveMount(session: String) async {
-        mountBusy = true
-        defer { mountBusy = false }
-        do {
-            let st = try await store.api.startDriveMount(session: session)
-            mountState = st
-            if st.stage == "succeeded" {
-                onOverviewUpdated?()
-                store.showToast(.success, title: "Google Drive 已挂载")
-            } else if st.stage == "starting" || st.stage == "awaiting_auth" || st.stage == "mounting" {
-                startMountPolling(session: session)
-            }
-        } catch {
-            store.showToast(.error, title: "启动挂载失败", detail: error.localizedDescription)
-        }
-    }
-
-    private func confirmDirectDriveMount(session: String) async {
-        mountBusy = true
-        defer { mountBusy = false }
-        do {
-            let st = try await store.api.confirmDriveMount(session: session)
-            mountState = st
-            startMountPolling(session: session)
-        } catch {
-            store.showToast(.error, title: "继续挂载失败", detail: error.localizedDescription)
-        }
-    }
-
-    private func cancelDirectDriveMount(session: String) async {
-        mountPollTask?.cancel()
-        mountPollTask = nil
-        if let st = try? await store.api.cancelDriveMount(session: session) {
-            mountState = st
-        }
-    }
-
-    private func startMountPolling(session: String) {
-        mountPollTask?.cancel()
-        mountPollTask = Task {
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 1_200_000_000)
-                if Task.isCancelled { break }
-                guard let st = try? await store.api.driveMountStatus(session: session) else { continue }
-                await MainActor.run {
-                    mountState = st
-                }
-                if st.stage == "succeeded" {
-                    await MainActor.run {
-                        onOverviewUpdated?()
-                        store.showToast(.success, title: "Google Drive 已成功挂载")
-                    }
-                    break
-                } else if st.stage == "failed" || st.stage == "cancelled" || st.stage == "idle" {
-                    if st.stage == "failed", let err = st.error, !err.isEmpty {
-                        await MainActor.run {
-                            store.showToast(.warning, title: "Google Drive 挂载未完成", detail: err)
-                        }
-                    }
-                    break
-                }
-            }
         }
     }
 }

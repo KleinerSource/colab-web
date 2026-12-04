@@ -245,6 +245,7 @@ func main() {
 			DiskUsedGB:      ov.Env.DiskUsedGB,
 			DiskTotalGB:     ov.Env.DiskTotalGB,
 			Disks:           disks,
+			LibCUDAOK:       ov.Env.LibCUDAOK,
 			DriveMounted:    ov.Env.DriveMounted,
 			GPUs:            gpus,
 		}, true

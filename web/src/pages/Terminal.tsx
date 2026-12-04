@@ -14,13 +14,15 @@ import {
 } from 'lucide-react';
 import { api, subscribeJasnaStream } from '../api/client';
 import type { AccountSummary, HealthInfo, JasnaOverview, NavTab, SessionInfo, SSHTunnelStatus, WizardSource } from '../types';
-import { AccountBadge, formatSessionOptionLabel, getSessionKey, isAccountReadyForColab, ProviderBadge } from '../components/AccountBadge';
+import { AccountBadge, getSessionKey, isAccountReadyForColab, ProviderBadge } from '../components/AccountBadge';
 import { FileManagerPanel } from '../components/FileManagerPanel';
+import { NodeSelect } from '../components/NodeSelect';
 import { NodeRequiredEmptyState } from '../components/NodeRequiredEmptyState';
 import { SSHConfigModal } from '../components/SSHConfigModal';
 import { TerminalPane, type TerminalPaneHandle, type TerminalStatus } from '../components/TerminalPane';
 import { pushRoute } from '../utils/router';
 import { useToast } from '../components/Toast';
+import { useConfirm } from '../components/ui/ConfirmDialog';
 
 export interface TerminalAttachRequest {
   seq: number;
@@ -146,6 +148,7 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
   onUploadCountChange,
 }) => {
   const { pushToast } = useToast();
+  const confirm = useConfirm();
   const activeSessions = useMemo(() => sessions.filter((s) => !s.is_orphan), [sessions]);
   const allActiveSessions = useMemo(
     () => (allSessions ?? sessions).filter((s) => !s.is_orphan),
@@ -420,16 +423,18 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
     pushRoute('terminal', chosenSession, true);
   };
 
-  const closeTab = (tabId: string) => {
+  const closeTab = async (tabId: string) => {
     const target = tabs.find((t) => t.id === tabId);
     if (!target) return;
     const targetSessExists = Boolean(target.session && activeSessions.some((s) => getSessionKey(s) === target.session));
-    if (
-      targetSessExists &&
-      (target.status === 'connected' || target.status === 'connecting') &&
-      !confirm(`关闭子标签 "${target.title}" 仅断开界面显示，远端 tmux 会话中正在运行的任务不会被终止。确定关闭吗？`)
-    ) {
-      return;
+    if (targetSessExists && (target.status === 'connected' || target.status === 'connecting')) {
+      const ok = await confirm({
+        title: `关闭终端标签 "${target.title}"`,
+        description: '关闭子标签仅断开界面显示，远端 tmux 会话中正在运行的任务不会被终止。确定关闭吗？',
+        confirmLabel: '确认关闭',
+        tone: 'warning',
+      });
+      if (!ok) return;
     }
 
     const idx = tabs.findIndex((t) => t.id === tabId);
@@ -560,31 +565,20 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900/90 p-1">
-            <select
+          <div className="inline-flex items-center gap-1.5">
+            <NodeSelect
+              sessions={activeSessions}
+              allSessions={allSessions}
               value={selectedNode}
-              onChange={(e) => setSelectedNode(e.target.value)}
-              aria-label="选择目标节点"
-              className="rounded-lg bg-transparent px-2 py-1 text-xs focus:outline-none"
-            >
-              {activeSessions.length === 0 ? (
-                <option value="">无可用活跃设备</option>
-              ) : (
-                activeSessions.map((s) => {
-                  const key = getSessionKey(s);
-                  return (
-                    <option key={key} value={key} className="bg-white dark:bg-slate-900">
-                      {formatSessionOptionLabel(s, activeSessions)}
-                    </option>
-                  );
-                })
-              )}
-            </select>
+              onChange={setSelectedNode}
+              showBadges={false}
+              placeholder="无可用活跃设备"
+            />
             <button
               type="button"
               onClick={() => createNewTab(selectedNode)}
               disabled={!selectedNode}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer shrink-0"
+              className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer shrink-0"
             >
               <Plus className="w-3.5 h-3.5" /> 创建终端
             </button>
@@ -751,21 +745,13 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
                 </p>
               </div>
               <div className="flex flex-wrap items-center justify-center gap-2">
-                <select
+                <NodeSelect
+                  sessions={activeSessions}
+                  allSessions={allSessions}
                   value={selectedNode}
-                  onChange={(e) => setSelectedNode(e.target.value)}
-                  aria-label="选择目标节点"
-                  className="rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs"
-                >
-                  {activeSessions.map((s) => {
-                    const key = getSessionKey(s);
-                    return (
-                      <option key={key} value={key}>
-                        {formatSessionOptionLabel(s, activeSessions)}
-                      </option>
-                    );
-                  })}
-                </select>
+                  onChange={setSelectedNode}
+                  placeholder="无可用活跃设备"
+                />
                 <button
                   type="button"
                   onClick={() => createNewTab(selectedNode)}

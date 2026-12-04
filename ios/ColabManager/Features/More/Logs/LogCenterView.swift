@@ -37,6 +37,8 @@ struct LogCenterView: View {
     @State private var expandedIds: Set<String> = []
     @State private var confirmClear = false
     @State private var clearing = false
+    @State private var exporting = false
+    @State private var exportItem: ShareSheetItem?
     @State private var showUpdateSheet = false
 
     init(isSheet: Bool = false) {
@@ -121,6 +123,22 @@ struct LogCenterView: View {
             AppUpdateSheet()
                 .environmentObject(store)
         }
+        .sheet(item: $exportItem) { item in
+            ActivityViewController(activityItems: [item.url])
+        }
+        .onAppear {
+            if let initial = store.logCenterInitialMode,
+               let pane = LogPane(rawValue: initial) {
+                activePane = pane
+                store.logCenterInitialMode = nil
+            }
+        }
+        .onChange(of: store.logCenterInitialMode) { mode in
+            if let mode, let pane = LogPane(rawValue: mode) {
+                activePane = pane
+                store.logCenterInitialMode = nil
+            }
+        }
         .task {
             await loadLogs()
         }
@@ -204,6 +222,22 @@ struct LogCenterView: View {
 
             Divider()
 
+            Button {
+                Task { await exportLogs(format: "txt") }
+            } label: {
+                Label("导出文本日志 (.txt)", systemImage: "square.and.arrow.up")
+            }
+            .disabled(exporting)
+
+            Button {
+                Task { await exportLogs(format: "json") }
+            } label: {
+                Label("导出结构化日志 (.json)", systemImage: "curlybraces")
+            }
+            .disabled(exporting)
+
+            Divider()
+
             Button(role: .destructive) {
                 confirmClear = true
             } label: {
@@ -212,7 +246,7 @@ struct LogCenterView: View {
         } label: {
             Image(systemName: hasMenuFilterActive ? "ellipsis.circle.fill" : "ellipsis.circle")
         }
-        .disabled(clearing)
+        .disabled(clearing || exporting)
     }
 
     private var eventsPane: some View {
@@ -337,6 +371,23 @@ struct LogCenterView: View {
             if levelFilter == "all" || newest.level == levelFilter {
                 entries.insert(newest, at: 0)
             }
+        }
+    }
+
+    private func exportLogs(format: String) async {
+        exporting = true
+        defer { exporting = false }
+        do {
+            let url = try await store.api.downloadExportedLogs(
+                format: format,
+                level: levelFilter,
+                category: categoryFilter,
+                account: effectiveAccountFilter,
+                q: debouncedQuery
+            )
+            exportItem = ShareSheetItem(url: url)
+        } catch {
+            store.showToast(.error, title: "导出日志失败", detail: error.localizedDescription)
         }
     }
 

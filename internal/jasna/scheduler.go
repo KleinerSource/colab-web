@@ -30,6 +30,7 @@ type Scheduler struct {
 	mu                sync.Mutex
 	inFlight          map[string]int // nodeKey -> reserved dispatching slots
 	nodeOfflineStreak map[string]int
+	seenOverview      map[string]bool
 	onChange          func(TaskPoolSnapshot)
 	lastProgressPush  time.Time
 	progressTimer     *time.Timer
@@ -48,6 +49,7 @@ func NewScheduler(mgr *Manager, poolStore *TaskPoolStore) *Scheduler {
 		poolStore:         poolStore,
 		inFlight:          make(map[string]int),
 		nodeOfflineStreak: make(map[string]int),
+		seenOverview:      make(map[string]bool),
 		nudgeCh:           make(chan struct{}, 1),
 		stopCh:            make(chan struct{}),
 	}
@@ -117,6 +119,18 @@ func (s *Scheduler) Nudge() {
 	}
 }
 
+// ForgetNodeOverview resets first-overview tracking so the next probe for nodeKey pushes an immediate snapshot.
+func (s *Scheduler) ForgetNodeOverview(nodeKey string) {
+	s.mu.Lock()
+	delete(s.seenOverview, nodeKey)
+	s.mu.Unlock()
+}
+
+// NotifyNodesChanged triggers a debounced task_pool snapshot broadcast when node readiness or session list updates.
+func (s *Scheduler) NotifyNodesChanged() {
+	s.emitSnapshot(false)
+}
+
 func (s *Scheduler) emitSnapshot(immediate bool) {
 	s.mu.Lock()
 	fn := s.onChange
@@ -165,9 +179,8 @@ func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 
 	var sessions []colab.SessionInfo
 	if s.mgr.nodeReg != nil {
-		if list, err := s.mgr.nodeReg.ListNodes(ctx, false, "", ""); err == nil {
-			sessions = list
-		}
+		sessions = s.mgr.nodeReg.CachedNodes()
+		s.mgr.nodeReg.EnsureWarmAsync()
 	} else {
 		for _, key := range s.mgr.listKnownSessionKeys() {
 			sessions = append(sessions, colab.SessionInfo{
@@ -291,7 +304,13 @@ func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 		cand.RcloneInstalled = ov.Env.RcloneInstalled
 		cand.RcloneReady = ov.Env.RcloneInstalled && (ov.Env.RcloneConfigured || strings.TrimSpace(nodeCfg.RcloneConfig) != "")
 		cand.DriveMounted = ov.Env.DriveMounted
+		cand.DiskUsedGB = ov.Env.DiskUsedGB
+		cand.DiskTotalGB = ov.Env.DiskTotalGB
 		cand.DiskFreeGB = ov.Env.DiskFreeGB
+		if len(ov.Env.Disks) > 0 {
+			cand.Disks = make([]DiskMountInfo, len(ov.Env.Disks))
+			copy(cand.Disks, ov.Env.Disks)
+		}
 
 		autoUpgrade := false
 		if s.mgr.store != nil {
@@ -351,7 +370,10 @@ func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 	}
 
 	for _, key := range needRefresh {
-		if s.mgr.requireOnlineSession(key) == nil {
+		if isUnrestrictedNodeKey(key) && s.mgr.canStreamSSHFor(key) {
+			s.mgr.EnsurePersistentWatch(key)
+		}
+		if !s.mgr.IsStreamHealthy(key) && s.mgr.requireOnlineSession(key) == nil {
 			s.mgr.refreshOverviewAsync(key)
 		}
 	}
@@ -818,21 +840,17 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 	}
 	s.mu.Lock()
 	delete(s.nodeOfflineStreak, nodeKey)
+	firstOverview := !s.seenOverview[nodeKey]
+	s.seenOverview[nodeKey] = true
 	s.mu.Unlock()
 
 	deploying := (ov.Deploy != nil && ov.Deploy.Stage == "deploying") || ov.Env.InstallLocked
 	running := s.poolStore.RunningTasksForNode(nodeKey)
 	if len(running) == 0 {
-		if ov.Env.JasnaInstalled && !deploying {
-			if len(s.poolStore.PendingTasksOrdered()) > 0 {
-				s.Nudge()
-			}
-			s.emitSnapshot(false)
-			return
+		if ov.Env.JasnaInstalled && !deploying && len(s.poolStore.PendingTasksOrdered()) > 0 {
+			s.Nudge()
 		}
-		if deploying || (ov.Deploy != nil && (ov.Deploy.Stage == "failed" || ov.Deploy.Stage == "succeeded")) {
-			s.emitSnapshot(false)
-		}
+		s.emitSnapshot(firstOverview)
 		return
 	}
 
@@ -1009,7 +1027,7 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 		}
 	}
 
-	if stateChanged {
+	if stateChanged || firstOverview {
 		s.emitSnapshot(true)
 	} else if progressChanged {
 		s.emitSnapshot(false)
@@ -1021,6 +1039,9 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 
 // OnNodeOffline handles a node transitioning offline or being removed.
 func (s *Scheduler) OnNodeOffline(nodeKey string) {
+	s.mu.Lock()
+	delete(s.seenOverview, nodeKey)
+	s.mu.Unlock()
 	if s.poolStore == nil {
 		return
 	}

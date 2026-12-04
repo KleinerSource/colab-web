@@ -14,6 +14,7 @@ struct DevicesView: View {
     @State private var preflightSession: SessionInfo?
     @State private var testingSSHNodeID: String?
     @State private var savingLocalNode = false
+    @State private var showLocalNodeEditor = false
 
     private var visibleOrphanSessions: [SessionInfo] {
         store.filteredSessions.filter { $0.isOrphan }
@@ -62,8 +63,28 @@ struct DevicesView: View {
                             .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
                         }
 
-                        if store.localNodeSupported, let localCfg = store.localNodeConfig, localCfg.enabled {
+                        if store.localNodeSupported {
+                            let localCfg = store.localNodeConfig ?? LocalNodeConfig()
                             Section("本机 Linux GPU") {
+                                Button {
+                                    showLocalNodeEditor = true
+                                } label: {
+                                    HStack(spacing: 10) {
+                                        IconBadgeTile(icon: "desktopcomputer", color: .green, size: 36, cornerRadius: 9)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(localCfg.name.isEmpty ? "local-gpu" : localCfg.name)
+                                                .font(.subheadline.weight(.semibold))
+                                                .foregroundColor(.primary)
+                                            Text("配置路径、CUDA GPU 与代理 · \(localCfg.enabled ? "已启用" : "未启用")")
+                                                .font(.caption2)
+                                                .foregroundColor(.secondary)
+                                        }
+                                        Spacer()
+                                        StatusBadge(text: localCfg.enabled ? "已启用" : "未启用", color: localCfg.enabled ? .green : .secondary, compact: true)
+                                    }
+                                }
+                                .buttonStyle(.plain)
+
                                 Toggle(isOn: Binding(
                                     get: { localCfg.enabled },
                                     set: { next in
@@ -76,13 +97,8 @@ struct DevicesView: View {
                                         }
                                     }
                                 )) {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(localCfg.name.isEmpty ? "local-gpu" : localCfg.name)
-                                            .font(.subheadline.weight(.semibold))
-                                        Text("直接调度宿主机 GPU、PTY 终端与本地文件")
-                                            .font(.caption2)
-                                            .foregroundColor(.secondary)
-                                    }
+                                    Text("启用本机 GPU 算力节点")
+                                        .font(.subheadline)
                                 }
                                 .disabled(savingLocalNode)
                             }
@@ -304,6 +320,10 @@ struct DevicesView: View {
             }
             .sheet(isPresented: $showSSHAddSheet) {
                 SSHNodeEditorSheet(editingNode: nil)
+                    .environmentObject(store)
+            }
+            .sheet(isPresented: $showLocalNodeEditor) {
+                LocalNodeEditorSheet()
                     .environmentObject(store)
             }
             .sheet(item: $editingSSHNode) { node in

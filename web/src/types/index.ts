@@ -370,6 +370,7 @@ export interface DeviceTelemetry {
   disks?: DiskMountInfo[];
   python_version: string;
   cuda_version: string;
+  cuda_available?: boolean;
   torch_version: string;
   torch_cuda_available: boolean;
   drive_mounted: boolean;
@@ -1237,7 +1238,10 @@ export interface NodeScheduleCandidate {
   rclone_installed: boolean;
   rclone_ready: boolean;
   drive_mounted: boolean;
+  disk_used_gb?: number;
+  disk_total_gb?: number;
   disk_free_gb: number;
+  disks?: DiskMountInfo[];
   work_dir?: string;
   download_dir?: string;
   output_dir?: string;

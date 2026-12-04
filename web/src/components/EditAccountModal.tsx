@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { HardDrive, Loader2, Save, X } from 'lucide-react';
+import { HardDrive, Loader2, Save, UserCog } from 'lucide-react';
 import { api } from '../api/client';
 import type { AccountColor, AccountJasnaOverride, AccountSummary } from '../types';
 import {
@@ -11,6 +11,8 @@ import {
 import { AccountColorPicker } from './AccountBadge';
 import { ProxyConfigFields } from './ProxyConfigFields';
 import { useToast } from './Toast';
+import { CHECKBOX_CLASS, INPUT_CLASS, INPUT_SM_CLASS, SELECT_SM_CLASS } from './ui/FormControls';
+import { Modal } from './ui/Modal';
 
 interface EditAccountModalProps {
   account: AccountSummary | null;
@@ -185,25 +187,19 @@ export const EditAccountModal: React.FC<EditAccountModalProps> = ({ account, onC
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-2 sm:p-4">
-      <div className="w-full max-w-2xl rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden">
-        <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-slate-800">
-          <div>
-            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">编辑账号配置：{account.name}</h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              ID: <code className="font-mono">{account.id}</code> · {account.email || account.auth_type}
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-          >
-            <X className="w-5 h-5" />
-          </button>
-        </div>
-
-        <form onSubmit={handleSubmit} className="p-5 space-y-5 max-h-[85vh] overflow-y-auto">
+    <Modal
+      open={account !== null}
+      onClose={onClose}
+      title={`编辑账号配置：${account.name}`}
+      subtitle={
+        <span>
+          ID: <code className="font-mono">{account.id}</code> · {account.email || account.auth_type}
+        </span>
+      }
+      icon={<UserCog className="w-5 h-5 text-amber-500" />}
+      maxWidth="2xl"
+    >
+      <form onSubmit={handleSubmit} className="space-y-5">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">显示名称</label>
@@ -212,12 +208,12 @@ export const EditAccountModal: React.FC<EditAccountModalProps> = ({ account, onC
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 required
-                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm"
+                className={INPUT_CLASS}
               />
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">色标</label>
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">标签色标</label>
               <AccountColorPicker value={color} onChange={setColor} />
             </div>
           </div>
@@ -234,7 +230,7 @@ export const EditAccountModal: React.FC<EditAccountModalProps> = ({ account, onC
                 value={lowBalanceStr}
                 onChange={(e) => setLowBalanceStr(e.target.value)}
                 placeholder="留空继承全局阈值"
-                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm font-mono"
+                className={`${INPUT_CLASS} font-mono`}
               />
             </div>
 
@@ -247,7 +243,7 @@ export const EditAccountModal: React.FC<EditAccountModalProps> = ({ account, onC
                 type="checkbox"
                 checked={enabled}
                 onChange={(e) => setEnabled(e.target.checked)}
-                className="h-4 w-4 accent-amber-500 rounded cursor-pointer"
+                className={CHECKBOX_CLASS}
               />
             </label>
           </div>
@@ -281,14 +277,14 @@ export const EditAccountModal: React.FC<EditAccountModalProps> = ({ account, onC
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-3">
             <label className="flex items-center justify-between cursor-pointer">
               <div className="flex items-center gap-2 text-xs font-semibold">
-                <HardDrive className="w-4 h-4 text-emerald-400" />
+                <HardDrive className="w-4 h-4 text-emerald-500 dark:text-emerald-400" />
                 独立 Jasna Google Drive 上传覆盖
               </div>
               <input
                 type="checkbox"
                 checked={overrideDrive}
                 onChange={(e) => setOverrideDrive(e.target.checked)}
-                className="h-4 w-4 accent-amber-500 rounded cursor-pointer"
+                className={CHECKBOX_CLASS}
               />
             </label>
 
@@ -296,11 +292,11 @@ export const EditAccountModal: React.FC<EditAccountModalProps> = ({ account, onC
               <div className="space-y-3 pt-1">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-[11px] text-slate-500 mb-1">上传模式</label>
+                    <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">上传模式</label>
                     <select
                       value={uploadMode}
                       onChange={(e) => setUploadMode(e.target.value as 'rclone' | 'drive_mount' | '')}
-                      className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs"
+                      className={SELECT_SM_CLASS}
                     >
                       <option value="">继承全局模式</option>
                       <option value="rclone">rclone 独立上传</option>
@@ -308,37 +304,37 @@ export const EditAccountModal: React.FC<EditAccountModalProps> = ({ account, onC
                     </select>
                   </div>
                   <div>
-                    <label className="block text-[11px] text-slate-500 mb-1">Drive 目标 (rclone)</label>
+                    <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">Drive 目标 (rclone)</label>
                     <input
                       type="text"
                       value={driveDest}
                       onChange={(e) => setDriveDest(e.target.value)}
                       placeholder="留空继承全局，例如 gdrive2:Jasna/output"
-                      className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs font-mono"
+                      className={`${INPUT_SM_CLASS} font-mono`}
                     />
                   </div>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-[11px] text-slate-500 mb-1">Drive 挂载目录</label>
+                    <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">Drive 挂载目录</label>
                     <input
                       type="text"
                       value={driveMountDir}
                       onChange={(e) => setDriveMountDir(e.target.value)}
                       placeholder="留空继承全局"
-                      className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs font-mono"
+                      className={`${INPUT_SM_CLASS} font-mono`}
                     />
                   </div>
                   <div>
                     <div className="flex items-center justify-between mb-1">
-                      <label className="text-[11px] text-slate-500">独立上传后缀重命名</label>
-                      <label className="flex items-center gap-1 text-[11px] text-slate-400 cursor-pointer">
+                      <label className="text-[11px] text-slate-500 dark:text-slate-400">独立上传后缀重命名</label>
+                      <label className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 cursor-pointer">
                         <input
                           type="checkbox"
                           checked={overrideSuffix}
                           onChange={(e) => setOverrideSuffix(e.target.checked)}
-                          className="accent-amber-500"
+                          className={CHECKBOX_CLASS}
                         />
                         覆盖后缀
                       </label>
@@ -349,23 +345,26 @@ export const EditAccountModal: React.FC<EditAccountModalProps> = ({ account, onC
                       disabled={!overrideSuffix}
                       onChange={(e) => setUploadSuffix(e.target.value)}
                       placeholder={overrideSuffix ? '.bin（留空表示保留原后缀）' : '继承全局后缀设置'}
-                      className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs font-mono disabled:opacity-50"
+                      className={`${INPUT_SM_CLASS} font-mono disabled:opacity-50`}
                     />
                   </div>
                 </div>
 
                 <div>
                   <div className="flex items-center justify-between mb-1">
-                    <label className="text-[11px] text-slate-500">
-                      独立 rclone.conf {account.rclone_config_set && <span className="text-emerald-400">（已配置，留空保持不变）</span>}
+                    <label className="text-[11px] text-slate-500 dark:text-slate-400">
+                      独立 rclone.conf{' '}
+                      {account.rclone_config_set && (
+                        <span className="text-emerald-600 dark:text-emerald-400">（已配置，留空保持不变）</span>
+                      )}
                     </label>
                     {account.rclone_config_set && (
-                      <label className="flex items-center gap-1 text-[11px] text-rose-400 cursor-pointer">
+                      <label className="flex items-center gap-1.5 text-[11px] text-rose-600 dark:text-rose-400 cursor-pointer">
                         <input
                           type="checkbox"
                           checked={clearRclone}
                           onChange={(e) => setClearRclone(e.target.checked)}
-                          className="accent-rose-500"
+                          className={CHECKBOX_CLASS}
                         />
                         清空独立 rclone.conf
                       </label>
@@ -376,7 +375,7 @@ export const EditAccountModal: React.FC<EditAccountModalProps> = ({ account, onC
                     value={rcloneConfig}
                     onChange={(e) => setRcloneConfig(e.target.value)}
                     placeholder="留空继承全局或保持现有独立配置..."
-                    className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 p-2.5 text-xs font-mono"
+                    className={`${INPUT_SM_CLASS} font-mono`}
                   />
                 </div>
               </div>
@@ -390,7 +389,7 @@ export const EditAccountModal: React.FC<EditAccountModalProps> = ({ account, onC
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
               placeholder="可选：记录套餐类型、到期日或用途"
-              className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs"
+              className={INPUT_SM_CLASS}
             />
           </div>
 
@@ -411,8 +410,7 @@ export const EditAccountModal: React.FC<EditAccountModalProps> = ({ account, onC
               保存配置
             </button>
           </div>
-        </form>
-      </div>
-    </div>
+      </form>
+    </Modal>
   );
 };

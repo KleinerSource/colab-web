@@ -24,6 +24,7 @@ import { getAccountDotClass, isAccountReadyForColab, isColabSession } from '../c
 import { AddAccountModal } from '../components/AddAccountModal';
 import { EditAccountModal } from '../components/EditAccountModal';
 import { useToast } from '../components/Toast';
+import { useConfirm } from '../components/ui/ConfirmDialog';
 
 interface AccountsPageProps {
   accounts: AccountSummary[];
@@ -43,6 +44,7 @@ export const AccountsPage: React.FC<AccountsPageProps> = ({
   onSelectScopeAndNavigate,
 }) => {
   const { pushToast } = useToast();
+  const confirm = useConfirm();
   const [addOpen, setAddOpen] = useState(false);
   const [reauthTarget, setReauthTarget] = useState<AccountSummary | null>(null);
   const [editTarget, setEditTarget] = useState<AccountSummary | null>(null);
@@ -85,9 +87,14 @@ export const AccountsPage: React.FC<AccountsPageProps> = ({
   };
 
   const handleDelete = async (acc: AccountSummary) => {
-    if (!confirm(`确定要删除账号 "${acc.name}" 吗？\n这将断开该账号的 SSH 隧道并清理其本地托管凭据与 sessions.json（不会影响云端 Google 账号本身）。`)) {
-      return;
-    }
+    const ok = await confirm({
+      title: `删除账号 "${acc.name}"？`,
+      description:
+        '这将断开该账号的 SSH 隧道并清理其本地托管凭据与 sessions.json（不会影响云端 Google 账号本身）。',
+      confirmLabel: '确认删除',
+      tone: 'danger',
+    });
+    if (!ok) return;
     setBusyId(`del:${acc.id}`);
     try {
       await api.deleteAccount(acc.id);
@@ -281,8 +288,8 @@ export const AccountsPage: React.FC<AccountsPageProps> = ({
               </div>
 
               {acc.last_error && (
-                <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300 flex items-start gap-2">
-                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-400" />
+                <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-700 dark:text-rose-300 flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-500 dark:text-rose-400" />
                   <span className="break-all">{acc.last_error}</span>
                 </div>
               )}

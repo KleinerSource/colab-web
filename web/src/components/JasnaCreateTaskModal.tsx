@@ -27,7 +27,6 @@ import type {
   JasnaConfig,
   JasnaConfigResponse,
   JasnaGPUStatus,
-  JasnaOverview,
   JasnaTaskPreset,
   JasnaTaskStatus,
   ManagedTask,
@@ -37,8 +36,10 @@ import type {
   SplitMode,
   TaskInputItem,
 } from '../types';
+import { parseUrlLines as parseHttpUrlLines } from '../utils/urlList';
 import { useToast } from './Toast';
 import { RemoteVideoPickerModal } from './RemoteVideoPickerModal';
+import { Modal } from './ui/Modal';
 import {
   deriveStemFromPath,
   formatGPUOptionLabel,
@@ -58,21 +59,15 @@ interface JasnaCreateTaskModalProps {
   allSessions?: SessionInfo[];
   nodeCandidates?: NodeScheduleCandidate[];
   gpus?: JasnaGPUStatus[];
-  overview: JasnaOverview | null;
   cfgMeta: JasnaConfigResponse | null;
   initialPresetId?: string | null;
   initialGpuIndex?: string;
   initialCloneTask?: ManagedTask | null;
   editTask?: ManagedTask | null;
   activeTasks?: JasnaTaskStatus[];
-  activeTaskCount: number;
-  maxConcurrent: number;
-  hasRunningTasks: boolean;
   onClose: () => void;
-  onSubmitted?: (task: JasnaTaskStatus) => void;
   onPublished?: (tasks: ManagedTask[]) => void;
   onConfigUpdated: (updated: JasnaConfigResponse) => void;
-  onRefreshOverview?: () => void;
 }
 
 type PublishInputTab = 'url' | 'rclone' | 'shared_path' | 'remote' | 'batch' | 'dir';
@@ -80,24 +75,6 @@ type PublishInputTab = 'url' | 'rclone' | 'shared_path' | 'remote' | 'batch' | '
 function isValidNodePath(p: string): boolean {
   const s = p.trim();
   return s.startsWith('/') || s.startsWith('~/');
-}
-
-function parseUrlLines(rawText: string): TaskInputItem[] {
-  const lines = rawText.split(/\r?\n/);
-  const items: TaskInputItem[] = [];
-  for (const rawLine of lines) {
-    const line = rawLine.trim();
-    if (!line || line.startsWith('#')) continue;
-    const pipeIdx = line.indexOf('|');
-    if (pipeIdx >= 0) {
-      const url = line.slice(0, pipeIdx).trim();
-      const fileName = line.slice(pipeIdx + 1).trim();
-      if (url) items.push({ source: 'url', url, file_name: fileName || undefined });
-    } else {
-      items.push({ source: 'url', url: line });
-    }
-  }
-  return items;
 }
 
 function parsePlainLines(rawText: string, source: 'rclone' | 'shared_path'): TaskInputItem[] {
@@ -116,7 +93,6 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
   allSessions = [],
   nodeCandidates = [],
   gpus,
-  overview: _overview,
   cfgMeta,
   initialPresetId,
   initialGpuIndex,
@@ -282,8 +258,18 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
     [scopedCandidates, mode]
   );
 
+  const parsedUrlResult = useMemo(() => parseHttpUrlLines(urlLinesText, 50), [urlLinesText]);
+
   const parsedMultiItems = useMemo(() => {
-    if (inputSource === 'url') return parseUrlLines(urlLinesText);
+    if (inputSource === 'url') {
+      return parsedUrlResult.valid.map(
+        (item): TaskInputItem => ({
+          source: 'url',
+          url: item.url,
+          ...(item.file_name ? { file_name: item.file_name } : {}),
+        })
+      );
+    }
     if (inputSource === 'rclone') return parsePlainLines(rcloneLinesText, 'rclone');
     if (inputSource === 'shared_path') return parsePlainLines(sharedPathLinesText, 'shared_path');
     if (inputSource === 'batch') {
@@ -293,7 +279,7 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
         .map((p): TaskInputItem => ({ source: 'remote', path: p }));
     }
     return [];
-  }, [inputSource, urlLinesText, rcloneLinesText, sharedPathLinesText, batchPaths]);
+  }, [inputSource, parsedUrlResult, rcloneLinesText, sharedPathLinesText, batchPaths]);
 
   const applyPresetFields = useCallback(
     (p: JasnaTaskPreset) => {
@@ -906,152 +892,163 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
 
   return (
     <>
-      <div
-        className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-2 sm:p-4"
-        onClick={(e) => {
-          if (e.target === e.currentTarget && !videoPickerOpen) onClose();
-        }}
-      >
-        <form
-          onSubmit={handleSubmitTask}
-          className="w-full max-w-3xl max-h-[92dvh] rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-col shadow-2xl overflow-hidden"
-        >
-          {/* Header */}
-          <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <h3 className="text-base font-bold">
-                {isEditing ? `编辑任务 (${editTask?.id})` : '发布多节点视频任务'}
-              </h3>
-              <span
-                className={`text-[11px] px-2 py-0.5 rounded-full font-mono font-semibold border ${
-                  freeSlotsInScope > 0
-                    ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-400'
-                    : 'border-amber-500/40 bg-amber-500/15 text-amber-400'
-                }`}
-              >
-                就绪节点 {readyCount}/{scopedCandidates.length} · 空闲槽位 {freeSlotsInScope}
-              </span>
-            </div>
-
-            <div className="flex items-center gap-2">
-              <div className="flex items-center gap-1 rounded-xl bg-slate-100 dark:bg-slate-950 p-1 text-xs">
-                <button
-                  type="button"
-                  onClick={() => setMode('run')}
-                  className={`px-2.5 py-1 rounded-lg font-medium cursor-pointer ${
-                    mode === 'run' ? 'bg-emerald-500 text-slate-950' : 'text-slate-500'
-                  }`}
-                >
-                  正式修复
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMode('trial');
-                    if (inputSource === 'batch' || inputSource === 'dir') {
-                      setInputSource(dispatchMode === 'pinned' ? 'remote' : 'url');
-                    }
-                    if (!model.startsWith('ltx')) setModel('ltx-undistilled');
-                  }}
-                  className={`px-2.5 py-1 rounded-lg font-medium cursor-pointer ${
-                    mode === 'trial' ? 'bg-amber-500 text-slate-950' : 'text-slate-500'
-                  }`}
-                >
-                  试用测速 (trial)
-                </button>
-              </div>
-              <button
-                type="button"
-                onClick={onClose}
-                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                title="关闭"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
+      <Modal
+        open={open}
+        onClose={onClose}
+        maxWidth="3xl"
+        busy={submitting}
+        closeOnBackdrop={!videoPickerOpen}
+        closeOnEsc={!videoPickerOpen}
+        bodyClassName="p-0"
+        title={
+          <div className="flex flex-wrap items-center gap-2">
+            <span>{isEditing ? `编辑任务 (${editTask?.id})` : '发布多节点视频任务'}</span>
+            <span
+              className={`text-[11px] px-2 py-0.5 rounded-full font-mono font-semibold border ${
+                freeSlotsInScope > 0
+                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
+                  : 'border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-400'
+              }`}
+            >
+              就绪节点 {readyCount}/{scopedCandidates.length} · 空闲槽位 {freeSlotsInScope}
+            </span>
           </div>
-
-          {/* Body */}
-          <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
-            {/* Section 1: Dispatch Strategy */}
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3.5 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-semibold flex items-center gap-1.5 text-slate-300">
-                  <Network className="w-3.5 h-3.5 text-amber-400" />
-                  算力节点分配策略（完整任务配置自动保存在本地）
-                </span>
-                <div className="flex items-center gap-1 rounded-lg bg-slate-200/70 dark:bg-slate-900 p-0.5 text-xs">
-                  {(
-                    [
-                      { key: 'auto', label: '系统自动分配' },
-                      { key: 'pool', label: '自定义节点池' },
-                      { key: 'pinned', label: '指定单节点' },
-                    ] as const
-                  ).map((opt) => {
-                    const lockedOut = editingNodeLocal && opt.key !== 'pinned';
-                    return (
-                      <button
-                        key={opt.key}
-                        type="button"
-                        disabled={lockedOut}
-                        title={lockedOut ? '节点本地文件/目录任务仅限原指定节点执行' : undefined}
-                        onClick={() => {
-                          if (!lockedOut) setDispatchMode(opt.key);
-                        }}
-                        className={`px-2.5 py-1 rounded-md font-medium cursor-pointer transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
-                          dispatchMode === opt.key
-                            ? 'bg-amber-500 text-slate-950 font-semibold'
-                            : 'text-slate-500 hover:text-slate-300'
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    );
-                  })}
-                </div>
+        }
+        headerExtra={
+          <div className="flex items-center gap-1 rounded-xl bg-slate-100 dark:bg-slate-950 p-1 text-xs">
+            <button
+              type="button"
+              onClick={() => setMode('run')}
+              className={`px-2.5 py-1 rounded-lg font-medium cursor-pointer ${
+                mode === 'run' ? 'bg-emerald-500 text-slate-950' : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              正式修复
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMode('trial');
+                if (inputSource === 'batch' || inputSource === 'dir') {
+                  setInputSource(dispatchMode === 'pinned' ? 'remote' : 'url');
+                }
+                if (!model.startsWith('ltx')) setModel('ltx-undistilled');
+              }}
+              className={`px-2.5 py-1 rounded-lg font-medium cursor-pointer ${
+                mode === 'trial' ? 'bg-amber-500 text-slate-950' : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              试用测速 (trial)
+            </button>
+          </div>
+        }
+        footer={
+          <div className="flex items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2.5 rounded-xl text-xs border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+            >
+              取消
+            </button>
+            <button
+              type="submit"
+              form="jasna-create-task-form"
+              disabled={submitting}
+              className={`inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl text-slate-950 text-xs sm:text-sm font-bold disabled:opacity-40 cursor-pointer ${
+                freeSlotsInScope > 0 ? 'bg-emerald-500 hover:bg-emerald-400' : 'bg-amber-500 hover:bg-amber-400'
+              }`}
+            >
+              {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Play className="w-4 h-4 fill-current" />}
+              {isEditing
+                ? '保存修改'
+                : freeSlotsInScope > 0
+                ? '发布并自动调度'
+                : '发布到本地队列（等待空闲节点）'}
+            </button>
+          </div>
+        }
+      >
+        <form id="jasna-create-task-form" onSubmit={handleSubmitTask} className="p-4 sm:p-5 space-y-4">
+          {/* Section 1: Dispatch Strategy */}
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3.5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-semibold flex items-center gap-1.5 text-slate-700 dark:text-slate-300">
+                <Network className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                算力节点分配策略（完整任务配置自动保存在本地）
+              </span>
+              <div className="flex items-center gap-1 rounded-lg bg-slate-200/70 dark:bg-slate-900 p-0.5 text-xs">
+                {(
+                  [
+                    { key: 'auto', label: '系统自动分配' },
+                    { key: 'pool', label: '自定义节点池' },
+                    { key: 'pinned', label: '指定单节点' },
+                  ] as const
+                ).map((opt) => {
+                  const lockedOut = editingNodeLocal && opt.key !== 'pinned';
+                  return (
+                    <button
+                      key={opt.key}
+                      type="button"
+                      disabled={lockedOut}
+                      title={lockedOut ? '节点本地文件/目录任务仅限原指定节点执行' : undefined}
+                      onClick={() => {
+                        if (!lockedOut) setDispatchMode(opt.key);
+                      }}
+                      className={`px-2.5 py-1 rounded-md font-medium cursor-pointer transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
+                        dispatchMode === opt.key
+                          ? 'bg-amber-500 text-slate-950 font-semibold'
+                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
               </div>
+            </div>
 
-              {editingNodeLocal && (
-                <div className="text-[11px] text-amber-300 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5">
-                  当前任务引用了节点本地文件或目录，已锁定为「指定原节点」执行；如需切换其他节点，请复用参数后改用 URL 直链、rclone 或共享路径重新发布。
-                </div>
-              )}
+            {editingNodeLocal && (
+              <div className="text-[11px] text-amber-700 dark:text-amber-300 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5">
+                当前任务引用了节点本地文件或目录，已锁定为「指定原节点」执行；如需切换其他节点，请复用参数后改用 URL 直链、rclone 或共享路径重新发布。
+              </div>
+            )}
 
-              {dispatchMode === 'auto' && (
-                <div className="text-[11px] text-slate-400 leading-relaxed">
-                  系统自动筛选所有「配置完整」的在线节点，按空闲槽位、GPU 利用率与显存余量综合打分派发；工作目录、暂存目录与成品输出路径由实际执行节点自身配置控制。
-                </div>
-              )}
+            {dispatchMode === 'auto' && (
+              <div className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
+                系统自动筛选所有「配置完整」的在线节点，按空闲槽位、GPU 利用率与显存余量综合打分派发；工作目录、暂存目录与成品输出路径由实际执行节点自身配置控制。
+              </div>
+            )}
 
-              {dispatchMode === 'pool' && (
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between text-[11px] text-slate-400">
-                    <span>
-                      勾选允许参与自动调度的算力节点（{candidateNodes.length}/{installedNodeCandidates.length}）：
-                    </span>
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setCandidateNodes(
-                            sortedNodeCandidates
-                              .filter((n) => (mode === 'trial' ? n.eligible_for_trial : n.eligible_for_run))
-                              .map((n) => n.node_key)
-                          )
-                        }
-                        className="text-amber-400 hover:underline cursor-pointer"
-                      >
-                        仅选就绪节点
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setCandidateNodes(installedNodeCandidates.map((n) => n.node_key))}
-                        className="text-sky-400 hover:underline cursor-pointer"
-                      >
-                        全选已部署
-                      </button>
-                    </div>
+            {dispatchMode === 'pool' && (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-400">
+                  <span>
+                    勾选允许参与自动调度的算力节点（{candidateNodes.length}/{installedNodeCandidates.length}）：
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setCandidateNodes(
+                          sortedNodeCandidates
+                            .filter((n) => (mode === 'trial' ? n.eligible_for_trial : n.eligible_for_run))
+                            .map((n) => n.node_key)
+                        )
+                      }
+                      className="text-amber-600 dark:text-amber-400 hover:underline cursor-pointer"
+                    >
+                      仅选就绪节点
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCandidateNodes(installedNodeCandidates.map((n) => n.node_key))}
+                      className="text-sky-600 dark:text-sky-400 hover:underline cursor-pointer"
+                    >
+                      全选已部署
+                    </button>
                   </div>
+                </div>
                   {sortedNodeCandidates.length === 0 ? (
                     <div className="text-[11px] text-slate-500 py-2">暂无已配置的在线算力节点</div>
                   ) : (
@@ -1198,8 +1195,8 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
             {!isEditing && (
               <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <span className="font-semibold flex items-center gap-1.5 text-slate-300">
-                    <Bookmark className="w-3.5 h-3.5 text-amber-400" />
+                  <span className="font-semibold flex items-center gap-1.5 text-slate-700 dark:text-slate-300">
+                    <Bookmark className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
                     参数预设
                   </span>
                 </div>
@@ -1213,12 +1210,12 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
                         onClick={() => applyPresetFields(p)}
                         className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs cursor-pointer transition-colors ${
                           selectedPresetId === p.id
-                            ? 'border-amber-500/60 bg-amber-500/20 text-amber-300 font-semibold'
-                            : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-300 hover:border-amber-500/40'
+                            ? 'border-amber-500/60 bg-amber-500/20 text-amber-700 dark:text-amber-300 font-semibold'
+                            : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:border-amber-500/40'
                         }`}
                       >
                         <span>{p.name}</span>
-                        <span className="text-[10px] font-mono text-slate-400">
+                        <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
                           {p.model} · .{p.output_format}
                         </span>
                       </button>
@@ -1322,9 +1319,23 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
                       placeholder={'每行一条视频直链（支持 URL | 自定义文件名.mp4）：\nhttps://example.com/ep01.mp4 | ep01.mp4\nhttps://example.com/ep02.mp4'}
                       className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs font-mono"
                     />
-                    <div className="flex items-center justify-between text-[11px] text-slate-500">
-                      <span>分配到节点后自动断点续传下载并校验视频流</span>
-                      <span className="font-mono text-amber-400">已识别 {parsedMultiItems.length} 条链接</span>
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                      <span>分配到节点后自动断点续传下载并校验视频流（单次最多 50 条）</span>
+                      <div className="flex flex-wrap items-center gap-2 font-mono">
+                        {parsedUrlResult.invalid.length > 0 && (
+                          <span className="text-rose-600 dark:text-rose-400">
+                            忽略 {parsedUrlResult.invalid.length} 条无效链接
+                          </span>
+                        )}
+                        {parsedUrlResult.truncated > 0 && (
+                          <span className="text-amber-600 dark:text-amber-400">
+                            已截断超出 {parsedUrlResult.truncated} 条
+                          </span>
+                        )}
+                        <span className="text-amber-600 dark:text-amber-400">
+                          已识别 {parsedMultiItems.length} 条链接
+                        </span>
+                      </div>
                     </div>
                   </div>
                 )}
@@ -1340,7 +1351,7 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
                     />
                     <div className="flex items-center justify-between text-[11px] text-slate-500">
                       <span>仅会调度到已配置 rclone 的节点上拉取并处理</span>
-                      <span className="font-mono text-amber-400">已识别 {parsedMultiItems.length} 项</span>
+                      <span className="font-mono text-amber-600 dark:text-amber-400">已识别 {parsedMultiItems.length} 项</span>
                     </div>
                   </div>
                 )}
@@ -1356,7 +1367,7 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
                     />
                     <div className="flex items-center justify-between text-[11px] text-slate-500">
                       <span>适合多台主机挂载同一 NAS/NFS 共享目录的场景（绝不删除源文件）</span>
-                      <span className="font-mono text-amber-400">已识别 {parsedMultiItems.length} 项</span>
+                      <span className="font-mono text-amber-600 dark:text-amber-400">已识别 {parsedMultiItems.length} 项</span>
                     </div>
                   </div>
                 )}
@@ -1786,34 +1797,9 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
                 </div>
               )}
             </div>
-          </div>
 
-          {/* Footer */}
-          <div className="px-4 sm:px-5 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 flex items-center justify-end gap-2">
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-4 py-2.5 rounded-xl text-xs border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-            >
-              取消
-            </button>
-            <button
-              type="submit"
-              disabled={submitting}
-              className={`inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl text-slate-950 text-xs sm:text-sm font-bold disabled:opacity-40 cursor-pointer ${
-                freeSlotsInScope > 0 ? 'bg-emerald-500 hover:bg-emerald-400' : 'bg-amber-500 hover:bg-amber-400'
-              }`}
-            >
-              {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Play className="w-4 h-4 fill-current" />}
-              {isEditing
-                ? '保存修改'
-                : freeSlotsInScope > 0
-                ? '发布并自动调度'
-                : '发布到本地队列（等待空闲节点）'}
-            </button>
-          </div>
         </form>
-      </div>
+      </Modal>
 
       {effectiveTargetSessionKey && (
         <RemoteVideoPickerModal

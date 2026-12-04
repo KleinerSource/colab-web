@@ -1,9 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Download, FolderOpen, TerminalSquare } from 'lucide-react';
 import type { AccountSummary, HealthInfo, NavTab, SessionInfo, WizardSource } from '../types';
-import { AccountBadge, formatSessionOptionLabel, getSessionKey, isAccountReadyForColab, ProviderBadge } from '../components/AccountBadge';
+import { getSessionKey, isAccountReadyForColab } from '../components/AccountBadge';
 import { FileManagerPanel } from '../components/FileManagerPanel';
 import { NodeRequiredEmptyState } from '../components/NodeRequiredEmptyState';
+import { NodeSelect } from '../components/NodeSelect';
 import { VideoDownloadPanel } from '../components/VideoDownloadPanel';
 import { pushRoute } from '../utils/router';
 
@@ -19,6 +20,7 @@ interface FilesProps {
   onSelectSession?: (session: string) => void;
   onOpenWizard: (source?: WizardSource) => void;
   onNavigate: (tab: NavTab) => void;
+  onOpenTerminal?: (session: string, tabId: string, title: string) => void;
   onOpenTerminalSplit?: (session: string) => void;
   onUploadCountChange?: (activeCount: number) => void;
 }
@@ -35,6 +37,7 @@ export const Files: React.FC<FilesProps> = ({
   onSelectSession,
   onOpenWizard,
   onNavigate,
+  onOpenTerminal,
   onOpenTerminalSplit,
   onUploadCountChange,
 }) => {
@@ -95,49 +98,31 @@ export const Files: React.FC<FilesProps> = ({
               >
                 <Download className="w-3.5 h-3.5" /> 批量下载
                 {activeDownloads > 0 && (
-                  <span className="px-1.5 py-0.2 rounded-full bg-slate-950/80 text-sky-400 text-[10px] font-bold">
+                  <span className="px-1.5 py-0.5 rounded-full bg-slate-950/80 text-sky-400 text-[10px] font-bold">
                     {activeDownloads}
                   </span>
                 )}
               </button>
             </div>
 
-            <select
+            <NodeSelect
+              sessions={sessions}
+              allSessions={allSessions ?? sessions}
               value={session}
-              onChange={(e) => {
-                const next = e.target.value;
+              onChange={(next) => {
                 lastAppliedInitialRef.current = next || undefined;
                 setSession(next);
                 onSelectSession?.(next);
                 pushRoute('files', next || undefined, true);
               }}
-              className="rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs"
-            >
-              {activeSessions.map((s) => {
-                const key = getSessionKey(s);
-                return (
-                  <option key={key} value={key}>
-                    {formatSessionOptionLabel(s, activeSessions)}
-                  </option>
-                );
-              })}
-            </select>
-
-            {selectedSession && <ProviderBadge provider={selectedSession.provider} compact />}
-            {selectedSession?.account_name && (!selectedSession.provider || selectedSession.provider === 'colab') && (
-              <AccountBadge
-                name={selectedSession.account_name}
-                color={selectedSession.account_color}
-                email={selectedSession.account_email}
-                compact
-              />
-            )}
+            />
 
             {onOpenTerminalSplit && (
               <button
+                type="button"
                 onClick={() => session && onOpenTerminalSplit(session)}
                 disabled={!session || !sessionExists}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 hover:bg-emerald-500/25 disabled:opacity-40 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 hover:bg-emerald-500/25 disabled:opacity-40 cursor-pointer"
               >
                 <TerminalSquare className="w-3.5 h-3.5" /> 同屏终端 + 文件
               </button>
@@ -172,6 +157,7 @@ export const Files: React.FC<FilesProps> = ({
           sessionExists={sessionExists}
           visible={visible && subTab === 'downloads'}
           defaultDir={selectedSession?.download_dir}
+          onOpenTerminal={onOpenTerminal}
           onActiveCountChange={setActiveDownloads}
         />
       )}

@@ -20,6 +20,12 @@ func (s *Server) handleListManagedTasks(w http.ResponseWriter, r *http.Request) 
 	if !s.requireJasna(w) {
 		return
 	}
+	if r.URL.Query().Get("refresh") == "1" {
+		if s.nodeReg != nil {
+			s.nodeReg.RefreshAsync()
+		}
+		s.jasna.RefreshAllOnlineOverviewsAsync()
+	}
 	snap := s.jasna.GetTaskPoolSnapshot(r.Context())
 
 	stateFilter := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("state")))

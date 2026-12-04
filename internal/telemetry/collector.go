@@ -51,6 +51,7 @@ type LiveNodeSnapshot struct {
 	DiskUsedGB      float64
 	DiskTotalGB     float64
 	Disks           []DiskMountInfo
+	LibCUDAOK       bool
 	DriveMounted    bool
 	GPUs            []GPUInfo
 }
@@ -74,6 +75,7 @@ type DeviceTelemetry struct {
 	Disks              []DiskMountInfo `json:"disks,omitempty"`
 	PythonVersion      string          `json:"python_version"`
 	CUDAVersion        string          `json:"cuda_version"`
+	CUDAAvailable      bool            `json:"cuda_available,omitempty"`
 	TorchVersion       string          `json:"torch_version"`
 	TorchCUDAAvailable bool            `json:"torch_cuda_available"`
 	DriveMounted       bool            `json:"drive_mounted"`
@@ -84,7 +86,7 @@ type DeviceTelemetry struct {
 
 const sentinel = "__COLAB_WEB_TELEMETRY__"
 
-const probeScriptCommon = `import json, os, platform, posixpath, shutil, subprocess, sys
+const probeScriptCommon = `import ctypes, json, os, platform, posixpath, re, shutil, subprocess, sys
 _res = {
     "hostname": platform.node(),
     "os_info": f"{platform.system()} {platform.release()}",
@@ -99,6 +101,7 @@ _res = {
     "disks": [],
     "uptime_sec": 0.0,
     "cuda_version": "",
+    "cuda_available": False,
     "torch_version": "",
     "torch_cuda_available": False,
     "drive_mounted": os.path.ismount("/content/drive") or os.path.exists("/content/drive/MyDrive"),
@@ -241,6 +244,27 @@ try:
                 })
 except Exception:
     pass
+try:
+    for _clib in ("libcuda.so.1", "/usr/lib64-nvidia/libcuda.so.1", "/usr/lib/x86_64-linux-gnu/libcuda.so.1", "/usr/lib64/libcuda.so.1"):
+        try:
+            _lib = ctypes.CDLL(_clib)
+            _drv_ver = ctypes.c_int(0)
+            if hasattr(_lib, "cuDriverGetVersion") and _lib.cuDriverGetVersion(ctypes.byref(_drv_ver)) == 0 and _drv_ver.value > 0:
+                _res["cuda_available"] = True
+                if not _res["cuda_version"]:
+                    _res["cuda_version"] = f"{_drv_ver.value // 1000}.{(_drv_ver.value % 1000) // 10}"
+                break
+        except Exception:
+            continue
+    if not _res["cuda_available"] and _res["gpus"]:
+        _nv = subprocess.run(["nvidia-smi"], capture_output=True, text=True, timeout=3)
+        _m = re.search(r"CUDA Version:\s*([0-9]+(?:\.[0-9]+)?)", _nv.stdout or "")
+        if _m:
+            _res["cuda_available"] = True
+            if not _res["cuda_version"]:
+                _res["cuda_version"] = _m.group(1)
+except Exception:
+    pass
 `
 
 const torchProbeSnippet = `try:
@@ -248,8 +272,13 @@ const torchProbeSnippet = `try:
     if importlib.util.find_spec("torch") is not None:
         import torch
         _res["torch_version"] = getattr(torch, "__version__", "")
-        _res["torch_cuda_available"] = bool(torch.cuda.is_available())
-        _res["cuda_version"] = getattr(torch.version, "cuda", "") or ""
+        _t_cuda = bool(torch.cuda.is_available())
+        _res["torch_cuda_available"] = _t_cuda
+        if _t_cuda:
+            _res["cuda_available"] = True
+        _tc_ver = getattr(torch.version, "cuda", "") or ""
+        if _tc_ver:
+            _res["cuda_version"] = _tc_ver
 except Exception:
     pass
 `
@@ -270,6 +299,7 @@ type staticEnvEntry struct {
 	osInfo             string
 	pythonVersion      string
 	cudaVersion        string
+	cudaAvailable      bool
 	torchVersion       string
 	torchCUDAAvailable bool
 	expiresAt          time.Time
@@ -668,6 +698,7 @@ func (c *Collector) recordStaticEnvLocked(session string, res *DeviceTelemetry, 
 		osInfo:             firstNonEmpty(res.OSInfo, prev.osInfo),
 		pythonVersion:      firstNonEmpty(res.PythonVersion, prev.pythonVersion),
 		cudaVersion:        firstNonEmpty(res.CUDAVersion, prev.cudaVersion),
+		cudaAvailable:      res.CUDAAvailable || res.TorchCUDAAvailable || (res.TorchVersion == "" && prev.cudaAvailable),
 		torchVersion:       firstNonEmpty(res.TorchVersion, prev.torchVersion),
 		torchCUDAAvailable: res.TorchCUDAAvailable || (res.TorchVersion == "" && prev.torchCUDAAvailable),
 		expiresAt:          now.Add(staticEnvCacheTTL),
@@ -694,6 +725,9 @@ func (c *Collector) applyStaticEnvLocked(session string, tel *DeviceTelemetry, n
 	}
 	if tel.CUDAVersion == "" {
 		tel.CUDAVersion = st.cudaVersion
+	}
+	if !tel.CUDAAvailable && st.cudaAvailable {
+		tel.CUDAAvailable = true
 	}
 	if tel.TorchVersion == "" {
 		tel.TorchVersion = st.torchVersion
@@ -724,6 +758,7 @@ func (c *Collector) synthesizeFromLiveSnapshotLocked(session string, snap *LiveN
 		DiskUsedGB:      snap.DiskUsedGB,
 		DiskTotalGB:     snap.DiskTotalGB,
 		Disks:           disks,
+		CUDAAvailable:   snap.LibCUDAOK && len(snap.GPUs) > 0,
 		DriveMounted:    snap.DriveMounted,
 		GPUs:            gpus,
 		ProbeMethod:     "watch",
@@ -1004,6 +1039,9 @@ func parseTelemetry(stdout, session, method string) (*DeviceTelemetry, bool) {
 				tel.CollectedAt = time.Now()
 				if tel.GPUs == nil {
 					tel.GPUs = []GPUInfo{}
+				}
+				if tel.TorchCUDAAvailable {
+					tel.CUDAAvailable = true
 				}
 				return &tel, true
 			}

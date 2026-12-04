@@ -1,15 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  AlertCircle,
-  AlertTriangle,
-  ArrowRight,
   CheckCheck,
-  CheckCircle2,
-  ChevronDown,
-  ChevronUp,
-  Copy,
   Download,
-  Info,
   Loader2,
   RefreshCw,
   ScrollText,
@@ -24,15 +16,8 @@ import type {
   LogLevel,
   NavTab,
 } from '../types';
-import {
-  formatRelativeTimeCN,
-  getLogCategoryLabel,
-  LOG_CATEGORY_LABELS,
-  LOG_LEVEL_META,
-  LOG_TARGET_TAB_LABELS,
-  resolveLogTargetTab,
-} from '../utils/logFormat';
-import { AccountBadge } from '../components/AccountBadge';
+import { LOG_CATEGORY_LABELS } from '../utils/logFormat';
+import { formatLogCopyText, LogEntryCard } from '../components/LogEntryCard';
 import { useToast } from '../components/Toast';
 
 interface LogsPageProps {
@@ -41,6 +26,7 @@ interface LogsPageProps {
   unreadCount: number;
   latestLogEntry: ActivityLogEntry | null;
   logsClearedTick: number;
+  initialSubTab?: 'events' | 'cli';
   onMarkAllRead: () => void;
   onSyncLatestSeq: (seq: number) => void;
   onSyncLastReadSeq?: (seq?: number) => void;
@@ -93,32 +79,26 @@ const LEVEL_CARDS: {
   },
 ];
 
-const LevelIcon: React.FC<{ level: LogLevel; className?: string }> = ({ level, className = 'w-4 h-4' }) => {
-  switch (level) {
-    case 'error':
-      return <AlertCircle className={className} />;
-    case 'success':
-      return <CheckCircle2 className={className} />;
-    case 'warning':
-      return <AlertTriangle className={className} />;
-    default:
-      return <Info className={className} />;
-  }
-};
-
 export const LogsPage: React.FC<LogsPageProps> = ({
   accountScope,
   lastReadSeq,
   unreadCount,
   latestLogEntry,
   logsClearedTick,
+  initialSubTab,
   onMarkAllRead,
   onSyncLatestSeq,
   onSyncLastReadSeq,
   onNavigate,
 }) => {
   const { pushToast } = useToast();
-  const [subTab, setSubTab] = useState<'events' | 'cli'>('events');
+  const [subTab, setSubTab] = useState<'events' | 'cli'>(initialSubTab || 'events');
+
+  useEffect(() => {
+    if (initialSubTab) {
+      setSubTab(initialSubTab);
+    }
+  }, [initialSubTab]);
 
   // Event logs state
   const [entries, setEntries] = useState<ActivityLogEntry[]>([]);
@@ -301,9 +281,7 @@ export const LogsPage: React.FC<LogsPageProps> = ({
   };
 
   const copyDetail = async (entry: ActivityLogEntry) => {
-    const text = `[${new Date(entry.timestamp).toLocaleString()}] [${entry.level.toUpperCase()}] ${entry.title}${
-      entry.detail ? `\n${entry.detail}` : ''
-    }`;
+    const text = formatLogCopyText(entry);
     try {
       await navigator.clipboard.writeText(text);
       setCopiedId(entry.id);
@@ -552,144 +530,21 @@ export const LogsPage: React.FC<LogsPageProps> = ({
               </div>
             ) : (
               displayedEntries.map((entry) => {
-                const meta = LOG_LEVEL_META[entry.level] || LOG_LEVEL_META.info;
                 const isUnread = entry.seq > lastReadSeq;
                 const defaultOpen = isUnread && entry.level === 'error';
                 const expanded = expandedIds[entry.id] ?? defaultOpen;
-                const targetTab = resolveLogTargetTab(entry);
-                const targetLabel = targetTab ? LOG_TARGET_TAB_LABELS[targetTab] || '查看关联页' : '';
 
                 return (
-                  <div
+                  <LogEntryCard
                     key={entry.id}
-                    className={`relative overflow-hidden rounded-2xl border transition-all ${
-                      isUnread
-                        ? `${meta.cardBorderClass} bg-white dark:bg-slate-900/90 shadow-sm`
-                        : 'border-slate-200/70 dark:border-slate-800/70 bg-slate-50/70 dark:bg-slate-950/45 opacity-55 hover:opacity-90'
-                    }`}
-                  >
-                    <div
-                      className={`absolute left-0 top-0 bottom-0 w-1 ${
-                        isUnread ? meta.accentBarClass : `${meta.accentBarClass} opacity-35`
-                      }`}
-                    />
-                    <div className="p-3.5 pl-4 space-y-2">
-                      <div className="flex flex-wrap items-start justify-between gap-2">
-                        <div className="flex items-start gap-2.5 min-w-0 flex-1">
-                          <div className={`mt-0.5 shrink-0 ${meta.iconClass}`}>
-                            <LevelIcon level={entry.level} className="w-4 h-4" />
-                          </div>
-                          <div className="min-w-0 flex-1 space-y-1">
-                            <div className="flex flex-wrap items-center gap-2">
-                              {isUnread && (
-                                <span
-                                  title="未读日志"
-                                  className="text-[10px] px-1.5 py-0.5 rounded-full bg-amber-500/20 text-amber-500 font-semibold"
-                                >
-                                  未读
-                                </span>
-                              )}
-                              <span
-                                className={`text-sm break-words ${
-                                  isUnread
-                                    ? 'font-semibold text-slate-900 dark:text-slate-100'
-                                    : 'font-medium text-slate-600 dark:text-slate-400'
-                                }`}
-                              >
-                                {entry.title}
-                              </span>
-                            </div>
-
-                            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                              <span className={`px-1.5 py-0.5 rounded border font-medium ${meta.pillClass}`}>
-                                {meta.label}
-                              </span>
-                              <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
-                                {getLogCategoryLabel(entry.category)}
-                              </span>
-                              {entry.account_name && (
-                                <AccountBadge name={entry.account_name} color={entry.account_color} compact />
-                              )}
-                              {entry.session_name && (
-                                <span className="px-1.5 py-0.5 rounded font-mono bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
-                                  设备: {entry.session_name}
-                                </span>
-                              )}
-                              {entry.action && (
-                                <span className="font-mono text-[10px] text-slate-400">
-                                  {entry.action}
-                                </span>
-                              )}
-                            </div>
-                          </div>
-                        </div>
-
-                        <div className="text-right shrink-0 space-y-0.5">
-                          <div className="text-xs text-slate-600 dark:text-slate-300 font-medium">
-                            {formatRelativeTimeCN(entry.timestamp)}
-                          </div>
-                          <div className="text-[10px] font-mono text-slate-400">
-                            {new Date(entry.timestamp).toLocaleString()}
-                          </div>
-                        </div>
-                      </div>
-
-                      {entry.detail && (
-                        <div className="pl-6.5">
-                          {expanded ? (
-                            <pre className="rounded-xl bg-slate-50 dark:bg-slate-950/90 border border-slate-200 dark:border-slate-800 p-3 text-xs font-mono text-slate-700 dark:text-slate-300 whitespace-pre-wrap break-words max-h-60 overflow-y-auto">
-                              {entry.detail}
-                            </pre>
-                          ) : (
-                            <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                              {entry.detail}
-                            </div>
-                          )}
-                        </div>
-                      )}
-
-                      <div className="pl-6.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-                        <div className="flex items-center gap-3">
-                          {entry.detail && (
-                            <button
-                              type="button"
-                              onClick={() => toggleExpand(entry.id, defaultOpen)}
-                              className="inline-flex items-center gap-1 text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer"
-                            >
-                              {expanded ? (
-                                <>
-                                  <ChevronUp className="w-3.5 h-3.5" /> 收起详情
-                                </>
-                              ) : (
-                                <>
-                                  <ChevronDown className="w-3.5 h-3.5" /> 展开详情
-                                </>
-                              )}
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => void copyDetail(entry)}
-                            className="inline-flex items-center gap-1 text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer"
-                          >
-                            <Copy className="w-3.5 h-3.5" />
-                            <span>{copiedId === entry.id ? '已复制' : '复制日志'}</span>
-                          </button>
-                        </div>
-
-                        {targetTab && targetTab !== 'logs' && (
-                          <button
-                            type="button"
-                            onClick={() => onNavigate(targetTab, entry.session || undefined)}
-                            className="inline-flex items-center gap-1 font-medium text-amber-600 dark:text-amber-400 hover:underline cursor-pointer"
-                          >
-                            <span>{targetLabel}</span>
-                            <ArrowRight className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  </div>
+                    entry={entry}
+                    isUnread={isUnread}
+                    expanded={expanded}
+                    copied={copiedId === entry.id}
+                    onToggleExpand={() => toggleExpand(entry.id, defaultOpen)}
+                    onCopy={() => void copyDetail(entry)}
+                    onNavigate={onNavigate}
+                  />
                 );
               })
             )}

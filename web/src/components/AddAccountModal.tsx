@@ -8,7 +8,6 @@ import {
   Loader2,
   ShieldCheck,
   Upload,
-  X,
 } from 'lucide-react';
 import { api } from '../api/client';
 import type { AccountColor, AccountSummary } from '../types';
@@ -21,6 +20,8 @@ import {
 import { AccountColorPicker } from './AccountBadge';
 import { ProxyConfigFields } from './ProxyConfigFields';
 import { useToast } from './Toast';
+import { CHECKBOX_CLASS, INPUT_CLASS, INPUT_SM_CLASS } from './ui/FormControls';
+import { Modal } from './ui/Modal';
 
 export interface AccountAuthFormProps {
   reauthAccount?: AccountSummary | null;
@@ -51,6 +52,8 @@ export const AccountAuthForm: React.FC<AccountAuthFormProps> = ({
   const [noProxy, setNoProxy] = useState('');
   const [proxyAdvancedOpen, setProxyAdvancedOpen] = useState(false);
   const [proxyValidationErr, setProxyValidationErr] = useState('');
+  const [proxyTesting, setProxyTesting] = useState(false);
+  const [proxyTestResult, setProxyTestResult] = useState<{ ok: boolean; msg: string } | null>(null);
   const [setDefault, setSetDefault] = useState(defaultSetAsDefault);
 
   // OAuth flow state
@@ -77,6 +80,7 @@ export const AccountAuthForm: React.FC<AccountAuthFormProps> = ({
       setNoProxy(reauthAccount.no_proxy || '');
       setProxyAdvancedOpen(false);
       setProxyValidationErr('');
+      setProxyTestResult(null);
     } else {
       setMode('oauth');
       setName('');
@@ -85,6 +89,7 @@ export const AccountAuthForm: React.FC<AccountAuthFormProps> = ({
       setNoProxy('');
       setProxyAdvancedOpen(false);
       setProxyValidationErr('');
+      setProxyTestResult(null);
       setSetDefault(defaultSetAsDefault);
       setCredentialsJSON('');
       setCredentialsPath('');
@@ -94,6 +99,33 @@ export const AccountAuthForm: React.FC<AccountAuthFormProps> = ({
     setAuthUrl('');
     setAuthCode('');
   }, [reauthAccount, defaultSetAsDefault]);
+
+  const handleTestProxy = async () => {
+    const built = buildProxyConfig(proxyDraft);
+    if (built.error) {
+      setProxyValidationErr(built.error);
+      return;
+    }
+    setProxyValidationErr('');
+    setProxyTesting(true);
+    setProxyTestResult(null);
+    try {
+      const res = await api.testProxy({
+        http_proxy: built.http_proxy,
+        https_proxy: built.https_proxy,
+      });
+      setProxyTestResult({
+        ok: res.ok,
+        msg: res.ok
+          ? `连接成功 (${res.latency_ms}ms) ${res.proxy ? `· via ${res.proxy}` : '· 直连'}`
+          : res.error || `HTTP ${res.status}`,
+      });
+    } catch (err) {
+      setProxyTestResult({ ok: false, msg: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setProxyTesting(false);
+    }
+  };
 
   const resolveProxyPayload = () => {
     const built = buildProxyConfig(proxyDraft);
@@ -270,14 +302,14 @@ export const AccountAuthForm: React.FC<AccountAuthFormProps> = ({
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
             <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-              账号别名 <span className="text-slate-400">(留空自动使用邮箱)</span>
+              显示名称 <span className="text-slate-400">(留空自动使用邮箱)</span>
             </label>
             <input
               type="text"
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="例如：主号 Pro+、实验号 B"
-              className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm"
+              className={INPUT_CLASS}
             />
           </div>
 
@@ -298,7 +330,14 @@ export const AccountAuthForm: React.FC<AccountAuthFormProps> = ({
             advancedOpen={proxyAdvancedOpen}
             onAdvancedOpenChange={setProxyAdvancedOpen}
             validationError={proxyValidationErr}
-            onClearFeedback={() => setProxyValidationErr('')}
+            onClearFeedback={() => {
+              setProxyValidationErr('');
+              setProxyTestResult(null);
+            }}
+            testResult={proxyTestResult}
+            onTest={handleTestProxy}
+            testing={proxyTesting}
+            testLabel="测试连通性"
             title="独立代理覆盖（可选）"
             noneLabel="继承全局代理"
             noneDescription="未覆盖，该账号将沿用系统全局代理（支持直接粘贴完整代理地址自动识别）。"
@@ -369,7 +408,7 @@ export const AccountAuthForm: React.FC<AccountAuthFormProps> = ({
                 type="checkbox"
                 checked={setDefault}
                 onChange={(e) => setSetDefault(e.target.checked)}
-                className="accent-amber-500 rounded"
+                className={CHECKBOX_CLASS}
               />
               添加后设为默认账号（新建设备时默认选中）
             </label>
@@ -451,7 +490,7 @@ export const AccountAuthForm: React.FC<AccountAuthFormProps> = ({
                 value={credentialsPath}
                 onChange={(e) => setCredentialsPath(e.target.value)}
                 placeholder="~/.config/gcloud/application_default_credentials_work.json"
-                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs font-mono"
+                className={`${INPUT_SM_CLASS} font-mono`}
               />
             </div>
           )}
@@ -465,7 +504,7 @@ export const AccountAuthForm: React.FC<AccountAuthFormProps> = ({
               value={emailHint}
               onChange={(e) => setEmailHint(e.target.value)}
               placeholder="user@gmail.com"
-              className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs"
+              className={INPUT_SM_CLASS}
             />
           </div>
 
@@ -474,7 +513,7 @@ export const AccountAuthForm: React.FC<AccountAuthFormProps> = ({
               type="checkbox"
               checked={setDefault}
               onChange={(e) => setSetDefault(e.target.checked)}
-              className="accent-amber-500 rounded"
+              className={CHECKBOX_CLASS}
             />
             添加后设为默认账号
           </label>
@@ -517,48 +556,29 @@ export const AddAccountModal: React.FC<AddAccountModalProps> = ({
   onClose,
   onSaved,
 }) => {
-  if (!open) return null;
   const isReauth = Boolean(reauthAccount);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-2 sm:p-4">
-      <div className="w-full max-w-2xl rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden">
-        <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-slate-800">
-          <div className="flex items-center gap-2.5">
-            <div className="p-2 rounded-lg bg-amber-500/15 text-amber-500">
-              <KeyRound className="w-5 h-5" />
-            </div>
-            <div>
-              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                {isReauth ? `重新授权账号：${reauthAccount?.name}` : '添加 Google Colab 账号'}
-              </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                {isReauth
-                  ? '刷新该账号的 OAuth2 Refresh Token（仅更新凭据文件，保留设备与配置）'
-                  : '每个新增账号均使用独立的凭据文件与 sessions.json，支持多号并发控制'}
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-          >
-            <X className="w-5 h-5" />
-          </button>
-        </div>
-
-        <div className="p-5 max-h-[85vh] overflow-y-auto">
-          <AccountAuthForm
-            reauthAccount={reauthAccount}
-            onCancel={onClose}
-            onSaved={(acc) => {
-              onSaved(acc);
-              onClose();
-            }}
-          />
-        </div>
-      </div>
-    </div>
+    <Modal
+      open={open}
+      onClose={onClose}
+      title={isReauth ? `重新授权账号：${reauthAccount?.name}` : '添加 Google Colab 账号'}
+      subtitle={
+        isReauth
+          ? '刷新该账号的 OAuth2 Refresh Token（仅更新凭据文件，保留设备与配置）'
+          : '每个新增账号均使用独立的凭据文件与 sessions.json，支持多号并发控制'
+      }
+      icon={<KeyRound className="w-5 h-5 text-amber-500" />}
+      maxWidth="2xl"
+    >
+      <AccountAuthForm
+        reauthAccount={reauthAccount}
+        onCancel={onClose}
+        onSaved={(acc) => {
+          onSaved(acc);
+          onClose();
+        }}
+      />
+    </Modal>
   );
 };

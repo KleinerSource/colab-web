@@ -207,6 +207,7 @@ func TestCollectorSynthesizesFromLiveSnapshotAndSplitsTorchProbe(t *testing.T) {
 				{MountPoint: "/mnt/nvme2", Device: "/dev/nvme2n1", FSType: "xfs", UsedGB: 100.0, TotalGB: 500.0, FreeGB: 400.0, IsPrimary: true},
 				{MountPoint: "/", Device: "/dev/nvme0n1p2", FSType: "ext4", UsedGB: 40.0, TotalGB: 200.0, FreeGB: 160.0},
 			},
+			LibCUDAOK:       true,
 			GPUs:            []GPUInfo{{Name: "RTX 4090", UtilPercent: 42.0, MemUsedMB: 6000, MemTotalMB: 24576}},
 		}, true
 	})
@@ -238,6 +239,9 @@ func TestCollectorSynthesizesFromLiveSnapshotAndSplitsTorchProbe(t *testing.T) {
 	}
 	if len(tel.Disks) != 2 || tel.Disks[0].MountPoint != "/mnt/nvme2" || !tel.Disks[0].IsPrimary || tel.Disks[1].MountPoint != "/" {
 		t.Fatalf("expected multi-disk telemetry synthesized from live snapshot, got %+v", tel.Disks)
+	}
+	if !tel.CUDAAvailable {
+		t.Fatalf("expected CUDAAvailable=true synthesized from live snapshot LibCUDAOK=true")
 	}
 	collector.pollOnlineSessions()
 	sshExec.mu.Lock()
@@ -310,4 +314,79 @@ func (r *scriptCaptureRunner) Run(ctx context.Context, opts colab.RunOptions, ar
 }
 func (r *scriptCaptureRunner) RunStream(ctx context.Context, opts colab.RunOptions, onLine colab.StreamCallback, args ...string) (colab.RunResult, error) {
 	return r.inner.RunStream(ctx, opts, onLine, args...)
+}
+
+func TestProbeTelemetryDriverCUDAWithoutSystemTorch(t *testing.T) {
+	tmp := t.TempDir()
+	sessionsPath := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessionsPath, []byte(`{"active1":{"name":"active1","endpoint":"m-s-test"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "config.json"), config.AppOverrides{
+		SessionConfigPath: sessionsPath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	sshNode, err := store.AddSSHNode(config.SSHNodeConfig{
+		Name:    "Pro6000",
+		Host:    "10.0.0.10",
+		User:    "root",
+		Enabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sshKey := nodes.FormatSSHNodeKey(sshNode.ID)
+
+	sshExec := &driverCUDAOnlySSH{
+		stdout: sentinel + `{"hostname":"pro6000","os_info":"Linux 6.8","python_version":"3.12.3","cuda_version":"12.8","cuda_available":true,"torch_version":"","torch_cuda_available":false,"cpu_cores":48,"load_1m":0.0,"cpu_usage_percent":6.2,"ram_used_mb":78643,"ram_total_mb":128307,"disk_used_gb":777.8,"disk_total_gb":1843.2,"uptime_sec":900,"drive_mounted":false,"gpus":[{"name":"NVIDIA RTX PRO 6000","util_percent":17,"mem_used_mb":70684,"mem_total_mb":97887,"temp_c":47,"power_w":47.5}]}` + "\n",
+	}
+
+	collector := NewCollector(&spyRunner{}, store)
+	collector.SetSSHExecutor(sshExec)
+	defer collector.Shutdown()
+
+	tel, err := collector.Collect(context.Background(), sshKey, true)
+	if err != nil {
+		t.Fatalf("Collect failed: %v", err)
+	}
+	if !tel.CUDAAvailable || tel.CUDAVersion != "12.8" || tel.TorchCUDAAvailable {
+		t.Fatalf("expected driver-level cuda_available=true cuda_version=12.8 torch_cuda_available=false, got %+v", tel)
+	}
+
+	// Subsequent watch synthesis without LibCUDAOK still preserves static cudaAvailable/cudaVersion.
+	collector.SetLiveSnapshotProvider(func(session string, maxAge time.Duration) (*LiveNodeSnapshot, bool) {
+		return &LiveNodeSnapshot{
+			Session:     sshKey,
+			Streaming:   true,
+			CollectedAt: time.Now(),
+			GPUs:        []GPUInfo{{Name: "NVIDIA RTX PRO 6000", UtilPercent: 17}},
+		}, true
+	})
+	tel2, err := collector.Collect(context.Background(), sshKey, false)
+	if err != nil {
+		t.Fatalf("Collect from watch failed: %v", err)
+	}
+	if !tel2.CUDAAvailable || tel2.CUDAVersion != "12.8" {
+		t.Fatalf("expected staticEnvCache to preserve cuda_available=true and cuda_version=12.8, got %+v", tel2)
+	}
+}
+
+type driverCUDAOnlySSH struct {
+	stdout string
+}
+
+func (s *driverCUDAOnlySSH) Exec(ctx context.Context, session, command string, stdin io.Reader) (string, string, error) {
+	return s.stdout, "", nil
+}
+
+func (s *driverCUDAOnlySSH) OpenReadStream(ctx context.Context, session, remotePath string) (int64, io.ReadCloser, func(), error) {
+	return 0, nil, nil, nil
+}
+
+func (s *driverCUDAOnlySSH) OpenWriteStream(ctx context.Context, session, remotePath string, r io.Reader) error {
+	return nil
 }

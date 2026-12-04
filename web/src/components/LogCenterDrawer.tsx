@@ -1,27 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  AlertCircle,
-  AlertTriangle,
   ArrowRight,
   Bell,
   CheckCheck,
-  CheckCircle2,
-  ChevronDown,
-  ChevronUp,
-  Copy,
-  Info,
   ScrollText,
   X,
 } from 'lucide-react';
 import type { ActivityLogEntry, LogLevel, NavTab } from '../types';
-import {
-  formatRelativeTimeCN,
-  getLogCategoryLabel,
-  LOG_LEVEL_META,
-  LOG_TARGET_TAB_LABELS,
-  resolveLogTargetTab,
-} from '../utils/logFormat';
-import { AccountBadge } from './AccountBadge';
+import { formatLogCopyText, LogEntryCard } from './LogEntryCard';
 
 interface LogCenterDrawerProps {
   open: boolean;
@@ -41,19 +27,6 @@ const QUICK_FILTERS: { id: 'all' | LogLevel; label: string }[] = [
   { id: 'success', label: '成功' },
   { id: 'warning', label: '警告' },
 ];
-
-const LevelIcon: React.FC<{ level: LogLevel; className?: string }> = ({ level, className = 'w-4 h-4' }) => {
-  switch (level) {
-    case 'error':
-      return <AlertCircle className={className} />;
-    case 'success':
-      return <CheckCircle2 className={className} />;
-    case 'warning':
-      return <AlertTriangle className={className} />;
-    default:
-      return <Info className={className} />;
-  }
-};
 
 export const LogCenterDrawer: React.FC<LogCenterDrawerProps> = ({
   open,
@@ -109,7 +82,7 @@ export const LogCenterDrawer: React.FC<LogCenterDrawerProps> = ({
   };
 
   const copyEntry = async (entry: ActivityLogEntry) => {
-    const text = [entry.title, entry.detail].filter(Boolean).join('\n');
+    const text = formatLogCopyText(entry);
     try {
       await navigator.clipboard.writeText(text);
       setCopiedId(entry.id);
@@ -232,122 +205,25 @@ export const LogCenterDrawer: React.FC<LogCenterDrawerProps> = ({
             </div>
           ) : (
             filtered.map((entry) => {
-              const meta = LOG_LEVEL_META[entry.level] || LOG_LEVEL_META.info;
               const isUnread = entry.seq > lastReadSeq;
               const defaultExpanded = entry.level === 'error';
               const isExpanded = expandedIds[entry.id] ?? defaultExpanded;
-              const targetTab = resolveLogTargetTab(entry);
-              const targetLabel = targetTab ? LOG_TARGET_TAB_LABELS[targetTab] || '查看详情' : '';
 
               return (
-                <div
+                <LogEntryCard
                   key={entry.id}
-                  className={`relative rounded-xl border p-3 transition-colors ${
-                    isUnread
-                      ? `${meta.cardBorderClass} bg-white dark:bg-slate-900 shadow-xs`
-                      : 'border-slate-200 dark:border-slate-800/90 bg-slate-50/50 dark:bg-slate-950/40'
-                  }`}
-                >
-                  <div className="flex items-start gap-2.5">
-                    <div className={`mt-0.5 shrink-0 ${meta.iconClass}`}>
-                      <LevelIcon level={entry.level} className="w-4 h-4" />
-                    </div>
-                    <div className="flex-1 min-w-0 space-y-1">
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 leading-snug break-words flex items-center gap-1.5">
-                          {isUnread && (
-                            <span
-                              title="未读"
-                              className={`inline-block w-1.5 h-1.5 rounded-full shrink-0 ${meta.accentBarClass}`}
-                            />
-                          )}
-                          <span>{entry.title}</span>
-                        </div>
-                        <span
-                          title={new Date(entry.timestamp).toLocaleString()}
-                          className="text-[10px] text-slate-500 shrink-0 whitespace-nowrap"
-                        >
-                          {formatRelativeTimeCN(entry.timestamp)}
-                        </span>
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className={`text-[10px] px-1.5 py-0.5 rounded border font-medium ${meta.pillClass}`}>
-                          {meta.label}
-                        </span>
-                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-200/70 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
-                          {getLogCategoryLabel(entry.category)}
-                        </span>
-                        {entry.account_name && (
-                          <AccountBadge name={entry.account_name} color={entry.account_color} compact />
-                        )}
-                        {entry.session_name && (
-                          <span className="text-[10px] px-1.5 py-0.5 rounded font-mono bg-slate-100 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300">
-                            {entry.session_name}
-                          </span>
-                        )}
-                      </div>
-
-                      {entry.detail && (
-                        <div className="pt-0.5">
-                          {isExpanded ? (
-                            <div className="rounded-lg bg-slate-100 dark:bg-slate-950/90 border border-slate-200 dark:border-slate-800 p-2 text-[11px] font-mono text-slate-700 dark:text-slate-300 whitespace-pre-wrap break-words max-h-36 overflow-y-auto">
-                              {entry.detail}
-                            </div>
-                          ) : (
-                            <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                              {entry.detail}
-                            </div>
-                          )}
-                        </div>
-                      )}
-
-                      <div className="flex items-center justify-between gap-2 pt-0.5">
-                        <div className="flex items-center gap-2">
-                          {entry.detail && (
-                            <button
-                              type="button"
-                              onClick={() => toggleExpand(entry.id, defaultExpanded)}
-                              className="inline-flex items-center gap-0.5 text-[11px] text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
-                            >
-                              {isExpanded ? (
-                                <>
-                                  <ChevronUp className="w-3 h-3" /> 收起
-                                </>
-                              ) : (
-                                <>
-                                  <ChevronDown className="w-3 h-3" /> 详情
-                                </>
-                              )}
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => void copyEntry(entry)}
-                            className="inline-flex items-center gap-0.5 text-[11px] text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
-                          >
-                            <Copy className="w-3 h-3" />
-                            <span>{copiedId === entry.id ? '已复制' : '复制'}</span>
-                          </button>
-                        </div>
-
-                        {targetTab && targetTab !== 'logs' && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onClose();
-                              onNavigate(targetTab, entry.session || undefined);
-                            }}
-                            className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-600 dark:text-amber-400 hover:underline cursor-pointer"
-                          >
-                            <span>{targetLabel}</span>
-                            <ArrowRight className="w-3 h-3" />
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                </div>
+                  entry={entry}
+                  isUnread={isUnread}
+                  expanded={isExpanded}
+                  copied={copiedId === entry.id}
+                  compact
+                  onToggleExpand={() => toggleExpand(entry.id, defaultExpanded)}
+                  onCopy={() => void copyEntry(entry)}
+                  onNavigate={(tab, sess) => {
+                    onClose();
+                    onNavigate(tab, sess);
+                  }}
+                />
               );
             })
           )}

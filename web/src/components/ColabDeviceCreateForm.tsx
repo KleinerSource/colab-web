@@ -1,0 +1,246 @@
+import React from 'react';
+import { Loader2, MemoryStick, Plus, RefreshCw } from 'lucide-react';
+import { getHardwarePreset } from '../constants/hardware';
+import type { AccountSummary, UsageInfo } from '../types';
+import { AccountBadge, isAccountReadyForColab } from './AccountBadge';
+import { HardwareSelector } from './HardwareSelector';
+import { CHECKBOX_CLASS, INPUT_CLASS, SELECT_CLASS } from './ui/FormControls';
+
+export interface ColabDeviceCreateValues {
+  accountId: string;
+  name: string;
+  hardware: string;
+  highMem: boolean;
+  autoRetry: boolean;
+  retryInterval: number;
+  maxRetries: number;
+}
+
+export const DEFAULT_COLAB_CREATE_VALUES: Omit<ColabDeviceCreateValues, 'accountId'> = {
+  name: '',
+  hardware: 'T4',
+  highMem: false,
+  autoRetry: true,
+  retryInterval: 15,
+  maxRetries: 0,
+};
+
+export interface ColabDeviceCreateFormProps {
+  values: ColabDeviceCreateValues;
+  onChange: React.Dispatch<React.SetStateAction<ColabDeviceCreateValues>>;
+  accounts: AccountSummary[];
+  usage?: UsageInfo | null;
+  defaultAccountId?: string;
+  submitting?: boolean;
+  submitLabel?: string;
+  submitIcon?: React.ReactNode;
+  secondaryActions?: React.ReactNode;
+  onSubmit: (e: React.FormEvent) => void;
+}
+
+export const ColabDeviceCreateForm: React.FC<ColabDeviceCreateFormProps> = ({
+  values,
+  onChange,
+  accounts,
+  usage,
+  defaultAccountId = 'default',
+  submitting = false,
+  submitLabel = '提交后台创建',
+  submitIcon,
+  secondaryActions,
+  onSubmit,
+}) => {
+  const readyAccounts = accounts.filter(isAccountReadyForColab);
+  const enabledAccounts = accounts.filter((a) => a.enabled);
+  const selectableAccounts = readyAccounts.length > 0 ? readyAccounts : enabledAccounts;
+  const preset = getHardwarePreset(values.hardware);
+  const selectedAccount = accounts.find((a) => a.id === values.accountId);
+  const matchedAccountUsage = usage?.accounts?.find((item) => item.account_id === values.accountId);
+  const effectiveBalance =
+    matchedAccountUsage?.balance ?? selectedAccount?.balance ?? usage?.balance;
+
+  return (
+    <form onSubmit={onSubmit} className="space-y-4">
+      {accounts.length > 0 && (
+        <div>
+          <div className="flex items-center justify-between gap-2 mb-1.5">
+            <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+              所属 Google 账号
+            </label>
+            {selectedAccount && (
+              <AccountBadge
+                name={selectedAccount.name}
+                color={selectedAccount.color}
+                email={selectedAccount.email}
+                compact
+              />
+            )}
+          </div>
+          {selectableAccounts.length === 0 ? (
+            <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-600 dark:text-rose-400">
+              当前没有可用的 Google 账号，请先添加或启用账号后再创建 Colab 设备。
+            </div>
+          ) : (
+            <select
+              value={values.accountId}
+              onChange={(e) => onChange((prev) => ({ ...prev, accountId: e.target.value }))}
+              disabled={submitting}
+              className={SELECT_CLASS}
+            >
+              {selectableAccounts.map((acc) => {
+                const accUsage = usage?.accounts?.find((u) => u.account_id === acc.id);
+                const bal = accUsage?.balance ?? acc.balance;
+                const parts = [acc.name];
+                if (acc.email) parts.push(acc.email);
+                if (bal !== undefined) parts.push(`${bal.toFixed(1)} CU`);
+                if (acc.is_default || acc.id === defaultAccountId) parts.push('默认');
+                if (!isAccountReadyForColab(acc)) parts.push('待验证');
+                return (
+                  <option key={acc.id} value={acc.id}>
+                    {parts.join(' · ')}
+                  </option>
+                );
+              })}
+            </select>
+          )}
+        </div>
+      )}
+
+      <div>
+        <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+          设备会话名称 <span className="font-normal text-slate-400">(建议指定，留空自动生成)</span>
+        </label>
+        <input
+          type="text"
+          value={values.name}
+          onChange={(e) => onChange((prev) => ({ ...prev, name: e.target.value }))}
+          placeholder="例如：jasna-t4、gpu-01"
+          disabled={submitting}
+          className={INPUT_CLASS}
+        />
+      </div>
+
+      <div>
+        <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-2">
+          选择加速器规格与参考费率
+        </label>
+        <HardwareSelector
+          selected={values.hardware}
+          onSelect={(hw) => onChange((prev) => ({ ...prev, hardware: hw }))}
+          balance={effectiveBalance}
+          disabled={submitting}
+        />
+      </div>
+
+      <div className="flex items-center justify-between p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60">
+        <div className="flex items-center gap-3">
+          <MemoryStick className="w-5 h-5 text-indigo-500 dark:text-indigo-400 shrink-0" />
+          <div>
+            <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">高内存规格 (--high-mem)</div>
+            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+              {preset.singleShape
+                ? `${preset.label} (${preset.realModel}) 仅提供单一内存规格，CLI 将自动忽略此参数`
+                : '申请 High-RAM 大内存实例（需要 Colab Pro / Pro+ 权限，费率略高）'}
+            </div>
+          </div>
+        </div>
+        <input
+          type="checkbox"
+          checked={preset.singleShape ? false : values.highMem}
+          disabled={submitting || preset.singleShape}
+          onChange={(e) => onChange((prev) => ({ ...prev, highMem: e.target.checked }))}
+          className={`${CHECKBOX_CLASS} disabled:opacity-40`}
+        />
+      </div>
+
+      <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-4 space-y-3">
+        <label className="flex items-start justify-between gap-3 cursor-pointer">
+          <div className="flex items-start gap-2.5">
+            <RefreshCw className="w-4 h-4 text-amber-500 mt-0.5 shrink-0" />
+            <div>
+              <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                后台自动重试直到成功 (推荐)
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                遇到 <code className="text-amber-600 dark:text-amber-400">503 Service Unavailable</code>、算力紧缺 (412) 或网络抖动时持续排队重试直至成功
+              </div>
+            </div>
+          </div>
+          <input
+            type="checkbox"
+            checked={values.autoRetry}
+            disabled={submitting}
+            onChange={(e) => onChange((prev) => ({ ...prev, autoRetry: e.target.checked }))}
+            className={`${CHECKBOX_CLASS} mt-0.5`}
+          />
+        </label>
+
+        {values.autoRetry && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-amber-500/20 text-xs">
+            <div>
+              <label className="block text-slate-500 dark:text-slate-400 mb-1.5">重试间隔 (5-300 秒)</label>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {[10, 15, 30, 60].map((sec) => (
+                  <button
+                    key={sec}
+                    type="button"
+                    disabled={submitting}
+                    onClick={() => onChange((prev) => ({ ...prev, retryInterval: sec }))}
+                    className={`px-2.5 py-1 rounded-lg border font-mono cursor-pointer ${
+                      values.retryInterval === sec
+                        ? 'border-amber-500 bg-amber-500/20 text-amber-600 dark:text-amber-400 font-semibold'
+                        : 'border-slate-300 dark:border-slate-700 text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    {sec}s
+                  </button>
+                ))}
+                <input
+                  type="number"
+                  min={5}
+                  max={300}
+                  disabled={submitting}
+                  value={values.retryInterval}
+                  onChange={(e) => {
+                    const num = Math.max(5, Math.min(300, Math.floor(Number(e.target.value) || 15)));
+                    onChange((prev) => ({ ...prev, retryInterval: num }));
+                  }}
+                  className="w-16 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1 font-mono focus:outline-none focus:ring-2 focus:ring-amber-500/50"
+                />
+              </div>
+            </div>
+            <div>
+              <label className="block text-slate-500 dark:text-slate-400 mb-1.5">
+                最大重试次数 (0 = 无限重试, 0-100)
+              </label>
+              <input
+                type="number"
+                min={0}
+                max={100}
+                disabled={submitting}
+                value={values.maxRetries}
+                onChange={(e) => {
+                  const num = Math.max(0, Math.min(100, Math.floor(Number(e.target.value) || 0)));
+                  onChange((prev) => ({ ...prev, maxRetries: num }));
+                }}
+                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1 font-mono focus:outline-none focus:ring-2 focus:ring-amber-500/50"
+              />
+            </div>
+          </div>
+        )}
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-200 dark:border-slate-800">
+        <div>{secondaryActions}</div>
+        <button
+          type="submit"
+          disabled={submitting || (accounts.length > 0 && selectableAccounts.length === 0)}
+          className="inline-flex items-center gap-2 px-5 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 disabled:opacity-60 transition-colors cursor-pointer"
+        >
+          {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : submitIcon || <Plus className="w-4 h-4" />}
+          {submitLabel}
+        </button>
+      </div>
+    </form>
+  );
+};

@@ -100,6 +100,9 @@ func (s *Server) bindEventHooks() {
 			if s.store != nil {
 				s.broadcastAccountsChanged()
 			}
+			if s.jasna != nil {
+				s.jasna.NotifyNodesChanged()
+			}
 		})
 	}
 	if s.colabSvc != nil {
@@ -121,11 +124,17 @@ func (s *Server) bindEventHooks() {
 				if s.store != nil {
 					s.broadcastAccountsChanged()
 				}
+				if s.jasna != nil {
+					s.jasna.NotifyNodesChanged()
+				}
 			},
 			func(u colab.UsageInfo) {
 				s.eventsHub.publish("usage", u)
 				if s.store != nil {
 					s.broadcastAccountsChanged()
+				}
+				if s.jasna != nil {
+					s.jasna.NotifyNodesChanged()
 				}
 			},
 		)

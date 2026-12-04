@@ -16,17 +16,14 @@ import {
   Folder,
   FolderInput,
   FolderPlus,
-  History,
   Loader2,
   MoreHorizontal,
   Pencil,
-  Plus,
   RefreshCw,
   Save,
   Scissors,
   Search,
   ShieldCheck,
-  Star,
   Terminal,
   Trash2,
   Upload,
@@ -34,18 +31,18 @@ import {
   XCircle,
 } from 'lucide-react';
 import { api } from '../api/client';
+import { formatBytes } from '../constants/jasna';
 import type { FileEntry } from '../types';
+import { QuickDirBar } from './QuickDirBar';
 import { useToast } from './Toast';
+import { useConfirm } from './ui/ConfirmDialog';
+import { CHECKBOX_CLASS, INPUT_SM_CLASS } from './ui/FormControls';
+import { Modal } from './ui/Modal';
 import {
-  addCustomQuickDir,
-  clearDirHistory,
   getBuiltinQuickDirs,
   loadCustomQuickDirs,
   loadDirHistory,
-  normalizeQuickDirPath,
   recordDirHistory,
-  removeCustomQuickDir,
-  removeDirHistoryItem,
   type QuickDirItem,
 } from '../utils/quickDirs';
 
@@ -79,10 +76,8 @@ function shellQuote(p: string): string {
 }
 
 function formatSize(bytes?: number): string {
-  if (bytes === undefined) return '';
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  if (bytes === undefined || bytes === null) return '';
+  return formatBytes(bytes);
 }
 
 function isArchiveName(name: string): boolean {
@@ -119,6 +114,7 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
   onUploadCountChange,
 }) => {
   const { pushToast } = useToast();
+  const confirm = useConfirm();
   const [cwd, setCwd] = useState(defaultPath || '/content');
   const [entries, setEntries] = useState<FileEntry[]>([]);
   const [loading, setLoading] = useState(false);
@@ -142,9 +138,6 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
   const [uploads, setUploads] = useState<UploadTask[]>([]);
   const [customQuickDirs, setCustomQuickDirs] = useState<QuickDirItem[]>(() => loadCustomQuickDirs(session));
   const [dirHistory, setDirHistory] = useState<string[]>(() => loadDirHistory(session));
-  const [addingQuickDir, setAddingQuickDir] = useState(false);
-  const [newQuickPath, setNewQuickPath] = useState('');
-  const [newQuickLabel, setNewQuickLabel] = useState('');
   const builtinQuickDirs = useMemo(() => {
     const extra = defaultPath ? [{ label: '节点目录', path: defaultPath }] : [];
     return getBuiltinQuickDirs(session, extra);
@@ -295,7 +288,13 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
       paths.length === 1
         ? `确定删除 "${paths[0]}" 吗？若为非空目录，其内部文件也将一并删除。`
         : `确定删除选中的 ${paths.length} 项吗？非空目录内部文件也将一并删除。`;
-    if (!confirm(msg)) return;
+    const ok = await confirm({
+      title: paths.length === 1 ? '删除远程文件 / 目录' : `批量删除 ${paths.length} 项`,
+      description: msg,
+      confirmLabel: '确认删除',
+      tone: 'danger',
+    });
+    if (!ok) return;
 
     setBusyOp(true);
     try {
@@ -643,205 +642,26 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
       </div>
 
       {/* Quick Directories & Recent History */}
-      {!compact && sessionExists && (() => {
-        const normCwd = normalizeQuickDirPath(cwd);
-        const isCwdPinned = Boolean(normCwd && customQuickDirs.some((q) => q.path === normCwd));
-        return (
-          <div className="pb-2 border-b border-slate-200 dark:border-slate-800 space-y-1.5 text-[11px] shrink-0">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-slate-500 mr-0.5">快捷目录:</span>
-              {builtinQuickDirs.map((q) => (
-                <button
-                  key={`fm-builtin-${q.path}`}
-                  type="button"
-                  disabled={actionsDisabled}
-                  title={q.path}
-                  onClick={() => void loadDir(session, q.path)}
-                  className={`px-2 py-0.5 rounded-lg border cursor-pointer disabled:opacity-40 transition-colors ${
-                    normCwd === q.path
-                      ? 'border-amber-500/50 bg-amber-500/15 text-amber-400'
-                      : 'border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                  }`}
-                >
-                  {q.label}
-                </button>
-              ))}
-              {customQuickDirs.map((q) => (
-                <div
-                  key={`fm-custom-${q.path}`}
-                  className={`inline-flex items-center rounded-lg border transition-colors ${
-                    normCwd === q.path
-                      ? 'border-amber-500/60 bg-amber-500/15 text-amber-400'
-                      : 'border-sky-500/35 bg-sky-500/10 text-sky-300'
-                  }`}
-                >
-                  <button
-                    type="button"
-                    disabled={actionsDisabled}
-                    title={`自定义快捷目录: ${q.path}`}
-                    onClick={() => void loadDir(session, q.path)}
-                    className="inline-flex items-center gap-1 pl-2 pr-1 py-0.5 cursor-pointer disabled:opacity-40"
-                  >
-                    <Star className="w-2.5 h-2.5 fill-current" />
-                    <span>{q.label}</span>
-                  </button>
-                  <button
-                    type="button"
-                    title={`移除快捷目录 ${q.path}`}
-                    onClick={() => setCustomQuickDirs(removeCustomQuickDir(session, q.path))}
-                    className="pr-1.5 pl-0.5 py-0.5 text-slate-400 hover:text-rose-400 cursor-pointer"
-                  >
-                    <X className="w-2.5 h-2.5" />
-                  </button>
-                </div>
-              ))}
-              <button
-                type="button"
-                disabled={actionsDisabled || !normCwd}
-                onClick={() => {
-                  if (!normCwd) return;
-                  if (isCwdPinned) {
-                    setCustomQuickDirs(removeCustomQuickDir(session, normCwd));
-                  } else {
-                    setCustomQuickDirs(addCustomQuickDir(session, normCwd));
-                  }
-                }}
-                title={isCwdPinned ? '从快捷目录移除当前目录' : '收藏当前目录到快捷目录'}
-                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border cursor-pointer disabled:opacity-40 ${
-                  isCwdPinned
-                    ? 'border-amber-500/50 bg-amber-500/15 text-amber-400'
-                    : 'border-slate-300 dark:border-slate-700 text-slate-500 hover:text-amber-400 hover:border-amber-500/40'
-                }`}
-              >
-                <Star className={`w-2.5 h-2.5 ${isCwdPinned ? 'fill-current' : ''}`} />
-                {isCwdPinned ? '已收藏' : '收藏当前'}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setAddingQuickDir((v) => {
-                    const next = !v;
-                    if (next) {
-                      setNewQuickPath(cwd);
-                      setNewQuickLabel('');
-                    }
-                    return next;
-                  });
-                }}
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border border-dashed border-slate-400 dark:border-slate-600 text-slate-500 dark:text-slate-300 hover:border-sky-500/50 hover:text-sky-400 cursor-pointer"
-              >
-                <Plus className="w-2.5 h-2.5" /> 添加目录
-              </button>
-            </div>
-
-            {addingQuickDir && (
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  const norm = normalizeQuickDirPath(newQuickPath);
-                  if (!norm) {
-                    pushToast({ type: 'error', title: '路径必须以 / 或 ~ 开头' });
-                    return;
-                  }
-                  setCustomQuickDirs(addCustomQuickDir(session, norm, newQuickLabel));
-                  setAddingQuickDir(false);
-                  setNewQuickPath('');
-                  setNewQuickLabel('');
-                }}
-                className="flex flex-wrap items-center gap-1.5"
-              >
-                <input
-                  value={newQuickPath}
-                  onChange={(e) => setNewQuickPath(e.target.value)}
-                  placeholder="输入目录路径，如 /content/videos 或 ~/work"
-                  className="flex-1 min-w-[200px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 font-mono"
-                />
-                <input
-                  value={newQuickLabel}
-                  onChange={(e) => setNewQuickLabel(e.target.value)}
-                  placeholder="显示名称（可选）"
-                  className="w-32 sm:w-40 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1"
-                />
-                <button
-                  type="submit"
-                  className="px-2.5 py-1 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold cursor-pointer"
-                >
-                  保存
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setAddingQuickDir(false)}
-                  className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-400 hover:text-slate-200 cursor-pointer"
-                >
-                  取消
-                </button>
-              </form>
-            )}
-
-            {dirHistory.length > 0 && (
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="inline-flex items-center gap-1 text-slate-500 mr-0.5">
-                  <History className="w-3 h-3" /> 最近历史:
-                </span>
-                {dirHistory.map((hp) => {
-                  const pinned = customQuickDirs.some((q) => q.path === hp);
-                  return (
-                    <div
-                      key={`fm-hist-${hp}`}
-                      className={`inline-flex items-center rounded-lg border font-mono ${
-                        normCwd === hp
-                          ? 'border-emerald-500/45 bg-emerald-500/10 text-emerald-400'
-                          : 'border-slate-300/80 dark:border-slate-800 bg-white/60 dark:bg-slate-900/70 text-slate-500 dark:text-slate-400'
-                      }`}
-                    >
-                      <button
-                        type="button"
-                        disabled={actionsDisabled}
-                        title={hp}
-                        onClick={() => void loadDir(session, hp)}
-                        className="pl-2 pr-1 py-0.5 max-w-[180px] truncate hover:text-slate-200 cursor-pointer disabled:opacity-40"
-                      >
-                        {hp}
-                      </button>
-                      {!pinned && (
-                        <button
-                          type="button"
-                          title={`收藏 ${hp} 到快捷目录`}
-                          onClick={() => setCustomQuickDirs(addCustomQuickDir(session, hp))}
-                          className="px-0.5 py-0.5 text-slate-500 hover:text-amber-400 cursor-pointer"
-                        >
-                          <Star className="w-2.5 h-2.5" />
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        title={`删除历史记录 ${hp}`}
-                        onClick={() => setDirHistory(removeDirHistoryItem(session, hp))}
-                        className="pr-1.5 pl-0.5 py-0.5 text-slate-500 hover:text-rose-400 cursor-pointer"
-                      >
-                        <X className="w-2.5 h-2.5" />
-                      </button>
-                    </div>
-                  );
-                })}
-                <button
-                  type="button"
-                  onClick={() => setDirHistory(clearDirHistory(session))}
-                  title="清空最近目录历史"
-                  className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] text-slate-500 hover:text-rose-400 cursor-pointer ml-auto"
-                >
-                  <Trash2 className="w-2.5 h-2.5" /> 清空
-                </button>
-              </div>
-            )}
-          </div>
-        );
-      })()}
+      {!compact && sessionExists && (
+        <div className="pb-2 border-b border-slate-200 dark:border-slate-800 shrink-0">
+          <QuickDirBar
+            session={session}
+            currentPath={cwd}
+            builtinDirs={builtinQuickDirs}
+            customDirs={customQuickDirs}
+            onCustomDirsChange={setCustomQuickDirs}
+            dirHistory={dirHistory}
+            onDirHistoryChange={setDirHistory}
+            onSelectDir={(path) => void loadDir(session, path)}
+            disabled={actionsDisabled}
+          />
+        </div>
+      )}
 
       {/* Clipboard Bar */}
       {clipboard && (
         <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
-          <span className="text-amber-300">
+          <span className="text-amber-700 dark:text-amber-300">
             {clipboard.op === 'cut' ? '已剪切' : '已复制'} {clipboard.paths.length} 项（可切换目录后粘贴）
           </span>
           <div className="flex items-center gap-1.5">
@@ -1058,7 +878,7 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
                             type="button"
                             onClick={() => setModal({ type: 'rename', entry: item, draft: item.name, overwrite: false })}
                             title="重命名"
-                            className="p-1 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-300 cursor-pointer"
+                            className="p-1 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer"
                           >
                             <Pencil className="w-3.5 h-3.5" />
                           </button>
@@ -1066,7 +886,7 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
                             type="button"
                             onClick={() => setModal({ type: 'move', paths: [item.path], destDir: cwd, overwrite: false })}
                             title="移动到..."
-                            className="p-1 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-300 cursor-pointer"
+                            className="p-1 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer"
                           >
                             <FolderInput className="w-3.5 h-3.5" />
                           </button>
@@ -1077,7 +897,7 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
                               pushToast({ type: 'info', title: `已复制 ${item.name}` });
                             }}
                             title="复制"
-                            className="p-1 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-300 cursor-pointer"
+                            className="p-1 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer"
                           >
                             <Copy className="w-3.5 h-3.5" />
                           </button>
@@ -1088,7 +908,7 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
                               pushToast({ type: 'info', title: `已剪切 ${item.name}` });
                             }}
                             title="剪切"
-                            className="p-1 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-300 cursor-pointer"
+                            className="p-1 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer"
                           >
                             <Scissors className="w-3.5 h-3.5" />
                           </button>
@@ -1304,190 +1124,212 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
     </div>
   );
 
-  const editorPanel = editingPath && (
-    <div
-      className={
-        compact
-          ? 'fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4'
-          : 'lg:col-span-6'
-      }
-    >
-      <div
-        className={`rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 flex flex-col space-y-3 ${
-          compact ? 'w-full max-w-3xl h-[75vh] shadow-2xl' : 'h-full'
-        }`}
-      >
-        <div className="flex items-center justify-between gap-2 shrink-0">
-          <div className="min-w-0">
-            <div className="text-xs text-slate-500">在线编辑</div>
-            <div className="text-xs font-mono font-semibold truncate">{editingPath}</div>
-          </div>
-          <div className="flex items-center gap-2">
-            <button
-              onClick={handleSaveFile}
-              disabled={savingFile || loadingFile}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-500 hover:bg-emerald-400 text-slate-950 cursor-pointer"
-            >
-              {savingFile ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
-              保存回传
-            </button>
-            <button
-              onClick={() => setEditingPath(null)}
-              className="p-1.5 rounded-lg text-xs text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-              title="关闭编辑器"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
+  const editorContentBody = (
+    <>
+      {loadingFile ? (
+        <div className="flex-1 flex items-center justify-center text-xs text-slate-400 py-16">
+          <Loader2 className="w-4 h-4 animate-spin mr-2" /> 正在下载文件内容...
         </div>
-
-        {loadingFile ? (
-          <div className="flex-1 flex items-center justify-center text-xs text-slate-400 py-16">
-            <Loader2 className="w-4 h-4 animate-spin mr-2" /> 正在下载文件内容...
-          </div>
-        ) : (
-          <textarea
-            value={editorContent}
-            onChange={(e) => setEditorContent(e.target.value)}
-            rows={compact ? undefined : 22}
-            spellCheck={false}
-            className="w-full flex-1 rounded-xl border border-slate-300 dark:border-slate-800 bg-slate-950 text-slate-100 p-3 font-mono text-xs leading-relaxed resize-none"
-          />
-        )}
-      </div>
-    </div>
+      ) : (
+        <textarea
+          value={editorContent}
+          onChange={(e) => setEditorContent(e.target.value)}
+          rows={compact ? 18 : 22}
+          spellCheck={false}
+          className="w-full flex-1 rounded-xl border border-slate-300 dark:border-slate-800 bg-slate-950 text-slate-100 p-3 font-mono text-xs leading-relaxed resize-none"
+        />
+      )}
+    </>
   );
 
-  const actionModal = modal && (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
-      <form
-        onSubmit={submitModal}
-        className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4 shadow-2xl"
+  const editorPanel = editingPath && (
+    compact ? (
+      <Modal
+        open={Boolean(editingPath)}
+        onClose={() => setEditingPath(null)}
+        title="在线编辑"
+        subtitle={<span className="font-mono">{editingPath}</span>}
+        maxWidth="3xl"
+        headerExtra={
+          <button
+            type="button"
+            onClick={handleSaveFile}
+            disabled={savingFile || loadingFile}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-500 hover:bg-emerald-400 text-slate-950 cursor-pointer disabled:opacity-50"
+          >
+            {savingFile ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+            保存回传
+          </button>
+        }
       >
-        <div className="flex items-center justify-between">
-          <h3 className="text-sm font-bold">
-            {modal.type === 'rename' && `重命名: ${modal.entry.name}`}
-            {modal.type === 'move' && `移动 ${modal.paths.length} 项到目标目录`}
-            {modal.type === 'compress' && `打包 ${modal.paths.length} 项为 ZIP`}
-            {modal.type === 'mkdir' && '新建文件夹'}
-            {modal.type === 'newfile' && '新建空白文件'}
-          </h3>
-          <button
-            type="button"
-            onClick={() => setModal(null)}
-            className="p-1 rounded-lg text-slate-400 hover:bg-slate-800 cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-
-        {modal.type === 'rename' && (
-          <div className="space-y-3 text-xs">
-            <div>
-              <label className="block text-slate-500 mb-1">新名称</label>
-              <input
-                autoFocus
-                required
-                value={modal.draft}
-                onChange={(e) => setModal({ ...modal, draft: e.target.value })}
-                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono"
-              />
+        {editorContentBody}
+      </Modal>
+    ) : (
+      <div className="lg:col-span-6">
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 flex flex-col space-y-3 h-full">
+          <div className="flex items-center justify-between gap-2 shrink-0">
+            <div className="min-w-0">
+              <div className="text-xs text-slate-500">在线编辑</div>
+              <div className="text-xs font-mono font-semibold truncate">{editingPath}</div>
             </div>
-            <label className="inline-flex items-center gap-2 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={modal.overwrite}
-                onChange={(e) => setModal({ ...modal, overwrite: e.target.checked })}
-                className="accent-amber-500"
-              />
-              <span>如目标名称已存在则强制覆盖</span>
-            </label>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleSaveFile}
+                disabled={savingFile || loadingFile}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-500 hover:bg-emerald-400 text-slate-950 cursor-pointer disabled:opacity-50"
+              >
+                {savingFile ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                保存回传
+              </button>
+              <button
+                type="button"
+                onClick={() => setEditingPath(null)}
+                className="p-1.5 rounded-lg text-xs text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                title="关闭编辑器"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
           </div>
-        )}
+          {editorContentBody}
+        </div>
+      </div>
+    )
+  );
 
-        {modal.type === 'move' && (
-          <div className="space-y-3 text-xs">
-            <div>
-              <label className="block text-slate-500 mb-1">目标目录绝对路径</label>
-              <input
-                autoFocus
-                required
-                value={modal.destDir}
-                onChange={(e) => setModal({ ...modal, destDir: e.target.value })}
-                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono"
-              />
-              <div className="flex flex-wrap gap-1.5 mt-2">
-                {['/content', parentDirOf(cwd), '/content/jasna-colab', '/content/drive/MyDrive'].map((preset) => (
-                  <button
-                    key={preset}
-                    type="button"
-                    onClick={() => setModal({ ...modal, destDir: preset })}
-                    className="px-2 py-0.5 rounded bg-slate-800 text-slate-300 hover:bg-slate-700 font-mono text-[11px] cursor-pointer"
-                  >
-                    {preset}
-                  </button>
-                ))}
+  const movePresets = Array.from(
+    new Set([parentDirOf(cwd), ...builtinQuickDirs.map((q) => q.path), ...customQuickDirs.map((q) => q.path)].filter(Boolean))
+  ).slice(0, 6);
+
+  const actionModal = (
+    <Modal
+      open={modal !== null}
+      onClose={() => setModal(null)}
+      busy={busyOp}
+      maxWidth="md"
+      title={
+        modal?.type === 'rename'
+          ? `重命名: ${modal.entry.name}`
+          : modal?.type === 'move'
+          ? `移动 ${modal.paths.length} 项到目标目录`
+          : modal?.type === 'compress'
+          ? `打包 ${modal.paths.length} 项为 ZIP`
+          : modal?.type === 'mkdir'
+          ? '新建文件夹'
+          : '新建空白文件'
+      }
+    >
+      {modal && (
+        <form onSubmit={submitModal} className="space-y-4">
+          {modal.type === 'rename' && (
+            <div className="space-y-3 text-xs">
+              <div>
+                <label className="block text-slate-500 dark:text-slate-400 mb-1">新名称</label>
+                <input
+                  autoFocus
+                  required
+                  value={modal.draft}
+                  onChange={(e) => setModal({ ...modal, draft: e.target.value })}
+                  className={`${INPUT_SM_CLASS} font-mono`}
+                />
               </div>
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={modal.overwrite}
+                  onChange={(e) => setModal({ ...modal, overwrite: e.target.checked })}
+                  className={CHECKBOX_CLASS}
+                />
+                <span>如目标名称已存在则强制覆盖</span>
+              </label>
             </div>
-            <label className="inline-flex items-center gap-2 cursor-pointer">
+          )}
+
+          {modal.type === 'move' && (
+            <div className="space-y-3 text-xs">
+              <div>
+                <label className="block text-slate-500 dark:text-slate-400 mb-1">目标目录绝对路径</label>
+                <input
+                  autoFocus
+                  required
+                  value={modal.destDir}
+                  onChange={(e) => setModal({ ...modal, destDir: e.target.value })}
+                  className={`${INPUT_SM_CLASS} font-mono`}
+                />
+                <div className="flex flex-wrap gap-1.5 mt-2">
+                  {movePresets.map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setModal({ ...modal, destDir: preset })}
+                      className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 font-mono text-[11px] cursor-pointer"
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={modal.overwrite}
+                  onChange={(e) => setModal({ ...modal, overwrite: e.target.checked })}
+                  className={CHECKBOX_CLASS}
+                />
+                <span>覆盖目标目录中已存在的同名文件</span>
+              </label>
+            </div>
+          )}
+
+          {modal.type === 'compress' && (
+            <div className="space-y-2 text-xs">
+              <label className="block text-slate-500 dark:text-slate-400">输出 ZIP 路径</label>
               <input
-                type="checkbox"
-                checked={modal.overwrite}
-                onChange={(e) => setModal({ ...modal, overwrite: e.target.checked })}
-                className="accent-amber-500"
+                autoFocus
+                required
+                value={modal.outputZip}
+                onChange={(e) => setModal({ ...modal, outputZip: e.target.value })}
+                className={`${INPUT_SM_CLASS} font-mono`}
               />
-              <span>覆盖目标目录中已存在的同名文件</span>
-            </label>
-          </div>
-        )}
+            </div>
+          )}
 
-        {modal.type === 'compress' && (
-          <div className="space-y-2 text-xs">
-            <label className="block text-slate-500">输出 ZIP 路径</label>
-            <input
-              autoFocus
-              required
-              value={modal.outputZip}
-              onChange={(e) => setModal({ ...modal, outputZip: e.target.value })}
-              className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono"
-            />
-          </div>
-        )}
+          {(modal.type === 'mkdir' || modal.type === 'newfile') && (
+            <div className="space-y-2 text-xs">
+              <label className="block text-slate-500 dark:text-slate-400">
+                {modal.type === 'mkdir' ? '文件夹名称' : '文件名称（创建后自动打开编辑器）'}
+              </label>
+              <input
+                autoFocus
+                required
+                value={modal.name}
+                onChange={(e) => setModal({ ...modal, name: e.target.value })}
+                placeholder={modal.type === 'mkdir' ? '例如 datasets' : '例如 run.sh'}
+                className={`${INPUT_SM_CLASS} font-mono`}
+              />
+            </div>
+          )}
 
-        {(modal.type === 'mkdir' || modal.type === 'newfile') && (
-          <div className="space-y-2 text-xs">
-            <label className="block text-slate-500">
-              {modal.type === 'mkdir' ? '文件夹名称' : '文件名称（创建后自动打开编辑器）'}
-            </label>
-            <input
-              autoFocus
-              required
-              value={modal.name}
-              onChange={(e) => setModal({ ...modal, name: e.target.value })}
-              placeholder={modal.type === 'mkdir' ? '例如 datasets' : '例如 run.sh'}
-              className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono"
-            />
+          <div className="flex justify-end gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => setModal(null)}
+              className="px-3.5 py-2 rounded-xl text-xs border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+            >
+              取消
+            </button>
+            <button
+              type="submit"
+              disabled={busyOp}
+              className="px-4 py-2 rounded-xl text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer disabled:opacity-50"
+            >
+              {busyOp ? '执行中...' : '确定'}
+            </button>
           </div>
-        )}
-
-        <div className="flex justify-end gap-2 pt-1">
-          <button
-            type="button"
-            onClick={() => setModal(null)}
-            className="px-3.5 py-2 rounded-xl text-xs border border-slate-300 dark:border-slate-700 cursor-pointer"
-          >
-            取消
-          </button>
-          <button
-            type="submit"
-            disabled={busyOp}
-            className="px-4 py-2 rounded-xl text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer"
-          >
-            {busyOp ? '执行中...' : '确定'}
-          </button>
-        </div>
-      </form>
-    </div>
+        </form>
+      )}
+    </Modal>
   );
 
   if (compact) {

@@ -141,13 +141,16 @@ struct JasnaManagedTaskDetailSheet: View {
     }
 
     private var confirmCard: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             Text("等待交互确认：\(liveTask.confirmPrompt ?? "[y/N]")")
                 .font(.caption)
                 .foregroundColor(.orange)
             Spacer()
-            ActionPillButton(title: "发送 y", tint: .orange, variant: .primary, size: .compact) {
-                Task { await sendConfirm() }
+            ActionPillButton(title: "确认 (Y)", tint: .orange, variant: .primary, size: .compact) {
+                Task { await sendConfirm("y") }
+            }
+            ActionPillButton(title: "拒绝 (N)", variant: .destructive, size: .compact) {
+                Task { await sendConfirm("n") }
             }
         }
         .appCard(padding: 12, tint: .orange)
@@ -307,6 +310,12 @@ struct JasnaManagedTaskDetailSheet: View {
                         onOpenLogs(liveTask)
                     }
                 }
+                if !liveTask.assignedNode.isEmpty {
+                    ActionPillButton(title: "远程终端", icon: "terminal", tint: .accentColor) {
+                        dismiss()
+                        store.openTerminal(session: liveTask.assignedNode, title: "任务-\(liveTask.id.prefix(6))")
+                    }
+                }
                 ActionPillButton(title: "复用配置", tint: .green) {
                     dismiss()
                     onClone(liveTask)
@@ -352,6 +361,19 @@ struct JasnaManagedTaskDetailSheet: View {
                                     id: liveTask.id,
                                     payload: RetryManagedTaskRequest(mode: "redispatch")
                                 )
+                            }
+                        }
+                    }
+                    if liveTask.state.isTerminal &&
+                        !liveTask.assignedNode.isEmpty &&
+                        !(liveTask.outputPath ?? "").isEmpty &&
+                        liveTask.spec.mode == "run" {
+                        ActionPillButton(title: "重试上传", icon: "icloud.and.arrow.up", tint: .indigo, isLoading: busy) {
+                            Task {
+                                await perform {
+                                    try await store.api.retryUploadManagedTask(id: liveTask.id)
+                                    store.showToast(.success, title: "已重新触发上传")
+                                }
                             }
                         }
                     }
@@ -413,15 +435,15 @@ struct JasnaManagedTaskDetailSheet: View {
         .appCard()
     }
 
-    private func sendConfirm() async {
+    private func sendConfirm(_ answer: String = "y") async {
         busy = true
         defer { busy = false }
         do {
-            try await store.api.confirmManagedTask(id: liveTask.id, answer: "y")
-            store.showToast(.success, title: "已发送确认")
+            try await store.api.confirmManagedTask(id: liveTask.id, answer: answer)
+            store.showToast(.success, title: answer.lowercased() == "n" ? "已发送拒绝 (n)" : "已发送确认 (y)")
             await store.refreshTaskPool()
         } catch {
-            store.showToast(.error, title: "确认失败", detail: error.localizedDescription)
+            store.showToast(.error, title: "发送确认失败", detail: error.localizedDescription)
         }
     }
 

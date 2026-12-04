@@ -45,17 +45,18 @@ struct PackagesView: View {
             } else {
                 List {
                     Section("目标设备") {
-                        Picker("设备", selection: $selectedSession) {
-                            ForEach(activeSessions) { sess in
-                                Text(sess.selectorLabel(in: activeSessions)).tag(sess.apiKey)
-                            }
-                        }
-                        .onChange(of: selectedSession) { _ in
+                        NodePickerMenu(
+                            sessions: activeSessions,
+                            allSessions: store.sessions,
+                            selection: $selectedSession,
+                            capability: .packages,
+                            emptyPlaceholder: "暂无可用 Colab 设备"
+                        ) { _ in
                             Task { await loadAll() }
                         }
                     }
 
-                    Section("Google Drive 挂载检测") {
+                    Section("Google Drive 挂载") {
                         if let guide = driveGuide {
                             HStack {
                                 Text("状态")
@@ -69,18 +70,19 @@ struct PackagesView: View {
                                 Text(guide.note)
                                     .font(.caption)
                                     .foregroundColor(.secondary)
-                                Button {
-                                    UIPasteboard.general.string = guide.cliCommand
-                                    store.showToast(.success, title: "已复制挂载命令")
-                                } label: {
-                                    Label("复制 CLI 命令：\(guide.cliCommand)", systemImage: "doc.on.doc")
-                                        .font(.caption)
-                                }
                             }
                         } else {
                             Button("检测 Drive 挂载状态") {
                                 Task { await loadDriveGuide() }
                             }
+                        }
+
+                        DriveMountSection(
+                            session: selectedSession,
+                            mountPath: driveGuide?.mountPath ?? "/content/drive",
+                            mounted: driveGuide?.mounted ?? false
+                        ) { _ in
+                            Task { await loadDriveGuide() }
                         }
                     }
 

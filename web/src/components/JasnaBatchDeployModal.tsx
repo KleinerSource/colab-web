@@ -4,7 +4,6 @@ import {
   Rocket,
   Server,
   Upload,
-  X,
 } from 'lucide-react';
 import { api } from '../api/client';
 import type {
@@ -12,14 +11,14 @@ import type {
   NodeScheduleCandidate,
 } from '../types';
 import { useToast } from './Toast';
-import { formatGPUSummary } from '../constants/jasna';
+import { formatGPUSummary, getNodeReadinessBadge } from '../constants/jasna';
+import { Modal } from './ui/Modal';
 
 interface JasnaBatchDeployModalProps {
   nodes: NodeScheduleCandidate[];
   initialConfig?: JasnaConfig | null;
   rcloneConfigSet?: boolean;
   onClose: () => void;
-  onOpenNodeManage?: (nodeKey: string) => void;
   onDeployed?: () => void;
 }
 
@@ -30,49 +29,6 @@ function normalizeInitialUploadMode(raw?: string): AllowedBatchUploadMode {
     return raw;
   }
   return 'none';
-}
-
-function getNodeBadge(node: NodeScheduleCandidate): { label: string; cls: string } {
-  if (!node.online) {
-    return {
-      label: '离线',
-      cls: 'border-slate-600/40 bg-slate-800 text-slate-400',
-    };
-  }
-  if (node.deploy_busy) {
-    return {
-      label: '部署中',
-      cls: 'border-sky-500/30 bg-sky-500/15 text-sky-400',
-    };
-  }
-  if (!node.overview_ready) {
-    return {
-      label: '环境探测中',
-      cls: 'border-sky-500/30 bg-sky-500/15 text-sky-400',
-    };
-  }
-  if (!node.jasna_installed) {
-    return {
-      label: '未部署 Jasna',
-      cls: 'border-rose-500/30 bg-rose-500/15 text-rose-400',
-    };
-  }
-  if (!node.activated) {
-    return {
-      label: '未激活',
-      cls: 'border-amber-500/30 bg-amber-500/15 text-amber-400',
-    };
-  }
-  if (node.eligible_for_run) {
-    return {
-      label: '已就绪',
-      cls: 'border-emerald-500/30 bg-emerald-500/15 text-emerald-400',
-    };
-  }
-  return {
-    label: '未就绪',
-    cls: 'border-rose-500/30 bg-rose-500/15 text-rose-400',
-  };
 }
 
 export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
@@ -199,7 +155,7 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
         drive_chunk_size: initialConfig?.drive_chunk_size || '64M',
         drive_transfers: initialConfig?.drive_transfers ?? 4,
         max_concurrent: maxConcurrent,
-        gpu_index: '',
+        gpu_index: initialConfig?.gpu_index || '',
         download_dir: downloadDir.trim() || '~/jasna-work/inputs',
         download_concurrency: initialConfig?.download_concurrency ?? 2,
         auto_upgrade_worker: autoUpgradeWorker,
@@ -210,7 +166,7 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
       };
       await api.updateJasnaConfig({
         ...base,
-        clear_license_code: true,
+        clear_license_code: false,
         clear_rclone_config: clearRclone,
       });
       pushToast({ type: 'success', title: '批量部署默认配置已保存' });
@@ -285,47 +241,55 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-2 sm:p-4"
-      onClick={(e) => {
-        if (e.target === e.currentTarget && !submitting) {
-          onClose();
-        }
-      }}
-    >
-      <form
-        onSubmit={handleSubmit}
-        className="w-full max-w-3xl rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden flex flex-col max-h-[90dvh] sm:max-h-[88vh]"
-      >
-        <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Rocket className="w-5 h-5 text-amber-400" />
-            <div>
-              <h3 className="text-base font-bold">批量部署 Jasna 与公共配置</h3>
-              <p className="text-xs text-slate-500">
-                多选或全选算力节点一键部署，并统一管理公共安装/输出路径与共享 rclone.conf 凭证（任务级参数可在发布任务时调整）
-              </p>
-            </div>
-          </div>
+    <Modal
+      open
+      onClose={onClose}
+      title="批量部署 Jasna 与公共配置"
+      subtitle="多选或全选算力节点一键部署，并统一管理公共安装/输出路径与共享 rclone.conf 凭证（任务级参数可在发布任务时调整）"
+      icon={<Rocket className="w-5 h-5 text-amber-500" />}
+      maxWidth="3xl"
+      busy={submitting || savingDefaults}
+      bodyClassName="p-0"
+      footer={
+        <div className="flex flex-wrap justify-end gap-2">
           <button
             type="button"
-            disabled={submitting}
+            disabled={submitting || savingDefaults}
             onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-800 cursor-pointer disabled:opacity-40"
+            className="px-4 py-2 rounded-xl text-xs border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-40"
           >
-            <X className="w-5 h-5" />
+            关闭
+          </button>
+          <button
+            type="button"
+            disabled={submitting || savingDefaults}
+            onClick={() => void handleSaveDefaultsOnly()}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold border border-sky-500/40 bg-sky-500/15 hover:bg-sky-500/25 text-sky-700 dark:text-sky-300 cursor-pointer disabled:opacity-50"
+          >
+            {savingDefaults && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+            {savingDefaults ? '保存中...' : '仅保存默认配置'}
+          </button>
+          <button
+            type="submit"
+            form="jasna-batch-deploy-form"
+            disabled={submitting || savingDefaults || selectedNodes.length === 0}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer disabled:opacity-50"
+          >
+            {submitting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Rocket className="w-3.5 h-3.5" />}
+            {submitting ? '正在提交后台任务...' : `一键批量部署 (${selectedNodes.length} 台节点)`}
           </button>
         </div>
-
-        <div className="p-4 sm:p-6 overflow-y-auto space-y-4 text-xs">
-          {/* Quick selection header */}
-          <div className="space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="font-semibold text-slate-200 flex items-center gap-1.5">
-                <Server className="w-3.5 h-3.5 text-emerald-400" />
-                选择目标算力节点（已选 {selectedNodes.length}/{nodes.length}）
-              </div>
-              <div className="flex flex-wrap items-center gap-2 text-[11px]">
+      }
+    >
+      <form id="jasna-batch-deploy-form" onSubmit={handleSubmit} className="p-4 sm:p-6 space-y-4 text-xs">
+        {/* Quick selection header */}
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+              <Server className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+              选择目标算力节点（已选 {selectedNodes.length}/{nodes.length}）
+            </div>
+            <div className="flex flex-wrap items-center gap-2 text-[11px]">
                 <button
                   type="button"
                   onClick={selectUndeployed}
@@ -365,7 +329,7 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-52 overflow-y-auto pr-1">
                 {nodes.map((n) => {
                   const checked = selectedSet.has(n.node_key);
-                  const badge = getNodeBadge(n);
+                  const badge = getNodeReadinessBadge(n);
                   const gpuText = formatGPUSummary(n.gpus);
                   return (
                     <label
@@ -385,7 +349,7 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
                       <div className="min-w-0 flex-1 space-y-1">
                         <div className="flex items-center justify-between gap-1.5">
                           <div className="min-w-0 flex items-center gap-1.5">
-                            <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 shrink-0">
+                            <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 shrink-0">
                               {n.provider}
                             </span>
                             <span className="font-semibold truncate">{n.name}</span>
@@ -396,7 +360,7 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
                             {badge.label}
                           </span>
                         </div>
-                        <div className="text-[11px] text-slate-400 truncate">
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
                           {gpuText || (n.ineligible_reasons?.[0] ?? '待探测')}
                         </div>
                       </div>
@@ -408,13 +372,13 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
           </div>
 
           {/* Notice on strict isolation */}
-          <div className="rounded-xl border border-sky-500/25 bg-sky-500/5 px-3 py-2.5 text-[11px] text-slate-400 leading-relaxed">
-            Google Drive 远端路径（<code className="font-mono text-slate-200">drive_dest</code>）、GD 挂载目录（<code className="font-mono text-slate-200">drive_mount_dir</code>）与默认 CUDA GPU 索引仅可在单个算力节点或账号内独立配置，批量部署不会覆盖上述节点独立配置。
+          <div className="rounded-xl border border-sky-500/25 bg-sky-500/5 px-3 py-2.5 text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
+            Google Drive 远端路径（<code className="font-mono text-slate-800 dark:text-slate-200">drive_dest</code>）、GD 挂载目录（<code className="font-mono text-slate-800 dark:text-slate-200">drive_mount_dir</code>）与默认 CUDA GPU 索引仅可在单个算力节点或账号内独立配置，批量部署不会覆盖上述节点独立配置。
           </div>
 
           {/* Batch apply allowed common fields */}
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3.5 space-y-3">
-            <label className="flex items-center gap-2 font-semibold text-slate-200 cursor-pointer">
+            <label className="flex items-center gap-2 font-semibold text-slate-800 dark:text-slate-200 cursor-pointer">
               <input
                 type="checkbox"
                 checked={applyConfig}
@@ -544,7 +508,7 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
           {/* Shared rclone.conf uniform push */}
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3.5 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <label className="flex items-center gap-2 font-semibold text-slate-200 cursor-pointer">
+              <label className="flex items-center gap-2 font-semibold text-slate-800 dark:text-slate-200 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={syncRcloneConfig}
@@ -555,7 +519,7 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
               </label>
               <div className="flex items-center gap-2">
                 {rcloneConfigSet && (
-                  <span className="text-[11px] text-emerald-400">本机已存共享 rclone.conf</span>
+                  <span className="text-[11px] text-emerald-600 dark:text-emerald-400">本机已存共享 rclone.conf</span>
                 )}
                 <input
                   ref={rcloneFileInputRef}
@@ -592,7 +556,7 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
                   className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-950 text-slate-100 p-2.5 font-mono text-[11px]"
                 />
                 {rcloneConfigSet && (
-                  <label className="inline-flex items-center gap-1.5 text-[11px] text-rose-400 cursor-pointer">
+                  <label className="inline-flex items-center gap-1.5 text-[11px] text-rose-600 dark:text-rose-400 cursor-pointer">
                     <input
                       type="checkbox"
                       checked={clearRclone}
@@ -605,7 +569,7 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
             )}
           </div>
 
-          <label className="flex items-center gap-2 text-slate-300 cursor-pointer">
+          <label className="flex items-center gap-2 text-slate-700 dark:text-slate-300 cursor-pointer">
             <input
               type="checkbox"
               checked={updateExisting}
@@ -614,36 +578,7 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
             />
             对已部署 Jasna 的所选节点同步检查升级 (<code className="font-mono">update</code>)
           </label>
-        </div>
-
-        <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-t border-slate-200 dark:border-slate-800 flex flex-wrap justify-end gap-2">
-          <button
-            type="button"
-            disabled={submitting || savingDefaults}
-            onClick={onClose}
-            className="px-4 py-2 rounded-xl text-xs border border-slate-300 dark:border-slate-700 cursor-pointer disabled:opacity-40"
-          >
-            关闭
-          </button>
-          <button
-            type="button"
-            disabled={submitting || savingDefaults}
-            onClick={() => void handleSaveDefaultsOnly()}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold border border-sky-500/40 bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 cursor-pointer disabled:opacity-50"
-          >
-            {savingDefaults && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-            {savingDefaults ? '保存中...' : '仅保存默认配置'}
-          </button>
-          <button
-            type="submit"
-            disabled={submitting || savingDefaults || selectedNodes.length === 0}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer disabled:opacity-50"
-          >
-            {submitting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Rocket className="w-3.5 h-3.5" />}
-            {submitting ? '正在提交后台任务...' : `一键批量部署 (${selectedNodes.length} 台节点)`}
-          </button>
-        </div>
       </form>
-    </div>
+    </Modal>
   );
 };

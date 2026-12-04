@@ -268,8 +268,18 @@ struct DeviceDetailView: View {
                 LabeledContent("主机名", value: tel.hostname)
                 LabeledContent("系统", value: tel.osInfo)
                 LabeledContent("运行时长", value: DateFormatters.formatDuration(tel.uptimeSec))
-                LabeledContent("Python / CUDA", value: "\(tel.pythonVersion) / \(tel.cudaVersion.isEmpty ? "-" : tel.cudaVersion)")
-                LabeledContent("PyTorch", value: "\(tel.torchVersion.isEmpty ? "-" : tel.torchVersion) (CUDA: \(tel.torchCudaAvailable ? "是" : "否"))")
+                LabeledContent("Python / PyTorch", value: tel.torchVersion.isEmpty ? tel.pythonVersion : "\(tel.pythonVersion) · Torch \(tel.torchVersion)")
+                let cudaStatusText: String = {
+                    if tel.torchCudaAvailable {
+                        return tel.cudaVersion.isEmpty ? "可用" : "可用 (\(tel.cudaVersion))"
+                    }
+                    if tel.cudaAvailable {
+                        let verPart = tel.cudaVersion.isEmpty ? "" : " (\(tel.cudaVersion))"
+                        return "驱动就绪\(verPart) · 未装系统 PyTorch"
+                    }
+                    return "不可用"
+                }()
+                LabeledContent("CUDA 可用性", value: cudaStatusText)
                 if session.supportsDriveMount {
                     LabeledContent("Google Drive", value: tel.driveMounted ? "已挂载" : "未挂载")
                 }

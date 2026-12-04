@@ -98,7 +98,7 @@ struct JasnaTaskCenterView: View {
         .background(AppTheme.canvasBackground)
         .alwaysBounceVertically()
         .reliableRefreshable {
-            await store.refreshTaskPool()
+            await store.refreshTaskPool(refresh: true)
         }
         .confirmationDialog(
             "确认停止正在运行的任务？",

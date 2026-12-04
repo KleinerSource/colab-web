@@ -201,6 +201,10 @@ struct ProxyDraft: Equatable {
 struct ProxyConfigSectionContent: View {
     @Binding var draft: ProxyDraft
     var noneLabel: String = "不使用代理（直连/系统默认）"
+    var onTestProxy: ((_ httpProxy: String, _ httpsProxy: String) async throws -> ProxyTestResponse)? = nil
+
+    @State private var isTesting = false
+    @State private var testFeedback: (ok: Bool, message: String)?
 
     var body: some View {
         if !draft.customMode {
@@ -210,6 +214,7 @@ struct ProxyConfigSectionContent: View {
                 }
             }
             .onChange(of: draft.type) { newValue in
+                testFeedback = nil
                 if newValue != .none && draft.host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     draft.host = "127.0.0.1"
                 }
@@ -221,11 +226,13 @@ struct ProxyConfigSectionContent: View {
                     .autocorrectionDisabled()
                     .keyboardType(.URL)
                     .onChange(of: draft.host) { newValue in
+                        testFeedback = nil
                         draft.applyPastedHostIfApplicable(newValue)
                     }
                 TextField("端口 (如 7890)", text: $draft.port)
                     .keyboardType(.numberPad)
                     .onChange(of: draft.port) { newValue in
+                        testFeedback = nil
                         let filtered = String(newValue.filter(\.isNumber).prefix(5))
                         if filtered != newValue {
                             draft.port = filtered
@@ -244,6 +251,7 @@ struct ProxyConfigSectionContent: View {
         DisclosureGroup("高级选项（鉴权 / 分别设置 / NO_PROXY）") {
             Toggle("分别手动填写 HTTP / HTTPS 代理", isOn: $draft.customMode)
                 .onChange(of: draft.customMode) { enabled in
+                    testFeedback = nil
                     if enabled {
                         if let built = try? draft.buildPair() {
                             if draft.customHttpProxy.isEmpty { draft.customHttpProxy = built.http }
@@ -277,6 +285,62 @@ struct ProxyConfigSectionContent: View {
             TextField("NO_PROXY (如 localhost,127.0.0.1)", text: $draft.noProxy)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
+        }
+
+        if let onTestProxy {
+            Button {
+                Task { await runProxyTest(onTestProxy) }
+            } label: {
+                HStack(spacing: 8) {
+                    if isTesting {
+                        ProgressView()
+                            .controlSize(.small)
+                    } else {
+                        Image(systemName: "network.badge.shield.half.filled")
+                    }
+                    Text(isTesting ? "正在测试代理连通性..." : "测试代理连通性")
+                }
+            }
+            .disabled(isTesting)
+
+            if let feedback = testFeedback {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: feedback.ok ? "checkmark.circle.fill" : "xmark.octagon.fill")
+                        .foregroundColor(feedback.ok ? .green : .red)
+                    Text(feedback.message)
+                        .font(.caption)
+                        .foregroundColor(feedback.ok ? .green : .red)
+                        .textSelection(.enabled)
+                }
+            }
+        }
+    }
+
+    @MainActor
+    private func runProxyTest(
+        _ handler: (_ httpProxy: String, _ httpsProxy: String) async throws -> ProxyTestResponse
+    ) async {
+        let pair: (http: String, https: String)
+        do {
+            pair = try draft.buildPair()
+        } catch {
+            testFeedback = (false, error.localizedDescription)
+            return
+        }
+        isTesting = true
+        testFeedback = nil
+        defer { isTesting = false }
+        do {
+            let res = try await handler(pair.http, pair.https)
+            if res.ok {
+                let via = (res.proxy ?? "").isEmpty ? "直连" : "via \(res.proxy ?? "")"
+                testFeedback = (true, "连接成功 (\(res.latencyMs)ms) · \(via)")
+            } else {
+                let fallback = res.status.map { "HTTP \($0)" } ?? "连接失败"
+                testFeedback = (false, res.error ?? fallback)
+            }
+        } catch {
+            testFeedback = (false, error.localizedDescription)
         }
     }
 }

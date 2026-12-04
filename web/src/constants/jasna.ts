@@ -2,6 +2,7 @@ import type {
   JasnaGPUStatus,
   JasnaTaskStatus,
   ManagedTask,
+  NodeScheduleCandidate,
   SessionInfo,
 } from '../types';
 
@@ -359,5 +360,63 @@ export function managedTaskToJasnaStatus(mt: ManagedTask): JasnaTaskStatus {
     duration_sec: mt.duration_sec,
     exit_code: mt.exit_code,
     error: mt.error,
+  };
+}
+
+export function getNodeReadinessBadge(node: NodeScheduleCandidate): {
+  label: string;
+  cls: string;
+} {
+  if (!node.online) {
+    return {
+      label: '离线',
+      cls: 'border-slate-300 dark:border-slate-600/40 bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400',
+    };
+  }
+  if (node.deploy_stage === 'queued') {
+    return {
+      label: '下发部署中',
+      cls: 'border-sky-500/30 bg-sky-500/15 text-sky-600 dark:text-sky-400',
+    };
+  }
+  if (node.deploy_busy || node.deploy_stage === 'deploying') {
+    return {
+      label: '部署中',
+      cls: 'border-sky-500/30 bg-sky-500/15 text-sky-600 dark:text-sky-400',
+    };
+  }
+  if (node.deploy_stage === 'failed' && !node.jasna_installed) {
+    return {
+      label: '部署失败',
+      cls: 'border-rose-500/30 bg-rose-500/15 text-rose-600 dark:text-rose-400',
+    };
+  }
+  if (!node.overview_ready) {
+    return {
+      label: '环境探测中',
+      cls: 'border-sky-500/30 bg-sky-500/15 text-sky-600 dark:text-sky-400',
+    };
+  }
+  if (!node.jasna_installed) {
+    return {
+      label: '未部署 Jasna',
+      cls: 'border-rose-500/30 bg-rose-500/15 text-rose-600 dark:text-rose-400',
+    };
+  }
+  if (!node.activated) {
+    return {
+      label: '未激活',
+      cls: 'border-amber-500/30 bg-amber-500/15 text-amber-600 dark:text-amber-400',
+    };
+  }
+  if (node.eligible_for_run) {
+    return {
+      label: '已就绪',
+      cls: 'border-emerald-500/30 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400',
+    };
+  }
+  return {
+    label: '未就绪',
+    cls: 'border-rose-500/30 bg-rose-500/15 text-rose-600 dark:text-rose-400',
   };
 }

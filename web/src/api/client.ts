@@ -862,11 +862,12 @@ export const api = {
     ),
 
   // Multi-node central task pool & intelligent scheduler APIs
-  listManagedTasks: (params?: { state?: string; node?: string; batch_id?: string }) => {
+  listManagedTasks: (params?: { state?: string; node?: string; batch_id?: string; refresh?: boolean }) => {
     const qs = new URLSearchParams();
     if (params?.state && params.state !== 'all') qs.set('state', params.state);
     if (params?.node) qs.set('node', params.node);
     if (params?.batch_id) qs.set('batch_id', params.batch_id);
+    if (params?.refresh) qs.set('refresh', '1');
     const suffix = qs.toString();
     return request<TaskPoolSnapshot>(`/api/jasna/tasks${suffix ? `?${suffix}` : ''}`);
   },

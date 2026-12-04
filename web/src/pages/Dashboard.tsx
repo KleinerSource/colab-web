@@ -33,6 +33,7 @@ import {
 import type { NavTab } from '../components/Layout';
 import { NodeRequiredEmptyState } from '../components/NodeRequiredEmptyState';
 import { useToast } from '../components/Toast';
+import { useConfirm } from '../components/ui/ConfirmDialog';
 import { getSessionRuntimeStats } from '../utils/runtime';
 
 interface DashboardProps {
@@ -78,6 +79,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
   onRefresh,
 }) => {
   const { pushToast } = useToast();
+  const confirm = useConfirm();
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [diagAccountId, setDiagAccountId] = useState<string>(() =>
     accountScope !== 'all' ? accountScope : accounts[0]?.id || 'default'
@@ -128,7 +130,13 @@ export const Dashboard: React.FC<DashboardProps> = ({
   const handleStopSession = async (session: SessionInfo) => {
     const key = getSessionKey(session);
     const label = session.account_name ? `[${session.account_name}] ${session.name}` : session.name;
-    if (!confirm(`确定要手动停止并释放设备 "${label}" 吗？`)) return;
+    const ok = await confirm({
+      title: `停止并释放 Colab 设备 "${label}"？`,
+      description: '内存与临时数据将被清空，但持久化任务记录仍会保留。',
+      confirmLabel: '确认停止',
+      tone: 'danger',
+    });
+    if (!ok) return;
     try {
       await api.stopSession(key);
       pushToast({ type: 'success', title: `已停止设备 ${label}` });
@@ -162,6 +170,59 @@ export const Dashboard: React.FC<DashboardProps> = ({
   const hasCriticalRuntime = runtimeAlertItems.some((item) => item.stats.level === 'critical');
   const hasWarningRuntime = runtimeAlertItems.some((item) => item.stats.level === 'warning');
   const totalActiveNodeCount = (allSessions || sessions).filter((s) => !s.is_orphan).length;
+
+  const renderRecentJobsCard = (extraClassName = '') => (
+    <div className={`rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 p-5 ${extraClassName}`}>
+      <div className="flex items-center justify-between mb-3">
+        <h2 className="text-base font-semibold">最近任务活动</h2>
+        <button
+          type="button"
+          onClick={() => onNavigate('devices')}
+          className="text-xs text-amber-600 dark:text-amber-500 hover:underline cursor-pointer"
+        >
+          前往设备管理
+        </button>
+      </div>
+      {jobs.length === 0 ? (
+        <div className="text-xs text-slate-500 py-4 text-center">本次服务启动后暂无后台任务记录</div>
+      ) : (
+        <div className="divide-y divide-slate-200 dark:divide-slate-800">
+          {jobs.slice(0, 6).map((j) => {
+            const matchedAcc = accounts.find((a) => a.id === j.account_id || a.name === j.account_name);
+            return (
+              <div key={j.id} className="py-2.5 flex items-center justify-between gap-4 text-xs">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span className="px-2 py-0.5 rounded-md font-mono uppercase bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 shrink-0">
+                    {j.type}
+                  </span>
+                  {j.account_name && <AccountBadge name={j.account_name} color={matchedAcc?.color} compact />}
+                  <span className="font-medium truncate">{j.title}</span>
+                </div>
+                <div className="flex items-center gap-3 shrink-0">
+                  <span
+                    className={`px-2 py-0.5 rounded-full font-medium ${
+                      j.status === 'succeeded'
+                        ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                        : j.status === 'failed'
+                        ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                        : j.status === 'retrying'
+                        ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                        : j.status === 'running'
+                        ? 'bg-sky-500/15 text-sky-600 dark:text-sky-400'
+                        : 'bg-slate-500/15 text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    {j.status === 'retrying' ? `等待重试 (第${j.attempt || 1}次)` : j.status}
+                  </span>
+                  <span className="text-slate-500 font-mono">{new Date(j.created_at).toLocaleTimeString()}</span>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
   const hasReadyColabAccount = accounts.some(isAccountReadyForColab);
 
   return (
@@ -223,10 +284,10 @@ export const Dashboard: React.FC<DashboardProps> = ({
         <div
           className={`rounded-2xl border p-4 flex flex-wrap items-center justify-between gap-4 ${
             hasFinalCountdown || hasCriticalRuntime
-              ? 'border-rose-500/40 bg-rose-500/10 text-rose-200'
+              ? 'border-rose-500/40 bg-rose-500/10 text-rose-800 dark:text-rose-200'
               : hasWarningRuntime
-              ? 'border-amber-500/40 bg-amber-500/10 text-amber-200'
-              : 'border-sky-500/40 bg-sky-500/10 text-sky-200'
+              ? 'border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-200'
+              : 'border-sky-500/40 bg-sky-500/10 text-sky-800 dark:text-sky-200'
           }`}
         >
           <div className="flex items-start gap-3 min-w-0">
@@ -291,7 +352,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 ...(colabEnabled ? [`Colab ${colabCount}`] : []),
               ].join(' · ')}
             </span>
-            <button onClick={() => onNavigate('devices')} className="text-sky-500 hover:underline cursor-pointer">
+            <button type="button" onClick={() => onNavigate('devices')} className="text-sky-500 hover:underline cursor-pointer">
               节点管理
             </button>
           </div>
@@ -307,7 +368,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
           </div>
           <div className="mt-1 text-xs text-slate-500 dark:text-slate-400 flex items-center justify-between">
             <span>视频编码修复 / 批量队列</span>
-            <button onClick={() => onNavigate('jasna')} className="text-amber-500 hover:underline cursor-pointer">
+            <button type="button" onClick={() => onNavigate('jasna')} className="text-amber-500 hover:underline cursor-pointer">
               进入工作室
             </button>
           </div>
@@ -369,6 +430,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <button
+              type="button"
               onClick={() => onNavigate('devices')}
               className="text-xs px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
             >
@@ -376,13 +438,15 @@ export const Dashboard: React.FC<DashboardProps> = ({
             </button>
             {colabEnabled && hasReadyColabAccount && (
               <button
+                type="button"
                 onClick={onOpenCreate}
-                className="inline-flex items-center gap-1 text-xs px-3 py-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-500 font-medium hover:bg-amber-500/20 cursor-pointer"
+                className="inline-flex items-center gap-1 text-xs px-3 py-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-500 font-medium hover:bg-amber-500/20 cursor-pointer"
               >
                 <Cloud className="w-3.5 h-3.5" /> 创建 Colab
               </button>
             )}
             <button
+              type="button"
               onClick={() => onOpenWizard()}
               className="inline-flex items-center gap-1 text-xs px-3 py-1.5 rounded-lg bg-amber-500 text-slate-950 font-semibold hover:bg-amber-400 cursor-pointer"
             >
@@ -528,29 +592,33 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     {!s.is_orphan && (
                       <>
                         <button
+                          type="button"
                           onClick={() => onNavigate('jasna', sessionKey)}
-                          className="inline-flex items-center gap-1 text-xs px-2.5 py-1.5 rounded-lg bg-amber-500/15 text-amber-500 hover:bg-amber-500/25 cursor-pointer font-medium"
+                          className="inline-flex items-center gap-1 text-xs px-2.5 py-1.5 rounded-lg bg-amber-500/15 text-amber-600 dark:text-amber-500 hover:bg-amber-500/25 cursor-pointer font-medium"
                         >
                           <Film className="w-3.5 h-3.5" /> Jasna
                         </button>
                         <button
+                          type="button"
                           onClick={() => onNavigate('terminal', sessionKey)}
                           className="inline-flex items-center gap-1 text-xs px-2.5 py-1.5 rounded-lg bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 cursor-pointer"
                         >
-                          <TerminalSquare className="w-3.5 h-3.5 text-emerald-400" /> 终端
+                          <TerminalSquare className="w-3.5 h-3.5 text-emerald-500 dark:text-emerald-400" /> 终端
                         </button>
                         <button
+                          type="button"
                           onClick={() => onNavigate('files', sessionKey)}
                           className="inline-flex items-center gap-1 text-xs px-2.5 py-1.5 rounded-lg bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 cursor-pointer"
                         >
-                          <FolderOpen className="w-3.5 h-3.5 text-amber-400" /> 文件
+                          <FolderOpen className="w-3.5 h-3.5 text-amber-500 dark:text-amber-400" /> 文件
                         </button>
                         {s.capabilities?.supports_restart_kernel && (
                           <button
+                            type="button"
                             onClick={() => onNavigate('workbench', sessionKey)}
                             className="inline-flex items-center gap-1 text-xs px-2.5 py-1.5 rounded-lg bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 cursor-pointer"
                           >
-                            <Code2 className="w-3.5 h-3.5 text-sky-400" /> 工作台
+                            <Code2 className="w-3.5 h-3.5 text-sky-500 dark:text-sky-400" /> 工作台
                           </button>
                         )}
                       </>
@@ -562,13 +630,14 @@ export const Dashboard: React.FC<DashboardProps> = ({
                         rel="noreferrer"
                         className="inline-flex items-center gap-1 text-xs px-2.5 py-1.5 rounded-lg bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700"
                       >
-                        <ExternalLink className="w-3.5 h-3.5 text-amber-400" /> 官方网页
+                        <ExternalLink className="w-3.5 h-3.5 text-amber-500 dark:text-amber-400" /> 官方网页
                       </a>
                     )}
                     {!s.is_orphan && s.capabilities?.supports_stop && (
                       <button
+                        type="button"
                         onClick={() => handleStopSession(s)}
-                        className="ml-auto inline-flex items-center gap-1 text-xs px-2.5 py-1.5 rounded-lg bg-rose-500/15 text-rose-400 hover:bg-rose-500/25 cursor-pointer"
+                        className="ml-auto inline-flex items-center gap-1 text-xs px-2.5 py-1.5 rounded-lg bg-rose-500/15 text-rose-600 dark:text-rose-400 hover:bg-rose-500/25 cursor-pointer"
                       >
                         <Square className="w-3 h-3 fill-current" /> 停止
                       </button>
@@ -594,6 +663,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                   </p>
                 </div>
                 <button
+                  type="button"
                   onClick={() => onNavigate('accounts')}
                   className="text-xs px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
                 >
@@ -708,10 +778,10 @@ export const Dashboard: React.FC<DashboardProps> = ({
                   </div>
 
                   {whoami.error ? (
-                    <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 space-y-1.5 text-amber-200">
+                    <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 space-y-1.5 text-amber-800 dark:text-amber-200">
                       <div className="font-semibold">tokeninfo 校验请求失败</div>
                       <div className="opacity-80 break-all">{whoami.error}</div>
-                      {whoami.hint && <div className="text-amber-300">{whoami.hint}</div>}
+                      {whoami.hint && <div className="text-amber-700 dark:text-amber-300">{whoami.hint}</div>}
                     </div>
                   ) : (
                     <div className="space-y-1.5">
@@ -740,8 +810,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
                       <div className="flex items-center justify-between">
                         <span className="text-slate-400">ADC 一键重签命令：</span>
                         <button
+                          type="button"
                           onClick={() => copyCmd(whoami.fix_command!)}
-                          className="inline-flex items-center gap-1 text-amber-400 hover:underline cursor-pointer"
+                          className="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400 hover:underline cursor-pointer"
                         >
                           <Copy className="w-3 h-3" /> 复制
                         </button>
@@ -759,102 +830,12 @@ export const Dashboard: React.FC<DashboardProps> = ({
           </div>
 
           {/* Recent Jobs */}
-          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 p-5">
-            <div className="flex items-center justify-between mb-3">
-              <h2 className="text-base font-semibold">最近任务活动</h2>
-              <button
-                onClick={() => onNavigate('devices')}
-                className="text-xs text-amber-500 hover:underline cursor-pointer"
-              >
-                前往设备管理
-              </button>
-            </div>
-            {jobs.length === 0 ? (
-              <div className="text-xs text-slate-500 py-4 text-center">本次服务启动后暂无后台任务记录</div>
-            ) : (
-              <div className="divide-y divide-slate-200 dark:divide-slate-800">
-                {jobs.slice(0, 6).map((j) => (
-                  <div key={j.id} className="py-2.5 flex items-center justify-between gap-4 text-xs">
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <span className="px-2 py-0.5 rounded-md font-mono uppercase bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 shrink-0">
-                        {j.type}
-                      </span>
-                      {j.account_name && <AccountBadge name={j.account_name} compact />}
-                      <span className="font-medium truncate">{j.title}</span>
-                    </div>
-                    <div className="flex items-center gap-3 shrink-0">
-                      <span
-                        className={`px-2 py-0.5 rounded-full font-medium ${
-                          j.status === 'succeeded'
-                            ? 'bg-emerald-500/15 text-emerald-400'
-                            : j.status === 'failed'
-                            ? 'bg-rose-500/15 text-rose-400'
-                            : j.status === 'retrying'
-                            ? 'bg-amber-500/15 text-amber-400'
-                            : j.status === 'running'
-                            ? 'bg-sky-500/15 text-sky-400'
-                            : 'bg-slate-500/15 text-slate-400'
-                        }`}
-                      >
-                        {j.status === 'retrying' ? `等待重试 (第${j.attempt || 1}次)` : j.status}
-                      </span>
-                      <span className="text-slate-500 font-mono">{new Date(j.created_at).toLocaleTimeString()}</span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
+          {renderRecentJobsCard()}
         </>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           {/* Recent Jobs */}
-          <div className="lg:col-span-8 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 p-5">
-            <div className="flex items-center justify-between mb-3">
-              <h2 className="text-base font-semibold">最近任务活动</h2>
-              <button
-                onClick={() => onNavigate('devices')}
-                className="text-xs text-amber-500 hover:underline cursor-pointer"
-              >
-                前往设备管理
-              </button>
-            </div>
-            {jobs.length === 0 ? (
-              <div className="text-xs text-slate-500 py-4 text-center">本次服务启动后暂无后台任务记录</div>
-            ) : (
-              <div className="divide-y divide-slate-200 dark:divide-slate-800">
-                {jobs.slice(0, 6).map((j) => (
-                  <div key={j.id} className="py-2.5 flex items-center justify-between gap-4 text-xs">
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <span className="px-2 py-0.5 rounded-md font-mono uppercase bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 shrink-0">
-                        {j.type}
-                      </span>
-                      {j.account_name && <AccountBadge name={j.account_name} compact />}
-                      <span className="font-medium truncate">{j.title}</span>
-                    </div>
-                    <div className="flex items-center gap-3 shrink-0">
-                      <span
-                        className={`px-2 py-0.5 rounded-full font-medium ${
-                          j.status === 'succeeded'
-                            ? 'bg-emerald-500/15 text-emerald-400'
-                            : j.status === 'failed'
-                            ? 'bg-rose-500/15 text-rose-400'
-                            : j.status === 'retrying'
-                            ? 'bg-amber-500/15 text-amber-400'
-                            : j.status === 'running'
-                            ? 'bg-sky-500/15 text-sky-400'
-                            : 'bg-slate-500/15 text-slate-400'
-                        }`}
-                      >
-                        {j.status === 'retrying' ? `等待重试 (第${j.attempt || 1}次)` : j.status}
-                      </span>
-                      <span className="text-slate-500 font-mono">{new Date(j.created_at).toLocaleTimeString()}</span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
+          {renderRecentJobsCard('lg:col-span-8')}
 
           {/* Multi-Node Summary Card */}
           <div className="lg:col-span-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 p-5 space-y-4">

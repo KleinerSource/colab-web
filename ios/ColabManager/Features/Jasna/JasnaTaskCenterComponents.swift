@@ -302,9 +302,9 @@ struct TaskCenterNodeCard: View {
                         .foregroundColor(.secondary)
                         .lineLimit(1)
                     Spacer(minLength: 4)
-                    Text(node.diskFreeGB > 0 ? String(format: "剩 %.0fG", node.diskFreeGB) : "--")
+                    Text(node.compactDiskSummaryText)
                         .font(.caption2.monospacedDigit().weight(.medium))
-                        .foregroundColor(node.diskFreeGB > 0 && node.diskFreeGB < 10 ? .orange : .secondary)
+                        .foregroundColor(node.isDiskLow ? .orange : .secondary)
                         .fixedSize(horizontal: true, vertical: false)
                 }
 

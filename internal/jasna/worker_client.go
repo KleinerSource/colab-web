@@ -1149,6 +1149,7 @@ func (m *Manager) execWorker(ctx context.Context, session string, args []string,
 		)
 		nk, nkErr := nodes.ParseNodeKey(session)
 		isLocal := nkErr == nil && nk.Provider == nodes.ProviderLocal
+		isColab := nkErr != nil || (nk.Provider != nodes.ProviderLocal && nk.Provider != nodes.ProviderSSH)
 		runWorkerCmd := func() (string, string, error) {
 			if isLocal && m.transport != nil {
 				return m.transport.ExecBinary(execCtx, session, m.workerPathForSession(session), args, bytes.NewReader(stdinBytes))
@@ -1172,7 +1173,14 @@ func (m *Manager) execWorker(ctx context.Context, session string, args []string,
 				stdout, stderr, err = runWorkerCmd()
 			}
 		}
-		if err != nil {
+		if err == nil {
+			return colab.RunResult{Stdout: stdout, Stderr: stderr}, nil
+		}
+		if isColab && ctx.Err() == nil && strings.TrimSpace(stdout) == "" && strings.TrimSpace(stderr) == "" && m.runner != nil {
+			if m.logger != nil {
+				m.logger.Warn("SSH execWorker failed, falling back to colab exec", "session", session, "err", err)
+			}
+		} else {
 			msg := strings.TrimSpace(stderr)
 			if msg == "" {
 				msg = strings.TrimSpace(stdout)
@@ -1182,7 +1190,6 @@ func (m *Manager) execWorker(ctx context.Context, session string, args []string,
 			}
 			return colab.RunResult{Stdout: stdout, Stderr: stderr}, fmt.Errorf("%s: %w", msg, err)
 		}
-		return colab.RunResult{Stdout: stdout, Stderr: stderr}, nil
 	}
 
 	if nk, err := nodes.ParseNodeKey(session); err == nil && (nk.Provider == nodes.ProviderLocal || nk.Provider == nodes.ProviderSSH) {

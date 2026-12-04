@@ -44,7 +44,7 @@ export const ProxyConfigFields: React.FC<ProxyConfigFieldsProps> = ({
   onTest,
   testing = false,
   testLabel = '测试代理连通性',
-  testButtonVariant = 'link',
+  testButtonVariant = 'pill',
   syncNoteSocksAllProxy = false,
 }) => {
   const preview = draft.mode === 'structured' && draft.type !== 'none' ? buildProxyConfig(draft) : null;
@@ -62,7 +62,7 @@ export const ProxyConfigFields: React.FC<ProxyConfigFieldsProps> = ({
               type="button"
               onClick={onTest}
               disabled={testing}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-sky-500/40 bg-sky-500/10 text-sky-400 text-[11px] font-medium hover:bg-sky-500/20 cursor-pointer disabled:opacity-50"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-sky-500/40 bg-sky-500/10 text-sky-600 dark:text-sky-400 text-[11px] font-medium hover:bg-sky-500/20 cursor-pointer disabled:opacity-50"
             >
               {testing ? <Loader2 className="w-3 h-3 animate-spin" /> : <Wifi className="w-3 h-3" />}
               {testLabel}
@@ -160,7 +160,7 @@ export const ProxyConfigFields: React.FC<ProxyConfigFieldsProps> = ({
           {preview && preview.maskedPreview && (
             <div className="text-[11px] text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-1.5">
               <span>生效地址:</span>
-              <code className="font-mono text-sky-400 bg-sky-500/10 px-1.5 py-0.5 rounded">
+              <code className="font-mono text-sky-600 dark:text-sky-400 bg-sky-500/10 px-1.5 py-0.5 rounded">
                 {preview.maskedPreview}
               </code>
               <span>
@@ -172,7 +172,7 @@ export const ProxyConfigFields: React.FC<ProxyConfigFieldsProps> = ({
       ) : null}
 
       {validationError && (
-        <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-2 text-[11px] text-rose-300">
+        <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-2 text-[11px] text-rose-600 dark:text-rose-300">
           {validationError}
         </div>
       )}
@@ -181,8 +181,8 @@ export const ProxyConfigFields: React.FC<ProxyConfigFieldsProps> = ({
         <div
           className={`rounded-xl border p-2 text-[11px] font-mono ${
             testResult.ok
-              ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
-              : 'border-rose-500/40 bg-rose-500/10 text-rose-300'
+              ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+              : 'border-rose-500/40 bg-rose-500/10 text-rose-600 dark:text-rose-300'
           }`}
         >
           {testResult.msg}
@@ -193,7 +193,7 @@ export const ProxyConfigFields: React.FC<ProxyConfigFieldsProps> = ({
         <button
           type="button"
           onClick={() => onAdvancedOpenChange((v) => !v)}
-          className="inline-flex items-center gap-1 text-slate-400 hover:text-slate-200 cursor-pointer"
+          className="inline-flex items-center gap-1 text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 cursor-pointer"
         >
           {advancedOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
           高级选项（鉴权 / NO_PROXY / 分别设置）
@@ -224,7 +224,7 @@ export const ProxyConfigFields: React.FC<ProxyConfigFieldsProps> = ({
                     });
                   }
                 }}
-                className="accent-amber-500"
+                className="h-4 w-4 accent-amber-500 rounded cursor-pointer"
               />
               <span>分别手动填写 HTTP_PROXY 与 HTTPS_PROXY</span>
             </label>

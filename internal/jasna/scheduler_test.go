@@ -606,13 +606,26 @@ func TestBuildSnapshotExcludesUndeployedAndUnactivatedNodes(t *testing.T) {
 			Env:           EnvStatus{JasnaInstalled: true, Activated: false, WorkerReady: true, WorkerVersion: "2.2.1", DiskFreeGB: 100},
 		},
 	}
+	readyDisks := []DiskMountInfo{
+		{MountPoint: "/mnt/nvme2", Device: "/dev/nvme2n1", FSType: "xfs", UsedGB: 100.0, TotalGB: 2000.0, FreeGB: 1900.0, IsPrimary: true},
+		{MountPoint: "/", Device: "/dev/nvme0n1p2", FSType: "ext4", UsedGB: 40.0, TotalGB: 1000.0, FreeGB: 960.0},
+	}
 	mgr.overviewCache["ssh::ready"] = overviewCacheEntry{
 		fetchedAt: time.Now(),
 		data: &DeviceOverview{
 			Session:       "ssh::ready",
 			MaxConcurrent: 2,
 			GPUs:          []GPUStatus{{Index: 0, Name: "RTX 4090", MemTotalMB: 24576}},
-			Env:           EnvStatus{JasnaInstalled: true, Activated: true, WorkerReady: true, WorkerVersion: "2.2.1", DiskFreeGB: 100},
+			Env: EnvStatus{
+				JasnaInstalled: true,
+				Activated:      true,
+				WorkerReady:    true,
+				WorkerVersion:  "2.3.1",
+				DiskUsedGB:     100.0,
+				DiskTotalGB:    2000.0,
+				DiskFreeGB:     1900.0,
+				Disks:          readyDisks,
+			},
 		},
 	}
 	mgr.mu.Unlock()
@@ -632,6 +645,17 @@ func TestBuildSnapshotExcludesUndeployedAndUnactivatedNodes(t *testing.T) {
 	for _, n := range snap.Nodes {
 		byKey[n.NodeKey] = n
 	}
+	ready := byKey["ssh::ready"]
+	if ready.DiskUsedGB != 100.0 || ready.DiskTotalGB != 2000.0 || ready.DiskFreeGB != 1900.0 {
+		t.Fatalf("expected ready node disk scalars propagated, got %+v", ready)
+	}
+	if len(ready.Disks) != 2 || ready.Disks[0].MountPoint != "/mnt/nvme2" || !ready.Disks[0].IsPrimary || ready.Disks[1].MountPoint != "/" {
+		t.Fatalf("expected ready node disks propagated, got %+v", ready.Disks)
+	}
+	readyDisks[0].FreeGB = 1.0
+	if ready.Disks[0].FreeGB != 1900.0 {
+		t.Fatalf("expected candidate disks slice to be copied independently, got %+v", ready.Disks)
+	}
 	raw := byKey["ssh::raw"]
 	if raw.EligibleForRun || raw.EligibleForTrial || raw.FreeSlots != 0 {
 		t.Fatalf("expected undeployed node not eligible and 0 free slots, got %+v", raw)
@@ -646,5 +670,104 @@ func TestBuildSnapshotExcludesUndeployedAndUnactivatedNodes(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(unact.IneligibleReasons, ","), "未在线激活") {
 		t.Fatalf("expected 未在线激活 reason, got %+v", unact.IneligibleReasons)
+	}
+}
+
+func TestSyncNodeOverviewEmitsSnapshotForUninstalledNode(t *testing.T) {
+	tmp := t.TempDir()
+	store, err := config.NewStore(filepath.Join(tmp, "config.json"), config.AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	if _, err := store.AddSSHNode(config.SSHNodeConfig{
+		ID:      "raw1",
+		Name:    "Raw-1",
+		Enabled: true,
+		Host:    "10.0.0.10",
+		User:    "ubuntu",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	reg := nodes.NewRegistry(store, nil)
+	reg.UpdateProbeCache("ssh::raw1", nodes.ProbeSummary{Online: true, GPUNames: []string{"RTX 4090"}, GPUCount: 1, ProbedAtSec: time.Now().Unix()})
+
+	mgr := NewManager(&spyRunner{}, store, nil, nil)
+	mgr.SetRegistry(reg)
+	defer mgr.Shutdown()
+
+	emitted := make(chan TaskPoolSnapshot, 4)
+	mgr.SetTaskPoolHook(func(snap TaskPoolSnapshot) {
+		emitted <- snap
+	})
+
+	ov := &DeviceOverview{
+		Session:       "ssh::raw1",
+		MaxConcurrent: 2,
+		GPUs:          []GPUStatus{{Index: 0, Name: "RTX 4090", MemTotalMB: 24576}},
+		Env: EnvStatus{
+			JasnaInstalled: false,
+			Activated:      false,
+			DiskFreeGB:     500,
+		},
+	}
+	mgr.mu.Lock()
+	mgr.overviewCache["ssh::raw1"] = overviewCacheEntry{fetchedAt: time.Now(), data: ov}
+	mgr.mu.Unlock()
+
+	mgr.scheduler.SyncNodeOverview("ssh::raw1", ov)
+
+	select {
+	case snap := <-emitted:
+		if len(snap.Nodes) != 1 || snap.Nodes[0].NodeKey != "ssh::raw1" || !snap.Nodes[0].OverviewReady {
+			t.Fatalf("expected immediate task_pool snapshot with OverviewReady=true for uninstalled node, got %+v", snap.Nodes)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatalf("expected SyncNodeOverview to emit immediate task_pool snapshot even when JasnaInstalled=false")
+	}
+}
+
+func TestEvaluateNodesDoesNotBlockOnSlowProbe(t *testing.T) {
+	tmp := t.TempDir()
+	store, err := config.NewStore(filepath.Join(tmp, "config.json"), config.AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	if _, err := store.AddSSHNode(config.SSHNodeConfig{
+		ID:      "slow1",
+		Name:    "Slow-SSH",
+		Enabled: true,
+		Host:    "10.0.0.11",
+		User:    "ubuntu",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	reg := nodes.NewRegistry(store, nil)
+	defer reg.Shutdown()
+	reg.SetProbeFunc(func(ctx context.Context, nodeKey string) (nodes.ProbeSummary, error) {
+		select {
+		case <-time.After(2 * time.Second):
+		case <-ctx.Done():
+		}
+		return nodes.ProbeSummary{Online: true, GPUNames: []string{"L40S"}, GPUCount: 1}, nil
+	})
+
+	mgr := NewManager(&spyRunner{}, store, nil, nil)
+	mgr.SetRegistry(reg)
+	defer mgr.Shutdown()
+
+	start := time.Now()
+	snap := mgr.GetTaskPoolSnapshot(context.Background())
+	elapsed := time.Since(start)
+	if elapsed > 200*time.Millisecond {
+		t.Fatalf("expected GetTaskPoolSnapshot to return immediately from cache without waiting for slow probe, took %v", elapsed)
+	}
+	if len(snap.Nodes) != 1 || snap.Nodes[0].NodeKey != "ssh::slow1" {
+		t.Fatalf("expected configured SSH node present in non-blocking snapshot, got %+v", snap.Nodes)
 	}
 }

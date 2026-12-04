@@ -60,8 +60,8 @@ struct AddAccountSheet: View {
                         }
                         .pickerStyle(.segmented)
 
-                        TextField("账号备注名称（可选，OAuth 时默认邮箱）", text: $name)
-                        colorPickerRow
+                        TextField("显示名称（可选，OAuth 时默认邮箱）", text: $name)
+                        AccountColorPickerView(selection: $color, title: "标签色标")
                         Toggle("设为默认创建账号", isOn: $setDefault)
                     }
 
@@ -69,7 +69,12 @@ struct AddAccountSheet: View {
                         ProxyConfigSectionContent(
                             draft: $proxyDraft,
                             noneLabel: "继承全局代理"
-                        )
+                        ) { http, https in
+                            try await store.api.testProxy(
+                                httpProxy: http.nilIfEmpty,
+                                httpsProxy: https.nilIfEmpty
+                            )
+                        }
                     }
                 }
 
@@ -98,35 +103,6 @@ struct AddAccountSheet: View {
                     color = nextOpt.id
                 }
             }
-        }
-    }
-
-    private var colorPickerRow: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 10) {
-                ForEach(AccountColorPalette.options) { opt in
-                    Button {
-                        color = opt.id
-                    } label: {
-                        HStack(spacing: 4) {
-                            Circle()
-                                .fill(opt.color)
-                                .frame(width: 12, height: 12)
-                            Text(opt.label)
-                                .font(.caption)
-                        }
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 5)
-                        .background(color == opt.id ? opt.color.opacity(0.18) : Color.secondary.opacity(0.1))
-                        .overlay(
-                            Capsule().strokeBorder(color == opt.id ? opt.color : Color.clear, lineWidth: 1)
-                        )
-                        .clipShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.vertical, 4)
         }
     }
 

@@ -8,7 +8,6 @@ interface AccountSwitcherProps {
   sessions: SessionInfo[];
   scope: string; // 'all' | 'provider:local' | 'provider:ssh' | 'provider:colab' | account_id
   colabEnabled?: boolean;
-  localNodeSupported?: boolean;
   onChangeScope: (scope: string) => void;
   onOpenManage: () => void;
   onOpenNodes?: () => void;
@@ -32,8 +31,17 @@ export const AccountSwitcher: React.FC<AccountSwitcherProps> = ({
         setOpen(false);
       }
     };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setOpen(false);
+      }
+    };
     document.addEventListener('mousedown', onDocClick);
-    return () => document.removeEventListener('mousedown', onDocClick);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onDocClick);
+      window.removeEventListener('keydown', onKeyDown);
+    };
   }, []);
 
   const enabledAccounts = accounts.filter((a) => a.enabled);
@@ -75,6 +83,7 @@ export const AccountSwitcher: React.FC<AccountSwitcherProps> = ({
     <div ref={boxRef} className="relative px-3 pt-3 pb-1">
       <button
         type="button"
+        aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
         className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-950/70 hover:border-amber-500/40 transition-colors cursor-pointer text-left"
       >
@@ -220,7 +229,7 @@ export const AccountSwitcher: React.FC<AccountSwitcherProps> = ({
                           <div className="truncate flex items-center gap-1">
                             <span className="truncate">{acc.name}</span>
                             {acc.is_default && (
-                              <span className="text-[9px] px-1 py-0.2 rounded bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300">
+                              <span className="text-[9px] px-1 py-0.5 rounded bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300">
                                 默认
                               </span>
                             )}
@@ -235,7 +244,7 @@ export const AccountSwitcher: React.FC<AccountSwitcherProps> = ({
                           <span className="text-[10px] font-mono text-amber-500">{acc.balance.toFixed(0)}u</span>
                         )}
                         {devCount > 0 && (
-                          <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-emerald-500/15 text-emerald-500 font-semibold">
+                          <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-500 font-semibold">
                             {devCount}
                           </span>
                         )}

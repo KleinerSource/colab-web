@@ -29,10 +29,12 @@ type Registry struct {
 	mu         sync.RWMutex
 	probeCache map[string]ProbeSummary
 
-	bgMu     sync.Mutex
-	started  bool
-	stopCh   chan struct{}
-	stopOnce sync.Once
+	bgMu       sync.Mutex
+	started    bool
+	warming    bool
+	lastWarmAt time.Time
+	stopCh     chan struct{}
+	stopOnce   sync.Once
 }
 
 // NewRegistry constructs a unified node registry.
@@ -136,13 +138,14 @@ func (r *Registry) StartBackground() {
 	go func() {
 		// Brief initial warm-up shortly after startup.
 		select {
-		case <-time.After(1500 * time.Millisecond):
+		case <-time.After(200 * time.Millisecond):
 		case <-r.stopCh:
 			return
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		_ = r.refreshLocalAndSSHNodes(ctx, true)
+		list := r.refreshLocalAndSSHNodes(ctx, true)
 		cancel()
+		r.emitChanged(list)
 
 		ticker := time.NewTicker(30 * time.Second)
 		defer ticker.Stop()
@@ -182,6 +185,85 @@ func (r *Registry) RefreshAsync() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		list := r.refreshLocalAndSSHNodes(ctx, true)
+		select {
+		case <-r.stopCh:
+			return
+		default:
+		}
+		r.emitChanged(list)
+	}()
+}
+
+// EnsureWarmAsync triggers a single non-blocking background warm-up when unprobed local/SSH nodes or uncached Colab sessions exist.
+func (r *Registry) EnsureWarmAsync() {
+	if r == nil {
+		return
+	}
+	select {
+	case <-r.stopCh:
+		return
+	default:
+	}
+
+	r.mu.RLock()
+	hasProbeFn := r.probeFn != nil
+	needWarm := false
+	if hasProbeFn && r.store != nil {
+		ln := r.store.GetLocalNode()
+		if runtime.GOOS == "linux" && ln.Enabled {
+			if s, ok := r.probeCache[config.LocalNodeKey]; !ok || s.ProbedAtSec == 0 {
+				needWarm = true
+			}
+		}
+		if !needWarm {
+			for _, n := range r.store.EnabledSSHNodes() {
+				key := FormatSSHNodeKey(n.ID)
+				if s, ok := r.probeCache[key]; !ok || s.ProbedAtSec == 0 {
+					needWarm = true
+					break
+				}
+			}
+		}
+	}
+	r.mu.RUnlock()
+
+	if !needWarm && r.colabSvc != nil && (r.store == nil || r.store.IsColabEnabled()) {
+		if _, hasColab := r.colabSvc.CachedSessions(); !hasColab {
+			needWarm = true
+		}
+	}
+	if !needWarm {
+		return
+	}
+
+	r.bgMu.Lock()
+	if r.warming || (!r.lastWarmAt.IsZero() && time.Since(r.lastWarmAt) < 5*time.Second) {
+		r.bgMu.Unlock()
+		return
+	}
+	r.warming = true
+	r.lastWarmAt = time.Now()
+	r.bgMu.Unlock()
+
+	go func() {
+		defer func() {
+			r.bgMu.Lock()
+			r.warming = false
+			r.bgMu.Unlock()
+		}()
+		select {
+		case <-r.stopCh:
+			return
+		default:
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		list := r.refreshLocalAndSSHNodes(ctx, false)
+		select {
+		case <-r.stopCh:
+			return
+		default:
+		}
 		r.emitChanged(list)
 	}()
 }

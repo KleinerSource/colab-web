@@ -174,9 +174,12 @@ type NodeScheduleCandidate struct {
 	DeployNeedsConfirm bool        `json:"deploy_needs_confirm,omitempty"`
 	RcloneInstalled    bool        `json:"rclone_installed"`
 	RcloneReady       bool        `json:"rclone_ready"`
-	DriveMounted      bool        `json:"drive_mounted"`
-	DiskFreeGB        float64     `json:"disk_free_gb"`
-	WorkDir           string      `json:"work_dir,omitempty"`
+	DriveMounted      bool            `json:"drive_mounted"`
+	DiskUsedGB        float64         `json:"disk_used_gb,omitempty"`
+	DiskTotalGB       float64         `json:"disk_total_gb,omitempty"`
+	DiskFreeGB        float64         `json:"disk_free_gb"`
+	Disks             []DiskMountInfo `json:"disks,omitempty"`
+	WorkDir           string          `json:"work_dir,omitempty"`
 	DownloadDir       string      `json:"download_dir,omitempty"`
 	OutputDir         string      `json:"output_dir,omitempty"`
 	GPUCount          int         `json:"gpu_count"`

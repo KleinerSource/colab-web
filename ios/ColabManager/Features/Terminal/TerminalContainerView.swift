@@ -150,29 +150,15 @@ struct TerminalContainerView: View {
     }
 
     private var deviceMenu: some View {
-        Menu {
-            ForEach(activeSessions) { sess in
-                Button {
-                    switchSession(to: sess.apiKey)
-                } label: {
-                    HStack {
-                        Text(sess.selectorLabel(in: activeSessions))
-                        if sess.apiKey == selectedSession {
-                            Image(systemName: "checkmark")
-                        }
-                    }
-                }
-            }
-        } label: {
-            ToolbarPillLabel(
-                icon: selectedSessionObj?.isLocalNode == true ? "desktopcomputer" : (selectedSessionObj?.isSSHNode == true ? "server.rack" : "cpu"),
-                iconColor: selectedSessionObj.map { AccountColorPalette.color(for: $0.accountColor) } ?? .accentColor,
-                text: selectedSessionObj?.name ?? (selectedSession.isEmpty ? "节点" : selectedSession),
-                subtitle: selectedSessionObj?.providerDisplayName,
-                subtitleColor: selectedSessionObj.map { AccountColorPalette.color(for: $0.accountColor) } ?? .secondary
-            )
+        NodePickerMenu(
+            sessions: activeSessions,
+            allSessions: store.sessions,
+            selection: $selectedSession,
+            capability: .all,
+            emptyPlaceholder: "节点"
+        ) { newKey in
+            switchSession(to: newKey)
         }
-        .disabled(activeSessions.isEmpty)
     }
 
     private var tabStripBar: some View {
@@ -237,47 +223,15 @@ struct TerminalContainerView: View {
                     .foregroundColor(.secondary)
                     .multilineTextAlignment(.center)
 
-                Menu {
-                    ForEach(activeSessions) { sess in
-                        Button {
-                            switchSession(to: sess.apiKey)
-                        } label: {
-                            HStack {
-                                Text(sess.selectorLabel(in: activeSessions))
-                                if sess.apiKey == selectedSession {
-                                    Image(systemName: "checkmark")
-                                }
-                            }
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: selectedSessionObj?.isLocalNode == true ? "desktopcomputer" : (selectedSessionObj?.isSSHNode == true ? "server.rack" : "cpu"))
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundColor(selectedSessionObj.map { AccountColorPalette.color(for: $0.accountColor) } ?? .accentColor)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(selectedSessionObj?.name ?? "请选择算力节点")
-                                .font(.subheadline.weight(.medium))
-                                .foregroundColor(.primary)
-                                .lineLimit(1)
-                            if let provider = selectedSessionObj?.providerDisplayName, !provider.isEmpty {
-                                Text(provider)
-                                    .font(.caption2)
-                                    .foregroundColor(.secondary)
-                                    .lineLimit(1)
-                            }
-                        }
-                        Spacer()
-                        Image(systemName: "chevron.up.chevron.down")
-                            .font(.caption.weight(.semibold))
-                            .foregroundColor(.secondary)
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
-                    .background(AppTheme.insetBackground)
-                    .clipShape(RoundedRectangle(cornerRadius: AppTheme.innerRadius, style: .continuous))
+                NodePickerMenu(
+                    sessions: activeSessions,
+                    allSessions: store.sessions,
+                    selection: $selectedSession,
+                    capability: .all,
+                    emptyPlaceholder: "请选择算力节点"
+                ) { newKey in
+                    switchSession(to: newKey)
                 }
-                .disabled(activeSessions.isEmpty)
 
                 ActionPillButton(
                     title: "连接并打开终端",

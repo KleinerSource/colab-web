@@ -33,10 +33,8 @@ struct SSHNodeFormView: View {
     @State private var workDir: String = "~/jasna-work"
     @State private var downloadDir: String = "~/jasna-work/inputs"
     @State private var outputDir: String = "~/jasna-work/outputs"
-    @State private var httpProxy: String = ""
-    @State private var httpsProxy: String = ""
-    @State private var noProxy: String = ""
-    @State private var maxConcurrentText: String = ""
+    @State private var proxyDraft = ProxyDraft()
+    @State private var maxConcurrent: Int = 0
     @State private var notes: String = ""
 
     @State private var isTesting = false
@@ -53,43 +51,13 @@ struct SSHNodeFormView: View {
     var body: some View {
         Form {
             Section("节点信息") {
-                TextField("节点名称（例如: gpu-4090）", text: $name)
+                TextField("显示名称（例如: gpu-4090）", text: $name)
                     .autocorrectionDisabled()
                 if showEnabledToggle {
                     Toggle("启用此算力节点", isOn: $enabled)
                 }
 
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("标签颜色")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 10) {
-                            ForEach(AccountColorPalette.options) { opt in
-                                Button {
-                                    color = opt.id
-                                } label: {
-                                    HStack(spacing: 5) {
-                                        Circle()
-                                            .fill(opt.color)
-                                            .frame(width: 10, height: 10)
-                                        Text(opt.label)
-                                            .font(.caption)
-                                    }
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 6)
-                                    .background(color == opt.id ? opt.color.opacity(0.18) : Color.secondary.opacity(0.1))
-                                    .clipShape(Capsule())
-                                    .overlay(
-                                        Capsule().strokeBorder(color == opt.id ? opt.color : .clear, lineWidth: 1.2)
-                                    )
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    }
-                }
-                .padding(.vertical, 4)
+                AccountColorPickerView(selection: $color, title: "标签色标")
             }
 
                 Section("SSH 连接参数") {
@@ -107,7 +75,7 @@ struct SSHNodeFormView: View {
                             .frame(width: 90)
                     }
 
-                    TextField("用户名（默认 root）", text: $user)
+                    TextField("SSH 用户名（默认 ubuntu，或 root）", text: $user)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
 
@@ -268,28 +236,26 @@ struct SSHNodeFormView: View {
                     TextField("导出归档目录 output_dir（可选）", text: $outputDir)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
-                    HStack {
-                        Text("最大并发数")
-                        Spacer()
-                        TextField("默认", text: $maxConcurrentText)
-                            .keyboardType(.numberPad)
-                            .multilineTextAlignment(.trailing)
-                            .frame(width: 80)
+                    Picker("最大并发数", selection: $maxConcurrent) {
+                        Text("默认（跟随全局）").tag(0)
+                        ForEach(1...3, id: \.self) { count in
+                            Text("\(count) 并发").tag(count)
+                        }
                     }
                 } header: {
                     Text("远程目录与并发（可选）")
                 }
 
                 Section("节点网络代理与备注（可选）") {
-                    TextField("HTTP Proxy", text: $httpProxy)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    TextField("HTTPS Proxy", text: $httpsProxy)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    TextField("NO_PROXY", text: $noProxy)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
+                    ProxyConfigSectionContent(
+                        draft: $proxyDraft,
+                        noneLabel: "继承全局代理"
+                    ) { http, https in
+                        try await store.api.testProxy(
+                            httpProxy: trimmedOrNil(http),
+                            httpsProxy: trimmedOrNil(https)
+                        )
+                    }
                     TextField("备注", text: $notes)
                 }
 
@@ -345,7 +311,7 @@ struct SSHNodeFormView: View {
         enabled = node.enabled
         host = node.host
         portText = String(node.port > 0 ? node.port : 22)
-        user = node.user.isEmpty ? "root" : node.user
+        user = node.user.isEmpty ? "ubuntu" : node.user
         authType = node.authType.isEmpty ? "managed_key" : node.authType
         keyPath = node.keyPath ?? ""
         hostKeyPolicy = node.hostKeyPolicy ?? "tofu"
@@ -354,10 +320,12 @@ struct SSHNodeFormView: View {
         workDir = node.workDir ?? ""
         downloadDir = node.downloadDir ?? ""
         outputDir = node.outputDir ?? ""
-        httpProxy = node.httpProxy ?? ""
-        httpsProxy = node.httpsProxy ?? ""
-        noProxy = node.noProxy ?? ""
-        maxConcurrentText = node.maxConcurrent.map(String.init) ?? ""
+        proxyDraft.sync(
+            httpProxy: node.httpProxy ?? "",
+            httpsProxy: node.httpsProxy ?? "",
+            noProxy: node.noProxy ?? ""
+        )
+        maxConcurrent = max(0, min(3, node.maxConcurrent ?? 0))
         notes = node.notes ?? ""
     }
 
@@ -428,18 +396,24 @@ struct SSHNodeFormView: View {
     }
 
     private func saveNode() async {
+        let pair: (http: String, https: String)
+        do {
+            pair = try proxyDraft.buildPair()
+        } catch {
+            errorMessage = error.localizedDescription
+            return
+        }
         isSaving = true
         errorMessage = nil
         defer { isSaving = false }
 
-        let maxConc = Int(maxConcurrentText.trimmingCharacters(in: .whitespacesAndNewlines))
         let payload = SSHNodeUpsertRequest(
             name: name.trimmingCharacters(in: .whitespacesAndNewlines),
             color: color,
             enabled: enabled,
             host: host.trimmingCharacters(in: .whitespacesAndNewlines),
             port: parsedPort(),
-            user: trimmedOrNil(user) ?? "root",
+            user: trimmedOrNil(user) ?? "ubuntu",
             authType: authType,
             keyPath: trimmedOrNil(keyPath),
             privateKeyPem: trimmedOrNil(privateKeyPem),
@@ -452,10 +426,10 @@ struct SSHNodeFormView: View {
             workDir: trimmedOrNil(workDir),
             downloadDir: trimmedOrNil(downloadDir),
             outputDir: trimmedOrNil(outputDir),
-            httpProxy: trimmedOrNil(httpProxy),
-            httpsProxy: trimmedOrNil(httpsProxy),
-            noProxy: trimmedOrNil(noProxy),
-            maxConcurrent: (maxConc ?? 0) > 0 ? maxConc : nil,
+            httpProxy: trimmedOrNil(pair.http),
+            httpsProxy: trimmedOrNil(pair.https),
+            noProxy: trimmedOrNil(proxyDraft.trimmedNoProxy),
+            maxConcurrent: maxConcurrent > 0 ? maxConcurrent : nil,
             jasnaOverride: editingNode?.jasnaOverride,
             notes: trimmedOrNil(notes),
             clearPassword: clearPassword ? true : nil,

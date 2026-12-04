@@ -288,6 +288,17 @@ func TranslateError(stderr, stdout string, exitCode int) string {
 		return "分配被拒绝 (HTTP 412)：当前账号活跃会话数已达上限或该硬件资源暂时紧缺。请先停止闲置设备或切换其他型号。"
 	case strings.Contains(combined, "backend rejected accelerator") || (strings.Contains(combined, "400") && strings.Contains(combined, "accelerator")):
 		return "无该加速器配额或权限 (HTTP 400)：当前账号无法分配所选 GPU/TPU，请改用 T4 或 CPU 运行时。"
+	case strings.Contains(combined, "runtime-proxy token") || strings.Contains(combined, "/colab/ssh"):
+		switch {
+		case strings.Contains(combined, "403"):
+			return "Colab 运行时 SSH 通道被拒绝 (HTTP 403)：当前实例的 runtime-proxy token 无 SSH 权限，请改用 exec 通道或重建实例。"
+		case strings.Contains(combined, "401"):
+			return "Colab 运行时 SSH 令牌已失效 (HTTP 401)：该会话的 runtime-proxy token 已过期，请刷新设备或重建实例。"
+		case strings.Contains(combined, "404"):
+			return "当前 Colab 实例未开启 SSH 端点 (HTTP 404)：请改用 exec 通道或重新创建实例。"
+		default:
+			return "Colab 运行时 SSH 通道异常：请改用 exec 通道或检查会话状态。"
+		}
 	case strings.Contains(combined, "401") || strings.Contains(combined, "403") || strings.Contains(combined, "invalid_token"):
 		return "身份凭据无效或权限 Scope 缺失 (401/403)：请在仪表盘查看“身份诊断”，或检查是否需要配置代理 / 重新登录。"
 	case strings.Contains(combined, "session not found") || strings.Contains(combined, "404"):

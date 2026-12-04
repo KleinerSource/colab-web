@@ -13,7 +13,6 @@ import {
   Film,
   KeyRound,
   Loader2,
-  MemoryStick,
   Plus,
   RefreshCw,
   Server,
@@ -22,7 +21,6 @@ import {
   Sparkles,
   TerminalSquare,
   UserPlus,
-  X,
 } from 'lucide-react';
 import { api, subscribeJobStream } from '../api/client';
 import { getHardwarePreset } from '../constants/hardware';
@@ -30,7 +28,6 @@ import type {
   AccountSummary,
   HealthInfo,
   Job,
-  LocalNodeConfig,
   LogLine,
   NavTab,
   SessionInfo,
@@ -38,7 +35,6 @@ import type {
   WizardSource,
 } from '../types';
 import {
-  AccountBadge,
   getAccountDotClass,
   getSessionKey,
   isAccountReadyForColab,
@@ -46,10 +42,17 @@ import {
   ProviderBadge,
 } from './AccountBadge';
 import { AccountAuthForm } from './AddAccountModal';
-import { HardwareSelector } from './HardwareSelector';
+import {
+  ColabDeviceCreateForm,
+  DEFAULT_COLAB_CREATE_VALUES,
+  type ColabDeviceCreateValues,
+} from './ColabDeviceCreateForm';
+import { LocalNodeForm } from './LocalNodeForm';
 import { PreflightPanel } from './PreflightPanel';
 import { SSHNodeForm } from './SSHNodeModal';
 import { useToast } from './Toast';
+import { CHECKBOX_CLASS } from './ui/FormControls';
+import { Modal } from './ui/Modal';
 
 type WizardStep = 'source' | 'local_config' | 'ssh_config' | 'colab_auth' | 'colab_create' | 'ready';
 
@@ -90,18 +93,6 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
   const [step, setStep] = useState<WizardStep>('source');
   const [dontAutoOpen, setDontAutoOpen] = useState(false);
 
-  // Local Linux GPU state
-  const [localForm, setLocalForm] = useState<LocalNodeConfig>({
-    enabled: true,
-    name: '本机 GPU 服务器',
-    work_dir: '~/jasna-work',
-    jasna_root: '~/jasna-pipeline',
-    download_dir: '~/jasna-work/inputs',
-    output_dir: '~/jasna-work/outputs',
-  });
-  const [loadingLocal, setLoadingLocal] = useState(false);
-  const [savingLocal, setSavingLocal] = useState(false);
-
   // Private SSH created state (used in Ready step)
   const [createdSSHId, setCreatedSSHId] = useState('');
   const [createdSSHAuthType, setCreatedSSHAuthType] = useState('');
@@ -115,13 +106,11 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
   const [showInlineAuth, setShowInlineAuth] = useState(false);
   const [refreshingAccId, setRefreshingAccId] = useState('');
 
-  // Colab Create step state
-  const [colabDevName, setColabDevName] = useState('');
-  const [colabHardware, setColabHardware] = useState('T4');
-  const [colabHighMem, setColabHighMem] = useState(false);
-  const [colabAutoRetry, setColabAutoRetry] = useState(true);
-  const [colabRetryInterval, setColabRetryInterval] = useState(15);
-  const [colabMaxRetries, setColabMaxRetries] = useState(0);
+  // Colab Create step state (shared form values)
+  const [colabValues, setColabValues] = useState<ColabDeviceCreateValues>(() => ({
+    accountId: '',
+    ...DEFAULT_COLAB_CREATE_VALUES,
+  }));
   const [creatingColab, setCreatingColab] = useState(false);
   const [activeJob, setActiveJob] = useState<Job | null>(null);
   const [jobLogs, setJobLogs] = useState<LogLine[]>([]);
@@ -167,9 +156,10 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
     setReadyNodeKey('');
     setReadyNodeLabel('');
     setShowPreflight(false);
-    setColabDevName('');
-    setColabHardware('T4');
-    setColabHighMem(false);
+    setColabValues((prev) => ({
+      ...prev,
+      ...DEFAULT_COLAB_CREATE_VALUES,
+    }));
 
     if (initialSource === 'local') {
       setSource('local');
@@ -186,12 +176,14 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
     }
   }, [open, initialSource]);
 
-  // Keep selectedColabAccId valid
+  // Keep selectedColabAccId and colabValues.accountId valid
   useEffect(() => {
     if (!open) return;
     if (selectedColabAccId && readyAccounts.some((a) => a.id === selectedColabAccId)) return;
     const def = readyAccounts.find((a) => a.id === defaultAccountId) || readyAccounts[0];
-    setSelectedColabAccId(def?.id || '');
+    const nextId = def?.id || '';
+    setSelectedColabAccId(nextId);
+    setColabValues((prev) => ({ ...prev, accountId: nextId }));
   }, [open, readyAccounts, defaultAccountId, selectedColabAccId]);
 
   // Auto-open inline auth form in Colab Auth step if no ready account exists
@@ -200,38 +192,6 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
       setShowInlineAuth(true);
     }
   }, [step, colabEnabled, readyAccounts.length]);
-
-  // Load local node config when entering local_config step
-  useEffect(() => {
-    if (!open || step !== 'local_config') return;
-    let cancelled = false;
-    setLoadingLocal(true);
-    api
-      .getLocalNode()
-      .then((res) => {
-        if (!cancelled) {
-          setLocalForm({
-            ...res.node,
-            name: res.node.name || '本机 GPU 服务器',
-            work_dir: res.node.work_dir || '~/jasna-work',
-            jasna_root: res.node.jasna_root || '~/jasna-pipeline',
-            download_dir: res.node.download_dir || '~/jasna-work/inputs',
-            output_dir: res.node.output_dir || '~/jasna-work/outputs',
-          });
-        }
-      })
-      .catch(() => {
-        // fallback defaults
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingLocal(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [open, step]);
-
-  if (!open) return null;
 
   const handleClose = () => {
     if (autoOpened && dontAutoOpen) {
@@ -256,29 +216,6 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
         ];
 
   const currentStepIdx = Math.max(0, stepMetaList.findIndex((s) => s.id === step));
-
-  // Handlers: Local Linux GPU
-  const handleSaveLocal = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSavingLocal(true);
-    try {
-      const res = await api.updateLocalNode({ ...localForm, enabled: true });
-      await onRefreshAll(true);
-      pushToast({ type: 'success', title: '本机 Linux GPU 已接入为算力节点' });
-      setReadyProvider('local');
-      setReadyNodeKey(res.node_key || 'local::host');
-      setReadyNodeLabel(res.node.name || '本机 GPU 服务器');
-      setStep('ready');
-    } catch (err) {
-      pushToast({
-        type: 'error',
-        title: '启用本机节点失败',
-        detail: err instanceof Error ? err.message : String(err),
-      });
-    } finally {
-      setSavingLocal(false);
-    }
-  };
 
   const handlePushManagedKeyAfterCreate = async () => {
     if (!createdSSHId) return;
@@ -349,24 +286,25 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
   // Handlers: Create Colab device inside wizard
   const handleCreateColabDevice = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedColabAccId) {
+    const targetAccId = colabValues.accountId || selectedColabAccId;
+    if (!targetAccId) {
       pushToast({ type: 'error', title: '请先选择或登录一个可用的 Google 账号' });
       return;
     }
-    const preset = getHardwarePreset(colabHardware);
+    const preset = getHardwarePreset(colabValues.hardware);
     setCreatingColab(true);
     setJobLogs([]);
     stopJobStream();
     try {
       const { job } = await api.createSession({
-        account_id: selectedColabAccId,
-        name: colabDevName.trim(),
+        account_id: targetAccId,
+        name: colabValues.name.trim(),
         gpu: preset.gpu,
         tpu: preset.tpu,
-        high_mem: preset.singleShape ? false : colabHighMem,
-        auto_retry: colabAutoRetry,
-        retry_interval_sec: colabRetryInterval,
-        max_retries: colabMaxRetries,
+        high_mem: preset.singleShape ? false : colabValues.highMem,
+        auto_retry: colabValues.autoRetry,
+        retry_interval_sec: colabValues.retryInterval,
+        max_retries: colabValues.maxRetries,
       });
       setActiveJob(job);
       onJobsChanged();
@@ -388,7 +326,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                 (s) =>
                   !s.is_orphan &&
                   isColabSession(s) &&
-                  (s.account_id || 'default') === selectedColabAccId &&
+                  (s.account_id || 'default') === targetAccId &&
                   (doneJob.session ? s.name === doneJob.session || getSessionKey(s) === doneJob.session : true)
               );
               if (matched) {
@@ -421,43 +359,40 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
     }
   };
 
-  const selectedColabAccount = accounts.find((a) => a.id === selectedColabAccId);
-  const selectedColabBalance =
-    usage?.accounts?.find((u) => u.account_id === selectedColabAccId)?.balance ??
-    selectedColabAccount?.balance ??
-    usage?.balance;
-  const colabPreset = getHardwarePreset(colabHardware);
-
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-2 sm:p-4">
-      <div className="w-full max-w-3xl rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden flex flex-col max-h-[92dvh]">
-        {/* Header */}
-        <div className="px-4 sm:px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 shrink-0">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="p-2 rounded-xl bg-amber-500/15 text-amber-500 shrink-0">
-              <Sparkles className="w-5 h-5" />
-            </div>
-            <div className="min-w-0">
-              <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 truncate">
-                算力节点创建向导
-              </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                先添加算力节点（本机/SSH 直连，或 Colab 先登账号再建设备），随后即可部署与使用 Jasna
-              </p>
-            </div>
+    <Modal
+      open={open}
+      onClose={handleClose}
+      title="算力节点创建向导"
+      subtitle="先添加算力节点（本机/SSH 直连，或 Colab 先登账号再建设备），随后即可部署与使用 Jasna"
+      icon={<Sparkles className="w-5 h-5 text-amber-500" />}
+      maxWidth="3xl"
+      bodyClassName="p-0"
+      footer={
+        autoOpened && step !== 'ready' ? (
+          <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+            <label className="inline-flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={dontAutoOpen}
+                onChange={(e) => setDontAutoOpen(e.target.checked)}
+                className={CHECKBOX_CLASS}
+              />
+              <span>下次启动若无节点不再自动弹出向导（可随时从侧边栏或顶栏重开）</span>
+            </label>
+            <button
+              type="button"
+              onClick={handleClose}
+              className="text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 cursor-pointer"
+            >
+              稍后配置
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={handleClose}
-            aria-label="关闭向导"
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
-          >
-            <X className="w-5 h-5" />
-          </button>
-        </div>
-
+        ) : undefined
+      }
+    >
         {/* Dynamic Stepper */}
-        <div className="px-4 sm:px-6 py-2.5 bg-slate-50 dark:bg-slate-950/60 border-b border-slate-200 dark:border-slate-800 shrink-0 overflow-x-auto">
+        <div className="px-4 sm:px-6 py-2.5 bg-slate-50 dark:bg-slate-950/60 border-b border-slate-200 dark:border-slate-800 overflow-x-auto">
           <div className="flex items-center gap-2 min-w-max text-xs">
             {stepMetaList.map((item, idx) => {
               const active = idx === currentStepIdx;
@@ -469,7 +404,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                       active
                         ? 'bg-amber-500 text-slate-950 font-semibold'
                         : done
-                        ? 'bg-emerald-500/15 text-emerald-500'
+                        ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
                         : 'bg-slate-200/70 dark:bg-slate-800 text-slate-500'
                     }`}
                   >
@@ -488,7 +423,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5">
+        <div className="p-4 sm:p-6 space-y-5">
           {/* STEP 1: Choose Source */}
           {step === 'source' && (
             <div className="space-y-4">
@@ -504,14 +439,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                   onClick={() => {
                     if (!localSupported) return;
                     setSource('local');
-                    if (localEnabled) {
-                      setReadyProvider('local');
-                      setReadyNodeKey('local::host');
-                      setReadyNodeLabel('本机 GPU 服务器');
-                      setStep('ready');
-                    } else {
-                      setStep('local_config');
-                    }
+                    setStep('local_config');
                   }}
                   className={`text-left rounded-2xl border p-4 space-y-3 transition-all ${
                     !localSupported
@@ -544,8 +472,8 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                     </p>
                   </div>
                   {localSupported && (
-                    <div className="text-[11px] font-medium text-emerald-500 flex items-center gap-1 pt-1">
-                      {localEnabled ? '查看就绪状态 / 部署 Jasna' : '配置并启用本机节点'} <ArrowRight className="w-3 h-3" />
+                    <div className="text-[11px] font-medium text-emerald-600 dark:text-emerald-500 flex items-center gap-1 pt-1">
+                      {localEnabled ? '编辑本机配置 / 查看就绪' : '配置并启用本机节点'} <ArrowRight className="w-3 h-3" />
                     </div>
                   )}
                 </button>
@@ -622,102 +550,42 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
 
           {/* STEP 2A: Local Linux GPU */}
           {step === 'local_config' && (
-            <form onSubmit={handleSaveLocal} className="space-y-4 text-xs">
-              <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-3.5 text-emerald-700 dark:text-emerald-300">
-                本机 Linux GPU 节点启用后将直接出现在算力节点列表中，可直接部署与运行 Jasna LTX。
+            <div className="space-y-4 text-xs">
+              <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-3.5 flex flex-wrap items-center justify-between gap-2 text-emerald-700 dark:text-emerald-300">
+                <span>本机 Linux GPU 节点启用后将直接出现在算力节点列表中，可直接部署与运行 Jasna LTX。</span>
+                {localEnabled && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setReadyProvider('local');
+                      setReadyNodeKey('local::host');
+                      setReadyNodeLabel('本机 GPU 服务器');
+                      setStep('ready');
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-emerald-500 text-slate-950 font-semibold cursor-pointer"
+                  >
+                    跳过配置，直接进入就绪
+                  </button>
+                )}
               </div>
 
-              {loadingLocal ? (
-                <div className="py-10 text-center text-slate-400 flex items-center justify-center gap-2">
-                  <Loader2 className="w-4 h-4 animate-spin" /> 正在读取本机节点配置...
-                </div>
-              ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                  <div>
-                    <label className="block text-slate-500 mb-1">节点显示名称</label>
-                    <input
-                      value={localForm.name}
-                      onChange={(e) => setLocalForm((p) => ({ ...p, name: e.target.value }))}
-                      className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-slate-500 mb-1">默认 GPU 索引 (留空自动)</label>
-                    <input
-                      value={localForm.gpu_index || ''}
-                      onChange={(e) => setLocalForm((p) => ({ ...p, gpu_index: e.target.value }))}
-                      placeholder="例如 0"
-                      className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-slate-500 mb-1">工作目录 (work_dir)</label>
-                    <input
-                      value={localForm.work_dir || ''}
-                      onChange={(e) => setLocalForm((p) => ({ ...p, work_dir: e.target.value }))}
-                      placeholder="~/jasna-work"
-                      className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-slate-500 mb-1">Jasna 安装目录 (jasna_root)</label>
-                    <input
-                      value={localForm.jasna_root || ''}
-                      onChange={(e) => setLocalForm((p) => ({ ...p, jasna_root: e.target.value }))}
-                      placeholder="~/jasna-pipeline"
-                      className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-slate-500 mb-1">下载输入目录 (download_dir)</label>
-                    <input
-                      value={localForm.download_dir || ''}
-                      onChange={(e) => setLocalForm((p) => ({ ...p, download_dir: e.target.value }))}
-                      placeholder="~/jasna-work/inputs"
-                      className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-slate-500 mb-1">成品输出目录 (output_dir)</label>
-                    <input
-                      value={localForm.output_dir || ''}
-                      onChange={(e) => setLocalForm((p) => ({ ...p, output_dir: e.target.value }))}
-                      placeholder="~/jasna-work/outputs"
-                      className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-slate-500 mb-1">节点出口代理 (可选)</label>
-                    <input
-                      value={localForm.https_proxy || localForm.http_proxy || ''}
-                      onChange={(e) =>
-                        setLocalForm((p) => ({ ...p, http_proxy: e.target.value, https_proxy: e.target.value }))
-                      }
-                      placeholder="http://127.0.0.1:7890"
-                      className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono"
-                    />
-                  </div>
-                </div>
-              )}
-
-              <div className="flex items-center justify-between pt-3 border-t border-slate-200 dark:border-slate-800">
-                <button
-                  type="button"
-                  onClick={() => setStep('source')}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                >
-                  <ArrowLeft className="w-3.5 h-3.5" /> 上一步
-                </button>
-                <button
-                  type="submit"
-                  disabled={savingLocal || loadingLocal}
-                  className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold cursor-pointer disabled:opacity-50"
-                >
-                  {savingLocal ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
-                  启用并接入为算力节点
-                </button>
-              </div>
-            </form>
+              <LocalNodeForm
+                supported={localSupported}
+                hostOS={health?.os}
+                showEnabledToggle={false}
+                forceEnabledOnSave={true}
+                cancelLabel="上一步"
+                submitLabel="启用并接入为算力节点"
+                onCancel={() => setStep('source')}
+                onSaved={async (saved, nodeKey) => {
+                  await onRefreshAll(true);
+                  setReadyProvider('local');
+                  setReadyNodeKey(nodeKey || 'local::host');
+                  setReadyNodeLabel(saved.name || '本机 GPU 服务器');
+                  setStep('ready');
+                }}
+              />
+            </div>
           )}
 
           {/* STEP 2B: Private SSH Server */}
@@ -949,7 +817,13 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                   <button
                     type="button"
                     disabled={!colabEnabled || !colabFound || !selectedColabAccId}
-                    onClick={() => setStep('colab_create')}
+                    onClick={() => {
+                      setColabValues((prev) => ({
+                        ...prev,
+                        accountId: selectedColabAccId || prev.accountId,
+                      }));
+                      setStep('colab_create');
+                    }}
                     className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold disabled:opacity-40 cursor-pointer"
                   >
                     下一步：创建 Colab 设备 <ArrowRight className="w-3.5 h-3.5" />
@@ -1043,132 +917,26 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                   </div>
                 </div>
               ) : (
-                <form onSubmit={handleCreateColabDevice} className="space-y-4">
-                  {readyAccounts.length > 0 && (
-                    <div>
-                      <div className="flex items-center justify-between gap-2 mb-1.5">
-                        <label className="text-xs font-medium text-slate-600 dark:text-slate-300">所属 Google 账号</label>
-                        {selectedColabAccount && (
-                          <AccountBadge
-                            name={selectedColabAccount.name}
-                            color={selectedColabAccount.color}
-                            email={selectedColabAccount.email}
-                            compact
-                          />
-                        )}
-                      </div>
-                      <select
-                        value={selectedColabAccId}
-                        onChange={(e) => setSelectedColabAccId(e.target.value)}
-                        className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs"
-                      >
-                        {readyAccounts.map((acc) => (
-                          <option key={acc.id} value={acc.id}>
-                            {acc.name} {acc.email ? `(${acc.email})` : ''}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  )}
-
-                  <div>
-                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-                      设备名称 <span className="text-slate-400">(建议填写，留空随机生成)</span>
-                    </label>
-                    <input
-                      type="text"
-                      value={colabDevName}
-                      onChange={(e) => setColabDevName(e.target.value)}
-                      placeholder="例如：jasna-g4、gpu-01"
-                      className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-2">
-                      选择加速器规格
-                    </label>
-                    <HardwareSelector
-                      selected={colabHardware}
-                      onSelect={setColabHardware}
-                      balance={selectedColabBalance}
-                    />
-                  </div>
-
-                  <div className="flex items-center justify-between p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 text-xs">
-                    <div className="flex items-center gap-2.5">
-                      <MemoryStick className="w-4 h-4 text-indigo-400" />
-                      <div>
-                        <div className="font-medium">高内存规格 (--high-mem)</div>
-                        <div className="text-[11px] text-slate-500">
-                          {colabPreset.singleShape ? '当前规格为固定单内存配置' : '申请 High-RAM 大内存实例'}
-                        </div>
-                      </div>
-                    </div>
-                    <input
-                      type="checkbox"
-                      checked={colabPreset.singleShape ? false : colabHighMem}
-                      disabled={colabPreset.singleShape}
-                      onChange={(e) => setColabHighMem(e.target.checked)}
-                      className="h-4 w-4 accent-amber-500"
-                    />
-                  </div>
-
-                  <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-3 text-xs space-y-2">
-                    <label className="flex items-center justify-between gap-2 cursor-pointer">
-                      <span className="font-medium">遇到 503 / 资源紧缺时自动排队重试</span>
-                      <input
-                        type="checkbox"
-                        checked={colabAutoRetry}
-                        onChange={(e) => setColabAutoRetry(e.target.checked)}
-                        className="h-4 w-4 accent-amber-500"
-                      />
-                    </label>
-                    {colabAutoRetry && (
-                      <div className="flex flex-wrap items-center gap-3 pt-1 text-[11px] text-slate-500">
-                        <label className="flex items-center gap-1.5">
-                          间隔(秒):
-                          <input
-                            type="number"
-                            min={3}
-                            max={600}
-                            value={colabRetryInterval}
-                            onChange={(e) => setColabRetryInterval(Math.max(3, Number(e.target.value) || 15))}
-                            className="w-16 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2 py-0.5 font-mono"
-                          />
-                        </label>
-                        <label className="flex items-center gap-1.5">
-                          最大次数(0=无限):
-                          <input
-                            type="number"
-                            min={0}
-                            value={colabMaxRetries}
-                            onChange={(e) => setColabMaxRetries(Math.max(0, Number(e.target.value) || 0))}
-                            className="w-16 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2 py-0.5 font-mono"
-                          />
-                        </label>
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="flex items-center justify-between pt-3 border-t border-slate-200 dark:border-slate-800 text-xs">
+                <ColabDeviceCreateForm
+                  values={colabValues}
+                  onChange={setColabValues}
+                  accounts={accounts}
+                  usage={usage}
+                  defaultAccountId={defaultAccountId}
+                  submitting={creatingColab}
+                  submitLabel="创建 Colab 设备"
+                  submitIcon={<Plus className="w-4 h-4" />}
+                  secondaryActions={
                     <button
                       type="button"
                       onClick={() => setStep('colab_auth')}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs cursor-pointer"
                     >
                       <ArrowLeft className="w-3.5 h-3.5" /> 返回账号选择
                     </button>
-                    <button
-                      type="submit"
-                      disabled={creatingColab}
-                      className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold cursor-pointer disabled:opacity-50"
-                    >
-                      {creatingColab ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
-                      创建 Colab 设备
-                    </button>
-                  </div>
-                </form>
+                  }
+                  onSubmit={handleCreateColabDevice}
+                />
               )}
             </div>
           )}
@@ -1278,25 +1046,6 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
             </div>
           )}
         </div>
-
-        {/* Footer */}
-        {autoOpened && step !== 'ready' && (
-          <div className="px-4 sm:px-6 py-2.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 flex items-center justify-between text-xs text-slate-500 shrink-0">
-            <label className="inline-flex items-center gap-2 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={dontAutoOpen}
-                onChange={(e) => setDontAutoOpen(e.target.checked)}
-                className="accent-amber-500 rounded"
-              />
-              <span>下次启动若无节点不再自动弹出向导（可随时从侧边栏或顶栏重开）</span>
-            </label>
-            <button type="button" onClick={handleClose} className="text-slate-400 hover:text-slate-200 cursor-pointer">
-              稍后配置
-            </button>
-          </div>
-        )}
-      </div>
-    </div>
+    </Modal>
   );
 };

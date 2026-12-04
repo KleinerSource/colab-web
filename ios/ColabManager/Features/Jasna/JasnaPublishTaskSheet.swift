@@ -49,12 +49,52 @@ struct JasnaPublishTaskSheet: View {
     @State private var uploadSuffix = ".bin"
     @State private var cleanupStagedInput = true
 
+    @State private var selectedPresetId = ""
+    @State private var presetNameInput = ""
+    @State private var savingPreset = false
+    @State private var confirmDeletePreset = false
+    @State private var applyingPreset = false
+
     @State private var advancedOpen = false
     @State private var hydrated = false
     @State private var submitting = false
     @State private var showVideoPicker = false
     @State private var showMultiVideoPicker = false
     @State private var showInputDirPicker = false
+
+    private let maxBatchItems = 50
+    private let uploadSuffixPresets: [(label: String, value: String)] = [
+        (".bin", ".bin"),
+        (".dat", ".dat"),
+        (".zip", ".zip"),
+        ("不修改", "")
+    ]
+
+    private var presets: [JasnaTaskPreset] {
+        cfgMeta?.config.taskPresets ?? []
+    }
+
+    private func normalizeUploadSuffix(_ raw: String) -> String {
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.isEmpty { return "" }
+        return s.hasPrefix(".") ? s : ".\(s)"
+    }
+
+    private func validateUploadSuffix(_ raw: String) -> String? {
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.isEmpty { return nil }
+        let ext = s.hasPrefix(".") ? String(s.dropFirst()) : s
+        guard !ext.isEmpty, !ext.contains(".."), !ext.hasSuffix("."),
+              ext.range(of: "^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$", options: .regularExpression) != nil else {
+            return "上传后缀格式无效，支持字母、数字、点、下划线和连字符（1-32 位，如 .bin / .dat），留空表示不修改后缀"
+        }
+        return nil
+    }
+
+    private var uploadSuffixError: String? {
+        guard mode == "run", autoUpload else { return nil }
+        return validateUploadSuffix(uploadSuffix)
+    }
 
     private var isEditing: Bool { editTask != nil }
     private var editingNodeLocal: Bool { editTask?.usesNodeLocalInput == true }
@@ -140,8 +180,9 @@ struct JasnaPublishTaskSheet: View {
     }
 
     private var effectiveSourceOptions: [(value: String, label: String)] {
+        let base: [(value: String, label: String)]
         if dispatchMode == .pinned {
-            return [
+            base = [
                 ("url", "URL 直链"),
                 ("rclone", "rclone 远端"),
                 ("shared_path", "共享存储"),
@@ -149,41 +190,78 @@ struct JasnaPublishTaskSheet: View {
                 ("batch", "节点多文件"),
                 ("dir", "节点目录"),
             ]
+        } else {
+            base = [
+                ("url", "URL 直链"),
+                ("rclone", "rclone 远端"),
+                ("shared_path", "共享存储"),
+            ]
         }
-        return [
-            ("url", "URL 直链"),
-            ("rclone", "rclone 远端"),
-            ("shared_path", "共享存储"),
-        ]
+        if mode == "trial" {
+            return base.filter { $0.value != "batch" && $0.value != "dir" }
+        }
+        return base
+    }
+
+    private var parsedURLStats: (valid: [TaskInputItem], invalidCount: Int, truncatedCount: Int) {
+        let lines = urlsText
+            .split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && !$0.hasPrefix("#") }
+
+        var valid: [TaskInputItem] = []
+        var invalidCount = 0
+        var truncatedCount = 0
+
+        for line in lines {
+            let urlStr: String
+            let fileName: String
+            if let sep = line.range(of: "|") {
+                urlStr = String(line[..<sep.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+                fileName = String(line[sep.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            } else {
+                urlStr = line
+                fileName = ""
+            }
+            let lower = urlStr.lowercased()
+            let validURL = (lower.hasPrefix("http://") || lower.hasPrefix("https://")),
+                parsedHost = URL(string: urlStr)?.host
+            if !validURL || parsedHost == nil || parsedHost?.isEmpty == true {
+                invalidCount += 1
+                continue
+            }
+            if valid.count >= maxBatchItems {
+                truncatedCount += 1
+                continue
+            }
+            valid.append(TaskInputItem(source: "url", url: urlStr, fileName: fileName.isEmpty ? nil : fileName))
+        }
+        return (valid, invalidCount, truncatedCount)
     }
 
     private var parsedURLItems: [TaskInputItem] {
-        urlsText
+        parsedURLStats.valid
+    }
+
+    private var parsedLineStats: (items: [TaskInputItem], truncatedCount: Int) {
+        let raw = inputSource == "rclone" ? rclonePathsText : sharedPathsText
+        let lines = raw
             .split(whereSeparator: \.isNewline)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-            .map { line in
-                if let sep = line.range(of: "|") {
-                    let u = String(line[..<sep.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
-                    let name = String(line[sep.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
-                    return TaskInputItem(source: "url", url: u, fileName: name.isEmpty ? nil : name)
-                }
-                return TaskInputItem(source: "url", url: line)
+            .filter { !$0.isEmpty && !$0.hasPrefix("#") }
+        let limited = Array(lines.prefix(maxBatchItems))
+        let truncated = max(0, lines.count - limited.count)
+        let items = limited.map { line in
+            if inputSource == "rclone" {
+                return TaskInputItem(source: "rclone", rclonePath: line)
             }
+            return TaskInputItem(source: "shared_path", path: line)
+        }
+        return (items, truncated)
     }
 
     private var parsedLineItems: [TaskInputItem] {
-        let raw = inputSource == "rclone" ? rclonePathsText : sharedPathsText
-        return raw
-            .split(whereSeparator: \.isNewline)
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-            .map { line in
-                if inputSource == "rclone" {
-                    return TaskInputItem(source: "rclone", rclonePath: line)
-                }
-                return TaskInputItem(source: "shared_path", path: line)
-            }
+        parsedLineStats.items
     }
 
     private var multiItemCount: Int {
@@ -197,11 +275,15 @@ struct JasnaPublishTaskSheet: View {
 
     private var canSubmit: Bool {
         if submitting { return false }
+        if uploadSuffixError != nil { return false }
         if isEditing { return true }
         if dispatchMode == .pinned && targetNode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return false
         }
         if dispatchMode == .pool && candidateNodes.isEmpty {
+            return false
+        }
+        if mode == "trial" && multiItemCount > 1 {
             return false
         }
         switch inputSource {
@@ -218,6 +300,7 @@ struct JasnaPublishTaskSheet: View {
         NavigationStack {
             Form {
                 if !isEditing {
+                    presetsSection
                     dispatchPolicySection
                     inputSourceSection
                 } else {
@@ -257,6 +340,27 @@ struct JasnaPublishTaskSheet: View {
                     inputSource = "url"
                 }
             }
+            .onChange(of: mode) { nextMode in
+                if nextMode == "trial" {
+                    if !model.hasPrefix("ltx") {
+                        model = "ltx-undistilled"
+                    }
+                    if inputSource == "batch" || inputSource == "dir" {
+                        inputSource = dispatchMode == .pinned ? "remote" : "url"
+                    }
+                }
+            }
+            .onChange(of: codec) { nextCodec in
+                let maxCQ = nextCodec == "av1" ? 63 : 51
+                if cq > maxCQ { cq = maxCQ }
+                if cq < 1 { cq = 1 }
+            }
+            .confirmationDialog("确认删除当前选中的任务预设？", isPresented: $confirmDeletePreset, titleVisibility: .visible) {
+                Button("删除预设", role: .destructive) {
+                    Task { await deleteSelectedPreset() }
+                }
+                Button("取消", role: .cancel) {}
+            }
             .sheet(isPresented: $showVideoPicker) {
                 RemoteVideoPickerSheet(session: targetNode, mode: .singleFile) { picked in
                     remoteFilePath = picked
@@ -269,8 +373,14 @@ struct JasnaPublishTaskSheet: View {
                     mode: .multiFile,
                     initialSelectedPaths: batchPaths,
                     onSelectMultiple: { picked in
+                        var added = 0
                         for p in picked where !batchPaths.contains(p) {
+                            guard batchPaths.count < maxBatchItems else { break }
                             batchPaths.append(p)
+                            added += 1
+                        }
+                        if picked.count > added && batchPaths.count >= maxBatchItems {
+                            store.showToast(.warning, title: "最多支持 \(maxBatchItems) 个批量文件，超出部分已忽略")
                         }
                     }
                 )
@@ -282,6 +392,89 @@ struct JasnaPublishTaskSheet: View {
                 }
                 .environmentObject(store)
             }
+        }
+    }
+
+    private var presetsSection: some View {
+        Section {
+            if !presets.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(presets) { preset in
+                            let isSelected = selectedPresetId == preset.id
+                            ActionPillButton(
+                                title: "\(preset.name) · \(preset.model)",
+                                icon: isSelected ? "checkmark.circle.fill" : "bookmark",
+                                tint: .orange,
+                                variant: isSelected ? .primary : .neutral,
+                                size: .compact
+                            ) {
+                                applyPreset(preset)
+                            }
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+
+            TextField("输入预设名称（如：G4 高画质 + .bin）", text: $presetNameInput)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ActionPillButton(
+                        title: savingPreset ? "保存中..." : "保存为新预设",
+                        icon: "plus",
+                        tint: .orange,
+                        variant: .tinted,
+                        size: .compact,
+                        isLoading: savingPreset
+                    ) {
+                        Task { await saveNewPreset() }
+                    }
+                    .disabled(savingPreset)
+
+                    if !selectedPresetId.isEmpty {
+                        ActionPillButton(
+                            title: "更新此预设",
+                            icon: "checkmark.circle",
+                            tint: .blue,
+                            variant: .tinted,
+                            size: .compact,
+                            isLoading: savingPreset
+                        ) {
+                            Task { await updateSelectedPreset() }
+                        }
+                        .disabled(savingPreset)
+
+                        ActionPillButton(
+                            title: "删除",
+                            icon: "trash",
+                            variant: .destructive,
+                            size: .compact,
+                            isLoading: savingPreset
+                        ) {
+                            confirmDeletePreset = true
+                        }
+                        .disabled(savingPreset)
+
+                        ActionPillButton(
+                            title: "恢复默认",
+                            icon: "arrow.uturn.backward",
+                            variant: .neutral,
+                            size: .compact
+                        ) {
+                            resetToDefaults()
+                        }
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+        } header: {
+            Text("任务预设")
+        } footer: {
+            Text("保存模式、输入源、模型、编码与 Google Drive 上传参数，不含单次输入文件清单。")
         }
     }
 
@@ -412,30 +605,64 @@ struct JasnaPublishTaskSheet: View {
             }
 
             if inputSource == "url" {
-                Text("每行一条直链，支持「URL | 自定义文件名.mp4」")
+                Text("每行一条 http(s) 直链，支持「URL | 自定义文件名.mp4」（最多 \(maxBatchItems) 条）")
                     .font(.caption2)
                     .foregroundColor(.secondary)
                 TextEditor(text: $urlsText)
                     .font(.caption.monospaced())
                     .frame(minHeight: 88)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                let stats = parsedURLStats
+                if !urlsText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    HStack(spacing: 8) {
+                        Text("有效 \(stats.valid.count) 条")
+                            .foregroundColor(stats.valid.isEmpty ? .secondary : .green)
+                        if stats.invalidCount > 0 {
+                            Text("格式无效 \(stats.invalidCount) 条（需 http/https）")
+                                .foregroundColor(.red)
+                        }
+                        if stats.truncatedCount > 0 {
+                            Text("超出上限 \(stats.truncatedCount) 条已截断")
+                                .foregroundColor(.orange)
+                        }
+                    }
+                    .font(.caption2)
+                }
             } else if inputSource == "rclone" {
-                Text("每行一个 rclone 远端路径（如 gdrive:inputs/demo.mp4）")
+                Text("每行一个 rclone 远端路径（如 gdrive:inputs/demo.mp4，最多 \(maxBatchItems) 条）")
                     .font(.caption2)
                     .foregroundColor(.secondary)
                 TextEditor(text: $rclonePathsText)
                     .font(.caption.monospaced())
                     .frame(minHeight: 88)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                if parsedLineStats.truncatedCount > 0 {
+                    Text("已达 \(maxBatchItems) 条上限，超出 \(parsedLineStats.truncatedCount) 条已忽略")
+                        .font(.caption2)
+                        .foregroundColor(.orange)
+                }
             } else if inputSource == "shared_path" {
-                Text("每行一个所有节点可访问的共享路径（如 /mnt/nas/a.mp4）")
+                Text("每行一个所有节点可访问的共享路径（如 /mnt/nas/a.mp4，最多 \(maxBatchItems) 条）")
                     .font(.caption2)
                     .foregroundColor(.secondary)
                 TextEditor(text: $sharedPathsText)
                     .font(.caption.monospaced())
                     .frame(minHeight: 88)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                if parsedLineStats.truncatedCount > 0 {
+                    Text("已达 \(maxBatchItems) 条上限，超出 \(parsedLineStats.truncatedCount) 条已忽略")
+                        .font(.caption2)
+                        .foregroundColor(.orange)
+                }
             } else if inputSource == "remote" {
                 HStack {
                     TextField("节点文件路径", text: $remoteFilePath)
                         .font(.caption.monospaced())
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
                     Button("浏览") { showVideoPicker = true }
                         .disabled(targetNode.isEmpty)
                 }
@@ -443,8 +670,14 @@ struct JasnaPublishTaskSheet: View {
                 HStack {
                     TextField("输入节点文件路径后添加", text: $manualBatchPath)
                         .font(.caption.monospaced())
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
                     Button("添加") {
                         let p = manualBatchPath.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if batchPaths.count >= maxBatchItems {
+                            store.showToast(.warning, title: "最多支持 \(maxBatchItems) 个批量文件")
+                            return
+                        }
                         if !p.isEmpty && !batchPaths.contains(p) {
                             batchPaths.append(p)
                             manualBatchPath = ""
@@ -454,17 +687,41 @@ struct JasnaPublishTaskSheet: View {
                         .disabled(targetNode.isEmpty)
                 }
                 if !batchPaths.isEmpty {
-                    ForEach(batchPaths, id: \.self) { path in
-                        HStack {
+                    Text("已添加 \(batchPaths.count) / \(maxBatchItems) 个文件（按顺序执行）")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                    ForEach(Array(batchPaths.enumerated()), id: \.offset) { idx, path in
+                        HStack(spacing: 6) {
+                            Text("\(idx + 1).")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundColor(.secondary)
                             Text(path)
                                 .font(.caption2.monospaced())
                                 .lineLimit(1)
+                                .truncationMode(.middle)
                             Spacer()
+                            if idx > 0 {
+                                Button {
+                                    batchPaths.swapAt(idx, idx - 1)
+                                } label: {
+                                    Image(systemName: "arrow.up")
+                                }
+                                .buttonStyle(.borderless)
+                            }
+                            if idx < batchPaths.count - 1 {
+                                Button {
+                                    batchPaths.swapAt(idx, idx + 1)
+                                } label: {
+                                    Image(systemName: "arrow.down")
+                                }
+                                .buttonStyle(.borderless)
+                            }
                             Button(role: .destructive) {
-                                batchPaths.removeAll { $0 == path }
+                                batchPaths.remove(at: idx)
                             } label: {
                                 Image(systemName: "minus.circle.fill")
                             }
+                            .buttonStyle(.borderless)
                         }
                     }
                 }
@@ -472,9 +729,17 @@ struct JasnaPublishTaskSheet: View {
                 HStack {
                     TextField("节点输入目录", text: $inputDir)
                         .font(.caption.monospaced())
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
                     Button("浏览") { showInputDirPicker = true }
                         .disabled(targetNode.isEmpty)
                 }
+            }
+
+            if mode == "trial" && multiItemCount > 1 {
+                Text("trial 试用测速仅支持单个视频，请只保留 1 条输入。")
+                    .font(.caption2)
+                    .foregroundColor(.red)
             }
 
             if multiItemCount > 1 && inputSource != "dir" {
@@ -499,9 +764,19 @@ struct JasnaPublishTaskSheet: View {
             .pickerStyle(.segmented)
 
             Picker("模型", selection: $model) {
-                ForEach(JasnaModelOption.all) { opt in
+                ForEach(JasnaModelOption.all.filter { mode != "trial" || $0.value.hasPrefix("ltx") }) { opt in
                     Text(opt.label).tag(opt.value)
                 }
+            }
+            if let opt = JasnaModelOption.all.first(where: { $0.value == model }) {
+                Text(opt.desc)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+            if mode == "trial" {
+                Text("试用测速 (trial) 仅支持 LTX 系列模型与单视频输入。")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
             }
 
             Picker("输出格式", selection: $outputFormat) {
@@ -528,8 +803,32 @@ struct JasnaPublishTaskSheet: View {
                 .font(.caption)
                 .foregroundColor(.secondary)
                 if autoUpload {
-                    TextField("防拦截后缀（如 .bin，可留空）", text: $uploadSuffix)
+                    TextField("防拦截后缀（如 .bin，留空不修改）", text: $uploadSuffix)
                         .font(.caption.monospaced())
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(uploadSuffixPresets, id: \.label) { preset in
+                                let active = preset.value.isEmpty
+                                    ? uploadSuffix.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                    : normalizeUploadSuffix(uploadSuffix) == preset.value
+                                ActionPillButton(
+                                    title: preset.label,
+                                    tint: .accentColor,
+                                    variant: active ? .primary : .neutral,
+                                    size: .compact
+                                ) {
+                                    uploadSuffix = preset.value
+                                }
+                            }
+                        }
+                    }
+                    if let suffixErr = uploadSuffixError {
+                        Text(suffixErr)
+                            .font(.caption2)
+                            .foregroundColor(.red)
+                    }
                 }
             }
             Toggle("完成后清理节点拉取的暂存影片", isOn: $cleanupStagedInput)
@@ -544,21 +843,41 @@ struct JasnaPublishTaskSheet: View {
                     Text("H.264").tag("h264")
                     Text("AV1").tag("av1")
                 }
-                Stepper("画质 CQ: \(cq)", value: $cq, in: 10...40)
+                Stepper("画质 CQ: \(cq)", value: $cq, in: 1...(codec == "av1" ? 63 : 51))
                 Picker("超分放大", selection: $upscale) {
-                    Text("关闭 (none)").tag("none")
-                    Text("RealESRGAN x2").tag("realesrgan")
-                    Text("Lanczos").tag("lanczos")
+                    Text("不超分 (none)").tag("none")
+                    Text("SPAN").tag("span")
+                    Text("RealPLKSR").tag("realplksr")
+                    Text("RTX Super Res").tag("rtx-super-res")
                 }
                 if upscale != "none" {
-                    Stepper("目标高度: \(upscaleHeight)p", value: $upscaleHeight, in: 480...4320, step: 120)
+                    Picker("目标高度", selection: $upscaleHeight) {
+                        Text("1080p").tag(1080)
+                        Text("1440p").tag(1440)
+                        Text("2160p").tag(2160)
+                    }
                 }
                 Toggle("LTX Fast 快速模式", isOn: $ltxFast)
                 Toggle("LTX Large Canvas 大画幅", isOn: $ltxLargeCanvas)
-                Stepper("LTX Overlap: \(ltxOverlap)", value: $ltxOverlap, in: 1...64)
-                TextField("VAE Encoder", text: $vaeEncoder).font(.caption.monospaced())
-                TextField("VAE Decoder", text: $vaeDecoder).font(.caption.monospaced())
-                TextField("自定义编码参数", text: $encoderSettings).font(.caption.monospaced())
+                Picker("LTX Overlap", selection: $ltxOverlap) {
+                    ForEach([17, 25, 33, 41, 49], id: \.self) { overlap in
+                        Text("\(overlap) 帧").tag(overlap)
+                    }
+                }
+                Picker("VAE Encoder", selection: $vaeEncoder) {
+                    ForEach(["auto", "full", "half", "max"], id: \.self) { opt in
+                        Text(opt).tag(opt)
+                    }
+                }
+                Picker("VAE Decoder", selection: $vaeDecoder) {
+                    ForEach(["auto", "full", "half", "max"], id: \.self) { opt in
+                        Text(opt).tag(opt)
+                    }
+                }
+                TextField("自定义编码参数", text: $encoderSettings)
+                    .font(.caption.monospaced())
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
                 Text("输出路径、暂存目录与磁盘安全检查均由执行节点配置自动决定。")
                     .font(.caption)
                     .foregroundColor(.secondary)
@@ -603,19 +922,22 @@ struct JasnaPublishTaskSheet: View {
             }
 
             let s = src.spec
-            mode = s.mode
-            model = s.model
-            outputFormat = s.outputFormat
-            codec = s.codec
-            cq = s.cq
+            let nextMode = s.mode == "trial" ? "trial" : "run"
+            mode = nextMode
+            model = (nextMode == "trial" && !s.model.hasPrefix("ltx")) ? "ltx-undistilled" : (s.model.isEmpty ? "ltx-undistilled" : s.model)
+            outputFormat = s.outputFormat == "mkv" ? "mkv" : "mp4"
+            let nextCodec = ["hevc", "h264", "av1"].contains(s.codec) ? s.codec : "hevc"
+            codec = nextCodec
+            let maxCQ = nextCodec == "av1" ? 63 : 51
+            cq = s.cq > 0 ? min(maxCQ, max(1, s.cq)) : 20
             ltxFast = s.ltxFast
             ltxLargeCanvas = s.ltxLargeCanvas
-            ltxOverlap = s.ltxOverlap
-            vaeEncoder = s.ltxVaeEncoder
-            vaeDecoder = s.ltxVaeDecoder
+            ltxOverlap = [17, 25, 33, 41, 49].contains(s.ltxOverlap) ? s.ltxOverlap : 17
+            vaeEncoder = ["auto", "full", "half", "max"].contains(s.ltxVaeEncoder) ? s.ltxVaeEncoder : "auto"
+            vaeDecoder = ["auto", "full", "half", "max"].contains(s.ltxVaeDecoder) ? s.ltxVaeDecoder : "auto"
             ltxSeed = s.ltxSeed
-            upscale = s.upscale
-            upscaleHeight = s.upscaleHeight
+            upscale = ["none", "span", "realplksr", "rtx-super-res"].contains(s.upscale) ? s.upscale : "none"
+            upscaleHeight = [1080, 1440, 2160].contains(s.upscaleHeight) ? s.upscaleHeight : 1080
             encoderSettings = s.encoderSettings
             autoUpload = s.uploadMode == "none" ? false : s.autoUpload
             uploadSuffix = s.uploadSuffix
@@ -634,32 +956,210 @@ struct JasnaPublishTaskSheet: View {
         }
         candidateNodes = installedSet
         if let cfg = cfgMeta?.config {
-            dispatchMode = DispatchMode(rawValue: cfg.defaultDispatchMode) ?? .auto
-            splitMode = SplitMode(rawValue: cfg.defaultSplitMode) ?? .split
-            cleanupStagedInput = cfg.cleanupStagedInput
-            mode = cfg.defaultMode ?? "run"
-            model = cfg.defaultModel
-            outputFormat = cfg.outputFormat
-            codec = cfg.codec
-            cq = cfg.cq
-            ltxFast = cfg.ltxFast
-            ltxLargeCanvas = cfg.ltxLargeCanvas
-            ltxOverlap = cfg.ltxOverlap
-            vaeEncoder = cfg.ltxVaeEncoder
-            vaeDecoder = cfg.ltxVaeDecoder
-            ltxSeed = cfg.ltxSeed
-            upscale = cfg.upscale
-            upscaleHeight = cfg.upscaleHeight
-            encoderSettings = cfg.encoderSettings
-            autoUpload = cfg.autoUpload
-            uploadSuffix = cfg.uploadSuffix
-            if let s = cfg.inputSource, ["url", "rclone", "shared_path"].contains(s) {
-                inputSource = s
-            }
+            applyConfigDefaults(cfg)
         }
         if let initMode = initialDispatchMode {
             dispatchMode = initMode
         }
+    }
+
+    private func applyConfigDefaults(_ cfg: JasnaConfig) {
+        applyingPreset = true
+        dispatchMode = DispatchMode(rawValue: cfg.defaultDispatchMode) ?? .auto
+        splitMode = SplitMode(rawValue: cfg.defaultSplitMode) ?? .split
+        cleanupStagedInput = cfg.cleanupStagedInput
+        let nextMode = cfg.defaultMode == "trial" ? "trial" : "run"
+        mode = nextMode
+        let rawModel = cfg.defaultModel.isEmpty ? "ltx-undistilled" : cfg.defaultModel
+        model = (nextMode == "trial" && !rawModel.hasPrefix("ltx")) ? "ltx-undistilled" : rawModel
+        outputFormat = cfg.outputFormat == "mkv" ? "mkv" : "mp4"
+        let nextCodec = ["hevc", "h264", "av1"].contains(cfg.codec) ? cfg.codec : "hevc"
+        codec = nextCodec
+        let maxCQ = nextCodec == "av1" ? 63 : 51
+        cq = cfg.cq > 0 ? min(maxCQ, max(1, cfg.cq)) : 20
+        ltxFast = cfg.ltxFast
+        ltxLargeCanvas = cfg.ltxLargeCanvas
+        ltxOverlap = [17, 25, 33, 41, 49].contains(cfg.ltxOverlap) ? cfg.ltxOverlap : 17
+        vaeEncoder = ["auto", "full", "half", "max"].contains(cfg.ltxVaeEncoder) ? cfg.ltxVaeEncoder : "auto"
+        vaeDecoder = ["auto", "full", "half", "max"].contains(cfg.ltxVaeDecoder) ? cfg.ltxVaeDecoder : "auto"
+        ltxSeed = cfg.ltxSeed
+        upscale = ["none", "span", "realplksr", "rtx-super-res"].contains(cfg.upscale) ? cfg.upscale : "none"
+        upscaleHeight = [1080, 1440, 2160].contains(cfg.upscaleHeight) ? cfg.upscaleHeight : 1080
+        encoderSettings = cfg.encoderSettings
+        autoUpload = cfg.autoUpload
+        uploadSuffix = cfg.uploadSuffix
+        if let s = cfg.inputSource, ["url", "rclone", "shared_path"].contains(s) {
+            inputSource = s
+        }
+        if nextMode == "trial" && (inputSource == "batch" || inputSource == "dir") {
+            inputSource = dispatchMode == .pinned ? "remote" : "url"
+        }
+        selectedPresetId = ""
+        presetNameInput = ""
+        DispatchQueue.main.async { applyingPreset = false }
+    }
+
+    private func applyPreset(_ preset: JasnaTaskPreset) {
+        applyingPreset = true
+        let nextMode = preset.mode == "trial" ? "trial" : "run"
+        mode = nextMode
+        let allowedSources = dispatchMode == .pinned
+            ? ["url", "rclone", "shared_path", "remote", "batch", "dir"]
+            : ["url", "rclone", "shared_path"]
+        if nextMode == "trial" {
+            inputSource = dispatchMode == .pinned && preset.inputSource == "remote" ? "remote" : "url"
+        } else if allowedSources.contains(preset.inputSource) {
+            inputSource = preset.inputSource
+        } else {
+            inputSource = "url"
+        }
+        let trimmedInDir = preset.inputDir.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedInDir.isEmpty {
+            inputDir = trimmedInDir
+        }
+        let rawModel = preset.model.isEmpty ? "ltx-undistilled" : preset.model
+        model = (nextMode == "trial" && !rawModel.hasPrefix("ltx")) ? "ltx-undistilled" : rawModel
+        outputFormat = preset.outputFormat == "mkv" ? "mkv" : "mp4"
+        let nextCodec = ["hevc", "h264", "av1"].contains(preset.codec) ? preset.codec : "hevc"
+        codec = nextCodec
+        let maxCQ = nextCodec == "av1" ? 63 : 51
+        cq = preset.cq > 0 ? min(maxCQ, max(1, preset.cq)) : 20
+        ltxFast = preset.ltxFast
+        ltxLargeCanvas = preset.ltxLargeCanvas
+        ltxOverlap = [17, 25, 33, 41, 49].contains(preset.ltxOverlap) ? preset.ltxOverlap : 17
+        vaeEncoder = ["auto", "full", "half", "max"].contains(preset.ltxVaeEncoder) ? preset.ltxVaeEncoder : "auto"
+        vaeDecoder = ["auto", "full", "half", "max"].contains(preset.ltxVaeDecoder) ? preset.ltxVaeDecoder : "auto"
+        upscale = ["none", "span", "realplksr", "rtx-super-res"].contains(preset.upscale) ? preset.upscale : "none"
+        upscaleHeight = [1080, 1440, 2160].contains(preset.upscaleHeight) ? preset.upscaleHeight : 1080
+        encoderSettings = preset.encoderSettings
+        autoUpload = preset.uploadMode == "none" ? false : preset.autoUpload
+        uploadSuffix = preset.uploadSuffix
+        selectedPresetId = preset.id
+        presetNameInput = preset.name
+        DispatchQueue.main.async { applyingPreset = false }
+    }
+
+    private func resetToDefaults() {
+        guard let cfg = cfgMeta?.config else { return }
+        applyConfigDefaults(cfg)
+        store.showToast(.info, title: "已恢复默认任务参数")
+    }
+
+    private func validatePresetDirs() -> String? {
+        let trimIn = inputDir.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normTrim: (String) -> String = { s in
+            guard s.count > 1 else { return s }
+            var trimmed = s
+            while trimmed.count > 1 && trimmed.hasSuffix("/") {
+                trimmed.removeLast()
+            }
+            return trimmed
+        }
+        if inputSource == "dir" && !trimIn.isEmpty {
+            if !trimIn.hasPrefix("/") || normTrim(trimIn) == "/" {
+                return "输入目录必须是以 / 开头的有效远端路径且不能为根目录 /"
+            }
+        }
+        return nil
+    }
+
+    private func buildPresetFromForm(id: String, name: String) -> JasnaTaskPreset {
+        let safeSource = ["url", "rclone", "shared_path", "remote", "batch", "dir"].contains(inputSource) ? inputSource : "url"
+        let safeMode = mode == "trial" ? "trial" : "run"
+        let safeModel = (safeMode == "trial" && !model.hasPrefix("ltx")) ? "ltx-undistilled" : model
+        let maxCQ = codec == "av1" ? 63 : 51
+        let safeCQ = min(maxCQ, max(1, cq))
+        return JasnaTaskPreset(
+            id: id,
+            name: name.trimmingCharacters(in: .whitespacesAndNewlines),
+            mode: safeMode,
+            inputSource: safeSource,
+            inputDir: safeSource == "dir" ? inputDir.trimmingCharacters(in: .whitespacesAndNewlines) : "",
+            outputDir: "",
+            model: safeModel,
+            outputFormat: outputFormat == "mkv" ? "mkv" : "mp4",
+            codec: codec,
+            cq: safeCQ,
+            ltxFast: ltxFast,
+            ltxLargeCanvas: ltxLargeCanvas,
+            ltxOverlap: ltxOverlap,
+            ltxVaeEncoder: vaeEncoder,
+            ltxVaeDecoder: vaeDecoder,
+            upscale: upscale,
+            upscaleHeight: upscaleHeight,
+            encoderSettings: encoderSettings.trimmingCharacters(in: .whitespacesAndNewlines),
+            autoUpload: autoUpload,
+            uploadMode: autoUpload ? "" : "none",
+            uploadSuffix: normalizeUploadSuffix(uploadSuffix),
+            driveDest: "",
+            localCopyDir: "",
+            gpuIndex: ""
+        )
+    }
+
+    private func persistPresetsList(_ nextPresets: [JasnaTaskPreset], nextSelectedId: String, nextSelectedName: String, toastTitle: String) async {
+        savingPreset = true
+        defer { savingPreset = false }
+        var next = cfgMeta?.config ?? JasnaConfig()
+        next.licenseCode = ""
+        next.rcloneConfig = ""
+        next.taskPresets = nextPresets
+        do {
+            let updated = try await store.api.updateJasnaConfig(next, clearLicenseCode: false, clearRcloneConfig: false)
+            cfgMeta = updated
+            let savedList = updated.config.taskPresets
+            var resolvedId = ""
+            if !nextSelectedId.isEmpty {
+                if savedList.contains(where: { $0.id == nextSelectedId }) {
+                    resolvedId = nextSelectedId
+                } else if !nextSelectedName.isEmpty,
+                          let matched = savedList.last(where: { $0.name == nextSelectedName.trimmingCharacters(in: .whitespacesAndNewlines) }) {
+                    resolvedId = matched.id
+                }
+            }
+            selectedPresetId = resolvedId
+            store.showToast(.success, title: toastTitle)
+        } catch {
+            store.showToast(.error, title: "保存预设失败", detail: error.localizedDescription)
+        }
+    }
+
+    private func saveNewPreset() async {
+        if let dirErr = validatePresetDirs() {
+            store.showToast(.warning, title: "预设目录无效", detail: dirErr)
+            return
+        }
+        let trimmed = presetNameInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = trimmed.isEmpty ? "\(model) (\(outputFormat))" : trimmed
+        let suffix = String(UUID().uuidString.prefix(4)).lowercased()
+        let id = "p_\(Int(Date().timeIntervalSince1970 * 1000))_\(suffix)"
+        let nextPresets = presets + [buildPresetFromForm(id: id, name: name)]
+        presetNameInput = name
+        await persistPresetsList(nextPresets, nextSelectedId: id, nextSelectedName: name, toastTitle: "已保存新预设「\(name)」")
+    }
+
+    private func updateSelectedPreset() async {
+        guard !selectedPresetId.isEmpty else { return }
+        if let dirErr = validatePresetDirs() {
+            store.showToast(.warning, title: "预设目录无效", detail: dirErr)
+            return
+        }
+        let existing = presets.first(where: { $0.id == selectedPresetId })
+        let trimmed = presetNameInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = trimmed.isEmpty ? (existing?.name ?? "\(model) (\(outputFormat))") : trimmed
+        let nextPresets = presets.map { item in
+            item.id == selectedPresetId ? buildPresetFromForm(id: selectedPresetId, name: name) : item
+        }
+        presetNameInput = name
+        await persistPresetsList(nextPresets, nextSelectedId: selectedPresetId, nextSelectedName: name, toastTitle: "已更新预设「\(name)」")
+    }
+
+    private func deleteSelectedPreset() async {
+        guard !selectedPresetId.isEmpty else { return }
+        let target = presets.first(where: { $0.id == selectedPresetId })
+        let nextPresets = presets.filter { $0.id != selectedPresetId }
+        presetNameInput = ""
+        await persistPresetsList(nextPresets, nextSelectedId: "", nextSelectedName: "", toastTitle: "已删除预设「\(target?.name ?? selectedPresetId)」")
     }
 
     private func submit() async {
@@ -682,6 +1182,28 @@ struct JasnaPublishTaskSheet: View {
             return
         }
 
+        if let err = uploadSuffixError {
+            store.showToast(.error, title: "上传后缀格式无效", detail: err)
+            return
+        }
+        if mode == "trial" && !model.hasPrefix("ltx") {
+            store.showToast(.error, title: "trial 模式仅支持 LTX 系列模型")
+            return
+        }
+        if !isEditing && mode == "trial" && multiItemCount > 1 {
+            store.showToast(.error, title: "试用测速仅支持单个视频")
+            return
+        }
+        if !isEditing && inputSource == "url" {
+            let stats = parsedURLStats
+            if stats.valid.isEmpty {
+                store.showToast(.error, title: "请至少输入 1 条有效的 http(s) 视频链接")
+                return
+            }
+            if stats.invalidCount > 0 {
+                store.showToast(.warning, title: "存在 \(stats.invalidCount) 条无效链接，已跳过")
+            }
+        }
         submitting = true
         defer { submitting = false }
 
@@ -695,6 +1217,7 @@ struct JasnaPublishTaskSheet: View {
         )
         let effectiveAutoUpload = (mode == "run") && autoUpload
         let effectiveUploadMode = effectiveAutoUpload ? "" : "none"
+        let normalizedSuffix = normalizeUploadSuffix(uploadSuffix)
 
         do {
             if let edit = editTask {
@@ -717,7 +1240,7 @@ struct JasnaPublishTaskSheet: View {
                     autoUpload: effectiveAutoUpload,
                     uploadMode: effectiveUploadMode,
                     localCopyDir: "",
-                    uploadSuffix: uploadSuffix,
+                    uploadSuffix: normalizedSuffix,
                     driveDest: "",
                     outputPath: "",
                     outputDir: "",
@@ -774,7 +1297,7 @@ struct JasnaPublishTaskSheet: View {
                 autoUpload: effectiveAutoUpload,
                 uploadMode: effectiveUploadMode,
                 localCopyDir: nil,
-                uploadSuffix: uploadSuffix,
+                uploadSuffix: normalizedSuffix,
                 driveDest: nil,
                 outputPath: nil,
                 outputDir: nil,

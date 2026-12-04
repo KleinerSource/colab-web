@@ -114,13 +114,12 @@ export function formatSessionOptionLabel(
 
 export const ProviderBadge: React.FC<{ provider?: string; compact?: boolean }> = ({ provider, compact = false }) => {
   const p = (provider || 'colab').toLowerCase();
-  if (p === 'ssh') return null;
   const styles: Record<string, string> = {
     local: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border-emerald-500/30',
-    ssh: 'bg-sky-500/15 text-sky-600 dark:text-sky-300 border-sky-500/30',
+    ssh: 'bg-cyan-500/15 text-cyan-600 dark:text-cyan-300 border-cyan-500/30',
     colab: 'bg-amber-500/15 text-amber-600 dark:text-amber-300 border-amber-500/30',
   };
-  const label = getProviderLabel(p);
+  const label = p === 'ssh' ? 'SSH' : getProviderLabel(p);
   return (
     <span
       className={`inline-flex items-center rounded-full border font-medium whitespace-nowrap shrink-0 ${

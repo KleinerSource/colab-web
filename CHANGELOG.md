@@ -2,6 +2,27 @@
 
 本项目所有重要版本变更均记录在此文件中。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，版本号遵循语义化版本规范。
 
+## [0.8.2] - 2026-12-04
+
+### 新增功能与体验统一
+
+- **Web 与 iOS 跨端配置控件及入口全面统一**：
+  - **Web 共享 UI 原语与全站确认弹窗统一**：新增 [`Modal.tsx`](web/src/components/ui/Modal.tsx)、[`ConfirmDialog.tsx`](web/src/components/ui/ConfirmDialog.tsx)（`ConfirmProvider` + `useConfirm()`）、[`FormControls.tsx`](web/src/components/ui/FormControls.tsx) 与 [`urlList.ts`](web/src/utils/urlList.ts)，全站移除原生 `window.confirm()` 调用并修正 Toast 叠层与浅色模式对比度。
+  - **核心创建表单、节点配置与账号控件双向对齐**：双端抽离并统一 Colab 创建表单（默认硬件 `T4`、重试间隔 `15s` 与快捷预设 `[10, 15, 30, 60]`、最大重试 `0`、单形态硬件禁用 `High-RAM` 并说明）、本机 Linux GPU 表单（[`LocalNodeForm.tsx`](web/src/components/LocalNodeForm.tsx) / [`LocalNodeEditorSheet.swift`](ios/ColabManager/Features/Devices/LocalNodeEditorSheet.swift)，并在系统设置与设备页固定保留入口）、代理内联测速（[`ProxyConfigFields.tsx`](web/src/components/ProxyConfigFields.tsx) / [`ProxyConfigSection.swift`](ios/ColabManager/Components/ProxyConfigSection.swift)）、青色 `SSH` 节点来源徽章及账号色标选择器；iOS [`SettingsView.swift`](ios/ColabManager/Features/More/Settings/SettingsView.swift) 与 [`SettingsModels.swift`](ios/ColabManager/Core/Models/SettingsModels.swift) 补齐全部 11 项 Telegram 通知开关、3 套快捷预设及 `runtime_alert_interval_hours`。
+  - **工作区共享选择器、Drive 挂载与日志中心收敛**：Web 新增 [`NodeSelect.tsx`](web/src/components/NodeSelect.tsx)、[`DriveMountWidget.tsx`](web/src/components/DriveMountWidget.tsx)、[`QuickDirBar.tsx`](web/src/components/QuickDirBar.tsx) 与 [`LogEntryCard.tsx`](web/src/components/LogEntryCard.tsx)，iOS 新增 [`NodePickerMenu.swift`](ios/ColabManager/Components/NodePickerMenu.swift) 与 [`DriveMountSection.swift`](ios/ColabManager/Components/DriveMountSection.swift)，统一设备选择器、Google Drive 一键挂载、设置页直达 CLI 日志子标签及 iOS 日志 `.txt`/`.json` 导出分享。
+  - **Jasna 任务发布与托管详情对齐**：iOS [`JasnaPublishTaskSheet.swift`](ios/ColabManager/Features/Jasna/JasnaPublishTaskSheet.swift) 修正超分选项为后端实际支持值（`none` / `span` / `realplksr` / `rtx-super-res`）并对齐 `cq` / `ltxOverlap` / `upscaleHeight` / `vae` 参数，合并原独立创建表单的任务预设管理、模型说明、`trial` 限制、`uploadSuffix` 快捷标签校验及 50 条 URL/批处理上限控制，同时删除冗余的 `JasnaCreateTaskSheet.swift`；双端托管任务详情补齐「远程终端」入口，iOS 补齐「确认 (Y) / 拒绝 (N)」与「重试上传」。
+- **多磁盘遥测与节点就绪概览精简**：
+  - `colab-worker` 与后端遥测新增多磁盘挂载采集、去重与宿主机 `libcuda` / `nvidia-smi` CUDA 检测；同步精简 Web（[`JasnaTaskCenterPanel.tsx`](web/src/components/JasnaTaskCenterPanel.tsx)）与 iOS（[`JasnaTaskCenterComponents.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCenterComponents.swift)）的「算力节点就绪概览」卡片，移除冗杂的逐盘路径/分盘容量标签与输出目录路径行，仅保留顶部简洁磁盘剩余概述。
+
+### 性能优化与修复
+
+- **修复 Jasna 多节点任务中心设备与状态刷新延迟**：
+  - Go 后端 [`registry.go`](internal/nodes/registry.go)、[`scheduler.go`](internal/jasna/scheduler.go)、[`manager.go`](internal/jasna/manager.go)、[`events.go`](internal/server/events.go) 与 [`handlers_task_pool.go`](internal/server/handlers_task_pool.go) 将 `EvaluateNodes` 改为非阻塞读取缓存节点并异步预热（`EnsureWarmAsync()`），启动预热延迟缩短至 `200ms` 并在完成后立即广播；修复未部署节点首次探测完成时不推送 `task_pool` SSE 的漏推问题；节点列表变更联动广播 `task_pool` 快照，并支持 `GET /api/jasna/tasks?refresh=1`。
+  - Web（[`App.tsx`](web/src/App.tsx)、[`JasnaStudio.tsx`](web/src/pages/JasnaStudio.tsx)）与 iOS（[`AppStore.swift`](ios/ColabManager/Core/State/AppStore.swift)、[`JasnaStudioView.swift`](ios/ColabManager/Features/Jasna/JasnaStudioView.swift)）将全量刷新改为渐进式就绪更新（不被 `usage` 等慢接口阻塞），并在切入任务中心、返回前台及存在探测中节点时主动触发刷新与短周期兜底轮询。
+- **修复批量部署默认配置保存缺陷与 Colab 认证/日志细节**：
+  - 修复 Web [`JasnaBatchDeployModal.tsx`](web/src/components/JasnaBatchDeployModal.tsx) 与 iOS [`JasnaBatchDeploySheet.swift`](ios/ColabManager/Features/Jasna/JasnaBatchDeploySheet.swift) 在仅保存批量部署默认配置时误清空许可证（`clear_license_code`）与 GPU 索引（`gpu_index`）的问题。
+  - 修复 Colab ADC 凭证写入 `scopes` 导致刷新失败的问题，移除事件日志重复写入，并细化 Colab `runtime-proxy` SSH 通道 `401`/`403`/`404` 错误提示。
+
 ## [0.8.1] - 2026-12-04
 
 ### 新增功能与体验优化

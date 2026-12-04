@@ -121,7 +121,7 @@ struct JasnaTaskLogsSheet: View {
 
                         let hasStop = target.kind != .deploy && logs.tmuxAlive
                         let hasResume = target.kind == .task && !logs.tmuxAlive && !target.localOnly && (currentStage == "failed" || currentStage == "cancelled")
-                        let hasAttach = logs.tmuxAlive
+                        let hasAttach = logs.tmuxAlive && (target.kind == .managed ? onAttachTerminal != nil : (!session.isEmpty && !target.tabId.isEmpty))
 
                         if hasStop || hasResume || hasAttach {
                             ScrollView(.horizontal, showsIndicators: false) {

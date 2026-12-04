@@ -471,7 +471,7 @@ func (m *Manager) StartWatcher() {
 		select {
 		case <-m.stopCh:
 			return
-		case <-time.After(1 * time.Second):
+		case <-time.After(200 * time.Millisecond):
 		}
 		m.pollOnlineSessions()
 
@@ -822,6 +822,7 @@ func (m *Manager) InvalidateSession(session string) {
 		hub.stop()
 	}
 	if m.scheduler != nil {
+		m.scheduler.ForgetNodeOverview(session)
 		m.scheduler.OnNodeOffline(session)
 	}
 	m.maybeNotifyActivityChanged(session)
@@ -878,9 +879,9 @@ func (m *Manager) markOverviewStaleAndRefresh(session string, optimisticTask *Ta
 	}
 }
 
-func (m *Manager) pollOnlineSessions() {
+func (m *Manager) collectOnlineSessionKeys() []string {
 	if m.store == nil {
-		return
+		return nil
 	}
 	var online []string
 	if m.store.GetLocalNode().Enabled && runtime.GOOS == "linux" {
@@ -897,6 +898,14 @@ func (m *Manager) pollOnlineSessions() {
 			}
 		}
 	}
+	return online
+}
+
+func (m *Manager) pollOnlineSessions() {
+	if m.store == nil {
+		return
+	}
+	online := m.collectOnlineSessionKeys()
 	onlineSet := make(map[string]struct{}, len(online))
 	for _, s := range online {
 		onlineSet[s] = struct{}{}
@@ -2285,17 +2294,21 @@ func (m *Manager) hydrateRawOverview(ctx context.Context, session string, raw ra
 		ov.Env.Activated = true
 	}
 
-	if pendingReason != "" && ov.Env.RAMTotalGB == 0 && ov.Env.DiskTotalGB == 0 {
+	needCompatSys := ov.Env.RAMTotalGB == 0 && ov.Env.DiskTotalGB == 0
+	needCompatDisks := len(ov.Env.Disks) == 0
+	if pendingReason != "" && (needCompatSys || needCompatDisks) {
 		workDir := m.sessionWorkDir(session)
 		if sm, ok := m.probeSysMetricsCompat(ctx, session, jasnaRoot, workDir); ok {
-			ov.Env.CPUCores = sm.cpuCores
-			ov.Env.CPUUsagePercent = sm.cpuUsagePct
-			ov.Env.RAMUsedGB = sm.ramUsedGB
-			ov.Env.RAMTotalGB = sm.ramTotalGB
-			ov.Env.DiskUsedGB = sm.diskUsedGB
-			ov.Env.DiskTotalGB = sm.diskTotalGB
-			if sm.diskFreeGB > 0 {
-				ov.Env.DiskFreeGB = sm.diskFreeGB
+			if needCompatSys {
+				ov.Env.CPUCores = sm.cpuCores
+				ov.Env.CPUUsagePercent = sm.cpuUsagePct
+				ov.Env.RAMUsedGB = sm.ramUsedGB
+				ov.Env.RAMTotalGB = sm.ramTotalGB
+				ov.Env.DiskUsedGB = sm.diskUsedGB
+				ov.Env.DiskTotalGB = sm.diskTotalGB
+				if sm.diskFreeGB > 0 {
+					ov.Env.DiskFreeGB = sm.diskFreeGB
+				}
 			}
 			if len(sm.disks) > 0 {
 				ov.Env.Disks = sm.disks
@@ -2938,13 +2951,19 @@ func (m *Manager) Preflight(ctx context.Context, session string, force bool) (*P
 	jasnaRoot := strings.TrimRight(cfg.JasnaRoot, "/")
 	workDir := m.sessionWorkDir(session)
 	httpProxy, httpsProxy, noProxy := m.sessionNodeProxyEnv(session)
-	var proxyPayload map[string]string
-	if httpProxy != "" || httpsProxy != "" || noProxy != "" {
-		proxyPayload = map[string]string{
-			"http_proxy":  httpProxy,
-			"https_proxy": httpsProxy,
-			"no_proxy":    noProxy,
-		}
+	preflightPayload := map[string]string{
+		"jasna_root":  jasnaRoot,
+		"work_dir":    workDir,
+		"upload_mode": strings.TrimSpace(cfg.UploadMode),
+	}
+	if httpProxy != "" {
+		preflightPayload["http_proxy"] = httpProxy
+	}
+	if httpsProxy != "" {
+		preflightPayload["https_proxy"] = httpsProxy
+	}
+	if noProxy != "" {
+		preflightPayload["no_proxy"] = noProxy
 	}
 
 	args := []string{
@@ -2952,7 +2971,7 @@ func (m *Manager) Preflight(ctx context.Context, session string, force bool) (*P
 		"--jasna-root", jasnaRoot,
 		"--work-dir", workDir,
 	}
-	res, err := m.execWorker(ctx, session, args, proxyPayload, 35)
+	res, err := m.execWorker(ctx, session, args, preflightPayload, 35)
 	if err != nil {
 		return nil, err
 	}
@@ -3593,5 +3612,24 @@ func (m *Manager) EvaluateNodeReadiness(ctx context.Context) []NodeScheduleCandi
 func (m *Manager) EmitTaskPoolSnapshot() {
 	if m.scheduler != nil {
 		m.scheduler.emitSnapshot(true)
+	}
+}
+
+// NotifyNodesChanged notifies the multi-node scheduler hook that session availability or probe metadata changed.
+func (m *Manager) NotifyNodesChanged() {
+	if m.scheduler != nil {
+		m.scheduler.NotifyNodesChanged()
+	}
+}
+
+// RefreshAllOnlineOverviewsAsync triggers non-blocking overview refreshes for all enabled online compute nodes.
+func (m *Manager) RefreshAllOnlineOverviewsAsync() {
+	for _, sess := range m.collectOnlineSessionKeys() {
+		if isUnrestrictedNodeKey(sess) && m.canStreamSSHFor(sess) {
+			m.EnsurePersistentWatch(sess)
+		}
+		if !m.IsStreamHealthy(sess) && m.requireOnlineSession(sess) == nil {
+			m.refreshOverviewAsync(sess)
+		}
 	}
 }

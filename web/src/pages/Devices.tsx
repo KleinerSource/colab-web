@@ -53,11 +53,14 @@ import {
   ProviderBadge,
 } from '../components/AccountBadge';
 import type { NavTab } from '../components/Layout';
+import { LocalNodeModal } from '../components/LocalNodeForm';
 import { NodeRequiredEmptyState } from '../components/NodeRequiredEmptyState';
 import { PreflightPanel } from '../components/PreflightPanel';
 import { SSHConfigModal } from '../components/SSHConfigModal';
 import { SSHNodeModal } from '../components/SSHNodeModal';
 import { useToast } from '../components/Toast';
+import { useConfirm } from '../components/ui/ConfirmDialog';
+import { Modal } from '../components/ui/Modal';
 import { getSessionRuntimeStats } from '../utils/runtime';
 import { formatStorageGB, summarizeDisks } from '../utils/storage';
 
@@ -93,6 +96,7 @@ export const Devices: React.FC<DevicesProps> = ({
   onNavigate,
 }) => {
   const { pushToast } = useToast();
+  const confirm = useConfirm();
   const [selectedKey, setSelectedKey] = useState<string>('');
   const [telemetry, setTelemetry] = useState<DeviceTelemetry | null>(null);
   const [loadingTel, setLoadingTel] = useState(false);
@@ -100,6 +104,7 @@ export const Devices: React.FC<DevicesProps> = ({
   const [sshModalSession, setSshModalSession] = useState<string | null>(null);
   const [sshNodeModalOpen, setSshNodeModalOpen] = useState(false);
   const [editingSSHNode, setEditingSSHNode] = useState<SSHNodeConfig | null>(null);
+  const [localNodeModalOpen, setLocalNodeModalOpen] = useState(false);
   const [preflightSession, setPreflightSession] = useState<string | null>(null);
   const [localNodeState, setLocalNodeState] = useState<{
     node: LocalNodeConfig;
@@ -177,29 +182,6 @@ export const Devices: React.FC<DevicesProps> = ({
     void loadNodeConfigs();
   }, [loadNodeConfigs]);
 
-  const handleToggleLocalNode = async () => {
-    if (!localNodeState) return;
-    setBusyAction('local-toggle');
-    try {
-      const nextCfg = { ...localNodeState.node, enabled: !localNodeState.node.enabled };
-      const res = await api.updateLocalNode(nextCfg);
-      setLocalNodeState({
-        node: res.node,
-        supported: res.supported,
-        host_os: res.host_os,
-      });
-      pushToast({
-        type: 'success',
-        title: res.node.enabled ? '已启用本机 Linux GPU 节点' : '已停用本机 Linux GPU 节点',
-      });
-      onRefresh();
-    } catch (err) {
-      pushToast({ type: 'error', title: '切换本机节点失败', detail: err instanceof Error ? err.message : String(err) });
-    } finally {
-      setBusyAction('');
-    }
-  };
-
   const handleTestSSHNode = async (id: string) => {
     setBusyAction(`test-ssh:${id}`);
     try {
@@ -222,7 +204,13 @@ export const Devices: React.FC<DevicesProps> = ({
   };
 
   const handleDeleteSSHNode = async (node: SSHNodeConfig) => {
-    if (!confirm(`确定要移除私有 SSH 服务器 "${node.name}" (${node.host}) 吗？`)) return;
+    const ok = await confirm({
+      title: `移除私有 SSH 服务器 "${node.name}"？`,
+      description: `主机地址：${node.host}（仅移除托管节点记录，不会修改远端服务器数据）`,
+      confirmLabel: '确认移除',
+      tone: 'danger',
+    });
+    if (!ok) return;
     setBusyAction(`del-ssh:${node.id}`);
     try {
       await api.deleteSSHNode(node.id);
@@ -352,7 +340,13 @@ export const Devices: React.FC<DevicesProps> = ({
   const handleStop = async (session: SessionInfo) => {
     const key = getSessionKey(session);
     const label = session.account_name ? `[${session.account_name}] ${session.name}` : session.name;
-    if (!confirm(`确定要停止并释放 Colab 设备 "${label}" 吗？内存与临时数据将被清空。`)) return;
+    const ok = await confirm({
+      title: `停止并释放 Colab 设备 "${label}"？`,
+      description: '内存与临时数据将被清空，但持久化任务记录仍会保留。',
+      confirmLabel: '确认停止',
+      tone: 'danger',
+    });
+    if (!ok) return;
     setBusyAction(`stop:${key}`);
     try {
       await api.stopSession(key);
@@ -366,7 +360,13 @@ export const Devices: React.FC<DevicesProps> = ({
   };
 
   const handleStopIdle = async () => {
-    if (!confirm('确定要停止当前筛选范围内所有处于 IDLE 状态的设备以节省算力吗？')) return;
+    const ok = await confirm({
+      title: '释放全部闲置 Colab 设备？',
+      description: '将停止当前筛选范围内所有处于 IDLE 状态的 Colab 设备以节省算力。',
+      confirmLabel: '全部释放',
+      tone: 'warning',
+    });
+    if (!ok) return;
     setBusyAction('stop-idle');
     try {
       const res = await api.stopIdleSessions(accountScope !== 'all' ? accountScope : undefined);
@@ -386,6 +386,13 @@ export const Devices: React.FC<DevicesProps> = ({
   const handleRestartKernel = async (session: SessionInfo) => {
     const key = getSessionKey(session);
     const label = session.account_name ? `[${session.account_name}] ${session.name}` : session.name;
+    const ok = await confirm({
+      title: `重启设备 "${label}" 的内核？`,
+      description: '内核内存变量会被重置，VM 本身保持在线。',
+      confirmLabel: '确认重启',
+      tone: 'warning',
+    });
+    if (!ok) return;
     setBusyAction(`restart:${key}`);
     try {
       await api.restartKernel(key);
@@ -404,10 +411,12 @@ export const Devices: React.FC<DevicesProps> = ({
   const hasReadyColabAccount = accounts.some(isAccountReadyForColab);
   const localGroupCount = sourceSessions.filter((s) => s.provider === 'local').length;
   const sshGroupCount = sourceSessions.filter((s) => s.provider === 'ssh').length;
+  const colabGroupCount = sourceSessions.filter((s) => !s.provider || s.provider === 'colab').length;
   const showLocalGroup = localGroupCount > 0 || Boolean(localNodeState?.node.enabled) || accountScope === 'provider:local';
   const showSSHGroup = sshGroupCount > 0 || sshNodes.length > 0 || accountScope === 'provider:ssh';
+  const showColabGroup = colabEnabled || colabGroupCount > 0 || accountScope === 'provider:colab';
   const enabledColabAccounts = colabEnabled ? accounts.filter((a) => a.enabled) : [];
-  const showGroupTabs = (showLocalGroup ? 1 : 0) + (showSSHGroup ? 1 : 0) + enabledColabAccounts.length >= 1;
+  const showGroupTabs = (showLocalGroup ? 1 : 0) + (showSSHGroup ? 1 : 0) + (showColabGroup ? 1 : 0) + enabledColabAccounts.length >= 1;
 
   return (
     <div className="space-y-6 max-w-7xl mx-auto">
@@ -430,18 +439,17 @@ export const Devices: React.FC<DevicesProps> = ({
             (localNodeState.node.enabled ? (
               <button
                 type="button"
-                onClick={handleToggleLocalNode}
-                disabled={busyAction === 'local-toggle'}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium border border-emerald-500/40 bg-emerald-500/10 text-emerald-500 hover:bg-emerald-500/20 cursor-pointer"
+                onClick={() => setLocalNodeModalOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium border border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-500 hover:bg-emerald-500/20 cursor-pointer"
               >
                 <Power className="w-3.5 h-3.5" />
-                本机 GPU 已启用
+                配置本机 GPU
               </button>
             ) : (
               <button
                 type="button"
                 onClick={() => onOpenWizard('local')}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold border border-emerald-500/40 bg-emerald-500/10 text-emerald-500 hover:bg-emerald-500/20 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold border border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-500 hover:bg-emerald-500/20 cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" /> 添加本机 GPU
               </button>
@@ -473,9 +481,10 @@ export const Devices: React.FC<DevicesProps> = ({
                 <Cloud className="w-3.5 h-3.5" /> 新建 Colab
               </button>
               <button
+                type="button"
                 onClick={handleStopIdle}
                 disabled={busyAction === 'stop-idle' || sessions.every((s) => s.is_orphan || s.status === 'BUSY' || (s.provider && s.provider !== 'colab'))}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium border border-rose-500/40 text-rose-400 hover:bg-rose-500/10 disabled:opacity-40 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium border border-rose-500/40 text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 disabled:opacity-40 cursor-pointer"
               >
                 <PowerOff className="w-3.5 h-3.5" />
                 释放闲置 Colab
@@ -599,13 +608,28 @@ export const Devices: React.FC<DevicesProps> = ({
               onClick={() => onChangeAccountScope?.(accountScope === 'provider:ssh' ? 'all' : 'provider:ssh')}
               className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium border transition-colors cursor-pointer ${
                 accountScope === 'provider:ssh'
-                  ? 'border-sky-500 bg-sky-500/15 text-sky-400'
+                  ? 'border-cyan-500 bg-cyan-500/15 text-cyan-700 dark:text-cyan-300'
                   : 'border-slate-200 dark:border-slate-800 text-slate-500 hover:text-slate-900 dark:hover:text-slate-100'
               }`}
             >
-              <Server className="w-3.5 h-3.5 text-sky-500" />
+              <Server className="w-3.5 h-3.5 text-cyan-500" />
               <span>私有 SSH</span>
               <span className="text-[10px] opacity-75">({sshGroupCount})</span>
+            </button>
+          )}
+          {showColabGroup && (
+            <button
+              type="button"
+              onClick={() => onChangeAccountScope?.(accountScope === 'provider:colab' ? 'all' : 'provider:colab')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium border transition-colors cursor-pointer ${
+                accountScope === 'provider:colab'
+                  ? 'border-amber-500 bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                  : 'border-slate-200 dark:border-slate-800 text-slate-500 hover:text-slate-900 dark:hover:text-slate-100'
+              }`}
+            >
+              <Cloud className="w-3.5 h-3.5 text-amber-500" />
+              <span>Colab</span>
+              <span className="text-[10px] opacity-75">({colabGroupCount})</span>
             </button>
           )}
           {enabledColabAccounts.map((acc) => {
@@ -663,7 +687,13 @@ export const Devices: React.FC<DevicesProps> = ({
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-2 min-w-0">
-                        {j.account_name && <AccountBadge name={j.account_name} compact />}
+                        {j.account_name && (
+                          <AccountBadge
+                            name={j.account_name}
+                            color={accounts.find((a) => a.id === j.account_id || a.name === j.account_name)?.color}
+                            compact
+                          />
+                        )}
                         <span className="text-sm font-semibold">{j.title}</span>
                         <span
                           className={`text-[11px] px-2 py-0.5 rounded-full font-medium inline-flex items-center gap-1 ${
@@ -700,6 +730,7 @@ export const Devices: React.FC<DevicesProps> = ({
 
                       <div className="flex items-center gap-1.5">
                         <button
+                          type="button"
                           onClick={() => toggleJobLogs(j)}
                           className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                         >
@@ -708,6 +739,7 @@ export const Devices: React.FC<DevicesProps> = ({
                         </button>
                         {j.status === 'retrying' && (
                           <button
+                            type="button"
                             onClick={() => handleRetryNow(j.id)}
                             className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs bg-amber-500 text-slate-950 font-semibold hover:bg-amber-400 cursor-pointer"
                           >
@@ -716,16 +748,18 @@ export const Devices: React.FC<DevicesProps> = ({
                         )}
                         {isActive ? (
                           <button
+                            type="button"
                             onClick={() => handleCancelJob(j.id)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs bg-rose-500/15 text-rose-400 hover:bg-rose-500/25 cursor-pointer"
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs bg-rose-500/15 text-rose-600 dark:text-rose-400 hover:bg-rose-500/25 cursor-pointer"
                           >
                             <Square className="w-3 h-3 fill-current" /> 取消
                           </button>
                         ) : (
                           <button
+                            type="button"
                             onClick={() => setDismissedJobIds((prev) => [...prev, j.id])}
                             title="隐藏此记录"
-                            className="p-1 rounded-lg text-slate-400 hover:text-slate-200 hover:bg-slate-800 cursor-pointer"
+                            className="p-1 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                           >
                             <X className="w-3.5 h-3.5" />
                           </button>
@@ -734,7 +768,7 @@ export const Devices: React.FC<DevicesProps> = ({
                     </div>
 
                     {(j.last_error || j.hint) && j.status !== 'succeeded' && (
-                      <div className="text-xs text-amber-300/90 bg-amber-500/10 border border-amber-500/20 rounded-lg px-3 py-1.5 break-words">
+                      <div className="text-xs text-amber-800 dark:text-amber-300/90 bg-amber-500/10 border border-amber-500/20 rounded-lg px-3 py-1.5 break-words">
                         {j.hint || j.last_error}
                       </div>
                     )}
@@ -993,30 +1027,34 @@ export const Devices: React.FC<DevicesProps> = ({
                         {!s.is_orphan && (
                           <>
                             <button
+                              type="button"
                               onClick={() => onNavigate('jasna', sessionKey)}
                               title="在 Jasna 工作室中使用该节点"
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-500 text-xs font-medium cursor-pointer"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-600 dark:text-amber-500 text-xs font-medium cursor-pointer"
                             >
                               <Film className="w-3.5 h-3.5" /> Jasna
                             </button>
                             <button
+                              type="button"
                               onClick={() => onNavigate('terminal', sessionKey)}
                               title="打开实时终端"
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-emerald-400 text-xs font-medium cursor-pointer"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-emerald-600 dark:text-emerald-400 text-xs font-medium cursor-pointer"
                             >
                               <TerminalSquare className="w-3.5 h-3.5" /> 终端
                             </button>
                             <button
+                              type="button"
                               onClick={() => onNavigate('files', sessionKey)}
                               title="管理节点文件"
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-amber-400 text-xs font-medium cursor-pointer"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-amber-600 dark:text-amber-400 text-xs font-medium cursor-pointer"
                             >
                               <FolderOpen className="w-3.5 h-3.5" /> 文件
                             </button>
                             <button
+                              type="button"
                               onClick={() => setPreflightSession(sessionKey)}
                               title="运行 Ubuntu/Debian/GPU 环境预检"
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-sky-400 text-xs font-medium cursor-pointer"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-sky-600 dark:text-sky-400 text-xs font-medium cursor-pointer"
                             >
                               <ShieldCheck className="w-3.5 h-3.5" /> 预检
                             </button>
@@ -1025,28 +1063,31 @@ export const Devices: React.FC<DevicesProps> = ({
                             )}
                             {s.capabilities?.supports_restart_kernel && (
                               <button
+                                type="button"
                                 onClick={() => onNavigate('workbench', sessionKey)}
                                 title="在 Notebook 工作台执行代码"
-                                className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-sky-400 cursor-pointer"
+                                className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-sky-600 dark:text-sky-400 cursor-pointer"
                               >
                                 <Code2 className="w-4 h-4" />
                               </button>
                             )}
                             {s.provider !== 'local' && (
                               <button
+                                type="button"
                                 onClick={() => setSshModalSession(sessionKey)}
                                 title="SSH 与 VS Code 连接配置"
-                                className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-violet-400 cursor-pointer"
+                                className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-violet-600 dark:text-violet-400 cursor-pointer"
                               >
                                 <KeyRound className="w-4 h-4" />
                               </button>
                             )}
                             {s.capabilities?.supports_restart_kernel && (
                               <button
+                                type="button"
                                 onClick={() => handleRestartKernel(s)}
                                 disabled={busyAction === `restart:${sessionKey}`}
                                 title="重启内核 (保留 VM)"
-                                className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-300 cursor-pointer"
+                                className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer"
                               >
                                 <RotateCcw className={`w-4 h-4 ${busyAction === `restart:${sessionKey}` ? 'animate-spin' : ''}`} />
                               </button>
@@ -1066,10 +1107,11 @@ export const Devices: React.FC<DevicesProps> = ({
                         )}
                         {!s.is_orphan && s.capabilities?.supports_stop && (
                           <button
+                            type="button"
                             onClick={() => handleStop(s)}
                             disabled={busyAction === `stop:${sessionKey}`}
                             title="停止并释放 Colab 设备"
-                            className="p-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 cursor-pointer"
+                            className="p-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-600 dark:text-rose-400 cursor-pointer"
                           >
                             <Square className="w-4 h-4 fill-current" />
                           </button>
@@ -1099,9 +1141,10 @@ export const Devices: React.FC<DevicesProps> = ({
             </div>
             {selectedSession && !selectedSession.is_orphan && (
               <button
+                type="button"
                 onClick={() => fetchTelemetry(getSessionKey(selectedSession), true)}
                 disabled={loadingTel}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium bg-amber-500/15 text-amber-500 hover:bg-amber-500/25 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium bg-amber-500/15 text-amber-600 dark:text-amber-500 hover:bg-amber-500/25 cursor-pointer"
               >
                 {loadingTel ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
                 采集指标
@@ -1112,7 +1155,7 @@ export const Devices: React.FC<DevicesProps> = ({
           {!selectedSession ? (
             <div className="text-xs text-slate-500 py-10 text-center">选择一台算力节点后将自动获取硬件遥测信息</div>
           ) : selectedSession.is_orphan ? (
-            <div className="rounded-xl bg-amber-500/10 border border-amber-500/30 p-4 text-xs text-amber-200 space-y-2">
+            <div className="rounded-xl bg-amber-500/10 border border-amber-500/30 p-4 text-xs text-amber-800 dark:text-amber-200 space-y-2">
               <div className="font-semibold">孤立会话提示</div>
               <p>该设备存在于服务端但本地 sessions.json 无记录（可能由网页端或其他机器创建）。你可以点击右侧链接在浏览器打开接管。</p>
             </div>
@@ -1129,37 +1172,57 @@ export const Devices: React.FC<DevicesProps> = ({
               </div>
             )
           ) : (
-            <div className="space-y-4 text-xs">
-              {telemetry.gpus.map((g, idx) => (
-                <div key={idx} className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-3.5 space-y-2">
-                  <div className="flex items-center justify-between font-semibold text-emerald-400">
-                    <span>GPU #{idx}: {g.name}</span>
-                    <span className="inline-flex items-center gap-1">
-                      <Thermometer className="w-3.5 h-3.5" /> {g.temp_c}°C · {g.power_w}W
-                    </span>
-                  </div>
-                  <div>
-                    <div className="flex justify-between text-[11px] mb-1">
-                      <span>显存占用</span>
-                      <span className="font-mono">
-                        {g.mem_used_mb.toFixed(0)} / {g.mem_total_mb.toFixed(0)} MB
-                      </span>
+            <div className="space-y-2.5 text-xs">
+              {telemetry.gpus.length > 0 && (
+                <div className="space-y-2">
+                  {telemetry.gpus.map((g, idx) => (
+                    <div key={idx} className="rounded-xl border border-emerald-500/25 bg-emerald-500/5 px-3 py-2.5 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-emerald-400 truncate" title={`GPU #${idx}: ${g.name}`}>
+                          GPU #{idx}: {g.name}
+                        </span>
+                        <span
+                          className={`shrink-0 inline-flex items-center gap-1 text-[11px] font-mono tabular-nums ${
+                            g.temp_c >= 80 ? 'text-rose-400' : 'text-emerald-300/90'
+                          }`}
+                        >
+                          <Thermometer className="w-3 h-3" /> {Math.round(g.temp_c)}°C · {g.power_w.toFixed(0)}W
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <div className="space-y-1" title={`${g.mem_used_mb.toFixed(0)} / ${g.mem_total_mb.toFixed(0)} MB`}>
+                          <div className="flex justify-between text-[11px]">
+                            <span className="text-slate-400">显存</span>
+                            <span className="font-mono tabular-nums text-indigo-300">
+                              {(g.mem_used_mb / 1024).toFixed(1)}/{(g.mem_total_mb / 1024).toFixed(0)}G
+                            </span>
+                          </div>
+                          <div className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                            <div
+                              className="h-full bg-indigo-500 rounded-full transition-all duration-300"
+                              style={{ width: `${g.mem_total_mb > 0 ? Math.min(100, (g.mem_used_mb / g.mem_total_mb) * 100) : 0}%` }}
+                            />
+                          </div>
+                        </div>
+                        <div className="space-y-1">
+                          <div className="flex justify-between text-[11px]">
+                            <span className="text-slate-400">核心利用率</span>
+                            <span className="font-mono tabular-nums text-emerald-400">{Math.round(g.util_percent)}%</span>
+                          </div>
+                          <div className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                            <div
+                              className="h-full bg-emerald-500 rounded-full transition-all duration-300"
+                              style={{ width: `${Math.min(100, Math.max(0, g.util_percent))}%` }}
+                            />
+                          </div>
+                        </div>
+                      </div>
                     </div>
-                    <div className="h-2 rounded-full bg-slate-800 overflow-hidden">
-                      <div
-                        className="h-full bg-emerald-500 rounded-full"
-                        style={{ width: `${g.mem_total_mb > 0 ? Math.min(100, (g.mem_used_mb / g.mem_total_mb) * 100) : 0}%` }}
-                      />
-                    </div>
-                  </div>
-                  <div className="flex justify-between text-[11px] text-slate-400">
-                    <span>GPU 核心利用率</span>
-                    <span className="font-mono">{g.util_percent}%</span>
-                  </div>
+                  ))}
                 </div>
-              ))}
+              )}
 
-              <div className="space-y-3 rounded-xl border border-slate-200 dark:border-slate-800 p-3.5">
+              <div className="space-y-2.5 rounded-xl border border-slate-200 dark:border-slate-800 px-3 py-2.5">
                 <div>
                   <div className="flex justify-between mb-1">
                     <span className="inline-flex items-center gap-1.5 text-slate-400">
@@ -1218,7 +1281,7 @@ export const Devices: React.FC<DevicesProps> = ({
                             />
                           </div>
                         </div>
-                        <div className="space-y-1.5 pl-2 border-l border-slate-200 dark:border-slate-800">
+                        <div className="space-y-1 pl-2 border-l border-slate-200 dark:border-slate-800">
                           {diskSummary.disks.map((d) => {
                             const pct = d.total_gb > 0 ? Math.min(100, Math.round((d.used_gb / d.total_gb) * 100)) : 0;
                             return (
@@ -1230,9 +1293,9 @@ export const Devices: React.FC<DevicesProps> = ({
                                   <span className="inline-flex items-center gap-1.5 min-w-0">
                                     <code className="font-mono text-slate-600 dark:text-slate-300 truncate">{d.mount_point}</code>
                                     {d.is_primary ? (
-                                      <span className="px-1 py-0.2 rounded bg-amber-500/15 text-amber-500 text-[10px] shrink-0">工作盘</span>
+                                      <span className="px-1 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-500 text-[10px] shrink-0">工作盘</span>
                                     ) : d.mount_point === '/' ? (
-                                      <span className="px-1 py-0.2 rounded bg-slate-500/15 text-slate-400 text-[10px] shrink-0">系统盘</span>
+                                      <span className="px-1 py-0.5 rounded bg-slate-500/15 text-slate-500 dark:text-slate-400 text-[10px] shrink-0">系统盘</span>
                                     ) : null}
                                   </span>
                                   <span className="font-mono text-slate-500 dark:text-slate-400 shrink-0">
@@ -1275,19 +1338,35 @@ export const Devices: React.FC<DevicesProps> = ({
                 })()}
               </div>
 
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-3.5 space-y-1.5 text-[11px]">
-                <div className="flex justify-between">
-                  <span className="text-slate-500">Python / PyTorch</span>
-                  <span className="font-mono">
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 px-3 py-2.5 space-y-1 text-[11px]">
+                <div className="flex justify-between gap-2">
+                  <span className="text-slate-500 shrink-0">Python / PyTorch</span>
+                  <span className="font-mono text-right truncate">
                     {telemetry.python_version} {telemetry.torch_version ? `· Torch ${telemetry.torch_version}` : ''}
                   </span>
                 </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-500">CUDA 可用性</span>
-                  <span className={telemetry.torch_cuda_available ? 'text-emerald-400' : 'text-slate-400'}>
-                    {telemetry.torch_cuda_available ? `可用 (${telemetry.cuda_version})` : '不可用'}
-                  </span>
-                </div>
+                {(() => {
+                  const cudaReady = Boolean(telemetry.cuda_available || telemetry.torch_cuda_available);
+                  return (
+                    <div className="flex justify-between gap-2">
+                      <span className="text-slate-500 shrink-0">CUDA 可用性</span>
+                      {telemetry.torch_cuda_available ? (
+                        <span className="text-emerald-400 text-right">
+                          {telemetry.cuda_version ? `可用 (${telemetry.cuda_version})` : '可用'}
+                        </span>
+                      ) : cudaReady ? (
+                        <span
+                          className="text-emerald-400 text-right"
+                          title="系统 libcuda / NVIDIA 驱动已就绪；Jasna 使用独立内置运行时，无需在系统 Python 安装 PyTorch"
+                        >
+                          驱动就绪{telemetry.cuda_version ? ` (${telemetry.cuda_version})` : ''} · 未装系统 PyTorch
+                        </span>
+                      ) : (
+                        <span className="text-slate-400 text-right">不可用</span>
+                      )}
+                    </div>
+                  );
+                })()}
                 {(!selectedSession.provider || selectedSession.provider === 'colab') && (
                   <div className="flex justify-between">
                     <span className="text-slate-500">Google Drive 挂载</span>
@@ -1308,23 +1387,27 @@ export const Devices: React.FC<DevicesProps> = ({
         </div>
       </div>
 
-      {preflightSession && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 overflow-y-auto">
-          <div className="w-full max-w-4xl rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl p-4 space-y-3 my-auto">
-            <div className="flex items-center justify-between">
-              <div className="text-sm font-semibold">节点环境预检 — {preflightSession}</div>
-              <button
-                type="button"
-                onClick={() => setPreflightSession(null)}
-                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <PreflightPanel session={preflightSession} />
-          </div>
-        </div>
-      )}
+      <Modal
+        open={Boolean(preflightSession)}
+        onClose={() => setPreflightSession(null)}
+        title={`节点环境预检 — ${preflightSession || ''}`}
+        icon={<ShieldCheck className="w-5 h-5 text-sky-500" />}
+        maxWidth="4xl"
+      >
+        {preflightSession && <PreflightPanel session={preflightSession} />}
+      </Modal>
+
+      <LocalNodeModal
+        open={localNodeModalOpen}
+        initialNode={localNodeState?.node}
+        supported={Boolean(localNodeState?.supported)}
+        hostOS={localNodeState?.host_os}
+        onClose={() => setLocalNodeModalOpen(false)}
+        onSaved={(saved) => {
+          setLocalNodeState((prev) => (prev ? { ...prev, node: saved } : prev));
+          onRefresh();
+        }}
+      />
 
       <SSHNodeModal
         open={sshNodeModalOpen}

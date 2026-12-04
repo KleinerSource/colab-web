@@ -1230,4 +1230,48 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertTrue(res.results[0].ok)
         XCTAssertFalse(res.results[1].ok)
     }
+
+    func testDecodeAppConfigWithRuntimeAlertAndBackwardCompatDefaults() throws {
+        let fullJSON = """
+        {
+          "colab_enabled": true,
+          "colab_bin": "/usr/local/bin/colab",
+          "auth_mode": "oauth2",
+          "oauth_config_path": "",
+          "session_config_path": "",
+          "ssh_identity_path": "",
+          "http_proxy": "http://127.0.0.1:7890",
+          "https_proxy": "http://127.0.0.1:7890",
+          "no_proxy": "localhost,127.0.0.1",
+          "alert_low_balance": 15.5,
+          "runtime_alert_interval_hours": 12,
+          "auto_refresh_sec": 20,
+          "language": "zh",
+          "telegram": {
+            "enabled": true,
+            "notify_runtime_alert": false,
+            "notify_jasna_done": true
+          }
+        }
+        """.data(using: .utf8)!
+        let fullCfg = try JSONDecoder().decode(AppConfig.self, from: fullJSON)
+        XCTAssertEqual(fullCfg.runtimeAlertIntervalHours, 12)
+        XCTAssertFalse(fullCfg.telegram.notifyRuntimeAlert)
+        XCTAssertTrue(fullCfg.telegram.notifyJasnaDone)
+        XCTAssertEqual(fullCfg.alertLowBalance, 15.5, accuracy: 0.001)
+
+        let minimalJSON = """
+        {
+          "colab_bin": "colab",
+          "auth_mode": "oauth2",
+          "http_proxy": "",
+          "https_proxy": "",
+          "telegram": {}
+        }
+        """.data(using: .utf8)!
+        let compatCfg = try JSONDecoder().decode(AppConfig.self, from: minimalJSON)
+        XCTAssertEqual(compatCfg.runtimeAlertIntervalHours, 6)
+        XCTAssertTrue(compatCfg.telegram.notifyRuntimeAlert)
+        XCTAssertEqual(compatCfg.autoRefreshSec, 15)
+    }
 }

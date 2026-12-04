@@ -17,6 +17,7 @@ struct TelegramConfig: Codable, Equatable {
     var notifyJasnaDone: Bool
     var notifyJasnaFailed: Bool
     var notifyJasnaUploaded: Bool
+    var notifyRuntimeAlert: Bool
 
     enum CodingKeys: String, CodingKey {
         case enabled
@@ -35,6 +36,7 @@ struct TelegramConfig: Codable, Equatable {
         case notifyJasnaDone = "notify_jasna_done"
         case notifyJasnaFailed = "notify_jasna_failed"
         case notifyJasnaUploaded = "notify_jasna_uploaded"
+        case notifyRuntimeAlert = "notify_runtime_alert"
     }
 
     init(
@@ -53,7 +55,8 @@ struct TelegramConfig: Codable, Equatable {
         notifyLowBalance: Bool = true,
         notifyJasnaDone: Bool = true,
         notifyJasnaFailed: Bool = true,
-        notifyJasnaUploaded: Bool = true
+        notifyJasnaUploaded: Bool = true,
+        notifyRuntimeAlert: Bool = true
     ) {
         self.enabled = enabled
         self.botToken = botToken
@@ -71,6 +74,28 @@ struct TelegramConfig: Codable, Equatable {
         self.notifyJasnaDone = notifyJasnaDone
         self.notifyJasnaFailed = notifyJasnaFailed
         self.notifyJasnaUploaded = notifyJasnaUploaded
+        self.notifyRuntimeAlert = notifyRuntimeAlert
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? false
+        botToken = try c.decodeIfPresent(String.self, forKey: .botToken) ?? ""
+        chatId = try c.decodeIfPresent(String.self, forKey: .chatId) ?? ""
+        messageThreadId = try c.decodeIfPresent(String.self, forKey: .messageThreadId) ?? ""
+        apiBaseUrl = try c.decodeIfPresent(String.self, forKey: .apiBaseUrl) ?? ""
+        silent = try c.decodeIfPresent(Bool.self, forKey: .silent) ?? false
+        notifyDeviceReady = try c.decodeIfPresent(Bool.self, forKey: .notifyDeviceReady) ?? true
+        notifyDeviceFail = try c.decodeIfPresent(Bool.self, forKey: .notifyDeviceFail) ?? true
+        notifyRetryProgress = try c.decodeIfPresent(Bool.self, forKey: .notifyRetryProgress) ?? false
+        notifyExecDone = try c.decodeIfPresent(Bool.self, forKey: .notifyExecDone) ?? false
+        notifyInstallDone = try c.decodeIfPresent(Bool.self, forKey: .notifyInstallDone) ?? false
+        notifyDeviceStop = try c.decodeIfPresent(Bool.self, forKey: .notifyDeviceStop) ?? true
+        notifyLowBalance = try c.decodeIfPresent(Bool.self, forKey: .notifyLowBalance) ?? true
+        notifyJasnaDone = try c.decodeIfPresent(Bool.self, forKey: .notifyJasnaDone) ?? true
+        notifyJasnaFailed = try c.decodeIfPresent(Bool.self, forKey: .notifyJasnaFailed) ?? true
+        notifyJasnaUploaded = try c.decodeIfPresent(Bool.self, forKey: .notifyJasnaUploaded) ?? true
+        notifyRuntimeAlert = try c.decodeIfPresent(Bool.self, forKey: .notifyRuntimeAlert) ?? true
     }
 }
 
@@ -85,6 +110,7 @@ struct AppConfig: Codable, Equatable {
     var httpsProxy: String
     var noProxy: String
     var alertLowBalance: Double
+    var runtimeAlertIntervalHours: Int
     var autoRefreshSec: Int
     var language: String
     var telegram: TelegramConfig
@@ -100,9 +126,60 @@ struct AppConfig: Codable, Equatable {
         case httpsProxy = "https_proxy"
         case noProxy = "no_proxy"
         case alertLowBalance = "alert_low_balance"
+        case runtimeAlertIntervalHours = "runtime_alert_interval_hours"
         case autoRefreshSec = "auto_refresh_sec"
         case language
         case telegram
+    }
+
+    init(
+        colabEnabled: Bool? = nil,
+        colabBin: String = "",
+        authMode: String = "oauth2",
+        oauthConfigPath: String = "",
+        sessionConfigPath: String = "",
+        sshIdentityPath: String = "",
+        httpProxy: String = "",
+        httpsProxy: String = "",
+        noProxy: String = "",
+        alertLowBalance: Double = 10,
+        runtimeAlertIntervalHours: Int = 6,
+        autoRefreshSec: Int = 15,
+        language: String = "zh",
+        telegram: TelegramConfig = TelegramConfig()
+    ) {
+        self.colabEnabled = colabEnabled
+        self.colabBin = colabBin
+        self.authMode = authMode
+        self.oauthConfigPath = oauthConfigPath
+        self.sessionConfigPath = sessionConfigPath
+        self.sshIdentityPath = sshIdentityPath
+        self.httpProxy = httpProxy
+        self.httpsProxy = httpsProxy
+        self.noProxy = noProxy
+        self.alertLowBalance = alertLowBalance
+        self.runtimeAlertIntervalHours = runtimeAlertIntervalHours
+        self.autoRefreshSec = autoRefreshSec
+        self.language = language
+        self.telegram = telegram
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        colabEnabled = try c.decodeIfPresent(Bool.self, forKey: .colabEnabled)
+        colabBin = try c.decodeIfPresent(String.self, forKey: .colabBin) ?? ""
+        authMode = try c.decodeIfPresent(String.self, forKey: .authMode) ?? "oauth2"
+        oauthConfigPath = try c.decodeIfPresent(String.self, forKey: .oauthConfigPath) ?? ""
+        sessionConfigPath = try c.decodeIfPresent(String.self, forKey: .sessionConfigPath) ?? ""
+        sshIdentityPath = try c.decodeIfPresent(String.self, forKey: .sshIdentityPath) ?? ""
+        httpProxy = try c.decodeIfPresent(String.self, forKey: .httpProxy) ?? ""
+        httpsProxy = try c.decodeIfPresent(String.self, forKey: .httpsProxy) ?? ""
+        noProxy = try c.decodeIfPresent(String.self, forKey: .noProxy) ?? ""
+        alertLowBalance = try c.decodeIfPresent(Double.self, forKey: .alertLowBalance) ?? 10
+        runtimeAlertIntervalHours = try c.decodeIfPresent(Int.self, forKey: .runtimeAlertIntervalHours) ?? 6
+        autoRefreshSec = try c.decodeIfPresent(Int.self, forKey: .autoRefreshSec) ?? 15
+        language = try c.decodeIfPresent(String.self, forKey: .language) ?? "zh"
+        telegram = try c.decodeIfPresent(TelegramConfig.self, forKey: .telegram) ?? TelegramConfig()
     }
 }
 
@@ -117,6 +194,7 @@ struct AppConfigUpdateBody: Encodable {
     let httpsProxy: String
     let noProxy: String
     let alertLowBalance: Double
+    let runtimeAlertIntervalHours: Int
     let autoRefreshSec: Int
     let language: String
     let telegram: TelegramConfig
@@ -133,6 +211,7 @@ struct AppConfigUpdateBody: Encodable {
         self.httpsProxy = config.httpsProxy
         self.noProxy = config.noProxy
         self.alertLowBalance = config.alertLowBalance
+        self.runtimeAlertIntervalHours = config.runtimeAlertIntervalHours
         self.autoRefreshSec = config.autoRefreshSec
         self.language = config.language
         self.telegram = config.telegram
@@ -150,6 +229,7 @@ struct AppConfigUpdateBody: Encodable {
         case httpsProxy = "https_proxy"
         case noProxy = "no_proxy"
         case alertLowBalance = "alert_low_balance"
+        case runtimeAlertIntervalHours = "runtime_alert_interval_hours"
         case autoRefreshSec = "auto_refresh_sec"
         case language
         case telegram

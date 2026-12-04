@@ -17,6 +17,8 @@ import (
 	"jasna-studio/internal/colab"
 	"jasna-studio/internal/config"
 	"jasna-studio/internal/nodes"
+	"jasna-studio/internal/sshpool"
+	"jasna-studio/internal/transport"
 	"jasna-studio/internal/workerbin"
 )
 
@@ -2086,6 +2088,56 @@ func TestProbeOverviewSanitizesOldWorkerVersionAndDetectsActivation(t *testing.T
 	}
 }
 
+func TestProbeOverviewBackfillsDisksWhenV230WorkerUpgradePending(t *testing.T) {
+	tmp := t.TempDir()
+	sessionsPath := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessionsPath, []byte(`{"g4":{"name":"g4","endpoint":"m-s-test"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "webcfg.json"), config.AppOverrides{
+		SessionConfigPath: sessionsPath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	runner := &spyRunner{
+		onRun: func(args []string, script string) (colab.RunResult, error) {
+			if strings.Contains(script, workerBusySentinel) {
+				return colab.RunResult{Stdout: workerBusySentinel + "\n"}, nil
+			}
+			if strings.Contains(script, sysMetricsSentinel) {
+				return colab.RunResult{
+					Stdout: sysMetricsSentinel + `{"cpu_cores":99,"cpu_usage_percent":99.0,"ram_used_gb":99.0,"ram_total_gb":999.0,"disk_used_gb":9.0,"disk_total_gb":99.0,"disk_free_gb":90.0,"disks":[{"mount_point":"/mnt/nvme2","device":"/dev/nvme2n1","fs_type":"xfs","used_gb":200.0,"total_gb":2000.0,"free_gb":1800.0,"is_primary":true},{"mount_point":"/","device":"/dev/nvme0n1p2","fs_type":"ext4","used_gb":38.2,"total_gb":1000.0,"free_gb":961.8}]}` + "\n",
+				}, nil
+			}
+			if strings.Contains(script, "overview") {
+				return colab.RunResult{
+					Stdout: overviewSentinel + `{"env":{"scripts_ready":true,"worker_ready":true,"worker_version":"2.3.0","jasna_installed":true,"jasna_version":"0.12.6","activated":true,"cpu_cores":24,"cpu_usage_percent":12.5,"ram_used_gb":32.0,"ram_total_gb":128.0,"disk_used_gb":38.2,"disk_total_gb":1000.0,"disk_free_gb":961.8},"tasks":[]}` + "\n",
+				}, nil
+			}
+			return colab.RunResult{}, nil
+		},
+	}
+
+	mgr := NewManager(runner, store, nil, nil)
+	defer mgr.Shutdown()
+
+	ov, err := mgr.GetOverviewWithOptions(context.Background(), "g4", true)
+	if err != nil {
+		t.Fatalf("GetOverviewWithOptions failed: %v", err)
+	}
+	if !ov.Env.WorkerUpgradePending {
+		t.Fatalf("expected WorkerUpgradePending=true")
+	}
+	if ov.Env.CPUCores != 24 || ov.Env.RAMTotalGB != 128.0 || ov.Env.DiskTotalGB != 1000.0 || ov.Env.DiskFreeGB != 961.8 {
+		t.Fatalf("expected existing worker sys metrics preserved, got %+v", ov.Env)
+	}
+	if len(ov.Env.Disks) != 2 || ov.Env.Disks[0].MountPoint != "/mnt/nvme2" || !ov.Env.Disks[0].IsPrimary {
+		t.Fatalf("expected compat disks backfilled for v2.3.0 worker, got %+v", ov.Env.Disks)
+	}
+}
+
 func TestExtractWorkerBusyDetailAndSurfaceError(t *testing.T) {
 	if busy, detail := extractWorkerBusyDetail(workerOutdatedSentinel + "\n"); busy || detail != "" {
 		t.Fatalf("expected outdated sentinel not to be busy, got busy=%v detail=%q", busy, detail)
@@ -2905,5 +2957,97 @@ func TestMultiGPUValidationColabIsolationAndActivity(t *testing.T) {
 	busy, lbl := mgr.SessionActivity(sshSessionKey)
 	if !busy || !strings.Contains(lbl, "GPU 88%") {
 		t.Fatalf("expected multi-GPU activity to report max utilization GPU 88%%, got busy=%v lbl=%q", busy, lbl)
+	}
+}
+
+func TestPreflightColabFallsBackFromSSHToExecAndSendsRequestJSON(t *testing.T) {
+	tmp := t.TempDir()
+	store, err := config.NewStore(filepath.Join(tmp, "webcfg.json"), config.AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	if _, err := store.Update(func(c *config.AppConfig) {
+		c.Jasna.UploadMode = "rclone"
+		c.Jasna.JasnaRoot = "/content/jasna-custom"
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.GenerateManagedEd25519Key(true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AddAccount(config.AccountProfile{
+		ID:              "acc_4b2dc971",
+		Name:            "Colab Test",
+		Enabled:         true,
+		AuthType:        config.AuthTypeADCFile,
+		CredentialsPath: filepath.Join(tmp, "creds.json"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sessFile := store.ResolveAccountSessionFilePath("acc_4b2dc971")
+	if err := os.MkdirAll(filepath.Dir(sessFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sessFile, []byte(`{"fada7d":{"name":"fada7d","endpoint":"m-s-test"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var capturedStdin string
+	runner := &spyRunner{
+		onRun: func(args []string, script string) (colab.RunResult, error) {
+			if len(args) > 0 && args[0] == "status" {
+				return colab.RunResult{Stderr: "Forbidden (HTTP 403): runtime-proxy token lacks permission"}, errors.New("exit 1")
+			}
+			if strings.Contains(script, workerReadySentinel) {
+				return colab.RunResult{Stdout: workerReadySentinel + "\n"}, nil
+			}
+			if strings.Contains(script, "preflight") {
+				capturedStdin = script
+				return colab.RunResult{
+					Stdout: preflightSentinel + `{"os_id":"ubuntu","arch":"amd64","is_colab":true,"ready_to_deploy":true,"checks":[{"key":"libcuda","label":"CUDA 运行时库 (libcuda)","status":"pass","summary":"libcuda.so.1 已注册到系统动态库缓存"}]}` + "\n",
+				}, nil
+			}
+			return colab.RunResult{}, nil
+		},
+	}
+
+	pool := sshpool.NewPool(runner, store)
+	defer pool.Shutdown()
+	execTransport := transport.NewExecutor(pool, store)
+
+	mgr := NewManager(runner, store, nil, nil)
+	mgr.SetSSHPool(pool)
+	mgr.SetTransport(execTransport)
+	defer mgr.Shutdown()
+
+	report, err := mgr.Preflight(context.Background(), "acc_4b2dc971::fada7d", true)
+	if err != nil {
+		t.Fatalf("expected Colab Preflight to fall back from SSH to colab exec, got error: %v", err)
+	}
+	if report.Session != "acc_4b2dc971::fada7d" || !report.IsColab || len(report.Checks) != 1 {
+		t.Fatalf("unexpected preflight report: %+v", report)
+	}
+
+	const b64Prefix = `_in = base64.b64decode("`
+	idxStart := strings.Index(capturedStdin, b64Prefix)
+	if idxStart < 0 {
+		t.Fatalf("expected base64 stdin payload in colab exec bridge script")
+	}
+	rest := capturedStdin[idxStart+len(b64Prefix):]
+	idxEnd := strings.Index(rest, `"`)
+	if idxEnd < 0 {
+		t.Fatalf("expected closing quote for base64 stdin payload")
+	}
+	rawJSON, decErr := base64.StdEncoding.DecodeString(rest[:idxEnd])
+	if decErr != nil {
+		t.Fatalf("failed to decode preflight stdin base64: %v", decErr)
+	}
+	payload := string(rawJSON)
+	if !strings.Contains(payload, `"jasna_root":"/content/jasna-custom"`) ||
+		!strings.Contains(payload, `"work_dir":"/content"`) ||
+		!strings.Contains(payload, `"upload_mode":"rclone"`) {
+		t.Fatalf("expected preflight stdin JSON to include jasna_root, work_dir, upload_mode, got %s", payload)
 	}
 }

@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
-  AlertTriangle,
   ArrowDown,
   ArrowUp,
   CheckCircle2,
@@ -11,7 +10,6 @@ import {
   CloudUpload,
   Copy,
   Download,
-  ExternalLink,
   Film,
   GripVertical,
   HardDrive,
@@ -31,7 +29,6 @@ import {
   Trash2,
   Unplug,
   Upload,
-  X,
   Zap,
 } from 'lucide-react';
 import {
@@ -43,7 +40,6 @@ import {
 import type {
   AccountSummary,
   DownloadBatchStatus,
-  DriveMountState,
   HealthInfo,
   ManagedTask,
   TaskPoolSnapshot,
@@ -62,11 +58,20 @@ import type {
 import { pushRoute } from '../utils/router';
 import { getSessionRuntimeStats } from '../utils/runtime';
 import { formatStorageCompactGB, formatStorageGB, summarizeDisks } from '../utils/storage';
-import { formatSessionOptionLabel, getSessionKey, isAccountReadyForColab, ProviderBadge } from '../components/AccountBadge';
+import { getSessionKey, isAccountReadyForColab, ProviderBadge } from '../components/AccountBadge';
+import { DriveMountWidget } from '../components/DriveMountWidget';
+import { NodeSelect } from '../components/NodeSelect';
 import { NodeRequiredEmptyState } from '../components/NodeRequiredEmptyState';
 import { PreflightPanel } from '../components/PreflightPanel';
 import { useToast } from '../components/Toast';
-import { VideoDownloadPanel } from '../components/VideoDownloadPanel';
+import { useConfirm } from '../components/ui/ConfirmDialog';
+import { Modal } from '../components/ui/Modal';
+import {
+  DOWNLOAD_BATCH_STAGE_META,
+  DownloadBatchRow,
+  DownloadLogsModal,
+  VideoDownloadPanel,
+} from '../components/VideoDownloadPanel';
 import { JasnaTaskDetailModal } from '../components/JasnaTaskDetailModal';
 import { JasnaCreateTaskModal } from '../components/JasnaCreateTaskModal';
 import { JasnaTaskCenterPanel } from '../components/JasnaTaskCenterPanel';
@@ -75,7 +80,6 @@ import { TerminalModal, TerminalModalTarget } from '../components/TerminalModal'
 import { TaskStageStepper } from '../components/TaskStageProgress';
 import {
   ACTIVE_TASK_STAGES,
-  formatBytes,
   formatGPUSummary,
   formatPctValue,
   formatTaskDuration,
@@ -96,6 +100,7 @@ interface JasnaStudioProps {
   health?: HealthInfo | null;
   runtimeAlertIntervalHours?: number;
   taskPool?: TaskPoolSnapshot | null;
+  globalStreamConnected?: boolean;
   onTaskPoolChange?: (snap: TaskPoolSnapshot) => void;
   onSelectSession?: (session: string) => void;
   onOpenWizard: (source?: WizardSource) => void;
@@ -103,23 +108,6 @@ interface JasnaStudioProps {
   onNavigate: (tab: NavTab) => void;
   onOpenTerminal: (session: string, tabId: string, title: string) => void;
 }
-
-const DOWNLOAD_STAGE_META: Record<string, { label: string; cls: string }> = {
-  queued: { label: '启动中', cls: 'bg-sky-500/15 text-sky-400 border-sky-500/30' },
-  downloading: { label: '下载中', cls: 'bg-sky-500/15 text-sky-400 border-sky-500/30' },
-  succeeded: { label: '全部完成', cls: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30' },
-  partial: { label: '部分失败', cls: 'bg-amber-500/15 text-amber-400 border-amber-500/30' },
-  failed: { label: '失败', cls: 'bg-rose-500/15 text-rose-400 border-rose-500/30' },
-  cancelled: { label: '已取消', cls: 'bg-slate-600/25 text-slate-300 border-slate-600/40' },
-};
-
-const DOWNLOAD_ITEM_STAGE_META: Record<string, { label: string; cls: string }> = {
-  pending: { label: '排队', cls: 'bg-slate-700/40 text-slate-400 border-slate-700/60' },
-  downloading: { label: '下载中', cls: 'bg-sky-500/15 text-sky-400 border-sky-500/30' },
-  succeeded: { label: '完成', cls: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30' },
-  failed: { label: '失败', cls: 'bg-rose-500/15 text-rose-400 border-rose-500/30' },
-  cancelled: { label: '已取消', cls: 'bg-slate-600/25 text-slate-300 border-slate-600/40' },
-};
 
 function getProgressBarColor(stage: string): string {
   switch (stage) {
@@ -157,6 +145,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   health,
   runtimeAlertIntervalHours = 6,
   taskPool,
+  globalStreamConnected = true,
   onTaskPoolChange,
   onSelectSession,
   onOpenWizard,
@@ -165,6 +154,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   onOpenTerminal,
 }) => {
   const { pushToast } = useToast();
+  const confirm = useConfirm();
   const activeSessions = useMemo(() => sessions.filter((s) => !s.is_orphan), [sessions]);
   const allActiveSessions = useMemo(
     () => (allSessions ?? sessions).filter((s) => !s.is_orphan),
@@ -308,14 +298,8 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   // Task actions & confirmations
   const [deploying, setDeploying] = useState(false);
   const [upgradingWorker, setUpgradingWorker] = useState(false);
-  const [confirmUpdateOpen, setConfirmUpdateOpen] = useState(false);
-  const [confirmCancelTask, setConfirmCancelTask] = useState<JasnaTaskStatus | null>(null);
   const [cancellingTaskId, setCancellingTaskId] = useState<string>('');
-  const [confirmCancelDownload, setConfirmCancelDownload] = useState<DownloadBatchStatus | null>(null);
   const [cancellingDownloadId, setCancellingDownloadId] = useState<string>('');
-  const [confirmDeleteRecord, setConfirmDeleteRecord] = useState<
-    { kind: 'inference'; task: JasnaTaskStatus } | { kind: 'download'; batch: DownloadBatchStatus } | null
-  >(null);
   const [deletingRecordKey, setDeletingRecordKey] = useState<string>('');
   const [resumingTaskId, setResumingTaskId] = useState<string>('');
   const [startingTaskId, setStartingTaskId] = useState<string>('');
@@ -363,10 +347,10 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   const [loadingLogs, setLoadingLogs] = useState(false);
 
   const fetchTaskPool = useCallback(
-    async (silent = false) => {
+    async (silent = false, refresh = false) => {
       if (!silent) setLoadingTaskPool(true);
       try {
-        const snap = await api.listManagedTasks();
+        const snap = await api.listManagedTasks(refresh ? { refresh: true } : undefined);
         setLocalTaskPool(snap);
         onTaskPoolChange?.(snap);
       } catch (err) {
@@ -385,16 +369,42 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   );
 
   useEffect(() => {
-    if (!visible || taskPool) return;
+    if (!visible || workspaceMode !== 'center') return;
     void fetchTaskPool(true);
-  }, [visible, taskPool, fetchTaskPool]);
+  }, [visible, workspaceMode, fetchTaskPool]);
+
+  const needsNodeWarmup = useMemo(() => {
+    if (!effectiveTaskPool) return true;
+    if (effectiveTaskPool.nodes.length === 0 && allActiveSessions.length > 0) return true;
+    return effectiveTaskPool.nodes.some((n) => n.online && !n.overview_ready);
+  }, [effectiveTaskPool, allActiveSessions.length]);
+
+  useEffect(() => {
+    if (!visible || workspaceMode !== 'center') return;
+    const onVisibilityChange = () => {
+      if (!document.hidden) {
+        void fetchTaskPool(true);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    let timer: ReturnType<typeof setInterval> | null = null;
+    if (needsNodeWarmup || !globalStreamConnected) {
+      const intervalMs = needsNodeWarmup ? 2500 : 5000;
+      timer = setInterval(() => {
+        void fetchTaskPool(true);
+      }, intervalMs);
+    }
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      if (timer) clearInterval(timer);
+    };
+  }, [visible, workspaceMode, needsNodeWarmup, globalStreamConnected, fetchTaskPool]);
 
   useEffect(() => {
     setOverview(null);
     setSessionCfgMeta(null);
     setDownloadBatches([]);
     setDetailTaskId('');
-    setConfirmDeleteRecord(null);
     setExpandedDownloads({});
     setOptimisticQueueOrder(null);
     cleanupDragListenersRef.current?.();
@@ -950,8 +960,14 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
     void runManagedAction(id, '发送交互确认失败', () => api.confirmManagedTask(id, answer), '已发送确认');
   };
 
-  const handleDeleteManagedTask = (mt: ManagedTask) => {
-    if (!window.confirm(`确认删除任务「${mt.title || mt.id}」的本地记录？`)) return;
+  const handleDeleteManagedTask = async (mt: ManagedTask) => {
+    const ok = await confirm({
+      title: '删除本地任务记录',
+      description: `确认删除任务「${mt.title || mt.id}」的本地记录？`,
+      confirmLabel: '删除记录',
+      tone: 'danger',
+    });
+    if (!ok) return;
     if (detailManagedTaskId === mt.id) {
       setDetailManagedTaskId('');
     }
@@ -1076,8 +1092,41 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
     }
   };
 
-  const handleCancelTask = (task: JasnaTaskStatus) => {
-    setConfirmCancelTask(task);
+  const handleConfirmUpdateJasna = async () => {
+    const ok = await confirm({
+      title: '确认更新 Jasna 版本',
+      description:
+        '将先检测当前设备已安装的 Jasna 版本并比对 GitHub 发行版本；若版本一致则直接跳过，仅在发现新版本时执行下载更新（耗时约 1-3 分钟，不会清除在线激活凭证）。更新期间请勿发布新任务，是否继续？',
+      confirmLabel: '确认更新',
+      tone: 'warning',
+    });
+    if (ok) {
+      void handleDeploy(true);
+    }
+  };
+
+  const handleCancelTask = async (task: JasnaTaskStatus) => {
+    const isWaiting = task.stage === 'waiting';
+    const descParts = [
+      `${task.id} · ${task.model_label || task.model}`,
+      `当前阶段: ${getTaskStageMeta(task).label} (${formatPctValue(task.progress)})${
+        (task.total_items || 0) > 1
+          ? ` · 已完成 ${task.completed_items ?? 0}/${task.total_items} 部`
+          : ''
+      }`,
+      isWaiting
+        ? '该任务尚在等待队列中，未启动推理也未占用并发槽位，取消后不会产生处理输出。'
+        : '将发送 Ctrl-C 优雅中断远端进程并保留 .jasna-resume 工作目录与断点缓存，停止后可随时点击「断点续传」原地恢复。',
+    ];
+    const ok = await confirm({
+      title: isWaiting ? '确认取消等待任务' : '确认停止后台任务',
+      description: descParts.join('\n'),
+      confirmLabel: isWaiting ? '确认取消等待' : '确认停止任务',
+      tone: 'danger',
+    });
+    if (ok) {
+      await executeCancelTask(task);
+    }
   };
 
   const executeCancelTask = async (task: JasnaTaskStatus) => {
@@ -1085,7 +1134,6 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
     setCancellingTaskId(task.id);
     try {
       await api.jasnaCancelTask(session, task.id);
-      setConfirmCancelTask(null);
       pushToast({
         type: 'info',
         title: task.stage === 'waiting' ? `已取消等待任务 ${task.id}` : `已停止任务 ${task.id}`,
@@ -1394,14 +1442,14 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                 <GripVertical className="w-4 h-4" />
               </span>
             )}
-            <span className="px-1.5 py-0.2 rounded bg-amber-500/20 text-amber-400 font-mono text-[10px] font-bold">
+            <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-400 font-mono text-[10px] font-bold">
               #{idx + 1}
             </span>
             <span className="font-mono text-[11px] font-semibold text-slate-300 truncate">
               {wt.id}
             </span>
             {supportsMultiGPU && (wt.gpu_index || hasMultiGPU) && (
-              <span className="px-1.5 py-0.2 rounded bg-violet-500/15 text-violet-400 border border-violet-500/30 font-mono text-[10px] shrink-0">
+              <span className="px-1.5 py-0.5 rounded bg-violet-500/15 text-violet-400 border border-violet-500/30 font-mono text-[10px] shrink-0">
                 {wt.gpu_index ? `GPU #${wt.gpu_index}` : 'GPU 自动'}
               </span>
             )}
@@ -1516,12 +1564,23 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
     }
   };
 
+  const handleConfirmCancelDownload = async (batch: DownloadBatchStatus) => {
+    const ok = await confirm({
+      title: '确认停止批量下载',
+      description: `${batch.id} · 已完成 ${batch.completed}/${batch.total}\n目标目录: ${batch.target_dir}\n停止后已完成的视频和未下完的 .part 临时文件将保留，后续可点击「重试」继续断点下载。`,
+      confirmLabel: '确认停止下载',
+      tone: 'danger',
+    });
+    if (ok) {
+      await executeCancelDownload(batch);
+    }
+  };
+
   const executeCancelDownload = async (batch: DownloadBatchStatus) => {
     if (!session) return;
     setCancellingDownloadId(batch.id);
     try {
       await api.cancelDownload(session, batch.id);
-      setConfirmCancelDownload(null);
       pushToast({
         type: 'info',
         title: `已停止下载批次 ${batch.id}`,
@@ -1536,6 +1595,28 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
       });
     } finally {
       setCancellingDownloadId('');
+    }
+  };
+
+  const handleConfirmDeleteRecord = async (
+    target: { kind: 'inference'; task: JasnaTaskStatus } | { kind: 'download'; batch: DownloadBatchStatus }
+  ) => {
+    const detail =
+      target.kind === 'inference'
+        ? `${target.task.id} · ${target.task.model_label || target.task.model}${
+            target.task.remote_path || target.task.output_path
+              ? `\n路径: ${target.task.remote_path || target.task.output_path}`
+              : ''
+          }`
+        : `${target.batch.id} · ${target.batch.completed}/${target.batch.total} 项\n保存目录: ${target.batch.target_dir}`;
+    const ok = await confirm({
+      title: target.kind === 'inference' ? '确认删除推理记录' : '确认删除下载记录',
+      description: `${detail}\n仅删除历史记录与远端状态日志，不会删除磁盘或 Google Drive 上已生成/已下载的视频文件。`,
+      confirmLabel: '确认删除记录',
+      tone: 'danger',
+    });
+    if (ok) {
+      await executeDeleteRecord(target);
     }
   };
 
@@ -1554,7 +1635,6 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
         if (logsOpen && logsKind === 'task' && logsTargetId === target.task.id) {
           setLogsOpen(false);
         }
-        setConfirmDeleteRecord(null);
         pushToast({
           type: 'info',
           title: `已删除推理记录 ${target.task.id}`,
@@ -1566,7 +1646,6 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
         if (logsOpen && logsKind === 'download' && logsTargetId === target.batch.id) {
           setLogsOpen(false);
         }
-        setConfirmDeleteRecord(null);
         pushToast({
           type: 'info',
           title: `已删除下载记录 ${target.batch.id}`,
@@ -1677,20 +1756,11 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-2">
             {sessionExists && (
               <div className="w-full sm:w-auto flex flex-wrap items-center gap-2">
-                <select
+                <NodeSelect
+                  sessions={manageableSessions}
                   value={session}
-                  onChange={(e) => selectNodeSession(e.target.value)}
-                  className="w-full sm:w-auto rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs"
-                >
-                  {manageableSessions.map((s) => {
-                    const key = getSessionKey(s);
-                    return (
-                      <option key={key} value={key}>
-                        {formatSessionOptionLabel(s, manageableSessions)}
-                      </option>
-                    );
-                  })}
-                </select>
+                  onChange={(next) => selectNodeSession(next)}
+                />
 
                 <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs border border-slate-300 dark:border-slate-700 cursor-pointer">
                   <input
@@ -1755,7 +1825,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                   <Download className="w-3.5 h-3.5" />
                   批量下载
                   {activeDownloadCount > 0 && (
-                    <span className="px-1.5 py-0.2 rounded-full bg-sky-500 text-slate-950 text-[10px] font-bold">
+                    <span className="px-1.5 py-0.5 rounded-full bg-sky-500 text-slate-950 text-[10px] font-bold">
                       {activeDownloadCount}
                     </span>
                   )}
@@ -1826,7 +1896,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
           sessions={manageableSessions}
           loading={loadingTaskPool}
           busyTaskId={busyPoolTaskId}
-          onRefresh={() => void fetchTaskPool(false)}
+          onRefresh={() => void fetchTaskPool(false, true)}
           onOpenCreate={() => openCreateModal(null)}
           onOpenBatchDeploy={() => setBatchDeployOpen(true)}
           onOpenNodeManage={(nodeKey) => selectNodeSession(nodeKey, true)}
@@ -1979,7 +2049,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                     ) : (
                       <button
                         type="button"
-                        onClick={() => setConfirmUpdateOpen(true)}
+                        onClick={() => void handleConfirmUpdateJasna()}
                         disabled={deploying || anyActiveWork || loadingOverview}
                         title={
                           anyActiveWork
@@ -2327,7 +2397,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                             <div className="flex items-center gap-1.5 min-w-0">
                               <span className="font-mono font-bold text-emerald-400 shrink-0">GPU #{gpuIdxStr}</span>
                               <span
-                                className={`px-1.5 py-0.2 rounded-full text-[10px] font-medium shrink-0 ${
+                                className={`px-1.5 py-0.5 rounded-full text-[10px] font-medium shrink-0 ${
                                   tasksOnCard.length > 0
                                     ? 'bg-emerald-500/15 text-emerald-400'
                                     : 'bg-slate-700/40 text-slate-400'
@@ -2533,12 +2603,12 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                               {t.id}
                             </span>
                             {supportsMultiGPU && (t.gpu_index || hasMultiGPU) && (
-                              <span className="px-1.5 py-0.2 rounded bg-violet-500/15 text-violet-400 border border-violet-500/30 text-[10px] font-mono shrink-0">
+                              <span className="px-1.5 py-0.5 rounded bg-violet-500/15 text-violet-400 border border-violet-500/30 text-[10px] font-mono shrink-0">
                                 {t.gpu_index ? `GPU #${t.gpu_index}` : 'GPU 自动'}
                               </span>
                             )}
                             {isBatchOrDir && (
-                              <span className="px-1.5 py-0.2 rounded bg-sky-500/15 text-sky-400 border border-sky-500/30 text-[10px] font-mono shrink-0">
+                              <span className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-400 border border-sky-500/30 text-[10px] font-mono shrink-0">
                                 {t.completed_items ?? 0}/{t.total_items || t.items?.length || 0}
                               </span>
                             )}
@@ -2697,7 +2767,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                 <div className="space-y-0.5 text-center sm:text-left">
                   <div className="text-sm font-semibold">当前暂无运行中或排队中的推理任务</div>
                   <div className="text-xs text-slate-500">
-                    点击右侧「新建任务」或上方已保存的预设快捷发布视频修复任务
+                    点击右上角「新建任务」（支持选择已保存的参数预设）快捷发布视频修复任务
                   </div>
                 </div>
                 <button
@@ -2780,7 +2850,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                               </span>
                               <span className="font-mono font-semibold">{t.id}</span>
                               {supportsMultiGPU && t.gpu_index && (
-                                <span className="px-1.5 py-0.2 rounded bg-violet-500/15 text-violet-400 border border-violet-500/30 text-[10px] font-mono">
+                                <span className="px-1.5 py-0.5 rounded bg-violet-500/15 text-violet-400 border border-violet-500/30 text-[10px] font-mono">
                                   GPU #{t.gpu_index}
                                 </span>
                               )}
@@ -2844,7 +2914,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                             <button
                               type="button"
                               disabled={isDeletingThis}
-                              onClick={() => setConfirmDeleteRecord({ kind: 'inference', task: t })}
+                              onClick={() => void handleConfirmDeleteRecord({ kind: 'inference', task: t })}
                               className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-rose-500/30 text-rose-400 hover:bg-rose-500/15 disabled:opacity-40 cursor-pointer"
                               title="删除该条推理记录（不删除输出视频文件）"
                             >
@@ -2862,186 +2932,27 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                   }
 
                   const b = entry.batch;
-                  const sm = DOWNLOAD_STAGE_META[b.stage] || DOWNLOAD_STAGE_META.queued;
                   const isRunning = b.stage === 'queued' || b.stage === 'downloading';
-                  const hasFailedItems = (b.items || []).some(
-                    (it) => it.stage === 'failed' || it.stage === 'cancelled'
-                  );
                   const expanded = expandedDownloads[b.id] ?? isRunning;
                   const isDeletingThis = deletingRecordKey === `dl:${b.id}`;
                   return (
-                    <div key={`dl-${b.id}`} className="px-3 py-3 space-y-2 text-xs">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="space-y-0.5 min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="px-1.5 py-0.5 rounded-md border border-sky-500/30 bg-sky-500/10 text-sky-400 text-[10px] font-semibold">
-                              下载
-                            </span>
-                            <span className="font-mono font-semibold">{b.id}</span>
-                            <span className={`px-2 py-0.5 rounded-full border text-[10px] ${sm.cls}`}>
-                              {sm.label}
-                            </span>
-                            <span className="font-mono text-slate-400">
-                              {b.completed}/{b.total}
-                              {b.failed > 0 ? ` (失败 ${b.failed})` : ''}
-                            </span>
-                            <span className="font-mono font-semibold text-sky-400">
-                              {formatPctValue(b.progress)}
-                            </span>
-                            <span className="font-mono text-[11px] text-slate-500">
-                              {formatTaskDuration(b.duration_sec)}
-                            </span>
-                          </div>
-                          <div className="text-[11px] text-slate-500 font-mono truncate" title={b.target_dir}>
-                            保存目录: {b.target_dir} | {b.concurrency} 线程
-                          </div>
-                        </div>
-
-                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setExpandedDownloads((prev) => ({ ...prev, [b.id]: !expanded }))
-                            }
-                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                          >
-                            {expanded ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
-                            {expanded ? '收起' : `明细 (${b.total})`}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => openDownloadLogs(b.id)}
-                            className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                          >
-                            日志
-                          </button>
-                          {b.tmux_alive && (
-                            <button
-                              type="button"
-                              onClick={() => onOpenTerminal(session, b.tab_id, `下载-${b.id.slice(-4)}`)}
-                              className="px-2 py-1 rounded-lg bg-slate-800 text-slate-200 hover:bg-slate-700 cursor-pointer"
-                            >
-                              终端
-                            </button>
-                          )}
-                          {!isRunning && hasFailedItems && (
-                            <button
-                              type="button"
-                              onClick={() => void handleRetryFailedDownload(b)}
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-500/15 text-amber-400 hover:bg-amber-500/25 cursor-pointer"
-                            >
-                              <RotateCcw className="w-3 h-3" /> 重试
-                            </button>
-                          )}
-                          {b.tmux_alive && (
-                            <button
-                              type="button"
-                              onClick={() => setConfirmCancelDownload(b)}
-                              className="px-2 py-1 rounded-lg bg-rose-500/15 text-rose-400 hover:bg-rose-500/25 cursor-pointer"
-                            >
-                              停止
-                            </button>
-                          )}
-                          {!isRunning && !b.tmux_alive && (
-                            <button
-                              type="button"
-                              disabled={isDeletingThis}
-                              onClick={() => setConfirmDeleteRecord({ kind: 'download', batch: b })}
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-rose-500/30 text-rose-400 hover:bg-rose-500/15 disabled:opacity-40 cursor-pointer"
-                              title="删除该条下载记录（不删除已下载的视频文件）"
-                            >
-                              {isDeletingThis ? (
-                                <Loader2 className="w-3 h-3 animate-spin" />
-                              ) : (
-                                <Trash2 className="w-3 h-3" />
-                              )}
-                              删除
-                            </button>
-                          )}
-                        </div>
-                      </div>
-
-                      {/* Overall Download Batch Progress Bar */}
-                      <div className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
-                        <div
-                          className={`h-full rounded-full transition-all duration-500 ${
-                            b.stage === 'failed'
-                              ? 'bg-rose-500'
-                              : b.stage === 'partial'
-                              ? 'bg-amber-500'
-                              : b.stage === 'succeeded'
-                              ? 'bg-emerald-500'
-                              : b.stage === 'cancelled'
-                              ? 'bg-slate-500'
-                              : 'bg-sky-500'
-                          }`}
-                          style={{
-                            width: `${
-                              b.stage === 'succeeded'
-                                ? 100
-                                : isRunning
-                                ? Math.max(2, Math.min(100, b.progress || 0))
-                                : Math.max(0, Math.min(100, b.progress || 0))
-                            }%`,
-                          }}
-                        />
-                      </div>
-
-                      {expanded && (
-                        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 px-3 divide-y divide-slate-200/70 dark:divide-slate-800/80">
-                          {(b.items || []).map((it) => {
-                            const im = DOWNLOAD_ITEM_STAGE_META[it.stage] || DOWNLOAD_ITEM_STAGE_META.pending;
-                            const itemPct =
-                              it.stage === 'succeeded'
-                                ? 100
-                                : it.stage === 'downloading'
-                                ? Math.max(2, Math.min(100, it.progress || 0))
-                                : Math.max(0, Math.min(100, it.progress || 0));
-                            return (
-                              <div key={`${b.id}-${it.index}`} className="py-1.5 space-y-1">
-                                <div className="flex flex-wrap items-center justify-between gap-2">
-                                  <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
-                                    <span className="font-mono text-[11px] text-slate-400">#{it.index + 1}</span>
-                                    <span className="font-mono font-semibold break-all">{it.file_name}</span>
-                                    <span className={`px-1.5 py-0.5 rounded-full border text-[10px] ${im.cls}`}>
-                                      {im.label}
-                                    </span>
-                                    <span className="font-mono text-[11px] text-sky-400">
-                                      {it.progress.toFixed(1)}%
-                                    </span>
-                                    {it.size_bytes ? (
-                                      <span className="text-[11px] font-mono text-slate-400">
-                                        {formatBytes(it.size_bytes)}
-                                      </span>
-                                    ) : null}
-                                  </div>
-                                </div>
-                                <div className="h-1 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
-                                  <div
-                                    className={`h-full rounded-full transition-all duration-300 ${
-                                      it.stage === 'succeeded'
-                                        ? 'bg-emerald-500'
-                                        : it.stage === 'failed'
-                                        ? 'bg-rose-500'
-                                        : it.stage === 'cancelled'
-                                        ? 'bg-slate-500'
-                                        : 'bg-sky-500'
-                                    }`}
-                                    style={{ width: `${itemPct}%` }}
-                                  />
-                                </div>
-                                <div className="text-[11px] font-mono text-slate-500 break-all">
-                                  {it.output_path}
-                                  {it.detail ? ` | ${it.detail}` : ''}
-                                </div>
-                                {it.stage === 'failed' && it.error && (
-                                  <div className="text-[11px] text-rose-400 break-words">{it.error}</div>
-                                )}
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
+                    <div key={`dl-${b.id}`} className="p-2 sm:p-3">
+                      <DownloadBatchRow
+                        batch={b}
+                        session={session}
+                        expanded={expanded}
+                        deleting={isDeletingThis || cancellingDownloadId === b.id}
+                        onToggleExpand={() =>
+                          setExpandedDownloads((prev) => ({ ...prev, [b.id]: !expanded }))
+                        }
+                        onOpenLogs={() => openDownloadLogs(b.id)}
+                        onOpenTerminal={onOpenTerminal}
+                        onRetryFailed={(batch) => void handleRetryFailedDownload(batch)}
+                        onCancel={(batch) => void handleConfirmCancelDownload(batch)}
+                        onDelete={(batch) =>
+                          void handleConfirmDeleteRecord({ kind: 'download', batch })
+                        }
+                      />
                     </div>
                   );
                 })}
@@ -3087,7 +2998,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                       const matchedFullStage = matchedTask ? getTaskStageMeta(matchedTask) : null;
                       const matchedStage = matchedTask ? getTaskStageMeta(matchedTask, true) : null;
                       const dlStage = matchedDownload
-                        ? DOWNLOAD_STAGE_META[matchedDownload.stage] || DOWNLOAD_STAGE_META.queued
+                        ? DOWNLOAD_BATCH_STAGE_META[matchedDownload.stage] || DOWNLOAD_BATCH_STAGE_META.queued
                         : null;
                       return (
                         <div
@@ -3195,10 +3106,10 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
         onOpenLogs={(taskId) => openTaskLogs(taskId)}
         onConfirmPrompt={(taskId, ans) => void handleConfirmPrompt(taskId, ans)}
         onStartTask={(t) => void handleStartTask(t)}
-        onCancelTask={(t) => handleCancelTask(t)}
+        onCancelTask={(t) => void handleCancelTask(t)}
         onResumeTask={(t) => void handleResumeTask(t)}
         onRetryUpload={(taskId) => void handleRetryUpload(taskId)}
-        onDeleteTask={(t) => setConfirmDeleteRecord({ kind: 'inference', task: t })}
+        onDeleteTask={(t) => void handleConfirmDeleteRecord({ kind: 'inference', task: t })}
         onRetryManaged={handleRetryManagedTask}
         onCancelManaged={handleCancelManagedTask}
         onDeleteManaged={handleDeleteManagedTask}
@@ -3224,24 +3135,16 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
         allSessions={manageableSessions}
         nodeCandidates={effectiveTaskPool?.nodes || []}
         gpus={nodeGPUs}
-        overview={overview}
         cfgMeta={cfgMeta}
         initialPresetId={createModalPresetId}
         initialGpuIndex={createModalGpuIndex}
         initialCloneTask={cloneManagedTask}
         editTask={editManagedTask}
         activeTasks={activeTasks}
-        activeTaskCount={activeTaskCount}
-        maxConcurrent={maxConcurrent}
-        hasRunningTasks={hasRunningTasks}
         onClose={() => {
           setCreateModalOpen(false);
           setCloneManagedTask(null);
           setEditManagedTask(null);
-        }}
-        onSubmitted={(created) => {
-          setDetailTaskId(created.id);
-          void fetchOverview(true, true);
         }}
         onPublished={(published) => {
           setCloneManagedTask(null);
@@ -3252,7 +3155,6 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
           void fetchTaskPool(true);
         }}
         onConfigUpdated={(updated) => setCfgMeta(updated)}
-        onRefreshOverview={() => void fetchOverview(true, true)}
       />
 
       {/* Modal Terminal Drawer for Device Background Sessions */}
@@ -3266,414 +3168,150 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
         }}
       />
 
-      {/* Logs Modal Drawer */}
-      {logsOpen && (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/70 p-2 sm:p-4">
-          <div className="w-full max-w-4xl h-[88dvh] sm:h-[80vh] rounded-2xl border border-slate-800 bg-slate-900 flex flex-col shadow-2xl overflow-hidden">
-            <div className="px-4 sm:px-5 py-3.5 border-b border-slate-800 flex items-center justify-between gap-3">
-              <div className="flex items-center gap-3">
-                <Activity className="w-4 h-4 text-sky-400" />
-                <div>
-                  <div className="text-sm font-semibold">
-                    {logsKind === 'download'
-                      ? `批量下载日志 (${logsTargetId})`
-                      : `处理日志与终端实时输出 (${logsTargetId || currentLogId})`}
-                  </div>
-                  {logsData && (
-                    <div className="text-[11px] text-slate-400">
-                      {logsKind === 'download' ? (
-                        <>
-                          状态: {DOWNLOAD_STAGE_META[logsData.stage || '']?.label || logsData.stage || '-'} /{' '}
-                          {logsData.tmux_alive ? '后台运行中' : '已结束'}
-                        </>
-                      ) : (
-                        <>
-                          阶段: {logsData.stage || '-'} / 进度: {Math.round(logsData.progress)}%{' '}
-                          {logsData.progress_text ? `/ ${logsData.progress_text}` : ''}
-                        </>
-                      )}
-                    </div>
-                  )}
-                </div>
-              </div>
-              <div className="flex items-center gap-2">
-                {(logsKind === 'task' || logsKind === 'managed') && logsData?.needs_confirm && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (logsKind === 'managed') {
-                        handleConfirmManagedTask(logsTargetId, 'y');
-                      } else {
-                        void handleConfirmPrompt(logsTargetId || currentLogId, 'y');
-                      }
-                    }}
-                    className="px-3 py-1 rounded-lg bg-amber-500 text-slate-950 text-xs font-semibold cursor-pointer"
-                  >
-                    发送 y 确认
-                  </button>
-                )}
-                {logsTask?.tmux_alive && (
-                  <button
-                    type="button"
-                    disabled={cancellingTaskId === logsTask.id}
-                    onClick={() => handleCancelTask(logsTask)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-500/15 text-rose-400 hover:bg-rose-500/25 disabled:opacity-40 text-xs font-medium cursor-pointer"
-                  >
-                    {cancellingTaskId === logsTask.id ? (
-                      <Loader2 className="w-3 h-3 animate-spin" />
-                    ) : (
-                      <Square className="w-3 h-3 fill-current" />
-                    )}
-                    {cancellingTaskId === logsTask.id ? '停止中...' : '停止任务'}
-                  </button>
-                )}
-                {logsTask &&
-                  !logsTask.local_only &&
-                  !logsTask.tmux_alive &&
-                  (logsTask.resumable || logsTask.stage === 'failed' || logsTask.stage === 'cancelled') && (
-                    <button
-                      type="button"
-                      disabled={resumingTaskId === logsTask.id || concurrencyFull}
-                      onClick={() => void handleResumeTask(logsTask)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/20 text-amber-400 hover:bg-amber-500/30 disabled:opacity-40 text-xs font-medium cursor-pointer"
-                    >
-                      {resumingTaskId === logsTask.id ? (
-                        <Loader2 className="w-3 h-3 animate-spin" />
-                      ) : (
-                        <RotateCcw className="w-3 h-3" />
-                      )}
-                      断点续传
-                    </button>
-                  )}
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const text = logsData?.pane_text || logsData?.log_text || '';
-                    await navigator.clipboard.writeText(text);
-                    pushToast({ type: 'success', title: '已复制日志' });
-                  }}
-                  className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-800 cursor-pointer"
-                  title="复制日志"
-                >
-                  <Copy className="w-4 h-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void fetchLogs(logsTargetId || currentLogId, logsKind, false)}
-                  className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-800 cursor-pointer"
-                  title="立即刷新"
-                >
-                  <RefreshCw className={`w-4 h-4 ${loadingLogs ? 'animate-spin' : ''}`} />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setLogsOpen(false)}
-                  className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-800 cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
+      {/* Download Logs Modal */}
+      <DownloadLogsModal
+        open={logsOpen && logsKind === 'download'}
+        batchId={logsTargetId}
+        logsData={logsData}
+        loading={loadingLogs}
+        onRefresh={() => void fetchLogs(logsTargetId, 'download', false)}
+        onClose={() => setLogsOpen(false)}
+      />
 
-            <div className="flex-1 p-4 overflow-y-auto bg-slate-950 font-mono text-xs space-y-4">
-              {logsData?.pane_text && (
-                <div>
-                  <div className="text-[11px] text-emerald-400 mb-1">实时 tmux 终端屏幕快照：</div>
-                  <pre className="whitespace-pre-wrap break-words text-emerald-200 bg-slate-900/70 border border-slate-800 rounded-xl p-3">
-                    {logsData.pane_text}
-                  </pre>
-                </div>
+      {/* Task Logs Modal Drawer */}
+      <Modal
+        open={logsOpen && logsKind !== 'download'}
+        onClose={() => setLogsOpen(false)}
+        zIndexClass="z-[60]"
+        maxWidth="4xl"
+        icon={<Activity className="w-4 h-4 text-sky-500" />}
+        title={`处理日志与终端实时输出 (${logsTargetId || currentLogId})`}
+        subtitle={
+          logsData
+            ? `阶段: ${logsData.stage || '-'} / 进度: ${Math.round(logsData.progress)}% ${
+                logsData.progress_text ? `/ ${logsData.progress_text}` : ''
+              }`
+            : undefined
+        }
+        bodyClassName="p-4 bg-slate-950 font-mono text-xs space-y-4 min-h-[55vh]"
+        headerExtra={
+          <div className="flex items-center gap-2">
+            {logsData?.needs_confirm && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (logsKind === 'managed') {
+                    handleConfirmManagedTask(logsTargetId, 'y');
+                  } else {
+                    void handleConfirmPrompt(logsTargetId || currentLogId, 'y');
+                  }
+                }}
+                className="px-3 py-1 rounded-lg bg-amber-500 text-slate-950 text-xs font-semibold cursor-pointer"
+              >
+                发送 y 确认
+              </button>
+            )}
+            {logsTask?.tmux_alive && (
+              <button
+                type="button"
+                disabled={cancellingTaskId === logsTask.id}
+                onClick={() => void handleCancelTask(logsTask)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-500/15 text-rose-600 dark:text-rose-400 hover:bg-rose-500/25 disabled:opacity-40 text-xs font-medium cursor-pointer"
+              >
+                {cancellingTaskId === logsTask.id ? (
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                ) : (
+                  <Square className="w-3 h-3 fill-current" />
+                )}
+                {cancellingTaskId === logsTask.id ? '停止中...' : '停止任务'}
+              </button>
+            )}
+            {logsTask &&
+              !logsTask.local_only &&
+              !logsTask.tmux_alive &&
+              (logsTask.resumable || logsTask.stage === 'failed' || logsTask.stage === 'cancelled') && (
+                <button
+                  type="button"
+                  disabled={resumingTaskId === logsTask.id}
+                  onClick={() => void handleResumeTask(logsTask)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/20 text-amber-600 dark:text-amber-400 hover:bg-amber-500/30 disabled:opacity-40 text-xs font-medium cursor-pointer"
+                >
+                  {resumingTaskId === logsTask.id ? (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <RotateCcw className="w-3 h-3" />
+                  )}
+                  断点续传
+                </button>
               )}
-              <div>
-                <div className="text-[11px] text-sky-400 mb-1">完整日志尾部：</div>
-                <pre className="whitespace-pre-wrap break-words text-slate-200">
-                  {logsData?.log_text || (loadingLogs ? '正在读取远端日志...' : '暂无日志输出')}
-                </pre>
-              </div>
-            </div>
+            <button
+              type="button"
+              onClick={async () => {
+                const text = logsData?.pane_text || logsData?.log_text || '';
+                await navigator.clipboard.writeText(text);
+                pushToast({ type: 'success', title: '已复制日志' });
+              }}
+              className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              title="复制日志"
+            >
+              <Copy className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => void fetchLogs(logsTargetId || currentLogId, logsKind, false)}
+              className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              title="立即刷新"
+            >
+              <RefreshCw className={`w-4 h-4 ${loadingLogs ? 'animate-spin' : ''}`} />
+            </button>
           </div>
+        }
+      >
+        {logsData?.pane_text && (
+          <div>
+            <div className="text-[11px] text-emerald-400 mb-1">实时 tmux 终端屏幕快照：</div>
+            <pre className="whitespace-pre-wrap break-words text-emerald-200 bg-slate-900/70 border border-slate-800 rounded-xl p-3">
+              {logsData.pane_text}
+            </pre>
+          </div>
+        )}
+        <div>
+          <div className="text-[11px] text-sky-400 mb-1">完整日志尾部：</div>
+          <pre className="whitespace-pre-wrap break-words text-slate-200">
+            {logsData?.log_text || (loadingLogs ? '正在读取远端日志...' : '暂无日志输出')}
+          </pre>
         </div>
-      )}
+      </Modal>
 
       {/* Batch Video Downloader Modal (save-to-dir only) */}
-      {downloadModalOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-2 sm:p-4"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setDownloadModalOpen(false);
+      <Modal
+        open={downloadModalOpen}
+        onClose={() => setDownloadModalOpen(false)}
+        maxWidth="2xl"
+        title="独立批量视频下载（仅保存到指定目录）"
+        icon={<Download className="w-4 h-4 text-sky-500" />}
+        bodyClassName="p-4 sm:p-5"
+      >
+        <VideoDownloadPanel
+          session={session}
+          sessionExists={sessionExists}
+          visible={downloadModalOpen}
+          showList={false}
+          frameless
+          externalBatches={downloadBatches}
+          defaultDir={selectedSessInfo?.download_dir || cfgMeta?.config.download_dir}
+          defaultConcurrency={cfgMeta?.config.download_concurrency}
+          activeBatchId={
+            downloadBatches.find((b) => b.stage === 'queued' || b.stage === 'downloading')?.id
+          }
+          onSubmitted={(batch) => {
+            setDownloadModalOpen(false);
+            setExpandedDownloads((prev) => ({ ...prev, [batch.id]: true }));
+            void fetchDownloads(true);
+            void fetchOverview(true);
           }}
-        >
-          <div className="w-full max-w-2xl max-h-[90dvh] rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-col shadow-2xl overflow-hidden">
-            <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2 text-sm sm:text-base font-bold">
-                <Download className="w-4 h-4 text-sky-400" />
-                <span>独立批量视频下载（仅保存到指定目录）</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setDownloadModalOpen(false)}
-                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                title="关闭"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="flex-1 overflow-y-auto p-4 sm:p-5">
-              <VideoDownloadPanel
-                session={session}
-                sessionExists={sessionExists}
-                visible={downloadModalOpen}
-                showList={false}
-                frameless
-                externalBatches={downloadBatches}
-                defaultDir={selectedSessInfo?.download_dir || cfgMeta?.config.download_dir}
-                defaultConcurrency={cfgMeta?.config.download_concurrency}
-                activeBatchId={
-                  downloadBatches.find((b) => b.stage === 'queued' || b.stage === 'downloading')?.id
-                }
-                onSubmitted={(batch) => {
-                  setDownloadModalOpen(false);
-                  setExpandedDownloads((prev) => ({ ...prev, [batch.id]: true }));
-                  void fetchDownloads(true);
-                  void fetchOverview(true);
-                }}
-              />
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Update Scripts / Jasna Confirmation Modal */}
-      {confirmUpdateOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-3"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setConfirmUpdateOpen(false);
-          }}
-        >
-          <div className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4 shadow-2xl">
-            <div className="flex items-start gap-3">
-              <div className="p-2 rounded-xl bg-amber-500/15 text-amber-400 shrink-0">
-                <AlertTriangle className="w-5 h-5" />
-              </div>
-              <div className="space-y-1">
-                <h3 className="text-sm font-bold">确认更新 Jasna 版本</h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                  将先检测当前设备已安装的 Jasna 版本并比对 GitHub 发行版本；若版本一致则直接跳过，仅在发现新版本时执行下载更新（耗时约 1-3 分钟，不会清除在线激活凭证）。更新期间请勿发布新任务，是否继续？
-                </p>
-              </div>
-            </div>
-            <div className="flex items-center justify-end gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => setConfirmUpdateOpen(false)}
-                className="px-3.5 py-2 rounded-xl text-xs border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                disabled={deploying || anyActiveWork}
-                onClick={() => {
-                  setConfirmUpdateOpen(false);
-                  void handleDeploy(true);
-                }}
-                className="px-4 py-2 rounded-xl text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 disabled:opacity-40 cursor-pointer"
-              >
-                确认更新
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Cancel Jasna Task Confirmation Modal */}
-      {confirmCancelTask && (
-        <div
-          className="fixed inset-0 z-[70] flex items-center justify-center bg-black/70 p-3"
-          onClick={(e) => {
-            if (e.target === e.currentTarget && !cancellingTaskId) {
-              setConfirmCancelTask(null);
-            }
-          }}
-        >
-          <div className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4 shadow-2xl">
-            <div className="flex items-start gap-3">
-              <div className="p-2 rounded-xl bg-rose-500/15 text-rose-400 shrink-0">
-                <AlertTriangle className="w-5 h-5" />
-              </div>
-              <div className="space-y-1.5 min-w-0 flex-1">
-                <h3 className="text-sm font-bold">
-                  {confirmCancelTask.stage === 'waiting' ? '确认取消等待任务' : '确认停止后台任务'}
-                </h3>
-                <div className="text-xs font-mono text-slate-400 break-all">
-                  {confirmCancelTask.id} · {confirmCancelTask.model_label || confirmCancelTask.model}
-                </div>
-                <div className="text-[11px] text-slate-400">
-                  当前阶段: {getTaskStageMeta(confirmCancelTask).label} (
-                  {formatPctValue(confirmCancelTask.progress)})
-                  {(confirmCancelTask.total_items || 0) > 1 &&
-                    ` · 已完成 ${confirmCancelTask.completed_items ?? 0}/${confirmCancelTask.total_items} 部`}
-                </div>
-                <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed pt-1">
-                  {confirmCancelTask.stage === 'waiting' ? (
-                    '该任务尚在等待队列中，未启动推理也未占用并发槽位，取消后不会产生处理输出。'
-                  ) : (
-                    <>
-                      将发送 <code className="font-mono">Ctrl-C</code> 优雅中断远端进程并保留{' '}
-                      <code className="font-mono">.jasna-resume</code> 工作目录与断点缓存，停止后可随时点击「断点续传」原地恢复。
-                    </>
-                  )}
-                </p>
-              </div>
-            </div>
-            <div className="flex items-center justify-end gap-2 pt-1">
-              <button
-                type="button"
-                disabled={Boolean(cancellingTaskId)}
-                onClick={() => setConfirmCancelTask(null)}
-                className="px-3.5 py-2 rounded-xl text-xs border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
-              >
-                关闭
-              </button>
-              <button
-                type="button"
-                disabled={cancellingTaskId === confirmCancelTask.id}
-                onClick={() => void executeCancelTask(confirmCancelTask)}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-rose-500 hover:bg-rose-400 text-white disabled:opacity-50 cursor-pointer"
-              >
-                {cancellingTaskId === confirmCancelTask.id && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                {cancellingTaskId === confirmCancelTask.id
-                  ? '处理中...'
-                  : confirmCancelTask.stage === 'waiting'
-                  ? '确认取消等待'
-                  : '确认停止任务'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Cancel Batch Download Confirmation Modal */}
-      {confirmCancelDownload && (
-        <div
-          className="fixed inset-0 z-[70] flex items-center justify-center bg-black/70 p-3"
-          onClick={(e) => {
-            if (e.target === e.currentTarget && !cancellingDownloadId) {
-              setConfirmCancelDownload(null);
-            }
-          }}
-        >
-          <div className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4 shadow-2xl">
-            <div className="flex items-start gap-3">
-              <div className="p-2 rounded-xl bg-rose-500/15 text-rose-400 shrink-0">
-                <AlertTriangle className="w-5 h-5" />
-              </div>
-              <div className="space-y-1.5 min-w-0 flex-1">
-                <h3 className="text-sm font-bold">确认停止批量下载</h3>
-                <div className="text-xs font-mono text-slate-400 break-all">
-                  {confirmCancelDownload.id} · 已完成 {confirmCancelDownload.completed}/{confirmCancelDownload.total}
-                </div>
-                <div className="text-[11px] font-mono text-slate-400 break-all">
-                  目标目录: {confirmCancelDownload.target_dir}
-                </div>
-                <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed pt-1">
-                  停止后已完成的视频和未下完的 <code className="font-mono">.part</code> 临时文件将保留，后续可点击「重试」继续断点下载。
-                </p>
-              </div>
-            </div>
-            <div className="flex items-center justify-end gap-2 pt-1">
-              <button
-                type="button"
-                disabled={Boolean(cancellingDownloadId)}
-                onClick={() => setConfirmCancelDownload(null)}
-                className="px-3.5 py-2 rounded-xl text-xs border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                disabled={cancellingDownloadId === confirmCancelDownload.id}
-                onClick={() => void executeCancelDownload(confirmCancelDownload)}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-rose-500 hover:bg-rose-400 text-white disabled:opacity-50 cursor-pointer"
-              >
-                {cancellingDownloadId === confirmCancelDownload.id && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                {cancellingDownloadId === confirmCancelDownload.id ? '停止中...' : '确认停止下载'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Delete Single Task / Download Record Confirmation Modal */}
-      {confirmDeleteRecord && (
-        <div
-          className="fixed inset-0 z-[70] flex items-center justify-center bg-black/70 p-3"
-          onClick={(e) => {
-            if (e.target === e.currentTarget && !deletingRecordKey) {
-              setConfirmDeleteRecord(null);
-            }
-          }}
-        >
-          <div className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4 shadow-2xl">
-            <div className="flex items-start gap-3">
-              <div className="p-2 rounded-xl bg-rose-500/15 text-rose-400 shrink-0">
-                <Trash2 className="w-5 h-5" />
-              </div>
-              <div className="space-y-1.5 min-w-0 flex-1">
-                <h3 className="text-sm font-bold">
-                  {confirmDeleteRecord.kind === 'inference' ? '确认删除推理记录' : '确认删除下载记录'}
-                </h3>
-                {confirmDeleteRecord.kind === 'inference' ? (
-                  <>
-                    <div className="text-xs font-mono text-slate-400 break-all">
-                      {confirmDeleteRecord.task.id} ·{' '}
-                      {confirmDeleteRecord.task.model_label || confirmDeleteRecord.task.model}
-                    </div>
-                    {(confirmDeleteRecord.task.remote_path || confirmDeleteRecord.task.output_path) && (
-                      <div className="text-[11px] font-mono text-slate-400 break-all">
-                        路径: {confirmDeleteRecord.task.remote_path || confirmDeleteRecord.task.output_path}
-                      </div>
-                    )}
-                  </>
-                ) : (
-                  <>
-                    <div className="text-xs font-mono text-slate-400 break-all">
-                      {confirmDeleteRecord.batch.id} · {confirmDeleteRecord.batch.completed}/
-                      {confirmDeleteRecord.batch.total} 项
-                    </div>
-                    <div className="text-[11px] font-mono text-slate-400 break-all">
-                      保存目录: {confirmDeleteRecord.batch.target_dir}
-                    </div>
-                  </>
-                )}
-                <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed pt-1">
-                  仅删除历史记录与远端状态日志，不会删除磁盘或 Google Drive 上已生成/已下载的视频文件。
-                </p>
-              </div>
-            </div>
-            <div className="flex items-center justify-end gap-2 pt-1">
-              <button
-                type="button"
-                disabled={Boolean(deletingRecordKey)}
-                onClick={() => setConfirmDeleteRecord(null)}
-                className="px-3.5 py-2 rounded-xl text-xs border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                disabled={Boolean(deletingRecordKey)}
-                onClick={() => void executeDeleteRecord(confirmDeleteRecord)}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-rose-500 hover:bg-rose-400 text-white disabled:opacity-50 cursor-pointer"
-              >
-                {Boolean(deletingRecordKey) && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                {deletingRecordKey ? '删除中...' : '确认删除记录'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+        />
+      </Modal>
 
       {/* Jasna Config Modal (Single-Node 凭证与配置) */}
       {workspaceMode === 'node' && cfgModalOpen && session && sessionExists && (
@@ -3706,7 +3344,6 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
           initialConfig={cfgMeta?.config}
           rcloneConfigSet={cfgMeta?.rclone_config_set}
           onClose={() => setBatchDeployOpen(false)}
-          onOpenNodeManage={(nodeKey) => selectNodeSession(nodeKey, true)}
           onDeployed={() => {
             void fetchTaskPool(true);
             void loadConfig();
@@ -3715,38 +3352,23 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
       )}
 
       {/* Node Environment Preflight Modal */}
-      {preflightOpen && sessionExists && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/70 overflow-y-auto"
-          onClick={() => setPreflightOpen(false)}
-        >
-          <div
-            className="w-full max-w-4xl max-h-[90vh] flex flex-col rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden my-auto"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-slate-200 dark:border-slate-800 shrink-0">
-              <div className="flex items-center gap-2 min-w-0">
-                <ShieldCheck className="w-4 h-4 text-sky-400 shrink-0" />
-                <span className="text-sm font-semibold truncate">节点环境预检</span>
-                <span className="text-xs font-mono px-2 py-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 truncate">
-                  {selectedSessInfo?.name || session}
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setPreflightOpen(false)}
-                aria-label="关闭环境预检"
-                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="flex-1 min-h-0 overflow-y-auto p-4">
-              <PreflightPanel session={session} />
-            </div>
+      <Modal
+        open={preflightOpen && sessionExists}
+        onClose={() => setPreflightOpen(false)}
+        maxWidth="4xl"
+        icon={<ShieldCheck className="w-4 h-4 text-sky-500" />}
+        title={
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="truncate">节点环境预检</span>
+            <span className="text-xs font-mono px-2 py-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 truncate">
+              {selectedSessInfo?.name || session}
+            </span>
           </div>
-        </div>
-      )}
+        }
+        bodyClassName="p-4"
+      >
+        <PreflightPanel session={session} />
+      </Modal>
     </div>
   );
 };
@@ -3817,9 +3439,6 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
-  const [mountState, setMountState] = useState<DriveMountState | null>(null);
-  const [mountBusy, setMountBusy] = useState(false);
-  const mountPollRef = useRef<number | null>(null);
   const rcloneFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const applyResponseToForm = useCallback((res: SessionJasnaConfigResponse) => {
@@ -3862,93 +3481,8 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
   const effectiveSupportsGPUIndex = nodeCfg ? nodeCfg.supports_gpu_index : false;
   const effectiveSupportsWorkDir = nodeCfg ? nodeCfg.supports_work_dir : false;
   const rcloneReady = Boolean(env?.rclone_configured);
-  const driveMounted = effectiveSupportsDriveMount && Boolean(env?.drive_mounted || mountState?.mounted);
+  const driveMounted = effectiveSupportsDriveMount && Boolean(env?.drive_mounted);
   const effectiveUploadMode = uploadMode || nodeCfg?.effective.upload_mode || 'none';
-
-  const stopMountPoll = useCallback(() => {
-    if (mountPollRef.current !== null) {
-      window.clearInterval(mountPollRef.current);
-      mountPollRef.current = null;
-    }
-  }, []);
-
-  useEffect(() => stopMountPoll, [stopMountPoll]);
-
-  const startMountPoll = useCallback(() => {
-    if (!session || !sessionExists) return;
-    stopMountPoll();
-    mountPollRef.current = window.setInterval(async () => {
-      try {
-        const { state } = await api.getDriveMountStatus(session);
-        setMountState(state);
-        if (state.stage === 'succeeded') {
-          stopMountPoll();
-          onOverviewRefresh?.();
-          pushToast({ type: 'success', title: `Google Drive 已成功挂载到 ${state.mount_path}` });
-        } else if (state.stage === 'failed' || state.stage === 'cancelled' || state.stage === 'idle') {
-          stopMountPoll();
-          if (state.stage === 'failed' && state.error) {
-            pushToast({ type: 'error', title: 'Google Drive 挂载失败', detail: state.error });
-          }
-        }
-      } catch {
-        // transient poll error ignored
-      }
-    }, 1200);
-  }, [session, sessionExists, stopMountPoll, onOverviewRefresh, pushToast]);
-
-  const handleStartDriveMount = async () => {
-    if (!session || !sessionExists) return;
-    setMountBusy(true);
-    setTestResult(null);
-    try {
-      const { state } = await api.startDriveMount(session, '/content/drive');
-      setMountState(state);
-      if (state.stage === 'succeeded') {
-        onOverviewRefresh?.();
-        pushToast({ type: 'success', title: `Google Drive 已挂载到 ${state.mount_path}` });
-      } else if (state.stage === 'starting' || state.stage === 'awaiting_auth' || state.stage === 'mounting') {
-        startMountPoll();
-      }
-    } catch (err) {
-      pushToast({
-        type: 'error',
-        title: '启动挂载失败',
-        detail: err instanceof Error ? err.message : String(err),
-      });
-    } finally {
-      setMountBusy(false);
-    }
-  };
-
-  const handleConfirmDriveMount = async () => {
-    if (!session || !sessionExists) return;
-    setMountBusy(true);
-    try {
-      const { state } = await api.confirmDriveMount(session);
-      setMountState(state);
-      startMountPoll();
-    } catch (err) {
-      pushToast({
-        type: 'error',
-        title: '发送确认失败',
-        detail: err instanceof Error ? err.message : String(err),
-      });
-    } finally {
-      setMountBusy(false);
-    }
-  };
-
-  const handleCancelDriveMount = async () => {
-    if (!session || !sessionExists) return;
-    stopMountPoll();
-    try {
-      const { state } = await api.cancelDriveMount(session);
-      setMountState(state);
-    } catch {
-      // ignore
-    }
-  };
 
   const copySnippet = async (text: string, label: string) => {
     try {
@@ -4119,36 +3653,57 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
       : 'Colab 节点';
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-2 sm:p-4">
-      <form
-        onSubmit={handleSave}
-        className="w-full max-w-3xl rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden flex flex-col max-h-[90dvh] sm:max-h-[88vh]"
-      >
-        <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <KeyRound className="w-5 h-5 text-amber-400 shrink-0" />
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                <h3 className="text-base font-bold truncate">
-                  节点凭证与 Jasna 配置 · {nodeCfg?.node_name || session}
-                </h3>
-                <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
-                  {providerBadgeText}
-                </span>
-              </div>
-              <p className="text-xs text-slate-500">
-                {effectiveSupportsDriveMount
-                  ? '独立调整当前 Colab 所属账号的 Jasna 目录、并行上限、rclone 与 /content/drive 挂载盘配置（留空项继承部署默认策略）'
-                  : '独立调整当前 SSH / 本机节点的 Jasna 目录、工作区、CUDA GPU、本地归档与 rclone 凭证（不支持 /content/drive 挂载）'}
-              </p>
-            </div>
-          </div>
-          <button type="button" onClick={onClose} className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-800 shrink-0">
-            <X className="w-5 h-5" />
+    <Modal
+      open
+      onClose={onClose}
+      maxWidth="3xl"
+      busy={saving || testing}
+      icon={<KeyRound className="w-5 h-5 text-amber-500" />}
+      title={
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="truncate">节点凭证与 Jasna 配置 · {nodeCfg?.node_name || session}</span>
+          <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
+            {providerBadgeText}
+          </span>
+        </div>
+      }
+      subtitle={
+        effectiveSupportsDriveMount
+          ? '独立调整当前 Colab 所属账号的 Jasna 目录、并行上限、rclone 与 /content/drive 挂载盘配置（留空项继承部署默认策略）'
+          : '独立调整当前 SSH / 本机节点的 Jasna 目录、工作区、CUDA GPU、本地归档与 rclone 凭证（不支持 /content/drive 挂载）'
+      }
+      bodyClassName="p-0"
+      footer={
+        <div className="flex flex-wrap justify-end gap-2">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 rounded-xl text-xs border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+          >
+            取消
+          </button>
+          {sessionExists && (
+            <button
+              type="button"
+              disabled={loadingNodeCfg || !nodeCfg || saving || testing}
+              onClick={() => void handleSaveAndTest()}
+              className="px-4 py-2 rounded-xl text-xs font-semibold border border-sky-500/40 bg-sky-500/15 hover:bg-sky-500/25 text-sky-700 dark:text-sky-300 cursor-pointer disabled:opacity-50"
+            >
+              {testing ? '同步测试中...' : '保存并同步测试'}
+            </button>
+          )}
+          <button
+            type="submit"
+            form="jasna-config-form"
+            disabled={loadingNodeCfg || !nodeCfg || saving || testing}
+            className="px-4 py-2 rounded-xl text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer disabled:opacity-50"
+          >
+            {saving ? '保存中...' : '保存节点配置'}
           </button>
         </div>
-
-        <div className="p-4 sm:p-6 overflow-y-auto space-y-5 text-xs">
+      }
+    >
+      <form id="jasna-config-form" onSubmit={handleSave} className="p-4 sm:p-6 space-y-5 text-xs">
           {loadingNodeCfg && !nodeCfg ? (
             <div className="py-12 flex items-center justify-center gap-2 text-slate-400">
               <Loader2 className="w-4 h-4 animate-spin text-amber-400" />
@@ -4210,7 +3765,7 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
                       <input
                         value={workDir}
                         onChange={(e) => setWorkDir(e.target.value)}
-                        placeholder={nodeCfg?.effective.work_dir || '~/jasna-workspace'}
+                        placeholder={nodeCfg?.effective.work_dir || '~/jasna-work'}
                         className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono"
                       />
                     </div>
@@ -4238,7 +3793,7 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
                     <input
                       value={downloadDir}
                       onChange={(e) => setDownloadDir(e.target.value)}
-                      placeholder={nodeCfg?.effective.download_dir || '~/jasna-workspace/inputs'}
+                      placeholder={nodeCfg?.effective.download_dir || '~/jasna-work/inputs'}
                       className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono"
                     />
                   </div>
@@ -4459,99 +4014,23 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
 
                 {effectiveSupportsDriveMount && (
                   <div className="rounded-xl border border-amber-500/25 bg-amber-500/5 p-3 space-y-2.5">
-                    <div className="font-semibold text-amber-400">/content/drive 挂载盘直连挂载（仅单节点 Colab）</div>
-                    <p className="text-[11px] text-slate-400 leading-relaxed">
+                    <div className="font-semibold text-amber-700 dark:text-amber-400">/content/drive 挂载盘直连挂载（仅单节点 Colab）</div>
+                    <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
                       请直接点击下方按钮，由本控台通过 CLI 将 Google Drive 挂载到当前设备{' '}
-                      <span className="font-mono text-slate-200">{session || '当前设备'}</span>（不要在浏览器 Colab scratchpad 网页挂载）：
+                      <span className="font-mono text-slate-800 dark:text-slate-200">{session || '当前设备'}</span>（不要在浏览器 Colab scratchpad 网页挂载）：
                     </p>
 
                     {sessionExists ? (
-                      <div className="space-y-2">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <button
-                            type="button"
-                            disabled={
-                              mountBusy ||
-                              mountState?.stage === 'starting' ||
-                              mountState?.stage === 'awaiting_auth' ||
-                              mountState?.stage === 'mounting'
-                            }
-                            onClick={() => void handleStartDriveMount()}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold cursor-pointer disabled:opacity-50"
-                          >
-                            {(mountBusy || mountState?.stage === 'starting' || mountState?.stage === 'mounting') && (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            )}
-                            {driveMounted ? '重新验证 / 挂载 /content/drive' : '一键挂载 Drive 到当前设备'}
-                          </button>
-                          {(mountState?.stage === 'starting' ||
-                            mountState?.stage === 'awaiting_auth' ||
-                            mountState?.stage === 'mounting') && (
-                            <button
-                              type="button"
-                              onClick={() => void handleCancelDriveMount()}
-                              className="px-2.5 py-1.5 rounded-lg border border-slate-700 text-slate-300 hover:bg-slate-800 cursor-pointer"
-                            >
-                              取消挂载
-                            </button>
-                          )}
-                        </div>
-
-                        {mountState?.stage === 'awaiting_auth' && mountState.auth_url && (
-                          <div className="rounded-lg border border-sky-500/35 bg-sky-500/10 p-2.5 space-y-2 text-[11px]">
-                            <div className="font-semibold text-sky-300">需要 Google Drive 授权（两步完成）</div>
-                            <div className="flex flex-wrap items-center gap-2">
-                              <a
-                                href={mountState.auth_url}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-500 text-slate-950 font-semibold hover:bg-sky-400"
-                              >
-                                <ExternalLink className="w-3 h-3" /> 1. 打开 Google Drive 授权页
-                              </a>
-                              <button
-                                type="button"
-                                onClick={() => void copySnippet(mountState.auth_url || '', 'Google 授权链接')}
-                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-sky-500/30 text-sky-300 hover:bg-sky-500/15 cursor-pointer"
-                              >
-                                <Copy className="w-3 h-3" /> 复制授权链接
-                              </button>
-                              <button
-                                type="button"
-                                disabled={mountBusy}
-                                onClick={() => void handleConfirmDriveMount()}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold cursor-pointer"
-                              >
-                                2. 我已完成授权，继续挂载
-                              </button>
-                            </div>
-                          </div>
-                        )}
-
-                        {(mountState?.stage === 'starting' || mountState?.stage === 'mounting') && (
-                          <div className="text-[11px] text-sky-300 flex items-center gap-1.5">
-                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            {mountState.stage === 'starting'
-                              ? `正在向设备 ${session} 发起 drive.mount('/content/drive')...`
-                              : '正在将 Google Drive 凭证写入当前虚拟机并完成挂载...'}
-                          </div>
-                        )}
-
-                        {mountState?.stage === 'succeeded' && (
-                          <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] text-emerald-300">
-                            已成功挂载到 <code className="font-mono">{mountState.mount_path}</code>，现在可直接点击「保存并同步测试」。
-                          </div>
-                        )}
-
-                        {mountState?.stage === 'failed' && mountState.error && (
-                          <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-300 whitespace-pre-wrap">
-                            挂载失败：{mountState.error}
-                          </div>
-                        )}
-                      </div>
+                      <DriveMountWidget
+                        session={session}
+                        mountPath="/content/drive"
+                        mounted={driveMounted}
+                        onMounted={() => onOverviewRefresh?.()}
+                        compact
+                      />
                     ) : (
-                      <div className="text-[11px] text-slate-400">
-                        请先选择在线设备后再挂载，或执行：<code className="font-mono text-amber-300">colab drivemount -s {'<设备名>'} /content/drive</code>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                        请先选择在线设备后再挂载，或执行：<code className="font-mono text-amber-700 dark:text-amber-300">colab drivemount -s {'<设备名>'} /content/drive</code>
                       </div>
                     )}
                   </div>
@@ -4631,35 +4110,7 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
               </div>
             </>
           )}
-        </div>
-
-        <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-t border-slate-200 dark:border-slate-800 flex flex-wrap justify-end gap-2">
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-4 py-2 rounded-xl text-xs border border-slate-300 dark:border-slate-700 cursor-pointer"
-          >
-            取消
-          </button>
-          {sessionExists && (
-            <button
-              type="button"
-              disabled={loadingNodeCfg || !nodeCfg || saving || testing}
-              onClick={() => void handleSaveAndTest()}
-              className="px-4 py-2 rounded-xl text-xs font-semibold border border-sky-500/40 bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 cursor-pointer disabled:opacity-50"
-            >
-              {testing ? '同步测试中...' : '保存并同步测试'}
-            </button>
-          )}
-          <button
-            type="submit"
-            disabled={loadingNodeCfg || !nodeCfg || saving || testing}
-            className="px-4 py-2 rounded-xl text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer disabled:opacity-50"
-          >
-            {saving ? '保存中...' : '保存节点配置'}
-          </button>
-        </div>
       </form>
-    </div>
+    </Modal>
   );
 };

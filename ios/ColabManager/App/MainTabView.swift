@@ -27,6 +27,7 @@ struct MainTabView: View {
                     store.showAppUpdateSheet = false
                 } else if store.showLogCenterSheet {
                     store.showLogCenterSheet = false
+                    store.logCenterInitialMode = nil
                 } else if store.showCreateDeviceSheet {
                     store.showCreateDeviceSheet = false
                     store.createDeviceTargetAccountId = nil

@@ -28,8 +28,10 @@ import type {
   SSHKeyStatus,
   TelegramConfig,
 } from '../types';
+import { LocalNodeForm } from '../components/LocalNodeForm';
 import { ProxyConfigFields } from '../components/ProxyConfigFields';
 import { useToast } from '../components/Toast';
+import { CHECKBOX_CLASS, INPUT_CLASS, INPUT_SM_CLASS, SELECT_CLASS, SwitchToggle } from '../components/ui/FormControls';
 import {
   buildProxyConfig,
   createEmptyProxyDraft,
@@ -124,18 +126,18 @@ const NOTIFY_TYPES: NotifyToggleItem[] = [
   },
 ];
 
-export const SettingsPage: React.FC<{ onUpdated: () => void }> = ({
-  onUpdated,
-}) => {
+export const SettingsPage: React.FC<{
+  onUpdated: () => void;
+  onOpenLogs?: (subTab?: 'events' | 'cli') => void;
+}> = ({ onUpdated, onOpenLogs }) => {
   const { pushToast } = useToast();
   const [activeGroup, setActiveGroup] = useState<SettingsGroup>('app');
   const [meta, setMeta] = useState<SettingsResponse | null>(null);
+  const [persistedForm, setPersistedForm] = useState<AppConfig | null>(null);
   const [form, setForm] = useState<AppConfig | null>(null);
   const [clearToken, setClearToken] = useState(false);
   const [sshKeys, setSSHKeys] = useState<SSHKeyStatus | null>(null);
   const [showDisabledColabAdvanced, setShowDisabledColabAdvanced] = useState(false);
-  const [logs, setLogs] = useState<string[]>([]);
-  const [logQuery, setLogQuery] = useState('');
   const [saving, setSaving] = useState(false);
   const [testingProxy, setTestingProxy] = useState(false);
   const [proxyResult, setProxyResult] = useState<{ ok: boolean; msg: string } | null>(null);
@@ -146,7 +148,6 @@ export const SettingsPage: React.FC<{ onUpdated: () => void }> = ({
   const [localNode, setLocalNode] = useState<LocalNodeConfig | null>(null);
   const [localSupported, setLocalSupported] = useState(false);
   const [hostOS, setHostOS] = useState('');
-  const [savingLocal, setSavingLocal] = useState(false);
 
   // Telegram states
   const [tgAdvancedOpen, setTgAdvancedOpen] = useState(false);
@@ -158,14 +159,14 @@ export const SettingsPage: React.FC<{ onUpdated: () => void }> = ({
 
   const loadAll = async () => {
     try {
-      const [sRes, kRes, lRes, recRes, lnRes] = await Promise.all([
+      const [sRes, kRes, recRes, lnRes] = await Promise.all([
         api.getSettings(),
         api.listSSHKeys(),
-        api.systemLogs(150, logQuery),
         api.telegramRecords().catch(() => ({ records: [] })),
         api.getLocalNode().catch(() => null),
       ]);
       setMeta(sRes);
+      setPersistedForm(sRes.persisted);
       setForm(sRes.persisted);
       if (lnRes) {
         setLocalNode(lnRes.node);
@@ -178,7 +179,6 @@ export const SettingsPage: React.FC<{ onUpdated: () => void }> = ({
       setProxyValidationErr('');
       setClearToken(false);
       setSSHKeys(kRes);
-      setLogs(lRes.lines || []);
       setTgRecords(recRes.records || []);
     } catch (err) {
       pushToast({ type: 'error', title: '加载设置失败', detail: err instanceof Error ? err.message : String(err) });
@@ -189,23 +189,23 @@ export const SettingsPage: React.FC<{ onUpdated: () => void }> = ({
     loadAll();
   }, []);
 
-  const persistForm = async (nextForm: AppConfig, shouldClearToken = clearToken) => {
-    const builtProxy = buildProxyConfig(proxyDraft);
-    if (builtProxy.error) {
-      setProxyValidationErr(builtProxy.error);
-      pushToast({ type: 'error', title: '代理配置不完整', detail: builtProxy.error });
-      return;
-    }
-    setProxyValidationErr('');
+  const persistSection = async (
+    patch: Partial<AppConfig>,
+    options: { shouldClearToken?: boolean; successTitle?: string } = {}
+  ) => {
+    const base = persistedForm || form;
+    if (!base) return;
     setSaving(true);
     try {
       const payload: AppConfig = {
-        ...nextForm,
-        http_proxy: builtProxy.http_proxy,
-        https_proxy: builtProxy.https_proxy,
+        ...base,
+        ...patch,
       };
-      await api.updateSettings({ ...payload, clear_telegram_token: shouldClearToken });
-      pushToast({ type: 'success', title: '设置已保存' });
+      await api.updateSettings({
+        ...payload,
+        clear_telegram_token: Boolean(options.shouldClearToken),
+      });
+      pushToast({ type: 'success', title: options.successTitle || '设置已保存' });
       await loadAll();
       onUpdated();
     } catch (err) {
@@ -215,25 +215,54 @@ export const SettingsPage: React.FC<{ onUpdated: () => void }> = ({
     }
   };
 
-  const handleSave = async (e: React.FormEvent) => {
+  const handleSaveAppGeneral = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!form) return;
-    await persistForm(form);
+    const builtProxy = buildProxyConfig(proxyDraft);
+    if (builtProxy.error) {
+      setProxyValidationErr(builtProxy.error);
+      pushToast({ type: 'error', title: '代理配置不完整', detail: builtProxy.error });
+      return;
+    }
+    setProxyValidationErr('');
+    await persistSection(
+      {
+        auto_refresh_sec: Math.max(0, Math.floor(Number(form.auto_refresh_sec) || 0)),
+        http_proxy: builtProxy.http_proxy,
+        https_proxy: builtProxy.https_proxy,
+        no_proxy: form.no_proxy,
+      },
+      { successTitle: '常规与代理配置已保存' }
+    );
   };
 
-  const handleSaveLocalNode = async () => {
-    if (!localNode) return;
-    setSavingLocal(true);
-    try {
-      const res = await api.updateLocalNode(localNode);
-      setLocalNode(res.node);
-      pushToast({ type: 'success', title: '本机 GPU 节点配置已保存' });
-      onUpdated();
-    } catch (err) {
-      pushToast({ type: 'error', title: '保存本机节点失败', detail: err instanceof Error ? err.message : String(err) });
-    } finally {
-      setSavingLocal(false);
+  const handleSaveTelegram = async () => {
+    if (!form) return;
+    await persistSection(
+      { telegram: form.telegram },
+      { shouldClearToken: clearToken, successTitle: 'Telegram 通知配置已保存' }
+    );
+  };
+
+  const handleSaveColab = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!form) return;
+    const threshold = Number(form.alert_low_balance);
+    if (!Number.isFinite(threshold) || threshold < 0) {
+      pushToast({ type: 'error', title: '低余额告警阈值必须为不小于 0 的数字' });
+      return;
     }
+    await persistSection(
+      {
+        colab_bin: form.colab_bin,
+        auth_mode: form.auth_mode,
+        session_config_path: form.session_config_path,
+        oauth_config_path: form.oauth_config_path,
+        alert_low_balance: threshold,
+        runtime_alert_interval_hours: Math.max(0, Math.min(24, Math.floor(Number(form.runtime_alert_interval_hours ?? 6)))),
+      },
+      { successTitle: 'Colab 配置已保存' }
+    );
   };
 
   const handleCopyPublicKey = async (pubKey: string) => {
@@ -361,7 +390,7 @@ export const SettingsPage: React.FC<{ onUpdated: () => void }> = ({
   }
 
   const tg = form.telegram;
-  const showLocalSection = Boolean(localNode?.enabled);
+  const showLocalSection = localSupported || Boolean(localNode?.enabled);
   const colabEnabled = Boolean(form.colab_enabled);
 
   const navItems: {
@@ -481,7 +510,7 @@ export const SettingsPage: React.FC<{ onUpdated: () => void }> = ({
             <>
               {/* Card 1: General Polling & Subprocess Global Proxy */}
               <form
-                onSubmit={handleSave}
+                onSubmit={handleSaveAppGeneral}
                 className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 p-5 space-y-4"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200 dark:border-slate-800">
@@ -497,13 +526,13 @@ export const SettingsPage: React.FC<{ onUpdated: () => void }> = ({
 
                 <div className="space-y-4 text-xs">
                   <div className="max-w-sm">
-                    <label className="block text-slate-500 mb-1">仪表盘自动轮询间隔 (秒, 0=关闭)</label>
+                    <label className="block text-slate-500 dark:text-slate-400 mb-1">仪表盘自动轮询间隔 (秒, 0=关闭)</label>
                     <input
                       type="number"
                       min={0}
                       value={form.auto_refresh_sec}
                       onChange={(e) => setForm({ ...form, auto_refresh_sec: Number(e.target.value) })}
-                      className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2"
+                      className={INPUT_CLASS}
                     />
                   </div>
 
@@ -523,7 +552,7 @@ export const SettingsPage: React.FC<{ onUpdated: () => void }> = ({
                       testResult={proxyResult}
                       onTest={handleTestProxy}
                       testing={testingProxy}
-                      testButtonVariant="link"
+                      testButtonVariant="pill"
                       syncNoteSocksAllProxy
                     />
                   </div>
@@ -544,7 +573,7 @@ export const SettingsPage: React.FC<{ onUpdated: () => void }> = ({
               <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 p-5 space-y-5">
                 <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200 dark:border-slate-800">
                   <div className="flex items-center gap-2.5">
-                    <div className="p-2 rounded-xl bg-sky-500/15 text-sky-400">
+                    <div className="p-2 rounded-xl bg-sky-500/15 text-sky-500 dark:text-sky-400">
                       <Bell className="w-5 h-5" />
                     </div>
                     <div>
@@ -552,7 +581,9 @@ export const SettingsPage: React.FC<{ onUpdated: () => void }> = ({
                         <h3 className="text-base font-semibold">Telegram 通知推送</h3>
                         <span
                           className={`text-[11px] px-2 py-0.5 rounded-full font-medium ${
-                            tg.enabled ? 'bg-emerald-500/20 text-emerald-400' : 'bg-slate-700/60 text-slate-400'
+                            tg.enabled
+                              ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-400'
+                              : 'bg-slate-200 dark:bg-slate-700/60 text-slate-600 dark:text-slate-400'
                           }`}
                         >
                           {tg.enabled ? '已开启' : '未开启'}
@@ -564,15 +595,12 @@ export const SettingsPage: React.FC<{ onUpdated: () => void }> = ({
                     </div>
                   </div>
 
-                  <label className="inline-flex items-center gap-2 text-xs font-semibold cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={tg.enabled}
-                      onChange={(e) => setForm({ ...form, telegram: { ...tg, enabled: e.target.checked } })}
-                      className="h-4 w-4 accent-amber-500 rounded"
-                    />
-                    启用 Telegram 通知
-                  </label>
+                  <SwitchToggle
+                    checked={tg.enabled}
+                    onChange={(next) => setForm({ ...form, telegram: { ...tg, enabled: next } })}
+                    label="启用 Telegram 通知"
+                    color="emerald"
+                  />
                 </div>
 
                 <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 text-xs">
@@ -636,7 +664,7 @@ export const SettingsPage: React.FC<{ onUpdated: () => void }> = ({
                               key={c.chat_id}
                               type="button"
                               onClick={() => setForm({ ...form, telegram: { ...tg, chat_id: c.chat_id } })}
-                              className="text-[11px] px-2.5 py-1 rounded-lg border border-sky-500/40 bg-sky-500/10 text-sky-300 hover:bg-sky-500/20 cursor-pointer"
+                              className="text-[11px] px-2.5 py-1 rounded-lg border border-sky-500/40 bg-sky-500/10 text-sky-700 dark:text-sky-300 hover:bg-sky-500/20 cursor-pointer"
                             >
                               {c.title || c.username || c.type} ({c.chat_id})
                             </button>
@@ -649,7 +677,7 @@ export const SettingsPage: React.FC<{ onUpdated: () => void }> = ({
                       <button
                         type="button"
                         onClick={() => setTgAdvancedOpen((v) => !v)}
-                        className="inline-flex items-center gap-1 text-slate-400 hover:text-slate-200 cursor-pointer"
+                        className="inline-flex items-center gap-1 text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 cursor-pointer"
                       >
                         {tgAdvancedOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
                         高级选项（群话题 Thread ID / 反代地址 / 静音）
@@ -658,21 +686,21 @@ export const SettingsPage: React.FC<{ onUpdated: () => void }> = ({
                       {tgAdvancedOpen && (
                         <div className="mt-2.5 p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 space-y-2.5">
                           <div>
-                            <label className="block text-slate-500 mb-1">Topic Message Thread ID (可选)</label>
+                            <label className="block text-slate-500 dark:text-slate-400 mb-1">Topic Message Thread ID (可选)</label>
                             <input
                               value={tg.message_thread_id}
                               onChange={(e) => setForm({ ...form, telegram: { ...tg, message_thread_id: e.target.value } })}
                               placeholder="超级群话题 ID"
-                              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 font-mono"
+                              className={`${INPUT_SM_CLASS} font-mono`}
                             />
                           </div>
                           <div>
-                            <label className="block text-slate-500 mb-1">自定义 API Base URL (可选反代)</label>
+                            <label className="block text-slate-500 dark:text-slate-400 mb-1">自定义 API Base URL (可选反代)</label>
                             <input
                               value={tg.api_base_url}
                               onChange={(e) => setForm({ ...form, telegram: { ...tg, api_base_url: e.target.value } })}
                               placeholder="默认 https://api.telegram.org"
-                              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 font-mono"
+                              className={`${INPUT_SM_CLASS} font-mono`}
                             />
                           </div>
                           <label className="inline-flex items-center gap-2 cursor-pointer">
@@ -680,7 +708,7 @@ export const SettingsPage: React.FC<{ onUpdated: () => void }> = ({
                               type="checkbox"
                               checked={tg.silent}
                               onChange={(e) => setForm({ ...form, telegram: { ...tg, silent: e.target.checked } })}
-                              className="accent-amber-500"
+                              className={CHECKBOX_CLASS}
                             />
                             <span>静音推送 (disable_notification)</span>
                           </label>
@@ -692,8 +720,8 @@ export const SettingsPage: React.FC<{ onUpdated: () => void }> = ({
                       <div
                         className={`rounded-xl border p-2.5 text-xs ${
                           tgFeedback.ok
-                            ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
-                            : 'border-rose-500/40 bg-rose-500/10 text-rose-300'
+                            ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                            : 'border-rose-500/40 bg-rose-500/10 text-rose-600 dark:text-rose-300'
                         }`}
                       >
                         {tgFeedback.msg}
@@ -704,7 +732,7 @@ export const SettingsPage: React.FC<{ onUpdated: () => void }> = ({
                       <button
                         type="button"
                         disabled={saving}
-                        onClick={() => persistForm(form)}
+                        onClick={() => void handleSaveTelegram()}
                         className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold cursor-pointer disabled:opacity-50"
                       >
                         {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
@@ -714,7 +742,7 @@ export const SettingsPage: React.FC<{ onUpdated: () => void }> = ({
                         type="button"
                         disabled={testingTg}
                         onClick={handleTestTelegram}
-                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-sky-500/40 bg-sky-500/10 text-sky-300 hover:bg-sky-500/20 font-medium cursor-pointer disabled:opacity-50"
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-sky-500/40 bg-sky-500/10 text-sky-700 dark:text-sky-300 hover:bg-sky-500/20 font-medium cursor-pointer disabled:opacity-50"
                       >
                         {testingTg ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
                         发送测试通知
@@ -767,7 +795,7 @@ export const SettingsPage: React.FC<{ onUpdated: () => void }> = ({
                               <div className="font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
                                 <span>{item.label}</span>
                                 {item.core && (
-                                  <span className="text-[10px] px-1.5 py-0.2 rounded bg-sky-500/15 text-sky-400">核心</span>
+                                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-600 dark:text-sky-400">核心</span>
                                 )}
                               </div>
                               <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
@@ -783,7 +811,7 @@ export const SettingsPage: React.FC<{ onUpdated: () => void }> = ({
                                   telegram: { ...tg, [item.key]: e.target.checked },
                                 })
                               }
-                              className="h-4 w-4 accent-amber-500 rounded mt-0.5 shrink-0"
+                              className={`${CHECKBOX_CLASS} mt-0.5`}
                             />
                           </label>
                         );
@@ -796,32 +824,34 @@ export const SettingsPage: React.FC<{ onUpdated: () => void }> = ({
                 <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
                   <div className="flex items-center justify-between text-xs">
                     <span className="font-semibold text-slate-500">最近推送审计记录 ({tgRecords.length})</span>
-                    <button
-                      type="button"
-                      onClick={() => api.telegramRecords().then((r) => setTgRecords(r.records || []))}
-                      className="text-slate-400 hover:text-slate-200 inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <RefreshCw className="w-3 h-3" /> 刷新
-                    </button>
-                  </div>
-                  {tgRecords.length === 0 ? (
-                    <div className="text-[11px] text-slate-500">本次服务启动后暂无推送记录</div>
-                  ) : (
-                    <div className="divide-y divide-slate-200 dark:divide-slate-800 max-h-40 overflow-y-auto text-[11px]">
-                      {tgRecords.map((rec) => (
-                        <div key={rec.id} className="py-1.5 flex items-center justify-between gap-3">
-                          <div className="flex items-center gap-2 min-w-0">
-                            <span
-                              className={`px-1.5 py-0.5 rounded font-mono ${
-                                rec.success ? 'bg-emerald-500/15 text-emerald-400' : 'bg-rose-500/15 text-rose-400'
-                              }`}
-                            >
-                              {rec.success ? '成功' : '失败'}
-                            </span>
-                            <span className="font-mono text-slate-400">{rec.event_type}</span>
-                            <span className="truncate text-slate-200">{rec.title}</span>
-                            {rec.error && <span className="text-rose-400 truncate">({rec.error})</span>}
-                          </div>
+                      <button
+                        type="button"
+                        onClick={() => api.telegramRecords().then((r) => setTgRecords(r.records || []))}
+                        className="text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <RefreshCw className="w-3 h-3" /> 刷新
+                      </button>
+                    </div>
+                    {tgRecords.length === 0 ? (
+                      <div className="text-[11px] text-slate-500">本次服务启动后暂无推送记录</div>
+                    ) : (
+                      <div className="divide-y divide-slate-200 dark:divide-slate-800 max-h-40 overflow-y-auto text-[11px]">
+                        {tgRecords.map((rec) => (
+                          <div key={rec.id} className="py-1.5 flex items-center justify-between gap-3">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span
+                                className={`px-1.5 py-0.5 rounded font-mono ${
+                                  rec.success
+                                    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
+                                    : 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                                }`}
+                              >
+                                {rec.success ? '成功' : '失败'}
+                              </span>
+                              <span className="font-mono text-slate-500 dark:text-slate-400">{rec.event_type}</span>
+                              <span className="truncate text-slate-800 dark:text-slate-200">{rec.title}</span>
+                              {rec.error && <span className="text-rose-600 dark:text-rose-400 truncate">({rec.error})</span>}
+                            </div>
                           <span className="font-mono text-slate-500 shrink-0">
                             {new Date(rec.sent_at).toLocaleTimeString()}
                           </span>
@@ -852,7 +882,7 @@ export const SettingsPage: React.FC<{ onUpdated: () => void }> = ({
                 </div>
 
                 {sshKeys?.warning && (
-                  <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-200">
+                  <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-700 dark:text-amber-200">
                     {sshKeys.warning}
                   </div>
                 )}
@@ -867,12 +897,12 @@ export const SettingsPage: React.FC<{ onUpdated: () => void }> = ({
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="font-mono font-semibold truncate">{k.path}</span>
-                        <span className={k.supported ? 'text-emerald-400 flex items-center gap-1' : 'text-rose-400'}>
+                        <span className={k.supported ? 'text-emerald-600 dark:text-emerald-400 flex items-center gap-1' : 'text-rose-600 dark:text-rose-400'}>
                           {k.supported && <CheckCircle2 className="w-3.5 h-3.5" />}
                           {k.key_type || '未知'} ({k.source})
                         </span>
                       </div>
-                      {k.note && <div className="text-rose-300">{k.note}</div>}
+                      {k.note && <div className="text-rose-600 dark:text-rose-300">{k.note}</div>}
                       {k.public_key && (
                         <div className="flex items-center justify-between gap-2 pt-0.5">
                           <div className="font-mono text-[10px] text-slate-400 truncate">{k.public_key}</div>
@@ -890,8 +920,8 @@ export const SettingsPage: React.FC<{ onUpdated: () => void }> = ({
                 </div>
               </div>
 
-              {/* Card 2: Enabled Local Linux GPU Node */}
-              {showLocalSection && localNode && (
+              {/* Card 2: Local Linux GPU Node (always visible when supported or enabled) */}
+              {showLocalSection && (
                 <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 p-5 space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h3 className="text-base font-semibold flex items-center gap-2">
@@ -899,110 +929,25 @@ export const SettingsPage: React.FC<{ onUpdated: () => void }> = ({
                     </h3>
                     <span
                       className={`px-2 py-0.5 rounded-full text-[10px] font-medium ${
-                        localSupported ? 'bg-emerald-500/15 text-emerald-500' : 'bg-slate-500/20 text-slate-400'
+                        localSupported
+                          ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                          : 'bg-slate-200 dark:bg-slate-500/20 text-slate-600 dark:text-slate-400'
                       }`}
                     >
                       {localSupported ? `宿主机就绪 (${hostOS})` : `仅 Linux 宿主机支持（当前 ${hostOS || '非 Linux'}）`}
                     </span>
                   </div>
 
-                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4 space-y-3 text-xs">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="text-[11px] text-slate-500">
-                          直接在运行本服务的 Linux NVIDIA GPU 主机上执行 Jasna 推理、预检、文件与终端操作
-                        </div>
-                        <label className="inline-flex items-center gap-2 font-medium cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={localNode.enabled}
-                            disabled={!localSupported}
-                            onChange={(e) => setLocalNode({ ...localNode, enabled: e.target.checked })}
-                          />
-                          启用本机节点
-                        </label>
-                      </div>
-
-                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                        <div>
-                          <label className="block text-slate-500 mb-1">显示名称</label>
-                          <input
-                            value={localNode.name}
-                            onChange={(e) => setLocalNode({ ...localNode, name: e.target.value })}
-                            className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-slate-500 mb-1">工作目录 (work_dir)</label>
-                          <input
-                            value={localNode.work_dir || ''}
-                            onChange={(e) => setLocalNode({ ...localNode, work_dir: e.target.value })}
-                            placeholder="~/jasna-work"
-                            className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 font-mono"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-slate-500 mb-1">Jasna 路径 (jasna_root)</label>
-                          <input
-                            value={localNode.jasna_root || ''}
-                            onChange={(e) => setLocalNode({ ...localNode, jasna_root: e.target.value })}
-                            placeholder="~/jasna-pipeline"
-                            className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 font-mono"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-slate-500 mb-1">下载输入目录 (download_dir)</label>
-                          <input
-                            value={localNode.download_dir || ''}
-                            onChange={(e) => setLocalNode({ ...localNode, download_dir: e.target.value })}
-                            placeholder="~/jasna-work/inputs"
-                            className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 font-mono"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-slate-500 mb-1">成品输出目录 (output_dir，由节点控制)</label>
-                          <input
-                            value={localNode.output_dir || ''}
-                            onChange={(e) => setLocalNode({ ...localNode, output_dir: e.target.value })}
-                            placeholder="~/jasna-work/outputs"
-                            className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 font-mono"
-                          />
-                        </div>
-                      </div>
-
-                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                        <div className="flex flex-wrap items-center gap-3 flex-1">
-                          <div className="flex items-center gap-2 flex-1 min-w-[200px] max-w-md">
-                            <span className="text-slate-500 shrink-0">节点出口代理:</span>
-                            <input
-                              value={localNode.https_proxy || localNode.http_proxy || ''}
-                              onChange={(e) =>
-                                setLocalNode({ ...localNode, http_proxy: e.target.value, https_proxy: e.target.value })
-                              }
-                              placeholder="http://127.0.0.1:7890"
-                              className="flex-1 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1 font-mono"
-                            />
-                          </div>
-                          <div className="flex items-center gap-2">
-                            <span className="text-slate-500 shrink-0">默认 GPU 索引:</span>
-                            <input
-                              value={localNode.gpu_index || ''}
-                              onChange={(e) => setLocalNode({ ...localNode, gpu_index: e.target.value })}
-                              placeholder="自动 (如 0/1)"
-                              className="w-28 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 font-mono"
-                            />
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={handleSaveLocalNode}
-                          disabled={savingLocal}
-                          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold cursor-pointer disabled:opacity-50"
-                        >
-                          {savingLocal ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
-                          保存本机节点配置
-                        </button>
-                      </div>
-                    </div>
+                  <LocalNodeForm
+                    initialNode={localNode}
+                    supported={localSupported}
+                    hostOS={hostOS}
+                    showEnabledToggle={true}
+                    onSaved={(saved) => {
+                      setLocalNode(saved);
+                      onUpdated();
+                    }}
+                  />
                 </div>
               )}
             </>
@@ -1022,18 +967,21 @@ export const SettingsPage: React.FC<{ onUpdated: () => void }> = ({
                     </p>
                   </div>
 
-                  <label className="inline-flex items-center gap-2 text-xs font-semibold cursor-pointer px-3.5 py-2 rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-500">
-                    <input
-                      type="checkbox"
+                  <div className="px-3.5 py-2 rounded-xl border border-amber-500/30 bg-amber-500/10">
+                    <SwitchToggle
                       checked={colabEnabled}
-                      onChange={(e) => {
-                        const next = { ...form, colab_enabled: e.target.checked };
-                        setForm(next);
-                        void persistForm(next);
+                      disabled={saving}
+                      color="amber"
+                      label="启用 Google Colab 扩展"
+                      onChange={(next) => {
+                        setForm({ ...form, colab_enabled: next });
+                        void persistSection(
+                          { colab_enabled: next },
+                          { successTitle: next ? '已启用 Google Colab 扩展' : '已关闭 Google Colab 扩展' }
+                        );
                       }}
                     />
-                    启用 Google Colab 扩展
-                  </label>
+                  </div>
                 </div>
 
                 {!colabEnabled && (
@@ -1044,7 +992,7 @@ export const SettingsPage: React.FC<{ onUpdated: () => void }> = ({
                     <button
                       type="button"
                       onClick={() => setShowDisabledColabAdvanced((v) => !v)}
-                      className="inline-flex items-center gap-1 text-amber-500 hover:underline font-medium cursor-pointer"
+                      className="inline-flex items-center gap-1 text-amber-600 dark:text-amber-500 hover:underline font-medium cursor-pointer"
                     >
                       {showDisabledColabAdvanced ? (
                         <>
@@ -1064,7 +1012,7 @@ export const SettingsPage: React.FC<{ onUpdated: () => void }> = ({
                 <>
                   {/* Card 2: Colab CLI, Auth & Alerts */}
                   <form
-                    onSubmit={handleSave}
+                    onSubmit={handleSaveColab}
                     className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 p-5 space-y-4"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200 dark:border-slate-800">
@@ -1079,12 +1027,14 @@ export const SettingsPage: React.FC<{ onUpdated: () => void }> = ({
                         检查 CLI 更新
                       </button>
                     </div>
-                    {updateMsg && <div className="text-xs text-sky-400 bg-sky-500/10 rounded-lg p-2">{updateMsg}</div>}
+                    {updateMsg && (
+                      <div className="text-xs text-sky-700 dark:text-sky-400 bg-sky-500/10 rounded-lg p-2">{updateMsg}</div>
+                    )}
 
                     <div className="space-y-3 text-xs">
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <div>
-                          <label className="block text-slate-500 mb-1">
+                          <label className="block text-slate-500 dark:text-slate-400 mb-1">
                             colab 可执行文件路径{' '}
                             <span className="font-mono">
                               ({meta.bin_found ? `已解析: ${meta.resolved_bin}` : '未找到'})
@@ -1094,16 +1044,16 @@ export const SettingsPage: React.FC<{ onUpdated: () => void }> = ({
                             value={form.colab_bin}
                             onChange={(e) => setForm({ ...form, colab_bin: e.target.value })}
                             placeholder="留空自动从 PATH 探测"
-                            className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono"
+                            className={`${INPUT_CLASS} font-mono`}
                           />
                         </div>
 
                         <div>
-                          <label className="block text-slate-500 mb-1">全局认证方式 (--auth)</label>
+                          <label className="block text-slate-500 dark:text-slate-400 mb-1">全局认证方式 (--auth)</label>
                           <select
                             value={form.auth_mode}
                             onChange={(e) => setForm({ ...form, auth_mode: e.target.value as 'oauth2' | 'adc' })}
-                            className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2"
+                            className={SELECT_CLASS}
                           >
                             <option value="oauth2">oauth2 (默认浏览器授权)</option>
                             <option value="adc">adc (gcloud ADC 凭据)</option>
@@ -1113,24 +1063,24 @@ export const SettingsPage: React.FC<{ onUpdated: () => void }> = ({
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <div>
-                          <label className="block text-slate-500 mb-1">
+                          <label className="block text-slate-500 dark:text-slate-400 mb-1">
                             自定义会话状态文件路径 (--config，留空共享默认 ~/.config/colab-cli/sessions.json)
                           </label>
                           <input
                             value={form.session_config_path}
                             onChange={(e) => setForm({ ...form, session_config_path: e.target.value })}
                             placeholder={meta.session_file_path}
-                            className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono"
+                            className={`${INPUT_CLASS} font-mono`}
                           />
                         </div>
 
                         <div>
-                          <label className="block text-slate-500 mb-1">自定义 OAuth Client Config (-c, 可选)</label>
+                          <label className="block text-slate-500 dark:text-slate-400 mb-1">自定义 OAuth Client Config (-c, 可选)</label>
                           <input
                             value={form.oauth_config_path}
                             onChange={(e) => setForm({ ...form, oauth_config_path: e.target.value })}
                             placeholder="~/.colab-cli-oauth-config.json"
-                            className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono"
+                            className={`${INPUT_CLASS} font-mono`}
                           />
                         </div>
                       </div>
@@ -1139,18 +1089,19 @@ export const SettingsPage: React.FC<{ onUpdated: () => void }> = ({
                         <div className="font-semibold text-slate-700 dark:text-slate-200">Colab 告警阈值</div>
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                           <div>
-                            <label className="block text-slate-500 mb-1">算力低余额告警阈值</label>
+                            <label className="block text-slate-500 dark:text-slate-400 mb-1">算力低余额告警阈值 (CU)</label>
                             <input
                               type="number"
-                              step="1"
+                              min={0}
+                              step="0.5"
                               value={form.alert_low_balance}
                               onChange={(e) => setForm({ ...form, alert_low_balance: Number(e.target.value) })}
-                              className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2"
+                              className={`${INPUT_CLASS} font-mono`}
                             />
                           </div>
 
                           <div>
-                            <label className="block text-slate-500 mb-1">
+                            <label className="block text-slate-500 dark:text-slate-400 mb-1">
                               设备运行时长预警间隔 (小时, 0=关闭, 最大 24)
                             </label>
                             <input
@@ -1168,7 +1119,7 @@ export const SettingsPage: React.FC<{ onUpdated: () => void }> = ({
                                   ),
                                 })
                               }
-                              className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2"
+                              className={`${INPUT_CLASS} font-mono`}
                             />
                             <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
                               Colab 单次运行时上限约 24 小时，默认每过 6 小时及最后剩余 30 分钟各预警一次
@@ -1189,31 +1140,26 @@ export const SettingsPage: React.FC<{ onUpdated: () => void }> = ({
                     </div>
                   </form>
 
-                  {/* Card 3: colab.log viewer */}
-                  <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 p-5 space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <h3 className="text-sm font-semibold flex items-center gap-2">
-                        <Terminal className="w-4 h-4 text-slate-400" /> Colab CLI 原始系统日志 (colab.log)
-                      </h3>
-                      <div className="flex items-center gap-2">
-                        <input
-                          value={logQuery}
-                          onChange={(e) => setLogQuery(e.target.value)}
-                          placeholder="过滤日志关键字..."
-                          className="rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-1 text-xs"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => api.systemLogs(150, logQuery).then((r) => setLogs(r.lines || []))}
-                          className="p-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                        >
-                          <RefreshCw className="w-3.5 h-3.5" />
-                        </button>
+                  {/* Card 3: Shortcut to Unified Log Center CLI Logs */}
+                  <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 p-4 flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5 text-xs">
+                      <Terminal className="w-4 h-4 text-slate-500 dark:text-slate-400" />
+                      <div>
+                        <div className="font-semibold text-slate-800 dark:text-slate-200">Colab CLI 原始系统日志 (colab.log)</div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                          CLI 原始输出已统一收敛至「日志中心」，支持关键字过滤与实时查看
+                        </div>
                       </div>
                     </div>
-                    <pre className="rounded-xl bg-slate-950 border border-slate-800 p-3.5 text-[11px] font-mono text-slate-300 max-h-72 overflow-y-auto whitespace-pre-wrap break-all">
-                      {logs.length > 0 ? logs.join('\n') : '暂无日志记录'}
-                    </pre>
+                    {onOpenLogs && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenLogs('cli')}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium cursor-pointer"
+                      >
+                        <Terminal className="w-3.5 h-3.5" /> 前往日志中心查看 CLI 日志
+                      </button>
+                    )}
                   </div>
                 </>
               )}

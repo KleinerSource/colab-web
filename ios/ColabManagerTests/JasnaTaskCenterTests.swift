@@ -207,4 +207,48 @@ final class JasnaTaskCenterTests: XCTestCase {
             batchHost.view.layoutIfNeeded()
         }
     }
+
+    func testNodeScheduleCandidateMultiDiskDecodingAndFallback() throws {
+        let multiDiskNode = try decodeJSON(NodeScheduleCandidate.self, json: """
+        {
+          "node_key": "ssh::pro6000",
+          "name": "Pro 6000",
+          "provider": "ssh",
+          "online": true,
+          "overview_ready": true,
+          "jasna_installed": false,
+          "activated": false,
+          "disk_used_gb": 120.0,
+          "disk_total_gb": 2000.0,
+          "disk_free_gb": 1880.0,
+          "disks": [
+            {"mount_point": "/mnt/nvme2", "device": "/dev/nvme2n1", "fs_type": "xfs", "used_gb": 120.0, "total_gb": 2000.0, "free_gb": 1880.0, "is_primary": true},
+            {"mount_point": "/", "device": "/dev/nvme0n1p2", "fs_type": "ext4", "used_gb": 38.2, "total_gb": 1000.0, "free_gb": 961.8}
+          ]
+        }
+        """)
+        XCTAssertTrue(multiDiskNode.hasMultiDisk)
+        XCTAssertEqual(multiDiskNode.effectiveDiskFreeGB, 2841.8, accuracy: 0.01)
+        XCTAssertEqual(multiDiskNode.effectiveDiskTotalGB, 3000.0, accuracy: 0.01)
+        XCTAssertEqual(multiDiskNode.compactDiskSummaryText, "剩 2.8T (2盘)")
+        XCTAssertFalse(multiDiskNode.isDiskLow)
+
+        let legacySingleDiskNode = try decodeJSON(NodeScheduleCandidate.self, json: """
+        {
+          "node_key": "colab::t4",
+          "name": "T4",
+          "provider": "colab",
+          "online": true,
+          "overview_ready": true,
+          "jasna_installed": true,
+          "activated": true,
+          "disk_free_gb": 8.5
+        }
+        """)
+        XCTAssertFalse(legacySingleDiskNode.hasMultiDisk)
+        XCTAssertEqual(legacySingleDiskNode.effectiveDiskFreeGB, 8.5, accuracy: 0.01)
+        XCTAssertEqual(legacySingleDiskNode.effectiveDiskTotalGB, 0.0, accuracy: 0.01)
+        XCTAssertEqual(legacySingleDiskNode.compactDiskSummaryText, "剩 9G")
+        XCTAssertTrue(legacySingleDiskNode.isDiskLow)
+    }
 }

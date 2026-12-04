@@ -396,3 +396,104 @@ func TestNodeScheduleCandidateReflectsLiveDeployStatus(t *testing.T) {
 		t.Fatalf("expected failed deploy state on node candidate, got %+v", *nFail)
 	}
 }
+
+func TestNodeEmitSnapshotBroadcastsTaskPoolSSE(t *testing.T) {
+	tmp := t.TempDir()
+	store, err := config.NewStore(filepath.Join(tmp, "config.json"), config.AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	if _, err := store.AddSSHNode(config.SSHNodeConfig{
+		ID:      "gpu1",
+		Name:    "GPU-1",
+		Host:    "10.0.0.1",
+		User:    "ubuntu",
+		Enabled: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	runner := &mockRunner{}
+	nodeReg := nodes.NewRegistry(store, nil)
+	defer nodeReg.Shutdown()
+	jasnaMgr := jasna.NewManager(runner, store, nil, nil)
+	jasnaMgr.SetRegistry(nodeReg)
+	defer jasnaMgr.Shutdown()
+
+	srv := New(Options{
+		Store:    store,
+		NodeReg:  nodeReg,
+		Jasna:    jasnaMgr,
+		EventLog: eventlog.NewStore("", 100),
+	})
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	sseReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/api/events/stream", nil)
+	sseResp, err := http.DefaultClient.Do(sseReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sseResp.Body.Close()
+
+	type sseMsg struct {
+		event string
+		data  string
+	}
+	msgCh := make(chan sseMsg, 16)
+	go func() {
+		scanner := bufio.NewScanner(sseResp.Body)
+		var curEvt string
+		for scanner.Scan() {
+			line := scanner.Text()
+			if strings.HasPrefix(line, "event: ") {
+				curEvt = strings.TrimSpace(strings.TrimPrefix(line, "event: "))
+			} else if strings.HasPrefix(line, "data: ") && curEvt != "" {
+				msgCh <- sseMsg{event: curEvt, data: strings.TrimPrefix(line, "data: ")}
+				curEvt = ""
+			}
+		}
+	}()
+
+	// Drain initial task_pool frame first
+	seenInitial := false
+	for !seenInitial {
+		select {
+		case msg := <-msgCh:
+			if msg.event == "task_pool" {
+				seenInitial = true
+			}
+		case <-time.After(1500 * time.Millisecond):
+			t.Fatalf("timed out waiting for initial task_pool SSE event")
+		}
+	}
+
+	// Update probe cache & emit snapshot: must trigger a fresh task_pool SSE frame
+	nodeReg.UpdateProbeCache("ssh::gpu1", nodes.ProbeSummary{Online: true, GPUNames: []string{"RTX PRO 6000", "RTX PRO 6000"}, GPUCount: 2})
+	nodeReg.EmitSnapshot()
+
+	deadline := time.After(2 * time.Second)
+	for {
+		select {
+		case msg := <-msgCh:
+			if msg.event != "task_pool" {
+				continue
+			}
+			var snap jasna.TaskPoolSnapshot
+			if err := json.Unmarshal([]byte(msg.data), &snap); err != nil {
+				continue
+			}
+			for _, n := range snap.Nodes {
+				if n.NodeKey == "ssh::gpu1" && n.Status == "IDLE" && n.GPUCount == 2 {
+					return
+				}
+			}
+		case <-deadline:
+			t.Fatalf("expected nodeReg.EmitSnapshot() to push updated task_pool SSE frame with IDLE status and GPUCount=2")
+		}
+	}
+}

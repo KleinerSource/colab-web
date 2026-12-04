@@ -75,6 +75,18 @@ export function TerminalModal({
     return () => cancelAnimationFrame(raf);
   }, [maximized, targetSession]);
 
+  useEffect(() => {
+    if (!target) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !document.activeElement?.closest('.xterm')) {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [target, onClose]);
+
   if (!target) {
     return null;
   }
@@ -91,22 +103,22 @@ export function TerminalModal({
       }}
     >
       <div
-        className={`rounded-2xl border border-slate-700/80 bg-slate-900 text-slate-100 flex flex-col shadow-2xl overflow-hidden transition-all duration-150 ${
+        className={`rounded-2xl border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 flex flex-col shadow-2xl overflow-hidden transition-all duration-150 ${
           maximized
             ? 'w-[96vw] max-w-none h-[94dvh]'
             : 'w-full max-w-5xl h-[86dvh] sm:h-[82vh]'
         }`}
       >
-        <div className="px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2 bg-slate-900">
+        <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 bg-white dark:bg-slate-900">
           <div className="min-w-0 flex flex-wrap items-center gap-2">
-            <TerminalSquare className="w-4 h-4 text-emerald-400 shrink-0" />
-            <span className="text-sm font-semibold text-slate-100 truncate max-w-[14rem] sm:max-w-xs">
+            <TerminalSquare className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+            <span className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate max-w-[14rem] sm:max-w-xs">
               {target.title}
             </span>
-            <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700/80 truncate max-w-[10rem]">
+            <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700/80 truncate max-w-[10rem]">
               {target.session}
             </span>
-            <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-800/80 text-slate-400 border border-slate-700/60">
+            <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800/80 text-slate-500 dark:text-slate-400 border border-slate-200 dark:border-slate-700/60">
               {target.tabId}
             </span>
             <span className={`text-[10px] px-2 py-0.5 rounded-full border font-medium ${statusMeta.cls}`}>
@@ -115,7 +127,7 @@ export function TerminalModal({
             {target.subtitle && (
               <span
                 title={target.subtitle}
-                className="hidden md:inline-block text-[11px] text-slate-400 truncate max-w-[16rem]"
+                className="hidden md:inline-block text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-[16rem]"
               >
                 {target.subtitle}
               </span>

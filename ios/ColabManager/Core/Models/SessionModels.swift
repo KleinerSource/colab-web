@@ -375,7 +375,7 @@ struct GPUInfo: Codable, Identifiable, Equatable {
     }
 }
 
-struct DiskMountInfo: Codable, Equatable, Identifiable {
+struct DiskMountInfo: Codable, Equatable, Hashable, Identifiable {
     let mountPoint: String
     let device: String?
     let fsType: String?
@@ -412,6 +412,7 @@ struct DeviceTelemetry: Codable, Equatable {
     let disks: [DiskMountInfo]
     let pythonVersion: String
     let cudaVersion: String
+    let cudaAvailable: Bool
     let torchVersion: String
     let torchCudaAvailable: Bool
     let driveMounted: Bool
@@ -434,6 +435,7 @@ struct DeviceTelemetry: Codable, Equatable {
         case disks
         case pythonVersion = "python_version"
         case cudaVersion = "cuda_version"
+        case cudaAvailable = "cuda_available"
         case torchVersion = "torch_version"
         case torchCudaAvailable = "torch_cuda_available"
         case driveMounted = "drive_mounted"
@@ -460,6 +462,7 @@ struct DeviceTelemetry: Codable, Equatable {
         cudaVersion = try c.decodeIfPresent(String.self, forKey: .cudaVersion) ?? ""
         torchVersion = try c.decodeIfPresent(String.self, forKey: .torchVersion) ?? ""
         torchCudaAvailable = try c.decodeIfPresent(Bool.self, forKey: .torchCudaAvailable) ?? false
+        cudaAvailable = try c.decodeIfPresent(Bool.self, forKey: .cudaAvailable) ?? torchCudaAvailable
         driveMounted = try c.decodeIfPresent(Bool.self, forKey: .driveMounted) ?? false
         gpus = try c.decodeIfPresent([GPUInfo].self, forKey: .gpus) ?? []
         probeMethod = try c.decodeIfPresent(String.self, forKey: .probeMethod) ?? ""
@@ -481,6 +484,7 @@ struct DeviceTelemetry: Codable, Equatable {
             disks == other.disks &&
             pythonVersion == other.pythonVersion &&
             cudaVersion == other.cudaVersion &&
+            cudaAvailable == other.cudaAvailable &&
             torchVersion == other.torchVersion &&
             torchCudaAvailable == other.torchCudaAvailable &&
             driveMounted == other.driveMounted &&

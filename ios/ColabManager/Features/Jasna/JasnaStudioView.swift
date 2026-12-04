@@ -246,6 +246,14 @@ struct JasnaStudioView: View {
             ToolbarItemGroup(placement: .navigationBarTrailing) {
                 if workspaceMode == 1 {
                     Button {
+                        autoPoll.toggle()
+                    } label: {
+                        Image(systemName: autoPoll ? "dot.radiowaves.left.and.right" : "pause.circle")
+                            .foregroundColor(autoPoll ? .green : .secondary)
+                    }
+                    .accessibilityLabel(autoPoll ? "实时监听已开启" : "实时监听已暂停")
+
+                    Button {
                         showCreateDownload = true
                     } label: {
                         Image(systemName: "arrow.down.circle")
@@ -291,13 +299,19 @@ struct JasnaStudioView: View {
                 syncSessionSelection()
                 startStreaming()
                 Task {
-                    await loadConfig()
-                    await store.refreshTaskPool()
+                    async let cfg: Void = loadConfig()
+                    async let tp: Void = store.refreshTaskPool()
+                    _ = await (cfg, tp)
                 }
             }
             .onDisappear {
                 streamTask?.cancel()
                 streamConnected = false
+            }
+            .onChange(of: workspaceMode) { nextMode in
+                if nextMode == 0 {
+                    Task { await store.refreshTaskPool() }
+                }
             }
             .onChange(of: selectedSession) { _ in
                 overview = nil
@@ -319,8 +333,13 @@ struct JasnaStudioView: View {
                 if phase == .background {
                     streamTask?.cancel()
                     streamConnected = false
-                } else if phase == .active && autoPoll {
-                    startStreaming()
+                } else if phase == .active {
+                    if workspaceMode == 0 {
+                        Task { await store.refreshTaskPool() }
+                    }
+                    if autoPoll {
+                        startStreaming()
+                    }
                 }
             }
             .onChange(of: store.selectedSessionForJasna) { target in
@@ -622,33 +641,16 @@ struct JasnaStudioView: View {
     }
 
     private var devicePickerMenu: some View {
-        Menu {
-            ForEach(activeSessions) { sess in
-                Button {
-                    store.selectedSessionForJasna = nil
-                    selectedSession = sess.apiKey
-                    Task { await loadOverview() }
-                } label: {
-                    HStack {
-                        Text(sess.selectorLabel(in: activeSessions))
-                        if sess.apiKey == selectedSession {
-                            Image(systemName: "checkmark")
-                        }
-                    }
-                }
-            }
-            Divider()
-            Toggle("实时监听 (SSE)", isOn: $autoPoll)
-        } label: {
-            ToolbarPillLabel(
-                icon: selectedSessionObj?.isLocalNode == true ? "desktopcomputer" : (selectedSessionObj?.isSSHNode == true ? "server.rack" : "cpu"),
-                iconColor: selectedSessionObj.map { AccountColorPalette.color(for: $0.accountColor) } ?? .accentColor,
-                text: selectedSessionObj?.name ?? (selectedSession.isEmpty ? "节点" : selectedSession),
-                subtitle: selectedSessionObj?.providerDisplayName,
-                subtitleColor: selectedSessionObj.map { AccountColorPalette.color(for: $0.accountColor) } ?? .secondary
-            )
+        NodePickerMenu(
+            sessions: activeSessions,
+            allSessions: store.sessions,
+            selection: $selectedSession,
+            capability: .all,
+            emptyPlaceholder: "节点"
+        ) { _ in
+            store.selectedSessionForJasna = nil
+            Task { await loadOverview() }
         }
-        .disabled(activeSessions.isEmpty)
     }
 
     @ViewBuilder

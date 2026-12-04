@@ -95,6 +95,7 @@ final class AppStore: ObservableObject {
     @Published var latestLogSeq: Int64 = 0
     @Published var lastReadLogSeq: Int64 = 0
     @Published var showLogCenterSheet: Bool = false
+    @Published var logCenterInitialMode: String? = nil
     @Published var logsClearedTick: Int = 0
 
     @Published var availableUpdate: AppUpdateRelease?
@@ -513,36 +514,52 @@ final class AppStore: ObservableObject {
 
         let diagAcc = (selectedAccountFilter != "all" && !selectedAccountFilter.hasPrefix("provider:")) ? selectedAccountFilter : nil
 
-        async let hTask: HealthInfo? = try? api.health()
-        async let localTask: LocalNodeStatusResponse? = try? api.getLocalNode()
-        async let sshTask: [SSHNodeConfig]? = try? api.listSSHNodes()
-        async let jTask: [Job]? = try? api.listJobs()
-        async let sTask: Result<[SessionInfo], Error> = {
-            do { return .success(try await api.listSessions()) }
-            catch { return .failure(error) }
-        }()
-        async let tpTask: TaskPoolSnapshot? = try? api.listManagedTasks()
-        async let lTask: ActivityLogsResponse? = try? api.listActivityLogs(limit: 50)
+        let hTask = Task<HealthInfo?, Never> {
+            let h = try? await api.health()
+            if let h, health?.hasSameContent(as: h) != true {
+                health = h
+            }
+            return h
+        }
+        let localTask = Task<Void, Never> {
+            if let localRes = try? await api.getLocalNode() {
+                localNodeConfig = localRes.node
+                localNodeSupported = localRes.supported
+            }
+        }
+        let sshTask = Task<Void, Never> {
+            if let sshRes = try? await api.listSSHNodes(), sshNodes != sshRes {
+                sshNodes = sshRes
+            }
+        }
+        let jTask = Task<Void, Never> {
+            if let j = try? await api.listJobs() {
+                syncJobsWithNotifications(j)
+            }
+        }
+        let sTask = Task<Void, Never> {
+            if let list = try? await api.listSessions(), sessions != list {
+                sessions = list
+            }
+        }
+        let tpTask = Task<Void, Never> {
+            if let tp = try? await api.listManagedTasks(), taskPool != tp {
+                taskPool = tp
+            }
+        }
+        let lTask = Task<Void, Never> {
+            if let l = try? await api.listActivityLogs(limit: 50) {
+                if recentLogs != l.entries {
+                    recentLogs = l.entries
+                }
+                syncLatestLogSeq(l.latestSeq)
+                syncLastReadLogSeq(l.lastReadSeq)
+            }
+        }
 
-        let (h, localRes, sshRes, j, sRes, tpRes, l) = await (hTask, localTask, sshTask, jTask, sTask, tpTask, lTask)
-        if let h = h, health?.hasSameContent(as: h) != true {
-            health = h
-        }
-        if let localRes = localRes {
-            localNodeConfig = localRes.node
-            localNodeSupported = localRes.supported
-        } else if let h = h {
+        let h = await hTask.value
+        if let h, localNodeConfig == nil {
             localNodeSupported = h.localNodeSupported ?? localNodeSupported
-        }
-        if let sshRes = sshRes, sshNodes != sshRes {
-            sshNodes = sshRes
-        }
-        if let j = j { syncJobsWithNotifications(j) }
-        if case .success(let list) = sRes, sessions != list {
-            sessions = list
-        }
-        if let tp = tpRes, taskPool != tp {
-            taskPool = tp
         }
 
         if h?.colabEnabled ?? colabEnabled {
@@ -600,13 +617,8 @@ final class AppStore: ObservableObject {
             if !whoamiAccounts.isEmpty { whoamiAccounts = [] }
             if !accounts.isEmpty { accounts = [] }
         }
-        if let l = l {
-            if recentLogs != l.entries {
-                recentLogs = l.entries
-            }
-            syncLatestLogSeq(l.latestSeq)
-            syncLastReadLogSeq(l.lastReadSeq)
-        }
+
+        _ = await (localTask.value, sshTask.value, jTask.value, sTask.value, tpTask.value, lTask.value)
 
         if !hasCompletedInitialLoad {
             hasCompletedInitialLoad = true
@@ -671,7 +683,7 @@ final class AppStore: ObservableObject {
 
     func refreshWhoami(force: Bool = false) async {
         guard isAuthenticated else { return }
-        if selectedAccountFilter != "all" {
+        if selectedAccountFilter != "all" && !selectedAccountFilter.hasPrefix("provider:") {
             if let info = try? await api.whoami(force: force, account: selectedAccountFilter) {
                 if whoami != info {
                     whoami = info
@@ -911,6 +923,11 @@ final class AppStore: ObservableObject {
         selectedTab = .jasna
     }
 
+    func openLogCenter(mode: String = "events") {
+        logCenterInitialMode = mode
+        showLogCenterSheet = true
+    }
+
     func checkAppUpdate(manual: Bool = false) async {
         guard !isCheckingAppUpdate else { return }
         if !manual {
@@ -967,9 +984,9 @@ final class AppStore: ObservableObject {
         preferences.ignoredUpdateTag = ""
     }
 
-    func refreshTaskPool() async {
+    func refreshTaskPool(refresh: Bool = false) async {
         guard isAuthenticated else { return }
-        if let snap = try? await api.listManagedTasks(), taskPool != snap {
+        if let snap = try? await api.listManagedTasks(refresh: refresh), taskPool != snap {
             taskPool = snap
         }
     }

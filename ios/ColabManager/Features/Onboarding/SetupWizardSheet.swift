@@ -20,10 +20,9 @@ struct SetupWizardSheet: View {
     @State private var initialized = false
 
     // Local GPU config
-    @State private var localName: String = "local-gpu"
-    @State private var localGpuIndex: String = ""
-    @State private var localWorkDir: String = ""
-    @State private var localJasnaRoot: String = ""
+    @State private var localDraft = LocalNodeDraft()
+    @State private var localHostOS: String = ""
+    @State private var localHostArch: String = ""
     @State private var loadingLocal = false
     @State private var savingLocal = false
     @State private var localError: String?
@@ -31,12 +30,7 @@ struct SetupWizardSheet: View {
     // Colab Auth & Create
     @State private var enablingColab = false
     @State private var showAddAccountSheet = false
-    @State private var colabAccountId: String = "default"
-    @State private var colabDeviceName: String = "gpu-\(Int.random(in: 100...999))"
-    @State private var colabCategory: HardwareCategory = .gpu
-    @State private var colabPresetId: String = "T4"
-    @State private var colabHighMem: Bool = false
-    @State private var colabAutoRetry: Bool = true
+    @State private var colabDraft = ColabDeviceCreateDraft()
     @State private var creatingColab = false
     @State private var colabCreateError: String?
     @State private var colabJob: Job?
@@ -54,14 +48,6 @@ struct SetupWizardSheet: View {
 
     private var colabReady: Bool {
         store.colabEnabled && colabCliReady && !store.readyColabAccounts.isEmpty
-    }
-
-    private var filteredPresets: [HardwarePreset] {
-        HardwarePreset.all.filter { $0.category == colabCategory }
-    }
-
-    private var selectedPreset: HardwarePreset {
-        HardwarePreset.preset(for: colabPresetId)
     }
 
     var body: some View {
@@ -261,24 +247,12 @@ struct SetupWizardSheet: View {
 
     private var localStepView: some View {
         Form {
-            Section {
-                TextField("节点显示名称 (默认 local-gpu)", text: $localName)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                TextField("CUDA_VISIBLE_DEVICES (可选，如 0 或 0,1)", text: $localGpuIndex)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                TextField("工作目录 work_dir (可选)", text: $localWorkDir)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                TextField("Jasna 目录 jasna_root (可选)", text: $localJasnaRoot)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-            } header: {
-                Text("本机 Linux GPU 参数")
-            } footer: {
-                Text("保存并启用后，本机将直接成为算力节点（session key: local::host），立即可用于 Jasna LTX 部署与终端访问。")
-            }
+            LocalNodeFormSections(
+                draft: $localDraft,
+                showEnabledToggle: false,
+                hostOS: localHostOS,
+                hostArch: localHostArch
+            )
 
             if let err = localError {
                 Section {
@@ -297,8 +271,11 @@ struct SetupWizardSheet: View {
                         if savingLocal || loadingLocal {
                             ProgressView()
                         } else {
-                            Label("启用并接入本机算力节点", systemImage: "checkmark.circle.fill")
-                                .font(.subheadline.weight(.semibold))
+                            Label(
+                                store.localNodeConfig?.enabled == true ? "保存更新并返回就绪" : "启用并接入本机算力节点",
+                                systemImage: "checkmark.circle.fill"
+                            )
+                            .font(.subheadline.weight(.semibold))
                         }
                         Spacer()
                     }
@@ -434,77 +411,10 @@ struct SetupWizardSheet: View {
 
     private var colabCreateStepView: some View {
         Form {
-            if !store.readyColabAccounts.isEmpty {
-                Section("目标 Google 账号") {
-                    Picker("所属账号", selection: $colabAccountId) {
-                        ForEach(store.readyColabAccounts) { acc in
-                            HStack {
-                                Text(acc.name)
-                                if let bal = acc.balance {
-                                    Text(String(format: "· %.1f CU", bal))
-                                        .foregroundColor(.secondary)
-                                }
-                            }
-                            .tag(acc.id)
-                        }
-                    }
-                }
-            }
-
-            Section("实例名称与硬件规格") {
-                TextField("设备名称 (如 gpu-l4)", text: $colabDeviceName)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-
-                Picker("硬件类别", selection: $colabCategory) {
-                    ForEach(HardwareCategory.allCases) { cat in
-                        Text(cat.rawValue).tag(cat)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .onChange(of: colabCategory) { nextCat in
-                    if let first = HardwarePreset.all.first(where: { $0.category == nextCat }) {
-                        colabPresetId = first.id
-                        if first.singleShape { colabHighMem = false }
-                    }
-                }
-
-                ForEach(filteredPresets) { preset in
-                    Button {
-                        colabPresetId = preset.id
-                        if preset.singleShape { colabHighMem = false }
-                    } label: {
-                        HStack(alignment: .top, spacing: 10) {
-                            Image(systemName: colabPresetId == preset.id ? "checkmark.circle.fill" : "circle")
-                                .foregroundColor(colabPresetId == preset.id ? .accentColor : .secondary)
-                            VStack(alignment: .leading, spacing: 3) {
-                                HStack(spacing: 6) {
-                                    Text(preset.label)
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundColor(.primary)
-                                    if let badge = preset.badge {
-                                        StatusBadge(text: badge, color: .orange, compact: true)
-                                    }
-                                    Spacer()
-                                    Text(preset.rateLabel)
-                                        .font(.caption2.monospacedDigit())
-                                        .foregroundColor(.accentColor)
-                                }
-                                Text(preset.vramOrMem)
-                                    .font(.caption2)
-                                    .foregroundColor(.secondary)
-                            }
-                        }
-                        .padding(.vertical, 2)
-                    }
-                    .buttonStyle(.plain)
-                }
-
-                if !selectedPreset.singleShape {
-                    Toggle("高内存规格 (High-RAM)", isOn: $colabHighMem)
-                }
-                Toggle("资源紧张时自动排队重试", isOn: $colabAutoRetry)
-            }
+            ColabDeviceCreateFormSections(
+                draft: $colabDraft,
+                accounts: store.readyColabAccounts
+            )
 
             if let job = colabJob {
                 Section("创建任务进度 (\(job.status))") {
@@ -571,7 +481,7 @@ struct SetupWizardSheet: View {
                 .disabled(
                     creatingColab ||
                     (colabJob?.isActive == true) ||
-                    trimmedOrNil(colabDeviceName) == nil ||
+                    trimmedOrNil(colabDraft.sessionName) == nil ||
                     !colabReady
                 )
             }
@@ -699,16 +609,7 @@ struct SetupWizardSheet: View {
     }
 
     private func syncColabAccountSelection() {
-        let ready = store.readyColabAccounts
-        if ready.contains(where: { $0.id == colabAccountId }) { return }
-        if store.selectedAccountFilter != "all",
-           ready.contains(where: { $0.id == store.selectedAccountFilter }) {
-            colabAccountId = store.selectedAccountFilter
-        } else if ready.contains(where: { $0.id == store.defaultAccountId }) {
-            colabAccountId = store.defaultAccountId
-        } else if let first = ready.first {
-            colabAccountId = first.id
-        }
+        colabDraft.syncDefaultAccount(from: store, onlyReadyAccounts: true)
     }
 
     private func trimmedOrNil(_ s: String) -> String? {
@@ -720,30 +621,25 @@ struct SetupWizardSheet: View {
         loadingLocal = true
         defer { loadingLocal = false }
         if let res = try? await store.api.getLocalNode() {
-            let n = res.node
-            localName = n.name.isEmpty ? "local-gpu" : n.name
-            localGpuIndex = n.gpuIndex ?? ""
-            localWorkDir = n.workDir ?? ""
-            localJasnaRoot = n.jasnaRoot ?? ""
+            localDraft.load(from: res.node)
+            localHostOS = res.hostOS
+            localHostArch = res.hostArch
         } else if let n = store.localNodeConfig {
-            localName = n.name.isEmpty ? "local-gpu" : n.name
-            localGpuIndex = n.gpuIndex ?? ""
-            localWorkDir = n.workDir ?? ""
-            localJasnaRoot = n.jasnaRoot ?? ""
+            localDraft.load(from: n)
         }
     }
 
     private func saveLocalNode() async {
+        let cfg: LocalNodeConfig
+        do {
+            cfg = try localDraft.toConfig(forceEnabled: true)
+        } catch {
+            localError = error.localizedDescription
+            return
+        }
         savingLocal = true
         localError = nil
         defer { savingLocal = false }
-
-        var cfg = store.localNodeConfig ?? LocalNodeConfig()
-        cfg.enabled = true
-        cfg.name = trimmedOrNil(localName) ?? "local-gpu"
-        cfg.gpuIndex = trimmedOrNil(localGpuIndex)
-        cfg.workDir = trimmedOrNil(localWorkDir)
-        cfg.jasnaRoot = trimmedOrNil(localJasnaRoot)
 
         let ok = await store.saveLocalNode(cfg)
         if ok {
@@ -760,21 +656,11 @@ struct SetupWizardSheet: View {
         colabCreateError = nil
         defer { creatingColab = false }
 
-        let trimmed = colabDeviceName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let req = CreateSessionRequest(
-            accountId: store.readyColabAccounts.isEmpty ? nil : colabAccountId,
-            name: trimmed,
-            gpu: selectedPreset.gpu,
-            tpu: selectedPreset.tpu,
-            highMem: selectedPreset.singleShape ? false : colabHighMem,
-            autoRetry: colabAutoRetry,
-            retryIntervalSec: 20,
-            maxRetries: 0
-        )
+        let req = colabDraft.toRequest(accountsEmpty: store.readyColabAccounts.isEmpty)
         do {
             let job = try await store.api.createSession(req)
             colabJob = job
-            startPollingColabJob(job.id, fallbackTitle: trimmed)
+            startPollingColabJob(job.id, fallbackTitle: req.name)
         } catch {
             colabCreateError = error.localizedDescription
         }

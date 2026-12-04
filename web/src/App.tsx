@@ -7,6 +7,7 @@ import { Layout, type NavTab } from './components/Layout';
 import { LogCenterDrawer } from './components/LogCenterDrawer';
 import { SetupWizardModal } from './components/SetupWizardModal';
 import { ToastProvider, useToast } from './components/Toast';
+import { ConfirmProvider } from './components/ui/ConfirmDialog';
 import { AccountsPage } from './pages/Accounts';
 import { Dashboard } from './pages/Dashboard';
 import { Devices } from './pages/Devices';
@@ -57,6 +58,7 @@ const AppInner: React.FC = () => {
   const [globalStreamConnected, setGlobalStreamConnected] = useState(false);
   const [terminalMounted, setTerminalMounted] = useState(() => initialRoute.tab === 'terminal');
   const [filesMounted, setFilesMounted] = useState(() => initialRoute.tab === 'files');
+  const [logsInitialSubTab, setLogsInitialSubTab] = useState<'events' | 'cli'>('events');
   const [terminalConnected, setTerminalConnected] = useState(false);
   const [terminalConnectedCount, setTerminalConnectedCount] = useState(0);
   const [terminalSession, setTerminalSession] = useState('');
@@ -244,48 +246,41 @@ const AppInner: React.FC = () => {
     async (force = false) => {
       setRefreshing(true);
       try {
-        const [hRes, aRes, jRes, cfgRes, sRes, uRes, lRes, tpRes] = await Promise.allSettled([
-          api.health(),
-          api.listAccounts(),
-          api.listJobs(),
-          api.getSettings(),
-          api.listSessions(force),
-          api.usage(force),
-          api.listActivityLogs({ limit: 50 }),
-          api.listManagedTasks(),
+        await Promise.allSettled([
+          api.health().then((h) => setHealth(h)),
+          api.listAccounts().then((a) => {
+            setAccounts(a.accounts || []);
+            if (a.default_account_id) {
+              setDefaultAccountId(a.default_account_id);
+            }
+          }),
+          api.listJobs().then((j) => syncJobsWithNotify(j.jobs || [])),
+          api.getSettings().then((cfg) => {
+            setAutoRefreshSec(cfg.config.auto_refresh_sec);
+            setRuntimeAlertIntervalHours(cfg.config.runtime_alert_interval_hours ?? 6);
+          }),
+          api.listSessions(force).then((s) => {
+            setSessions(s.sessions || []);
+            setSessionsLoaded(true);
+          }),
+          api.usage(force).then(
+            (u) => {
+              setUsage(u);
+              setUsageError('');
+            },
+            (err) => {
+              setUsageError(err instanceof Error ? err.message : '获取失败');
+            }
+          ),
+          api.listActivityLogs({ limit: 50 }).then((l) => {
+            setRecentLogs(l.entries || []);
+            if (l.latest_seq > 0) {
+              setLatestLogSeq((prev) => Math.max(prev, l.latest_seq));
+            }
+            syncLastReadLogSeq(l.last_read_seq);
+          }),
+          api.listManagedTasks().then((tp) => setTaskPool(tp)),
         ]);
-        if (hRes.status === 'fulfilled') setHealth(hRes.value);
-        if (aRes.status === 'fulfilled') {
-          setAccounts(aRes.value.accounts || []);
-          if (aRes.value.default_account_id) {
-            setDefaultAccountId(aRes.value.default_account_id);
-          }
-        }
-        if (jRes.status === 'fulfilled') syncJobsWithNotify(jRes.value.jobs || []);
-        if (cfgRes.status === 'fulfilled') {
-          setAutoRefreshSec(cfgRes.value.config.auto_refresh_sec);
-          setRuntimeAlertIntervalHours(cfgRes.value.config.runtime_alert_interval_hours ?? 6);
-        }
-        if (sRes.status === 'fulfilled') {
-          setSessions(sRes.value.sessions || []);
-          setSessionsLoaded(true);
-        }
-        if (uRes.status === 'fulfilled') {
-          setUsage(uRes.value);
-          setUsageError('');
-        } else {
-          setUsageError(uRes.reason instanceof Error ? uRes.reason.message : '获取失败');
-        }
-        if (lRes.status === 'fulfilled') {
-          setRecentLogs(lRes.value.entries || []);
-          if (lRes.value.latest_seq > 0) {
-            setLatestLogSeq((prev) => Math.max(prev, lRes.value.latest_seq));
-          }
-          syncLastReadLogSeq(lRes.value.last_read_seq);
-        }
-        if (tpRes.status === 'fulfilled') {
-          setTaskPool(tpRes.value);
-        }
       } finally {
         setRefreshing(false);
       }
@@ -665,6 +660,7 @@ const AppInner: React.FC = () => {
             health={health}
             runtimeAlertIntervalHours={runtimeAlertIntervalHours}
             taskPool={taskPool}
+            globalStreamConnected={globalStreamConnected}
             onTaskPoolChange={setTaskPool}
             onSelectSession={(sess) => setTargetSession(sess || undefined)}
             onOpenWizard={openWizard}
@@ -706,6 +702,10 @@ const AppInner: React.FC = () => {
               onOpenWizard={openWizard}
               onNavigate={navigate}
               onUploadCountChange={setFilesUploads}
+              onOpenTerminal={(sess, tabId, title) => {
+                setAttachTabReq({ seq: Date.now(), session: sess, tabId, title });
+                navigate('terminal', sess);
+              }}
               onOpenTerminalSplit={(sess) => {
                 setOpenSplitSignal((n) => n + 1);
                 navigate('terminal', sess);
@@ -757,6 +757,7 @@ const AppInner: React.FC = () => {
             unreadCount={unreadLogCount}
             latestLogEntry={latestLogEntry}
             logsClearedTick={logsClearedTick}
+            initialSubTab={logsInitialSubTab}
             onMarkAllRead={markAllLogsRead}
             onSyncLatestSeq={syncLatestLogSeq}
             onSyncLastReadSeq={syncLastReadLogSeq}
@@ -776,7 +777,15 @@ const AppInner: React.FC = () => {
             }}
           />
         )}
-        {tab === 'settings' && <SettingsPage onUpdated={refreshAll} />}
+        {tab === 'settings' && (
+          <SettingsPage
+            onUpdated={refreshAll}
+            onOpenLogs={(subTab = 'events') => {
+              setLogsInitialSubTab(subTab);
+              navigate('logs');
+            }}
+          />
+        )}
       </Layout>
 
       <CreateDeviceModal
@@ -841,7 +850,9 @@ const AppInner: React.FC = () => {
 export default function App() {
   return (
     <ToastProvider>
-      <AppInner />
+      <ConfirmProvider>
+        <AppInner />
+      </ConfirmProvider>
     </ToastProvider>
   );
 }

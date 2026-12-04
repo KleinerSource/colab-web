@@ -22,43 +22,16 @@ struct EditAccountSheet: View {
     @State private var clearRcloneConfig: Bool = false
 
     @State private var saving: Bool = false
-    @State private var testingProxy: Bool = false
-    @State private var proxyResult: ProxyTestResponse?
 
     var body: some View {
         NavigationStack {
             Form {
                 Section("基本设置") {
-                    TextField("账号名称", text: $name)
+                    TextField("显示名称", text: $name)
                     Toggle("启用该账号", isOn: $enabled)
                     TextField("低配额告警阈值 (CU，留空使用全局)", text: $alertLowBalanceText)
                         .keyboardType(.decimalPad)
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 10) {
-                            ForEach(AccountColorPalette.options) { opt in
-                                Button {
-                                    color = opt.id
-                                } label: {
-                                    HStack(spacing: 4) {
-                                        Circle()
-                                            .fill(opt.color)
-                                            .frame(width: 12, height: 12)
-                                        Text(opt.label)
-                                            .font(.caption)
-                                    }
-                                    .padding(.horizontal, 9)
-                                    .padding(.vertical, 5)
-                                    .background(color == opt.id ? opt.color.opacity(0.18) : Color.secondary.opacity(0.1))
-                                    .overlay(
-                                        Capsule().strokeBorder(color == opt.id ? opt.color : Color.clear, lineWidth: 1)
-                                    )
-                                    .clipShape(Capsule())
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                        .padding(.vertical, 4)
-                    }
+                    AccountColorPickerView(selection: $color, title: "标签色标")
                     TextField("备注", text: $notes)
                 }
 
@@ -66,30 +39,11 @@ struct EditAccountSheet: View {
                     ProxyConfigSectionContent(
                         draft: $proxyDraft,
                         noneLabel: "继承全局代理"
-                    )
-
-                    Button {
-                        Task { await testProxy() }
-                    } label: {
-                        HStack {
-                            if testingProxy {
-                                ProgressView()
-                            } else {
-                                Image(systemName: "network.badge.shield.half.filled")
-                            }
-                            Text("测试代理连通性")
-                        }
-                    }
-                    .disabled(testingProxy)
-
-                    if let res = proxyResult {
-                        HStack {
-                            Image(systemName: res.ok ? "checkmark.circle.fill" : "xmark.circle.fill")
-                                .foregroundColor(res.ok ? .green : .red)
-                            Text(res.ok ? "连通成功 · \(res.latencyMs)ms" : (res.error ?? "连接失败"))
-                                .font(.caption)
-                                .foregroundColor(res.ok ? .green : .red)
-                        }
+                    ) { http, https in
+                        try await store.api.testAccountProxy(
+                            id: account.id,
+                            payload: ProxyTestRequest(httpProxy: http, httpsProxy: https)
+                        )
                     }
                 } header: {
                     Text("代理配置（留空继承全局代理）")
@@ -181,29 +135,6 @@ struct EditAccountSheet: View {
                     uploadSuffix = ov.uploadSuffix ?? ""
                 }
             }
-        }
-    }
-
-    private func testProxy() async {
-        let pair: (http: String, https: String)
-        do {
-            pair = try proxyDraft.buildPair()
-        } catch {
-            store.showToast(.error, title: "代理配置无效", detail: error.localizedDescription)
-            return
-        }
-        testingProxy = true
-        defer { testingProxy = false }
-        do {
-            proxyResult = try await store.api.testAccountProxy(
-                id: account.id,
-                payload: ProxyTestRequest(
-                    httpProxy: pair.http,
-                    httpsProxy: pair.https
-                )
-            )
-        } catch {
-            store.showToast(.error, title: "代理测试失败", detail: error.localizedDescription)
         }
     }
 

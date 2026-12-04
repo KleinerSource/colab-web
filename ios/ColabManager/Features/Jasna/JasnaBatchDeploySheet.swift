@@ -149,7 +149,7 @@ struct JasnaBatchDeploySheet: View {
         let isSelected = selectedNodes.contains(node.nodeKey)
         let badge = TaskCenterHelpers.readinessBadge(node)
         let gpuText = TaskCenterHelpers.gpuSummary(node.gpus, fallbackCount: node.gpuCount)
-        let diskText = node.diskFreeGB > 0 ? String(format: "剩 %.0fG", node.diskFreeGB) : "--"
+        let diskText = node.compactDiskSummaryText
         let isDeploying = node.deployBusy || node.deployStage == "queued" || node.deployStage == "deploying"
         let deployPct = max(0, min(100, Int(node.deployProgress.rounded())))
 
@@ -188,7 +188,7 @@ struct JasnaBatchDeploySheet: View {
                             .lineLimit(1)
                         Text("|")
                         Text(diskText)
-                            .foregroundColor(node.diskFreeGB > 0 && node.diskFreeGB < 10 ? .orange : .secondary)
+                            .foregroundColor(node.isDiskLow ? .orange : .secondary)
                         if let ver = node.jasnaVersion, !ver.isEmpty, node.jasnaInstalled {
                             Text("|")
                             Text(ver)
@@ -432,13 +432,12 @@ struct JasnaBatchDeploySheet: View {
         payload.releaseVersion = releaseVersion.trimmingCharacters(in: .whitespacesAndNewlines)
         payload.maxConcurrent = maxConcurrent
         payload.autoUpgradeWorker = autoUpgradeWorker
-        payload.gpuIndex = ""
         payload.licenseCode = ""
         payload.rcloneConfig = clearRclone ? "" : rcloneConfig.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
             let updated = try await store.api.updateJasnaConfig(
                 payload,
-                clearLicenseCode: true,
+                clearLicenseCode: false,
                 clearRcloneConfig: clearRclone
             )
             cfgMeta = updated

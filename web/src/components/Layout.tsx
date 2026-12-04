@@ -304,7 +304,7 @@ export const Layout: React.FC<LayoutProps> = ({
         <div className="flex items-center gap-1.5">
           <span className="font-bold text-sm tracking-tight truncate">{health?.product_name || 'Jasna Studio'}</span>
           <span className="text-[10px] px-1.5 py-0.5 rounded-md font-mono font-semibold bg-amber-500/15 text-amber-500 shrink-0">
-            v{health?.app_version || '0.8.1'}
+            v{health?.app_version || '0.8.2'}
           </span>
         </div>
         <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
@@ -326,7 +326,6 @@ export const Layout: React.FC<LayoutProps> = ({
           sessions={totalNodes}
           scope={accountScope}
           colabEnabled={colabEnabled}
-          localNodeSupported={Boolean(health?.local_node_supported)}
           onChangeScope={onChangeAccountScope}
           onOpenManage={() => onSelectTab('accounts')}
           onOpenNodes={() => onSelectTab('devices')}
@@ -359,7 +358,6 @@ export const Layout: React.FC<LayoutProps> = ({
               sessions={totalNodes}
               scope={accountScope}
               colabEnabled={colabEnabled}
-              localNodeSupported={Boolean(health?.local_node_supported)}
               onChangeScope={(nextScope) => {
                 onChangeAccountScope(nextScope);
                 setMobileNavOpen(false);
@@ -405,6 +403,7 @@ export const Layout: React.FC<LayoutProps> = ({
           <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
             {activeProvisionJobs.length > 0 && (
               <button
+                type="button"
                 onClick={() => onSelectTab('devices')}
                 title="点击查看后台设备创建队列"
                 className="inline-flex items-center gap-1.5 sm:gap-2 px-2 sm:px-3 py-1.5 rounded-full text-[11px] sm:text-xs font-medium border border-amber-500/40 bg-amber-500/15 text-amber-400 hover:bg-amber-500/25 cursor-pointer"
@@ -484,6 +483,7 @@ export const Layout: React.FC<LayoutProps> = ({
             )}
 
             <button
+              type="button"
               onClick={onRefresh}
               disabled={refreshing}
               title="刷新全部状态"
@@ -493,6 +493,7 @@ export const Layout: React.FC<LayoutProps> = ({
             </button>
 
             <button
+              type="button"
               onClick={onToggleTheme}
               title="切换深色/浅色主题"
               className="p-1.5 sm:p-2 rounded-xl border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer"

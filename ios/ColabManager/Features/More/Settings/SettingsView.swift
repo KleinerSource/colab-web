@@ -27,17 +27,16 @@ struct SettingsView: View {
     @State private var clearTelegramToken = false
     @State private var sshKeyStatus: SSHKeyStatus?
     @State private var saving = false
-    @State private var proxyTesting = false
     @State private var tgTesting = false
     @State private var detectedChats: [DetectedChat] = []
-    @State private var showLogsSheet = false
+    @State private var showLocalNodeSheet = false
     @State private var showRecordsSheet = false
     @State private var showDisabledColabDetails = false
 
     @State private var proxyDraft = ProxyDraft()
 
     private var showLocalNodeSection: Bool {
-        localDraft?.enabled == true || store.localNodeConfig?.enabled == true
+        store.localNodeSupported || localDraft?.enabled == true || store.localNodeConfig?.enabled == true
     }
 
     private var isColabEnabled: Bool {
@@ -94,9 +93,11 @@ struct SettingsView: View {
         .task {
             await loadSettings()
         }
-        .sheet(isPresented: $showLogsSheet) {
-            SystemLogsSheet()
-                .environmentObject(store)
+        .sheet(isPresented: $showLocalNodeSheet) {
+            LocalNodeEditorSheet {
+                Task { await loadSettings() }
+            }
+            .environmentObject(store)
         }
         .sheet(isPresented: $showRecordsSheet) {
             TelegramRecordsSheet()
@@ -231,24 +232,16 @@ struct SettingsView: View {
                 ProxyConfigSectionContent(
                     draft: $proxyDraft,
                     noneLabel: "不使用代理（直连/系统默认）"
-                )
-
-                Button {
-                    Task { await testProxy() }
-                } label: {
-                    HStack {
-                        Label("测试代理连通性", systemImage: "network")
-                        if proxyTesting {
-                            Spacer()
-                            ProgressView()
-                        }
-                    }
+                ) { http, https in
+                    try await store.api.testProxy(
+                        httpProxy: http.isEmpty ? nil : http,
+                        httpsProxy: https.isEmpty ? nil : https
+                    )
                 }
-                .disabled(proxyTesting)
             } header: {
                 Text("全局子进程代理设置")
             } footer: {
-                Text("用于 Telegram 推送与 Colab 通信；私有 SSH 节点可在节点编辑页单独覆盖出口代理。")
+                Text("用于 Telegram 推送与 Colab 通信；私有 SSH / 本机节点可在各自编辑页单独覆盖出口代理。")
             }
         }
     }
@@ -280,11 +273,32 @@ struct SettingsView: View {
                         .tint(.red)
                 }
 
-                DisclosureGroup("通知事件订阅") {
+                DisclosureGroup("通知事件订阅（共 11 项）") {
+                    HStack(spacing: 8) {
+                        Button("全部开启") {
+                            applyTelegramPreset(.all)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                        Button("核心告警") {
+                            applyTelegramPreset(.core)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                        Button("仅错误与停止") {
+                            applyTelegramPreset(.critical)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                    }
+                    .padding(.vertical, 2)
+
                     Toggle("设备创建就绪", isOn: cfg.telegram.notifyDeviceReady)
                     Toggle("设备创建失败", isOn: cfg.telegram.notifyDeviceFail)
+                    Toggle("自动抢卡重试进度", isOn: cfg.telegram.notifyRetryProgress)
                     Toggle("设备停止释放", isOn: cfg.telegram.notifyDeviceStop)
                     Toggle("低余额预警", isOn: cfg.telegram.notifyLowBalance)
+                    Toggle("长时间运行超时提醒", isOn: cfg.telegram.notifyRuntimeAlert)
                     Toggle("Jasna 任务完成", isOn: cfg.telegram.notifyJasnaDone)
                     Toggle("Jasna 任务失败", isOn: cfg.telegram.notifyJasnaFailed)
                     Toggle("Jasna 上传 GD 完成", isOn: cfg.telegram.notifyJasnaUploaded)
@@ -369,40 +383,37 @@ struct SettingsView: View {
 
     @ViewBuilder
     private var localNodeSection: some View {
-        if let local = Binding($localDraft) {
+        if let local = localDraft {
             Section("本机 Linux GPU 节点 (local::host)") {
-                Toggle("启用本机 Linux GPU 节点", isOn: local.enabled)
-                if local.enabled.wrappedValue {
-                    TextField("本机节点名称 (如 local-gpu)", text: local.name)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    TextField(
-                        "本机工作目录 (可选)",
-                        text: Binding(
-                            get: { local.workDir.wrappedValue ?? "" },
-                            set: { local.workDir.wrappedValue = $0.isEmpty ? nil : $0 }
-                        )
+                Toggle(
+                    "启用本机 Linux GPU 节点",
+                    isOn: Binding(
+                        get: { local.enabled },
+                        set: { next in
+                            var updated = local
+                            updated.enabled = next
+                            localDraft = updated
+                            Task {
+                                savingLocalNode = true
+                                _ = await store.saveLocalNode(updated)
+                                savingLocalNode = false
+                            }
+                        }
                     )
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                }
+                )
+                .disabled(savingLocalNode)
+
                 Button {
-                    guard let cfgToSave = localDraft else { return }
-                    Task {
-                        savingLocalNode = true
-                        _ = await store.saveLocalNode(cfgToSave)
-                        savingLocalNode = false
-                    }
+                    showLocalNodeSheet = true
                 } label: {
                     HStack {
-                        Label(savingLocalNode ? "正在保存本机节点..." : "保存本机节点配置", systemImage: "desktopcomputer")
-                        if savingLocalNode {
-                            Spacer()
-                            ProgressView()
-                        }
+                        Label("配置路径、CUDA GPU 与代理", systemImage: "desktopcomputer")
+                        Spacer()
+                        Text(local.name.isEmpty ? "local-gpu" : local.name)
+                            .font(.caption.monospaced())
+                            .foregroundColor(.secondary)
                     }
                 }
-                .disabled(savingLocalNode)
             }
         }
     }
@@ -458,6 +469,7 @@ struct SettingsView: View {
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                 Stepper("Colab 低余额预警：\(Int(cfg.alertLowBalance.wrappedValue)) CU", value: cfg.alertLowBalance, in: 0...500, step: 5)
+                Stepper("长时间运行提醒：每 \(cfg.runtimeAlertIntervalHours.wrappedValue) 小时", value: cfg.runtimeAlertIntervalHours, in: 1...72, step: 1)
 
                 Button {
                     Task { await checkCLIUpdate() }
@@ -471,9 +483,9 @@ struct SettingsView: View {
     private var colabDiagnosticsSection: some View {
         Section("Colab 日志与诊断") {
             Button {
-                showLogsSheet = true
+                store.openLogCenter(mode: "cli")
             } label: {
-                Label("查看后端系统日志", systemImage: "doc.plaintext")
+                Label("前往日志中心查看 colab.log", systemImage: "doc.plaintext")
             }
         }
     }
@@ -526,26 +538,53 @@ struct SettingsView: View {
         }
     }
 
-    private func testProxy() async {
-        let pair: (http: String, https: String)
-        do {
-            pair = try proxyDraft.buildPair()
-        } catch {
-            store.showToast(.error, title: "代理配置无效", detail: error.localizedDescription)
-            return
+    private enum TelegramPreset {
+        case all
+        case core
+        case critical
+    }
+
+    private func applyTelegramPreset(_ preset: TelegramPreset) {
+        guard var tg = draftConfig?.telegram else { return }
+        switch preset {
+        case .all:
+            tg.notifyDeviceReady = true
+            tg.notifyDeviceFail = true
+            tg.notifyRetryProgress = true
+            tg.notifyDeviceStop = true
+            tg.notifyLowBalance = true
+            tg.notifyRuntimeAlert = true
+            tg.notifyJasnaDone = true
+            tg.notifyJasnaFailed = true
+            tg.notifyJasnaUploaded = true
+            tg.notifyExecDone = true
+            tg.notifyInstallDone = true
+        case .core:
+            tg.notifyDeviceReady = true
+            tg.notifyDeviceFail = true
+            tg.notifyRetryProgress = false
+            tg.notifyDeviceStop = true
+            tg.notifyLowBalance = true
+            tg.notifyRuntimeAlert = true
+            tg.notifyJasnaDone = true
+            tg.notifyJasnaFailed = true
+            tg.notifyJasnaUploaded = true
+            tg.notifyExecDone = false
+            tg.notifyInstallDone = false
+        case .critical:
+            tg.notifyDeviceReady = false
+            tg.notifyDeviceFail = true
+            tg.notifyRetryProgress = false
+            tg.notifyDeviceStop = true
+            tg.notifyLowBalance = true
+            tg.notifyRuntimeAlert = true
+            tg.notifyJasnaDone = false
+            tg.notifyJasnaFailed = true
+            tg.notifyJasnaUploaded = false
+            tg.notifyExecDone = false
+            tg.notifyInstallDone = false
         }
-        proxyTesting = true
-        defer { proxyTesting = false }
-        do {
-            let res = try await store.api.testProxy(httpProxy: pair.http, httpsProxy: pair.https)
-            if res.ok {
-                store.showToast(.success, title: "代理连通正常", detail: "HTTP \(res.status ?? 200) · \(res.latencyMs)ms")
-            } else {
-                store.showToast(.error, title: "连通测试失败", detail: res.error)
-            }
-        } catch {
-            store.showToast(.error, title: "测试失败", detail: error.localizedDescription)
-        }
+        draftConfig?.telegram = tg
     }
 
     private func generateSSHKey(overwrite: Bool) async {
@@ -590,57 +629,6 @@ struct SettingsView: View {
             }
         } catch {
             store.showToast(.error, title: "检查更新失败", detail: error.localizedDescription)
-        }
-    }
-}
-
-private struct SystemLogsSheet: View {
-    @EnvironmentObject private var store: AppStore
-    @Environment(\.dismiss) private var dismiss
-
-    @State private var lines: [String] = []
-    @State private var query = ""
-    @State private var loading = false
-
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    if loading && lines.isEmpty {
-                        ProgressView().padding()
-                    } else {
-                        Text(lines.isEmpty ? "暂无日志" : lines.joined(separator: "\n"))
-                            .font(.system(size: 11, design: .monospaced))
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(12)
-                            .textSelection(.enabled)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(AlwaysBounceVerticalAnchor())
-            }
-            .alwaysBounceVertically()
-            .reliableRefreshable {
-                await load()
-            }
-            .navigationTitle("colab.log")
-            .navigationBarTitleDisplayMode(.inline)
-            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "过滤日志")
-            .onSubmit(of: .search) { Task { await load() } }
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
-                }
-            }
-            .task { await load() }
-        }
-    }
-
-    private func load() async {
-        loading = true
-        defer { loading = false }
-        if let res = try? await store.api.systemLogs(lines: 300, q: query) {
-            lines = res.lines
         }
     }
 }

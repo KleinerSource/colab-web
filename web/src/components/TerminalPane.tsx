@@ -237,7 +237,7 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
     if (!session) {
       return (
         <div className="flex-1 rounded-2xl border border-dashed border-slate-300 dark:border-slate-800 flex items-center justify-center text-sm text-slate-500">
-          请先在“设备管理”中创建一台设备后再打开交互式 SSH 终端
+          请先在“设备管理”中接入或启动一台节点后再打开交互式终端
         </div>
       );
     }
@@ -245,11 +245,11 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
     if (!sessionExists) {
       return (
         <div className="flex-1 rounded-2xl border border-amber-500/40 bg-amber-500/10 flex flex-col items-center justify-center gap-2 p-6 text-center">
-          <div className="text-sm font-semibold text-amber-300">
-            设备 "{session}" 已离线或被 Google Colab 服务端回收
+          <div className="text-sm font-semibold text-amber-700 dark:text-amber-300">
+            节点 "{session}" 当前未连接或已离线
           </div>
-          <p className="text-xs text-amber-200/80 max-w-lg">
-            为防止 colab ssh 在会话不存在时静默自动创建默认 CPU 实例，已阻止此次自动重连。请前往“设备管理”重新创建所需 GPU/TPU 设备，或在右上角切换到其他活跃设备。
+          <p className="text-xs text-amber-700/85 dark:text-amber-200/80 max-w-lg">
+            为避免对离线或已释放节点发起无效终端重连，已暂停自动重连。请前往“设备管理”检查或重新连接节点，或在右上角切换到其他在线节点。
           </p>
           {onClose && (
             <button

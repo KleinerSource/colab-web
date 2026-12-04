@@ -11,7 +11,7 @@ import {
   Terminal,
   XCircle,
 } from 'lucide-react';
-import { api } from '../api/client';
+import { ApiError, api } from '../api/client';
 import type { PreflightReport } from '../types';
 import { useToast } from './Toast';
 import { formatGPUSummary } from '../constants/jasna';
@@ -38,7 +38,12 @@ export const PreflightPanel: React.FC<PreflightPanelProps> = ({ session, autoLoa
         setReport(res);
         onReportLoaded?.(res);
       } catch (e) {
-        const msg = e instanceof Error ? e.message : '环境预检失败';
+        const msg =
+          e instanceof ApiError && e.hint
+            ? e.hint
+            : e instanceof Error
+            ? e.message
+            : '环境预检失败';
         setError(msg);
       } finally {
         setLoading(false);
@@ -113,7 +118,7 @@ export const PreflightPanel: React.FC<PreflightPanelProps> = ({ session, autoLoa
                 <Terminal className="w-3.5 h-3.5 text-slate-400" />
                 <span>{report.username || '-'}</span>
                 <span
-                  className={`text-[10px] px-1.5 py-0.2 rounded ${
+                  className={`text-[10px] px-1.5 py-0.5 rounded ${
                     report.can_auto_install_dep
                       ? 'bg-emerald-500/15 text-emerald-500'
                       : 'bg-amber-500/15 text-amber-500'

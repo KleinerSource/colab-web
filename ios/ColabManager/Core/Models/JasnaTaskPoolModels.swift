@@ -604,7 +604,10 @@ struct NodeScheduleCandidate: Codable, Identifiable, Equatable, Hashable {
     let rcloneInstalled: Bool
     let rcloneReady: Bool
     let driveMounted: Bool
+    let diskUsedGB: Double?
+    let diskTotalGB: Double?
     let diskFreeGB: Double
+    let disks: [DiskMountInfo]
     let workDir: String?
     let downloadDir: String?
     let outputDir: String?
@@ -645,7 +648,10 @@ struct NodeScheduleCandidate: Codable, Identifiable, Equatable, Hashable {
         case rcloneInstalled = "rclone_installed"
         case rcloneReady = "rclone_ready"
         case driveMounted = "drive_mounted"
+        case diskUsedGB = "disk_used_gb"
+        case diskTotalGB = "disk_total_gb"
         case diskFreeGB = "disk_free_gb"
+        case disks
         case workDir = "work_dir"
         case downloadDir = "download_dir"
         case outputDir = "output_dir"
@@ -688,7 +694,10 @@ struct NodeScheduleCandidate: Codable, Identifiable, Equatable, Hashable {
         rcloneInstalled = try c.decodeIfPresent(Bool.self, forKey: .rcloneInstalled) ?? false
         rcloneReady = try c.decodeIfPresent(Bool.self, forKey: .rcloneReady) ?? false
         driveMounted = try c.decodeIfPresent(Bool.self, forKey: .driveMounted) ?? false
+        diskUsedGB = try c.decodeIfPresent(Double.self, forKey: .diskUsedGB)
+        diskTotalGB = try c.decodeIfPresent(Double.self, forKey: .diskTotalGB)
         diskFreeGB = try c.decodeIfPresent(Double.self, forKey: .diskFreeGB) ?? 0
+        disks = try c.decodeIfPresent([DiskMountInfo].self, forKey: .disks) ?? []
         workDir = try c.decodeIfPresent(String.self, forKey: .workDir)
         downloadDir = try c.decodeIfPresent(String.self, forKey: .downloadDir)
         outputDir = try c.decodeIfPresent(String.self, forKey: .outputDir)
@@ -703,6 +712,72 @@ struct NodeScheduleCandidate: Codable, Identifiable, Equatable, Hashable {
         eligibleForTrial = try c.decodeIfPresent(Bool.self, forKey: .eligibleForTrial) ?? false
         ineligibleReasons = try c.decodeIfPresent([String].self, forKey: .ineligibleReasons) ?? []
         score = try c.decodeIfPresent(Double.self, forKey: .score) ?? 0
+    }
+
+    var validDisks: [DiskMountInfo] {
+        disks.filter { $0.totalGB > 0 }
+    }
+
+    var hasMultiDisk: Bool {
+        validDisks.count > 1
+    }
+
+    var effectiveDiskFreeGB: Double {
+        if hasMultiDisk {
+            return validDisks.reduce(0.0) { $0 + max(0, $1.freeGB) }
+        }
+        return max(0, validDisks.first?.freeGB ?? diskFreeGB)
+    }
+
+    var effectiveDiskTotalGB: Double {
+        if hasMultiDisk {
+            return validDisks.reduce(0.0) { $0 + max(0, $1.totalGB) }
+        }
+        return max(0, validDisks.first?.totalGB ?? diskTotalGB ?? 0)
+    }
+
+    var effectiveDiskUsedGB: Double {
+        if hasMultiDisk {
+            return validDisks.reduce(0.0) { $0 + max(0, $1.usedGB) }
+        }
+        if let first = validDisks.first {
+            return max(0, first.usedGB)
+        }
+        if let used = diskUsedGB {
+            return max(0, used)
+        }
+        let total = max(0, diskTotalGB ?? 0)
+        return total > 0 ? max(0, total - max(0, diskFreeGB)) : 0
+    }
+
+    var isDiskLow: Bool {
+        if diskFreeGB > 0 && diskFreeGB < 10 {
+            return true
+        }
+        let total = effectiveDiskTotalGB
+        return total > 0 && (effectiveDiskUsedGB / total) >= 0.85
+    }
+
+    var compactDiskSummaryText: String {
+        let free = effectiveDiskFreeGB
+        let total = effectiveDiskTotalGB
+        if free > 0 {
+            let freeStr = Self.formatCompactDiskGB(free)
+            return hasMultiDisk ? "剩 \(freeStr) (\(validDisks.count)盘)" : "剩 \(freeStr)"
+        }
+        if total > 0 {
+            let totalStr = Self.formatCompactDiskGB(total)
+            return hasMultiDisk ? "0G/\(totalStr) (\(validDisks.count)盘)" : "0G/\(totalStr)"
+        }
+        return "--"
+    }
+
+    static func formatCompactDiskGB(_ gb: Double) -> String {
+        let safe = max(0, gb)
+        if safe >= 1024 {
+            return String(format: "%.1fT", safe / 1024.0)
+        }
+        return String(format: "%.0fG", safe)
     }
 }
 

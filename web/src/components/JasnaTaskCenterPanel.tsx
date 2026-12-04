@@ -22,7 +22,6 @@ import {
 } from 'lucide-react';
 import type {
   ManagedTask,
-  NodeScheduleCandidate,
   SessionInfo,
   TaskPoolSnapshot,
 } from '../types';
@@ -34,9 +33,11 @@ import {
   formatPctValue,
   formatTaskDuration,
   formatTaskTime,
+  getNodeReadinessBadge,
   isNodeLocalManagedTask,
   managedTaskToJasnaStatus,
 } from '../constants/jasna';
+import { formatStorageCompactGB, formatStorageGB, summarizeDisks } from '../utils/storage';
 
 interface JasnaTaskCenterPanelProps {
   taskPool: TaskPoolSnapshot | null;
@@ -66,64 +67,6 @@ interface JasnaTaskCenterPanelProps {
 }
 
 type HistoryFilter = 'all' | 'succeeded' | 'failed' | 'cancelled';
-
-function getReadinessBadge(node: NodeScheduleCandidate): {
-  label: string;
-  cls: string;
-} {
-  if (!node.online) {
-    return {
-      label: '离线',
-      cls: 'border-slate-600/40 bg-slate-800 text-slate-400',
-    };
-  }
-  if (node.deploy_stage === 'queued') {
-    return {
-      label: '下发部署中',
-      cls: 'border-sky-500/30 bg-sky-500/15 text-sky-400',
-    };
-  }
-  if (node.deploy_busy || node.deploy_stage === 'deploying') {
-    return {
-      label: '部署中',
-      cls: 'border-sky-500/30 bg-sky-500/15 text-sky-400',
-    };
-  }
-  if (node.deploy_stage === 'failed' && !node.jasna_installed) {
-    return {
-      label: '部署失败',
-      cls: 'border-rose-500/30 bg-rose-500/15 text-rose-400',
-    };
-  }
-  if (!node.overview_ready) {
-    return {
-      label: '环境探测中',
-      cls: 'border-sky-500/30 bg-sky-500/15 text-sky-400',
-    };
-  }
-  if (!node.jasna_installed) {
-    return {
-      label: '未部署 Jasna',
-      cls: 'border-rose-500/30 bg-rose-500/15 text-rose-400',
-    };
-  }
-  if (!node.activated) {
-    return {
-      label: '未激活',
-      cls: 'border-amber-500/30 bg-amber-500/15 text-amber-400',
-    };
-  }
-  if (node.eligible_for_run) {
-    return {
-      label: '已就绪',
-      cls: 'border-emerald-500/30 bg-emerald-500/15 text-emerald-400',
-    };
-  }
-  return {
-    label: '未就绪',
-    cls: 'border-rose-500/30 bg-rose-500/15 text-rose-400',
-  };
-}
 
 export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
   taskPool,
@@ -222,18 +165,18 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-sm font-bold">本地中央任务池 · 多节点自动调度</span>
-            <span className="text-[11px] px-2 py-0.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 text-emerald-400 font-mono">
+            <span className="text-[11px] px-2 py-0.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 font-mono">
               就绪节点 {summary.ready_nodes}/{summary.total_nodes} · 空闲槽位 {summary.free_slots}
             </span>
           </div>
-          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
             <span>运行中 {summary.running + summary.dispatching}</span>
             <span>/</span>
             <span>待调度 {summary.pending + summary.paused}</span>
             <span>/</span>
-            <span className="text-emerald-400">已完成 {summary.succeeded}</span>
+            <span className="text-emerald-600 dark:text-emerald-400">已完成 {summary.succeeded}</span>
             <span>/</span>
-            <span className={summary.failed > 0 ? 'text-rose-400' : ''}>
+            <span className={summary.failed > 0 ? 'text-rose-600 dark:text-rose-400' : ''}>
               失败 {summary.failed}
             </span>
           </div>
@@ -251,7 +194,7 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
           <button
             type="button"
             onClick={onOpenBatchDeploy}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20 text-xs font-semibold cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20 text-xs font-semibold cursor-pointer"
           >
             <Rocket className="w-3.5 h-3.5" />
             {(() => {
@@ -275,8 +218,8 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
       {/* Node Readiness Strip */}
       <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="text-xs font-semibold text-slate-300 flex items-center gap-1.5">
-            <Server className="w-3.5 h-3.5 text-emerald-400" />
+          <div className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+            <Server className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
             算力节点就绪概览（点击节点进入环境管理）
           </div>
           <span className="text-[11px] text-slate-500">
@@ -290,7 +233,7 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2.5">
             {nodes.map((node) => {
-              const badge = getReadinessBadge(node);
+              const badge = getNodeReadinessBadge(node);
               const gpuText = formatGPUSummary(node.gpus);
               const gpuList = node.gpus || [];
               const gpuUtilPct =
@@ -321,6 +264,44 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                 !node.eligible_for_run &&
                 badge.label === '未就绪' &&
                 Boolean(node.ineligible_reasons && node.ineligible_reasons.length > 0);
+              const diskSummary = summarizeDisks(
+                node.disks,
+                node.disk_used_gb || 0,
+                node.disk_total_gb || 0,
+                node.disk_free_gb || 0,
+              );
+              const hasMultiDisk = diskSummary.count > 1;
+              const displayDiskFreeGB = hasMultiDisk
+                ? diskSummary.totalFreeGB
+                : diskSummary.totalFreeGB || node.disk_free_gb || 0;
+              const displayDiskTotalGB = hasMultiDisk
+                ? diskSummary.totalSizeGB
+                : diskSummary.totalSizeGB || node.disk_total_gb || 0;
+              const isDiskLow =
+                (node.disk_free_gb > 0 && node.disk_free_gb < 10) ||
+                (displayDiskTotalGB > 0 && diskSummary.totalPct >= 85);
+              const diskTooltip = hasMultiDisk
+                ? diskSummary.disks
+                    .map(
+                      (d) =>
+                        `${d.mount_point}${d.is_primary ? ' (工作盘)' : d.mount_point === '/' ? ' (系统盘)' : ''}: 已用 ${formatStorageGB(d.used_gb)} / ${formatStorageGB(d.total_gb)} · 剩 ${formatStorageGB(d.free_gb)}`,
+                    )
+                    .join('\n')
+                : displayDiskTotalGB > 0
+                ? `已用 ${formatStorageGB(diskSummary.totalUsedGB)} / 总计 ${formatStorageGB(displayDiskTotalGB)} · 剩余可用 ${formatStorageGB(displayDiskFreeGB)}`
+                : displayDiskFreeGB > 0
+                ? `剩余可用 ${formatStorageGB(displayDiskFreeGB)}`
+                : undefined;
+              const diskLabel =
+                displayDiskFreeGB > 0
+                  ? hasMultiDisk
+                    ? `磁盘 剩${formatStorageCompactGB(displayDiskFreeGB)} (${diskSummary.count}盘)`
+                    : `磁盘 剩${formatStorageCompactGB(displayDiskFreeGB)}`
+                  : displayDiskTotalGB > 0
+                  ? hasMultiDisk
+                    ? `磁盘 0G/${formatStorageCompactGB(displayDiskTotalGB)} (${diskSummary.count}盘)`
+                    : `磁盘 0G/${formatStorageCompactGB(displayDiskTotalGB)}`
+                  : '磁盘 --';
               return (
                 <button
                   key={node.node_key}
@@ -343,7 +324,7 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                 >
                   <div className="flex items-center justify-between gap-2">
                     <div className="min-w-0 flex items-center gap-1.5">
-                      <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">
+                      <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
                         {node.provider}
                       </span>
                       <span className="font-semibold text-xs truncate">{node.name}</span>
@@ -358,8 +339,11 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                         ? `槽位 ${node.active_slots}/${node.auto_dispatch_limit || node.max_concurrent || 1}`
                         : gpuText || '待探测 GPU'}
                     </span>
-                    <span className="shrink-0">
-                      磁盘 {node.disk_free_gb > 0 ? `${node.disk_free_gb.toFixed(1)}G` : '--'}
+                    <span
+                      className={`shrink-0 ${isDiskLow ? 'text-amber-400' : ''}`}
+                      title={diskTooltip}
+                    >
+                      {diskLabel}
                     </span>
                   </div>
                   {node.eligible_for_run && gpuText && (
@@ -434,14 +418,6 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                       {node.ineligible_reasons![0]}
                     </div>
                   ) : null}
-                  {(node.output_dir || node.work_dir) && (
-                    <div
-                      className="text-[10px] font-mono text-slate-500 truncate"
-                      title={`工作: ${node.work_dir || '-'} | 输出: ${node.output_dir || '工作目录'}`}
-                    >
-                      输出: {node.output_dir || `${node.work_dir}/jasna-jobs`}
-                    </div>
-                  )}
                 </button>
               );
             })}
@@ -572,19 +548,19 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                       <span
                         className={`px-1.5 py-0.5 rounded border text-[10px] ${
                           mt.state === 'paused'
-                            ? 'border-slate-600/40 bg-slate-800 text-slate-300'
-                            : 'border-amber-500/30 bg-amber-500/15 text-amber-400'
+                            ? 'border-slate-300 dark:border-slate-600/40 bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                            : 'border-amber-500/30 bg-amber-500/15 text-amber-700 dark:text-amber-400'
                         }`}
                       >
                         {mt.state === 'paused' ? '已暂停' : '等待调度'}
                       </span>
-                      <span className="px-1.5 py-0.5 rounded border border-sky-500/30 bg-sky-500/10 text-sky-400 text-[10px]">
+                      <span className="px-1.5 py-0.5 rounded border border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-400 text-[10px]">
                         {formatDispatchModeLabel(mt.dispatch.mode)}
                         {mt.dispatch.mode === 'pinned' && mt.dispatch.target_node
                           ? ` (${mt.dispatch.target_node})`
                           : ''}
                       </span>
-                      <span className="px-1.5 py-0.5 rounded border border-slate-700 bg-slate-900 text-slate-400 text-[10px]">
+                      <span className="px-1.5 py-0.5 rounded border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-900 text-slate-600 dark:text-slate-400 text-[10px]">
                         {formatInputSourceLabel(mt.input_source)}
                       </span>
                     </div>
@@ -702,8 +678,8 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
       {/* Persistent Local History */}
       <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="text-xs font-semibold text-slate-300 flex items-center gap-1.5">
-            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+          <div className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
             本地持久化任务历史 ({historyTasks.length})
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -714,8 +690,8 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                 onClick={() => setHistoryFilter(f)}
                 className={`px-2.5 py-1 rounded-lg text-[11px] cursor-pointer border ${
                   historyFilter === f
-                    ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-400 font-semibold'
-                    : 'border-slate-700 text-slate-400 hover:bg-slate-800'
+                    ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 font-semibold'
+                    : 'border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
                 }`}
               >
                 {f === 'all'
@@ -731,7 +707,7 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
               <select
                 value={historyNodeFilter}
                 onChange={(e) => setHistoryNodeFilter(e.target.value)}
-                className="rounded-lg border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-300 focus:outline-none"
+                className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-[11px] text-slate-700 dark:text-slate-300 focus:outline-none"
               >
                 <option value="all">全部节点</option>
                 {historyNodes.map(([key, name]) => (
@@ -764,8 +740,8 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                           mt.state === 'succeeded'
                             ? 'border-emerald-500/30 bg-emerald-500/15 text-emerald-400'
                             : mt.state === 'failed'
-                            ? 'border-rose-500/30 bg-rose-500/15 text-rose-400'
-                            : 'border-slate-600/40 bg-slate-800 text-slate-300'
+                            ? 'border-rose-500/30 bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                            : 'border-slate-300 dark:border-slate-600/40 bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
                         }`}
                       >
                         {mt.state === 'succeeded'
@@ -778,7 +754,7 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                         {mt.title}
                       </span>
                       {mt.assigned_node && (
-                        <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 text-[10px] font-mono">
+                        <span className="px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-[10px] font-mono">
                           {mt.assigned_node_name || mt.assigned_node}
                         </span>
                       )}

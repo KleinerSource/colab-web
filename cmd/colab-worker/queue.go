@@ -638,7 +638,7 @@ func cmdQueueResume(args []string) error {
 		st.Resumable = false
 		for i := range st.Items {
 			switch st.Items[i].Stage {
-			case "failed", "cancelled", "scanning", "encoding", "denoising", "processing", "upscaling", "exporting", "uploading":
+			case "failed", "cancelled", "downloading", "scanning", "encoding", "denoising", "processing", "upscaling", "exporting", "uploading":
 				st.Items[i].Stage = "pending"
 				st.Items[i].Error = ""
 				st.Items[i].FinishedAt = ""
@@ -946,7 +946,7 @@ func cmdTaskCancel(args []string) error {
 			st.FinishedAt = now
 			for i := range st.Items {
 				switch st.Items[i].Stage {
-				case "scanning", "encoding", "denoising", "processing", "upscaling", "exporting", "uploading":
+				case "downloading", "scanning", "encoding", "denoising", "processing", "upscaling", "exporting", "uploading":
 					st.Items[i].Stage = "cancelled"
 					st.Items[i].Error = "用户手动取消"
 					st.Items[i].FinishedAt = now

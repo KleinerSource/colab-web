@@ -1090,7 +1090,16 @@ struct JasnaStudioView: View {
             showInferenceTag: showInferenceTag,
             isDeleting: deletingTaskIds.contains(task.id),
             onOpenDetail: {
-                selectedDetailTarget = JasnaTaskDetailTarget(id: task.id, initialTask: task)
+                if let matched = (store.taskPool?.tasks ?? []).first(where: { mt in
+                    if let poolId = task.poolTaskId, !poolId.isEmpty, mt.id == poolId {
+                        return true
+                    }
+                    return mt.remoteTaskId == task.id && (mt.assignedNode.isEmpty || mt.assignedNode == selectedSession)
+                }) {
+                    selectedManagedTask = matched
+                } else {
+                    selectedDetailTarget = JasnaTaskDetailTarget(id: task.id, initialTask: task)
+                }
             },
             onOpenLogs: {
                 selectedLogTarget = JasnaLogTarget(task: task)

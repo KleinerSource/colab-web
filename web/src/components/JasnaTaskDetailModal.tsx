@@ -32,6 +32,7 @@ import {
   formatPctValue,
   formatTaskDuration,
   formatTaskTime,
+  formatUploadModeLabel,
   getTaskItemStageBadge,
   getTaskStageMeta,
   isNodeLocalManagedTask,
@@ -132,7 +133,8 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
   );
 
   if (managedTask && adaptedManaged) {
-    const stageMeta = getTaskStageMeta(adaptedManaged);
+    const liveDisplayTask = task || adaptedManaged;
+    const stageMeta = getTaskStageMeta(liveDisplayTask);
     const isRunning = managedTask.state === 'running' || managedTask.state === 'dispatching';
     const isQueued = managedTask.state === 'pending' || managedTask.state === 'paused';
     const isTerminal =
@@ -140,7 +142,10 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
       managedTask.state === 'failed' ||
       managedTask.state === 'cancelled';
     const pctText =
-      managedTask.state === 'succeeded' ? '100%' : formatPctValue(managedTask.progress);
+      liveDisplayTask.stage === 'succeeded' || managedTask.state === 'succeeded'
+        ? '100%'
+        : formatPctValue(liveDisplayTask.progress);
+    const displayDurationSec = Math.max(task?.duration_sec || 0, managedTask.duration_sec || 0);
     const readyCandidates = nodeCandidates.filter((n) =>
       managedTask.spec.mode === 'trial' ? n.eligible_for_trial : n.eligible_for_run,
     );
@@ -149,6 +154,11 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
         ? readyCandidates
         : nodeCandidates.filter((n) => n.online && n.jasna_installed);
     const spec = managedTask.spec;
+    const gpuIdxStr = (task?.gpu_index || managedTask.assigned_gpu || '').trim();
+    const matchedGPU =
+      supportsMultiGPU && gpuIdxStr
+        ? gpus.find((g, idx) => String(g.index ?? idx) === gpuIdxStr)
+        : undefined;
     const sourceDisplay =
       managedTask.input_item?.url ||
       managedTask.input_item?.rclone_path ||
@@ -161,6 +171,8 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
             .filter(Boolean)
             .join(', ')})`
         : '-');
+    const resolvedOutputPath = task?.output_path || managedTask.output_path || task?.output_dir || '';
+    const resolvedRemotePath = task?.remote_path || managedTask.remote_path || '';
 
     return (
       <Modal
@@ -252,7 +264,13 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
               {managedTask.assigned_node && (
                 <button
                   type="button"
-                  onClick={() => onOpenTerminal(managedTask.assigned_node!, '', `Jasna-${managedTask.id.slice(-4)}`)}
+                  onClick={() =>
+                    onOpenTerminal(
+                      managedTask.assigned_node!,
+                      task?.tab_id || '',
+                      `Jasna-${managedTask.id.slice(-4)}`,
+                    )
+                  }
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-200 dark:bg-slate-800 text-slate-800 dark:text-slate-200 hover:bg-slate-300 dark:hover:bg-slate-700 cursor-pointer font-medium"
                 >
                   <TerminalSquare className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" /> 远程终端
@@ -270,6 +288,27 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              {task && !task.local_only && task.stage === 'waiting' && (
+                <button
+                  type="button"
+                  disabled={startingTaskId === task.id || concurrencyFull}
+                  onClick={() => onStartTask(task)}
+                  title={
+                    concurrencyFull
+                      ? `当前并发已满 (${activeTaskCount}/${maxConcurrent})，单激活码最多支持 3 个在线并发`
+                      : '手动占用 1 个并发槽位立即并行执行该任务'
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/30 disabled:opacity-40 cursor-pointer font-semibold"
+                >
+                  {startingTaskId === task.id ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Play className="w-3.5 h-3.5 fill-current" />
+                  )}
+                  {startingTaskId === task.id ? '启动中...' : '并行执行'}
+                </button>
+              )}
+
               {isQueued && onEditManaged && (
                 <button
                   type="button"
@@ -327,7 +366,7 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
                       <select
                         value={reassignNode}
                         onChange={(e) => setReassignNode(e.target.value)}
-                        className="bg-transparent text-[11px] text-slate-800 dark:text-slate-200 focus:outline-none max-w-[140px]"
+                        className="bg-white dark:bg-slate-900 text-[11px] text-slate-800 dark:text-slate-200 focus:outline-none max-w-[140px] rounded px-1"
                       >
                         <option value="">选择节点...</option>
                         {selectableNodes.map((n) => (
@@ -382,7 +421,7 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
           </div>
         }
       >
-        <TaskStageProgress task={adaptedManaged} showPercent={false} />
+        <TaskStageProgress task={liveDisplayTask} showPercent={false} />
 
         {managedTask.wait_reason && isQueued && (
           <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
@@ -406,7 +445,7 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
                 <span className="text-emerald-400">
                   {isQueued
                     ? '耗时: 待调度'
-                    : `${isRunning ? '已耗时' : '总耗时'}: ${formatTaskDuration(managedTask.duration_sec)}`}
+                    : `${isRunning ? '已耗时' : '总耗时'}: ${formatTaskDuration(displayDurationSec)}`}
                 </span>
               </div>
 
@@ -415,16 +454,36 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
                   <span className="text-slate-500">输入来源: </span>
                   {sourceDisplay}
                 </div>
-                {managedTask.output_path && (
+                {task?.input_path && task.input_source !== 'dir' && task.input_path !== sourceDisplay && (
                   <div>
-                    <span className="text-slate-500">实际输出路径: </span>
-                    {managedTask.output_path}
+                    <span className="text-slate-500">输入视频: </span>
+                    {task.input_path}
                   </div>
                 )}
-                {managedTask.remote_path && (
+                {resolvedOutputPath && (
+                  <div>
+                    <span className="text-slate-500">实际输出路径: </span>
+                    {resolvedOutputPath}
+                  </div>
+                )}
+                {resolvedRemotePath && (
                   <div className="text-indigo-400">
                     <span className="text-slate-500">Google Drive: </span>
-                    {managedTask.remote_path}
+                    {resolvedRemotePath}
+                  </div>
+                )}
+                {task && !task.local_only && (
+                  <div>
+                    <span className="text-slate-500">tmux 会话: </span>
+                    {task.tmux_session} ({task.tmux_alive ? '运行中' : '已退出'})
+                  </div>
+                )}
+                {supportsMultiGPU && (gpuIdxStr || gpus.length > 1) && (
+                  <div>
+                    <span className="text-slate-500">计算显卡: </span>
+                    {gpuIdxStr
+                      ? `GPU #${gpuIdxStr}${matchedGPU ? ` (${matchedGPU.name})` : ''}`
+                      : '自动选择空闲 GPU'}
                   </div>
                 )}
                 {managedTask.remote_task_id && (
@@ -654,6 +713,15 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
           >
             {task.mode === 'trial' ? '试用测速' : '正式修复'}
           </span>
+          <span className="px-1.5 py-0.5 rounded-md border border-slate-300 dark:border-slate-600/40 bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-[10px]">
+            {formatInputSourceLabel(task.input_source)}
+          </span>
+          {session && (
+            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 text-[10px] font-mono border border-emerald-500/30">
+              <Server className="w-3 h-3" />
+              {session}
+            </span>
+          )}
           {supportsMultiGPU && gpuIdxStr && (
             <span className="px-1.5 py-0.5 rounded-md bg-violet-500/15 text-violet-700 dark:text-violet-400 text-[10px] font-mono font-semibold border border-violet-500/30">
               GPU #{gpuIdxStr}
@@ -856,6 +924,12 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
             </div>
 
             <div className="space-y-1 text-[11px] font-mono text-slate-400 break-all">
+              {(task.video_url || task.input_rclone_path) && (
+                <div>
+                  <span className="text-slate-500">输入来源: </span>
+                  {task.video_url || task.input_rclone_path}
+                </div>
+              )}
               {task.input_dir && (
                 <div>
                   <span className="text-slate-500">输入目录: </span>
@@ -892,6 +966,68 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
                   {gpuIdxStr
                     ? `GPU #${gpuIdxStr}${matchedGPU ? ` (${matchedGPU.name})` : ''}`
                     : '自动选择空闲 GPU'}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Runtime Task Parameters Grid */}
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3 space-y-2">
+            <div className="text-xs font-semibold text-slate-700 dark:text-slate-300">任务运行参数</div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11px]">
+              <div className="rounded-lg bg-white dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 px-2.5 py-1.5">
+                <div className="text-slate-500">模型</div>
+                <div className="font-mono text-slate-800 dark:text-slate-200 truncate" title={task.model}>
+                  {task.model}
+                </div>
+              </div>
+              <div className="rounded-lg bg-white dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 px-2.5 py-1.5">
+                <div className="text-slate-500">运行模式</div>
+                <div className="font-mono text-slate-800 dark:text-slate-200">
+                  {task.mode === 'trial' ? '试用测速 (trial)' : '正式修复 (run)'}
+                </div>
+              </div>
+              <div className="rounded-lg bg-white dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 px-2.5 py-1.5">
+                <div className="text-slate-500">输入来源</div>
+                <div className="font-mono text-slate-800 dark:text-slate-200 truncate">
+                  {formatInputSourceLabel(task.input_source)}
+                </div>
+              </div>
+              <div className="rounded-lg bg-white dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 px-2.5 py-1.5">
+                <div className="text-slate-500">上传通道</div>
+                <div className="font-mono text-slate-800 dark:text-slate-200 truncate">
+                  {task.auto_upload ? formatUploadModeLabel(task.upload_mode) : '不自动上传'}
+                </div>
+              </div>
+              <div className="rounded-lg bg-white dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 px-2.5 py-1.5">
+                <div className="text-slate-500">输出后缀</div>
+                <div className="font-mono text-slate-800 dark:text-slate-200 truncate">
+                  {task.upload_suffix || '默认/无后缀'}
+                </div>
+              </div>
+              <div className="rounded-lg bg-white dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 px-2.5 py-1.5">
+                <div className="text-slate-500">目标目录</div>
+                <div
+                  className="font-mono text-slate-800 dark:text-slate-200 truncate"
+                  title={task.drive_dest || task.local_copy_dir || task.output_dir || '-'}
+                >
+                  {task.drive_dest || task.local_copy_dir || task.output_dir || '-'}
+                </div>
+              </div>
+              {task.work_dir && (
+                <div className="rounded-lg bg-white dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 px-2.5 py-1.5">
+                  <div className="text-slate-500">工作目录</div>
+                  <div className="font-mono text-slate-800 dark:text-slate-200 truncate" title={task.work_dir}>
+                    {task.work_dir}
+                  </div>
+                </div>
+              )}
+              {task.output_pattern && (
+                <div className="rounded-lg bg-white dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 px-2.5 py-1.5">
+                  <div className="text-slate-500">输出规则</div>
+                  <div className="font-mono text-slate-800 dark:text-slate-200 truncate" title={task.output_pattern}>
+                    {task.output_pattern}
+                  </div>
                 </div>
               )}
             </div>

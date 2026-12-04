@@ -14,6 +14,7 @@ struct JasnaManagedTaskDetailSheet: View {
     @State private var busy = false
     @State private var reassignTargetNode = ""
     @State private var dispatchTargetNode = ""
+    @State private var confirmCancel = false
     @State private var confirmStop = false
     @State private var confirmDelete = false
 
@@ -93,6 +94,14 @@ struct JasnaManagedTaskDetailSheet: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") { dismiss() }
                 }
+            }
+            .confirmationDialog("确认取消该排队任务？", isPresented: $confirmCancel, titleVisibility: .visible) {
+                Button("确认取消等待", role: .destructive) {
+                    Task { await perform { _ = try await store.api.cancelManagedTask(id: liveTask.id) } }
+                }
+                Button("继续保留", role: .cancel) {}
+            } message: {
+                Text("将移出待调度队列并标记为已取消：\(liveTask.title)")
             }
             .confirmationDialog("确认停止正在运行的任务？", isPresented: $confirmStop, titleVisibility: .visible) {
                 Button("确认停止任务", role: .destructive) {
@@ -342,7 +351,7 @@ struct JasnaManagedTaskDetailSheet: View {
                         }
                     }
                     ActionPillButton(title: "取消等待", variant: .destructive, isLoading: busy) {
-                        Task { await perform { _ = try await store.api.cancelManagedTask(id: liveTask.id) } }
+                        confirmCancel = true
                     }
                 } else if liveTask.state.isActive {
                     ActionPillButton(title: "停止任务", variant: .destructive, isLoading: busy) {

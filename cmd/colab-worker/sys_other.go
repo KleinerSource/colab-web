@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -16,6 +17,17 @@ func flockFile(_ *os.File, _, _ bool) error {
 
 func flockWait(_ *os.File, _ bool, _ time.Duration) error {
 	return nil
+}
+
+func flockWaitCtx(ctx context.Context, _ *os.File, _ bool) error {
+	if ctx != nil {
+		return ctx.Err()
+	}
+	return nil
+}
+
+func isFileLockHeld(_ string) bool {
+	return false
 }
 
 func diskFreeBytes(_ string) (uint64, error) {

@@ -19,6 +19,7 @@ import {
   Server,
   Square,
   Trash2,
+  X,
 } from 'lucide-react';
 import type {
   ManagedTask,
@@ -427,7 +428,7 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
 
       {/* Running Across Nodes */}
       <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
-        <div className="text-xs font-semibold text-slate-300 flex items-center gap-1.5">
+        <div className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
           <Play className="w-3.5 h-3.5 text-emerald-400 fill-current" />
           跨节点运行中 ({runningTasks.length})
         </div>
@@ -435,73 +436,81 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
         {runningTasks.length === 0 ? (
           <div className="text-xs text-slate-500 py-2">当前无正在运行的跨节点任务</div>
         ) : (
-          <div className="space-y-2.5">
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5">
             {runningTasks.map((mt) => {
               const adapted = managedTaskToJasnaStatus(mt);
               return (
                 <div
                   key={mt.id}
                   onClick={() => onSelectTask(mt)}
-                  className="rounded-xl border border-emerald-500/30 bg-slate-50/70 dark:bg-slate-950/60 hover:border-emerald-500/50 p-3.5 space-y-2.5 cursor-pointer"
+                  className="rounded-xl border border-emerald-500/30 bg-slate-50/70 dark:bg-slate-950/60 hover:border-emerald-500/50 p-3 flex flex-col justify-between gap-2 cursor-pointer transition-colors"
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="min-w-0 flex flex-wrap items-center gap-1.5">
-                      <Film className="w-4 h-4 text-emerald-400 shrink-0" />
-                      <span className="font-semibold text-sm truncate max-w-[260px]">
-                        {mt.title}
-                      </span>
-                      <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 text-[10px] font-mono">
-                        {mt.assigned_node_name || mt.assigned_node || '派发中'}
-                      </span>
-                      {mt.assigned_gpu && (
-                        <span className="px-1.5 py-0.5 rounded bg-violet-500/15 text-violet-400 border border-violet-500/30 text-[10px] font-mono">
-                          GPU #{mt.assigned_gpu}
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <Film className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                        <span className="font-semibold text-xs truncate" title={mt.title}>
+                          {mt.title}
                         </span>
-                      )}
-                      {(mt.batch_total ?? 0) > 1 && (
-                        <span className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-400 border border-sky-500/30 text-[10px] font-mono">
-                          #{mt.batch_index || 1}/{mt.batch_total}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1">
+                        <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 text-[10px] font-mono">
+                          {mt.assigned_node_name || mt.assigned_node || '派发中'}
                         </span>
-                      )}
+                        {mt.assigned_gpu && (
+                          <span className="px-1.5 py-0.5 rounded bg-violet-500/15 text-violet-600 dark:text-violet-400 border border-violet-500/30 text-[10px] font-mono">
+                            GPU #{mt.assigned_gpu}
+                          </span>
+                        )}
+                        {(mt.batch_total ?? 0) > 1 && (
+                          <span className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-600 dark:text-sky-400 border border-sky-500/30 text-[10px] font-mono">
+                            #{mt.batch_index || 1}/{mt.batch_total}
+                          </span>
+                        )}
+                      </div>
                     </div>
                     <div
-                      className="flex items-center gap-1.5"
+                      className="flex items-center gap-1 shrink-0"
                       onClick={(e) => e.stopPropagation()}
                     >
                       {mt.remote_task_id && (
                         <button
                           type="button"
                           onClick={() => onOpenLogs(mt.id)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-700 hover:bg-slate-800 text-[11px] cursor-pointer"
+                          title="查看日志"
+                          aria-label="查看日志"
+                          className="p-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                         >
-                          <FileText className="w-3 h-3 text-sky-400" /> 日志
+                          <FileText className="w-3.5 h-3.5 text-sky-400" />
                         </button>
                       )}
                       <button
                         type="button"
                         disabled={busyTaskId === mt.id}
                         onClick={() => onCancelTask(mt)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-500/15 text-rose-400 hover:bg-rose-500/25 disabled:opacity-40 text-[11px] cursor-pointer"
+                        title="停止任务"
+                        aria-label="停止任务"
+                        className="p-1.5 rounded-lg bg-rose-500/15 text-rose-500 dark:text-rose-400 hover:bg-rose-500/25 disabled:opacity-40 cursor-pointer"
                       >
-                        <Square className="w-3 h-3 fill-current" /> 停止
+                        <Square className="w-3.5 h-3.5 fill-current" />
                       </button>
                     </div>
                   </div>
 
-                  <TaskStageProgress task={adapted} />
+                  <TaskStageProgress task={adapted} compact />
 
                   {mt.needs_confirm && (
                     <div
-                      className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                      className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px]"
                       onClick={(e) => e.stopPropagation()}
                     >
-                      <span className="text-amber-300 truncate">
+                      <span className="text-amber-600 dark:text-amber-300 truncate" title={mt.confirm_prompt}>
                         等待确认：{mt.confirm_prompt}
                       </span>
                       <button
                         type="button"
                         onClick={() => onConfirmTask(mt.id, 'y')}
-                        className="px-2.5 py-1 rounded-lg bg-amber-500 text-slate-950 font-semibold shrink-0 cursor-pointer"
+                        className="px-2 py-0.5 rounded-md bg-amber-500 text-slate-950 font-semibold shrink-0 cursor-pointer"
                       >
                         发送 y
                       </button>
@@ -516,7 +525,7 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
 
       {/* Local Pending / Paused Queue */}
       <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
-        <div className="text-xs font-semibold text-slate-300 flex items-center gap-1.5">
+        <div className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
           <Clock className="w-3.5 h-3.5 text-amber-400" />
           本地待调度队列 ({queuedTasks.length})
         </div>
@@ -526,7 +535,7 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
             待调度队列为空，点击右上角「发布任务」即可向多节点任务池投递任务
           </div>
         ) : (
-          <div className="space-y-2">
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5">
             {queuedTasks.map((mt, idx) => {
               const readyList = readyNodesForMode(mt.spec.mode);
               const selectedTarget =
@@ -535,18 +544,20 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                 <div
                   key={mt.id}
                   onClick={() => onSelectTask(mt)}
-                  className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 hover:border-amber-500/40 p-3 space-y-2 cursor-pointer"
+                  className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 hover:border-amber-500/40 p-3 flex flex-col justify-between gap-2 cursor-pointer transition-colors"
                 >
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                    <div className="min-w-0 flex flex-wrap items-center gap-1.5">
-                      <span className="font-mono text-[11px] text-amber-400 font-semibold">
-                        #{idx + 1}
-                      </span>
-                      <span className="font-semibold text-xs truncate max-w-[240px]">
-                        {mt.title}
-                      </span>
+                  <div className="space-y-1.5 min-w-0">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0 flex items-center gap-1.5">
+                        <span className="font-mono text-[11px] text-amber-500 dark:text-amber-400 font-semibold shrink-0">
+                          #{idx + 1}
+                        </span>
+                        <span className="font-semibold text-xs truncate" title={mt.title}>
+                          {mt.title}
+                        </span>
+                      </div>
                       <span
-                        className={`px-1.5 py-0.5 rounded border text-[10px] ${
+                        className={`px-1.5 py-0.5 rounded border text-[10px] shrink-0 ${
                           mt.state === 'paused'
                             ? 'border-slate-300 dark:border-slate-600/40 bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
                             : 'border-amber-500/30 bg-amber-500/15 text-amber-700 dark:text-amber-400'
@@ -554,6 +565,9 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                       >
                         {mt.state === 'paused' ? '已暂停' : '等待调度'}
                       </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1">
                       <span className="px-1.5 py-0.5 rounded border border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-400 text-[10px]">
                         {formatDispatchModeLabel(mt.dispatch.mode)}
                         {mt.dispatch.mode === 'pinned' && mt.dispatch.target_node
@@ -563,51 +577,31 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                       <span className="px-1.5 py-0.5 rounded border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-900 text-slate-600 dark:text-slate-400 text-[10px]">
                         {formatInputSourceLabel(mt.input_source)}
                       </span>
+                      {(mt.batch_total ?? 0) > 1 && (
+                        <span className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-600 dark:text-sky-400 border border-sky-500/30 text-[10px] font-mono">
+                          #{mt.batch_index || 1}/{mt.batch_total}
+                        </span>
+                      )}
                     </div>
 
-                    <div
-                      className="flex flex-wrap items-center gap-1.5"
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      <button
-                        type="button"
-                        disabled={idx === 0 || busyTaskId === mt.id}
-                        onClick={() => moveQueuedTask(idx, -1)}
-                        className="p-1 rounded-lg border border-slate-700 hover:bg-slate-800 disabled:opacity-30 cursor-pointer"
-                        title="上移"
+                    {mt.wait_reason && (
+                      <div
+                        className="text-[11px] text-amber-600 dark:text-amber-400/90 flex items-center gap-1 min-w-0"
+                        title={mt.wait_reason}
                       >
-                        <ArrowUp className="w-3 h-3" />
-                      </button>
-                      <button
-                        type="button"
-                        disabled={idx === queuedTasks.length - 1 || busyTaskId === mt.id}
-                        onClick={() => moveQueuedTask(idx, 1)}
-                        className="p-1 rounded-lg border border-slate-700 hover:bg-slate-800 disabled:opacity-30 cursor-pointer"
-                        title="下移"
-                      >
-                        <ArrowDown className="w-3 h-3" />
-                      </button>
-                      {mt.state === 'paused' ? (
-                        <button
-                          type="button"
-                          disabled={busyTaskId === mt.id}
-                          onClick={() => onUnpauseTask(mt)}
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-500/15 text-emerald-400 hover:bg-emerald-500/25 text-[11px] cursor-pointer"
-                        >
-                          <Play className="w-3 h-3" /> 恢复
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          disabled={busyTaskId === mt.id}
-                          onClick={() => onPauseTask(mt)}
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-500/15 text-amber-400 hover:bg-amber-500/25 text-[11px] cursor-pointer"
-                        >
-                          <Pause className="w-3 h-3" /> 暂停
-                        </button>
-                      )}
+                        <AlertTriangle className="w-3 h-3 shrink-0" />
+                        <span className="truncate">{mt.wait_reason}</span>
+                      </div>
+                    )}
+                  </div>
+
+                  <div
+                    className="flex items-center justify-between gap-1.5 pt-2 border-t border-slate-200/70 dark:border-slate-800/80"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <div className="flex items-center gap-1 min-w-0">
                       {readyList.length > 0 && !isNodeLocalManagedTask(mt) ? (
-                        <div className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-1.5 py-0.5">
+                        <div className="inline-flex items-center gap-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-1.5 py-0.5 min-w-0">
                           <select
                             value={selectedTarget}
                             onChange={(e) =>
@@ -616,7 +610,7 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                                 [mt.id]: e.target.value,
                               }))
                             }
-                            className="bg-transparent text-[10px] text-slate-200 focus:outline-none max-w-[110px]"
+                            className="bg-white dark:bg-slate-900 text-[10px] text-slate-700 dark:text-slate-200 focus:outline-none max-w-[92px] truncate rounded px-0.5"
                           >
                             <option value="">自动选点</option>
                             {readyList.map((n) => (
@@ -629,9 +623,9 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                             type="button"
                             disabled={busyTaskId === mt.id}
                             onClick={() => onDispatchNow(mt, selectedTarget || undefined)}
-                            className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-400 hover:bg-emerald-500/30 text-[10px] font-medium cursor-pointer"
+                            className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/30 text-[10px] font-medium cursor-pointer shrink-0"
                           >
-                            立即派发
+                            派发
                           </button>
                         </div>
                       ) : readyList.some((n) => n.node_key === mt.dispatch.target_node) ? (
@@ -639,35 +633,80 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                           type="button"
                           disabled={busyTaskId === mt.id}
                           onClick={() => onDispatchNow(mt)}
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-500/20 text-emerald-400 hover:bg-emerald-500/30 text-[11px] font-medium cursor-pointer"
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/30 text-[10px] font-medium cursor-pointer"
                         >
                           立即派发
                         </button>
-                      ) : null}
+                      ) : (
+                        <div />
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        disabled={idx === 0 || busyTaskId === mt.id}
+                        onClick={() => moveQueuedTask(idx, -1)}
+                        className="p-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 cursor-pointer"
+                        title="上移"
+                        aria-label="上移"
+                      >
+                        <ArrowUp className="w-3 h-3" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={idx === queuedTasks.length - 1 || busyTaskId === mt.id}
+                        onClick={() => moveQueuedTask(idx, 1)}
+                        className="p-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 cursor-pointer"
+                        title="下移"
+                        aria-label="下移"
+                      >
+                        <ArrowDown className="w-3 h-3" />
+                      </button>
+                      {mt.state === 'paused' ? (
+                        <button
+                          type="button"
+                          disabled={busyTaskId === mt.id}
+                          onClick={() => onUnpauseTask(mt)}
+                          className="p-1.5 rounded-lg bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/25 disabled:opacity-40 cursor-pointer"
+                          title="恢复"
+                          aria-label="恢复"
+                        >
+                          <Play className="w-3 h-3" />
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={busyTaskId === mt.id}
+                          onClick={() => onPauseTask(mt)}
+                          className="p-1.5 rounded-lg bg-amber-500/15 text-amber-600 dark:text-amber-400 hover:bg-amber-500/25 disabled:opacity-40 cursor-pointer"
+                          title="暂停"
+                          aria-label="暂停"
+                        >
+                          <Pause className="w-3 h-3" />
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => onEditTask(mt)}
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-700 hover:bg-slate-800 text-[11px] cursor-pointer"
+                        className="p-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                        title="编辑"
+                        aria-label="编辑"
                       >
-                        <Edit3 className="w-3 h-3 text-sky-400" /> 编辑
+                        <Edit3 className="w-3 h-3 text-sky-400" />
                       </button>
                       <button
                         type="button"
                         disabled={busyTaskId === mt.id}
                         onClick={() => onCancelTask(mt)}
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-rose-500/15 text-rose-400 hover:bg-rose-500/25 text-[11px] cursor-pointer"
+                        className="p-1.5 rounded-lg bg-rose-500/15 text-rose-500 dark:text-rose-400 hover:bg-rose-500/25 disabled:opacity-40 cursor-pointer"
+                        title="取消任务"
+                        aria-label="取消任务"
                       >
-                        取消
+                        <X className="w-3 h-3" />
                       </button>
                     </div>
                   </div>
-
-                  {mt.wait_reason && (
-                    <div className="text-[11px] text-amber-400/90 flex items-center gap-1">
-                      <AlertTriangle className="w-3 h-3 shrink-0" />
-                      <span className="truncate">{mt.wait_reason}</span>
-                    </div>
-                  )}
                 </div>
               );
             })}
@@ -723,56 +762,114 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
         {historyTasks.length === 0 ? (
           <div className="text-xs text-slate-500 py-2">暂无匹配的历史任务记录</div>
         ) : (
-          <div className="space-y-2">
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5">
             {historyTasks.map((mt) => {
               const readyList = readyNodesForMode(mt.spec.mode);
               const targetNode = dispatchPickerByTask[mt.id] ?? '';
+              const detailLine = mt.error || mt.remote_path || mt.output_path || '';
               return (
                 <div
                   key={mt.id}
                   onClick={() => onSelectTask(mt)}
-                  className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 hover:border-slate-600 p-3 space-y-2 cursor-pointer"
+                  className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 hover:border-slate-400 dark:hover:border-slate-600 p-3 flex flex-col justify-between gap-2 cursor-pointer transition-colors"
                 >
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                    <div className="min-w-0 flex flex-wrap items-center gap-1.5">
-                      <span
-                        className={`px-1.5 py-0.5 rounded border text-[10px] font-medium ${
-                          mt.state === 'succeeded'
-                            ? 'border-emerald-500/30 bg-emerald-500/15 text-emerald-400'
+                  <div className="space-y-1.5 min-w-0">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0 flex items-center gap-1.5">
+                        <span
+                          className={`px-1.5 py-0.5 rounded border text-[10px] font-medium shrink-0 ${
+                            mt.state === 'succeeded'
+                              ? 'border-emerald-500/30 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                              : mt.state === 'failed'
+                              ? 'border-rose-500/30 bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                              : 'border-slate-300 dark:border-slate-600/40 bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                          }`}
+                        >
+                          {mt.state === 'succeeded'
+                            ? '已完成'
                             : mt.state === 'failed'
-                            ? 'border-rose-500/30 bg-rose-500/15 text-rose-600 dark:text-rose-400'
-                            : 'border-slate-300 dark:border-slate-600/40 bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
-                        }`}
-                      >
-                        {mt.state === 'succeeded'
-                          ? '已完成'
-                          : mt.state === 'failed'
-                          ? '失败'
-                          : '已取消'}
-                      </span>
-                      <span className="font-semibold text-xs truncate max-w-[240px]">
-                        {mt.title}
-                      </span>
-                      {mt.assigned_node && (
-                        <span className="px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-[10px] font-mono">
-                          {mt.assigned_node_name || mt.assigned_node}
+                            ? '失败'
+                            : '已取消'}
                         </span>
-                      )}
-                      <span className="text-[11px] font-mono text-slate-400">
+                        <span className="font-semibold text-xs truncate" title={mt.title}>
+                          {mt.title}
+                        </span>
+                      </div>
+                      <span className="text-[10px] font-mono text-slate-400 shrink-0">
                         {mt.state === 'succeeded' ? '100%' : formatPctValue(mt.progress)} ·{' '}
                         {formatTaskDuration(mt.duration_sec)}
                       </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                      {mt.assigned_node && (
+                        <span className="px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-mono">
+                          {mt.assigned_node_name || mt.assigned_node}
+                        </span>
+                      )}
                       {(mt.attempts?.length ?? 0) > 1 && (
-                        <span className="text-[10px] text-amber-400">
+                        <span className="text-amber-500 dark:text-amber-400">
                           {mt.attempts?.length} 次尝试
                         </span>
                       )}
+                      <span className="ml-auto font-mono text-slate-500">
+                        {formatTaskTime(mt.finished_at || mt.updated_at)}
+                      </span>
                     </div>
 
-                    <div
-                      className="flex flex-wrap items-center gap-1.5"
-                      onClick={(e) => e.stopPropagation()}
-                    >
+                    {detailLine && (
+                      <div
+                        className="text-[11px] font-mono truncate text-slate-400"
+                        title={detailLine}
+                      >
+                        {mt.error ? (
+                          <span className="text-rose-400">{mt.error}</span>
+                        ) : mt.remote_path ? (
+                          <span className="text-indigo-400">GD: {mt.remote_path}</span>
+                        ) : (
+                          mt.output_path
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  <div
+                    className="flex items-center justify-between gap-1.5 pt-2 border-t border-slate-200/70 dark:border-slate-800/80"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    {!isNodeLocalManagedTask(mt) && readyList.length > 0 ? (
+                      <div className="inline-flex items-center gap-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-1.5 py-0.5 min-w-0">
+                        <select
+                          value={targetNode}
+                          onChange={(e) =>
+                            setDispatchPickerByTask((prev) => ({
+                              ...prev,
+                              [mt.id]: e.target.value,
+                            }))
+                          }
+                          className="bg-white dark:bg-slate-900 text-[10px] text-slate-700 dark:text-slate-200 focus:outline-none max-w-[88px] truncate rounded px-0.5"
+                        >
+                          <option value="">换节点...</option>
+                          {readyList.map((n) => (
+                            <option key={n.node_key} value={n.node_key}>
+                              {n.name}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          disabled={!targetNode || busyTaskId === mt.id}
+                          onClick={() => onRetryTask(mt, 'redispatch', targetNode)}
+                          className="px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-600 dark:text-sky-400 hover:bg-sky-500/30 disabled:opacity-40 text-[10px] cursor-pointer shrink-0"
+                        >
+                          重跑
+                        </button>
+                      </div>
+                    ) : (
+                      <div />
+                    )}
+
+                    <div className="flex items-center gap-1 shrink-0">
                       {(mt.resumable ||
                         ((mt.state === 'failed' || mt.state === 'cancelled') &&
                           !!mt.assigned_node &&
@@ -781,89 +878,54 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                           type="button"
                           disabled={busyTaskId === mt.id}
                           onClick={() => onRetryTask(mt, 'resume_in_place')}
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-500/15 text-amber-400 hover:bg-amber-500/25 text-[11px] cursor-pointer"
+                          className="p-1.5 rounded-lg bg-amber-500/15 text-amber-600 dark:text-amber-400 hover:bg-amber-500/25 disabled:opacity-40 cursor-pointer"
+                          title="原节点续传"
+                          aria-label="原节点续传"
                         >
-                          <RotateCcw className="w-3 h-3" /> 原节点续传
+                          <RotateCcw className="w-3 h-3" />
                         </button>
                       )}
                       <button
                         type="button"
                         disabled={busyTaskId === mt.id}
                         onClick={() => onRetryTask(mt, 'redispatch')}
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-500/15 text-emerald-400 hover:bg-emerald-500/25 text-[11px] cursor-pointer"
+                        className="p-1.5 rounded-lg bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/25 disabled:opacity-40 cursor-pointer"
+                        title={isNodeLocalManagedTask(mt) ? '原节点重跑' : '自动重派'}
+                        aria-label={isNodeLocalManagedTask(mt) ? '原节点重跑' : '自动重派'}
                       >
-                        <Send className="w-3 h-3" />{' '}
-                        {isNodeLocalManagedTask(mt) ? '原节点重跑' : '自动重派'}
+                        <Send className="w-3 h-3" />
                       </button>
-                      {!isNodeLocalManagedTask(mt) && readyList.length > 0 && (
-                        <div className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-1.5 py-0.5">
-                          <select
-                            value={targetNode}
-                            onChange={(e) =>
-                              setDispatchPickerByTask((prev) => ({
-                                ...prev,
-                                [mt.id]: e.target.value,
-                              }))
-                            }
-                            className="bg-transparent text-[10px] text-slate-200 focus:outline-none max-w-[100px]"
-                          >
-                            <option value="">换节点...</option>
-                            {readyList.map((n) => (
-                              <option key={n.node_key} value={n.node_key}>
-                                {n.name}
-                              </option>
-                            ))}
-                          </select>
-                          <button
-                            type="button"
-                            disabled={!targetNode || busyTaskId === mt.id}
-                            onClick={() => onRetryTask(mt, 'redispatch', targetNode)}
-                            className="px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-400 hover:bg-sky-500/30 disabled:opacity-40 text-[10px] cursor-pointer"
-                          >
-                            重跑
-                          </button>
-                        </div>
-                      )}
                       <button
                         type="button"
                         onClick={() => onCloneTask(mt)}
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-700 hover:bg-slate-800 text-[11px] cursor-pointer"
+                        className="p-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                        title="复用配置"
+                        aria-label="复用配置"
                       >
-                        <Copy className="w-3 h-3 text-emerald-400" /> 复用配置
+                        <Copy className="w-3 h-3 text-emerald-400" />
                       </button>
                       {mt.remote_task_id && (
                         <button
                           type="button"
                           onClick={() => onOpenLogs(mt.id)}
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-700 hover:bg-slate-800 text-[11px] cursor-pointer"
+                          className="p-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                          title="查看日志"
+                          aria-label="查看日志"
                         >
-                          <FileText className="w-3 h-3 text-sky-400" /> 日志
+                          <FileText className="w-3 h-3 text-sky-400" />
                         </button>
                       )}
                       <button
                         type="button"
                         disabled={busyTaskId === mt.id}
                         onClick={() => onDeleteTask(mt)}
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-rose-500/15 text-rose-400 hover:bg-rose-500/25 text-[11px] cursor-pointer"
+                        className="p-1.5 rounded-lg bg-rose-500/15 text-rose-500 dark:text-rose-400 hover:bg-rose-500/25 disabled:opacity-40 cursor-pointer"
+                        title="删除记录"
+                        aria-label="删除记录"
                       >
                         <Trash2 className="w-3 h-3" />
                       </button>
                     </div>
-                  </div>
-
-                  {(mt.remote_path || mt.output_path || mt.error) && (
-                    <div className="text-[11px] font-mono break-all text-slate-400">
-                      {mt.error ? (
-                        <span className="text-rose-400">{mt.error}</span>
-                      ) : mt.remote_path ? (
-                        <span className="text-indigo-400">GD: {mt.remote_path}</span>
-                      ) : (
-                        mt.output_path
-                      )}
-                    </div>
-                  )}
-                  <div className="text-[10px] font-mono text-slate-500">
-                    结束时间: {formatTaskTime(mt.finished_at || mt.updated_at)}
                   </div>
                 </div>
               );

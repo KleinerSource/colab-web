@@ -246,6 +246,21 @@ export function formatDispatchModeLabel(mode?: string): string {
   }
 }
 
+export function formatUploadModeLabel(mode?: string): string {
+  switch ((mode || '').trim()) {
+    case 'none':
+      return '仅保留在节点本地';
+    case 'local_dir':
+      return '归档到节点本地目录';
+    case 'rclone':
+      return 'Google Drive (rclone)';
+    case 'drive_mount':
+      return 'Google Drive 挂载盘 (/content/drive)';
+    default:
+      return '未设置';
+  }
+}
+
 export function formatInputSourceLabel(source?: string): string {
   switch (source) {
     case 'url':

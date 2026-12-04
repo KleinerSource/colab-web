@@ -1237,3 +1237,324 @@ func TestParseTmuxSessionsOutputAndStaticHostMetadataCache(t *testing.T) {
 		t.Fatalf("expected cached staticHostMetadata within 60s TTL, got %+v", got)
 	}
 }
+
+func setupStageTestEnv(t *testing.T) (stateDir, dlStateDir, downloadDir string) {
+	t.Helper()
+	tmp := t.TempDir()
+	prevState := stateBase
+	prevDlState := downloadStateBase
+	prevProbe := videoProbeFn
+	stateDir = filepath.Join(tmp, "jasna-state")
+	dlStateDir = filepath.Join(tmp, "dl-state")
+	downloadDir = filepath.Join(tmp, "downloads")
+	stateBase = stateDir
+	downloadStateBase = dlStateDir
+	_ = os.MkdirAll(stateDir, 0o700)
+	_ = os.MkdirAll(dlStateDir, 0o700)
+	_ = os.MkdirAll(downloadDir, 0o755)
+	videoProbeFn = func(p string) bool {
+		st, err := os.Stat(p)
+		return err == nil && !st.IsDir() && st.Size() > 0
+	}
+	t.Cleanup(func() {
+		stateBase = prevState
+		downloadStateBase = prevDlState
+		videoProbeFn = prevProbe
+	})
+	return stateDir, dlStateDir, downloadDir
+}
+
+func TestStageTaskInputReusesCacheAcrossTaskIDsAndModes(t *testing.T) {
+	_, _, downloadDir := setupStageTestEnv(t)
+
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("fake-mp4-video-stream-payload"))
+	}))
+	defer srv.Close()
+
+	videoURL := srv.URL + "/episodes/ep01.mp4"
+
+	// Task 1 (single mode) downloads the file into shared cache
+	m1 := &TaskManifest{
+		ID:          "jasna_11111111",
+		InputSource: "url",
+		InputURL:    videoURL,
+		DownloadDir: downloadDir,
+		StageDir:    filepath.Join(downloadDir, ".jasna-stage", "jasna_11111111"),
+	}
+	dlStarts1 := 0
+	p1, staged1, rel1, err := stageTaskInputWithLease(
+		context.Background(), m1,
+		TaskInputManifestItem{Source: "url", URL: videoURL},
+		m1.StageDir, 0,
+		func() { dlStarts1++ }, nil, nil,
+	)
+	if err != nil {
+		t.Fatalf("task 1 stageTaskInputWithLease failed: %v", err)
+	}
+	rel1()
+	if !staged1 || hits.Load() != 1 || dlStarts1 != 1 {
+		t.Fatalf("expected task 1 to download once (staged=%v hits=%d dlStarts=%d)", staged1, hits.Load(), dlStarts1)
+	}
+
+	// Task 2 (new taskID after mid-run cancel) reuses cached file with 0 HTTP hits
+	m2 := &TaskManifest{
+		ID:          "jasna_22222222",
+		InputSource: "url",
+		InputURL:    videoURL,
+		DownloadDir: downloadDir,
+		StageDir:    filepath.Join(downloadDir, ".jasna-stage", "jasna_22222222"),
+	}
+	dlStarts2 := 0
+	p2, staged2, rel2, err := stageTaskInputWithLease(
+		context.Background(), m2,
+		TaskInputManifestItem{Source: "url", URL: videoURL},
+		m2.StageDir, 0,
+		func() { dlStarts2++ }, nil, nil,
+	)
+	if err != nil {
+		t.Fatalf("task 2 stageTaskInputWithLease failed: %v", err)
+	}
+	rel2()
+	if !staged2 || p2 != p1 || hits.Load() != 1 || dlStarts2 != 0 {
+		t.Fatalf("expected task 2 to reuse %q without downloading (got %q staged=%v hits=%d dlStarts=%d)", p1, p2, staged2, hits.Load(), dlStarts2)
+	}
+
+	// Task 3 (batch mode with idxHint=2) also reuses the same cached file without %02d_ duplication
+	m3 := &TaskManifest{
+		ID:          "jasna_33333333",
+		InputSource: "batch",
+		DownloadDir: downloadDir,
+		StageDir:    filepath.Join(downloadDir, ".jasna-stage", "jasna_33333333"),
+	}
+	dlStarts3 := 0
+	p3, staged3, rel3, err := stageTaskInputWithLease(
+		context.Background(), m3,
+		TaskInputManifestItem{Source: "url", URL: videoURL},
+		m3.StageDir, 2,
+		func() { dlStarts3++ }, nil, nil,
+	)
+	if err != nil {
+		t.Fatalf("task 3 stageTaskInputWithLease failed: %v", err)
+	}
+	rel3()
+	if !staged3 || p3 != p1 || hits.Load() != 1 || dlStarts3 != 0 {
+		t.Fatalf("expected batch task 3 to reuse %q without downloading (got %q staged=%v hits=%d dlStarts=%d)", p1, p3, staged3, hits.Load(), dlStarts3)
+	}
+}
+
+func TestStageTaskInputNoCollisionSameFileNameDifferentURL(t *testing.T) {
+	_, _, downloadDir := setupStageTestEnv(t)
+
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("payload-" + r.URL.Path))
+	}))
+	defer srv.Close()
+
+	u1 := srv.URL + "/v1/clip.mp4"
+	u2 := srv.URL + "/v2/clip.mp4"
+
+	m1 := &TaskManifest{ID: "jasna_a1", InputSource: "url", InputURL: u1, DownloadDir: downloadDir}
+	p1, _, rel1, err := stageTaskInputWithLease(context.Background(), m1, TaskInputManifestItem{Source: "url", URL: u1}, "", 0, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rel1()
+
+	m2 := &TaskManifest{ID: "jasna_a2", InputSource: "url", InputURL: u2, DownloadDir: downloadDir}
+	p2, _, rel2, err := stageTaskInputWithLease(context.Background(), m2, TaskInputManifestItem{Source: "url", URL: u2}, "", 0, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rel2()
+
+	if p1 == p2 || hits.Load() != 2 {
+		t.Fatalf("expected distinct cache paths and 2 downloads for different URLs sharing filename, got p1=%q p2=%q hits=%d", p1, p2, hits.Load())
+	}
+}
+
+func TestStageTaskInputReusesDownloadDirAndProtectsFromCleanup(t *testing.T) {
+	_, dlStateDir, downloadDir := setupStageTestEnv(t)
+
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("fresh-download"))
+	}))
+	defer srv.Close()
+
+	// Case 1: Completed record in downloadStateBase (dl_*/status.json) -> reuse with staged=false & never cleanup
+	dlFile := filepath.Join(downloadDir, "movie_4k.mp4")
+	_ = os.WriteFile(dlFile, []byte("already-downloaded-movie"), 0o600)
+	dlBatchDir := filepath.Join(dlStateDir, "dl_abcd1234")
+	_ = os.MkdirAll(dlBatchDir, 0o700)
+	dlURL := srv.URL + "/cdn/movie_4k.mp4"
+	_ = saveJSONAtomic(filepath.Join(dlBatchDir, "status.json"), DownloadBatchStatus{
+		ID:        "dl_abcd1234",
+		TargetDir: downloadDir,
+		Stage:     "succeeded",
+		Items: []DownloadItemStatus{{
+			Index:      0,
+			URL:        dlURL,
+			FileName:   "movie_4k.mp4",
+			OutputPath: dlFile,
+			Stage:      "succeeded",
+		}},
+	})
+
+	m := &TaskManifest{ID: "jasna_dl01", InputSource: "url", InputURL: dlURL, DownloadDir: downloadDir}
+	got1, staged1, rel1, err := stageTaskInputWithLease(context.Background(), m, TaskInputManifestItem{Source: "url", URL: dlURL}, "", 0, nil, nil, nil)
+	if err != nil {
+		t.Fatalf("reuse from dl_* failed: %v", err)
+	}
+	rel1()
+	if staged1 || got1 != dlFile || hits.Load() != 0 {
+		t.Fatalf("expected non-staged reuse of %q (got %q staged=%v hits=%d)", dlFile, got1, staged1, hits.Load())
+	}
+	stageRoot := resolveTaskStageRoot(m, "")
+	cleanupStagedFileIfUnused(stageRoot, got1, m.ID, "url:"+dlURL, nil, nil)
+	if !fileExists(dlFile) {
+		t.Fatalf("file in DownloadDir outside stageRoot must never be deleted")
+	}
+
+	// Case 2: Direct non-generic file in DownloadDir without dl_* record -> reused with staged=false
+	namedFile := filepath.Join(downloadDir, "named_video.mp4")
+	_ = os.WriteFile(namedFile, []byte("named-local-video"), 0o600)
+	namedURL := srv.URL + "/assets/named_video.mp4"
+	m2 := &TaskManifest{ID: "jasna_dl02", InputSource: "url", InputURL: namedURL, DownloadDir: downloadDir}
+	got2, staged2, rel2, err := stageTaskInputWithLease(context.Background(), m2, TaskInputManifestItem{Source: "url", URL: namedURL}, "", 0, nil, nil, nil)
+	if err != nil {
+		t.Fatalf("reuse direct named file failed: %v", err)
+	}
+	rel2()
+	if staged2 || got2 != namedFile || hits.Load() != 0 {
+		t.Fatalf("expected direct DownloadDir reuse %q (got %q staged=%v hits=%d)", namedFile, got2, staged2, hits.Load())
+	}
+
+	// Case 3: Another URL sharing filename named_video.mp4 conflicts with source_index -> must NOT reuse namedFile
+	otherNamedURL := srv.URL + "/other/named_video.mp4"
+	m3 := &TaskManifest{ID: "jasna_dl03", InputSource: "url", InputURL: otherNamedURL, DownloadDir: downloadDir}
+	got3, staged3, rel3, err := stageTaskInputWithLease(context.Background(), m3, TaskInputManifestItem{Source: "url", URL: otherNamedURL}, "", 0, nil, nil, nil)
+	if err != nil {
+		t.Fatalf("conflicting named URL failed: %v", err)
+	}
+	rel3()
+	if !staged3 || got3 == namedFile || hits.Load() != 1 {
+		t.Fatalf("expected conflicting source to download separately (got %q staged=%v hits=%d)", got3, staged3, hits.Load())
+	}
+
+	// Case 4: Generic fallback filename (download.mp4) in DownloadDir without explicit FileName -> must NOT reuse by name alone
+	genericFile := filepath.Join(downloadDir, "download.mp4")
+	_ = os.WriteFile(genericFile, []byte("generic-download"), 0o600)
+	genericURL := srv.URL + "/download"
+	m4 := &TaskManifest{ID: "jasna_dl04", InputSource: "url", InputURL: genericURL, DownloadDir: downloadDir}
+	got4, staged4, rel4, err := stageTaskInputWithLease(context.Background(), m4, TaskInputManifestItem{Source: "url", URL: genericURL}, "", 0, nil, nil, nil)
+	if err != nil {
+		t.Fatalf("generic URL failed: %v", err)
+	}
+	rel4()
+	if !staged4 || got4 == genericFile || hits.Load() != 2 {
+		t.Fatalf("expected generic filename NOT to match DownloadDir file by name alone (got %q staged=%v hits=%d)", got4, staged4, hits.Load())
+	}
+}
+
+func TestStageTaskInputReusesLegacyTaskStageFile(t *testing.T) {
+	stateDir, _, downloadDir := setupStageTestEnv(t)
+
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("unexpected"))
+	}))
+	defer srv.Close()
+
+	legacyURL := srv.URL + "/legacy/ep99.mp4"
+	oldStageDir := filepath.Join(downloadDir, ".jasna-stage", "jasna_old11111")
+	_ = os.MkdirAll(oldStageDir, 0o755)
+	legacyFile := filepath.Join(oldStageDir, "ep99.mp4")
+	_ = os.WriteFile(legacyFile, []byte("legacy-staged-video"), 0o600)
+
+	oldTaskDir := filepath.Join(stateDir, "jasna_old11111")
+	_ = os.MkdirAll(oldTaskDir, 0o700)
+	_ = saveJSONAtomic(filepath.Join(oldTaskDir, "manifest.json"), TaskManifest{
+		ID:          "jasna_old11111",
+		InputSource: "url",
+		InputURL:    legacyURL,
+		StageDir:    oldStageDir,
+		DownloadDir: downloadDir,
+	})
+	_ = saveJSONAtomic(filepath.Join(oldTaskDir, "status.json"), TaskStatus{
+		ID:        "jasna_old11111",
+		Stage:     "cancelled",
+		InputPath: legacyFile,
+	})
+
+	newM := &TaskManifest{
+		ID:          "jasna_new22222",
+		InputSource: "url",
+		InputURL:    legacyURL,
+		DownloadDir: downloadDir,
+	}
+	got, staged, rel, err := stageTaskInputWithLease(context.Background(), newM, TaskInputManifestItem{Source: "url", URL: legacyURL}, "", 0, nil, nil, nil)
+	if err != nil {
+		t.Fatalf("legacy reuse failed: %v", err)
+	}
+	rel()
+	if !staged || got != legacyFile || hits.Load() != 0 {
+		t.Fatalf("expected legacy staged file %q to be reused (got %q staged=%v hits=%d)", legacyFile, got, staged, hits.Load())
+	}
+}
+
+func TestCleanupStagedFileSkipsWhenOtherTaskNeedsSource(t *testing.T) {
+	stateDir, _, downloadDir := setupStageTestEnv(t)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("shared-cached-video"))
+	}))
+	defer srv.Close()
+
+	sharedURL := srv.URL + "/shared/clip.mp4"
+	m1 := &TaskManifest{ID: "jasna_curr1111", InputSource: "url", InputURL: sharedURL, DownloadDir: downloadDir}
+	cachedPath, staged, rel, err := stageTaskInputWithLease(context.Background(), m1, TaskInputManifestItem{Source: "url", URL: sharedURL}, "", 0, nil, nil, nil)
+	if err != nil || !staged {
+		t.Fatalf("stageTaskInputWithLease failed: err=%v staged=%v", err, staged)
+	}
+	rel()
+
+	// Seed a waiting task in stateBase that also needs sharedURL
+	otherDir := filepath.Join(stateDir, "jasna_wait2222")
+	_ = os.MkdirAll(otherDir, 0o700)
+	_ = saveJSONAtomic(filepath.Join(otherDir, "manifest.json"), TaskManifest{
+		ID:          "jasna_wait2222",
+		InputSource: "url",
+		InputURL:    sharedURL,
+		DownloadDir: downloadDir,
+	})
+	otherStPath := filepath.Join(otherDir, "status.json")
+	_ = saveJSONAtomic(otherStPath, TaskStatus{ID: "jasna_wait2222", Stage: "waiting"})
+
+	stageRoot := resolveTaskStageRoot(m1, "")
+	cleanupStagedFileIfUnused(stageRoot, cachedPath, m1.ID, "url:"+sharedURL, nil, nil)
+	if !fileExists(cachedPath) {
+		t.Fatalf("expected cached file to be preserved while waiting task needs it")
+	}
+
+	// Once the other task finishes, cleanup should delete the cached file and clear source_index
+	_ = saveJSONAtomic(otherStPath, TaskStatus{ID: "jasna_wait2222", Stage: "succeeded"})
+	cleanupStagedFileIfUnused(stageRoot, cachedPath, m1.ID, "url:"+sharedURL, nil, nil)
+	if fileExists(cachedPath) {
+		t.Fatalf("expected cached file to be cleaned up once no other active task needs it")
+	}
+	if got := lookupSourceIndex(stageRoot, "url:"+sharedURL); got != "" {
+		t.Fatalf("expected source_index entry to be pruned after cleanup, got %q", got)
+	}
+}

@@ -3,6 +3,7 @@ package jasna
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -3117,5 +3118,85 @@ func TestKillTmuxSessionValidationAndFallback(t *testing.T) {
 	mgr.mu.Unlock()
 	if cached.data == nil || len(cached.data.TmuxSessions) != 1 || cached.data.TmuxSessions[0].TabID != "term-2" {
 		t.Fatalf("expected cached overview to retain only term-2, got %+v", cached.data)
+	}
+}
+
+func TestSubmitTaskToNodeDeterministicStageDirAndDownloadDir(t *testing.T) {
+	tmp := t.TempDir()
+	sessionsPath := filepath.Join(tmp, "sessions.json")
+	_ = os.WriteFile(sessionsPath, []byte(`{"sess_dl":{"name":"sess_dl","endpoint":"ep1"}}`), 0o600)
+	store, err := config.NewStore(filepath.Join(tmp, "cfg.json"), config.AppOverrides{SessionConfigPath: sessionsPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if _, err := store.Update(func(c *config.AppConfig) {
+		c.Jasna.DownloadDir = "/content/my-downloads"
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var manifests []map[string]any
+	spy := &spyRunner{
+		onRun: func(args []string, script string) (colab.RunResult, error) {
+			if strings.Contains(script, workerReadySentinel) {
+				return colab.RunResult{Stdout: workerReadySentinel + "\n"}, nil
+			}
+			if strings.Contains(script, "task-submit") {
+				const b64Prefix = `_in = base64.b64decode("`
+				if idx := strings.Index(script, b64Prefix); idx >= 0 {
+					rest := script[idx+len(b64Prefix):]
+					if end := strings.Index(rest, `"`); end > 0 {
+						if raw, dErr := base64.StdEncoding.DecodeString(rest[:end]); dErr == nil {
+							var body map[string]any
+							if json.Unmarshal(raw, &body) == nil {
+								if mf, ok := body["manifest"].(map[string]any); ok {
+									manifests = append(manifests, mf)
+								}
+							}
+						}
+					}
+				}
+				return colab.RunResult{
+					Stdout: submitSentinel + `{"id":"jasna_deadbeef","stage":"queued","model":"ltx-undistilled"}` + "\n",
+				}, nil
+			}
+			return colab.RunResult{}, nil
+		},
+	}
+
+	mgr := NewManager(spy, store, nil, nil)
+	mgr.mu.Lock()
+	mgr.workerReady["sess_dl"] = workerbin.SHA256()
+	mgr.mu.Unlock()
+	defer mgr.Shutdown()
+
+	req := SubmitTaskRequest{
+		PoolTaskID:  "mt_test1",
+		Mode:        "run",
+		InputSource: "url",
+		VideoURL:    "https://cdn.example.com/demo.mp4",
+		Model:       "ltx-undistilled",
+	}
+	if _, err := mgr.submitTaskToNode(context.Background(), "sess_dl", req); err != nil {
+		t.Fatalf("first submitTaskToNode failed: %v", err)
+	}
+	req.PoolTaskID = "mt_test2"
+	if _, err := mgr.submitTaskToNode(context.Background(), "sess_dl", req); err != nil {
+		t.Fatalf("second submitTaskToNode failed: %v", err)
+	}
+
+	if len(manifests) != 2 {
+		t.Fatalf("expected 2 captured manifests, got %d", len(manifests))
+	}
+	sd1, _ := manifests[0]["stage_dir"].(string)
+	sd2, _ := manifests[1]["stage_dir"].(string)
+	dd1, _ := manifests[0]["download_dir"].(string)
+	wantPrefix := "/content/my-downloads/.jasna-stage/cache/"
+	if dd1 != "/content/my-downloads" {
+		t.Fatalf("expected download_dir=/content/my-downloads, got %q", dd1)
+	}
+	if sd1 == "" || sd1 != sd2 || !strings.HasPrefix(sd1, wantPrefix) {
+		t.Fatalf("expected identical deterministic cache stage_dir with prefix %q, got sd1=%q sd2=%q", wantPrefix, sd1, sd2)
 	}
 }

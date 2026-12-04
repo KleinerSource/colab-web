@@ -792,9 +792,16 @@ func runOneDownload(
 		logLine(fmt.Sprintf("[FAIL] #%d %s: %v", idx+1, fname, err))
 	} else {
 		var sz int64
+		var modUnix int64
 		if st, stErr := os.Stat(outPath); stErr == nil {
 			sz = st.Size()
+			modUnix = st.ModTime().Unix()
 		}
+		indexBase := strings.TrimSpace(manifest.TargetDir)
+		if indexBase == "" {
+			indexBase = filepath.Dir(outPath)
+		}
+		recordSourceIndex(filepath.Join(indexBase, ".jasna-stage"), "url:"+strings.TrimSpace(rawURL), outPath, sz, modUnix)
 		statusData.Items[idx].Stage = "succeeded"
 		statusData.Items[idx].Progress = 100
 		statusData.Items[idx].SizeBytes = sz
@@ -916,7 +923,7 @@ func downloadFileHTTP(
 		if logFn != nil {
 			logFn("下载传输完成，正在校验视频流...")
 		}
-		if !ffprobeHasVideo(partPath) {
+		if !videoProbeFn(partPath) {
 			return errors.New("下载内容不是有效视频或没有视频流。")
 		}
 	} else {

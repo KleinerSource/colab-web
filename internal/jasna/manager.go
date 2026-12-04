@@ -3,6 +3,7 @@ package jasna
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -1402,6 +1403,11 @@ func (m *Manager) SubmitTask(ctx context.Context, session string, req SubmitTask
 	return m.submitTaskToNode(ctx, session, req)
 }
 
+func stageSourceHash(canonical string) string {
+	sum := sha256.Sum256([]byte(canonical))
+	return hex.EncodeToString(sum[:])[:16]
+}
+
 func (m *Manager) submitTaskToNode(ctx context.Context, session string, req SubmitTaskRequest) (*TaskStatus, error) {
 	if err := m.requireOnlineSession(session); err != nil {
 		return nil, err
@@ -1574,12 +1580,41 @@ func (m *Manager) submitTaskToNode(ctx context.Context, session string, req Subm
 	tmuxName := "cw_" + taskID
 	jobWorkBase := nodeWorkDir + "/jasna-jobs/" + taskID
 	workDir := jobWorkBase + "/.jasna-work"
+	trimmedDownloadDir := strings.TrimRight(strings.TrimSpace(nodeDownloadDir), "/")
+	if trimmedDownloadDir == "" {
+		trimmedDownloadDir = strings.TrimRight(strings.TrimSpace(cfg.DownloadDir), "/")
+	}
 	stageDir := ""
-	if req.PoolTaskID != "" {
-		if strings.TrimSpace(nodeDownloadDir) != "" {
-			stageDir = path.Join(strings.TrimRight(nodeDownloadDir, "/"), ".jasna-stage", taskID)
-		} else {
-			stageDir = jobWorkBase + "/inputs"
+	hasStagedInputs := req.PoolTaskID != "" || req.InputSource == "url" || req.InputSource == "rclone"
+	if !hasStagedInputs && req.InputSource == "batch" {
+		for _, it := range req.InputItems {
+			src := strings.ToLower(strings.TrimSpace(it.Source))
+			if src == "url" || src == "rclone" {
+				hasStagedInputs = true
+				break
+			}
+		}
+	}
+	if hasStagedInputs {
+		stageBase := nodeWorkDir + "/jasna-jobs/.jasna-stage"
+		if trimmedDownloadDir != "" {
+			stageBase = path.Join(trimmedDownloadDir, ".jasna-stage")
+		}
+		switch req.InputSource {
+		case "url":
+			if u := strings.TrimSpace(req.VideoURL); u != "" {
+				stageDir = path.Join(stageBase, "cache", stageSourceHash("url:"+u))
+			} else {
+				stageDir = path.Join(stageBase, taskID)
+			}
+		case "rclone":
+			if rp := strings.TrimSpace(req.InputRclonePath); rp != "" {
+				stageDir = path.Join(stageBase, "cache", stageSourceHash("rclone:"+rp))
+			} else {
+				stageDir = path.Join(stageBase, taskID)
+			}
+		default:
+			stageDir = path.Join(stageBase, taskID)
 		}
 	}
 
@@ -1647,6 +1682,7 @@ func (m *Manager) submitTaskToNode(ctx context.Context, session string, req Subm
 		"input_rclone_path":    req.InputRclonePath,
 		"work_dir":             workDir,
 		"stage_dir":            stageDir,
+		"download_dir":         trimmedDownloadDir,
 		"jasna_root":           cfg.JasnaRoot,
 		"max_concurrent":       maxConc,
 		"cleanup_staged_input": cleanupStaged,

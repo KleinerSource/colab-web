@@ -82,9 +82,11 @@ import { TaskStageStepper } from '../components/TaskStageProgress';
 import {
   ACTIVE_TASK_STAGES,
   formatGPUSummary,
+  formatInputSourceLabel,
   formatPctValue,
   formatTaskDuration,
   formatTaskTime,
+  formatUploadModeLabel,
   getTaskStageMeta,
   isMultiGPUCapableNode,
   summarizeTaskTarget,
@@ -799,6 +801,39 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
     [detailManagedTaskId, effectiveTaskPool?.tasks]
   );
 
+  const findLinkedManagedTask = useCallback(
+    (t: JasnaTaskStatus): ManagedTask | null => {
+      const poolTasks = effectiveTaskPool?.tasks || [];
+      if (t.pool_task_id) {
+        const byPoolId = poolTasks.find((mt) => mt.id === t.pool_task_id);
+        if (byPoolId) return byPoolId;
+      }
+      return (
+        poolTasks.find(
+          (mt) => mt.remote_task_id === t.id && (!mt.assigned_node || mt.assigned_node === session)
+        ) ?? null
+      );
+    },
+    [effectiveTaskPool?.tasks, session]
+  );
+
+  const linkedManagedTaskForDetail = useMemo(
+    () => (detailTask ? findLinkedManagedTask(detailTask) : null),
+    [detailTask, findLinkedManagedTask]
+  );
+
+  const liveNodeTaskForManagedDetail = useMemo(() => {
+    if (
+      !detailManagedTask ||
+      detailTask ||
+      !detailManagedTask.remote_task_id ||
+      detailManagedTask.assigned_node !== session
+    ) {
+      return null;
+    }
+    return overview?.tasks.find((t) => t.id === detailManagedTask.remote_task_id) ?? null;
+  }, [detailManagedTask, detailTask, overview?.tasks, session]);
+
   const currentLogId =
     logsTargetId ||
     overview?.active_task?.id ||
@@ -955,8 +990,25 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
     );
   };
 
-  const handleCancelManagedTask = (mt: ManagedTask) => {
-    void runManagedAction(mt.id, '取消/停止任务失败', () => api.cancelManagedTask(mt.id), '已发送取消/停止指令');
+  const handleCancelManagedTask = async (mt: ManagedTask) => {
+    const isQueued = mt.state === 'pending' || mt.state === 'paused';
+    const ok = await confirm({
+      title: isQueued ? '确认取消等待任务' : '确认停止运行中的任务',
+      description: isQueued
+        ? `${mt.title || mt.id} (${mt.id})\n将把该任务从本地待调度队列移出并标记为已取消，取消后可随时在历史记录中重新派发。`
+        : `${mt.title || mt.id} (${mt.id})${
+            mt.assigned_node ? `\n执行节点: ${mt.assigned_node_name || mt.assigned_node}` : ''
+          }\n将中断远端正在执行的任务进程并保留断点缓存，停止后可随时在历史记录中点击「原节点续传」。`,
+      confirmLabel: isQueued ? '确认取消等待' : '确认停止任务',
+      tone: 'danger',
+    });
+    if (!ok) return;
+    void runManagedAction(
+      mt.id,
+      '取消/停止任务失败',
+      () => api.cancelManagedTask(mt.id),
+      isQueued ? '已取消等待任务' : '已发送停止指令'
+    );
   };
 
   const handleRetryManagedTask = (
@@ -1002,6 +1054,9 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
     if (!ok) return;
     if (detailManagedTaskId === mt.id) {
       setDetailManagedTaskId('');
+    }
+    if (detailTask && (detailTask.pool_task_id === mt.id || mt.remote_task_id === detailTask.id)) {
+      setDetailTaskId('');
     }
     void runManagedAction(mt.id, '删除任务记录失败', () => api.deleteManagedTask(mt.id), '已删除记录');
   };
@@ -1451,6 +1506,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
 
   const renderWaitingCardContent = (wt: JasnaTaskStatus, idx: number, isOverlay = false) => {
     const targetLabel = summarizeTaskTarget(wt);
+    const linkedMt = findLinkedManagedTask(wt);
     return (
       <>
         <div className="flex items-center justify-between gap-2">
@@ -1478,11 +1534,16 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
               #{idx + 1}
             </span>
             <span className="font-mono text-[11px] font-semibold text-slate-300 truncate">
-              {wt.id}
+              {linkedMt ? linkedMt.id : wt.id}
             </span>
             {supportsMultiGPU && (wt.gpu_index || hasMultiGPU) && (
               <span className="px-1.5 py-0.5 rounded bg-violet-500/15 text-violet-400 border border-violet-500/30 font-mono text-[10px] shrink-0">
                 {wt.gpu_index ? `GPU #${wt.gpu_index}` : 'GPU 自动'}
+              </span>
+            )}
+            {linkedMt && (linkedMt.batch_total ?? 0) > 1 && (
+              <span className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-400 border border-sky-500/30 font-mono text-[10px] shrink-0">
+                #{linkedMt.batch_index || 1}/{linkedMt.batch_total}
               </span>
             )}
           </div>
@@ -1495,9 +1556,16 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
         </div>
 
         <div className="space-y-0.5">
-          <div className="text-sm font-bold truncate">{wt.model_label || wt.model}</div>
-          <div className="text-[11px] font-mono text-slate-400 truncate" title={targetLabel}>
-            {targetLabel}
+          <div className="flex items-center gap-1.5 min-w-0">
+            <span className="text-sm font-bold truncate" title={linkedMt?.title || wt.model_label || wt.model}>
+              {linkedMt?.title || wt.model_label || wt.model}
+            </span>
+            <span className="px-1.5 py-0.5 rounded border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 text-[10px] shrink-0">
+              {formatInputSourceLabel(linkedMt?.input_source || wt.input_source)}
+            </span>
+          </div>
+          <div className="text-[11px] font-mono text-slate-400 truncate" title={linkedMt ? `${wt.model_label || wt.model} · ${targetLabel}` : targetLabel}>
+            {linkedMt ? `${wt.model_label || wt.model} · ${targetLabel}` : targetLabel}
           </div>
         </div>
 
@@ -2646,6 +2714,9 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                     const pctNum = Math.max(0, Math.min(100, t.progress || 0));
                     const isBatchOrDir =
                       t.input_source === 'batch' || t.input_source === 'dir' || (t.total_items ?? 0) > 1;
+                    const linkedMt = findLinkedManagedTask(t);
+                    const primaryTitle = linkedMt?.title || t.model_label || t.model;
+                    const targetSummary = summarizeTaskTarget(t);
                     return (
                       <div
                         key={t.id}
@@ -2663,18 +2734,22 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex items-center gap-1.5 min-w-0">
                             <span className="font-mono text-[11px] font-semibold text-slate-400 truncate">
-                              {t.id}
+                              {linkedMt ? linkedMt.id : t.id}
                             </span>
                             {supportsMultiGPU && (t.gpu_index || hasMultiGPU) && (
                               <span className="px-1.5 py-0.5 rounded bg-violet-500/15 text-violet-400 border border-violet-500/30 text-[10px] font-mono shrink-0">
                                 {t.gpu_index ? `GPU #${t.gpu_index}` : 'GPU 自动'}
                               </span>
                             )}
-                            {isBatchOrDir && (
+                            {linkedMt && (linkedMt.batch_total ?? 0) > 1 ? (
+                              <span className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-400 border border-sky-500/30 text-[10px] font-mono shrink-0">
+                                #{linkedMt.batch_index || 1}/{linkedMt.batch_total}
+                              </span>
+                            ) : isBatchOrDir ? (
                               <span className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-400 border border-sky-500/30 text-[10px] font-mono shrink-0">
                                 {t.completed_items ?? 0}/{t.total_items || t.items?.length || 0}
                               </span>
-                            )}
+                            ) : null}
                           </div>
                           <div className="flex items-center gap-1.5 shrink-0">
                             <span
@@ -2688,9 +2763,19 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                         </div>
 
                         <div className="space-y-0.5">
-                          <div className="text-sm font-bold truncate">{t.model_label || t.model}</div>
-                          <div className="text-[11px] font-mono text-slate-400 truncate" title={summarizeTaskTarget(t)}>
-                            {summarizeTaskTarget(t)}
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="text-sm font-bold truncate" title={primaryTitle}>
+                              {primaryTitle}
+                            </span>
+                            <span className="px-1.5 py-0.5 rounded border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 text-[10px] shrink-0">
+                              {formatInputSourceLabel(linkedMt?.input_source || t.input_source)}
+                            </span>
+                          </div>
+                          <div
+                            className="text-[11px] font-mono text-slate-400 truncate"
+                            title={linkedMt ? `${t.model_label || t.model} · ${targetSummary}` : targetSummary}
+                          >
+                            {linkedMt ? `${t.model_label || t.model} · ${targetSummary}` : targetSummary}
                           </div>
                         </div>
 
@@ -3206,8 +3291,8 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
 
       {/* Task Detail Modal (opened on clicking any running/waiting/history inference card) */}
       <JasnaTaskDetailModal
-        task={detailTask}
-        managedTask={detailManagedTask}
+        task={detailTask ?? liveNodeTaskForManagedDetail}
+        managedTask={detailManagedTask ?? linkedManagedTaskForDetail}
         nodeCandidates={effectiveTaskPool?.nodes || []}
         session={session}
         gpus={nodeGPUs}
@@ -3244,10 +3329,12 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
         onCancelManaged={handleCancelManagedTask}
         onDeleteManaged={handleDeleteManagedTask}
         onCloneManaged={(mt) => {
+          setDetailTaskId('');
           setDetailManagedTaskId('');
           openCloneManagedModal(mt);
         }}
         onEditManaged={(mt) => {
+          setDetailTaskId('');
           setDetailManagedTaskId('');
           openEditManagedModal(mt);
         }}
@@ -3512,21 +3599,6 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
     </div>
   );
 };
-
-function formatUploadModeLabel(mode?: string): string {
-  switch ((mode || '').trim()) {
-    case 'none':
-      return '仅保留在节点本地';
-    case 'local_dir':
-      return '归档到节点本地目录';
-    case 'rclone':
-      return 'Google Drive (rclone)';
-    case 'drive_mount':
-      return 'Google Drive 挂载盘 (/content/drive)';
-    default:
-      return '未设置';
-  }
-}
 
 function resolveUploadBadgeMeta(
   uploadMode: string | undefined,

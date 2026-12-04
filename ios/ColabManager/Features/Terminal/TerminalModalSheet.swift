@@ -113,39 +113,51 @@ struct TerminalModalSheet: View {
                 Button {
                     controller.sendBytes([0x03])
                 } label: {
+                    let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
                     Text("Ctrl+C")
                         .font(.caption2.monospaced().weight(.semibold))
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
                         .background(Color.red.opacity(0.14))
                         .foregroundColor(.red)
-                        .clipShape(Capsule())
+                        .clipShape(shape)
+                        .overlay(
+                            shape.strokeBorder(Color.red.opacity(0.32), lineWidth: 0.75)
+                        )
                 }
                 .disabled(controller.connectionState != .connected)
 
                 Button {
                     controller.sendText("y\n")
                 } label: {
+                    let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
                     Text("发送 y")
                         .font(.caption2.weight(.semibold))
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
                         .background(Color.orange.opacity(0.15))
                         .foregroundColor(.orange)
-                        .clipShape(Capsule())
+                        .clipShape(shape)
+                        .overlay(
+                            shape.strokeBorder(Color.orange.opacity(0.32), lineWidth: 0.75)
+                        )
                 }
                 .disabled(controller.connectionState != .connected)
 
                 Button {
                     controller.connect(api: store.api, session: target.session, tabId: target.tabId, force: true)
                 } label: {
+                    let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
                     Label("重连", systemImage: "arrow.clockwise")
                         .font(.caption2.weight(.medium))
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
                         .background(Color.secondary.opacity(0.14))
                         .foregroundColor(.primary)
-                        .clipShape(Capsule())
+                        .clipShape(shape)
+                        .overlay(
+                            shape.strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.75)
+                        )
                 }
 
                 Picker("布局", selection: $layout) {

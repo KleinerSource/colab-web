@@ -327,15 +327,21 @@ struct JasnaManagedTaskDetailSheet: View {
 
     private var actionsCard: some View {
         VStack(alignment: .leading, spacing: 10) {
-            FlowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
+            LazyVGrid(
+                columns: [
+                    GridItem(.flexible(), spacing: 8),
+                    GridItem(.flexible(), spacing: 8)
+                ],
+                spacing: 8
+            ) {
                 if !liveTask.remoteTaskId.isEmpty {
-                    ActionPillButton(title: "查看日志", icon: "doc.text", tint: .blue) {
+                    ActionPillButton(title: "查看日志", icon: "doc.text", tint: .blue, fullWidth: true) {
                         dismiss()
                         onOpenLogs(liveTask)
                     }
                 }
                 if !liveTask.assignedNode.isEmpty {
-                    ActionPillButton(title: "远程终端", icon: "terminal", tint: .accentColor) {
+                    ActionPillButton(title: "远程终端", icon: "terminal", tint: .accentColor, fullWidth: true) {
                         let node = liveTask.assignedNode
                         let title = "任务-\(liveTask.id.prefix(6))"
                         dismiss()
@@ -346,38 +352,38 @@ struct JasnaManagedTaskDetailSheet: View {
                         }
                     }
                 }
-                ActionPillButton(title: "复用配置", icon: "doc.on.doc", tint: .green) {
+                ActionPillButton(title: "复用配置", icon: "doc.on.doc", tint: .green, fullWidth: true) {
                     dismiss()
                     onClone(liveTask)
                 }
                 if liveTask.state.isQueued {
                     if !liveTask.external {
-                        ActionPillButton(title: "编辑策略", icon: "slider.horizontal.3", tint: .accentColor) {
+                        ActionPillButton(title: "编辑策略", icon: "slider.horizontal.3", tint: .accentColor, fullWidth: true) {
                             dismiss()
                             onEdit(liveTask)
                         }
                     }
                     if liveTask.state == .paused {
-                        ActionPillButton(title: "恢复调度", icon: "play.fill", tint: .green, isLoading: busy) {
+                        ActionPillButton(title: "恢复调度", icon: "play.fill", tint: .green, isLoading: busy, fullWidth: true) {
                             Task { await perform { _ = try await store.api.unpauseManagedTask(id: liveTask.id) } }
                         }
                     } else {
-                        ActionPillButton(title: "暂停调度", icon: "pause.fill", tint: .orange, isLoading: busy) {
+                        ActionPillButton(title: "暂停调度", icon: "pause.fill", tint: .orange, isLoading: busy, fullWidth: true) {
                             Task { await perform { _ = try await store.api.pauseManagedTask(id: liveTask.id) } }
                         }
                     }
-                    ActionPillButton(title: "取消等待", icon: "xmark", variant: .destructive, isLoading: busy) {
+                    ActionPillButton(title: "取消等待", icon: "xmark", variant: .destructive, isLoading: busy, fullWidth: true) {
                         confirmCancel = true
                     }
                 } else if liveTask.state.isActive {
                     if !liveTask.external || !liveTask.remoteTaskId.isEmpty {
-                        ActionPillButton(title: "停止任务", icon: "stop.fill", variant: .destructive, isLoading: busy) {
+                        ActionPillButton(title: "停止任务", icon: "stop.fill", variant: .destructive, isLoading: busy, fullWidth: true) {
                             confirmStop = true
                         }
                     }
                 } else {
                     if liveTask.canResumeInPlace {
-                        ActionPillButton(title: "原节点续传", icon: "arrow.clockwise", tint: .orange, isLoading: busy) {
+                        ActionPillButton(title: "原节点续传", icon: "arrow.clockwise", tint: .orange, isLoading: busy, fullWidth: true) {
                             Task {
                                 await perform {
                                     _ = try await store.api.retryManagedTask(
@@ -389,7 +395,7 @@ struct JasnaManagedTaskDetailSheet: View {
                         }
                     }
                     if !liveTask.external {
-                        ActionPillButton(title: liveTask.usesNodeLocalInput ? "原节点重跑" : "自动重派", icon: "arrow.triangle.2.circlepath", tint: .green, isLoading: busy) {
+                        ActionPillButton(title: liveTask.usesNodeLocalInput ? "原节点重跑" : "自动重派", icon: "arrow.triangle.2.circlepath", tint: .green, isLoading: busy, fullWidth: true) {
                             Task {
                                 await perform {
                                     _ = try await store.api.retryManagedTask(
@@ -404,7 +410,7 @@ struct JasnaManagedTaskDetailSheet: View {
                         !liveTask.assignedNode.isEmpty &&
                         !(liveTask.outputPath ?? "").isEmpty &&
                         liveTask.spec.mode == "run" {
-                        ActionPillButton(title: "重试上传", icon: "icloud.and.arrow.up", tint: .indigo, isLoading: busy) {
+                        ActionPillButton(title: "重试上传", icon: "icloud.and.arrow.up", tint: .indigo, isLoading: busy, fullWidth: true) {
                             Task {
                                 await perform {
                                     try await store.api.retryUploadManagedTask(id: liveTask.id)
@@ -413,7 +419,7 @@ struct JasnaManagedTaskDetailSheet: View {
                             }
                         }
                     }
-                    ActionPillButton(title: "删除记录", icon: "trash", variant: .destructive, isLoading: busy) {
+                    ActionPillButton(title: "删除记录", icon: "trash", variant: .destructive, isLoading: busy, fullWidth: true) {
                         confirmDelete = true
                     }
                 }
@@ -430,6 +436,7 @@ struct JasnaManagedTaskDetailSheet: View {
                         }
                         .pickerStyle(.menu)
                     }
+                    Spacer(minLength: 4)
                     ActionPillButton(title: "立即派发", icon: "bolt.fill", tint: .green, variant: .tinted, isLoading: busy) {
                         let target = liveTask.usesNodeLocalInput ? nil : (dispatchTargetNode.isEmpty ? nil : dispatchTargetNode)
                         Task {
@@ -450,6 +457,7 @@ struct JasnaManagedTaskDetailSheet: View {
                         }
                     }
                     .pickerStyle(.menu)
+                    Spacer(minLength: 4)
                     ActionPillButton(title: "换节点重跑", icon: "arrow.triangle.2.circlepath", tint: .blue, isLoading: busy) {
                         guard !reassignTargetNode.isEmpty else { return }
                         Task {

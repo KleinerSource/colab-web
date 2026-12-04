@@ -165,14 +165,176 @@ struct FlowLayout: Layout {
     }
 }
 
-// MARK: - Action Pill Button
+// MARK: - Action Button
 
 struct ScalePillButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed ? 0.96 : 1.0)
-            .opacity(configuration.isPressed ? 0.84 : 1.0)
-            .animation(.easeOut(duration: 0.14), value: configuration.isPressed)
+            .scaleEffect(configuration.isPressed ? 0.965 : 1.0)
+            .opacity(configuration.isPressed ? 0.86 : 1.0)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+    }
+}
+
+struct ActionButtonChrome: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
+
+    var tint: Color = .accentColor
+    var variant: ActionPillButton.Variant = .tinted
+    var size: ActionPillButton.Size = .compact
+    var fullWidth: Bool = false
+
+    private var horizontalPadding: CGFloat {
+        size == .compact ? 11 : 14
+    }
+
+    private var verticalPadding: CGFloat {
+        size == .compact ? 8 : 10.5
+    }
+
+    private var cornerRadius: CGFloat {
+        size == .compact ? 9 : 12
+    }
+
+    private var font: Font {
+        size == .compact ? .caption.weight(.semibold) : .subheadline.weight(.semibold)
+    }
+
+    private var resolvedTint: Color {
+        variant == .destructive ? .red : tint
+    }
+
+    private var controlBase: Color {
+        colorScheme == .dark
+            ? Color(UIColor.tertiarySystemGroupedBackground)
+            : Color(UIColor.systemBackground)
+    }
+
+    private var foregroundColor: Color {
+        ActionPillButton.resolvedForegroundColor(
+            tint: tint,
+            variant: variant,
+            colorScheme: colorScheme
+        )
+    }
+
+    @ViewBuilder
+    private var backgroundView: some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        switch variant {
+        case .primary:
+            shape.fill(
+                LinearGradient(
+                    colors: [resolvedTint, resolvedTint.opacity(0.88)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            )
+        case .tinted:
+            ZStack {
+                shape.fill(controlBase)
+                shape.fill(resolvedTint.opacity(colorScheme == .dark ? 0.18 : 0.11))
+            }
+        case .destructive:
+            ZStack {
+                shape.fill(controlBase)
+                shape.fill(Color.red.opacity(colorScheme == .dark ? 0.22 : 0.11))
+            }
+        case .neutral:
+            ZStack {
+                shape.fill(controlBase)
+                shape.fill(Color.primary.opacity(colorScheme == .dark ? 0.06 : 0.03))
+            }
+        }
+    }
+
+    private var borderGradient: LinearGradient {
+        switch variant {
+        case .primary:
+            return LinearGradient(
+                colors: [
+                    Color.white.opacity(colorScheme == .dark ? 0.28 : 0.35),
+                    resolvedTint.opacity(0.20)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        case .tinted, .destructive:
+            return LinearGradient(
+                colors: [
+                    resolvedTint.opacity(colorScheme == .dark ? 0.48 : 0.36),
+                    resolvedTint.opacity(colorScheme == .dark ? 0.22 : 0.18)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        case .neutral:
+            return LinearGradient(
+                colors: [
+                    Color.primary.opacity(colorScheme == .dark ? 0.20 : 0.14),
+                    Color.primary.opacity(colorScheme == .dark ? 0.09 : 0.06)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        }
+    }
+
+    private var borderWidth: CGFloat {
+        switch variant {
+        case .primary: return 0.75
+        case .tinted, .destructive: return 0.9
+        case .neutral: return 0.85
+        }
+    }
+
+    private var shadowColor: Color {
+        variant == .primary
+            ? resolvedTint.opacity(colorScheme == .dark ? 0.35 : 0.24)
+            : Color.black.opacity(colorScheme == .dark ? 0.30 : 0.06)
+    }
+
+    private var shadowRadius: CGFloat {
+        variant == .primary ? 4 : 2
+    }
+
+    private var shadowY: CGFloat {
+        variant == .primary ? 2 : 1
+    }
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        content
+            .font(font)
+            .foregroundColor(foregroundColor)
+            .padding(.horizontal, horizontalPadding)
+            .padding(.vertical, verticalPadding)
+            .frame(maxWidth: fullWidth ? .infinity : nil)
+            .background(backgroundView)
+            .clipShape(shape)
+            .overlay(
+                shape.strokeBorder(borderGradient, lineWidth: borderWidth)
+            )
+            .shadow(color: shadowColor, radius: shadowRadius, x: 0, y: shadowY)
+            .contentShape(shape)
+    }
+}
+
+extension View {
+    func actionButtonChrome(
+        tint: Color = .accentColor,
+        variant: ActionPillButton.Variant = .tinted,
+        size: ActionPillButton.Size = .compact,
+        fullWidth: Bool = false
+    ) -> some View {
+        modifier(
+            ActionButtonChrome(
+                tint: tint,
+                variant: variant,
+                size: size,
+                fullWidth: fullWidth
+            )
+        )
     }
 }
 
@@ -201,23 +363,12 @@ struct ActionPillButton: View {
     var fullWidth: Bool = false
     let action: () -> Void
 
-    private var horizontalPadding: CGFloat {
-        size == .compact ? 11 : 14
-    }
-
-    private var verticalPadding: CGFloat {
-        size == .compact ? 6.5 : 9.5
-    }
-
-    private var font: Font {
-        size == .compact ? .caption.weight(.semibold) : .subheadline.weight(.semibold)
-    }
-
-    private var resolvedTint: Color {
-        variant == .destructive ? .red : tint
-    }
-
-    private var foregroundColor: Color {
+    static func resolvedForegroundColor(
+        tint: Color,
+        variant: Variant,
+        colorScheme: ColorScheme
+    ) -> Color {
+        let resolvedTint = variant == .destructive ? .red : tint
         switch variant {
         case .primary:
             return colorScheme == .dark && resolvedTint == .accentColor
@@ -230,31 +381,17 @@ struct ActionPillButton: View {
         }
     }
 
-    private var backgroundColor: Color {
-        switch variant {
-        case .primary:
-            return resolvedTint
-        case .tinted, .destructive:
-            return resolvedTint.opacity(colorScheme == .dark ? 0.18 : 0.12)
-        case .neutral:
-            return Color.primary.opacity(colorScheme == .dark ? 0.09 : 0.06)
-        }
-    }
-
-    private var borderColor: Color {
-        switch variant {
-        case .primary:
-            return resolvedTint.opacity(0.2)
-        case .tinted, .destructive:
-            return resolvedTint.opacity(colorScheme == .dark ? 0.34 : 0.25)
-        case .neutral:
-            return Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.10)
-        }
+    private var foregroundColor: Color {
+        Self.resolvedForegroundColor(
+            tint: tint,
+            variant: variant,
+            colorScheme: colorScheme
+        )
     }
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 5) {
+            HStack(spacing: size == .compact ? 5 : 6) {
                 if isLoading {
                     ProgressView()
                         .controlSize(.mini)
@@ -264,20 +401,14 @@ struct ActionPillButton: View {
                         .font(size == .compact ? .caption2.weight(.semibold) : .caption.weight(.semibold))
                 }
                 Text(title)
-                    .font(font)
                     .lineLimit(1)
             }
-            .foregroundColor(foregroundColor)
-            .padding(.horizontal, horizontalPadding)
-            .padding(.vertical, verticalPadding)
-            .frame(maxWidth: fullWidth ? .infinity : nil)
-            .background(backgroundColor)
-            .clipShape(Capsule())
-            .overlay(
-                Capsule()
-                    .strokeBorder(borderColor, lineWidth: 0.75)
+            .actionButtonChrome(
+                tint: tint,
+                variant: variant,
+                size: size,
+                fullWidth: fullWidth
             )
-            .contentShape(Capsule())
         }
         .buttonStyle(ScalePillButtonStyle())
         .fixedSize(horizontal: !fullWidth, vertical: true)

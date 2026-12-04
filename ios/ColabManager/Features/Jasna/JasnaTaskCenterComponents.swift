@@ -888,19 +888,11 @@ struct QueuedManagedTaskCard: View {
                                 Image(systemName: "bolt.fill")
                                     .font(.caption2.weight(.semibold))
                                 Text("立即派发")
-                                    .font(.caption.weight(.semibold))
+                                    .lineLimit(1)
                                 Image(systemName: "chevron.down")
                                     .font(.system(size: 9, weight: .bold))
                             }
-                            .foregroundColor(.green)
-                            .padding(.horizontal, 11)
-                            .padding(.vertical, 6.5)
-                            .background(Color.green.opacity(colorScheme == .dark ? 0.18 : 0.12))
-                            .clipShape(Capsule())
-                            .overlay(
-                                Capsule()
-                                    .strokeBorder(Color.green.opacity(colorScheme == .dark ? 0.34 : 0.25), lineWidth: 0.75)
-                            )
+                            .actionButtonChrome(tint: .green, variant: .tinted, size: .compact)
                         }
                         .buttonStyle(ScalePillButtonStyle())
                         .disabled(isBusy)

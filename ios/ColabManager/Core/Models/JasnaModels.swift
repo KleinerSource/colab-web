@@ -573,6 +573,7 @@ struct SessionJasnaConfigResponse: Codable {
     var nodeRcloneConfigSet: Bool
     var globalRcloneConfigSet: Bool
     var rcloneConfigSet: Bool
+    var rcloneRemotes: [String]? = nil
 
     enum CodingKeys: String, CodingKey {
         case session
@@ -588,6 +589,7 @@ struct SessionJasnaConfigResponse: Codable {
         case nodeRcloneConfigSet = "node_rclone_config_set"
         case globalRcloneConfigSet = "global_rclone_config_set"
         case rcloneConfigSet = "rclone_config_set"
+        case rcloneRemotes = "rclone_remotes"
     }
 }
 

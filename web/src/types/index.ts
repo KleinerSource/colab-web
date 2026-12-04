@@ -614,6 +614,7 @@ export interface SessionJasnaConfigResponse {
   node_rclone_config_set: boolean;
   global_rclone_config_set: boolean;
   rclone_config_set: boolean;
+  rclone_remotes?: string[];
 }
 
 export interface SessionJasnaConfigUpdate {

@@ -193,6 +193,7 @@ type sessionJasnaConfigResponse struct {
 	NodeRcloneConfigSet   bool                        `json:"node_rclone_config_set"`
 	GlobalRcloneConfigSet bool                        `json:"global_rclone_config_set"`
 	RcloneConfigSet       bool                        `json:"rclone_config_set"`
+	RcloneRemotes         []string                    `json:"rclone_remotes,omitempty"`
 }
 
 type sessionJasnaConfigUpdateRequest struct {
@@ -267,6 +268,27 @@ func populateConfigOverrideValues(cfgVal *sessionJasnaConfigValues, ov *config.A
 		cfgVal.UploadSuffixOverridden = true
 	}
 	return strings.TrimSpace(ov.RcloneConfig) != ""
+}
+
+func extractRcloneRemotes(raw string) []string {
+	var out []string
+	seen := make(map[string]struct{})
+	for _, line := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
+		s := strings.TrimSpace(line)
+		if len(s) < 3 || s[0] != '[' || s[len(s)-1] != ']' {
+			continue
+		}
+		name := strings.TrimSpace(s[1 : len(s)-1])
+		if name == "" || strings.ContainsAny(name, " \t:/\\[]") {
+			continue
+		}
+		if _, ok := seen[name]; ok {
+			continue
+		}
+		seen[name] = struct{}{}
+		out = append(out, name)
+	}
+	return out
 }
 
 func makeEffectiveJasnaValues(j config.JasnaConfig, workDir, jasnaRoot, downloadDir, outputDir string, includeDriveMount bool) sessionJasnaEffectiveValues {
@@ -350,6 +372,7 @@ func (s *Server) buildSessionJasnaConfigResponse(session string) (sessionJasnaCo
 			NodeRcloneConfigSet:   nodeRcloneSet,
 			GlobalRcloneConfigSet: globalRcloneSet,
 			RcloneConfigSet:       nodeRcloneSet || globalRcloneSet,
+			RcloneRemotes:         extractRcloneRemotes(eff.RcloneConfig),
 		}, http.StatusOK, nil
 
 	case nodes.ProviderSSH:
@@ -384,6 +407,7 @@ func (s *Server) buildSessionJasnaConfigResponse(session string) (sessionJasnaCo
 			NodeRcloneConfigSet:   nodeRcloneSet,
 			GlobalRcloneConfigSet: globalRcloneSet,
 			RcloneConfigSet:       nodeRcloneSet || globalRcloneSet,
+			RcloneRemotes:         extractRcloneRemotes(eff.RcloneConfig),
 		}, http.StatusOK, nil
 
 	default:
@@ -418,6 +442,7 @@ func (s *Server) buildSessionJasnaConfigResponse(session string) (sessionJasnaCo
 			NodeRcloneConfigSet:   nodeRcloneSet,
 			GlobalRcloneConfigSet: globalRcloneSet,
 			RcloneConfigSet:       nodeRcloneSet || globalRcloneSet,
+			RcloneRemotes:         extractRcloneRemotes(eff.RcloneConfig),
 		}, http.StatusOK, nil
 	}
 }

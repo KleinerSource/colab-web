@@ -273,6 +273,9 @@ func TestSessionJasnaConfigEndpoints(t *testing.T) {
 		if !updated.SupportsDriveMount || updated.SupportsGPUIndex || updated.SupportsWorkDir || updated.AccountID != "acc_work" {
 			t.Fatalf("unexpected colab capabilities/account: %+v", updated)
 		}
+		if len(updated.RcloneRemotes) != 1 || updated.RcloneRemotes[0] != "gdrive" {
+			t.Fatalf("expected RcloneRemotes=[gdrive], got %+v", updated.RcloneRemotes)
+		}
 		effColab := store.ResolveAccountJasnaConfig("acc_work")
 		if effColab.JasnaRoot != "/content/custom-jasna" || effColab.DownloadDir != "/content/custom-in" ||
 			effColab.OutputDir != "/content/custom-out" || effColab.ReleaseVersion != "v2.5.1" ||

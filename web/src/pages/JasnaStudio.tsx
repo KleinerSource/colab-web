@@ -3555,6 +3555,72 @@ function resolveUploadBadgeMeta(
   }
 }
 
+const DRIVE_MOUNT_ROOT = '/content/drive';
+const RCLONE_PATH_PRESETS = ['Jasna/output', 'Jasna', 'Video/Jasna'];
+const DRIVE_MOUNT_SUBPATH_PRESETS = ['/MyDrive/Jasna/output', '/MyDrive/Jasna'];
+
+function extractRcloneRemotes(raw: string): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const line of raw.replace(/\r\n/g, '\n').split('\n')) {
+    const s = line.trim();
+    if (s.length < 3 || !s.startsWith('[') || !s.endsWith(']')) continue;
+    const name = s.slice(1, -1).trim();
+    if (!name || /[\s:/\\[\]]/.test(name) || seen.has(name)) continue;
+    seen.add(name);
+    out.push(name);
+  }
+  return out;
+}
+
+function splitRcloneDest(dest: string): { remote: string; subpath: string } {
+  const trimmed = dest.trim();
+  if (!trimmed) return { remote: '', subpath: '' };
+  const idx = trimmed.indexOf(':');
+  if (idx <= 0) return { remote: '', subpath: trimmed.replace(/^\/+/, '') };
+  return {
+    remote: trimmed.slice(0, idx).trim(),
+    subpath: trimmed.slice(idx + 1).replace(/^\/+/, ''),
+  };
+}
+
+function joinRcloneDest(remote: string, subpath: string): string {
+  const cleanRemote = remote.trim().replace(/:+$/, '');
+  const cleanSub = subpath.trim().replace(/^\/+/, '');
+  if (!cleanRemote && !cleanSub) return '';
+  if (!cleanRemote) return cleanSub;
+  return `${cleanRemote}:${cleanSub}`;
+}
+
+function extractDriveMountSubpath(fullPath: string): string {
+  const s = fullPath.trim();
+  if (!s) return '';
+  if (s === DRIVE_MOUNT_ROOT) return '';
+  let rest = s;
+  if (s.startsWith(`${DRIVE_MOUNT_ROOT}/`)) {
+    rest = s.slice(DRIVE_MOUNT_ROOT.length);
+  }
+  const normalized = rest.replace(/^\/+/, '').replace(/\/+$/, '');
+  return normalized ? `/${normalized}` : '';
+}
+
+function buildDriveMountFullPath(subpath: string): string {
+  let s = subpath.trim();
+  if (!s) return '';
+  if (s === DRIVE_MOUNT_ROOT) return '';
+  if (s.startsWith(`${DRIVE_MOUNT_ROOT}/`)) {
+    s = s.slice(DRIVE_MOUNT_ROOT.length);
+  }
+  const segments = s
+    .split('/')
+    .map((seg) => seg.trim())
+    .filter((seg) => seg !== '' && seg !== '.');
+  if (segments.length === 0 || segments.some((seg) => seg === '..')) {
+    return '';
+  }
+  return `${DRIVE_MOUNT_ROOT}/${segments.join('/')}`;
+}
+
 interface JasnaConfigModalProps {
   session: string;
   sessionExists: boolean;
@@ -3599,7 +3665,11 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
   );
   const [uploadSuffix, setUploadSuffix] = useState(initialSessionConfig?.config.upload_suffix || '');
   const [driveDest, setDriveDest] = useState(initialSessionConfig?.config.drive_dest || '');
-  const [driveMountDir, setDriveMountDir] = useState(initialSessionConfig?.config.drive_mount_dir || '');
+  const [driveMountSubpath, setDriveMountSubpath] = useState(
+    initialSessionConfig?.supports_drive_mount
+      ? extractDriveMountSubpath(initialSessionConfig?.config.drive_mount_dir || '')
+      : ''
+  );
   const [driveChunkSize, setDriveChunkSize] = useState(initialSessionConfig?.config.drive_chunk_size || '');
   const [driveTransfers, setDriveTransfers] = useState<number>(initialSessionConfig?.config.drive_transfers ?? 0);
 
@@ -3609,11 +3679,12 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [mountedInModal, setMountedInModal] = useState(false);
+  const [activeWizard, setActiveWizard] = useState<'rclone' | 'drive_mount' | null>(null);
   const rcloneFileInputRef = useRef<HTMLInputElement | null>(null);
-  const driveMountSectionRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     setMountedInModal(false);
+    setActiveWizard(null);
   }, [session]);
 
   const applyResponseToForm = useCallback((res: SessionJasnaConfigResponse) => {
@@ -3630,7 +3701,7 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
     setUploadSuffixOverridden(Boolean(res.config.upload_suffix_overridden));
     setUploadSuffix(res.config.upload_suffix || '');
     setDriveDest(res.config.drive_dest || '');
-    setDriveMountDir(res.supports_drive_mount ? res.config.drive_mount_dir || '' : '');
+    setDriveMountSubpath(res.supports_drive_mount ? extractDriveMountSubpath(res.config.drive_mount_dir || '') : '');
     setDriveChunkSize(res.config.drive_chunk_size || '');
     setDriveTransfers(res.config.drive_transfers ?? 0);
   }, []);
@@ -3656,13 +3727,46 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
   const effectiveSupportsGPUIndex = nodeCfg ? nodeCfg.supports_gpu_index : false;
   const effectiveSupportsWorkDir = nodeCfg ? nodeCfg.supports_work_dir : false;
   const rcloneReady = Boolean(env?.rclone_configured);
+  const rcloneConfiguredNow = Boolean(
+    rcloneReady ||
+      (nodeCfg?.node_rclone_config_set && !clearRclone) ||
+      nodeCfg?.global_rclone_config_set ||
+      rcloneConfigText.trim() !== ''
+  );
   const driveMounted = effectiveSupportsDriveMount && (Boolean(env?.drive_mounted) || mountedInModal);
   const effectiveUploadMode = (uploadMode || nodeCfg?.effective.upload_mode || 'none').toLowerCase();
   const driveMountBlocked = effectiveSupportsDriveMount && !driveMounted && effectiveUploadMode === 'drive_mount';
+  const rcloneGateBlocked = effectiveUploadMode === 'rclone' && !rcloneConfiguredNow;
+  const channelGateBlocked = driveMountBlocked || rcloneGateBlocked;
 
-  const scrollToDriveMountSection = () => {
-    driveMountSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  };
+  const availableRcloneRemotes = useMemo(() => {
+    const pasted = extractRcloneRemotes(rcloneConfigText);
+    const serverRemotes = clearRclone ? [] : nodeCfg?.rclone_remotes || [];
+    const fromCurrent = splitRcloneDest(driveDest).remote;
+    const fromEffective = splitRcloneDest(nodeCfg?.effective.drive_dest || '').remote;
+    const merged: string[] = [];
+    for (const r of [...pasted, ...serverRemotes, fromCurrent, fromEffective]) {
+      const clean = (r || '').trim();
+      if (clean && !merged.includes(clean)) {
+        merged.push(clean);
+      }
+    }
+    if (merged.length === 0 && rcloneConfiguredNow) {
+      merged.push('gdrive');
+    }
+    return merged;
+  }, [rcloneConfigText, clearRclone, nodeCfg?.rclone_remotes, nodeCfg?.effective.drive_dest, driveDest, rcloneConfiguredNow]);
+
+  const parsedRcloneDest = splitRcloneDest(driveDest);
+  const effectiveRcloneDestParts = splitRcloneDest(nodeCfg?.effective.drive_dest || '');
+  const activeRcloneRemote =
+    parsedRcloneDest.remote || effectiveRcloneDestParts.remote || availableRcloneRemotes[0] || '';
+  const activeRcloneSubpathPlaceholder = effectiveRcloneDestParts.subpath || 'Jasna/output';
+  const effectiveDriveMountSubpath = extractDriveMountSubpath(nodeCfg?.effective.drive_mount_dir || '');
+  const resolvedDriveMountPreview =
+    buildDriveMountFullPath(driveMountSubpath) ||
+    buildDriveMountFullPath(effectiveDriveMountSubpath) ||
+    `${DRIVE_MOUNT_ROOT}/MyDrive/Jasna/output`;
 
   const copySnippet = async (text: string, label: string) => {
     try {
@@ -3715,7 +3819,10 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
       payload.gpu_index = gpuIndex.trim();
     }
     if (effectiveSupportsDriveMount) {
-      payload.drive_mount_dir = driveMountDir.trim();
+      if (driveMountSubpath.trim() !== '' && buildDriveMountFullPath(driveMountSubpath) === '') {
+        throw new Error('Drive 挂载盘扩展目录格式无效（禁止包含 .. 路径）');
+      }
+      payload.drive_mount_dir = buildDriveMountFullPath(driveMountSubpath);
     }
     if (uploadSuffixOverridden) {
       payload.upload_suffix = uploadSuffix.trim();
@@ -3737,9 +3844,18 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
       pushToast({
         type: 'warning',
         title: '请先完成 /content/drive 直连挂载',
-        detail: '当前设备尚未完成挂载盘直连挂载，暂不允许启用「Google Drive 挂载盘」通道；请先完成下方挂载或切换其他通道。',
+        detail: '当前设备尚未完成挂载盘直连挂载，已为您打开直连挂载向导。',
       });
-      scrollToDriveMountSection();
+      setActiveWizard('drive_mount');
+      return;
+    }
+    if (rcloneGateBlocked) {
+      pushToast({
+        type: 'warning',
+        title: '请先完成 rclone 凭证配置',
+        detail: '当前设备尚未配置 rclone.conf 凭证，已为您打开 rclone 配置向导。',
+      });
+      setActiveWizard('rclone');
       return;
     }
     setSaving(true);
@@ -3795,9 +3911,18 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
       pushToast({
         type: 'warning',
         title: '请先完成 /content/drive 直连挂载',
-        detail: '当前设备尚未完成挂载盘直连挂载，暂不允许启用「Google Drive 挂载盘」通道；请先完成下方挂载或切换其他通道。',
+        detail: '当前设备尚未完成挂载盘直连挂载，已为您打开直连挂载向导。',
       });
-      scrollToDriveMountSection();
+      setActiveWizard('drive_mount');
+      return;
+    }
+    if (rcloneGateBlocked) {
+      pushToast({
+        type: 'warning',
+        title: '请先完成 rclone 凭证配置',
+        detail: '当前设备尚未配置 rclone.conf 凭证，已为您打开 rclone 配置向导。',
+      });
+      setActiveWizard('rclone');
       return;
     }
     setTesting(true);
@@ -3856,12 +3981,14 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
       : 'Colab 节点';
 
   return (
-    <Modal
-      open
-      onClose={onClose}
-      maxWidth="3xl"
-      busy={saving || testing}
-      icon={<KeyRound className="w-5 h-5 text-amber-500" />}
+    <>
+      <Modal
+        open
+        onClose={onClose}
+        maxWidth="3xl"
+        busy={saving || testing}
+        closeOnEsc={!activeWizard}
+        icon={<KeyRound className="w-5 h-5 text-amber-500" />}
       title={
         <div className="flex flex-wrap items-center gap-2">
           <span className="truncate">节点凭证与 Jasna 配置 · {nodeCfg?.node_name || session}</span>
@@ -3882,6 +4009,10 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
             <span className="text-[11px] text-amber-500 dark:text-amber-400 font-medium">
               未完成 /content/drive 直连挂载，暂不可保存为挂载盘通道
             </span>
+          ) : rcloneGateBlocked ? (
+            <span className="text-[11px] text-amber-500 dark:text-amber-400 font-medium">
+              未配置 rclone.conf 凭证，暂不可保存为 rclone 通道
+            </span>
           ) : (
             <div />
           )}
@@ -3896,8 +4027,14 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
             {sessionExists && (
               <button
                 type="button"
-                disabled={loadingNodeCfg || !nodeCfg || saving || testing || driveMountBlocked}
-                title={driveMountBlocked ? '请先完成 /content/drive 直连挂载或更换上传通道' : undefined}
+                disabled={loadingNodeCfg || !nodeCfg || saving || testing || channelGateBlocked}
+                title={
+                  driveMountBlocked
+                    ? '请先完成 /content/drive 直连挂载或更换上传通道'
+                    : rcloneGateBlocked
+                    ? '请先配置 rclone.conf 凭证或更换上传通道'
+                    : undefined
+                }
                 onClick={() => void handleSaveAndTest()}
                 className="px-4 py-2 rounded-xl text-xs font-semibold border border-sky-500/40 bg-sky-500/15 hover:bg-sky-500/25 text-sky-700 dark:text-sky-300 cursor-pointer disabled:opacity-50"
               >
@@ -3907,8 +4044,14 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
             <button
               type="submit"
               form="jasna-config-form"
-              disabled={loadingNodeCfg || !nodeCfg || saving || testing || driveMountBlocked}
-              title={driveMountBlocked ? '请先完成 /content/drive 直连挂载或更换上传通道' : undefined}
+              disabled={loadingNodeCfg || !nodeCfg || saving || testing || channelGateBlocked}
+              title={
+                driveMountBlocked
+                  ? '请先完成 /content/drive 直连挂载或更换上传通道'
+                  : rcloneGateBlocked
+                  ? '请先配置 rclone.conf 凭证或更换上传通道'
+                  : undefined
+              }
               className="px-4 py-2 rounded-xl text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer disabled:opacity-50"
             >
               {saving ? '保存中...' : '保存节点配置'}
@@ -3942,7 +4085,7 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
                   {(() => {
                     const modalStatusBadge = resolveUploadBadgeMeta(
                       effectiveUploadMode,
-                      rcloneReady,
+                      rcloneConfiguredNow,
                       driveMounted,
                       false
                     );
@@ -4069,7 +4212,8 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
                   <div>
                     <div className="flex items-center justify-between gap-2 mb-1">
                       <label className="font-semibold">默认上传 / 归档通道 (upload_mode)</label>
-                      {effectiveSupportsDriveMount &&
+                      {effectiveUploadMode === 'drive_mount' &&
+                        effectiveSupportsDriveMount &&
                         (driveMounted ? (
                           <span className="text-[11px] font-medium text-emerald-500 dark:text-emerald-400">
                             已挂载 /content/drive
@@ -4077,27 +4221,39 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
                         ) : (
                           <button
                             type="button"
-                            onClick={scrollToDriveMountSection}
+                            onClick={() => setActiveWizard('drive_mount')}
                             className="text-[11px] font-medium text-amber-500 dark:text-amber-400 hover:underline cursor-pointer"
                           >
-                            未挂载 · 去完成直连挂载 ↓
+                            未挂载 · 打开挂载向导
+                          </button>
+                        ))}
+                      {effectiveUploadMode === 'rclone' &&
+                        (rcloneConfiguredNow ? (
+                          <span className="text-[11px] font-medium text-emerald-500 dark:text-emerald-400">
+                            rclone 凭证已配置
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setActiveWizard('rclone')}
+                            className="text-[11px] font-medium text-amber-500 dark:text-amber-400 hover:underline cursor-pointer"
+                          >
+                            未配置 · 打开配置向导
                           </button>
                         ))}
                     </div>
                     <select
                       value={uploadMode}
                       onChange={(e) => {
-                        const next = e.target.value;
-                        if (next === 'drive_mount' && !driveMounted) {
-                          pushToast({
-                            type: 'warning',
-                            title: '请先完成 /content/drive 直连挂载',
-                            detail: '完成下方挂载盘直连挂载后才可启用「Google Drive 挂载盘」通道。',
-                          });
-                          scrollToDriveMountSection();
-                          return;
+                        const nextVal = e.target.value;
+                        setUploadMode(nextVal);
+                        setTestResult(null);
+                        const nextEff = (nextVal || nodeCfg?.effective.upload_mode || 'none').toLowerCase();
+                        if (nextEff === 'rclone' && !rcloneConfiguredNow) {
+                          setActiveWizard('rclone');
+                        } else if (nextEff === 'drive_mount' && effectiveSupportsDriveMount && !driveMounted) {
+                          setActiveWizard('drive_mount');
                         }
-                        setUploadMode(next);
                       }}
                       className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2"
                     >
@@ -4112,7 +4268,7 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
                       <option value="local_dir">归档到节点本地目录 (local_dir)</option>
                       <option value="rclone">Google Drive (rclone)</option>
                       {effectiveSupportsDriveMount && (
-                        <option value="drive_mount" disabled={!driveMounted}>
+                        <option value="drive_mount">
                           {driveMounted
                             ? 'Google Drive 挂载盘 (/content/drive)（已挂载）'
                             : 'Google Drive 挂载盘 (/content/drive)（需先完成直连挂载）'}
@@ -4152,284 +4308,550 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
                     />
                   </div>
 
-                  {(uploadMode === 'local_dir' ||
-                    (!uploadMode && nodeCfg?.effective.upload_mode === 'local_dir') ||
-                    localCopyDir.trim() !== '') && (
-                    <div className="sm:col-span-2">
-                      <label className="block font-semibold mb-1">本地归档目录 (local_copy_dir)</label>
+                  {effectiveUploadMode === 'local_dir' && (
+                    <div className="sm:col-span-2 space-y-1.5">
+                      <label className="block font-semibold">本地归档目录 (local_copy_dir)</label>
                       <input
                         value={localCopyDir}
                         onChange={(e) => setLocalCopyDir(e.target.value)}
                         placeholder={nodeCfg?.effective.local_copy_dir || '~/jasna-archive'}
                         className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono"
                       />
-                    </div>
-                  )}
-
-                  {driveMountBlocked && (
-                    <div className="sm:col-span-2 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 space-y-2 text-[11px] text-amber-800 dark:text-amber-200">
-                      <div className="font-semibold text-amber-700 dark:text-amber-300">
-                        需先完成 /content/drive 挂载盘直连挂载后，才允许使用「Google Drive 挂载盘」通道
-                      </div>
-                      <div className="text-slate-600 dark:text-slate-300">
-                        当前设备尚未挂载 Google Drive。直接保存会导致任务输出写入本地临时目录或归档失败。请先前往下方完成直连挂载，或切换为其他上传通道：
-                      </div>
-                      <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                        <button
-                          type="button"
-                          onClick={scrollToDriveMountSection}
-                          className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold cursor-pointer"
-                        >
-                          前往完成直连挂载 ↓
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setUploadMode('rclone')}
-                          className="px-2.5 py-1 rounded-lg border border-sky-500/40 bg-sky-500/10 text-sky-600 dark:text-sky-300 hover:bg-sky-500/20 font-medium cursor-pointer"
-                        >
-                          改用 Google Drive (rclone)
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setUploadMode('none')}
-                          className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 font-medium cursor-pointer"
-                        >
-                          仅保留在节点本地
-                        </button>
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                        <span className="text-slate-500">常用预设：</span>
+                        {(effectiveSupportsDriveMount
+                          ? ['/content/jasna-archive', '~/jasna-archive']
+                          : ['~/jasna-archive']
+                        ).map((preset) => (
+                          <button
+                            key={preset}
+                            type="button"
+                            onClick={() => setLocalCopyDir(preset)}
+                            className={`px-2 py-0.5 rounded-md font-mono border cursor-pointer ${
+                              localCopyDir.trim() === preset
+                                ? 'border-amber-500/50 bg-amber-500/15 text-amber-400'
+                                : 'border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                            }`}
+                          >
+                            {preset}
+                          </button>
+                        ))}
                       </div>
                     </div>
                   )}
                 </div>
               </div>
 
-              {/* Section 3: Drive / rclone Channel */}
-              <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-3">
-                <div className="font-semibold text-sm">
-                  {effectiveSupportsDriveMount ? 'Google Drive 与 rclone 通道参数' : 'rclone 远程目标与凭证'}
-                </div>
-
-                <div className={`grid grid-cols-1 ${effectiveSupportsDriveMount ? 'sm:grid-cols-2' : ''} gap-3`}>
-                  <div>
-                    <label className="block font-semibold mb-1">Google Drive 目标路径 (rclone)</label>
-                    <input
-                      value={driveDest}
-                      onChange={(e) => setDriveDest(e.target.value)}
-                      placeholder={nodeCfg?.effective.drive_dest || 'gdrive:Jasna/output'}
-                      className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono"
-                    />
-                  </div>
-                  {effectiveSupportsDriveMount && (
-                    <div>
-                      <label className="block font-semibold mb-1">Drive 挂载盘目录</label>
-                      <input
-                        value={driveMountDir}
-                        disabled={!driveMounted}
-                        onChange={(e) => setDriveMountDir(e.target.value)}
-                        placeholder={nodeCfg?.effective.drive_mount_dir || '/content/drive/MyDrive/Jasna/output'}
-                        className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono disabled:opacity-50 disabled:cursor-not-allowed"
-                      />
-                      <p
-                        className={`text-[11px] mt-1 ${
-                          driveMounted ? 'text-emerald-500/90' : 'text-amber-500/90'
-                        }`}
-                      >
-                        {driveMounted
-                          ? '/content/drive 已挂载，可直接设置归档目录'
-                          : '请先在下方完成 /content/drive 直连挂载后启用'}
-                      </p>
-                    </div>
-                  )}
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block font-semibold mb-1">rclone 分块大小 (drive_chunk_size)</label>
-                    <input
-                      value={driveChunkSize}
-                      onChange={(e) => setDriveChunkSize(e.target.value)}
-                      placeholder={nodeCfg?.effective.drive_chunk_size || '64M'}
-                      className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-semibold mb-1">rclone 并发传输数 (drive_transfers)</label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={16}
-                      value={driveTransfers}
-                      onChange={(e) => {
-                        const raw = Number(e.target.value);
-                        setDriveTransfers(Number.isFinite(raw) ? Math.max(0, Math.min(16, raw)) : 0);
-                      }}
-                      placeholder={`0=跟随默认(${nodeCfg?.effective.drive_transfers || 4})`}
-                      className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono"
-                    />
-                    <p className="text-[11px] text-slate-500 mt-0.5">
-                      0 表示跟随默认（当前生效：{nodeCfg?.effective.drive_transfers || 4}）
-                    </p>
-                  </div>
-                </div>
-
-                <div className="rounded-xl border border-sky-500/25 bg-sky-500/5 p-3 space-y-2">
+              {/* Section 3: Channel-specific remote parameters */}
+              {effectiveUploadMode === 'rclone' && (
+                <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="font-semibold text-sky-400">rclone 无头上传配置方法（可独立写入当前节点）</div>
-                    <div className="flex flex-wrap items-center gap-1.5">
+                    <div className="font-semibold text-sm">Google Drive (rclone) 通道配置</div>
+                    <span
+                      className={`text-[10px] px-2 py-0.5 rounded-full font-medium ${
+                        rcloneConfiguredNow
+                          ? 'bg-emerald-500/15 text-emerald-500 dark:text-emerald-400'
+                          : 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                      }`}
+                    >
+                      {rcloneConfiguredNow ? '凭证已就绪 · 可配置目标路径' : '未配置 · 需先完成向导'}
+                    </span>
+                  </div>
+
+                  {!rcloneConfiguredNow ? (
+                    <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3.5 flex flex-wrap items-center justify-between gap-3">
+                      <div className="space-y-1 min-w-0">
+                        <div className="font-semibold text-amber-700 dark:text-amber-300">
+                          需先配置 <code className="font-mono">rclone.conf</code> 凭证
+                        </div>
+                        <p className="text-[11px] text-amber-700/90 dark:text-amber-200/80">
+                          完成向导导入或粘贴 <code className="font-mono">[gdrive]</code> 配置后，系统将自动识别远端并解锁目标路径配置。
+                        </p>
+                      </div>
                       <button
                         type="button"
-                        onClick={() => void copySnippet('rclone authorize "drive"', 'rclone authorize 命令')}
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-sky-500/30 text-sky-300 hover:bg-sky-500/15 cursor-pointer"
+                        onClick={() => setActiveWizard('rclone')}
+                        className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer shrink-0"
                       >
-                        <Copy className="w-3 h-3" /> 复制授权命令
+                        打开 rclone 配置向导
                       </button>
-                      {sessionExists && onOpenTerminal && (
+                    </div>
+                  ) : (
+                    <>
+                      <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 px-3 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                          <span className="font-semibold text-emerald-600 dark:text-emerald-400">
+                            {rcloneConfigText.trim()
+                              ? '已载入待保存的 rclone.conf'
+                              : nodeCfg?.node_rclone_config_set && !clearRclone
+                              ? '当前节点已配置独立 rclone.conf'
+                              : '当前继承共享 rclone.conf'}
+                          </span>
+                          <span className="text-slate-500 dark:text-slate-400 font-mono">
+                            已识别远端：{availableRcloneRemotes.map((r) => `${r}:`).join(', ') || 'gdrive:'}
+                          </span>
+                        </div>
                         <button
                           type="button"
-                          onClick={onOpenTerminal}
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-700 text-slate-200 hover:bg-slate-800 cursor-pointer"
+                          onClick={() => setActiveWizard('rclone')}
+                          className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-medium cursor-pointer shrink-0"
                         >
-                          <TerminalSquare className="w-3 h-3" /> 打开终端运行 rclone config
+                          重新配置凭证
                         </button>
-                      )}
-                    </div>
-                  </div>
-                  <ol className="list-decimal list-inside space-y-1 text-[11px] text-slate-400 leading-relaxed">
-                    <li>
-                      在有浏览器的本机执行{' '}
-                      <code className="px-1 py-0.5 rounded bg-slate-900 text-sky-300 font-mono">
-                        rclone authorize "drive"
-                      </code>
-                      ，或粘贴完整 <code className="font-mono">[gdrive]</code> 配置区块。
-                    </li>
-                    <li>
-                      确保上方「Google Drive 目标路径」冒号前的远程名与配置中的{' '}
-                      <code className="font-mono">[section]</code> 一致。
-                    </li>
-                  </ol>
-                </div>
-
-                {effectiveSupportsDriveMount && (
-                  <div
-                    ref={driveMountSectionRef}
-                    className={`rounded-xl border p-3 space-y-2.5 transition-colors ${
-                      driveMountBlocked
-                        ? 'border-amber-500/60 bg-amber-500/10 ring-1 ring-amber-500/30'
-                        : 'border-amber-500/25 bg-amber-500/5'
-                    }`}
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="font-semibold text-amber-700 dark:text-amber-400">
-                        /content/drive 挂载盘直连挂载（仅单节点 Colab）
                       </div>
-                      <span
-                        className={`text-[10px] px-2 py-0.5 rounded-full font-medium ${
-                          driveMounted
-                            ? 'bg-emerald-500/15 text-emerald-500 dark:text-emerald-400'
-                            : 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
-                        }`}
-                      >
-                        {driveMounted ? '已挂载就绪' : '未挂载 · 挂载后解锁挂载盘通道'}
-                      </span>
-                    </div>
-                    <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
-                      请直接点击下方按钮，由本控台通过 CLI 将 Google Drive 挂载到当前设备{' '}
-                      <span className="font-mono text-slate-800 dark:text-slate-200">{session || '当前设备'}</span>（不要在浏览器 Colab scratchpad 网页挂载）：
-                    </p>
 
-                    {sessionExists ? (
-                      <DriveMountWidget
-                        session={session}
-                        mountPath="/content/drive"
-                        mounted={driveMounted}
-                        onMounted={() => {
-                          setMountedInModal(true);
-                          onOverviewRefresh?.();
-                        }}
-                        compact
-                      />
-                    ) : (
-                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                        请先选择在线设备后再挂载，或执行：<code className="font-mono text-amber-700 dark:text-amber-300">colab drivemount -s {'<设备名>'} /content/drive</code>
+                      <div className="space-y-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3">
+                        <div className="font-semibold">远端目标路径与传输参数</div>
+
+                        <div className="space-y-1.5">
+                          <label className="block font-semibold">Google Drive 目标路径 (选择远端 + 目录)</label>
+                          <div className="flex flex-col sm:flex-row gap-2">
+                            <select
+                              value={activeRcloneRemote}
+                              onChange={(e) => {
+                                const nextRemote = e.target.value;
+                                const sub = parsedRcloneDest.subpath || activeRcloneSubpathPlaceholder;
+                                setDriveDest(joinRcloneDest(nextRemote, sub));
+                              }}
+                              className="sm:w-44 shrink-0 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 font-mono"
+                            >
+                              {availableRcloneRemotes.map((rem) => (
+                                <option key={rem} value={rem}>
+                                  {rem}:
+                                </option>
+                              ))}
+                            </select>
+                            <input
+                              value={parsedRcloneDest.subpath}
+                              onChange={(e) => {
+                                const nextSub = e.target.value;
+                                if (nextSub.trim() === '' && !parsedRcloneDest.remote) {
+                                  setDriveDest('');
+                                } else {
+                                  setDriveDest(joinRcloneDest(activeRcloneRemote, nextSub));
+                                }
+                              }}
+                              placeholder={`子目录，留空默认 ${activeRcloneSubpathPlaceholder}`}
+                              className="flex-1 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 font-mono"
+                            />
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                            <span className="text-slate-500">快捷目录：</span>
+                            {RCLONE_PATH_PRESETS.map((preset) => (
+                              <button
+                                key={preset}
+                                type="button"
+                                onClick={() => setDriveDest(joinRcloneDest(activeRcloneRemote || 'gdrive', preset))}
+                                className={`px-2 py-0.5 rounded-md font-mono border cursor-pointer ${
+                                  parsedRcloneDest.subpath === preset
+                                    ? 'border-amber-500/50 bg-amber-500/15 text-amber-400'
+                                    : 'border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                                }`}
+                              >
+                                {preset}
+                              </button>
+                            ))}
+                            <span className="text-slate-400 ml-auto font-mono">
+                              生效目标：{driveDest.trim() || nodeCfg?.effective.drive_dest || joinRcloneDest(activeRcloneRemote || 'gdrive', activeRcloneSubpathPlaceholder)}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div>
+                            <label className="block font-semibold mb-1">rclone 分块大小 (drive_chunk_size)</label>
+                            <input
+                              value={driveChunkSize}
+                              onChange={(e) => setDriveChunkSize(e.target.value)}
+                              placeholder={nodeCfg?.effective.drive_chunk_size || '64M'}
+                              className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 font-mono"
+                            />
+                          </div>
+                          <div>
+                            <label className="block font-semibold mb-1">rclone 并发传输数 (drive_transfers)</label>
+                            <input
+                              type="number"
+                              min={0}
+                              max={16}
+                              value={driveTransfers}
+                              onChange={(e) => {
+                                const raw = Number(e.target.value);
+                                setDriveTransfers(Number.isFinite(raw) ? Math.max(0, Math.min(16, raw)) : 0);
+                              }}
+                              placeholder={`0=跟随默认(${nodeCfg?.effective.drive_transfers || 4})`}
+                              className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 font-mono"
+                            />
+                            <p className="text-[11px] text-slate-500 mt-0.5">
+                              0 表示跟随默认（当前生效：{nodeCfg?.effective.drive_transfers || 4}）
+                            </p>
+                          </div>
+                        </div>
                       </div>
-                    )}
-                  </div>
-                )}
-
-                <div>
-                  <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
-                    <label className="font-semibold">rclone.conf 凭证（当前节点独立配置）</label>
-                    <div className="flex items-center gap-2">
-                      {nodeCfg?.node_rclone_config_set && !clearRclone ? (
-                        <span className="text-emerald-400">当前节点已配置独立 rclone.conf</span>
-                      ) : nodeCfg?.global_rclone_config_set ? (
-                        <span className="text-sky-400">当前继承共享 rclone.conf</span>
-                      ) : (
-                        <span className="text-slate-500">尚未配置 rclone.conf</span>
-                      )}
-                      <input
-                        ref={rcloneFileInputRef}
-                        type="file"
-                        accept=".conf,.txt,text/plain"
-                        className="hidden"
-                        onChange={handleRcloneFileChange}
-                      />
-                      <button
-                        type="button"
-                        onClick={() => rcloneFileInputRef.current?.click()}
-                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                      >
-                        <Upload className="w-3 h-3" /> 导入 .conf 文件
-                      </button>
-                    </div>
-                  </div>
-                  <textarea
-                    rows={4}
-                    value={rcloneConfigText}
-                    onChange={(e) => {
-                      setRcloneConfigText(e.target.value);
-                      setClearRclone(false);
-                      setTestResult(null);
-                    }}
-                    placeholder={
-                      nodeCfg?.node_rclone_config_set
-                        ? '留空表示保留当前节点已存储的 rclone.conf；粘贴新内容将覆盖当前节点配置'
-                        : nodeCfg?.global_rclone_config_set
-                        ? '当前继承批量部署共享 rclone.conf；如需为本节点单独指定凭证，请粘贴 [gdrive] 区块'
-                        : '[gdrive]\ntype = drive\nscope = drive\ntoken = {"access_token":"...","token_type":"Bearer","refresh_token":"...","expiry":"..."}'
-                    }
-                    spellCheck={false}
-                    className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-950 text-slate-100 p-3 font-mono text-[11px]"
-                  />
-                  {nodeCfg?.node_rclone_config_set && (
-                    <label className="mt-1 inline-flex items-center gap-1.5 text-rose-400 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={clearRclone}
-                        onChange={(e) => setClearRclone(e.target.checked)}
-                      />
-                      清除当前节点的独立 rclone.conf
-                    </label>
+                    </>
                   )}
                 </div>
+              )}
 
-                {testResult && (
-                  <div
-                    className={`rounded-xl border px-3 py-2.5 text-[11px] whitespace-pre-wrap leading-relaxed ${
-                      testResult.ok
-                        ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-                        : 'border-rose-500/30 bg-rose-500/10 text-rose-300'
-                    }`}
-                  >
-                    <div className="font-semibold mb-0.5">
-                      {testResult.ok ? '输出通道连通正常' : '输出通道测试未通过'}
-                    </div>
-                    {testResult.message}
+              {effectiveUploadMode === 'drive_mount' && effectiveSupportsDriveMount && (
+                <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="font-semibold text-sm">Google Drive 挂载盘 (/content/drive) 通道配置</div>
+                    <span
+                      className={`text-[10px] px-2 py-0.5 rounded-full font-medium ${
+                        driveMounted
+                          ? 'bg-emerald-500/15 text-emerald-500 dark:text-emerald-400'
+                          : 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                      }`}
+                    >
+                      {driveMounted ? '已挂载就绪' : '未挂载 · 需先完成向导'}
+                    </span>
                   </div>
-                )}
-              </div>
+
+                  {!driveMounted ? (
+                    <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3.5 flex flex-wrap items-center justify-between gap-3">
+                      <div className="space-y-1 min-w-0">
+                        <div className="font-semibold text-amber-700 dark:text-amber-300">
+                          需先完成 <code className="font-mono">/content/drive</code> 挂载盘直连挂载
+                        </div>
+                        <p className="text-[11px] text-amber-700/90 dark:text-amber-200/80">
+                          通过直连挂载向导完成授权后，即可配置 <code className="font-mono">/content/drive</code> 后的扩展输出目录。
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setActiveWizard('drive_mount')}
+                        className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer shrink-0"
+                      >
+                        打开直连挂载向导
+                      </button>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 px-3 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                        <div className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+                          /content/drive 挂载盘直连挂载已就绪
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setActiveWizard('drive_mount')}
+                          className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-medium cursor-pointer shrink-0"
+                        >
+                          查看 / 重新挂载
+                        </button>
+                      </div>
+
+                      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3 space-y-2">
+                        <label className="block font-semibold">挂载盘扩展输出目录（固定根路径 {DRIVE_MOUNT_ROOT}）</label>
+                        <div className="flex items-stretch rounded-xl border border-slate-300 dark:border-slate-700 overflow-hidden bg-white dark:bg-slate-950">
+                          <span className="inline-flex items-center px-3 py-2 bg-slate-100 dark:bg-slate-800/90 text-slate-600 dark:text-slate-300 font-mono border-r border-slate-300 dark:border-slate-700 select-none shrink-0">
+                            {DRIVE_MOUNT_ROOT}
+                          </span>
+                          <input
+                            value={driveMountSubpath}
+                            onChange={(e) => setDriveMountSubpath(e.target.value)}
+                            placeholder={effectiveDriveMountSubpath || '/MyDrive/Jasna/output'}
+                            className="flex-1 min-w-0 bg-transparent px-3 py-2 font-mono outline-none"
+                          />
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                          <span className="text-slate-500">快捷扩展目录：</span>
+                          {DRIVE_MOUNT_SUBPATH_PRESETS.map((preset) => (
+                            <button
+                              key={preset}
+                              type="button"
+                              onClick={() => setDriveMountSubpath(preset)}
+                              className={`px-2 py-0.5 rounded-md font-mono border cursor-pointer ${
+                                driveMountSubpath.trim() === preset
+                                  ? 'border-amber-500/50 bg-amber-500/15 text-amber-400'
+                                  : 'border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                              }`}
+                            >
+                              {preset}
+                            </button>
+                          ))}
+                          <span className="text-emerald-500/90 ml-auto font-mono">
+                            完整路径：{resolvedDriveMountPreview}
+                          </span>
+                        </div>
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
+
+              {testResult && (
+                <div
+                  className={`rounded-xl border px-3 py-2.5 text-[11px] whitespace-pre-wrap leading-relaxed ${
+                    testResult.ok
+                      ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                      : 'border-rose-500/30 bg-rose-500/10 text-rose-300'
+                  }`}
+                >
+                  <div className="font-semibold mb-0.5">
+                    {testResult.ok ? '输出通道连通正常' : '输出通道测试未通过'}
+                  </div>
+                  {testResult.message}
+                </div>
+              )}
             </>
           )}
       </form>
     </Modal>
+
+    {/* rclone 配置向导弹窗 */}
+    <Modal
+      open={activeWizard === 'rclone'}
+      onClose={() => setActiveWizard(null)}
+      maxWidth="2xl"
+      zIndexClass="z-[65]"
+      closeOnBackdrop={false}
+      icon={<CloudUpload className="w-5 h-5 text-sky-400" />}
+      title={`rclone 配置向导 · ${nodeCfg?.node_name || session}`}
+      subtitle="配置当前节点的 rclone.conf 凭证，完成后自动识别远端并解锁目标路径"
+      footer={
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span
+            className={`text-[11px] font-medium ${
+              rcloneConfiguredNow ? 'text-emerald-500 dark:text-emerald-400' : 'text-amber-500 dark:text-amber-400'
+            }`}
+          >
+            {rcloneConfiguredNow
+              ? `已就绪 · 识别到远端：${availableRcloneRemotes.map((r) => `${r}:`).join(', ') || 'gdrive:'}`
+              : '请先导入或粘贴 rclone.conf 配置区块'}
+          </span>
+          <div className="flex items-center gap-2 ml-auto">
+            <button
+              type="button"
+              onClick={() => setActiveWizard(null)}
+              className="px-4 py-2 rounded-xl text-xs border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+            >
+              关闭
+            </button>
+            <button
+              type="button"
+              disabled={!rcloneConfiguredNow}
+              onClick={() => {
+                if (driveDest.trim() === '' && availableRcloneRemotes[0]) {
+                  setDriveDest(joinRcloneDest(availableRcloneRemotes[0], activeRcloneSubpathPlaceholder));
+                }
+                setActiveWizard(null);
+              }}
+              className="px-4 py-2 rounded-xl text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              完成并配置路径
+            </button>
+          </div>
+        </div>
+      }
+    >
+      <div className="space-y-4 text-xs">
+        <div className="rounded-xl border border-sky-500/25 bg-sky-500/5 p-3 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="font-semibold text-sky-400">第 1 步：获取 rclone 授权凭证</div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => void copySnippet('rclone authorize "drive"', 'rclone authorize 命令')}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-sky-500/30 text-sky-400 hover:bg-sky-500/15 cursor-pointer"
+              >
+                <Copy className="w-3 h-3" /> 复制授权命令
+              </button>
+              {sessionExists && onOpenTerminal && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveWizard(null);
+                    onOpenTerminal();
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  <TerminalSquare className="w-3 h-3" /> 打开终端运行 rclone config
+                </button>
+              )}
+            </div>
+          </div>
+          <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
+            在有浏览器的本机执行{' '}
+            <code className="px-1 py-0.5 rounded bg-slate-900 text-sky-300 font-mono">
+              rclone authorize "drive"
+            </code>
+            ，或粘贴完整的 <code className="font-mono">[gdrive]</code> INI 配置区块。
+          </p>
+        </div>
+
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label className="font-semibold">第 2 步：导入或粘贴 rclone.conf</label>
+            <div className="flex items-center gap-2">
+              {nodeCfg?.node_rclone_config_set && !clearRclone ? (
+                <span className="text-emerald-400">当前节点已配置独立 rclone.conf</span>
+              ) : nodeCfg?.global_rclone_config_set ? (
+                <span className="text-sky-400">当前继承共享 rclone.conf</span>
+              ) : (
+                <span className="text-amber-400">尚未配置 rclone.conf</span>
+              )}
+              <input
+                ref={rcloneFileInputRef}
+                type="file"
+                accept=".conf,.txt,text/plain"
+                className="hidden"
+                onChange={handleRcloneFileChange}
+              />
+              <button
+                type="button"
+                onClick={() => rcloneFileInputRef.current?.click()}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <Upload className="w-3 h-3" /> 导入 .conf 文件
+              </button>
+            </div>
+          </div>
+
+          <textarea
+            rows={7}
+            value={rcloneConfigText}
+            onChange={(e) => {
+              const txt = e.target.value;
+              setRcloneConfigText(txt);
+              setClearRclone(false);
+              setTestResult(null);
+              const remotes = extractRcloneRemotes(txt);
+              if (remotes.length > 0 && !driveDest.trim()) {
+                setDriveDest(joinRcloneDest(remotes[0], activeRcloneSubpathPlaceholder));
+              }
+            }}
+            placeholder={
+              nodeCfg?.node_rclone_config_set
+                ? '留空表示保留当前节点已存储的 rclone.conf；粘贴新内容将覆盖当前节点配置'
+                : nodeCfg?.global_rclone_config_set
+                ? '当前继承批量部署共享 rclone.conf；如需为本节点单独指定凭证，请粘贴 [gdrive] 区块'
+                : '[gdrive]\ntype = drive\nscope = drive\ntoken = {"access_token":"...","token_type":"Bearer","refresh_token":"...","expiry":"..."}'
+            }
+            spellCheck={false}
+            className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-950 text-slate-100 p-3 font-mono text-[11px]"
+          />
+
+          {rcloneConfigText.trim() !== '' && (
+            extractRcloneRemotes(rcloneConfigText).length > 0 ? (
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                <span className="text-slate-500">已从粘贴内容识别远端：</span>
+                {extractRcloneRemotes(rcloneConfigText).map((rem) => (
+                  <span
+                    key={rem}
+                    className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 font-mono"
+                  >
+                    {rem}:
+                  </span>
+                ))}
+              </div>
+            ) : (
+              <p className="text-[11px] text-amber-400">
+                未识别到标准 [remote] 区块头，请确认粘贴了完整的 rclone.conf 配置（包含如 [gdrive]）。
+              </p>
+            )
+          )}
+
+          {nodeCfg?.node_rclone_config_set && (
+            <label className="mt-1 inline-flex items-center gap-1.5 text-rose-400 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={clearRclone}
+                onChange={(e) => setClearRclone(e.target.checked)}
+              />
+              清除当前节点的独立 rclone.conf
+            </label>
+          )}
+        </div>
+      </div>
+    </Modal>
+
+    {/* Google Drive 直连挂载向导弹窗 */}
+    <Modal
+      open={activeWizard === 'drive_mount' && effectiveSupportsDriveMount}
+      onClose={() => setActiveWizard(null)}
+      maxWidth="xl"
+      zIndexClass="z-[65]"
+      closeOnBackdrop={false}
+      icon={<HardDrive className="w-5 h-5 text-amber-400" />}
+      title={`Google Drive 直连挂载向导 · ${nodeCfg?.node_name || session}`}
+      subtitle={`将 Google Drive 直连挂载至固定根目录 ${DRIVE_MOUNT_ROOT}，完成后即可配置扩展输出目录`}
+      footer={
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span
+            className={`text-[11px] font-medium ${
+              driveMounted ? 'text-emerald-500 dark:text-emerald-400' : 'text-amber-500 dark:text-amber-400'
+            }`}
+          >
+            {driveMounted ? `${DRIVE_MOUNT_ROOT} 已挂载就绪` : `请先完成 ${DRIVE_MOUNT_ROOT} 直连挂载`}
+          </span>
+          <div className="flex items-center gap-2 ml-auto">
+            <button
+              type="button"
+              onClick={() => setActiveWizard(null)}
+              className="px-4 py-2 rounded-xl text-xs border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+            >
+              关闭
+            </button>
+            <button
+              type="button"
+              disabled={!driveMounted}
+              onClick={() => setActiveWizard(null)}
+              className="px-4 py-2 rounded-xl text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              完成并配置扩展目录
+            </button>
+          </div>
+        </div>
+      }
+    >
+      <div className="space-y-4 text-xs">
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 px-3 py-2.5 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <span className="text-slate-500">目标挂载根目录：</span>
+            <code className="px-2 py-0.5 rounded bg-slate-200 dark:bg-slate-800 font-mono font-semibold">
+              {DRIVE_MOUNT_ROOT}
+            </code>
+          </div>
+          <span
+            className={`text-[11px] px-2 py-0.5 rounded-full font-medium ${
+              driveMounted
+                ? 'bg-emerald-500/15 text-emerald-500 dark:text-emerald-400'
+                : 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+            }`}
+          >
+            {driveMounted ? '已挂载就绪' : '未挂载'}
+          </span>
+        </div>
+
+        <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
+          请直接点击下方按钮，由本控台通过 CLI 将 Google Drive 挂载到当前设备{' '}
+          <span className="font-mono text-slate-800 dark:text-slate-200">{session || '当前设备'}</span>
+          （不要在浏览器 Colab scratchpad 网页手动挂载）。
+        </p>
+
+        {sessionExists ? (
+          <DriveMountWidget
+            session={session}
+            mountPath={DRIVE_MOUNT_ROOT}
+            mounted={driveMounted}
+            onMounted={() => {
+              setMountedInModal(true);
+              onOverviewRefresh?.();
+            }}
+          />
+        ) : (
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-3 text-[11px] text-slate-500 dark:text-slate-400">
+            请先选择在线设备后再挂载，或执行：<code className="font-mono text-amber-700 dark:text-amber-300">colab drivemount -s {'<设备名>'} /content/drive</code>
+          </div>
+        )}
+
+        {driveMounted && (
+          <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/10 p-3 text-[11px] text-emerald-600 dark:text-emerald-300">
+            {DRIVE_MOUNT_ROOT} 已挂载就绪！点击右下角「完成并配置扩展目录」，即可选择扩展子目录（例如 <code className="font-mono">/MyDrive/Jasna/output</code>）。
+          </div>
+        )}
+      </div>
+    </Modal>
+    </>
   );
 };

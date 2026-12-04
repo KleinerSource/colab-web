@@ -18,8 +18,8 @@
 
 ### 交互约束与缺陷修复
 
-- **Google Drive 挂载盘前置门禁（Web + iOS）**：
-  - [`JasnaStudio.tsx`](web/src/pages/JasnaStudio.tsx)、[`JasnaConfigSheet.swift`](ios/ColabManager/Features/Jasna/JasnaConfigSheet.swift) 与账号编辑弹窗（[`EditAccountModal.tsx`](web/src/components/EditAccountModal.tsx) / [`EditAccountSheet.swift`](ios/ColabManager/Features/More/Accounts/EditAccountSheet.swift)）强制要求完成 `/content/drive` 挂载盘直连挂载后，才允许选用「Google Drive 挂载盘」、编辑挂载输出目录或保存测试配置，挂载完成后即时解锁。
+- **Google Drive 挂载盘前置门禁与按通道渐进配置（Go 后端 + Web + iOS）**：
+  - [`JasnaStudio.tsx`](web/src/pages/JasnaStudio.tsx)、[`JasnaConfigSheet.swift`](ios/ColabManager/Features/Jasna/JasnaConfigSheet.swift) 与账号编辑弹窗（[`EditAccountModal.tsx`](web/src/components/EditAccountModal.tsx) / [`EditAccountSheet.swift`](ios/ColabManager/Features/More/Accounts/EditAccountSheet.swift)）按所选 `upload_mode` 动态显隐通道参数：选择「仅保留在节点本地」或「归档到节点本地目录」时不显示任何 Google Drive 与 `rclone` 参数；选择 `rclone` 但未配置凭证或选择 `drive_mount` 但未完成 `/content/drive` 挂载时自动弹出对应的独立配置/直连挂载向导（也可通过引导按钮再次打开），完成凭证配置后再基于后端 [`handlers_jasna.go`](internal/server/handlers_jasna.go) 解析的 `rclone_remotes` 通过下拉选单与常用目录预设填充，完成直连挂载后再固定 `/content/drive` 根路径仅允许配置后续扩展目录（如 `/MyDrive/Jasna/output`）。
 - **修复节点存储配置「保存并同步测试」后状态徽章不刷新（Web + iOS）**：
   - 修复点击「保存并同步测试」后未及时回写节点独立配置 `sessionCfgMeta` 导致卡片徽章仍显示旧存储模式（需刷新页面才更新）的问题；双端统一按当前生效 `upload_mode` 优先判定状态徽章（`本地保留` / `本地目录归档` / `rclone` / `Drive 挂载`）。
 

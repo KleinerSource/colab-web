@@ -1,8 +1,10 @@
 import SwiftUI
+import UIKit
 
 struct JasnaBatchDeploySheet: View {
     @EnvironmentObject private var store: AppStore
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
 
     @Binding var cfgMeta: JasnaConfigResponse?
     var onOpenNodeManage: ((String) -> Void)? = nil
@@ -28,19 +30,29 @@ struct JasnaBatchDeploySheet: View {
     @State private var savingDefaults = false
     @State private var response: BatchDeployNodesResponse?
 
-    private var nodes: [NodeScheduleCandidate] {
+    private var rawNodes: [NodeScheduleCandidate] {
         store.taskPool?.nodes ?? []
+    }
+
+    private var sortedNodes: [NodeScheduleCandidate] {
+        TaskCenterHelpers.sortedNodesForBatchDeploy(rawNodes)
+    }
+
+    private var undeployedOnlineKeys: [String] {
+        rawNodes.filter { $0.online && !$0.jasnaInstalled && !$0.deployBusy }.map(\.nodeKey)
+    }
+
+    private var onlineKeys: [String] {
+        rawNodes.filter(\.online).map(\.nodeKey)
     }
 
     var body: some View {
         NavigationStack {
             Form {
                 selectionSection
-                isolationNoticeSection
                 commonConfigSection
                 rcloneSection
-                optionsSection
-                saveDefaultsSection
+                optionsAndDefaultsSection
 
                 if let response {
                     resultsSection(response)
@@ -73,146 +85,262 @@ struct JasnaBatchDeploySheet: View {
 
     private var selectionSection: some View {
         Section {
-            if nodes.isEmpty {
+            if sortedNodes.isEmpty {
                 Text("暂无算力节点，请先通过「添加节点」接入服务器或本机 GPU。")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundColor(.secondary)
             } else {
-                HStack(spacing: 12) {
-                    Button("仅选未部署") {
-                        selectedNodes = Set(nodes.filter { $0.online && !$0.jasnaInstalled }.map(\.nodeKey))
-                    }
-                    Button("全选在线") {
-                        selectedNodes = Set(nodes.filter(\.online).map(\.nodeKey))
-                    }
-                    Button("全选") {
-                        selectedNodes = Set(nodes.map(\.nodeKey))
-                    }
-                    Button("清空") {
-                        selectedNodes.removeAll()
-                    }
-                }
-                .font(.caption.weight(.medium))
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ActionPillButton(
+                            title: undeployedOnlineKeys.isEmpty ? "仅选未部署" : "仅选未部署 (\(undeployedOnlineKeys.count))",
+                            tint: .orange,
+                            variant: .tinted,
+                            size: .compact
+                        ) {
+                            selectedNodes = Set(undeployedOnlineKeys)
+                        }
+                        .disabled(undeployedOnlineKeys.isEmpty)
 
-                ForEach(nodes) { node in
-                    let isSelected = selectedNodes.contains(node.nodeKey)
-                    Button {
-                        if isSelected {
-                            selectedNodes.remove(node.nodeKey)
-                        } else {
-                            selectedNodes.insert(node.nodeKey)
+                        ActionPillButton(
+                            title: "全选在线 (\(onlineKeys.count))",
+                            tint: .green,
+                            variant: .tinted,
+                            size: .compact
+                        ) {
+                            selectedNodes = Set(onlineKeys)
                         }
-                    } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                                .foregroundColor(isSelected ? .accentColor : .secondary)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(node.name)
-                                    .font(.subheadline.weight(.medium))
-                                    .foregroundColor(.primary)
-                                Text("\(node.provider.uppercased()) · \(badgeText(for: node))")
-                                    .font(.caption2)
-                                    .foregroundColor(badgeColor(for: node))
-                            }
-                            Spacer()
+                        .disabled(onlineKeys.isEmpty)
+
+                        ActionPillButton(
+                            title: "全选",
+                            tint: .accentColor,
+                            variant: .neutral,
+                            size: .compact
+                        ) {
+                            selectedNodes = Set(rawNodes.map(\.nodeKey))
                         }
+
+                        ActionPillButton(
+                            title: "清空",
+                            tint: .secondary,
+                            variant: .neutral,
+                            size: .compact
+                        ) {
+                            selectedNodes.removeAll()
+                        }
+                        .disabled(selectedNodes.isEmpty)
                     }
-                    .buttonStyle(.plain)
+                    .padding(.vertical, 2)
+                }
+
+                ForEach(sortedNodes) { node in
+                    nodeSelectionRow(node)
                 }
             }
         } header: {
-            Text("选择目标算力节点（已选 \(selectedNodes.count)/\(nodes.count)）")
+            Text("选择目标算力节点 (已选 \(selectedNodes.count)/\(rawNodes.count))")
         }
     }
 
-    private var isolationNoticeSection: some View {
-        Section {
-            Text("Google Drive 远端目标路径 (drive_dest)、GD 挂载目录 (drive_mount_dir) 与默认 CUDA GPU 索引仅支持单节点或账号独立配置，批量部署不会覆盖上述设置；共享 rclone.conf 凭证可按需统一下发。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+    private func nodeSelectionRow(_ node: NodeScheduleCandidate) -> some View {
+        let isSelected = selectedNodes.contains(node.nodeKey)
+        let badge = TaskCenterHelpers.readinessBadge(node)
+        let gpuText = TaskCenterHelpers.gpuSummary(node.gpus, fallbackCount: node.gpuCount)
+        let diskText = node.diskFreeGB > 0 ? String(format: "剩 %.0fG", node.diskFreeGB) : "--"
+        let isDeploying = node.deployBusy || node.deployStage == "queued" || node.deployStage == "deploying"
+        let deployPct = max(0, min(100, Int(node.deployProgress.rounded())))
+
+        return Button {
+            if isSelected {
+                selectedNodes.remove(node.nodeKey)
+            } else {
+                selectedNodes.insert(node.nodeKey)
+            }
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    .font(.title3)
+                    .foregroundColor(isSelected ? .accentColor : .secondary)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Image(systemName: providerIcon(for: node.provider))
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(badge.color)
+                        Text(node.name)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(node.online ? .primary : .secondary)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        StatusBadge(
+                            text: badge.label,
+                            color: badge.color,
+                            compact: true,
+                            dot: node.eligibleForRun
+                        )
+                    }
+
+                    HStack(spacing: 6) {
+                        Text(gpuText)
+                            .lineLimit(1)
+                        Text("|")
+                        Text(diskText)
+                            .foregroundColor(node.diskFreeGB > 0 && node.diskFreeGB < 10 ? .orange : .secondary)
+                        if let ver = node.jasnaVersion, !ver.isEmpty, node.jasnaInstalled {
+                            Text("|")
+                            Text(ver)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 0)
+                        if isDeploying {
+                            Text(deployPct > 0 ? "\(deployPct)%" : "部署中")
+                                .font(.caption2.monospacedDigit().weight(.semibold))
+                                .foregroundColor(.blue)
+                        }
+                    }
+                    .font(.caption2.monospacedDigit())
+                    .foregroundColor(.secondary)
+                }
+            }
+            .padding(.vertical, 2)
+            .opacity(node.online ? 1.0 : 0.65)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
     }
 
     private var commonConfigSection: some View {
-        Section("公共部署参数（可选统一下发）") {
+        Section {
             Toggle("同步下发公共部署配置到所选节点", isOn: $applyConfig)
             if applyConfig {
-                TextField("Jasna 安装目录 (jasna_root)", text: $jasnaRoot)
-                    .font(.caption.monospaced())
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                TextField("默认输出目录 (output_dir)", text: $outputDir)
-                    .font(.caption.monospaced())
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
+                JasnaLabeledField(
+                    title: "Jasna 安装目录",
+                    keyTag: "jasna_root",
+                    icon: "shippingbox",
+                    placeholder: "默认: ~/jasna-pipeline",
+                    text: $jasnaRoot,
+                    showInheritedBadge: false
+                )
+                JasnaLabeledField(
+                    title: "默认输出目录",
+                    keyTag: "output_dir",
+                    icon: "film.stack",
+                    placeholder: "默认: ~/jasna-work/outputs",
+                    text: $outputDir,
+                    showInheritedBadge: false
+                )
                 Picker("默认上传 / 归档通道", selection: $uploadMode) {
                     Text("不自动上传 (none)").tag("none")
                     Text("本地目录归档 (local_dir)").tag("local_dir")
                     Text("rclone 无头上传 (rclone)").tag("rclone")
                 }
-                TextField("上传 / 归档目录 (local_copy_dir)", text: $localCopyDir)
-                    .font(.caption.monospaced())
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                TextField("指定 Jasna 版本号 (留空=最新)", text: $releaseVersion)
-                    .font(.caption.monospaced())
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
+                if uploadMode == "local_dir" {
+                    JasnaLabeledField(
+                        title: "本地归档目录",
+                        keyTag: "local_copy_dir",
+                        icon: "externaldrive",
+                        placeholder: "默认: ~/jasna-archive",
+                        text: $localCopyDir,
+                        showInheritedBadge: false
+                    )
+                }
+                JasnaLabeledField(
+                    title: "指定 Jasna 版本",
+                    keyTag: "release_version",
+                    icon: "tag",
+                    placeholder: "留空安装最新正式版",
+                    text: $releaseVersion,
+                    showInheritedBadge: true
+                )
                 Stepper("手动并行上限：\(maxConcurrent)", value: $maxConcurrent, in: 1...3)
                 Toggle("自动升级远端 Worker", isOn: $autoUpgradeWorker)
             }
+        } header: {
+            Text("公共部署参数 (可选统一下发)")
+        } footer: {
+            Text("Google Drive 目标路径 (drive_dest)、GD 挂载目录 (drive_mount_dir) 与默认 CUDA GPU 索引均保持单节点独立配置，不会被批量部署覆盖。")
         }
     }
 
     private var rcloneSection: some View {
-        Section("共享 rclone.conf 凭证（可选统一下发）") {
+        Section {
             Toggle("统一下发共享 rclone.conf 到所选节点", isOn: $syncRcloneConfig)
             if syncRcloneConfig {
                 if cfgMeta?.rcloneConfigSet == true && !clearRclone {
-                    Label("本机已存共享 rclone.conf（下方留空则直接下发已保存配置）", systemImage: "checkmark.circle.fill")
+                    Label("本机已存共享 rclone.conf (留空将直接下发已保存配置)", systemImage: "checkmark.circle.fill")
                         .font(.caption)
                         .foregroundColor(.green)
                 }
-                TextEditor(text: $rcloneConfig)
-                    .font(.caption.monospaced())
-                    .frame(minHeight: 90)
+                ZStack(alignment: .topLeading) {
+                    if rcloneConfig.isEmpty {
+                        Text("粘贴完整 [gdrive] 配置区块 (留空沿用已存配置)")
+                            .font(.caption.monospaced())
+                            .foregroundColor(.secondary)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 12)
+                    }
+                    TextEditor(text: $rcloneConfig)
+                        .font(.caption.monospaced())
+                        .frame(minHeight: 96)
+                        .padding(6)
+                        .opacity(rcloneConfig.isEmpty ? 0.85 : 1.0)
+                }
+                .background(AppTheme.insetBackground)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(AppTheme.hairlineBorder(for: colorScheme), lineWidth: 0.5)
+                )
+
+                Button {
+                    UIPasteboard.general.string = "rclone authorize \"drive\""
+                    store.showToast(.success, title: "已复制授权命令")
+                } label: {
+                    Label("复制 rclone authorize 命令", systemImage: "doc.on.doc")
+                }
+
                 if cfgMeta?.rcloneConfigSet == true {
                     Toggle("保存默认配置时清除已存储的 rclone.conf", isOn: $clearRclone)
                         .tint(.red)
                 }
             }
+        } header: {
+            Text("共享 rclone.conf 凭证 (可选统一下发)")
         }
     }
 
-    private var optionsSection: some View {
-        Section("部署选项") {
-            Toggle("对已部署节点同步检查更新 (update)", isOn: $updateExisting)
-        }
-    }
-
-    private var saveDefaultsSection: some View {
+    private var optionsAndDefaultsSection: some View {
         Section {
+            Toggle("对已部署节点同步检查更新 (update)", isOn: $updateExisting)
             Button {
                 Task { await saveDefaultsOnly() }
             } label: {
-                HStack {
+                HStack(spacing: 8) {
                     if savingDefaults {
-                        ProgressView().padding(.trailing, 4)
+                        ProgressView()
+                    } else {
+                        Image(systemName: "square.and.arrow.down")
                     }
                     Text(savingDefaults ? "保存中..." : "仅保存为默认配置")
                         .fontWeight(.semibold)
                 }
             }
             .disabled(submitting || savingDefaults)
+        } header: {
+            Text("部署策略与默认模板")
         } footer: {
-            Text("任务级推理与编码参数可在「发布任务」时按需调整；此处保存的公共配置会自动作为新节点与下次批量部署的默认值。")
+            Text("此处保存的公共配置会自动作为新增节点与下次批量部署的默认参数。")
         }
     }
 
     private func resultsSection(_ res: BatchDeployNodesResponse) -> some View {
-        Section("批量部署结果（启动 \(res.started) · 已最新 \(res.succeeded) · 失败 \(res.failed)）") {
+        Section("批量部署结果 (启动 \(res.started) / 已最新 \(res.succeeded) / 失败 \(res.failed))") {
             ForEach(res.results) { item in
-                HStack {
+                HStack(spacing: 10) {
+                    Image(systemName: item.ok ? "checkmark.circle.fill" : "xmark.circle.fill")
+                        .font(.subheadline)
+                        .foregroundColor(item.ok ? .green : .red)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(item.name.isEmpty ? item.nodeKey : item.name)
                             .font(.subheadline.weight(.medium))
@@ -222,14 +350,21 @@ struct JasnaBatchDeploySheet: View {
                     }
                     Spacer()
                     if let onOpenNodeManage {
-                        Button("查看") {
+                        ActionPillButton(title: "查看", tint: .accentColor, variant: .neutral, size: .compact) {
                             dismiss()
                             onOpenNodeManage(item.nodeKey)
                         }
-                        .font(.caption)
                     }
                 }
             }
+        }
+    }
+
+    private func providerIcon(for provider: String) -> String {
+        switch provider.lowercased() {
+        case "local": return "desktopcomputer"
+        case "ssh": return "server.rack"
+        default: return "cloud.fill"
         }
     }
 
@@ -237,11 +372,11 @@ struct JasnaBatchDeploySheet: View {
         guard !initializedSelection else { return }
         initializedSelection = true
 
-        let undeployed = nodes.filter { $0.online && $0.overviewReady && !$0.jasnaInstalled && !$0.deployBusy }.map(\.nodeKey)
+        let undeployed = rawNodes.filter { $0.online && $0.overviewReady && !$0.jasnaInstalled && !$0.deployBusy }.map(\.nodeKey)
         if !undeployed.isEmpty {
             selectedNodes = Set(undeployed)
         } else {
-            selectedNodes = Set(nodes.filter { $0.online && !$0.deployBusy }.map(\.nodeKey))
+            selectedNodes = Set(rawNodes.filter { $0.online && !$0.deployBusy }.map(\.nodeKey))
         }
 
         if let cfg = cfgMeta?.config {
@@ -286,23 +421,6 @@ struct JasnaBatchDeploySheet: View {
         } catch {
             store.showToast(.error, title: "保存默认配置失败", detail: error.localizedDescription)
         }
-    }
-
-    private func badgeText(for n: NodeScheduleCandidate) -> String {
-        if !n.online { return "离线" }
-        if n.deployBusy { return "部署中" }
-        if !n.overviewReady { return "探测中" }
-        if !n.jasnaInstalled { return "未部署 Jasna" }
-        if !n.activated { return "未激活" }
-        return n.eligibleForRun ? "已就绪" : "未就绪"
-    }
-
-    private func badgeColor(for n: NodeScheduleCandidate) -> Color {
-        if !n.online { return .secondary }
-        if n.deployBusy || !n.overviewReady { return .blue }
-        if !n.jasnaInstalled { return .red }
-        if !n.activated { return .orange }
-        return n.eligibleForRun ? .green : .secondary
     }
 
     private func submit() async {

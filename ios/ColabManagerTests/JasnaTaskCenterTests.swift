@@ -25,6 +25,12 @@ final class JasnaTaskCenterTests: XCTestCase {
             sorted.map(\.nodeKey),
             ["local::host", "ssh::deploying", "ssh::unactivated", "ssh::uninstalled", "ssh::offline"]
         )
+
+        let batchSorted = TaskCenterHelpers.sortedNodesForBatchDeploy(nodes)
+        XCTAssertEqual(
+            batchSorted.map(\.nodeKey),
+            ["ssh::uninstalled", "ssh::deploying", "ssh::unactivated", "local::host", "ssh::offline"]
+        )
     }
 
     func testGPUSummaryAndDurationFormatting() throws {
@@ -178,5 +184,16 @@ final class JasnaTaskCenterTests: XCTestCase {
         envHost.view.frame = CGRect(x: 0, y: 0, width: 375, height: 600)
         envHost.view.setNeedsLayout()
         envHost.view.layoutIfNeeded()
+
+        let batchHost = UIHostingController(
+            rootView: JasnaBatchDeploySheet(cfgMeta: .constant(nil))
+                .environmentObject(store)
+        )
+        for style: UIUserInterfaceStyle in [.light, .dark] {
+            batchHost.overrideUserInterfaceStyle = style
+            batchHost.view.frame = CGRect(x: 0, y: 0, width: 375, height: 812)
+            batchHost.view.setNeedsLayout()
+            batchHost.view.layoutIfNeeded()
+        }
     }
 }

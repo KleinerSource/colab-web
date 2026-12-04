@@ -30,6 +30,26 @@ enum TaskCenterHelpers {
         }
     }
 
+    static func batchDeploySortRank(_ node: NodeScheduleCandidate) -> Int {
+        let isDeploying = node.deployBusy || node.deployStage == "queued" || node.deployStage == "deploying"
+        if node.online && !node.jasnaInstalled && !isDeploying { return 0 }
+        if node.online && isDeploying { return 1 }
+        if node.online && !node.overviewReady { return 2 }
+        if node.online && node.jasnaInstalled && !node.activated { return 3 }
+        if node.online && node.eligibleForRun { return 4 }
+        if node.online { return 5 }
+        return 6
+    }
+
+    static func sortedNodesForBatchDeploy(_ nodes: [NodeScheduleCandidate]) -> [NodeScheduleCandidate] {
+        nodes.sorted { lhs, rhs in
+            let rl = batchDeploySortRank(lhs)
+            let rr = batchDeploySortRank(rhs)
+            if rl != rr { return rl < rr }
+            return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+        }
+    }
+
     static func gpuSummary(_ gpus: [JasnaGPUStatus], fallbackCount: Int) -> String {
         if let first = gpus.first {
             let trimmed = first.name.trimmingCharacters(in: .whitespacesAndNewlines)

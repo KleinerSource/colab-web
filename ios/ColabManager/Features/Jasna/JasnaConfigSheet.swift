@@ -677,7 +677,7 @@ struct JasnaConfigSheet: View {
     }
 }
 
-private struct JasnaLabeledField: View {
+struct JasnaLabeledField: View {
     @Environment(\.colorScheme) private var colorScheme
 
     let title: String

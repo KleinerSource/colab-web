@@ -65,6 +65,15 @@ struct JasnaTaskCardView: View {
         )
     }
 
+    private var remainingTimeInfo: TaskRemainingTimeInfo? {
+        guard task.isActive else { return nil }
+        if let detail = activeStep?.detail,
+           let info = JasnaHelpers.parseTaskRemainingTime(detail, stage: task.stage, model: task.model) {
+            return info
+        }
+        return JasnaHelpers.parseTaskRemainingTime(task.progressText, stage: task.stage, model: task.model)
+    }
+
     private struct HeaderBadgeItem: Identifiable {
         let id: String
         let text: String
@@ -272,6 +281,11 @@ struct JasnaTaskCardView: View {
                         .font(.caption.weight(.medium))
                         .foregroundColor(.primary)
                         .lineLimit(1)
+                }
+
+                if let eta = remainingTimeInfo {
+                    Spacer(minLength: 6)
+                    StatusBadge(text: eta.primaryLabel, color: .cyan, icon: "clock", compact: true)
                 }
             }
 

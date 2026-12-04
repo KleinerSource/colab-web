@@ -80,6 +80,15 @@ struct JasnaTaskDetailSheet: View {
         )
     }
 
+    private var remainingTimeInfo: TaskRemainingTimeInfo? {
+        guard task.isActive else { return nil }
+        if let detail = activeStep?.detail,
+           let info = JasnaHelpers.parseTaskRemainingTime(detail, stage: task.stage, model: task.model) {
+            return info
+        }
+        return JasnaHelpers.parseTaskRemainingTime(task.progressText, stage: task.stage, model: task.model)
+    }
+
     private var modelTitle: String {
         task.modelLabel.isEmpty ? task.model : task.modelLabel
     }
@@ -255,6 +264,9 @@ struct JasnaTaskDetailSheet: View {
                     color: task.mode == "trial" ? .purple : .green,
                     compact: true
                 )
+                if let eta = remainingTimeInfo {
+                    StatusBadge(text: eta.primaryLabel, color: .cyan, icon: "clock", compact: true)
+                }
                 if task.localOnly == true {
                     StatusBadge(text: "本地存档", color: .secondary, compact: true)
                 }

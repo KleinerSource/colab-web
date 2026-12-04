@@ -1,14 +1,13 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
-  ArrowDown,
-  ArrowUp,
   CheckCircle2,
   Clock,
   Copy,
   Edit3,
   FileText,
   Film,
+  GripVertical,
   Pause,
   Play,
   Plus,
@@ -116,13 +115,84 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
     [tasks],
   );
 
-  const queuedTasks = useMemo(
+  const rawQueuedTasks = useMemo(
     () =>
       tasks
         .filter((t) => t.state === 'pending' || t.state === 'paused')
         .sort((a, b) => a.queue_order - b.queue_order),
     [tasks],
   );
+
+  const [dragTaskId, setDragTaskId] = useState<string | null>(null);
+  const [dragDraftOrder, setDragDraftOrder] = useState<string[] | null>(null);
+  const [optimisticQueueOrder, setOptimisticQueueOrder] = useState<string[] | null>(null);
+  const [dragPointerPos, setDragPointerPos] = useState<{ x: number; y: number } | null>(null);
+  const [dragBoxSize, setDragBoxSize] = useState<{
+    width: number;
+    height: number;
+    offsetX: number;
+    offsetY: number;
+  } | null>(null);
+
+  const queuedCardRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const dragSessionRef = useRef<{
+    taskId: string;
+    initialOrder: string[];
+    draftOrder: string[];
+    startX: number;
+    startY: number;
+    offsetX: number;
+    offsetY: number;
+    width: number;
+    height: number;
+    active: boolean;
+    startedFromHandle: boolean;
+  } | null>(null);
+  const cleanupDragListenersRef = useRef<(() => void) | null>(null);
+  const suppressCardClickRef = useRef(false);
+  const onReorderTasksRef = useRef(onReorderTasks);
+  onReorderTasksRef.current = onReorderTasks;
+  const optimisticClearTimerRef = useRef<number | null>(null);
+
+  const queuedOrderKey = rawQueuedTasks.map((t) => t.id).join(',');
+
+  useEffect(() => {
+    setOptimisticQueueOrder(null);
+    if (optimisticClearTimerRef.current !== null) {
+      window.clearTimeout(optimisticClearTimerRef.current);
+      optimisticClearTimerRef.current = null;
+    }
+  }, [queuedOrderKey]);
+
+  useEffect(() => {
+    return () => {
+      cleanupDragListenersRef.current?.();
+      cleanupDragListenersRef.current = null;
+      document.body.style.userSelect = '';
+      if (optimisticClearTimerRef.current !== null) {
+        window.clearTimeout(optimisticClearTimerRef.current);
+        optimisticClearTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const displayedQueuedTasks = useMemo(() => {
+    const order = dragDraftOrder || optimisticQueueOrder;
+    if (!order || order.length === 0) return rawQueuedTasks;
+    const byId = new Map(rawQueuedTasks.map((t) => [t.id, t]));
+    const ordered: ManagedTask[] = [];
+    for (const id of order) {
+      const item = byId.get(id);
+      if (item) {
+        ordered.push(item);
+        byId.delete(id);
+      }
+    }
+    for (const t of rawQueuedTasks) {
+      if (byId.has(t.id)) ordered.push(t);
+    }
+    return ordered;
+  }, [rawQueuedTasks, dragDraftOrder, optimisticQueueOrder]);
 
   const historyTasks = useMemo(() => {
     return tasks
@@ -147,13 +217,367 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
     return Array.from(map.entries());
   }, [tasks]);
 
-  const moveQueuedTask = (idx: number, delta: -1 | 1) => {
-    const target = idx + delta;
-    if (target < 0 || target >= queuedTasks.length) return;
-    const ids = queuedTasks.map((t) => t.id);
-    const [item] = ids.splice(idx, 1);
-    ids.splice(target, 0, item);
-    onReorderTasks(ids);
+  const findHoveredQueuedTaskId = (x: number, y: number, order: string[]): string | null => {
+    for (const id of order) {
+      const el = queuedCardRefs.current[id];
+      if (!el) continue;
+      const rect = el.getBoundingClientRect();
+      if (x >= rect.left - 6 && x <= rect.right + 6 && y >= rect.top - 6 && y <= rect.bottom + 6) {
+        return id;
+      }
+    }
+    return null;
+  };
+
+  const startQueuedPointerDrag = (
+    e: React.PointerEvent,
+    taskId: string,
+    fromHandle: boolean,
+  ) => {
+    if ((e.pointerType === 'mouse' && e.button !== 0) || displayedQueuedTasks.length < 2) {
+      return;
+    }
+    if (!fromHandle) {
+      const targetEl = e.target as HTMLElement | null;
+      if (targetEl?.closest('button, a, input, select, textarea, [data-no-drag="true"]')) {
+        return;
+      }
+    }
+    const cardEl = queuedCardRefs.current[taskId];
+    if (!cardEl) return;
+
+    cleanupDragListenersRef.current?.();
+    cleanupDragListenersRef.current = null;
+
+    const rect = cardEl.getBoundingClientRect();
+    const initialOrder = displayedQueuedTasks.map((t) => t.id);
+    const offsetX = e.clientX - rect.left;
+    const offsetY = e.clientY - rect.top;
+
+    if (fromHandle) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+
+    dragSessionRef.current = {
+      taskId,
+      initialOrder,
+      draftOrder: initialOrder,
+      startX: e.clientX,
+      startY: e.clientY,
+      offsetX,
+      offsetY,
+      width: rect.width,
+      height: rect.height,
+      active: fromHandle,
+      startedFromHandle: fromHandle,
+    };
+
+    if (fromHandle) {
+      suppressCardClickRef.current = true;
+      document.body.style.userSelect = 'none';
+      setDragTaskId(taskId);
+      setDragDraftOrder(initialOrder);
+      setDragPointerPos({ x: e.clientX, y: e.clientY });
+      setDragBoxSize({ width: rect.width, height: rect.height, offsetX, offsetY });
+    }
+
+    const finishDrag = (cancelled: boolean) => {
+      const current = dragSessionRef.current;
+      cleanupDragListenersRef.current?.();
+      cleanupDragListenersRef.current = null;
+      dragSessionRef.current = null;
+      document.body.style.userSelect = '';
+      setDragTaskId(null);
+      setDragPointerPos(null);
+      setDragBoxSize(null);
+
+      if (!current || !current.active) {
+        setDragDraftOrder(null);
+        suppressCardClickRef.current = false;
+        return;
+      }
+
+      window.setTimeout(() => {
+        suppressCardClickRef.current = false;
+      }, 0);
+
+      const changed =
+        !cancelled && current.draftOrder.some((id, i) => id !== current.initialOrder[i]);
+      if (changed) {
+        setOptimisticQueueOrder(current.draftOrder);
+        if (optimisticClearTimerRef.current !== null) {
+          window.clearTimeout(optimisticClearTimerRef.current);
+        }
+        optimisticClearTimerRef.current = window.setTimeout(() => {
+          optimisticClearTimerRef.current = null;
+          setOptimisticQueueOrder(null);
+        }, 3000);
+        setDragDraftOrder(null);
+        onReorderTasksRef.current(current.draftOrder);
+      } else {
+        setDragDraftOrder(null);
+      }
+    };
+
+    const onPointerMove = (ev: PointerEvent) => {
+      const current = dragSessionRef.current;
+      if (!current) return;
+      if (!current.active) {
+        if (Math.hypot(ev.clientX - current.startX, ev.clientY - current.startY) < 6) {
+          return;
+        }
+        current.active = true;
+        suppressCardClickRef.current = true;
+        document.body.style.userSelect = 'none';
+        setDragTaskId(current.taskId);
+        setDragDraftOrder(current.draftOrder);
+        setDragBoxSize({
+          width: current.width,
+          height: current.height,
+          offsetX: current.offsetX,
+          offsetY: current.offsetY,
+        });
+      }
+
+      setDragPointerPos({ x: ev.clientX, y: ev.clientY });
+
+      const hoveredId = findHoveredQueuedTaskId(ev.clientX, ev.clientY, current.draftOrder);
+      if (hoveredId && hoveredId !== current.taskId) {
+        const fromIdx = current.draftOrder.indexOf(current.taskId);
+        const toIdx = current.draftOrder.indexOf(hoveredId);
+        if (fromIdx >= 0 && toIdx >= 0 && fromIdx !== toIdx) {
+          const next = [...current.draftOrder];
+          const [moved] = next.splice(fromIdx, 1);
+          next.splice(toIdx, 0, moved);
+          current.draftOrder = next;
+          setDragDraftOrder(next);
+        }
+      }
+    };
+
+    const onPointerUp = () => finishDrag(false);
+    const onPointerCancel = () => finishDrag(true);
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        finishDrag(true);
+      }
+    };
+
+    window.addEventListener('pointermove', onPointerMove, { passive: true });
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerCancel);
+    window.addEventListener('keydown', onKeyDown);
+
+    cleanupDragListenersRef.current = () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerCancel);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  };
+
+  const renderQueuedCardContent = (mt: ManagedTask, idx: number, isOverlay = false) => {
+    const readyList = readyNodesForMode(mt.spec.mode);
+    const selectedTarget = dispatchPickerByTask[mt.id] ?? mt.dispatch.target_node ?? '';
+    return (
+      <>
+        <div className="space-y-1.5 min-w-0">
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0 flex items-center gap-1.5">
+              {displayedQueuedTasks.length > 1 && (
+                <span
+                  role="button"
+                  aria-label="拖拽调整队列顺序"
+                  title="按住拖拽调整顺序"
+                  onPointerDown={
+                    isOverlay ? undefined : (e) => startQueuedPointerDrag(e, mt.id, true)
+                  }
+                  onClick={(e) => e.stopPropagation()}
+                  className="p-0.5 -ml-0.5 rounded text-slate-400 hover:text-amber-400 hover:bg-amber-500/10 cursor-grab active:cursor-grabbing touch-none shrink-0"
+                >
+                  <GripVertical className="w-3.5 h-3.5" />
+                </span>
+              )}
+              <span className="font-mono text-[11px] text-amber-500 dark:text-amber-400 font-semibold shrink-0">
+                #{idx + 1}
+              </span>
+              <span className="font-semibold text-xs truncate" title={mt.title}>
+                {mt.title}
+              </span>
+            </div>
+            {(() => {
+              const waitReason = (mt.wait_reason || '').trim();
+              const badgeClass = `px-1.5 py-0.5 rounded border text-[10px] inline-flex items-center gap-1 ${
+                mt.state === 'paused'
+                  ? 'border-slate-300 dark:border-slate-600/40 bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                  : 'border-amber-500/30 bg-amber-500/15 text-amber-700 dark:text-amber-400'
+              }`;
+              const badgeLabel = mt.state === 'paused' ? '已暂停' : '等待调度';
+              if (!waitReason) {
+                return (
+                  <span className={`${badgeClass} shrink-0`}>
+                    {badgeLabel}
+                  </span>
+                );
+              }
+              const colonIdx = waitReason.indexOf('：');
+              const hasNodeReasons = waitReason.includes('；') || colonIdx > 0;
+              const header = colonIdx > 0 ? waitReason.slice(0, colonIdx) : '';
+              const detailRaw = colonIdx > 0 ? waitReason.slice(colonIdx + 1) : waitReason;
+              const reasonItems = detailRaw
+                .split('；')
+                .map((s) => s.trim())
+                .filter(Boolean);
+              return (
+                <div className="relative group/wait shrink-0" tabIndex={0} data-no-drag="true">
+                  <span className={`${badgeClass} cursor-help`}>
+                    {mt.state !== 'paused' && <AlertTriangle className="w-2.5 h-2.5 shrink-0" />}
+                    <span>{badgeLabel}</span>
+                  </span>
+                  <div
+                    role="tooltip"
+                    onClick={(e) => e.stopPropagation()}
+                    className="pointer-events-none opacity-0 invisible group-hover/wait:opacity-100 group-hover/wait:visible group-focus-within/wait:opacity-100 group-focus-within/wait:visible transition-opacity duration-150 absolute right-0 bottom-full mb-2 z-30 w-72 sm:w-80 max-w-[calc(100vw-3rem)] rounded-xl border border-amber-500/40 bg-slate-950/95 text-slate-100 shadow-xl p-2.5 text-[11px] leading-relaxed whitespace-normal break-words"
+                  >
+                    {hasNodeReasons && reasonItems.length > 1 ? (
+                      <div className="space-y-1">
+                        {header && (
+                          <div className="font-semibold text-amber-300">{header}</div>
+                        )}
+                        <ul className="space-y-0.5 text-slate-200">
+                          {reasonItems.map((item, rIdx) => (
+                            <li key={rIdx} className="flex items-start gap-1.5">
+                              <span className="text-amber-400 shrink-0">•</span>
+                              <span>{item}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    ) : (
+                      <div>{waitReason}</div>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1">
+            <span className="px-1.5 py-0.5 rounded border border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-400 text-[10px]">
+              {formatDispatchModeLabel(mt.dispatch.mode)}
+              {mt.dispatch.mode === 'pinned' && mt.dispatch.target_node
+                ? ` (${mt.dispatch.target_node})`
+                : ''}
+            </span>
+            <span className="px-1.5 py-0.5 rounded border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-900 text-slate-600 dark:text-slate-400 text-[10px]">
+              {formatInputSourceLabel(mt.input_source)}
+            </span>
+            {(mt.batch_total ?? 0) > 1 && (
+              <span className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-600 dark:text-sky-400 border border-sky-500/30 text-[10px] font-mono">
+                #{mt.batch_index || 1}/{mt.batch_total}
+              </span>
+            )}
+          </div>
+        </div>
+
+        <div
+          data-no-drag="true"
+          className={`flex items-center justify-between gap-1.5 pt-2 border-t border-slate-200/70 dark:border-slate-800/80 ${
+            isOverlay ? 'pointer-events-none' : ''
+          }`}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="flex items-center gap-1 min-w-0">
+            {readyList.length > 0 && !isNodeLocalManagedTask(mt) ? (
+              <div className="inline-flex items-center gap-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-1.5 py-0.5 min-w-0">
+                <select
+                  value={selectedTarget}
+                  onChange={(e) =>
+                    setDispatchPickerByTask((prev) => ({
+                      ...prev,
+                      [mt.id]: e.target.value,
+                    }))
+                  }
+                  className="bg-white dark:bg-slate-900 text-[10px] text-slate-700 dark:text-slate-200 focus:outline-none max-w-[92px] truncate rounded px-0.5"
+                >
+                  <option value="">自动选点</option>
+                  {readyList.map((n) => (
+                    <option key={n.node_key} value={n.node_key}>
+                      {n.name}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  disabled={busyTaskId === mt.id}
+                  onClick={() => onDispatchNow(mt, selectedTarget || undefined)}
+                  className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/30 text-[10px] font-medium cursor-pointer shrink-0"
+                >
+                  派发
+                </button>
+              </div>
+            ) : readyList.some((n) => n.node_key === mt.dispatch.target_node) ? (
+              <button
+                type="button"
+                disabled={busyTaskId === mt.id}
+                onClick={() => onDispatchNow(mt)}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/30 text-[10px] font-medium cursor-pointer"
+              >
+                立即派发
+              </button>
+            ) : (
+              <div />
+            )}
+          </div>
+
+          <div className="flex items-center gap-1 shrink-0">
+            {mt.state === 'paused' ? (
+              <button
+                type="button"
+                disabled={busyTaskId === mt.id}
+                onClick={() => onUnpauseTask(mt)}
+                className="p-1.5 rounded-lg bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/25 disabled:opacity-40 cursor-pointer"
+                title="恢复"
+                aria-label="恢复"
+              >
+                <Play className="w-3 h-3" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={busyTaskId === mt.id}
+                onClick={() => onPauseTask(mt)}
+                className="p-1.5 rounded-lg bg-amber-500/15 text-amber-600 dark:text-amber-400 hover:bg-amber-500/25 disabled:opacity-40 cursor-pointer"
+                title="暂停"
+                aria-label="暂停"
+              >
+                <Pause className="w-3 h-3" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => onEditTask(mt)}
+              className="p-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              title="编辑"
+              aria-label="编辑"
+            >
+              <Edit3 className="w-3 h-3 text-sky-400" />
+            </button>
+            <button
+              type="button"
+              disabled={busyTaskId === mt.id}
+              onClick={() => onCancelTask(mt)}
+              className="p-1.5 rounded-lg bg-rose-500/15 text-rose-500 dark:text-rose-400 hover:bg-rose-500/25 disabled:opacity-40 cursor-pointer"
+              title="取消任务"
+              aria-label="取消任务"
+            >
+              <X className="w-3 h-3" />
+            </button>
+          </div>
+        </div>
+      </>
+    );
   };
 
   const readyNodesForMode = (mode: string) =>
@@ -558,229 +982,70 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
 
       {/* Local Pending / Paused Queue */}
       <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
-        <div className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
-          <Clock className="w-3.5 h-3.5 text-amber-400" />
-          本地待调度队列 ({queuedTasks.length})
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+            <Clock className="w-3.5 h-3.5 text-amber-400" />
+            本地待调度队列 ({displayedQueuedTasks.length})
+          </div>
+          {displayedQueuedTasks.length > 1 && (
+            <span className="text-[11px] text-slate-500">
+              按住拉手或卡片拖拽调整顺序，松手确认（Esc 取消）
+            </span>
+          )}
         </div>
 
-        {queuedTasks.length === 0 ? (
+        {displayedQueuedTasks.length === 0 ? (
           <div className="text-xs text-slate-500 py-2">
             待调度队列为空，点击右上角「发布任务」即可向多节点任务池投递任务
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5">
-            {queuedTasks.map((mt, idx) => {
-              const readyList = readyNodesForMode(mt.spec.mode);
-              const selectedTarget =
-                dispatchPickerByTask[mt.id] ?? mt.dispatch.target_node ?? '';
+            {displayedQueuedTasks.map((mt, idx) => {
+              const isDragging = dragTaskId === mt.id;
+              const canReorder = displayedQueuedTasks.length > 1;
               return (
                 <div
                   key={mt.id}
-                  onClick={() => onSelectTask(mt)}
-                  className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 hover:border-amber-500/40 p-3 flex flex-col justify-between gap-2 cursor-pointer transition-colors"
+                  ref={(el) => {
+                    queuedCardRefs.current[mt.id] = el;
+                  }}
+                  onPointerDown={(e) => startQueuedPointerDrag(e, mt.id, false)}
+                  onClick={() => {
+                    if (suppressCardClickRef.current) return;
+                    onSelectTask(mt);
+                  }}
+                  className={`rounded-xl border p-3 flex flex-col justify-between gap-2 cursor-pointer transition-colors ${
+                    canReorder ? 'select-none' : ''
+                  } ${
+                    isDragging
+                      ? 'border-dashed border-amber-400/80 bg-amber-500/10 opacity-45'
+                      : 'border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 hover:border-amber-500/40'
+                  }`}
                 >
-                  <div className="space-y-1.5 min-w-0">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="min-w-0 flex items-center gap-1.5">
-                        <span className="font-mono text-[11px] text-amber-500 dark:text-amber-400 font-semibold shrink-0">
-                          #{idx + 1}
-                        </span>
-                        <span className="font-semibold text-xs truncate" title={mt.title}>
-                          {mt.title}
-                        </span>
-                      </div>
-                      {(() => {
-                        const waitReason = (mt.wait_reason || '').trim();
-                        const badgeClass = `px-1.5 py-0.5 rounded border text-[10px] inline-flex items-center gap-1 ${
-                          mt.state === 'paused'
-                            ? 'border-slate-300 dark:border-slate-600/40 bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
-                            : 'border-amber-500/30 bg-amber-500/15 text-amber-700 dark:text-amber-400'
-                        }`;
-                        const badgeLabel = mt.state === 'paused' ? '已暂停' : '等待调度';
-                        if (!waitReason) {
-                          return (
-                            <span className={`${badgeClass} shrink-0`}>
-                              {badgeLabel}
-                            </span>
-                          );
-                        }
-                        const colonIdx = waitReason.indexOf('：');
-                        const hasNodeReasons = waitReason.includes('；') || colonIdx > 0;
-                        const header = colonIdx > 0 ? waitReason.slice(0, colonIdx) : '';
-                        const detailRaw = colonIdx > 0 ? waitReason.slice(colonIdx + 1) : waitReason;
-                        const reasonItems = detailRaw
-                          .split('；')
-                          .map((s) => s.trim())
-                          .filter(Boolean);
-                        return (
-                          <div className="relative group/wait shrink-0" tabIndex={0}>
-                            <span className={`${badgeClass} cursor-help`}>
-                              {mt.state !== 'paused' && <AlertTriangle className="w-2.5 h-2.5 shrink-0" />}
-                              <span>{badgeLabel}</span>
-                            </span>
-                            <div
-                              role="tooltip"
-                              onClick={(e) => e.stopPropagation()}
-                              className="pointer-events-none opacity-0 invisible group-hover/wait:opacity-100 group-hover/wait:visible group-focus-within/wait:opacity-100 group-focus-within/wait:visible transition-opacity duration-150 absolute right-0 bottom-full mb-2 z-30 w-72 sm:w-80 max-w-[calc(100vw-3rem)] rounded-xl border border-amber-500/40 bg-slate-950/95 text-slate-100 shadow-xl p-2.5 text-[11px] leading-relaxed whitespace-normal break-words"
-                            >
-                              {hasNodeReasons && reasonItems.length > 1 ? (
-                                <div className="space-y-1">
-                                  {header && (
-                                    <div className="font-semibold text-amber-300">{header}</div>
-                                  )}
-                                  <ul className="space-y-0.5 text-slate-200">
-                                    {reasonItems.map((item, rIdx) => (
-                                      <li key={rIdx} className="flex items-start gap-1.5">
-                                        <span className="text-amber-400 shrink-0">•</span>
-                                        <span>{item}</span>
-                                      </li>
-                                    ))}
-                                  </ul>
-                                </div>
-                              ) : (
-                                <div>{waitReason}</div>
-                              )}
-                            </div>
-                          </div>
-                        );
-                      })()}
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-1">
-                      <span className="px-1.5 py-0.5 rounded border border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-400 text-[10px]">
-                        {formatDispatchModeLabel(mt.dispatch.mode)}
-                        {mt.dispatch.mode === 'pinned' && mt.dispatch.target_node
-                          ? ` (${mt.dispatch.target_node})`
-                          : ''}
-                      </span>
-                      <span className="px-1.5 py-0.5 rounded border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-900 text-slate-600 dark:text-slate-400 text-[10px]">
-                        {formatInputSourceLabel(mt.input_source)}
-                      </span>
-                      {(mt.batch_total ?? 0) > 1 && (
-                        <span className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-600 dark:text-sky-400 border border-sky-500/30 text-[10px] font-mono">
-                          #{mt.batch_index || 1}/{mt.batch_total}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-
-                  <div
-                    className="flex items-center justify-between gap-1.5 pt-2 border-t border-slate-200/70 dark:border-slate-800/80"
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    <div className="flex items-center gap-1 min-w-0">
-                      {readyList.length > 0 && !isNodeLocalManagedTask(mt) ? (
-                        <div className="inline-flex items-center gap-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-1.5 py-0.5 min-w-0">
-                          <select
-                            value={selectedTarget}
-                            onChange={(e) =>
-                              setDispatchPickerByTask((prev) => ({
-                                ...prev,
-                                [mt.id]: e.target.value,
-                              }))
-                            }
-                            className="bg-white dark:bg-slate-900 text-[10px] text-slate-700 dark:text-slate-200 focus:outline-none max-w-[92px] truncate rounded px-0.5"
-                          >
-                            <option value="">自动选点</option>
-                            {readyList.map((n) => (
-                              <option key={n.node_key} value={n.node_key}>
-                                {n.name}
-                              </option>
-                            ))}
-                          </select>
-                          <button
-                            type="button"
-                            disabled={busyTaskId === mt.id}
-                            onClick={() => onDispatchNow(mt, selectedTarget || undefined)}
-                            className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/30 text-[10px] font-medium cursor-pointer shrink-0"
-                          >
-                            派发
-                          </button>
-                        </div>
-                      ) : readyList.some((n) => n.node_key === mt.dispatch.target_node) ? (
-                        <button
-                          type="button"
-                          disabled={busyTaskId === mt.id}
-                          onClick={() => onDispatchNow(mt)}
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/30 text-[10px] font-medium cursor-pointer"
-                        >
-                          立即派发
-                        </button>
-                      ) : (
-                        <div />
-                      )}
-                    </div>
-
-                    <div className="flex items-center gap-1 shrink-0">
-                      <button
-                        type="button"
-                        disabled={idx === 0 || busyTaskId === mt.id}
-                        onClick={() => moveQueuedTask(idx, -1)}
-                        className="p-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 cursor-pointer"
-                        title="上移"
-                        aria-label="上移"
-                      >
-                        <ArrowUp className="w-3 h-3" />
-                      </button>
-                      <button
-                        type="button"
-                        disabled={idx === queuedTasks.length - 1 || busyTaskId === mt.id}
-                        onClick={() => moveQueuedTask(idx, 1)}
-                        className="p-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 cursor-pointer"
-                        title="下移"
-                        aria-label="下移"
-                      >
-                        <ArrowDown className="w-3 h-3" />
-                      </button>
-                      {mt.state === 'paused' ? (
-                        <button
-                          type="button"
-                          disabled={busyTaskId === mt.id}
-                          onClick={() => onUnpauseTask(mt)}
-                          className="p-1.5 rounded-lg bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/25 disabled:opacity-40 cursor-pointer"
-                          title="恢复"
-                          aria-label="恢复"
-                        >
-                          <Play className="w-3 h-3" />
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          disabled={busyTaskId === mt.id}
-                          onClick={() => onPauseTask(mt)}
-                          className="p-1.5 rounded-lg bg-amber-500/15 text-amber-600 dark:text-amber-400 hover:bg-amber-500/25 disabled:opacity-40 cursor-pointer"
-                          title="暂停"
-                          aria-label="暂停"
-                        >
-                          <Pause className="w-3 h-3" />
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => onEditTask(mt)}
-                        className="p-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                        title="编辑"
-                        aria-label="编辑"
-                      >
-                        <Edit3 className="w-3 h-3 text-sky-400" />
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busyTaskId === mt.id}
-                        onClick={() => onCancelTask(mt)}
-                        className="p-1.5 rounded-lg bg-rose-500/15 text-rose-500 dark:text-rose-400 hover:bg-rose-500/25 disabled:opacity-40 cursor-pointer"
-                        title="取消任务"
-                        aria-label="取消任务"
-                      >
-                        <X className="w-3 h-3" />
-                      </button>
-                    </div>
-                  </div>
+                  {renderQueuedCardContent(mt, idx, false)}
                 </div>
               );
             })}
           </div>
         )}
+
+        {dragTaskId && dragPointerPos && dragBoxSize && (() => {
+          const overlayIdx = displayedQueuedTasks.findIndex((t) => t.id === dragTaskId);
+          const overlayTask = overlayIdx >= 0 ? displayedQueuedTasks[overlayIdx] : null;
+          if (!overlayTask) return null;
+          return (
+            <div
+              className="fixed pointer-events-none z-50 rounded-xl border border-amber-400 bg-white/95 dark:bg-slate-900/95 p-3 flex flex-col justify-between gap-2 shadow-2xl ring-2 ring-amber-400/60 scale-[1.02]"
+              style={{
+                left: dragPointerPos.x - dragBoxSize.offsetX,
+                top: dragPointerPos.y - dragBoxSize.offsetY,
+                width: dragBoxSize.width,
+              }}
+            >
+              {renderQueuedCardContent(overlayTask, overlayIdx, true)}
+            </div>
+          );
+        })()}
       </div>
 
       {/* Persistent Local History */}

@@ -26,6 +26,8 @@ export interface ModalProps {
   closeOnBackdrop?: boolean;
   closeOnEsc?: boolean;
   bodyClassName?: string;
+  bodyRef?: React.Ref<HTMLDivElement>;
+  onBodyScroll?: React.UIEventHandler<HTMLDivElement>;
   panelClassName?: string;
   children: React.ReactNode;
 }
@@ -44,6 +46,8 @@ export const Modal: React.FC<ModalProps> = ({
   closeOnBackdrop = true,
   closeOnEsc = true,
   bodyClassName = 'p-5 space-y-4',
+  bodyRef,
+  onBodyScroll,
   panelClassName = '',
   children,
 }) => {
@@ -97,7 +101,13 @@ export const Modal: React.FC<ModalProps> = ({
           </div>
         </div>
 
-        <div className={`flex-1 min-h-0 overflow-y-auto ${bodyClassName}`}>{children}</div>
+        <div
+          ref={bodyRef}
+          onScroll={onBodyScroll}
+          className={`flex-1 min-h-0 overflow-y-auto ${bodyClassName}`}
+        >
+          {children}
+        </div>
 
         {footer && (
           <div className="px-5 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 shrink-0">

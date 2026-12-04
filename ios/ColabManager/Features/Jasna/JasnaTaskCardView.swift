@@ -116,7 +116,7 @@ struct JasnaTaskCardView: View {
 
             footerSection
         }
-        .appCard(padding: 14, tint: task.stage == "failed" ? .red : (task.isActive ? stageColor : nil))
+        .appCard(padding: 14, tint: task.stage == "failed" ? .red : (task.isActive ? .green : nil))
         .contextMenu {
             Button(action: onOpenDetail) {
                 Label("查看任务详情", systemImage: "info.circle")
@@ -511,7 +511,7 @@ struct JasnaTaskCardView: View {
             case "upscaling": return .pink
             case "exporting": return .cyan
             case "uploading": return .indigo
-            default: return .accentColor
+            default: return .green
             }
         case "failed": return .red
         default: return .secondary
@@ -526,7 +526,8 @@ struct JasnaTaskCardView: View {
         case "encoding": return (.purple, "cpu")
         case "upscaling": return (.pink, "sparkles")
         case "exporting": return (.cyan, "film")
-        case "denoising", "processing", "uploading": return (.accentColor, "play.circle.fill")
+        case "denoising", "processing": return (.green, "play.circle.fill")
+        case "uploading": return (.indigo, "icloud.and.arrow.up")
         default: return (.secondary, "circle")
         }
     }

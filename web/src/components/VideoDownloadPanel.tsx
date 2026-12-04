@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
   ChevronDown,
@@ -278,6 +278,44 @@ export const DownloadLogsModal: React.FC<DownloadLogsModalProps> = ({
   onClose,
 }) => {
   const { pushToast } = useToast();
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+  const followBottomRef = useRef(true);
+  const programmaticScrollRef = useRef(false);
+  const [atBottom, setAtBottom] = useState(true);
+
+  const scrollToBottom = useCallback(() => {
+    followBottomRef.current = true;
+    setAtBottom(true);
+    window.requestAnimationFrame(() => {
+      const el = bodyRef.current;
+      if (!el) return;
+      programmaticScrollRef.current = true;
+      el.scrollTop = el.scrollHeight;
+      window.requestAnimationFrame(() => {
+        programmaticScrollRef.current = false;
+      });
+    });
+  }, []);
+
+  const handleBodyScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
+    if (programmaticScrollRef.current) return;
+    const el = e.currentTarget;
+    const nextAtBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 40;
+    followBottomRef.current = nextAtBottom;
+    setAtBottom(nextAtBottom);
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    followBottomRef.current = true;
+    setAtBottom(true);
+  }, [open, batchId, tailLines]);
+
+  useEffect(() => {
+    if (!open || !followBottomRef.current) return;
+    scrollToBottom();
+  }, [open, logsData?.log_text, logsData?.pane_text, tailLines, scrollToBottom]);
+
   return (
     <Modal
       open={open}
@@ -292,8 +330,21 @@ export const DownloadLogsModal: React.FC<DownloadLogsModalProps> = ({
       maxWidth="4xl"
       zIndexClass="z-[60]"
       bodyClassName="p-4 bg-slate-950 font-mono text-xs space-y-4"
+      bodyRef={bodyRef}
+      onBodyScroll={handleBodyScroll}
       headerExtra={
         <div className="flex items-center gap-2">
+          {!atBottom && (
+            <button
+              type="button"
+              onClick={scrollToBottom}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-sky-500/40 bg-sky-500/15 text-sky-400 hover:bg-sky-500/25 text-[11px] font-medium cursor-pointer"
+              title="跳转至最新日志（底部）"
+            >
+              <ChevronDown className="w-3 h-3" />
+              最新
+            </button>
+          )}
           {onTailLinesChange && (
             <div className="inline-flex items-center rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-100/80 dark:bg-slate-900 p-0.5 text-[11px]">
               {([200, 500, 1000] as const).map((cnt) => (

@@ -1,8 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
-  ArrowDown,
-  ArrowUp,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -369,6 +367,32 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   const [logsData, setLogsData] = useState<JasnaTaskLogs | null>(null);
   const [loadingLogs, setLoadingLogs] = useState(false);
   const [logTailLines, setLogTailLines] = useState<200 | 500 | 1000>(200);
+  const logsBodyRef = useRef<HTMLDivElement | null>(null);
+  const logsFollowBottomRef = useRef(true);
+  const logsProgrammaticScrollRef = useRef(false);
+  const [logsAtBottom, setLogsAtBottom] = useState(true);
+
+  const scrollLogsToBottom = useCallback(() => {
+    logsFollowBottomRef.current = true;
+    setLogsAtBottom(true);
+    window.requestAnimationFrame(() => {
+      const el = logsBodyRef.current;
+      if (!el) return;
+      logsProgrammaticScrollRef.current = true;
+      el.scrollTop = el.scrollHeight;
+      window.requestAnimationFrame(() => {
+        logsProgrammaticScrollRef.current = false;
+      });
+    });
+  }, []);
+
+  const handleLogsBodyScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
+    if (logsProgrammaticScrollRef.current) return;
+    const el = e.currentTarget;
+    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 40;
+    logsFollowBottomRef.current = atBottom;
+    setLogsAtBottom(atBottom);
+  }, []);
 
   const fetchTaskPool = useCallback(
     async (silent = false, refresh = false) => {
@@ -725,6 +749,17 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
     });
     return unsub;
   }, [visible, logsOpen, logsTargetId, logsKind, logTailLines, session, sessionExists]);
+
+  useEffect(() => {
+    if (!logsOpen) return;
+    logsFollowBottomRef.current = true;
+    setLogsAtBottom(true);
+  }, [logsOpen, logsTargetId, logsKind, logTailLines]);
+
+  useEffect(() => {
+    if (!logsOpen || logsKind === 'download' || !logsFollowBottomRef.current) return;
+    scrollLogsToBottom();
+  }, [logsOpen, logsKind, logsData?.log_text, logsData?.pane_text, logTailLines, scrollLogsToBottom]);
 
   // Derived task lists
   const activeTasks = useMemo(
@@ -1501,17 +1536,6 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
     };
   };
 
-  const moveWaitingTaskBy = (taskId: string, delta: -1 | 1) => {
-    if (reorderingQueue) return;
-    const ids = waitingTasks.map((t) => t.id);
-    const idx = ids.indexOf(taskId);
-    const target = idx + delta;
-    if (idx < 0 || target < 0 || target >= ids.length) return;
-    const next = [...ids];
-    [next[idx], next[target]] = [next[target], next[idx]];
-    void commitWaitingOrder(next);
-  };
-
   const renderWaitingCardContent = (wt: JasnaTaskStatus, idx: number, isOverlay = false) => {
     const targetLabel = summarizeTaskTarget(wt);
     const linkedMt = findLinkedManagedTask(wt);
@@ -1585,28 +1609,6 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
             className={`flex items-center gap-1 shrink-0 ${isOverlay ? 'pointer-events-none' : ''}`}
             onClick={(e) => e.stopPropagation()}
           >
-            {waitingTasks.length > 1 && (
-              <>
-                <button
-                  type="button"
-                  disabled={idx === 0 || reorderingQueue}
-                  onClick={() => moveWaitingTaskBy(wt.id, -1)}
-                  className="p-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 cursor-pointer"
-                  title="前移一位"
-                >
-                  <ArrowUp className="w-3 h-3" />
-                </button>
-                <button
-                  type="button"
-                  disabled={idx === waitingTasks.length - 1 || reorderingQueue}
-                  onClick={() => moveWaitingTaskBy(wt.id, 1)}
-                  className="p-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 cursor-pointer"
-                  title="后移一位"
-                >
-                  <ArrowDown className="w-3 h-3" />
-                </button>
-              </>
-            )}
             <button
               type="button"
               disabled={startingTaskId === wt.id || concurrencyFull}
@@ -3427,8 +3429,21 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
             : undefined
         }
         bodyClassName="p-4 bg-slate-950 font-mono text-xs space-y-4 min-h-[55vh]"
+        bodyRef={logsBodyRef}
+        onBodyScroll={handleLogsBodyScroll}
         headerExtra={
           <div className="flex items-center gap-2">
+            {!logsAtBottom && (
+              <button
+                type="button"
+                onClick={scrollLogsToBottom}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-sky-500/40 bg-sky-500/15 text-sky-400 hover:bg-sky-500/25 text-[11px] font-medium cursor-pointer"
+                title="跳转至最新日志（底部）"
+              >
+                <ChevronDown className="w-3 h-3" />
+                最新
+              </button>
+            )}
             {logsData?.needs_confirm && (
               <button
                 type="button"

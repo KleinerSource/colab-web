@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct JasnaTaskCenterView: View {
     @EnvironmentObject private var store: AppStore
@@ -25,6 +26,8 @@ struct JasnaTaskCenterView: View {
     @State private var historyNodeFilter: String = "all"
     @State private var historySearchText: String = ""
     @State private var busyTaskId = ""
+    @State private var draggingQueuedTaskId: String? = nil
+    @State private var optimisticQueueIds: [String]? = nil
 
     @State private var taskPendingStop: ManagedTask?
     @State private var taskPendingCancel: ManagedTask?
@@ -52,6 +55,18 @@ struct JasnaTaskCenterView: View {
         pool.tasks
             .filter { $0.state == .pending || $0.state == .paused }
             .sorted { $0.queueOrder < $1.queueOrder }
+    }
+
+    private var displayedQueuedTasks: [ManagedTask] {
+        let base = queuedTasks
+        guard let order = optimisticQueueIds, !order.isEmpty else { return base }
+        let byId = Dictionary(uniqueKeysWithValues: base.map { ($0.id, $0) })
+        var ordered = order.compactMap { byId[$0] }
+        let seen = Set(ordered.map(\.id))
+        for mt in base where !seen.contains(mt.id) {
+            ordered.append(mt)
+        }
+        return ordered
     }
 
     private var allTerminalTasks: [ManagedTask] {
@@ -261,10 +276,23 @@ struct JasnaTaskCenterView: View {
             }
 
             if sortedNodes.isEmpty {
-                Text("暂无在线算力节点；仍可先点右上角 + 发布任务暂存在本地队列，待接入就绪节点后自动派发。")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                    .appCard(padding: 12)
+                HStack(spacing: 8) {
+                    Image(systemName: "server.rack")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(.secondary)
+                    Text("暂无可用节点")
+                        .font(.caption.weight(.medium))
+                        .foregroundColor(.secondary)
+                    Spacer(minLength: 6)
+                    InfoTooltipBadge(
+                        label: "查看说明",
+                        title: "暂无在线算力节点",
+                        message: "仍可先点右上角 + 发布任务暂存在本地队列，待接入就绪节点后自动派发。",
+                        icon: "info.circle",
+                        tint: .secondary
+                    )
+                }
+                .appCard(padding: 11)
             } else if nodesExpanded {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 10) {
@@ -327,43 +355,27 @@ struct JasnaTaskCenterView: View {
                 }
             }
 
-            if !queuedTasks.isEmpty {
+            if !displayedQueuedTasks.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
-                    SectionHeaderRow(title: "待调度队列", count: queuedTasks.count)
-                    ForEach(Array(queuedTasks.enumerated()), id: \.element.id) { idx, mt in
-                        QueuedManagedTaskCard(
-                            task: mt,
-                            index: idx,
-                            totalCount: queuedTasks.count,
-                            readyNodes: readyNodesForMode(mt.spec.mode),
-                            resolvedTargetName: resolveNodeName(mt.dispatch.targetNode),
-                            isBusy: busyTaskId == mt.id,
-                            onOpenDetail: { onSelectTask(mt) },
-                            onMoveUp: { moveQueued(idx, delta: -1) },
-                            onMoveDown: { moveQueued(idx, delta: 1) },
-                            onTogglePause: {
-                                Task {
-                                    await runAction(mt.id) {
-                                        if mt.state == .paused {
-                                            _ = try await store.api.unpauseManagedTask(id: mt.id)
-                                        } else {
-                                            _ = try await store.api.pauseManagedTask(id: mt.id)
-                                        }
-                                    }
-                                }
-                            },
-                            onDispatchNow: { targetNode in
-                                Task {
-                                    await runAction(mt.id) {
-                                        _ = try await store.api.dispatchNowManagedTask(id: mt.id, targetNode: targetNode)
-                                    }
-                                }
-                            },
-                            onEdit: { onEditTask(mt) },
-                            onClone: { onCloneTask(mt) },
-                            onRequestCancel: { taskPendingCancel = mt }
-                        )
+                    SectionHeaderRow(title: "待调度队列", count: displayedQueuedTasks.count) {
+                        if displayedQueuedTasks.count > 1 {
+                            Text("长按拖动排序")
+                                .font(.caption2)
+                                .foregroundColor(.secondary)
+                        }
                     }
+                    let currentIds = displayedQueuedTasks.map(\.id)
+                    ForEach(Array(displayedQueuedTasks.enumerated()), id: \.element.id) { idx, mt in
+                        queuedCardRow(idx: idx, mt: mt, currentIds: currentIds)
+                    }
+                }
+                .onDrop(of: [UTType.plainText], isTargeted: nil) { _ in
+                    let finalIds = optimisticQueueIds ?? displayedQueuedTasks.map(\.id)
+                    draggingQueuedTaskId = nil
+                    Task { @MainActor in
+                        await commitQueuedReorder(finalIds)
+                    }
+                    return true
                 }
             }
         }
@@ -533,17 +545,77 @@ struct JasnaTaskCenterView: View {
         return trimmed
     }
 
-    private func moveQueued(_ idx: Int, delta: Int) {
-        let target = idx + delta
-        guard target >= 0 && target < queuedTasks.count else { return }
-        var ids = queuedTasks.map(\.id)
-        let moved = ids.remove(at: idx)
-        ids.insert(moved, at: target)
-        Task {
-            await runAction(moved) {
-                try await store.api.reorderManagedTasks(taskIds: ids)
-            }
+    @ViewBuilder
+    private func queuedCardRow(idx: Int, mt: ManagedTask, currentIds: [String]) -> some View {
+        let card = QueuedManagedTaskCard(
+            task: mt,
+            index: idx,
+            totalCount: currentIds.count,
+            readyNodes: readyNodesForMode(mt.spec.mode),
+            resolvedTargetName: resolveNodeName(mt.dispatch.targetNode),
+            isBusy: busyTaskId == mt.id,
+            onOpenDetail: { onSelectTask(mt) },
+            onTogglePause: {
+                Task {
+                    await runAction(mt.id) {
+                        if mt.state == .paused {
+                            _ = try await store.api.unpauseManagedTask(id: mt.id)
+                        } else {
+                            _ = try await store.api.pauseManagedTask(id: mt.id)
+                        }
+                    }
+                }
+            },
+            onDispatchNow: { targetNode in
+                Task {
+                    await runAction(mt.id) {
+                        _ = try await store.api.dispatchNowManagedTask(id: mt.id, targetNode: targetNode)
+                    }
+                }
+            },
+            onEdit: { onEditTask(mt) },
+            onClone: { onCloneTask(mt) },
+            onRequestCancel: { taskPendingCancel = mt },
+            isDragging: draggingQueuedTaskId == mt.id
+        )
+
+        if currentIds.count > 1 {
+            card
+                .onDrag {
+                    draggingQueuedTaskId = mt.id
+                    optimisticQueueIds = currentIds
+                    HapticManager.impact(.medium)
+                    return NSItemProvider(object: mt.id as NSString)
+                }
+                .onDrop(
+                    of: [UTType.plainText],
+                    delegate: QueuedTaskDropDelegate(
+                        targetTaskId: mt.id,
+                        draggingTaskId: $draggingQueuedTaskId,
+                        optimisticOrderIds: $optimisticQueueIds,
+                        currentIds: currentIds,
+                        onCommitOrder: { finalIds in
+                            Task { @MainActor in
+                                await commitQueuedReorder(finalIds)
+                            }
+                        }
+                    )
+                )
+        } else {
+            card
         }
+    }
+
+    private func commitQueuedReorder(_ ids: [String]) async {
+        let baseline = queuedTasks.map(\.id)
+        guard ids != baseline, !ids.isEmpty else {
+            optimisticQueueIds = nil
+            return
+        }
+        await runAction(ids.first ?? "reorder") {
+            try await store.api.reorderManagedTasks(taskIds: ids)
+        }
+        optimisticQueueIds = nil
     }
 
     private func runAction(_ id: String, _ work: () async throws -> Void) async {
@@ -555,5 +627,38 @@ struct JasnaTaskCenterView: View {
         } catch {
             store.showToast(.error, title: "操作失败", detail: error.localizedDescription)
         }
+    }
+}
+
+private struct QueuedTaskDropDelegate: DropDelegate {
+    let targetTaskId: String
+    @Binding var draggingTaskId: String?
+    @Binding var optimisticOrderIds: [String]?
+    let currentIds: [String]
+    let onCommitOrder: ([String]) -> Void
+
+    func dropEntered(info: DropInfo) {
+        guard let draggingId = draggingTaskId, draggingId != targetTaskId else { return }
+        var ids = optimisticOrderIds ?? currentIds
+        guard let fromIdx = ids.firstIndex(of: draggingId),
+              let toIdx = ids.firstIndex(of: targetTaskId),
+              fromIdx != toIdx else { return }
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+            let moved = ids.remove(at: fromIdx)
+            ids.insert(moved, at: toIdx)
+            optimisticOrderIds = ids
+        }
+        HapticManager.selection()
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        DropProposal(operation: .move)
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        let finalIds = optimisticOrderIds ?? currentIds
+        draggingTaskId = nil
+        onCommitOrder(finalIds)
+        return true
     }
 }

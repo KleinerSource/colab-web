@@ -438,3 +438,86 @@ struct LinearProgressTrack: View {
         .frame(height: height)
     }
 }
+
+// MARK: - Info Tooltip Badge
+
+private struct PopoverTooltipAdaptation: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 16.4, *) {
+            content.presentationCompactAdaptation(.popover)
+        } else {
+            content
+        }
+    }
+}
+
+struct InfoTooltipBadge: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    let label: String
+    let title: String
+    let message: String
+    var icon: String = "info.circle"
+    var tint: Color = .secondary
+
+    @State private var isPresented = false
+
+    private var pillBackground: Color {
+        if tint == .secondary {
+            return Color.primary.opacity(colorScheme == .dark ? 0.11 : 0.06)
+        }
+        return tint.opacity(colorScheme == .dark ? 0.16 : 0.10)
+    }
+
+    private var pillBorder: Color {
+        if tint == .secondary {
+            return AppTheme.hairlineBorder(for: colorScheme)
+        }
+        return tint.opacity(colorScheme == .dark ? 0.30 : 0.22)
+    }
+
+    var body: some View {
+        Button {
+            HapticManager.selection()
+            isPresented = true
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: icon)
+                    .font(.system(size: 10.5, weight: .semibold))
+                Text(label)
+                    .font(.caption2.weight(.medium))
+                    .lineLimit(1)
+            }
+            .foregroundColor(tint == .secondary ? .secondary : tint)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(pillBackground)
+            .clipShape(Capsule())
+            .overlay(
+                Capsule()
+                    .strokeBorder(pillBorder, lineWidth: 0.6)
+            )
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .popover(isPresented: $isPresented, arrowEdge: .top) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 5) {
+                    Image(systemName: icon)
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(tint == .secondary ? .blue : tint)
+                    Text(title)
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(.primary)
+                }
+                Text(message)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(12)
+            .frame(minWidth: 200, maxWidth: 280, alignment: .leading)
+            .modifier(PopoverTooltipAdaptation())
+        }
+    }
+}

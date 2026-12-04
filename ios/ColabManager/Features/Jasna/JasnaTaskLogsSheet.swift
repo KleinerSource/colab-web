@@ -69,6 +69,7 @@ struct JasnaTaskLogsSheet: View {
     @State private var logs: JasnaTaskLogs?
     @State private var viewMode = 0 // 0 = logs, 1 = tmux pane
     @State private var tailLines: Int = 200
+    @State private var followBottom = true
     @State private var loading = false
     @State private var streamTask: Task<Void, Never>?
     @State private var streamDone = false
@@ -203,23 +204,76 @@ struct JasnaTaskLogsSheet: View {
 
                 Divider()
 
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 0) {
-                        let content = viewMode == 0
-                            ? (logs?.logText ?? (loading ? "正在加载日志..." : "暂无日志输出"))
-                            : (logs?.paneText?.isEmpty == false ? logs?.paneText ?? "" : "Tmux 会话暂无快照或已结束")
-                        Text(content)
-                            .font(.system(size: 11.5, design: .monospaced))
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(12)
-                            .textSelection(.enabled)
+                ScrollViewReader { scrollProxy in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 0) {
+                            let content = viewMode == 0
+                                ? (logs?.logText ?? (loading ? "正在加载日志..." : "暂无日志输出"))
+                                : (logs?.paneText?.isEmpty == false ? logs?.paneText ?? "" : "Tmux 会话暂无快照或已结束")
+                            Text(content)
+                                .font(.system(size: 11.5, design: .monospaced))
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(12)
+                                .textSelection(.enabled)
+                            Color.clear
+                                .frame(height: 1)
+                                .id("log_bottom")
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(AlwaysBounceVerticalAnchor())
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(AlwaysBounceVerticalAnchor())
-                }
-                .alwaysBounceVertically()
-                .reliableRefreshable {
-                    await loadLogs(silent: true)
+                    .alwaysBounceVertically()
+                    .reliableRefreshable {
+                        await loadLogs(silent: true)
+                    }
+                    .simultaneousGesture(
+                        DragGesture(minimumDistance: 12)
+                            .onChanged { value in
+                                if value.translation.height > 12 {
+                                    followBottom = false
+                                }
+                            }
+                    )
+                    .overlay(alignment: .bottomTrailing) {
+                        if !followBottom {
+                            Button {
+                                followBottom = true
+                                withAnimation(.easeOut(duration: 0.2)) {
+                                    scrollProxy.scrollTo("log_bottom", anchor: .bottom)
+                                }
+                            } label: {
+                                Label("最新", systemImage: "chevron.down")
+                                    .font(.caption.weight(.medium))
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(.ultraThinMaterial, in: Capsule())
+                            }
+                            .padding(12)
+                        }
+                    }
+                    .onChange(of: logs?.logText) { _ in
+                        if followBottom {
+                            DispatchQueue.main.async {
+                                scrollProxy.scrollTo("log_bottom", anchor: .bottom)
+                            }
+                        }
+                    }
+                    .onChange(of: logs?.paneText) { _ in
+                        if followBottom {
+                            DispatchQueue.main.async {
+                                scrollProxy.scrollTo("log_bottom", anchor: .bottom)
+                            }
+                        }
+                    }
+                    .onChange(of: viewMode) { _ in
+                        followBottom = true
+                        DispatchQueue.main.async {
+                            scrollProxy.scrollTo("log_bottom", anchor: .bottom)
+                        }
+                    }
+                    .onChange(of: tailLines) { _ in
+                        followBottom = true
+                    }
                 }
                 .background(Color(UIColor.secondarySystemBackground))
             }

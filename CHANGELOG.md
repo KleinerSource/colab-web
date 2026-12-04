@@ -2,6 +2,24 @@
 
 本项目所有重要版本变更均记录在此文件中。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，版本号遵循语义化版本规范。
 
+## [0.8.1] - 2026-12-04
+
+### 新增功能与体验优化
+
+- **iOS 端 Jasna 控制台「任务中心」模块重设计**（[`JasnaTaskCenterComponents.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCenterComponents.swift)、[`JasnaTaskCenterView.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCenterView.swift)、[`JasnaManagedTaskDetailSheet.swift`](ios/ColabManager/Features/Jasna/JasnaManagedTaskDetailSheet.swift)）：
+  - **顶部 4 等宽 KPI 仪表盘与节点条**：移除重复入口按钮，以等宽数字展示运行中、待调度、空闲槽位与已完成/失败统计，存在在线未部署节点时展示一键批量部署提醒条；算力节点就绪条支持按状态排序与一键折叠/展开。
+  - **活跃队列 / 历史记录双分页工作区**：运行中卡片补齐多阶段胶囊进度条（`TaskCenterStageStrip`）、子阶段进度与耗时；待调度卡片将高频操作收敛至底部 3 项，支持「立即派发」下拉直接指定就绪节点，低频操作收纳进 `...` 与长按菜单；历史记录新增状态胶囊筛选、执行节点筛选与关键词搜索；所有停止、取消与删除操作均接入原生 `.confirmationDialog` 二次确认。
+- **节点配置与批量部署路径表单升级（Go 后端 + Web + iOS）**：
+  - **永久标签路径输入框**：iOS 端新增共享 `JasnaLabeledField` 组件，彻底解决「节点凭证与 Jasna 配置」及「批量部署」中路径字段填值后占位符消失、无法区分字段归属的问题，常驻中文标题、等宽配置键胶囊（如 `work_dir`、`jasna_root`、`download_dir`、`output_dir`）、生效默认值提示与一键重置按钮。
+  - **批量部署补齐「节点工作目录 (`work_dir`)」与「默认下载 / 输入目录 (`download_dir`)」**：Go 后端（`config.go`、`nodes.go`、`handlers_task_pool.go`）、Web 端（`JasnaBatchDeployModal.tsx`）与 iOS 端（`JasnaBatchDeploySheet.swift`）全栈支持配置并下发两项目录，修复后端 `normalizeConfig` 原先误重置 `~/` 家目录路径的问题并自动异步预创建目录。
+- **全端补齐 Jasna GPU 负载与显存使用率进度条（Web + iOS）**：
+  - 为 iOS 多 GPU 设备状态卡片（[`JasnaEnvCardView.swift`](ios/ColabManager/Features/Jasna/JasnaEnvCardView.swift)）、环境预检弹窗（[`JasnaPreflightSheet.swift`](ios/ColabManager/Features/Jasna/JasnaPreflightSheet.swift)）以及 Web / iOS 任务中心算力节点卡片统一补齐 `GPU 负载` 与 `显存` 使用率进度条。
+
+### 修复与改进
+
+- **清理 iOS 节点管理冗余按钮**：移除「运行环境与 GPU」标题栏及未部署提示卡中重复的「环境预检」与「一键部署 Jasna LTX」按钮，收敛为环境卡片底部单一控制区（并将简写 `"预检"` 统一为 `"环境预检"`）。
+- **修复 iOS 批量部署快捷勾选行误触**：将 SwiftUI `Form` 内无样式 4 按钮行改为横向可滚动 `ActionPillButton` 胶囊条（`仅选未部署` / `全选在线` / `全选` / `清空`），并按待部署节点优先排序、展示 GPU 摘要与剩余磁盘预警。
+
 ## [0.8.0] - 2026-12-03
 
 ### 新增功能

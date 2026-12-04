@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	workerVersion = "2.3.2"
+	workerVersion = "2.3.3"
 
 	overviewSentinel       = "__COLAB_WEB_JASNA_OVERVIEW__"
 	logsSentinel           = "__COLAB_WEB_JASNA_LOGS__"
@@ -524,7 +524,7 @@ func captureTmuxPane(tmuxName string, startLine int) string {
 	if !tmuxAlive(tmuxName) {
 		return ""
 	}
-	out, err := exec.Command("tmux", "capture-pane", "-p", "-t", "="+tmuxName, "-S", fmt.Sprintf("%d", startLine)).Output()
+	out, err := exec.Command("tmux", "capture-pane", "-p", "-J", "-t", "="+tmuxName, "-S", fmt.Sprintf("%d", startLine)).Output()
 	if err != nil {
 		return ""
 	}

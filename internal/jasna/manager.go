@@ -795,39 +795,67 @@ func (m *Manager) InvalidateAccount(accountID string) {
 	}
 }
 
-// InvalidateSession purges cached Jasna overview, downloads, worker readiness, and watcher tracking for a stopped session.
-func (m *Manager) InvalidateSession(session string) {
+// purgeSessionCaches drops cached Jasna state and stops stream hubs for session without calling back into scheduler.
+func (m *Manager) purgeSessionCaches(session string) {
+	if m == nil {
+		return
+	}
+	canon := canonicalSessionKey(session)
+
 	m.mu.Lock()
-	delete(m.watchedSessions, session)
-	delete(m.workerReady, session)
-	delete(m.workerPath, session)
-	delete(m.workerUpgradePending, session)
-	delete(m.workerUpgradeMandatory, session)
-	delete(m.workerManualHeld, session)
-	delete(m.envCompatCache, session)
-	delete(m.sysMetricsCompatCache, session)
-	delete(m.preflightCache, session)
-	delete(m.overviewCache, session)
-	delete(m.downloadsCache, session)
-	delete(m.pendingDeploys, session)
-	delete(m.lastActivity, canonicalSessionKey(session))
-	delete(m.sshWatchPaused, session)
-	delete(m.downloadsSeeded, session)
-	prefix := session + ":"
-	for k := range m.notifiedDownloads {
-		if strings.HasPrefix(k, prefix) {
-			delete(m.notifiedDownloads, k)
+	purge := func(key string) {
+		if key == "" {
+			return
 		}
+		delete(m.watchedSessions, key)
+		delete(m.workerReady, key)
+		delete(m.workerPath, key)
+		delete(m.workerUpgradePending, key)
+		delete(m.workerUpgradeMandatory, key)
+		delete(m.workerManualHeld, key)
+		delete(m.envCompatCache, key)
+		delete(m.sysMetricsCompatCache, key)
+		delete(m.preflightCache, key)
+		delete(m.overviewCache, key)
+		delete(m.downloadsCache, key)
+		delete(m.pendingDeploys, key)
+		delete(m.lastActivity, canonicalSessionKey(key))
+		delete(m.sshWatchPaused, key)
+		delete(m.downloadsSeeded, key)
+		prefix := key + ":"
+		for k := range m.notifiedDownloads {
+			if strings.HasPrefix(k, prefix) {
+				delete(m.notifiedDownloads, k)
+			}
+		}
+	}
+	purge(session)
+	if canon != "" && canon != session {
+		purge(canon)
 	}
 	hub := m.streamHubs[session]
 	delete(m.streamHubs, session)
+	var canonHub *sessionStreamHub
+	if canon != "" && canon != session {
+		canonHub = m.streamHubs[canon]
+		delete(m.streamHubs, canon)
+	}
 	m.mu.Unlock()
+
 	if hub != nil {
 		hub.stop()
 	}
+	if canonHub != nil && canonHub != hub {
+		canonHub.stop()
+	}
+}
+
+// InvalidateSession purges cached Jasna overview, downloads, worker readiness, and watcher tracking for a stopped session.
+func (m *Manager) InvalidateSession(session string) {
+	m.purgeSessionCaches(session)
 	if m.scheduler != nil {
 		m.scheduler.ForgetNodeOverview(session)
-		m.scheduler.OnNodeOffline(session)
+		m.scheduler.OnNodeOfflineConfirmed(session, isColabNodeKey(session))
 	}
 	m.maybeNotifyActivityChanged(session)
 }
@@ -876,6 +904,9 @@ func (m *Manager) markOverviewStaleAndRefresh(session string, optimisticTask *Ta
 	}
 	if optimisticTask != nil {
 		m.maybeNotifyActivityChanged(session)
+		if broadcastOv != nil && m.scheduler != nil {
+			m.scheduler.SyncNodeOverview(session, broadcastOv)
+		}
 	}
 
 	if m.requireOnlineSession(session) == nil {
@@ -920,6 +951,12 @@ func (m *Manager) pollOnlineSessions() {
 	var refreshDownloads []string
 	var ensureWatch []string
 	var staleHubs []*sessionStreamHub
+	vanishedSet := make(map[string]struct{})
+	markVanished := func(s string) {
+		if strings.TrimSpace(s) != "" {
+			vanishedSet[s] = struct{}{}
+		}
+	}
 
 	m.mu.Lock()
 	for s, hub := range m.streamHubs {
@@ -928,71 +965,95 @@ func (m *Manager) pollOnlineSessions() {
 				staleHubs = append(staleHubs, hub)
 			}
 			delete(m.streamHubs, s)
+			markVanished(s)
 		}
 	}
 	for s := range m.watchedSessions {
 		if _, ok := onlineSet[s]; !ok {
 			delete(m.watchedSessions, s)
+			markVanished(s)
 		}
 	}
 	for s := range m.workerReady {
 		if _, ok := onlineSet[s]; !ok {
 			delete(m.workerReady, s)
+			markVanished(s)
 		}
 	}
 	for s := range m.workerPath {
 		if _, ok := onlineSet[s]; !ok {
 			delete(m.workerPath, s)
+			markVanished(s)
 		}
 	}
 	for s := range m.workerUpgradePending {
 		if _, ok := onlineSet[s]; !ok {
 			delete(m.workerUpgradePending, s)
+			markVanished(s)
 		}
 	}
 	for s := range m.workerUpgradeMandatory {
 		if _, ok := onlineSet[s]; !ok {
 			delete(m.workerUpgradeMandatory, s)
+			markVanished(s)
 		}
 	}
 	for s := range m.workerManualHeld {
 		if _, ok := onlineSet[s]; !ok {
 			delete(m.workerManualHeld, s)
+			markVanished(s)
 		}
 	}
 	for s := range m.envCompatCache {
 		if _, ok := onlineSet[s]; !ok {
 			delete(m.envCompatCache, s)
+			markVanished(s)
 		}
 	}
 	for s := range m.sysMetricsCompatCache {
 		if _, ok := onlineSet[s]; !ok {
 			delete(m.sysMetricsCompatCache, s)
+			markVanished(s)
 		}
 	}
 	for s := range m.preflightCache {
 		if _, ok := onlineSet[s]; !ok {
 			delete(m.preflightCache, s)
+			markVanished(s)
 		}
 	}
 	for s := range m.overviewCache {
 		if _, ok := onlineSet[s]; !ok {
 			delete(m.overviewCache, s)
+			markVanished(s)
 		}
 	}
 	for s := range m.downloadsCache {
 		if _, ok := onlineSet[s]; !ok {
 			delete(m.downloadsCache, s)
+			markVanished(s)
 		}
 	}
 	for s := range m.pendingDeploys {
 		if _, ok := onlineSet[s]; !ok {
 			delete(m.pendingDeploys, s)
+			markVanished(s)
 		}
 	}
 	for s := range m.lastActivity {
 		if _, ok := onlineSet[s]; !ok {
 			delete(m.lastActivity, s)
+			markVanished(s)
+		}
+	}
+	for s := range vanishedSet {
+		delete(m.sshWatchPaused, s)
+		delete(m.downloadsSeeded, s)
+		prefix := s + ":"
+		for k := range m.notifiedDownloads {
+			if strings.HasPrefix(k, prefix) {
+				delete(m.notifiedDownloads, k)
+			}
 		}
 	}
 
@@ -1050,6 +1111,20 @@ func (m *Manager) pollOnlineSessions() {
 
 	for _, hub := range staleHubs {
 		hub.stop()
+	}
+	if len(vanishedSet) > 0 {
+		vanishedList := make([]string, 0, len(vanishedSet))
+		for s := range vanishedSet {
+			vanishedList = append(vanishedList, s)
+		}
+		sort.Strings(vanishedList)
+		for _, s := range vanishedList {
+			if m.scheduler != nil {
+				m.scheduler.ForgetNodeOverview(s)
+				m.scheduler.OnNodeOfflineConfirmed(s, isColabNodeKey(s))
+			}
+			m.maybeNotifyActivityChanged(s)
+		}
 	}
 	for _, sess := range ensureWatch {
 		m.EnsurePersistentWatch(sess)
@@ -2577,7 +2652,7 @@ func (m *Manager) GetTaskLogs(ctx context.Context, session, taskID string, tailL
 		return nil, errors.New("无效的任务 ID")
 	}
 	if tailLines <= 0 || tailLines > 2000 {
-		tailLines = 300
+		tailLines = 200
 	}
 
 	res, err := m.execWorker(ctx, session, []string{
@@ -2613,7 +2688,7 @@ func (m *Manager) GetTaskLogs(ctx context.Context, session, taskID string, tailL
 					ProgressText:  d,
 					NeedsConfirm:  nc,
 					ConfirmPrompt: cp,
-					LogText:       raw.LogText,
+					LogText:       ClampTailLogText(raw.LogText, tailLines),
 					PaneText:      raw.PaneText,
 				}, nil
 			}
@@ -3568,12 +3643,17 @@ func (m *Manager) PublishManagedTasks(ctx context.Context, req PublishTasksReque
 	return m.scheduler.PublishTasks(ctx, req)
 }
 
-// GetManagedTask returns a single locally persisted task by ID.
+// GetManagedTask returns a single locally persisted task by ID, falling back to discovered external node tasks.
 func (m *Manager) GetManagedTask(id string) (ManagedTask, bool) {
-	if m.poolStore == nil {
-		return ManagedTask{}, false
+	if m.poolStore != nil {
+		if t, ok := m.poolStore.Get(id); ok {
+			return t, true
+		}
 	}
-	return m.poolStore.Get(id)
+	if m.scheduler != nil {
+		return m.scheduler.GetExternalTask(id)
+	}
+	return ManagedTask{}, false
 }
 
 // UpdateManagedTask updates mutable fields on a non-running task.

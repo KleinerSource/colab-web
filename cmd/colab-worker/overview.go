@@ -1,10 +1,10 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"os/exec"
@@ -377,10 +377,19 @@ var smartTailKeywords = []string{
 }
 
 func matchSmartClueLine(rawLine string) (string, bool) {
-	if idx := strings.LastIndex(rawLine, "\r"); idx >= 0 {
-		rawLine = rawLine[idx+1:]
+	ln := ""
+	if strings.Contains(rawLine, "\r") {
+		segs := strings.Split(rawLine, "\r")
+		for i := len(segs) - 1; i >= 0; i-- {
+			cand := strings.TrimSpace(segs[i])
+			if cand != "" {
+				ln = cand
+				break
+			}
+		}
+	} else {
+		ln = strings.TrimSpace(rawLine)
 	}
-	ln := strings.TrimSpace(rawLine)
 	if ln == "" {
 		return "", false
 	}
@@ -398,6 +407,90 @@ func matchSmartClueLine(rawLine string) (string, bool) {
 		return "", false
 	}
 	return truncateStr(ln, 200), true
+}
+
+func scanSmartClues(f *os.File, startScan, headCut int64, initial []string) ([]string, int64) {
+	clues := append([]string(nil), initial...)
+	if headCut <= startScan {
+		return clues, startScan
+	}
+	if startScan > 0 {
+		if _, err := f.Seek(startScan, 0); err != nil {
+			return clues, startScan
+		}
+	} else {
+		if _, err := f.Seek(0, 0); err != nil {
+			return clues, 0
+		}
+	}
+
+	pos := startScan
+	buf := make([]byte, 32*1024)
+	seg := make([]byte, 0, 512)
+	flushSeg := func() {
+		if len(seg) == 0 {
+			return
+		}
+		if clue, ok := matchSmartClueLine(string(seg)); ok {
+			clues = append(clues, clue)
+			if len(clues) > 200 {
+				dropIdx := 0
+				for i, c := range clues {
+					if !strings.HasPrefix(strings.ToLower(c), "=== [colab_stage:") {
+						dropIdx = i
+						break
+					}
+				}
+				clues = append(clues[:dropIdx], clues[dropIdx+1:]...)
+			}
+		}
+		seg = seg[:0]
+	}
+
+	for pos < headCut {
+		remain := headCut - pos
+		toRead := len(buf)
+		if int64(toRead) > remain {
+			toRead = int(remain)
+		}
+		n, err := f.Read(buf[:toRead])
+		if n > 0 {
+			for i := 0; i < n; i++ {
+				b := buf[i]
+				if b == '\n' || b == '\r' {
+					flushSeg()
+				} else if len(seg) < 4096 {
+					seg = append(seg, b)
+				}
+			}
+			pos += int64(n)
+		}
+		if err != nil {
+			if err != io.EOF {
+				return clues, pos
+			}
+			break
+		}
+		if n == 0 {
+			break
+		}
+	}
+	if len(seg) > 0 {
+		flushSeg()
+	}
+	return clues, pos
+}
+
+func stripPaneStageReplayBanner(pane string) string {
+	const prefix = "=== [COLAB_STAGE:"
+	idx := strings.LastIndex(pane, prefix)
+	if idx < 0 {
+		return pane
+	}
+	if nl := strings.IndexByte(pane[idx:], '\n'); nl >= 0 {
+		return strings.TrimLeft(pane[idx+nl+1:], "\r\n")
+	}
+	return pane
 }
 
 func buildSmartTail(logPath, tmuxName string) string {
@@ -420,33 +513,14 @@ func buildSmartTailCached(logPath, tmuxName string, state *watchState) string {
 					if state != nil {
 						cached = state.logClues[logPath]
 					}
-					var clues []string
+					var initialClues []string
 					var startScan int64
 					if cached != nil && (ino == 0 || cached.inode == ino) && cached.offset <= headCut {
-						clues = append(clues, cached.clues...)
+						initialClues = cached.clues
 						startScan = cached.offset
 					}
-					if startScan > 0 {
-						_, _ = f.Seek(startScan, 0)
-					}
-					var pos = startScan
-					scanner := bufio.NewScanner(f)
-					scanner.Buffer(make([]byte, 64*1024), 512*1024)
-					for scanner.Scan() {
-						rawLine := scanner.Text()
-						pos += int64(len(rawLine)) + 1
-						if pos > headCut {
-							break
-						}
-						if clue, ok := matchSmartClueLine(rawLine); ok {
-							clues = append(clues, clue)
-							if len(clues) > 200 {
-								clues = clues[1:]
-							}
-						}
-					}
+					clues, savedPos := scanSmartClues(f, startScan, headCut, initialClues)
 					if state != nil {
-						savedPos := pos
 						if savedPos > headCut {
 							savedPos = headCut
 						}
@@ -466,7 +540,7 @@ func buildSmartTailCached(logPath, tmuxName string, state *watchState) string {
 				}
 				if _, seekErr := f.Seek(headCut, 0); seekErr == nil {
 					tailBytes := make([]byte, sz-headCut)
-					n, _ := f.Read(tailBytes)
+					n, _ := io.ReadFull(f, tailBytes)
 					if n > 0 {
 						parts = append(parts, string(tailBytes[:n]))
 					}
@@ -477,7 +551,12 @@ func buildSmartTailCached(logPath, tmuxName string, state *watchState) string {
 	}
 	if tmuxName != "" && tmuxAlive(tmuxName) {
 		if pane := captureTmuxPane(tmuxName, -30); pane != "" {
-			parts = append(parts, pane)
+			if len(parts) > 0 {
+				pane = stripPaneStageReplayBanner(pane)
+			}
+			if strings.TrimSpace(pane) != "" {
+				parts = append(parts, pane)
+			}
 		}
 	}
 	return strings.Join(parts, "\n")

@@ -139,6 +139,9 @@ struct JasnaManagedTaskDetailSheet: View {
                 if !liveTask.assignedGPU.isEmpty {
                     StatusBadge(text: "GPU #\(liveTask.assignedGPU)", color: .purple)
                 }
+                if liveTask.external {
+                    StatusBadge(text: "节点独立", color: .orange)
+                }
                 if liveTask.batchTotal > 1 {
                     StatusBadge(text: "批次 #\(max(1, liveTask.batchIndex))/\(liveTask.batchTotal)", color: .cyan)
                 }
@@ -337,9 +340,11 @@ struct JasnaManagedTaskDetailSheet: View {
                     onClone(liveTask)
                 }
                 if liveTask.state.isQueued {
-                    ActionPillButton(title: "编辑策略", tint: .accentColor) {
-                        dismiss()
-                        onEdit(liveTask)
+                    if !liveTask.external {
+                        ActionPillButton(title: "编辑策略", tint: .accentColor) {
+                            dismiss()
+                            onEdit(liveTask)
+                        }
                     }
                     if liveTask.state == .paused {
                         ActionPillButton(title: "恢复调度", tint: .green, isLoading: busy) {
@@ -354,8 +359,10 @@ struct JasnaManagedTaskDetailSheet: View {
                         confirmCancel = true
                     }
                 } else if liveTask.state.isActive {
-                    ActionPillButton(title: "停止任务", variant: .destructive, isLoading: busy) {
-                        confirmStop = true
+                    if !liveTask.external || !liveTask.remoteTaskId.isEmpty {
+                        ActionPillButton(title: "停止任务", variant: .destructive, isLoading: busy) {
+                            confirmStop = true
+                        }
                     }
                 } else {
                     if liveTask.canResumeInPlace {
@@ -370,13 +377,15 @@ struct JasnaManagedTaskDetailSheet: View {
                             }
                         }
                     }
-                    ActionPillButton(title: liveTask.usesNodeLocalInput ? "原节点重跑" : "自动重派", tint: .green, isLoading: busy) {
-                        Task {
-                            await perform {
-                                _ = try await store.api.retryManagedTask(
-                                    id: liveTask.id,
-                                    payload: RetryManagedTaskRequest(mode: "redispatch")
-                                )
+                    if !liveTask.external {
+                        ActionPillButton(title: liveTask.usesNodeLocalInput ? "原节点重跑" : "自动重派", tint: .green, isLoading: busy) {
+                            Task {
+                                await perform {
+                                    _ = try await store.api.retryManagedTask(
+                                        id: liveTask.id,
+                                        payload: RetryManagedTaskRequest(mode: "redispatch")
+                                    )
+                                }
                             }
                         }
                     }
@@ -421,7 +430,7 @@ struct JasnaManagedTaskDetailSheet: View {
                 }
             }
 
-            if liveTask.state.isTerminal && !liveTask.usesNodeLocalInput && !readyNodes.isEmpty {
+            if liveTask.state.isTerminal && !liveTask.external && !liveTask.usesNodeLocalInput && !readyNodes.isEmpty {
                 HStack(spacing: 8) {
                     Picker("换节点重跑", selection: $reassignTargetNode) {
                         Text("选择目标节点...").tag("")

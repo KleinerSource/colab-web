@@ -140,6 +140,7 @@ type ManagedTask struct {
 	ExitCode         int              `json:"exit_code"`
 	LogExcerpt       string           `json:"log_excerpt,omitempty"`
 	Attempts         []TaskAttempt    `json:"attempts,omitempty"`
+	External         bool             `json:"external,omitempty"`
 	CreatedAt        string           `json:"created_at"`
 	QueuedAt         string           `json:"queued_at,omitempty"`
 	DispatchedAt     string           `json:"dispatched_at,omitempty"`
@@ -189,6 +190,8 @@ type NodeScheduleCandidate struct {
 	AutoDispatchLimit int         `json:"auto_dispatch_limit"`
 	MaxConcurrent     int         `json:"max_concurrent"`
 	FreeSlots         int         `json:"free_slots"`
+	RunningTaskCount  int         `json:"running_task_count,omitempty"`
+	RunningTaskLabel  string      `json:"running_task_label,omitempty"`
 	EligibleForRun    bool        `json:"eligible_for_run"`
 	EligibleForTrial  bool        `json:"eligible_for_trial"`
 	IneligibleReasons []string    `json:"ineligible_reasons,omitempty"`

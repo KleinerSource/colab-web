@@ -1108,7 +1108,9 @@ func cmdDownloadList() error {
 
 func collectDownloadLogs(batchID string, tailLines int) (map[string]any, bool, string) {
 	if tailLines <= 0 {
-		tailLines = 300
+		tailLines = 200
+	} else if tailLines > 2000 {
+		tailLines = 2000
 	}
 	dir := filepath.Join(downloadStateBase, batchID)
 	var b DownloadBatchStatus
@@ -1135,7 +1137,7 @@ func collectDownloadLogs(batchID string, tailLines int) (map[string]any, bool, s
 
 func cmdDownloadLogs(args []string) error {
 	var batchID string
-	tailLines := 300
+	tailLines := 200
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
 		case "--batch-id":

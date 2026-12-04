@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1022,7 +1023,9 @@ func cmdTaskDelete(args []string) error {
 
 func collectTaskLogs(taskID string, tailLines int) (map[string]any, bool, string) {
 	if tailLines <= 0 {
-		tailLines = 300
+		tailLines = 200
+	} else if tailLines > 2000 {
+		tailLines = 2000
 	}
 	dirName := taskID
 	logFile := "task.log"
@@ -1063,7 +1066,7 @@ func collectTaskLogs(taskID string, tailLines int) (map[string]any, bool, string
 
 func cmdTaskLogs(args []string) error {
 	var taskID string
-	tailLines := 300
+	tailLines := 200
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
 		case "--task-id":
@@ -1087,15 +1090,69 @@ func cmdTaskLogs(args []string) error {
 }
 
 func readTailLines(p string, n int) string {
-	raw, err := os.ReadFile(p)
+	if n <= 0 {
+		n = 200
+	} else if n > 2000 {
+		n = 2000
+	}
+	readCap := int64(n * 512)
+	if readCap < 128*1024 {
+		readCap = 128 * 1024
+	} else if readCap > 512*1024 {
+		readCap = 512 * 1024
+	}
+
+	f, err := os.Open(p)
 	if err != nil {
 		return ""
 	}
-	lines := strings.SplitAfter(string(raw), "\n")
+	defer f.Close()
+
+	info, err := f.Stat()
+	if err != nil {
+		return ""
+	}
+	sz := info.Size()
+	if sz <= 0 {
+		return ""
+	}
+
+	offset := sz - readCap
+	if offset < 0 {
+		offset = 0
+	}
+	if offset > 0 {
+		if _, err := f.Seek(offset, 0); err != nil {
+			return ""
+		}
+	}
+	buf := make([]byte, sz-offset)
+	readN, err := io.ReadFull(f, buf)
+	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+		return ""
+	}
+	txt := string(buf[:readN])
+	if offset > 0 {
+		if idx := strings.IndexAny(txt, "\n\r"); idx >= 0 {
+			txt = txt[idx+1:]
+		}
+	}
+
+	txt = strings.ReplaceAll(txt, "\r\n", "\n")
+	txt = strings.ReplaceAll(txt, "\r", "\n")
+	rawLines := strings.Split(txt, "\n")
+	lines := make([]string, 0, len(rawLines))
+	for _, ln := range rawLines {
+		trimmed := strings.TrimRight(ln, " \t")
+		if trimmed == "" {
+			continue
+		}
+		lines = append(lines, trimmed)
+	}
 	if len(lines) > n {
 		lines = lines[len(lines)-n:]
 	}
-	return strings.Join(lines, "")
+	return strings.Join(lines, "\n")
 }
 
 func cmdConfirm(args []string) error {

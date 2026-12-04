@@ -2,6 +2,8 @@ package jasna
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"math"
@@ -18,8 +20,9 @@ import (
 )
 
 const (
-	schedulerFallbackTick = 3 * time.Second
-	progressPushThrottle  = 800 * time.Millisecond
+	schedulerFallbackTick   = 3 * time.Second
+	progressPushThrottle    = 800 * time.Millisecond
+	maxColabReclaimRequeues = 20
 )
 
 // Scheduler orchestrates local-first ManagedTasks across all eligible compute nodes.
@@ -31,6 +34,8 @@ type Scheduler struct {
 	inFlight          map[string]int // nodeKey -> reserved dispatching slots
 	nodeOfflineStreak map[string]int
 	seenOverview      map[string]bool
+	externalTasks     map[string]ManagedTask
+	lastExternalSig   map[string]string
 	onChange          func(TaskPoolSnapshot)
 	lastProgressPush  time.Time
 	progressTimer     *time.Timer
@@ -50,6 +55,8 @@ func NewScheduler(mgr *Manager, poolStore *TaskPoolStore) *Scheduler {
 		inFlight:          make(map[string]int),
 		nodeOfflineStreak: make(map[string]int),
 		seenOverview:      make(map[string]bool),
+		externalTasks:     make(map[string]ManagedTask),
+		lastExternalSig:   make(map[string]string),
 		nudgeCh:           make(chan struct{}, 1),
 		stopCh:            make(chan struct{}),
 	}
@@ -121,13 +128,20 @@ func (s *Scheduler) Nudge() {
 
 // ForgetNodeOverview resets first-overview tracking so the next probe for nodeKey pushes an immediate snapshot.
 func (s *Scheduler) ForgetNodeOverview(nodeKey string) {
+	canon := canonicalSessionKey(nodeKey)
 	s.mu.Lock()
 	delete(s.seenOverview, nodeKey)
+	delete(s.lastExternalSig, nodeKey)
+	if canon != "" && canon != nodeKey {
+		delete(s.seenOverview, canon)
+		delete(s.lastExternalSig, canon)
+	}
 	s.mu.Unlock()
 }
 
-// NotifyNodesChanged triggers a debounced task_pool snapshot broadcast when node readiness or session list updates.
+// NotifyNodesChanged triggers a debounced task_pool snapshot broadcast and wakes the scheduler when session availability updates.
 func (s *Scheduler) NotifyNodesChanged() {
+	s.Nudge()
 	s.emitSnapshot(false)
 }
 
@@ -333,11 +347,44 @@ func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 		autoLimit := min(maxConc, max(1, cand.GPUCount))
 		cand.AutoDispatchLimit = autoLimit
 
+		activeWorkerCount := 0
+		activeWorkerRun := 0
+		activeWorkerTrial := 0
+		for _, rt := range ov.Tasks {
+			if rt.LocalOnly || !isRemoteTaskActive(rt) {
+				continue
+			}
+			activeWorkerCount++
+			if strings.EqualFold(strings.TrimSpace(rt.Mode), "trial") {
+				activeWorkerTrial++
+			} else {
+				activeWorkerRun++
+			}
+		}
+
 		remoteActive := ov.ActiveTaskCount
+		if activeWorkerCount > remoteActive {
+			remoteActive = activeWorkerCount
+		}
 		if ov.Env.ActiveSlots > remoteActive {
 			remoteActive = ov.Env.ActiveSlots
 		}
+		if len(ov.Env.LegacyRunningTasks) > remoteActive {
+			remoteActive = len(ov.Env.LegacyRunningTasks)
+		}
 		cand.ActiveSlots = remoteActive + cand.InFlightSlots
+		cand.RunningTaskCount = cand.ActiveSlots
+		if cand.RunningTaskCount > 0 {
+			baseLabel := "修复中"
+			if activeWorkerTrial > 0 && activeWorkerRun == 0 && activeWorkerTrial == cand.RunningTaskCount {
+				baseLabel = "测速中"
+			}
+			if cand.RunningTaskCount > 1 {
+				cand.RunningTaskLabel = fmt.Sprintf("%s (%d)", baseLabel, cand.RunningTaskCount)
+			} else {
+				cand.RunningTaskLabel = baseLabel
+			}
+		}
 
 		// Base completeness checks
 		var trialReasons []string
@@ -579,9 +626,6 @@ func (s *Scheduler) selectBestNodeForTask(all []NodeScheduleCandidate, task Mana
 		if allBusyOnly && len(scoped) > 0 {
 			return nil, fmt.Sprintf("等待空闲算力槽位（%d 台配置完整节点均在运行中）", len(scoped))
 		}
-		if len(reasons) > 3 {
-			reasons = append(reasons[:3], fmt.Sprintf("等 %d 台节点", len(reasons)))
-		}
 		return nil, "暂无可用节点：" + strings.Join(reasons, "；")
 	}
 
@@ -607,12 +651,20 @@ func (s *Scheduler) runDispatchCycle() {
 	if s.mgr == nil || s.poolStore == nil {
 		return
 	}
+	active := s.poolStore.ActiveTasks()
 	pending := s.poolStore.PendingTasksOrdered()
-	if len(pending) == 0 {
+	if len(pending) == 0 && len(active) == 0 {
 		return
 	}
 
 	nodesSnapshot := s.EvaluateNodes(context.Background())
+	if len(active) > 0 && s.reconcileActiveTasksWithNodes(nodesSnapshot, active) {
+		pending = s.poolStore.PendingTasksOrdered()
+		nodesSnapshot = s.EvaluateNodes(context.Background())
+	}
+	if len(pending) == 0 {
+		return
+	}
 	changed := false
 
 	type dispatchJob struct {
@@ -730,8 +782,10 @@ func (s *Scheduler) executeDispatch(taskID, nodeKey, nodeName, provider string) 
 	if err != nil {
 		errMsg := err.Error()
 		var terminalFailed bool
+		var colabRequeuedNode string
 		_, _ = s.poolStore.UpdateIfExists(taskID, func(t *ManagedTask) bool {
-			if t.State != StateDispatching {
+			canonKey := canonicalSessionKey(nodeKey)
+			if t.State != StateDispatching || (canonKey != "" && canonicalSessionKey(t.AssignedNode) != canonKey) {
 				return false
 			}
 			t.Attempts = append(t.Attempts, TaskAttempt{
@@ -745,29 +799,36 @@ func (s *Scheduler) executeDispatch(taskID, nodeKey, nodeName, provider string) 
 				Status:     "failed",
 				Error:      errMsg,
 			})
-			if t.Dispatch.AllowAutoReassign && t.Dispatch.Mode != DispatchModePinned && t.RetryCount < t.Dispatch.MaxRetries {
+			isColabTask := isColabNodeKey(nodeKey) || strings.EqualFold(provider, "colab")
+			if !taskUsesNodeLocalInput(*t) && isColabTask && s.mgr != nil && s.mgr.requireOnlineSession(nodeKey) != nil && t.RetryCount < maxColabReclaimRequeues {
 				t.RetryCount++
-				t.State = StatePending
-				t.AssignedNode = ""
-				t.AssignedNodeName = ""
-				t.AssignedProvider = ""
-				t.AssignedGPU = ""
-				t.RemoteTaskID = ""
-				t.Stage = ""
-				t.ProgressText = ""
-				t.WaitReason = fmt.Sprintf("节点 %s 派发失败（%s），等待重派 (%d/%d)", nodeName, errMsg, t.RetryCount, t.Dispatch.MaxRetries)
-				t.UpdatedAt = nowISO
+				adjustDispatchPolicyForReclaimedColab(t, canonKey)
+				resetManagedTaskForRequeue(t, nowISO, fmt.Sprintf("原 Colab 设备 %s 已被回收，已自动回到队列等待新设备", nodeName))
+				colabRequeuedNode = nodeKey
+				return true
+			}
+			if !taskUsesNodeLocalInput(*t) && t.Dispatch.AllowAutoReassign && t.Dispatch.Mode != DispatchModePinned && t.RetryCount < t.Dispatch.MaxRetries {
+				t.RetryCount++
+				resetManagedTaskForRequeue(t, nowISO, fmt.Sprintf("节点 %s 派发失败（%s），等待重派 (%d/%d)", nodeName, errMsg, t.RetryCount, t.Dispatch.MaxRetries))
 				return true
 			}
 			terminalFailed = true
 			t.State = StateFailed
 			t.Stage = "failed"
+			t.WaitReason = ""
 			t.Error = fmt.Sprintf("派发到节点 %s 失败: %s", nodeName, errMsg)
 			t.ProgressText = t.Error
 			t.FinishedAt = nowISO
 			t.UpdatedAt = nowISO
 			return true
 		})
+		if colabRequeuedNode != "" {
+			s.mgr.purgeSessionCaches(colabRequeuedNode)
+			s.recordPoolEvent(eventlog.LevelWarning, "jasna.requeued",
+				fmt.Sprintf("Colab 设备已回收，任务已回到队列 · %s", task.Title),
+				fmt.Sprintf("原节点 %s 已回收或离线（%s），任务已回到等待队列并等待新设备就绪后重派。", nodeName, errMsg),
+				colabRequeuedNode, taskID)
+		}
 		if terminalFailed {
 			s.recordPoolEvent(eventlog.LevelError, "jasna.failed", fmt.Sprintf("Jasna 任务派发失败 · %s", task.Title), errMsg, nodeKey, taskID)
 		}
@@ -777,7 +838,8 @@ func (s *Scheduler) executeDispatch(taskID, nodeKey, nodeName, provider string) 
 	}
 
 	_, _ = s.poolStore.UpdateIfExists(taskID, func(t *ManagedTask) bool {
-		if t.State != StateDispatching {
+		canonKey := canonicalSessionKey(nodeKey)
+		if t.State != StateDispatching || (canonKey != "" && canonicalSessionKey(t.AssignedNode) != canonKey) {
 			return false
 		}
 		t.State = StateRunning
@@ -846,13 +908,6 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 
 	deploying := (ov.Deploy != nil && ov.Deploy.Stage == "deploying") || ov.Env.InstallLocked
 	running := s.poolStore.RunningTasksForNode(nodeKey)
-	if len(running) == 0 {
-		if ov.Env.JasnaInstalled && !deploying && len(s.poolStore.PendingTasksOrdered()) > 0 {
-			s.Nudge()
-		}
-		s.emitSnapshot(firstOverview)
-		return
-	}
 
 	remoteByID := make(map[string]TaskStatus, len(ov.Tasks))
 	remoteByPoolID := make(map[string]TaskStatus, len(ov.Tasks))
@@ -868,6 +923,57 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 	freedSlot := false
 	now := time.Now()
 	nowISO := now.UTC().Format(time.RFC3339)
+
+	// Reconcile pool tasks resumed directly on the node back into StateRunning.
+	for _, rt := range ov.Tasks {
+		if rt.LocalOnly || !isRemoteTaskActive(rt) {
+			continue
+		}
+		var targetID string
+		if rt.PoolTaskID != "" {
+			if mt, ok := s.poolStore.Get(rt.PoolTaskID); ok && isManagedTerminalState(mt.State) {
+				targetID = mt.ID
+			}
+		} else if mt, ok := s.poolStore.FindByRemote(nodeKey, rt.ID); ok && isManagedTerminalState(mt.State) {
+			targetID = mt.ID
+		}
+		if targetID == "" {
+			continue
+		}
+		_, updatedOK := s.poolStore.UpdateIfExists(targetID, func(t *ManagedTask) bool {
+			if !isManagedTerminalState(t.State) {
+				return false
+			}
+			t.State = StateRunning
+			t.AssignedNode = nodeKey
+			if t.RemoteTaskID == "" {
+				t.RemoteTaskID = rt.ID
+			}
+			t.Stage = rt.Stage
+			t.LastStage = rt.LastStage
+			t.Stages = append([]StageStep(nil), rt.Stages...)
+			t.Progress = rt.Progress
+			t.ProgressText = rt.ProgressText
+			t.NeedsConfirm = rt.NeedsConfirm
+			t.ConfirmPrompt = rt.ConfirmPrompt
+			t.TmuxAlive = rt.TmuxAlive
+			t.ResumeCount = rt.ResumeCount
+			t.Resumable = rt.Resumable
+			t.HasResumeCache = rt.HasResumeCache
+			t.Error = ""
+			t.ExitCode = 0
+			t.FinishedAt = ""
+			if rt.UpdatedAt != "" {
+				t.UpdatedAt = rt.UpdatedAt
+			} else {
+				t.UpdatedAt = nowISO
+			}
+			return true
+		})
+		if updatedOK {
+			stateChanged = true
+		}
+	}
 
 	for _, mt := range running {
 		if mt.State == StateDispatching && mt.RemoteTaskID == "" {
@@ -1027,6 +1133,69 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 		}
 	}
 
+	// Detect state/progress transitions for standalone (non-pool) node tasks on this node.
+	poolTasks := s.poolStore.List()
+	poolByID, poolByNodeRemote := buildPoolTaskLookup(poolTasks)
+	canonNode := canonicalSessionKey(nodeKey)
+	var sigParts []string
+	var activeExtCount int
+	for _, rt := range ov.Tasks {
+		if rt.LocalOnly {
+			continue
+		}
+		if rt.PoolTaskID != "" {
+			if _, ok := poolByID[rt.PoolTaskID]; ok {
+				continue
+			}
+		}
+		if _, ok := poolByNodeRemote[nodeRemotePair{node: canonNode, remoteID: rt.ID}]; ok {
+			continue
+		}
+		if isRemoteTaskActive(rt) {
+			activeExtCount++
+		}
+		pctBucket := int(rt.Progress * 10)
+		sigParts = append(sigParts, fmt.Sprintf("%s:%s:%d:%s:%v", rt.ID, rt.Stage, pctBucket, rt.ProgressText, rt.NeedsConfirm))
+	}
+	for _, legacyID := range ov.Env.LegacyRunningTasks {
+		if _, exists := remoteByID[legacyID]; !exists {
+			activeExtCount++
+			sigParts = append(sigParts, "legacy:"+legacyID)
+		}
+	}
+	if ov.Env.ActiveSlots > activeExtCount {
+		// Include raw external slot signature if unaccounted slots exist.
+		sigParts = append(sigParts, fmt.Sprintf("slots:%d", ov.Env.ActiveSlots))
+	}
+	sort.Strings(sigParts)
+	newExtSig := fmt.Sprintf("act=%d|%s", activeExtCount, strings.Join(sigParts, "|"))
+
+	s.mu.Lock()
+	prevExtSig, hadPrevExt := s.lastExternalSig[nodeKey]
+	if newExtSig != prevExtSig {
+		s.lastExternalSig[nodeKey] = newExtSig
+	}
+	s.mu.Unlock()
+	if hadPrevExt && newExtSig != prevExtSig {
+		prevAct := parseExtActivePrefix(prevExtSig)
+		if prevAct != activeExtCount {
+			stateChanged = true
+			if prevAct > activeExtCount {
+				freedSlot = true
+			}
+		} else if stripExtProgressSig(prevExtSig) != stripExtProgressSig(newExtSig) {
+			stateChanged = true
+		} else {
+			progressChanged = true
+		}
+	} else if !hadPrevExt && activeExtCount > 0 {
+		stateChanged = true
+	}
+
+	if ov.Env.JasnaInstalled && !deploying && len(s.poolStore.PendingTasksOrdered()) > 0 {
+		s.Nudge()
+	}
+
 	if stateChanged || firstOverview {
 		s.emitSnapshot(true)
 	} else if progressChanged {
@@ -1037,55 +1206,270 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 	}
 }
 
-// OnNodeOffline handles a node transitioning offline or being removed.
+// OnNodeOffline handles a node transitioning offline or being removed (debounced for probe hiccups).
 func (s *Scheduler) OnNodeOffline(nodeKey string) {
+	s.handleNodeOffline(nodeKey, false, isColabNodeKey(nodeKey))
+}
+
+// OnNodeOfflineConfirmed immediately reconciles running/dispatching tasks for a node confirmed gone/stopped.
+func (s *Scheduler) OnNodeOfflineConfirmed(nodeKey string, colabReclaimed bool) {
+	s.handleNodeOffline(nodeKey, true, colabReclaimed)
+}
+
+func resetManagedTaskForRequeue(t *ManagedTask, nowISO, waitReason string) {
+	t.State = StatePending
+	t.AssignedNode = ""
+	t.AssignedNodeName = ""
+	t.AssignedProvider = ""
+	t.AssignedGPU = ""
+	t.RemoteTaskID = ""
+	t.Stage = ""
+	t.LastStage = ""
+	t.Stages = nil
+	t.Progress = 0
+	t.ProgressText = ""
+	t.NeedsConfirm = false
+	t.ConfirmPrompt = ""
+	t.TmuxAlive = false
+	t.OutputPath = ""
+	t.RemotePath = ""
+	t.CompletedItems = 0
+	t.FailedItems = 0
+	t.CurrentItemIndex = 0
+	t.CurrentItemName = ""
+	t.Items = nil
+	t.Resumable = false
+	t.HasResumeCache = false
+	t.Error = ""
+	t.ExitCode = 0
+	t.LogExcerpt = ""
+	t.DispatchedAt = ""
+	t.StartedAt = ""
+	t.FinishedAt = ""
+	t.DurationSec = 0
+	t.QueuedAt = nowISO
+	t.UpdatedAt = nowISO
+	t.WaitReason = waitReason
+}
+
+func adjustDispatchPolicyForReclaimedColab(t *ManagedTask, canonNodeKey string) {
+	switch t.Dispatch.Mode {
+	case DispatchModePinned:
+		targetCanon := canonicalSessionKey(t.Dispatch.TargetNode)
+		if targetCanon == "" || targetCanon == canonNodeKey {
+			t.Dispatch.Mode = DispatchModeAuto
+			t.Dispatch.TargetNode = ""
+			t.Dispatch.TargetGPU = ""
+			t.Spec.GPUIndex = ""
+		}
+	case DispatchModePool:
+		if len(t.Dispatch.CandidateNodes) > 0 {
+			remaining := make([]string, 0, len(t.Dispatch.CandidateNodes))
+			for _, k := range t.Dispatch.CandidateNodes {
+				if canonicalSessionKey(k) == canonNodeKey {
+					continue
+				}
+				remaining = append(remaining, k)
+			}
+			t.Dispatch.CandidateNodes = remaining
+		}
+		if len(t.Dispatch.CandidateNodes) == 0 {
+			t.Dispatch.Mode = DispatchModeAuto
+			t.Dispatch.CandidateNodes = nil
+		}
+	}
+}
+
+func (s *Scheduler) reconcileActiveTasksWithNodes(nodesSnapshot []NodeScheduleCandidate, active []ManagedTask) bool {
+	if s.poolStore == nil || len(active) == 0 {
+		return false
+	}
+	liveNodes := make(map[string]NodeScheduleCandidate, len(nodesSnapshot))
+	for _, c := range nodesSnapshot {
+		ck := canonicalSessionKey(c.NodeKey)
+		if ck == "" {
+			ck = c.NodeKey
+		}
+		liveNodes[ck] = c
+	}
+
+	s.mu.Lock()
+	for ck, cand := range liveNodes {
+		if cand.Online {
+			delete(s.nodeOfflineStreak, ck)
+		}
+	}
+	s.mu.Unlock()
+
+	type assignedNodeInfo struct {
+		rawKey   string
+		provider string
+	}
+	assignedByCanon := make(map[string]assignedNodeInfo)
+	assignedOrder := make([]string, 0, len(active))
+	for _, mt := range active {
+		rawKey := strings.TrimSpace(mt.AssignedNode)
+		if rawKey == "" {
+			continue
+		}
+		ck := canonicalSessionKey(rawKey)
+		if ck == "" {
+			ck = rawKey
+		}
+		if _, seen := assignedByCanon[ck]; !seen {
+			assignedByCanon[ck] = assignedNodeInfo{
+				rawKey:   rawKey,
+				provider: mt.AssignedProvider,
+			}
+			assignedOrder = append(assignedOrder, ck)
+		}
+	}
+
+	changed := false
+	hasNodeReg := s.mgr != nil && s.mgr.nodeReg != nil
+	colabWarm := !hasNodeReg || s.mgr.nodeReg.HasWarmColabSnapshot()
+
+	for _, ck := range assignedOrder {
+		info := assignedByCanon[ck]
+		cand, exists := liveNodes[ck]
+		if exists && cand.Online {
+			continue
+		}
+		isColab := isColabNodeKey(info.rawKey) || strings.EqualFold(strings.TrimSpace(info.provider), "colab")
+		if hasNodeReg {
+			if isColab && !colabWarm {
+				continue
+			}
+			if !exists {
+				s.mgr.purgeSessionCaches(info.rawKey)
+				if s.handleNodeOffline(info.rawKey, true, isColab) {
+					changed = true
+				}
+			} else {
+				if s.handleNodeOffline(info.rawKey, false, isColab) {
+					changed = true
+				}
+			}
+		} else if s.mgr != nil && s.mgr.store != nil {
+			if s.mgr.requireOnlineSession(info.rawKey) != nil {
+				s.mgr.purgeSessionCaches(info.rawKey)
+				if s.handleNodeOffline(info.rawKey, true, isColab) {
+					changed = true
+				}
+			}
+		}
+	}
+	return changed
+}
+
+func (s *Scheduler) handleNodeOffline(nodeKey string, confirmed bool, colabReclaimed bool) bool {
+	canonKey := canonicalSessionKey(nodeKey)
+	if canonKey == "" {
+		canonKey = nodeKey
+	}
+
 	s.mu.Lock()
 	delete(s.seenOverview, nodeKey)
+	delete(s.lastExternalSig, nodeKey)
+	if canonKey != nodeKey {
+		delete(s.seenOverview, canonKey)
+		delete(s.lastExternalSig, canonKey)
+	}
 	s.mu.Unlock()
+
 	if s.poolStore == nil {
-		return
+		return false
 	}
 	running := s.poolStore.RunningTasksForNode(nodeKey)
 	if len(running) == 0 {
-		s.emitSnapshot(false)
-		return
+		s.mu.Lock()
+		delete(s.nodeOfflineStreak, canonKey)
+		s.mu.Unlock()
+		if confirmed {
+			s.emitSnapshot(false)
+		}
+		return false
 	}
+
 	s.mu.Lock()
-	s.nodeOfflineStreak[nodeKey]++
-	streak := s.nodeOfflineStreak[nodeKey]
-	s.mu.Unlock()
-	if streak < 2 {
-		return
+	if !confirmed {
+		s.nodeOfflineStreak[canonKey]++
+		streak := s.nodeOfflineStreak[canonKey]
+		s.mu.Unlock()
+		if streak < 2 {
+			return false
+		}
+		s.mu.Lock()
+		delete(s.nodeOfflineStreak, canonKey)
+		s.mu.Unlock()
+	} else {
+		delete(s.nodeOfflineStreak, canonKey)
+		s.mu.Unlock()
 	}
 
 	nowISO := time.Now().UTC().Format(time.RFC3339)
 	changed := false
 	for _, mt := range running {
-		if mt.State != StateRunning {
+		if mt.State != StateRunning && mt.State != StateDispatching {
 			continue
 		}
 		var notifyTask *ManagedTask
+		var requeueEventTitle string
+		var requeueEventDetail string
+		nodeLabel := strings.TrimSpace(mt.AssignedNodeName)
+		if nodeLabel == "" {
+			nodeLabel = mt.AssignedNode
+		}
+		if nodeLabel == "" {
+			nodeLabel = nodeKey
+		}
+
 		_, ok := s.poolStore.UpdateIfExists(mt.ID, func(t *ManagedTask) bool {
-			t.TmuxAlive = false
-			finishLatestAttempt(t, "failed", "算力节点已离线或断开连接", nowISO)
-			if t.Dispatch.AllowAutoReassign && t.Dispatch.Mode != DispatchModePinned && t.RetryCount < t.Dispatch.MaxRetries {
+			if t.State != StateRunning && t.State != StateDispatching {
+				return false
+			}
+			tCanon := canonicalSessionKey(t.AssignedNode)
+			if tCanon != "" && tCanon != canonKey {
+				return false
+			}
+			isColabTask := colabReclaimed || isColabNodeKey(nodeKey) || strings.EqualFold(strings.TrimSpace(t.AssignedProvider), "colab")
+			attemptReason := "算力节点已离线或断开连接"
+			if isColabTask {
+				attemptReason = "Colab 设备已被回收或离线"
+			}
+			finishLatestAttempt(t, "failed", attemptReason, nowISO)
+
+			nodeLocal := taskUsesNodeLocalInput(*t)
+			if !nodeLocal && isColabTask && t.RetryCount < maxColabReclaimRequeues {
 				t.RetryCount++
-				t.State = StatePending
-				t.AssignedNode = ""
-				t.AssignedNodeName = ""
-				t.AssignedProvider = ""
-				t.AssignedGPU = ""
-				t.RemoteTaskID = ""
-				t.Stage = ""
-				t.Progress = 0
-				t.ProgressText = ""
-				t.WaitReason = fmt.Sprintf("原节点 %s 已离线，自动重新排队 (%d/%d)", mt.AssignedNodeName, t.RetryCount, t.Dispatch.MaxRetries)
-				t.UpdatedAt = nowISO
+				adjustDispatchPolicyForReclaimedColab(t, canonKey)
+				waitReason := fmt.Sprintf("原 Colab 设备 %s 已被回收，已自动回到队列等待新设备", nodeLabel)
+				resetManagedTaskForRequeue(t, nowISO, waitReason)
+				requeueEventTitle = fmt.Sprintf("Colab 设备已回收，任务已回到队列 · %s", t.Title)
+				requeueEventDetail = fmt.Sprintf("原节点 %s 已被异常或提前回收，任务已自动重回调度队列等待新设备就绪。", nodeLabel)
 				return true
+			}
+			if !nodeLocal && t.Dispatch.AllowAutoReassign && t.Dispatch.Mode != DispatchModePinned && t.RetryCount < t.Dispatch.MaxRetries {
+				t.RetryCount++
+				waitReason := fmt.Sprintf("原节点 %s 已离线，自动重新排队 (%d/%d)", nodeLabel, t.RetryCount, t.Dispatch.MaxRetries)
+				resetManagedTaskForRequeue(t, nowISO, waitReason)
+				requeueEventTitle = fmt.Sprintf("节点离线，任务已重新排队 · %s", t.Title)
+				requeueEventDetail = fmt.Sprintf("原节点 %s 已离线或断开连接，任务已自动返回队列等待调度 (%d/%d)。", nodeLabel, t.RetryCount, t.Dispatch.MaxRetries)
+				return true
+			}
+
+			errMsg := "算力节点已离线或断开连接"
+			if nodeLocal {
+				errMsg = fmt.Sprintf("原节点 %s 已离线或被回收，节点本地文件任务无法迁移至其他节点", nodeLabel)
+			} else if isColabTask {
+				errMsg = fmt.Sprintf("Colab 设备 %s 已被回收或离线", nodeLabel)
 			}
 			t.State = StateFailed
 			t.Stage = "failed"
-			t.Error = "算力节点已离线或断开连接"
+			t.TmuxAlive = false
+			t.WaitReason = ""
+			t.Error = errMsg
+			t.ProgressText = errMsg
 			t.FinishedAt = nowISO
 			t.UpdatedAt = nowISO
 			cp := cloneManagedTask(*t)
@@ -1094,6 +1478,9 @@ func (s *Scheduler) OnNodeOffline(nodeKey string) {
 		})
 		if ok {
 			changed = true
+			if requeueEventTitle != "" {
+				s.recordPoolEvent(eventlog.LevelWarning, "jasna.requeued", requeueEventTitle, requeueEventDetail, nodeKey, mt.ID)
+			}
 			if notifyTask != nil {
 				s.notifyManagedTerminal(*notifyTask)
 			}
@@ -1103,6 +1490,7 @@ func (s *Scheduler) OnNodeOffline(nodeKey string) {
 		s.emitSnapshot(true)
 		s.Nudge()
 	}
+	return changed
 }
 
 func finishLatestAttempt(t *ManagedTask, status, errMsg, finishedAt string) {
@@ -1189,13 +1577,385 @@ func (s *Scheduler) recordPoolEvent(level eventlog.Level, action, title, detail,
 	}
 }
 
+type nodeRemotePair struct {
+	node     string
+	remoteID string
+}
+
+func parseExtActivePrefix(sig string) int {
+	if !strings.HasPrefix(sig, "act=") {
+		return 0
+	}
+	rest := strings.TrimPrefix(sig, "act=")
+	if idx := strings.IndexByte(rest, '|'); idx >= 0 {
+		rest = rest[:idx]
+	}
+	var n int
+	_, _ = fmt.Sscanf(rest, "%d", &n)
+	return n
+}
+
+func stripExtProgressSig(sig string) string {
+	parts := strings.Split(sig, "|")
+	for i := range parts {
+		segs := strings.Split(parts[i], ":")
+		if len(segs) >= 4 {
+			parts[i] = segs[0] + ":" + segs[1] + ":" + segs[len(segs)-1]
+		}
+	}
+	return strings.Join(parts, "|")
+}
+
+func isRemoteTaskActive(rt TaskStatus) bool {
+	if rt.TmuxAlive {
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(rt.Stage)) {
+	case "queued", "downloading", "activating", "scanning", "encoding", "denoising", "processing", "upscaling", "exporting", "uploading":
+		return true
+	default:
+		return false
+	}
+}
+
+func externalNodeTaskID(nodeKey, remoteID string) string {
+	sum := sha256.Sum256([]byte(canonicalSessionKey(nodeKey) + "\x00" + remoteID))
+	return "node_" + hex.EncodeToString(sum[:])[:12]
+}
+
+func deriveStandaloneTaskTitle(rt TaskStatus) string {
+	switch strings.ToLower(strings.TrimSpace(rt.InputSource)) {
+	case "dir":
+		if strings.TrimSpace(rt.InputDir) != "" {
+			return "目录批处理: " + path.Base(strings.TrimRight(strings.TrimSpace(rt.InputDir), "/"))
+		}
+	case "batch":
+		if len(rt.InputPaths) > 0 {
+			_, stem := DeriveVideoNames("remote", "", rt.InputPaths[0])
+			if len(rt.InputPaths) == 1 {
+				return path.Base(rt.InputPaths[0])
+			}
+			return fmt.Sprintf("批量 %d 部 · %s 等", len(rt.InputPaths), stem)
+		}
+	}
+	if strings.TrimSpace(rt.InputPath) != "" && !strings.HasPrefix(rt.InputPath, "http://") && !strings.HasPrefix(rt.InputPath, "https://") {
+		if base := path.Base(strings.TrimSpace(rt.InputPath)); base != "" && base != "." && base != "/" {
+			return base
+		}
+	}
+	if strings.TrimSpace(rt.VideoURL) != "" {
+		fn, _ := DeriveVideoNames("url", rt.VideoURL, "")
+		if fn != "" {
+			return fn
+		}
+	}
+	if strings.TrimSpace(rt.InputRclonePath) != "" {
+		fn, _ := DeriveVideoNames("rclone", "", rt.InputRclonePath)
+		if fn != "" {
+			return fn
+		}
+	}
+	if strings.TrimSpace(rt.OutputPath) != "" {
+		if base := path.Base(strings.TrimSpace(rt.OutputPath)); base != "" && base != "." && base != "/" {
+			return base
+		}
+	}
+	return rt.ID
+}
+
+func buildPoolTaskLookup(poolTasks []ManagedTask) (map[string]struct{}, map[nodeRemotePair]struct{}) {
+	byID := make(map[string]struct{}, len(poolTasks))
+	byNodeRemote := make(map[nodeRemotePair]struct{}, len(poolTasks)*2)
+	for _, mt := range poolTasks {
+		byID[mt.ID] = struct{}{}
+		if mt.AssignedNode != "" && mt.RemoteTaskID != "" {
+			byNodeRemote[nodeRemotePair{node: canonicalSessionKey(mt.AssignedNode), remoteID: mt.RemoteTaskID}] = struct{}{}
+		}
+		for _, att := range mt.Attempts {
+			if att.NodeKey != "" && att.RemoteTaskID != "" {
+				byNodeRemote[nodeRemotePair{node: canonicalSessionKey(att.NodeKey), remoteID: att.RemoteTaskID}] = struct{}{}
+			}
+		}
+	}
+	return byID, byNodeRemote
+}
+
+func buildExternalManagedTask(node NodeScheduleCandidate, rt TaskStatus) ManagedTask {
+	stageLower := strings.ToLower(strings.TrimSpace(rt.Stage))
+	var state ManagedTaskState
+	switch stageLower {
+	case "succeeded":
+		state = StateSucceeded
+	case "failed":
+		state = StateFailed
+	case "cancelled":
+		state = StateCancelled
+	default:
+		state = StateRunning
+	}
+
+	progressText := rt.ProgressText
+	if stageLower == "waiting" && strings.TrimSpace(progressText) == "" {
+		progressText = "节点排队等待中"
+	}
+
+	srcType := strings.ToLower(strings.TrimSpace(rt.InputSource))
+	if srcType == "" {
+		srcType = "remote"
+	}
+	var inputItem *TaskInputItem
+	var inputItems []TaskInputItem
+	switch srcType {
+	case "url":
+		inputItem = &TaskInputItem{Source: "url", URL: rt.VideoURL}
+	case "rclone":
+		inputItem = &TaskInputItem{Source: "rclone", RclonePath: rt.InputRclonePath}
+	case "batch":
+		for _, p := range rt.InputPaths {
+			inputItems = append(inputItems, TaskInputItem{Source: "remote", Path: p})
+		}
+	case "dir":
+	default:
+		if strings.TrimSpace(rt.InputPath) != "" {
+			inputItem = &TaskInputItem{Source: "remote", Path: rt.InputPath}
+		}
+	}
+
+	mode := strings.TrimSpace(rt.Mode)
+	if mode == "" {
+		mode = "run"
+	}
+	modelLabel := rt.ModelLabel
+	if modelLabel == "" && rt.Model != "" {
+		modelLabel = ModelDisplayName(rt.Model)
+	}
+	outPath := rt.OutputPath
+	if outPath == "" {
+		outPath = rt.OutputDir
+	}
+
+	mt := ManagedTask{
+		ID:               externalNodeTaskID(node.NodeKey, rt.ID),
+		Title:            deriveStandaloneTaskTitle(rt),
+		InputSource:      srcType,
+		InputItem:        inputItem,
+		InputItems:       inputItems,
+		InputDir:         rt.InputDir,
+		Spec: TaskSpec{
+			Mode:          mode,
+			Model:         rt.Model,
+			ModelLabel:    modelLabel,
+			Upscale:       rt.Upscale,
+			AutoUpload:    rt.AutoUpload,
+			UploadMode:    rt.UploadMode,
+			LocalCopyDir:  rt.LocalCopyDir,
+			UploadSuffix:  rt.UploadSuffix,
+			DriveDest:     rt.DriveDest,
+			OutputPath:    rt.OutputPath,
+			OutputDir:     rt.OutputDir,
+			OutputPattern: rt.OutputPattern,
+			GPUIndex:      rt.GPUIndex,
+		},
+		Dispatch: DispatchPolicy{
+			Mode:       DispatchModePinned,
+			TargetNode: node.NodeKey,
+			TargetGPU:  rt.GPUIndex,
+		},
+		State:            state,
+		AssignedNode:     node.NodeKey,
+		AssignedNodeName: node.Name,
+		AssignedProvider: node.Provider,
+		AssignedGPU:      rt.GPUIndex,
+		RemoteTaskID:     rt.ID,
+		Stage:            rt.Stage,
+		LastStage:        rt.LastStage,
+		Stages:           append([]StageStep(nil), rt.Stages...),
+		Progress:         rt.Progress,
+		ProgressText:     progressText,
+		NeedsConfirm:     rt.NeedsConfirm,
+		ConfirmPrompt:    rt.ConfirmPrompt,
+		TmuxAlive:        rt.TmuxAlive,
+		OutputPath:       outPath,
+		RemotePath:       rt.RemotePath,
+		TotalItems:       rt.TotalItems,
+		CompletedItems:   rt.CompletedItems,
+		FailedItems:      rt.FailedItems,
+		CurrentItemIndex: rt.CurrentItemIndex,
+		CurrentItemName:  rt.CurrentItemName,
+		Items:            append([]TaskItemStatus(nil), rt.Items...),
+		Resumable:        rt.Resumable,
+		HasResumeCache:   rt.HasResumeCache,
+		ResumeCount:      rt.ResumeCount,
+		Error:            rt.Error,
+		ExitCode:         rt.ExitCode,
+		External:         true,
+		CreatedAt:        rt.CreatedAt,
+		QueuedAt:         rt.QueuedAt,
+		StartedAt:        rt.StartedAt,
+		UpdatedAt:        rt.UpdatedAt,
+		FinishedAt:       rt.FinishedAt,
+		DurationSec:      rt.DurationSec,
+	}
+	if mt.CreatedAt == "" {
+		mt.CreatedAt = mt.StartedAt
+	}
+	if mt.CreatedAt == "" {
+		mt.CreatedAt = mt.UpdatedAt
+	}
+	if mt.CreatedAt == "" {
+		mt.CreatedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	if mt.UpdatedAt == "" {
+		mt.UpdatedAt = mt.CreatedAt
+	}
+	if mt.State == StateSucceeded {
+		mt.Progress = 100
+	}
+	enrichManagedTaskTiming(&mt, time.Now())
+	return mt
+}
+
+func buildExternalLegacyManagedTask(node NodeScheduleCandidate, tag, title, remoteTaskID string) ManagedTask {
+	nowISO := time.Now().UTC().Format(time.RFC3339)
+	return ManagedTask{
+		ID:               externalNodeTaskID(node.NodeKey, tag),
+		Title:            title,
+		InputSource:      "remote",
+		Spec: TaskSpec{
+			Mode:       "run",
+			Model:      "ltx-undistilled",
+			ModelLabel: ModelDisplayName("ltx-undistilled"),
+		},
+		Dispatch: DispatchPolicy{
+			Mode:       DispatchModePinned,
+			TargetNode: node.NodeKey,
+		},
+		State:            StateRunning,
+		AssignedNode:     node.NodeKey,
+		AssignedNodeName: node.Name,
+		AssignedProvider: node.Provider,
+		RemoteTaskID:     remoteTaskID,
+		Stage:            "processing",
+		ProgressText:     "节点正在执行独立修复进程",
+		TmuxAlive:        true,
+		External:         true,
+		CreatedAt:        nowISO,
+		StartedAt:        nowISO,
+		UpdatedAt:        nowISO,
+	}
+}
+
+func (s *Scheduler) collectExternalTasks(nodesList []NodeScheduleCandidate, poolTasks []ManagedTask) []ManagedTask {
+	if s.mgr == nil {
+		return nil
+	}
+	poolByID, poolByNodeRemote := buildPoolTaskLookup(poolTasks)
+	var out []ManagedTask
+	extMap := make(map[string]ManagedTask)
+
+	for _, node := range nodesList {
+		if !node.Online {
+			continue
+		}
+		ov := s.mgr.cachedOverviewClone(node.NodeKey)
+		if ov == nil {
+			continue
+		}
+		canonNode := canonicalSessionKey(node.NodeKey)
+		seenRemote := make(map[string]struct{}, len(ov.Tasks))
+		activeAccounted := 0
+
+		for _, rt := range ov.Tasks {
+			seenRemote[rt.ID] = struct{}{}
+			if rt.LocalOnly {
+				continue
+			}
+			active := isRemoteTaskActive(rt)
+			if active {
+				activeAccounted++
+			}
+			if rt.PoolTaskID != "" {
+				if _, ok := poolByID[rt.PoolTaskID]; ok {
+					continue
+				}
+			}
+			if _, ok := poolByNodeRemote[nodeRemotePair{node: canonNode, remoteID: rt.ID}]; ok {
+				continue
+			}
+			ext := buildExternalManagedTask(node, rt)
+			extMap[ext.ID] = ext
+			out = append(out, ext)
+		}
+
+		for _, legacyID := range ov.Env.LegacyRunningTasks {
+			if _, exists := seenRemote[legacyID]; exists {
+				continue
+			}
+			activeAccounted++
+			if _, ok := poolByNodeRemote[nodeRemotePair{node: canonNode, remoteID: legacyID}]; ok {
+				continue
+			}
+			ext := buildExternalLegacyManagedTask(node, "legacy:"+legacyID, "节点外部任务 "+legacyID, legacyID)
+			extMap[ext.ID] = ext
+			out = append(out, ext)
+		}
+
+		if ov.Env.ActiveSlots > activeAccounted {
+			extra := ov.Env.ActiveSlots - activeAccounted
+			for i := 1; i <= extra; i++ {
+				tag := fmt.Sprintf("slot_%d", i)
+				title := "节点外部修复进程"
+				if extra > 1 {
+					title = fmt.Sprintf("节点外部修复进程 #%d", i)
+				}
+				ext := buildExternalLegacyManagedTask(node, tag, title, "")
+				extMap[ext.ID] = ext
+				out = append(out, ext)
+			}
+		}
+	}
+
+	s.mu.Lock()
+	s.externalTasks = extMap
+	s.mu.Unlock()
+	return out
+}
+
+// GetExternalTask returns a cached standalone node task by its synthesized external ID.
+func (s *Scheduler) GetExternalTask(id string) (ManagedTask, bool) {
+	s.mu.Lock()
+	t, ok := s.externalTasks[id]
+	s.mu.Unlock()
+	if ok {
+		return cloneManagedTask(t), true
+	}
+	if strings.HasPrefix(id, "node_") && s.poolStore != nil && s.mgr != nil {
+		nodesList := s.EvaluateNodes(context.Background())
+		_ = s.collectExternalTasks(nodesList, s.poolStore.List())
+		s.mu.Lock()
+		t, ok = s.externalTasks[id]
+		s.mu.Unlock()
+		if ok {
+			return cloneManagedTask(t), true
+		}
+	}
+	return ManagedTask{}, false
+}
+
 // BuildSnapshot returns the full current TaskPoolSnapshot (tasks + summary + node readiness).
 func (s *Scheduler) BuildSnapshot(ctx context.Context) TaskPoolSnapshot {
-	tasks := []ManagedTask{}
+	var poolTasks []ManagedTask
 	if s.poolStore != nil {
-		tasks = s.poolStore.List()
+		poolTasks = s.poolStore.List()
 	}
 	nodesList := s.EvaluateNodes(ctx)
+	extTasks := s.collectExternalTasks(nodesList, poolTasks)
+
+	tasks := make([]ManagedTask, 0, len(poolTasks)+len(extTasks))
+	tasks = append(tasks, poolTasks...)
+	tasks = append(tasks, extTasks...)
+	sortManagedTasksForList(tasks)
+
 	var sum TaskPoolSummary
 	sum.Total = len(tasks)
 	for _, t := range tasks {
@@ -1751,16 +2511,45 @@ func (s *Scheduler) DispatchNow(ctx context.Context, id string, req DispatchNowR
 	return &cur, nil
 }
 
-// CancelTask cancels either a local pending/paused task or an active remote task.
+// CancelTask cancels either a local pending/paused task, an active remote task, or an external node task.
 func (s *Scheduler) CancelTask(ctx context.Context, id string) (*ManagedTask, error) {
 	cur, ok := s.poolStore.Get(id)
 	if !ok {
-		return nil, fmt.Errorf("未找到任务 %q", id)
+		ext, extOK := s.GetExternalTask(id)
+		if !extOK {
+			return nil, fmt.Errorf("未找到任务 %q", id)
+		}
+		if ext.AssignedNode == "" || ext.RemoteTaskID == "" {
+			return nil, errors.New("节点外部进程请进入该节点终端手动停止")
+		}
+		if err := s.mgr.CancelTask(ctx, ext.AssignedNode, ext.RemoteTaskID); err != nil {
+			return nil, err
+		}
+		nowISO := time.Now().UTC().Format(time.RFC3339)
+		ext.State = StateCancelled
+		ext.Stage = "cancelled"
+		ext.TmuxAlive = false
+		ext.Error = "用户手动取消"
+		ext.FinishedAt = nowISO
+		ext.UpdatedAt = nowISO
+		s.mu.Lock()
+		if s.externalTasks == nil {
+			s.externalTasks = make(map[string]ManagedTask)
+		}
+		s.externalTasks[ext.ID] = cloneManagedTask(ext)
+		s.mu.Unlock()
+		s.emitSnapshot(true)
+		s.Nudge()
+		return &ext, nil
 	}
 	if cur.State == StateRunning || cur.State == StateDispatching {
 		if cur.AssignedNode != "" && cur.RemoteTaskID != "" {
-			if err := s.mgr.CancelTask(ctx, cur.AssignedNode, cur.RemoteTaskID); err != nil {
-				return nil, err
+			if s.mgr.requireOnlineSession(cur.AssignedNode) == nil {
+				if err := s.mgr.CancelTask(ctx, cur.AssignedNode, cur.RemoteTaskID); err != nil {
+					return nil, err
+				}
+			} else {
+				s.mgr.purgeSessionCaches(cur.AssignedNode)
 			}
 		}
 	}
@@ -1789,13 +2578,43 @@ func (s *Scheduler) CancelTask(ctx context.Context, id string) (*ManagedTask, er
 
 // RetryTask either resumes in-place on the original node or re-queues for multi-node dispatch.
 func (s *Scheduler) RetryTask(ctx context.Context, id string, req RetryManagedTaskRequest) (*ManagedTask, error) {
-	cur, ok := s.poolStore.Get(id)
-	if !ok {
-		return nil, fmt.Errorf("未找到任务 %q", id)
-	}
 	mode := strings.ToLower(strings.TrimSpace(req.Mode))
 	if mode == "" {
 		mode = "redispatch"
+	}
+	cur, ok := s.poolStore.Get(id)
+	if !ok {
+		ext, extOK := s.GetExternalTask(id)
+		if !extOK {
+			return nil, fmt.Errorf("未找到任务 %q", id)
+		}
+		if mode != "resume_in_place" {
+			return nil, errors.New("节点独立任务仅支持原节点续传，如需跨节点重跑请点击「复用配置」重新发布")
+		}
+		if ext.AssignedNode == "" || ext.RemoteTaskID == "" {
+			return nil, errors.New("该节点独立任务缺少远端任务记录，无法原节点续传")
+		}
+		resumed, err := s.mgr.ResumeTask(ctx, ext.AssignedNode, ext.RemoteTaskID)
+		if err != nil {
+			return nil, err
+		}
+		nowISO := time.Now().UTC().Format(time.RFC3339)
+		ext.State = StateRunning
+		ext.Stage = resumed.Stage
+		ext.Stages = append([]StageStep(nil), resumed.Stages...)
+		ext.Error = ""
+		ext.FinishedAt = ""
+		ext.UpdatedAt = nowISO
+		ext.ResumeCount = resumed.ResumeCount
+		ext.TmuxAlive = resumed.TmuxAlive
+		s.mu.Lock()
+		if s.externalTasks == nil {
+			s.externalTasks = make(map[string]ManagedTask)
+		}
+		s.externalTasks[ext.ID] = cloneManagedTask(ext)
+		s.mu.Unlock()
+		s.emitSnapshot(true)
+		return &ext, nil
 	}
 
 	nowISO := time.Now().UTC().Format(time.RFC3339)
@@ -1925,7 +2744,23 @@ func (s *Scheduler) RetryTask(ctx context.Context, id string, req RetryManagedTa
 func (s *Scheduler) DeleteTask(ctx context.Context, id string) error {
 	cur, ok := s.poolStore.Get(id)
 	if !ok {
-		return fmt.Errorf("未找到任务 %q", id)
+		ext, extOK := s.GetExternalTask(id)
+		if !extOK {
+			return fmt.Errorf("未找到任务 %q", id)
+		}
+		if ext.State == StateRunning || ext.State == StateDispatching || ext.State == StatePending || ext.State == StatePaused {
+			return errors.New("仅支持删除已完成、失败或已取消的任务记录，请先停止运行中任务")
+		}
+		if ext.AssignedNode != "" && ext.RemoteTaskID != "" {
+			if err := s.mgr.DeleteTask(ctx, ext.AssignedNode, ext.RemoteTaskID); err != nil {
+				return err
+			}
+		}
+		s.mu.Lock()
+		delete(s.externalTasks, id)
+		s.mu.Unlock()
+		s.emitSnapshot(true)
+		return nil
 	}
 	if cur.State == StateRunning || cur.State == StateDispatching || cur.State == StatePending || cur.State == StatePaused {
 		return errors.New("仅支持删除已完成、失败或已取消的任务记录，请先取消排队或停止运行中任务")

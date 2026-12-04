@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -163,5 +164,75 @@ func TestRunLogsWatchLoopEmitsChangesAndDone(t *testing.T) {
 	_ = json.Unmarshal([]byte(lines[2]), &last)
 	if last.Type != "done" {
 		t.Fatalf("expected final frame type=done, got %q", last.Type)
+	}
+}
+
+func TestBuildSmartTailHandlesHugeCRStreamAndPaneBanner(t *testing.T) {
+	tmp := t.TempDir()
+	logPath := filepath.Join(tmp, "task.log")
+
+	var sb strings.Builder
+	sb.WriteString("=== [COLAB_STAGE:processing] ===\n")
+	sb.WriteString("LTX 1/4 scan:   0%|          | 220/242964 [00:05<1:12:44, 55.62frame/s]\n")
+	// Write > 650KB of CR-only tqdm progress updates (exceeds old bufio.Scanner 512KB limit).
+	for frame := 224; frame <= 148064; frame += 16 {
+		sb.WriteString(fmt.Sprintf("LTX 1/4 scan:  61%%|██████    | %d/242964 [46:39<33:21, 47.43frame/s]\r", frame))
+	}
+	if err := os.WriteFile(logPath, []byte(sb.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	state := newWatchState()
+	gotCached := buildSmartTailCached(logPath, "", state)
+	gotFull := buildSmartTail(logPath, "")
+	if gotCached != gotFull {
+		t.Fatalf("CR-heavy cached vs full smart tail mismatch")
+	}
+	if !strings.Contains(gotCached, "=== [COLAB_STAGE:processing] ===") || !strings.Contains(gotCached, "148064/242964") {
+		t.Fatalf("expected both stage header clue and latest 148064/242964 update in smart tail, got tail len=%d", len(gotCached))
+	}
+
+	// Verify pane replay banner stripping preserves only post-banner pane lines.
+	pane := "=== [COLAB_STAGE:processing] ===\nLTX 1/4 scan:  61%|██████    | 148064/242964 [46:39<33:21, 47.43frame/s]\n"
+	stripped := stripPaneStageReplayBanner(pane)
+	if strings.Contains(stripped, "=== [COLAB_STAGE:processing] ===") || !strings.Contains(stripped, "148064/242964") {
+		t.Fatalf("unexpected stripPaneStageReplayBanner output: %q", stripped)
+	}
+}
+
+func TestReadTailLinesNormalizesCRAndLimitsCount(t *testing.T) {
+	tmp := t.TempDir()
+	logPath := filepath.Join(tmp, "huge.log")
+
+	// Write 1500 \r-only tqdm entries (~110KB) and verify default/200/500/1000 caps cleanly.
+	var sb strings.Builder
+	for i := 1; i <= 1500; i++ {
+		sb.WriteString(fmt.Sprintf("LTX 1/4 scan:  61%%|██████    | %d/242964 [46:39<33:21, 47.43frame/s]\r", i))
+	}
+	if err := os.WriteFile(logPath, []byte(sb.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		arg  int
+		want int
+	}{
+		{0, 200},
+		{200, 200},
+		{500, 500},
+		{1000, 1000},
+	} {
+		out := readTailLines(logPath, tc.arg)
+		lines := strings.Split(out, "\n")
+		if len(lines) != tc.want {
+			t.Fatalf("readTailLines(arg=%d) returned %d lines, want %d", tc.arg, len(lines), tc.want)
+		}
+		if !strings.Contains(lines[len(lines)-1], "1500/242964") {
+			t.Fatalf("expected last line to contain 1500/242964, got %q", lines[len(lines)-1])
+		}
+		firstExpected := fmt.Sprintf("%d/242964", 1500-tc.want+1)
+		if !strings.Contains(lines[0], firstExpected) {
+			t.Fatalf("expected first line of %d tail to contain %s, got %q", tc.want, firstExpected, lines[0])
+		}
 	}
 }

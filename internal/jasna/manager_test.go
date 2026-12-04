@@ -314,6 +314,65 @@ func TestParseProcessingMultiStageProgress(t *testing.T) {
 	}
 }
 
+func TestParseLTXProgressHandlesTrailingCRAndConcatenatedBarsAndClampTail(t *testing.T) {
+	// 1. Exact user scenario: early newline entry at 220/242964 followed by CR-terminated (\r) tqdm stream at 148064/242964 (61%).
+	crTrailingLog := "=== [COLAB_STAGE:processing] ===\n" +
+		"LTX 1/4 scan:   0%|          | 220/242964 [00:05<1:12:44, 55.62frame/s]\n" +
+		"LTX 1/4 scan:  61%|██████    | 147992/242964 [46:38<31:59, 49.47frame/s]\r" +
+		"LTX 1/4 scan:  61%|██████    | 148064/242964 [46:39<33:21, 47.43frame/s]\r"
+	effStage, pct, detail, _, _ := ParseTaskStageAndProgressForModel("processing", "run", "ltx-undistilled", "none", crTrailingLog)
+	if effStage != "scanning" || pct != 61 || !strings.Contains(detail, "148064/242964") {
+		t.Fatalf("expected trailing CR tqdm stream -> scanning 61%% (148064/242964), got stage=%q pct=%v detail=%q", effStage, pct, detail)
+	}
+
+	// 2. Concatenated progress updates on a single line without separators must resolve to the LAST bar.
+	concatLog := "=== [COLAB_STAGE:processing] ===\n" +
+		"LTX 1/4 scan:   0%|          | 220/242964 [00:05<1:12:44, 55.62frame/s]" +
+		"LTX 1/4 scan:  61%|██████    | 148064/242964 [46:39<33:21, 47.43frame/s]"
+	effStage, pct, detail, _, _ = ParseTaskStageAndProgressForModel("processing", "run", "ltx-undistilled", "none", concatLog)
+	if effStage != "scanning" || pct != 61 || !strings.Contains(detail, "148064/242964") {
+		t.Fatalf("expected concatenated tqdm line -> scanning 61%% (148064/242964), got stage=%q pct=%v detail=%q", effStage, pct, detail)
+	}
+
+	// 3. Tmux pane replay echoing early `=== [COLAB_STAGE:processing] ===` header must not revert live progress back to 0.1%.
+	paneReplayLog := crTrailingLog + "\n" +
+		"=== [COLAB_STAGE:processing] ===\n" +
+		"LTX 1/4 scan:   0%|          | 220/242964 [00:05<1:12:44, 55.62frame/s]\n"
+	effStage, pct, detail, _, _ = ParseTaskStageAndProgressForModel("processing", "run", "ltx-undistilled", "none", paneReplayLog)
+	if effStage != "scanning" || pct != 61 || !strings.Contains(detail, "148064/242964") {
+		t.Fatalf("expected pane replay not to revert 61%% back to 0.1%%, got stage=%q pct=%v detail=%q", effStage, pct, detail)
+	}
+
+	// 4. Real user cancel + resume boundary must still isolate the resumed run's earlier progress.
+	resumedLog := crTrailingLog + "\n" +
+		"[jasna-studio] 错误：用户手动取消\n" +
+		"=== [COLAB_STAGE:processing] ===\n" +
+		"LTX 1/4 scan:   0%|          | 220/242964 [00:05<1:12:44, 55.62frame/s]\r"
+	effStage, pct, detail, _, _ = ParseTaskStageAndProgressForModel("processing", "run", "ltx-undistilled", "none", resumedLog)
+	if effStage != "scanning" || pct != 0.1 || !strings.Contains(detail, "220/242964") {
+		t.Fatalf("expected resumed run after cancel to stay isolated at 0.1%% (220/242964), got stage=%q pct=%v detail=%q", effStage, pct, detail)
+	}
+
+	// 5. ClampTailLogText normalizes CR bursts + strips ANSI + clamps cleanly to 200 / 500 / 1000 lines.
+	var rawSB strings.Builder
+	for i := 1; i <= 1200; i++ {
+		rawSB.WriteString(fmt.Sprintf("\x1b[32mLTX 1/4 scan:\x1b[0m line-%d\r", i))
+	}
+	for _, want := range []int{200, 500, 1000} {
+		clamped := ClampTailLogText(rawSB.String(), want)
+		if strings.Contains(clamped, "\x1b[") {
+			t.Fatalf("expected ANSI escape sequences stripped from clamped tail")
+		}
+		lines := strings.Split(clamped, "\n")
+		if len(lines) != want {
+			t.Fatalf("ClampTailLogText(%d) returned %d lines, want %d", want, len(lines), want)
+		}
+		if lines[0] != fmt.Sprintf("LTX 1/4 scan: line-%d", 1200-want+1) || lines[len(lines)-1] != "LTX 1/4 scan: line-1200" {
+			t.Fatalf("ClampTailLogText(%d) bounds mismatch: first=%q last=%q", want, lines[0], lines[len(lines)-1])
+		}
+	}
+}
+
 func TestBuildTaskStages(t *testing.T) {
 	// 1. Steady-state already-activated LTX VM: even legacy InputSource="url" must NOT show downloading badge;
 	//    LTX run + auto_upload -> 5 stages: scanning, encoding, denoising, exporting (合成导出), uploading (上传 GD).

@@ -261,6 +261,8 @@ export interface DownloadLogsModalProps {
       }
     | null;
   loading: boolean;
+  tailLines?: 200 | 500 | 1000;
+  onTailLinesChange?: (lines: 200 | 500 | 1000) => void;
   onRefresh: () => void;
   onClose: () => void;
 }
@@ -270,6 +272,8 @@ export const DownloadLogsModal: React.FC<DownloadLogsModalProps> = ({
   batchId,
   logsData,
   loading,
+  tailLines = 200,
+  onTailLinesChange,
   onRefresh,
   onClose,
 }) => {
@@ -289,27 +293,47 @@ export const DownloadLogsModal: React.FC<DownloadLogsModalProps> = ({
       zIndexClass="z-[60]"
       bodyClassName="p-4 bg-slate-950 font-mono text-xs space-y-4"
       headerExtra={
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            onClick={async () => {
-              const text = logsData?.log_text || logsData?.pane_text || '';
-              await navigator.clipboard.writeText(text);
-              pushToast({ type: 'success', title: '已复制下载日志' });
-            }}
-            className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-            title="复制日志"
-          >
-            <Copy className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={onRefresh}
-            className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-            title="立即刷新"
-          >
-            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-          </button>
+        <div className="flex items-center gap-2">
+          {onTailLinesChange && (
+            <div className="inline-flex items-center rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-100/80 dark:bg-slate-900 p-0.5 text-[11px]">
+              {([200, 500, 1000] as const).map((cnt) => (
+                <button
+                  key={cnt}
+                  type="button"
+                  onClick={() => onTailLinesChange(cnt)}
+                  className={`px-2 py-0.5 rounded-md font-medium transition-colors cursor-pointer ${
+                    tailLines === cnt
+                      ? 'bg-sky-500 text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                  }`}
+                >
+                  {cnt}行
+                </button>
+              ))}
+            </div>
+          )}
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={async () => {
+                const text = logsData?.log_text || logsData?.pane_text || '';
+                await navigator.clipboard.writeText(text);
+                pushToast({ type: 'success', title: '已复制下载日志' });
+              }}
+              className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              title="复制日志"
+            >
+              <Copy className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={onRefresh}
+              className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              title="立即刷新"
+            >
+              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+            </button>
+          </div>
         </div>
       }
     >
@@ -322,7 +346,7 @@ export const DownloadLogsModal: React.FC<DownloadLogsModalProps> = ({
         </div>
       )}
       <div>
-        <div className="text-[11px] text-sky-400 mb-1">批次日志尾部：</div>
+        <div className="text-[11px] text-sky-400 mb-1">批次日志尾部（最近 {tailLines} 行）：</div>
         <pre className="whitespace-pre-wrap break-words text-slate-200">
           {logsData?.log_text || (loading ? '正在读取下载日志...' : '暂无日志输出')}
         </pre>
@@ -370,6 +394,7 @@ export const VideoDownloadPanel: React.FC<VideoDownloadPanelProps> = ({
   const [logsOpen, setLogsOpen] = useState(false);
   const [logsData, setLogsData] = useState<DownloadLogsResponse | null>(null);
   const [loadingLogs, setLoadingLogs] = useState(false);
+  const [logTailLines, setLogTailLines] = useState<200 | 500 | 1000>(200);
 
   useEffect(() => {
     if (defaultDir && defaultDir.trim()) {
@@ -453,7 +478,7 @@ export const VideoDownloadPanel: React.FC<VideoDownloadPanelProps> = ({
       if (!session || !sessionExists || !batchId) return;
       if (!silent) setLoadingLogs(true);
       try {
-        const res = await api.downloadLogs(session, batchId, 300);
+        const res = await api.downloadLogs(session, batchId, logTailLines);
         setLogsData(res);
       } catch (err) {
         if (!silent) {
@@ -467,13 +492,13 @@ export const VideoDownloadPanel: React.FC<VideoDownloadPanelProps> = ({
         if (!silent) setLoadingLogs(false);
       }
     },
-    [session, sessionExists, pushToast]
+    [session, sessionExists, logTailLines, pushToast]
   );
 
   useEffect(() => {
     if (!showList || !visible || !logsOpen || !logsBatchId || !session || !sessionExists) return;
     setLoadingLogs(true);
-    const unsub = subscribeJasnaLogsStream(session, logsBatchId, 'download', 300, {
+    const unsub = subscribeJasnaLogsStream(session, logsBatchId, 'download', logTailLines, {
       onDownloadLogs: (res) => {
         setLogsData(res);
         setLoadingLogs(false);
@@ -486,7 +511,7 @@ export const VideoDownloadPanel: React.FC<VideoDownloadPanelProps> = ({
       },
     });
     return unsub;
-  }, [showList, visible, logsOpen, logsBatchId, session, sessionExists]);
+  }, [showList, visible, logsOpen, logsBatchId, logTailLines, session, sessionExists]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -842,6 +867,7 @@ export const VideoDownloadPanel: React.FC<VideoDownloadPanelProps> = ({
                     deleting={deletingBatchId === b.id}
                     onToggleExpand={() => setExpandedMap((prev) => ({ ...prev, [b.id]: !expanded }))}
                     onOpenLogs={() => {
+                      setLogTailLines(200);
                       setLogsBatchId(b.id);
                       setLogsOpen(true);
                     }}
@@ -864,6 +890,8 @@ export const VideoDownloadPanel: React.FC<VideoDownloadPanelProps> = ({
           batchId={logsBatchId}
           logsData={logsData}
           loading={loadingLogs}
+          tailLines={logTailLines}
+          onTailLinesChange={setLogTailLines}
           onRefresh={() => void fetchLogs(logsBatchId, false)}
           onClose={() => setLogsOpen(false)}
         />

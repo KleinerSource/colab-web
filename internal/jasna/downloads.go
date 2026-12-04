@@ -581,7 +581,7 @@ func (m *Manager) GetDownloadLogs(ctx context.Context, session, batchID string, 
 		return nil, errors.New("无效的下载批次 ID")
 	}
 	if tailLines <= 0 || tailLines > 2000 {
-		tailLines = 300
+		tailLines = 200
 	}
 
 	res, err := m.execWorker(ctx, session, []string{
@@ -596,6 +596,7 @@ func (m *Manager) GetDownloadLogs(ctx context.Context, session, batchID string, 
 		if idx := strings.Index(line, downloadLogsSentinel); idx >= 0 {
 			var out DownloadLogsResponse
 			if err := json.Unmarshal([]byte(strings.TrimSpace(line[idx+len(downloadLogsSentinel):])), &out); err == nil {
+				out.LogText = ClampTailLogText(out.LogText, tailLines)
 				return &out, nil
 			}
 		}

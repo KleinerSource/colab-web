@@ -320,6 +320,19 @@ func (r *Registry) composeSnapshot(colabList []colab.SessionInfo) []colab.Sessio
 	return out
 }
 
+// HasWarmColabSnapshot reports whether Colab session discovery has completed at least one snapshot refresh
+// (or Colab is disabled/unconfigured), so callers avoid mistaking cold startup state for reclaimed VMs.
+func (r *Registry) HasWarmColabSnapshot() bool {
+	if r == nil || r.colabSvc == nil {
+		return true
+	}
+	if r.store != nil && !r.store.IsColabEnabled() {
+		return true
+	}
+	_, ok := r.colabSvc.CachedSessions()
+	return ok
+}
+
 // CachedNodes returns the current unified node snapshot strictly from cached probes and cached Colab sessions (non-blocking).
 func (r *Registry) CachedNodes() []colab.SessionInfo {
 	if r == nil {

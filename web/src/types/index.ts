@@ -1205,6 +1205,7 @@ export interface ManagedTask {
   exit_code: number;
   log_excerpt?: string;
   attempts?: TaskAttempt[];
+  external?: boolean;
   created_at: string;
   queued_at?: string;
   dispatched_at?: string;
@@ -1253,6 +1254,8 @@ export interface NodeScheduleCandidate {
   auto_dispatch_limit: number;
   max_concurrent: number;
   free_slots: number;
+  running_task_count?: number;
+  running_task_label?: string;
   eligible_for_run: boolean;
   eligible_for_trial: boolean;
   ineligible_reasons?: string[];

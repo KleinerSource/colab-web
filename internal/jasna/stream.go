@@ -926,7 +926,7 @@ func (m *Manager) SubscribeTaskLogs(ctx context.Context, session, taskID string,
 		return nil, errors.New("无效的任务 ID")
 	}
 	if tailLines <= 0 || tailLines > 2000 {
-		tailLines = 300
+		tailLines = 200
 	}
 	return m.subscribeLogsCommon(ctx, session, "task", taskID, tailLines), nil
 }
@@ -940,7 +940,7 @@ func (m *Manager) SubscribeDownloadLogs(ctx context.Context, session, batchID st
 		return nil, errors.New("无效的下载批次 ID")
 	}
 	if tailLines <= 0 || tailLines > 2000 {
-		tailLines = 300
+		tailLines = 200
 	}
 	return m.subscribeLogsCommon(ctx, session, "download", batchID, tailLines), nil
 }
@@ -1028,7 +1028,7 @@ func (m *Manager) runSSHLogsWatch(
 			ProgressText:  d,
 			NeedsConfirm:  nc,
 			ConfirmPrompt: cp,
-			LogText:       raw.LogText,
+			LogText:       ClampTailLogText(raw.LogText, tailLines),
 			PaneText:      raw.PaneText,
 		}, true
 	}
@@ -1057,6 +1057,7 @@ func (m *Manager) runSSHLogsWatch(
 		if kind == "download" {
 			var dl DownloadLogsResponse
 			if err := json.Unmarshal(frame.Data, &dl); err == nil {
+				dl.LogText = ClampTailLogText(dl.LogText, tailLines)
 				if !send(LogStreamEvent{Type: evtType, DownloadLogs: &dl}) {
 					return false, true
 				}

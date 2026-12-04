@@ -36,7 +36,16 @@ var (
 	reRenamedSuffix     = regexp.MustCompile(`重命名后缀为\s+(\.[A-Za-z0-9][A-Za-z0-9._-]{0,31})`)
 	reOutputPatternSafe = regexp.MustCompile(`^[A-Za-z0-9._\-{}\s]{1,128}$`)
 	reMuxWord           = regexp.MustCompile(`\bmux(?:er|ing|ed)?\b`)
+	reANSIEscape        = regexp.MustCompile("\x1b\\[[0-9;?]*[ -/]*[@-~]")
 )
+
+func lastSubmatch(re *regexp.Regexp, s string) []string {
+	matches := re.FindAllStringSubmatch(s, -1)
+	if len(matches) == 0 {
+		return nil
+	}
+	return matches[len(matches)-1]
+}
 
 const maxBatchTaskItems = 50
 
@@ -513,13 +522,19 @@ func extractStageSlice(stage, rawText string) string {
 }
 
 func splitCleanedLines(rawText string) []string {
-	cleaned := strings.ReplaceAll(rawText, "\r\n", "\n")
+	cleaned := reANSIEscape.ReplaceAllString(rawText, "")
+	cleaned = strings.ReplaceAll(cleaned, "\r\n", "\n")
 	rawLines := strings.Split(cleaned, "\n")
 	lines := make([]string, 0, len(rawLines))
 	for _, rl := range rawLines {
-		// When tqdm/curl/wget uses `\r` to overwrite in-place, take the last segment.
-		if idx := strings.LastIndex(rl, "\r"); idx >= 0 {
-			rl = rl[idx+1:]
+		if strings.Contains(rl, "\r") {
+			for _, seg := range strings.Split(rl, "\r") {
+				seg = strings.TrimSpace(seg)
+				if seg != "" {
+					lines = append(lines, seg)
+				}
+			}
+			continue
 		}
 		rl = strings.TrimSpace(rl)
 		if rl != "" {
@@ -527,6 +542,112 @@ func splitCleanedLines(rawText string) []string {
 		}
 	}
 	return lines
+}
+
+// ClampTailLogText normalizes `\r` carriage-return bursts and ANSI sequences into readable lines
+// and retains only the trailing maxLines lines (default 200, max 2000) within a safe byte budget.
+func ClampTailLogText(raw string, maxLines int) string {
+	if maxLines <= 0 {
+		maxLines = 200
+	} else if maxLines > 2000 {
+		maxLines = 2000
+	}
+	maxBytes := maxLines * 512
+	if maxBytes < 128*1024 {
+		maxBytes = 128 * 1024
+	} else if maxBytes > 1024*1024 {
+		maxBytes = 1024 * 1024
+	}
+
+	cleaned := reANSIEscape.ReplaceAllString(raw, "")
+	if len(cleaned) > maxBytes*2 {
+		cleaned = cleaned[len(cleaned)-maxBytes*2:]
+		if idx := strings.IndexAny(cleaned, "\n\r"); idx >= 0 {
+			cleaned = cleaned[idx+1:]
+		}
+	}
+	cleaned = strings.ReplaceAll(cleaned, "\r\n", "\n")
+	cleaned = strings.ReplaceAll(cleaned, "\r", "\n")
+
+	rawLines := strings.Split(cleaned, "\n")
+	lines := make([]string, 0, len(rawLines))
+	for _, ln := range rawLines {
+		trimmed := strings.TrimRight(ln, " \t")
+		if trimmed == "" {
+			continue
+		}
+		lines = append(lines, trimmed)
+	}
+	if len(lines) > maxLines {
+		lines = lines[len(lines)-maxLines:]
+	}
+	out := strings.Join(lines, "\n")
+	if len(out) > maxBytes {
+		out = out[len(out)-maxBytes:]
+		if idx := strings.IndexByte(out, '\n'); idx >= 0 {
+			out = out[idx+1:]
+		}
+	}
+	return out
+}
+
+func processingStageRank(stage string) int {
+	switch stage {
+	case "scanning":
+		return 1
+	case "encoding":
+		return 2
+	case "denoising", "processing":
+		return 3
+	case "upscaling":
+		return 4
+	case "exporting":
+		return 5
+	default:
+		return 0
+	}
+}
+
+func hasRunBoundaryBetween(segment string) bool {
+	return strings.Contains(segment, "用户手动取消") ||
+		strings.Contains(segment, "执行失败") ||
+		strings.Contains(segment, "断点续传") ||
+		strings.Contains(segment, "正式处理成功") ||
+		strings.Contains(segment, "试用结束") ||
+		strings.Contains(segment, "[jasna-studio] 错误：") ||
+		strings.Contains(segment, stageMarkerPrefix+"uploading] ===") ||
+		strings.Contains(segment, stageMarkerPrefix+"downloading] ===")
+}
+
+func parseBestProcessingPipelineSlice(stage, mode, model, upscale, rawText string) (string, float64, string) {
+	marker := stageMarkerPrefix + stage + "] ==="
+	lastIdx := strings.LastIndex(rawText, marker)
+	if lastIdx < 0 && isProcessingSubStage(stage) {
+		marker = stageMarkerPrefix + "processing] ==="
+		lastIdx = strings.LastIndex(rawText, marker)
+	}
+	primarySlice := extractStageSlice(stage, rawText)
+	effStage, pct, detail := parseProcessingPipelineProgress(mode, model, upscale, primarySlice)
+
+	if lastIdx <= 0 {
+		return effStage, pct, detail
+	}
+	// If tmux pane echoed an earlier stage banner after task.log tailBytes without any intervening terminal/resume boundary,
+	// evaluate the preceding processing slice from the same active run and keep the farther progress.
+	prevIdx := strings.LastIndex(rawText[:lastIdx], marker)
+	if prevIdx < 0 {
+		return effStage, pct, detail
+	}
+	between := rawText[prevIdx+len(marker) : lastIdx]
+	if hasRunBoundaryBetween(between) {
+		return effStage, pct, detail
+	}
+	prevStage, prevPct, prevDetail := parseProcessingPipelineProgress(mode, model, upscale, between)
+	if processingStageRank(prevStage) > processingStageRank(effStage) ||
+		(processingStageRank(prevStage) == processingStageRank(effStage) && prevPct > pct) {
+		return prevStage, prevPct, prevDetail
+	}
+	return effStage, pct, detail
 }
 
 // ParseProgressFromLog extracts percentage progress, human-readable details, and [y/N] confirmation prompts
@@ -576,9 +697,8 @@ func ParseTaskStageAndProgressForModel(stage, mode, model, upscale, rawText stri
 		}
 	}
 
-	stageSlice := extractStageSlice(stage, rawText)
 	if isProcessingFamilyStage(stage) {
-		effStage, p, d := parseProcessingPipelineProgress(mode, model, upscale, stageSlice)
+		effStage, p, d := parseBestProcessingPipelineSlice(stage, mode, model, upscale, rawText)
 		if stage == "processing" {
 			return effStage, p, d, needsConfirm, confirmPrompt
 		}
@@ -591,6 +711,7 @@ func ParseTaskStageAndProgressForModel(stage, mode, model, upscale, rawText stri
 		return stage, p, d, needsConfirm, confirmPrompt
 	}
 
+	stageSlice := extractStageSlice(stage, rawText)
 	lines := splitCleanedLines(stageSlice)
 
 	for i := len(lines) - 1; i >= 0; i-- {
@@ -600,7 +721,7 @@ func ParseTaskStageAndProgressForModel(stage, mode, model, upscale, rawText stri
 				return stage, clampPct(v), strings.TrimSpace(m[2]), needsConfirm, confirmPrompt
 			}
 		}
-		if m := reRcloneDetailed.FindStringSubmatch(line); len(m) >= 3 {
+		if m := lastSubmatch(reRcloneDetailed, line); len(m) >= 3 {
 			if v, err := strconv.ParseFloat(m[2], 64); err == nil {
 				progress = clampPct(v)
 			}
@@ -617,7 +738,7 @@ func ParseTaskStageAndProgressForModel(stage, mode, model, upscale, rawText stri
 			}
 			return stage, progress, strings.Join(parts, " | "), needsConfirm, confirmPrompt
 		}
-		if m := reRclonePct.FindStringSubmatch(line); len(m) >= 2 {
+		if m := lastSubmatch(reRclonePct, line); len(m) >= 2 {
 			if v, err := strconv.ParseFloat(m[1], 64); err == nil {
 				progress = clampPct(v)
 			}
@@ -652,7 +773,7 @@ func ParseTaskStageAndProgressForModel(stage, mode, model, upscale, rawText stri
 				return stage, 0, "已下载 " + received + " | 速度 " + speed + "/s", needsConfirm, confirmPrompt
 			}
 		}
-		if m := rePercentBracket.FindStringSubmatch(line); len(m) >= 2 {
+		if m := lastSubmatch(rePercentBracket, line); len(m) >= 2 {
 			if v, err := strconv.ParseFloat(m[1], 64); err == nil {
 				progress = clampPct(v)
 			}
@@ -665,7 +786,7 @@ func ParseTaskStageAndProgressForModel(stage, mode, model, upscale, rawText stri
 			}
 			return stage, progress, strings.Join(parts, " | "), needsConfirm, confirmPrompt
 		}
-		if m := reWgetPct.FindStringSubmatch(line); len(m) == 4 {
+		if m := lastSubmatch(reWgetPct, line); len(m) == 4 {
 			if v, err := strconv.ParseFloat(m[1], 64); err == nil {
 				progress = clampPct(v)
 			}
@@ -673,7 +794,7 @@ func ParseTaskStageAndProgressForModel(stage, mode, model, upscale, rawText stri
 			eta := strings.TrimSpace(m[3])
 			return stage, progress, fmt.Sprintf("下载 %s%% | 速度 %s | 剩余 %s", m[1], spd, eta), needsConfirm, confirmPrompt
 		}
-		if m := reFrameRatio.FindStringSubmatch(line); len(m) == 3 {
+		if m := lastSubmatch(reFrameRatio, line); len(m) == 3 {
 			cur, err1 := strconv.ParseFloat(m[1], 64)
 			tot, err2 := strconv.ParseFloat(m[2], 64)
 			if err1 == nil && err2 == nil && tot > 0 {
@@ -682,14 +803,14 @@ func ParseTaskStageAndProgressForModel(stage, mode, model, upscale, rawText stri
 				return stage, progress, detail, needsConfirm, confirmPrompt
 			}
 		}
-		if m := reFFmpegStat.FindStringSubmatch(line); len(m) >= 4 {
+		if m := lastSubmatch(reFFmpegStat, line); len(m) >= 4 {
 			parts := []string{"编码中 frame " + m[1], m[2] + " fps", m[3]}
 			if len(m) >= 5 && strings.TrimSpace(m[4]) != "" {
 				parts = append(parts, strings.TrimSpace(m[4]))
 			}
 			return stage, 0, strings.Join(parts, " | "), needsConfirm, confirmPrompt
 		}
-		if m := reGenericPct.FindStringSubmatch(line); len(m) == 2 {
+		if m := lastSubmatch(reGenericPct, line); len(m) == 2 {
 			if !strings.Contains(line, "% Total") && !strings.Contains(line, "% Received") {
 				if v, err := strconv.ParseFloat(m[1], 64); err == nil && v <= 100 {
 					progress = clampPct(v)
@@ -839,7 +960,7 @@ func detectSubStageKey(line string, hasUpscale bool) string {
 }
 
 func extractProcessingLineProgress(line string) (pct float64, totalItems string, info string, isFFmpeg bool, ok bool) {
-	if m := rePercentBracket.FindStringSubmatch(line); len(m) >= 2 {
+	if m := lastSubmatch(rePercentBracket, line); len(m) >= 2 {
 		v, err := strconv.ParseFloat(m[1], 64)
 		if err != nil {
 			return 0, "", "", false, false
@@ -868,21 +989,21 @@ func extractProcessingLineProgress(line string) (pct float64, totalItems string,
 		}
 		return finalPct, totalItems, strings.Join(parts, " | "), false, true
 	}
-	if m := reFrameRatio.FindStringSubmatch(line); len(m) == 3 {
+	if m := lastSubmatch(reFrameRatio, line); len(m) == 3 {
 		cur, err1 := strconv.ParseFloat(m[1], 64)
 		tot, err2 := strconv.ParseFloat(m[2], 64)
 		if err1 == nil && err2 == nil && tot > 0 {
 			return clampPct((cur / tot) * 100), m[2], fmt.Sprintf("帧 %s/%s", m[1], m[2]), false, true
 		}
 	}
-	if m := reFFmpegStat.FindStringSubmatch(line); len(m) >= 4 {
+	if m := lastSubmatch(reFFmpegStat, line); len(m) >= 4 {
 		parts := []string{"frame " + m[1], m[2] + " fps", m[3]}
 		if len(m) >= 5 && strings.TrimSpace(m[4]) != "" {
 			parts = append(parts, strings.TrimSpace(m[4]))
 		}
 		return 0, "", strings.Join(parts, " | "), true, true
 	}
-	if m := reGenericPct.FindStringSubmatch(line); len(m) == 2 {
+	if m := lastSubmatch(reGenericPct, line); len(m) == 2 {
 		if !strings.Contains(line, "% Total") && !strings.Contains(line, "% Received") {
 			if v, err := strconv.ParseFloat(m[1], 64); err == nil && v <= 100 {
 				return clampPct(v), "", "", false, true
@@ -950,7 +1071,7 @@ func parseLTXPipelineProgress(mode, upscale, stageSlice string) (string, float64
 			continue
 		}
 
-		if m := reLTXStage.FindStringSubmatch(line); len(m) == 4 {
+		if m := lastSubmatch(reLTXStage, line); len(m) == 4 {
 			if mapped := mapLTXPhaseToStage(m[3]); mapped != "" {
 				if mapped == "exporting" && !allowExport {
 					mapped = "denoising"

@@ -368,6 +368,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   const [logsOpen, setLogsOpen] = useState(false);
   const [logsData, setLogsData] = useState<JasnaTaskLogs | null>(null);
   const [loadingLogs, setLoadingLogs] = useState(false);
+  const [logTailLines, setLogTailLines] = useState<200 | 500 | 1000>(200);
 
   const fetchTaskPool = useCallback(
     async (silent = false, refresh = false) => {
@@ -640,17 +641,19 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
     async (
       targetId: string,
       kind: 'task' | 'download' | 'managed' = 'task',
-      silent = false
+      silent = false,
+      tailOverride?: number
     ) => {
       if (!targetId) return;
       if (kind !== 'managed' && (!session || !sessionExists)) return;
+      const tail = tailOverride ?? logTailLines;
       if (!silent) setLoadingLogs(true);
       try {
         if (kind === 'managed') {
-          const res = await api.managedTaskLogs(targetId, 300);
+          const res = await api.managedTaskLogs(targetId, tail);
           setLogsData(res);
         } else if (kind === 'download') {
-          const res = await api.downloadLogs(session, targetId, 300);
+          const res = await api.downloadLogs(session, targetId, tail);
           setLogsData({
             task_id: res.batch_id,
             tmux_alive: res.tmux_alive,
@@ -660,7 +663,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
             pane_text: res.pane_text,
           });
         } else {
-          const res = await api.jasnaTaskLogs(session, targetId, 300);
+          const res = await api.jasnaTaskLogs(session, targetId, tail);
           setLogsData(res);
         }
       } catch (err) {
@@ -675,14 +678,14 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
         if (!silent) setLoadingLogs(false);
       }
     },
-    [session, sessionExists, pushToast]
+    [session, sessionExists, logTailLines, pushToast]
   );
 
   useEffect(() => {
     if (!visible || !logsOpen || !logsTargetId) return;
     if (logsKind === 'managed') {
       setLoadingLogs(true);
-      return subscribeManagedTaskLogsStream(logsTargetId, 300, {
+      return subscribeManagedTaskLogsStream(logsTargetId, logTailLines, {
         onTaskLogs: (res) => {
           setLogsData(res);
           setLoadingLogs(false);
@@ -697,7 +700,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
     }
     if (!session || !sessionExists) return;
     setLoadingLogs(true);
-    const unsub = subscribeJasnaLogsStream(session, logsTargetId, logsKind, 300, {
+    const unsub = subscribeJasnaLogsStream(session, logsTargetId, logsKind, logTailLines, {
       onTaskLogs: (res) => {
         setLogsData(res);
         setLoadingLogs(false);
@@ -721,7 +724,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
       },
     });
     return unsub;
-  }, [visible, logsOpen, logsTargetId, logsKind, session, sessionExists]);
+  }, [visible, logsOpen, logsTargetId, logsKind, logTailLines, session, sessionExists]);
 
   // Derived task lists
   const activeTasks = useMemo(
@@ -904,6 +907,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   const openTaskLogs = (targetId?: string) => {
     const id = targetId || currentLogId;
     if (!id) return;
+    setLogTailLines(200);
     setLogsKind('task');
     setLogsTargetId(id);
     setLogsOpen(true);
@@ -911,6 +915,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
 
   const openDownloadLogs = (batchId: string) => {
     if (!batchId) return;
+    setLogTailLines(200);
     setLogsKind('download');
     setLogsTargetId(batchId);
     setLogsData(null);
@@ -919,6 +924,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
 
   const openManagedLogs = (taskId: string) => {
     if (!taskId) return;
+    setLogTailLines(200);
     setLogsKind('managed');
     setLogsTargetId(taskId);
     setLogsData(null);
@@ -1090,6 +1096,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
         title: update ? '已启动后台更新 Jasna' : '已启动一键部署 Jasna LTX',
         detail: '正在远端持久化 tmux 会话中执行安装、驱动绑定与 NVENC 检测',
       });
+      setLogTailLines(200);
       setLogsKind('task');
       setLogsTargetId('deploy');
       setLogsOpen(true);
@@ -1270,6 +1277,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
     try {
       await api.jasnaRetryUpload(session, taskId);
       pushToast({ type: 'success', title: `已开始重试上传 ${taskId}` });
+      setLogTailLines(200);
       setLogsKind('task');
       setLogsTargetId(taskId);
       setLogsOpen(true);
@@ -3212,7 +3220,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                                 <button
                                   type="button"
                                   onClick={() => setDetailTaskId(matchedTask.id)}
-                                  className="text-[11px] px-2 py-0.5 rounded bg-sky-500/15 text-sky-400 hover:bg-sky-500/25 cursor-pointer font-medium"
+                                  className="inline-flex items-center h-[22px] text-[11px] leading-none px-2 rounded bg-sky-500/15 text-sky-400 hover:bg-sky-500/25 cursor-pointer font-medium"
                                 >
                                   详情
                                 </button>
@@ -3236,7 +3244,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                                       : undefined
                                   )
                                 }
-                                className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-400 hover:bg-emerald-500/30 cursor-pointer font-medium"
+                                className="inline-flex items-center gap-1 h-[22px] text-[11px] leading-none px-2 rounded bg-emerald-500/20 text-emerald-400 hover:bg-emerald-500/30 cursor-pointer font-medium"
                               >
                                 <TerminalSquare className="w-3 h-3" />
                                 终端
@@ -3263,12 +3271,12 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                                     : '关闭并结束该远端终端会话'
                                 }
                                 onClick={() => void handleCloseTmuxSession(ts, matchedTask, matchedDownload)}
-                                className="inline-flex items-center justify-center w-6 h-6 rounded bg-rose-500/15 text-rose-400 hover:bg-rose-500/25 disabled:opacity-40 cursor-pointer"
+                                className="inline-flex items-center justify-center w-[22px] h-[22px] rounded bg-rose-500/15 text-rose-400 hover:bg-rose-500/25 disabled:opacity-40 cursor-pointer"
                               >
                                 {killingTmuxTabId === ts.tab_id ? (
                                   <Loader2 className="w-3 h-3 animate-spin" />
                                 ) : (
-                                  <X className="w-3.5 h-3.5" />
+                                  <X className="w-3 h-3" />
                                 )}
                               </button>
                             </div>
@@ -3397,6 +3405,8 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
         batchId={logsTargetId}
         logsData={logsData}
         loading={loadingLogs}
+        tailLines={logTailLines}
+        onTailLinesChange={setLogTailLines}
         onRefresh={() => void fetchLogs(logsTargetId, 'download', false)}
         onClose={() => setLogsOpen(false)}
       />
@@ -3467,6 +3477,22 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                   断点续传
                 </button>
               )}
+            <div className="inline-flex items-center rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-100/80 dark:bg-slate-900 p-0.5 text-[11px]">
+              {([200, 500, 1000] as const).map((cnt) => (
+                <button
+                  key={cnt}
+                  type="button"
+                  onClick={() => setLogTailLines(cnt)}
+                  className={`px-2 py-0.5 rounded-md font-medium transition-colors cursor-pointer ${
+                    logTailLines === cnt
+                      ? 'bg-sky-500 text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                  }`}
+                >
+                  {cnt}行
+                </button>
+              ))}
+            </div>
             <button
               type="button"
               onClick={async () => {
@@ -3499,7 +3525,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
           </div>
         )}
         <div>
-          <div className="text-[11px] text-sky-400 mb-1">完整日志尾部：</div>
+          <div className="text-[11px] text-sky-400 mb-1">完整日志尾部（最近 {logTailLines} 行）：</div>
           <pre className="whitespace-pre-wrap break-words text-slate-200">
             {logsData?.log_text || (loadingLogs ? '正在读取远端日志...' : '暂无日志输出')}
           </pre>

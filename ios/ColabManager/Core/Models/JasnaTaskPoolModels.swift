@@ -379,6 +379,7 @@ struct ManagedTask: Codable, Identifiable, Equatable, Hashable {
     let error: String?
     let exitCode: Int
     let attempts: [TaskAttempt]
+    let external: Bool
     let createdAt: String
     let queuedAt: String?
     let dispatchedAt: String?
@@ -432,6 +433,7 @@ struct ManagedTask: Codable, Identifiable, Equatable, Hashable {
         case error
         case exitCode = "exit_code"
         case attempts
+        case external
         case createdAt = "created_at"
         case queuedAt = "queued_at"
         case dispatchedAt = "dispatched_at"
@@ -488,6 +490,7 @@ struct ManagedTask: Codable, Identifiable, Equatable, Hashable {
         error = try c.decodeIfPresent(String.self, forKey: .error)
         exitCode = try c.decodeIfPresent(Int.self, forKey: .exitCode) ?? 0
         attempts = try c.decodeIfPresent([TaskAttempt].self, forKey: .attempts) ?? []
+        external = try c.decodeIfPresent(Bool.self, forKey: .external) ?? false
         createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
         queuedAt = try c.decodeIfPresent(String.self, forKey: .queuedAt)
         dispatchedAt = try c.decodeIfPresent(String.self, forKey: .dispatchedAt)
@@ -618,6 +621,8 @@ struct NodeScheduleCandidate: Codable, Identifiable, Equatable, Hashable {
     let autoDispatchLimit: Int
     let maxConcurrent: Int
     let freeSlots: Int
+    let runningTaskCount: Int
+    let runningTaskLabel: String
     let eligibleForRun: Bool
     let eligibleForTrial: Bool
     let ineligibleReasons: [String]
@@ -662,6 +667,8 @@ struct NodeScheduleCandidate: Codable, Identifiable, Equatable, Hashable {
         case autoDispatchLimit = "auto_dispatch_limit"
         case maxConcurrent = "max_concurrent"
         case freeSlots = "free_slots"
+        case runningTaskCount = "running_task_count"
+        case runningTaskLabel = "running_task_label"
         case eligibleForRun = "eligible_for_run"
         case eligibleForTrial = "eligible_for_trial"
         case ineligibleReasons = "ineligible_reasons"
@@ -708,6 +715,8 @@ struct NodeScheduleCandidate: Codable, Identifiable, Equatable, Hashable {
         autoDispatchLimit = try c.decodeIfPresent(Int.self, forKey: .autoDispatchLimit) ?? 1
         maxConcurrent = try c.decodeIfPresent(Int.self, forKey: .maxConcurrent) ?? 1
         freeSlots = try c.decodeIfPresent(Int.self, forKey: .freeSlots) ?? 0
+        runningTaskCount = try c.decodeIfPresent(Int.self, forKey: .runningTaskCount) ?? 0
+        runningTaskLabel = try c.decodeIfPresent(String.self, forKey: .runningTaskLabel) ?? ""
         eligibleForRun = try c.decodeIfPresent(Bool.self, forKey: .eligibleForRun) ?? false
         eligibleForTrial = try c.decodeIfPresent(Bool.self, forKey: .eligibleForTrial) ?? false
         ineligibleReasons = try c.decodeIfPresent([String].self, forKey: .ineligibleReasons) ?? []

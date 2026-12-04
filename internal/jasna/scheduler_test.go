@@ -3,11 +3,14 @@ package jasna
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"jasna-studio/internal/colab"
 	"jasna-studio/internal/config"
 	"jasna-studio/internal/nodes"
 )
@@ -837,5 +840,552 @@ func TestPublishMultiVideoTrialSplitsIntoIndependentTasks(t *testing.T) {
 	// Publishing trial must not overwrite saved run-mode DefaultSplitMode preference
 	if got := store.Get().Jasna.DefaultSplitMode; got != string(SplitModeSingleBatch) {
 		t.Fatalf("expected saved DefaultSplitMode to stay %q after trial publish, got %q", SplitModeSingleBatch, got)
+	}
+}
+
+func TestBuildSnapshotSurfacesNodeStandaloneTasksAndNodeRunningSummary(t *testing.T) {
+	store, err := config.NewStore(filepath.Join(t.TempDir(), "config.json"), config.AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	for _, n := range []config.SSHNodeConfig{
+		{ID: "n1", Name: "Node-1", Host: "10.0.2.1", User: "root", Enabled: true, MaxConcurrent: 2},
+		{ID: "n2", Name: "Node-2", Host: "10.0.2.2", User: "root", Enabled: true, MaxConcurrent: 2},
+		{ID: "n3", Name: "Node-3", Host: "10.0.2.3", User: "root", Enabled: true, MaxConcurrent: 2},
+		{ID: "n4", Name: "Node-4", Host: "10.0.2.4", User: "root", Enabled: true, MaxConcurrent: 2},
+	} {
+		if _, err := store.AddSSHNode(n); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	reg := nodes.NewRegistry(store, nil)
+	now := time.Now().Unix()
+	for _, k := range []string{"ssh::n1", "ssh::n2", "ssh::n3", "ssh::n4"} {
+		reg.UpdateProbeCache(k, nodes.ProbeSummary{Online: true, GPUNames: []string{"RTX 4090"}, GPUCount: 1, ProbedAtSec: now})
+	}
+
+	mgr := NewManager(&spyRunner{}, store, nil, nil)
+	mgr.SetRegistry(reg)
+	defer mgr.Shutdown()
+
+	// Seed a pool-tracked task on ssh::n1 (including an older attempt remote ID that must not duplicate)
+	mgr.poolStore.AddBatch([]ManagedTask{{
+		ID:          "mt_pool01",
+		Title:       "pool-video.mp4",
+		InputSource: "url",
+		InputItem:   &TaskInputItem{Source: "url", URL: "https://example.com/pool.mp4"},
+		Spec:        TaskSpec{Mode: "run", Model: "ltx-undistilled"},
+		Dispatch:    DispatchPolicy{Mode: DispatchModeAuto},
+		State:       StateFailed,
+		AssignedNode: "ssh::n1",
+		RemoteTaskID: "jasna_poolnew1",
+		Attempts: []TaskAttempt{
+			{Attempt: 1, NodeKey: "ssh::n1", RemoteTaskID: "jasna_poolold1", Status: "failed"},
+		},
+		CreatedAt: time.Now().UTC().Format(time.RFC3339),
+	}})
+
+	mgr.mu.Lock()
+	mgr.overviewCache["ssh::n1"] = overviewCacheEntry{
+		fetchedAt: time.Now(),
+		data: &DeviceOverview{
+			Session:         "ssh::n1",
+			MaxConcurrent:   2,
+			ActiveTaskCount: 2,
+			GPUs:            []GPUStatus{{Index: 0, Name: "RTX 4090", MemTotalMB: 24576}},
+			Env:             EnvStatus{JasnaInstalled: true, Activated: true, DiskFreeGB: 100},
+			Tasks: []TaskStatus{
+				{
+					ID:        "jasna_poolold1",
+					Stage:     "failed",
+					Mode:      "run",
+					Model:     "ltx-undistilled",
+					InputPath: "/data/pool.mp4",
+				},
+				{
+					ID:           "jasna_ext0001",
+					Mode:         "run",
+					Model:        "ltx-undistilled",
+					InputSource:  "remote",
+					InputPath:    "/data/standalone_clip.mp4",
+					Stage:        "denoising",
+					Progress:     42.5,
+					ProgressText: "42.5% | 100/240",
+					TmuxAlive:    true,
+					GPUIndex:     "0",
+					CreatedAt:    time.Now().UTC().Format(time.RFC3339),
+				},
+				{
+					ID:         "jasna_ext0002",
+					PoolTaskID: "mt_foreign99",
+					Mode:       "run",
+					Model:      "ltx-4step",
+					InputPath:  "/data/foreign_done.mkv",
+					Stage:      "succeeded",
+					Progress:   100,
+					CreatedAt:  time.Now().UTC().Format(time.RFC3339),
+				},
+				{
+					ID:        "jasna_local01",
+					LocalOnly: true,
+					Stage:     "succeeded",
+				},
+			},
+		},
+	}
+	mgr.overviewCache["ssh::n2"] = overviewCacheEntry{
+		fetchedAt: time.Now(),
+		data: &DeviceOverview{
+			Session:         "ssh::n2",
+			MaxConcurrent:   2,
+			ActiveTaskCount: 1,
+			GPUs:            []GPUStatus{{Index: 0, Name: "RTX 4090", MemTotalMB: 24576}},
+			Env:             EnvStatus{JasnaInstalled: true, Activated: true, DiskFreeGB: 100},
+			Tasks: []TaskStatus{
+				{
+					ID:        "jasna_trial01",
+					Mode:      "trial",
+					Model:     "ltx-undistilled",
+					InputPath: "/data/trial.mp4",
+					Stage:     "processing",
+					TmuxAlive: true,
+				},
+			},
+		},
+	}
+	// n3 and n4 are unactivated so we can also test full wait_reason without 3-node truncation
+	mgr.overviewCache["ssh::n3"] = overviewCacheEntry{
+		fetchedAt: time.Now(),
+		data: &DeviceOverview{
+			Session: "ssh::n3",
+			GPUs:    []GPUStatus{{Index: 0, Name: "RTX 4090", MemTotalMB: 24576}},
+			Env:     EnvStatus{JasnaInstalled: false, DiskFreeGB: 100},
+		},
+	}
+	mgr.overviewCache["ssh::n4"] = overviewCacheEntry{
+		fetchedAt: time.Now(),
+		data: &DeviceOverview{
+			Session: "ssh::n4",
+			GPUs:    []GPUStatus{{Index: 0, Name: "RTX 4090", MemTotalMB: 24576}},
+			Env:     EnvStatus{JasnaInstalled: true, Activated: false, DiskFreeGB: 100},
+		},
+	}
+	mgr.mu.Unlock()
+
+	snap := mgr.GetTaskPoolSnapshot(context.Background())
+
+	// Check node running summary badges
+	nodeByKey := make(map[string]NodeScheduleCandidate, len(snap.Nodes))
+	for _, nd := range snap.Nodes {
+		nodeByKey[nd.NodeKey] = nd
+	}
+	if nodeByKey["ssh::n1"].RunningTaskCount != 2 || nodeByKey["ssh::n1"].RunningTaskLabel != "修复中 (2)" {
+		t.Fatalf("expected n1 RunningTaskCount=2 label='修复中 (2)', got count=%d label=%q", nodeByKey["ssh::n1"].RunningTaskCount, nodeByKey["ssh::n1"].RunningTaskLabel)
+	}
+	if nodeByKey["ssh::n2"].RunningTaskCount != 1 || nodeByKey["ssh::n2"].RunningTaskLabel != "测速中" {
+		t.Fatalf("expected n2 RunningTaskCount=1 label='测速中', got count=%d label=%q", nodeByKey["ssh::n2"].RunningTaskCount, nodeByKey["ssh::n2"].RunningTaskLabel)
+	}
+	if nodeByKey["ssh::n4"].RunningTaskCount != 0 || nodeByKey["ssh::n4"].RunningTaskLabel != "" {
+		t.Fatalf("expected idle n4 RunningTaskCount=0 empty label, got count=%d label=%q", nodeByKey["ssh::n4"].RunningTaskCount, nodeByKey["ssh::n4"].RunningTaskLabel)
+	}
+
+	// Verify external standalone tasks surfaced without duplicating pool attempts or LocalOnly records
+	var extIDs []string
+	var foundStandalone, foundForeign bool
+	for _, tk := range snap.Tasks {
+		if tk.ID == "mt_pool01" {
+			continue
+		}
+		if !tk.External {
+			t.Fatalf("unexpected non-external task %+v", tk)
+		}
+		extIDs = append(extIDs, tk.ID)
+		switch tk.RemoteTaskID {
+		case "jasna_ext0001":
+			foundStandalone = true
+			if tk.State != StateRunning || tk.Title != "standalone_clip.mp4" || tk.AssignedNode != "ssh::n1" {
+				t.Fatalf("unexpected standalone running task: %+v", tk)
+			}
+		case "jasna_ext0002":
+			foundForeign = true
+			if tk.State != StateSucceeded || tk.Title != "foreign_done.mkv" {
+				t.Fatalf("unexpected foreign succeeded task: %+v", tk)
+			}
+		case "jasna_poolold1", "jasna_local01":
+			t.Fatalf("must not duplicate pool attempt or surface LocalOnly task %s", tk.RemoteTaskID)
+		}
+	}
+	if !foundStandalone || !foundForeign || len(extIDs) != 3 {
+		t.Fatalf("expected 3 external tasks (n1 standalone, n1 foreign, n2 trial), got len=%d foundStandalone=%v foundForeign=%v", len(extIDs), foundStandalone, foundForeign)
+	}
+	if snap.Summary.Running != 2 || snap.Summary.Succeeded != 1 || snap.Summary.Failed != 1 {
+		t.Fatalf("unexpected summary counts including external tasks: %+v", snap.Summary)
+	}
+
+	// GetManagedTask resolves synthesized external task ID
+	extGot, ok := mgr.GetManagedTask(externalNodeTaskID("ssh::n1", "jasna_ext0001"))
+	if !ok || !extGot.External || extGot.RemoteTaskID != "jasna_ext0001" {
+		t.Fatalf("expected GetManagedTask to resolve external task, got ok=%v task=%+v", ok, extGot)
+	}
+
+	// SyncNodeOverview promotes a terminal pool task back to StateRunning if resumed directly on node
+	mgr.scheduler.SyncNodeOverview("ssh::n1", &DeviceOverview{
+		Session: "ssh::n1",
+		Tasks: []TaskStatus{{
+			ID:         "jasna_poolnew1",
+			PoolTaskID: "mt_pool01",
+			Stage:      "denoising",
+			Progress:   55,
+			TmuxAlive:  true,
+		}},
+	})
+	promoted, ok := mgr.GetManagedTask("mt_pool01")
+	if !ok || promoted.State != StateRunning || promoted.Stage != "denoising" {
+		t.Fatalf("expected SyncNodeOverview to promote resumed pool task to StateRunning, got %+v", promoted)
+	}
+
+	// selectBestNodeForTask returns all 4 node reasons without truncating at 3
+	cands := []NodeScheduleCandidate{
+		{NodeKey: "ssh::a", Name: "A", Online: false},
+		{NodeKey: "ssh::b", Name: "B", Online: true, OverviewReady: true, JasnaInstalled: false},
+		{NodeKey: "ssh::c", Name: "C", Online: true, OverviewReady: true, JasnaInstalled: true, Activated: false},
+		{NodeKey: "ssh::d", Name: "D", Online: true, OverviewReady: true, JasnaInstalled: true, Activated: true, DiskFreeGB: 1.0},
+	}
+	_, waitReason := mgr.scheduler.selectBestNodeForTask(cands, ManagedTask{
+		InputSource: "url",
+		Spec:        TaskSpec{Mode: "run", UploadMode: "none"},
+		Dispatch:    DispatchPolicy{Mode: DispatchModeAuto},
+	})
+	if strings.Contains(waitReason, "等 4 台节点") || !strings.Contains(waitReason, "D: 磁盘空间不足") {
+		t.Fatalf("expected full untruncated wait_reason with all 4 nodes, got %q", waitReason)
+	}
+}
+
+type mockReclaimColabRunner struct {
+	mu       sync.Mutex
+	sessions string
+	status   string
+}
+
+func (r *mockReclaimColabRunner) BuildCommandArgs(args ...string) []string { return args }
+func (r *mockReclaimColabRunner) BuildCommandArgsForAccount(_ string, args ...string) []string {
+	return args
+}
+
+func (r *mockReclaimColabRunner) setSessions(sessionsOut, statusOut string) {
+	r.mu.Lock()
+	r.sessions = sessionsOut
+	r.status = statusOut
+	r.mu.Unlock()
+}
+
+func (r *mockReclaimColabRunner) Run(ctx context.Context, opts colab.RunOptions, args ...string) (colab.RunResult, error) {
+	if len(args) > 0 {
+		r.mu.Lock()
+		sessOut := r.sessions
+		stOut := r.status
+		r.mu.Unlock()
+		switch args[0] {
+		case "sessions":
+			return colab.RunResult{Stdout: sessOut}, nil
+		case "status":
+			return colab.RunResult{Stdout: stOut}, nil
+		}
+	}
+	return colab.RunResult{}, nil
+}
+
+func (r *mockReclaimColabRunner) RunStream(ctx context.Context, opts colab.RunOptions, onLine colab.StreamCallback, args ...string) (colab.RunResult, error) {
+	return r.Run(ctx, opts, args...)
+}
+
+func TestSchedulerRequeuesTasksOnColabReclamationAndRedispachesToNewVM(t *testing.T) {
+	tmp := t.TempDir()
+	sessFile := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessFile, []byte(`{"edcb1a":{"name":"edcb1a","endpoint":"m-s-edcb1a"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "config.json"), config.AppOverrides{
+		SessionConfigPath: sessFile,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	runner := &mockReclaimColabRunner{}
+	runner.setSessions(
+		"[edcb1a] m-s-edcb1a | Hardware: T4 | Shape: Standard | Variant: GPU\n",
+		"[edcb1a] m-s-edcb1a | Hardware: T4 | Shape: Standard | Variant: GPU | Status: IDLE\n",
+	)
+	colabSvc := colab.NewService(runner, store)
+	defer colabSvc.Shutdown()
+	if _, err := colabSvc.ListSessions(context.Background()); err != nil {
+		t.Fatalf("warm colabSvc failed: %v", err)
+	}
+
+	reg := nodes.NewRegistry(store, colabSvc)
+	spy := &spyRunner{}
+	mgr := NewManager(spy, store, nil, nil)
+	mgr.SetRegistry(reg)
+	defer mgr.Shutdown()
+
+	nowISO := time.Now().UTC().Format(time.RFC3339)
+	mgr.poolStore.AddBatch([]ManagedTask{
+		{
+			ID:               "mt_colab_auto",
+			Title:            "sdam-8303.mp4",
+			InputSource:      "url",
+			InputItem:        &TaskInputItem{Source: "url", URL: "https://cdn.example.com/sdam-8303.mp4"},
+			Spec:             TaskSpec{Mode: "run", Model: "ltx-undistilled", UploadMode: "none"},
+			Dispatch:         DispatchPolicy{Mode: DispatchModePool, CandidateNodes: []string{"edcb1a"}, AllowAutoReassign: false, MaxRetries: 0},
+			State:            StateRunning,
+			QueueOrder:       2,
+			AssignedNode:     "edcb1a",
+			AssignedNodeName: "edcb1a",
+			AssignedProvider: "colab",
+			RemoteTaskID:     "jasna_old001",
+			Stage:            "scanning",
+			Stages:           []StageStep{{Key: "scanning", Status: "active"}},
+			Progress:         0.3,
+			ProgressText:     "[检测扫描] 进度 276/90803",
+			TmuxAlive:        true,
+			DispatchedAt:     nowISO,
+			StartedAt:        nowISO,
+			Attempts: []TaskAttempt{{
+				Attempt:      1,
+				NodeKey:      "edcb1a",
+				NodeName:     "edcb1a",
+				Provider:     "colab",
+				RemoteTaskID: "jasna_old001",
+				StartedAt:    nowISO,
+				Status:       "running",
+			}},
+			CreatedAt: nowISO,
+			UpdatedAt: nowISO,
+		},
+		{
+			ID:               "mt_colab_pinned",
+			Title:            "pinned-url.mp4",
+			InputSource:      "url",
+			InputItem:        &TaskInputItem{Source: "url", URL: "https://cdn.example.com/pinned-url.mp4"},
+			Spec:             TaskSpec{Mode: "trial", Model: "ltx-4step", UploadMode: "none"},
+			Dispatch:         DispatchPolicy{Mode: DispatchModePinned, TargetNode: "edcb1a", TargetGPU: "0"},
+			State:            StateDispatching,
+			QueueOrder:       1,
+			AssignedNode:     "edcb1a",
+			AssignedNodeName: "edcb1a",
+			AssignedProvider: "colab",
+			Stage:            "queued",
+			ProgressText:     "正在派发到节点 edcb1a...",
+			DispatchedAt:     nowISO,
+			CreatedAt:        nowISO,
+			UpdatedAt:        nowISO,
+		},
+		{
+			ID:               "mt_colab_local",
+			Title:            "local-only.mp4",
+			InputSource:      "remote",
+			InputItem:        &TaskInputItem{Source: "remote", Path: "/content/local-only.mp4"},
+			Spec:             TaskSpec{Mode: "run", Model: "ltx-undistilled", UploadMode: "none"},
+			Dispatch:         DispatchPolicy{Mode: DispatchModePinned, TargetNode: "edcb1a"},
+			State:            StateRunning,
+			QueueOrder:       3,
+			AssignedNode:     "edcb1a",
+			AssignedNodeName: "edcb1a",
+			AssignedProvider: "colab",
+			RemoteTaskID:     "jasna_local01",
+			Stage:            "denoising",
+			TmuxAlive:        true,
+			StartedAt:        nowISO,
+			CreatedAt:        nowISO,
+			UpdatedAt:        nowISO,
+		},
+	})
+
+	// Simulate Colab abnormally reclaiming edcb1a (session disappears from server & sessions.json)
+	if err := os.WriteFile(sessFile, []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runner.setSessions("", "")
+	if _, err := colabSvc.ListSessionsWithOptions(context.Background(), true); err != nil {
+		t.Fatalf("refresh after reclaim failed: %v", err)
+	}
+
+	mgr.scheduler.runDispatchCycle()
+
+	snap := mgr.GetTaskPoolSnapshot(context.Background())
+	if snap.Summary.Running != 0 || snap.Summary.Dispatching != 0 {
+		t.Fatalf("expected 0 running/dispatching tasks after edcb1a reclamation, got running=%d dispatching=%d", snap.Summary.Running, snap.Summary.Dispatching)
+	}
+
+	poolTask, _ := mgr.GetManagedTask("mt_colab_auto")
+	if poolTask.State != StatePending || poolTask.AssignedNode != "" || poolTask.RemoteTaskID != "" || poolTask.Stage != "" || len(poolTask.Stages) != 0 || poolTask.Progress != 0 || poolTask.StartedAt != "" || poolTask.DispatchedAt != "" {
+		t.Fatalf("expected mt_colab_auto returned cleanly to pending queue, got %+v", poolTask)
+	}
+	if poolTask.Dispatch.Mode != DispatchModeAuto || len(poolTask.Dispatch.CandidateNodes) != 0 {
+		t.Fatalf("expected exhausted Colab pool to widen to auto for new devices, got %+v", poolTask.Dispatch)
+	}
+	if len(poolTask.Attempts) != 1 || poolTask.Attempts[0].Status != "failed" || !strings.Contains(poolTask.Attempts[0].Error, "回收") {
+		t.Fatalf("expected previous attempt recorded as failed due to reclamation, got %+v", poolTask.Attempts)
+	}
+	if !strings.Contains(poolTask.WaitReason, "当前没有可用的在线算力节点") && !strings.Contains(poolTask.WaitReason, "回收") {
+		t.Fatalf("expected clear WaitReason after Colab reclamation, got %q", poolTask.WaitReason)
+	}
+
+	pinnedTask, _ := mgr.GetManagedTask("mt_colab_pinned")
+	if pinnedTask.State != StatePending || pinnedTask.Dispatch.Mode != DispatchModeAuto || pinnedTask.Dispatch.TargetNode != "" {
+		t.Fatalf("expected pinned dispatching Colab task requeued in auto mode, got %+v", pinnedTask)
+	}
+
+	localTask, _ := mgr.GetManagedTask("mt_colab_local")
+	if localTask.State != StateFailed || !strings.Contains(localTask.Error, "本地文件") {
+		t.Fatalf("expected node-local Colab task marked StateFailed cleanly, got %+v", localTask)
+	}
+
+	// Now bring up a brand new Colab VM f91c2b with ready Jasna overview -> queued task must auto-dispatch to it
+	if err := os.WriteFile(sessFile, []byte(`{"f91c2b":{"name":"f91c2b","endpoint":"m-s-f91c2b"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runner.setSessions(
+		"[f91c2b] m-s-f91c2b | Hardware: L4 | Shape: Standard | Variant: GPU\n",
+		"[f91c2b] m-s-f91c2b | Hardware: L4 | Shape: Standard | Variant: GPU | Status: IDLE\n",
+	)
+	if _, err := colabSvc.ListSessionsWithOptions(context.Background(), true); err != nil {
+		t.Fatalf("refresh with new VM failed: %v", err)
+	}
+	mgr.mu.Lock()
+	mgr.overviewCache["f91c2b"] = overviewCacheEntry{
+		fetchedAt: time.Now(),
+		data: &DeviceOverview{
+			Session:       "f91c2b",
+			MaxConcurrent: 1,
+			GPUs:          []GPUStatus{{Index: 0, Name: "NVIDIA L4", MemTotalMB: 23034}},
+			Env:           EnvStatus{JasnaInstalled: true, Activated: true, WorkerVersion: minWorkerVersionForStaging, DiskFreeGB: 120},
+		},
+	}
+	mgr.mu.Unlock()
+
+	launched := TaskStatus{ID: "jasna_newvm01", Stage: "downloading", TmuxAlive: true}
+	launchedJSON, _ := json.Marshal(launched)
+	spy.onRun = func(args []string, script string) (colab.RunResult, error) {
+		return colab.RunResult{Stdout: workerReadySentinel + "\n" + submitSentinel + string(launchedJSON) + "\n"}, nil
+	}
+
+	mgr.scheduler.runDispatchCycle()
+	mgr.scheduler.wg.Wait()
+
+	dispatchedPinned, _ := mgr.GetManagedTask("mt_colab_pinned")
+	if dispatchedPinned.State != StateRunning || dispatchedPinned.AssignedNode != "f91c2b" || dispatchedPinned.RemoteTaskID != "jasna_newvm01" {
+		t.Fatalf("expected QueueOrder=1 requeued task to auto-dispatch to new Colab VM f91c2b, got %+v", dispatchedPinned)
+	}
+	queuedAuto, _ := mgr.GetManagedTask("mt_colab_auto")
+	if queuedAuto.State != StatePending || !strings.Contains(queuedAuto.WaitReason, "槽位已满") && !strings.Contains(queuedAuto.WaitReason, "等待空闲算力槽位") {
+		t.Fatalf("expected QueueOrder=2 requeued task to wait cleanly for free slot, got %+v", queuedAuto)
+	}
+}
+
+func TestSchedulerReclaimGuardsColdStartWarmup(t *testing.T) {
+	tmp := t.TempDir()
+	store, err := config.NewStore(filepath.Join(tmp, "config.json"), config.AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	// Unwarmed colab.Service (ListSessions never called yet)
+	runner := &mockReclaimColabRunner{}
+	colabSvc := colab.NewService(runner, store)
+	defer colabSvc.Shutdown()
+
+	reg := nodes.NewRegistry(store, colabSvc)
+	mgr := NewManager(&spyRunner{}, store, nil, nil)
+	mgr.SetRegistry(reg)
+	defer mgr.Shutdown()
+
+	nowISO := time.Now().UTC().Format(time.RFC3339)
+	mgr.poolStore.AddBatch([]ManagedTask{{
+		ID:               "mt_coldstart",
+		Title:            "cold.mp4",
+		InputSource:      "url",
+		InputItem:        &TaskInputItem{Source: "url", URL: "https://cdn.example.com/cold.mp4"},
+		Spec:             TaskSpec{Mode: "run", Model: "ltx-undistilled"},
+		Dispatch:         DispatchPolicy{Mode: DispatchModeAuto, AllowAutoReassign: true, MaxRetries: 2},
+		State:            StateRunning,
+		AssignedNode:     "edcb1a",
+		AssignedNodeName: "edcb1a",
+		AssignedProvider: "colab",
+		RemoteTaskID:     "jasna_cold1",
+		Stage:            "scanning",
+		StartedAt:        nowISO,
+		CreatedAt:        nowISO,
+		UpdatedAt:        nowISO,
+	}})
+
+	mgr.scheduler.runDispatchCycle()
+	got, _ := mgr.GetManagedTask("mt_coldstart")
+	if got.State != StateRunning || got.AssignedNode != "edcb1a" {
+		t.Fatalf("expected cold startup before first Colab refresh NOT to requeue running task, got %+v", got)
+	}
+}
+
+func TestPollOnlineSessionsRequeuesVanishedSession(t *testing.T) {
+	tmp := t.TempDir()
+	sessFile := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessFile, []byte(`{"edcb1a":{"name":"edcb1a","endpoint":"m-s-edcb1a"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "config.json"), config.AppOverrides{
+		SessionConfigPath: sessFile,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	mgr := NewManager(&spyRunner{}, store, nil, nil)
+	defer mgr.Shutdown()
+
+	nowISO := time.Now().UTC().Format(time.RFC3339)
+	mgr.poolStore.AddBatch([]ManagedTask{{
+		ID:               "mt_poll_vanished",
+		Title:            "poll.mp4",
+		InputSource:      "url",
+		InputItem:        &TaskInputItem{Source: "url", URL: "https://cdn.example.com/poll.mp4"},
+		Spec:             TaskSpec{Mode: "run", Model: "ltx-undistilled"},
+		Dispatch:         DispatchPolicy{Mode: DispatchModeAuto, AllowAutoReassign: true, MaxRetries: 2},
+		State:            StateRunning,
+		AssignedNode:     "edcb1a",
+		AssignedNodeName: "edcb1a",
+		AssignedProvider: "colab",
+		RemoteTaskID:     "jasna_poll1",
+		Stage:            "encoding",
+		StartedAt:        nowISO,
+		CreatedAt:        nowISO,
+		UpdatedAt:        nowISO,
+	}})
+
+	mgr.mu.Lock()
+	mgr.overviewCache["edcb1a"] = overviewCacheEntry{
+		fetchedAt: time.Now(),
+		data:      &DeviceOverview{Session: "edcb1a"},
+	}
+	mgr.mu.Unlock()
+
+	// Remove session from sessions.json and run pollOnlineSessions once
+	if err := os.WriteFile(sessFile, []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mgr.pollOnlineSessions()
+
+	got, _ := mgr.GetManagedTask("mt_poll_vanished")
+	if got.State != StatePending || got.AssignedNode != "" {
+		t.Fatalf("expected pollOnlineSessions to requeue vanished Colab session task on first detection, got %+v", got)
+	}
+	if cached := mgr.cachedOverviewClone("edcb1a"); cached != nil {
+		t.Fatalf("expected vanished session overviewCache to be purged, got %+v", cached)
 	}
 }

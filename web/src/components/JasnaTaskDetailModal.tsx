@@ -211,6 +211,11 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
                 GPU #{managedTask.assigned_gpu}
               </span>
             )}
+            {managedTask.external && (
+              <span className="px-1.5 py-0.5 rounded-md bg-amber-500/15 text-amber-700 dark:text-amber-400 text-[10px] font-medium border border-amber-500/30">
+                节点独立
+              </span>
+            )}
             {(managedTask.batch_total ?? 0) > 1 && (
               <span className="px-1.5 py-0.5 rounded-md bg-sky-500/15 text-sky-700 dark:text-sky-400 text-[10px] font-semibold border border-sky-500/30">
                 批次 #{managedTask.batch_index || 1}/{managedTask.batch_total}
@@ -309,7 +314,7 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
                 </button>
               )}
 
-              {isQueued && onEditManaged && (
+              {isQueued && !managedTask.external && onEditManaged && (
                 <button
                   type="button"
                   onClick={() => onEditManaged(managedTask)}
@@ -319,7 +324,7 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
                 </button>
               )}
 
-              {(isQueued || isRunning) && onCancelManaged && (
+              {(isQueued || isRunning) && (!managedTask.external || Boolean(managedTask.remote_task_id)) && onCancelManaged && (
                 <button
                   type="button"
                   disabled={cancellingTaskId === managedTask.id}
@@ -351,17 +356,19 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
                     </button>
                   )}
 
-                  <button
-                    type="button"
-                    disabled={resumingTaskId === managedTask.id}
-                    onClick={() => onRetryManaged(managedTask, 'redispatch')}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/30 disabled:opacity-40 cursor-pointer font-semibold"
-                  >
-                    <Send className="w-3.5 h-3.5" />{' '}
-                    {isNodeLocalManagedTask(managedTask) ? '原节点重跑' : '自动重派'}
-                  </button>
+                  {!managedTask.external && (
+                    <button
+                      type="button"
+                      disabled={resumingTaskId === managedTask.id}
+                      onClick={() => onRetryManaged(managedTask, 'redispatch')}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/30 disabled:opacity-40 cursor-pointer font-semibold"
+                    >
+                      <Send className="w-3.5 h-3.5" />{' '}
+                      {isNodeLocalManagedTask(managedTask) ? '原节点重跑' : '自动重派'}
+                    </button>
+                  )}
 
-                  {!isNodeLocalManagedTask(managedTask) && selectableNodes.length > 0 && (
+                  {!managedTask.external && !isNodeLocalManagedTask(managedTask) && selectableNodes.length > 0 && (
                     <div className="inline-flex items-center gap-1 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900/70 px-1.5 py-0.5">
                       <select
                         value={reassignNode}

@@ -271,11 +271,25 @@ struct TaskCenterNodeCard: View {
         node.deployStage == "failed"
     }
 
+    private var runningCount: Int {
+        max(node.runningTaskCount, node.activeSlots)
+    }
+
+    private var isRunningTask: Bool {
+        node.online && node.overviewReady && node.jasnaInstalled && !isDeploying && runningCount > 0
+    }
+
+    private var runningTaskBadgeLabel: String {
+        let trimmed = node.runningTaskLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { return trimmed }
+        return runningCount > 1 ? "修复中 (\(runningCount))" : "修复中"
+    }
+
     var body: some View {
         let slotLimit = max(1, node.autoDispatchLimit)
         let slotRatio = Double(max(0, node.activeSlots)) / Double(slotLimit)
         let gpuText = TaskCenterHelpers.gpuSummary(node.gpus, fallbackCount: node.gpuCount)
-        let cardTint: Color? = isDeploying ? .blue : ((deployFailed && !node.jasnaInstalled) ? .red : nil)
+        let cardTint: Color? = isDeploying ? .blue : ((deployFailed && !node.jasnaInstalled) ? .red : (isRunningTask ? .green : nil))
 
         Button(action: onSelect) {
             VStack(alignment: .leading, spacing: 7) {
@@ -302,6 +316,14 @@ struct TaskCenterNodeCard: View {
                         .foregroundColor(.secondary)
                         .lineLimit(1)
                     Spacer(minLength: 4)
+                    if node.online && node.overviewReady && node.jasnaInstalled && !isDeploying {
+                        StatusBadge(
+                            text: isRunningTask ? runningTaskBadgeLabel : "空闲",
+                            color: isRunningTask ? .green : .secondary,
+                            compact: true,
+                            dot: isRunningTask
+                        )
+                    }
                     Text(node.compactDiskSummaryText)
                         .font(.caption2.monospacedDigit().weight(.medium))
                         .foregroundColor(node.isDiskLow ? .orange : .secondary)
@@ -517,6 +539,9 @@ struct RunningManagedTaskCard: View {
                     if !task.assignedGPU.isEmpty {
                         StatusBadge(text: "GPU #\(task.assignedGPU)", color: .purple, compact: true)
                     }
+                    if task.external {
+                        StatusBadge(text: "节点独立", color: .orange, compact: true)
+                    }
                     StatusBadge(text: modelBadgeText, color: .secondary, compact: true)
                     if task.batchTotal > 1 {
                         StatusBadge(text: "批次 \(max(1, task.batchIndex))/\(task.batchTotal)", color: .cyan, compact: true)
@@ -573,8 +598,10 @@ struct RunningManagedTaskCard: View {
                     onOpenDetail()
                 }
                 Spacer()
-                ActionPillButton(title: "停止", icon: "stop.fill", variant: .destructive, size: .compact, isLoading: isBusy) {
-                    onRequestStop()
+                if !task.external || !task.remoteTaskId.isEmpty {
+                    ActionPillButton(title: "停止", icon: "stop.fill", variant: .destructive, size: .compact, isLoading: isBusy) {
+                        onRequestStop()
+                    }
                 }
             }
         }
@@ -885,6 +912,9 @@ struct HistoryManagedTaskCard: View {
                             flexibleWidth: true
                         )
                     }
+                    if task.external {
+                        StatusBadge(text: "节点独立", color: .orange, compact: true)
+                    }
                     StatusBadge(
                         text: "\(task.spec.model) / \(task.spec.outputFormat.uppercased())",
                         color: .secondary,
@@ -925,15 +955,17 @@ struct HistoryManagedTaskCard: View {
                         onResumeInPlace()
                     }
                 }
-                ActionPillButton(
-                    title: task.usesNodeLocalInput ? "原节点重跑" : "自动重派",
-                    icon: "arrow.triangle.2.circlepath",
-                    tint: .green,
-                    variant: .tinted,
-                    size: .compact,
-                    isLoading: isBusy
-                ) {
-                    onRedispatch()
+                if !task.external {
+                    ActionPillButton(
+                        title: task.usesNodeLocalInput ? "原节点重跑" : "自动重派",
+                        icon: "arrow.triangle.2.circlepath",
+                        tint: .green,
+                        variant: .tinted,
+                        size: .compact,
+                        isLoading: isBusy
+                    ) {
+                        onRedispatch()
+                    }
                 }
                 Spacer()
                 ActionPillButton(title: "复用配置", icon: "doc.on.doc", tint: .blue, variant: .neutral, size: .compact) {

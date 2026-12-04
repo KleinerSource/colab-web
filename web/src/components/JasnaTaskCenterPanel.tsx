@@ -259,6 +259,16 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                 node.deploy_stage === 'deploying';
               const deployPct = Math.max(0, Math.min(100, Math.round(node.deploy_progress || 0)));
               const deployFailed = node.deploy_stage === 'failed';
+              const nodeRunningCount = Math.max(
+                node.running_task_count ?? 0,
+                node.active_slots ?? 0,
+                runningTasks.filter((t) => t.assigned_node === node.node_key && t.stage !== 'waiting').length,
+              );
+              const isRunningRepair =
+                node.online && node.overview_ready && node.jasna_installed && !isDeploying && nodeRunningCount > 0;
+              const runningLabel =
+                node.running_task_label ||
+                (nodeRunningCount > 1 ? `修复中 (${nodeRunningCount})` : '修复中');
               const showExtraReason =
                 !isDeploying &&
                 !deployFailed &&
@@ -320,6 +330,8 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                       ? 'border-sky-500/40'
                       : deployFailed && !node.jasna_installed
                       ? 'border-rose-500/40'
+                      : isRunningRepair
+                      ? 'border-emerald-500/45'
                       : 'border-slate-200 dark:border-slate-800'
                   }`}
                 >
@@ -336,16 +348,30 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                   </div>
                   <div className="flex items-center justify-between gap-2 text-[11px] font-mono text-slate-400">
                     <span className="truncate">
-                      {node.eligible_for_run
+                      {node.eligible_for_run || node.eligible_for_trial
                         ? `槽位 ${node.active_slots}/${node.auto_dispatch_limit || node.max_concurrent || 1}`
                         : gpuText || '待探测 GPU'}
                     </span>
-                    <span
-                      className={`shrink-0 ${isDiskLow ? 'text-amber-400' : ''}`}
-                      title={diskTooltip}
-                    >
-                      {diskLabel}
-                    </span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {node.online && node.overview_ready && node.jasna_installed && !isDeploying && (
+                        isRunningRepair ? (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border border-emerald-500/35 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[10px] font-sans font-medium">
+                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                            {runningLabel}
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center px-1.5 py-0.5 rounded-full border border-slate-300/80 dark:border-slate-700 bg-slate-100 dark:bg-slate-800/80 text-slate-500 dark:text-slate-400 text-[10px] font-sans">
+                            空闲
+                          </span>
+                        )
+                      )}
+                      <span
+                        className={`shrink-0 ${isDiskLow ? 'text-amber-400' : ''}`}
+                        title={diskTooltip}
+                      >
+                        {diskLabel}
+                      </span>
+                    </div>
                   </div>
                   {node.eligible_for_run && gpuText && (
                     <div className="text-[10px] text-slate-400 truncate">{gpuText}</div>
@@ -462,6 +488,11 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                             GPU #{mt.assigned_gpu}
                           </span>
                         )}
+                        {mt.external && (
+                          <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30 text-[10px]">
+                            节点独立
+                          </span>
+                        )}
                         {(mt.batch_total ?? 0) > 1 && (
                           <span className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-600 dark:text-sky-400 border border-sky-500/30 text-[10px] font-mono">
                             #{mt.batch_index || 1}/{mt.batch_total}
@@ -484,16 +515,18 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                           <FileText className="w-3.5 h-3.5 text-sky-400" />
                         </button>
                       )}
-                      <button
-                        type="button"
-                        disabled={busyTaskId === mt.id}
-                        onClick={() => onCancelTask(mt)}
-                        title="停止任务"
-                        aria-label="停止任务"
-                        className="p-1.5 rounded-lg bg-rose-500/15 text-rose-500 dark:text-rose-400 hover:bg-rose-500/25 disabled:opacity-40 cursor-pointer"
-                      >
-                        <Square className="w-3.5 h-3.5 fill-current" />
-                      </button>
+                      {(!mt.external || Boolean(mt.remote_task_id)) && (
+                        <button
+                          type="button"
+                          disabled={busyTaskId === mt.id}
+                          onClick={() => onCancelTask(mt)}
+                          title="停止任务"
+                          aria-label="停止任务"
+                          className="p-1.5 rounded-lg bg-rose-500/15 text-rose-500 dark:text-rose-400 hover:bg-rose-500/25 disabled:opacity-40 cursor-pointer"
+                        >
+                          <Square className="w-3.5 h-3.5 fill-current" />
+                        </button>
+                      )}
                     </div>
                   </div>
 
@@ -556,15 +589,61 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                           {mt.title}
                         </span>
                       </div>
-                      <span
-                        className={`px-1.5 py-0.5 rounded border text-[10px] shrink-0 ${
+                      {(() => {
+                        const waitReason = (mt.wait_reason || '').trim();
+                        const badgeClass = `px-1.5 py-0.5 rounded border text-[10px] inline-flex items-center gap-1 ${
                           mt.state === 'paused'
                             ? 'border-slate-300 dark:border-slate-600/40 bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
                             : 'border-amber-500/30 bg-amber-500/15 text-amber-700 dark:text-amber-400'
-                        }`}
-                      >
-                        {mt.state === 'paused' ? '已暂停' : '等待调度'}
-                      </span>
+                        }`;
+                        const badgeLabel = mt.state === 'paused' ? '已暂停' : '等待调度';
+                        if (!waitReason) {
+                          return (
+                            <span className={`${badgeClass} shrink-0`}>
+                              {badgeLabel}
+                            </span>
+                          );
+                        }
+                        const colonIdx = waitReason.indexOf('：');
+                        const hasNodeReasons = waitReason.includes('；') || colonIdx > 0;
+                        const header = colonIdx > 0 ? waitReason.slice(0, colonIdx) : '';
+                        const detailRaw = colonIdx > 0 ? waitReason.slice(colonIdx + 1) : waitReason;
+                        const reasonItems = detailRaw
+                          .split('；')
+                          .map((s) => s.trim())
+                          .filter(Boolean);
+                        return (
+                          <div className="relative group/wait shrink-0" tabIndex={0}>
+                            <span className={`${badgeClass} cursor-help`}>
+                              {mt.state !== 'paused' && <AlertTriangle className="w-2.5 h-2.5 shrink-0" />}
+                              <span>{badgeLabel}</span>
+                            </span>
+                            <div
+                              role="tooltip"
+                              onClick={(e) => e.stopPropagation()}
+                              className="pointer-events-none opacity-0 invisible group-hover/wait:opacity-100 group-hover/wait:visible group-focus-within/wait:opacity-100 group-focus-within/wait:visible transition-opacity duration-150 absolute right-0 bottom-full mb-2 z-30 w-72 sm:w-80 max-w-[calc(100vw-3rem)] rounded-xl border border-amber-500/40 bg-slate-950/95 text-slate-100 shadow-xl p-2.5 text-[11px] leading-relaxed whitespace-normal break-words"
+                            >
+                              {hasNodeReasons && reasonItems.length > 1 ? (
+                                <div className="space-y-1">
+                                  {header && (
+                                    <div className="font-semibold text-amber-300">{header}</div>
+                                  )}
+                                  <ul className="space-y-0.5 text-slate-200">
+                                    {reasonItems.map((item, rIdx) => (
+                                      <li key={rIdx} className="flex items-start gap-1.5">
+                                        <span className="text-amber-400 shrink-0">•</span>
+                                        <span>{item}</span>
+                                      </li>
+                                    ))}
+                                  </ul>
+                                </div>
+                              ) : (
+                                <div>{waitReason}</div>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })()}
                     </div>
 
                     <div className="flex flex-wrap items-center gap-1">
@@ -583,16 +662,6 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                         </span>
                       )}
                     </div>
-
-                    {mt.wait_reason && (
-                      <div
-                        className="text-[11px] text-amber-600 dark:text-amber-400/90 flex items-center gap-1 min-w-0"
-                        title={mt.wait_reason}
-                      >
-                        <AlertTriangle className="w-3 h-3 shrink-0" />
-                        <span className="truncate">{mt.wait_reason}</span>
-                      </div>
-                    )}
                   </div>
 
                   <div
@@ -807,6 +876,11 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                           {mt.assigned_node_name || mt.assigned_node}
                         </span>
                       )}
+                      {mt.external && (
+                        <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30">
+                          节点独立
+                        </span>
+                      )}
                       {(mt.attempts?.length ?? 0) > 1 && (
                         <span className="text-amber-500 dark:text-amber-400">
                           {mt.attempts?.length} 次尝试
@@ -837,7 +911,7 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                     className="flex items-center justify-between gap-1.5 pt-2 border-t border-slate-200/70 dark:border-slate-800/80"
                     onClick={(e) => e.stopPropagation()}
                   >
-                    {!isNodeLocalManagedTask(mt) && readyList.length > 0 ? (
+                    {!mt.external && !isNodeLocalManagedTask(mt) && readyList.length > 0 ? (
                       <div className="inline-flex items-center gap-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-1.5 py-0.5 min-w-0">
                         <select
                           value={targetNode}
@@ -885,16 +959,18 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                           <RotateCcw className="w-3 h-3" />
                         </button>
                       )}
-                      <button
-                        type="button"
-                        disabled={busyTaskId === mt.id}
-                        onClick={() => onRetryTask(mt, 'redispatch')}
-                        className="p-1.5 rounded-lg bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/25 disabled:opacity-40 cursor-pointer"
-                        title={isNodeLocalManagedTask(mt) ? '原节点重跑' : '自动重派'}
-                        aria-label={isNodeLocalManagedTask(mt) ? '原节点重跑' : '自动重派'}
-                      >
-                        <Send className="w-3 h-3" />
-                      </button>
+                      {!mt.external && (
+                        <button
+                          type="button"
+                          disabled={busyTaskId === mt.id}
+                          onClick={() => onRetryTask(mt, 'redispatch')}
+                          className="p-1.5 rounded-lg bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/25 disabled:opacity-40 cursor-pointer"
+                          title={isNodeLocalManagedTask(mt) ? '原节点重跑' : '自动重派'}
+                          aria-label={isNodeLocalManagedTask(mt) ? '原节点重跑' : '自动重派'}
+                        >
+                          <Send className="w-3 h-3" />
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => onCloneTask(mt)}

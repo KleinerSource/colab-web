@@ -326,15 +326,36 @@ func (s *TaskPoolStore) PendingTasksOrdered() []ManagedTask {
 	return out
 }
 
-// RunningTasksForNode returns all running or dispatching tasks currently assigned to nodeKey.
-func (s *TaskPoolStore) RunningTasksForNode(nodeKey string) []ManagedTask {
+// ActiveTasks returns all running or dispatching ManagedTasks across all nodes.
+func (s *TaskPoolStore) ActiveTasks() []ManagedTask {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	now := time.Now()
 	var out []ManagedTask
 	for _, t := range s.tasks {
-		if t.AssignedNode == nodeKey && (t.State == StateRunning || t.State == StateDispatching) {
+		if t.State == StateRunning || t.State == StateDispatching {
+			cp := cloneManagedTask(t)
+			enrichManagedTaskTiming(&cp, now)
+			out = append(out, cp)
+		}
+	}
+	return out
+}
+
+// RunningTasksForNode returns all running or dispatching tasks currently assigned to nodeKey.
+func (s *TaskPoolStore) RunningTasksForNode(nodeKey string) []ManagedTask {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	now := time.Now()
+	want := canonicalSessionKey(nodeKey)
+	var out []ManagedTask
+	for _, t := range s.tasks {
+		if t.State != StateRunning && t.State != StateDispatching {
+			continue
+		}
+		if t.AssignedNode == nodeKey || (want != "" && canonicalSessionKey(t.AssignedNode) == want) {
 			cp := cloneManagedTask(t)
 			enrichManagedTaskTiming(&cp, now)
 			out = append(out, cp)

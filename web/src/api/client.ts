@@ -774,7 +774,7 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     }),
-  jasnaTaskLogs: (session: string, taskId: string, tail = 300) =>
+  jasnaTaskLogs: (session: string, taskId: string, tail = 200) =>
     request<JasnaTaskLogs>(
       `/api/sessions/${encodeURIComponent(session)}/jasna/tasks/${encodeURIComponent(taskId)}/logs?tail=${tail}`
     ),
@@ -851,7 +851,7 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     }),
-  downloadLogs: (session: string, batchId: string, tail = 300) =>
+  downloadLogs: (session: string, batchId: string, tail = 200) =>
     request<DownloadLogsResponse>(
       `/api/sessions/${encodeURIComponent(session)}/downloads/${encodeURIComponent(batchId)}/logs?tail=${tail}`
     ),
@@ -941,7 +941,7 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ answer }),
     }),
-  managedTaskLogs: (id: string, tail = 300) =>
+  managedTaskLogs: (id: string, tail = 200) =>
     request<JasnaTaskLogs>(`/api/jasna/tasks/${encodeURIComponent(id)}/logs?tail=${tail}`),
   deleteManagedTask: (id: string) =>
     request<{ deleted: string }>(`/api/jasna/tasks/${encodeURIComponent(id)}`, {
@@ -1116,7 +1116,7 @@ export function subscribeJasnaLogsStream(
   session: string,
   targetId: string,
   kind: 'task' | 'download',
-  tail = 300,
+  tail = 200,
   handlers: {
     onTaskLogs?: (logs: JasnaTaskLogs) => void;
     onDownloadLogs?: (logs: DownloadLogsResponse) => void;
@@ -1209,7 +1209,7 @@ export function subscribeJasnaLogsStream(
 
 export function subscribeManagedTaskLogsStream(
   taskId: string,
-  tail = 300,
+  tail = 200,
   handlers: {
     onTaskLogs?: (logs: JasnaTaskLogs) => void;
     onDone?: () => void;

@@ -181,7 +181,7 @@ func isTerminalLogStage(kind, stage string) bool {
 func cmdLogsWatch(args []string) error {
 	kind := "task"
 	id := ""
-	tailLines := 300
+	tailLines := 200
 	intervalMs := 500
 
 	for i := 0; i < len(args); i++ {
@@ -222,7 +222,7 @@ func cmdLogsWatch(args []string) error {
 	}
 	intervalMs = clampInt(intervalMs, 300, 5000, 500)
 	if tailLines <= 0 || tailLines > 2000 {
-		tailLines = 300
+		tailLines = 200
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())

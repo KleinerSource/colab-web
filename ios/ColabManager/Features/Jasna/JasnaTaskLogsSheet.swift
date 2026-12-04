@@ -68,6 +68,7 @@ struct JasnaTaskLogsSheet: View {
 
     @State private var logs: JasnaTaskLogs?
     @State private var viewMode = 0 // 0 = logs, 1 = tmux pane
+    @State private var tailLines: Int = 200
     @State private var loading = false
     @State private var streamTask: Task<Void, Never>?
     @State private var streamDone = false
@@ -239,9 +240,27 @@ struct JasnaTaskLogsSheet: View {
                         Image(systemName: "doc.on.doc")
                     }
                     .disabled((viewMode == 0 ? logs?.logText : logs?.paneText)?.isEmpty != false)
+
+                    Menu {
+                        ForEach([200, 500, 1000], id: \.self) { count in
+                            Button {
+                                tailLines = count
+                            } label: {
+                                if tailLines == count {
+                                    Label("最近 \(count) 行", systemImage: "checkmark")
+                                } else {
+                                    Text("最近 \(count) 行")
+                                }
+                            }
+                        }
+                    } label: {
+                        Text("\(tailLines)行")
+                            .font(.caption.monospacedDigit())
+                    }
                 }
             }
             .onAppear { startPolling() }
+            .onChange(of: tailLines) { _ in startPolling() }
             .onDisappear { streamTask?.cancel() }
             .confirmationDialog(
                 target.kind == .download ? "确认停止该批量下载？" : "确认停止该视频任务？",
@@ -271,14 +290,15 @@ struct JasnaTaskLogsSheet: View {
             while !Task.isCancelled && !streamDone {
                 do {
                     let isDownload = (target.kind == .download)
+                    let currentTail = tailLines
                     let req: URLRequest
                     switch target.kind {
                     case .download:
-                        req = try store.api.downloadLogsStreamRequest(session: session, batchId: target.taskId, tail: 300)
+                        req = try store.api.downloadLogsStreamRequest(session: session, batchId: target.taskId, tail: currentTail)
                     case .managed:
-                        req = try store.api.managedTaskLogsStreamRequest(id: target.taskId, tail: 300)
+                        req = try store.api.managedTaskLogsStreamRequest(id: target.taskId, tail: currentTail)
                     case .task, .deploy:
-                        req = try store.api.jasnaTaskLogsStreamRequest(session: session, taskId: target.taskId, tail: 300)
+                        req = try store.api.jasnaTaskLogsStreamRequest(session: session, taskId: target.taskId, tail: currentTail)
                     }
 
                     for try await evt in SSEClient.streamJasnaLogs(request: req, isDownload: isDownload) {
@@ -325,9 +345,10 @@ struct JasnaTaskLogsSheet: View {
     private func loadLogs(silent: Bool = false) async {
         if !silent { loading = true }
         defer { if !silent { loading = false } }
+        let currentTail = tailLines
         switch target.kind {
         case .download:
-            if let res = try? await store.api.downloadLogs(session: session, batchId: target.taskId, tail: 300) {
+            if let res = try? await store.api.downloadLogs(session: session, batchId: target.taskId, tail: currentTail) {
                 logs = JasnaTaskLogs(
                     taskId: res.batchId,
                     tmuxAlive: res.tmuxAlive,
@@ -341,11 +362,11 @@ struct JasnaTaskLogsSheet: View {
                 )
             }
         case .managed:
-            if let res = try? await store.api.managedTaskLogs(id: target.taskId, tail: 300) {
+            if let res = try? await store.api.managedTaskLogs(id: target.taskId, tail: currentTail) {
                 logs = res
             }
         case .task, .deploy:
-            if let res = try? await store.api.jasnaTaskLogs(session: session, taskId: target.taskId, tail: 300) {
+            if let res = try? await store.api.jasnaTaskLogs(session: session, taskId: target.taskId, tail: currentTail) {
                 logs = res
             }
         }

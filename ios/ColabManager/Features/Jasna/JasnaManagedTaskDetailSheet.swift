@@ -325,103 +325,143 @@ struct JasnaManagedTaskDetailSheet: View {
         .appCard()
     }
 
-    private var actionsCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            LazyVGrid(
-                columns: [
-                    GridItem(.flexible(), spacing: 8),
-                    GridItem(.flexible(), spacing: 8)
-                ],
-                spacing: 8
-            ) {
-                if !liveTask.remoteTaskId.isEmpty {
-                    ActionPillButton(title: "查看日志", icon: "doc.text", tint: .blue, fullWidth: true) {
-                        dismiss()
-                        onOpenLogs(liveTask)
-                    }
-                }
-                if !liveTask.assignedNode.isEmpty {
-                    ActionPillButton(title: "远程终端", icon: "terminal", tint: .accentColor, fullWidth: true) {
-                        let node = liveTask.assignedNode
-                        let title = "任务-\(liveTask.id.prefix(6))"
-                        dismiss()
-                        if let onOpenTerminalModal {
-                            onOpenTerminalModal(node, "term-1", title)
-                        } else {
-                            store.openTerminal(session: node, title: title)
-                        }
-                    }
-                }
-                ActionPillButton(title: "复用配置", icon: "doc.on.doc", tint: .green, fullWidth: true) {
-                    dismiss()
-                    onClone(liveTask)
-                }
-                if liveTask.state.isQueued {
-                    if !liveTask.external {
-                        ActionPillButton(title: "编辑策略", icon: "slider.horizontal.3", tint: .accentColor, fullWidth: true) {
-                            dismiss()
-                            onEdit(liveTask)
-                        }
-                    }
-                    if liveTask.state == .paused {
-                        ActionPillButton(title: "恢复调度", icon: "play.fill", tint: .green, isLoading: busy, fullWidth: true) {
-                            Task { await perform { _ = try await store.api.unpauseManagedTask(id: liveTask.id) } }
-                        }
-                    } else {
-                        ActionPillButton(title: "暂停调度", icon: "pause.fill", tint: .orange, isLoading: busy, fullWidth: true) {
-                            Task { await perform { _ = try await store.api.pauseManagedTask(id: liveTask.id) } }
-                        }
-                    }
-                    ActionPillButton(title: "取消等待", icon: "xmark", variant: .destructive, isLoading: busy, fullWidth: true) {
-                        confirmCancel = true
-                    }
-                } else if liveTask.state.isActive {
-                    if !liveTask.external || !liveTask.remoteTaskId.isEmpty {
-                        ActionPillButton(title: "停止任务", icon: "stop.fill", variant: .destructive, isLoading: busy, fullWidth: true) {
-                            confirmStop = true
-                        }
-                    }
+    private struct ManagedActionItem: Identifiable {
+        let id: String
+        let title: String
+        let icon: String
+        var tint: Color = .accentColor
+        var variant: ActionPillButton.Variant = .tinted
+        var isLoading: Bool = false
+        let action: () -> Void
+    }
+
+    private var actionItems: [ManagedActionItem] {
+        var items: [ManagedActionItem] = []
+        if !liveTask.remoteTaskId.isEmpty {
+            items.append(ManagedActionItem(id: "logs", title: "查看日志", icon: "doc.text", tint: .blue) {
+                dismiss()
+                onOpenLogs(liveTask)
+            })
+        }
+        if !liveTask.assignedNode.isEmpty {
+            items.append(ManagedActionItem(id: "terminal", title: "远程终端", icon: "terminal", tint: .accentColor) {
+                let node = liveTask.assignedNode
+                let title = "任务-\(liveTask.id.prefix(6))"
+                dismiss()
+                if let onOpenTerminalModal {
+                    onOpenTerminalModal(node, "term-1", title)
                 } else {
-                    if liveTask.canResumeInPlace {
-                        ActionPillButton(title: "原节点续传", icon: "arrow.clockwise", tint: .orange, isLoading: busy, fullWidth: true) {
-                            Task {
-                                await perform {
-                                    _ = try await store.api.retryManagedTask(
-                                        id: liveTask.id,
-                                        payload: RetryManagedTaskRequest(mode: "resume_in_place")
-                                    )
-                                }
-                            }
+                    store.openTerminal(session: node, title: title)
+                }
+            })
+        }
+        items.append(ManagedActionItem(id: "clone", title: "复用配置", icon: "doc.on.doc", tint: .green) {
+            dismiss()
+            onClone(liveTask)
+        })
+        if liveTask.state.isQueued {
+            if !liveTask.external {
+                items.append(ManagedActionItem(id: "edit", title: "编辑策略", icon: "slider.horizontal.3", tint: .accentColor) {
+                    dismiss()
+                    onEdit(liveTask)
+                })
+            }
+            if liveTask.state == .paused {
+                items.append(ManagedActionItem(id: "unpause", title: "恢复调度", icon: "play.fill", tint: .green, isLoading: busy) {
+                    Task { await perform { _ = try await store.api.unpauseManagedTask(id: liveTask.id) } }
+                })
+            } else {
+                items.append(ManagedActionItem(id: "pause", title: "暂停调度", icon: "pause.fill", tint: .orange, isLoading: busy) {
+                    Task { await perform { _ = try await store.api.pauseManagedTask(id: liveTask.id) } }
+                })
+            }
+            items.append(ManagedActionItem(id: "cancel", title: "取消等待", icon: "xmark", variant: .destructive, isLoading: busy) {
+                confirmCancel = true
+            })
+        } else if liveTask.state.isActive {
+            if !liveTask.external || !liveTask.remoteTaskId.isEmpty {
+                items.append(ManagedActionItem(id: "stop", title: "停止任务", icon: "stop.fill", variant: .destructive, isLoading: busy) {
+                    confirmStop = true
+                })
+            }
+        } else {
+            if liveTask.canResumeInPlace {
+                items.append(ManagedActionItem(id: "resume", title: "原节点续传", icon: "arrow.clockwise", tint: .orange, isLoading: busy) {
+                    Task {
+                        await perform {
+                            _ = try await store.api.retryManagedTask(
+                                id: liveTask.id,
+                                payload: RetryManagedTaskRequest(mode: "resume_in_place")
+                            )
                         }
                     }
-                    if !liveTask.external {
-                        ActionPillButton(title: liveTask.usesNodeLocalInput ? "原节点重跑" : "自动重派", icon: "arrow.triangle.2.circlepath", tint: .green, isLoading: busy, fullWidth: true) {
-                            Task {
-                                await perform {
-                                    _ = try await store.api.retryManagedTask(
-                                        id: liveTask.id,
-                                        payload: RetryManagedTaskRequest(mode: "redispatch")
-                                    )
-                                }
-                            }
+                })
+            }
+            if !liveTask.external {
+                items.append(ManagedActionItem(
+                    id: "retry",
+                    title: liveTask.usesNodeLocalInput ? "原节点重跑" : "自动重派",
+                    icon: "arrow.triangle.2.circlepath",
+                    tint: .green,
+                    isLoading: busy
+                ) {
+                    Task {
+                        await perform {
+                            _ = try await store.api.retryManagedTask(
+                                id: liveTask.id,
+                                payload: RetryManagedTaskRequest(mode: "redispatch")
+                            )
                         }
                     }
-                    if liveTask.state.isTerminal &&
-                        !liveTask.assignedNode.isEmpty &&
-                        !(liveTask.outputPath ?? "").isEmpty &&
-                        liveTask.spec.mode == "run" {
-                        ActionPillButton(title: "重试上传", icon: "icloud.and.arrow.up", tint: .indigo, isLoading: busy, fullWidth: true) {
-                            Task {
-                                await perform {
-                                    try await store.api.retryUploadManagedTask(id: liveTask.id)
-                                    store.showToast(.success, title: "已重新触发上传")
-                                }
-                            }
+                })
+            }
+            if liveTask.state.isTerminal &&
+                !liveTask.assignedNode.isEmpty &&
+                !(liveTask.outputPath ?? "").isEmpty &&
+                liveTask.spec.mode == "run" {
+                items.append(ManagedActionItem(id: "upload", title: "重试上传", icon: "icloud.and.arrow.up", tint: .indigo, isLoading: busy) {
+                    Task {
+                        await perform {
+                            try await store.api.retryUploadManagedTask(id: liveTask.id)
+                            store.showToast(.success, title: "已重新触发上传")
                         }
                     }
-                    ActionPillButton(title: "删除记录", icon: "trash", variant: .destructive, isLoading: busy, fullWidth: true) {
-                        confirmDelete = true
-                    }
+                })
+            }
+            items.append(ManagedActionItem(id: "delete", title: "删除记录", icon: "trash", variant: .destructive, isLoading: busy) {
+                confirmDelete = true
+            })
+        }
+        return items
+    }
+
+    private func actionRow(_ items: [ManagedActionItem]) -> some View {
+        HStack(spacing: 6) {
+            ForEach(items) { item in
+                ActionPillButton(
+                    title: item.title,
+                    icon: item.icon,
+                    tint: item.tint,
+                    variant: item.variant,
+                    size: .mini,
+                    isLoading: item.isLoading,
+                    fullWidth: true,
+                    action: item.action
+                )
+            }
+        }
+    }
+
+    private var actionsCard: some View {
+        let items = actionItems
+        return VStack(alignment: .leading, spacing: 10) {
+            if items.count <= 4 {
+                actionRow(items)
+            } else {
+                let split = (items.count + 1) / 2
+                VStack(spacing: 8) {
+                    actionRow(Array(items.prefix(split)))
+                    actionRow(Array(items.dropFirst(split)))
                 }
             }
 
@@ -476,7 +516,7 @@ struct JasnaManagedTaskDetailSheet: View {
                 }
             }
         }
-        .appCard()
+        .appCard(padding: 12)
     }
 
     private func sendConfirm(_ answer: String = "y") async {

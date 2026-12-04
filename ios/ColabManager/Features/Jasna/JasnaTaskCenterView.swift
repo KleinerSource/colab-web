@@ -226,17 +226,13 @@ struct JasnaTaskCenterView: View {
                             .foregroundColor(.primary)
                             .lineLimit(1)
                         Spacer()
-                        let ctaShape = RoundedRectangle(cornerRadius: 7, style: .continuous)
                         Text("批量部署")
                             .font(.caption2.weight(.semibold))
                             .foregroundColor(.orange)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 4)
                             .background(Color.orange.opacity(0.16))
-                            .clipShape(ctaShape)
-                            .overlay(
-                                ctaShape.strokeBorder(Color.orange.opacity(0.32), lineWidth: 0.75)
-                            )
+                            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                     }
                     .padding(.horizontal, 10)
                     .padding(.vertical, 8)
@@ -428,21 +424,20 @@ struct JasnaTaskCenterView: View {
             )
 
             HStack(spacing: 8) {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(TaskCenterHistoryFilter.allCases) { f in
-                            let selected = historyFilter == f
-                            ActionPillButton(
-                                title: f.rawValue,
-                                tint: f == .failed ? .red : .accentColor,
-                                variant: selected ? .primary : .neutral,
-                                size: .compact
-                            ) {
-                                historyFilter = f
-                            }
+                HStack(spacing: 6) {
+                    ForEach(TaskCenterHistoryFilter.allCases) { f in
+                        let selected = historyFilter == f
+                        ActionPillButton(
+                            title: f.rawValue,
+                            tint: f == .failed ? .red : .accentColor,
+                            variant: selected ? .primary : .neutral,
+                            size: .mini
+                        ) {
+                            historyFilter = f
                         }
                     }
                 }
+                Spacer(minLength: 0)
 
                 if historyNodes.count > 1 || historyNodeFilter != "all" {
                     Menu {

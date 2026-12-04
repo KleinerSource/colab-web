@@ -20,6 +20,8 @@
   - [`JasnaTaskCenterPanel.tsx`](web/src/components/JasnaTaskCenterPanel.tsx) 与 [`JasnaStudio.tsx`](web/src/pages/JasnaStudio.tsx) 统一使用指针拖拽调整队列顺序，移除冗余上下箭头按钮；补齐环境状态条中 Worker、存储模式与等待计数徽章图标；提取 `formatCompactModelLabel` 精简冗长模型名称括号后缀、提取 `stripStagePrefix`（双端联动 [`JasnaModels.swift`](ios/ColabManager/Core/Models/JasnaModels.swift)）消除已识别阶段下的重复 `[阶段名]` 进度前缀及重复文件名行；统一 tmux 关闭按钮与任务中心按钮尺寸、修复暗色下拉对比度并补齐取消/删除二次确认。
 - **iOS 底部导航栏角标策略重构**（[`MainTabView.swift`](ios/ColabManager/App/MainTabView.swift)、[`AppStore.swift`](ios/ColabManager/Core/State/AppStore.swift)、[`TerminalContainerView.swift`](ios/ColabManager/Features/Terminal/TerminalContainerView.swift)）：
   - `节点` 标签仅在创建 Colab 远端实例时显示创建中数量；`Jasna` 标签显示当前运行/派发中任务数；`终端` 标签在已连接状态显示连接数量；`更多` 标签移除未读日志角标，仅保留新版本 `"新"` 提示。
+- **iOS 按钮体系重设计、详情操作区单行排布与历史记录 Tab 修复**（[`DesignSystem.swift`](ios/ColabManager/Components/DesignSystem.swift)、[`JasnaManagedTaskDetailSheet.swift`](ios/ColabManager/Features/Jasna/JasnaManagedTaskDetailSheet.swift)、[`JasnaEnvCardView.swift`](ios/ColabManager/Features/Jasna/JasnaEnvCardView.swift)、[`JasnaStudioView.swift`](ios/ColabManager/Features/Jasna/JasnaStudioView.swift)、[`JasnaTaskCenterView.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCenterView.swift)、[`TerminalModalSheet.swift`](ios/ColabManager/Features/Terminal/TerminalModalSheet.swift)）：
+  - 移除按钮灰底渐变外描边，重做为原生 iOS 无描边纯色圆角矩形（`8pt`/`10pt`）并新增 `.mini` 尺寸档，与胶囊 `StatusBadge` 清晰区隔；托管任务详情页恢复单行 4 按钮等宽排布、补齐按钮图标，对齐环境卡未部署操作按钮高度并修复无效图标；将「历史推理与下载记录」筛选栏改为原生分段控件 `Picker(.segmented)` 解决无法点击切换问题，并同步去除任务中心历史筛选条嵌套横向滚动。
 - **多节点调度与 `colab-worker` 增强**：
   - 支持 `trial` 模式多视频自动拆分为独立任务（[`scheduler.go`](internal/jasna/scheduler.go) 等）、下载目录与源文件复用索引，并修复超长 `\r` 进度日志流导致的解析线索丢失问题。
 

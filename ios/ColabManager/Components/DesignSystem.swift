@@ -170,8 +170,8 @@ struct FlowLayout: Layout {
 struct ScalePillButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed ? 0.965 : 1.0)
-            .opacity(configuration.isPressed ? 0.86 : 1.0)
+            .scaleEffect(configuration.isPressed ? 0.96 : 1.0)
+            .opacity(configuration.isPressed ? 0.72 : 1.0)
             .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
     }
 }
@@ -185,29 +185,38 @@ struct ActionButtonChrome: ViewModifier {
     var fullWidth: Bool = false
 
     private var horizontalPadding: CGFloat {
-        size == .compact ? 11 : 14
+        switch size {
+        case .mini: return 6
+        case .compact: return 10
+        case .regular: return 14
+        }
     }
 
     private var verticalPadding: CGFloat {
-        size == .compact ? 8 : 10.5
+        switch size {
+        case .mini: return 6.5
+        case .compact: return 6.5
+        case .regular: return 9.5
+        }
     }
 
     private var cornerRadius: CGFloat {
-        size == .compact ? 9 : 12
+        switch size {
+        case .mini, .compact: return 8
+        case .regular: return 10
+        }
     }
 
     private var font: Font {
-        size == .compact ? .caption.weight(.semibold) : .subheadline.weight(.semibold)
+        switch size {
+        case .mini: return .system(size: 11.5, weight: .semibold)
+        case .compact: return .caption.weight(.semibold)
+        case .regular: return .subheadline.weight(.semibold)
+        }
     }
 
     private var resolvedTint: Color {
         variant == .destructive ? .red : tint
-    }
-
-    private var controlBase: Color {
-        colorScheme == .dark
-            ? Color(UIColor.tertiarySystemGroupedBackground)
-            : Color(UIColor.systemBackground)
     }
 
     private var foregroundColor: Color {
@@ -218,88 +227,17 @@ struct ActionButtonChrome: ViewModifier {
         )
     }
 
-    @ViewBuilder
-    private var backgroundView: some View {
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+    private var backgroundColor: Color {
         switch variant {
         case .primary:
-            shape.fill(
-                LinearGradient(
-                    colors: [resolvedTint, resolvedTint.opacity(0.88)],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-            )
+            return resolvedTint
         case .tinted:
-            ZStack {
-                shape.fill(controlBase)
-                shape.fill(resolvedTint.opacity(colorScheme == .dark ? 0.18 : 0.11))
-            }
+            return resolvedTint.opacity(colorScheme == .dark ? 0.22 : 0.13)
         case .destructive:
-            ZStack {
-                shape.fill(controlBase)
-                shape.fill(Color.red.opacity(colorScheme == .dark ? 0.22 : 0.11))
-            }
+            return Color.red.opacity(colorScheme == .dark ? 0.22 : 0.12)
         case .neutral:
-            ZStack {
-                shape.fill(controlBase)
-                shape.fill(Color.primary.opacity(colorScheme == .dark ? 0.06 : 0.03))
-            }
+            return Color(UIColor.tertiarySystemFill)
         }
-    }
-
-    private var borderGradient: LinearGradient {
-        switch variant {
-        case .primary:
-            return LinearGradient(
-                colors: [
-                    Color.white.opacity(colorScheme == .dark ? 0.28 : 0.35),
-                    resolvedTint.opacity(0.20)
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-        case .tinted, .destructive:
-            return LinearGradient(
-                colors: [
-                    resolvedTint.opacity(colorScheme == .dark ? 0.48 : 0.36),
-                    resolvedTint.opacity(colorScheme == .dark ? 0.22 : 0.18)
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-        case .neutral:
-            return LinearGradient(
-                colors: [
-                    Color.primary.opacity(colorScheme == .dark ? 0.20 : 0.14),
-                    Color.primary.opacity(colorScheme == .dark ? 0.09 : 0.06)
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-        }
-    }
-
-    private var borderWidth: CGFloat {
-        switch variant {
-        case .primary: return 0.75
-        case .tinted, .destructive: return 0.9
-        case .neutral: return 0.85
-        }
-    }
-
-    private var shadowColor: Color {
-        variant == .primary
-            ? resolvedTint.opacity(colorScheme == .dark ? 0.35 : 0.24)
-            : Color.black.opacity(colorScheme == .dark ? 0.30 : 0.06)
-    }
-
-    private var shadowRadius: CGFloat {
-        variant == .primary ? 4 : 2
-    }
-
-    private var shadowY: CGFloat {
-        variant == .primary ? 2 : 1
     }
 
     func body(content: Content) -> some View {
@@ -310,12 +248,8 @@ struct ActionButtonChrome: ViewModifier {
             .padding(.horizontal, horizontalPadding)
             .padding(.vertical, verticalPadding)
             .frame(maxWidth: fullWidth ? .infinity : nil)
-            .background(backgroundView)
+            .background(backgroundColor)
             .clipShape(shape)
-            .overlay(
-                shape.strokeBorder(borderGradient, lineWidth: borderWidth)
-            )
-            .shadow(color: shadowColor, radius: shadowRadius, x: 0, y: shadowY)
             .contentShape(shape)
     }
 }
@@ -347,6 +281,7 @@ struct ActionPillButton: View {
     }
 
     enum Size {
+        case mini
         case compact
         case regular
     }
@@ -389,19 +324,36 @@ struct ActionPillButton: View {
         )
     }
 
+    private var contentSpacing: CGFloat {
+        switch size {
+        case .mini: return 3
+        case .compact: return 4.5
+        case .regular: return 6
+        }
+    }
+
+    private var iconFont: Font {
+        switch size {
+        case .mini: return .system(size: 10.5, weight: .semibold)
+        case .compact: return .caption2.weight(.semibold)
+        case .regular: return .caption.weight(.semibold)
+        }
+    }
+
     var body: some View {
         Button(action: action) {
-            HStack(spacing: size == .compact ? 5 : 6) {
+            HStack(spacing: contentSpacing) {
                 if isLoading {
                     ProgressView()
                         .controlSize(.mini)
                         .tint(foregroundColor)
                 } else if let icon = icon {
                     Image(systemName: icon)
-                        .font(size == .compact ? .caption2.weight(.semibold) : .caption.weight(.semibold))
+                        .font(iconFont)
                 }
                 Text(title)
                     .lineLimit(1)
+                    .minimumScaleFactor(size == .mini ? 0.82 : 1.0)
             }
             .actionButtonChrome(
                 tint: tint,

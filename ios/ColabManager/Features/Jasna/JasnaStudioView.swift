@@ -37,6 +37,7 @@ private struct JasnaPublishSheetTarget: Identifiable {
 struct JasnaStudioView: View {
     @EnvironmentObject private var store: AppStore
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.colorScheme) private var colorScheme
 
     @State private var selectedSession: String = ""
     @State private var overview: JasnaOverview?
@@ -877,23 +878,33 @@ struct JasnaStudioView: View {
         }
     }
 
+    private var historyEmptyMessage: String {
+        switch historyFilter {
+        case .all:
+            return "当前设备暂无历史推理或下载记录"
+        case .inference:
+            return "当前设备暂无历史推理记录"
+        case .download:
+            return "当前设备暂无下载任务记录"
+        }
+    }
+
     @ViewBuilder
     private var historyAndDownloadsSection: some View {
         SectionHeaderRow(title: "历史推理与下载记录", count: unifiedHistory.count)
 
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                historyFilterPill(.all, title: "全部 (\(unifiedHistory.count))")
-                historyFilterPill(.inference, title: "历史推理 (\(finishedInferenceTasks.count))")
-                historyFilterPill(.download, title: "下载任务 (\(downloads.count))")
-            }
+        Picker("历史记录筛选", selection: $historyFilter) {
+            Text("全部 (\(unifiedHistory.count))").tag(JasnaHistoryFilter.all)
+            Text("历史推理 (\(finishedInferenceTasks.count))").tag(JasnaHistoryFilter.inference)
+            Text("下载任务 (\(downloads.count))").tag(JasnaHistoryFilter.download)
         }
+        .pickerStyle(.segmented)
 
         if filteredHistory.isEmpty {
             HStack(spacing: 10) {
                 Image(systemName: "clock.arrow.circlepath")
                     .foregroundColor(.secondary)
-                Text(unifiedHistory.isEmpty ? "当前设备暂无历史推理或下载记录" : "当前筛选分类下暂无记录")
+                Text(historyEmptyMessage)
                     .font(.subheadline)
                     .foregroundColor(.secondary)
                 Spacer()
@@ -1048,9 +1059,9 @@ struct JasnaStudioView: View {
                                             }
                                         }
                                         .foregroundColor(.red)
-                                        .frame(width: 26, height: 26)
-                                        .background(Color.red.opacity(0.14))
-                                        .clipShape(Capsule())
+                                        .frame(width: 28, height: 28)
+                                        .background(Color.red.opacity(colorScheme == .dark ? 0.22 : 0.12))
+                                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                                     }
                                     .buttonStyle(.plain)
                                     .disabled(isClosing)
@@ -1076,18 +1087,6 @@ struct JasnaStudioView: View {
                 }
             }
             .appCard(padding: 12)
-        }
-    }
-
-    private func historyFilterPill(_ filter: JasnaHistoryFilter, title: String) -> some View {
-        let selected = historyFilter == filter
-        return ActionPillButton(
-            title: title,
-            tint: .accentColor,
-            variant: selected ? .primary : .neutral,
-            size: .compact
-        ) {
-            historyFilter = filter
         }
     }
 

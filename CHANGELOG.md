@@ -2,6 +2,30 @@
 
 本项目所有重要版本变更均记录在此文件中。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，版本号遵循语义化版本规范。
 
+## [0.8.4] - 2026-12-04
+
+### 新增功能与体验优化
+
+- **App 更新日志结构化展示与发布链路升级（CI + iOS）**：
+  - GitHub Actions [`ios-unsigned-ipa.yml`](.github/workflows/ios-unsigned-ipa.yml) 发布流程新增 `Generate Release Notes` 步骤（tag 发布优先提取 `CHANGELOG.md` 对应章节，分支构建自动收集上一 tag 至 `HEAD` 的提交摘要），同步规整 `### 构建信息`，不再生成仅有 `Full Changelog` 对比 URL 的空正文。
+  - iOS [`AppUpdateService.swift`](ios/ColabManager/Core/Update/AppUpdateService.swift) 新增 `AppUpdateNotesParser` 与 GitHub Compare API 兜底（自动解析历史仅含 compare 链接的 Release 并拉取提交摘要）；[`AppUpdateSheet.swift`](ios/ColabManager/Features/More/Settings/AppUpdateSheet.swift) 精简更新页冗余信息，以分组圆点条目展示更新内容，并将次要操作收口到右上角 `...` 菜单。
+- **iOS Jasna 任务卡片、进度条与节点管理交互全面优化**：
+  - [`JasnaTaskCenterComponents.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCenterComponents.swift)、[`JasnaTaskCardView.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCardView.swift)、[`JasnaTaskDetailSheet.swift`](ios/ColabManager/Features/Jasna/JasnaTaskDetailSheet.swift) 与 [`JasnaManagedTaskDetailSheet.swift`](ios/ColabManager/Features/Jasna/JasnaManagedTaskDetailSheet.swift) 新增分段实际进度条 `StageSegmentBar`（按各阶段自身进度比例填充），并在存在多阶段条时隐藏冗余的总进度条，补充任务剩余时间展示。
+  - 消除 iOS 任务卡片全黄视觉疲劳，按运行/排队/失败状态语义着重着色；将 `暂无可用节点`、`waitReason` 与节点不可调度原因升级为弹窗气泡 `InfoTooltipBadge`；移除算力节点卡片与顶部 badge 重复的底层状态文字。
+  - 待调度队列卡片（[`JasnaTaskCenterView.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCenterView.swift)）移除上下排序箭头与拉手图标，支持「原地长按弹菜单 + 拖动调序」并借助 `QueuedDragItemProvider` 加固松手/取消时的样式自动复位；单节点卡片操作按钮靠右对齐并将 `查看日志` 置于危险操作之前。
+  - 修复「节点管理」页面右上角工具栏按钮过多导致系统折叠 `...` 失效的问题（[`JasnaStudioView.swift`](ios/ColabManager/Features/Jasna/JasnaStudioView.swift)），收敛为 `+` 发布与显式 `ellipsis.circle` 菜单。
+- **网页端队列拖拽与界面交互对齐（Web）**：
+  - [`JasnaTaskCenterPanel.tsx`](web/src/components/JasnaTaskCenterPanel.tsx) 与 [`JasnaStudio.tsx`](web/src/pages/JasnaStudio.tsx) 统一使用指针拖拽调整队列顺序，移除冗余上下箭头按钮；统一 tmux 关闭按钮与任务中心按钮尺寸、修复暗色下拉对比度并补齐取消/删除二次确认。
+- **iOS 底部导航栏角标策略重构**（[`MainTabView.swift`](ios/ColabManager/App/MainTabView.swift)、[`AppStore.swift`](ios/ColabManager/Core/State/AppStore.swift)、[`TerminalContainerView.swift`](ios/ColabManager/Features/Terminal/TerminalContainerView.swift)）：
+  - `节点` 标签仅在创建 Colab 远端实例时显示创建中数量；`Jasna` 标签显示当前运行/派发中任务数；`终端` 标签在已连接状态显示连接数量；`更多` 标签移除未读日志角标，仅保留新版本 `"新"` 提示。
+- **多节点调度与 `colab-worker` 增强**：
+  - 支持 `trial` 模式多视频自动拆分为独立任务（[`scheduler.go`](internal/jasna/scheduler.go) 等）、下载目录与源文件复用索引，并修复超长 `\r` 进度日志流导致的解析线索丢失问题。
+
+### 工程化与构建修复
+
+- **版本号单一数据源与自动化校验**：新增根目录 `VERSION`、统一同步与检查脚本 [`bump_version.py`](scripts/bump_version.py)、`Makefile` 版本目标（`bump-patch`/`bump-minor`/`version-sync`/`version-check`）、Web Vite `__APP_VERSION__` 注入、CI 自动校验与持久化规范 [`AGENTS.md`](AGENTS.md)。
+- **修复 iOS CI 编译与单测耗时**：为 `ColabDeviceCreateDraft.syncDefaultAccount` 补齐 `@MainActor` 标注，统一 `formatCompactDiskGB` 标准四舍五入，并精简 [`ColabManagerTests`](ios/ColabManagerTests) 与优化 CI 测试触发条件。
+
 ## [0.8.3] - 2026-12-04
 
 ### 新增功能与体验优化

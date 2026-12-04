@@ -1,4 +1,6 @@
-.PHONY: all build build-web build-worker build-go test dev clean
+PYTHON ?= python3
+
+.PHONY: all build build-web build-worker build-go test dev clean bump-patch bump-minor version-sync version-check
 
 all: build
 
@@ -26,3 +28,15 @@ dev-frontend:
 clean:
 	rm -f jasna-studio jasna-studio.exe colab-web colab-web.exe
 	rm -rf internal/webui/dist/*
+
+bump-patch:
+	$(PYTHON) scripts/bump_version.py patch --init-changelog
+
+bump-minor:
+	$(PYTHON) scripts/bump_version.py minor --init-changelog
+
+version-sync:
+	$(PYTHON) scripts/bump_version.py --sync
+
+version-check:
+	$(PYTHON) scripts/bump_version.py --check

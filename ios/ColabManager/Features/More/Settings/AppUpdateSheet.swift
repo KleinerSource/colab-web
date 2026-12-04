@@ -207,20 +207,84 @@ struct AppUpdateSheet: View {
     }
 
     private func releaseNotesCard(_ release: AppUpdateRelease) -> some View {
-        let trimmedNotes = release.body.trimmingCharacters(in: .whitespacesAndNewlines)
-        return VStack(alignment: .leading, spacing: 8) {
-            Text("更新内容")
-                .font(.caption.weight(.semibold))
-                .foregroundColor(.secondary)
+        let parsed = release.parsedNotes
+        let sections: [ReleaseNoteSection] = {
+            if !parsed.sections.isEmpty {
+                return parsed.sections
+            }
+            if !release.commitHighlights.isEmpty {
+                return [ReleaseNoteSection(title: nil, items: release.commitHighlights)]
+            }
+            return []
+        }()
 
-            Text(trimmedNotes.isEmpty ? "常规优化与问题修复" : trimmedNotes)
-                .font(.caption)
-                .foregroundColor(.primary)
-                .fixedSize(horizontal: false, vertical: true)
-                .textSelection(.enabled)
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Text("更新内容")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(.secondary)
+                Spacer(minLength: 4)
+                if let compare = parsed.compareURL, let url = URL(string: compare) {
+                    Button {
+                        openURL(url)
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text("变更对比")
+                            Image(systemName: "arrow.up.right.square")
+                                .font(.system(size: 10, weight: .semibold))
+                        }
+                        .font(.caption2.weight(.medium))
+                        .foregroundColor(.blue)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            if sections.isEmpty {
+                Text("常规优化与问题修复")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            } else {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(sections) { section in
+                        VStack(alignment: .leading, spacing: 6) {
+                            if let title = section.title, (sections.count > 1 || title != "更新内容") {
+                                Text(title)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundColor(.primary)
+                            }
+                            ForEach(Array(section.items.enumerated()), id: \.offset) { _, item in
+                                HStack(alignment: .top, spacing: 7) {
+                                    Circle()
+                                        .fill(Color.blue.opacity(0.75))
+                                        .frame(width: 4.5, height: 4.5)
+                                        .padding(.top, 5)
+                                    markdownText(item)
+                                        .font(.caption)
+                                        .foregroundColor(.primary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                        .textSelection(.enabled)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .appCard(padding: 14)
+    }
+
+    private func markdownText(_ raw: String) -> Text {
+        if let attr = try? AttributedString(
+            markdown: raw,
+            options: AttributedString.MarkdownParsingOptions(
+                interpretedSyntax: .inlineOnlyPreservingWhitespace
+            )
+        ) {
+            return Text(attr)
+        }
+        return Text(raw)
     }
 
     private func bottomActionBar(_ release: AppUpdateRelease) -> some View {

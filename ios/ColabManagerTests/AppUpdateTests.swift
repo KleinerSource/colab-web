@@ -96,4 +96,45 @@ final class AppUpdateTests: XCTestCase {
         XCTAssertNil(TrollStoreURLBuilder.installURL(for: "ftp://example.com/app.ipa"))
         XCTAssertEqual(TrollStoreURLBuilder.normalizeRepo("https://github.com/foo/bar/"), "foo/bar")
     }
+
+    func testParseReleaseNotesStructuredAndCompareFallback() {
+        let legacyBody = """
+        ## Jasna Studio iOS (Unsigned IPA)
+
+        - **最低兼容版本**: iOS 16.0
+        - **构建号 (Build)**: `41`
+        - **SHA256**: `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`
+
+        > 未签名 `.ipa` 可使用 TrollStore 安装。
+
+        **Full Changelog**: https://github.com/KleinerSource/colab-web/compare/v0.8.3-build.40...v0.8.3-build.41
+        """
+        let legacyParsed = AppUpdateNotesParser.parse(body: legacyBody)
+        XCTAssertTrue(legacyParsed.sections.isEmpty)
+        XCTAssertEqual(legacyParsed.compareBase, "v0.8.3-build.40")
+        XCTAssertEqual(legacyParsed.compareHead, "v0.8.3-build.41")
+        XCTAssertNotNil(legacyParsed.compareURL)
+
+        let structuredBody = """
+        ## Jasna Studio iOS
+
+        ### 更新内容
+
+        - 修复长按队列菜单丢失的问题
+        - 优化阶段进度条展示 ([`JasnaTaskCenterComponents.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCenterComponents.swift))
+
+        ### 构建信息
+
+        - **构建号 (Build)**: `42`
+        - **SHA256**: `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`
+        """
+        let structuredParsed = AppUpdateNotesParser.parse(body: structuredBody)
+        XCTAssertEqual(structuredParsed.sections.count, 1)
+        XCTAssertEqual(structuredParsed.sections.first?.title, "更新内容")
+        XCTAssertEqual(structuredParsed.sections.first?.items.count, 2)
+        XCTAssertEqual(
+            structuredParsed.sections.first?.items.last,
+            "优化阶段进度条展示 (`JasnaTaskCenterComponents.swift`)"
+        )
+    }
 }

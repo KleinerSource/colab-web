@@ -45,6 +45,8 @@ jobs:
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Inspect Xcode & Select Latest Available
         run: |
@@ -209,6 +211,115 @@ jobs:
             ${{ steps.package.outputs.sha_path }}
           retention-days: 30
 
+      - name: Generate Release Notes
+        id: notes
+        env:
+          APP_VERSION: ${{ steps.meta.outputs.version }}
+          RELEASE_TAG: ${{ steps.meta.outputs.release_tag }}
+          BUILD_NUMBER: ${{ github.run_number }}
+          IPA_NAME: ${{ steps.package.outputs.ipa_name }}
+          IPA_SHA256: ${{ steps.package.outputs.sha256 }}
+          GITHUB_REF_VAL: ${{ github.ref }}
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, re, subprocess
+
+          version = os.environ.get("APP_VERSION", "").strip()
+          release_tag = os.environ.get("RELEASE_TAG", "").strip()
+          build_num = os.environ.get("BUILD_NUMBER", "").strip()
+          ipa_name = os.environ.get("IPA_NAME", "").strip()
+          sha256 = os.environ.get("IPA_SHA256", "").strip()
+          ref_val = os.environ.get("GITHUB_REF_VAL", "").strip()
+
+          def run_git(args):
+              res = subprocess.run(["git"] + args, capture_output=True, text=True, encoding="utf-8", errors="replace")
+              if res.returncode != 0:
+                  return ""
+              return res.stdout.strip()
+
+          def clean_relative_links(text):
+              text = re.sub(r"\[`([^`]+)`\]\((?!https?://)[^)]+\)", r"`\1`", text)
+              return re.sub(r"\[([^\]]+)\]\((?!https?://)[^)]+\)", r"`\1`", text)
+
+          update_body = ""
+          if ref_val.startswith("refs/tags/v") and version and pathlib.Path("CHANGELOG.md").exists():
+              changelog = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8", errors="replace")
+              lines = changelog.splitlines()
+              header_prefix = f"## [{version}]"
+              collecting = False
+              captured = []
+              for line in lines:
+                  if line.startswith("## ["):
+                      if collecting:
+                          break
+                      if line.startswith(header_prefix):
+                          collecting = True
+                      continue
+                  if collecting:
+                      captured.append(clean_relative_links(line))
+              update_body = "\n".join(captured).strip()
+
+          if not update_body:
+              prev_tag = ""
+              tags_out = run_git(["tag", "--sort=-creatordate", "--list", "v*"])
+              if tags_out:
+                  for tag in tags_out.splitlines():
+                      t = tag.strip()
+                      if not t or t == release_tag:
+                          continue
+                      ok = subprocess.run(["git", "merge-base", "--is-ancestor", t, "HEAD^"], capture_output=True)
+                      if ok.returncode == 0:
+                          prev_tag = t
+                          break
+              if not prev_tag:
+                  prev_tag = run_git(["describe", "--tags", "--abbrev=0", "HEAD^"])
+
+              log_args = ["log", "--no-merges", "--pretty=format:%s"]
+              if prev_tag:
+                  log_args.insert(1, f"{prev_tag}..HEAD")
+              else:
+                  log_args.insert(1, "-n")
+                  log_args.insert(2, "15")
+              raw_commits = run_git(log_args)
+              seen = set()
+              bullets = []
+              for line in raw_commits.splitlines():
+                  subj = line.strip()
+                  if not subj or subj in seen:
+                      continue
+                  seen.add(subj)
+                  bullets.append(f"- {subj}")
+                  if len(bullets) >= 20:
+                      break
+              if bullets:
+                  update_body = "### 更新内容\n\n" + "\n".join(bullets)
+              else:
+                  update_body = "### 更新内容\n\n- 常规体验优化与问题修复"
+
+          build_section = "\n".join([
+              "### 构建信息",
+              "",
+              "- **最低兼容版本**: iOS 16.0",
+              f"- **构建号 (Build)**: `{build_num}`",
+              "- **指令集架构**: `arm64`",
+              f"- **产物文件**: `{ipa_name}`",
+              f"- **SHA256**: `{sha256}`",
+              "",
+              "> 未签名 `.ipa` 可使用 TrollStore、AltStore、SideStore、Sideloadly 或 Feather 安装到 iOS 16+ 设备。",
+          ])
+
+          content = f"## Jasna Studio iOS\n\n{update_body}\n\n{build_section}\n"
+          out_path = pathlib.Path("ios/build/release_notes.md")
+          out_path.parent.mkdir(parents=True, exist_ok=True)
+          out_path.write_text(content, encoding="utf-8")
+          print(content)
+
+          github_output = os.environ.get("GITHUB_OUTPUT")
+          if github_output:
+              with open(github_output, "a", encoding="utf-8") as fh:
+                  fh.write(f"notes_path={out_path.as_posix()}\n")
+          PY
+
       - name: Publish GitHub Release
         if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
@@ -218,17 +329,8 @@ jobs:
           target_commitish: ${{ github.sha }}
           name: ${{ steps.meta.outputs.release_name }}
           make_latest: true
-          generate_release_notes: true
-          body: |
-            ## Jasna Studio iOS (Unsigned IPA)
-
-            - **最低兼容版本**: iOS 16.0
-            - **构建号 (Build)**: `${{ github.run_number }}`
-            - **指令集架构**: `arm64`
-            - **产物文件**: `${{ steps.package.outputs.ipa_name }}`
-            - **SHA256**: `${{ steps.package.outputs.sha256 }}`
-
-            > 未签名 `.ipa` 可使用 TrollStore、AltStore、SideStore、Sideloadly 或 Feather 安装到 iOS 16+ 设备。
+          generate_release_notes: false
+          body_path: ${{ steps.notes.outputs.notes_path }}
           files: |
             ${{ steps.package.outputs.ipa_path }}
             ${{ steps.package.outputs.sha_path }}

@@ -168,6 +168,164 @@ struct GitHubReleaseDTO: Decodable {
     }
 }
 
+struct ReleaseNoteSection: Equatable, Hashable, Identifiable {
+    var id: String { "\(title ?? "")::\(items.joined(separator: "|"))" }
+    let title: String?
+    let items: [String]
+}
+
+struct ParsedReleaseNotes: Equatable, Hashable {
+    let sections: [ReleaseNoteSection]
+    let compareURL: String?
+    let compareBase: String?
+    let compareHead: String?
+}
+
+enum AppUpdateNotesParser {
+    private static let comparePattern = #"https?://github\.com/[^/\s]+/[^/\s]+/compare/([^\s.)]+)\.\.\.([^\s.)]+)"#
+    private static let backtickRelativeLinkPattern = #"\[`([^`]+)`\]\((?!https?://)[^)]+\)"#
+    private static let relativeLinkPattern = #"\[([^\]]+)\]\((?!https?://)[^)]+\)"#
+
+    static func parse(body: String) -> ParsedReleaseNotes {
+        let lines = body
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .components(separatedBy: "\n")
+
+        var compareURL: String?
+        var compareBase: String?
+        var compareHead: String?
+
+        var sections: [ReleaseNoteSection] = []
+        var currentTitle: String?
+        var currentItems: [String] = []
+        var skipBuildSection = false
+
+        func flushSection() {
+            guard !currentItems.isEmpty else { return }
+            if let last = sections.last, last.title == currentTitle {
+                sections[sections.count - 1] = ReleaseNoteSection(
+                    title: last.title,
+                    items: last.items + currentItems
+                )
+            } else {
+                sections.append(ReleaseNoteSection(title: currentTitle, items: currentItems))
+            }
+            currentItems.removeAll()
+        }
+
+        for rawLine in lines {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty {
+                continue
+            }
+
+            if let match = extractCompare(in: trimmed) {
+                compareURL = match.url
+                compareBase = match.base
+                compareHead = match.head
+                if trimmed.lowercased().contains("full changelog") || trimmed.hasPrefix("http") {
+                    continue
+                }
+            }
+
+            if trimmed.hasPrefix("#") {
+                let heading = trimmed.drop { $0 == "#" }.trimmingCharacters(in: .whitespacesAndNewlines)
+                let lowerHeading = heading.lowercased()
+                if lowerHeading == "构建信息" || lowerHeading == "build info" || lowerHeading == "产物信息" {
+                    flushSection()
+                    currentTitle = nil
+                    skipBuildSection = true
+                    continue
+                }
+                skipBuildSection = false
+                if lowerHeading.hasPrefix("jasna studio")
+                    || lowerHeading.hasPrefix("colab manager")
+                    || lowerHeading == "what's changed" {
+                    continue
+                }
+                if heading != currentTitle {
+                    flushSection()
+                    currentTitle = heading
+                }
+                continue
+            }
+
+            if skipBuildSection {
+                continue
+            }
+
+            if trimmed.hasPrefix(">") {
+                let quote = trimmed.dropFirst().trimmingCharacters(in: .whitespacesAndNewlines)
+                if quote.contains("TrollStore") || quote.contains(".ipa") {
+                    continue
+                }
+            }
+
+            var itemText = trimmed
+            if itemText.hasPrefix("- ") || itemText.hasPrefix("* ") || itemText.hasPrefix("• ") {
+                itemText = String(itemText.dropFirst(2)).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+
+            if isBoilerplateMetadataLine(itemText) {
+                continue
+            }
+
+            let cleaned = stripRelativeMarkdownLinks(in: itemText)
+            if !cleaned.isEmpty {
+                currentItems.append(cleaned)
+            }
+        }
+
+        flushSection()
+        return ParsedReleaseNotes(
+            sections: sections,
+            compareURL: compareURL,
+            compareBase: compareBase,
+            compareHead: compareHead
+        )
+    }
+
+    private static func isBoilerplateMetadataLine(_ line: String) -> Bool {
+        let normalized = line.replacingOccurrences(of: "*", with: "").lowercased()
+        let prefixes = [
+            "最低兼容版本",
+            "构建号",
+            "指令集架构",
+            "产物文件",
+            "sha256",
+            "new contributors",
+        ]
+        if prefixes.contains(where: { normalized.hasPrefix($0) }) {
+            return true
+        }
+        return false
+    }
+
+    private static func stripRelativeMarkdownLinks(in text: String) -> String {
+        var output = text
+        if let btRegex = try? NSRegularExpression(pattern: backtickRelativeLinkPattern) {
+            let range = NSRange(output.startIndex..., in: output)
+            output = btRegex.stringByReplacingMatches(in: output, range: range, withTemplate: "`$1`")
+        }
+        guard let regex = try? NSRegularExpression(pattern: relativeLinkPattern) else {
+            return output
+        }
+        let range = NSRange(output.startIndex..., in: output)
+        return regex.stringByReplacingMatches(in: output, range: range, withTemplate: "`$1`")
+    }
+
+    private static func extractCompare(in text: String) -> (url: String, base: String, head: String)? {
+        guard let regex = try? NSRegularExpression(pattern: comparePattern),
+              let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+              let urlRange = Range(match.range(at: 0), in: text),
+              let baseRange = Range(match.range(at: 1), in: text),
+              let headRange = Range(match.range(at: 2), in: text) else {
+            return nil
+        }
+        return (String(text[urlRange]), String(text[baseRange]), String(text[headRange]))
+    }
+}
+
 struct AppUpdateRelease: Identifiable, Equatable, Hashable {
     var id: String { tagName }
     let tagName: String
@@ -180,9 +338,56 @@ struct AppUpdateRelease: Identifiable, Equatable, Hashable {
     let ipaDownloadURL: String
     let ipaSizeBytes: Int64
     let sha256: String?
+    let commitHighlights: [String]
+
+    init(
+        tagName: String,
+        name: String,
+        version: AppVersion,
+        body: String,
+        publishedAt: String?,
+        htmlURL: String,
+        ipaAssetName: String,
+        ipaDownloadURL: String,
+        ipaSizeBytes: Int64,
+        sha256: String?,
+        commitHighlights: [String] = []
+    ) {
+        self.tagName = tagName
+        self.name = name
+        self.version = version
+        self.body = body
+        self.publishedAt = publishedAt
+        self.htmlURL = htmlURL
+        self.ipaAssetName = ipaAssetName
+        self.ipaDownloadURL = ipaDownloadURL
+        self.ipaSizeBytes = ipaSizeBytes
+        self.sha256 = sha256
+        self.commitHighlights = commitHighlights
+    }
 
     var displayVersion: String {
         version.displayString
+    }
+
+    var parsedNotes: ParsedReleaseNotes {
+        AppUpdateNotesParser.parse(body: body)
+    }
+
+    func withCommitHighlights(_ highlights: [String]) -> AppUpdateRelease {
+        AppUpdateRelease(
+            tagName: tagName,
+            name: name,
+            version: version,
+            body: body,
+            publishedAt: publishedAt,
+            htmlURL: htmlURL,
+            ipaAssetName: ipaAssetName,
+            ipaDownloadURL: ipaDownloadURL,
+            ipaSizeBytes: ipaSizeBytes,
+            sha256: sha256,
+            commitHighlights: highlights
+        )
     }
 
     static func extractSHA256(from body: String) -> String? {
@@ -351,13 +556,83 @@ enum AppUpdateService {
         }
 
         let releases = try JSONDecoder().decode([GitHubReleaseDTO].self, from: data)
-        guard let latest = AppUpdateRelease.selectLatestIPARelease(from: releases) else {
+        guard var latest = AppUpdateRelease.selectLatestIPARelease(from: releases) else {
             return .noIPARelease
+        }
+
+        let parsed = latest.parsedNotes
+        if parsed.sections.isEmpty,
+           let base = parsed.compareBase,
+           let head = parsed.compareHead {
+            let highlights = await fetchCompareCommits(
+                repo: normalizedRepo,
+                base: base,
+                head: head,
+                currentVersion: currentVersion,
+                session: session
+            )
+            if !highlights.isEmpty {
+                latest = latest.withCommitHighlights(highlights)
+            }
         }
 
         if AppVersion.isNewer(latest.version, than: currentVersion) {
             return .updateAvailable(latest)
         }
         return .upToDate(latest)
+    }
+
+    private struct GitHubCompareDTO: Decodable {
+        struct CommitItem: Decodable {
+            struct CommitInfo: Decodable {
+                let message: String?
+            }
+            let commit: CommitInfo?
+        }
+        let commits: [CommitItem]?
+    }
+
+    private static func fetchCompareCommits(
+        repo: String,
+        base: String,
+        head: String,
+        currentVersion: AppVersion,
+        session: URLSession
+    ) async -> [String] {
+        let allowed = CharacterSet.urlPathAllowed
+        guard let encodedBase = base.addingPercentEncoding(withAllowedCharacters: allowed),
+              let encodedHead = head.addingPercentEncoding(withAllowedCharacters: allowed),
+              let url = URL(string: "https://api.github.com/repos/\(repo)/compare/\(encodedBase)...\(encodedHead)") else {
+            return []
+        }
+        var request = URLRequest(url: url, timeoutInterval: 8)
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        request.setValue("JasnaStudio-iOS/\(currentVersion.rawVersion)", forHTTPHeaderField: "User-Agent")
+
+        guard let (data, response) = try? await session.data(for: request),
+              let http = response as? HTTPURLResponse,
+              (200...299).contains(http.statusCode),
+              let dto = try? JSONDecoder().decode(GitHubCompareDTO.self, from: data),
+              let commits = dto.commits else {
+            return []
+        }
+
+        var seen = Set<String>()
+        var result: [String] = []
+        for item in commits.reversed() {
+            let firstLine = (item.commit?.message ?? "")
+                .components(separatedBy: .newlines)
+                .first?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !firstLine.isEmpty, !firstLine.hasPrefix("Merge "), !seen.contains(firstLine) else {
+                continue
+            }
+            seen.insert(firstLine)
+            result.append(firstLine)
+            if result.count >= 15 {
+                break
+            }
+        }
+        return result
     }
 }

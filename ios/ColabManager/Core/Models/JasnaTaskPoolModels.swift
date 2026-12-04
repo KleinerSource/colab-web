@@ -773,11 +773,12 @@ struct NodeScheduleCandidate: Codable, Identifiable, Equatable, Hashable {
     }
 
     static func formatCompactDiskGB(_ gb: Double) -> String {
+        guard gb.isFinite else { return "0G" }
         let safe = max(0, gb)
         if safe >= 1024 {
             return String(format: "%.1fT", safe / 1024.0)
         }
-        return String(format: "%.0fG", safe)
+        return "\(Int(safe.rounded()))G"
     }
 }
 

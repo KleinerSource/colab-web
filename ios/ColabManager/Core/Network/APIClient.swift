@@ -1242,6 +1242,13 @@ final class APIClient {
         let _: Resp = try await request("/api/sessions/\(sSeg)/jasna/tasks/\(tSeg)", method: "DELETE")
     }
 
+    func jasnaKillTmuxSession(session: String, tabId: String) async throws {
+        struct Resp: Codable { let killed: String? }
+        let sSeg = Self.encodePathSegment(session)
+        let tSeg = Self.encodePathSegment(tabId)
+        let _: Resp = try await request("/api/sessions/\(sSeg)/jasna/tmux/\(tSeg)", method: "DELETE")
+    }
+
     // MARK: - Multi-Node Task Pool
 
     func listManagedTasks(state: String? = nil, node: String? = nil, batchId: String? = nil, refresh: Bool = false) async throws -> TaskPoolSnapshot {

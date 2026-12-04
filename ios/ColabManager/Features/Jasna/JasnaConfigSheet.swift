@@ -11,6 +11,7 @@ struct JasnaConfigSheet: View {
     var supportsDriveMount: Bool = true
     var rcloneConfigured: Bool = false
     var driveMounted: Bool = false
+    var onConfigPersisted: ((SessionJasnaConfigResponse) -> Void)? = nil
     var onOverviewUpdated: (() -> Void)? = nil
 
     @State private var nodeCfg: SessionJasnaConfigResponse?
@@ -69,7 +70,30 @@ struct JasnaConfigSheet: View {
 
     private var effectiveUploadMode: String {
         let mode = uploadMode.isEmpty ? (nodeCfg?.effective.uploadMode ?? "none") : uploadMode
-        return mode.trimmingCharacters(in: .whitespacesAndNewlines)
+        return mode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    private var driveMountBlocked: Bool {
+        effectiveSupportsDriveMount && !isDriveMountedNow && effectiveUploadMode == "drive_mount"
+    }
+
+    private var modalStatusBadgeMeta: (text: String, ready: Bool) {
+        switch effectiveUploadMode {
+        case "none":
+            return ("仅节点本地保留", true)
+        case "local_dir":
+            return ("本地目录归档", true)
+        case "rclone":
+            return rcloneConfigured ? ("rclone 已就绪", true) : ("rclone 凭证未就绪", false)
+        case "drive_mount":
+            return isDriveMountedNow
+                ? ("/content/drive 已挂载", true)
+                : ("Drive 未挂载（需先直连挂载）", false)
+        default:
+            if rcloneConfigured { return ("rclone 已就绪", true) }
+            if isDriveMountedNow { return ("/content/drive 已挂载", true) }
+            return ("上传凭证未就绪", false)
+        }
     }
 
     private var providerScopeText: String {
@@ -114,9 +138,10 @@ struct JasnaConfigSheet: View {
                                     .foregroundStyle(.secondary)
                             }
                             Spacer()
+                            let modalBadge = modalStatusBadgeMeta
                             StatusBadge(
-                                text: rcloneConfigured ? "rclone 已就绪" : (isDriveMountedNow ? "/content/drive 已挂载" : (effectiveUploadMode == "local_dir" ? "本地归档" : (effectiveUploadMode == "none" ? "本地保留" : "凭证未配置"))),
-                                color: (rcloneConfigured || isDriveMountedNow || effectiveUploadMode == "local_dir" || effectiveUploadMode == "none") ? .green : .orange,
+                                text: modalBadge.text,
+                                color: modalBadge.ready ? .green : .orange,
                                 compact: true
                             )
                         }
@@ -262,13 +287,50 @@ struct JasnaConfigSheet: View {
 
                     Section("输出归档通道与文件后缀") {
                         Picker("上传 / 归档通道", selection: $uploadMode) {
-                            Text("跟随默认 (\(uploadModeLabel(eff.uploadMode)))").tag("")
+                            let defaultSuffix = (effectiveSupportsDriveMount && !isDriveMountedNow && eff.uploadMode == "drive_mount") ? " · 未挂载" : ""
+                            Text("跟随默认 (\(uploadModeLabel(eff.uploadMode))\(defaultSuffix))").tag("")
                             Text("仅保留在节点本地").tag("none")
                             Text("归档到节点本地目录").tag("local_dir")
                             Text("Google Drive (rclone)").tag("rclone")
-                            if effectiveSupportsDriveMount {
-                                Text("Google Drive 挂载盘 (/content/drive)").tag("drive_mount")
+                            if effectiveSupportsDriveMount && isDriveMountedNow {
+                                Text("Google Drive 挂载盘 (/content/drive)（已挂载）").tag("drive_mount")
+                            } else if effectiveSupportsDriveMount && uploadMode == "drive_mount" {
+                                Text("Google Drive 挂载盘（未挂载·需先直连挂载）").tag("drive_mount")
                             }
+                        }
+                        if effectiveSupportsDriveMount && !isDriveMountedNow {
+                            Text("Google Drive 挂载盘 (/content/drive) 需先在下方完成直连挂载后才可选用。")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        if driveMountBlocked {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Label("需先完成 /content/drive 挂载盘直连挂载后，才允许使用「Google Drive 挂载盘」通道", systemImage: "exclamationmark.triangle.fill")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundColor(.orange)
+                                Text("当前设备尚未完成直连挂载。请先在下方完成挂载，或切换为其他上传通道：")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                HStack(spacing: 8) {
+                                    ActionPillButton(
+                                        title: "改用 rclone",
+                                        tint: .blue,
+                                        variant: .tinted,
+                                        size: .compact
+                                    ) {
+                                        uploadMode = "rclone"
+                                    }
+                                    ActionPillButton(
+                                        title: "仅保留本地",
+                                        tint: .secondary,
+                                        variant: .neutral,
+                                        size: .compact
+                                    ) {
+                                        uploadMode = "none"
+                                    }
+                                }
+                            }
+                            .padding(.vertical, 4)
                         }
                         if uploadMode == "local_dir" || (uploadMode.isEmpty && eff.uploadMode == "local_dir") || !localCopyDir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             JasnaLabeledField(
@@ -316,6 +378,11 @@ struct JasnaConfigSheet: View {
                                 placeholder: effectiveOrFallback(eff.driveMountDir, "如 /content/drive/MyDrive/Jasna"),
                                 text: $driveMountDir
                             )
+                            .disabled(!isDriveMountedNow)
+                            .opacity(isDriveMountedNow ? 1.0 : 0.55)
+                            Text(isDriveMountedNow ? "/content/drive 已挂载，可直接设置归档目录" : "请先在下方完成 /content/drive 直连挂载后启用")
+                                .font(.caption2)
+                                .foregroundColor(isDriveMountedNow ? .green : .orange)
                         }
                         JasnaLabeledField(
                             title: "rclone 分块大小",
@@ -369,6 +436,16 @@ struct JasnaConfigSheet: View {
 
                     if effectiveSupportsDriveMount {
                         Section("/content/drive 挂载（仅 Colab 单节点）") {
+                            HStack {
+                                Text("挂载盘状态")
+                                    .font(.caption.weight(.medium))
+                                Spacer()
+                                StatusBadge(
+                                    text: isDriveMountedNow ? "已挂载就绪" : "未挂载 · 挂载后解锁挂载盘通道",
+                                    color: isDriveMountedNow ? .green : .orange,
+                                    compact: true
+                                )
+                            }
                             Text("请直接点击下方按钮，由系统通过 CLI 将 Google Drive 挂载到当前设备（不要在 Colab scratchpad 网页挂载）：")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
@@ -401,7 +478,13 @@ struct JasnaConfigSheet: View {
                                         .fontWeight(.semibold)
                                 }
                             }
-                            .disabled(loadingNodeCfg || nodeCfg == nil || saving || testing)
+                            .disabled(loadingNodeCfg || nodeCfg == nil || saving || testing || driveMountBlocked)
+
+                            if driveMountBlocked {
+                                Text("未完成 /content/drive 直连挂载，暂不可保存或测试挂载盘通道。")
+                                    .font(.caption2)
+                                    .foregroundColor(.orange)
+                            }
 
                             if let ok = testResultOK {
                                 Label(testResultMessage, systemImage: ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
@@ -424,10 +507,11 @@ struct JasnaConfigSheet: View {
                     } label: {
                         if saving { ProgressView() } else { Text("保存").fontWeight(.semibold) }
                     }
-                    .disabled(loadingNodeCfg || nodeCfg == nil || saving || testing)
+                    .disabled(loadingNodeCfg || nodeCfg == nil || saving || testing || driveMountBlocked)
                 }
             }
             .task(id: trimmedSession) {
+                localDriveMounted = false
                 await loadNodeConfig()
             }
         }
@@ -499,12 +583,17 @@ struct JasnaConfigSheet: View {
     }
 
     private func save() async {
+        if driveMountBlocked {
+            store.showToast(.warning, title: "请先完成 /content/drive 直连挂载", detail: "当前设备尚未挂载 Google Drive，暂不允许启用挂载盘通道。")
+            return
+        }
         saving = true
         defer { saving = false }
         let trimmedRclone = rcloneConfigText.trimmingCharacters(in: .whitespacesAndNewlines)
         let didClearRclone = clearRclone
         do {
             let res = try await persistConfig()
+            onConfigPersisted?(res)
             let effMode = res.effective.uploadMode.lowercased()
             if hasActiveSession, effMode == "rclone", !didClearRclone,
                (!trimmedRclone.isEmpty || (res.rcloneConfigSet && !rcloneConfigured)) {
@@ -532,12 +621,24 @@ struct JasnaConfigSheet: View {
 
     private func saveAndTest() async {
         guard hasActiveSession else { return }
+        if driveMountBlocked {
+            store.showToast(.warning, title: "请先完成 /content/drive 直连挂载", detail: "当前设备尚未挂载 Google Drive，暂不允许启用挂载盘通道。")
+            return
+        }
         testing = true
-        defer { testing = false }
+        var didPersist = false
+        defer {
+            if didPersist {
+                onOverviewUpdated?()
+            }
+            testing = false
+        }
         let trimmedRclone = rcloneConfigText.trimmingCharacters(in: .whitespacesAndNewlines)
         let didClearRclone = clearRclone
         do {
             let resCfg = try await persistConfig()
+            didPersist = true
+            onConfigPersisted?(resCfg)
             var testMode = resCfg.effective.uploadMode.lowercased()
             if !resCfg.supportsDriveMount && testMode == "drive_mount" {
                 testMode = "rclone"
@@ -555,7 +656,6 @@ struct JasnaConfigSheet: View {
             )
             testResultOK = res.ok
             testResultMessage = res.message
-            onOverviewUpdated?()
             store.showToast(res.ok ? .success : .warning, title: res.ok ? "配置已保存且通道就绪" : "配置已保存（检测未通过）", detail: res.message)
         } catch {
             testResultOK = false

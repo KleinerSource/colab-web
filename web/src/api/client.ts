@@ -821,6 +821,11 @@ export const api = {
       `/api/sessions/${encodeURIComponent(session)}/jasna/tasks/${encodeURIComponent(taskId)}`,
       { method: 'DELETE' }
     ),
+  jasnaKillTmuxSession: (session: string, tabId: string) =>
+    request<{ killed: string }>(
+      `/api/sessions/${encodeURIComponent(session)}/jasna/tmux/${encodeURIComponent(tabId)}`,
+      { method: 'DELETE' }
+    ),
   listDownloads: (session: string, force = false) =>
     request<{ downloads: DownloadBatchStatus[] }>(
       `/api/sessions/${encodeURIComponent(session)}/downloads${force ? '?force=1' : ''}`

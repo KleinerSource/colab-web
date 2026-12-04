@@ -57,6 +57,11 @@ struct EditAccountSheet: View {
                             Text("rclone 独立通道").tag("rclone")
                             Text("Google Drive 挂载").tag("drive_mount")
                         }
+                        if uploadMode == "drive_mount" {
+                            Label("使用 Google Drive 挂载盘前，需先在目标 Colab 设备的「节点凭证与 Jasna 配置」中完成 /content/drive 直连挂载。", systemImage: "exclamationmark.triangle.fill")
+                                .font(.caption)
+                                .foregroundColor(.orange)
+                        }
                         TextField("Drive 目标路径 (如 gdrive:outputs)", text: $driveDest)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()

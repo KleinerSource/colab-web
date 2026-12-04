@@ -5,8 +5,13 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/binary"
+	"errors"
+	"fmt"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,10 +20,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
+	"golang.org/x/crypto/ssh"
 	"jasna-studio/internal/colab"
 	"jasna-studio/internal/config"
 	"jasna-studio/internal/nodes"
-	"golang.org/x/crypto/ssh"
 )
 
 type noopRunner struct{}
@@ -387,5 +393,291 @@ func TestDirectSSHLaneIsolationOverflowAndDisconnect(t *testing.T) {
 	}
 	if st := pool.Status(nodeKey); st.Active {
 		t.Fatalf("expected Active=false after Disconnect, got %+v", st)
+	}
+}
+
+func TestColabSSHUnavailableNegativeCache(t *testing.T) {
+	tmp := t.TempDir()
+	sessFile := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessFile, []byte(`{"g4":{"name":"g4","endpoint":"gpu-1"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "cfg.json"), config.AppOverrides{
+		SessionConfigPath: sessFile,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	pool := NewPool(&noopRunner{}, store)
+	pool.unsupportedTTL = 30 * time.Second
+	defer pool.Shutdown()
+
+	var dialCount atomic.Int32
+	ssh403Err := errors.New("Colab 运行时 SSH 通道被拒绝 (HTTP 403)：当前实例的 runtime-proxy token 无 SSH 权限，请改用 exec 通道或重建实例。")
+	pool.dialFn = func(ctx context.Context, session string, autoKey bool) (*ssh.Client, func(), error) {
+		dialCount.Add(1)
+		return nil, nil, ssh403Err
+	}
+
+	if !IsColabSSHUnavailableError(ssh403Err) {
+		t.Fatalf("expected IsColabSSHUnavailableError=true for 403 error")
+	}
+	if IsColabSSHUnavailableError(errors.New("network timeout")) {
+		t.Fatalf("expected IsColabSSHUnavailableError=false for generic error")
+	}
+
+	// First Acquire triggers dialFn and caches the 403 error.
+	if _, err := pool.Acquire(context.Background(), "g4", false); err == nil || !IsColabSSHUnavailableError(err) {
+		t.Fatalf("expected cached 403 error, got %v", err)
+	}
+	// Second Acquire must fail immediately from negative cache without calling dialFn again.
+	if _, err := pool.Acquire(context.Background(), "g4", false); err == nil || !IsColabSSHUnavailableError(err) {
+		t.Fatalf("expected cached 403 error on second Acquire, got %v", err)
+	}
+	if got := dialCount.Load(); got != 1 {
+		t.Fatalf("expected exactly 1 dial attempt due to negative cache, got %d", got)
+	}
+
+	// Disconnect clears the negative cache entry.
+	pool.Disconnect("g4")
+	if _, err := pool.Acquire(context.Background(), "g4", false); err == nil || !IsColabSSHUnavailableError(err) {
+		t.Fatalf("expected 403 error after Disconnect re-dial, got %v", err)
+	}
+	if got := dialCount.Load(); got != 2 {
+		t.Fatalf("expected second dial attempt after Disconnect cleared negative cache, got %d", got)
+	}
+}
+
+type statusStubRunner struct {
+	noopRunner
+	stdout string
+}
+
+func (r *statusStubRunner) Run(_ context.Context, _ colab.RunOptions, args ...string) (colab.RunResult, error) {
+	if len(args) > 0 && args[0] == "status" {
+		return colab.RunResult{Stdout: r.stdout}, nil
+	}
+	return colab.RunResult{}, nil
+}
+
+func TestDialColabSSHOverWebSocketOmitsOriginAndRunsSSH(t *testing.T) {
+	_, hostPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostSigner, err := ssh.NewSignerFromKey(hostPriv)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var sawErr atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/colab/ssh" {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Header.Get("Origin") != "" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"message":"Forbidden"}`))
+			return
+		}
+		if got := r.URL.Query().Get("colab-runtime-proxy-token"); got != "tok-123" {
+			sawErr.Store(fmt.Errorf("unexpected token query: %q", got))
+			http.Error(w, "bad token", http.StatusUnauthorized)
+			return
+		}
+		agents := r.URL.Query()["colab-client-agent"]
+		if len(agents) != 2 || agents[0] != "colab-cli" || agents[1] != "ssh-mode-proxy" {
+			sawErr.Store(fmt.Errorf("unexpected agent query params: %v", agents))
+			http.Error(w, "bad agent", http.StatusBadRequest)
+			return
+		}
+		if got := r.Header.Get("X-Colab-Client-Agent"); got != "colab-cli" {
+			sawErr.Store(fmt.Errorf("unexpected X-Colab-Client-Agent: %q", got))
+			http.Error(w, "bad agent header", http.StatusBadRequest)
+			return
+		}
+		pubHdr := r.Header.Get("X-Colab-Ssh-Pubkey")
+		if !strings.HasPrefix(pubHdr, "ssh-ed25519 ") {
+			sawErr.Store(fmt.Errorf("unexpected X-Colab-Ssh-Pubkey: %q", pubHdr))
+			http.Error(w, "bad pubkey", http.StatusBadRequest)
+			return
+		}
+		parsedPub, _, _, _, pubErr := ssh.ParseAuthorizedKey([]byte(pubHdr))
+		if pubErr != nil {
+			sawErr.Store(fmt.Errorf("ParseAuthorizedKey: %w", pubErr))
+			http.Error(w, "invalid pubkey", http.StatusBadRequest)
+			return
+		}
+
+		wsConn, acceptErr := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		if acceptErr != nil {
+			sawErr.Store(acceptErr)
+			return
+		}
+		wsConn.SetReadLimit(-1)
+		netConn := websocket.NetConn(r.Context(), wsConn, websocket.MessageBinary)
+		defer netConn.Close()
+
+		srvCfg := &ssh.ServerConfig{
+			PublicKeyCallback: func(_ ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
+				if string(key.Marshal()) != string(parsedPub.Marshal()) {
+					return nil, errors.New("public key mismatch")
+				}
+				return &ssh.Permissions{}, nil
+			},
+		}
+		srvCfg.AddHostKey(hostSigner)
+
+		_, chans, reqs, hsErr := ssh.NewServerConn(netConn, srvCfg)
+		if hsErr != nil {
+			sawErr.Store(hsErr)
+			return
+		}
+		go ssh.DiscardRequests(reqs)
+		for newChan := range chans {
+			if newChan.ChannelType() != "session" {
+				_ = newChan.Reject(ssh.UnknownChannelType, "unsupported")
+				continue
+			}
+			ch, chReqs, chErr := newChan.Accept()
+			if chErr != nil {
+				continue
+			}
+			go func(ch ssh.Channel, reqs <-chan *ssh.Request) {
+				defer ch.Close()
+				for req := range reqs {
+					if req.Type != "exec" {
+						if req.WantReply {
+							_ = req.Reply(false, nil)
+						}
+						continue
+					}
+					var cmdText string
+					if len(req.Payload) >= 4 {
+						ln := binary.BigEndian.Uint32(req.Payload[:4])
+						if int(ln)+4 <= len(req.Payload) {
+							cmdText = string(req.Payload[4 : 4+ln])
+						}
+					}
+					if req.WantReply {
+						_ = req.Reply(true, nil)
+					}
+					if cmdText == "echo hello-colab-ssh" {
+						_, _ = io.WriteString(ch, "hello-colab-ssh\n")
+					}
+					var exitBuf [4]byte
+					binary.BigEndian.PutUint32(exitBuf[:], 0)
+					_, _ = ch.SendRequest("exit-status", false, exitBuf[:])
+					return
+				}
+			}(ch, chReqs)
+		}
+	}))
+	defer srv.Close()
+
+	tmp := t.TempDir()
+	sessFile := filepath.Join(tmp, "sessions.json")
+	sessJSON := fmt.Sprintf(`{"g4":{"name":"g4","url":%q,"token":"tok-123","endpoint":"gpu-1"}}`, srv.URL)
+	if err := os.WriteFile(sessFile, []byte(sessJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "cfg.json"), config.AppOverrides{
+		SessionConfigPath: sessFile,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	if _, err := store.GenerateManagedEd25519Key(true); err != nil {
+		t.Fatal(err)
+	}
+
+	runner := &statusStubRunner{
+		stdout: "[g4] gpu-1 | Hardware: T4 | Shape: STANDARD | Variant: GPU | Status: IDLE\n",
+	}
+	pool := NewPool(runner, store)
+	defer pool.Shutdown()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	stdout, stderr, err := pool.Exec(ctx, "g4", "echo hello-colab-ssh", nil)
+	if v := sawErr.Load(); v != nil {
+		t.Fatalf("server reported error: %v", v)
+	}
+	if err != nil {
+		t.Fatalf("pool.Exec failed: %v (stderr=%q)", err, stderr)
+	}
+	if stdout != "hello-colab-ssh\n" {
+		t.Fatalf("unexpected stdout %q, want %q", stdout, "hello-colab-ssh\n")
+	}
+	if st := pool.Status("g4"); !st.Active {
+		t.Fatalf("expected pool status Active=true after Colab WS SSH dial, got %+v", st)
+	}
+}
+
+func TestDialColabSSHOverWebSocketMapsHTTP403And404(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{name: "http403", status: http.StatusForbidden, body: `{"message":"Forbidden"}`},
+		{name: "http404", status: http.StatusNotFound, body: "Not Found"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var hits atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				hits.Add(1)
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer srv.Close()
+
+			tmp := t.TempDir()
+			sessFile := filepath.Join(tmp, "sessions.json")
+			sessJSON := fmt.Sprintf(`{"g4":{"name":"g4","url":%q,"token":"tok-123","endpoint":"gpu-1"}}`, srv.URL)
+			if err := os.WriteFile(sessFile, []byte(sessJSON), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			store, err := config.NewStore(filepath.Join(tmp, "cfg.json"), config.AppOverrides{
+				SessionConfigPath: sessFile,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer store.Close()
+
+			if _, err := store.GenerateManagedEd25519Key(true); err != nil {
+				t.Fatal(err)
+			}
+
+			runner := &statusStubRunner{
+				stdout: "[g4] gpu-1 | Hardware: T4 | Shape: STANDARD | Variant: GPU | Status: IDLE\n",
+			}
+			pool := NewPool(runner, store)
+			pool.unsupportedTTL = 30 * time.Second
+			defer pool.Shutdown()
+
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+
+			_, err = pool.Acquire(ctx, "g4", false)
+			if err == nil || !IsColabSSHUnavailableError(err) {
+				t.Fatalf("expected IsColabSSHUnavailableError=true for status %d, got %v", tc.status, err)
+			}
+
+			_, err2 := pool.Acquire(ctx, "g4", false)
+			if err2 == nil || !IsColabSSHUnavailableError(err2) {
+				t.Fatalf("expected cached unavailable error on second Acquire, got %v", err2)
+			}
+			if got := hits.Load(); got != 1 {
+				t.Fatalf("expected exactly 1 HTTP hit due to negative cache, got %d", got)
+			}
+		})
 	}
 }

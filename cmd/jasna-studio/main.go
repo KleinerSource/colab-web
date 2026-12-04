@@ -324,7 +324,7 @@ func main() {
 			os.Exit(1)
 		}
 	case <-sigCtx.Done():
-		logger.Info("shutting down colab-web...")
+		logger.Info("shutting down Jasna Studio...")
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = httpSrv.Shutdown(shutdownCtx)

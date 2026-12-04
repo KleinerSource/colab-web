@@ -85,6 +85,25 @@ func ListLocalSessionNames(sessionsPath string) []string {
 	return names
 }
 
+// GetLocalSessionProxy returns the internal Colab runtime proxy URL and token for name from sessions.json.
+// The token must NEVER be exposed over any external API response.
+func GetLocalSessionProxy(sessionsPath, name string) (proxyURL, token string, ok bool) {
+	if strings.TrimSpace(name) == "" {
+		return "", "", false
+	}
+	m, err := loadLocalSessions(sessionsPath)
+	if err != nil {
+		return "", "", false
+	}
+	st, exists := m[name]
+	if !exists {
+		return "", "", false
+	}
+	proxyURL = strings.TrimSpace(st.URL)
+	token = strings.TrimSpace(st.Token)
+	return proxyURL, token, proxyURL != "" && token != ""
+}
+
 func loadCLISettings(configDir string) (cliSettings, error) {
 	p := filepath.Join(configDir, "settings.json")
 	data, err := os.ReadFile(p)

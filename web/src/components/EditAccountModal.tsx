@@ -350,6 +350,13 @@ export const EditAccountModal: React.FC<EditAccountModalProps> = ({ account, onC
                   </div>
                 </div>
 
+                {uploadMode === 'drive_mount' && (
+                  <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-700 dark:text-amber-300 leading-relaxed">
+                    提示：使用「Drive 挂载盘拷贝」前，需在目标 Colab 设备的「节点凭证与 Jasna 配置」中先完成{' '}
+                    <code className="font-mono">/content/drive</code> 挂载盘直连挂载，否则该设备不允许启用挂载盘通道。
+                  </div>
+                )}
+
                 <div>
                   <div className="flex items-center justify-between mb-1">
                     <label className="text-[11px] text-slate-500 dark:text-slate-400">

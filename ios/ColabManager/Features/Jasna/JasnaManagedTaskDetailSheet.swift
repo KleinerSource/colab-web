@@ -9,6 +9,7 @@ struct JasnaManagedTaskDetailSheet: View {
     var onOpenLogs: (ManagedTask) -> Void
     var onEdit: (ManagedTask) -> Void
     var onClone: (ManagedTask) -> Void
+    var onOpenTerminalModal: ((String, String, String) -> Void)? = nil
 
     @State private var busy = false
     @State private var reassignTargetNode = ""
@@ -312,8 +313,14 @@ struct JasnaManagedTaskDetailSheet: View {
                 }
                 if !liveTask.assignedNode.isEmpty {
                     ActionPillButton(title: "远程终端", icon: "terminal", tint: .accentColor) {
+                        let node = liveTask.assignedNode
+                        let title = "任务-\(liveTask.id.prefix(6))"
                         dismiss()
-                        store.openTerminal(session: liveTask.assignedNode, title: "任务-\(liveTask.id.prefix(6))")
+                        if let onOpenTerminalModal {
+                            onOpenTerminalModal(node, "term-1", title)
+                        } else {
+                            store.openTerminal(session: node, title: title)
+                        }
                     }
                 }
                 ActionPillButton(title: "复用配置", tint: .green) {

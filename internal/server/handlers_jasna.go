@@ -1080,3 +1080,18 @@ func (s *Server) handleJasnaReorderTasks(w http.ResponseWriter, r *http.Request)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"task_ids": ordered})
 }
+
+func (s *Server) handleJasnaKillTmuxSession(w http.ResponseWriter, r *http.Request) {
+	if !s.requireJasna(w) {
+		return
+	}
+	session := r.PathValue("name")
+	tabID := r.PathValue("tabId")
+	if err := s.jasna.KillTmuxSession(r.Context(), session, tabID); err != nil {
+		s.recordEvent(eventlog.LevelError, eventlog.CategoryJasna, "jasna.tmux_kill_failed", fmt.Sprintf("关闭后台终端会话失败 (%s)", tabID), extractErrDetail(err), session, tabID, "jasna")
+		writeCLIError(w, http.StatusBadRequest, err)
+		return
+	}
+	s.recordEvent(eventlog.LevelWarning, eventlog.CategoryJasna, "jasna.tmux_killed", fmt.Sprintf("已关闭后台终端会话 (%s)", tabID), "", session, tabID, "jasna")
+	writeJSON(w, http.StatusOK, map[string]any{"killed": tabID})
+}

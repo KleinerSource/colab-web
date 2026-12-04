@@ -45,7 +45,10 @@ const (
 	deployTmuxName    = "cw_jasna_deploy"
 )
 
-var reTaskID = regexp.MustCompile(`^(?:deploy|jasna_[a-f0-9]{8})$`)
+var (
+	reTaskID    = regexp.MustCompile(`^(?:deploy|jasna_[a-f0-9]{8})$`)
+	reTmuxTabID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,32}$`)
+)
 
 type overviewCacheEntry struct {
 	data      *DeviceOverview
@@ -2686,6 +2689,91 @@ func (m *Manager) CancelTask(ctx context.Context, session, taskID string) error 
 		m.markOverviewStaleAndRefresh(session, nil)
 	}
 	return err
+}
+
+// KillTmuxSession terminates a managed cw_* tmux (or screen) background terminal session on the target node
+// and immediately removes it from the cached DeviceOverview / SSE stream.
+func (m *Manager) KillTmuxSession(ctx context.Context, session, tabID string) error {
+	if err := m.requireOnlineSession(session); err != nil {
+		return err
+	}
+	tabID = strings.TrimSpace(tabID)
+	if !reTmuxTabID.MatchString(tabID) {
+		return errors.New("无效的终端会话 ID")
+	}
+	tmuxName := "cw_" + tabID
+
+	execCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+
+	if m.isTransportReadyForSession(session) {
+		cmd := fmt.Sprintf(
+			`S=%q; if command -v tmux >/dev/null 2>&1 && tmux has-session -t "=$S" 2>/dev/null; then tmux kill-session -t "=$S"; fi; if command -v screen >/dev/null 2>&1; then screen -S "$S" -X quit >/dev/null 2>&1 || true; fi`,
+			tmuxName,
+		)
+		_, stderr, err := m.execRemoteShell(execCtx, session, cmd, nil)
+		if err != nil {
+			msg := strings.TrimSpace(stderr)
+			if msg != "" {
+				return fmt.Errorf("关闭终端会话 %s 失败: %s: %w", tabID, msg, err)
+			}
+			return fmt.Errorf("关闭终端会话 %s 失败: %w", tabID, err)
+		}
+	} else {
+		if nk, err := nodes.ParseNodeKey(session); err == nil && (nk.Provider == nodes.ProviderLocal || nk.Provider == nodes.ProviderSSH) {
+			return fmt.Errorf("节点 %s 传输通道不可用", session)
+		}
+		if m.runner == nil {
+			return errors.New("未配置远端执行通道")
+		}
+		ref, refErr := m.parseSessionRef(session)
+		if refErr != nil {
+			return refErr
+		}
+		pyScript := fmt.Sprintf(`import shutil, subprocess
+name = %q
+if shutil.which("tmux"):
+    chk = subprocess.run(["tmux", "has-session", "-t", "=" + name], capture_output=True)
+    if chk.returncode == 0:
+        res = subprocess.run(["tmux", "kill-session", "-t", "=" + name], capture_output=True, text=True)
+        if res.returncode != 0:
+            raise RuntimeError((res.stderr or res.stdout or "").strip() or f"tmux kill-session exited with {res.returncode}")
+if shutil.which("screen"):
+    subprocess.run(["screen", "-S", name, "-X", "quit"], capture_output=True)
+`, tmuxName)
+		if _, err := m.runner.Run(execCtx, colab.RunOptions{AccountID: ref.AccountID, Stdin: strings.NewReader(pyScript)}, "exec", "-s", ref.SessionName, "--timeout", "15"); err != nil {
+			return err
+		}
+	}
+
+	var broadcastOv *DeviceOverview
+	m.mu.Lock()
+	if ce, ok := m.overviewCache[session]; ok && ce.data != nil {
+		cloned := cloneOverview(ce.data)
+		filtered := make([]TmuxSessionInfo, 0, len(cloned.TmuxSessions))
+		for _, ts := range cloned.TmuxSessions {
+			if ts.TabID == tabID || ts.Name == tmuxName {
+				continue
+			}
+			filtered = append(filtered, ts)
+		}
+		cloned.TmuxSessions = filtered
+		ce.data = cloned
+		ce.fetchedAt = time.Time{}
+		m.overviewCache[session] = ce
+		broadcastOv = cloneOverview(cloned)
+	}
+	hub := m.streamHubs[session]
+	m.mu.Unlock()
+
+	if hub != nil {
+		if broadcastOv != nil {
+			hub.broadcast(SessionStreamEvent{Type: "overview", Overview: broadcastOv})
+		}
+		hub.nudge()
+	}
+	m.markOverviewStaleAndRefresh(session, nil)
+	return nil
 }
 
 // DeleteTask deletes a finished/cancelled/failed/local_only task record and logs without deleting output video files.

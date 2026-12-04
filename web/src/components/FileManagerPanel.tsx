@@ -51,6 +51,7 @@ export interface FileManagerPanelProps {
   sessionExists: boolean;
   defaultPath?: string;
   compact?: boolean;
+  modalZIndexClass?: string;
   onSendToTerminal?: (text: string) => void;
   onUploadCountChange?: (activeCount: number) => void;
 }
@@ -110,6 +111,7 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
   sessionExists,
   defaultPath,
   compact = false,
+  modalZIndexClass = 'z-50',
   onSendToTerminal,
   onUploadCountChange,
 }) => {
@@ -1150,6 +1152,7 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
         title="在线编辑"
         subtitle={<span className="font-mono">{editingPath}</span>}
         maxWidth="3xl"
+        zIndexClass={modalZIndexClass}
         headerExtra={
           <button
             type="button"
@@ -1208,6 +1211,7 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
       onClose={() => setModal(null)}
       busy={busyOp}
       maxWidth="md"
+      zIndexClass={modalZIndexClass}
       title={
         modal?.type === 'rename'
           ? `重命名: ${modal.entry.name}`

@@ -2,6 +2,27 @@
 
 本项目所有重要版本变更均记录在此文件中。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，版本号遵循语义化版本规范。
 
+## [0.8.3] - 2026-12-04
+
+### 新增功能与体验优化
+
+- **模态框终端与文件管理器同屏重构（Web + iOS）**：
+  - Web [`TerminalModal.tsx`](web/src/components/TerminalModal.tsx) 与 iOS [`TerminalModalSheet.swift`](ios/ColabManager/Features/Terminal/TerminalModalSheet.swift) 默认并排开启文件管理器（Web 支持右侧分屏拖拽调宽并记忆宽度，iOS 支持嵌入模式 [`FileManagerView.swift`](ios/ColabManager/Features/More/Files/FileManagerView.swift) `分屏` / `终端` / `文件` 切换与发送 `cd`/路径到终端，并适配嵌套子弹窗 `z-index` 层级）；禁用点击背景遮罩或下拉手势误触关闭，避免误关正在交互的终端。
+  - Web [`JasnaStudio.tsx`](web/src/pages/JasnaStudio.tsx) 与 iOS [`JasnaStudioView.swift`](ios/ColabManager/Features/Jasna/JasnaStudioView.swift) 将 Jasna 工作室全量终端入口统一改为模态框打开，移除「更新 Jasna 版本」旁冗余终端入口，并将「+ 新建终端」迁入「设备并行后台会话 (tmux)」栏。
+- **远端后台 tmux 终端会话主动关闭（Go 后端 + Web + iOS）**：
+  - 后端 [`manager.go`](internal/jasna/manager.go)、[`handlers_jasna.go`](internal/server/handlers_jasna.go) 与 [`server.go`](internal/server/server.go) 新增 `DELETE /api/sessions/{name}/jasna/tmux/{tabId}`（`KillTmuxSession`），终止远端 `cw_<tabId>` 会话后即时更新 `overviewCache` 与推送 SSE。
+  - 双端在「设备并行后台会话 (tmux)」中为每条会话卡片新增仅图标关闭按钮与二次确认弹窗（关联任务或下载批次时自动衔接对应任务停止确认）。
+- **账号管理卡片紧凑化与不撑高错误展示（Web + iOS）**：
+  - Web [`Accounts.tsx`](web/src/pages/Accounts.tsx) 将主操作按钮改为紧凑尺寸、次级管理按钮统一为仅图标按钮配即时悬停提示，并对齐同排卡片底部操作栏。
+  - 双端（[`Accounts.tsx`](web/src/pages/Accounts.tsx) / [`AccountsView.swift`](ios/ColabManager/Features/More/Accounts/AccountsView.swift)）移除卡片内联超长报错区块，改为标题栏交互式错误徽章（Web 支持悬停摘要预览，双端均支持点击打开完整错误详情弹窗、一键复制与重新刷新诊断）。
+
+### 交互约束与缺陷修复
+
+- **Google Drive 挂载盘前置门禁（Web + iOS）**：
+  - [`JasnaStudio.tsx`](web/src/pages/JasnaStudio.tsx)、[`JasnaConfigSheet.swift`](ios/ColabManager/Features/Jasna/JasnaConfigSheet.swift) 与账号编辑弹窗（[`EditAccountModal.tsx`](web/src/components/EditAccountModal.tsx) / [`EditAccountSheet.swift`](ios/ColabManager/Features/More/Accounts/EditAccountSheet.swift)）强制要求完成 `/content/drive` 挂载盘直连挂载后，才允许选用「Google Drive 挂载盘」、编辑挂载输出目录或保存测试配置，挂载完成后即时解锁。
+- **修复节点存储配置「保存并同步测试」后状态徽章不刷新（Web + iOS）**：
+  - 修复点击「保存并同步测试」后未及时回写节点独立配置 `sessionCfgMeta` 导致卡片徽章仍显示旧存储模式（需刷新页面才更新）的问题；双端统一按当前生效 `upload_mode` 优先判定状态徽章（`本地保留` / `本地目录归档` / `rclone` / `Drive 挂载`）。
+
 ## [0.8.2] - 2026-12-04
 
 ### 新增功能与体验统一

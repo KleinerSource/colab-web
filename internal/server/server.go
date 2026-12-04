@@ -241,6 +241,7 @@ func (s *Server) registerRoutes(ui http.Handler) {
 	s.mux.HandleFunc("POST /api/sessions/{name}/jasna/tasks/{taskId}/resume", s.handleJasnaResumeTask)
 	s.mux.HandleFunc("POST /api/sessions/{name}/jasna/tasks/{taskId}/retry-upload", s.handleJasnaRetryUpload)
 	s.mux.HandleFunc("DELETE /api/sessions/{name}/jasna/tasks/{taskId}", s.handleJasnaDeleteTask)
+	s.mux.HandleFunc("DELETE /api/sessions/{name}/jasna/tmux/{tabId}", s.handleJasnaKillTmuxSession)
 	s.mux.HandleFunc("GET /api/sessions/{name}/downloads", s.handleListDownloads)
 	s.mux.HandleFunc("POST /api/sessions/{name}/downloads", s.handleSubmitDownload)
 	s.mux.HandleFunc("GET /api/sessions/{name}/downloads/{batchId}/logs", s.handleDownloadLogs)

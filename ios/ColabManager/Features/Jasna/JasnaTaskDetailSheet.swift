@@ -29,6 +29,7 @@ struct JasnaTaskDetailSheet: View {
     let onDelete: (() async -> Bool)?
     var onTaskStateChanged: (() -> Void)? = nil
     var onRefresh: (@MainActor () async -> Void)? = nil
+    var onOpenTerminalModal: ((String, String, String) -> Void)? = nil
 
     @State private var showLogsSheet = false
     @State private var confirmCancel = false
@@ -639,12 +640,18 @@ struct JasnaTaskDetailSheet: View {
                             variant: .tinted,
                             size: .regular
                         ) {
+                            let tabId = task.tabId
+                            let title = "Jasna-\(task.id.suffix(4))"
                             dismiss()
-                            store.openTerminal(
-                                session: session,
-                                tabId: task.tabId,
-                                title: "Jasna-\(task.id.suffix(4))"
-                            )
+                            if let onOpenTerminalModal {
+                                onOpenTerminalModal(session, tabId, title)
+                            } else {
+                                store.openTerminal(
+                                    session: session,
+                                    tabId: tabId,
+                                    title: title
+                                )
+                            }
                         }
                     }
 

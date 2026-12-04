@@ -259,10 +259,15 @@ func (b *Bridge) HandleWS(w http.ResponseWriter, r *http.Request, sessionName st
 		}
 	}
 	if err != nil {
-		sendErr(err.Error())
 		if lease != nil {
 			lease.Release()
 		}
+		if nk.Provider != nodes.ProviderSSH && nk.Provider != nodes.ProviderLocal &&
+			sshpool.IsColabSSHUnavailableError(err) && b.runner != nil {
+			b.handleColabSSHFallback(ctx, cancel, ws, nk, tabID, workDir, cols, rows, writeWSText, writeWSBinary, sendStatus, sendErr)
+			return
+		}
+		sendErr(err.Error())
 		_ = ws.Close(websocket.StatusNormalClosure, "ssh tunnel failed")
 		return
 	}

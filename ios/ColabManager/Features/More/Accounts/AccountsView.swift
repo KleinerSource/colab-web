@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct AccountsView: View {
     @EnvironmentObject private var store: AppStore
@@ -6,6 +7,7 @@ struct AccountsView: View {
     @State private var showAddSheet = false
     @State private var reauthTarget: AccountSummary?
     @State private var editTarget: AccountSummary?
+    @State private var errorDetailAccount: AccountSummary?
     @State private var busyAccountId: String?
     @State private var deleteCandidate: AccountSummary?
 
@@ -109,6 +111,91 @@ struct AccountsView: View {
             EditAccountSheet(account: acc)
                 .environmentObject(store)
         }
+        .sheet(item: $errorDetailAccount) { acc in
+            let liveAcc = store.accounts.first(where: { $0.id == acc.id }) ?? acc
+            let liveErr = (liveAcc.lastError ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            NavigationStack {
+                VStack(alignment: .leading, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 8) {
+                            Circle()
+                                .fill(AccountColorPalette.color(for: liveAcc.color))
+                                .frame(width: 10, height: 10)
+                            Text(liveAcc.name)
+                                .font(.headline)
+                        }
+                        if let email = liveAcc.email, !email.isEmpty {
+                            Text(email)
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                    }
+
+                    if liveErr.isEmpty {
+                        Label("当前账号未记录诊断错误。", systemImage: "checkmark.circle.fill")
+                            .font(.subheadline)
+                            .foregroundColor(.green)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding()
+                            .background(Color.green.opacity(0.08))
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    } else {
+                        ScrollView {
+                            Text(liveErr)
+                                .font(.caption.monospaced())
+                                .foregroundColor(.red)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .padding(12)
+                        .background(Color.red.opacity(0.08))
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(Color.red.opacity(0.28), lineWidth: 0.75)
+                        )
+                    }
+
+                    HStack(spacing: 10) {
+                        if !liveErr.isEmpty {
+                            ActionPillButton(
+                                title: "复制错误信息",
+                                icon: "doc.on.doc",
+                                tint: .secondary,
+                                variant: .neutral,
+                                size: .compact
+                            ) {
+                                UIPasteboard.general.string = liveErr
+                                store.showToast(.success, title: "已复制错误信息")
+                            }
+                        }
+
+                        ActionPillButton(
+                            title: busyAccountId == liveAcc.id ? "刷新中..." : "重新刷新诊断",
+                            icon: "arrow.clockwise",
+                            tint: .orange,
+                            variant: .tinted,
+                            size: .compact,
+                            isLoading: busyAccountId == liveAcc.id
+                        ) {
+                            Task { await refreshAccount(liveAcc) }
+                        }
+                        .disabled(busyAccountId == liveAcc.id)
+
+                        Spacer()
+                    }
+                }
+                .padding(16)
+                .navigationTitle("账号诊断错误详情")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("关闭") { errorDetailAccount = nil }
+                    }
+                }
+            }
+            .presentationDetents([.medium, .large])
+        }
         .confirmationDialog(
             "删除账号",
             isPresented: Binding(
@@ -148,10 +235,26 @@ struct AccountsView: View {
                         }
                         if !acc.enabled {
                             StatusBadge(text: "已停用", color: .gray, compact: true)
-                        } else if acc.healthy == true {
-                            StatusBadge(text: "凭据正常", color: .green, compact: true)
-                        } else if acc.healthy == false || !acc.credentialsSet {
-                            StatusBadge(text: "需授权", color: .red, compact: true)
+                        } else {
+                            let hasErr = acc.lastError?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+                            if acc.healthy == true {
+                                StatusBadge(text: "凭据正常", color: .green, compact: true)
+                            }
+                            if hasErr {
+                                Button {
+                                    errorDetailAccount = acc
+                                } label: {
+                                    StatusBadge(
+                                        text: (acc.healthy == false || !acc.credentialsSet) ? "需检查 · 详情" : "最近异常",
+                                        color: .red,
+                                        icon: "exclamationmark.triangle.fill",
+                                        compact: true
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                            } else if acc.healthy == false || !acc.credentialsSet {
+                                StatusBadge(text: "需授权", color: .red, compact: true)
+                            }
                         }
                     }
 
@@ -210,6 +313,14 @@ struct AccountsView: View {
                             Label("编辑配置（代理 / Drive / 颜色）", systemImage: "slider.horizontal.3")
                         }
 
+                        if let err = acc.lastError, !err.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            Button {
+                                errorDetailAccount = acc
+                            } label: {
+                                Label("查看诊断错误", systemImage: "exclamationmark.triangle")
+                            }
+                        }
+
                         if acc.id != "default" {
                             Divider()
                             Button(role: .destructive) {
@@ -253,13 +364,6 @@ struct AccountsView: View {
                 }
             }
             .font(.caption)
-
-            if let err = acc.lastError, !err.isEmpty {
-                Text(err)
-                    .font(.caption2)
-                    .foregroundColor(.red)
-                    .lineLimit(2)
-            }
         }
         .padding(.vertical, 4)
         .contentShape(Rectangle())

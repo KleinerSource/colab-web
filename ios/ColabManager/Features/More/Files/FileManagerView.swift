@@ -7,6 +7,9 @@ struct FileManagerView: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var initialSession: String? = nil
+    var embedded: Bool = false
+    var defaultPath: String? = nil
+    var onSendToTerminal: ((String) -> Void)? = nil
 
     @State private var selectedSession = ""
     @State private var currentPath = "/content"
@@ -60,6 +63,77 @@ struct FileManagerView: View {
     }
 
     var body: some View {
+        applyStandaloneChrome(baseContent)
+            .onAppear {
+                syncSession()
+            }
+            .onChange(of: store.sessions) { _ in
+                syncSession()
+            }
+            .onChange(of: store.selectedAccountFilter) { _ in
+                syncSession()
+            }
+            .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.data], allowsMultipleSelection: true) { res in
+                if case .success(let urls) = res {
+                    Task { await uploadURLs(urls) }
+                }
+            }
+            .alert("新建文件夹", isPresented: $showNewFolderAlert) {
+                TextField("文件夹名称", text: $newFolderName)
+                    .textInputAutocapitalization(.never)
+                Button("创建") { Task { await createFolder() } }
+                Button("取消", role: .cancel) {}
+            }
+            .alert("新建文件", isPresented: $showNewFileAlert) {
+                TextField("文件名 (如 run.py)", text: $newFileName)
+                    .textInputAutocapitalization(.never)
+                Button("创建并编辑") { Task { await createEmptyFile() } }
+                Button("取消", role: .cancel) {}
+            }
+            .alert("重命名", isPresented: Binding(get: { renameTarget != nil }, set: { if !$0 { renameTarget = nil } })) {
+                TextField("新名称", text: $renameText)
+                    .textInputAutocapitalization(.never)
+                Button("确定") { Task { await performRename() } }
+                Button("取消", role: .cancel) {}
+            }
+            .alert("修改权限 (chmod)", isPresented: Binding(get: { chmodTarget != nil }, set: { if !$0 { chmodTarget = nil } })) {
+                TextField("如 755 或 +x", text: $chmodText)
+                    .textInputAutocapitalization(.never)
+                Button("应用") { Task { await performChmod() } }
+                Button("取消", role: .cancel) {}
+            }
+            .alert(batchTitle, isPresented: Binding(get: { batchMoveMode != nil }, set: { if !$0 { batchMoveMode = nil; batchTargetPaths = [] } })) {
+                TextField("目标路径", text: $batchDestInput)
+                    .textInputAutocapitalization(.never)
+                Button("执行") { Task { await performBatchTransfer() } }
+                Button("取消", role: .cancel) {}
+            }
+            .alert("文件属性", isPresented: Binding(get: { statResult != nil }, set: { if !$0 { statResult = nil } })) {
+                Button("好", role: .cancel) {}
+            } message: {
+                if let st = statResult {
+                    Text("路径：\(st.path)\n大小：\(DateFormatters.formatBytes(st.size))\n类型：\(st.isDir ? "目录" : "文件")")
+                }
+            }
+            .confirmationDialog("确认删除所选项目？", isPresented: $showDeleteConfirm, titleVisibility: .visible) {
+                Button("永久删除 (\(confirmDeletePaths.count) 项)", role: .destructive) {
+                    Task { await deletePaths(confirmDeletePaths) }
+                }
+                Button("取消", role: .cancel) {}
+            }
+            .sheet(isPresented: $showEditor) {
+                if let path = editingFilePath {
+                    FileEditorView(session: selectedSession, remotePath: path)
+                        .environmentObject(store)
+                }
+            }
+            .sheet(item: $shareItem) { item in
+                ActivityViewController(activityItems: [item.url])
+            }
+    }
+
+    @ViewBuilder
+    private var baseContent: some View {
         Group {
             if activeSessions.isEmpty {
                 RefreshableEmptyScrollView(onRefresh: { await store.refreshAll() }) {
@@ -72,7 +146,11 @@ struct FileManagerView: View {
                 .background(AppTheme.canvasBackground)
             } else {
                 VStack(spacing: 0) {
-                    deviceSelectorBar
+                    if embedded {
+                        embeddedToolbar
+                    } else {
+                        deviceSelectorBar
+                    }
                     Divider()
                     breadcrumbBar
                     Divider()
@@ -129,109 +207,148 @@ struct FileManagerView: View {
                 }
             }
         }
-        .navigationTitle("远程文件")
-        .navigationBarTitleDisplayMode(.inline)
-        .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: "筛选文件名")
-        .toolbar {
-            ToolbarItem(placement: .navigationBarTrailing) {
-                HStack(spacing: 12) {
-                    if !activeSessions.isEmpty {
-                        Button(editMode == .active ? "完成" : "多选") {
-                            withAnimation {
-                                editMode = editMode == .active ? .inactive : .active
-                                selection.removeAll()
-                            }
-                        }
+    }
 
-                        Menu {
-                            Button {
-                                showFileImporter = true
-                            } label: {
-                                Label("从文件 App 上传", systemImage: "arrow.up.doc")
+    @ViewBuilder
+    private func applyStandaloneChrome<Content: View>(_ content: Content) -> some View {
+        if embedded {
+            content
+        } else {
+            content
+                .navigationTitle("远程文件")
+                .navigationBarTitleDisplayMode(.inline)
+                .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: "筛选文件名")
+                .toolbar {
+                    ToolbarItem(placement: .navigationBarTrailing) {
+                        HStack(spacing: 12) {
+                            if !activeSessions.isEmpty {
+                                Button(editMode == .active ? "完成" : "多选") {
+                                    withAnimation {
+                                        editMode = editMode == .active ? .inactive : .active
+                                        selection.removeAll()
+                                    }
+                                }
+
+                                Menu {
+                                    Button {
+                                        showFileImporter = true
+                                    } label: {
+                                        Label("从文件 App 上传", systemImage: "arrow.up.doc")
+                                    }
+                                    Button {
+                                        showNewFolderAlert = true
+                                    } label: {
+                                        Label("新建文件夹", systemImage: "folder.badge.plus")
+                                    }
+                                    Button {
+                                        showNewFileAlert = true
+                                    } label: {
+                                        Label("新建文本文件", systemImage: "doc.badge.plus")
+                                    }
+                                } label: {
+                                    Image(systemName: "plus.circle.fill")
+                                }
                             }
-                            Button {
-                                showNewFolderAlert = true
-                            } label: {
-                                Label("新建文件夹", systemImage: "folder.badge.plus")
-                            }
-                            Button {
-                                showNewFileAlert = true
-                            } label: {
-                                Label("新建文本文件", systemImage: "doc.badge.plus")
-                            }
-                        } label: {
-                            Image(systemName: "plus.circle.fill")
                         }
                     }
                 }
+        }
+    }
+
+    private var embeddedToolbar: some View {
+        VStack(spacing: 6) {
+            HStack(spacing: 8) {
+                Label("文件管理", systemImage: "folder.fill")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(.primary)
+
+                Spacer(minLength: 4)
+
+                if let onSendToTerminal {
+                    Button {
+                        let escaped = currentPath.replacingOccurrences(of: "'", with: "'\\''")
+                        onSendToTerminal("cd '\(escaped)'\n")
+                    } label: {
+                        Label("终端 cd", systemImage: "terminal")
+                            .font(.caption2.weight(.medium))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Color.accentColor.opacity(0.14))
+                            .foregroundColor(.accentColor)
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Button {
+                    Task { await loadDir(currentPath) }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .padding(5)
+                }
+                .buttonStyle(.plain)
+
+                Menu {
+                    Button {
+                        showFileImporter = true
+                    } label: {
+                        Label("从文件 App 上传", systemImage: "arrow.up.doc")
+                    }
+                    Button {
+                        showNewFolderAlert = true
+                    } label: {
+                        Label("新建文件夹", systemImage: "folder.badge.plus")
+                    }
+                    Button {
+                        showNewFileAlert = true
+                    } label: {
+                        Label("新建文本文件", systemImage: "doc.badge.plus")
+                    }
+                    Divider()
+                    Button {
+                        withAnimation {
+                            editMode = editMode == .active ? .inactive : .active
+                            selection.removeAll()
+                        }
+                    } label: {
+                        Label(editMode == .active ? "退出多选" : "批量多选", systemImage: "checklist")
+                    }
+                } label: {
+                    Image(systemName: "plus.circle.fill")
+                        .font(.subheadline)
+                        .foregroundColor(.accentColor)
+                }
             }
-        }
-        .onAppear {
-            syncSession()
-        }
-        .onChange(of: store.sessions) { _ in
-            syncSession()
-        }
-        .onChange(of: store.selectedAccountFilter) { _ in
-            syncSession()
-        }
-        .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.data], allowsMultipleSelection: true) { res in
-            if case .success(let urls) = res {
-                Task { await uploadURLs(urls) }
+
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+                TextField("筛选当前目录文件名", text: $searchText)
+                    .font(.caption)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                if !searchText.isEmpty {
+                    Button {
+                        searchText = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
             }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(AppTheme.insetBackground)
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
-        .alert("新建文件夹", isPresented: $showNewFolderAlert) {
-            TextField("文件夹名称", text: $newFolderName)
-                .textInputAutocapitalization(.never)
-            Button("创建") { Task { await createFolder() } }
-            Button("取消", role: .cancel) {}
-        }
-        .alert("新建文件", isPresented: $showNewFileAlert) {
-            TextField("文件名 (如 run.py)", text: $newFileName)
-                .textInputAutocapitalization(.never)
-            Button("创建并编辑") { Task { await createEmptyFile() } }
-            Button("取消", role: .cancel) {}
-        }
-        .alert("重命名", isPresented: Binding(get: { renameTarget != nil }, set: { if !$0 { renameTarget = nil } })) {
-            TextField("新名称", text: $renameText)
-                .textInputAutocapitalization(.never)
-            Button("确定") { Task { await performRename() } }
-            Button("取消", role: .cancel) {}
-        }
-        .alert("修改权限 (chmod)", isPresented: Binding(get: { chmodTarget != nil }, set: { if !$0 { chmodTarget = nil } })) {
-            TextField("如 755 或 +x", text: $chmodText)
-                .textInputAutocapitalization(.never)
-            Button("应用") { Task { await performChmod() } }
-            Button("取消", role: .cancel) {}
-        }
-        .alert(batchTitle, isPresented: Binding(get: { batchMoveMode != nil }, set: { if !$0 { batchMoveMode = nil; batchTargetPaths = [] } })) {
-            TextField("目标路径", text: $batchDestInput)
-                .textInputAutocapitalization(.never)
-            Button("执行") { Task { await performBatchTransfer() } }
-            Button("取消", role: .cancel) {}
-        }
-        .alert("文件属性", isPresented: Binding(get: { statResult != nil }, set: { if !$0 { statResult = nil } })) {
-            Button("好", role: .cancel) {}
-        } message: {
-            if let st = statResult {
-                Text("路径：\(st.path)\n大小：\(DateFormatters.formatBytes(st.size))\n类型：\(st.isDir ? "目录" : "文件")")
-            }
-        }
-        .confirmationDialog("确认删除所选项目？", isPresented: $showDeleteConfirm, titleVisibility: .visible) {
-            Button("永久删除 (\(confirmDeletePaths.count) 项)", role: .destructive) {
-                Task { await deletePaths(confirmDeletePaths) }
-            }
-            Button("取消", role: .cancel) {}
-        }
-        .sheet(isPresented: $showEditor) {
-            if let path = editingFilePath {
-                FileEditorView(session: selectedSession, remotePath: path)
-                    .environmentObject(store)
-            }
-        }
-        .sheet(item: $shareItem) { item in
-            ActivityViewController(activityItems: [item.url])
-        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(AppTheme.canvasBackground)
     }
 
     private var deviceSelectorBar: some View {
@@ -423,6 +540,14 @@ struct FileManagerView: View {
             } label: {
                 Label("复制路径", systemImage: "doc.on.doc")
             }
+            if let onSendToTerminal {
+                Button {
+                    let escaped = entry.path.replacingOccurrences(of: "'", with: "'\\''")
+                    onSendToTerminal(entry.isDir ? "cd '\(escaped)'\n" : "'\(escaped)' ")
+                } label: {
+                    Label(entry.isDir ? "在终端中 cd 到此目录" : "发送路径到终端", systemImage: "terminal")
+                }
+            }
         }
 
         Divider()
@@ -474,19 +599,22 @@ struct FileManagerView: View {
     }
 
     private func syncSession() {
+        let trimmedDefault = defaultPath?.trimmingCharacters(in: .whitespacesAndNewlines)
         if let initS = initialSession, let matched = activeSessions.first(where: { $0.apiKey == initS }) {
             if selectedSession != initS {
                 selectedSession = initS
-                batchDestInput = matched.effectiveWorkDir
-                Task { await loadDir(matched.effectiveWorkDir) }
+                let startPath = (trimmedDefault?.isEmpty == false) ? trimmedDefault! : matched.effectiveWorkDir
+                batchDestInput = startPath
+                Task { await loadDir(startPath) }
             }
             return
         }
         if selectedSession.isEmpty || !activeSessions.contains(where: { $0.apiKey == selectedSession }),
            let first = activeSessions.first {
             selectedSession = first.apiKey
-            batchDestInput = first.effectiveWorkDir
-            Task { await loadDir(first.effectiveWorkDir) }
+            let startPath = (trimmedDefault?.isEmpty == false) ? trimmedDefault! : first.effectiveWorkDir
+            batchDestInput = startPath
+            Task { await loadDir(startPath) }
         }
     }
 

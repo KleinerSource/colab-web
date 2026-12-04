@@ -76,7 +76,32 @@ const (
 	laneData                  = "data"
 	defaultDirectSSHIdleGrace = 10 * time.Minute
 	defaultDirectMaxChannels  = 6
+	defaultColabSSHUnsupTTL   = 5 * time.Minute
 )
+
+type unsupportedSSHEntry struct {
+	err   error
+	until time.Time
+}
+
+// IsColabSSHUnavailableError reports whether err indicates Colab runtime-proxy rejected SSH (403/404)
+// so callers should fall back to Jupyter / `colab exec` instead of retrying `/colab/ssh`.
+func IsColabSSHUnavailableError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	if strings.Contains(msg, "runtime-proxy token 无 SSH 权限") ||
+		strings.Contains(msg, "未开启 SSH 端点") ||
+		strings.Contains(msg, "Forbidden (HTTP 403)") ||
+		strings.Contains(msg, "Endpoint not found (HTTP 404)") {
+		return true
+	}
+	if strings.Contains(msg, "/colab/ssh") && (strings.Contains(msg, "403") || strings.Contains(msg, "404")) {
+		return true
+	}
+	return false
+}
 
 // Pool enforces at most one underlying `colab ssh --proxy-mode` tunnel per Colab device
 // and multiplexes SSH channels (terminals, streaming files, fast probes) over it, while allowing
@@ -87,11 +112,13 @@ type Pool struct {
 	idleGrace         time.Duration
 	directIdleGrace   time.Duration
 	directMaxChannels int
+	unsupportedTTL    time.Duration
 
-	mu       sync.Mutex
-	entries  map[string]*poolEntry   // Colab single-tunnel pool: session -> entry
-	sshLanes map[string][]*poolEntry // Direct SSH multi-lane pool: session::lane -> entries
-	inflight map[string]*dialCall
+	mu          sync.Mutex
+	entries     map[string]*poolEntry         // Colab single-tunnel pool: session -> entry
+	sshLanes    map[string][]*poolEntry       // Direct SSH multi-lane pool: session::lane -> entries
+	inflight    map[string]*dialCall
+	unsupported map[string]unsupportedSSHEntry // Short negative cache when /colab/ssh returns 403/404
 
 	dialFn func(ctx context.Context, session string, autoKey bool) (*ssh.Client, func(), error)
 }
@@ -104,9 +131,11 @@ func NewPool(runner colab.Runner, store *config.Store) *Pool {
 		idleGrace:         90 * time.Second,
 		directIdleGrace:   defaultDirectSSHIdleGrace,
 		directMaxChannels: defaultDirectMaxChannels,
+		unsupportedTTL:    defaultColabSSHUnsupTTL,
 		entries:           make(map[string]*poolEntry),
 		sshLanes:          make(map[string][]*poolEntry),
 		inflight:          make(map[string]*dialCall),
+		unsupported:       make(map[string]unsupportedSSHEntry),
 	}
 	p.dialFn = p.dialReal
 	return p
@@ -164,6 +193,13 @@ func (p *Pool) Acquire(ctx context.Context, rawSession string, autoKey bool) (*L
 
 	for {
 		p.mu.Lock()
+		if ue, ok := p.unsupported[session]; ok {
+			if time.Now().Before(ue.until) {
+				p.mu.Unlock()
+				return nil, ue.err
+			}
+			delete(p.unsupported, session)
+		}
 		if ent, ok := p.entries[session]; ok && !ent.closed {
 			if ent.idleTimer != nil {
 				ent.idleTimer.Stop()
@@ -196,11 +232,18 @@ func (p *Pool) Acquire(ctx context.Context, rawSession string, autoKey bool) (*L
 		p.mu.Lock()
 		delete(p.inflight, session)
 		if err != nil {
+			if IsColabSSHUnavailableError(err) && p.unsupportedTTL > 0 {
+				p.unsupported[session] = unsupportedSSHEntry{
+					err:   err,
+					until: time.Now().Add(p.unsupportedTTL),
+				}
+			}
 			call.err = err
 			close(call.done)
 			p.mu.Unlock()
 			return nil, err
 		}
+		delete(p.unsupported, session)
 
 		ent := &poolEntry{
 			session:     session,
@@ -744,6 +787,7 @@ func (p *Pool) Status(rawSession string) TunnelStatus {
 func (p *Pool) Disconnect(rawSession string) bool {
 	session := canonicalSessionKey(rawSession)
 	p.mu.Lock()
+	delete(p.unsupported, session)
 	var toClose []*poolEntry
 	if ent, ok := p.entries[session]; ok && !ent.closed {
 		if ent.idleTimer != nil {
@@ -769,6 +813,7 @@ func (p *Pool) Disconnect(rawSession string) bool {
 		}
 		delete(p.sshLanes, lk)
 	}
+	p.unsupported = make(map[string]unsupportedSSHEntry)
 	p.mu.Unlock()
 
 	for _, ent := range toClose {
@@ -786,6 +831,12 @@ func (p *Pool) DisconnectAccount(accountID string) int {
 		want = config.DefaultSystemAccountID
 	}
 	p.mu.Lock()
+	for k := range p.unsupported {
+		ref, err := colab.ParseSessionRef(k, config.DefaultSystemAccountID)
+		if err == nil && ref.AccountID == want {
+			delete(p.unsupported, k)
+		}
+	}
 	var toClose []*poolEntry
 	for k, ent := range p.entries {
 		ref, err := colab.ParseSessionRef(k, config.DefaultSystemAccountID)
@@ -834,6 +885,7 @@ func (p *Pool) Shutdown() {
 		}
 		delete(p.sshLanes, lk)
 	}
+	p.unsupported = make(map[string]unsupportedSSHEntry)
 	p.mu.Unlock()
 
 	for _, ent := range list {
@@ -873,6 +925,9 @@ func (p *Pool) dialReal(ctx context.Context, rawSession string, autoKey bool) (*
 	signer, keyPath, err := p.store.ResolveSSHSigner(autoKey)
 	if err != nil {
 		return nil, nil, err
+	}
+	if proxyURL, token, hasProxy := colab.GetLocalSessionProxy(p.store.ResolveAccountSessionFilePath(ref.AccountID), ref.SessionName); hasProxy {
+		return p.dialColabWebSocketSSH(ctx, ref, proxyURL, token, signer)
 	}
 	bin, err := p.store.ResolveColabBin()
 	if err != nil {

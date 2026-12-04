@@ -3051,3 +3051,71 @@ func TestPreflightColabFallsBackFromSSHToExecAndSendsRequestJSON(t *testing.T) {
 		t.Fatalf("expected preflight stdin JSON to include jasna_root, work_dir, upload_mode, got %s", payload)
 	}
 }
+
+func TestKillTmuxSessionValidationAndFallback(t *testing.T) {
+	tmp := t.TempDir()
+	sessionsPath := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessionsPath, []byte(`{"sess1":{"name":"sess1","endpoint":"m-s-test"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "webcfg.json"), config.AppOverrides{
+		SessionConfigPath: sessionsPath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var scripts []string
+	runner := &spyRunner{
+		onRun: func(args []string, script string) (colab.RunResult, error) {
+			scripts = append(scripts, script)
+			if strings.Contains(script, overviewSentinel) || strings.Contains(script, " overview ") {
+				return colab.RunResult{Stdout: overviewSentinel + `{"env":{"jasna_installed":true},"tasks":[],"tmux_sessions":[{"name":"cw_term-2","tab_id":"term-2"}]}` + "\n"}, nil
+			}
+			return colab.RunResult{}, nil
+		},
+	}
+	mgr := NewManager(runner, store, nil, nil)
+	defer mgr.Shutdown()
+
+	for _, badID := range []string{"", "../bad", "a;rm -rf /", "term with space"} {
+		if err := mgr.KillTmuxSession(context.Background(), "sess1", badID); err == nil {
+			t.Fatalf("expected KillTmuxSession(%q) to reject invalid tab ID", badID)
+		}
+	}
+
+	mgr.mu.Lock()
+	mgr.overviewCache["sess1"] = overviewCacheEntry{
+		data: &DeviceOverview{
+			Session: "sess1",
+			TmuxSessions: []TmuxSessionInfo{
+				{Name: "cw_term-1", TabID: "term-1"},
+				{Name: "cw_term-2", TabID: "term-2"},
+			},
+		},
+		fetchedAt: time.Now(),
+	}
+	mgr.mu.Unlock()
+
+	if err := mgr.KillTmuxSession(context.Background(), "sess1", "term-1"); err != nil {
+		t.Fatalf("KillTmuxSession failed: %v", err)
+	}
+
+	foundKill := false
+	for _, sc := range scripts {
+		if strings.Contains(sc, `"cw_term-1"`) && strings.Contains(sc, "kill-session") {
+			foundKill = true
+			break
+		}
+	}
+	if !foundKill {
+		t.Fatalf("expected fallback python script to kill cw_term-1, got scripts=%v", scripts)
+	}
+
+	mgr.mu.Lock()
+	cached := mgr.overviewCache["sess1"]
+	mgr.mu.Unlock()
+	if cached.data == nil || len(cached.data.TmuxSessions) != 1 || cached.data.TmuxSessions[0].TabID != "term-2" {
+		t.Fatalf("expected cached overview to retain only term-2, got %+v", cached.data)
+	}
+}

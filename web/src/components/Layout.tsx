@@ -304,7 +304,7 @@ export const Layout: React.FC<LayoutProps> = ({
         <div className="flex items-center gap-1.5">
           <span className="font-bold text-sm tracking-tight truncate">{health?.product_name || 'Jasna Studio'}</span>
           <span className="text-[10px] px-1.5 py-0.5 rounded-md font-mono font-semibold bg-amber-500/15 text-amber-500 shrink-0">
-            v{health?.app_version || '0.8.2'}
+            v{health?.app_version || '0.8.3'}
           </span>
         </div>
         <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">

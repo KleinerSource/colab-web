@@ -42,6 +42,7 @@ struct JasnaStudioView: View {
     @State private var overview: JasnaOverview?
     @State private var downloads: [DownloadBatchStatus] = []
     @State private var cfgMeta: JasnaConfigResponse?
+    @State private var sessionCfgMeta: SessionJasnaConfigResponse?
     @State private var loading = false
     @State private var autoPoll = true
     @State private var streamTask: Task<Void, Never>?
@@ -62,6 +63,7 @@ struct JasnaStudioView: View {
     @State private var taskPendingDelete: JasnaTaskStatus?
     @State private var downloadPendingCancel: DownloadBatchStatus?
     @State private var downloadPendingDelete: DownloadBatchStatus?
+    @State private var tmuxPendingClose: JasnaTmuxSession?
     @State private var cancellingTaskIds: Set<String> = []
     @State private var resumingTaskIds: Set<String> = []
     @State private var startingTaskIds: Set<String> = []
@@ -69,10 +71,13 @@ struct JasnaStudioView: View {
     @State private var cancellingDownloadIds: Set<String> = []
     @State private var retryingDownloadIds: Set<String> = []
     @State private var deletingDownloadIds: Set<String> = []
+    @State private var killingTmuxTabIds: Set<String> = []
+    @State private var tmuxExpanded = false
     @State private var historyFilter: JasnaHistoryFilter = .all
     @State private var selectedDetailTarget: JasnaTaskDetailTarget?
     @State private var selectedDownloadDetailTarget: JasnaDownloadDetailTarget?
     @State private var selectedLogTarget: JasnaLogTarget?
+    @State private var terminalModalTarget: TerminalModalTarget?
     @State private var workspaceMode: Int = 0
     @State private var publishTarget: JasnaPublishSheetTarget?
     @State private var selectedManagedTask: ManagedTask?
@@ -161,6 +166,32 @@ struct JasnaStudioView: View {
         activeTaskCount >= (overview?.maxConcurrent ?? 3)
     }
 
+    private var nextInteractiveTabId: String {
+        let used = Set((overview?.tmuxSessions ?? []).map(\.tabId))
+        for idx in 1...99 {
+            let cand = "term-\(idx)"
+            if !used.contains(cand) {
+                return cand
+            }
+        }
+        return "term-\(Int(Date().timeIntervalSince1970) % 10000)"
+    }
+
+    private func openTerminalModal(session: String, tabId: String, title: String, subtitle: String? = nil) {
+        let cleanSession = session.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanSession.isEmpty else { return }
+        let cleanTabId = tabId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedTabId = cleanTabId.isEmpty ? "term-1" : cleanTabId
+        let workDir = activeSessions.first(where: { $0.apiKey == cleanSession })?.effectiveWorkDir
+        terminalModalTarget = TerminalModalTarget(
+            session: cleanSession,
+            tabId: resolvedTabId,
+            title: title.isEmpty ? resolvedTabId : title,
+            subtitle: subtitle,
+            defaultPath: workDir
+        )
+    }
+
     var body: some View {
         NavigationStack {
             contentWithDownloadDialogs
@@ -223,6 +254,7 @@ struct JasnaStudioView: View {
                             deviceAndEnvSection
                             activeAndWaitingTasksSection
                             historyAndDownloadsSection
+                            tmuxSessionsSection
                         }
                         .padding(.horizontal, 16)
                         .padding(.vertical, 12)
@@ -316,6 +348,7 @@ struct JasnaStudioView: View {
             .onChange(of: selectedSession) { _ in
                 overview = nil
                 downloads = []
+                sessionCfgMeta = nil
                 selectedDetailTarget = nil
                 selectedDownloadDetailTarget = nil
                 startStreaming()
@@ -377,6 +410,13 @@ struct JasnaStudioView: View {
                     supportsDriveMount: allowDriveMount,
                     rcloneConfigured: overview?.env.rcloneConfigured ?? false,
                     driveMounted: overview?.env.driveMounted ?? false,
+                    onConfigPersisted: { updated in
+                        sessionCfgMeta = updated
+                        Task {
+                            await loadConfig()
+                            await store.refreshTaskPool()
+                        }
+                    },
                     onOverviewUpdated: {
                         Task {
                             await loadOverview(silent: true)
@@ -451,6 +491,11 @@ struct JasnaStudioView: View {
                     },
                     onRefresh: {
                         await loadOverview(silent: true, isPullRefresh: true)
+                    },
+                    onOpenTerminalModal: { sess, tabId, title in
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
+                            openTerminalModal(session: sess, tabId: tabId, title: title)
+                        }
                     }
                 )
                 .environmentObject(store)
@@ -477,6 +522,11 @@ struct JasnaStudioView: View {
                     },
                     onRefresh: {
                         await loadOverview(silent: true, isPullRefresh: true)
+                    },
+                    onOpenTerminalModal: { sess, tabId, title in
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
+                            openTerminalModal(session: sess, tabId: tabId, title: title, subtitle: "批量下载后台会话")
+                        }
                     }
                 )
                 .environmentObject(store)
@@ -531,6 +581,25 @@ struct JasnaStudioView: View {
                         selectedManagedTask = nil
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
                             publishTarget = JasnaPublishSheetTarget(cloneTask: targetTask, editTask: nil)
+                        }
+                    },
+                    onOpenTerminalModal: { sess, tabId, title in
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
+                            openTerminalModal(session: sess, tabId: tabId, title: title)
+                        }
+                    }
+                )
+                .environmentObject(store)
+            }
+            .sheet(item: $terminalModalTarget) { target in
+                TerminalModalSheet(
+                    target: target,
+                    onConnected: {
+                        Task { await loadOverview(silent: true) }
+                    },
+                    onOpenInFullTab: { sess, tabId, title in
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                            store.openTerminal(session: sess, tabId: tabId, title: title)
                         }
                     }
                 )
@@ -638,6 +707,25 @@ struct JasnaStudioView: View {
             } message: { batch in
                 Text("仅删除 \(batch.id) 的下载记录与日志，不会删除 \(batch.targetDir) 中已下载的视频文件。")
             }
+            .confirmationDialog(
+                "确认关闭并结束终端会话？",
+                isPresented: Binding(
+                    get: { tmuxPendingClose != nil },
+                    set: { if !$0 { tmuxPendingClose = nil } }
+                ),
+                titleVisibility: .visible,
+                presenting: tmuxPendingClose
+            ) { ts in
+                Button("确认关闭会话 \(ts.tabId)", role: .destructive) {
+                    tmuxPendingClose = nil
+                    Task { await killTmuxSession(ts) }
+                }
+                Button("取消", role: .cancel) {
+                    tmuxPendingClose = nil
+                }
+            } message: { ts in
+                Text("将直接终止远端 tmux 会话 \(ts.tabId) 及其内部正在运行的进程，此操作不可恢复。")
+            }
     }
 
     private var devicePickerMenu: some View {
@@ -691,6 +779,7 @@ struct JasnaStudioView: View {
                 onConfigureDrive: { showConfigSheet = true },
                 onPreflight: { showPreflightSheet = true },
                 nodeProvider: selectedSessionObj?.effectiveProvider ?? "colab",
+                effectiveUploadMode: sessionCfgMeta?.session == selectedSession ? sessionCfgMeta?.effective.uploadMode : cfgMeta?.config.uploadMode,
                 hasRuntimeLimit: selectedSessionObj?.hasRuntimeLimit ?? false,
                 sessionCreatedAt: (selectedSessionObj?.hasRuntimeLimit ?? false) ? selectedSessionObj?.createdAt : nil
             )
@@ -816,7 +905,12 @@ struct JasnaStudioView: View {
                             selectedLogTarget = JasnaLogTarget(download: batch)
                         },
                         onOpenTerminal: {
-                            store.openTerminal(session: selectedSession, tabId: batch.tabId, title: "下载-\(batch.id.suffix(4))")
+                            openTerminalModal(
+                                session: selectedSession,
+                                tabId: batch.tabId,
+                                title: "下载-\(batch.id.suffix(4))",
+                                subtitle: "批量下载后台会话"
+                            )
                         },
                         onRetryFailed: {
                             Task { await retryFailedDownload(batch) }
@@ -830,6 +924,146 @@ struct JasnaStudioView: View {
                     )
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private var tmuxSessionsSection: some View {
+        if let ov = overview {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            tmuxExpanded.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: tmuxExpanded ? "chevron.down" : "chevron.right")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundColor(.secondary)
+                            Text("设备并行后台会话 (tmux / \(ov.tmuxSessions.count))")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundColor(.primary)
+                                .lineLimit(1)
+                        }
+                    }
+                    .buttonStyle(.plain)
+
+                    Spacer(minLength: 4)
+
+                    ActionPillButton(
+                        title: "新建终端",
+                        icon: "plus",
+                        tint: .green,
+                        variant: .tinted,
+                        size: .compact
+                    ) {
+                        tmuxExpanded = true
+                        openTerminalModal(
+                            session: selectedSession,
+                            tabId: nextInteractiveTabId,
+                            title: nextInteractiveTabId,
+                            subtitle: selectedSessionObj?.name
+                        )
+                    }
+                    .disabled(!sessionExists)
+                }
+
+                if tmuxExpanded {
+                    if ov.tmuxSessions.isEmpty {
+                        Text("当前设备没有运行中的 cw_* 持久化 tmux 会话，可点击右上角「新建终端」开启")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                            .padding(.vertical, 6)
+                    } else {
+                        ForEach(ov.tmuxSessions) { ts in
+                            let matchedTask = ts.isJasna ? ov.tasks.first(where: { $0.tabId == ts.tabId }) : nil
+                            let matchedDownload = !ts.isJasna ? downloads.first(where: { $0.tabId == ts.tabId }) : nil
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack(spacing: 8) {
+                                    Text(ts.tabId)
+                                        .font(.caption.monospaced().weight(.semibold))
+                                        .lineLimit(1)
+
+                                    if let task = matchedTask {
+                                        StatusBadge(
+                                            text: "\(task.stage) \(JasnaHelpers.formatPct(task.progress))",
+                                            color: colorForStage(task.stage),
+                                            compact: true
+                                        )
+                                    } else if let dl = matchedDownload {
+                                        StatusBadge(
+                                            text: "下载 \(JasnaHelpers.formatPct(dl.progress))",
+                                            color: .blue,
+                                            compact: true
+                                        )
+                                    }
+
+                                    Spacer(minLength: 4)
+
+                                    ActionPillButton(
+                                        title: "终端",
+                                        icon: "terminal",
+                                        tint: .green,
+                                        variant: .tinted,
+                                        size: .compact
+                                    ) {
+                                        let title = matchedTask.map { "Jasna-\($0.id.suffix(4))" }
+                                            ?? matchedDownload.map { "下载-\($0.id.suffix(4))" }
+                                            ?? ts.tabId
+                                        openTerminalModal(session: selectedSession, tabId: ts.tabId, title: title)
+                                    }
+
+                                    let isClosing = killingTmuxTabIds.contains(ts.tabId)
+                                        || (matchedTask.map { cancellingTaskIds.contains($0.id) } ?? false)
+                                        || (matchedDownload.map { cancellingDownloadIds.contains($0.id) } ?? false)
+                                    Button {
+                                        if let task = matchedTask {
+                                            taskPendingCancel = task
+                                        } else if let dl = matchedDownload {
+                                            downloadPendingCancel = dl
+                                        } else {
+                                            tmuxPendingClose = ts
+                                        }
+                                    } label: {
+                                        Group {
+                                            if isClosing {
+                                                ProgressView()
+                                                    .controlSize(.mini)
+                                            } else {
+                                                Image(systemName: "xmark")
+                                                    .font(.system(size: 11, weight: .bold))
+                                            }
+                                        }
+                                        .foregroundColor(.red)
+                                        .frame(width: 26, height: 26)
+                                        .background(Color.red.opacity(0.14))
+                                        .clipShape(Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(isClosing)
+                                    .accessibilityLabel("关闭终端会话 \(ts.tabId)")
+                                }
+
+                                if matchedTask == nil && matchedDownload == nil, let lines = ts.lastLines, !lines.isEmpty {
+                                    Text(lines)
+                                        .font(.caption2.monospaced())
+                                        .foregroundColor(.secondary)
+                                        .lineLimit(2)
+                                        .padding(8)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .background(AppTheme.insetBackground)
+                                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                }
+                            }
+                            .padding(10)
+                            .background(AppTheme.insetBackground.opacity(0.6))
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                    }
+                }
+            }
+            .appCard(padding: 12)
         }
     }
 
@@ -955,6 +1189,7 @@ struct JasnaStudioView: View {
 
         streamTask = Task {
             await loadConfig()
+            await loadSessionConfig()
             await loadOverview(silent: overview != nil)
             var retryDelaySec: UInt64 = 1
             var consecutiveFailures = 0
@@ -1009,6 +1244,18 @@ struct JasnaStudioView: View {
         }
     }
 
+    private func loadSessionConfig() async {
+        guard sessionExists, !selectedSession.isEmpty else {
+            sessionCfgMeta = nil
+            return
+        }
+        let target = selectedSession
+        if let res = try? await store.api.getSessionJasnaConfig(session: target),
+           selectedSession == target {
+            sessionCfgMeta = res
+        }
+    }
+
     private func loadOverview(silent: Bool = false, isPullRefresh: Bool = false) async {
         guard sessionExists else { return }
         let shouldShowLoading = !silent && !isPullRefresh && overview == nil
@@ -1017,13 +1264,17 @@ struct JasnaStudioView: View {
         let targetSession = selectedSession
         async let ovTask: JasnaOverview = store.api.jasnaOverview(session: targetSession, force: isPullRefresh)
         async let dlTask: [DownloadBatchStatus]? = try? store.api.listDownloads(session: targetSession, force: isPullRefresh)
+        async let scTask: SessionJasnaConfigResponse? = try? store.api.getSessionJasnaConfig(session: targetSession)
         do {
-            let (ov, dl) = try await (ovTask, dlTask)
+            let (ov, dl, sc) = try await (ovTask, dlTask, scTask)
             if overview?.hasSameContent(as: ov) != true {
                 overview = ov
             }
             if let dl = dl, downloads != dl {
                 downloads = dl
+            }
+            if let sc = sc, selectedSession == targetSession {
+                sessionCfgMeta = sc
             }
         } catch {
             if error.isRequestCancellation { return }
@@ -1099,6 +1350,22 @@ struct JasnaStudioView: View {
             await loadOverview(silent: true)
         } catch {
             store.showToast(.error, title: "停止任务失败", detail: error.localizedDescription)
+        }
+    }
+
+    private func killTmuxSession(_ ts: JasnaTmuxSession) async {
+        guard sessionExists, !selectedSession.isEmpty else { return }
+        killingTmuxTabIds.insert(ts.tabId)
+        defer { killingTmuxTabIds.remove(ts.tabId) }
+        do {
+            try await store.api.jasnaKillTmuxSession(session: selectedSession, tabId: ts.tabId)
+            if terminalModalTarget?.session == selectedSession && terminalModalTarget?.tabId == ts.tabId {
+                terminalModalTarget = nil
+            }
+            store.showToast(.success, title: "已关闭终端会话 \(ts.tabId)")
+            await loadOverview(silent: true, isPullRefresh: true)
+        } catch {
+            store.showToast(.error, title: "关闭终端会话失败", detail: error.localizedDescription)
         }
     }
 

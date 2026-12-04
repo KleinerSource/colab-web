@@ -19,6 +19,7 @@ struct JasnaEnvCardView: View {
     var onConfigureDrive: () -> Void = {}
     var onPreflight: (() -> Void)? = nil
     var nodeProvider: String = "colab"
+    var effectiveUploadMode: String? = nil
     var hasRuntimeLimit: Bool = false
     var sessionCreatedAt: String? = nil
 
@@ -55,6 +56,33 @@ struct JasnaEnvCardView: View {
         if ver.lowercased().hasPrefix("worker") { return ver }
         let normalized = ver.hasPrefix("v") || ver.hasPrefix("V") ? String(ver.dropFirst()) : ver
         return normalized.isEmpty ? "Worker 就绪" : "Worker \(normalized)"
+    }
+
+    private var uploadChannelBadge: (text: String, color: Color, icon: String) {
+        let mode = (effectiveUploadMode ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let envDriveMounted = nodeProvider == "colab" && overview.env.driveMounted
+        switch mode {
+        case "none":
+            return ("本地保留 (不上传)", .green, "internaldrive")
+        case "local_dir":
+            return ("本地目录归档", .green, "folder.fill")
+        case "rclone":
+            return overview.env.rcloneConfigured
+                ? ("rclone 就绪", .green, "externaldrive.fill")
+                : ("rclone 未配置", .orange, "externaldrive")
+        case "drive_mount":
+            return envDriveMounted
+                ? ("Drive 已挂载", .green, "externaldrive.fill")
+                : ("Drive 未挂载", .orange, "externaldrive")
+        default:
+            if overview.env.rcloneConfigured {
+                return ("rclone 就绪", .green, "externaldrive.fill")
+            }
+            if envDriveMounted {
+                return ("Drive 已挂载", .green, "externaldrive.fill")
+            }
+            return ("上传未配置", .orange, "externaldrive")
+        }
     }
 
     private var diskMetrics: (usedGB: Double, totalGB: Double, freeGB: Double, progress: Double, valueText: String, isLow: Bool, count: Int) {
@@ -124,20 +152,16 @@ struct JasnaEnvCardView: View {
                         icon: jasnaBadge.icon,
                         compact: true
                     )
-                    let envDriveMounted = nodeProvider == "colab" && overview.env.driveMounted
-                    if nodeProvider == "colab" || overview.env.rcloneConfigured || envDriveMounted {
-                        Button(action: onConfigureDrive) {
-                            StatusBadge(
-                                text: overview.env.rcloneConfigured
-                                    ? "rclone 就绪"
-                                    : (envDriveMounted ? "Drive 已挂载" : "上传未配置"),
-                                color: (overview.env.rcloneConfigured || envDriveMounted) ? .green : .orange,
-                                icon: (overview.env.rcloneConfigured || envDriveMounted) ? "externaldrive.fill" : "externaldrive",
-                                compact: true
-                            )
-                        }
-                        .buttonStyle(.plain)
+                    let uploadBadge = uploadChannelBadge
+                    Button(action: onConfigureDrive) {
+                        StatusBadge(
+                            text: uploadBadge.text,
+                            color: uploadBadge.color,
+                            icon: uploadBadge.icon,
+                            compact: true
+                        )
                     }
+                    .buttonStyle(.plain)
                     if let driverOk = overview.env.driverOk, !driverOk {
                         StatusBadge(
                             text: "驱动不兼容",

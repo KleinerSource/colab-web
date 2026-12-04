@@ -21,6 +21,7 @@ struct JasnaDownloadDetailSheet: View {
     let onDelete: () async -> Bool
     var onStateChanged: (() -> Void)? = nil
     var onRefresh: (@MainActor () async -> Void)? = nil
+    var onOpenTerminalModal: ((String, String, String) -> Void)? = nil
 
     @State private var showLogsSheet = false
     @State private var confirmCancel = false
@@ -528,12 +529,18 @@ struct JasnaDownloadDetailSheet: View {
                             variant: .tinted,
                             size: .regular
                         ) {
+                            let tabId = batch.tabId
+                            let title = "下载-\(batch.id.suffix(4))"
                             dismiss()
-                            store.openTerminal(
-                                session: session,
-                                tabId: batch.tabId,
-                                title: "下载-\(batch.id.suffix(4))"
-                            )
+                            if let onOpenTerminalModal {
+                                onOpenTerminalModal(session, tabId, title)
+                            } else {
+                                store.openTerminal(
+                                    session: session,
+                                    tabId: tabId,
+                                    title: title
+                                )
+                            }
                         }
                     }
 

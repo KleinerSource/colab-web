@@ -208,16 +208,22 @@ export const TaskStageStepper: React.FC<TaskStageStepperProps> = ({ task, compac
             )}
             <span
               title={compact ? st.label : undefined}
-              className={`inline-flex items-center gap-1 whitespace-nowrap rounded-lg border ${
-                compact ? 'px-1.5 py-0.5 text-[10px]' : 'px-2 py-0.5 text-[11px]'
+              className={`inline-flex items-center justify-center gap-1 whitespace-nowrap rounded-lg border leading-none ${
+                compact ? 'h-5 px-1.5 text-[10px]' : 'h-6 px-2 text-[11px]'
               } ${pillCls}`}
             >
-              {st.status === 'done' && <CheckCircle2 className={compact ? 'w-2.5 h-2.5' : 'w-3 h-3'} />}
-              {st.status === 'active' && (
-                <Loader2 className={`${compact ? 'w-2.5 h-2.5' : 'w-3 h-3'} animate-spin`} />
+              {st.status === 'done' && (
+                <CheckCircle2 className={`${compact ? 'w-2.5 h-2.5' : 'w-3 h-3'} shrink-0`} />
               )}
-              {st.status === 'failed' && <XCircle className={compact ? 'w-2.5 h-2.5' : 'w-3 h-3'} />}
-              {st.status === 'pending' && <Clock className={compact ? 'w-2.5 h-2.5' : 'w-3 h-3'} />}
+              {st.status === 'active' && (
+                <Loader2 className={`${compact ? 'w-2.5 h-2.5' : 'w-3 h-3'} animate-spin shrink-0`} />
+              )}
+              {st.status === 'failed' && (
+                <XCircle className={`${compact ? 'w-2.5 h-2.5' : 'w-3 h-3'} shrink-0`} />
+              )}
+              {st.status === 'pending' && (
+                <Clock className={`${compact ? 'w-2.5 h-2.5' : 'w-3 h-3'} shrink-0`} />
+              )}
               <span>{stepSubRatio ? `${labelText}(${stepSubRatio})` : labelText}</span>
             </span>
           </React.Fragment>

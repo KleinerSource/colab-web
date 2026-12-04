@@ -186,7 +186,7 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
           <div className="flex flex-wrap items-center gap-1.5 text-xs pt-0.5">
             <span className="font-mono font-semibold text-slate-700 dark:text-slate-300">{managedTask.id}</span>
             <span
-              className={`px-1.5 py-0.5 rounded-md border text-[10px] font-medium ${
+              className={`inline-flex items-center justify-center h-5 px-1.5 rounded-md border text-[10px] leading-none font-medium whitespace-nowrap ${
                 spec.mode === 'trial'
                   ? 'border-amber-500/30 bg-amber-500/15 text-amber-700 dark:text-amber-400'
                   : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
@@ -194,30 +194,30 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
             >
               {spec.mode === 'trial' ? '试用测速' : '正式修复'}
             </span>
-            <span className="px-1.5 py-0.5 rounded-md border border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-400 text-[10px] font-medium">
+            <span className="inline-flex items-center justify-center h-5 px-1.5 rounded-md border border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-400 text-[10px] leading-none font-medium whitespace-nowrap">
               {formatDispatchModeLabel(managedTask.dispatch.mode)}
             </span>
-            <span className="px-1.5 py-0.5 rounded-md border border-slate-300 dark:border-slate-600/40 bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-[10px]">
+            <span className="inline-flex items-center justify-center h-5 px-1.5 rounded-md border border-slate-300 dark:border-slate-600/40 bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-[10px] leading-none whitespace-nowrap">
               {formatInputSourceLabel(managedTask.input_source)}
             </span>
             {managedTask.assigned_node && (
-              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 text-[10px] font-mono border border-emerald-500/30">
-                <Server className="w-3 h-3" />
+              <span className="inline-flex items-center justify-center gap-1 h-5 px-1.5 rounded-md bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 text-[10px] leading-none font-mono border border-emerald-500/30 whitespace-nowrap">
+                <Server className="w-3 h-3 shrink-0" />
                 {managedTask.assigned_node_name || managedTask.assigned_node}
               </span>
             )}
             {managedTask.assigned_gpu && (
-              <span className="px-1.5 py-0.5 rounded-md bg-violet-500/15 text-violet-700 dark:text-violet-400 text-[10px] font-mono font-semibold border border-violet-500/30">
+              <span className="inline-flex items-center justify-center h-5 px-1.5 rounded-md bg-violet-500/15 text-violet-700 dark:text-violet-400 text-[10px] leading-none font-mono font-semibold border border-violet-500/30 whitespace-nowrap">
                 GPU #{managedTask.assigned_gpu}
               </span>
             )}
             {managedTask.external && (
-              <span className="px-1.5 py-0.5 rounded-md bg-amber-500/15 text-amber-700 dark:text-amber-400 text-[10px] font-medium border border-amber-500/30">
+              <span className="inline-flex items-center justify-center h-5 px-1.5 rounded-md bg-amber-500/15 text-amber-700 dark:text-amber-400 text-[10px] leading-none font-medium border border-amber-500/30 whitespace-nowrap">
                 节点独立
               </span>
             )}
             {(managedTask.resume_count ?? 0) > 0 && (
-              <span className="px-1.5 py-0.5 rounded-md bg-amber-500/15 text-amber-700 dark:text-amber-400 text-[10px] font-semibold border border-amber-500/30">
+              <span className="inline-flex items-center justify-center h-5 px-1.5 rounded-md bg-amber-500/15 text-amber-700 dark:text-amber-400 text-[10px] leading-none font-semibold border border-amber-500/30 whitespace-nowrap">
                 已续传 {managedTask.resume_count} 次
               </span>
             )}
@@ -226,7 +226,7 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
         headerExtra={
           <div className="flex items-center gap-2">
             <span
-              className={`text-xs px-2.5 py-0.5 rounded-full border font-medium ${
+              className={`inline-flex items-center justify-center h-6 px-2.5 rounded-full border text-xs leading-none font-medium whitespace-nowrap ${
                 managedTask.state === 'paused'
                   ? 'bg-slate-200 dark:bg-slate-600/25 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-600/40'
                   : stageMeta.cls

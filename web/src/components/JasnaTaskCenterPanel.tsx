@@ -399,16 +399,16 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                   <GripVertical className="w-3.5 h-3.5" />
                 </span>
               )}
-              <span className="font-mono text-[11px] text-amber-500 dark:text-amber-400 font-semibold shrink-0">
+              <span className="font-mono text-[11px] leading-none text-amber-500 dark:text-amber-400 font-semibold shrink-0">
                 #{idx + 1}
               </span>
-              <span className="font-semibold text-xs truncate" title={mt.title}>
+              <span className="font-semibold text-xs leading-5 truncate" title={mt.title}>
                 {mt.title}
               </span>
             </div>
             {(() => {
               const waitReason = (mt.wait_reason || '').trim();
-              const badgeClass = `px-1.5 py-0.5 rounded border text-[10px] inline-flex items-center gap-1 ${
+              const badgeClass = `inline-flex items-center justify-center gap-1 h-5 px-1.5 rounded border text-[10px] leading-none whitespace-nowrap ${
                 mt.state === 'paused'
                   ? 'border-slate-300 dark:border-slate-600/40 bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
                   : 'border-amber-500/30 bg-amber-500/15 text-amber-700 dark:text-amber-400'
@@ -464,13 +464,13 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-1">
-            <span className="px-1.5 py-0.5 rounded border border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-400 text-[10px]">
+            <span className="inline-flex items-center justify-center h-5 px-1.5 rounded border border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-400 text-[10px] leading-none whitespace-nowrap">
               {formatDispatchModeLabel(mt.dispatch.mode)}
               {mt.dispatch.mode === 'pinned' && mt.dispatch.target_node
                 ? ` (${mt.dispatch.target_node})`
                 : ''}
             </span>
-            <span className="px-1.5 py-0.5 rounded border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-900 text-slate-600 dark:text-slate-400 text-[10px]">
+            <span className="inline-flex items-center justify-center h-5 px-1.5 rounded border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-900 text-slate-600 dark:text-slate-400 text-[10px] leading-none whitespace-nowrap">
               {formatInputSourceLabel(mt.input_source)}
             </span>
           </div>
@@ -507,7 +507,7 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                   type="button"
                   disabled={busyTaskId === mt.id}
                   onClick={() => onDispatchNow(mt, selectedTarget || undefined)}
-                  className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/30 text-[10px] font-medium cursor-pointer shrink-0"
+                  className="inline-flex items-center justify-center h-5 px-1.5 rounded bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/30 text-[10px] leading-none font-medium cursor-pointer shrink-0"
                 >
                   派发
                 </button>
@@ -585,7 +585,7 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-sm font-bold">本地中央任务池 · 多节点自动调度</span>
-            <span className="text-[11px] px-2 py-0.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 font-mono">
+            <span className="inline-flex items-center justify-center h-5 px-2 rounded-full border border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 text-[11px] leading-none font-mono whitespace-nowrap">
               就绪节点 {summary.ready_nodes}/{summary.total_nodes} · 空闲槽位 {summary.free_slots}
             </span>
           </div>
@@ -744,7 +744,7 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                       ? node.ineligible_reasons.join('；')
                       : '点击管理该节点环境'
                   }
-                  className={`text-left rounded-xl border bg-slate-50/70 dark:bg-slate-950/60 hover:border-emerald-500/40 p-3 space-y-1.5 cursor-pointer transition-colors ${
+                  className={`w-full flex flex-col justify-start items-stretch gap-1.5 text-left rounded-xl border bg-slate-50/70 dark:bg-slate-950/60 hover:border-emerald-500/40 p-3 cursor-pointer transition-colors ${
                     isDeploying
                       ? 'border-sky-500/40'
                       : deployFailed && !node.jasna_installed
@@ -756,25 +756,25 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                 >
                   <div className="flex items-center justify-between gap-2">
                     <div className="min-w-0 flex items-center gap-1.5">
-                      <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 shrink-0">
+                      <span className="inline-flex items-center justify-center h-5 px-1.5 rounded bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-[10px] leading-none font-mono uppercase shrink-0">
                         {node.provider}
                       </span>
-                      <span className="font-semibold text-xs truncate">{node.name}</span>
+                      <span className="font-semibold text-xs leading-5 truncate">{node.name}</span>
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
                       {node.online && node.overview_ready && node.jasna_installed && !isDeploying && (
                         isRunningRepair ? (
-                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border border-emerald-500/35 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[10px] font-sans font-medium">
-                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                          <span className="inline-flex items-center justify-center gap-1 h-5 px-2 rounded-full border border-emerald-500/35 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[10px] leading-none font-sans font-medium whitespace-nowrap shrink-0">
+                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0" />
                             {runningLabel}
                           </span>
                         ) : (
-                          <span className="inline-flex items-center px-1.5 py-0.5 rounded-full border border-slate-300/80 dark:border-slate-700 bg-slate-100 dark:bg-slate-800/80 text-slate-500 dark:text-slate-400 text-[10px] font-sans">
+                          <span className="inline-flex items-center justify-center h-5 px-2 rounded-full border border-slate-300/80 dark:border-slate-700 bg-slate-100 dark:bg-slate-800/80 text-slate-500 dark:text-slate-400 text-[10px] leading-none font-sans whitespace-nowrap shrink-0">
                             空闲
                           </span>
                         )
                       )}
-                      <span className={`px-1.5 py-0.5 rounded-full border text-[10px] shrink-0 ${badge.cls}`}>
+                      <span className={`inline-flex items-center justify-center h-5 px-2 rounded-full border text-[10px] leading-none whitespace-nowrap shrink-0 ${badge.cls}`}>
                         {badge.label}
                       </span>
                     </div>
@@ -888,27 +888,27 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                 <div
                   key={mt.id}
                   onClick={() => onSelectTask(mt)}
-                  className="rounded-xl border border-emerald-500/30 bg-slate-50/70 dark:bg-slate-950/60 hover:border-emerald-500/50 p-3 flex flex-col justify-between gap-2 cursor-pointer transition-colors"
+                  className="rounded-xl border border-emerald-500/30 bg-slate-50/70 dark:bg-slate-950/60 hover:border-emerald-500/50 p-3 flex flex-col justify-start gap-2 cursor-pointer transition-colors"
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex items-center gap-1.5 min-w-0">
                         <Film className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                        <span className="font-semibold text-xs truncate" title={mt.title}>
+                        <span className="font-semibold text-xs leading-5 truncate" title={mt.title}>
                           {mt.title}
                         </span>
                       </div>
                       <div className="flex flex-wrap items-center gap-1">
-                        <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 text-[10px] font-mono">
+                        <span className="inline-flex items-center justify-center h-5 px-1.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 text-[10px] leading-none font-mono whitespace-nowrap">
                           {mt.assigned_node_name || mt.assigned_node || '派发中'}
                         </span>
                         {mt.assigned_gpu && (
-                          <span className="px-1.5 py-0.5 rounded bg-violet-500/15 text-violet-600 dark:text-violet-400 border border-violet-500/30 text-[10px] font-mono">
+                          <span className="inline-flex items-center justify-center h-5 px-1.5 rounded bg-violet-500/15 text-violet-600 dark:text-violet-400 border border-violet-500/30 text-[10px] leading-none font-mono whitespace-nowrap">
                             GPU #{mt.assigned_gpu}
                           </span>
                         )}
                         {mt.external && (
-                          <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30 text-[10px]">
+                          <span className="inline-flex items-center justify-center h-5 px-1.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30 text-[10px] leading-none whitespace-nowrap">
                             节点独立
                           </span>
                         )}
@@ -957,7 +957,7 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                       <button
                         type="button"
                         onClick={() => onConfirmTask(mt.id, 'y')}
-                        className="px-2 py-0.5 rounded-md bg-amber-500 text-slate-950 font-semibold shrink-0 cursor-pointer"
+                        className="inline-flex items-center justify-center h-5 px-2 rounded-md bg-amber-500 text-slate-950 font-semibold text-[11px] leading-none shrink-0 cursor-pointer"
                       >
                         发送 y
                       </button>
@@ -1051,7 +1051,7 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                 key={f}
                 type="button"
                 onClick={() => setHistoryFilter(f)}
-                className={`px-2.5 py-1 rounded-lg text-[11px] cursor-pointer border ${
+                className={`inline-flex items-center justify-center h-6 px-2.5 rounded-lg text-[11px] leading-none cursor-pointer border ${
                   historyFilter === f
                     ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 font-semibold'
                     : 'border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
@@ -1101,7 +1101,7 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                     <div className="flex items-center justify-between gap-2">
                       <div className="min-w-0 flex items-center gap-1.5">
                         <span
-                          className={`px-1.5 py-0.5 rounded border text-[10px] font-medium shrink-0 ${
+                          className={`inline-flex items-center justify-center h-5 px-1.5 rounded border text-[10px] leading-none font-medium whitespace-nowrap shrink-0 ${
                             mt.state === 'succeeded'
                               ? 'border-emerald-500/30 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
                               : mt.state === 'failed'
@@ -1115,7 +1115,7 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                             ? '失败'
                             : '已取消'}
                         </span>
-                        <span className="font-semibold text-xs truncate" title={mt.title}>
+                        <span className="font-semibold text-xs leading-5 truncate" title={mt.title}>
                           {mt.title}
                         </span>
                       </div>
@@ -1127,12 +1127,12 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
 
                     <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
                       {mt.assigned_node && (
-                        <span className="px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-mono">
+                        <span className="inline-flex items-center justify-center h-5 px-1.5 rounded bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-[10px] leading-none font-mono whitespace-nowrap">
                           {mt.assigned_node_name || mt.assigned_node}
                         </span>
                       )}
                       {mt.external && (
-                        <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30">
+                        <span className="inline-flex items-center justify-center h-5 px-1.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30 text-[10px] leading-none whitespace-nowrap">
                           节点独立
                         </span>
                       )}
@@ -1189,7 +1189,7 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                           type="button"
                           disabled={!targetNode || busyTaskId === mt.id}
                           onClick={() => onRetryTask(mt, 'redispatch', targetNode)}
-                          className="px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-600 dark:text-sky-400 hover:bg-sky-500/30 disabled:opacity-40 text-[10px] cursor-pointer shrink-0"
+                          className="inline-flex items-center justify-center h-5 px-1.5 rounded bg-sky-500/20 text-sky-600 dark:text-sky-400 hover:bg-sky-500/30 disabled:opacity-40 text-[10px] leading-none cursor-pointer shrink-0"
                         >
                           重跑
                         </button>

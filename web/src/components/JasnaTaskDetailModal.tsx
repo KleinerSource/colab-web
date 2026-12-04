@@ -37,6 +37,7 @@ import {
   getTaskStageMeta,
   isNodeLocalManagedTask,
   managedTaskToJasnaStatus,
+  parseTaskRemainingTime,
 } from '../constants/jasna';
 
 interface JasnaTaskDetailModalProps {
@@ -173,6 +174,15 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
         : '-');
     const resolvedOutputPath = task?.output_path || managedTask.output_path || task?.output_dir || '';
     const resolvedRemotePath = task?.remote_path || managedTask.remote_path || '';
+    const activeStepDetail =
+      (liveDisplayTask.stages || []).find((s) => s.status === 'active')?.detail ||
+      liveDisplayTask.progress_text;
+    const etaInfo = isRunning
+      ? parseTaskRemainingTime(activeStepDetail, {
+          stage: liveDisplayTask.stage,
+          model: liveDisplayTask.model,
+        })
+      : null;
 
     return (
       <Modal
@@ -204,6 +214,15 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
               <span className="inline-flex items-center justify-center gap-1 h-5 px-1.5 rounded-md bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 text-[10px] leading-none font-mono border border-emerald-500/30 whitespace-nowrap">
                 <Server className="w-3 h-3 shrink-0" />
                 {managedTask.assigned_node_name || managedTask.assigned_node}
+              </span>
+            )}
+            {etaInfo && (
+              <span
+                title={etaInfo.tooltip}
+                className="inline-flex items-center justify-center gap-1 h-5 px-1.5 rounded-md bg-sky-500/10 text-sky-700 dark:text-sky-300 text-[10px] leading-none font-medium border border-sky-500/30 whitespace-nowrap"
+              >
+                <Clock className="w-2.5 h-2.5 shrink-0" />
+                <span>{etaInfo.primaryLabel}</span>
               </span>
             )}
             {managedTask.assigned_gpu && (

@@ -1613,6 +1613,148 @@ enum JasnaHelpers {
         default: return stage
         }
     }
+
+    static func formatRemainingDuration(_ seconds: Double?) -> String {
+        guard let seconds, seconds.isFinite, seconds > 0 else { return "" }
+        let total = Int(seconds.rounded())
+        if total >= 3600 {
+            let totalMinutes = Int((Double(total) / 60.0).rounded())
+            if totalMinutes >= 1440 {
+                let d = totalMinutes / 1440
+                let remMinutes = totalMinutes % 1440
+                let h = remMinutes / 60
+                let m = remMinutes % 60
+                var res = "\(d)天"
+                if h > 0 { res += "\(h)小时" }
+                if m > 0 { res += "\(m)分" }
+                return res
+            }
+            let h = totalMinutes / 60
+            let m = totalMinutes % 60
+            return m > 0 ? "\(h)小时\(m)分" : "\(h)小时"
+        }
+        if total >= 60 {
+            let m = total / 60
+            let s = total % 60
+            return s > 0 ? "\(m)分\(s)秒" : "\(m)分钟"
+        }
+        return "\(total)秒"
+    }
+
+    private static func parseDurationTokenToSec(_ raw: String) -> Double? {
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty else { return nil }
+
+        if let regex = try? NSRegularExpression(pattern: #"^(?:(\d+)d\s+)?(\d+):(\d{2})(?::(\d{2}))?$"#, options: [.caseInsensitive]),
+           let match = regex.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) {
+            let days: Double = {
+                guard let r = Range(match.range(at: 1), in: s) else { return 0 }
+                return Double(s[r]) ?? 0
+            }()
+            guard let r1 = Range(match.range(at: 2), in: s),
+                  let r2 = Range(match.range(at: 3), in: s),
+                  let first = Double(s[r1]),
+                  let second = Double(s[r2]) else {
+                return nil
+            }
+            let total: Double
+            if let r3 = Range(match.range(at: 4), in: s), let third = Double(s[r3]) {
+                total = days * 86400 + first * 3600 + second * 60 + third
+            } else {
+                total = days * 86400 + first * 60 + second
+            }
+            return total > 0 ? total : nil
+        }
+
+        if let regex = try? NSRegularExpression(pattern: #"^(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$"#, options: [.caseInsensitive]),
+           let match = regex.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) {
+            var hasAny = false
+            let val: (Int) -> Double = { idx in
+                guard let r = Range(match.range(at: idx), in: s), let v = Double(s[r]) else { return 0 }
+                hasAny = true
+                return v
+            }
+            let total = val(1) * 86400 + val(2) * 3600 + val(3) * 60 + val(4)
+            if hasAny, total > 0 { return total }
+        }
+
+        return nil
+    }
+
+    static func parseTaskRemainingTime(_ progressText: String?, stage: String = "", model: String = "") -> TaskRemainingTimeInfo? {
+        let text = (progressText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return nil }
+
+        var runRemainingSec: Double?
+        if let regex = try? NSRegularExpression(pattern: #"\brun\s+((?:\d+d\s+)?\d+:\d{2}(?::\d{2})?)\s+left\b"#, options: [.caseInsensitive]),
+           let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+           let r = Range(match.range(at: 1), in: text) {
+            runRemainingSec = parseDurationTokenToSec(String(text[r]))
+        }
+
+        var stageRemainingSec: Double?
+        if let regex = try? NSRegularExpression(pattern: #"<\s*((?:\d+d\s+)?\d+:\d{2}(?::\d{2})?)(?=[,\s\]|]|$)"#, options: [.caseInsensitive]),
+           let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+           let r = Range(match.range(at: 1), in: text) {
+            stageRemainingSec = parseDurationTokenToSec(String(text[r]))
+        }
+        if stageRemainingSec == nil,
+           let regex = try? NSRegularExpression(pattern: #"(?:\bETA|剩余)\s+((?:\d+d\s+)?\d+:\d{2}(?::\d{2})?|(?:\d+d)?(?:\d+h)?(?:\d+m)?(?:\d+s)?)"#, options: [.caseInsensitive]),
+           let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+           let r = Range(match.range(at: 1), in: text) {
+            stageRemainingSec = parseDurationTokenToSec(String(text[r]))
+        }
+
+        if let runSec = runRemainingSec {
+            let primaryDuration = formatRemainingDuration(runSec)
+            guard !primaryDuration.isEmpty else { return nil }
+            let primaryLabel = "剩余 \(primaryDuration)"
+            var stageLabel: String?
+            if let stageSec = stageRemainingSec, abs(runSec - stageSec) >= 60 {
+                let stageDur = formatRemainingDuration(stageSec)
+                if !stageDur.isEmpty {
+                    stageLabel = "本阶段 \(stageDur)"
+                }
+            }
+            return TaskRemainingTimeInfo(
+                runRemainingSec: runSec,
+                stageRemainingSec: stageRemainingSec,
+                primarySec: runSec,
+                isWholeRun: true,
+                primaryDuration: primaryDuration,
+                primaryLabel: primaryLabel,
+                stageLabel: stageLabel
+            )
+        }
+
+        if let stageSec = stageRemainingSec {
+            let primaryDuration = formatRemainingDuration(stageSec)
+            guard !primaryDuration.isEmpty else { return nil }
+            let isEarlyLTX = model.lowercased().hasPrefix("ltx") && (stage == "scanning" || stage == "encoding" || stage == "denoising")
+            let primaryLabel = isEarlyLTX ? "本阶段剩余 \(primaryDuration)" : "剩余 \(primaryDuration)"
+            return TaskRemainingTimeInfo(
+                runRemainingSec: nil,
+                stageRemainingSec: stageSec,
+                primarySec: stageSec,
+                isWholeRun: false,
+                primaryDuration: primaryDuration,
+                primaryLabel: primaryLabel,
+                stageLabel: nil
+            )
+        }
+
+        return nil
+    }
+}
+
+struct TaskRemainingTimeInfo {
+    let runRemainingSec: Double?
+    let stageRemainingSec: Double?
+    let primarySec: Double
+    let isWholeRun: Bool
+    let primaryDuration: String
+    let primaryLabel: String
+    let stageLabel: String?
 }
 
 // MARK: - Independent Batch Downloads

@@ -220,26 +220,11 @@ struct JasnaTaskCardView: View {
     }
 
     private var stageProgressStrip: some View {
-        HStack(spacing: 5) {
-            ForEach(visibleStages) { step in
-                let stepColor = colorForStageStep(step)
-                let stepDetail = step.detail ?? ((step.status == "active" || step.status == "failed") ? task.progressText : nil)
-                let stepRatio = step.key == "processing" ? JasnaHelpers.parseSubStage(stepDetail).ratio : ""
-                let title = stepRatio.isEmpty ? step.label : "\(step.label) \(stepRatio)"
-
-                VStack(alignment: .leading, spacing: 4) {
-                    Capsule()
-                        .fill(step.status == "pending" ? Color.primary.opacity(0.10) : stepColor)
-                        .frame(height: 4)
-                    Text(title)
-                        .font(.system(size: 10, weight: step.status == "active" ? .semibold : .medium))
-                        .foregroundColor(step.status == "pending" ? .secondary : stepColor)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.72)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-        }
+        TaskCenterStageStrip(
+            stages: visibleStages,
+            progressText: task.progressText,
+            fallbackProgress: task.progress
+        )
     }
 
     private var activeProgressPanel: some View {
@@ -498,23 +483,6 @@ struct JasnaTaskCardView: View {
                     }
                 }
             }
-        }
-    }
-
-    private func colorForStageStep(_ step: JasnaStageStep) -> Color {
-        switch step.status {
-        case "done": return .green
-        case "active":
-            switch step.key {
-            case "scanning": return .blue
-            case "encoding": return .purple
-            case "upscaling": return .pink
-            case "exporting": return .cyan
-            case "uploading": return .indigo
-            default: return .green
-            }
-        case "failed": return .red
-        default: return .secondary
         }
     }
 

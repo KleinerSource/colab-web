@@ -15,10 +15,12 @@ final class TerminalController: ObservableObject {
 
     var onOpenLink: ((URL) -> Void)?
     var onCopyClipboard: ((String) -> Void)?
+    var onConnectionStateChange: ((TerminalConnectionState) -> Void)?
 
     init() {
         wsClient.onStateChange = { [weak self] state in
             self?.connectionState = state
+            self?.onConnectionStateChange?(state)
         }
         wsClient.onOutput = { [weak self] data in
             guard let self = self, let tv = self.terminalView else { return }
@@ -32,6 +34,7 @@ final class TerminalController: ObservableObject {
         let rows = max(10, currentRows)
         guard let url = try? api.terminalWebSocketURL(session: session, cols: cols, rows: rows, autoKey: true, tabId: tabId) else {
             connectionState = .error("无法构建终端 WebSocket URL")
+            onConnectionStateChange?(connectionState)
             return
         }
         if !force, connectedURL == url, connectionState == .connected || connectionState == .connecting {

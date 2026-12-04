@@ -198,6 +198,18 @@ export const TaskStageStepper: React.FC<TaskStageStepperProps> = ({ task, compac
           st.detail || (st.status === 'active' || st.status === 'failed' ? task.progress_text : '');
         const stepSubRatio = st.key === 'processing' ? parseSubStage(stepDetailSource).ratio : '';
         const labelText = compact ? getCompactStepLabel(st, task) : st.label;
+        const rawStepPct =
+          st.status === 'done'
+            ? 100
+            : st.status === 'active' || st.status === 'failed'
+            ? st.progress && st.progress > 0
+              ? st.progress
+              : task.progress ?? 0
+            : 0;
+        const stepPctText =
+          st.status === 'active' || (st.status === 'failed' && rawStepPct > 0)
+            ? formatPct(rawStepPct)
+            : '';
 
         return (
           <React.Fragment key={st.key}>
@@ -207,7 +219,7 @@ export const TaskStageStepper: React.FC<TaskStageStepperProps> = ({ task, compac
               />
             )}
             <span
-              title={compact ? st.label : undefined}
+              title={`${st.label}${stepPctText ? ` · ${stepPctText}` : st.status === 'done' ? ' · 100%' : ''}`}
               className={`inline-flex items-center justify-center gap-1 whitespace-nowrap rounded-lg border leading-none ${
                 compact ? 'h-5 px-1.5 text-[10px]' : 'h-6 px-2 text-[11px]'
               } ${pillCls}`}
@@ -225,6 +237,7 @@ export const TaskStageStepper: React.FC<TaskStageStepperProps> = ({ task, compac
                 <Clock className={`${compact ? 'w-2.5 h-2.5' : 'w-3 h-3'} shrink-0`} />
               )}
               <span>{stepSubRatio ? `${labelText}(${stepSubRatio})` : labelText}</span>
+              {stepPctText && <span className="font-mono opacity-90">{stepPctText}</span>}
             </span>
           </React.Fragment>
         );
@@ -237,7 +250,7 @@ export const TaskStageProgress: React.FC<TaskStageProgressProps> = ({
   task,
   compact = false,
   showStepper = true,
-  showPercent = true,
+  showPercent = false,
 }) => {
   const providedStages = task.stages || [];
   const stages = providedStages.length > 0 ? providedStages : buildFallbackStages(task);
@@ -315,7 +328,7 @@ export const TaskStageProgress: React.FC<TaskStageProgressProps> = ({
           {showStepPrefix && activeStep ? `[${activeStep.label}] ` : ''}
           {detailText || (indeterminate ? '执行中...' : '')}
         </span>
-        {showPercent && (
+        {showPercent && !showStepper && (
           <span
             className={`font-mono font-semibold shrink-0 ${
               task.stage === 'failed'

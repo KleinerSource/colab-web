@@ -73,10 +73,17 @@ struct TerminalContainerView: View {
                         )
                         .id(tab.id)
                         .onAppear {
+                            let tabKey = tab.id
                             ctrl.onOpenLink = { url in safariItem = SafariURLItem(url: url) }
                             ctrl.onCopyClipboard = { _ in
                                 store.showToast(.info, title: "已复制终端选区")
                             }
+                            ctrl.onConnectionStateChange = { [weak store] state in
+                                Task { @MainActor in
+                                    store?.setTerminalTabConnected(tabKey, connected: state == .connected)
+                                }
+                            }
+                            store.setTerminalTabConnected(tabKey, connected: ctrl.connectionState == .connected)
                             ctrl.connect(api: store.api, session: tab.session, tabId: tab.tabId, force: false)
                         }
                     }
@@ -296,6 +303,12 @@ struct TerminalContainerView: View {
             return existing
         }
         let c = TerminalController()
+        let tabKey = tab.id
+        c.onConnectionStateChange = { [weak store] state in
+            Task { @MainActor in
+                store?.setTerminalTabConnected(tabKey, connected: state == .connected)
+            }
+        }
         DispatchQueue.main.async {
             if self.controllers[tab.id] == nil {
                 self.controllers[tab.id] = c
@@ -347,8 +360,10 @@ struct TerminalContainerView: View {
     }
 
     private func closeTab(_ tab: TerminalTabItem) {
+        controllers[tab.id]?.onConnectionStateChange = nil
         controllers[tab.id]?.disconnect()
         controllers.removeValue(forKey: tab.id)
+        store.setTerminalTabConnected(tab.id, connected: false)
         tabs.removeAll { $0.id == tab.id }
         if activeTabKey == tab.id {
             activeTabKey = tabs.first(where: { $0.session == selectedSession })?.id ?? ""

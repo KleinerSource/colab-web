@@ -87,6 +87,7 @@ final class AppStore: ObservableObject {
     @Published var hasCompletedInitialLoad: Bool = false
     @Published var showSSHNodeEditor: Bool = false
     @Published var pendingTerminalAttach: TerminalAttachRequest?
+    @Published private(set) var connectedTerminalTabIds: Set<String> = []
     @Published var selectedSessionForJasna: String?
     @Published var toast: ToastMessage?
     @Published var globalStreamConnected: Bool = false
@@ -258,6 +259,36 @@ final class AppStore: ObservableObject {
 
     var activeProvisionJobs: [Job] {
         filteredJobs.filter { $0.type == "new" && $0.isActive }
+    }
+
+    var colabProvisioningCount: Int {
+        jobs.filter { $0.type == "new" && $0.isActive }.count
+    }
+
+    var jasnaRunningTaskCount: Int {
+        guard let pool = taskPool else { return 0 }
+        if pool.tasks.isEmpty {
+            return pool.summary.running + pool.summary.dispatching
+        }
+        return pool.tasks.filter { $0.state == .running || $0.state == .dispatching }.count
+    }
+
+    var connectedTerminalCount: Int {
+        connectedTerminalTabIds.count
+    }
+
+    func setTerminalTabConnected(_ tabId: String, connected: Bool) {
+        if connected {
+            connectedTerminalTabIds.insert(tabId)
+        } else {
+            connectedTerminalTabIds.remove(tabId)
+        }
+    }
+
+    func clearConnectedTerminalTabs() {
+        if !connectedTerminalTabIds.isEmpty {
+            connectedTerminalTabIds.removeAll()
+        }
     }
 
     var unreadLogsInRecent: [ActivityLogEntry] {
@@ -460,6 +491,7 @@ final class AppStore: ObservableObject {
         sessions = []
         jobs = []
         taskPool = nil
+        clearConnectedTerminalTabs()
         hasCompletedInitialLoad = false
         usage = nil
         whoami = nil
@@ -477,6 +509,7 @@ final class AppStore: ObservableObject {
         autoRefreshTask?.cancel()
         globalStreamTask?.cancel()
         globalStreamConnected = false
+        clearConnectedTerminalTabs()
         taskPool = nil
         recentLogs = []
         latestLogSeq = 0

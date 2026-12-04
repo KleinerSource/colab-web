@@ -151,7 +151,7 @@ struct SettingsView: View {
     }
 
     private var appUpdateSection: some View {
-        Section("应用更新（巨魔 TrollStore）") {
+        Section("应用更新") {
             LabeledContent("当前版本", value: AppVersion.current.displayString)
 
             if let rel = store.availableUpdate {
@@ -159,7 +159,7 @@ struct SettingsView: View {
                     store.showAppUpdateSheet = true
                 } label: {
                     HStack(spacing: 8) {
-                        Label("发现新版本 \(rel.displayVersion) · 巨魔安装", systemImage: "arrow.down.app.fill")
+                        Label("发现新版本 \(rel.displayVersion)", systemImage: "arrow.down.app.fill")
                             .foregroundColor(.blue)
                         Spacer()
                         StatusBadge(text: "更新", color: .blue, compact: true, dot: true)
@@ -206,7 +206,7 @@ struct SettingsView: View {
                     .autocorrectionDisabled()
                     .keyboardType(.URL)
 
-                Text("加速前缀示例：https://gh-proxy.com/ ，留空则直连 GitHub Releases 下载并唤起 apple-magnifier:// 安装。")
+                Text("例如 https://gh-proxy.com/，留空直连 GitHub")
                     .font(.caption2)
                     .foregroundColor(.secondary)
 

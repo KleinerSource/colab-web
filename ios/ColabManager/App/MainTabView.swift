@@ -41,17 +41,7 @@ struct MainTabView: View {
     }
 
     private var moreTabBadgeText: String? {
-        if store.unreadLogCount > 0 {
-            return store.unreadLogCount > 99 ? "99+" : "\(store.unreadLogCount)"
-        }
-        if store.hasUnignoredUpdate {
-            return "新"
-        }
-        return nil
-    }
-
-    private var pendingNodeBadgeText: String? {
-        store.activeSessions.isEmpty ? "待接入" : nil
+        store.hasUnignoredUpdate ? "新" : nil
     }
 
     var body: some View {
@@ -67,14 +57,14 @@ struct MainTabView: View {
                     .tabItem {
                         Label("节点", systemImage: "server.rack")
                     }
-                    .badge(store.activeSessions.count)
+                    .badge(store.colabProvisioningCount)
                     .tag(AppTab.devices)
 
                 JasnaStudioView()
                     .tabItem {
                         Label("Jasna", systemImage: "film.stack")
                     }
-                    .badge(pendingNodeBadgeText)
+                    .badge(store.jasnaRunningTaskCount)
                     .tag(AppTab.jasna)
 
                 TerminalContainerView()
@@ -83,7 +73,7 @@ struct MainTabView: View {
                     .tabItem {
                         Label("终端", systemImage: "terminal")
                     }
-                    .badge(pendingNodeBadgeText)
+                    .badge(store.connectedTerminalCount)
                     .tag(AppTab.terminal)
 
                 MoreHubView()

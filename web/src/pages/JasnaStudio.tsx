@@ -87,6 +87,7 @@ import {
   formatUploadModeLabel,
   getTaskStageMeta,
   isMultiGPUCapableNode,
+  parseTaskRemainingTime,
   summarizeTaskTarget,
 } from '../constants/jasna';
 
@@ -2722,6 +2723,12 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                     const linkedMt = findLinkedManagedTask(t);
                     const primaryTitle = linkedMt?.title || t.model_label || t.model;
                     const targetSummary = summarizeTaskTarget(t);
+                    const activeStepDetail =
+                      (t.stages || []).find((s) => s.status === 'active')?.detail || t.progress_text;
+                    const etaInfo = parseTaskRemainingTime(activeStepDetail, {
+                      stage: t.stage,
+                      model: t.model,
+                    });
                     return (
                       <div
                         key={t.id}
@@ -2742,12 +2749,12 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                               {linkedMt ? linkedMt.id : t.id}
                             </span>
                             {supportsMultiGPU && (t.gpu_index || hasMultiGPU) && (
-                              <span className="px-1.5 py-0.5 rounded bg-violet-500/15 text-violet-400 border border-violet-500/30 text-[10px] font-mono shrink-0">
+                              <span className="inline-flex items-center justify-center h-5 px-1.5 rounded bg-violet-500/15 text-violet-400 border border-violet-500/30 text-[10px] leading-none font-mono whitespace-nowrap shrink-0">
                                 {t.gpu_index ? `GPU #${t.gpu_index}` : 'GPU 自动'}
                               </span>
                             )}
                             {isBatchOrDir && (
-                              <span className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-400 border border-sky-500/30 text-[10px] font-mono shrink-0">
+                              <span className="inline-flex items-center justify-center h-5 px-1.5 rounded bg-sky-500/15 text-sky-400 border border-sky-500/30 text-[10px] leading-none font-mono whitespace-nowrap shrink-0">
                                 {t.completed_items ?? 0}/{t.total_items || t.items?.length || 0}
                               </span>
                             )}
@@ -2755,7 +2762,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                           <div className="flex items-center gap-1.5 shrink-0">
                             <span
                               title={fullSm.label}
-                              className={`px-2 py-0.5 rounded-full border text-[10px] font-medium whitespace-nowrap ${sm.cls}`}
+                              className={`inline-flex items-center justify-center h-5 px-2 rounded-full border text-[10px] leading-none font-medium whitespace-nowrap ${sm.cls}`}
                             >
                               {sm.label}
                             </span>
@@ -2763,14 +2770,23 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                           </div>
                         </div>
 
-                        <div className="space-y-0.5">
-                          <div className="flex items-center gap-1.5 min-w-0">
-                            <span className="text-sm font-bold truncate" title={primaryTitle}>
-                              {primaryTitle}
-                            </span>
-                            <span className="px-1.5 py-0.5 rounded border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 text-[10px] shrink-0">
+                        <div className="space-y-1">
+                          <div className="text-sm font-bold leading-5 truncate" title={primaryTitle}>
+                            {primaryTitle}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="inline-flex items-center justify-center h-5 px-1.5 rounded border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 text-[10px] leading-none whitespace-nowrap">
                               {formatInputSourceLabel(linkedMt?.input_source || t.input_source)}
                             </span>
+                            {etaInfo && (
+                              <span
+                                title={etaInfo.tooltip}
+                                className="inline-flex items-center justify-center gap-1 h-5 px-1.5 rounded border border-sky-500/30 bg-sky-500/10 text-sky-400 text-[10px] leading-none font-medium whitespace-nowrap"
+                              >
+                                <Clock className="w-2.5 h-2.5 shrink-0" />
+                                <span>{etaInfo.primaryLabel}</span>
+                              </span>
+                            )}
                           </div>
                           <div
                             className="text-[11px] font-mono text-slate-400 truncate"
@@ -2798,17 +2814,17 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                           </div>
                         </div>
 
-                        <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-200/70 dark:border-slate-800/80 text-[11px]">
-                          <span className="inline-flex items-center gap-1 font-mono text-slate-400">
-                            <Clock className="w-3 h-3" />
+                        <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-200/70 dark:border-slate-800/80 text-[11px]">
+                          <span className="inline-flex items-center gap-1 font-mono text-slate-400 whitespace-nowrap shrink-0">
+                            <Clock className="w-3 h-3 shrink-0" />
                             {formatTaskDuration(t.duration_sec)}
                           </span>
-                          <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+                          <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
                             {t.needs_confirm && (
                               <button
                                 type="button"
                                 onClick={() => void handleConfirmPrompt(t.id, 'y')}
-                                className="px-2 py-0.5 rounded-lg bg-amber-500 text-slate-950 font-semibold cursor-pointer"
+                                className="inline-flex items-center justify-center h-6 px-2 rounded-lg bg-amber-500 text-slate-950 font-semibold leading-none whitespace-nowrap shrink-0 cursor-pointer"
                               >
                                 确认 y
                               </button>
@@ -2816,7 +2832,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                             <button
                               type="button"
                               onClick={() => openTaskLogs(t.id)}
-                              className="px-2 py-0.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                              className="inline-flex items-center justify-center h-6 px-2 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 leading-none whitespace-nowrap shrink-0 cursor-pointer"
                             >
                               日志
                             </button>
@@ -2831,7 +2847,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                                   summarizeTaskTarget(t) || t.model_label || t.model
                                 )
                               }
-                              className="px-2 py-0.5 rounded-lg bg-slate-800 text-slate-200 hover:bg-slate-700 cursor-pointer"
+                              className="inline-flex items-center justify-center h-6 px-2 rounded-lg bg-slate-800 text-slate-200 hover:bg-slate-700 leading-none whitespace-nowrap shrink-0 cursor-pointer"
                             >
                               终端
                             </button>
@@ -2840,7 +2856,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                                 type="button"
                                 disabled={cancellingTaskId === t.id}
                                 onClick={() => handleCancelTask(t)}
-                                className="px-2 py-0.5 rounded-lg bg-rose-500/15 text-rose-400 hover:bg-rose-500/25 disabled:opacity-40 cursor-pointer"
+                                className="inline-flex items-center justify-center h-6 px-2 rounded-lg bg-rose-500/15 text-rose-400 hover:bg-rose-500/25 disabled:opacity-40 leading-none whitespace-nowrap shrink-0 cursor-pointer"
                               >
                                 {cancellingTaskId === t.id ? '停止中' : '停止'}
                               </button>

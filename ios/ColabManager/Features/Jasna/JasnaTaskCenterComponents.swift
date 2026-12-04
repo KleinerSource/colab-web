@@ -442,9 +442,45 @@ struct TaskCenterNodeCard: View {
     }
 }
 
+private struct StageSegmentBar: View {
+    let fraction: Double
+    let fillColor: Color
+    let trackColor: Color
+    var height: CGFloat = 5
+
+    private var clamped: Double {
+        min(1.0, max(0.0, fraction.isFinite ? fraction : 0.0))
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let rawWidth = geo.size.width * clamped
+            let fillWidth = clamped > 0 ? max(height, rawWidth) : 0
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(trackColor)
+                if fillWidth > 0 {
+                    Capsule()
+                        .fill(
+                            LinearGradient(
+                                colors: [fillColor.opacity(0.88), fillColor],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                        )
+                        .frame(width: min(geo.size.width, fillWidth))
+                        .animation(.easeInOut(duration: 0.25), value: clamped)
+                }
+            }
+        }
+        .frame(height: height)
+    }
+}
+
 struct TaskCenterStageStrip: View {
     let stages: [JasnaStageStep]
     let progressText: String?
+    var fallbackProgress: Double = 0
 
     var body: some View {
         HStack(spacing: 5) {
@@ -455,9 +491,12 @@ struct TaskCenterStageStrip: View {
                 let title = ratio.isEmpty ? step.label : "\(step.label) \(ratio)"
 
                 VStack(alignment: .leading, spacing: 4) {
-                    Capsule()
-                        .fill(step.status == "pending" ? Color.primary.opacity(0.10) : stepColor)
-                        .frame(height: 4)
+                    StageSegmentBar(
+                        fraction: progressFraction(for: step),
+                        fillColor: stepColor,
+                        trackColor: trackColor(for: step, stepColor: stepColor),
+                        height: 5
+                    )
                     Text(title)
                         .font(.system(size: 10, weight: step.status == "active" ? .semibold : .medium))
                         .foregroundColor(step.status == "pending" ? .secondary : stepColor)
@@ -466,6 +505,34 @@ struct TaskCenterStageStrip: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+        }
+    }
+
+    private func progressFraction(for step: JasnaStageStep) -> Double {
+        switch step.status {
+        case "done":
+            return 1.0
+        case "active":
+            let pct = step.progress > 0 ? step.progress : fallbackProgress
+            return min(1.0, max(0.0, pct / 100.0))
+        case "failed":
+            let pct = step.progress > 0 ? step.progress : fallbackProgress
+            return pct > 0 ? min(1.0, max(0.08, pct / 100.0)) : 0.08
+        default:
+            return 0.0
+        }
+    }
+
+    private func trackColor(for step: JasnaStageStep, stepColor: Color) -> Color {
+        switch step.status {
+        case "done":
+            return stepColor.opacity(0.20)
+        case "active":
+            return stepColor.opacity(0.22)
+        case "failed":
+            return Color.red.opacity(0.22)
+        default:
+            return Color.primary.opacity(0.10)
         }
     }
 
@@ -551,6 +618,13 @@ struct RunningManagedTaskCard: View {
                     } else {
                         StatusBadge(text: "派发中", color: .blue, compact: true, dot: true)
                     }
+                    if let eta = JasnaHelpers.parseTaskRemainingTime(
+                        task.progressText,
+                        stage: task.effectiveStage,
+                        model: task.spec.model
+                    ) {
+                        StatusBadge(text: eta.primaryLabel, color: .cyan, icon: "clock", compact: true)
+                    }
                     if !task.assignedGPU.isEmpty {
                         StatusBadge(text: "GPU #\(task.assignedGPU)", color: .purple, compact: true)
                     }
@@ -561,7 +635,11 @@ struct RunningManagedTaskCard: View {
                 }
 
                 if !task.stages.isEmpty {
-                    TaskCenterStageStrip(stages: task.stages, progressText: task.progressText)
+                    TaskCenterStageStrip(
+                        stages: task.stages,
+                        progressText: task.progressText,
+                        fallbackProgress: task.progress
+                    )
                 } else {
                     LinearProgressTrack(progress: task.progress / 100.0, tint: runningTint, height: 6)
                 }

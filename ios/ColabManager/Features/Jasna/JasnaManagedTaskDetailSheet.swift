@@ -136,6 +136,14 @@ struct JasnaManagedTaskDetailSheet: View {
                 if !liveTask.assignedNode.isEmpty {
                     StatusBadge(text: liveTask.assignedNodeName.isEmpty ? liveTask.assignedNode : liveTask.assignedNodeName, color: .green)
                 }
+                if (liveTask.state == .running || liveTask.state == .dispatching),
+                   let eta = JasnaHelpers.parseTaskRemainingTime(
+                    liveTask.progressText,
+                    stage: liveTask.effectiveStage,
+                    model: liveTask.spec.model
+                   ) {
+                    StatusBadge(text: eta.primaryLabel, color: .cyan, icon: "clock")
+                }
                 if !liveTask.assignedGPU.isEmpty {
                     StatusBadge(text: "GPU #\(liveTask.assignedGPU)", color: .purple)
                 }
@@ -181,14 +189,11 @@ struct JasnaManagedTaskDetailSheet: View {
             }
             LinearProgressTrack(progress: (liveTask.state == .succeeded ? 100.0 : liveTask.progress) / 100.0, tint: stateColor)
             if !liveTask.stages.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(liveTask.stages) { step in
-                            let c: Color = step.status == "done" ? .green : (step.status == "active" ? .accentColor : (step.status == "failed" ? .red : .secondary))
-                            StatusBadge(text: step.label, color: c)
-                        }
-                    }
-                }
+                TaskCenterStageStrip(
+                    stages: liveTask.stages,
+                    progressText: liveTask.progressText,
+                    fallbackProgress: liveTask.progress
+                )
             }
         }
         .appCard()

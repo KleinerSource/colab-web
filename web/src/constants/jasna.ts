@@ -151,6 +151,149 @@ export function formatTaskDuration(sec?: number): string {
   return `${m}m ${s}s`;
 }
 
+export interface TaskRemainingTimeInfo {
+  runRemainingSec?: number;
+  stageRemainingSec?: number;
+  primarySec: number;
+  isWholeRun: boolean;
+  primaryDuration: string;
+  primaryLabel: string;
+  stageLabel?: string;
+  tooltip: string;
+}
+
+function parseDurationTokenToSec(raw: string): number | undefined {
+  const s = raw.trim();
+  if (!s) return undefined;
+
+  const colonMatch = s.match(/^(?:(\d+)d\s+)?(\d+):(\d{2})(?::(\d{2}))?$/i);
+  if (colonMatch) {
+    const days = colonMatch[1] ? Number(colonMatch[1]) : 0;
+    const first = Number(colonMatch[2]);
+    const second = Number(colonMatch[3]);
+    const third = colonMatch[4] !== undefined ? Number(colonMatch[4]) : undefined;
+    if (!Number.isFinite(days) || !Number.isFinite(first) || !Number.isFinite(second)) {
+      return undefined;
+    }
+    const total =
+      third !== undefined
+        ? days * 86400 + first * 3600 + second * 60 + third
+        : days * 86400 + first * 60 + second;
+    return total > 0 ? total : undefined;
+  }
+
+  const unitMatch = s.match(/^(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$/i);
+  if (unitMatch && (unitMatch[1] || unitMatch[2] || unitMatch[3] || unitMatch[4])) {
+    const days = unitMatch[1] ? Number(unitMatch[1]) : 0;
+    const hours = unitMatch[2] ? Number(unitMatch[2]) : 0;
+    const mins = unitMatch[3] ? Number(unitMatch[3]) : 0;
+    const secs = unitMatch[4] ? Number(unitMatch[4]) : 0;
+    const total = days * 86400 + hours * 3600 + mins * 60 + secs;
+    return total > 0 ? total : undefined;
+  }
+
+  return undefined;
+}
+
+export function formatRemainingDuration(sec?: number): string {
+  if (sec === undefined || sec === null || !Number.isFinite(sec) || sec <= 0) return '';
+  const total = Math.round(sec);
+  if (total >= 3600) {
+    const totalMinutes = Math.round(total / 60);
+    if (totalMinutes >= 1440) {
+      const d = Math.floor(totalMinutes / 1440);
+      const remMinutes = totalMinutes % 1440;
+      const h = Math.floor(remMinutes / 60);
+      const m = remMinutes % 60;
+      let res = `${d}天`;
+      if (h > 0) res += `${h}小时`;
+      if (m > 0) res += `${m}分`;
+      return res;
+    }
+    const h = Math.floor(totalMinutes / 60);
+    const m = totalMinutes % 60;
+    return m > 0 ? `${h}小时${m}分` : `${h}小时`;
+  }
+  if (total >= 60) {
+    const m = Math.floor(total / 60);
+    const s = total % 60;
+    return s > 0 ? `${m}分${s}秒` : `${m}分钟`;
+  }
+  return `${total}秒`;
+}
+
+export function parseTaskRemainingTime(
+  progressText?: string,
+  opts?: { stage?: string; model?: string },
+): TaskRemainingTimeInfo | null {
+  const text = (progressText || '').trim();
+  if (!text) return null;
+
+  const runMatch = text.match(/\brun\s+((?:\d+d\s+)?\d+:\d{2}(?::\d{2})?)\s+left\b/i);
+  const runRemainingSec = runMatch ? parseDurationTokenToSec(runMatch[1]) : undefined;
+
+  let stageRemainingSec: number | undefined;
+  const tqdmMatch = text.match(/<\s*((?:\d+d\s+)?\d+:\d{2}(?::\d{2})?)(?=[,\s\]|]|$)/i);
+  if (tqdmMatch) {
+    stageRemainingSec = parseDurationTokenToSec(tqdmMatch[1]);
+  }
+  if (stageRemainingSec === undefined) {
+    const etaMatch = text.match(
+      /(?:\bETA|剩余)\s+((?:\d+d\s+)?\d+:\d{2}(?::\d{2})?|(?:\d+d)?(?:\d+h)?(?:\d+m)?(?:\d+s)?)/i,
+    );
+    if (etaMatch && etaMatch[1]) {
+      stageRemainingSec = parseDurationTokenToSec(etaMatch[1]);
+    }
+  }
+
+  if (runRemainingSec !== undefined) {
+    const primaryDuration = formatRemainingDuration(runRemainingSec);
+    if (!primaryDuration) return null;
+    const primaryLabel = `剩余 ${primaryDuration}`;
+    let stageLabel: string | undefined;
+    let tooltip = `整任务预计剩余: ${primaryDuration}`;
+    if (stageRemainingSec !== undefined && Math.abs(runRemainingSec - stageRemainingSec) >= 60) {
+      const stageDur = formatRemainingDuration(stageRemainingSec);
+      if (stageDur) {
+        stageLabel = `本阶段 ${stageDur}`;
+        tooltip = `整任务预计剩余: ${primaryDuration}（含后续阶段）\n当前阶段预计剩余: ${stageDur}`;
+      }
+    }
+    return {
+      runRemainingSec,
+      stageRemainingSec,
+      primarySec: runRemainingSec,
+      isWholeRun: true,
+      primaryDuration,
+      primaryLabel,
+      stageLabel,
+      tooltip,
+    };
+  }
+
+  if (stageRemainingSec !== undefined) {
+    const primaryDuration = formatRemainingDuration(stageRemainingSec);
+    if (!primaryDuration) return null;
+    const isEarlyLTX =
+      (opts?.model || '').toLowerCase().startsWith('ltx') &&
+      (opts?.stage === 'scanning' || opts?.stage === 'encoding' || opts?.stage === 'denoising');
+    const primaryLabel = isEarlyLTX ? `本阶段剩余 ${primaryDuration}` : `剩余 ${primaryDuration}`;
+    const tooltip = isEarlyLTX
+      ? `当前阶段预计剩余: ${primaryDuration}（整任务剩余时间将在进入编码阶段后由 Jasna 估算）`
+      : `当前阶段预计剩余: ${primaryDuration}`;
+    return {
+      stageRemainingSec,
+      primarySec: stageRemainingSec,
+      isWholeRun: false,
+      primaryDuration,
+      primaryLabel,
+      tooltip,
+    };
+  }
+
+  return null;
+}
+
 export function deriveStemFromPath(inputPath: string): string {
   const parts = inputPath.trim().replace(/\\/g, '/').split('/').filter(Boolean);
   const rawBase = parts.length > 0 ? parts[parts.length - 1] : '';

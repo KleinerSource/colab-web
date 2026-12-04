@@ -187,13 +187,14 @@ struct JasnaManagedTaskDetailSheet: View {
                         .lineLimit(1)
                 }
             }
-            LinearProgressTrack(progress: (liveTask.state == .succeeded ? 100.0 : liveTask.progress) / 100.0, tint: stateColor)
             if !liveTask.stages.isEmpty {
                 TaskCenterStageStrip(
                     stages: liveTask.stages,
                     progressText: liveTask.progressText,
                     fallbackProgress: liveTask.progress
                 )
+            } else {
+                LinearProgressTrack(progress: (liveTask.state == .succeeded ? 100.0 : liveTask.progress) / 100.0, tint: stateColor)
             }
         }
         .appCard()

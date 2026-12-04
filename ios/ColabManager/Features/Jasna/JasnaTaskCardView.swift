@@ -253,11 +253,13 @@ struct JasnaTaskCardView: View {
                     .fixedSize(horizontal: true, vertical: false)
             }
 
-            LinearProgressTrack(
-                progress: task.progress / 100.0,
-                tint: stageColor,
-                height: 7
-            )
+            if visibleStages.isEmpty {
+                LinearProgressTrack(
+                    progress: task.progress / 100.0,
+                    tint: stageColor,
+                    height: 7
+                )
+            }
 
             if !cleanedDetailText.isEmpty {
                 Text(cleanedDetailText)
@@ -401,87 +403,115 @@ struct JasnaTaskCardView: View {
             .contentShape(Rectangle())
             .onTapGesture(perform: onOpenDetail)
 
-            ScrollView(.horizontal, showsIndicators: false) {
+            ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) {
-                    if task.isWaiting {
-                        if task.localOnly != true {
-                            ActionPillButton(
-                                title: isStarting ? "启动中..." : "并行执行",
-                                icon: "play.fill",
-                                tint: .green,
-                                variant: .primary,
-                                size: .compact,
-                                isLoading: isStarting,
-                                action: onStartParallel
-                            )
-                            .disabled(isStarting || concurrencyFull)
-                        }
-                        ActionPillButton(
-                            title: isCancelling ? "取消中..." : "取消等待",
-                            icon: "xmark",
-                            variant: .destructive,
-                            size: .compact,
-                            isLoading: isCancelling,
-                            action: onCancel
-                        )
-                        .disabled(isCancelling)
-                    } else if task.isActive {
-                        ActionPillButton(
-                            title: isCancelling ? "停止中..." : "停止任务",
-                            icon: "stop.fill",
-                            variant: .destructive,
-                            size: .compact,
-                            isLoading: isCancelling,
-                            action: onCancel
-                        )
-                        .disabled(isCancelling)
-                    } else {
-                        if task.canResume {
-                            ActionPillButton(
-                                title: isResuming ? "恢复中..." : "断点续传",
-                                icon: "arrow.clockwise",
-                                tint: .blue,
-                                variant: .tinted,
-                                size: .compact,
-                                isLoading: isResuming,
-                                action: onResume
-                            )
-                            .disabled(isResuming)
-                        }
-                        if canTriggerUploadRetry {
-                            ActionPillButton(
-                                title: task.stage == "failed" && task.lastStage == "uploading" ? "重试上传" : "传 GD",
-                                icon: "icloud.and.arrow.up",
-                                tint: .indigo,
-                                variant: .tinted,
-                                size: .compact,
-                                action: onRetryUpload
-                            )
-                        }
-                        if let onDelete = onDelete {
-                            ActionPillButton(
-                                title: isDeleting ? "删除中..." : "删除",
-                                icon: "trash",
-                                variant: .destructive,
-                                size: .compact,
-                                isLoading: isDeleting,
-                                action: onDelete
-                            )
-                            .disabled(isDeleting)
-                        }
-                    }
-
-                    if task.localOnly != true {
-                        ActionPillButton(
-                            title: "查看日志",
-                            icon: "doc.text",
-                            tint: .accentColor,
-                            variant: .neutral,
-                            size: .compact,
-                            action: onOpenLogs
-                        )
+                    Spacer(minLength: 0)
+                    footerActionButtons
+                }
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        footerActionButtons
                     }
                 }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var footerActionButtons: some View {
+        if task.isWaiting {
+            if task.localOnly != true {
+                ActionPillButton(
+                    title: "查看日志",
+                    icon: "doc.text",
+                    tint: .blue,
+                    variant: .tinted,
+                    size: .compact,
+                    action: onOpenLogs
+                )
+                ActionPillButton(
+                    title: isStarting ? "启动中..." : "并行执行",
+                    icon: "play.fill",
+                    tint: .green,
+                    variant: .primary,
+                    size: .compact,
+                    isLoading: isStarting,
+                    action: onStartParallel
+                )
+                .disabled(isStarting || concurrencyFull)
+            }
+            ActionPillButton(
+                title: isCancelling ? "取消中..." : "取消等待",
+                icon: "xmark",
+                variant: .destructive,
+                size: .compact,
+                isLoading: isCancelling,
+                action: onCancel
+            )
+            .disabled(isCancelling)
+        } else if task.isActive {
+            if task.localOnly != true {
+                ActionPillButton(
+                    title: "查看日志",
+                    icon: "doc.text",
+                    tint: .blue,
+                    variant: .tinted,
+                    size: .compact,
+                    action: onOpenLogs
+                )
+            }
+            ActionPillButton(
+                title: isCancelling ? "停止中..." : "停止任务",
+                icon: "stop.fill",
+                variant: .destructive,
+                size: .compact,
+                isLoading: isCancelling,
+                action: onCancel
+            )
+            .disabled(isCancelling)
+        } else {
+            if task.canResume {
+                ActionPillButton(
+                    title: isResuming ? "恢复中..." : "断点续传",
+                    icon: "arrow.clockwise",
+                    tint: .blue,
+                    variant: .tinted,
+                    size: .compact,
+                    isLoading: isResuming,
+                    action: onResume
+                )
+                .disabled(isResuming)
+            }
+            if canTriggerUploadRetry {
+                ActionPillButton(
+                    title: task.stage == "failed" && task.lastStage == "uploading" ? "重试上传" : "传 GD",
+                    icon: "icloud.and.arrow.up",
+                    tint: .indigo,
+                    variant: .tinted,
+                    size: .compact,
+                    action: onRetryUpload
+                )
+            }
+            if task.localOnly != true {
+                ActionPillButton(
+                    title: "查看日志",
+                    icon: "doc.text",
+                    tint: .blue,
+                    variant: .tinted,
+                    size: .compact,
+                    action: onOpenLogs
+                )
+            }
+            if let onDelete = onDelete {
+                ActionPillButton(
+                    title: isDeleting ? "删除中..." : "删除",
+                    icon: "trash",
+                    variant: .destructive,
+                    size: .compact,
+                    isLoading: isDeleting,
+                    action: onDelete
+                )
+                .disabled(isDeleting)
             }
         }
     }

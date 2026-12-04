@@ -276,31 +276,6 @@ struct JasnaStudioView: View {
                 }
             }
             ToolbarItemGroup(placement: .navigationBarTrailing) {
-                if workspaceMode == 1 {
-                    Button {
-                        autoPoll.toggle()
-                    } label: {
-                        Image(systemName: autoPoll ? "dot.radiowaves.left.and.right" : "pause.circle")
-                            .foregroundColor(autoPoll ? .green : .secondary)
-                    }
-                    .accessibilityLabel(autoPoll ? "实时监听已开启" : "实时监听已暂停")
-
-                    Button {
-                        showCreateDownload = true
-                    } label: {
-                        Image(systemName: "arrow.down.circle")
-                    }
-                    .accessibilityLabel("批量下载")
-                    .disabled(!sessionExists)
-
-                    Button {
-                        showConfigSheet = true
-                    } label: {
-                        Image(systemName: "gearshape")
-                    }
-                    .disabled(!sessionExists)
-                }
-
                 if workspaceMode == 0 {
                     Button {
                         publishTarget = JasnaPublishSheetTarget(cloneTask: nil, editTask: nil)
@@ -320,6 +295,43 @@ struct JasnaStudioView: View {
                     }
                     .accessibilityLabel("发布到当前节点")
                     .disabled(!sessionExists || !jasnaReady)
+
+                    Menu {
+                        Button {
+                            showCreateDownload = true
+                        } label: {
+                            Label("批量下载视频", systemImage: "arrow.down.circle")
+                        }
+                        .disabled(!sessionExists)
+
+                        Button {
+                            showConfigSheet = true
+                        } label: {
+                            Label("Jasna 环境与参数设置", systemImage: "gearshape")
+                        }
+                        .disabled(!sessionExists)
+
+                        Divider()
+
+                        Button {
+                            autoPoll.toggle()
+                        } label: {
+                            Label(
+                                autoPoll ? "暂停实时监听" : "开启实时监听",
+                                systemImage: autoPoll ? "pause.circle" : "dot.radiowaves.left.and.right"
+                            )
+                        }
+
+                        Button {
+                            Task { await loadOverview(isPullRefresh: true) }
+                        } label: {
+                            Label("刷新节点状态", systemImage: "arrow.clockwise")
+                        }
+                        .disabled(!sessionExists)
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                    }
+                    .accessibilityLabel("更多节点操作")
                 }
             }
         }

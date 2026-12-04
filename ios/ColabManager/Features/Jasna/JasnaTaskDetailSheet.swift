@@ -301,11 +301,13 @@ struct JasnaTaskDetailSheet: View {
                 }
             }
 
-            LinearProgressTrack(
-                progress: displayProgressRatio,
-                tint: stageColor,
-                height: 7
-            )
+            if visibleStages.isEmpty {
+                LinearProgressTrack(
+                    progress: displayProgressRatio,
+                    tint: stageColor,
+                    height: 7
+                )
+            }
 
             let detailSummary: String = {
                 if task.isWaiting {

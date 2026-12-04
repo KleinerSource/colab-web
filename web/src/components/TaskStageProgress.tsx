@@ -1,6 +1,7 @@
 import React from 'react';
 import { CheckCircle2, ChevronRight, Clock, Loader2, XCircle } from 'lucide-react';
 import type { JasnaStageStep, JasnaTaskStatus } from '../types';
+import { stripStagePrefix } from '../constants/jasna';
 
 export interface TaskStageProgressProps {
   task: JasnaTaskStatus;
@@ -307,13 +308,18 @@ export const TaskStageProgress: React.FC<TaskStageProgressProps> = ({
         ? '等待后台启动...'
         : '');
   const isProcessingStep = !isWaiting && activeStep?.key === 'processing';
-  const detailText = isProcessingStep ? parseSubStage(rawDetailText).cleaned : rawDetailText;
+  const rawStepDetail = isProcessingStep ? parseSubStage(rawDetailText).cleaned : rawDetailText;
+  const detailText =
+    showStepper && !isWaiting
+      ? stripStagePrefix(rawStepDetail, activeStep?.label)
+      : rawStepDetail;
   const showStepPrefix =
+    !showStepper &&
     !isWaiting &&
-    activeStep &&
+    Boolean(activeStep) &&
     !isProcessingStep &&
-    !detailText.startsWith(`[${activeStep.label}]`) &&
-    !detailText.startsWith(`${activeStep.label} (`);
+    !detailText.startsWith(`[${activeStep?.label ?? ''}]`) &&
+    !detailText.startsWith(`${activeStep?.label ?? ''} (`);
 
   return (
     <div className={compact ? 'space-y-1.5' : 'space-y-2.5'}>

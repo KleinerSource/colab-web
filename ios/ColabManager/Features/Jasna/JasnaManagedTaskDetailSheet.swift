@@ -187,8 +187,9 @@ struct JasnaManagedTaskDetailSheet: View {
                 Text(JasnaHelpers.stageLabel(liveTask.effectiveStage, model: liveTask.spec.model, mode: liveTask.spec.mode))
                     .font(.subheadline.weight(.semibold))
                 Spacer()
-                if let pt = liveTask.progressText, !pt.isEmpty {
-                    Text(pt)
+                let cleanedPt = JasnaHelpers.cleanProgressDetail(liveTask.progressText)
+                if !cleanedPt.isEmpty {
+                    Text(cleanedPt)
                         .font(.caption2)
                         .foregroundColor(.secondary)
                         .lineLimit(1)

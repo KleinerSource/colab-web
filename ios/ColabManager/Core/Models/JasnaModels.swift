@@ -1502,6 +1502,14 @@ enum JasnaHelpers {
     static func cleanProgressDetail(_ text: String?, currentItemName: String? = nil, hasFileIndicator: Bool = false) -> String {
         var remaining = (text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !remaining.isEmpty else { return "" }
+
+        let stagePrefixPattern = #"^\[(?:拉取影片|在线激活|检测扫描|VAE\s*编码|试用推理|AI\s*推理|推理修复|试用测速|超分增强|合成导出|编码导出|上传\s*GD)\]\s*(?:[:：|·•]\s*)?"#
+        if let stageRegex = try? NSRegularExpression(pattern: stagePrefixPattern),
+           let match = stageRegex.firstMatch(in: remaining, range: NSRange(remaining.startIndex..., in: remaining)),
+           let range = Range(match.range(at: 0), in: remaining) {
+            remaining = String(remaining[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        guard !remaining.isEmpty else { return "" }
         guard hasFileIndicator else { return remaining }
 
         var didStrip = false

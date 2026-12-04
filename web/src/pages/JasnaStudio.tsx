@@ -1,6 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  AlertTriangle,
+  ArrowDownCircle,
+  ArrowUpCircle,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -10,6 +13,7 @@ import {
   Download,
   FileText,
   Film,
+  Folder,
   GripVertical,
   HardDrive,
   KeyRound,
@@ -81,6 +85,7 @@ import { TerminalModal, TerminalModalTarget } from '../components/TerminalModal'
 import { TaskStageStepper } from '../components/TaskStageProgress';
 import {
   ACTIVE_TASK_STAGES,
+  formatCompactModelLabel,
   formatGPUSummary,
   formatInputSourceLabel,
   formatPctValue,
@@ -90,6 +95,7 @@ import {
   getTaskStageMeta,
   isMultiGPUCapableNode,
   parseTaskRemainingTime,
+  stripStagePrefix,
   summarizeTaskTarget,
 } from '../constants/jasna';
 
@@ -1240,7 +1246,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   const handleCancelTask = async (task: JasnaTaskStatus) => {
     const isWaiting = task.stage === 'waiting';
     const descParts = [
-      `${task.id} · ${task.model_label || task.model}`,
+      `${task.id} · ${formatCompactModelLabel(task.model, task.model_label)}`,
       `当前阶段: ${getTaskStageMeta(task).label} (${formatPctValue(task.progress)})${
         (task.total_items || 0) > 1
           ? ` · 已完成 ${task.completed_items ?? 0}/${task.total_items} 部`
@@ -1542,6 +1548,11 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   const renderWaitingCardContent = (wt: JasnaTaskStatus, idx: number, isOverlay = false) => {
     const targetLabel = summarizeTaskTarget(wt);
     const linkedMt = findLinkedManagedTask(wt);
+    const compactModel = formatCompactModelLabel(wt.model, wt.model_label);
+    const primaryTitle = linkedMt?.title || compactModel;
+    const showTargetLine =
+      Boolean(targetLabel) &&
+      targetLabel.trim().toLowerCase() !== primaryTitle.trim().toLowerCase();
     return (
       <>
         <div className="flex items-center justify-between gap-2">
@@ -1585,18 +1596,25 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
           </span>
         </div>
 
-        <div className="space-y-0.5">
+        <div className="space-y-1">
           <div className="flex items-center gap-1.5 min-w-0">
-            <span className="text-sm font-bold truncate" title={linkedMt?.title || wt.model_label || wt.model}>
-              {linkedMt?.title || wt.model_label || wt.model}
+            <span className="text-sm font-bold truncate" title={primaryTitle}>
+              {primaryTitle}
             </span>
             <span className="px-1.5 py-0.5 rounded border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 text-[10px] shrink-0">
               {formatInputSourceLabel(linkedMt?.input_source || wt.input_source)}
             </span>
+            {linkedMt && (
+              <span className="px-1.5 py-0.5 rounded border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 text-[10px] shrink-0">
+                {compactModel}
+              </span>
+            )}
           </div>
-          <div className="text-[11px] font-mono text-slate-400 truncate" title={linkedMt ? `${wt.model_label || wt.model} · ${targetLabel}` : targetLabel}>
-            {linkedMt ? `${wt.model_label || wt.model} · ${targetLabel}` : targetLabel}
-          </div>
+          {showTargetLine && (
+            <div className="text-[11px] font-mono text-slate-400 truncate" title={targetLabel}>
+              {targetLabel}
+            </div>
+          )}
         </div>
 
         <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-200/70 dark:border-slate-800/80 text-[11px]">
@@ -1752,7 +1770,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   ) => {
     const detail =
       target.kind === 'inference'
-        ? `${target.task.id} · ${target.task.model_label || target.task.model}${
+        ? `${target.task.id} · ${formatCompactModelLabel(target.task.model, target.task.model_label)}${
             target.task.remote_path || target.task.output_path
               ? `\n路径: ${target.task.remote_path || target.task.output_path}`
               : ''
@@ -2411,17 +2429,26 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                           : `原生 Worker 直控模式${overview.env.worker_version ? ` (v${overview.env.worker_version})` : ''}`)
                       }
                     >
-                      {overview.env.worker_upgrade_pending
-                        ? overview.env.worker_upgrade_mandatory
-                          ? 'Worker 需强制升级'
-                          : 'Worker 待升级'
-                        : overview.env.control_mode === 'hybrid'
-                        ? '兼容模式（旧脚本任务）'
-                        : overview.env.worker_version
-                        ? /^worker\b/i.test(overview.env.worker_version)
-                          ? overview.env.worker_version
-                          : `Worker ${overview.env.worker_version.replace(/^v/i, '')}`
-                        : 'Worker 就绪'}
+                      {overview.env.worker_upgrade_pending ? (
+                        <ArrowUpCircle className="w-3 h-3 shrink-0" />
+                      ) : overview.env.control_mode === 'hybrid' ? (
+                        <AlertTriangle className="w-3 h-3 shrink-0" />
+                      ) : (
+                        <Zap className="w-3 h-3 shrink-0" />
+                      )}
+                      <span>
+                        {overview.env.worker_upgrade_pending
+                          ? overview.env.worker_upgrade_mandatory
+                            ? 'Worker 需强制升级'
+                            : 'Worker 待升级'
+                          : overview.env.control_mode === 'hybrid'
+                          ? '兼容模式（旧脚本任务）'
+                          : overview.env.worker_version
+                          ? /^worker\b/i.test(overview.env.worker_version)
+                            ? overview.env.worker_version
+                            : `Worker ${overview.env.worker_version.replace(/^v/i, '')}`
+                          : 'Worker 就绪'}
+                      </span>
                     </span>
                   )}
                   <span
@@ -2458,7 +2485,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                       })()
                     ) : (
                       <>
-                        <Download className="w-3 h-3" /> Jasna 未部署
+                        <ArrowDownCircle className="w-3 h-3 shrink-0" /> Jasna 未部署
                       </>
                     )}
                   </span>
@@ -2492,7 +2519,31 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                             : 'bg-amber-500/15 text-amber-400 hover:bg-amber-500/25'
                         }`}
                       >
-                        {initialProbing ? '传输检测中...' : badge.text}
+                        {initialProbing ? (
+                          <>
+                            <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+                            <span>传输检测中...</span>
+                          </>
+                        ) : (
+                          <>
+                            {effectiveNodeUploadMode === 'none' ? (
+                              <HardDrive className="w-3 h-3 shrink-0" />
+                            ) : effectiveNodeUploadMode === 'local_dir' ? (
+                              <Folder className="w-3 h-3 shrink-0" />
+                            ) : effectiveNodeUploadMode === 'drive_mount' ? (
+                              badge.ready ? (
+                                <HardDrive className="w-3 h-3 shrink-0" />
+                              ) : (
+                                <AlertTriangle className="w-3 h-3 shrink-0" />
+                              )
+                            ) : badge.ready ? (
+                              <CloudUpload className="w-3 h-3 shrink-0" />
+                            ) : (
+                              <AlertTriangle className="w-3 h-3 shrink-0" />
+                            )}
+                            <span>{badge.text}</span>
+                          </>
+                        )}
                       </button>
                     );
                   })()}
@@ -2500,7 +2551,8 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                 <div className="flex flex-wrap items-center gap-1.5 ml-auto">
                   {waitingTaskCount > 0 && (
                     <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full leading-4 font-medium font-mono bg-amber-500/15 text-amber-400">
-                      等待 {waitingTaskCount}
+                      <Clock className="w-3 h-3 shrink-0" />
+                      <span>等待 {waitingTaskCount}</span>
                     </span>
                   )}
                   <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full leading-4 font-medium font-mono bg-slate-200/80 dark:bg-slate-800/70 text-slate-700 dark:text-slate-300">
@@ -2723,8 +2775,12 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                     const isBatchOrDir =
                       t.input_source === 'batch' || t.input_source === 'dir' || (t.total_items ?? 0) > 1;
                     const linkedMt = findLinkedManagedTask(t);
-                    const primaryTitle = linkedMt?.title || t.model_label || t.model;
+                    const compactModel = formatCompactModelLabel(t.model, t.model_label);
+                    const primaryTitle = linkedMt?.title || compactModel;
                     const targetSummary = summarizeTaskTarget(t);
+                    const showTargetSummary =
+                      Boolean(targetSummary) &&
+                      targetSummary.trim().toLowerCase() !== primaryTitle.trim().toLowerCase();
                     const activeStepDetail =
                       (t.stages || []).find((s) => s.status === 'active')?.detail || t.progress_text;
                     const etaInfo = parseTaskRemainingTime(activeStepDetail, {
@@ -2777,6 +2833,11 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                             <span className="inline-flex items-center justify-center h-5 px-1.5 rounded border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 text-[10px] leading-none whitespace-nowrap">
                               {formatInputSourceLabel(linkedMt?.input_source || t.input_source)}
                             </span>
+                            {linkedMt && (
+                              <span className="inline-flex items-center justify-center h-5 px-1.5 rounded border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 text-[10px] leading-none whitespace-nowrap">
+                                {compactModel}
+                              </span>
+                            )}
                             {etaInfo && (
                               <span
                                 title={etaInfo.tooltip}
@@ -2787,12 +2848,14 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                               </span>
                             )}
                           </div>
-                          <div
-                            className="text-[11px] font-mono text-slate-400 truncate"
-                            title={linkedMt ? `${t.model_label || t.model} · ${targetSummary}` : targetSummary}
-                          >
-                            {linkedMt ? `${t.model_label || t.model} · ${targetSummary}` : targetSummary}
-                          </div>
+                          {showTargetSummary && (
+                            <div
+                              className="text-[11px] font-mono text-slate-400 truncate"
+                              title={targetSummary}
+                            >
+                              {targetSummary}
+                            </div>
+                          )}
                         </div>
 
                         <TaskStageStepper task={t} compact />
@@ -2809,7 +2872,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                             )}
                           </div>
                           <div className="text-[11px] font-mono text-slate-500 truncate">
-                            {t.progress_text || '执行中...'}
+                            {stripStagePrefix(t.progress_text, fullSm.label) || '执行中...'}
                           </div>
                         </div>
 
@@ -2843,7 +2906,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                                   session,
                                   t.tab_id,
                                   `Jasna-${t.id.slice(-4)}`,
-                                  summarizeTaskTarget(t) || t.model_label || t.model
+                                  summarizeTaskTarget(t) || formatCompactModelLabel(t.model, t.model_label)
                                 )
                               }
                               icon={<TerminalSquare className="w-3 h-3 shrink-0" />}
@@ -3030,7 +3093,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                                 {sm.label}
                               </span>
                               <span className="font-medium text-slate-200 truncate">
-                                {t.model_label || t.model}
+                                {formatCompactModelLabel(t.model, t.model_label)}
                               </span>
                               {isBatchOrDir && (
                                 <span className="font-mono text-slate-400">
@@ -3247,7 +3310,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                                       ? `下载-${matchedDownload.id.slice(-4)}`
                                       : ts.tab_id,
                                     matchedTask
-                                      ? summarizeTaskTarget(matchedTask) || matchedTask.model_label || matchedTask.model
+                                      ? summarizeTaskTarget(matchedTask) || formatCompactModelLabel(matchedTask.model, matchedTask.model_label)
                                       : matchedDownload
                                       ? '批量下载后台会话'
                                       : undefined

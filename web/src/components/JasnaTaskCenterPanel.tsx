@@ -3,11 +3,13 @@ import {
   AlertTriangle,
   CheckCircle2,
   Clock,
+  Cloud,
   Copy,
   Edit3,
   FileText,
   Film,
   GripVertical,
+  Monitor,
   Pause,
   Play,
   Plus,
@@ -754,8 +756,15 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                 >
                   <div className="flex items-center justify-between gap-2">
                     <div className="min-w-0 flex items-center gap-1.5">
-                      <span className="inline-flex items-center justify-center h-5 px-1.5 rounded bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-[10px] leading-none font-mono uppercase shrink-0">
-                        {node.provider}
+                      <span className="inline-flex items-center justify-center gap-1 h-5 px-1.5 rounded bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-[10px] leading-none font-mono uppercase shrink-0">
+                        {node.provider.toLowerCase() === 'local' ? (
+                          <Monitor className="w-2.5 h-2.5 shrink-0" />
+                        ) : node.provider.toLowerCase() === 'ssh' ? (
+                          <Server className="w-2.5 h-2.5 shrink-0" />
+                        ) : (
+                          <Cloud className="w-2.5 h-2.5 shrink-0" />
+                        )}
+                        <span>{node.provider}</span>
                       </span>
                       <span className="font-semibold text-xs leading-5 truncate">{node.name}</span>
                     </div>
@@ -903,8 +912,9 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                         </span>
                       </div>
                       <div className="flex flex-wrap items-center gap-1">
-                        <span className="inline-flex items-center justify-center h-5 px-1.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 text-[10px] leading-none font-mono whitespace-nowrap">
-                          {mt.assigned_node_name || mt.assigned_node || '派发中'}
+                        <span className="inline-flex items-center justify-center gap-1 h-5 px-1.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 text-[10px] leading-none font-mono whitespace-nowrap">
+                          {mt.assigned_node && <Server className="w-2.5 h-2.5 shrink-0" />}
+                          <span>{mt.assigned_node_name || mt.assigned_node || '派发中'}</span>
                         </span>
                         {etaInfo && (
                           <span

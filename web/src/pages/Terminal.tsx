@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { api, subscribeJasnaStream } from '../api/client';
+import { formatCompactModelLabel } from '../constants/jasna';
 import type { AccountSummary, HealthInfo, JasnaOverview, NavTab, SessionInfo, SSHTunnelStatus, WizardSource } from '../types';
 import { AccountBadge, getSessionKey, isAccountReadyForColab, ProviderBadge } from '../components/AccountBadge';
 import { FileManagerPanel } from '../components/FileManagerPanel';
@@ -680,7 +681,7 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
               )}
               {monitorOverview?.active_task && (
                 <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 font-medium">
-                  {monitorOverview.active_task.model_label} {Math.round(monitorOverview.active_task.progress || 0)}%
+                  {formatCompactModelLabel(monitorOverview.active_task.model, monitorOverview.active_task.model_label)} {Math.round(monitorOverview.active_task.progress || 0)}%
                 </span>
               )}
             </div>

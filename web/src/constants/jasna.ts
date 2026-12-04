@@ -578,3 +578,52 @@ export function getNodeReadinessBadge(node: NodeScheduleCandidate): {
     cls: 'border-rose-500/30 bg-rose-500/15 text-rose-600 dark:text-rose-400',
   };
 }
+
+export function formatCompactModelLabel(model?: string, modelLabel?: string): string {
+  const raw = (modelLabel || '').trim();
+  if (raw) {
+    const idx = raw.lastIndexOf(' (');
+    if (idx > 0 && raw.endsWith(')')) {
+      const prefix = raw.slice(0, idx).trim();
+      if (prefix) return prefix;
+    }
+    return raw;
+  }
+  const key = (model || '').trim().toLowerCase();
+  switch (key) {
+    case 'ltx-undistilled':
+      return 'LTX Top Quality';
+    case 'ltx-8step':
+      return 'LTX High Quality';
+    case 'ltx-4step':
+      return 'LTX Good Quality';
+    case 'ltx':
+      return 'LTX Standard Quality';
+    case 'ltx-basic':
+      return 'LTX Basic Quality';
+    case 'basicvsrpp':
+      return 'BasicVSR++';
+    default:
+      return (model || '').trim() || 'Jasna';
+  }
+}
+
+const KNOWN_STAGE_PREFIX_RE =
+  /^\[(?:拉取影片|在线激活|检测扫描|VAE\s*编码|试用推理|AI\s*推理|推理修复|试用测速|超分增强|合成导出|编码导出|上传\s*GD)\]\s*(?:[:：|·•]\s*)?/;
+
+export function stripStagePrefix(text?: string, stageLabel?: string): string {
+  let out = (text || '').trim();
+  if (!out) return '';
+
+  const cleanLabel = (stageLabel || '').trim();
+  if (cleanLabel) {
+    const escaped = cleanLabel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const customBracketRe = new RegExp(`^\\[${escaped}\\]\\s*(?:[:：|·•]\\s*)?`);
+    out = out.replace(customBracketRe, '').trim();
+    const customBarRe = new RegExp(`^${escaped}\\s*\\|\\s*`);
+    out = out.replace(customBarRe, '').trim();
+  }
+
+  out = out.replace(KNOWN_STAGE_PREFIX_RE, '').trim();
+  return out;
+}

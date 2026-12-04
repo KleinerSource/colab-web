@@ -68,20 +68,20 @@ struct JasnaEnvCardView: View {
             return ("本地目录归档", .green, "folder.fill")
         case "rclone":
             return overview.env.rcloneConfigured
-                ? ("rclone 就绪", .green, "externaldrive.fill")
-                : ("rclone 未配置", .orange, "externaldrive")
+                ? ("rclone 就绪", .green, "icloud.and.arrow.up")
+                : ("rclone 未配置", .orange, "exclamationmark.triangle")
         case "drive_mount":
             return envDriveMounted
                 ? ("Drive 已挂载", .green, "externaldrive.fill")
-                : ("Drive 未挂载", .orange, "externaldrive")
+                : ("Drive 未挂载", .orange, "exclamationmark.triangle")
         default:
             if overview.env.rcloneConfigured {
-                return ("rclone 就绪", .green, "externaldrive.fill")
+                return ("rclone 就绪", .green, "icloud.and.arrow.up")
             }
             if envDriveMounted {
                 return ("Drive 已挂载", .green, "externaldrive.fill")
             }
-            return ("上传未配置", .orange, "externaldrive")
+            return ("上传未配置", .orange, "exclamationmark.triangle")
         }
     }
 

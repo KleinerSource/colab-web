@@ -1,4 +1,5 @@
 import React from 'react';
+import { Cloud, Monitor, Server } from 'lucide-react';
 import type { AccountColor, AccountSummary, SessionInfo } from '../types';
 
 export const ACCOUNT_COLOR_OPTIONS: { id: AccountColor; label: string; dotClass: string }[] = [
@@ -120,13 +121,22 @@ export const ProviderBadge: React.FC<{ provider?: string; compact?: boolean }> =
     colab: 'bg-amber-500/15 text-amber-600 dark:text-amber-300 border-amber-500/30',
   };
   const label = p === 'ssh' ? 'SSH' : getProviderLabel(p);
+  const icon =
+    p === 'local' ? (
+      <Monitor className="w-2.5 h-2.5 shrink-0" />
+    ) : p === 'ssh' ? (
+      <Server className="w-2.5 h-2.5 shrink-0" />
+    ) : (
+      <Cloud className="w-2.5 h-2.5 shrink-0" />
+    );
   return (
     <span
-      className={`inline-flex items-center rounded-full border font-medium whitespace-nowrap shrink-0 ${
+      className={`inline-flex items-center gap-1 rounded-full border font-medium whitespace-nowrap shrink-0 ${
         compact ? 'px-1.5 py-0.5 text-[10px]' : 'px-2 py-0.5 text-[10px]'
       } ${styles[p] || styles.colab}`}
     >
-      {label}
+      {icon}
+      <span>{label}</span>
     </span>
   );
 };

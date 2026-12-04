@@ -17,7 +17,7 @@
 - **终端节点选择器与 SSH 添加表单优化（Web + iOS）**：
   - 修复 iOS 终端空态页节点选择器 [`NodePickerMenu.swift`](ios/ColabManager/Components/NodePickerMenu.swift) 宽度过窄截断节点名的问题（新增 `fullWidth` 撑满对齐）；移除 [`SSHNodeEditorSheet.swift`](ios/ColabManager/Features/Devices/SSHNodeEditorSheet.swift) 与 Web [`SSHNodeModal.tsx`](web/src/components/SSHNodeModal.tsx) 中冗余的 Jasna 目录字段（留待 Jasna 环境配置阶段管理）。
 - **网页端队列拖拽与界面交互对齐（Web）**：
-  - [`JasnaTaskCenterPanel.tsx`](web/src/components/JasnaTaskCenterPanel.tsx) 与 [`JasnaStudio.tsx`](web/src/pages/JasnaStudio.tsx) 统一使用指针拖拽调整队列顺序，移除冗余上下箭头按钮；统一 tmux 关闭按钮与任务中心按钮尺寸、修复暗色下拉对比度并补齐取消/删除二次确认。
+  - [`JasnaTaskCenterPanel.tsx`](web/src/components/JasnaTaskCenterPanel.tsx) 与 [`JasnaStudio.tsx`](web/src/pages/JasnaStudio.tsx) 统一使用指针拖拽调整队列顺序，移除冗余上下箭头按钮；补齐环境状态条中 Worker、存储模式与等待计数徽章图标；提取 `formatCompactModelLabel` 精简冗长模型名称括号后缀、提取 `stripStagePrefix`（双端联动 [`JasnaModels.swift`](ios/ColabManager/Core/Models/JasnaModels.swift)）消除已识别阶段下的重复 `[阶段名]` 进度前缀及重复文件名行；统一 tmux 关闭按钮与任务中心按钮尺寸、修复暗色下拉对比度并补齐取消/删除二次确认。
 - **iOS 底部导航栏角标策略重构**（[`MainTabView.swift`](ios/ColabManager/App/MainTabView.swift)、[`AppStore.swift`](ios/ColabManager/Core/State/AppStore.swift)、[`TerminalContainerView.swift`](ios/ColabManager/Features/Terminal/TerminalContainerView.swift)）：
   - `节点` 标签仅在创建 Colab 远端实例时显示创建中数量；`Jasna` 标签显示当前运行/派发中任务数；`终端` 标签在已连接状态显示连接数量；`更多` 标签移除未读日志角标，仅保留新版本 `"新"` 提示。
 - **多节点调度与 `colab-worker` 增强**：

@@ -107,24 +107,27 @@ enum TaskCenterHelpers {
     }
 
     static func compactModelLabel(model: String, label: String = "") -> String {
-        let key = model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        switch key {
-        case "ltx-undistilled": return "LTX Top"
-        case "ltx-8step": return "LTX High"
-        case "ltx-4step": return "LTX Good"
-        case "ltx": return "LTX Standard"
-        case "ltx-basic": return "LTX Basic"
-        case "basicvsrpp": return "BasicVSR++"
-        default:
-            let raw = label.trimmingCharacters(in: .whitespacesAndNewlines)
-            let source = raw.isEmpty ? model.trimmingCharacters(in: .whitespacesAndNewlines) : raw
-            if let parenRange = source.range(of: " (", options: .backwards) {
-                let prefix = source[..<parenRange.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+        let raw = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !raw.isEmpty {
+            if raw.hasSuffix(")"), let parenRange = raw.range(of: " (", options: .backwards) {
+                let prefix = raw[..<parenRange.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
                 if !prefix.isEmpty {
                     return prefix
                 }
             }
-            return source.isEmpty ? "Jasna" : source
+            return raw
+        }
+        let key = model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch key {
+        case "ltx-undistilled": return "LTX Top Quality"
+        case "ltx-8step": return "LTX High Quality"
+        case "ltx-4step": return "LTX Good Quality"
+        case "ltx": return "LTX Standard Quality"
+        case "ltx-basic": return "LTX Basic Quality"
+        case "basicvsrpp": return "BasicVSR++"
+        default:
+            let trimmedModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmedModel.isEmpty ? "Jasna" : trimmedModel
         }
     }
 
@@ -666,10 +669,14 @@ struct RunningManagedTaskCard: View {
                 }
 
                 HStack(spacing: 6) {
-                    Text(detailText.isEmpty ? stageLabel : "\(stageLabel) | \(detailText)")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                        .lineLimit(1)
+                    Text(
+                        detailText.isEmpty
+                            ? stageLabel
+                            : (task.stages.isEmpty ? "\(stageLabel) | \(detailText)" : detailText)
+                    )
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
                     Spacer(minLength: 4)
                     if !durationText.isEmpty {
                         Text(durationText)

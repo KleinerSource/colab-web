@@ -27,6 +27,7 @@ import { TaskStageProgress } from './TaskStageProgress';
 import { Modal } from './ui/Modal';
 import {
   ACTIVE_TASK_STAGES,
+  formatCompactModelLabel,
   formatDispatchModeLabel,
   formatInputSourceLabel,
   formatPctValue,
@@ -187,7 +188,7 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
         maxWidth="3xl"
         bodyClassName="p-4 sm:p-5 space-y-4"
         icon={<Film className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />}
-        title={managedTask.title || spec.model_label || spec.model}
+        title={managedTask.title || formatCompactModelLabel(spec.model, spec.model_label)}
         subtitle={
           <div className="flex flex-wrap items-center gap-1.5 text-xs pt-0.5">
             <span className="font-mono font-semibold text-slate-700 dark:text-slate-300">{managedTask.id}</span>
@@ -701,7 +702,7 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
       maxWidth="3xl"
       bodyClassName="p-4 sm:p-5 space-y-4"
       icon={<Film className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />}
-      title={task.model_label || task.model}
+      title={formatCompactModelLabel(task.model, task.model_label)}
       subtitle={
         <div className="flex flex-wrap items-center gap-1.5 text-xs pt-0.5">
           <span className="font-mono font-semibold text-slate-700 dark:text-slate-300">{task.id}</span>

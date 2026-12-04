@@ -26,6 +26,17 @@ type GPUInfo struct {
 	PowerW      float64 `json:"power_w"`
 }
 
+// DiskMountInfo describes one mounted storage volume reported in DeviceTelemetry.
+type DiskMountInfo struct {
+	MountPoint string  `json:"mount_point"`
+	Device     string  `json:"device,omitempty"`
+	FSType     string  `json:"fs_type,omitempty"`
+	UsedGB     float64 `json:"used_gb"`
+	TotalGB    float64 `json:"total_gb"`
+	FreeGB     float64 `json:"free_gb"`
+	IsPrimary  bool    `json:"is_primary,omitempty"`
+}
+
 // LiveNodeSnapshot holds recent host and GPU metrics fed by a persistent worker watch stream.
 type LiveNodeSnapshot struct {
 	Session         string
@@ -39,6 +50,7 @@ type LiveNodeSnapshot struct {
 	RAMTotalGB      float64
 	DiskUsedGB      float64
 	DiskTotalGB     float64
+	Disks           []DiskMountInfo
 	DriveMounted    bool
 	GPUs            []GPUInfo
 }
@@ -48,30 +60,31 @@ type LiveSnapshotProvider func(session string, maxAge time.Duration) (*LiveNodeS
 
 // DeviceTelemetry contains live CPU/RAM/Disk/GPU/runtime metrics for a Colab VM.
 type DeviceTelemetry struct {
-	Session            string    `json:"session"`
-	Hostname           string    `json:"hostname"`
-	OSInfo             string    `json:"os_info"`
-	UptimeSec          float64   `json:"uptime_sec"`
-	CPUCores           int       `json:"cpu_cores"`
-	Load1M             float64   `json:"load_1m"`
-	CPUUsagePercent    float64   `json:"cpu_usage_percent"`
-	RAMUsedMB          float64   `json:"ram_used_mb"`
-	RAMTotalMB         float64   `json:"ram_total_mb"`
-	DiskUsedGB         float64   `json:"disk_used_gb"`
-	DiskTotalGB        float64   `json:"disk_total_gb"`
-	PythonVersion      string    `json:"python_version"`
-	CUDAVersion        string    `json:"cuda_version"`
-	TorchVersion       string    `json:"torch_version"`
-	TorchCUDAAvailable bool      `json:"torch_cuda_available"`
-	DriveMounted       bool      `json:"drive_mounted"`
-	GPUs               []GPUInfo `json:"gpus"`
-	ProbeMethod        string    `json:"probe_method"` // "ssh" or "exec"
-	CollectedAt        time.Time `json:"collected_at"`
+	Session            string          `json:"session"`
+	Hostname           string          `json:"hostname"`
+	OSInfo             string          `json:"os_info"`
+	UptimeSec          float64         `json:"uptime_sec"`
+	CPUCores           int             `json:"cpu_cores"`
+	Load1M             float64         `json:"load_1m"`
+	CPUUsagePercent    float64         `json:"cpu_usage_percent"`
+	RAMUsedMB          float64         `json:"ram_used_mb"`
+	RAMTotalMB         float64         `json:"ram_total_mb"`
+	DiskUsedGB         float64         `json:"disk_used_gb"`
+	DiskTotalGB        float64         `json:"disk_total_gb"`
+	Disks              []DiskMountInfo `json:"disks,omitempty"`
+	PythonVersion      string          `json:"python_version"`
+	CUDAVersion        string          `json:"cuda_version"`
+	TorchVersion       string          `json:"torch_version"`
+	TorchCUDAAvailable bool            `json:"torch_cuda_available"`
+	DriveMounted       bool            `json:"drive_mounted"`
+	GPUs               []GPUInfo       `json:"gpus"`
+	ProbeMethod        string          `json:"probe_method"` // "ssh" or "exec"
+	CollectedAt        time.Time       `json:"collected_at"`
 }
 
 const sentinel = "__COLAB_WEB_TELEMETRY__"
 
-const probeScriptCommon = `import json, os, platform, shutil, subprocess, sys
+const probeScriptCommon = `import json, os, platform, posixpath, shutil, subprocess, sys
 _res = {
     "hostname": platform.node(),
     "os_info": f"{platform.system()} {platform.release()}",
@@ -83,6 +96,7 @@ _res = {
     "ram_total_mb": 0.0,
     "disk_used_gb": 0.0,
     "disk_total_gb": 0.0,
+    "disks": [],
     "uptime_sec": 0.0,
     "cuda_version": "",
     "torch_version": "",
@@ -131,6 +145,78 @@ try:
     _du = shutil.disk_usage(_du_path)
     _res["disk_total_gb"] = round(_du.total / (1024**3), 2)
     _res["disk_used_gb"] = round(_du.used / (1024**3), 2)
+    _ignored_fs = {"proc","sysfs","tmpfs","devtmpfs","devpts","cgroup","cgroup2","pstore","securityfs","debugfs","tracefs","configfs","fusectl","mqueue","hugetlbfs","autofs","rpc_pipefs","nfsd","binfmt_misc","bpf","nsfs","efivarfs","squashfs","iso9660","udf","ramfs","swap","fuse.lxcfs","fuse.gvfsd-fuse","fuse.portal","fuse.snapfuse","fuse.vmware-vmblock"}
+    _accepted_fs = {"ext2","ext3","ext4","xfs","btrfs","zfs","f2fs","jfs","reiserfs","bcachefs","ntfs","ntfs3","fuseblk","exfat","vfat","nfs","nfs4","cifs","smb3","fuse.sshfs","ceph","glusterfs","lustre","virtiofs","9p"}
+    def _unescape_mnt(s):
+        out = []
+        i = 0
+        while i < len(s):
+            if s[i] == "\\" and i + 3 < len(s) and all(c in "01234567" for c in s[i+1:i+4]):
+                out.append(chr(int(s[i+1:i+4], 8)))
+                i += 4
+            else:
+                out.append(s[i])
+                i += 1
+        return "".join(out)
+    def _is_prefix(b, t):
+        return t.startswith("/") if b == "/" else (t == b or t.startswith(b + "/"))
+    _entries = []
+    for _mf in ("/proc/mounts", "/etc/mtab"):
+        if os.path.exists(_mf):
+            with open(_mf) as _f:
+                for _ln in _f:
+                    _ps = _ln.strip().split()
+                    if len(_ps) >= 3:
+                        _entries.append((_unescape_mnt(_ps[0]), posixpath.normpath(_unescape_mnt(_ps[1])), _ps[2].lower()))
+            if _entries:
+                break
+    _tgt = posixpath.normpath(_du_path)
+    _best_hint = ""
+    for _, _mp, _ in _entries:
+        if _is_prefix(_mp, _tgt) and len(_mp) > len(_best_hint):
+            _best_hint = _mp
+    _primary_dev = os.stat(_tgt).st_dev
+    _dedup = {}
+    for _dev, _mp, _fs in _entries:
+        _mh = (_best_hint != "" and _mp == _best_hint)
+        if _fs in _ignored_fs: continue
+        if _fs == "overlay" and _mp not in ("/", "/content") and not _mh: continue
+        if any(_dev.startswith(p) for p in ("/dev/loop","/dev/ram","/dev/zram","/dev/sr","/dev/cdrom","/dev/fd")): continue
+        if not _mh and (_mp in ("/boot","/snap","/proc","/sys","/dev","/run","/etc/hosts","/etc/hostname","/etc/resolv.conf") or any(_mp.startswith(p) for p in ("/boot/","/snap/","/proc/","/sys/","/dev/","/run/","/var/lib/docker/","/var/lib/containerd/","/var/lib/kubelet/","/var/lib/snapd/","/var/snap/"))): continue
+        if not (_dev.startswith("/dev/") or _fs in _accepted_fs or _mp in ("/", "/content") or _mh): continue
+        try:
+            _mdu = shutil.disk_usage(_mp)
+            _mdev = os.stat(_mp).st_dev
+        except Exception:
+            continue
+        if _mdu.total == 0 or (_mdu.total < 100 * 1024 * 1024 and _mdev != _primary_dev and not _mh): continue
+        _cdev = os.path.realpath(_dev) if _dev.startswith("/dev/") else _dev
+        _key = ("dev:" + _cdev) if _cdev.startswith("/dev/") else (("st_dev:" + str(_mdev)) if _mdev else ("mp:" + _dev + "@" + _mp))
+        _item = {"mount_point": _mp, "device": _dev, "fs_type": _fs, "used_gb": round(_mdu.used / (1024**3), 1), "total_gb": round(_mdu.total / (1024**3), 1), "free_gb": round(_mdu.free / (1024**3), 1)}
+        _prev = _dedup.get(_key)
+        def _prefer_mp(c, e):
+            if e is None: return True
+            if c == "/" and e != "/": return True
+            if e == "/" and c != "/": return False
+            cc, ec = _is_prefix(c, _tgt), _is_prefix(e, _tgt)
+            if cc != ec: return cc
+            return (len(c) < len(e)) if len(c) != len(e) else (c < e)
+        if _prev is None or _prefer_mp(_mp, _prev[0]["mount_point"]):
+            _dedup[_key] = (_item, _mdev)
+    _disks = [v[0] for v in _dedup.values()]
+    _pidx = next((i for i, v in enumerate(_dedup.values()) if v[1] == _primary_dev), -1)
+    if _pidx < 0:
+        _best_l = -1
+        for i, d in enumerate(_disks):
+            if _is_prefix(d["mount_point"], _tgt) and len(d["mount_point"]) > _best_l:
+                _best_l = len(d["mount_point"])
+                _pidx = i
+    if _pidx >= 0:
+        _disks[_pidx]["is_primary"] = True
+    elif _du.total > 0:
+        _disks.append({"mount_point": _tgt, "used_gb": round(_du.used / (1024**3), 1), "total_gb": round(_du.total / (1024**3), 1), "free_gb": round(_du.free / (1024**3), 1), "is_primary": True})
+    _disks.sort(key=lambda d: (0 if d.get("is_primary") else 1, 0 if d["mount_point"] == "/" else 1, d["mount_point"]))
+    _res["disks"] = _disks
 except Exception:
     pass
 try:
@@ -621,6 +707,8 @@ func (c *Collector) applyStaticEnvLocked(session string, tel *DeviceTelemetry, n
 func (c *Collector) synthesizeFromLiveSnapshotLocked(session string, snap *LiveNodeSnapshot, now time.Time) (*DeviceTelemetry, bool) {
 	gpus := make([]GPUInfo, len(snap.GPUs))
 	copy(gpus, snap.GPUs)
+	disks := make([]DiskMountInfo, len(snap.Disks))
+	copy(disks, snap.Disks)
 	collectedAt := snap.CollectedAt
 	if collectedAt.IsZero() {
 		collectedAt = now
@@ -635,6 +723,7 @@ func (c *Collector) synthesizeFromLiveSnapshotLocked(session string, snap *LiveN
 		RAMTotalMB:      snap.RAMTotalGB * 1024.0,
 		DiskUsedGB:      snap.DiskUsedGB,
 		DiskTotalGB:     snap.DiskTotalGB,
+		Disks:           disks,
 		DriveMounted:    snap.DriveMounted,
 		GPUs:            gpus,
 		ProbeMethod:     "watch",

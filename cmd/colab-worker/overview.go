@@ -63,10 +63,11 @@ type EnvStatus struct {
 	CPUUsagePercent            float64  `json:"cpu_usage_percent,omitempty"`
 	RAMUsedGB                  float64  `json:"ram_used_gb,omitempty"`
 	RAMTotalGB                 float64  `json:"ram_total_gb,omitempty"`
-	DiskUsedGB                 float64  `json:"disk_used_gb,omitempty"`
-	DiskTotalGB                float64  `json:"disk_total_gb,omitempty"`
-	DiskFreeGB                 float64  `json:"disk_free_gb"`
-	TmuxReady                  bool     `json:"tmux_ready"`
+	DiskUsedGB                 float64         `json:"disk_used_gb,omitempty"`
+	DiskTotalGB                float64         `json:"disk_total_gb,omitempty"`
+	DiskFreeGB                 float64         `json:"disk_free_gb"`
+	Disks                      []DiskMountInfo `json:"disks,omitempty"`
+	TmuxReady                  bool            `json:"tmux_ready"`
 }
 
 func parseMeminfoGB(raw string) (usedGB, totalGB float64) {
@@ -856,6 +857,7 @@ func collectOverviewWithWorkDir(jasnaRoot, workDir string, maxConc int, state *w
 			diskFreeGB = math.Round(float64(freeB)/float64(1024*1024*1024)*10) / 10
 		}
 	}
+	disks := readMountedDisks(diskTarget)
 
 	cpuCores, cpuUsagePct := state.readCPU()
 	ramUsedGB, ramTotalGB := readMemoryGB()
@@ -900,6 +902,7 @@ func collectOverviewWithWorkDir(jasnaRoot, workDir string, maxConc int, state *w
 		DiskUsedGB:            diskUsedGB,
 		DiskTotalGB:           diskTotalGB,
 		DiskFreeGB:            diskFreeGB,
+		Disks:                 disks,
 		TmuxReady:             staticMeta.hasTmux,
 	}
 

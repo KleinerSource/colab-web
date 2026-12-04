@@ -375,6 +375,28 @@ struct GPUInfo: Codable, Identifiable, Equatable {
     }
 }
 
+struct DiskMountInfo: Codable, Equatable, Identifiable {
+    let mountPoint: String
+    let device: String?
+    let fsType: String?
+    let usedGB: Double
+    let totalGB: Double
+    let freeGB: Double
+    let isPrimary: Bool?
+
+    var id: String { mountPoint }
+
+    enum CodingKeys: String, CodingKey {
+        case mountPoint = "mount_point"
+        case device
+        case fsType = "fs_type"
+        case usedGB = "used_gb"
+        case totalGB = "total_gb"
+        case freeGB = "free_gb"
+        case isPrimary = "is_primary"
+    }
+}
+
 struct DeviceTelemetry: Codable, Equatable {
     let session: String
     let hostname: String
@@ -387,6 +409,7 @@ struct DeviceTelemetry: Codable, Equatable {
     let ramTotalMB: Double
     let diskUsedGB: Double
     let diskTotalGB: Double
+    let disks: [DiskMountInfo]
     let pythonVersion: String
     let cudaVersion: String
     let torchVersion: String
@@ -408,6 +431,7 @@ struct DeviceTelemetry: Codable, Equatable {
         case ramTotalMB = "ram_total_mb"
         case diskUsedGB = "disk_used_gb"
         case diskTotalGB = "disk_total_gb"
+        case disks
         case pythonVersion = "python_version"
         case cudaVersion = "cuda_version"
         case torchVersion = "torch_version"
@@ -431,6 +455,7 @@ struct DeviceTelemetry: Codable, Equatable {
         ramTotalMB = try c.decodeIfPresent(Double.self, forKey: .ramTotalMB) ?? 0
         diskUsedGB = try c.decodeIfPresent(Double.self, forKey: .diskUsedGB) ?? 0
         diskTotalGB = try c.decodeIfPresent(Double.self, forKey: .diskTotalGB) ?? 0
+        disks = try c.decodeIfPresent([DiskMountInfo].self, forKey: .disks) ?? []
         pythonVersion = try c.decodeIfPresent(String.self, forKey: .pythonVersion) ?? ""
         cudaVersion = try c.decodeIfPresent(String.self, forKey: .cudaVersion) ?? ""
         torchVersion = try c.decodeIfPresent(String.self, forKey: .torchVersion) ?? ""
@@ -453,6 +478,7 @@ struct DeviceTelemetry: Codable, Equatable {
             ramTotalMB == other.ramTotalMB &&
             diskUsedGB == other.diskUsedGB &&
             diskTotalGB == other.diskTotalGB &&
+            disks == other.disks &&
             pythonVersion == other.pythonVersion &&
             cudaVersion == other.cudaVersion &&
             torchVersion == other.torchVersion &&

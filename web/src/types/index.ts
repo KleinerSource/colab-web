@@ -345,6 +345,16 @@ export interface GPUInfo {
   power_w: number;
 }
 
+export interface DiskMountInfo {
+  mount_point: string;
+  device?: string;
+  fs_type?: string;
+  used_gb: number;
+  total_gb: number;
+  free_gb: number;
+  is_primary?: boolean;
+}
+
 export interface DeviceTelemetry {
   session: string;
   hostname: string;
@@ -357,6 +367,7 @@ export interface DeviceTelemetry {
   ram_total_mb: number;
   disk_used_gb: number;
   disk_total_gb: number;
+  disks?: DiskMountInfo[];
   python_version: string;
   cuda_version: string;
   torch_version: string;
@@ -673,6 +684,7 @@ export interface JasnaEnvStatus {
   disk_used_gb?: number;
   disk_total_gb?: number;
   disk_free_gb: number;
+  disks?: DiskMountInfo[];
   tmux_ready: boolean;
 }
 

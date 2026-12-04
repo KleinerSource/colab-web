@@ -50,10 +50,22 @@ type EnvStatus struct {
 	CPUUsagePercent            float64  `json:"cpu_usage_percent,omitempty"`
 	RAMUsedGB                  float64  `json:"ram_used_gb,omitempty"`
 	RAMTotalGB                 float64  `json:"ram_total_gb,omitempty"`
-	DiskUsedGB                 float64  `json:"disk_used_gb,omitempty"`
-	DiskTotalGB                float64  `json:"disk_total_gb,omitempty"`
-	DiskFreeGB                 float64  `json:"disk_free_gb"`
-	TmuxReady                  bool     `json:"tmux_ready"`
+	DiskUsedGB                 float64         `json:"disk_used_gb,omitempty"`
+	DiskTotalGB                float64         `json:"disk_total_gb,omitempty"`
+	DiskFreeGB                 float64         `json:"disk_free_gb"`
+	Disks                      []DiskMountInfo `json:"disks,omitempty"`
+	TmuxReady                  bool            `json:"tmux_ready"`
+}
+
+// DiskMountInfo describes one mounted storage volume reported in EnvStatus.
+type DiskMountInfo struct {
+	MountPoint string  `json:"mount_point"`
+	Device     string  `json:"device,omitempty"`
+	FSType     string  `json:"fs_type,omitempty"`
+	UsedGB     float64 `json:"used_gb"`
+	TotalGB    float64 `json:"total_gb"`
+	FreeGB     float64 `json:"free_gb"`
+	IsPrimary  bool    `json:"is_primary,omitempty"`
 }
 
 // PreflightCheck describes a single diagnostic check item from `preflight`.

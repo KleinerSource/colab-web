@@ -83,6 +83,7 @@ type sysMetricsCompatCacheEntry struct {
 	diskUsedGB  float64
 	diskTotalGB float64
 	diskFreeGB  float64
+	disks       []DiskMountInfo
 	fetchedAt   time.Time
 }
 
@@ -1920,6 +1921,10 @@ func cloneOverview(ov *DeviceOverview) *DeviceOverview {
 		cp.GPUs = make([]GPUStatus, len(ov.GPUs))
 		copy(cp.GPUs, ov.GPUs)
 	}
+	if ov.Env.Disks != nil {
+		cp.Env.Disks = make([]DiskMountInfo, len(ov.Env.Disks))
+		copy(cp.Env.Disks, ov.Env.Disks)
+	}
 	if ov.Deploy != nil {
 		d := *ov.Deploy
 		cp.Deploy = &d
@@ -2281,7 +2286,8 @@ func (m *Manager) hydrateRawOverview(ctx context.Context, session string, raw ra
 	}
 
 	if pendingReason != "" && ov.Env.RAMTotalGB == 0 && ov.Env.DiskTotalGB == 0 {
-		if sm, ok := m.probeSysMetricsCompat(ctx, session, jasnaRoot); ok {
+		workDir := m.sessionWorkDir(session)
+		if sm, ok := m.probeSysMetricsCompat(ctx, session, jasnaRoot, workDir); ok {
 			ov.Env.CPUCores = sm.cpuCores
 			ov.Env.CPUUsagePercent = sm.cpuUsagePct
 			ov.Env.RAMUsedGB = sm.ramUsedGB
@@ -2290,6 +2296,9 @@ func (m *Manager) hydrateRawOverview(ctx context.Context, session string, raw ra
 			ov.Env.DiskTotalGB = sm.diskTotalGB
 			if sm.diskFreeGB > 0 {
 				ov.Env.DiskFreeGB = sm.diskFreeGB
+			}
+			if len(sm.disks) > 0 {
+				ov.Env.Disks = sm.disks
 			}
 		}
 	}
@@ -3184,7 +3193,7 @@ else:
 	return cleanVer, parsed.Activated, true
 }
 
-func (m *Manager) probeSysMetricsCompat(ctx context.Context, session, jasnaRoot string) (sysMetricsCompatCacheEntry, bool) {
+func (m *Manager) probeSysMetricsCompat(ctx context.Context, session, jasnaRoot, workDir string) (sysMetricsCompatCacheEntry, bool) {
 	m.mu.Lock()
 	if ce, exists := m.sysMetricsCompatCache[session]; exists && time.Since(ce.fetchedAt) < 5*time.Second {
 		m.mu.Unlock()
@@ -3195,8 +3204,11 @@ func (m *Manager) probeSysMetricsCompat(ctx context.Context, session, jasnaRoot 
 	if strings.TrimSpace(jasnaRoot) == "" {
 		jasnaRoot = "/root"
 	}
-	py := fmt.Sprintf(`import json, os, shutil, time
-_res = {"cpu_cores": os.cpu_count() or 0, "cpu_usage_percent": 0.0, "ram_used_gb": 0.0, "ram_total_gb": 0.0, "disk_used_gb": 0.0, "disk_total_gb": 0.0, "disk_free_gb": 0.0}
+	if strings.TrimSpace(workDir) == "" {
+		workDir = jasnaRoot
+	}
+	py := fmt.Sprintf(`import json, os, posixpath, shutil, time
+_res = {"cpu_cores": os.cpu_count() or 0, "cpu_usage_percent": 0.0, "ram_used_gb": 0.0, "ram_total_gb": 0.0, "disk_used_gb": 0.0, "disk_total_gb": 0.0, "disk_free_gb": 0.0, "disks": []}
 try:
     def _rd():
         with open("/proc/stat") as _f:
@@ -3228,15 +3240,96 @@ try:
 except Exception:
     pass
 try:
-    _tgt = "/content" if os.path.exists("/content") else (%q if os.path.exists(%q) else "/root")
+    _anchor = "/content" if os.path.exists("/content") else ""
+    if not _anchor:
+        for _cand in (%q, %q, "/root", "/"):
+            _cur = posixpath.normpath(os.path.expanduser(_cand or "/"))
+            while _cur and _cur != "/" and not os.path.exists(_cur):
+                _cur = posixpath.dirname(_cur)
+            if os.path.exists(_cur):
+                _anchor = _cur
+                if _cur != "/":
+                    break
+    _tgt = _anchor or "/"
     _du = shutil.disk_usage(_tgt)
     _res["disk_total_gb"] = round(_du.total / (1024**3), 1)
     _res["disk_used_gb"] = round(_du.used / (1024**3), 1)
     _res["disk_free_gb"] = round(_du.free / (1024**3), 1)
+    _ignored_fs = {"proc","sysfs","tmpfs","devtmpfs","devpts","cgroup","cgroup2","pstore","securityfs","debugfs","tracefs","configfs","fusectl","mqueue","hugetlbfs","autofs","rpc_pipefs","nfsd","binfmt_misc","bpf","nsfs","efivarfs","squashfs","iso9660","udf","ramfs","swap","fuse.lxcfs","fuse.gvfsd-fuse","fuse.portal","fuse.snapfuse","fuse.vmware-vmblock"}
+    _accepted_fs = {"ext2","ext3","ext4","xfs","btrfs","zfs","f2fs","jfs","reiserfs","bcachefs","ntfs","ntfs3","fuseblk","exfat","vfat","nfs","nfs4","cifs","smb3","fuse.sshfs","ceph","glusterfs","lustre","virtiofs","9p"}
+    def _unescape(s):
+        out = []
+        i = 0
+        while i < len(s):
+            if s[i] == "\\" and i + 3 < len(s) and all(c in "01234567" for c in s[i+1:i+4]):
+                out.append(chr(int(s[i+1:i+4], 8)))
+                i += 4
+            else:
+                out.append(s[i])
+                i += 1
+        return "".join(out)
+    def _is_prefix(b, t):
+        return t.startswith("/") if b == "/" else (t == b or t.startswith(b + "/"))
+    _entries = []
+    for _mf in ("/proc/mounts", "/etc/mtab"):
+        if os.path.exists(_mf):
+            with open(_mf) as _f:
+                for _ln in _f:
+                    _ps = _ln.strip().split()
+                    if len(_ps) >= 3:
+                        _entries.append((_unescape(_ps[0]), posixpath.normpath(_unescape(_ps[1])), _ps[2].lower()))
+            if _entries:
+                break
+    _best_hint = ""
+    for _, _mp, _ in _entries:
+        if _is_prefix(_mp, _tgt) and len(_mp) > len(_best_hint):
+            _best_hint = _mp
+    _primary_dev = os.stat(_tgt).st_dev
+    _dedup = {}
+    for _dev, _mp, _fs in _entries:
+        _mh = (_best_hint != "" and _mp == _best_hint)
+        if _fs in _ignored_fs: continue
+        if _fs == "overlay" and _mp not in ("/", "/content") and not _mh: continue
+        if any(_dev.startswith(p) for p in ("/dev/loop","/dev/ram","/dev/zram","/dev/sr","/dev/cdrom","/dev/fd")): continue
+        if not _mh and (_mp in ("/boot","/snap","/proc","/sys","/dev","/run","/etc/hosts","/etc/hostname","/etc/resolv.conf") or any(_mp.startswith(p) for p in ("/boot/","/snap/","/proc/","/sys/","/dev/","/run/","/var/lib/docker/","/var/lib/containerd/","/var/lib/kubelet/","/var/lib/snapd/","/var/snap/"))): continue
+        if not (_dev.startswith("/dev/") or _fs in _accepted_fs or _mp in ("/", "/content") or _mh): continue
+        try:
+            _mdu = shutil.disk_usage(_mp)
+            _mdev = os.stat(_mp).st_dev
+        except Exception:
+            continue
+        if _mdu.total == 0 or (_mdu.total < 100 * 1024 * 1024 and _mdev != _primary_dev and not _mh): continue
+        _cdev = os.path.realpath(_dev) if _dev.startswith("/dev/") else _dev
+        _key = ("dev:" + _cdev) if _cdev.startswith("/dev/") else (("st_dev:" + str(_mdev)) if _mdev else ("mp:" + _dev + "@" + _mp))
+        _item = {"mount_point": _mp, "device": _dev, "fs_type": _fs, "used_gb": round(_mdu.used / (1024**3), 1), "total_gb": round(_mdu.total / (1024**3), 1), "free_gb": round(_mdu.free / (1024**3), 1)}
+        _prev = _dedup.get(_key)
+        def _prefer(c, e):
+            if e is None: return True
+            if c == "/" and e != "/": return True
+            if e == "/" and c != "/": return False
+            cc, ec = _is_prefix(c, _tgt), _is_prefix(e, _tgt)
+            if cc != ec: return cc
+            return (len(c) < len(e)) if len(c) != len(e) else (c < e)
+        if _prev is None or _prefer(_mp, _prev[0]["mount_point"]):
+            _dedup[_key] = (_item, _mdev)
+    _disks = [v[0] for v in _dedup.values()]
+    _pidx = next((i for i, v in enumerate(_dedup.values()) if v[1] == _primary_dev), -1)
+    if _pidx < 0:
+        _best_l = -1
+        for i, d in enumerate(_disks):
+            if _is_prefix(d["mount_point"], _tgt) and len(d["mount_point"]) > _best_l:
+                _best_l = len(d["mount_point"])
+                _pidx = i
+    if _pidx >= 0:
+        _disks[_pidx]["is_primary"] = True
+    elif _du.total > 0:
+        _disks.append({"mount_point": _tgt, "used_gb": _res["disk_used_gb"], "total_gb": _res["disk_total_gb"], "free_gb": _res["disk_free_gb"], "is_primary": True})
+    _disks.sort(key=lambda d: (0 if d.get("is_primary") else 1, 0 if d["mount_point"] == "/" else 1, d["mount_point"]))
+    _res["disks"] = _disks
 except Exception:
     pass
 print(%q + json.dumps(_res))
-`, jasnaRoot, jasnaRoot, sysMetricsSentinel)
+`, workDir, jasnaRoot, sysMetricsSentinel)
 
 	var stdout string
 	var err error
@@ -3254,13 +3347,14 @@ print(%q + json.dumps(_res))
 	}
 
 	var parsed struct {
-		CPUCores        int     `json:"cpu_cores"`
-		CPUUsagePercent float64 `json:"cpu_usage_percent"`
-		RAMUsedGB       float64 `json:"ram_used_gb"`
-		RAMTotalGB      float64 `json:"ram_total_gb"`
-		DiskUsedGB      float64 `json:"disk_used_gb"`
-		DiskTotalGB     float64 `json:"disk_total_gb"`
-		DiskFreeGB      float64 `json:"disk_free_gb"`
+		CPUCores        int             `json:"cpu_cores"`
+		CPUUsagePercent float64         `json:"cpu_usage_percent"`
+		RAMUsedGB       float64         `json:"ram_used_gb"`
+		RAMTotalGB      float64         `json:"ram_total_gb"`
+		DiskUsedGB      float64         `json:"disk_used_gb"`
+		DiskTotalGB     float64         `json:"disk_total_gb"`
+		DiskFreeGB      float64         `json:"disk_free_gb"`
+		Disks           []DiskMountInfo `json:"disks"`
 	}
 	found := false
 	for _, line := range strings.Split(strings.ReplaceAll(stdout, "\r\n", "\n"), "\n") {
@@ -3282,6 +3376,7 @@ print(%q + json.dumps(_res))
 		diskUsedGB:  parsed.DiskUsedGB,
 		diskTotalGB: parsed.DiskTotalGB,
 		diskFreeGB:  parsed.DiskFreeGB,
+		disks:       parsed.Disks,
 		fetchedAt:   time.Now(),
 	}
 	m.mu.Lock()

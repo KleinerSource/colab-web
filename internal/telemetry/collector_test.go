@@ -203,6 +203,10 @@ func TestCollectorSynthesizesFromLiveSnapshotAndSplitsTorchProbe(t *testing.T) {
 			RAMTotalGB:      64.0,
 			DiskUsedGB:      100.0,
 			DiskTotalGB:     500.0,
+			Disks: []DiskMountInfo{
+				{MountPoint: "/mnt/nvme2", Device: "/dev/nvme2n1", FSType: "xfs", UsedGB: 100.0, TotalGB: 500.0, FreeGB: 400.0, IsPrimary: true},
+				{MountPoint: "/", Device: "/dev/nvme0n1p2", FSType: "ext4", UsedGB: 40.0, TotalGB: 200.0, FreeGB: 160.0},
+			},
 			GPUs:            []GPUInfo{{Name: "RTX 4090", UtilPercent: 42.0, MemUsedMB: 6000, MemTotalMB: 24576}},
 		}, true
 	})
@@ -231,6 +235,9 @@ func TestCollectorSynthesizesFromLiveSnapshotAndSplitsTorchProbe(t *testing.T) {
 	}
 	if tel.ProbeMethod != "watch" || tel.TorchVersion != "2.5.1" || len(tel.GPUs) != 1 || tel.GPUs[0].UtilPercent != 42.0 {
 		t.Fatalf("unexpected synthesized telemetry: %+v", tel)
+	}
+	if len(tel.Disks) != 2 || tel.Disks[0].MountPoint != "/mnt/nvme2" || !tel.Disks[0].IsPrimary || tel.Disks[1].MountPoint != "/" {
+		t.Fatalf("expected multi-disk telemetry synthesized from live snapshot, got %+v", tel.Disks)
 	}
 	collector.pollOnlineSessions()
 	sshExec.mu.Lock()

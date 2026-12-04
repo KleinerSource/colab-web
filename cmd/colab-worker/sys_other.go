@@ -26,6 +26,10 @@ func diskUsageBytes(_ string) (total, used, free uint64, err error) {
 	return 0, 0, 0, nil
 }
 
+func readMountedDisks(_ string) []DiskMountInfo {
+	return nil
+}
+
 func readMemoryGB() (usedGB, totalGB float64) {
 	return 0, 0
 }

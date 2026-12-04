@@ -2050,7 +2050,7 @@ func TestProbeOverviewSanitizesOldWorkerVersionAndDetectsActivation(t *testing.T
 			}
 			if strings.Contains(script, sysMetricsSentinel) {
 				return colab.RunResult{
-					Stdout: sysMetricsSentinel + `{"cpu_cores":24,"cpu_usage_percent":37.5,"ram_used_gb":28.4,"ram_total_gb":128.0,"disk_used_gb":61.5,"disk_total_gb":235.8,"disk_free_gb":174.3}` + "\n",
+					Stdout: sysMetricsSentinel + `{"cpu_cores":24,"cpu_usage_percent":37.5,"ram_used_gb":28.4,"ram_total_gb":128.0,"disk_used_gb":61.5,"disk_total_gb":235.8,"disk_free_gb":174.3,"disks":[{"mount_point":"/mnt/nvme2","device":"/dev/nvme2n1","fs_type":"xfs","used_gb":61.5,"total_gb":235.8,"free_gb":174.3,"is_primary":true},{"mount_point":"/","device":"/dev/nvme0n1p2","fs_type":"ext4","used_gb":30.0,"total_gb":100.0,"free_gb":70.0}]}` + "\n",
 				}, nil
 			}
 			if strings.Contains(script, "overview") {
@@ -2080,6 +2080,9 @@ func TestProbeOverviewSanitizesOldWorkerVersionAndDetectsActivation(t *testing.T
 	}
 	if ov.Env.CPUCores != 24 || ov.Env.RAMTotalGB != 128.0 || ov.Env.DiskTotalGB != 235.8 {
 		t.Fatalf("expected compat system metrics populated, got %+v", ov.Env)
+	}
+	if len(ov.Env.Disks) != 2 || ov.Env.Disks[0].MountPoint != "/mnt/nvme2" || !ov.Env.Disks[0].IsPrimary {
+		t.Fatalf("expected compat disks populated, got %+v", ov.Env.Disks)
 	}
 }
 

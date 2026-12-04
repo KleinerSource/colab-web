@@ -221,6 +221,18 @@ func main() {
 		if osInfo == "" {
 			osInfo = strings.TrimSpace(ov.Env.OSID)
 		}
+		disks := make([]telemetry.DiskMountInfo, 0, len(ov.Env.Disks))
+		for _, d := range ov.Env.Disks {
+			disks = append(disks, telemetry.DiskMountInfo{
+				MountPoint: d.MountPoint,
+				Device:     d.Device,
+				FSType:     d.FSType,
+				UsedGB:     d.UsedGB,
+				TotalGB:    d.TotalGB,
+				FreeGB:     d.FreeGB,
+				IsPrimary:  d.IsPrimary,
+			})
+		}
 		return &telemetry.LiveNodeSnapshot{
 			Session:         ov.Session,
 			Streaming:       jasnaMgr.IsStreamHealthy(session),
@@ -232,6 +244,7 @@ func main() {
 			RAMTotalGB:      ov.Env.RAMTotalGB,
 			DiskUsedGB:      ov.Env.DiskUsedGB,
 			DiskTotalGB:     ov.Env.DiskTotalGB,
+			Disks:           disks,
 			DriveMounted:    ov.Env.DriveMounted,
 			GPUs:            gpus,
 		}, true

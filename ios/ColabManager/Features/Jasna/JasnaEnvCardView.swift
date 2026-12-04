@@ -57,19 +57,34 @@ struct JasnaEnvCardView: View {
         return normalized.isEmpty ? "Worker 就绪" : "Worker \(normalized)"
     }
 
-    private var diskMetrics: (usedGB: Double, totalGB: Double, freeGB: Double, progress: Double, valueText: String, isLow: Bool) {
-        let free = max(0, overview.env.diskFreeGB)
-        let total = max(0, overview.env.diskTotalGB ?? 0)
-        let used = max(0, overview.env.diskUsedGB ?? (total > 0 ? max(0, total - free) : 0))
+    private var diskMetrics: (usedGB: Double, totalGB: Double, freeGB: Double, progress: Double, valueText: String, isLow: Bool, count: Int) {
+        let primaryFree = max(0, overview.env.diskFreeGB)
+        let primaryTotal = max(0, overview.env.diskTotalGB ?? 0)
+        let primaryUsed = max(0, overview.env.diskUsedGB ?? (primaryTotal > 0 ? max(0, primaryTotal - primaryFree) : 0))
+        let primaryPct = primaryTotal > 0 ? min(1.0, primaryUsed / primaryTotal) : 0
+
+        let disks = overview.env.diskList.filter { $0.totalGB > 0 }
+        let isMulti = disks.count > 1
+        let used = isMulti ? disks.reduce(0.0) { $0 + max(0, $1.usedGB) } : primaryUsed
+        let total = isMulti ? disks.reduce(0.0) { $0 + max(0, $1.totalGB) } : primaryTotal
+        let free = isMulti ? disks.reduce(0.0) { $0 + max(0, $1.freeGB) } : primaryFree
         let pct = total > 0 ? min(1.0, used / total) : 0
-        let isLow = free < 10 || (total > 0 && pct >= 0.85)
+        let isLow = primaryFree < 10 || primaryPct >= 0.85 || (isMulti && pct >= 0.85)
         let txt: String
         if total > 0 {
-            txt = String(format: "%.0f/%.0fG (剩%.0fG)", used, total, free)
+            txt = "\(formatCompactDiskGB(used))/\(formatCompactDiskGB(total)) (剩\(formatCompactDiskGB(free)))"
         } else {
             txt = String(format: "剩 %.1fG", free)
         }
-        return (used, total, free, pct, txt, isLow)
+        return (used, total, free, pct, txt, isLow, disks.count)
+    }
+
+    private func formatCompactDiskGB(_ gb: Double) -> String {
+        let safe = max(0, gb)
+        if safe >= 1024 {
+            return String(format: "%.1fT", safe / 1024.0)
+        }
+        return String(format: "%.0fG", safe)
     }
 
     var body: some View {
@@ -213,7 +228,7 @@ struct JasnaEnvCardView: View {
                 )
                 if hasRuntime, let createdAt = sessionCreatedAt, !createdAt.isEmpty {
                     MetricProgressBar(
-                        label: "硬盘",
+                        label: disk.count > 1 ? "硬盘 (\(disk.count)块)" : "硬盘",
                         valueText: disk.valueText,
                         progress: disk.progress,
                         tint: disk.isLow ? .orange : .cyan
@@ -224,11 +239,45 @@ struct JasnaEnvCardView: View {
 
             if !hasRuntime {
                 MetricProgressBar(
-                    label: "硬盘",
+                    label: disk.count > 1 ? "硬盘 (\(disk.count)块)" : "硬盘",
                     valueText: disk.valueText,
                     progress: disk.progress,
                     tint: disk.isLow ? .orange : .cyan
                 )
+            }
+
+            if overview.env.diskList.count > 1 {
+                Divider().opacity(0.45)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("多硬盘挂载状态 (\(overview.env.diskList.count) 块)")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundColor(.secondary)
+                    ForEach(overview.env.diskList) { disk in
+                        let pct = disk.totalGB > 0 ? min(1.0, max(0.0, disk.usedGB / disk.totalGB)) : 0
+                        let isLow = (disk.freeGB > 0 && disk.freeGB < 10) || pct >= 0.85
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 6) {
+                                Text(disk.mountPoint)
+                                    .font(.caption2.monospaced().weight(.semibold))
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                if disk.isPrimary == true {
+                                    StatusBadge(text: "工作盘", color: .orange, compact: true)
+                                } else if disk.mountPoint == "/" {
+                                    StatusBadge(text: "系统盘", color: .secondary, compact: true)
+                                }
+                                Spacer(minLength: 4)
+                                Text("\(formatCompactDiskGB(disk.usedGB))/\(formatCompactDiskGB(disk.totalGB)) (剩\(formatCompactDiskGB(disk.freeGB)))")
+                                    .font(.caption2.monospacedDigit().weight(.medium))
+                                    .foregroundColor(isLow ? .orange : .cyan)
+                            }
+                            LinearProgressTrack(progress: pct, tint: isLow ? .orange : .cyan, height: 4)
+                        }
+                        .padding(7)
+                        .background(AppTheme.canvasBackground.opacity(0.45))
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+                }
             }
 
             if overview.gpuList.count > 1 {
@@ -339,9 +388,14 @@ struct JasnaEnvCardView: View {
                     }
                 }
 
+                let disk = diskMetrics
                 HStack(spacing: 6) {
-                    Text(String(format: "剩余磁盘 %.1f GB", overview.env.diskFreeGB))
-                        .foregroundColor(overview.env.diskFreeGB < 5 ? .red : .secondary)
+                    Text(
+                        disk.count > 1
+                            ? String(format: "总剩余磁盘 %.1f GB (工作盘 %.1f GB)", disk.freeGB, overview.env.diskFreeGB)
+                            : String(format: "剩余磁盘 %.1f GB", overview.env.diskFreeGB)
+                    )
+                    .foregroundColor(overview.env.diskFreeGB < 5 ? .red : .secondary)
                     if let drv = overview.gpu?.driverVersion, !drv.isEmpty {
                         Text("· Driver \(drv)")
                             .foregroundColor(.secondary)

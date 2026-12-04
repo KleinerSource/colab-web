@@ -687,7 +687,10 @@ struct JasnaEnvStatus: Codable, Equatable {
     let diskUsedGB: Double?
     let diskTotalGB: Double?
     let diskFreeGB: Double
+    let disks: [DiskMountInfo]?
     let tmuxReady: Bool
+
+    var diskList: [DiskMountInfo] { disks ?? [] }
 
     enum CodingKeys: String, CodingKey {
         case scriptsReady = "scripts_ready"
@@ -723,6 +726,7 @@ struct JasnaEnvStatus: Codable, Equatable {
         case diskUsedGB = "disk_used_gb"
         case diskTotalGB = "disk_total_gb"
         case diskFreeGB = "disk_free_gb"
+        case disks
         case tmuxReady = "tmux_ready"
     }
 }

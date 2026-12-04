@@ -62,6 +62,35 @@ func diskUsageBytes(p string) (total, used, free uint64, err error) {
 	return total, used, free, nil
 }
 
+func readMountedDisks(primaryTarget string) []DiskMountInfo {
+	var raw []byte
+	var err error
+	for _, mntFile := range []string{"/proc/mounts", "/etc/mtab"} {
+		raw, err = os.ReadFile(mntFile)
+		if err == nil && len(raw) > 0 {
+			break
+		}
+	}
+	entries := parseProcMounts(string(raw))
+	statDev := func(p string) (uint64, bool) {
+		info, sErr := os.Stat(p)
+		if sErr != nil {
+			return 0, false
+		}
+		if st, ok := info.Sys().(*syscall.Stat_t); ok && st != nil {
+			return uint64(st.Dev), true
+		}
+		return 0, false
+	}
+	canonDev := func(dev string) string {
+		if resolved, rErr := filepath.EvalSymlinks(dev); rErr == nil && resolved != "" {
+			return resolved
+		}
+		return dev
+	}
+	return collectDiskMounts(entries, primaryTarget, statDev, canonDev, diskUsageBytes)
+}
+
 func readMemoryGB() (usedGB, totalGB float64) {
 	raw, err := os.ReadFile("/proc/meminfo")
 	if err != nil {

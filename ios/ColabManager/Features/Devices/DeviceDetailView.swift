@@ -234,13 +234,36 @@ struct DeviceDetailView: View {
                     progress: ramRatio,
                     tint: .purple
                 )
-                let diskRatio = tel.diskTotalGB > 0 ? tel.diskUsedGB / tel.diskTotalGB : 0
-                MetricProgressBar(
-                    label: "磁盘空间",
-                    valueText: String(format: "%.1f / %.1f GB", tel.diskUsedGB, tel.diskTotalGB),
-                    progress: diskRatio,
-                    tint: diskRatio > 0.85 ? .red : .teal
-                )
+                if tel.disks.count > 1 {
+                    let sumUsed = tel.disks.reduce(0.0) { $0 + max(0, $1.usedGB) }
+                    let sumTotal = tel.disks.reduce(0.0) { $0 + max(0, $1.totalGB) }
+                    let sumRatio = sumTotal > 0 ? sumUsed / sumTotal : 0
+                    MetricProgressBar(
+                        label: "磁盘总计 (\(tel.disks.count) 块)",
+                        valueText: "\(formatDiskSizeGB(sumUsed)) / \(formatDiskSizeGB(sumTotal))",
+                        progress: sumRatio,
+                        tint: sumRatio > 0.85 ? .red : .teal
+                    )
+                    ForEach(tel.disks) { disk in
+                        let ratio = disk.totalGB > 0 ? disk.usedGB / disk.totalGB : 0
+                        let tag = (disk.isPrimary == true) ? " [工作盘]" : (disk.mountPoint == "/" ? " [系统盘]" : "")
+                        MetricProgressBar(
+                            label: "\(disk.mountPoint)\(tag)",
+                            valueText: "\(formatDiskSizeGB(disk.usedGB)) / \(formatDiskSizeGB(disk.totalGB))",
+                            progress: ratio,
+                            tint: (ratio > 0.85 || disk.freeGB < 10) ? .orange : .cyan
+                        )
+                    }
+                } else {
+                    let diskRatio = tel.diskTotalGB > 0 ? tel.diskUsedGB / tel.diskTotalGB : 0
+                    let singleMount = tel.disks.first?.mountPoint
+                    MetricProgressBar(
+                        label: singleMount.map { "\($0) 磁盘" } ?? "磁盘空间",
+                        valueText: "\(formatDiskSizeGB(tel.diskUsedGB)) / \(formatDiskSizeGB(tel.diskTotalGB))",
+                        progress: diskRatio,
+                        tint: diskRatio > 0.85 ? .red : .teal
+                    )
+                }
 
                 LabeledContent("主机名", value: tel.hostname)
                 LabeledContent("系统", value: tel.osInfo)
@@ -253,6 +276,14 @@ struct DeviceDetailView: View {
                 LabeledContent("采集方式", value: tel.probeMethod)
             }
         }
+    }
+
+    private func formatDiskSizeGB(_ gb: Double) -> String {
+        let safe = max(0, gb)
+        if safe >= 1024 {
+            return String(format: "%.1f TB", safe / 1024.0)
+        }
+        return String(format: "%.1f GB", safe)
     }
 
     private var sshTunnelSection: some View {

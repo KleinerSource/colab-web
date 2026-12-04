@@ -59,6 +59,7 @@ import { SSHConfigModal } from '../components/SSHConfigModal';
 import { SSHNodeModal } from '../components/SSHNodeModal';
 import { useToast } from '../components/Toast';
 import { getSessionRuntimeStats } from '../utils/runtime';
+import { formatStorageGB, summarizeDisks } from '../utils/storage';
 
 interface DevicesProps {
   sessions: SessionInfo[];
@@ -1188,22 +1189,90 @@ export const Devices: React.FC<DevicesProps> = ({
                   </div>
                 </div>
 
-                <div>
-                  <div className="flex justify-between mb-1">
-                    <span className="inline-flex items-center gap-1.5 text-slate-400">
-                      <HardDrive className="w-3.5 h-3.5" /> {selectedSession.work_dir || '/content'} 磁盘
-                    </span>
-                    <span className="font-mono">
-                      {telemetry.disk_used_gb} / {telemetry.disk_total_gb} GB
-                    </span>
-                  </div>
-                  <div className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
-                    <div
-                      className="h-full bg-amber-500 rounded-full"
-                      style={{ width: `${telemetry.disk_total_gb > 0 ? (telemetry.disk_used_gb / telemetry.disk_total_gb) * 100 : 0}%` }}
-                    />
-                  </div>
-                </div>
+                {(() => {
+                  const diskSummary = summarizeDisks(
+                    telemetry.disks,
+                    telemetry.disk_used_gb,
+                    telemetry.disk_total_gb,
+                    Math.max(0, telemetry.disk_total_gb - telemetry.disk_used_gb)
+                  );
+                  if (diskSummary.count > 1) {
+                    return (
+                      <div className="space-y-2">
+                        <div>
+                          <div
+                            className="flex justify-between mb-1"
+                            title={`共 ${diskSummary.count} 块挂载磁盘 · 总可用 ${formatStorageGB(diskSummary.totalFreeGB)}`}
+                          >
+                            <span className="inline-flex items-center gap-1.5 text-slate-400">
+                              <HardDrive className="w-3.5 h-3.5" /> 磁盘总计 ({diskSummary.count} 块)
+                            </span>
+                            <span className="font-mono">
+                              {formatStorageGB(diskSummary.totalUsedGB)} / {formatStorageGB(diskSummary.totalSizeGB)}
+                            </span>
+                          </div>
+                          <div className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                            <div
+                              className="h-full bg-amber-500 rounded-full"
+                              style={{ width: `${diskSummary.totalPct}%` }}
+                            />
+                          </div>
+                        </div>
+                        <div className="space-y-1.5 pl-2 border-l border-slate-200 dark:border-slate-800">
+                          {diskSummary.disks.map((d) => {
+                            const pct = d.total_gb > 0 ? Math.min(100, Math.round((d.used_gb / d.total_gb) * 100)) : 0;
+                            return (
+                              <div
+                                key={d.mount_point}
+                                title={[d.device, d.fs_type, `可用 ${formatStorageGB(d.free_gb)}`].filter(Boolean).join(' · ')}
+                              >
+                                <div className="flex items-center justify-between gap-2 text-[11px] mb-0.5">
+                                  <span className="inline-flex items-center gap-1.5 min-w-0">
+                                    <code className="font-mono text-slate-600 dark:text-slate-300 truncate">{d.mount_point}</code>
+                                    {d.is_primary ? (
+                                      <span className="px-1 py-0.2 rounded bg-amber-500/15 text-amber-500 text-[10px] shrink-0">工作盘</span>
+                                    ) : d.mount_point === '/' ? (
+                                      <span className="px-1 py-0.2 rounded bg-slate-500/15 text-slate-400 text-[10px] shrink-0">系统盘</span>
+                                    ) : null}
+                                  </span>
+                                  <span className="font-mono text-slate-500 dark:text-slate-400 shrink-0">
+                                    {formatStorageGB(d.used_gb)} / {formatStorageGB(d.total_gb)} (剩 {formatStorageGB(d.free_gb)})
+                                  </span>
+                                </div>
+                                <div className="h-1 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                                  <div
+                                    className={`h-full rounded-full ${pct >= 85 || d.free_gb < 10 ? 'bg-amber-500' : 'bg-cyan-500'}`}
+                                    style={{ width: `${pct}%` }}
+                                  />
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  }
+                  const singleLabel =
+                    diskSummary.disks[0]?.mount_point || selectedSession.work_dir || '/content';
+                  return (
+                    <div>
+                      <div className="flex justify-between mb-1">
+                        <span className="inline-flex items-center gap-1.5 text-slate-400">
+                          <HardDrive className="w-3.5 h-3.5" /> {singleLabel} 磁盘
+                        </span>
+                        <span className="font-mono">
+                          {formatStorageGB(diskSummary.totalUsedGB)} / {formatStorageGB(diskSummary.totalSizeGB)}
+                        </span>
+                      </div>
+                      <div className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                        <div
+                          className="h-full bg-amber-500 rounded-full"
+                          style={{ width: `${diskSummary.totalPct}%` }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
 
               <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-3.5 space-y-1.5 text-[11px]">

@@ -14,6 +14,7 @@ import {
   ExternalLink,
   Film,
   GripVertical,
+  HardDrive,
   KeyRound,
   ListOrdered,
   Loader2,
@@ -60,6 +61,7 @@ import type {
 } from '../types';
 import { pushRoute } from '../utils/router';
 import { getSessionRuntimeStats } from '../utils/runtime';
+import { formatStorageCompactGB, formatStorageGB, summarizeDisks } from '../utils/storage';
 import { formatSessionOptionLabel, getSessionKey, isAccountReadyForColab, ProviderBadge } from '../components/AccountBadge';
 import { NodeRequiredEmptyState } from '../components/NodeRequiredEmptyState';
 import { PreflightPanel } from '../components/PreflightPanel';
@@ -1620,6 +1622,13 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   const diskFreeGB = env?.disk_free_gb || 0;
   const diskUsedGB = env?.disk_used_gb ?? Math.max(0, diskTotalGB - diskFreeGB);
   const diskPct = diskTotalGB > 0 ? Math.min(100, Math.round((diskUsedGB / diskTotalGB) * 100)) : 0;
+  const diskSummary = summarizeDisks(env?.disks, diskUsedGB, diskTotalGB, diskFreeGB);
+  const hasMultiDisk = diskSummary.count > 1;
+  const tileDiskUsedGB = hasMultiDisk ? diskSummary.totalUsedGB : diskUsedGB;
+  const tileDiskTotalGB = hasMultiDisk ? diskSummary.totalSizeGB : diskTotalGB;
+  const tileDiskFreeGB = hasMultiDisk ? diskSummary.totalFreeGB : diskFreeGB;
+  const tileDiskPct = hasMultiDisk ? diskSummary.totalPct : diskPct;
+  const isDiskLow = diskPct >= 85 || (diskFreeGB > 0 && diskFreeGB < 10) || (hasMultiDisk && diskSummary.totalPct >= 85);
 
   return (
     <div className="space-y-4 sm:space-y-5 max-w-7xl mx-auto">
@@ -2063,33 +2072,40 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                 <div
                   className={`min-w-0 space-y-1 ${runtimeStats ? '' : 'col-span-2 sm:col-span-1'}`}
                   title={
-                    diskTotalGB > 0
-                      ? `已用 ${diskUsedGB.toFixed(1)} GB / 总计 ${diskTotalGB.toFixed(1)} GB · 剩余可用 ${diskFreeGB.toFixed(1)} GB`
-                      : `剩余可用 ${diskFreeGB.toFixed(1)} GB`
+                    hasMultiDisk
+                      ? diskSummary.disks
+                          .map(
+                            (d) =>
+                              `${d.mount_point}${d.is_primary ? ' (工作盘)' : ''}: 已用 ${formatStorageGB(d.used_gb)} / ${formatStorageGB(d.total_gb)}, 剩 ${formatStorageGB(d.free_gb)}`
+                          )
+                          .join('\n')
+                      : tileDiskTotalGB > 0
+                      ? `已用 ${formatStorageGB(tileDiskUsedGB)} / 总计 ${formatStorageGB(tileDiskTotalGB)} · 剩余可用 ${formatStorageGB(tileDiskFreeGB)}`
+                      : `剩余可用 ${formatStorageGB(tileDiskFreeGB)}`
                   }
                 >
                   <div className="flex items-center justify-between gap-1 text-[11px]">
-                    <span className="text-slate-500 shrink-0">硬盘</span>
+                    <span className="text-slate-500 shrink-0">
+                      {hasMultiDisk ? `硬盘 (${diskSummary.count}块)` : '硬盘'}
+                    </span>
                     <span
                       className={`font-mono font-semibold tabular-nums truncate ${
-                        diskPct >= 85 || (diskFreeGB > 0 && diskFreeGB < 10)
-                          ? 'text-amber-400'
-                          : 'text-cyan-400'
+                        isDiskLow ? 'text-amber-400' : 'text-cyan-400'
                       }`}
                     >
-                      {diskTotalGB > 0
-                        ? `${Math.round(diskUsedGB)}/${Math.round(diskTotalGB)}G (剩${Math.round(diskFreeGB)}G)`
+                      {tileDiskTotalGB > 0
+                        ? `${formatStorageCompactGB(tileDiskUsedGB)}/${formatStorageCompactGB(tileDiskTotalGB)} (剩${formatStorageCompactGB(tileDiskFreeGB)})`
                         : env
-                        ? `剩 ${diskFreeGB.toFixed(1)}G`
+                        ? `剩 ${formatStorageGB(tileDiskFreeGB)}`
                         : '--'}
                     </span>
                   </div>
                   <div className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
                     <div
                       className={`h-full rounded-full transition-all duration-500 ${
-                        diskPct >= 85 || (diskFreeGB > 0 && diskFreeGB < 10) ? 'bg-amber-500' : 'bg-cyan-500'
+                        isDiskLow ? 'bg-amber-500' : 'bg-cyan-500'
                       }`}
-                      style={{ width: `${diskPct}%` }}
+                      style={{ width: `${tileDiskPct}%` }}
                     />
                   </div>
                 </div>
@@ -2129,6 +2145,43 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                   </div>
                 )}
               </div>
+
+              {hasMultiDisk && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 pt-1.5 border-t border-slate-200/60 dark:border-slate-800/70">
+                  {diskSummary.disks.map((d) => {
+                    const pct = d.total_gb > 0 ? Math.min(100, Math.round((d.used_gb / d.total_gb) * 100)) : 0;
+                    const low = pct >= 85 || (d.free_gb > 0 && d.free_gb < 10);
+                    return (
+                      <div
+                        key={d.mount_point}
+                        className="min-w-0 space-y-1"
+                        title={[d.device, d.fs_type, `已用 ${formatStorageGB(d.used_gb)} / 总计 ${formatStorageGB(d.total_gb)} · 剩 ${formatStorageGB(d.free_gb)}`].filter(Boolean).join(' · ')}
+                      >
+                        <div className="flex items-center justify-between gap-1.5 text-[11px]">
+                          <span className="inline-flex items-center gap-1 min-w-0">
+                            <HardDrive className="w-3 h-3 text-slate-400 shrink-0" />
+                            <code className="font-mono text-slate-600 dark:text-slate-300 truncate">{d.mount_point}</code>
+                            {d.is_primary ? (
+                              <span className="px-1 rounded bg-amber-500/15 text-amber-500 text-[10px] shrink-0">工作盘</span>
+                            ) : d.mount_point === '/' ? (
+                              <span className="px-1 rounded bg-slate-500/15 text-slate-400 text-[10px] shrink-0">系统盘</span>
+                            ) : null}
+                          </span>
+                          <span className={`font-mono font-medium tabular-nums shrink-0 ${low ? 'text-amber-400' : 'text-cyan-400'}`}>
+                            {formatStorageCompactGB(d.used_gb)}/{formatStorageCompactGB(d.total_gb)} (剩{formatStorageCompactGB(d.free_gb)})
+                          </span>
+                        </div>
+                        <div className="h-1 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                          <div
+                            className={`h-full rounded-full transition-all duration-500 ${low ? 'bg-amber-500' : 'bg-cyan-500'}`}
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
 
               <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 pt-1.5 border-t border-slate-200/60 dark:border-slate-800/70 text-[11px]">
                 <div className="flex flex-wrap items-center gap-1.5">

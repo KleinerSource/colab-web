@@ -29,10 +29,6 @@ struct SSHNodeFormView: View {
     @State private var clearPassphrase: Bool = false
     @State private var hostKeyPolicy: String = "tofu"
     @State private var resetHostFingerprint: Bool = false
-    @State private var jasnaRoot: String = "~/jasna-pipeline"
-    @State private var workDir: String = "~/jasna-work"
-    @State private var downloadDir: String = "~/jasna-work/inputs"
-    @State private var outputDir: String = "~/jasna-work/outputs"
     @State private var proxyDraft = ProxyDraft()
     @State private var maxConcurrent: Int = 0
     @State private var notes: String = ""
@@ -224,18 +220,6 @@ struct SSHNodeFormView: View {
                 }
 
                 Section {
-                    TextField("工作目录 work_dir（默认 ~/jasna-work 或按服务配置）", text: $workDir)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    TextField("Jasna 目录 jasna_root（可选）", text: $jasnaRoot)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    TextField("输入下载目录 download_dir（可选）", text: $downloadDir)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    TextField("导出归档目录 output_dir（可选）", text: $outputDir)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
                     Picker("最大并发数", selection: $maxConcurrent) {
                         Text("默认（跟随全局）").tag(0)
                         ForEach(1...3, id: \.self) { count in
@@ -243,7 +227,7 @@ struct SSHNodeFormView: View {
                         }
                     }
                 } header: {
-                    Text("远程目录与并发（可选）")
+                    Text("运行配置（可选）")
                 }
 
                 Section("节点网络代理与备注（可选）") {
@@ -316,10 +300,6 @@ struct SSHNodeFormView: View {
         keyPath = node.keyPath ?? ""
         hostKeyPolicy = node.hostKeyPolicy ?? "tofu"
         sudoEnabled = node.sudoEnabled
-        jasnaRoot = node.jasnaRoot ?? ""
-        workDir = node.workDir ?? ""
-        downloadDir = node.downloadDir ?? ""
-        outputDir = node.outputDir ?? ""
         proxyDraft.sync(
             httpProxy: node.httpProxy ?? "",
             httpsProxy: node.httpsProxy ?? "",
@@ -422,10 +402,10 @@ struct SSHNodeFormView: View {
             sudoEnabled: sudoEnabled,
             sudoPassword: sudoPassword.isEmpty ? nil : sudoPassword,
             hostKeyPolicy: hostKeyPolicy,
-            jasnaRoot: trimmedOrNil(jasnaRoot),
-            workDir: trimmedOrNil(workDir),
-            downloadDir: trimmedOrNil(downloadDir),
-            outputDir: trimmedOrNil(outputDir),
+            jasnaRoot: editingNode?.jasnaRoot,
+            workDir: editingNode?.workDir,
+            downloadDir: editingNode?.downloadDir,
+            outputDir: editingNode?.outputDir,
             httpProxy: trimmedOrNil(pair.http),
             httpsProxy: trimmedOrNil(pair.https),
             noProxy: trimmedOrNil(proxyDraft.trimmedNoProxy),

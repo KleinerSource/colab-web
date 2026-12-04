@@ -48,10 +48,10 @@ const DEFAULT_FORM: Partial<SSHNodeConfig> = {
   sudo_enabled: false,
   sudo_password: '',
   host_key_policy: 'tofu',
-  jasna_root: '~/jasna-pipeline',
-  work_dir: '~/jasna-work',
-  download_dir: '~/jasna-work/inputs',
-  output_dir: '~/jasna-work/outputs',
+  jasna_root: '',
+  work_dir: '',
+  download_dir: '',
+  output_dir: '',
   http_proxy: '',
   https_proxy: '',
   no_proxy: '',
@@ -481,48 +481,8 @@ export const SSHNodeForm: React.FC<SSHNodeFormProps> = ({
           )}
 
           <div className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-3">
-            <div className="text-xs font-semibold text-slate-600 dark:text-slate-300">目录与运行配置（支持 ~/ 相对用户主目录）</div>
+            <div className="text-xs font-semibold text-slate-600 dark:text-slate-300">运行配置（可选）</div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs text-slate-500 dark:text-slate-400 mb-1">Jasna 工作根目录 (work_dir)</label>
-                <input
-                  type="text"
-                  value={form.work_dir || ''}
-                  onChange={(e) => setForm((p) => ({ ...p, work_dir: e.target.value }))}
-                  placeholder="~/jasna-work"
-                  className={`${INPUT_SM_CLASS} font-mono`}
-                />
-              </div>
-              <div>
-                <label className="block text-xs text-slate-500 dark:text-slate-400 mb-1">Jasna 安装目录 (jasna_root)</label>
-                <input
-                  type="text"
-                  value={form.jasna_root || ''}
-                  onChange={(e) => setForm((p) => ({ ...p, jasna_root: e.target.value }))}
-                  placeholder="~/jasna-pipeline"
-                  className={`${INPUT_SM_CLASS} font-mono`}
-                />
-              </div>
-              <div>
-                <label className="block text-xs text-slate-500 dark:text-slate-400 mb-1">下载输入目录 (download_dir)</label>
-                <input
-                  type="text"
-                  value={form.download_dir || ''}
-                  onChange={(e) => setForm((p) => ({ ...p, download_dir: e.target.value }))}
-                  placeholder="~/jasna-work/inputs"
-                  className={`${INPUT_SM_CLASS} font-mono`}
-                />
-              </div>
-              <div>
-                <label className="block text-xs text-slate-500 dark:text-slate-400 mb-1">成品输出目录 (output_dir，由节点控制)</label>
-                <input
-                  type="text"
-                  value={form.output_dir || ''}
-                  onChange={(e) => setForm((p) => ({ ...p, output_dir: e.target.value }))}
-                  placeholder="~/jasna-work/outputs"
-                  className={`${INPUT_SM_CLASS} font-mono`}
-                />
-              </div>
               <div>
                 <label className="block text-xs text-slate-500 dark:text-slate-400 mb-1">默认 GPU 索引 (可选)</label>
                 <input

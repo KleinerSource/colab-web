@@ -65,16 +65,46 @@ struct JasnaTaskCardView: View {
         )
     }
 
+    private struct HeaderBadgeItem: Identifiable {
+        let id: String
+        let text: String
+        let color: Color
+        var icon: String? = nil
+    }
+
     private var modelTitle: String {
-        task.modelLabel.isEmpty ? task.model : task.modelLabel
+        TaskCenterHelpers.compactModelLabel(model: task.model, label: task.modelLabel)
     }
 
     private var targetPath: String? {
         task.outputPath ?? task.inputPath ?? task.outputDir ?? task.inputDir ?? task.videoURL
     }
 
-    private var hasSecondaryBadges: Bool {
-        showInferenceTag || task.localOnly == true || task.isBatch || task.isWaiting || task.resumeCount > 0 || (task.hasResumeCache && !task.isActive) || task.mode == "trial"
+    private var secondaryBadges: [HeaderBadgeItem] {
+        var result: [HeaderBadgeItem] = []
+        if task.mode == "trial" {
+            result.append(HeaderBadgeItem(id: "trial", text: "片段试用", color: .purple))
+        }
+        if showInferenceTag {
+            result.append(HeaderBadgeItem(id: "inference", text: "推理", color: .green, icon: "wand.and.stars"))
+        }
+        if task.localOnly == true {
+            result.append(HeaderBadgeItem(id: "local", text: "本地存档", color: .secondary))
+        }
+        if task.isBatch {
+            let prefix = task.inputSource == "dir" ? "目录" : "队列"
+            let countLabel = task.totalItems > 0 ? "\(prefix) \(task.completedItems)/\(task.totalItems)" : prefix
+            result.append(HeaderBadgeItem(id: "batch", text: countLabel, color: .indigo, icon: "square.stack.3d.up"))
+        }
+        if task.isWaiting {
+            result.append(HeaderBadgeItem(id: "queue", text: "排队 #\(task.queuePosition ?? 1)", color: .orange, icon: "clock"))
+        }
+        if task.resumeCount > 0 {
+            result.append(HeaderBadgeItem(id: "resume_cnt", text: "续传 \(task.resumeCount) 次", color: .blue, icon: "arrow.clockwise"))
+        } else if task.hasResumeCache && !task.isActive {
+            result.append(HeaderBadgeItem(id: "resume_cache", text: "可续传缓存", color: .teal, icon: "archivebox"))
+        }
+        return result
     }
 
     private var canTriggerUploadRetry: Bool {
@@ -162,44 +192,43 @@ struct JasnaTaskCardView: View {
     }
 
     private var headerSection: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            HStack(alignment: .center, spacing: 8) {
+        let badges = secondaryBadges
+        let inlineBadges = Array(badges.prefix(2))
+        let overflowBadges = Array(badges.dropFirst(2))
+
+        return VStack(alignment: .leading, spacing: 7) {
+            HStack(alignment: .center, spacing: 6) {
                 Text(modelTitle)
                     .font(.subheadline.weight(.semibold))
                     .foregroundColor(.primary)
                     .lineLimit(1)
                     .layoutPriority(1)
+
+                ForEach(inlineBadges) { item in
+                    StatusBadge(text: item.text, color: item.color, icon: item.icon, compact: true)
+                }
+
                 Spacer(minLength: 6)
-                StatusBadge(
-                    text: JasnaHelpers.stageLabel(task.stage, model: task.model, mode: task.mode),
-                    color: stageColor,
-                    dot: task.isActive || task.isWaiting
-                )
+
+                if task.isActive {
+                    Text(JasnaHelpers.formatPct(task.progress))
+                        .font(.subheadline.monospacedDigit().weight(.bold))
+                        .foregroundColor(stageColor)
+                        .fixedSize(horizontal: true, vertical: false)
+                } else {
+                    StatusBadge(
+                        text: JasnaHelpers.stageLabel(task.stage, model: task.model, mode: task.mode),
+                        color: stageColor,
+                        compact: true,
+                        dot: task.isWaiting
+                    )
+                }
             }
 
-            if hasSecondaryBadges {
+            if !overflowBadges.isEmpty {
                 FlowLayout(horizontalSpacing: 6, verticalSpacing: 5) {
-                    if showInferenceTag {
-                        StatusBadge(text: "推理", color: .green, icon: "wand.and.stars", compact: true)
-                    }
-                    if task.localOnly == true {
-                        StatusBadge(text: "本地存档", color: .secondary, compact: true)
-                    }
-                    if task.isBatch {
-                        let prefix = task.inputSource == "dir" ? "目录" : "队列"
-                        let countLabel = task.totalItems > 0 ? "\(prefix) \(task.completedItems)/\(task.totalItems)" : prefix
-                        StatusBadge(text: countLabel, color: .indigo, icon: "square.stack.3d.up", compact: true)
-                    }
-                    if task.isWaiting {
-                        StatusBadge(text: "排队 #\(task.queuePosition ?? 1)", color: .orange, icon: "clock", compact: true)
-                    }
-                    if task.resumeCount > 0 {
-                        StatusBadge(text: "续传 \(task.resumeCount) 次", color: .blue, icon: "arrow.clockwise", compact: true)
-                    } else if task.hasResumeCache && !task.isActive {
-                        StatusBadge(text: "可续传缓存", color: .teal, icon: "archivebox", compact: true)
-                    }
-                    if task.mode == "trial" {
-                        StatusBadge(text: "片段试用", color: .purple, compact: true)
+                    ForEach(overflowBadges) { item in
+                        StatusBadge(text: item.text, color: item.color, icon: item.icon, compact: true)
                     }
                 }
             }
@@ -244,13 +273,6 @@ struct JasnaTaskCardView: View {
                         .foregroundColor(.primary)
                         .lineLimit(1)
                 }
-
-                Spacer(minLength: 6)
-
-                Text(JasnaHelpers.formatPct(task.progress))
-                    .font(.subheadline.monospacedDigit().weight(.bold))
-                    .foregroundColor(stageColor)
-                    .fixedSize(horizontal: true, vertical: false)
             }
 
             if visibleStages.isEmpty {

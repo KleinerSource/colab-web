@@ -122,20 +122,27 @@ struct JasnaManagedTaskDetailSheet: View {
 
     private var headerCard: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
+            HStack(spacing: 6) {
                 StatusBadge(text: liveTask.state.label, color: stateColor, dot: liveTask.state.isActive)
-                Spacer()
+                if !liveTask.assignedNode.isEmpty {
+                    StatusBadge(
+                        text: liveTask.assignedNodeName.isEmpty ? liveTask.assignedNode : liveTask.assignedNodeName,
+                        color: .green,
+                        icon: "server.rack",
+                        dot: liveTask.state.isActive,
+                        flexibleWidth: true
+                    )
+                }
+                Spacer(minLength: 6)
                 Text(pctText)
                     .font(.title2.monospacedDigit().bold())
                     .foregroundColor(stateColor)
+                    .fixedSize(horizontal: true, vertical: false)
             }
             FlowLayout(horizontalSpacing: 6, verticalSpacing: 6) {
                 StatusBadge(text: liveTask.spec.mode == "trial" ? "试用测速" : "正式修复", color: liveTask.spec.mode == "trial" ? .orange : .green)
                 StatusBadge(text: JasnaHelpers.dispatchModeLabel(liveTask.dispatch.mode), color: .blue)
                 StatusBadge(text: JasnaHelpers.inputSourceLabel(liveTask.inputSource), color: .secondary)
-                if !liveTask.assignedNode.isEmpty {
-                    StatusBadge(text: liveTask.assignedNodeName.isEmpty ? liveTask.assignedNode : liveTask.assignedNodeName, color: .green)
-                }
                 if (liveTask.state == .running || liveTask.state == .dispatching),
                    let eta = JasnaHelpers.parseTaskRemainingTime(
                     liveTask.progressText,

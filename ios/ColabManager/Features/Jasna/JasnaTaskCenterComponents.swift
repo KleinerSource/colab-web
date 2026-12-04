@@ -106,6 +106,28 @@ enum TaskCenterHelpers {
         return ("未就绪", .red)
     }
 
+    static func compactModelLabel(model: String, label: String = "") -> String {
+        let key = model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch key {
+        case "ltx-undistilled": return "LTX Top"
+        case "ltx-8step": return "LTX High"
+        case "ltx-4step": return "LTX Good"
+        case "ltx": return "LTX Standard"
+        case "ltx-basic": return "LTX Basic"
+        case "basicvsrpp": return "BasicVSR++"
+        default:
+            let raw = label.trimmingCharacters(in: .whitespacesAndNewlines)
+            let source = raw.isEmpty ? model.trimmingCharacters(in: .whitespacesAndNewlines) : raw
+            if let parenRange = source.range(of: " (", options: .backwards) {
+                let prefix = source[..<parenRange.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+                if !prefix.isEmpty {
+                    return prefix
+                }
+            }
+            return source.isEmpty ? "Jasna" : source
+        }
+    }
+
     static func filterHistoryTasks(
         _ tasks: [ManagedTask],
         stateFilter: TaskCenterHistoryFilter,
@@ -569,8 +591,7 @@ struct RunningManagedTaskCard: View {
     }
 
     private var modelBadgeText: String {
-        let label = task.spec.modelLabel.trimmingCharacters(in: .whitespacesAndNewlines)
-        return label.isEmpty ? task.spec.model : label
+        TaskCenterHelpers.compactModelLabel(model: task.spec.model, label: task.spec.modelLabel)
     }
 
     private var detailText: String {
@@ -804,7 +825,7 @@ struct QueuedManagedTaskCard: View {
                     }()
                     StatusBadge(text: dispatchText, color: .blue, compact: true, flexibleWidth: true)
                     StatusBadge(text: JasnaHelpers.inputSourceLabel(task.inputSource), color: .secondary, compact: true)
-                    StatusBadge(text: task.spec.modelLabel.isEmpty ? task.spec.model : task.spec.modelLabel, color: .secondary, compact: true)
+                    StatusBadge(text: TaskCenterHelpers.compactModelLabel(model: task.spec.model, label: task.spec.modelLabel), color: .secondary, compact: true)
                     if task.spec.mode == "trial" {
                         StatusBadge(text: "片段试用", color: .purple, compact: true)
                     }

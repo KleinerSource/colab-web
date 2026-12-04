@@ -235,7 +235,8 @@ struct TerminalContainerView: View {
                     allSessions: store.sessions,
                     selection: $selectedSession,
                     capability: .all,
-                    emptyPlaceholder: "请选择算力节点"
+                    emptyPlaceholder: "请选择算力节点",
+                    fullWidth: true
                 ) { newKey in
                     switchSession(to: newKey)
                 }

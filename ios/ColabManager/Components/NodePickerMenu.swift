@@ -24,6 +24,7 @@ struct NodePickerMenu: View {
     @Binding var selection: String
     var capability: NodeCapabilityFilter = .all
     var emptyPlaceholder: String = "暂无可用节点"
+    var fullWidth: Bool = false
     var onChange: ((String) -> Void)? = nil
 
     private var filteredSessions: [SessionInfo] {
@@ -67,19 +68,28 @@ struct NodePickerMenu: View {
                     Text(current.selectorLabel(in: labelSource))
                         .font(.subheadline.weight(.medium))
                         .lineLimit(1)
+                        .layoutPriority(1)
+                        .fixedSize(horizontal: !fullWidth, vertical: false)
                 } else {
                     Text(emptyPlaceholder)
                         .font(.subheadline)
                         .foregroundColor(.secondary)
+                        .lineLimit(1)
+                        .layoutPriority(1)
+                }
+                if fullWidth {
+                    Spacer(minLength: 6)
                 }
                 Image(systemName: "chevron.up.chevron.down")
                     .font(.caption2.weight(.semibold))
                     .foregroundColor(.secondary)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
+            .padding(.horizontal, fullWidth ? 12 : 10)
+            .padding(.vertical, fullWidth ? 9 : 6)
+            .frame(maxWidth: fullWidth ? .infinity : nil, alignment: .leading)
             .background(Color.secondary.opacity(0.12))
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
         .disabled(filteredSessions.isEmpty)
     }

@@ -16,6 +16,7 @@ struct ColabDeviceCreateDraft: Equatable {
         HardwarePreset.preset(for: selectedPresetID)
     }
 
+    @MainActor
     mutating func syncDefaultAccount(
         from store: AppStore,
         explicitAccountId: String? = nil,

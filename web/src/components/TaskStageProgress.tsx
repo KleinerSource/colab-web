@@ -146,6 +146,12 @@ function formatPct(pct: number): string {
   return Number.isInteger(clamped) ? `${clamped}%` : `${clamped.toFixed(1)}%`;
 }
 
+function formatCompactPct(pct: number): string {
+  const clamped = Math.max(0, Math.min(100, pct));
+  if (clamped >= 1 || clamped === 0) return `${Math.round(clamped)}%`;
+  return `${clamped.toFixed(1)}%`;
+}
+
 export interface TaskStageStepperProps {
   task: JasnaTaskStatus;
   compact?: boolean;
@@ -181,7 +187,13 @@ export const TaskStageStepper: React.FC<TaskStageStepperProps> = ({ task, compac
   const stages = providedStages.length > 0 ? providedStages : buildFallbackStages(task);
 
   return (
-    <div className="flex flex-wrap items-center gap-1">
+    <div
+      className={
+        compact
+          ? 'flex flex-nowrap items-center gap-0.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden'
+          : 'flex flex-wrap items-center gap-1'
+      }
+    >
       {stages.map((st, idx) => {
         const stepTheme = STAGE_THEME[st.key] || STAGE_THEME.processing;
         let pillCls =
@@ -206,22 +218,28 @@ export const TaskStageStepper: React.FC<TaskStageStepperProps> = ({ task, compac
               ? st.progress
               : task.progress ?? 0
             : 0;
-        const stepPctText =
+        const exactPctText =
           st.status === 'active' || (st.status === 'failed' && rawStepPct > 0)
             ? formatPct(rawStepPct)
+            : '';
+        const stepPctText =
+          st.status === 'active' || (st.status === 'failed' && rawStepPct > 0)
+            ? compact
+              ? formatCompactPct(rawStepPct)
+              : formatPct(rawStepPct)
             : '';
 
         return (
           <React.Fragment key={st.key}>
             {idx > 0 && (
               <ChevronRight
-                className={`${compact ? 'w-3 h-3' : 'w-3.5 h-3.5'} text-slate-400 dark:text-slate-600 shrink-0`}
+                className={`${compact ? 'w-2.5 h-2.5' : 'w-3.5 h-3.5'} text-slate-400 dark:text-slate-600 shrink-0`}
               />
             )}
             <span
-              title={`${st.label}${stepPctText ? ` · ${stepPctText}` : st.status === 'done' ? ' · 100%' : ''}`}
-              className={`inline-flex items-center justify-center gap-1 whitespace-nowrap rounded-lg border leading-none ${
-                compact ? 'h-5 px-1.5 text-[10px]' : 'h-6 px-2 text-[11px]'
+              title={`${st.label}${exactPctText ? ` · ${exactPctText}` : st.status === 'done' ? ' · 100%' : ''}`}
+              className={`inline-flex items-center justify-center whitespace-nowrap rounded-lg border leading-none shrink-0 ${
+                compact ? 'h-5 px-1.5 gap-0.5 text-[10px]' : 'h-6 px-2 gap-1 text-[11px]'
               } ${pillCls}`}
             >
               {st.status === 'done' && (

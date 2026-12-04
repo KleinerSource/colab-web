@@ -718,7 +718,6 @@ struct QueuedManagedTaskCard: View {
 
     let task: ManagedTask
     let index: Int
-    let totalCount: Int
     let readyNodes: [NodeScheduleCandidate]
     let resolvedTargetName: String?
     let isBusy: Bool
@@ -757,11 +756,6 @@ struct QueuedManagedTaskCard: View {
         VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 7) {
                 HStack(spacing: 7) {
-                    if totalCount > 1 {
-                        Image(systemName: "line.3.horizontal")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundColor(.secondary.opacity(0.65))
-                    }
                     Text("#\(index + 1)")
                         .font(.caption.monospacedDigit().bold())
                         .foregroundColor(queueTint)
@@ -898,8 +892,31 @@ struct QueuedManagedTaskCard: View {
             }
         }
         .appCard()
-        .opacity(isDragging ? 0.45 : 1.0)
-        .scaleEffect(isDragging ? 0.98 : 1.0)
+        .opacity(isDragging ? 0.55 : 1.0)
+        .animation(.easeOut(duration: 0.18), value: isDragging)
+        .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: AppTheme.cardRadius, style: .continuous))
+        .contentShape(.dragPreview, RoundedRectangle(cornerRadius: AppTheme.cardRadius, style: .continuous))
+        .contextMenu {
+            Button(action: onOpenDetail) {
+                Label("查看任务详情", systemImage: "info.circle")
+            }
+            Button(action: onTogglePause) {
+                Label(
+                    task.state == .paused ? "恢复排队" : "暂停排队",
+                    systemImage: task.state == .paused ? "play.circle" : "pause.circle"
+                )
+            }
+            Button(action: onEdit) {
+                Label("编辑调度策略", systemImage: "slider.horizontal.3")
+            }
+            Button(action: onClone) {
+                Label("复用参数新建", systemImage: "doc.on.doc")
+            }
+            Divider()
+            Button(role: .destructive, action: onRequestCancel) {
+                Label("取消等待", systemImage: "xmark.circle")
+            }
+        }
     }
 }
 

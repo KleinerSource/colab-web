@@ -26,6 +26,7 @@ import type {
   TaskPoolSnapshot,
 } from '../types';
 import { TaskStageProgress } from './TaskStageProgress';
+import { CardActionButton } from './ui/CardActionButton';
 import {
   formatDispatchModeLabel,
   formatGPUSummary,
@@ -514,14 +515,14 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                 </button>
               </div>
             ) : readyList.some((n) => n.node_key === mt.dispatch.target_node) ? (
-              <button
-                type="button"
+              <CardActionButton
+                tone="emerald"
                 disabled={busyTaskId === mt.id}
                 onClick={() => onDispatchNow(mt)}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/30 text-[10px] font-medium cursor-pointer"
+                icon={<Play className="w-3 h-3 fill-current shrink-0" />}
               >
                 立即派发
-              </button>
+              </CardActionButton>
             ) : (
               <div />
             )}
@@ -529,47 +530,43 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
 
           <div className="flex items-center gap-1 shrink-0">
             {mt.state === 'paused' ? (
-              <button
-                type="button"
+              <CardActionButton
+                tone="emerald"
+                iconOnly
                 disabled={busyTaskId === mt.id}
                 onClick={() => onUnpauseTask(mt)}
-                className="p-1.5 rounded-lg bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/25 disabled:opacity-40 cursor-pointer"
                 title="恢复"
                 aria-label="恢复"
-              >
-                <Play className="w-3 h-3" />
-              </button>
+                icon={<Play className="w-3 h-3 fill-current shrink-0" />}
+              />
             ) : (
-              <button
-                type="button"
+              <CardActionButton
+                tone="amber"
+                iconOnly
                 disabled={busyTaskId === mt.id}
                 onClick={() => onPauseTask(mt)}
-                className="p-1.5 rounded-lg bg-amber-500/15 text-amber-600 dark:text-amber-400 hover:bg-amber-500/25 disabled:opacity-40 cursor-pointer"
                 title="暂停"
                 aria-label="暂停"
-              >
-                <Pause className="w-3 h-3" />
-              </button>
+                icon={<Pause className="w-3 h-3 shrink-0" />}
+              />
             )}
-            <button
-              type="button"
+            <CardActionButton
+              tone="sky"
+              iconOnly
               onClick={() => onEditTask(mt)}
-              className="p-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
               title="编辑"
               aria-label="编辑"
-            >
-              <Edit3 className="w-3 h-3 text-sky-400" />
-            </button>
-            <button
-              type="button"
+              icon={<Edit3 className="w-3 h-3 shrink-0" />}
+            />
+            <CardActionButton
+              tone="rose"
+              iconOnly
               disabled={busyTaskId === mt.id}
               onClick={() => onCancelTask(mt)}
-              className="p-1.5 rounded-lg bg-rose-500/15 text-rose-500 dark:text-rose-400 hover:bg-rose-500/25 disabled:opacity-40 cursor-pointer"
               title="取消任务"
               aria-label="取消任务"
-            >
-              <X className="w-3 h-3" />
-            </button>
+              icon={<X className="w-3 h-3 shrink-0" />}
+            />
           </div>
         </div>
       </>
@@ -935,27 +932,25 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                       onClick={(e) => e.stopPropagation()}
                     >
                       {mt.remote_task_id && (
-                        <button
-                          type="button"
+                        <CardActionButton
+                          tone="sky"
+                          iconOnly
                           onClick={() => onOpenLogs(mt.id)}
                           title="查看日志"
                           aria-label="查看日志"
-                          className="p-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                        >
-                          <FileText className="w-3.5 h-3.5 text-sky-400" />
-                        </button>
+                          icon={<FileText className="w-3.5 h-3.5 shrink-0" />}
+                        />
                       )}
                       {(!mt.external || Boolean(mt.remote_task_id)) && (
-                        <button
-                          type="button"
+                        <CardActionButton
+                          tone="rose"
+                          iconOnly
                           disabled={busyTaskId === mt.id}
                           onClick={() => onCancelTask(mt)}
                           title="停止任务"
                           aria-label="停止任务"
-                          className="p-1.5 rounded-lg bg-rose-500/15 text-rose-500 dark:text-rose-400 hover:bg-rose-500/25 disabled:opacity-40 cursor-pointer"
-                        >
-                          <Square className="w-3.5 h-3.5 fill-current" />
-                        </button>
+                          icon={<Square className="w-3 h-3 fill-current shrink-0" />}
+                        />
                       )}
                     </div>
                   </div>
@@ -1219,59 +1214,54 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                         ((mt.state === 'failed' || mt.state === 'cancelled') &&
                           !!mt.assigned_node &&
                           !!mt.remote_task_id)) && (
-                        <button
-                          type="button"
+                        <CardActionButton
+                          tone="amber"
+                          iconOnly
                           disabled={busyTaskId === mt.id}
                           onClick={() => onRetryTask(mt, 'resume_in_place')}
-                          className="p-1.5 rounded-lg bg-amber-500/15 text-amber-600 dark:text-amber-400 hover:bg-amber-500/25 disabled:opacity-40 cursor-pointer"
                           title="原节点续传"
                           aria-label="原节点续传"
-                        >
-                          <RotateCcw className="w-3 h-3" />
-                        </button>
+                          icon={<RotateCcw className="w-3 h-3 shrink-0" />}
+                        />
                       )}
                       {!mt.external && (
-                        <button
-                          type="button"
+                        <CardActionButton
+                          tone="emerald"
+                          iconOnly
                           disabled={busyTaskId === mt.id}
                           onClick={() => onRetryTask(mt, 'redispatch')}
-                          className="p-1.5 rounded-lg bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/25 disabled:opacity-40 cursor-pointer"
                           title={isNodeLocalManagedTask(mt) ? '原节点重跑' : '自动重派'}
                           aria-label={isNodeLocalManagedTask(mt) ? '原节点重跑' : '自动重派'}
-                        >
-                          <Send className="w-3 h-3" />
-                        </button>
+                          icon={<Send className="w-3 h-3 shrink-0" />}
+                        />
                       )}
-                      <button
-                        type="button"
+                      <CardActionButton
+                        tone="neutral"
+                        iconOnly
                         onClick={() => onCloneTask(mt)}
-                        className="p-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                         title="复用配置"
                         aria-label="复用配置"
-                      >
-                        <Copy className="w-3 h-3 text-emerald-400" />
-                      </button>
+                        icon={<Copy className="w-3 h-3 shrink-0" />}
+                      />
                       {mt.remote_task_id && (
-                        <button
-                          type="button"
+                        <CardActionButton
+                          tone="sky"
+                          iconOnly
                           onClick={() => onOpenLogs(mt.id)}
-                          className="p-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                           title="查看日志"
                           aria-label="查看日志"
-                        >
-                          <FileText className="w-3 h-3 text-sky-400" />
-                        </button>
+                          icon={<FileText className="w-3 h-3 shrink-0" />}
+                        />
                       )}
-                      <button
-                        type="button"
+                      <CardActionButton
+                        tone="rose"
+                        iconOnly
                         disabled={busyTaskId === mt.id}
                         onClick={() => onDeleteTask(mt)}
-                        className="p-1.5 rounded-lg bg-rose-500/15 text-rose-500 dark:text-rose-400 hover:bg-rose-500/25 disabled:opacity-40 cursor-pointer"
                         title="删除记录"
                         aria-label="删除记录"
-                      >
-                        <Trash2 className="w-3 h-3" />
-                      </button>
+                        icon={<Trash2 className="w-3 h-3 shrink-0" />}
+                      />
                     </div>
                   </div>
                 </div>

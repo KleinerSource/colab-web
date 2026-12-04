@@ -27,6 +27,8 @@ struct JasnaTaskCenterView: View {
     @State private var historySearchText: String = ""
     @State private var busyTaskId = ""
     @State private var draggingQueuedTaskId: String? = nil
+    @State private var hasMovedDuringDrag: Bool = false
+    @State private var activeDragToken: UUID? = nil
     @State private var optimisticQueueIds: [String]? = nil
 
     @State private var taskPendingStop: ManagedTask?
@@ -359,7 +361,7 @@ struct JasnaTaskCenterView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     SectionHeaderRow(title: "待调度队列", count: displayedQueuedTasks.count) {
                         if displayedQueuedTasks.count > 1 {
-                            Text("长按拖动排序")
+                            Text("长按操作或拖动排序")
                                 .font(.caption2)
                                 .foregroundColor(.secondary)
                         }
@@ -371,9 +373,18 @@ struct JasnaTaskCenterView: View {
                 }
                 .onDrop(of: [UTType.plainText], isTargeted: nil) { _ in
                     let finalIds = optimisticQueueIds ?? displayedQueuedTasks.map(\.id)
-                    draggingQueuedTaskId = nil
-                    Task { @MainActor in
-                        await commitQueuedReorder(finalIds)
+                    let moved = hasMovedDuringDrag
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        activeDragToken = nil
+                        draggingQueuedTaskId = nil
+                        hasMovedDuringDrag = false
+                    }
+                    if moved {
+                        Task { @MainActor in
+                            await commitQueuedReorder(finalIds)
+                        }
+                    } else {
+                        optimisticQueueIds = nil
                     }
                     return true
                 }
@@ -550,7 +561,6 @@ struct JasnaTaskCenterView: View {
         let card = QueuedManagedTaskCard(
             task: mt,
             index: idx,
-            totalCount: currentIds.count,
             readyNodes: readyNodesForMode(mt.spec.mode),
             resolvedTargetName: resolveNodeName(mt.dispatch.targetNode),
             isBusy: busyTaskId == mt.id,
@@ -576,22 +586,30 @@ struct JasnaTaskCenterView: View {
             onEdit: { onEditTask(mt) },
             onClone: { onCloneTask(mt) },
             onRequestCancel: { taskPendingCancel = mt },
-            isDragging: draggingQueuedTaskId == mt.id
+            isDragging: draggingQueuedTaskId == mt.id && hasMovedDuringDrag
         )
 
         if currentIds.count > 1 {
             card
                 .onDrag {
+                    let token = UUID()
+                    activeDragToken = token
                     draggingQueuedTaskId = mt.id
+                    hasMovedDuringDrag = false
                     optimisticQueueIds = currentIds
-                    HapticManager.impact(.medium)
-                    return NSItemProvider(object: mt.id as NSString)
+                    return QueuedDragItemProvider(taskId: mt.id) {
+                        Task { @MainActor in
+                            finishDragSessionIfNeeded(token: token)
+                        }
+                    }
                 }
                 .onDrop(
                     of: [UTType.plainText],
                     delegate: QueuedTaskDropDelegate(
                         targetTaskId: mt.id,
                         draggingTaskId: $draggingQueuedTaskId,
+                        hasMovedDuringDrag: $hasMovedDuringDrag,
+                        activeDragToken: $activeDragToken,
                         optimisticOrderIds: $optimisticQueueIds,
                         currentIds: currentIds,
                         onCommitOrder: { finalIds in
@@ -603,6 +621,24 @@ struct JasnaTaskCenterView: View {
                 )
         } else {
             card
+        }
+    }
+
+    private func finishDragSessionIfNeeded(token: UUID) {
+        guard activeDragToken == token else { return }
+        let finalIds = optimisticQueueIds
+        let moved = hasMovedDuringDrag
+        withAnimation(.easeOut(duration: 0.2)) {
+            activeDragToken = nil
+            draggingQueuedTaskId = nil
+            hasMovedDuringDrag = false
+        }
+        if moved, let finalIds, finalIds != queuedTasks.map(\.id) {
+            Task { @MainActor in
+                await commitQueuedReorder(finalIds)
+            }
+        } else {
+            optimisticQueueIds = nil
         }
     }
 
@@ -630,9 +666,28 @@ struct JasnaTaskCenterView: View {
     }
 }
 
+private final class QueuedDragItemProvider: NSItemProvider {
+    private let onSessionEnd: () -> Void
+
+    init(taskId: String, onSessionEnd: @escaping () -> Void) {
+        self.onSessionEnd = onSessionEnd
+        super.init()
+        registerObject(taskId as NSString, visibility: .all)
+    }
+
+    deinit {
+        let callback = onSessionEnd
+        DispatchQueue.main.async {
+            callback()
+        }
+    }
+}
+
 private struct QueuedTaskDropDelegate: DropDelegate {
     let targetTaskId: String
     @Binding var draggingTaskId: String?
+    @Binding var hasMovedDuringDrag: Bool
+    @Binding var activeDragToken: UUID?
     @Binding var optimisticOrderIds: [String]?
     let currentIds: [String]
     let onCommitOrder: ([String]) -> Void
@@ -643,6 +698,7 @@ private struct QueuedTaskDropDelegate: DropDelegate {
         guard let fromIdx = ids.firstIndex(of: draggingId),
               let toIdx = ids.firstIndex(of: targetTaskId),
               fromIdx != toIdx else { return }
+        hasMovedDuringDrag = true
         withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
             let moved = ids.remove(at: fromIdx)
             ids.insert(moved, at: toIdx)
@@ -657,8 +713,17 @@ private struct QueuedTaskDropDelegate: DropDelegate {
 
     func performDrop(info: DropInfo) -> Bool {
         let finalIds = optimisticOrderIds ?? currentIds
-        draggingTaskId = nil
-        onCommitOrder(finalIds)
+        let moved = hasMovedDuringDrag
+        withAnimation(.easeOut(duration: 0.2)) {
+            activeDragToken = nil
+            draggingTaskId = nil
+            hasMovedDuringDrag = false
+        }
+        if moved {
+            onCommitOrder(finalIds)
+        } else {
+            optimisticOrderIds = nil
+        }
         return true
     }
 }

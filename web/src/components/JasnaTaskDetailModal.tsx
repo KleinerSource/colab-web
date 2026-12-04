@@ -142,10 +142,6 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
       managedTask.state === 'succeeded' ||
       managedTask.state === 'failed' ||
       managedTask.state === 'cancelled';
-    const pctText =
-      liveDisplayTask.stage === 'succeeded' || managedTask.state === 'succeeded'
-        ? '100%'
-        : formatPctValue(liveDisplayTask.progress);
     const displayDurationSec = Math.max(task?.duration_sec || 0, managedTask.duration_sec || 0);
     const readyCandidates = nodeCandidates.filter((n) =>
       managedTask.spec.mode === 'trial' ? n.eligible_for_trial : n.eligible_for_run,
@@ -243,30 +239,15 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
           </div>
         }
         headerExtra={
-          <div className="flex items-center gap-2">
-            <span
-              className={`inline-flex items-center justify-center h-6 px-2.5 rounded-full border text-xs leading-none font-medium whitespace-nowrap ${
-                managedTask.state === 'paused'
-                  ? 'bg-slate-200 dark:bg-slate-600/25 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-600/40'
-                  : stageMeta.cls
-              }`}
-            >
-              {managedTask.state === 'paused' ? '已暂停' : stageMeta.label}
-            </span>
-            <span
-              className={`text-xl font-bold font-mono ${
-                managedTask.state === 'failed'
-                  ? 'text-rose-600 dark:text-rose-400'
-                  : managedTask.state === 'cancelled' || managedTask.state === 'paused'
-                  ? 'text-slate-500 dark:text-slate-400'
-                  : isQueued
-                  ? 'text-amber-600 dark:text-amber-400'
-                  : 'text-emerald-600 dark:text-emerald-400'
-              }`}
-            >
-              {pctText}
-            </span>
-          </div>
+          <span
+            className={`inline-flex items-center justify-center h-6 px-2.5 rounded-full border text-xs leading-none font-medium whitespace-nowrap ${
+              managedTask.state === 'paused'
+                ? 'bg-slate-200 dark:bg-slate-600/25 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-600/40'
+                : stageMeta.cls
+            }`}
+          >
+            {managedTask.state === 'paused' ? '已暂停' : stageMeta.label}
+          </span>
         }
         footer={
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -705,7 +686,6 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
 
   const stageMeta = getTaskStageMeta(task);
   const isRunning = ACTIVE_TASK_STAGES.has(task.stage);
-  const pctText = task.stage === 'succeeded' ? '100%' : formatPctValue(task.progress);
   const isBatchOrDir =
     task.input_source === 'batch' || task.input_source === 'dir' || (task.total_items ?? 0) > 1;
   const gpuIdxStr = (task.gpu_index || '').trim();
@@ -774,24 +754,11 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
         </div>
       }
       headerExtra={
-        <div className="flex items-center gap-2">
-          <span className={`text-xs px-2.5 py-0.5 rounded-full border font-medium ${stageMeta.cls}`}>
-            {stageMeta.label}
-          </span>
-          <span
-            className={`text-xl font-bold font-mono ${
-              task.stage === 'failed'
-                ? 'text-rose-600 dark:text-rose-400'
-                : task.stage === 'cancelled'
-                ? 'text-slate-500 dark:text-slate-400'
-                : task.stage === 'waiting'
-                ? 'text-amber-600 dark:text-amber-400'
-                : 'text-emerald-600 dark:text-emerald-400'
-            }`}
-          >
-            {pctText}
-          </span>
-        </div>
+        <span
+          className={`inline-flex items-center justify-center h-6 px-2.5 rounded-full border text-xs leading-none font-medium whitespace-nowrap ${stageMeta.cls}`}
+        >
+          {stageMeta.label}
+        </span>
       }
       footer={
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs">

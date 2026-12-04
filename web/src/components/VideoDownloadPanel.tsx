@@ -20,6 +20,7 @@ import { formatBytes, formatTaskDuration } from '../constants/jasna';
 import type { DownloadBatchStatus, DownloadLogsResponse } from '../types';
 import { parseUrlLines } from '../utils/urlList';
 import { useToast } from './Toast';
+import { CardActionButton } from './ui/CardActionButton';
 import { useConfirm } from './ui/ConfirmDialog';
 import { CHECKBOX_CLASS, SELECT_SM_CLASS } from './ui/FormControls';
 import { Modal } from './ui/Modal';
@@ -117,59 +118,69 @@ export const DownloadBatchRow: React.FC<DownloadBatchRowProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-          <button
-            type="button"
+          <CardActionButton
+            tone="neutral"
             onClick={onToggleExpand}
-            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+            icon={
+              expanded ? (
+                <ChevronUp className="w-3.5 h-3.5 shrink-0" />
+              ) : (
+                <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+              )
+            }
           >
-            {expanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
             {expanded ? '收起明细' : `展开明细 (${b.total})`}
-          </button>
-          <button
-            type="button"
+          </CardActionButton>
+          <CardActionButton
+            tone="sky"
             onClick={onOpenLogs}
-            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+            icon={<FileText className="w-3 h-3 shrink-0" />}
           >
-            <FileText className="w-3.5 h-3.5 text-sky-500 dark:text-sky-400" /> 日志
-          </button>
+            日志
+          </CardActionButton>
           {onOpenTerminal && b.tmux_alive && (
-            <button
-              type="button"
+            <CardActionButton
+              tone="emerald"
               onClick={() => onOpenTerminal(session, b.tab_id, `下载-${b.id.slice(-4)}`)}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 cursor-pointer"
+              icon={<TerminalSquare className="w-3 h-3 shrink-0" />}
             >
-              <TerminalSquare className="w-3.5 h-3.5 text-emerald-500 dark:text-emerald-400" /> 终端
-            </button>
+              终端
+            </CardActionButton>
           )}
           {!isRunning && hasFailedItems && onRetryFailed && (
-            <button
-              type="button"
+            <CardActionButton
+              tone="amber"
               onClick={() => onRetryFailed(b)}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-500/15 text-amber-600 dark:text-amber-400 hover:bg-amber-500/25 cursor-pointer"
+              icon={<RotateCcw className="w-3 h-3 shrink-0" />}
             >
-              <RotateCcw className="w-3.5 h-3.5" /> 重试失败项
-            </button>
+              重试失败项
+            </CardActionButton>
           )}
           {b.tmux_alive && onCancel && (
-            <button
-              type="button"
+            <CardActionButton
+              tone="rose"
               onClick={() => onCancel(b)}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-rose-500/15 text-rose-600 dark:text-rose-400 hover:bg-rose-500/25 cursor-pointer"
+              icon={<Square className="w-2.5 h-2.5 fill-current shrink-0" />}
             >
-              <Square className="w-3 h-3 fill-current" /> 停止
-            </button>
+              停止
+            </CardActionButton>
           )}
           {!isRunning && !b.tmux_alive && onDelete && (
-            <button
-              type="button"
+            <CardActionButton
+              tone="rose"
               disabled={deleting}
               onClick={() => onDelete(b)}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-rose-500/30 text-rose-600 dark:text-rose-400 hover:bg-rose-500/15 disabled:opacity-40 cursor-pointer"
               title="删除该条下载记录（不删除已下载视频文件）"
+              icon={
+                deleting ? (
+                  <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+                ) : (
+                  <Trash2 className="w-3 h-3 shrink-0" />
+                )
+              }
             >
-              {deleting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
               删除
-            </button>
+            </CardActionButton>
           )}
         </div>
       </div>

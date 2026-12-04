@@ -8,6 +8,7 @@ import {
   CloudUpload,
   Copy,
   Download,
+  FileText,
   Film,
   GripVertical,
   HardDrive,
@@ -63,6 +64,7 @@ import { NodeSelect } from '../components/NodeSelect';
 import { NodeRequiredEmptyState } from '../components/NodeRequiredEmptyState';
 import { PreflightPanel } from '../components/PreflightPanel';
 import { useToast } from '../components/Toast';
+import { CardActionButton } from '../components/ui/CardActionButton';
 import { useConfirm } from '../components/ui/ConfirmDialog';
 import { Modal } from '../components/ui/Modal';
 import {
@@ -1605,8 +1607,8 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
             className={`flex items-center gap-1 shrink-0 ${isOverlay ? 'pointer-events-none' : ''}`}
             onClick={(e) => e.stopPropagation()}
           >
-            <button
-              type="button"
+            <CardActionButton
+              tone="emerald"
               disabled={startingTaskId === wt.id || concurrencyFull}
               onClick={() => void handleStartTask(wt)}
               title={
@@ -1614,23 +1616,24 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                   ? `已达最高并发上限 (${activeTaskCount}/${maxConcurrent})`
                   : '立即并行执行'
               }
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-emerald-500/20 text-emerald-400 hover:bg-emerald-500/30 disabled:opacity-40 cursor-pointer font-semibold"
+              icon={
+                startingTaskId === wt.id ? (
+                  <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+                ) : (
+                  <Play className="w-3 h-3 fill-current shrink-0" />
+                )
+              }
             >
-              {startingTaskId === wt.id ? (
-                <Loader2 className="w-3 h-3 animate-spin" />
-              ) : (
-                <Play className="w-3 h-3 fill-current" />
-              )}
               并行
-            </button>
-            <button
-              type="button"
+            </CardActionButton>
+            <CardActionButton
+              tone="rose"
               disabled={cancellingTaskId === wt.id}
               onClick={() => handleCancelTask(wt)}
-              className="px-2 py-0.5 rounded-lg bg-rose-500/15 text-rose-400 hover:bg-rose-500/25 disabled:opacity-40 cursor-pointer"
+              icon={<X className="w-3 h-3 shrink-0" />}
             >
               取消
-            </button>
+            </CardActionButton>
           </div>
         </div>
       </>
@@ -2716,7 +2719,6 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                   {activeTasks.map((t) => {
                     const fullSm = getTaskStageMeta(t);
                     const sm = getTaskStageMeta(t, true);
-                    const pctText = formatPctValue(t.progress);
                     const pctNum = Math.max(0, Math.min(100, t.progress || 0));
                     const isBatchOrDir =
                       t.input_source === 'batch' || t.input_source === 'dir' || (t.total_items ?? 0) > 1;
@@ -2759,15 +2761,12 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                               </span>
                             )}
                           </div>
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            <span
-                              title={fullSm.label}
-                              className={`inline-flex items-center justify-center h-5 px-2 rounded-full border text-[10px] leading-none font-medium whitespace-nowrap ${sm.cls}`}
-                            >
-                              {sm.label}
-                            </span>
-                            <span className="font-mono text-sm font-bold text-emerald-400">{pctText}</span>
-                          </div>
+                          <span
+                            title={fullSm.label}
+                            className={`inline-flex items-center justify-center h-5 px-2 rounded-full border text-[10px] leading-none font-medium whitespace-nowrap shrink-0 ${sm.cls}`}
+                          >
+                            {sm.label}
+                          </span>
                         </div>
 
                         <div className="space-y-1">
@@ -2819,25 +2818,25 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                             <Clock className="w-3 h-3 shrink-0" />
                             {formatTaskDuration(t.duration_sec)}
                           </span>
-                          <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
+                          <div className="flex items-center gap-1.5 shrink-0" onClick={(e) => e.stopPropagation()}>
                             {t.needs_confirm && (
-                              <button
-                                type="button"
+                              <CardActionButton
+                                tone="amber"
                                 onClick={() => void handleConfirmPrompt(t.id, 'y')}
-                                className="inline-flex items-center justify-center h-6 px-2 rounded-lg bg-amber-500 text-slate-950 font-semibold leading-none whitespace-nowrap shrink-0 cursor-pointer"
+                                icon={<CheckCircle2 className="w-3 h-3 shrink-0" />}
                               >
                                 确认 y
-                              </button>
+                              </CardActionButton>
                             )}
-                            <button
-                              type="button"
+                            <CardActionButton
+                              tone="sky"
                               onClick={() => openTaskLogs(t.id)}
-                              className="inline-flex items-center justify-center h-6 px-2 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 leading-none whitespace-nowrap shrink-0 cursor-pointer"
+                              icon={<FileText className="w-3 h-3 shrink-0" />}
                             >
                               日志
-                            </button>
-                            <button
-                              type="button"
+                            </CardActionButton>
+                            <CardActionButton
+                              tone="emerald"
                               title="在弹窗中打开交互终端与文件管理器"
                               onClick={() =>
                                 openTerminalModal(
@@ -2847,19 +2846,19 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                                   summarizeTaskTarget(t) || t.model_label || t.model
                                 )
                               }
-                              className="inline-flex items-center justify-center h-6 px-2 rounded-lg bg-slate-800 text-slate-200 hover:bg-slate-700 leading-none whitespace-nowrap shrink-0 cursor-pointer"
+                              icon={<TerminalSquare className="w-3 h-3 shrink-0" />}
                             >
                               终端
-                            </button>
+                            </CardActionButton>
                             {t.tmux_alive && (
-                              <button
-                                type="button"
+                              <CardActionButton
+                                tone="rose"
                                 disabled={cancellingTaskId === t.id}
                                 onClick={() => handleCancelTask(t)}
-                                className="inline-flex items-center justify-center h-6 px-2 rounded-lg bg-rose-500/15 text-rose-400 hover:bg-rose-500/25 disabled:opacity-40 leading-none whitespace-nowrap shrink-0 cursor-pointer"
+                                icon={<Square className="w-2.5 h-2.5 fill-current shrink-0" />}
                               >
                                 {cancellingTaskId === t.id ? '停止中' : '停止'}
-                              </button>
+                              </CardActionButton>
                             )}
                           </div>
                         </div>
@@ -3055,49 +3054,50 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
 
                           <div className="flex flex-wrap items-center gap-1.5 shrink-0" onClick={(e) => e.stopPropagation()}>
                             {!t.local_only && (
-                              <button
-                                type="button"
+                              <CardActionButton
+                                tone="sky"
                                 onClick={() => openTaskLogs(t.id)}
-                                className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                                icon={<FileText className="w-3 h-3 shrink-0" />}
                               >
                                 日志
-                              </button>
+                              </CardActionButton>
                             )}
                             {!t.local_only &&
                               !t.tmux_alive &&
                               (t.resumable || t.stage === 'failed' || t.stage === 'cancelled') && (
-                                <button
-                                  type="button"
+                                <CardActionButton
+                                  tone="amber"
                                   disabled={resumingTaskId === t.id}
                                   onClick={() => void handleResumeTask(t)}
-                                  className="px-2 py-1 rounded-lg bg-amber-500/20 text-amber-400 hover:bg-amber-500/30 disabled:opacity-40 cursor-pointer font-medium"
+                                  icon={<RotateCcw className="w-3 h-3 shrink-0" />}
                                 >
                                   续传
-                                </button>
+                                </CardActionButton>
                               )}
                             {!t.local_only && !t.tmux_alive && t.output_path && t.mode === 'run' && (
-                              <button
-                                type="button"
+                              <CardActionButton
+                                tone="indigo"
                                 onClick={() => void handleRetryUpload(t.id)}
-                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-indigo-500/15 text-indigo-400 hover:bg-indigo-500/25 cursor-pointer"
+                                icon={<CloudUpload className="w-3 h-3 shrink-0" />}
                               >
-                                <CloudUpload className="w-3 h-3" /> 传GD
-                              </button>
+                                传GD
+                              </CardActionButton>
                             )}
-                            <button
-                              type="button"
+                            <CardActionButton
+                              tone="rose"
                               disabled={isDeletingThis}
                               onClick={() => void handleConfirmDeleteRecord({ kind: 'inference', task: t })}
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-rose-500/30 text-rose-400 hover:bg-rose-500/15 disabled:opacity-40 cursor-pointer"
                               title="删除该条推理记录（不删除输出视频文件）"
+                              icon={
+                                isDeletingThis ? (
+                                  <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+                                ) : (
+                                  <Trash2 className="w-3 h-3 shrink-0" />
+                                )
+                              }
                             >
-                              {isDeletingThis ? (
-                                <Loader2 className="w-3 h-3 animate-spin" />
-                              ) : (
-                                <Trash2 className="w-3 h-3" />
-                              )}
                               删除
-                            </button>
+                            </CardActionButton>
                           </div>
                         </div>
                       </div>

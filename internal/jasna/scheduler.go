@@ -1546,9 +1546,9 @@ func (s *Scheduler) PublishTasks(ctx context.Context, req PublishTasksRequest) (
 			if spec.Mode == "run" {
 				c.Jasna.AutoUpload = spec.AutoUpload
 				c.Jasna.UploadSuffix = spec.UploadSuffix
+				c.Jasna.DefaultSplitMode = string(req.SplitMode)
 			}
 			c.Jasna.DefaultDispatchMode = string(dispatch.Mode)
-			c.Jasna.DefaultSplitMode = string(req.SplitMode)
 			v := spec.CleanupStagedInput
 			c.Jasna.CleanupStagedInput = &v
 		})

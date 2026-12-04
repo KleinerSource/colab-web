@@ -291,7 +291,13 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
       const nextCQ = p.cq && p.cq > 0 ? Math.min(maxCQ, Math.max(1, p.cq)) : 20;
 
       setMode(nextMode);
-      if (dispatchMode === 'pinned' && (p.input_source === 'remote' || p.input_source === 'batch' || p.input_source === 'dir')) {
+      if (nextMode === 'trial') {
+        setSplitMode('split');
+      }
+      if (
+        dispatchMode === 'pinned' &&
+        (p.input_source === 'remote' || p.input_source === 'batch' || (p.input_source === 'dir' && nextMode !== 'trial'))
+      ) {
         setInputSource(p.input_source);
       }
       if (dispatchMode === 'pinned' && p.input_dir?.trim()) {
@@ -334,7 +340,7 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
       setCandidateNodes(savedPool);
       setAllowAutoReassign(lockedNodeLocal ? false : mt.dispatch.allow_auto_reassign ?? true);
       setCleanupStagedInput(mt.spec.cleanup_staged_input ?? true);
-      setSplitMode(mt.input_source === 'batch' ? 'single_batch' : 'split');
+      setSplitMode(mt.spec.mode === 'trial' ? 'split' : mt.input_source === 'batch' ? 'single_batch' : 'split');
 
       // Populate inputs
       setUrlLinesText('');
@@ -418,7 +424,7 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
           ? cfg.default_dispatch_mode
           : 'auto';
       setDispatchMode(defDispatch);
-      setSplitMode(cfg.default_split_mode === 'single_batch' ? 'single_batch' : 'split');
+      setSplitMode(nextMode === 'trial' ? 'split' : cfg.default_split_mode === 'single_batch' ? 'single_batch' : 'split');
       setCleanupStagedInput(cfg.cleanup_staged_input ?? true);
       setAllowAutoReassign(true);
       const preferredTarget =
@@ -549,12 +555,14 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
       dispatchMode === 'pinned'
         ? nodeOutputDir || `${nodeWorkBase}/jasna-jobs/<task>`
         : '<执行节点 output_dir / work_dir>';
-    if (inputSource === 'batch' || (parsedMultiItems.length > 1 && splitMode === 'single_batch')) {
+    const effectiveSplitMode: SplitMode = mode === 'trial' ? 'split' : splitMode;
+    const suffix = mode === 'trial' ? '-LTX-trial' : '-LTX';
+    if (parsedMultiItems.length > 1 && effectiveSplitMode === 'single_batch') {
       const cnt = parsedMultiItems.length;
-      return `${baseDir}/{original}-LTX.${outputFormat} (合并批处理 共 ${cnt} 部)`;
+      return `${baseDir}/{original}${suffix}.${outputFormat} (合并批处理 共 ${cnt} 部)`;
     }
     if (parsedMultiItems.length > 1) {
-      return `自动拆分为 ${parsedMultiItems.length} 个独立任务 (${baseDir}/<原名>-LTX.${outputFormat})`;
+      return `自动拆分为 ${parsedMultiItems.length} 个独立任务 (${baseDir}/<原名>${suffix}.${outputFormat})`;
     }
     if (inputSource === 'dir') {
       return `${baseDir}/{original}-LTX.${outputFormat}`;
@@ -565,7 +573,6 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
       const first = parsedMultiItems[0];
       stem = deriveStemFromPath(first.file_name || first.url || first.rclone_path || first.path || 'video');
     }
-    const suffix = mode === 'trial' ? '-LTX-trial' : '-LTX';
     return `${baseDir}/${stem}${suffix}.${outputFormat}`;
   }, [dispatchMode, nodeOutputDir, nodeWorkBase, inputSource, parsedMultiItems, splitMode, inputPath, mode, outputFormat]);
 
@@ -815,10 +822,6 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
         });
         return;
       }
-      if (mode === 'trial' && inputs.length > 1) {
-        pushToast({ type: 'error', title: '试用测速仅支持单个视频' });
-        return;
-      }
     } else if (inputSource === 'batch') {
       inputs = parsedMultiItems;
       if (inputs.length === 0) {
@@ -838,9 +841,11 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
       }
     }
 
+    const effectiveSplitMode: SplitMode = mode === 'trial' ? 'split' : splitMode;
+
     const payload: PublishTasksRequest = {
       title: taskTitle.trim() || undefined,
-      split_mode: inputs.length > 1 ? splitMode : 'split',
+      split_mode: inputs.length > 1 ? effectiveSplitMode : 'split',
       input_source: inputSource,
       inputs: inputSource !== 'dir' ? inputs : undefined,
       input_dir: inputSource === 'dir' ? inputDir.trim() : undefined,
@@ -929,7 +934,8 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
               type="button"
               onClick={() => {
                 setMode('trial');
-                if (inputSource === 'batch' || inputSource === 'dir') {
+                setSplitMode('split');
+                if (inputSource === 'dir') {
                   setInputSource(dispatchMode === 'pinned' ? 'remote' : 'url');
                 }
                 if (!model.startsWith('ltx')) setModel('ltx-undistilled');
@@ -1281,7 +1287,7 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
                       .filter((tab) => !tab.pinnedOnly || dispatchMode === 'pinned')
                       .map((tab) => {
                         const Icon = tab.icon;
-                        const tabDisabled = mode === 'trial' && (tab.key === 'batch' || tab.key === 'dir');
+                        const tabDisabled = mode === 'trial' && tab.key === 'dir';
                         return (
                           <button
                             key={tab.key}
@@ -1496,26 +1502,34 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
                 )}
 
                 {/* Multi-video Split vs Merge selector */}
-                {parsedMultiItems.length > 1 && mode === 'run' && (
+                {parsedMultiItems.length > 1 && (
                   <div className="rounded-xl border border-sky-500/30 bg-sky-500/10 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
                     <span className="text-sky-300 font-medium">
-                      检测到 {parsedMultiItems.length} 部影片，请选择多节点调度方式：
+                      {mode === 'trial'
+                        ? `检测到 ${parsedMultiItems.length} 部影片，试用测速将拆分为独立任务并行分发：`
+                        : `检测到 ${parsedMultiItems.length} 部影片，请选择多节点调度方式：`}
                     </span>
                     <div className="flex items-center gap-1 rounded-lg bg-slate-900/80 p-0.5">
                       <button
                         type="button"
                         onClick={() => setSplitMode('split')}
                         className={`px-2.5 py-1 rounded-md text-[11px] cursor-pointer ${
-                          splitMode === 'split' ? 'bg-sky-500 text-slate-950 font-semibold' : 'text-slate-400'
+                          (mode === 'trial' ? 'split' : splitMode) === 'split'
+                            ? 'bg-sky-500 text-slate-950 font-semibold'
+                            : 'text-slate-400'
                         }`}
                       >
                         拆分为独立任务（多节点并行）
                       </button>
                       <button
                         type="button"
+                        disabled={mode === 'trial'}
+                        title={mode === 'trial' ? '试用测速模式不支持合并批处理，仅支持拆分为独立任务' : undefined}
                         onClick={() => setSplitMode('single_batch')}
-                        className={`px-2.5 py-1 rounded-md text-[11px] cursor-pointer ${
-                          splitMode === 'single_batch' ? 'bg-sky-500 text-slate-950 font-semibold' : 'text-slate-400'
+                        className={`px-2.5 py-1 rounded-md text-[11px] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                          (mode === 'trial' ? 'split' : splitMode) === 'single_batch'
+                            ? 'bg-sky-500 text-slate-950 font-semibold'
+                            : 'text-slate-400'
                         }`}
                       >
                         合并为单节点批处理

@@ -198,7 +198,7 @@ struct JasnaPublishTaskSheet: View {
             ]
         }
         if mode == "trial" {
-            return base.filter { $0.value != "batch" && $0.value != "dir" }
+            return base.filter { $0.value != "dir" }
         }
         return base
     }
@@ -283,9 +283,6 @@ struct JasnaPublishTaskSheet: View {
         if dispatchMode == .pool && candidateNodes.isEmpty {
             return false
         }
-        if mode == "trial" && multiItemCount > 1 {
-            return false
-        }
         switch inputSource {
         case "url": return !parsedURLItems.isEmpty
         case "rclone", "shared_path": return !parsedLineItems.isEmpty
@@ -342,10 +339,11 @@ struct JasnaPublishTaskSheet: View {
             }
             .onChange(of: mode) { nextMode in
                 if nextMode == "trial" {
+                    splitMode = .split
                     if !model.hasPrefix("ltx") {
                         model = "ltx-undistilled"
                     }
-                    if inputSource == "batch" || inputSource == "dir" {
+                    if inputSource == "dir" {
                         inputSource = dispatchMode == .pinned ? "remote" : "url"
                     }
                 }
@@ -736,19 +734,22 @@ struct JasnaPublishTaskSheet: View {
                 }
             }
 
-            if mode == "trial" && multiItemCount > 1 {
-                Text("trial 试用测速仅支持单个视频，请只保留 1 条输入。")
-                    .font(.caption2)
-                    .foregroundColor(.red)
-            }
-
             if multiItemCount > 1 && inputSource != "dir" {
-                Picker("多影片处理方式", selection: $splitMode) {
-                    ForEach(SplitMode.allCases) { sm in
-                        Text(sm.label).tag(sm)
+                if mode == "trial" {
+                    Picker("多影片处理方式", selection: .constant(SplitMode.split)) {
+                        Text(SplitMode.split.label).tag(SplitMode.split)
                     }
+                    Text("trial 试用测速模式下自动拆分为独立任务并行分发，不支持合并为单节点批处理。")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                } else {
+                    Picker("多影片处理方式", selection: $splitMode) {
+                        ForEach(SplitMode.allCases) { sm in
+                            Text(sm.label).tag(sm)
+                        }
+                    }
+                    TextField("批次名称（可选）", text: $batchName)
                 }
-                TextField("批次名称（可选）", text: $batchName)
             } else if !isEditing {
                 TextField("任务标题（可选，留空按文件名生成）", text: $titleInput)
             }
@@ -774,7 +775,7 @@ struct JasnaPublishTaskSheet: View {
                     .foregroundColor(.secondary)
             }
             if mode == "trial" {
-                Text("试用测速 (trial) 仅支持 LTX 系列模型与单视频输入。")
+                Text("试用测速 (trial) 仅支持 LTX 系列模型；多视频将自动拆分为独立任务分发。")
                     .font(.caption2)
                     .foregroundColor(.secondary)
             }
@@ -966,10 +967,10 @@ struct JasnaPublishTaskSheet: View {
     private func applyConfigDefaults(_ cfg: JasnaConfig) {
         applyingPreset = true
         dispatchMode = DispatchMode(rawValue: cfg.defaultDispatchMode) ?? .auto
-        splitMode = SplitMode(rawValue: cfg.defaultSplitMode) ?? .split
-        cleanupStagedInput = cfg.cleanupStagedInput
         let nextMode = cfg.defaultMode == "trial" ? "trial" : "run"
         mode = nextMode
+        splitMode = nextMode == "trial" ? .split : (SplitMode(rawValue: cfg.defaultSplitMode) ?? .split)
+        cleanupStagedInput = cfg.cleanupStagedInput
         let rawModel = cfg.defaultModel.isEmpty ? "ltx-undistilled" : cfg.defaultModel
         model = (nextMode == "trial" && !rawModel.hasPrefix("ltx")) ? "ltx-undistilled" : rawModel
         outputFormat = cfg.outputFormat == "mkv" ? "mkv" : "mp4"
@@ -991,7 +992,7 @@ struct JasnaPublishTaskSheet: View {
         if let s = cfg.inputSource, ["url", "rclone", "shared_path"].contains(s) {
             inputSource = s
         }
-        if nextMode == "trial" && (inputSource == "batch" || inputSource == "dir") {
+        if nextMode == "trial" && inputSource == "dir" {
             inputSource = dispatchMode == .pinned ? "remote" : "url"
         }
         selectedPresetId = ""
@@ -1003,11 +1004,14 @@ struct JasnaPublishTaskSheet: View {
         applyingPreset = true
         let nextMode = preset.mode == "trial" ? "trial" : "run"
         mode = nextMode
+        if nextMode == "trial" {
+            splitMode = .split
+        }
         let allowedSources = dispatchMode == .pinned
             ? ["url", "rclone", "shared_path", "remote", "batch", "dir"]
             : ["url", "rclone", "shared_path"]
-        if nextMode == "trial" {
-            inputSource = dispatchMode == .pinned && preset.inputSource == "remote" ? "remote" : "url"
+        if nextMode == "trial" && preset.inputSource == "dir" {
+            inputSource = dispatchMode == .pinned ? "remote" : "url"
         } else if allowedSources.contains(preset.inputSource) {
             inputSource = preset.inputSource
         } else {
@@ -1190,10 +1194,6 @@ struct JasnaPublishTaskSheet: View {
             store.showToast(.error, title: "trial 模式仅支持 LTX 系列模型")
             return
         }
-        if !isEditing && mode == "trial" && multiItemCount > 1 {
-            store.showToast(.error, title: "试用测速仅支持单个视频")
-            return
-        }
         if !isEditing && inputSource == "url" {
             let stats = parsedURLStats
             if stats.valid.isEmpty {
@@ -1273,7 +1273,7 @@ struct JasnaPublishTaskSheet: View {
             let req = PublishTasksRequest(
                 title: titleInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : titleInput.trimmingCharacters(in: .whitespacesAndNewlines),
                 batchName: batchName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : batchName.trimmingCharacters(in: .whitespacesAndNewlines),
-                splitMode: multiItemCount > 1 ? splitMode.rawValue : "split",
+                splitMode: multiItemCount > 1 ? (mode == "trial" ? SplitMode.split.rawValue : splitMode.rawValue) : "split",
                 inputSource: inputSource,
                 urls: nil,
                 inputs: itemsPayload,

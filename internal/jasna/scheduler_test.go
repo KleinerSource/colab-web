@@ -52,15 +52,34 @@ func TestValidatePublishRequest(t *testing.T) {
 		t.Fatalf("unexpected parsed inputs: %+v", req.Inputs)
 	}
 
-	// 4. Trial rejects multiple inputs
+	// 4. Trial allows multiple inputs when split into independent tasks, but rejects single_batch and dir
 	if err := ValidatePublishRequest(&PublishTasksRequest{
 		InputSource: "url",
 		URLs:        []string{"https://example.com/a.mp4", "https://example.com/b.mp4"},
 		Mode:        "trial",
 		Model:       "ltx-undistilled",
 		Dispatch:    DispatchPolicy{Mode: DispatchModeAuto},
+	}); err != nil {
+		t.Fatalf("expected trial mode with >1 video in split mode to pass, got %v", err)
+	}
+	if err := ValidatePublishRequest(&PublishTasksRequest{
+		InputSource: "url",
+		URLs:        []string{"https://example.com/a.mp4", "https://example.com/b.mp4"},
+		SplitMode:   SplitModeSingleBatch,
+		Mode:        "trial",
+		Model:       "ltx-undistilled",
+		Dispatch:    DispatchPolicy{Mode: DispatchModeAuto},
 	}); err == nil {
-		t.Fatalf("expected trial mode with >1 video to fail")
+		t.Fatalf("expected trial mode with >1 video and single_batch to fail")
+	}
+	if err := ValidatePublishRequest(&PublishTasksRequest{
+		InputSource: "dir",
+		InputDir:    "/content/inputs",
+		Mode:        "trial",
+		Model:       "ltx-undistilled",
+		Dispatch:    DispatchPolicy{Mode: DispatchModePinned, TargetNode: "ssh::node1"},
+	}); err == nil {
+		t.Fatalf("expected trial mode with dir input to fail")
 	}
 }
 
@@ -769,5 +788,54 @@ func TestEvaluateNodesDoesNotBlockOnSlowProbe(t *testing.T) {
 	}
 	if len(snap.Nodes) != 1 || snap.Nodes[0].NodeKey != "ssh::slow1" {
 		t.Fatalf("expected configured SSH node present in non-blocking snapshot, got %+v", snap.Nodes)
+	}
+}
+
+func TestPublishMultiVideoTrialSplitsIntoIndependentTasks(t *testing.T) {
+	tmp := t.TempDir()
+	store, err := config.NewStore(filepath.Join(tmp, "config.json"), config.AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	if _, err := store.Update(func(c *config.AppConfig) {
+		c.Jasna.DefaultSplitMode = string(SplitModeSingleBatch)
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := NewManager(&spyRunner{}, store, nil, nil)
+	defer mgr.Shutdown()
+
+	resp, err := mgr.PublishManagedTasks(context.Background(), PublishTasksRequest{
+		InputSource: "url",
+		URLs: []string{
+			"https://cdn.example.com/v1.mp4",
+			"https://cdn.example.com/v2.mp4",
+			"https://cdn.example.com/v3.mp4",
+		},
+		SplitMode: SplitModeSplit,
+		Mode:      "trial",
+		Model:     "ltx-undistilled",
+		Dispatch:  DispatchPolicy{Mode: DispatchModePinned, TargetNode: "ssh::offline_mock"},
+	})
+	if err != nil {
+		t.Fatalf("PublishManagedTasks multi-video trial failed: %v", err)
+	}
+	if len(resp.Tasks) != 3 || resp.BatchID == "" {
+		t.Fatalf("expected 3 independent trial tasks with shared BatchID, got len=%d batchID=%q", len(resp.Tasks), resp.BatchID)
+	}
+	for i, mt := range resp.Tasks {
+		if mt.InputSource != "url" || mt.Spec.Mode != "trial" || mt.InputItem == nil || mt.BatchID != resp.BatchID {
+			t.Fatalf("unexpected trial split task[%d]: %+v", i, mt)
+		}
+		if mt.Spec.AutoUpload || mt.Spec.UploadMode != "none" {
+			t.Fatalf("expected trial split task[%d] to disable upload, got autoUpload=%v uploadMode=%q", i, mt.Spec.AutoUpload, mt.Spec.UploadMode)
+		}
+	}
+	// Publishing trial must not overwrite saved run-mode DefaultSplitMode preference
+	if got := store.Get().Jasna.DefaultSplitMode; got != string(SplitModeSingleBatch) {
+		t.Fatalf("expected saved DefaultSplitMode to stay %q after trial publish, got %q", SplitModeSingleBatch, got)
 	}
 }

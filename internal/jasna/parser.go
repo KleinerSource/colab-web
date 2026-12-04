@@ -2000,8 +2000,8 @@ func ValidatePublishRequest(req *PublishTasksRequest) error {
 			}
 		}
 		req.Inputs = cleaned
-		if req.Mode == "trial" && len(req.Inputs) > 1 {
-			return errors.New("试用测速模式 (trial) 仅支持单个视频，不支持多视频队列")
+		if req.Mode == "trial" && len(req.Inputs) > 1 && req.SplitMode == SplitModeSingleBatch {
+			return errors.New("试用测速模式 (trial) 不支持合并为单节点批处理，请选择「拆分为独立任务」")
 		}
 		// Node output directory is strictly controlled by compute node configuration.
 		req.OutputDir = ""

@@ -174,23 +174,6 @@ func main() {
 		recordJobFinishedEvent(addEvent, job)
 	}, func(job jobs.Job) {
 		notifier.NotifyRetryProgress(job)
-		if job.Status == jobs.StatusRetrying && (job.Attempt == 1 || job.Attempt%5 == 0) {
-			reason := job.LastError
-			if reason == "" {
-				reason = job.Hint
-			}
-			addEvent(eventlog.Entry{
-				Level:     eventlog.LevelWarning,
-				Category:  eventlog.CategoryJob,
-				Action:    "device.retrying",
-				Title:     fmt.Sprintf("后台抢卡重试中 · %s（第 %d 次）", job.Title, job.Attempt),
-				Detail:    fmt.Sprintf("将在 %d 秒后自动重试；最近错误: %s", job.RetryInterval, reason),
-				AccountID: job.AccountID,
-				Session:   job.Session,
-				TargetID:  job.ID,
-				TargetTab: "devices",
-			})
-		}
 	})
 	jobMgr.SetSessionExistsChecker(func(accountID, name string) bool {
 		return colab.HasLocalSession(store.ResolveAccountSessionFilePath(accountID), name)

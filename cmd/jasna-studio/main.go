@@ -66,6 +66,22 @@ func main() {
 	}
 	defer store.Close()
 
+	for _, acc := range store.ListAccounts() {
+		if acc.AuthType != config.AuthTypeOAuthManaged {
+			continue
+		}
+		credPath := store.ResolveAccountCredentialsPath(acc.ID)
+		if credPath == "" {
+			continue
+		}
+		changed, sanitizeErr := colab.SanitizeAuthorizedUserCredentialsFile(credPath)
+		if sanitizeErr != nil {
+			logger.Warn("failed to sanitize managed credentials file", "account_id", acc.ID, "err", sanitizeErr)
+		} else if changed {
+			logger.Info("sanitized legacy scopes field from managed credentials file", "account_id", acc.ID)
+		}
+	}
+
 	runner := colab.NewExecRunner(store)
 	sshPool := sshpool.NewPool(runner, store)
 	defer sshPool.Shutdown()

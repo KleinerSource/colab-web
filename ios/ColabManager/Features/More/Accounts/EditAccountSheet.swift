@@ -10,9 +10,7 @@ struct EditAccountSheet: View {
     @State private var color: String = "amber"
     @State private var enabled: Bool = true
     @State private var alertLowBalanceText: String = ""
-    @State private var httpsProxy: String = ""
-    @State private var httpProxy: String = ""
-    @State private var noProxy: String = ""
+    @State private var proxyDraft = ProxyDraft()
     @State private var notes: String = ""
 
     @State private var useJasnaOverride: Bool = false
@@ -65,15 +63,10 @@ struct EditAccountSheet: View {
                 }
 
                 Section {
-                    TextField("HTTPS Proxy", text: $httpsProxy)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    TextField("HTTP Proxy", text: $httpProxy)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    TextField("NO_PROXY", text: $noProxy)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
+                    ProxyConfigSectionContent(
+                        draft: $proxyDraft,
+                        noneLabel: "继承全局代理"
+                    )
 
                     Button {
                         Task { await testProxy() }
@@ -174,9 +167,11 @@ struct EditAccountSheet: View {
                 if let low = account.alertLowBalance {
                     alertLowBalanceText = String(low)
                 }
-                httpsProxy = account.httpsProxy ?? ""
-                httpProxy = account.httpProxy ?? ""
-                noProxy = account.noProxy ?? ""
+                proxyDraft.sync(
+                    httpProxy: account.httpProxy ?? "",
+                    httpsProxy: account.httpsProxy ?? "",
+                    noProxy: account.noProxy ?? ""
+                )
                 notes = account.notes ?? ""
                 if let ov = account.jasnaOverride {
                     useJasnaOverride = true
@@ -190,14 +185,21 @@ struct EditAccountSheet: View {
     }
 
     private func testProxy() async {
+        let pair: (http: String, https: String)
+        do {
+            pair = try proxyDraft.buildPair()
+        } catch {
+            store.showToast(.error, title: "代理配置无效", detail: error.localizedDescription)
+            return
+        }
         testingProxy = true
         defer { testingProxy = false }
         do {
             proxyResult = try await store.api.testAccountProxy(
                 id: account.id,
                 payload: ProxyTestRequest(
-                    httpProxy: httpProxy.trimmingCharacters(in: .whitespacesAndNewlines),
-                    httpsProxy: httpsProxy.trimmingCharacters(in: .whitespacesAndNewlines)
+                    httpProxy: pair.http,
+                    httpsProxy: pair.https
                 )
             )
         } catch {
@@ -206,6 +208,13 @@ struct EditAccountSheet: View {
     }
 
     private func save() async {
+        let pair: (http: String, https: String)
+        do {
+            pair = try proxyDraft.buildPair()
+        } catch {
+            store.showToast(.error, title: "代理配置无效", detail: error.localizedDescription)
+            return
+        }
         saving = true
         defer { saving = false }
 
@@ -216,9 +225,9 @@ struct EditAccountSheet: View {
         req.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         req.color = color
         req.enabled = enabled
-        req.httpProxy = httpProxy.trimmingCharacters(in: .whitespacesAndNewlines)
-        req.httpsProxy = httpsProxy.trimmingCharacters(in: .whitespacesAndNewlines)
-        req.noProxy = noProxy.trimmingCharacters(in: .whitespacesAndNewlines)
+        req.httpProxy = pair.http
+        req.httpsProxy = pair.https
+        req.noProxy = proxyDraft.trimmedNoProxy
         req.notes = notes.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmedLow.isEmpty {
             req.clearAlertLowBalance = true

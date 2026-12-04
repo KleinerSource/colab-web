@@ -327,6 +327,17 @@ func IsRetryableProvisionError(err error) bool {
 		combined = strings.ToLower(err.Error())
 	}
 
+	var filteredLines []string
+	for _, line := range strings.Split(combined, "\n") {
+		if strings.Contains(line, "not all requested scopes were granted by the authorization server") &&
+			!strings.Contains(line, "refresherror") &&
+			!strings.Contains(line, "failed to refresh") {
+			continue
+		}
+		filteredLines = append(filteredLines, line)
+	}
+	filtered := strings.Join(filteredLines, "\n")
+
 	nonRetryable := []string{
 		"未找到 colab 可执行文件",
 		"401",
@@ -334,13 +345,15 @@ func IsRetryableProvisionError(err error) bool {
 		"invalid_token",
 		"unauthenticated",
 		"failed to refresh credentials",
+		"refresherror",
+		"no valid default credentials found",
 		"missing scope",
 		"no such option",
 		"unsupported value",
 		"usage: colab",
 	}
 	for _, pat := range nonRetryable {
-		if strings.Contains(combined, pat) {
+		if strings.Contains(filtered, pat) {
 			return false
 		}
 	}

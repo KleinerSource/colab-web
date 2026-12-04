@@ -7,7 +7,6 @@ import {
   Cloud,
   Copy,
   Cpu,
-  Globe,
   KeyRound,
   Loader2,
   RefreshCw,
@@ -29,14 +28,13 @@ import type {
   SSHKeyStatus,
   TelegramConfig,
 } from '../types';
+import { ProxyConfigFields } from '../components/ProxyConfigFields';
 import { useToast } from '../components/Toast';
 import {
   buildProxyConfig,
   createEmptyProxyDraft,
   parseProxyConfig,
-  tryParsePastedProxyInput,
   type ProxyDraft,
-  type ProxyType,
 } from '../utils/proxy';
 
 type SettingsGroup = 'app' | 'ssh' | 'colab';
@@ -509,258 +507,25 @@ export const SettingsPage: React.FC<{ onUpdated: () => void }> = ({
                     />
                   </div>
 
-                  <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
-                    <div className="flex items-center justify-between">
-                      <span className="font-semibold flex items-center gap-1.5">
-                        <Globe className="w-3.5 h-3.5 text-sky-400" /> 子进程代理配置
-                      </span>
-                      <button
-                        type="button"
-                        onClick={handleTestProxy}
-                        disabled={testingProxy}
-                        className="text-amber-500 hover:underline cursor-pointer disabled:opacity-50"
-                      >
-                        {testingProxy ? '测试中...' : '测试代理连通性'}
-                      </button>
-                    </div>
-
-                    {proxyDraft.mode === 'structured' ? (
-                      <div className="space-y-2">
-                        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
-                          <div className={proxyDraft.type === 'none' ? 'sm:col-span-5' : 'sm:col-span-4'}>
-                            <label className="block text-slate-500 mb-1">代理类型</label>
-                            <select
-                              value={proxyDraft.type}
-                              onChange={(e) => {
-                                const nextType = e.target.value as ProxyType;
-                                setProxyValidationErr('');
-                                setProxyResult(null);
-                                setProxyDraft((prev) => ({
-                                  ...prev,
-                                  type: nextType,
-                                  host: nextType !== 'none' && !prev.host.trim() ? '127.0.0.1' : prev.host,
-                                }));
-                              }}
-                              className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2"
-                            >
-                              <option value="none">不使用代理（直连 / 系统默认）</option>
-                              <option value="http">HTTP (http://)</option>
-                              <option value="https">HTTPS (https://)</option>
-                              <option value="socks5">SOCKS5 (socks5://)</option>
-                              <option value="socks5h">SOCKS5H (socks5h://)</option>
-                            </select>
-                          </div>
-
-                          {proxyDraft.type !== 'none' ? (
-                            <>
-                              <div className="sm:col-span-5">
-                                <label className="block text-slate-500 mb-1">IP / 域名</label>
-                                <input
-                                  value={proxyDraft.host}
-                                  onChange={(e) => {
-                                    const val = e.target.value;
-                                    setProxyValidationErr('');
-                                    setProxyResult(null);
-                                    const pasted = tryParsePastedProxyInput(val);
-                                    if (pasted) {
-                                      setProxyDraft((prev) => ({
-                                        ...prev,
-                                        type: pasted.type ?? prev.type,
-                                        host: pasted.host ?? prev.host,
-                                        port: pasted.port ?? prev.port,
-                                        username: pasted.username ?? prev.username,
-                                        password: pasted.password ?? prev.password,
-                                      }));
-                                      return;
-                                    }
-                                    setProxyDraft((prev) => ({ ...prev, host: val }));
-                                  }}
-                                  placeholder="127.0.0.1"
-                                  className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono"
-                                />
-                              </div>
-                              <div className="sm:col-span-3">
-                                <label className="block text-slate-500 mb-1">端口</label>
-                                <input
-                                  type="text"
-                                  inputMode="numeric"
-                                  maxLength={5}
-                                  value={proxyDraft.port}
-                                  onChange={(e) => {
-                                    const digits = e.target.value.replace(/\D/g, '');
-                                    setProxyValidationErr('');
-                                    setProxyResult(null);
-                                    setProxyDraft((prev) => ({ ...prev, port: digits }));
-                                  }}
-                                  placeholder="7890"
-                                  className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono"
-                                />
-                              </div>
-                            </>
-                          ) : (
-                            <div className="sm:col-span-7 flex items-end pb-2 text-[11px] text-slate-500 dark:text-slate-400">
-                              未启用独立代理，子进程与 Telegram 通知将直连或沿用系统环境变量。
-                            </div>
-                          )}
-                        </div>
-
-                        {proxyDraft.type !== 'none' &&
-                          (() => {
-                            const preview = buildProxyConfig(proxyDraft);
-                            if (!preview.maskedPreview) return null;
-                            const isSocks = proxyDraft.type === 'socks5' || proxyDraft.type === 'socks5h';
-                            return (
-                              <div className="text-[11px] text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-1.5">
-                                <span>生效地址:</span>
-                                <code className="font-mono text-sky-400 bg-sky-500/10 px-1.5 py-0.5 rounded">
-                                  {preview.maskedPreview}
-                                </code>
-                                <span>
-                                  （同步写入 HTTP_PROXY / HTTPS_PROXY{isSocks ? ' / ALL_PROXY' : ''}）
-                                </span>
-                              </div>
-                            );
-                          })()}
-                      </div>
-                    ) : null}
-
-                    {proxyValidationErr && (
-                      <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-2 text-[11px] text-rose-300">
-                        {proxyValidationErr}
-                      </div>
-                    )}
-
-                    {proxyResult && (
-                      <div
-                        className={`rounded-xl border p-2 text-[11px] font-mono ${
-                          proxyResult.ok
-                            ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
-                            : 'border-rose-500/40 bg-rose-500/10 text-rose-300'
-                        }`}
-                      >
-                        {proxyResult.msg}
-                      </div>
-                    )}
-
-                    <div>
-                      <button
-                        type="button"
-                        onClick={() => setProxyAdvancedOpen((v) => !v)}
-                        className="inline-flex items-center gap-1 text-slate-400 hover:text-slate-200 cursor-pointer"
-                      >
-                        {proxyAdvancedOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-                        高级选项（鉴权 / NO_PROXY / 分别设置）
-                      </button>
-
-                      {proxyAdvancedOpen && (
-                        <div className="mt-2 p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 space-y-2.5">
-                          <label className="inline-flex items-center gap-2 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={proxyDraft.mode === 'custom'}
-                              onChange={(e) => {
-                                const useCustom = e.target.checked;
-                                setProxyValidationErr('');
-                                setProxyResult(null);
-                                if (useCustom) {
-                                  const built = buildProxyConfig(proxyDraft);
-                                  setProxyDraft((prev) => ({
-                                    ...prev,
-                                    mode: 'custom',
-                                    customHttpProxy: prev.customHttpProxy || built.http_proxy,
-                                    customHttpsProxy: prev.customHttpsProxy || built.https_proxy,
-                                  }));
-                                } else {
-                                  const reparsed = parseProxyConfig(
-                                    proxyDraft.customHttpProxy,
-                                    proxyDraft.customHttpsProxy
-                                  );
-                                  setProxyDraft({
-                                    ...reparsed.draft,
-                                    mode: 'structured',
-                                  });
-                                }
-                              }}
-                              className="accent-amber-500"
-                            />
-                            <span>分别手动填写 HTTP_PROXY 与 HTTPS_PROXY</span>
-                          </label>
-
-                          {proxyDraft.mode === 'structured' && proxyDraft.type !== 'none' && (
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                              <div>
-                                <label className="block text-slate-500 mb-1">用户名 (可选)</label>
-                                <input
-                                  value={proxyDraft.username}
-                                  onChange={(e) => {
-                                    setProxyValidationErr('');
-                                    setProxyResult(null);
-                                    setProxyDraft((prev) => ({ ...prev, username: e.target.value }));
-                                  }}
-                                  placeholder="proxy user"
-                                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 font-mono"
-                                />
-                              </div>
-                              <div>
-                                <label className="block text-slate-500 mb-1">密码 (可选)</label>
-                                <input
-                                  type="password"
-                                  value={proxyDraft.password}
-                                  onChange={(e) => {
-                                    setProxyValidationErr('');
-                                    setProxyResult(null);
-                                    setProxyDraft((prev) => ({ ...prev, password: e.target.value }));
-                                  }}
-                                  placeholder="proxy password"
-                                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 font-mono"
-                                />
-                              </div>
-                            </div>
-                          )}
-
-                          {proxyDraft.mode === 'custom' && (
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                              <div>
-                                <label className="block text-slate-500 mb-1">HTTP_PROXY</label>
-                                <input
-                                  value={proxyDraft.customHttpProxy}
-                                  onChange={(e) => {
-                                    setProxyValidationErr('');
-                                    setProxyResult(null);
-                                    setProxyDraft((prev) => ({ ...prev, customHttpProxy: e.target.value }));
-                                  }}
-                                  placeholder="http://127.0.0.1:7890"
-                                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 font-mono"
-                                />
-                              </div>
-                              <div>
-                                <label className="block text-slate-500 mb-1">HTTPS_PROXY</label>
-                                <input
-                                  value={proxyDraft.customHttpsProxy}
-                                  onChange={(e) => {
-                                    setProxyValidationErr('');
-                                    setProxyResult(null);
-                                    setProxyDraft((prev) => ({ ...prev, customHttpsProxy: e.target.value }));
-                                  }}
-                                  placeholder="http://127.0.0.1:7890"
-                                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 font-mono"
-                                />
-                              </div>
-                            </div>
-                          )}
-
-                          <div>
-                            <label className="block text-slate-500 mb-1">NO_PROXY 忽略列表 (可选)</label>
-                            <input
-                              value={form.no_proxy}
-                              onChange={(e) => setForm({ ...form, no_proxy: e.target.value })}
-                              placeholder="例如：localhost,127.0.0.1,::1"
-                              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 font-mono"
-                            />
-                          </div>
-                        </div>
-                      )}
-                    </div>
+                  <div className="pt-3 border-t border-slate-200 dark:border-slate-800">
+                    <ProxyConfigFields
+                      draft={proxyDraft}
+                      onDraftChange={setProxyDraft}
+                      noProxy={form.no_proxy}
+                      onNoProxyChange={(v) => setForm({ ...form, no_proxy: v })}
+                      advancedOpen={proxyAdvancedOpen}
+                      onAdvancedOpenChange={setProxyAdvancedOpen}
+                      validationError={proxyValidationErr}
+                      onClearFeedback={() => {
+                        setProxyValidationErr('');
+                        setProxyResult(null);
+                      }}
+                      testResult={proxyResult}
+                      onTest={handleTestProxy}
+                      testing={testingProxy}
+                      testButtonVariant="link"
+                      syncNoteSocksAllProxy
+                    />
                   </div>
                 </div>
 

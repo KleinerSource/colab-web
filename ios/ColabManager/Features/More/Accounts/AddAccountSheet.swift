@@ -18,8 +18,7 @@ struct AddAccountSheet: View {
     @State private var method: AuthMethod = .oauth
     @State private var name: String = ""
     @State private var color: String = "sky"
-    @State private var httpProxy: String = ""
-    @State private var httpsProxy: String = ""
+    @State private var proxyDraft = ProxyDraft()
     @State private var setDefault: Bool = false
 
     // OAuth flow state
@@ -67,12 +66,10 @@ struct AddAccountSheet: View {
                     }
 
                     Section("独立代理（可选，留空继承全局）") {
-                        TextField("HTTPS 代理 (如 http://127.0.0.1:7890)", text: $httpsProxy)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                        TextField("HTTP 代理（可选）", text: $httpProxy)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
+                        ProxyConfigSectionContent(
+                            draft: $proxyDraft,
+                            noneLabel: "继承全局代理"
+                        )
                     }
                 }
 
@@ -92,8 +89,11 @@ struct AddAccountSheet: View {
             .onAppear {
                 if let existing = reauthAccount {
                     color = existing.color
-                    httpsProxy = existing.httpsProxy ?? ""
-                    httpProxy = existing.httpProxy ?? ""
+                    proxyDraft.sync(
+                        httpProxy: existing.httpProxy ?? "",
+                        httpsProxy: existing.httpsProxy ?? "",
+                        noProxy: existing.noProxy ?? ""
+                    )
                 } else if let nextOpt = AccountColorPalette.options[safe: store.accounts.count % AccountColorPalette.options.count] {
                     color = nextOpt.id
                 }
@@ -269,14 +269,21 @@ struct AddAccountSheet: View {
     }
 
     private func startOAuthFlow() async {
+        let pair: (http: String, https: String)
+        do {
+            pair = try proxyDraft.buildPair()
+        } catch {
+            store.showToast(.error, title: "代理配置无效", detail: error.localizedDescription)
+            return
+        }
         startingOAuth = true
         defer { startingOAuth = false }
         do {
             let res = try await store.api.startAccountOAuth(
                 OAuthStartRequest(
                     accountId: reauthAccount?.id,
-                    httpProxy: httpProxy.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
-                    httpsProxy: httpsProxy.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+                    httpProxy: pair.http.nilIfEmpty,
+                    httpsProxy: pair.https.nilIfEmpty
                 )
             )
             flowId = res.flowId
@@ -287,6 +294,15 @@ struct AddAccountSheet: View {
     }
 
     private func exchangeOAuthCode() async {
+        var pair: (http: String, https: String) = ("", "")
+        if !isReauth {
+            do {
+                pair = try proxyDraft.buildPair()
+            } catch {
+                store.showToast(.error, title: "代理配置无效", detail: error.localizedDescription)
+                return
+            }
+        }
         exchangingOAuth = true
         defer { exchangingOAuth = false }
         do {
@@ -297,9 +313,9 @@ struct AddAccountSheet: View {
                     accountId: reauthAccount?.id,
                     name: isReauth ? nil : name.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
                     color: isReauth ? nil : color,
-                    httpProxy: isReauth ? nil : httpProxy.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
-                    httpsProxy: isReauth ? nil : httpsProxy.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
-                    noProxy: nil,
+                    httpProxy: isReauth ? nil : pair.http.nilIfEmpty,
+                    httpsProxy: isReauth ? nil : pair.https.nilIfEmpty,
+                    noProxy: isReauth ? nil : proxyDraft.trimmedNoProxy.nilIfEmpty,
                     alertLowBalance: nil,
                     jasnaOverride: nil,
                     notes: nil,
@@ -315,6 +331,13 @@ struct AddAccountSheet: View {
     }
 
     private func createADCAccount() async {
+        let pair: (http: String, https: String)
+        do {
+            pair = try proxyDraft.buildPair()
+        } catch {
+            store.showToast(.error, title: "代理配置无效", detail: error.localizedDescription)
+            return
+        }
         creatingADC = true
         defer { creatingADC = false }
         let finalName = name.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
@@ -330,9 +353,9 @@ struct AddAccountSheet: View {
                     credentialsJson: adcMode == 0 ? credentialsJson.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
                     credentialsPath: adcMode == 1 ? credentialsPath.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
                     email: emailHint.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
-                    httpProxy: httpProxy.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
-                    httpsProxy: httpsProxy.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
-                    noProxy: nil,
+                    httpProxy: pair.http.nilIfEmpty,
+                    httpsProxy: pair.https.nilIfEmpty,
+                    noProxy: proxyDraft.trimmedNoProxy.nilIfEmpty,
                     alertLowBalance: nil,
                     jasnaOverride: nil,
                     notes: nil,

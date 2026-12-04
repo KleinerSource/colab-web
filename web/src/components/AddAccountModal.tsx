@@ -12,7 +12,14 @@ import {
 } from 'lucide-react';
 import { api } from '../api/client';
 import type { AccountColor, AccountSummary } from '../types';
+import {
+  buildProxyConfig,
+  createEmptyProxyDraft,
+  parseProxyConfig,
+  type ProxyDraft,
+} from '../utils/proxy';
 import { AccountColorPicker } from './AccountBadge';
+import { ProxyConfigFields } from './ProxyConfigFields';
 import { useToast } from './Toast';
 
 export interface AccountAuthFormProps {
@@ -40,8 +47,10 @@ export const AccountAuthForm: React.FC<AccountAuthFormProps> = ({
   const [mode, setMode] = useState<'oauth' | 'adc'>('oauth');
   const [name, setName] = useState('');
   const [color, setColor] = useState<AccountColor>('sky');
-  const [httpProxy, setHttpProxy] = useState('');
-  const [httpsProxy, setHttpsProxy] = useState('');
+  const [proxyDraft, setProxyDraft] = useState<ProxyDraft>(() => createEmptyProxyDraft());
+  const [noProxy, setNoProxy] = useState('');
+  const [proxyAdvancedOpen, setProxyAdvancedOpen] = useState(false);
+  const [proxyValidationErr, setProxyValidationErr] = useState('');
   const [setDefault, setSetDefault] = useState(defaultSetAsDefault);
 
   // OAuth flow state
@@ -63,14 +72,19 @@ export const AccountAuthForm: React.FC<AccountAuthFormProps> = ({
       setMode('oauth');
       setName(reauthAccount.name);
       setColor((reauthAccount.color as AccountColor) || 'sky');
-      setHttpProxy(reauthAccount.http_proxy || '');
-      setHttpsProxy(reauthAccount.https_proxy || '');
+      const parsed = parseProxyConfig(reauthAccount.http_proxy || '', reauthAccount.https_proxy || '');
+      setProxyDraft(parsed.draft);
+      setNoProxy(reauthAccount.no_proxy || '');
+      setProxyAdvancedOpen(false);
+      setProxyValidationErr('');
     } else {
       setMode('oauth');
       setName('');
       setColor('sky');
-      setHttpProxy('');
-      setHttpsProxy('');
+      setProxyDraft(createEmptyProxyDraft());
+      setNoProxy('');
+      setProxyAdvancedOpen(false);
+      setProxyValidationErr('');
       setSetDefault(defaultSetAsDefault);
       setCredentialsJSON('');
       setCredentialsPath('');
@@ -81,13 +95,30 @@ export const AccountAuthForm: React.FC<AccountAuthFormProps> = ({
     setAuthCode('');
   }, [reauthAccount, defaultSetAsDefault]);
 
+  const resolveProxyPayload = () => {
+    const built = buildProxyConfig(proxyDraft);
+    if (built.error) {
+      setProxyValidationErr(built.error);
+      pushToast({ type: 'error', title: '代理配置不完整', detail: built.error });
+      return null;
+    }
+    setProxyValidationErr('');
+    return {
+      http_proxy: built.http_proxy || undefined,
+      https_proxy: built.https_proxy || undefined,
+      no_proxy: noProxy.trim() || undefined,
+    };
+  };
+
   const handleStartOAuth = async () => {
+    const proxyPayload = resolveProxyPayload();
+    if (!proxyPayload) return;
     setStartingOAuth(true);
     try {
       const res = await api.startAccountOAuth({
         account_id: reauthAccount?.id,
-        http_proxy: httpProxy.trim() || undefined,
-        https_proxy: httpsProxy.trim() || undefined,
+        http_proxy: proxyPayload.http_proxy,
+        https_proxy: proxyPayload.https_proxy,
       });
       setFlowId(res.flow_id);
       setAuthUrl(res.auth_url);
@@ -113,6 +144,12 @@ export const AccountAuthForm: React.FC<AccountAuthFormProps> = ({
       pushToast({ type: 'info', title: '请粘贴 Google 返回的授权码' });
       return;
     }
+    let proxyPayload: { http_proxy?: string; https_proxy?: string; no_proxy?: string } = {};
+    if (!isReauth) {
+      const resolved = resolveProxyPayload();
+      if (!resolved) return;
+      proxyPayload = resolved;
+    }
     setExchanging(true);
     try {
       const res = await api.exchangeAccountOAuth({
@@ -121,8 +158,9 @@ export const AccountAuthForm: React.FC<AccountAuthFormProps> = ({
         account_id: reauthAccount?.id,
         name: isReauth ? undefined : name.trim() || undefined,
         color: isReauth ? undefined : color,
-        http_proxy: isReauth ? undefined : httpProxy.trim() || undefined,
-        https_proxy: isReauth ? undefined : httpsProxy.trim() || undefined,
+        http_proxy: isReauth ? undefined : proxyPayload.http_proxy,
+        https_proxy: isReauth ? undefined : proxyPayload.https_proxy,
+        no_proxy: isReauth ? undefined : proxyPayload.no_proxy,
         set_default: isReauth ? undefined : setDefault,
       });
       pushToast({
@@ -164,6 +202,8 @@ export const AccountAuthForm: React.FC<AccountAuthFormProps> = ({
       pushToast({ type: 'info', title: '请填写服务端本地凭据 JSON 文件路径' });
       return;
     }
+    const proxyPayload = resolveProxyPayload();
+    if (!proxyPayload) return;
     setCreatingADC(true);
     try {
       const res = await api.createAccount({
@@ -173,8 +213,9 @@ export const AccountAuthForm: React.FC<AccountAuthFormProps> = ({
         credentials_json: adcInputType === 'json' ? credentialsJSON.trim() : undefined,
         credentials_path: adcInputType === 'path' ? credentialsPath.trim() : undefined,
         email: emailHint.trim() || undefined,
-        http_proxy: httpProxy.trim() || undefined,
-        https_proxy: httpsProxy.trim() || undefined,
+        http_proxy: proxyPayload.http_proxy,
+        https_proxy: proxyPayload.https_proxy,
+        no_proxy: proxyPayload.no_proxy,
         set_default: setDefault,
       });
       pushToast({
@@ -248,31 +289,20 @@ export const AccountAuthForm: React.FC<AccountAuthFormProps> = ({
       )}
 
       {!isReauth && (
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <div>
-            <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-              独立 HTTPS 代理 <span className="text-slate-400">(可选，留空继承全局)</span>
-            </label>
-            <input
-              type="text"
-              value={httpsProxy}
-              onChange={(e) => setHttpsProxy(e.target.value)}
-              placeholder="例如 socks5://127.0.0.1:7890"
-              className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs font-mono"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-              独立 HTTP 代理 <span className="text-slate-400">(可选)</span>
-            </label>
-            <input
-              type="text"
-              value={httpProxy}
-              onChange={(e) => setHttpProxy(e.target.value)}
-              placeholder="例如 http://127.0.0.1:7890"
-              className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs font-mono"
-            />
-          </div>
+        <div className={`rounded-xl border border-slate-200 dark:border-slate-800 ${compact ? 'p-3' : 'p-3.5'} text-xs`}>
+          <ProxyConfigFields
+            draft={proxyDraft}
+            onDraftChange={setProxyDraft}
+            noProxy={noProxy}
+            onNoProxyChange={setNoProxy}
+            advancedOpen={proxyAdvancedOpen}
+            onAdvancedOpenChange={setProxyAdvancedOpen}
+            validationError={proxyValidationErr}
+            onClearFeedback={() => setProxyValidationErr('')}
+            title="独立代理覆盖（可选）"
+            noneLabel="继承全局代理"
+            noneDescription="未覆盖，该账号将沿用系统全局代理（支持直接粘贴完整代理地址自动识别）。"
+          />
         </div>
       )}
 

@@ -42,7 +42,7 @@ func TestOAuthFlowManagerStartAndExchange(t *testing.T) {
 			}
 			_, _ = w.Write([]byte(`{
 				"email": "second@example.com",
-				"scope": "openid https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/cloud-platform https://www.googleapis.com/auth/colaboratory https://www.googleapis.com/auth/drive.file"
+				"scope": "email profile openid https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/cloud-platform https://www.googleapis.com/auth/colaboratory https://www.googleapis.com/auth/drive.file"
 			}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -102,6 +102,9 @@ func TestOAuthFlowManagerStartAndExchange(t *testing.T) {
 	if parsedCreds["refresh_token"] != "1//test-refresh-token" || parsedCreds["client_id"] != "cid-1" {
 		t.Fatalf("unexpected credentials json: %+v", parsedCreds)
 	}
+	if _, hasScopes := parsedCreds["scopes"]; hasScopes {
+		t.Fatalf("expected authorized_user credentials json to omit scopes, got %+v", parsedCreds["scopes"])
+	}
 
 	// Flow is consumed after successful exchange.
 	if _, err := mgr.ExchangeCode(context.Background(), started.FlowID, "auth-code-123", "", ""); err == nil {
@@ -129,5 +132,66 @@ func TestValidateCredentialsJSONAndWriteFile(t *testing.T) {
 	got, err := os.ReadFile(dst)
 	if err != nil || !strings.Contains(string(got), "service_account") {
 		t.Fatalf("unexpected written file: err=%v content=%q", err, string(got))
+	}
+}
+
+func TestSanitizeAuthorizedUserCredentialsFile(t *testing.T) {
+	tmp := t.TempDir()
+
+	// 1. authorized_user with scopes -> strips scopes and preserves core fields; second call is a no-op
+	auPath := filepath.Join(tmp, "accounts", "acc_1", "credentials.json")
+	auWithScopes := `{
+  "type": "authorized_user",
+  "client_id": "cid-1",
+  "client_secret": "csec-1",
+  "refresh_token": "1//rtok",
+  "scopes": ["email", "profile", "openid"]
+}
+`
+	if err := WriteCredentialsFile(auPath, []byte(auWithScopes)); err != nil {
+		t.Fatal(err)
+	}
+	changed, err := SanitizeAuthorizedUserCredentialsFile(auPath)
+	if err != nil || !changed {
+		t.Fatalf("expected changed=true err=nil, got changed=%v err=%v", changed, err)
+	}
+	raw, err := os.ReadFile(auPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		t.Fatal(err)
+	}
+	if _, hasScopes := parsed["scopes"]; hasScopes {
+		t.Fatalf("expected scopes to be removed, got %+v", parsed)
+	}
+	if parsed["type"] != "authorized_user" || parsed["client_id"] != "cid-1" || parsed["client_secret"] != "csec-1" || parsed["refresh_token"] != "1//rtok" {
+		t.Fatalf("expected core credential fields preserved, got %+v", parsed)
+	}
+	changed2, err := SanitizeAuthorizedUserCredentialsFile(auPath)
+	if err != nil || changed2 {
+		t.Fatalf("expected second sanitize call to be no-op, got changed=%v err=%v", changed2, err)
+	}
+
+	// 2. service_account -> untouched
+	saPath := filepath.Join(tmp, "sa.json")
+	saContent := `{"type":"service_account","client_email":"bot@proj.iam.gserviceaccount.com","private_key":"key","scopes":["https://www.googleapis.com/auth/cloud-platform"]}`
+	if err := WriteCredentialsFile(saPath, []byte(saContent)); err != nil {
+		t.Fatal(err)
+	}
+	changedSA, err := SanitizeAuthorizedUserCredentialsFile(saPath)
+	if err != nil || changedSA {
+		t.Fatalf("expected service_account to remain untouched, got changed=%v err=%v", changedSA, err)
+	}
+	gotSA, err := os.ReadFile(saPath)
+	if err != nil || string(gotSA) != saContent {
+		t.Fatalf("expected service_account file unchanged, err=%v got=%q", err, string(gotSA))
+	}
+
+	// 3. non-existent file -> changed=false, err=nil
+	changedMissing, err := SanitizeAuthorizedUserCredentialsFile(filepath.Join(tmp, "missing.json"))
+	if err != nil || changedMissing {
+		t.Fatalf("expected missing file to return changed=false err=nil, got changed=%v err=%v", changedMissing, err)
 	}
 }

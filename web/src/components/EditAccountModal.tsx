@@ -1,8 +1,15 @@
 import React, { useEffect, useState } from 'react';
-import { Globe, HardDrive, Loader2, Save, Wifi, X } from 'lucide-react';
+import { HardDrive, Loader2, Save, X } from 'lucide-react';
 import { api } from '../api/client';
 import type { AccountColor, AccountJasnaOverride, AccountSummary } from '../types';
+import {
+  buildProxyConfig,
+  createEmptyProxyDraft,
+  parseProxyConfig,
+  type ProxyDraft,
+} from '../utils/proxy';
 import { AccountColorPicker } from './AccountBadge';
+import { ProxyConfigFields } from './ProxyConfigFields';
 import { useToast } from './Toast';
 
 interface EditAccountModalProps {
@@ -17,8 +24,10 @@ export const EditAccountModal: React.FC<EditAccountModalProps> = ({ account, onC
   const [color, setColor] = useState<AccountColor>('amber');
   const [enabled, setEnabled] = useState(true);
   const [notes, setNotes] = useState('');
-  const [httpProxy, setHttpProxy] = useState('');
-  const [httpsProxy, setHttpsProxy] = useState('');
+  const [proxyDraft, setProxyDraft] = useState<ProxyDraft>(() => createEmptyProxyDraft());
+  const [proxyAdvancedOpen, setProxyAdvancedOpen] = useState(false);
+  const [proxyValidationErr, setProxyValidationErr] = useState('');
+  const [proxyResult, setProxyResult] = useState<{ ok: boolean; msg: string } | null>(null);
   const [noProxy, setNoProxy] = useState('');
   const [lowBalanceStr, setLowBalanceStr] = useState('');
 
@@ -40,8 +49,11 @@ export const EditAccountModal: React.FC<EditAccountModalProps> = ({ account, onC
     setColor((account.color as AccountColor) || 'amber');
     setEnabled(account.enabled);
     setNotes(account.notes || '');
-    setHttpProxy(account.http_proxy || '');
-    setHttpsProxy(account.https_proxy || '');
+    const parsedProxy = parseProxyConfig(account.http_proxy || '', account.https_proxy || '');
+    setProxyDraft(parsedProxy.draft);
+    setProxyAdvancedOpen(parsedProxy.shouldOpenAdvanced || Boolean(account.no_proxy));
+    setProxyValidationErr('');
+    setProxyResult(null);
     setNoProxy(account.no_proxy || '');
     setLowBalanceStr(
       account.alert_low_balance !== null && account.alert_low_balance !== undefined
@@ -64,19 +76,36 @@ export const EditAccountModal: React.FC<EditAccountModalProps> = ({ account, onC
   if (!account) return null;
 
   const handleTestProxy = async () => {
+    const built = buildProxyConfig(proxyDraft);
+    if (built.error) {
+      setProxyValidationErr(built.error);
+      setProxyResult(null);
+      return;
+    }
+    setProxyValidationErr('');
+    setProxyResult(null);
     setTestingProxy(true);
     try {
       const res = await api.testAccountProxy(account.id, {
-        http_proxy: httpProxy.trim(),
-        https_proxy: httpsProxy.trim(),
+        http_proxy: built.http_proxy,
+        https_proxy: built.https_proxy,
       });
+      const targetLabel = built.maskedPreview || res.proxy || '继承全局 / 直连';
       if (res.ok) {
+        setProxyResult({
+          ok: true,
+          msg: `连通成功 (${targetLabel} · HTTP ${res.status}, 延迟 ${res.latency_ms}ms)`,
+        });
         pushToast({
           type: 'success',
           title: `代理连通正常 (HTTP ${res.status}, ${res.latency_ms}ms)`,
           detail: res.proxy ? `使用代理: ${res.proxy}` : '直连 / 继承环境变量',
         });
       } else {
+        setProxyResult({
+          ok: false,
+          msg: `连接失败 (${targetLabel} · ${res.latency_ms}ms): ${res.error || '无法访问 colab.research.google.com'}`,
+        });
         pushToast({
           type: 'error',
           title: '代理连接失败',
@@ -84,10 +113,12 @@ export const EditAccountModal: React.FC<EditAccountModalProps> = ({ account, onC
         });
       }
     } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setProxyResult({ ok: false, msg: `检测异常: ${msg}` });
       pushToast({
         type: 'error',
         title: '测试代理出错',
-        detail: err instanceof Error ? err.message : String(err),
+        detail: msg,
       });
     } finally {
       setTestingProxy(false);
@@ -96,6 +127,13 @@ export const EditAccountModal: React.FC<EditAccountModalProps> = ({ account, onC
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    const builtProxy = buildProxyConfig(proxyDraft);
+    if (builtProxy.error) {
+      setProxyValidationErr(builtProxy.error);
+      pushToast({ type: 'error', title: '代理配置不完整', detail: builtProxy.error });
+      return;
+    }
+    setProxyValidationErr('');
     setSaving(true);
     try {
       const trimmedBal = lowBalanceStr.trim();
@@ -122,8 +160,8 @@ export const EditAccountModal: React.FC<EditAccountModalProps> = ({ account, onC
         color,
         enabled,
         notes: notes.trim(),
-        http_proxy: httpProxy.trim(),
-        https_proxy: httpsProxy.trim(),
+        http_proxy: builtProxy.http_proxy,
+        https_proxy: builtProxy.https_proxy,
         no_proxy: noProxy.trim(),
         alert_low_balance: parsedBal === null ? undefined : parsedBal,
         clear_alert_low_balance: parsedBal === null,
@@ -215,44 +253,27 @@ export const EditAccountModal: React.FC<EditAccountModalProps> = ({ account, onC
           </div>
 
           {/* Per-account Proxy Override */}
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-3">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2 text-xs font-semibold">
-                <Globe className="w-4 h-4 text-sky-400" />
-                独立代理覆盖（留空则继承全局代理）
-              </div>
-              <button
-                type="button"
-                onClick={handleTestProxy}
-                disabled={testingProxy}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-sky-500/40 bg-sky-500/10 text-sky-400 text-[11px] font-medium hover:bg-sky-500/20 cursor-pointer"
-              >
-                {testingProxy ? <Loader2 className="w-3 h-3 animate-spin" /> : <Wifi className="w-3 h-3" />}
-                测试连通性
-              </button>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <input
-                type="text"
-                value={httpsProxy}
-                onChange={(e) => setHttpsProxy(e.target.value)}
-                placeholder="HTTPS_PROXY (如 socks5://127.0.0.1:7890)"
-                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs font-mono"
-              />
-              <input
-                type="text"
-                value={httpProxy}
-                onChange={(e) => setHttpProxy(e.target.value)}
-                placeholder="HTTP_PROXY (如 http://127.0.0.1:7890)"
-                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs font-mono"
-              />
-            </div>
-            <input
-              type="text"
-              value={noProxy}
-              onChange={(e) => setNoProxy(e.target.value)}
-              placeholder="NO_PROXY (可选，例如 localhost,127.0.0.1)"
-              className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs font-mono"
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 text-xs">
+            <ProxyConfigFields
+              draft={proxyDraft}
+              onDraftChange={setProxyDraft}
+              noProxy={noProxy}
+              onNoProxyChange={setNoProxy}
+              advancedOpen={proxyAdvancedOpen}
+              onAdvancedOpenChange={setProxyAdvancedOpen}
+              validationError={proxyValidationErr}
+              onClearFeedback={() => {
+                setProxyValidationErr('');
+                setProxyResult(null);
+              }}
+              testResult={proxyResult}
+              title="独立代理覆盖"
+              noneLabel="继承全局代理"
+              noneDescription="未设置独立代理，该账号将沿用系统全局代理或环境变量。"
+              onTest={handleTestProxy}
+              testing={testingProxy}
+              testLabel="测试连通性"
+              testButtonVariant="pill"
             />
           </div>
 

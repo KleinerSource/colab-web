@@ -371,12 +371,14 @@ func (m *OAuthFlowManager) ExchangeCode(
 	}
 
 	missing := computeMissingScopes(scopes)
+	// Omit "scopes" from authorized_user ADC credentials to match standard gcloud ADC format.
+	// Google /tokeninfo appends OIDC aliases ("email", "profile") that /token refresh does not echo back,
+	// which causes google-auth to log "missing scopes profile, email" or raise RefreshError.
 	credPayload := map[string]any{
 		"type":          "authorized_user",
 		"client_id":     flow.client.ClientID,
 		"client_secret": flow.client.ClientSecret,
 		"refresh_token": tokenResp.RefreshToken,
-		"scopes":        scopes,
 	}
 	credJSON, err := json.MarshalIndent(credPayload, "", "  ")
 	if err != nil {
@@ -518,4 +520,41 @@ func WriteCredentialsFile(targetPath string, raw []byte) error {
 	cleanup = false
 	_ = os.Chmod(clean, 0o600)
 	return nil
+}
+
+// SanitizeAuthorizedUserCredentialsFile strips any "scopes" field from an existing authorized_user
+// credentials JSON file so google-auth ADC refresh does not fail or warn on OIDC scope aliases.
+func SanitizeAuthorizedUserCredentialsFile(targetPath string) (bool, error) {
+	clean := config.ExpandPath(targetPath)
+	if strings.TrimSpace(clean) == "" {
+		return false, nil
+	}
+	raw, err := os.ReadFile(clean)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		return false, err
+	}
+	credType, _ := obj["type"].(string)
+	if strings.TrimSpace(credType) != "authorized_user" {
+		return false, nil
+	}
+	if _, hasScopes := obj["scopes"]; !hasScopes {
+		return false, nil
+	}
+	delete(obj, "scopes")
+	out, err := json.MarshalIndent(obj, "", "  ")
+	if err != nil {
+		return false, err
+	}
+	out = append(out, '\n')
+	if err := WriteCredentialsFile(clean, out); err != nil {
+		return false, err
+	}
+	return true, nil
 }

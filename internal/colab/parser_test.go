@@ -124,3 +124,42 @@ func TestTranslateErrorAndRetryable(t *testing.T) {
 		t.Fatalf("expected WebSocketConnectionClosedException hint, got %q", wsClosedHint)
 	}
 }
+
+func TestIsRetryableProvisionErrorScopeWarning(t *testing.T) {
+	// 1. Benign google-auth warning line paired with transient 503 should remain retryable
+	warnAnd503 := &CLIError{
+		Stderr: "Not all requested scopes were granted by the authorization server, missing scopes profile, email.\nHTTP 503 Service Unavailable",
+		Hint:   TranslateError("HTTP 503 Service Unavailable", "", 1),
+		Err:    errors.New("503"),
+	}
+	if !IsRetryableProvisionError(warnAnd503) {
+		t.Fatalf("benign scope warning + 503 should be retryable")
+	}
+
+	// 2. Real RefreshError mentioning missing scopes should NOT be retryable
+	refreshErr := &CLIError{
+		Stderr: "google.auth.exceptions.RefreshError: Not all requested scopes were granted by the authorization server, missing scopes profile, email.",
+		Err:    errors.New("refresh error"),
+	}
+	if IsRetryableProvisionError(refreshErr) {
+		t.Fatalf("RefreshError with missing scopes should NOT be retryable")
+	}
+
+	// 3. Missing ADC credentials should NOT be retryable
+	noADCErr := &CLIError{
+		Stderr: "No valid default credentials found.",
+		Err:    errors.New("exit 1"),
+	}
+	if IsRetryableProvisionError(noADCErr) {
+		t.Fatalf("No valid default credentials found should NOT be retryable")
+	}
+
+	// 4. Standalone missing scope error should NOT be retryable
+	standaloneMissingScope := &CLIError{
+		Stderr: "missing scope: colaboratory",
+		Err:    errors.New("missing scope"),
+	}
+	if IsRetryableProvisionError(standaloneMissingScope) {
+		t.Fatalf("standalone missing scope error should NOT be retryable")
+	}
+}

@@ -89,6 +89,7 @@ type JasnaConfig struct {
 	AutoUpload          bool              `json:"auto_upload"`
 	UploadMode          string            `json:"upload_mode"`
 	LocalCopyDir        string            `json:"local_copy_dir,omitempty"`
+	WorkDir             string            `json:"work_dir,omitempty"`
 	OutputDir           string            `json:"output_dir,omitempty"`
 	UploadSuffix        string            `json:"upload_suffix"`
 	DriveDest           string            `json:"drive_dest"`
@@ -396,8 +397,10 @@ func normalizeConfig(cfg *AppConfig) {
 	if j.InputSource != "remote" && j.InputSource != "batch" && j.InputSource != "dir" {
 		j.InputSource = "remote"
 	}
+	j.WorkDir = cleanOptionalUnixDir(j.WorkDir)
+	j.OutputDir = cleanOptionalUnixDir(j.OutputDir)
 	j.DownloadDir = strings.TrimSpace(j.DownloadDir)
-	if j.DownloadDir == "" || !strings.HasPrefix(j.DownloadDir, "/") {
+	if j.DownloadDir == "" || (!strings.HasPrefix(j.DownloadDir, "/") && !strings.HasPrefix(j.DownloadDir, "~/")) {
 		j.DownloadDir = "/content/jasna-inputs"
 	}
 	if j.DownloadConcurrency <= 0 {

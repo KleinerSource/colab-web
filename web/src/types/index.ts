@@ -530,6 +530,7 @@ export interface JasnaConfig {
   drive_dest: string;
   drive_mount_dir: string;
   local_copy_dir?: string;
+  work_dir?: string;
   output_dir?: string;
   rclone_config: string;
   drive_chunk_size: string;
@@ -1308,7 +1309,9 @@ export interface BatchDeployRequest {
   nodes: string[];
   update?: boolean;
   apply_config?: boolean;
+  work_dir?: string;
   jasna_root?: string;
+  download_dir?: string;
   output_dir?: string;
   upload_mode?: 'none' | 'local_dir' | 'rclone' | '';
   local_copy_dir?: string;

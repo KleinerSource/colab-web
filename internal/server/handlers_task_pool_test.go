@@ -275,11 +275,23 @@ func TestHandleBatchDeployNodesValidationAndApplyConfig(t *testing.T) {
 		t.Fatalf("expected 400 for upload_mode=drive_mount in batch deploy, got %d", respMount.StatusCode)
 	}
 
+	// 2b. Invalid work_dir / download_dir must fail 400
+	respBadDir, err := http.Post(ts.URL+"/api/jasna/nodes/batch-deploy", "application/json", strings.NewReader(`{"nodes":["ssh::gpu1"],"apply_config":true,"work_dir":"relative/path"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = respBadDir.Body.Close()
+	if respBadDir.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid work_dir in batch deploy, got %d", respBadDir.StatusCode)
+	}
+
 	// 3. Valid apply_config + sync_rclone_config updates allowed fields + rclone without overwriting per-node GPU/DriveDest/DriveMountDir
 	body := `{
 		"nodes": ["ssh::gpu1", "ssh::gpu2"],
 		"apply_config": true,
+		"work_dir": "/data/work",
 		"jasna_root": "/opt/jasna-pipeline",
+		"download_dir": "/data/inputs",
 		"output_dir": "/data/outputs",
 		"upload_mode": "rclone",
 		"local_copy_dir": "/data/archive",
@@ -308,7 +320,7 @@ func TestHandleBatchDeployNodesValidationAndApplyConfig(t *testing.T) {
 	if !ok {
 		t.Fatal("gpu1 missing")
 	}
-	if gpu1.JasnaRoot != "/opt/jasna-pipeline" || gpu1.OutputDir != "/data/outputs" || gpu1.MaxConcurrent != 2 {
+	if gpu1.WorkDir != "/data/work" || gpu1.JasnaRoot != "/opt/jasna-pipeline" || gpu1.DownloadDir != "/data/inputs" || gpu1.OutputDir != "/data/outputs" || gpu1.MaxConcurrent != 2 {
 		t.Fatalf("unexpected gpu1 paths/concurrency after batch apply: %+v", gpu1)
 	}
 	if gpu1.GPUIndex != "1" {
@@ -328,7 +340,7 @@ func TestHandleBatchDeployNodesValidationAndApplyConfig(t *testing.T) {
 		t.Fatalf("expected gpu2 GPUIndex to stay empty (auto) without inheriting global 3, got %q", gpu2.GPUIndex)
 	}
 	gpu3, _ := store.GetSSHNode("gpu3")
-	if gpu3.JasnaRoot != "" || gpu3.OutputDir != "" || gpu3.JasnaOverride != nil {
+	if gpu3.WorkDir != "" || gpu3.JasnaRoot != "" || gpu3.DownloadDir != "" || gpu3.OutputDir != "" || gpu3.JasnaOverride != nil {
 		t.Fatalf("expected unselected gpu3 to remain untouched, got %+v", gpu3)
 	}
 }

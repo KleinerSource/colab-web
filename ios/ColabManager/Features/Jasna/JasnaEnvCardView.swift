@@ -241,9 +241,12 @@ struct JasnaEnvCardView: View {
                         let cardIdx = card.index ?? idx
                         let memUsedGB = card.memUsedMB / 1024.0
                         let memTotalGB = card.memTotalMB / 1024.0
-                        let utilPct = min(100, max(0, Int((card.utilPercent).rounded())))
+                        let memRatio = card.memTotalMB > 0 ? min(1.0, max(0.0, card.memUsedMB / card.memTotalMB)) : 0
+                        let memPct = Int((memRatio * 100.0).rounded())
+                        let utilRatio = min(1.0, max(0.0, card.utilPercent / 100.0))
+                        let utilPct = Int((utilRatio * 100.0).rounded())
                         let hot = card.tempC >= 80
-                        VStack(alignment: .leading, spacing: 4) {
+                        VStack(alignment: .leading, spacing: 6) {
                             HStack(spacing: 6) {
                                 Text("GPU #\(cardIdx)")
                                     .font(.caption2.monospacedDigit().weight(.bold))
@@ -267,13 +270,37 @@ struct JasnaEnvCardView: View {
                                 .clipShape(Capsule())
                                 .fixedSize(horizontal: true, vertical: false)
                             }
-                            HStack(spacing: 12) {
-                                Text("负载 \(utilPct)%")
-                                    .foregroundColor(.green)
-                                Text(String(format: "显存 %.1f/%.0fG", memUsedGB, memTotalGB))
-                                    .foregroundColor(.indigo)
+                            HStack(spacing: 10) {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack(spacing: 4) {
+                                        Text("负载")
+                                            .foregroundColor(.secondary)
+                                        Spacer(minLength: 2)
+                                        Text("\(utilPct)%")
+                                            .foregroundColor(.green)
+                                            .fontWeight(.semibold)
+                                    }
+                                    .font(.caption2.monospacedDigit())
+                                    LinearProgressTrack(progress: utilRatio, tint: .green, height: 5)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack(spacing: 4) {
+                                        Text("显存")
+                                            .foregroundColor(.secondary)
+                                        Spacer(minLength: 2)
+                                        Text(String(format: "%.1f/%.0fG (%d%%)", memUsedGB, memTotalGB, memPct))
+                                            .foregroundColor(.indigo)
+                                            .fontWeight(.semibold)
+                                            .lineLimit(1)
+                                            .minimumScaleFactor(0.75)
+                                    }
+                                    .font(.caption2.monospacedDigit())
+                                    LinearProgressTrack(progress: memRatio, tint: .indigo, height: 5)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
                             }
-                            .font(.caption2.monospacedDigit())
                         }
                         .padding(8)
                         .background(AppTheme.canvasBackground.opacity(0.45))

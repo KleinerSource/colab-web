@@ -292,6 +292,23 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
             {nodes.map((node) => {
               const badge = getReadinessBadge(node);
               const gpuText = formatGPUSummary(node.gpus);
+              const gpuList = node.gpus || [];
+              const gpuUtilPct =
+                gpuList.length > 0
+                  ? Math.min(
+                      100,
+                      Math.max(
+                        0,
+                        Math.round(
+                          gpuList.reduce((acc, g) => acc + (g.util_percent || 0), 0) / gpuList.length,
+                        ),
+                      ),
+                    )
+                  : 0;
+              const gpuMemUsedGB = gpuList.reduce((acc, g) => acc + Math.max(0, g.mem_used_mb || 0), 0) / 1024;
+              const gpuMemTotalGB = gpuList.reduce((acc, g) => acc + Math.max(0, g.mem_total_mb || 0), 0) / 1024;
+              const gpuMemPct =
+                gpuMemTotalGB > 0 ? Math.min(100, Math.round((gpuMemUsedGB / gpuMemTotalGB) * 100)) : 0;
               const isDeploying =
                 node.deploy_busy ||
                 node.deploy_stage === 'queued' ||
@@ -347,6 +364,36 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                   </div>
                   {node.eligible_for_run && gpuText && (
                     <div className="text-[10px] text-slate-400 truncate">{gpuText}</div>
+                  )}
+                  {node.online && gpuList.length > 0 && (
+                    <div className="grid grid-cols-2 gap-2 pt-0.5">
+                      <div className="space-y-0.5">
+                        <div className="flex justify-between text-[10px] font-mono">
+                          <span className="text-slate-500">负载</span>
+                          <span className="text-emerald-400">{gpuUtilPct}%</span>
+                        </div>
+                        <div className="h-1 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-emerald-500 transition-all duration-300"
+                            style={{ width: `${gpuUtilPct}%` }}
+                          />
+                        </div>
+                      </div>
+                      <div className="space-y-0.5">
+                        <div className="flex justify-between text-[10px] font-mono">
+                          <span className="text-slate-500">显存</span>
+                          <span className="text-indigo-400 truncate">
+                            {gpuMemUsedGB.toFixed(1)}/{Math.round(gpuMemTotalGB)}G
+                          </span>
+                        </div>
+                        <div className="h-1 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-indigo-500 transition-all duration-300"
+                            style={{ width: `${gpuMemPct}%` }}
+                          />
+                        </div>
+                      </div>
+                    </div>
                   )}
                   {isDeploying ? (
                     <div className="space-y-1 pt-0.5">

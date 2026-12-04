@@ -316,18 +316,20 @@ func (s *Server) handleJasnaNodesReadiness(w http.ResponseWriter, r *http.Reques
 }
 
 type batchDeployNodesRequest struct {
-	Nodes            []string `json:"nodes"`
-	Update           bool     `json:"update,omitempty"`
-	ApplyConfig      bool     `json:"apply_config,omitempty"`
-	JasnaRoot        string   `json:"jasna_root,omitempty"`
-	OutputDir        string   `json:"output_dir,omitempty"`
-	UploadMode       string   `json:"upload_mode,omitempty"`
-	LocalCopyDir     string   `json:"local_copy_dir,omitempty"`
-	ReleaseVersion   string   `json:"release_version,omitempty"`
+	Nodes             []string `json:"nodes"`
+	Update            bool     `json:"update,omitempty"`
+	ApplyConfig       bool     `json:"apply_config,omitempty"`
+	WorkDir           string   `json:"work_dir,omitempty"`
+	JasnaRoot         string   `json:"jasna_root,omitempty"`
+	DownloadDir       string   `json:"download_dir,omitempty"`
+	OutputDir         string   `json:"output_dir,omitempty"`
+	UploadMode        string   `json:"upload_mode,omitempty"`
+	LocalCopyDir      string   `json:"local_copy_dir,omitempty"`
+	ReleaseVersion    string   `json:"release_version,omitempty"`
 	MaxConcurrent     int      `json:"max_concurrent,omitempty"`
 	AutoUpgradeWorker *bool    `json:"auto_upgrade_worker,omitempty"`
 	SyncRcloneConfig  bool     `json:"sync_rclone_config,omitempty"`
-	RcloneConfig     string   `json:"rclone_config,omitempty"`
+	RcloneConfig      string   `json:"rclone_config,omitempty"`
 }
 
 type batchDeployNodeResult struct {
@@ -409,7 +411,17 @@ func (s *Server) handleBatchDeployNodes(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	workDir, err := validateBatchUnixDir(req.WorkDir, "节点工作目录")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error(), "")
+		return
+	}
 	jasnaRoot, err := validateBatchUnixDir(req.JasnaRoot, "Jasna 安装目录")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error(), "")
+		return
+	}
+	downloadDir, err := validateBatchUnixDir(req.DownloadDir, "默认下载 / 输入目录")
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error(), "")
 		return
@@ -458,8 +470,14 @@ func (s *Server) handleBatchDeployNodes(w http.ResponseWriter, r *http.Request) 
 
 		if _, err := s.store.Update(func(c *config.AppConfig) {
 			if req.ApplyConfig {
+				if workDir != "" {
+					c.Jasna.WorkDir = workDir
+				}
 				if jasnaRoot != "" {
 					c.Jasna.JasnaRoot = jasnaRoot
+				}
+				if downloadDir != "" {
+					c.Jasna.DownloadDir = downloadDir
 				}
 				if outputDir != "" {
 					c.Jasna.OutputDir = outputDir
@@ -487,8 +505,14 @@ func (s *Server) handleBatchDeployNodes(w http.ResponseWriter, r *http.Request) 
 
 			if localSelected && (req.ApplyConfig || req.SyncRcloneConfig) {
 				if req.ApplyConfig {
+					if workDir != "" {
+						c.LocalNode.WorkDir = workDir
+					}
 					if jasnaRoot != "" {
 						c.LocalNode.JasnaRoot = jasnaRoot
+					}
+					if downloadDir != "" {
+						c.LocalNode.DownloadDir = downloadDir
 					}
 					if outputDir != "" {
 						c.LocalNode.OutputDir = outputDir
@@ -508,8 +532,14 @@ func (s *Server) handleBatchDeployNodes(w http.ResponseWriter, r *http.Request) 
 						continue
 					}
 					if req.ApplyConfig {
+						if workDir != "" {
+							c.SSHNodes[i].WorkDir = workDir
+						}
 						if jasnaRoot != "" {
 							c.SSHNodes[i].JasnaRoot = jasnaRoot
+						}
+						if downloadDir != "" {
+							c.SSHNodes[i].DownloadDir = downloadDir
 						}
 						if outputDir != "" {
 							c.SSHNodes[i].OutputDir = outputDir
@@ -526,6 +556,15 @@ func (s *Server) handleBatchDeployNodes(w http.ResponseWriter, r *http.Request) 
 		}); err != nil {
 			writeError(w, http.StatusInternalServerError, "保存批量部署配置失败: "+err.Error(), "")
 			return
+		}
+
+		if req.ApplyConfig && (workDir != "" || jasnaRoot != "" || downloadDir != "" || outputDir != "") {
+			if localSelected {
+				go s.ensureNodeConfiguredDirs(config.LocalNodeKey)
+			}
+			for id := range selectedSSH {
+				go s.ensureNodeConfiguredDirs(nodes.FormatSSHNodeKey(id))
+			}
 		}
 
 		if req.ApplyConfig && req.AutoUpgradeWorker != nil && s.jasna != nil {

@@ -160,6 +160,7 @@ struct JasnaConfig: Codable, Equatable {
     var driveDest: String
     var driveMountDir: String
     var localCopyDir: String
+    var workDir: String
     var outputDir: String
     var rcloneConfig: String
     var driveChunkSize: String
@@ -200,6 +201,7 @@ struct JasnaConfig: Codable, Equatable {
         case driveDest = "drive_dest"
         case driveMountDir = "drive_mount_dir"
         case localCopyDir = "local_copy_dir"
+        case workDir = "work_dir"
         case outputDir = "output_dir"
         case rcloneConfig = "rclone_config"
         case driveChunkSize = "drive_chunk_size"
@@ -241,6 +243,7 @@ struct JasnaConfig: Codable, Equatable {
         driveDest: String = "gdrive:Jasna/output",
         driveMountDir: String = "/content/drive/MyDrive/Jasna/output",
         localCopyDir: String = "",
+        workDir: String = "",
         outputDir: String = "",
         rcloneConfig: String = "",
         driveChunkSize: String = "64M",
@@ -280,6 +283,7 @@ struct JasnaConfig: Codable, Equatable {
         self.driveDest = driveDest
         self.driveMountDir = driveMountDir
         self.localCopyDir = localCopyDir
+        self.workDir = workDir
         self.outputDir = outputDir
         self.rcloneConfig = rcloneConfig
         self.driveChunkSize = driveChunkSize
@@ -322,6 +326,7 @@ struct JasnaConfig: Codable, Equatable {
         driveDest = try c.decodeIfPresent(String.self, forKey: .driveDest) ?? "gdrive:Jasna/output"
         driveMountDir = try c.decodeIfPresent(String.self, forKey: .driveMountDir) ?? "/content/drive/MyDrive/Jasna/output"
         localCopyDir = try c.decodeIfPresent(String.self, forKey: .localCopyDir) ?? ""
+        workDir = try c.decodeIfPresent(String.self, forKey: .workDir) ?? ""
         outputDir = try c.decodeIfPresent(String.self, forKey: .outputDir) ?? ""
         rcloneConfig = try c.decodeIfPresent(String.self, forKey: .rcloneConfig) ?? ""
         driveChunkSize = try c.decodeIfPresent(String.self, forKey: .driveChunkSize) ?? "64M"
@@ -364,6 +369,7 @@ struct JasnaConfigUpdateBody: Encodable {
     let driveDest: String
     let driveMountDir: String
     let localCopyDir: String
+    let workDir: String
     let outputDir: String
     let rcloneConfig: String
     let driveChunkSize: String
@@ -406,6 +412,7 @@ struct JasnaConfigUpdateBody: Encodable {
         self.driveDest = config.driveDest
         self.driveMountDir = config.driveMountDir
         self.localCopyDir = config.localCopyDir
+        self.workDir = config.workDir
         self.outputDir = config.outputDir
         self.rcloneConfig = config.rcloneConfig
         self.driveChunkSize = config.driveChunkSize
@@ -449,6 +456,7 @@ struct JasnaConfigUpdateBody: Encodable {
         case driveDest = "drive_dest"
         case driveMountDir = "drive_mount_dir"
         case localCopyDir = "local_copy_dir"
+        case workDir = "work_dir"
         case outputDir = "output_dir"
         case rcloneConfig = "rclone_config"
         case driveChunkSize = "drive_chunk_size"

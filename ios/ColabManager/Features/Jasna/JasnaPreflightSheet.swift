@@ -149,17 +149,27 @@ struct JasnaPreflightSheet: View {
                         Text("#\(gpu.index) \(gpu.name)")
                             .font(.subheadline.weight(.semibold))
                         Spacer()
-                        Text(String(format: "%.0f°C · %.0fW", gpu.tempC, gpu.powerW))
+                        Text(String(format: "%.0f°C  %.0fW", gpu.tempC, gpu.powerW))
                             .font(.caption.monospacedDigit())
                             .foregroundColor(.secondary)
                     }
-                    let ratio = gpu.memTotalMB > 0 ? gpu.memUsedMB / gpu.memTotalMB : 0
-                    MetricProgressBar(
-                        label: "显存",
-                        valueText: String(format: "%.0f / %.0f MB", gpu.memUsedMB, gpu.memTotalMB),
-                        progress: ratio,
-                        tint: .orange
-                    )
+                    let utilRatio = min(1.0, max(0.0, gpu.utilPercent / 100.0))
+                    let memRatio = gpu.memTotalMB > 0 ? min(1.0, max(0.0, gpu.memUsedMB / gpu.memTotalMB)) : 0
+                    let memPct = Int((memRatio * 100.0).rounded())
+                    HStack(spacing: 10) {
+                        MetricProgressBar(
+                            label: "GPU 负载",
+                            valueText: String(format: "%.0f%%", utilRatio * 100.0),
+                            progress: utilRatio,
+                            tint: .green
+                        )
+                        MetricProgressBar(
+                            label: "显存",
+                            valueText: String(format: "%.1f/%.0fG (%d%%)", gpu.memUsedMB / 1024.0, gpu.memTotalMB / 1024.0, memPct),
+                            progress: memRatio,
+                            tint: .indigo
+                        )
+                    }
                 }
                 .padding(.vertical, 2)
             }

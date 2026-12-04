@@ -68,6 +68,16 @@ enum TaskCenterHelpers {
         return "待探测 GPU"
     }
 
+    static func gpuAggregateMetrics(_ gpus: [JasnaGPUStatus]) -> (utilPercent: Double, memUsedGB: Double, memTotalGB: Double, memRatio: Double)? {
+        guard !gpus.isEmpty else { return nil }
+        let avgUtil = gpus.map(\.utilPercent).reduce(0, +) / Double(gpus.count)
+        let clampedUtil = min(100.0, max(0.0, avgUtil.isFinite ? avgUtil : 0))
+        let totalUsedMB = gpus.reduce(0.0) { $0 + max(0.0, $1.memUsedMB) }
+        let totalCapMB = gpus.reduce(0.0) { $0 + max(0.0, $1.memTotalMB) }
+        let memRatio = totalCapMB > 0 ? min(1.0, max(0.0, totalUsedMB / totalCapMB)) : 0
+        return (clampedUtil, totalUsedMB / 1024.0, totalCapMB / 1024.0, memRatio)
+    }
+
     static func formatDuration(_ seconds: Double) -> String {
         guard seconds.isFinite, seconds > 0 else { return "" }
         let total = Int(seconds.rounded())
@@ -296,6 +306,41 @@ struct TaskCenterNodeCard: View {
                         .font(.caption2.monospacedDigit().weight(.medium))
                         .foregroundColor(node.diskFreeGB > 0 && node.diskFreeGB < 10 ? .orange : .secondary)
                         .fixedSize(horizontal: true, vertical: false)
+                }
+
+                if node.online, let gpuMetrics = TaskCenterHelpers.gpuAggregateMetrics(node.gpus) {
+                    let utilPct = Int(gpuMetrics.utilPercent.rounded())
+                    HStack(spacing: 8) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 4) {
+                                Text("负载")
+                                    .foregroundColor(.secondary)
+                                Spacer(minLength: 2)
+                                Text("\(utilPct)%")
+                                    .foregroundColor(.green)
+                                    .fontWeight(.semibold)
+                            }
+                            .font(.system(size: 10, weight: .medium).monospacedDigit())
+                            LinearProgressTrack(progress: gpuMetrics.utilPercent / 100.0, tint: .green, height: 4)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 4) {
+                                Text("显存")
+                                    .foregroundColor(.secondary)
+                                Spacer(minLength: 2)
+                                Text(String(format: "%.1f/%.0fG", gpuMetrics.memUsedGB, gpuMetrics.memTotalGB))
+                                    .foregroundColor(.indigo)
+                                    .fontWeight(.semibold)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.8)
+                            }
+                            .font(.system(size: 10, weight: .medium).monospacedDigit())
+                            LinearProgressTrack(progress: gpuMetrics.memRatio, tint: .indigo, height: 4)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 }
 
                 if isDeploying {

@@ -966,7 +966,9 @@ struct BatchDeployNodesRequest: Encodable {
     let nodes: [String]
     let update: Bool
     let applyConfig: Bool
+    let workDir: String?
     let jasnaRoot: String?
+    let downloadDir: String?
     let outputDir: String?
     let uploadMode: String?
     let localCopyDir: String?
@@ -980,7 +982,9 @@ struct BatchDeployNodesRequest: Encodable {
         case nodes
         case update
         case applyConfig = "apply_config"
+        case workDir = "work_dir"
         case jasnaRoot = "jasna_root"
+        case downloadDir = "download_dir"
         case outputDir = "output_dir"
         case uploadMode = "upload_mode"
         case localCopyDir = "local_copy_dir"

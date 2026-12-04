@@ -13,7 +13,9 @@ struct JasnaBatchDeploySheet: View {
     @State private var initializedSelection = false
 
     @State private var applyConfig = true
+    @State private var workDir = "~/jasna-work"
     @State private var jasnaRoot = "~/jasna-pipeline"
+    @State private var downloadDir = "~/jasna-work/inputs"
     @State private var outputDir = "~/jasna-work/outputs"
     @State private var uploadMode = "none"
     @State private var localCopyDir = "~/jasna-archive"
@@ -215,11 +217,27 @@ struct JasnaBatchDeploySheet: View {
             Toggle("同步下发公共部署配置到所选节点", isOn: $applyConfig)
             if applyConfig {
                 JasnaLabeledField(
+                    title: "节点工作目录",
+                    keyTag: "work_dir",
+                    icon: "folder.badge.gearshape",
+                    placeholder: "默认: ~/jasna-work (Colab 固定 /content)",
+                    text: $workDir,
+                    showInheritedBadge: false
+                )
+                JasnaLabeledField(
                     title: "Jasna 安装目录",
                     keyTag: "jasna_root",
                     icon: "shippingbox",
                     placeholder: "默认: ~/jasna-pipeline",
                     text: $jasnaRoot,
+                    showInheritedBadge: false
+                )
+                JasnaLabeledField(
+                    title: "默认下载 / 输入目录",
+                    keyTag: "download_dir",
+                    icon: "arrow.down.doc",
+                    placeholder: "默认: ~/jasna-work/inputs",
+                    text: $downloadDir,
                     showInheritedBadge: false
                 )
                 JasnaLabeledField(
@@ -380,7 +398,11 @@ struct JasnaBatchDeploySheet: View {
         }
 
         if let cfg = cfgMeta?.config {
+            if !cfg.workDir.isEmpty { workDir = cfg.workDir }
             if !cfg.jasnaRoot.isEmpty { jasnaRoot = cfg.jasnaRoot }
+            if !cfg.downloadDir.isEmpty && cfg.downloadDir != "/content/jasna-inputs" {
+                downloadDir = cfg.downloadDir
+            }
             if !cfg.outputDir.isEmpty { outputDir = cfg.outputDir }
             if ["none", "local_dir", "rclone"].contains(cfg.uploadMode) {
                 uploadMode = cfg.uploadMode
@@ -397,8 +419,12 @@ struct JasnaBatchDeploySheet: View {
         savingDefaults = true
         defer { savingDefaults = false }
         var payload = cfgMeta?.config ?? JasnaConfig()
+        payload.workDir = workDir.trimmingCharacters(in: .whitespacesAndNewlines)
+        if payload.workDir.isEmpty { payload.workDir = "~/jasna-work" }
         payload.jasnaRoot = jasnaRoot.trimmingCharacters(in: .whitespacesAndNewlines)
         if payload.jasnaRoot.isEmpty { payload.jasnaRoot = "~/jasna-pipeline" }
+        payload.downloadDir = downloadDir.trimmingCharacters(in: .whitespacesAndNewlines)
+        if payload.downloadDir.isEmpty { payload.downloadDir = "~/jasna-work/inputs" }
         payload.outputDir = outputDir.trimmingCharacters(in: .whitespacesAndNewlines)
         payload.uploadMode = uploadMode
         payload.autoUpload = uploadMode != "none"
@@ -430,7 +456,9 @@ struct JasnaBatchDeploySheet: View {
             nodes: Array(selectedNodes),
             update: updateExisting,
             applyConfig: applyConfig,
+            workDir: applyConfig ? workDir.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
             jasnaRoot: applyConfig ? jasnaRoot.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
+            downloadDir: applyConfig ? downloadDir.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
             outputDir: applyConfig ? outputDir.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
             uploadMode: applyConfig ? uploadMode : nil,
             localCopyDir: applyConfig ? localCopyDir.trimmingCharacters(in: .whitespacesAndNewlines) : nil,

@@ -583,6 +583,13 @@ func (s *Store) DeleteSSHNode(id string) error {
 }
 
 func applyNonColabDefaults(j JasnaConfig, jasnaRoot, workDir, dlDir, outputDir string, maxConc int, gpuIndex string, ov *AccountJasnaOverride) JasnaConfig {
+	effectiveWorkDir := strings.TrimSpace(workDir)
+	if effectiveWorkDir == "" {
+		effectiveWorkDir = strings.TrimSpace(j.WorkDir)
+	}
+	if effectiveWorkDir != "" {
+		j.WorkDir = effectiveWorkDir
+	}
 	if jasnaRoot != "" {
 		j.JasnaRoot = jasnaRoot
 	} else if j.JasnaRoot == "" || j.JasnaRoot == "/root/jasna-pipeline" {
@@ -590,10 +597,12 @@ func applyNonColabDefaults(j JasnaConfig, jasnaRoot, workDir, dlDir, outputDir s
 	}
 	if dlDir != "" {
 		j.DownloadDir = dlDir
-	} else if workDir != "" {
-		j.DownloadDir = path.Join(strings.TrimRight(workDir, "/"), "inputs")
 	} else if j.DownloadDir == "" || j.DownloadDir == "/content/jasna-inputs" {
-		j.DownloadDir = "~/jasna-workspace/inputs"
+		if effectiveWorkDir != "" {
+			j.DownloadDir = path.Join(strings.TrimRight(effectiveWorkDir, "/"), "inputs")
+		} else {
+			j.DownloadDir = "~/jasna-workspace/inputs"
+		}
 	}
 	if maxConc > 0 {
 		j.MaxConcurrent = maxConc

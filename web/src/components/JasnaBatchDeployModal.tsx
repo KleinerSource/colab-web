@@ -94,7 +94,13 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
   });
 
   const [applyConfig, setApplyConfig] = useState(true);
+  const [workDir, setWorkDir] = useState(initialConfig?.work_dir || '~/jasna-work');
   const [jasnaRoot, setJasnaRoot] = useState(initialConfig?.jasna_root || '~/jasna-pipeline');
+  const [downloadDir, setDownloadDir] = useState(
+    initialConfig?.download_dir && initialConfig.download_dir !== '/content/jasna-inputs'
+      ? initialConfig.download_dir
+      : '~/jasna-work/inputs'
+  );
   const [outputDir, setOutputDir] = useState(initialConfig?.output_dir || '~/jasna-work/outputs');
   const [uploadMode, setUploadMode] = useState<AllowedBatchUploadMode>(
     normalizeInitialUploadMode(initialConfig?.upload_mode)
@@ -166,6 +172,7 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
     try {
       const base: JasnaConfig = {
         jasna_root: jasnaRoot.trim() || '~/jasna-pipeline',
+        work_dir: workDir.trim() || '~/jasna-work',
         release_version: releaseVersion.trim(),
         license_code: '',
         default_model: initialConfig?.default_model || 'ltx-undistilled',
@@ -193,7 +200,7 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
         drive_transfers: initialConfig?.drive_transfers ?? 4,
         max_concurrent: maxConcurrent,
         gpu_index: '',
-        download_dir: initialConfig?.download_dir || '~/jasna-workspace/inputs',
+        download_dir: downloadDir.trim() || '~/jasna-work/inputs',
         download_concurrency: initialConfig?.download_concurrency ?? 2,
         auto_upgrade_worker: autoUpgradeWorker,
         default_dispatch_mode: initialConfig?.default_dispatch_mode || 'auto',
@@ -240,7 +247,9 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
         nodes: selectedNodes,
         update: updateExisting,
         apply_config: applyConfig,
+        work_dir: applyConfig ? workDir.trim() : undefined,
         jasna_root: applyConfig ? jasnaRoot.trim() : undefined,
+        download_dir: applyConfig ? downloadDir.trim() : undefined,
         output_dir: applyConfig ? outputDir.trim() : undefined,
         upload_mode: applyConfig ? uploadMode : undefined,
         local_copy_dir: applyConfig ? localCopyDir.trim() : undefined,
@@ -419,11 +428,36 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
               <div className="space-y-3 pt-1">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
+                    <label className="block font-semibold mb-1">
+                      节点工作目录 (work_dir)
+                    </label>
+                    <input
+                      value={workDir}
+                      onChange={(e) => setWorkDir(e.target.value)}
+                      placeholder="~/jasna-work"
+                      className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 font-mono"
+                    />
+                    <p className="mt-1 text-[10px] text-slate-500">
+                      本机与 SSH 节点生效，Colab 固定为 /content
+                    </p>
+                  </div>
+                  <div>
                     <label className="block font-semibold mb-1">Jasna 安装目录 (jasna_root)</label>
                     <input
                       value={jasnaRoot}
                       onChange={(e) => setJasnaRoot(e.target.value)}
                       placeholder="~/jasna-pipeline"
+                      className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold mb-1">
+                      默认下载 / 输入目录 (download_dir)
+                    </label>
+                    <input
+                      value={downloadDir}
+                      onChange={(e) => setDownloadDir(e.target.value)}
+                      placeholder="~/jasna-work/inputs"
                       className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 font-mono"
                     />
                   </div>

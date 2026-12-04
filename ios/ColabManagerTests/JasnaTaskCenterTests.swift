@@ -54,6 +54,13 @@ final class JasnaTaskCenterTests: XCTestCase {
         XCTAssertEqual(TaskCenterHelpers.formatDuration(45), "45s")
         XCTAssertEqual(TaskCenterHelpers.formatDuration(125), "2m 05s")
         XCTAssertEqual(TaskCenterHelpers.formatDuration(3665), "1h 01m")
+
+        XCTAssertNil(TaskCenterHelpers.gpuAggregateMetrics([]))
+        let metrics = try XCTUnwrap(TaskCenterHelpers.gpuAggregateMetrics(dualSame))
+        XCTAssertEqual(metrics.utilPercent, 5.0, accuracy: 0.01)
+        XCTAssertEqual(metrics.memUsedGB, 100.0 / 1024.0, accuracy: 0.001)
+        XCTAssertEqual(metrics.memTotalGB, 48.0, accuracy: 0.01)
+        XCTAssertGreaterThan(metrics.memRatio, 0)
     }
 
     func testHistoryFilteringByStateNodeAndQuery() throws {
@@ -143,6 +150,10 @@ final class JasnaTaskCenterTests: XCTestCase {
         let envOverview = try decodeJSON(JasnaOverview.self, json: """
         {
           "session": "local::host",
+          "gpus": [
+            {"index": 0, "name": "RTX 4090", "util_percent": 75, "mem_used_mb": 12288, "mem_total_mb": 24576, "temp_c": 65, "power_w": 280},
+            {"index": 1, "name": "RTX 4090", "util_percent": 25, "mem_used_mb": 4096, "mem_total_mb": 24576, "temp_c": 52, "power_w": 110}
+          ],
           "env": {
             "scripts_ready": true,
             "worker_ready": true,

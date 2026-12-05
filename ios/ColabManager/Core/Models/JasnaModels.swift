@@ -660,6 +660,7 @@ struct JasnaEnvStatus: Codable, Equatable {
     let workerReady: Bool?
     let workerVersion: String?
     let controlMode: String?
+    let legacyRunningTasks: [String]?
     let workerUpgradePending: Bool?
     let workerUpgradeMandatory: Bool?
     let workerUpgradeBlockedReason: String?
@@ -677,9 +678,9 @@ struct JasnaEnvStatus: Codable, Equatable {
     let jasnaInstalled: Bool
     let jasnaVersion: String?
     let activated: Bool
-    let rcloneInstalled: Bool
-    let rcloneConfigured: Bool
-    let driveMounted: Bool
+    var rcloneInstalled: Bool
+    var rcloneConfigured: Bool
+    var driveMounted: Bool
     let installLocked: Bool
     let processLocked: Bool
     let cpuCores: Int?
@@ -699,6 +700,7 @@ struct JasnaEnvStatus: Codable, Equatable {
         case workerReady = "worker_ready"
         case workerVersion = "worker_version"
         case controlMode = "control_mode"
+        case legacyRunningTasks = "legacy_running_tasks"
         case workerUpgradePending = "worker_upgrade_pending"
         case workerUpgradeMandatory = "worker_upgrade_mandatory"
         case workerUpgradeBlockedReason = "worker_upgrade_blocked_reason"
@@ -1160,7 +1162,7 @@ struct JasnaOverview: Codable, Equatable {
     let session: String
     let gpu: JasnaGPUStatus?
     let gpus: [JasnaGPUStatus]?
-    let env: JasnaEnvStatus
+    var env: JasnaEnvStatus
     let deploy: JasnaDeployStatus?
     let activeTask: JasnaTaskStatus?
     let activeTaskCount: Int?
@@ -1958,5 +1960,143 @@ struct JasnaStreamMode: Codable, Equatable {
         case transport
         case intervalMs = "interval_ms"
         case reason
+    }
+}
+
+struct RcloneQuota: Codable, Equatable {
+    let remote: String
+    let totalBytes: Int64
+    let usedBytes: Int64
+    let freeBytes: Int64
+    let trashedBytes: Int64
+    let otherBytes: Int64?
+    let hasQuota: Bool
+    let updatedAt: String?
+    let error: String?
+
+    enum CodingKeys: String, CodingKey {
+        case remote
+        case totalBytes = "total_bytes"
+        case usedBytes = "used_bytes"
+        case freeBytes = "free_bytes"
+        case trashedBytes = "trashed_bytes"
+        case otherBytes = "other_bytes"
+        case hasQuota = "has_quota"
+        case updatedAt = "updated_at"
+        case error
+    }
+
+    init(
+        remote: String,
+        totalBytes: Int64 = 0,
+        usedBytes: Int64 = 0,
+        freeBytes: Int64 = 0,
+        trashedBytes: Int64 = 0,
+        otherBytes: Int64? = nil,
+        hasQuota: Bool = false,
+        updatedAt: String? = nil,
+        error: String? = nil
+    ) {
+        self.remote = remote
+        self.totalBytes = totalBytes
+        self.usedBytes = usedBytes
+        self.freeBytes = freeBytes
+        self.trashedBytes = trashedBytes
+        self.otherBytes = otherBytes
+        self.hasQuota = hasQuota
+        self.updatedAt = updatedAt
+        self.error = error
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        remote = try c.decodeIfPresent(String.self, forKey: .remote) ?? "gdrive:"
+        totalBytes = try c.decodeIfPresent(Int64.self, forKey: .totalBytes) ?? 0
+        usedBytes = try c.decodeIfPresent(Int64.self, forKey: .usedBytes) ?? 0
+        freeBytes = try c.decodeIfPresent(Int64.self, forKey: .freeBytes) ?? 0
+        trashedBytes = try c.decodeIfPresent(Int64.self, forKey: .trashedBytes) ?? 0
+        otherBytes = try c.decodeIfPresent(Int64.self, forKey: .otherBytes)
+        hasQuota = try c.decodeIfPresent(Bool.self, forKey: .hasQuota) ?? false
+        updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt)
+        error = try c.decodeIfPresent(String.self, forKey: .error)
+    }
+}
+
+struct RcloneEntry: Codable, Identifiable, Equatable {
+    let name: String
+    let path: String
+    let isDir: Bool
+    let size: Int64
+    let modTime: String?
+    let mimeType: String?
+
+    var id: String { path }
+
+    enum CodingKeys: String, CodingKey {
+        case name
+        case path
+        case isDir = "is_dir"
+        case size
+        case modTime = "mod_time"
+        case mimeType = "mime_type"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        path = try c.decodeIfPresent(String.self, forKey: .path) ?? ""
+        isDir = try c.decodeIfPresent(Bool.self, forKey: .isDir) ?? false
+        size = try c.decodeIfPresent(Int64.self, forKey: .size) ?? 0
+        modTime = try c.decodeIfPresent(String.self, forKey: .modTime)
+        mimeType = try c.decodeIfPresent(String.self, forKey: .mimeType)
+    }
+}
+
+struct RcloneListResult: Codable, Equatable {
+    let remote: String
+    let path: String
+    let defaultPath: String?
+    let remotes: [String]?
+    let exists: Bool
+    let entries: [RcloneEntry]
+    let quota: RcloneQuota?
+
+    enum CodingKeys: String, CodingKey {
+        case remote
+        case path
+        case defaultPath = "default_path"
+        case remotes
+        case exists
+        case entries
+        case quota
+    }
+
+    init(
+        remote: String,
+        path: String,
+        defaultPath: String? = nil,
+        remotes: [String]? = nil,
+        exists: Bool,
+        entries: [RcloneEntry],
+        quota: RcloneQuota? = nil
+    ) {
+        self.remote = remote
+        self.path = path
+        self.defaultPath = defaultPath
+        self.remotes = remotes
+        self.exists = exists
+        self.entries = entries
+        self.quota = quota
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        remote = try c.decodeIfPresent(String.self, forKey: .remote) ?? "gdrive:"
+        path = try c.decodeIfPresent(String.self, forKey: .path) ?? remote
+        defaultPath = try c.decodeIfPresent(String.self, forKey: .defaultPath)
+        remotes = try c.decodeIfPresent([String].self, forKey: .remotes)
+        exists = try c.decodeIfPresent(Bool.self, forKey: .exists) ?? false
+        entries = try c.decodeIfPresent([RcloneEntry].self, forKey: .entries) ?? []
+        quota = try c.decodeIfPresent(RcloneQuota.self, forKey: .quota)
     }
 }

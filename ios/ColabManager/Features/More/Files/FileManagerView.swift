@@ -2,15 +2,24 @@ import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
+enum FileManagerSource: String, CaseIterable, Hashable {
+    case local
+    case rclone
+}
+
 struct FileManagerView: View {
     @EnvironmentObject private var store: AppStore
     @Environment(\.colorScheme) private var colorScheme
 
     var initialSession: String? = nil
+    var initialSource: FileManagerSource = .local
     var embedded: Bool = false
     var defaultPath: String? = nil
     var onSendToTerminal: ((String) -> Void)? = nil
 
+    @State private var source: FileManagerSource = .local
+    @State private var initializedSource = false
+    @State private var rcloneRefreshToken = 0
     @State private var selectedSession = ""
     @State private var currentPath = "/content"
     @State private var entries: [FileEntry] = []
@@ -65,7 +74,19 @@ struct FileManagerView: View {
     var body: some View {
         applyStandaloneChrome(baseContent)
             .onAppear {
+                if !initializedSource {
+                    initializedSource = true
+                    source = embedded ? .local : initialSource
+                }
                 syncSession()
+            }
+            .onChange(of: source) { next in
+                if next == .rclone {
+                    editMode = .inactive
+                    selection.removeAll()
+                } else if entries.isEmpty, !selectedSession.isEmpty {
+                    Task { await loadDir(currentPath) }
+                }
             }
             .onChange(of: store.sessions) { _ in
                 syncSession()
@@ -150,59 +171,69 @@ struct FileManagerView: View {
                         embeddedToolbar
                     } else {
                         deviceSelectorBar
+                        Divider()
+                        sourcePickerBar
                     }
                     Divider()
-                    breadcrumbBar
-                    Divider()
-                    List(selection: $selection) {
-                        Section {
-                            if currentPath != "/" {
-                                Button {
-                                    let parent = (currentPath as NSString).deletingLastPathComponent
-                                    Task { await loadDir(parent.isEmpty ? "/" : parent) }
-                                } label: {
-                                    Label(".. 返回上一级", systemImage: "arrow.up.doc")
+                    if !embedded && source == .rclone {
+                        RcloneFilesPanelView(
+                            session: selectedSession,
+                            searchQuery: searchText,
+                            refreshToken: rcloneRefreshToken
+                        )
+                    } else {
+                        breadcrumbBar
+                        Divider()
+                        List(selection: $selection) {
+                            Section {
+                                if currentPath != "/" {
+                                    Button {
+                                        let parent = (currentPath as NSString).deletingLastPathComponent
+                                        Task { await loadDir(parent.isEmpty ? "/" : parent) }
+                                    } label: {
+                                        Label(".. 返回上一级", systemImage: "arrow.up.doc")
+                                    }
                                 }
-                            }
 
-                            if uploading {
-                                ProgressView(value: uploadProgress) {
-                                    Text("正在上传至 \(currentPath) (\(Int(uploadProgress * 100))%)")
-                                        .font(.caption)
+                                if uploading {
+                                    ProgressView(value: uploadProgress) {
+                                        Text("正在上传至 \(currentPath) (\(Int(uploadProgress * 100))%)")
+                                            .font(.caption)
+                                    }
                                 }
-                            }
 
-                            if loading && entries.isEmpty {
-                                HStack {
-                                    ProgressView()
-                                    Text("正在加载目录...")
+                                if loading && entries.isEmpty {
+                                    HStack {
+                                        ProgressView()
+                                        Text("正在加载目录...")
+                                            .foregroundColor(.secondary)
+                                    }
+                                } else if filteredEntries.isEmpty {
+                                    Text("目录为空或无匹配项")
+                                        .foregroundColor(.secondary)
+                                } else {
+                                    ForEach(filteredEntries) { entry in
+                                        fileRow(entry)
+                                            .tag(entry.path)
+                                    }
+                                }
+                            } footer: {
+                                if !filteredEntries.isEmpty {
+                                    Text("点击文件夹进入目录，长按项目打开全部操作菜单")
+                                        .font(.caption2)
                                         .foregroundColor(.secondary)
                                 }
-                            } else if filteredEntries.isEmpty {
-                                Text("目录为空或无匹配项")
-                                    .foregroundColor(.secondary)
-                            } else {
-                                ForEach(filteredEntries) { entry in
-                                    fileRow(entry)
-                                        .tag(entry.path)
-                                }
-                            }
-                        } footer: {
-                            if !filteredEntries.isEmpty {
-                                Text("点击文件夹进入目录，长按项目打开全部操作菜单")
-                                    .font(.caption2)
-                                    .foregroundColor(.secondary)
                             }
                         }
-                    }
-                    .listStyle(.plain)
-                    .environment(\.editMode, $editMode)
-                    .reliableRefreshable {
-                        await loadDir(currentPath)
-                    }
+                        .listStyle(.plain)
+                        .environment(\.editMode, $editMode)
+                        .reliableRefreshable {
+                            await loadDir(currentPath)
+                        }
 
-                    if editMode == .active && !selection.isEmpty {
-                        batchActionToolbar
+                        if editMode == .active && !selection.isEmpty {
+                            batchActionToolbar
+                        }
                     }
                 }
             }
@@ -222,31 +253,39 @@ struct FileManagerView: View {
                     ToolbarItem(placement: .navigationBarTrailing) {
                         HStack(spacing: 12) {
                             if !activeSessions.isEmpty {
-                                Button(editMode == .active ? "完成" : "多选") {
-                                    withAnimation {
-                                        editMode = editMode == .active ? .inactive : .active
-                                        selection.removeAll()
+                                if source == .rclone {
+                                    Button {
+                                        rcloneRefreshToken += 1
+                                    } label: {
+                                        Image(systemName: "arrow.clockwise")
                                     }
-                                }
+                                } else {
+                                    Button(editMode == .active ? "完成" : "多选") {
+                                        withAnimation {
+                                            editMode = editMode == .active ? .inactive : .active
+                                            selection.removeAll()
+                                        }
+                                    }
 
-                                Menu {
-                                    Button {
-                                        showFileImporter = true
+                                    Menu {
+                                        Button {
+                                            showFileImporter = true
+                                        } label: {
+                                            Label("从文件 App 上传", systemImage: "arrow.up.doc")
+                                        }
+                                        Button {
+                                            showNewFolderAlert = true
+                                        } label: {
+                                            Label("新建文件夹", systemImage: "folder.badge.plus")
+                                        }
+                                        Button {
+                                            showNewFileAlert = true
+                                        } label: {
+                                            Label("新建文本文件", systemImage: "doc.badge.plus")
+                                        }
                                     } label: {
-                                        Label("从文件 App 上传", systemImage: "arrow.up.doc")
+                                        Image(systemName: "plus.circle.fill")
                                     }
-                                    Button {
-                                        showNewFolderAlert = true
-                                    } label: {
-                                        Label("新建文件夹", systemImage: "folder.badge.plus")
-                                    }
-                                    Button {
-                                        showNewFileAlert = true
-                                    } label: {
-                                        Label("新建文本文件", systemImage: "doc.badge.plus")
-                                    }
-                                } label: {
-                                    Image(systemName: "plus.circle.fill")
                                 }
                             }
                         }
@@ -351,6 +390,17 @@ struct FileManagerView: View {
         .background(AppTheme.canvasBackground)
     }
 
+    private var sourcePickerBar: some View {
+        Picker("文件来源", selection: $source) {
+            Text("节点文件").tag(FileManagerSource.local)
+            Text("rclone 云盘").tag(FileManagerSource.rclone)
+        }
+        .pickerStyle(.segmented)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(AppTheme.canvasBackground)
+    }
+
     private var deviceSelectorBar: some View {
         HStack(spacing: 8) {
             NodePickerMenu(
@@ -361,28 +411,37 @@ struct FileManagerView: View {
                 emptyPlaceholder: "选择节点"
             ) { newSession in
                 if let sess = activeSessions.first(where: { $0.apiKey == newSession }) {
-                    Task { await loadDir(sess.effectiveWorkDir) }
+                    let workDir = sess.effectiveWorkDir
+                    currentPath = workDir
+                    batchDestInput = workDir
+                    if source == .local {
+                        Task { await loadDir(workDir) }
+                    } else {
+                        entries = []
+                    }
                 }
             }
 
             Spacer(minLength: 6)
 
-            PhotosPicker(selection: $selectedPhotoItems, matching: .any(of: [.images, .videos])) {
-                Label("传相册", systemImage: "photo")
-                    .font(.caption.weight(.medium))
-                    .foregroundColor(.accentColor)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(AppTheme.cardBackground)
-                    .clipShape(Capsule())
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(AppTheme.hairlineBorder(for: colorScheme), lineWidth: 0.75)
-                    )
-            }
-            .onChange(of: selectedPhotoItems) { items in
-                if !items.isEmpty {
-                    Task { await uploadPhotoItems(items) }
+            if source == .local {
+                PhotosPicker(selection: $selectedPhotoItems, matching: .any(of: [.images, .videos])) {
+                    Label("传相册", systemImage: "photo")
+                        .font(.caption.weight(.medium))
+                        .foregroundColor(.accentColor)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(AppTheme.cardBackground)
+                        .clipShape(Capsule())
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(AppTheme.hairlineBorder(for: colorScheme), lineWidth: 0.75)
+                        )
+                }
+                .onChange(of: selectedPhotoItems) { items in
+                    if !items.isEmpty {
+                        Task { await uploadPhotoItems(items) }
+                    }
                 }
             }
         }
@@ -599,13 +658,19 @@ struct FileManagerView: View {
     }
 
     private func syncSession() {
+        let activeSource = embedded ? .local : (initializedSource ? source : initialSource)
         let trimmedDefault = defaultPath?.trimmingCharacters(in: .whitespacesAndNewlines)
         if let initS = initialSession, let matched = activeSessions.first(where: { $0.apiKey == initS }) {
             if selectedSession != initS {
                 selectedSession = initS
                 let startPath = (trimmedDefault?.isEmpty == false) ? trimmedDefault! : matched.effectiveWorkDir
+                currentPath = startPath
                 batchDestInput = startPath
-                Task { await loadDir(startPath) }
+                if activeSource == .local {
+                    Task { await loadDir(startPath) }
+                } else {
+                    entries = []
+                }
             }
             return
         }
@@ -613,8 +678,13 @@ struct FileManagerView: View {
            let first = activeSessions.first {
             selectedSession = first.apiKey
             let startPath = (trimmedDefault?.isEmpty == false) ? trimmedDefault! : first.effectiveWorkDir
+            currentPath = startPath
             batchDestInput = startPath
-            Task { await loadDir(startPath) }
+            if activeSource == .local {
+                Task { await loadDir(startPath) }
+            } else {
+                entries = []
+            }
         }
     }
 

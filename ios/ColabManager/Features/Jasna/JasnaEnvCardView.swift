@@ -22,6 +22,8 @@ struct JasnaEnvCardView: View {
     var effectiveUploadMode: String? = nil
     var hasRuntimeLimit: Bool = false
     var sessionCreatedAt: String? = nil
+    var rcloneQuota: RcloneQuota? = nil
+    var onOpenCloudFiles: (() -> Void)? = nil
 
     private var shouldShowDeployBanner: Bool {
         guard let deploy = overview.deploy else { return false }
@@ -270,36 +272,109 @@ struct JasnaEnvCardView: View {
                 )
             }
 
-            if overview.env.diskList.count > 1 {
+            let hasCloudQuota = rcloneQuota?.hasQuota == true
+            let showStorageSection = overview.env.diskList.count > 1 || hasCloudQuota
+            if showStorageSection {
                 Divider().opacity(0.45)
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("多硬盘挂载状态 (\(overview.env.diskList.count) 块)")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundColor(.secondary)
-                    ForEach(overview.env.diskList) { disk in
-                        let pct = disk.totalGB > 0 ? min(1.0, max(0.0, disk.usedGB / disk.totalGB)) : 0
-                        let isLow = (disk.freeGB > 0 && disk.freeGB < 10) || pct >= 0.85
+                    Text(
+                        overview.env.diskList.count > 1 && hasCloudQuota
+                            ? "存储空间 (\(overview.env.diskList.count) 块硬盘 + 云盘)"
+                            : (overview.env.diskList.count > 1
+                               ? "多硬盘挂载状态 (\(overview.env.diskList.count) 块)"
+                               : "存储空间 (硬盘 + 云盘)")
+                    )
+                    .font(.caption2.weight(.semibold))
+                    .foregroundColor(.secondary)
+                    if overview.env.diskList.count <= 1 && hasCloudQuota {
                         VStack(alignment: .leading, spacing: 4) {
                             HStack(spacing: 6) {
-                                Text(disk.mountPoint)
+                                Text("/")
                                     .font(.caption2.monospaced().weight(.semibold))
                                     .lineLimit(1)
-                                    .truncationMode(.middle)
-                                if disk.isPrimary == true {
-                                    StatusBadge(text: "工作盘", color: .orange, compact: true)
-                                } else if disk.mountPoint == "/" {
-                                    StatusBadge(text: "系统盘", color: .secondary, compact: true)
-                                }
+                                StatusBadge(text: "工作盘", color: .orange, compact: true)
                                 Spacer(minLength: 4)
-                                Text("\(formatCompactDiskGB(disk.usedGB))/\(formatCompactDiskGB(disk.totalGB)) (剩\(formatCompactDiskGB(disk.freeGB)))")
+                                Text(disk.valueText)
                                     .font(.caption2.monospacedDigit().weight(.medium))
-                                    .foregroundColor(isLow ? .orange : .cyan)
+                                    .foregroundColor(disk.isLow ? .orange : .cyan)
                             }
-                            LinearProgressTrack(progress: pct, tint: isLow ? .orange : .cyan, height: 4)
+                            LinearProgressTrack(progress: disk.progress, tint: disk.isLow ? .orange : .cyan, height: 4)
                         }
                         .padding(7)
                         .background(AppTheme.canvasBackground.opacity(0.45))
                         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    } else {
+                        ForEach(overview.env.diskList) { diskItem in
+                            let pct = diskItem.totalGB > 0 ? min(1.0, max(0.0, diskItem.usedGB / diskItem.totalGB)) : 0
+                            let isLow = (diskItem.freeGB > 0 && diskItem.freeGB < 10) || pct >= 0.85
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 6) {
+                                    Text(diskItem.mountPoint)
+                                        .font(.caption2.monospaced().weight(.semibold))
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                    if diskItem.isPrimary == true {
+                                        StatusBadge(text: "工作盘", color: .orange, compact: true)
+                                    } else if diskItem.mountPoint == "/" {
+                                        StatusBadge(text: "系统盘", color: .secondary, compact: true)
+                                    }
+                                    Spacer(minLength: 4)
+                                    Text("\(formatCompactDiskGB(diskItem.usedGB))/\(formatCompactDiskGB(diskItem.totalGB)) (剩\(formatCompactDiskGB(diskItem.freeGB)))")
+                                        .font(.caption2.monospacedDigit().weight(.medium))
+                                        .foregroundColor(isLow ? .orange : .cyan)
+                                }
+                                LinearProgressTrack(progress: pct, tint: isLow ? .orange : .cyan, height: 4)
+                            }
+                            .padding(7)
+                            .background(AppTheme.canvasBackground.opacity(0.45))
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        }
+                    }
+
+                    if let q = rcloneQuota, q.hasQuota {
+                        let total = max(0, q.totalBytes)
+                        let used = max(0, q.usedBytes)
+                        let free = max(0, q.freeBytes)
+                        let pct = total > 0 ? min(1.0, max(0.0, Double(used) / Double(total))) : 0.0
+                        let isLow = pct >= 0.85 || (free > 0 && free < 10 * 1024 * 1024 * 1024)
+                        let tint: Color = pct >= 0.95 ? .red : (isLow ? .orange : .green)
+                        let valueText = total > 0
+                            ? "\(formatRcloneBytesCompact(used))/\(formatRcloneBytesCompact(total)) (剩\(formatRcloneBytesCompact(free)))"
+                            : "已用 \(formatRcloneBytesCompact(used))\(free > 0 ? " (剩\(formatRcloneBytesCompact(free)))" : "")"
+                        let row = VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 6) {
+                                Image(systemName: "icloud.fill")
+                                    .font(.caption2)
+                                    .foregroundColor(.green)
+                                Text(q.remote.isEmpty ? "gdrive:" : q.remote)
+                                    .font(.caption2.monospaced().weight(.semibold))
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                StatusBadge(text: "云盘", color: .green, compact: true)
+                                Spacer(minLength: 4)
+                                Text(valueText)
+                                    .font(.caption2.monospacedDigit().weight(.medium))
+                                    .foregroundColor(tint)
+                                if onOpenCloudFiles != nil {
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 9, weight: .semibold))
+                                        .foregroundColor(.secondary)
+                                }
+                            }
+                            LinearProgressTrack(progress: pct, tint: tint, height: 4)
+                        }
+                        .padding(7)
+                        .background(AppTheme.canvasBackground.opacity(0.45))
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                        if let onOpenCloudFiles {
+                            Button(action: onOpenCloudFiles) {
+                                row
+                            }
+                            .buttonStyle(.plain)
+                        } else {
+                            row
+                        }
                     }
                 }
             }
@@ -526,6 +601,10 @@ struct JasnaEnvCardView: View {
         }
     }
 
+    private var hasLegacyRunningTasks: Bool {
+        !(overview.env.legacyRunningTasks ?? []).isEmpty
+    }
+
     private var actionBar: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let deploy = overview.deploy, deploy.stage == "deploying" {
@@ -601,7 +680,7 @@ struct JasnaEnvCardView: View {
                                     fullWidth: true,
                                     action: onUpgradeWorker
                                 )
-                                .disabled(upgradingWorker || activeTaskCount > 0 || isLoadingOverview)
+                                .disabled(upgradingWorker || hasLegacyRunningTasks || isLoadingOverview)
 
                                 ActionPillButton(
                                     title: "环境预检",
@@ -624,7 +703,7 @@ struct JasnaEnvCardView: View {
                                 fullWidth: true,
                                 action: onUpgradeWorker
                             )
-                            .disabled(upgradingWorker || activeTaskCount > 0 || isLoadingOverview)
+                            .disabled(upgradingWorker || hasLegacyRunningTasks || isLoadingOverview)
                         }
                     }
                 }
@@ -640,7 +719,7 @@ struct JasnaEnvCardView: View {
                             isLoading: upgradingWorker,
                             action: onUpgradeWorker
                         )
-                        .disabled(upgradingWorker || activeTaskCount > 0 || isLoadingOverview)
+                        .disabled(upgradingWorker || hasLegacyRunningTasks || isLoadingOverview)
                     }
                     ActionPillButton(
                         title: "更新 Jasna 版本",

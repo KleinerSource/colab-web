@@ -2650,24 +2650,39 @@ func TestWorkerBusyProbeIncludesHooksLocksAndEnvUnwrap(t *testing.T) {
 		t.Fatalf("ensureWorker failed: %v", err)
 	}
 
-	requiredTokens := []string{
-		"post-export-hook",
-		"queue-dispatch",
+	legacyTokens := []string{
+		"jasna.sh",
+		"run_task.sh",
+		"run_batch_queue.py",
+		"run_download.py",
 		"run_deploy.sh",
-		"--ltx-trial",
-		"--restoration-model-name",
-		"--working-directory",
-		"install.lock",
-		"slot_*.lock",
 		"queue.lock",
 	}
+	nativeIgnoredTokens := []string{
+		"task-run",
+		"deploy-run",
+		"download-run",
+		"retry-upload-run",
+		"post-export-hook",
+		"queue-dispatch",
+		"install.lock",
+		"slot_*.lock",
+	}
 
-	for _, tok := range requiredTokens {
+	for _, tok := range legacyTokens {
 		if !strings.Contains(chkPyScript, tok) {
-			t.Fatalf("expected chkPy to contain %q", tok)
+			t.Fatalf("expected chkPy to contain legacy token %q", tok)
 		}
 		if !strings.Contains(pushPyScript, tok) {
-			t.Fatalf("expected pushPy to contain %q", tok)
+			t.Fatalf("expected pushPy to contain legacy token %q", tok)
+		}
+	}
+	for _, tok := range nativeIgnoredTokens {
+		if strings.Contains(chkPyScript, tok) {
+			t.Fatalf("expected chkPy NOT to block on native token %q", tok)
+		}
+		if strings.Contains(pushPyScript, tok) {
+			t.Fatalf("expected pushPy NOT to block on native token %q", tok)
 		}
 	}
 	if !strings.Contains(chkPyScript, "_unwrap_env") || !strings.Contains(pushPyScript, "_unwrap_env") {
@@ -2676,22 +2691,32 @@ func TestWorkerBusyProbeIncludesHooksLocksAndEnvUnwrap(t *testing.T) {
 	if strings.Contains(pushPyScript, workerBusySentinel) {
 		t.Fatalf("expected pushPy not to contain check-time workerBusySentinel literal")
 	}
-	if !strings.Contains(pushPyScript, workerInstallBusySentinel) {
-		t.Fatalf("expected pushPy to contain workerInstallBusySentinel")
+	if !strings.Contains(pushPyScript, workerInstallBusySentinel) || !strings.Contains(pushPyScript, "time.monotonic()") {
+		t.Fatalf("expected pushPy to contain bounded flock wait and workerInstallBusySentinel")
 	}
 
 	sshChk := buildSSHWorkerCheckCmd(workerbin.SHA256(), "/root/jasna-pipeline")
 	sshInstall := buildSSHWorkerInstallCmd("/root/jasna-pipeline")
-	for _, tok := range append(requiredTokens, "\"env\"") {
-		if !strings.Contains(sshChk, tok) {
-			t.Fatalf("expected sshChk to contain %q", tok)
-		}
-		if !strings.Contains(sshInstall, tok) {
-			t.Fatalf("expected sshInstall to contain %q", tok)
+	sshDynChk := buildSSHWorkerCheckCmdDynamic(workerbin.SHA256(), "~/jasna-pipeline")
+	sshDynInstall := buildSSHWorkerInstallCmdDynamic("~/jasna-pipeline")
+	for _, tok := range append([]string{`"env"`}, "jasna.sh", "run_task.sh", "run_batch_queue.py", "run_download.py", "run_deploy.sh") {
+		for _, script := range []string{sshChk, sshInstall, sshDynChk, sshDynInstall} {
+			if !strings.Contains(script, tok) {
+				t.Fatalf("expected SSH script to contain %q", tok)
+			}
 		}
 	}
-	if !strings.Contains(sshInstall, workerInstallBusySentinel) || !strings.Contains(sshInstall, "flock -n 9") {
-		t.Fatalf("expected sshInstall to hold queue.lock via flock -n 9 and emit workerInstallBusySentinel")
+	for _, tok := range nativeIgnoredTokens {
+		for _, script := range []string{sshChk, sshInstall, sshDynChk, sshDynInstall} {
+			if strings.Contains(script, tok) {
+				t.Fatalf("expected SSH script NOT to block on native token %q", tok)
+			}
+		}
+	}
+	for _, inst := range []string{sshInstall, sshDynInstall} {
+		if !strings.Contains(inst, workerInstallBusySentinel) || !strings.Contains(inst, "flock -w 5 9") {
+			t.Fatalf("expected SSH install script to hold queue.lock via flock -w 5 9 and emit workerInstallBusySentinel")
+		}
 	}
 }
 
@@ -3362,4 +3387,119 @@ func TestSubmitTaskToNodeDeterministicStageDirAndDownloadDir(t *testing.T) {
 	if sd1 == "" || sd1 != sd2 || !strings.HasPrefix(sd1, wantPrefix) {
 		t.Fatalf("expected identical deterministic cache stage_dir with prefix %q, got sd1=%q sd2=%q", wantPrefix, sd1, sd2)
 	}
+}
+
+func TestRcloneAboutListAndDelete(t *testing.T) {
+	tmp := t.TempDir()
+	sessionsPath := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessionsPath, []byte(`{"g_rc":{"name":"g_rc","endpoint":"m-s-rc"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "webcfg.json"), config.AppOverrides{
+		SessionConfigPath: sessionsPath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	_, _ = store.Update(func(c *config.AppConfig) {
+		c.Jasna.UploadMode = "rclone"
+		c.Jasna.DriveDest = "gdrive:Jasna/output"
+		c.Jasna.RcloneConfig = "[gdrive]\ntype = drive\n[onedrive]\ntype = onedrive\n"
+	})
+
+	var aboutCalls, listCalls, deleteCalls int
+	missingDir := false
+	failOldWorker := false
+
+	spy := &spyRunner{
+		onRun: func(args []string, script string) (colab.RunResult, error) {
+			if failOldWorker && strings.Contains(script, "rclone-list") {
+				return colab.RunResult{Stderr: "unknown subcommand: rclone-list"}, errors.New("exit status 1")
+			}
+			if strings.Contains(script, "rclone-about") {
+				aboutCalls++
+				free := int64(500 * 1024 * 1024 * 1024)
+				if aboutCalls > 1 {
+					free = int64(520 * 1024 * 1024 * 1024)
+				}
+				return colab.RunResult{
+					Stdout: fmt.Sprintf(`{"remote":"gdrive:","total_bytes":%d,"used_bytes":%d,"free_bytes":%d,"trashed_bytes":0,"has_quota":true}`+"\n",
+						int64(1024*1024*1024*1024), int64(524*1024*1024*1024), free),
+				}, nil
+			}
+			if strings.Contains(script, "rclone-list") {
+				listCalls++
+				if missingDir {
+					return colab.RunResult{
+						Stdout: `{"remote":"gdrive:","path":"gdrive:Jasna/output","exists":false,"entries":[]}` + "\n",
+					}, nil
+				}
+				return colab.RunResult{
+					Stdout: `{"remote":"gdrive:","path":"gdrive:Jasna/output","exists":true,"entries":[{"name":"sub","path":"gdrive:Jasna/output/sub","is_dir":true,"size":0},{"name":"out.mp4","path":"gdrive:Jasna/output/out.mp4","is_dir":false,"size":104857600,"mod_time":"2026-12-05T02:00:00Z"}]}` + "\n",
+				}, nil
+			}
+			if strings.Contains(script, "rclone-delete") {
+				deleteCalls++
+				return colab.RunResult{Stdout: `{"ok":true,"path":"gdrive:Jasna/output/out.mp4"}` + "\n"}, nil
+			}
+			return colab.RunResult{}, nil
+		},
+	}
+
+	mgr := NewManager(spy, store, nil, nil)
+	mgr.mu.Lock()
+	mgr.workerReady["g_rc"] = workerbin.SHA256()
+	mgr.mu.Unlock()
+	defer mgr.Shutdown()
+
+	// 1. GetRcloneAbout caches 60s unless force=true
+	q1, err := mgr.GetRcloneAbout(context.Background(), "g_rc", "", false)
+	if err != nil || !q1.HasQuota || q1.Remote != "gdrive:" || q1.FreeBytes != 500*1024*1024*1024 {
+		t.Fatalf("unexpected GetRcloneAbout(1): err=%v q=%+v", err, q1)
+	}
+	q2, err := mgr.GetRcloneAbout(context.Background(), "g_rc", "gdrive:", false)
+	if err != nil || aboutCalls != 1 || q2.FreeBytes != q1.FreeBytes {
+		t.Fatalf("expected cached GetRcloneAbout without worker call, aboutCalls=%d err=%v q2=%+v", aboutCalls, err, q2)
+	}
+
+	// 2. ListRcloneFiles returns entries, Remotes from rclone.conf, DefaultPath, and attaches cached quota
+	listRes, err := mgr.ListRcloneFiles(context.Background(), "g_rc", "", true, false)
+	if err != nil || !listRes.Exists || len(listRes.Entries) != 2 || listRes.DefaultPath != "gdrive:Jasna/output" || len(listRes.Remotes) != 2 {
+		t.Fatalf("unexpected ListRcloneFiles result: err=%v res=%+v", err, listRes)
+	}
+	if listRes.Quota == nil || listRes.Quota.FreeBytes != 500*1024*1024*1024 {
+		t.Fatalf("expected attached cached quota, got %+v", listRes.Quota)
+	}
+
+	// 3. Non-existent directory returns exists=false cleanly
+	missingDir = true
+	missRes, err := mgr.ListRcloneFiles(context.Background(), "g_rc", "gdrive:Jasna/output", false, false)
+	if err != nil || missRes.Exists || len(missRes.Entries) != 0 {
+		t.Fatalf("expected exists=false empty entries, got err=%v res=%+v", err, missRes)
+	}
+	missingDir = false
+
+	// 4. DeleteRcloneEntry rejects remote root and path traversal; valid delete invalidates quota cache
+	if err := mgr.DeleteRcloneEntry(context.Background(), "g_rc", "gdrive:", true); err == nil {
+		t.Fatal("expected deleting remote root gdrive: to be rejected")
+	}
+	if err := mgr.DeleteRcloneEntry(context.Background(), "g_rc", "gdrive:../escape", false); err == nil {
+		t.Fatal("expected deleting traversal path to be rejected")
+	}
+	if err := mgr.DeleteRcloneEntry(context.Background(), "g_rc", "gdrive:Jasna/output/out.mp4", false); err != nil || deleteCalls != 1 {
+		t.Fatalf("expected DeleteRcloneEntry to succeed, err=%v calls=%d", err, deleteCalls)
+	}
+	q3, err := mgr.GetRcloneAbout(context.Background(), "g_rc", "", false)
+	if err != nil || aboutCalls != 2 || q3.FreeBytes != 520*1024*1024*1024 {
+		t.Fatalf("expected quota cache invalidated after delete, calls=%d err=%v q3=%+v", aboutCalls, err, q3)
+	}
+
+	// 5. Old worker unknown subcommand surfaces clear upgrade prompt
+	failOldWorker = true
+	if _, err := mgr.ListRcloneFiles(context.Background(), "g_rc", "", false, false); err == nil || !strings.Contains(err.Error(), "升级 Worker") {
+		t.Fatalf("expected friendly Worker upgrade message on unknown subcommand, got err=%v", err)
+	}
+	_ = listCalls
 }

@@ -314,7 +314,7 @@ func (m *Manager) ensureWorkerWithPolicy(ctx context.Context, session string, po
 						continue
 					}
 					if policy == workerEnsureManual && pending != "" {
-						return errors.New("当前有正在执行的任务，为避免正在运行的 Jasna 任务失控或损毁，已拒绝热替换远端 Worker；请等待任务完成后再试")
+						return errors.New("当前有旧脚本遗留任务正在执行或队列锁繁忙，已保护性延后替换远端 Worker；请等待遗留任务完成后再试")
 					}
 				}
 				return nil
@@ -373,9 +373,9 @@ func (m *Manager) setWorkerUpgradeDeferred(session, reason string, mandatory boo
 
 func (m *Manager) setWorkerManualHold(session, remoteVer string) {
 	verLabel := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(remoteVer), "v"), "V")
-	reason := "检测到新版 Worker，当前已关闭自动升级（空闲时可手动点击「升级 Worker」）"
+	reason := "检测到新版 Worker，当前已关闭自动升级（可随时手动点击「升级 Worker」，运行中的原生任务不受影响）"
 	if verLabel != "" {
-		reason = fmt.Sprintf("检测到新版 Worker，当前已关闭自动升级（远端 v%s，空闲时可手动点击「升级 Worker」）", verLabel)
+		reason = fmt.Sprintf("检测到新版 Worker，当前已关闭自动升级（远端 v%s，可随时手动点击「升级 Worker」，运行中的原生任务不受影响）", verLabel)
 	} else {
 		verLabel = "compatible"
 	}
@@ -422,17 +422,15 @@ func normalizeJasnaRootOrDefault(raw string) string {
 }
 
 func buildSSHWorkerBusyDetectSnippet(jasnaRoot string, checkQueueLock bool) string {
-	jasnaRoot = normalizeJasnaRootOrDefault(jasnaRoot)
+	_ = jasnaRoot
 	queueLockCheck := ""
 	if checkQueueLock {
 		qLock := shellQuote(jasnaStateBase + "/queue.lock")
 		queueLockCheck = fmt.Sprintf(
-			"if [ -z \"$BUSY_DETAIL\" ] && [ -f %s ] && ! flock -n %s true 2>/dev/null; then BUSY_DETAIL=\"queue.lock held\"; fi; ",
+			"if [ -z \"$BUSY_DETAIL\" ] && command -v flock >/dev/null 2>&1 && [ -f %s ] && ! flock -n %s true 2>/dev/null; then BUSY_DETAIL=\"queue.lock held\"; fi; ",
 			qLock, qLock,
 		)
 	}
-	installLock := shellQuote(jasnaRoot + "/install.lock")
-	locksDir := shellQuote(jasnaRoot + "/locks")
 	return fmt.Sprintf(
 		"if [ -d /proc ]; then "+
 			"for _cf in /proc/[0-9]*/cmdline; do "+
@@ -458,32 +456,45 @@ func buildSSHWorkerBusyDetectSnippet(jasnaRoot string, checkQueueLock bool) stri
 			"[ $# -gt 0 ] || continue; "+
 			"_base=\"${1##*/}\"; "+
 			"shift; "+
-			"_sub=\"${1:-}\"; "+
 			"case \"$_base\" in "+
 			"tmux|tmux:*) continue ;; "+
-			"colab-worker) case \"$_sub\" in task-run|deploy-run|download-run|retry-upload-run|post-export-hook|queue-dispatch) BUSY_DETAIL=\"PID $_pid: $(printf '%%.100s' \"$_cmd\")\"; break ;; esac ;; "+
-			"jasna) for _arg in \"$@\"; do case \"$_arg\" in run|trial|-i|--input|-o|--output|--online|--ltx-trial|--restoration-model-name|--working-directory|--input=*|--output=*|--restoration-model-name=*|--working-directory=*) BUSY_DETAIL=\"PID $_pid: $(printf '%%.100s' \"$_cmd\")\"; break ;; esac; done; [ -n \"$BUSY_DETAIL\" ] && break ;; "+
-			"sh|bash|dash|zsh|python|python3|python3.*) case \"$_cmd\" in *\"jasna.sh\"*|*\"run_task.sh\"*|*\"run_batch_queue.py\"*|*\"run_download.py\"*|*\"run_deploy.sh\"*) BUSY_DETAIL=\"PID $_pid: $(printf '%%.100s' \"$_cmd\")\"; break ;; esac ;; "+
+			"jasna.sh) "+
+			"_jro=0; _jact=0; "+
+			"for _arg in \"$@\"; do "+
+			"case \"$_arg\" in "+
+			"run|trial|install|activate) _jact=1; break ;; "+
+			"status|-h|--help) _jro=1 ;; "+
+			"esac; "+
+			"done; "+
+			"if [ \"$_jact\" -eq 1 ] || [ \"$_jro\" -eq 0 ]; then BUSY_DETAIL=\"PID $_pid: $(printf '%%.100s' \"$_cmd\")\"; break; fi ;; "+
+			"run_task.sh|run_batch_queue.py|run_download.py|run_deploy.sh) "+
+			"BUSY_DETAIL=\"PID $_pid: $(printf '%%.100s' \"$_cmd\")\"; break ;; "+
+			"sh|bash|dash|zsh|ash|python|python3|python3.*) "+
+			"_match=0; "+
+			"while [ $# -gt 0 ]; do "+
+			"_tok=\"${1##*/}\"; shift; "+
+			"case \"$_tok\" in "+
+			"run_task.sh|run_batch_queue.py|run_download.py|run_deploy.sh) _match=1; break ;; "+
+			"jasna.sh) "+
+			"_jro=0; _jact=0; "+
+			"for _arg in \"$@\"; do "+
+			"case \"$_arg\" in "+
+			"run|trial|install|activate) _jact=1; break ;; "+
+			"status|-h|--help) _jro=1 ;; "+
+			"esac; "+
+			"done; "+
+			"if [ \"$_jact\" -eq 1 ] || [ \"$_jro\" -eq 0 ]; then _match=1; fi; "+
+			"break ;; "+
+			"esac; "+
+			"done; "+
+			"if [ \"$_match\" -eq 1 ]; then BUSY_DETAIL=\"PID $_pid: $(printf '%%.100s' \"$_cmd\")\"; break; fi ;; "+
 			"esac; "+
 			"done; "+
 			"fi; "+
-			"if [ -z \"$BUSY_DETAIL\" ] && command -v flock >/dev/null 2>&1; then "+
-			"%s"+
-			"if [ -z \"$BUSY_DETAIL\" ] && [ -f %s ] && ! flock -n %s true 2>/dev/null; then BUSY_DETAIL=\"install.lock held\"; fi; "+
-			"if [ -z \"$BUSY_DETAIL\" ] && [ -d %s ]; then "+
-			"for _lf in %s/slot_*.lock; do "+
-			"[ -f \"$_lf\" ] || continue; "+
-			"if ! flock -n \"$_lf\" true 2>/dev/null; then BUSY_DETAIL=\"slot lock held\"; break; fi; "+
-			"done; "+
-			"fi; "+
-			"fi",
+			"%s",
 		workerBusySentinel,
 		workerInstallBusySentinel,
 		queueLockCheck,
-		installLock,
-		installLock,
-		locksDir,
-		locksDir,
 	)
 }
 
@@ -504,7 +515,7 @@ func buildSSHWorkerCheckCmd(wantSHA, jasnaRoot string) string {
 		workerMissingSentinel,
 		workerReadySentinel,
 		workerRemoteVerSentinel,
-		buildSSHWorkerBusyDetectSnippet(jasnaRoot, true),
+		buildSSHWorkerBusyDetectSnippet(jasnaRoot, false),
 		workerBusySentinel,
 		workerOutdatedSentinel,
 	)
@@ -518,7 +529,7 @@ func buildSSHWorkerInstallCmd(jasnaRoot string) string {
 			"if [ -x \"$P\" ]; then "+
 			"if command -v flock >/dev/null 2>&1; then "+
 			"exec 9>>%s; "+
-			"if ! flock -n 9; then printf '%%s:%%s\\n' %s \"queue.lock held\"; exit 0; fi; "+
+			"if ! flock -w 5 9; then printf '%%s:%%s\\n' %s \"queue.lock held\"; exit 0; fi; "+
 			"fi; "+
 			"BUSY_DETAIL=\"\"; "+
 			"%s; "+
@@ -565,14 +576,13 @@ func buildDynamicStateBaseSnippet() string {
 }
 
 func buildSSHWorkerBusyDetectDynamic(jasnaRoot string, checkQueueLock bool) string {
-	rootExpr := resolveShellJasnaRootExpr(jasnaRoot)
+	_ = jasnaRoot
 	queueLockCheck := ""
 	if checkQueueLock {
-		queueLockCheck = `if [ -z "$BUSY_DETAIL" ] && [ -f "$SB/queue.lock" ] && ! flock -n "$SB/queue.lock" true 2>/dev/null; then BUSY_DETAIL="queue.lock held"; fi; `
+		queueLockCheck = `if [ -z "$BUSY_DETAIL" ] && command -v flock >/dev/null 2>&1 && [ -f "$SB/queue.lock" ] && ! flock -n "$SB/queue.lock" true 2>/dev/null; then BUSY_DETAIL="queue.lock held"; fi; `
 	}
 	return fmt.Sprintf(
-		"_JR=%s; "+
-			"if [ -d /proc ]; then "+
+		"if [ -d /proc ]; then "+
 			"for _cf in /proc/[0-9]*/cmdline; do "+
 			"[ -r \"$_cf\" ] || continue; "+
 			"_pid=\"${_cf#/proc/}\"; _pid=\"${_pid%%/cmdline}\"; "+
@@ -596,26 +606,42 @@ func buildSSHWorkerBusyDetectDynamic(jasnaRoot string, checkQueueLock bool) stri
 			"[ $# -gt 0 ] || continue; "+
 			"_base=\"${1##*/}\"; "+
 			"shift; "+
-			"_sub=\"${1:-}\"; "+
 			"case \"$_base\" in "+
 			"tmux|tmux:*) continue ;; "+
-			"colab-worker) case \"$_sub\" in task-run|deploy-run|download-run|retry-upload-run|post-export-hook|queue-dispatch) BUSY_DETAIL=\"PID $_pid: $(printf '%%.100s' \"$_cmd\")\"; break ;; esac ;; "+
-			"jasna) for _arg in \"$@\"; do case \"$_arg\" in run|trial|-i|--input|-o|--output|--online|--ltx-trial|--restoration-model-name|--working-directory|--input=*|--output=*|--restoration-model-name=*|--working-directory=*) BUSY_DETAIL=\"PID $_pid: $(printf '%%.100s' \"$_cmd\")\"; break ;; esac; done; [ -n \"$BUSY_DETAIL\" ] && break ;; "+
-			"sh|bash|dash|zsh|python|python3|python3.*) case \"$_cmd\" in *\"jasna.sh\"*|*\"run_task.sh\"*|*\"run_batch_queue.py\"*|*\"run_download.py\"*|*\"run_deploy.sh\"*) BUSY_DETAIL=\"PID $_pid: $(printf '%%.100s' \"$_cmd\")\"; break ;; esac ;; "+
+			"jasna.sh) "+
+			"_jro=0; _jact=0; "+
+			"for _arg in \"$@\"; do "+
+			"case \"$_arg\" in "+
+			"run|trial|install|activate) _jact=1; break ;; "+
+			"status|-h|--help) _jro=1 ;; "+
+			"esac; "+
+			"done; "+
+			"if [ \"$_jact\" -eq 1 ] || [ \"$_jro\" -eq 0 ]; then BUSY_DETAIL=\"PID $_pid: $(printf '%%.100s' \"$_cmd\")\"; break; fi ;; "+
+			"run_task.sh|run_batch_queue.py|run_download.py|run_deploy.sh) "+
+			"BUSY_DETAIL=\"PID $_pid: $(printf '%%.100s' \"$_cmd\")\"; break ;; "+
+			"sh|bash|dash|zsh|ash|python|python3|python3.*) "+
+			"_match=0; "+
+			"while [ $# -gt 0 ]; do "+
+			"_tok=\"${1##*/}\"; shift; "+
+			"case \"$_tok\" in "+
+			"run_task.sh|run_batch_queue.py|run_download.py|run_deploy.sh) _match=1; break ;; "+
+			"jasna.sh) "+
+			"_jro=0; _jact=0; "+
+			"for _arg in \"$@\"; do "+
+			"case \"$_arg\" in "+
+			"run|trial|install|activate) _jact=1; break ;; "+
+			"status|-h|--help) _jro=1 ;; "+
+			"esac; "+
+			"done; "+
+			"if [ \"$_jact\" -eq 1 ] || [ \"$_jro\" -eq 0 ]; then _match=1; fi; "+
+			"break ;; "+
+			"esac; "+
+			"done; "+
+			"if [ \"$_match\" -eq 1 ]; then BUSY_DETAIL=\"PID $_pid: $(printf '%%.100s' \"$_cmd\")\"; break; fi ;; "+
 			"esac; "+
 			"done; "+
 			"fi; "+
-			"if [ -z \"$BUSY_DETAIL\" ] && command -v flock >/dev/null 2>&1; then "+
-			"%s"+
-			"if [ -z \"$BUSY_DETAIL\" ] && [ -f \"$_JR/install.lock\" ] && ! flock -n \"$_JR/install.lock\" true 2>/dev/null; then BUSY_DETAIL=\"install.lock held\"; fi; "+
-			"if [ -z \"$BUSY_DETAIL\" ] && [ -d \"$_JR/locks\" ]; then "+
-			"for _lf in \"$_JR/locks\"/slot_*.lock; do "+
-			"[ -f \"$_lf\" ] || continue; "+
-			"if ! flock -n \"$_lf\" true 2>/dev/null; then BUSY_DETAIL=\"slot lock held\"; break; fi; "+
-			"done; "+
-			"fi; "+
-			"fi",
-		rootExpr,
+			"%s",
 		workerBusySentinel,
 		workerInstallBusySentinel,
 		queueLockCheck,
@@ -640,7 +666,7 @@ func buildSSHWorkerCheckCmdDynamic(wantSHA, jasnaRoot string) string {
 		workerMissingSentinel,
 		workerReadySentinel,
 		workerRemoteVerSentinel,
-		buildSSHWorkerBusyDetectDynamic(jasnaRoot, true),
+		buildSSHWorkerBusyDetectDynamic(jasnaRoot, false),
 		workerBusySentinel,
 		workerOutdatedSentinel,
 	)
@@ -653,7 +679,7 @@ func buildSSHWorkerInstallCmdDynamic(jasnaRoot string) string {
 			"if [ -x \"$P\" ]; then "+
 			"if command -v flock >/dev/null 2>&1; then "+
 			"exec 9>>\"$SB/queue.lock\"; "+
-			"if ! flock -n 9; then printf '%%s:%%s\\n' %s \"queue.lock held\"; exit 0; fi; "+
+			"if ! flock -w 5 9; then printf '%%s:%%s\\n' %s \"queue.lock held\"; exit 0; fi; "+
 			"fi; "+
 			"BUSY_DETAIL=\"\"; "+
 			"%s; "+
@@ -694,6 +720,7 @@ func (m *Manager) ensureLocalWorker(ctx context.Context, session, wantSHA, jasna
 	isMissing := statErr != nil || info.IsDir()
 	autoUpgrade := m.isAutoUpgradeWorkerEnabled()
 
+	needsMandatory := policy == workerEnsureMandatory || alreadyMandatory
 	if !isMissing {
 		if gotSHA, err := fileSHA256Hex(workerPath); err == nil && gotSHA == wantSHA {
 			if info.Mode()&0111 == 0 {
@@ -706,8 +733,9 @@ func (m *Manager) ensureLocalWorker(ctx context.Context, session, wantSHA, jasna
 		if verOut, _, verErr := m.execRemoteShell(ctx, session, shellQuote(workerPath)+" version 2>/dev/null | head -n 1 || true", nil); verErr == nil {
 			remoteVer = strings.TrimSpace(strings.SplitN(verOut, "\n", 2)[0])
 		}
-		needsMandatory := policy == workerEnsureMandatory || alreadyMandatory || !isWorkerVersionCompatible(remoteVer, minRequiredWorkerVersion)
-		chkCmd := "BUSY_DETAIL=\"\"; " + buildSSHWorkerBusyDetectDynamic(jasnaRoot, true) + "; if [ -n \"$BUSY_DETAIL\" ]; then printf '%s:%s\\n' " + workerBusySentinel + " \"$BUSY_DETAIL\"; fi"
+		needsMandatory = needsMandatory || !isWorkerVersionCompatible(remoteVer, minRequiredWorkerVersion)
+		chkCmd := fmt.Sprintf("SB=%s; BUSY_DETAIL=\"\"; %s; if [ -n \"$BUSY_DETAIL\" ]; then printf '%%s:%%s\\n' %s \"$BUSY_DETAIL\"; fi",
+			shellQuote(stateBase), buildSSHWorkerBusyDetectDynamic(jasnaRoot, false), workerBusySentinel)
 		if chkOut, _, _ := m.execRemoteShell(ctx, session, chkCmd, nil); chkOut != "" {
 			if busy, detail := extractWorkerBusyDetail(chkOut); busy {
 				return handleBusy(detail, needsMandatory)
@@ -752,13 +780,46 @@ func (m *Manager) ensureLocalWorker(ctx context.Context, session, wantSHA, jasna
 	}
 
 	if !isMissing {
-		needsMandatory := policy == workerEnsureMandatory || alreadyMandatory
-		chkCmd := "BUSY_DETAIL=\"\"; " + buildSSHWorkerBusyDetectDynamic(jasnaRoot, true) + "; if [ -n \"$BUSY_DETAIL\" ]; then printf '%s:%s\\n' " + workerBusySentinel + " \"$BUSY_DETAIL\"; fi"
-		if chkOut, _, _ := m.execRemoteShell(ctx, session, chkCmd, nil); chkOut != "" {
-			if busy, detail := extractWorkerBusyDetail(chkOut); busy {
-				return handleBusy(detail, needsMandatory)
+		swapCmd := fmt.Sprintf(
+			"set -e; SB=%s; P=%s; TMP=%s; "+
+				"if [ -x \"$P\" ]; then "+
+				"if command -v flock >/dev/null 2>&1; then "+
+				"exec 9>>\"$SB/queue.lock\"; "+
+				"if ! flock -w 5 9; then printf '%%s:%%s\\n' %s \"queue.lock held\"; exit 0; fi; "+
+				"fi; "+
+				"BUSY_DETAIL=\"\"; "+
+				"%s; "+
+				"if [ -n \"$BUSY_DETAIL\" ]; then printf '%%s:%%s\\n' %s \"$BUSY_DETAIL\"; exit 0; fi; "+
+				"fi; "+
+				"mv -f -- \"$TMP\" \"$P\"; echo %s",
+			shellQuote(stateBase),
+			shellQuote(workerPath),
+			shellQuote(tmpPath),
+			workerInstallBusySentinel,
+			buildSSHWorkerBusyDetectDynamic(jasnaRoot, false),
+			workerInstallBusySentinel,
+			workerReadySentinel,
+		)
+		stOut, stErr, iErr := m.execRemoteShell(ctx, session, swapCmd, nil)
+		if iErr != nil {
+			msg := strings.TrimSpace(stErr)
+			if msg == "" {
+				msg = strings.TrimSpace(stOut)
 			}
+			if msg != "" {
+				return fmt.Errorf("安装本机 worker 失败 (%s): %w", msg, iErr)
+			}
+			return fmt.Errorf("安装本机 worker 失败: %w", iErr)
 		}
+		if busy, detail := extractWorkerBusyDetail(stOut); busy {
+			return handleBusy(detail, needsMandatory)
+		}
+		if !strings.Contains(stOut, workerReadySentinel) {
+			return errors.New("安装本机 worker 失败")
+		}
+		cleanupTmp = false
+		m.setWorkerCachedReady(session, wantSHA)
+		return nil
 	}
 
 	if err := os.Rename(tmpPath, workerPath); err != nil {
@@ -770,9 +831,8 @@ func (m *Manager) ensureLocalWorker(ctx context.Context, session, wantSHA, jasna
 }
 
 func buildPyWorkerDetectHelper(jasnaRoot, busyTag string, checkQueueLock bool) string {
-	jasnaRoot = normalizeJasnaRootOrDefault(jasnaRoot)
+	_ = jasnaRoot
 	return fmt.Sprintf(`_busy_tag = %q
-_jasna_root = %q
 _queue_lock = %q
 def _unwrap_env(_parts):
     if not _parts or os.path.basename(_parts[0]) != "env":
@@ -809,8 +869,18 @@ def _is_locked(_lp):
     except Exception:
         return False
 
+def _is_legacy_jasna_sh_busy(_args):
+    _ro = False
+    for _a in _args:
+        if _a in ("run", "trial", "install", "activate"):
+            return True
+        if _a in ("status", "-h", "--help"):
+            _ro = True
+    return not _ro
+
 def _detect_busy(_skip_extra=""):
     _self_pids = {str(os.getpid()), str(os.getppid())}
+    _legacy_scripts = ("run_task.sh", "run_batch_queue.py", "run_download.py", "run_deploy.sh")
     if os.path.isdir("/proc"):
         for _ent in os.listdir("/proc"):
             if not _ent.isdigit() or _ent in _self_pids:
@@ -830,34 +900,37 @@ def _detect_busy(_skip_extra=""):
                 _base = os.path.basename(_exe[0])
                 if _base == "tmux" or _base.startswith("tmux:"):
                     continue
-                _sub = _exe[1] if len(_exe) > 1 else ""
-                _matched = (
-                    (_base == "colab-worker" and _sub in ("task-run", "deploy-run", "download-run", "retry-upload-run", "post-export-hook", "queue-dispatch"))
-                    or (_base == "jasna" and (_sub in ("run", "trial") or any(a in ("--input", "-i", "--output", "-o", "--online", "--ltx-trial", "--restoration-model-name", "--working-directory") or a.startswith(("--input=", "--output=", "--restoration-model-name=", "--working-directory=")) for a in _exe[1:])))
-                    or ((_base in ("sh", "bash", "dash", "zsh") or _base.startswith("python")) and any(_k in _cmd for _k in ("jasna.sh", "run_task.sh", "run_batch_queue.py", "run_download.py", "run_deploy.sh")))
-                )
+                _matched = False
+                if _base in _legacy_scripts:
+                    _matched = True
+                elif _base == "jasna.sh":
+                    _matched = _is_legacy_jasna_sh_busy(_exe[1:])
+                elif _base in ("sh", "bash", "dash", "zsh", "ash") or _base.startswith("python"):
+                    for _idx, _tok in enumerate(_exe[1:], start=1):
+                        _tb = os.path.basename(_tok)
+                        if _tb in _legacy_scripts:
+                            _matched = True
+                            break
+                        if _tb == "jasna.sh":
+                            _matched = _is_legacy_jasna_sh_busy(_exe[_idx + 1:])
+                            break
                 if _matched:
                     return f"PID {_ent}: {_cmd[:100]}"
             except Exception:
                 pass
     if %s and _is_locked(_queue_lock):
         return "queue.lock held"
-    if _is_locked(os.path.join(_jasna_root, "install.lock")):
-        return "install.lock held"
-    for _sf in glob.glob(os.path.join(_jasna_root, "locks", "slot_*.lock")):
-        if _is_locked(_sf):
-            return "slot lock held"
     return ""
-`, busyTag, jasnaRoot, jasnaStateBase+"/queue.lock", map[bool]string{true: "True", false: "False"}[checkQueueLock])
+`, busyTag, jasnaStateBase+"/queue.lock", map[bool]string{true: "True", false: "False"}[checkQueueLock])
 }
 
 func buildPyWorkerCheckScript(wantSHA, jasnaRoot string) string {
-	return fmt.Sprintf(`import fcntl, glob, hashlib, os, subprocess
+	return fmt.Sprintf(`import fcntl, hashlib, os, subprocess
 _p = %q
 _want = %q
 _ver_tag = %q
 `, workerRemotePath, wantSHA, workerRemoteVerSentinel) +
-		buildPyWorkerDetectHelper(jasnaRoot, workerBusySentinel, true) +
+		buildPyWorkerDetectHelper(jasnaRoot, workerBusySentinel, false) +
 		fmt.Sprintf(`if not (os.path.isfile(_p) and os.access(_p, os.X_OK)):
     print(%q)
 else:
@@ -885,7 +958,7 @@ else:
 }
 
 func buildPyWorkerPushScript(b64Gz, jasnaRoot string) string {
-	return fmt.Sprintf(`import base64, fcntl, glob, gzip, os, tempfile
+	return fmt.Sprintf(`import base64, fcntl, gzip, os, tempfile, time
 _p = %q
 `, workerRemotePath) +
 		buildPyWorkerDetectHelper(jasnaRoot, workerInstallBusySentinel, false) +
@@ -899,10 +972,19 @@ try:
         _f.write(_raw)
     os.chmod(_tmp, 0o700)
     if os.path.isfile(_p) and os.access(_p, os.X_OK):
-        try:
-            _lock_f = open(_queue_lock, "a+")
-            fcntl.flock(_lock_f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except (BlockingIOError, OSError):
+        _lock_f = open(_queue_lock, "a+")
+        _deadline = time.monotonic() + 5.0
+        _locked = False
+        while True:
+            try:
+                fcntl.flock(_lock_f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                _locked = True
+                break
+            except (BlockingIOError, OSError):
+                if time.monotonic() >= _deadline:
+                    break
+                time.sleep(0.1)
+        if not _locked:
             try:
                 os.unlink(_tmp)
             except Exception:
@@ -940,18 +1022,18 @@ print(%q)
 func (m *Manager) checkAndDeployWorker(ctx context.Context, session, wantSHA string, policy workerEnsurePolicy) error {
 	handleBusy := func(detail string, mandatory bool) error {
 		detail = strings.TrimSpace(detail)
-		reason := "检测到运行中任务，已延后升级远端 Worker（任务结束后自动完成，当前任务不受影响）"
-		errMsg := "当前有任务正在执行中，为避免正在运行的 Jasna 任务失控或损毁，已拒绝热替换远端 Worker；请等待任务完成后再试"
+		reason := "检测到旧脚本遗留任务或队列锁繁忙，已保护性延后升级远端 Worker（待条件满足后自动完成，原生运行中任务不受影响）"
+		errMsg := "当前检测到旧脚本遗留任务正在运行或队列锁繁忙，为避免迁移遗留脚本时影响任务执行，已延后热替换远端 Worker；请稍后再试"
 		if mandatory {
-			reason = "检测到运行中任务，功能/最低版本强制升级已延后至任务结束后自动完成（当前任务不受影响）"
+			reason = "检测到旧脚本遗留任务或队列锁繁忙，功能/最低版本强制升级已延后至条件满足后自动完成（原生运行中任务不受影响）"
 		}
 		if detail != "" {
 			if mandatory {
-				reason = fmt.Sprintf("检测到运行中任务（%s），功能/最低版本强制升级已延后至任务结束后自动完成（当前任务不受影响）", detail)
+				reason = fmt.Sprintf("检测到旧脚本遗留任务或队列锁繁忙（%s），功能/最低版本强制升级已延后至条件满足后自动完成（原生运行中任务不受影响）", detail)
 			} else {
-				reason = fmt.Sprintf("检测到运行中任务（%s），已延后升级远端 Worker（任务结束后自动完成，当前任务不受影响）", detail)
+				reason = fmt.Sprintf("检测到旧脚本遗留任务或队列锁繁忙（%s），已保护性延后升级远端 Worker（待条件满足后自动完成）", detail)
 			}
-			errMsg = fmt.Sprintf("当前有任务正在执行中（%s），为避免正在运行的 Jasna 任务失控或损毁，已拒绝热替换远端 Worker；请等待任务完成后再试", detail)
+			errMsg = fmt.Sprintf("当前检测到旧脚本遗留任务正在运行或队列锁繁忙（%s），为避免影响任务执行，已拒绝热替换远端 Worker；请稍后再试", detail)
 		}
 		m.setWorkerUpgradeDeferred(session, reason, mandatory)
 		if policy == workerEnsureManual {
@@ -1163,7 +1245,7 @@ func (m *Manager) execWorker(ctx context.Context, session string, args []string,
 			if upErr == nil && m.isWorkerCachedReady(session) {
 				stdout, stderr, err = runWorkerCmd()
 			} else if upErr == nil && m.isWorkerUpgradeMandatory(session) {
-				return colab.RunResult{Stdout: stdout, Stderr: stderr}, errors.New("当前功能需要新版 colab-worker，因设备上有 Jasna 任务正在运行已保护性延后，将在任务空闲后自动强制升级（现有任务不受影响）")
+				return colab.RunResult{Stdout: stdout, Stderr: stderr}, errors.New("当前功能需要新版 colab-worker，因检测到旧脚本遗留任务或队列锁繁忙已保护性延后，将在条件满足后自动强制升级（现有任务不受影响）")
 			}
 		} else if err != nil && (strings.Contains(stderr, "No such file") || strings.Contains(stderr, "not found") || strings.Contains(err.Error(), "127")) {
 			m.mu.Lock()
@@ -1224,7 +1306,7 @@ if _p.returncode != 0:
 			return m.runner.Run(ctx, colab.RunOptions{AccountID: ref.AccountID, Stdin: strings.NewReader(bridgePy)}, "exec", "-s", ref.SessionName, "--timeout", tStr)
 		}
 		if upErr == nil && m.isWorkerUpgradeMandatory(session) {
-			return res, errors.New("当前功能需要新版 colab-worker，因设备上有 Jasna 任务正在运行已保护性延后，将在任务空闲后自动强制升级（现有任务不受影响）")
+			return res, errors.New("当前功能需要新版 colab-worker，因检测到旧脚本遗留任务或队列锁繁忙已保护性延后，将在条件满足后自动强制升级（现有任务不受影响）")
 		}
 	}
 	return res, err

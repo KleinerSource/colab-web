@@ -25,38 +25,61 @@ type WorkerUpgradeResult struct {
 	Message       string   `json:"message"`
 }
 
+func isLegacyScriptProcLabel(label string) bool {
+	for _, pat := range []string{"(jasna.sh)", "(run_task.sh)", "(run_batch_queue.py)", "(run_download.py)", "(run_deploy.sh)"} {
+		if strings.Contains(label, pat) {
+			return true
+		}
+	}
+	return false
+}
+
 func collectActiveBlockers(jasnaRoot string) []string {
 	var blockers []string
-	var activeJasnaTmux int
-	for _, s := range listRunningJasna("") {
-		if isTmuxSessionRunningTask(s) {
-			activeJasnaTmux++
-			blockers = append(blockers, "tmux:"+s)
+	seen := make(map[string]struct{})
+	add := func(label string) {
+		if label == "" {
+			return
+		}
+		if _, ok := seen[label]; !ok {
+			seen[label] = struct{}{}
+			blockers = append(blockers, label)
 		}
 	}
-	if isTmuxSessionRunningTask(deployTmuxName) {
-		blockers = append(blockers, "tmux:"+deployTmuxName)
+
+	legacyInfo := inspectLegacyState(jasnaRoot)
+	for _, tid := range legacyInfo.LegacyRunningTasks {
+		tmuxName := resolveTaskTmuxName(filepath.Join(stateBase, tid), tid)
+		add("legacy-tmux:" + tmuxName)
 	}
-	for _, s := range listRunningDownloadTmux() {
-		if isTmuxSessionRunningTask(s) {
-			blockers = append(blockers, "tmux:"+s)
+
+	dlPaths, _ := filepath.Glob(filepath.Join(downloadStateBase, "dl_*", "status.json"))
+	sort.Strings(dlPaths)
+	for _, stPath := range dlPaths {
+		bdir := filepath.Dir(stPath)
+		if !fileExists(filepath.Join(bdir, "run_download.py")) {
+			continue
+		}
+		var b DownloadBatchStatus
+		if loadJSON(stPath, &b) != nil {
+			continue
+		}
+		bid := b.ID
+		if bid == "" {
+			bid = filepath.Base(bdir)
+		}
+		tmuxName := b.TmuxSession
+		if tmuxName == "" {
+			tmuxName = "cw_" + bid
+		}
+		if tmuxAlive(tmuxName) && isTmuxSessionBusy(tmuxName) {
+			add("legacy-tmux:" + tmuxName)
 		}
 	}
-	slotCnt := countHeldProcessSlots(jasnaRoot)
-	if slotCnt > activeJasnaTmux {
-		blockers = append(blockers, fmt.Sprintf("外部 Jasna 槽位锁占用(%d)", slotCnt))
-	}
-	if isInstallLockHeld(jasnaRoot) {
-		blockers = append(blockers, "install.lock 正在被安装进程占用")
-	}
-	if procs := detectRunningJasnaProcesses(jasnaRoot); len(procs) > 0 && len(blockers) == 0 {
-		blockers = append(blockers, procs...)
-	} else if len(procs) > 0 {
-		// Append any external script/jasna process not obvious from tmux names alone.
-		for _, p := range procs {
-			if strings.Contains(p, "(jasna.sh)") || strings.Contains(p, "(run_task.sh)") || strings.Contains(p, "(run_batch_queue.py)") || strings.Contains(p, "(run_download.py)") {
-				blockers = append(blockers, p)
-			}
+
+	for _, p := range detectRunningJasnaProcesses(jasnaRoot) {
+		if isLegacyScriptProcLabel(p) {
+			add(p)
 		}
 	}
 	return blockers
@@ -225,7 +248,7 @@ func cmdUpgradeWorker(args []string) error {
 
 	return withQueueLock(func() error {
 		if blockers := collectActiveBlockers(jasnaRoot); len(blockers) > 0 {
-			return fmt.Errorf("当前有任务正在执行中（%s），为避免正在运行的 Jasna 任务失控或损毁，已拒绝执行升级迁移；请等待任务完成后再试", strings.Join(blockers, ", "))
+			return fmt.Errorf("当前有旧脚本遗留任务正在执行中（%s），为避免迁移遗留脚本时影响运行中的任务，已拒绝执行升级迁移；请等待遗留任务完成后再试", strings.Join(blockers, ", "))
 		}
 
 		bridgeUpdated := ensureLegacyQueueDispatchBridgeLocked()

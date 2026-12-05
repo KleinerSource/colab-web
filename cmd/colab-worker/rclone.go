@@ -3,6 +3,7 @@ package main
 import (
 	"archive/zip"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +14,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"time"
 )
@@ -299,4 +301,339 @@ func ensureRcloneInstalled(jasnaRoot, logPath, httpProxy, httpsProxy, noProxy st
 		pkgErr = errors.New("系统包管理器执行完成但未找到 rclone 可执行文件")
 	}
 	return "", false, fmt.Errorf("自动下载并部署 rclone 失败（直连下载：%v；包管理器：%v）。请检查网络或代理配置后重试", dlErr, pkgErr)
+}
+
+type rcloneQuotaPayload struct {
+	Remote       string `json:"remote"`
+	TotalBytes   int64  `json:"total_bytes"`
+	UsedBytes    int64  `json:"used_bytes"`
+	FreeBytes    int64  `json:"free_bytes"`
+	TrashedBytes int64  `json:"trashed_bytes"`
+	OtherBytes   int64  `json:"other_bytes,omitempty"`
+	HasQuota     bool   `json:"has_quota"`
+}
+
+type rcloneListEntry struct {
+	Name     string `json:"name"`
+	Path     string `json:"path"`
+	IsDir    bool   `json:"is_dir"`
+	Size     int64  `json:"size"`
+	ModTime  string `json:"mod_time,omitempty"`
+	MimeType string `json:"mime_type,omitempty"`
+}
+
+type rcloneListPayload struct {
+	Remote  string            `json:"remote"`
+	Path    string            `json:"path"`
+	Exists  bool              `json:"exists"`
+	Entries []rcloneListEntry `json:"entries"`
+}
+
+func splitAndValidateRclonePath(raw string) (remote, subPath, fullPath string, err error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", "", "", errors.New("rclone 路径不能为空")
+	}
+	colonIdx := strings.IndexByte(trimmed, ':')
+	if colonIdx <= 0 {
+		return "", "", "", errors.New("rclone 路径必须包含远端名称前缀（如 gdrive:）")
+	}
+	remotePrefix := trimmed[:colonIdx+1]
+	if !reRcloneRemote.MatchString(remotePrefix) {
+		return "", "", "", fmt.Errorf("无效的 rclone 远端名称: %q", remotePrefix)
+	}
+	rawSub := strings.ReplaceAll(trimmed[colonIdx+1:], "\\", "/")
+	rawSub = strings.Trim(rawSub, "/")
+	var cleanParts []string
+	if rawSub != "" {
+		for _, seg := range strings.Split(rawSub, "/") {
+			if seg == "" {
+				continue
+			}
+			if seg == "." || seg == ".." {
+				return "", "", "", errors.New("rclone 路径不允许包含 . 或 ..")
+			}
+			cleanParts = append(cleanParts, seg)
+		}
+	}
+	subPath = strings.Join(cleanParts, "/")
+	fullPath = remotePrefix + subPath
+	return remotePrefix, subPath, fullPath, nil
+}
+
+func prepareRcloneRuntime(jasnaRoot, rcloneCfg, httpProxy, httpsProxy, noProxy string) (rcloneBin, rcPath string, env []string, err error) {
+	resolvedRoot := resolveJasnaRoot(jasnaRoot)
+	rcloneBin, _, err = ensureRcloneInstalled(resolvedRoot, "", httpProxy, httpsProxy, noProxy, nil)
+	if err != nil {
+		return "", "", nil, err
+	}
+	if strings.TrimSpace(rcloneCfg) != "" {
+		rcPath, err = syncRcloneConfig(resolvedRoot, rcloneCfg)
+		if err != nil {
+			return "", "", nil, fmt.Errorf("写入 rclone.conf 失败: %w", err)
+		}
+	}
+	if rcPath == "" {
+		rcPath = findRcloneConfigPath(resolvedRoot)
+	}
+	if rcPath == "" {
+		return "", "", nil, errors.New("当前节点尚未配置 rclone.conf")
+	}
+	_ = os.Chmod(rcPath, 0o600)
+	env = append(buildProxyEnv(httpProxy, httpsProxy, noProxy), "RCLONE_CONFIG="+rcPath)
+	return rcloneBin, rcPath, env, nil
+}
+
+func formatRcloneCmdError(out []byte, runErr error, fallback string) string {
+	msg := strings.TrimSpace(string(out))
+	if msg == "" && runErr != nil {
+		msg = fallback + ": " + runErr.Error()
+	}
+	if strings.Contains(msg, "didn't find section in config file") {
+		msg += "（请检查远端名称是否与 rclone.conf 中的 [section] 一致）"
+	}
+	return msg
+}
+
+func isRcloneNotFoundOutput(out []byte, runErr error) bool {
+	var exitErr *exec.ExitError
+	if errors.As(runErr, &exitErr) && exitErr.ExitCode() == 3 {
+		return true
+	}
+	lower := strings.ToLower(string(out))
+	return strings.Contains(lower, "directory not found") ||
+		strings.Contains(lower, "object not found") ||
+		strings.Contains(lower, "not found")
+}
+
+func cmdRcloneAbout() error {
+	var req struct {
+		JasnaRoot    string `json:"jasna_root"`
+		Remote       string `json:"remote"`
+		RcloneConfig string `json:"rclone_config"`
+		HTTPProxy    string `json:"http_proxy"`
+		HTTPSProxy   string `json:"https_proxy"`
+		NoProxy      string `json:"no_proxy"`
+	}
+	if err := json.NewDecoder(os.Stdin).Decode(&req); err != nil {
+		return fmt.Errorf("解析 rclone-about 参数失败: %w", err)
+	}
+	rawRemote := strings.TrimSpace(req.Remote)
+	if rawRemote == "" {
+		return errors.New("请指定 rclone 远端名称")
+	}
+	if !strings.HasSuffix(rawRemote, ":") {
+		if idx := strings.IndexByte(rawRemote, ':'); idx > 0 {
+			rawRemote = rawRemote[:idx+1]
+		} else {
+			rawRemote += ":"
+		}
+	}
+	if !reRcloneRemote.MatchString(rawRemote) {
+		return fmt.Errorf("无效的 rclone 远端名称: %q", rawRemote)
+	}
+
+	rcloneBin, _, env, err := prepareRcloneRuntime(req.JasnaRoot, req.RcloneConfig, req.HTTPProxy, req.HTTPSProxy, req.NoProxy)
+	if err != nil {
+		return err
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, rcloneBin, "about", rawRemote, "--json")
+	cmd.Env = env
+	out, runErr := cmd.CombinedOutput()
+	if runErr != nil {
+		return errors.New(formatRcloneCmdError(out, runErr, "查询 rclone 远端空间失败"))
+	}
+
+	var rawAbout struct {
+		Total   *int64 `json:"total"`
+		Used    *int64 `json:"used"`
+		Free    *int64 `json:"free"`
+		Trashed *int64 `json:"trashed"`
+		Other   *int64 `json:"other"`
+	}
+	trimmedOut := strings.TrimSpace(string(out))
+	if start := strings.IndexByte(trimmedOut, '{'); start >= 0 {
+		trimmedOut = trimmedOut[start:]
+	}
+	if err := json.Unmarshal([]byte(trimmedOut), &rawAbout); err != nil {
+		return fmt.Errorf("解析 rclone about 输出失败: %w", err)
+	}
+
+	payload := rcloneQuotaPayload{
+		Remote:   rawRemote,
+		HasQuota: rawAbout.Total != nil || rawAbout.Free != nil || rawAbout.Used != nil,
+	}
+	if rawAbout.Total != nil {
+		payload.TotalBytes = *rawAbout.Total
+	}
+	if rawAbout.Used != nil {
+		payload.UsedBytes = *rawAbout.Used
+	}
+	if rawAbout.Free != nil {
+		payload.FreeBytes = *rawAbout.Free
+	} else if rawAbout.Total != nil && rawAbout.Used != nil && *rawAbout.Total > *rawAbout.Used {
+		payload.FreeBytes = *rawAbout.Total - *rawAbout.Used
+	}
+	if rawAbout.Trashed != nil {
+		payload.TrashedBytes = *rawAbout.Trashed
+	}
+	if rawAbout.Other != nil {
+		payload.OtherBytes = *rawAbout.Other
+	}
+
+	b, _ := json.Marshal(payload)
+	fmt.Println(string(b))
+	return nil
+}
+
+func cmdRcloneList() error {
+	var req struct {
+		JasnaRoot    string `json:"jasna_root"`
+		Path         string `json:"path"`
+		RcloneConfig string `json:"rclone_config"`
+		HTTPProxy    string `json:"http_proxy"`
+		HTTPSProxy   string `json:"https_proxy"`
+		NoProxy      string `json:"no_proxy"`
+	}
+	if err := json.NewDecoder(os.Stdin).Decode(&req); err != nil {
+		return fmt.Errorf("解析 rclone-list 参数失败: %w", err)
+	}
+	remote, subPath, fullPath, err := splitAndValidateRclonePath(req.Path)
+	if err != nil {
+		return err
+	}
+
+	rcloneBin, _, env, err := prepareRcloneRuntime(req.JasnaRoot, req.RcloneConfig, req.HTTPProxy, req.HTTPSProxy, req.NoProxy)
+	if err != nil {
+		return err
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, rcloneBin, "lsjson", fullPath)
+	cmd.Env = env
+	out, runErr := cmd.CombinedOutput()
+	if runErr != nil {
+		if isRcloneNotFoundOutput(out, runErr) {
+			res := rcloneListPayload{
+				Remote:  remote,
+				Path:    fullPath,
+				Exists:  false,
+				Entries: []rcloneListEntry{},
+			}
+			b, _ := json.Marshal(res)
+			fmt.Println(string(b))
+			return nil
+		}
+		return errors.New(formatRcloneCmdError(out, runErr, "列出 rclone 远端目录失败"))
+	}
+
+	var rawItems []struct {
+		Path     string `json:"Path"`
+		Name     string `json:"Name"`
+		Size     int64  `json:"Size"`
+		MimeType string `json:"MimeType"`
+		ModTime  string `json:"ModTime"`
+		IsDir    bool   `json:"IsDir"`
+	}
+	trimmedOut := strings.TrimSpace(string(out))
+	if start := strings.IndexByte(trimmedOut, '['); start >= 0 {
+		trimmedOut = trimmedOut[start:]
+	}
+	if err := json.Unmarshal([]byte(trimmedOut), &rawItems); err != nil {
+		return fmt.Errorf("解析 rclone lsjson 输出失败: %w", err)
+	}
+
+	entries := make([]rcloneListEntry, 0, len(rawItems))
+	for _, it := range rawItems {
+		name := strings.TrimSpace(it.Name)
+		if name == "" {
+			name = path.Base(strings.Trim(it.Path, "/"))
+		}
+		if name == "" || name == "." || name == ".." {
+			continue
+		}
+		entryPath := remote + name
+		if subPath != "" {
+			entryPath = remote + subPath + "/" + name
+		}
+		sz := it.Size
+		if it.IsDir || sz < 0 {
+			sz = 0
+		}
+		entries = append(entries, rcloneListEntry{
+			Name:     name,
+			Path:     entryPath,
+			IsDir:    it.IsDir,
+			Size:     sz,
+			ModTime:  it.ModTime,
+			MimeType: it.MimeType,
+		})
+	}
+
+	sort.SliceStable(entries, func(i, j int) bool {
+		if entries[i].IsDir != entries[j].IsDir {
+			return entries[i].IsDir
+		}
+		if entries[i].ModTime != entries[j].ModTime {
+			return entries[i].ModTime > entries[j].ModTime
+		}
+		return strings.ToLower(entries[i].Name) < strings.ToLower(entries[j].Name)
+	})
+
+	res := rcloneListPayload{
+		Remote:  remote,
+		Path:    fullPath,
+		Exists:  true,
+		Entries: entries,
+	}
+	b, _ := json.Marshal(res)
+	fmt.Println(string(b))
+	return nil
+}
+
+func cmdRcloneDelete() error {
+	var req struct {
+		JasnaRoot    string `json:"jasna_root"`
+		Path         string `json:"path"`
+		IsDir        bool   `json:"is_dir"`
+		RcloneConfig string `json:"rclone_config"`
+		HTTPProxy    string `json:"http_proxy"`
+		HTTPSProxy   string `json:"https_proxy"`
+		NoProxy      string `json:"no_proxy"`
+	}
+	if err := json.NewDecoder(os.Stdin).Decode(&req); err != nil {
+		return fmt.Errorf("解析 rclone-delete 参数失败: %w", err)
+	}
+	_, subPath, fullPath, err := splitAndValidateRclonePath(req.Path)
+	if err != nil {
+		return err
+	}
+	if subPath == "" {
+		return errors.New("禁止删除远端根目录")
+	}
+
+	rcloneBin, _, env, err := prepareRcloneRuntime(req.JasnaRoot, req.RcloneConfig, req.HTTPProxy, req.HTTPSProxy, req.NoProxy)
+	if err != nil {
+		return err
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	subCmd := "deletefile"
+	if req.IsDir {
+		subCmd = "purge"
+	}
+	cmd := exec.CommandContext(ctx, rcloneBin, subCmd, fullPath)
+	cmd.Env = env
+	if out, runErr := cmd.CombinedOutput(); runErr != nil {
+		return errors.New(formatRcloneCmdError(out, runErr, "删除 rclone 远端条目失败"))
+	}
+
+	b, _ := json.Marshal(map[string]any{"ok": true, "path": fullPath})
+	fmt.Println(string(b))
+	return nil
 }

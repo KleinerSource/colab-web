@@ -52,6 +52,7 @@ struct JasnaStudioView: View {
 
     @State private var showCreateDownload = false
     @State private var showConfigSheet = false
+    @State private var rcloneQuota: RcloneQuota? = nil
     @State private var showBatchDeploySheet = false
     @State private var showPreflightSheet = false
     @State private var showActivateSheet = false
@@ -362,9 +363,15 @@ struct JasnaStudioView: View {
                 overview = nil
                 downloads = []
                 sessionCfgMeta = nil
+                rcloneQuota = nil
                 selectedDetailTarget = nil
                 selectedDownloadDetailTarget = nil
                 startStreaming()
+            }
+            .onChange(of: overview?.env.rcloneConfigured) { configured in
+                if configured == true, rcloneQuota == nil {
+                    Task { await loadRcloneQuota(force: false) }
+                }
             }
             .onChange(of: autoPoll) { enabled in
                 if enabled {
@@ -432,9 +439,27 @@ struct JasnaStudioView: View {
                     },
                     onOverviewUpdated: {
                         Task {
-                            await loadOverview(silent: true)
+                            await loadOverview(silent: true, isPullRefresh: true)
                             await store.refreshTaskPool()
                         }
+                    },
+                    onUploadSynced: { mode, ok in
+                        guard ok else { return }
+                        if var ov = overview {
+                            if mode == "rclone" {
+                                ov.env.rcloneInstalled = true
+                                ov.env.rcloneConfigured = true
+                            } else if mode == "drive_mount" {
+                                ov.env.driveMounted = true
+                            }
+                            overview = ov
+                        }
+                        if mode == "rclone" {
+                            Task { await loadRcloneQuota(force: true) }
+                        }
+                    },
+                    onOpenCloudFiles: {
+                        store.openFileManager(session: selectedSession, source: .rclone)
                     }
                 )
                 .environmentObject(store)
@@ -794,7 +819,9 @@ struct JasnaStudioView: View {
                 nodeProvider: selectedSessionObj?.effectiveProvider ?? "colab",
                 effectiveUploadMode: sessionCfgMeta?.session == selectedSession ? sessionCfgMeta?.effective.uploadMode : cfgMeta?.config.uploadMode,
                 hasRuntimeLimit: selectedSessionObj?.hasRuntimeLimit ?? false,
-                sessionCreatedAt: (selectedSessionObj?.hasRuntimeLimit ?? false) ? selectedSessionObj?.createdAt : nil
+                sessionCreatedAt: (selectedSessionObj?.hasRuntimeLimit ?? false) ? selectedSessionObj?.createdAt : nil,
+                rcloneQuota: rcloneQuota,
+                onOpenCloudFiles: { store.openFileManager(session: selectedSession, source: .rclone) }
             )
         } else if loading {
             HStack(spacing: 10) {
@@ -1273,6 +1300,18 @@ struct JasnaStudioView: View {
         if let res = try? await store.api.getSessionJasnaConfig(session: target),
            selectedSession == target {
             sessionCfgMeta = res
+        }
+    }
+
+    private func loadRcloneQuota(force: Bool = false) async {
+        guard sessionExists else {
+            rcloneQuota = nil
+            return
+        }
+        let targetSession = selectedSession
+        if let q = try? await store.api.jasnaRcloneAbout(session: targetSession, force: force),
+           selectedSession == targetSession {
+            rcloneQuota = q
         }
     }
 

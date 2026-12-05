@@ -551,7 +551,8 @@ func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 		if s.mgr.store != nil {
 			autoUpgrade = s.mgr.store.Get().Jasna.AutoUpgradeWorker
 		}
-		cand.SupportsStaging = isWorkerVersionCompatible(ov.Env.WorkerVersion, minWorkerVersionForStaging) || autoUpgrade
+		canAutoUpgradeNow := autoUpgrade && len(ov.Env.LegacyRunningTasks) == 0
+		cand.SupportsStaging = isWorkerVersionCompatible(ov.Env.WorkerVersion, minWorkerVersionForStaging) || canAutoUpgradeNow
 
 		gpus := ov.GPUs
 		if len(gpus) == 0 && ov.GPU != nil {

@@ -861,6 +861,31 @@ func TestJasnaTestUploadRouteWiring(t *testing.T) {
 	if rec3.Code != http.StatusBadRequest || !strings.Contains(rec3.Body.String(), "无效的上传测试参数") {
 		t.Fatalf("expected malformed JSON error on test-upload, got %d %s", rec3.Code, rec3.Body.String())
 	}
+
+	// Rclone about, list, and delete routes reach handler & missing-session / validation checks.
+	reqAbout := httptest.NewRequest(http.MethodGet, "/api/sessions/missing-dev/jasna/rclone/about", nil)
+	reqAbout.Header.Set("Authorization", "Bearer secret-123")
+	recAbout := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recAbout, reqAbout)
+	if recAbout.Code != http.StatusBadRequest || !strings.Contains(recAbout.Body.String(), "不存在") {
+		t.Fatalf("expected GET rclone/about to reach missing-session check, got %d %s", recAbout.Code, recAbout.Body.String())
+	}
+
+	reqFiles := httptest.NewRequest(http.MethodGet, "/api/sessions/missing-dev/jasna/rclone/files?path=gdrive:Jasna", nil)
+	reqFiles.Header.Set("Authorization", "Bearer secret-123")
+	recFiles := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recFiles, reqFiles)
+	if recFiles.Code != http.StatusBadRequest || !strings.Contains(recFiles.Body.String(), "不存在") {
+		t.Fatalf("expected GET rclone/files to reach missing-session check, got %d %s", recFiles.Code, recFiles.Body.String())
+	}
+
+	reqDel := httptest.NewRequest(http.MethodDelete, "/api/sessions/missing-dev/jasna/rclone/files", strings.NewReader(`{"path":"gdrive:Jasna/a.mp4"}`))
+	reqDel.Header.Set("Authorization", "Bearer secret-123")
+	recDel := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recDel, reqDel)
+	if recDel.Code != http.StatusBadRequest || !strings.Contains(recDel.Body.String(), "不存在") {
+		t.Fatalf("expected DELETE rclone/files to reach missing-session check, got %d %s", recDel.Code, recDel.Body.String())
+	}
 }
 
 func TestDriveMountRouteWiring(t *testing.T) {

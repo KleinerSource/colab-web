@@ -370,7 +370,9 @@ func TestSubscribeTaskLogsStreamsAndStopsOnDone(t *testing.T) {
 
 func TestPersistentSSHWatchKeepsAliveWithoutSubscribersAndSkipsPolling(t *testing.T) {
 	tmp := t.TempDir()
-	store, err := config.NewStore(filepath.Join(tmp, "cfg.json"), config.AppOverrides{})
+	store, err := config.NewStore(filepath.Join(tmp, "cfg.json"), config.AppOverrides{
+		SessionConfigPath: filepath.Join(tmp, "sessions.json"),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -526,5 +528,115 @@ func TestPersistentSSHWatchKeepsAliveWithoutSubscribersAndSkipsPolling(t *testin
 	}
 	if _, err := mgr.GetOverviewWithOptions(context.Background(), nodeKey, false); err != nil {
 		t.Fatalf("GetOverviewWithOptions while streaming healthy failed: %v", err)
+	}
+}
+
+func TestStreamHubAutoUpgradesDuringNativeTasksAndSkipsLegacyTasks(t *testing.T) {
+	tmp := t.TempDir()
+	sessionsPath := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessionsPath, []byte(`{"g4":{"name":"g4","endpoint":"m-s-test"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "webcfg.json"), config.AppOverrides{
+		SessionConfigPath: sessionsPath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var pushCalls atomic.Int32
+	runner := &spyRunner{
+		onRun: func(args []string, script string) (colab.RunResult, error) {
+			if strings.Contains(script, workerOutdatedSentinel) {
+				return colab.RunResult{Stdout: workerOutdatedSentinel + "\n"}, nil
+			}
+			if strings.Contains(script, "base64.b64decode") && strings.Contains(script, "os.replace") {
+				pushCalls.Add(1)
+				return colab.RunResult{Stdout: workerReadySentinel + "\n"}, nil
+			}
+			return colab.RunResult{}, nil
+		},
+	}
+
+	mgr := NewManager(runner, store, nil, nil)
+	mgr.idleGraceOverride = 40 * time.Millisecond
+	defer mgr.Shutdown()
+
+	mgr.mu.Lock()
+	mgr.workerUpgradePending["g4"] = "pending upgrade"
+	mgr.downloadsCache["g4"] = downloadsCacheEntry{
+		fetchedAt: time.Now(),
+		data:      []DownloadBatchStatus{{ID: "dl_01", Stage: "downloading"}},
+	}
+	mgr.mu.Unlock()
+
+	var framePhase atomic.Int32 // 0 -> legacy running, 1 -> native active tasks only
+	mgr.openStreamFn = func(ctx context.Context, session, command string) (*sshpool.CommandStream, error) {
+		pr, pw := io.Pipe()
+		go func() {
+			defer pw.Close()
+			sendOv := func(legacy []string) {
+				ov, _ := json.Marshal(map[string]any{
+					"type": "overview",
+					"ts":   time.Now().Unix(),
+					"data": rawOverviewPayload{
+						Env: EnvStatus{
+							JasnaInstalled:     true,
+							Activated:          true,
+							WorkerReady:        true,
+							WorkerVersion:      "2.3.5",
+							ActiveSlots:        1,
+							InstallLocked:      true,
+							LegacyRunningTasks: legacy,
+						},
+						Deploy: &DeployStatus{Stage: "deploying"},
+						Tasks: []TaskStatus{
+							{ID: "jasna_11112222", Session: session, Mode: "run", Model: "ltx", Stage: "denoising", TmuxAlive: true},
+							{ID: "jasna_33334444", Session: session, Mode: "run", Model: "ltx", Stage: "waiting"},
+						},
+					},
+				})
+				_, _ = pw.Write(append(ov, '\n'))
+			}
+			sendOv([]string{"jasna_legacy01"})
+			for framePhase.Load() == 0 && ctx.Err() == nil {
+				time.Sleep(15 * time.Millisecond)
+			}
+			if ctx.Err() == nil {
+				sendOv(nil)
+			}
+			<-ctx.Done()
+		}()
+		return &sshpool.CommandStream{
+			Stdout:         pr,
+			StderrSnapshot: func() string { return "" },
+			Wait:           func() error { return nil },
+			Close:          func() { _ = pr.Close() },
+		}, nil
+	}
+
+	sub, err := mgr.SubscribeSession(context.Background(), "g4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Unsub()
+
+	// Wait for first frame with legacy running tasks and ensure NO upgrade was triggered.
+	time.Sleep(120 * time.Millisecond)
+	if got := pushCalls.Load(); got != 0 {
+		t.Fatalf("expected 0 auto-upgrade pushes while legacy task is running, got %d", got)
+	}
+
+	// Switch to native-only running state (active task, waiting task, deploying, active download) -> upgrade MUST trigger.
+	framePhase.Store(1)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if pushCalls.Load() > 0 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if got := pushCalls.Load(); got != 1 {
+		t.Fatalf("expected auto-upgrade to run during native tasks once legacy tasks finished, got %d pushes", got)
 	}
 }

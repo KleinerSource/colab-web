@@ -47,8 +47,9 @@ const (
 )
 
 var (
-	reTaskID    = regexp.MustCompile(`^(?:deploy|jasna_[a-f0-9]{8})$`)
-	reTmuxTabID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,32}$`)
+	reTaskID           = regexp.MustCompile(`^(?:deploy|jasna_[a-f0-9]{8})$`)
+	reTmuxTabID        = regexp.MustCompile(`^[A-Za-z0-9_-]{1,32}$`)
+	reRcloneRemoteName = regexp.MustCompile(`^[A-Za-z0-9_-]+:$`)
 )
 
 type overviewCacheEntry struct {
@@ -97,6 +98,11 @@ type preflightCacheEntry struct {
 	fetchedAt time.Time
 }
 
+type rcloneQuotaCacheEntry struct {
+	data      *RcloneQuota
+	fetchedAt time.Time
+}
+
 // SessionActivitySummary summarizes whether a VM is running any Jasna task, deploy, download,
 // active cw_* tmux process, or sustained GPU workload.
 type SessionActivitySummary struct {
@@ -134,6 +140,7 @@ type Manager struct {
 	envCompatCache         map[string]envCompatCacheEntry
 	sysMetricsCompatCache  map[string]sysMetricsCompatCacheEntry
 	preflightCache         map[string]preflightCacheEntry
+	rcloneQuotaCache       map[string]rcloneQuotaCacheEntry
 	overviewCache          map[string]overviewCacheEntry
 	overviewEpoch          map[string]uint64
 	overviewInflight       map[string]*overviewInflightCall
@@ -189,6 +196,7 @@ func NewManager(runner colab.Runner, store *config.Store, notifier *notify.Teleg
 		envCompatCache:         make(map[string]envCompatCacheEntry),
 		sysMetricsCompatCache:  make(map[string]sysMetricsCompatCacheEntry),
 		preflightCache:         make(map[string]preflightCacheEntry),
+		rcloneQuotaCache:       make(map[string]rcloneQuotaCacheEntry),
 		overviewCache:          make(map[string]overviewCacheEntry),
 		overviewEpoch:          make(map[string]uint64),
 		overviewInflight:       make(map[string]*overviewInflightCall),
@@ -825,6 +833,12 @@ func (m *Manager) purgeSessionCaches(session string) {
 		delete(m.lastActivity, canonicalSessionKey(key))
 		delete(m.sshWatchPaused, key)
 		delete(m.downloadsSeeded, key)
+		qPrefix := key + "|"
+		for k := range m.rcloneQuotaCache {
+			if strings.HasPrefix(k, qPrefix) {
+				delete(m.rcloneQuotaCache, k)
+			}
+		}
 		prefix := key + ":"
 		for k := range m.notifiedDownloads {
 			if strings.HasPrefix(k, prefix) {
@@ -1501,6 +1515,7 @@ func (m *Manager) TestUpload(ctx context.Context, session string, override *Test
 				// Refresh overview cache whenever rclone.conf was synced or upload check completed
 				// so Drive readiness badges (rclone_configured / drive_mounted) reflect live VM state immediately.
 				if resp.OK && uploadMode == "rclone" {
+					m.invalidateRcloneQuotaCacheLockedSafe(session)
 					m.markOverviewEnvAndRefresh(session, func(env *EnvStatus) {
 						env.RcloneInstalled = true
 						env.RcloneConfigured = true
@@ -1517,6 +1532,332 @@ func (m *Manager) TestUpload(ctx context.Context, session string, override *Test
 		}
 	}
 	return false, "上传通道测试未收到有效响应", nil
+}
+
+func (m *Manager) invalidateRcloneQuotaCacheLockedSafe(session string) {
+	if m == nil {
+		return
+	}
+	canon := canonicalSessionKey(session)
+	m.mu.Lock()
+	for k := range m.rcloneQuotaCache {
+		if strings.HasPrefix(k, session+"|") || (canon != "" && strings.HasPrefix(k, canon+"|")) {
+			delete(m.rcloneQuotaCache, k)
+		}
+	}
+	m.mu.Unlock()
+}
+
+func extractRcloneRemotesFromINI(raw string) []string {
+	var out []string
+	seen := make(map[string]struct{})
+	for _, ln := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
+		s := strings.TrimSpace(ln)
+		if len(s) < 3 || !strings.HasPrefix(s, "[") || !strings.HasSuffix(s, "]") {
+			continue
+		}
+		name := strings.TrimSpace(s[1 : len(s)-1])
+		if name == "" || strings.ContainsAny(name, " \t:/\\[]") {
+			continue
+		}
+		rem := name + ":"
+		if !reRcloneRemoteName.MatchString(rem) {
+			continue
+		}
+		if _, dup := seen[rem]; dup {
+			continue
+		}
+		seen[rem] = struct{}{}
+		out = append(out, rem)
+	}
+	return out
+}
+
+func normalizeRcloneRemoteSpec(rawRemote, fallbackDest string, remotes []string) (string, error) {
+	r := strings.TrimSpace(rawRemote)
+	if r == "" {
+		if idx := strings.IndexByte(strings.TrimSpace(fallbackDest), ':'); idx > 0 {
+			r = strings.TrimSpace(fallbackDest)[:idx+1]
+		}
+	}
+	if r == "" && len(remotes) > 0 {
+		r = remotes[0]
+	}
+	if r == "" {
+		r = "gdrive:"
+	}
+	if idx := strings.IndexByte(r, ':'); idx > 0 {
+		r = r[:idx+1]
+	} else {
+		r += ":"
+	}
+	if !reRcloneRemoteName.MatchString(r) {
+		return "", fmt.Errorf("无效的 rclone 远端名称: %q", r)
+	}
+	return r, nil
+}
+
+func normalizeRcloneBrowsePath(rawPath, fallbackDest string, remotes []string) (remote, cleanPath string, err error) {
+	p := strings.TrimSpace(rawPath)
+	if p == "" {
+		p = strings.TrimSpace(fallbackDest)
+	}
+	if p == "" {
+		remote, err = normalizeRcloneRemoteSpec("", "", remotes)
+		if err != nil {
+			return "", "", err
+		}
+		return remote, remote, nil
+	}
+	colonIdx := strings.IndexByte(p, ':')
+	if colonIdx <= 0 {
+		return "", "", errors.New("rclone 路径必须包含远端名称前缀（如 gdrive:Jasna/output）")
+	}
+	remote = p[:colonIdx+1]
+	if !reRcloneRemoteName.MatchString(remote) {
+		return "", "", fmt.Errorf("无效的 rclone 远端名称: %q", remote)
+	}
+	rawSub := strings.ReplaceAll(p[colonIdx+1:], "\\", "/")
+	rawSub = strings.Trim(rawSub, "/")
+	var parts []string
+	if rawSub != "" {
+		for _, seg := range strings.Split(rawSub, "/") {
+			if seg == "" {
+				continue
+			}
+			if seg == "." || seg == ".." {
+				return "", "", errors.New("rclone 路径不允许包含 . 或 ..")
+			}
+			parts = append(parts, seg)
+		}
+	}
+	if len(parts) == 0 {
+		return remote, remote, nil
+	}
+	return remote, remote + strings.Join(parts, "/"), nil
+}
+
+func formatRcloneWorkerErr(res colab.RunResult, err error) error {
+	if err == nil {
+		return nil
+	}
+	msg := err.Error()
+	if strings.Contains(msg, "unknown subcommand") || strings.Contains(res.Stderr, "unknown subcommand") {
+		return errors.New("当前节点 Worker 版本较旧，暂不支持云盘浏览与空间查询，请先点击「升级 Worker」更新后再试")
+	}
+	return err
+}
+
+func cloneRcloneQuota(q *RcloneQuota) *RcloneQuota {
+	if q == nil {
+		return nil
+	}
+	cp := *q
+	return &cp
+}
+
+func (m *Manager) buildRcloneBasePayload(session string, cfg config.JasnaConfig) map[string]string {
+	httpProxy, httpsProxy, noProxy := m.sessionNodeProxyEnv(session)
+	payload := map[string]string{
+		"jasna_root":    cfg.JasnaRoot,
+		"rclone_config": cfg.RcloneConfig,
+	}
+	if v := strings.TrimSpace(httpProxy); v != "" {
+		payload["http_proxy"] = v
+	}
+	if v := strings.TrimSpace(httpsProxy); v != "" {
+		payload["https_proxy"] = v
+	}
+	if v := strings.TrimSpace(noProxy); v != "" {
+		payload["no_proxy"] = v
+	}
+	return payload
+}
+
+// GetRcloneAbout returns remote quota details for session via `rclone about --json` (cached 60s unless force).
+func (m *Manager) GetRcloneAbout(ctx context.Context, session, rawRemote string, force bool) (*RcloneQuota, error) {
+	if err := m.requireOnlineSession(session); err != nil {
+		return nil, err
+	}
+	cfg := m.sessionJasnaConfig(session)
+	remotes := extractRcloneRemotesFromINI(cfg.RcloneConfig)
+	remote, err := normalizeRcloneRemoteSpec(rawRemote, cfg.DriveDest, remotes)
+	if err != nil {
+		return nil, err
+	}
+
+	cacheKey := session + "|" + remote
+	if !force {
+		m.mu.Lock()
+		if ce, ok := m.rcloneQuotaCache[cacheKey]; ok && ce.data != nil && time.Since(ce.fetchedAt) < 60*time.Second {
+			cp := cloneRcloneQuota(ce.data)
+			m.mu.Unlock()
+			return cp, nil
+		}
+		m.mu.Unlock()
+	}
+
+	payload := m.buildRcloneBasePayload(session, cfg)
+	payload["remote"] = remote
+	res, err := m.execWorker(ctx, session, []string{"rclone-about"}, payload, 45)
+	if err != nil {
+		return nil, formatRcloneWorkerErr(res, err)
+	}
+
+	lines := strings.Split(strings.ReplaceAll(res.Stdout, "\r\n", "\n"), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(lines[i])
+		if strings.HasPrefix(line, "{") {
+			var q RcloneQuota
+			if jErr := json.Unmarshal([]byte(line), &q); jErr == nil {
+				if q.Remote == "" {
+					q.Remote = remote
+				}
+				q.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+				m.mu.Lock()
+				if m.rcloneQuotaCache == nil {
+					m.rcloneQuotaCache = make(map[string]rcloneQuotaCacheEntry)
+				}
+				m.rcloneQuotaCache[cacheKey] = rcloneQuotaCacheEntry{
+					data:      cloneRcloneQuota(&q),
+					fetchedAt: time.Now(),
+				}
+				m.mu.Unlock()
+				return &q, nil
+			}
+		}
+	}
+	return nil, errors.New("未收到有效的 rclone 空间查询响应")
+}
+
+// ListRcloneFiles lists files and folders at targetPath on session via `rclone lsjson`.
+func (m *Manager) ListRcloneFiles(ctx context.Context, session, targetPath string, includeAbout, forceAbout bool) (*RcloneListResult, error) {
+	if err := m.requireOnlineSession(session); err != nil {
+		return nil, err
+	}
+	cfg := m.sessionJasnaConfig(session)
+	remotes := extractRcloneRemotesFromINI(cfg.RcloneConfig)
+	_, defaultClean, defErr := normalizeRcloneBrowsePath("", cfg.DriveDest, remotes)
+	if defErr != nil {
+		defaultClean = ""
+	}
+	remote, cleanPath, err := normalizeRcloneBrowsePath(targetPath, cfg.DriveDest, remotes)
+	if err != nil {
+		return nil, err
+	}
+
+	payload := m.buildRcloneBasePayload(session, cfg)
+	payload["path"] = cleanPath
+	res, err := m.execWorker(ctx, session, []string{"rclone-list"}, payload, 45)
+	if err != nil {
+		return nil, formatRcloneWorkerErr(res, err)
+	}
+
+	var parsed *RcloneListResult
+	lines := strings.Split(strings.ReplaceAll(res.Stdout, "\r\n", "\n"), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(lines[i])
+		if strings.HasPrefix(line, "{") {
+			var out RcloneListResult
+			if jErr := json.Unmarshal([]byte(line), &out); jErr == nil {
+				parsed = &out
+				break
+			}
+		}
+	}
+	if parsed == nil {
+		return nil, errors.New("未收到有效的 rclone 目录列表响应")
+	}
+	if parsed.Remote == "" {
+		parsed.Remote = remote
+	}
+	if parsed.Path == "" {
+		parsed.Path = cleanPath
+	}
+	if parsed.Entries == nil {
+		parsed.Entries = []RcloneEntry{}
+	}
+	parsed.DefaultPath = defaultClean
+	hasRemote := false
+	for _, r := range remotes {
+		if r == remote {
+			hasRemote = true
+			break
+		}
+	}
+	if !hasRemote && remote != "" {
+		remotes = append([]string{remote}, remotes...)
+	}
+	parsed.Remotes = remotes
+
+	if includeAbout {
+		q, qErr := m.GetRcloneAbout(ctx, session, remote, forceAbout)
+		if qErr == nil && q != nil {
+			parsed.Quota = q
+		} else if qErr != nil {
+			parsed.Quota = &RcloneQuota{
+				Remote:   remote,
+				HasQuota: false,
+				Error:    qErr.Error(),
+			}
+		}
+	}
+	return parsed, nil
+}
+
+// DeleteRcloneEntry removes a single file or directory (never the remote root) via rclone on session.
+func (m *Manager) DeleteRcloneEntry(ctx context.Context, session, targetPath string, isDir bool) error {
+	if err := m.requireOnlineSession(session); err != nil {
+		return err
+	}
+	cfg := m.sessionJasnaConfig(session)
+	remotes := extractRcloneRemotesFromINI(cfg.RcloneConfig)
+	if strings.TrimSpace(targetPath) == "" {
+		return errors.New("请指定要删除的 rclone 文件或目录路径")
+	}
+	remote, cleanPath, err := normalizeRcloneBrowsePath(targetPath, "", remotes)
+	if err != nil {
+		return err
+	}
+	if cleanPath == remote {
+		return errors.New("禁止删除远端根目录")
+	}
+
+	payload := map[string]any{
+		"jasna_root":    cfg.JasnaRoot,
+		"path":          cleanPath,
+		"is_dir":        isDir,
+		"rclone_config": cfg.RcloneConfig,
+	}
+	httpProxy, httpsProxy, noProxy := m.sessionNodeProxyEnv(session)
+	if v := strings.TrimSpace(httpProxy); v != "" {
+		payload["http_proxy"] = v
+	}
+	if v := strings.TrimSpace(httpsProxy); v != "" {
+		payload["https_proxy"] = v
+	}
+	if v := strings.TrimSpace(noProxy); v != "" {
+		payload["no_proxy"] = v
+	}
+
+	res, err := m.execWorker(ctx, session, []string{"rclone-delete"}, payload, 60)
+	if err != nil {
+		return formatRcloneWorkerErr(res, err)
+	}
+	lines := strings.Split(strings.ReplaceAll(res.Stdout, "\r\n", "\n"), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(lines[i])
+		if strings.HasPrefix(line, "{") {
+			var resp struct {
+				OK bool `json:"ok"`
+			}
+			if jErr := json.Unmarshal([]byte(line), &resp); jErr == nil && resp.OK {
+				m.invalidateRcloneQuotaCacheLockedSafe(session)
+				return nil
+			}
+		}
+	}
+	return errors.New("删除 rclone 远端条目未收到确认响应")
 }
 
 // SubmitTask publishes a Jasna video restoration pipeline into a persistent remote tmux session via colab-worker.
@@ -3301,8 +3642,9 @@ func (m *Manager) Preflight(ctx context.Context, session string, force bool) (*P
 	return &report, nil
 }
 
-// UpgradeWorker safely migrates legacy script-controlled tasks and worker metadata to the native worker
-// after verifying that no Jasna inference, deploy, or download task is currently active on the VM.
+// UpgradeWorker safely migrates legacy script-controlled tasks and worker metadata to the native worker.
+// Running native colab-worker tasks are unaffected by atomic binary replacement and are allowed; only running
+// legacy script tasks block migration until finished.
 func (m *Manager) UpgradeWorker(ctx context.Context, session string) (*WorkerUpgradeResult, error) {
 	if err := m.requireOnlineSession(session); err != nil {
 		return nil, err

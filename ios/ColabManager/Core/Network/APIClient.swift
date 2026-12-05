@@ -1188,6 +1188,52 @@ final class APIClient {
         return (res.ok, res.message)
     }
 
+    func jasnaRcloneAbout(session: String, remote: String? = nil, force: Bool = false) async throws -> RcloneQuota {
+        let seg = Self.encodePathSegment(session)
+        var query: [URLQueryItem] = []
+        if let remote, !remote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            query.append(URLQueryItem(name: "remote", value: remote))
+        }
+        if force {
+            query.append(URLQueryItem(name: "force", value: "1"))
+        }
+        return try await request("/api/sessions/\(seg)/jasna/rclone/about", query: query, timeout: 50)
+    }
+
+    func jasnaRcloneFiles(
+        session: String,
+        path: String? = nil,
+        includeAbout: Bool = true,
+        forceAbout: Bool = false
+    ) async throws -> RcloneListResult {
+        let seg = Self.encodePathSegment(session)
+        var query: [URLQueryItem] = []
+        if let path, !path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            query.append(URLQueryItem(name: "path", value: path))
+        }
+        if !includeAbout {
+            query.append(URLQueryItem(name: "about", value: "0"))
+        }
+        if forceAbout {
+            query.append(URLQueryItem(name: "force_about", value: "1"))
+        }
+        return try await request("/api/sessions/\(seg)/jasna/rclone/files", query: query, timeout: 55)
+    }
+
+    func jasnaRcloneDelete(session: String, path: String, isDir: Bool = false) async throws {
+        struct ReqBody: Encodable {
+            let path: String
+            let is_dir: Bool
+        }
+        let seg = Self.encodePathSegment(session)
+        let _: GenericOKResponse = try await request(
+            "/api/sessions/\(seg)/jasna/rclone/files",
+            method: "DELETE",
+            body: ReqBody(path: path, is_dir: isDir),
+            timeout: 65
+        )
+    }
+
     func jasnaSubmitTask(session: String, payload: JasnaSubmitTaskRequest) async throws -> JasnaTaskStatus {
         struct Resp: Codable { let task: JasnaTaskStatus }
         let seg = Self.encodePathSegment(session)

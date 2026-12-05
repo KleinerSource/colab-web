@@ -11,7 +11,7 @@ import { ConfirmProvider } from './components/ui/ConfirmDialog';
 import { AccountsPage } from './pages/Accounts';
 import { Dashboard } from './pages/Dashboard';
 import { Devices } from './pages/Devices';
-import { Files } from './pages/Files';
+import { Files, type FilesSubTabRequest } from './pages/Files';
 import { HistoryPage } from './pages/History';
 import { JasnaStudio } from './pages/JasnaStudio';
 import { LogsPage } from './pages/Logs';
@@ -64,6 +64,7 @@ const AppInner: React.FC = () => {
   const [terminalSession, setTerminalSession] = useState('');
   const [terminalUploads, setTerminalUploads] = useState(0);
   const [filesUploads, setFilesUploads] = useState(0);
+  const [filesSubTabReq, setFilesSubTabReq] = useState<FilesSubTabRequest | null>(null);
   const [openSplitSignal, setOpenSplitSignal] = useState(0);
   const [attachTabReq, setAttachTabReq] = useState<TerminalAttachRequest | null>(null);
   const [recentLogs, setRecentLogs] = useState<ActivityLogEntry[]>([]);
@@ -742,6 +743,10 @@ const AppInner: React.FC = () => {
             onOpenWizard={openWizard}
             onOpenCreateColab={() => openCreateColab()}
             onNavigate={navigate}
+            onOpenRcloneFiles={(sess) => {
+              setFilesSubTabReq({ seq: Date.now(), subTab: 'rclone', session: sess });
+              navigate('files', sess);
+            }}
             onOpenTerminal={(sess, tabId, title) => {
               setAttachTabReq({ seq: Date.now(), session: sess, tabId, title });
               navigate('terminal', sess);
@@ -773,6 +778,7 @@ const AppInner: React.FC = () => {
               onChangeAccountScope={setAccountScope}
               health={health}
               initialSession={targetSession}
+              subTabRequest={filesSubTabReq}
               visible={tab === 'files'}
               onSelectSession={(sess) => setTargetSession(sess || undefined)}
               onOpenWizard={openWizard}

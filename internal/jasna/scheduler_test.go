@@ -3316,3 +3316,53 @@ func TestGPUOverloadAndLowVRAMBlocksDispatch(t *testing.T) {
 		t.Fatalf("expected manual DispatchNow pinning overloaded GPU #0 to be rejected, got err=%v", err)
 	}
 }
+
+func TestEvaluateNodesSupportsStagingDuringNativeTasksVsLegacyTasks(t *testing.T) {
+	tmp := t.TempDir()
+	store, err := config.NewStore(filepath.Join(tmp, "cfg.json"), config.AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = store.AddSSHNode(config.SSHNodeConfig{ID: "n1", Name: "Node-Native", Host: "10.0.9.1", User: "root", Enabled: true, MaxConcurrent: 2})
+	_, _ = store.AddSSHNode(config.SSHNodeConfig{ID: "n2", Name: "Node-Legacy", Host: "10.0.9.2", User: "root", Enabled: true, MaxConcurrent: 2})
+
+	reg := nodes.NewRegistry(store, nil)
+	defer reg.Shutdown()
+	reg.UpdateProbeCache("ssh::n1", nodes.ProbeSummary{Online: true, GPUCount: 1, ProbedAtSec: time.Now().Unix()})
+	reg.UpdateProbeCache("ssh::n2", nodes.ProbeSummary{Online: true, GPUCount: 1, ProbedAtSec: time.Now().Unix()})
+
+	mgr := NewManager(&spyRunner{}, store, nil, nil)
+	mgr.SetRegistry(reg)
+	defer mgr.Shutdown()
+
+	mgr.mu.Lock()
+	mgr.overviewCache["ssh::n1"] = overviewCacheEntry{
+		fetchedAt: time.Now(),
+		data: &DeviceOverview{
+			Session:         "ssh::n1",
+			ActiveTaskCount: 1,
+			Env:             EnvStatus{JasnaInstalled: true, Activated: true, WorkerVersion: "2.1.0", ActiveSlots: 1, DiskFreeGB: 100},
+		},
+	}
+	mgr.overviewCache["ssh::n2"] = overviewCacheEntry{
+		fetchedAt: time.Now(),
+		data: &DeviceOverview{
+			Session:         "ssh::n2",
+			ActiveTaskCount: 1,
+			Env:             EnvStatus{JasnaInstalled: true, Activated: true, WorkerVersion: "2.1.0", LegacyRunningTasks: []string{"jasna_legacy01"}, DiskFreeGB: 100},
+		},
+	}
+	mgr.mu.Unlock()
+
+	cands := mgr.EvaluateNodeReadiness(context.Background())
+	byKey := make(map[string]NodeScheduleCandidate, len(cands))
+	for _, c := range cands {
+		byKey[c.NodeKey] = c
+	}
+	if !byKey["ssh::n1"].SupportsStaging {
+		t.Fatalf("expected SupportsStaging=true when autoUpgrade=true and only native tasks are running, got %+v", byKey["ssh::n1"])
+	}
+	if byKey["ssh::n2"].SupportsStaging {
+		t.Fatalf("expected SupportsStaging=false when WorkerVersion < 2.2.0 and legacy tasks are running, got %+v", byKey["ssh::n2"])
+	}
+}

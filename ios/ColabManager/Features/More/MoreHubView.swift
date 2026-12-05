@@ -3,6 +3,9 @@ import SwiftUI
 struct MoreHubView: View {
     @EnvironmentObject private var store: AppStore
 
+    @State private var requestedFileManager: FileManagerOpenRequest?
+    @State private var showRequestedFileManager = false
+
     var body: some View {
         NavigationStack {
             List {
@@ -43,7 +46,7 @@ struct MoreHubView: View {
                                     .font(.subheadline.weight(.medium))
                                     .foregroundColor(.primary)
                                     .lineLimit(1)
-                                Text("浏览、上传与下载节点文件")
+                                Text("浏览、上传与管理节点及 rclone 云盘文件")
                                     .font(.caption2)
                                     .foregroundColor(.secondary)
                                     .lineLimit(1)
@@ -205,7 +208,25 @@ struct MoreHubView: View {
                 await store.refreshAll()
             }
             .navigationTitle("更多功能")
+            .navigationDestination(isPresented: $showRequestedFileManager) {
+                if let req = requestedFileManager {
+                    FileManagerView(initialSession: req.session, initialSource: req.source)
+                }
+            }
+            .onAppear {
+                consumePendingFileManagerOpen()
+            }
+            .onChange(of: store.pendingFileManagerOpen) { _ in
+                consumePendingFileManagerOpen()
+            }
         }
+    }
+
+    private func consumePendingFileManagerOpen() {
+        guard let req = store.pendingFileManagerOpen else { return }
+        store.pendingFileManagerOpen = nil
+        requestedFileManager = req
+        showRequestedFileManager = true
     }
 
     private func menuRow(icon: String, color: Color, title: String, subtitle: String) -> some View {

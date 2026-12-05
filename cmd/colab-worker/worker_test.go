@@ -460,6 +460,84 @@ func TestLegacyQueueBridgeAndUpgradeWorker(t *testing.T) {
 	}
 }
 
+func TestUpgradeWorkerAllowsNativeTasksAndBlocksLegacyScripts(t *testing.T) {
+	tmp := t.TempDir()
+	prevState := stateBase
+	prevDlState := downloadStateBase
+	stateBase = filepath.Join(tmp, "state")
+	downloadStateBase = filepath.Join(tmp, "dl")
+	defer func() {
+		stateBase = prevState
+		downloadStateBase = prevDlState
+	}()
+	_ = os.MkdirAll(stateBase, 0o700)
+	_ = os.MkdirAll(downloadStateBase, 0o700)
+
+	jasnaRoot := filepath.Join(tmp, "jasna-root")
+	_ = os.MkdirAll(filepath.Join(jasnaRoot, "locks"), 0o700)
+
+	// Native colab-worker active task dir and native download dir must NOT block upgrade.
+	nativeTaskDir := filepath.Join(stateBase, "jasna_native01")
+	_ = os.MkdirAll(nativeTaskDir, 0o700)
+	_ = saveJSONAtomic(filepath.Join(nativeTaskDir, "manifest.json"), TaskManifest{
+		Runner:      "colab-worker",
+		ID:          "jasna_native01",
+		InputSource: "url",
+	})
+	_ = saveJSONAtomic(filepath.Join(nativeTaskDir, "status.json"), TaskStatus{
+		ID:          "jasna_native01",
+		Session:     "g4",
+		Stage:       "processing",
+		TmuxSession: "cw_jasna_native01",
+	})
+
+	nativeDlDir := filepath.Join(downloadStateBase, "dl_native01")
+	_ = os.MkdirAll(nativeDlDir, 0o700)
+	_ = saveJSONAtomic(filepath.Join(nativeDlDir, "status.json"), DownloadBatchStatus{
+		ID:          "dl_native01",
+		Session:     "g4",
+		Stage:       "downloading",
+		TmuxSession: "cw_dl_native01",
+	})
+
+	if blockers := collectActiveBlockers(jasnaRoot); len(blockers) != 0 {
+		t.Fatalf("expected no blockers for native task/download dirs, got %v", blockers)
+	}
+	if err := cmdUpgradeWorker([]string{"--jasna-root", jasnaRoot, "--worker-sha", "sha-native"}); err != nil {
+		t.Fatalf("expected cmdUpgradeWorker to succeed with native tasks present, got %v", err)
+	}
+	var st TaskStatus
+	if err := loadJSON(filepath.Join(nativeTaskDir, "status.json"), &st); err != nil || st.Stage != "processing" {
+		t.Fatalf("expected native task status preserved untouched, err=%v st=%+v", err, st)
+	}
+
+	// Verify legacy vs native process label classification.
+	legacyLabels := []string{
+		"pid:10(jasna.sh)",
+		"pid:11(run_task.sh)",
+		"pid:12(run_batch_queue.py)",
+		"pid:13(run_download.py)",
+		"pid:14(run_deploy.sh)",
+	}
+	for _, lbl := range legacyLabels {
+		if !isLegacyScriptProcLabel(lbl) {
+			t.Fatalf("expected %q to be classified as legacy script process", lbl)
+		}
+	}
+	nativeLabels := []string{
+		"pid:20(colab-worker:task-run)",
+		"pid:21(colab-worker:download-run)",
+		"pid:22(colab-worker:deploy-run)",
+		"pid:23(colab-worker:retry-upload-run)",
+		"pid:24(jasna)",
+	}
+	for _, lbl := range nativeLabels {
+		if isLegacyScriptProcLabel(lbl) {
+			t.Fatalf("expected %q NOT to be classified as legacy script process", lbl)
+		}
+	}
+}
+
 func TestDownloadQueueMergesIntoActiveBatchAndEnforcesConcurrency(t *testing.T) {
 	tmp := t.TempDir()
 	prevDlState := downloadStateBase
@@ -1656,5 +1734,21 @@ func TestInstallRcloneFromZipAndResolve(t *testing.T) {
 	}
 	if fileExists(filepath.Join(badRoot, "bin", "rclone")) {
 		t.Fatal("expected failed archive not to leave bin/rclone behind")
+	}
+}
+
+func TestSplitAndValidateRclonePath(t *testing.T) {
+	rem, sub, full, err := splitAndValidateRclonePath("gdrive:")
+	if err != nil || rem != "gdrive:" || sub != "" || full != "gdrive:" {
+		t.Fatalf("unexpected parse for gdrive:: (%q, %q, %q, %v)", rem, sub, full, err)
+	}
+	rem, sub, full, err = splitAndValidateRclonePath(`  gdrive:/Jasna//output\clip.mp4/ `)
+	if err != nil || rem != "gdrive:" || sub != "Jasna/output/clip.mp4" || full != "gdrive:Jasna/output/clip.mp4" {
+		t.Fatalf("unexpected parse for subpath: (%q, %q, %q, %v)", rem, sub, full, err)
+	}
+	for _, bad := range []string{"", "no-colon", "bad/rem:path", "gdrive:../secret", "gdrive:a/./b"} {
+		if _, _, _, err := splitAndValidateRclonePath(bad); err == nil {
+			t.Fatalf("expected splitAndValidateRclonePath(%q) to fail", bad)
+		}
 	}
 }

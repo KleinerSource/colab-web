@@ -1362,3 +1362,34 @@ export interface BatchDeployResponse {
   queued?: boolean;
   results: BatchDeployNodeResult[];
 }
+
+export interface RcloneQuota {
+  remote: string;
+  total_bytes: number;
+  used_bytes: number;
+  free_bytes: number;
+  trashed_bytes: number;
+  other_bytes?: number;
+  has_quota: boolean;
+  updated_at?: string;
+  error?: string;
+}
+
+export interface RcloneEntry {
+  name: string;
+  path: string;
+  is_dir: boolean;
+  size: number;
+  mod_time?: string;
+  mime_type?: string;
+}
+
+export interface RcloneListResult {
+  remote: string;
+  path: string;
+  default_path?: string;
+  remotes?: string[];
+  exists: boolean;
+  entries: RcloneEntry[];
+  quota?: RcloneQuota;
+}

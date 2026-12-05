@@ -13,6 +13,8 @@ struct JasnaConfigSheet: View {
     var driveMounted: Bool = false
     var onConfigPersisted: ((SessionJasnaConfigResponse) -> Void)? = nil
     var onOverviewUpdated: (() -> Void)? = nil
+    var onUploadSynced: ((String, Bool) -> Void)? = nil
+    var onOpenCloudFiles: (() -> Void)? = nil
 
     @State private var nodeCfg: SessionJasnaConfigResponse?
     @State private var loadingNodeCfg = false
@@ -595,6 +597,14 @@ struct JasnaConfigSheet: View {
                 } label: {
                     Label("重新配置 rclone 凭证", systemImage: "key.fill")
                 }
+                if hasActiveSession, let onOpenCloudFiles {
+                    Button {
+                        dismiss()
+                        onOpenCloudFiles()
+                    } label: {
+                        Label("在文件管理器查看云盘", systemImage: "externaldrive.badge.icloud")
+                    }
+                }
             }
         } header: {
             Text("rclone 凭证状态")
@@ -1025,6 +1035,9 @@ struct JasnaConfigSheet: View {
                     localCopyDir: nil,
                     rcloneConfig: trimmedRclone.isEmpty ? nil : trimmedRclone
                 ) {
+                    if testRes.ok {
+                        onUploadSynced?("rclone", true)
+                    }
                     onOverviewUpdated?()
                     store.showToast(testRes.ok ? .success : .warning, title: testRes.ok ? "节点配置已保存并同步凭证" : "节点配置已保存（检测提示）", detail: testRes.message)
                     dismiss()
@@ -1082,6 +1095,9 @@ struct JasnaConfigSheet: View {
             )
             testResultOK = res.ok
             testResultMessage = res.message
+            if res.ok {
+                onUploadSynced?(testMode, true)
+            }
             store.showToast(res.ok ? .success : .warning, title: res.ok ? "配置已保存且通道就绪" : "配置已保存（检测未通过）", detail: res.message)
         } catch {
             testResultOK = false

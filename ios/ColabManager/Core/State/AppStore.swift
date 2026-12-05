@@ -24,6 +24,12 @@ struct TerminalAttachRequest: Identifiable, Equatable {
     let title: String
 }
 
+struct FileManagerOpenRequest: Equatable {
+    let id = UUID()
+    let session: String
+    let source: FileManagerSource
+}
+
 struct ToastMessage: Identifiable, Equatable {
     enum Kind {
         case info
@@ -87,6 +93,7 @@ final class AppStore: ObservableObject {
     @Published var hasCompletedInitialLoad: Bool = false
     @Published var showSSHNodeEditor: Bool = false
     @Published var pendingTerminalAttach: TerminalAttachRequest?
+    @Published var pendingFileManagerOpen: FileManagerOpenRequest?
     @Published private(set) var connectedTerminalTabIds: Set<String> = []
     @Published var selectedSessionForJasna: String?
     @Published var toast: ToastMessage?
@@ -1021,6 +1028,11 @@ final class AppStore: ObservableObject {
     func openJasna(session: String) {
         selectedSessionForJasna = session
         selectedTab = .jasna
+    }
+
+    func openFileManager(session: String, source: FileManagerSource = .local) {
+        pendingFileManagerOpen = FileManagerOpenRequest(session: session, source: source)
+        selectedTab = .more
     }
 
     func openLogCenter(mode: String = "events") {

@@ -699,15 +699,6 @@ func (h *sessionStreamHub) runSSHWatchOnce(ctx context.Context) (failReason stri
 				}
 				pendingUpgrade := h.mgr.workerUpgradePending[h.session] != ""
 				mandatoryUpgrade := h.mgr.workerUpgradeMandatory[h.session]
-				hasBusyDL := false
-				if de, ok := h.mgr.downloadsCache[h.session]; ok && de.data != nil {
-					for _, b := range de.data {
-						if b.Stage == "queued" || b.Stage == "downloading" {
-							hasBusyDL = true
-							break
-						}
-					}
-				}
 				h.mgr.mu.Unlock()
 				h.mgr.syncProbeCacheFromOverview(h.session, ov)
 				h.mgr.maybeNotifyActivityChanged(h.session)
@@ -720,12 +711,7 @@ func (h *sessionStreamHub) runSSHWatchOnce(ctx context.Context) (failReason stri
 				})
 				if pendingUpgrade &&
 					(h.mgr.isAutoUpgradeWorkerEnabled() || mandatoryUpgrade) &&
-					!hasBusyDL &&
-					ov.ActiveTask == nil &&
-					ov.WaitingTaskCount == 0 &&
-					(ov.Deploy == nil || ov.Deploy.Stage != "deploying") &&
-					ov.Env.ActiveSlots == 0 &&
-					!ov.Env.InstallLocked {
+					len(ov.Env.LegacyRunningTasks) == 0 {
 					h.maybeTriggerAutoWorkerUpgrade()
 				}
 			}
@@ -760,7 +746,7 @@ func (h *sessionStreamHub) runSSHWatchOnce(ctx context.Context) (failReason stri
 		stderrTxt = stream.StderrSnapshot()
 	}
 	if strings.Contains(stderrTxt, "unknown subcommand") || (waitErr != nil && strings.Contains(waitErr.Error(), "unknown subcommand")) {
-		h.mgr.markWorkerUpgradeMandatory(h.session, "实时状态流需要新版 Worker，将在任务空闲后自动强制升级")
+		h.mgr.markWorkerUpgradeMandatory(h.session, "实时状态流需要新版 Worker，将在满足升级条件后自动强制升级")
 		return "legacy worker without watch", true, receivedFrame
 	}
 	if scanErr != nil && !errors.Is(scanErr, io.EOF) {

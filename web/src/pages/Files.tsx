@@ -1,12 +1,19 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Download, FolderOpen, TerminalSquare } from 'lucide-react';
+import { Cloud, Download, FolderOpen, TerminalSquare } from 'lucide-react';
 import type { AccountSummary, HealthInfo, NavTab, SessionInfo, WizardSource } from '../types';
 import { getSessionKey, isAccountReadyForColab } from '../components/AccountBadge';
 import { FileManagerPanel } from '../components/FileManagerPanel';
 import { NodeRequiredEmptyState } from '../components/NodeRequiredEmptyState';
 import { NodeSelect } from '../components/NodeSelect';
+import { RcloneFilesPanel } from '../components/RcloneFilesPanel';
 import { VideoDownloadPanel } from '../components/VideoDownloadPanel';
 import { pushRoute } from '../utils/router';
+
+export interface FilesSubTabRequest {
+  seq: number;
+  subTab: 'files' | 'rclone' | 'downloads';
+  session?: string;
+}
 
 interface FilesProps {
   sessions: SessionInfo[];
@@ -16,6 +23,7 @@ interface FilesProps {
   onChangeAccountScope?: (scope: string) => void;
   health?: HealthInfo | null;
   initialSession?: string;
+  subTabRequest?: FilesSubTabRequest | null;
   visible?: boolean;
   onSelectSession?: (session: string) => void;
   onOpenWizard: (source?: WizardSource) => void;
@@ -33,6 +41,7 @@ export const Files: React.FC<FilesProps> = ({
   onChangeAccountScope,
   health,
   initialSession,
+  subTabRequest,
   visible = true,
   onSelectSession,
   onOpenWizard,
@@ -46,11 +55,22 @@ export const Files: React.FC<FilesProps> = ({
   const colabEnabled = Boolean(health?.colab_enabled);
   const hasReadyColabAccount = accounts.some(isAccountReadyForColab);
   const [session, setSession] = useState(initialSession || '');
-  const [subTab, setSubTab] = useState<'files' | 'downloads'>('files');
+  const [subTab, setSubTab] = useState<'files' | 'rclone' | 'downloads'>('files');
   const [activeDownloads, setActiveDownloads] = useState(0);
   const selectedSession = activeSessions.find((s) => getSessionKey(s) === session) || null;
   const sessionExists = Boolean(selectedSession);
   const lastAppliedInitialRef = useRef<string | undefined>(undefined);
+  const lastSubTabReqSeqRef = useRef<number>(0);
+
+  useEffect(() => {
+    if (!subTabRequest || subTabRequest.seq === lastSubTabReqSeqRef.current) return;
+    lastSubTabReqSeqRef.current = subTabRequest.seq;
+    setSubTab(subTabRequest.subTab);
+    if (subTabRequest.session && activeSessions.some((s) => getSessionKey(s) === subTabRequest.session)) {
+      lastAppliedInitialRef.current = subTabRequest.session;
+      setSession(subTabRequest.session);
+    }
+  }, [subTabRequest, activeSessions]);
 
   useEffect(() => {
     if (visible && initialSession && initialSession !== lastAppliedInitialRef.current) {
@@ -70,7 +90,7 @@ export const Files: React.FC<FilesProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-lg font-bold">远程文件管理器与在线编辑器</h2>
-          <p className="text-xs text-slate-500">管理算力节点文件与批量视频下载（支持进度上传、拖拽上传、在线编辑）</p>
+          <p className="text-xs text-slate-500">管理算力节点本地文件、rclone 云盘目录与批量视频下载（支持进度上传、拖拽上传、在线编辑）</p>
         </div>
 
         {sessionExists && (
@@ -86,6 +106,17 @@ export const Files: React.FC<FilesProps> = ({
                 }`}
               >
                 <FolderOpen className="w-3.5 h-3.5" /> 文件管理
+              </button>
+              <button
+                type="button"
+                onClick={() => setSubTab('rclone')}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-medium cursor-pointer ${
+                  subTab === 'rclone'
+                    ? 'bg-emerald-500 text-slate-950'
+                    : 'text-slate-500 hover:text-slate-300'
+                }`}
+              >
+                <Cloud className="w-3.5 h-3.5" /> rclone 云盘
               </button>
               <button
                 type="button"
@@ -150,6 +181,13 @@ export const Files: React.FC<FilesProps> = ({
           defaultPath={selectedSession?.work_dir}
           compact={false}
           onUploadCountChange={onUploadCountChange}
+        />
+      ) : subTab === 'rclone' ? (
+        <RcloneFilesPanel
+          session={session}
+          sessionExists={sessionExists}
+          visible={visible && subTab === 'rclone'}
+          onNavigateJasna={() => onNavigate('jasna')}
         />
       ) : (
         <VideoDownloadPanel

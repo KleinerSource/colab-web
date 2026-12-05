@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	workerVersion = "2.3.4"
+	workerVersion = "2.3.6"
 
 	overviewSentinel       = "__COLAB_WEB_JASNA_OVERVIEW__"
 	logsSentinel           = "__COLAB_WEB_JASNA_LOGS__"
@@ -74,6 +74,12 @@ func main() {
 		err = cmdActivate()
 	case "test-upload":
 		err = cmdTestUpload()
+	case "rclone-about":
+		err = cmdRcloneAbout()
+	case "rclone-list":
+		err = cmdRcloneList()
+	case "rclone-delete":
+		err = cmdRcloneDelete()
 	case "task-submit":
 		err = cmdTaskSubmit()
 	case "task-run":

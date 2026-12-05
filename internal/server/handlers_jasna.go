@@ -906,6 +906,66 @@ func (s *Server) handleJasnaTestUpload(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": ok, "message": msg})
 }
 
+func (s *Server) handleJasnaRcloneAbout(w http.ResponseWriter, r *http.Request) {
+	if !s.requireJasna(w) {
+		return
+	}
+	session := r.PathValue("name")
+	remote := strings.TrimSpace(r.URL.Query().Get("remote"))
+	force := r.URL.Query().Get("force") == "1"
+	quota, err := s.jasna.GetRcloneAbout(r.Context(), session, remote, force)
+	if err != nil {
+		writeCLIError(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, quota)
+}
+
+func (s *Server) handleJasnaRcloneFiles(w http.ResponseWriter, r *http.Request) {
+	if !s.requireJasna(w) {
+		return
+	}
+	session := r.PathValue("name")
+	targetPath := strings.TrimSpace(r.URL.Query().Get("path"))
+	includeAbout := r.URL.Query().Get("about") != "0"
+	forceAbout := r.URL.Query().Get("force_about") == "1"
+	listRes, err := s.jasna.ListRcloneFiles(r.Context(), session, targetPath, includeAbout, forceAbout)
+	if err != nil {
+		writeCLIError(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, listRes)
+}
+
+func (s *Server) handleJasnaRcloneDelete(w http.ResponseWriter, r *http.Request) {
+	if !s.requireJasna(w) {
+		return
+	}
+	session := r.PathValue("name")
+	var req struct {
+		Path  string `json:"path"`
+		IsDir bool   `json:"is_dir"`
+	}
+	if r.Body != nil && r.ContentLength != 0 {
+		if err := decodeJSON(r, &req); err != nil && !errors.Is(err, io.EOF) {
+			writeError(w, http.StatusBadRequest, "无效的删除请求参数", "")
+			return
+		}
+	}
+	if strings.TrimSpace(req.Path) == "" {
+		req.Path = strings.TrimSpace(r.URL.Query().Get("path"))
+		if !req.IsDir {
+			req.IsDir = r.URL.Query().Get("is_dir") == "1" || r.URL.Query().Get("is_dir") == "true"
+		}
+	}
+	if err := s.jasna.DeleteRcloneEntry(r.Context(), session, req.Path, req.IsDir); err != nil {
+		writeCLIError(w, http.StatusBadRequest, err)
+		return
+	}
+	s.recordEvent(eventlog.LevelInfo, eventlog.CategoryJasna, "jasna.rclone_deleted", "已删除 rclone 云盘文件", req.Path, session, "", "jasna")
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": req.Path})
+}
+
 func (s *Server) handleJasnaSubmitTask(w http.ResponseWriter, r *http.Request) {
 	if !s.requireJasna(w) {
 		return

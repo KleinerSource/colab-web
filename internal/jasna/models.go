@@ -410,3 +410,37 @@ type DownloadLogsResponse struct {
 	LogText   string `json:"log_text"`
 	PaneText  string `json:"pane_text,omitempty"`
 }
+
+// RcloneQuota describes remote storage capacity and remaining quota reported by `rclone about --json`.
+type RcloneQuota struct {
+	Remote       string `json:"remote"`
+	TotalBytes   int64  `json:"total_bytes"`
+	UsedBytes    int64  `json:"used_bytes"`
+	FreeBytes    int64  `json:"free_bytes"`
+	TrashedBytes int64  `json:"trashed_bytes"`
+	OtherBytes   int64  `json:"other_bytes,omitempty"`
+	HasQuota     bool   `json:"has_quota"`
+	UpdatedAt    string `json:"updated_at,omitempty"`
+	Error        string `json:"error,omitempty"`
+}
+
+// RcloneEntry represents a remote file or directory returned by `rclone lsjson`.
+type RcloneEntry struct {
+	Name     string `json:"name"`
+	Path     string `json:"path"`
+	IsDir    bool   `json:"is_dir"`
+	Size     int64  `json:"size"`
+	ModTime  string `json:"mod_time,omitempty"`
+	MimeType string `json:"mime_type,omitempty"`
+}
+
+// RcloneListResult summarizes remote files in an rclone directory alongside available remotes and quota.
+type RcloneListResult struct {
+	Remote      string        `json:"remote"`
+	Path        string        `json:"path"`
+	DefaultPath string        `json:"default_path,omitempty"`
+	Remotes     []string      `json:"remotes,omitempty"`
+	Exists      bool          `json:"exists"`
+	Entries     []RcloneEntry `json:"entries"`
+	Quota       *RcloneQuota  `json:"quota,omitempty"`
+}

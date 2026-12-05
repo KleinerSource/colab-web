@@ -39,6 +39,8 @@ import type {
   PreflightReport,
   PublishTasksRequest,
   PublishTasksResponse,
+  RcloneListResult,
+  RcloneQuota,
   RuntimeAlertEvent,
   SessionInfo,
   SessionJasnaConfigResponse,
@@ -749,6 +751,31 @@ export const api = {
             body: JSON.stringify(payload),
           }
         : {}),
+    }),
+  jasnaRcloneAbout: (session: string, remote?: string, force = false) => {
+    const qs = new URLSearchParams();
+    if (remote) qs.set('remote', remote);
+    if (force) qs.set('force', '1');
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<RcloneQuota>(`/api/sessions/${encodeURIComponent(session)}/jasna/rclone/about${suffix}`);
+  },
+  jasnaRcloneFiles: (
+    session: string,
+    path?: string,
+    options?: { includeAbout?: boolean; forceAbout?: boolean }
+  ) => {
+    const qs = new URLSearchParams();
+    if (path) qs.set('path', path);
+    if (options?.includeAbout === false) qs.set('about', '0');
+    if (options?.forceAbout) qs.set('force_about', '1');
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<RcloneListResult>(`/api/sessions/${encodeURIComponent(session)}/jasna/rclone/files${suffix}`);
+  },
+  jasnaRcloneDelete: (session: string, path: string, isDir = false) =>
+    request<{ ok: boolean; path: string }>(`/api/sessions/${encodeURIComponent(session)}/jasna/rclone/files`, {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path, is_dir: isDir }),
     }),
   jasnaSubmitTask: (
     session: string,

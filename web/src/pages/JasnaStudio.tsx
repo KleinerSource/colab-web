@@ -63,7 +63,15 @@ import type {
 } from '../types';
 import { pushRoute } from '../utils/router';
 import { getSessionRuntimeStats } from '../utils/runtime';
-import { formatStorageCompactGB, formatStorageGB, isDiskStorageTarget, summarizeDisks, summarizeStorageTargets } from '../utils/storage';
+import {
+  formatStorageCompactGB,
+  formatStorageGB,
+  isDiskStorageTarget,
+  isSameMountPoint,
+  resolveOutputDiskMount,
+  summarizeDisks,
+  summarizeStorageTargets,
+} from '../utils/storage';
 import { getSessionKey, isAccountReadyForColab, ProviderBadge } from '../components/AccountBadge';
 import { DriveMountWidget } from '../components/DriveMountWidget';
 import { NodeSelect } from '../components/NodeSelect';
@@ -2355,13 +2363,23 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                             overview?.env.storage_targets,
                             rcloneQuota ?? overview?.env.rclone_quota ?? null,
                           );
+                          const effectiveOutputDir =
+                            (sessionCfgMeta?.session === session ? sessionCfgMeta.effective.output_dir : '') ||
+                            selectedSessInfo?.output_dir ||
+                            '';
+                          const outputDiskMount = resolveOutputDiskMount(
+                            effectiveOutputDir,
+                            diskSummary.disks,
+                            overview?.env.username || selectedSessInfo?.user,
+                          );
                           return diskSummary.disks
                             .map((d) => {
                               const matchedUpload = isDiskStorageTarget(d.mount_point, stripTargets);
+                              const isOutputStorage = isSameMountPoint(d.mount_point, outputDiskMount);
                               const tags: string[] = [];
                               if (d.is_primary) tags.push('工作盘');
                               else if (d.mount_point === '/') tags.push('系统盘');
-                              else if (!matchedUpload) tags.push('存储盘');
+                              if (isOutputStorage) tags.push('存储盘');
                               if (matchedUpload) tags.push('上传盘');
                               const tagText = tags.length > 0 ? ` (${tags.join(' · ')})` : '';
                               return `${d.mount_point}${tagText}: 已用 ${formatStorageGB(d.used_gb)} / ${formatStorageGB(d.total_gb)}, 剩 ${formatStorageGB(d.free_gb)}`;
@@ -2459,6 +2477,15 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                     !st.mountPoint ||
                     !localDisks.some((d) => d.mount_point === st.mountPoint),
                 );
+                const effectiveOutputDir =
+                  (sessionCfgMeta?.session === session ? sessionCfgMeta.effective.output_dir : '') ||
+                  selectedSessInfo?.output_dir ||
+                  '';
+                const outputDiskMount = resolveOutputDiskMount(
+                  effectiveOutputDir,
+                  localDisks,
+                  overview?.env.username || selectedSessInfo?.user,
+                );
                 const storageTileCount = localDisks.length + extraTargets.length;
                 const gridColsClass = storageTileCount >= 4 ? 'lg:grid-cols-4' : 'lg:grid-cols-3';
 
@@ -2467,6 +2494,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                     {localDisks.map((d) => {
                       const pct = d.total_gb > 0 ? Math.min(100, Math.round((d.used_gb / d.total_gb) * 100)) : 0;
                       const low = pct >= 85 || (d.free_gb > 0 && d.free_gb < 10);
+                      const isOutputStorage = isSameMountPoint(d.mount_point, outputDiskMount);
                       const matchedStorage = isDiskStorageTarget(d.mount_point, storageTargets);
                       return (
                         <div
@@ -2475,6 +2503,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                           title={[
                             'device' in d ? d.device : '',
                             'fs_type' in d ? d.fs_type : '',
+                            isOutputStorage && effectiveOutputDir ? `存储盘: ${effectiveOutputDir}` : '',
                             matchedStorage ? `上传盘: ${matchedStorage.target}` : '',
                             `已用 ${formatStorageGB(d.used_gb)} / 总计 ${formatStorageGB(d.total_gb)} · 剩 ${formatStorageGB(d.free_gb)}`,
                           ]
@@ -2489,9 +2518,10 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                                 <span className="px-1 rounded bg-amber-500/15 text-amber-500 text-[10px] shrink-0">工作盘</span>
                               ) : d.mount_point === '/' ? (
                                 <span className="px-1 rounded bg-slate-500/15 text-slate-400 text-[10px] shrink-0">系统盘</span>
-                              ) : !matchedStorage ? (
-                                <span className="px-1 rounded bg-cyan-500/15 text-cyan-600 dark:text-cyan-400 text-[10px] shrink-0">存储盘</span>
                               ) : null}
+                              {isOutputStorage && (
+                                <span className="px-1 rounded bg-cyan-500/15 text-cyan-600 dark:text-cyan-400 text-[10px] shrink-0">存储盘</span>
+                              )}
                               {matchedStorage && (
                                 <span className="px-1 rounded bg-emerald-500/15 text-emerald-500 dark:text-emerald-400 text-[10px] shrink-0">上传盘</span>
                               )}
@@ -4193,14 +4223,18 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
 
   const persistNodeConfig = async (): Promise<SessionJasnaConfigResponse | null> => {
     if (!nodeCfg) return null;
+    const resolvedUploadMode = !effectiveSupportsDriveMount && uploadMode === 'drive_mount' ? '' : uploadMode;
+    const effModeAfterSave = (resolvedUploadMode || nodeCfg.effective.upload_mode || '').toLowerCase();
     const payload: SessionJasnaConfigUpdate = {
       jasna_root: jasnaRoot.trim(),
       download_dir: downloadDir.trim(),
       output_dir: outputDir.trim(),
       release_version: releaseVersion.trim(),
       max_concurrent: maxConcurrent,
-      upload_mode: !effectiveSupportsDriveMount && uploadMode === 'drive_mount' ? '' : uploadMode,
-      local_copy_dir: localCopyDir.trim(),
+      upload_mode: resolvedUploadMode,
+      local_copy_dir:
+        localCopyDir.trim() ||
+        (effModeAfterSave === 'local_dir' && !nodeCfg.effective.local_copy_dir ? '~/jasna-archive' : ''),
       drive_dest: driveDest.trim(),
       drive_chunk_size: driveChunkSize.trim(),
       drive_transfers: driveTransfers,

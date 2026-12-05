@@ -664,9 +664,6 @@ func applyNonColabDefaults(j JasnaConfig, jasnaRoot, workDir, dlDir, outputDir s
 	} else if j.UploadMode == "rclone" || j.UploadMode == "local_dir" {
 		j.AutoUpload = true
 	}
-	if strings.TrimSpace(j.LocalCopyDir) == "" && strings.TrimSpace(outputDir) != "" && j.UploadMode == "local_dir" {
-		j.LocalCopyDir = strings.TrimSpace(outputDir)
-	}
 	return j
 }
 

@@ -818,6 +818,7 @@ struct JasnaStudioView: View {
                 onPreflight: { showPreflightSheet = true },
                 nodeProvider: selectedSessionObj?.effectiveProvider ?? "colab",
                 effectiveUploadMode: sessionCfgMeta?.session == selectedSession ? sessionCfgMeta?.effective.uploadMode : cfgMeta?.config.uploadMode,
+                effectiveOutputDir: (sessionCfgMeta?.session == selectedSession ? sessionCfgMeta?.effective.outputDir : nil) ?? selectedSessionObj?.outputDir,
                 hasRuntimeLimit: selectedSessionObj?.hasRuntimeLimit ?? false,
                 sessionCreatedAt: (selectedSessionObj?.hasRuntimeLimit ?? false) ? selectedSessionObj?.createdAt : nil,
                 rcloneQuota: (rcloneQuota?.hasQuota == true ? rcloneQuota : nil) ?? overview?.env.rcloneQuota,

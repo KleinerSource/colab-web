@@ -63,7 +63,14 @@ import { useToast } from '../components/Toast';
 import { useConfirm } from '../components/ui/ConfirmDialog';
 import { Modal } from '../components/ui/Modal';
 import { getSessionRuntimeStats } from '../utils/runtime';
-import { formatStorageGB, isDiskStorageTarget, summarizeDisks, summarizeStorageTargets } from '../utils/storage';
+import {
+  formatStorageGB,
+  isDiskStorageTarget,
+  isSameMountPoint,
+  resolveOutputDiskMount,
+  summarizeDisks,
+  summarizeStorageTargets,
+} from '../utils/storage';
 
 interface DevicesProps {
   sessions: SessionInfo[];
@@ -1359,6 +1366,11 @@ export const Devices: React.FC<DevicesProps> = ({
                   );
                   const singleLabel =
                     diskSummary.disks[0]?.mount_point || selectedSession.work_dir || '/content';
+                  const outputDiskMount = resolveOutputDiskMount(
+                    selectedSession.output_dir,
+                    diskSummary.disks.length > 0 ? diskSummary.disks : [{ mount_point: singleLabel }],
+                    selectedSession.user,
+                  );
                   const displayedLocalMounts =
                     diskSummary.count > 1
                       ? diskSummary.disks.map((d) => d.mount_point)
@@ -1369,6 +1381,7 @@ export const Devices: React.FC<DevicesProps> = ({
                       !st.mountPoint ||
                       !displayedLocalMounts.some((mp) => mp === st.mountPoint),
                   );
+                  const singleMatchedOutput = isSameMountPoint(singleLabel, outputDiskMount);
                   const singleMatchedStorage =
                     diskSummary.count <= 1
                       ? isDiskStorageTarget(singleLabel, detailTargets)
@@ -1400,6 +1413,7 @@ export const Devices: React.FC<DevicesProps> = ({
                           <div className="space-y-1 pl-2 border-l border-slate-200 dark:border-slate-800">
                             {diskSummary.disks.map((d) => {
                               const pct = d.total_gb > 0 ? Math.min(100, Math.round((d.used_gb / d.total_gb) * 100)) : 0;
+                              const isOutputStorage = isSameMountPoint(d.mount_point, outputDiskMount);
                               const matchedStorage = isDiskStorageTarget(d.mount_point, detailTargets);
                               return (
                                 <div
@@ -1407,6 +1421,7 @@ export const Devices: React.FC<DevicesProps> = ({
                                   title={[
                                     d.device,
                                     d.fs_type,
+                                    isOutputStorage && selectedSession.output_dir ? `存储盘: ${selectedSession.output_dir}` : '',
                                     matchedStorage ? `上传盘: ${matchedStorage.target}` : '',
                                     `可用 ${formatStorageGB(d.free_gb)}`,
                                   ]
@@ -1420,9 +1435,10 @@ export const Devices: React.FC<DevicesProps> = ({
                                         <span className="px-1 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-500 text-[10px] shrink-0">工作盘</span>
                                       ) : d.mount_point === '/' ? (
                                         <span className="px-1 py-0.5 rounded bg-slate-500/15 text-slate-500 dark:text-slate-400 text-[10px] shrink-0">系统盘</span>
-                                      ) : !matchedStorage ? (
-                                        <span className="px-1 py-0.5 rounded bg-cyan-500/15 text-cyan-600 dark:text-cyan-400 text-[10px] shrink-0">存储盘</span>
                                       ) : null}
+                                      {isOutputStorage && (
+                                        <span className="px-1 py-0.5 rounded bg-cyan-500/15 text-cyan-600 dark:text-cyan-400 text-[10px] shrink-0">存储盘</span>
+                                      )}
                                       {matchedStorage && (
                                         <span className="px-1 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[10px] shrink-0">上传盘</span>
                                       )}
@@ -1443,10 +1459,22 @@ export const Devices: React.FC<DevicesProps> = ({
                           </div>
                         </div>
                       ) : (
-                        <div title={singleMatchedStorage ? `上传盘: ${singleMatchedStorage.target}` : undefined}>
+                        <div
+                          title={
+                            [
+                              singleMatchedOutput && selectedSession.output_dir ? `存储盘: ${selectedSession.output_dir}` : '',
+                              singleMatchedStorage ? `上传盘: ${singleMatchedStorage.target}` : '',
+                            ]
+                              .filter(Boolean)
+                              .join(' · ') || undefined
+                          }
+                        >
                           <div className="flex justify-between mb-1">
                             <span className="inline-flex items-center gap-1.5 text-slate-400">
                               <HardDrive className="w-3.5 h-3.5" /> {singleLabel} 磁盘
+                              {singleMatchedOutput && (
+                                <span className="px-1 py-0.5 rounded bg-cyan-500/15 text-cyan-600 dark:text-cyan-400 text-[10px] shrink-0">存储盘</span>
+                              )}
                               {singleMatchedStorage && (
                                 <span className="px-1 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[10px] shrink-0">上传盘</span>
                               )}

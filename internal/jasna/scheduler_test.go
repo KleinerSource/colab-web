@@ -504,13 +504,14 @@ func TestSchedulerGuardsNodeLocalReassignmentAndDiskCheck(t *testing.T) {
 		SupportsStaging: true,
 		DiskFreeGB:      50,
 		FreeSlots:       1,
+		OutputDir:       "/mnt/nvme/out",
 	}, ManagedTask{
 		InputSource: "url",
 		Spec:        TaskSpec{Mode: "run", AutoUpload: true, UploadMode: "local_dir"},
 		Dispatch:    DispatchPolicy{Mode: DispatchModeAuto},
-	}, config.JasnaConfig{})
-	if ok || !strings.Contains(reason, "未配置本地输出/归档目录") {
-		t.Fatalf("expected local_dir missing output dir rejection, got ok=%v reason=%q", ok, reason)
+	}, config.JasnaConfig{OutputDir: "/mnt/nvme/out"})
+	if ok || !strings.Contains(reason, "未配置本地归档目录") {
+		t.Fatalf("expected local_dir missing local_copy_dir rejection even when output_dir is set, got ok=%v reason=%q", ok, reason)
 	}
 
 	noUpload := false

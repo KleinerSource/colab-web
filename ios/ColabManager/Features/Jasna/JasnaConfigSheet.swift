@@ -977,6 +977,9 @@ struct JasnaConfigSheet: View {
             }
             resolvedMountDir = built
         }
+        let resolvedUploadMode = (!cur.supportsDriveMount && uploadMode == "drive_mount") ? "" : uploadMode
+        let effModeAfterSave = (resolvedUploadMode.isEmpty ? cur.effective.uploadMode : resolvedUploadMode).lowercased()
+        let trimmedLocalCopy = localCopyDir.trimmingCharacters(in: .whitespacesAndNewlines)
         var body = SessionJasnaConfigUpdateBody(
             workDir: cur.supportsWorkDir ? workDir.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
             jasnaRoot: jasnaRoot.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -985,8 +988,8 @@ struct JasnaConfigSheet: View {
             releaseVersion: releaseVersion.trimmingCharacters(in: .whitespacesAndNewlines),
             maxConcurrent: maxConcurrent,
             gpuIndex: cur.supportsGPUIndex ? gpuIndex.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
-            uploadMode: (!cur.supportsDriveMount && uploadMode == "drive_mount") ? "" : uploadMode,
-            localCopyDir: localCopyDir.trimmingCharacters(in: .whitespacesAndNewlines),
+            uploadMode: resolvedUploadMode,
+            localCopyDir: !trimmedLocalCopy.isEmpty ? trimmedLocalCopy : (effModeAfterSave == "local_dir" && cur.effective.localCopyDir.isEmpty ? "~/jasna-archive" : ""),
             uploadSuffix: uploadSuffixOverridden ? uploadSuffix.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
             clearUploadSuffix: uploadSuffixOverridden ? false : true,
             driveDest: driveDest.trimmingCharacters(in: .whitespacesAndNewlines),

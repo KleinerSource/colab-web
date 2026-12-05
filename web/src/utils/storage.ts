@@ -179,11 +179,50 @@ export interface StorageTargetSummary {
   tooltipText: string;
 }
 
-function cleanMountPath(raw?: string): string {
+export function cleanMountPath(raw?: string | null): string {
   const s = (raw || '').trim();
   if (!s) return '';
   if (s === '/') return '/';
   return s.replace(/\/+$/, '');
+}
+
+export function isSameMountPoint(a?: string | null, b?: string | null): boolean {
+  const ca = cleanMountPath(a);
+  const cb = cleanMountPath(b);
+  return Boolean(ca && cb && ca === cb);
+}
+
+export function resolveOutputDiskMount(
+  outputDir?: string | null,
+  disks?: Array<Pick<DiskMountInfo, 'mount_point'>> | null,
+  username?: string | null,
+): string | undefined {
+  let raw = (outputDir || '').trim();
+  if (!raw || !Array.isArray(disks) || disks.length === 0) {
+    return undefined;
+  }
+  if (raw === '~' || raw.startsWith('~/')) {
+    const user = (username || '').trim();
+    if (!user) return undefined;
+    const home = user === 'root' ? '/root' : `/home/${user}`;
+    raw = raw === '~' ? home : `${home}/${raw.slice(2)}`;
+  }
+  if (!raw.startsWith('/')) {
+    return undefined;
+  }
+  const cleaned = cleanMountPath(raw) || '/';
+  let bestMount: string | undefined;
+  let bestLen = -1;
+  for (const d of disks) {
+    const mp = cleanMountPath(d?.mount_point);
+    if (!mp) continue;
+    const matched = mp === '/' ? cleaned.startsWith('/') : cleaned === mp || cleaned.startsWith(`${mp}/`);
+    if (matched && mp.length > bestLen) {
+      bestMount = mp;
+      bestLen = mp.length;
+    }
+  }
+  return bestMount;
 }
 
 function formatStorageTargetDisplay(kind: string, target: string, mountPoint?: string): string {

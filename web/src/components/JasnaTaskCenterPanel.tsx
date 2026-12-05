@@ -28,6 +28,7 @@ import type {
   SessionInfo,
   TaskPoolSnapshot,
 } from '../types';
+import { getSessionKey } from './AccountBadge';
 import { TaskStageProgress } from './TaskStageProgress';
 import { CardActionButton } from './ui/CardActionButton';
 import {
@@ -43,7 +44,15 @@ import {
   managedTaskToJasnaStatus,
   parseTaskRemainingTime,
 } from '../constants/jasna';
-import { formatStorageCompactGB, formatStorageGB, isDiskStorageTarget, summarizeDisks, summarizeStorageTargets } from '../utils/storage';
+import {
+  formatStorageCompactGB,
+  formatStorageGB,
+  isDiskStorageTarget,
+  isSameMountPoint,
+  resolveOutputDiskMount,
+  summarizeDisks,
+  summarizeStorageTargets,
+} from '../utils/storage';
 
 interface JasnaTaskCenterPanelProps {
   taskPool: TaskPoolSnapshot | null;
@@ -748,14 +757,21 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                 (node.disk_free_gb > 0 && node.disk_free_gb < 10) ||
                 (displayDiskTotalGB > 0 && diskSummary.totalPct >= 85);
               const storageTargets = summarizeStorageTargets(node.storage_targets, node.rclone_quota);
+              const matchedSession = sessions.find((s) => getSessionKey(s) === node.node_key);
+              const outputDiskMount = resolveOutputDiskMount(
+                node.output_dir || matchedSession?.output_dir,
+                diskSummary.disks,
+                matchedSession?.user,
+              );
               const diskTooltip = hasMultiDisk
                 ? diskSummary.disks
                     .map((d) => {
                       const matchedUpload = isDiskStorageTarget(d.mount_point, storageTargets);
+                      const isOutputStorage = isSameMountPoint(d.mount_point, outputDiskMount);
                       const tags: string[] = [];
                       if (d.is_primary) tags.push('工作盘');
                       else if (d.mount_point === '/') tags.push('系统盘');
-                      else if (!matchedUpload) tags.push('存储盘');
+                      if (isOutputStorage) tags.push('存储盘');
                       if (matchedUpload) tags.push('上传盘');
                       const tagText = tags.length > 0 ? ` (${tags.join(' · ')})` : '';
                       return `${d.mount_point}${tagText}: 已用 ${formatStorageGB(d.used_gb)} / ${formatStorageGB(d.total_gb)} · 剩 ${formatStorageGB(d.free_gb)}`;

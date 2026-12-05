@@ -104,6 +104,12 @@ func (s *Server) enrichSessionsWithRcloneQuota(list []colab.SessionInfo) []colab
 		} else {
 			out[i].RcloneQuota = nil
 		}
+		if strings.TrimSpace(out[i].OutputDir) == "" && s.nodeReg != nil {
+			_, _, _, outDir := s.nodeReg.ResolveNodePathsFull(key)
+			if strings.TrimSpace(outDir) != "" {
+				out[i].OutputDir = outDir
+			}
+		}
 		out[i].StorageTargets = s.jasna.CachedStorageTargets(key)
 		s.jasna.WarmStorageTargetsAsync(key)
 	}

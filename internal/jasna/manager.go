@@ -2249,12 +2249,15 @@ func (m *Manager) submitTaskToNode(ctx context.Context, session string, req Subm
 			driveDest = cfg.DriveDest
 		}
 	}
-	localCopyDir := strings.TrimSpace(cfg.LocalCopyDir)
-	if req.PoolTaskID == "" && strings.TrimSpace(req.LocalCopyDir) != "" {
-		localCopyDir = strings.TrimSpace(req.LocalCopyDir)
-	}
-	if localCopyDir == "" && uploadMode == "local_dir" && strings.TrimSpace(nodeOutputDir) != "" {
-		localCopyDir = strings.TrimSpace(nodeOutputDir)
+	localCopyDir := ""
+	if uploadMode == "local_dir" {
+		localCopyDir = strings.TrimSpace(cfg.LocalCopyDir)
+		if req.PoolTaskID == "" && strings.TrimSpace(req.LocalCopyDir) != "" {
+			localCopyDir = strings.TrimSpace(req.LocalCopyDir)
+		}
+		if localCopyDir == "" {
+			localCopyDir = "~/jasna-archive"
+		}
 	}
 	gpuIndex := strings.TrimSpace(req.GPUIndex)
 	if gpuIndex == "" {

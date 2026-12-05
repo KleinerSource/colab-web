@@ -903,8 +903,8 @@ func checkNodeEligibleForTaskWithForce(cand NodeScheduleCandidate, task ManagedT
 				return false, "Google Drive 未挂载"
 			}
 		case "local_dir":
-			if strings.TrimSpace(nodeCfg.LocalCopyDir) == "" && strings.TrimSpace(cand.OutputDir) == "" && strings.TrimSpace(nodeCfg.OutputDir) == "" {
-				return false, "节点未配置本地输出/归档目录"
+			if strings.TrimSpace(nodeCfg.LocalCopyDir) == "" {
+				return false, "节点未配置本地归档目录 (local_copy_dir)"
 			}
 		}
 	}

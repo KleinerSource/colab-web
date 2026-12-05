@@ -239,6 +239,18 @@ struct DeviceDetailView: View {
                     tint: .purple
                 )
                 let detailTargets = effectiveStorageTargets
+                let singleDiskFallback = DiskMountInfo(
+                    mountPoint: tel.disks.first?.mountPoint ?? session.effectiveWorkDir,
+                    usedGB: tel.diskUsedGB,
+                    totalGB: tel.diskTotalGB,
+                    freeGB: max(0, tel.diskTotalGB - tel.diskUsedGB),
+                    isPrimary: true
+                )
+                let outputDiskMount = StorageTargetCapacity.resolveOutputDiskMount(
+                    outputDir: session.outputDir,
+                    username: session.user,
+                    disks: tel.disks.isEmpty ? [singleDiskFallback] : tel.disks
+                )
                 let displayedLocalMounts: [String] = tel.disks.count > 1
                     ? tel.disks.map(\.mountPoint)
                     : [tel.disks.first?.mountPoint ?? session.effectiveWorkDir]
@@ -261,8 +273,9 @@ struct DeviceDetailView: View {
                     ForEach(tel.disks) { disk in
                         let ratio = disk.totalGB > 0 ? disk.usedGB / disk.totalGB : 0
                         let matchedStorage = StorageTargetCapacity.matchingDiskMount(disk.mountPoint, in: detailTargets)
-                        let roleTag = (disk.isPrimary == true) ? "工作盘" : (disk.mountPoint == "/" ? "系统盘" : (matchedStorage == nil ? "存储盘" : ""))
-                        let tags = [roleTag, matchedStorage != nil ? "上传盘" : ""].filter { !$0.isEmpty }
+                        let isOutputStorage = outputDiskMount != nil && StorageTargetCapacity.cleanMountPath(disk.mountPoint) == outputDiskMount
+                        let roleTag = (disk.isPrimary == true) ? "工作盘" : (disk.mountPoint == "/" ? "系统盘" : "")
+                        let tags = [roleTag, isOutputStorage ? "存储盘" : "", matchedStorage != nil ? "上传盘" : ""].filter { !$0.isEmpty }
                         let tagSuffix = tags.isEmpty ? "" : " [\(tags.joined(separator: "·"))]"
                         MetricProgressBar(
                             label: "\(disk.mountPoint)\(tagSuffix)",
@@ -275,7 +288,9 @@ struct DeviceDetailView: View {
                     let diskRatio = tel.diskTotalGB > 0 ? tel.diskUsedGB / tel.diskTotalGB : 0
                     let singleMount = tel.disks.first?.mountPoint
                     let matchedStorage = singleMount.flatMap { StorageTargetCapacity.matchingDiskMount($0, in: detailTargets) }
-                    let storageSuffix = matchedStorage != nil ? " [上传盘]" : ""
+                    let isOutputStorage = singleMount.map { outputDiskMount != nil && StorageTargetCapacity.cleanMountPath($0) == outputDiskMount } ?? false
+                    let tags = [isOutputStorage ? "存储盘" : "", matchedStorage != nil ? "上传盘" : ""].filter { !$0.isEmpty }
+                    let storageSuffix = tags.isEmpty ? "" : " [\(tags.joined(separator: "·"))]"
                     MetricProgressBar(
                         label: (singleMount.map { "\($0) 磁盘" } ?? "磁盘空间") + storageSuffix,
                         valueText: "\(formatDiskSizeGB(tel.diskUsedGB)) / \(formatDiskSizeGB(tel.diskTotalGB))",

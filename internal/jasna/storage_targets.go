@@ -102,11 +102,7 @@ func (m *Manager) configuredStorageTargetSpecsWithOverview(session string, ov *D
 	}
 
 	if mode == "local_dir" {
-		localTarget := strings.TrimSpace(cfg.LocalCopyDir)
-		if localTarget == "" {
-			localTarget = strings.TrimSpace(cfg.OutputDir)
-		}
-		if localTarget != "" {
+		if localTarget := strings.TrimSpace(cfg.LocalCopyDir); localTarget != "" {
 			specs = append(specs, storageTargetSpec{
 				kind:     "local_dir",
 				label:    "本地归档",

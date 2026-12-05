@@ -20,6 +20,7 @@ struct JasnaEnvCardView: View {
     var onPreflight: (() -> Void)? = nil
     var nodeProvider: String = "colab"
     var effectiveUploadMode: String? = nil
+    var effectiveOutputDir: String? = nil
     var hasRuntimeLimit: Bool = false
     var sessionCreatedAt: String? = nil
     var rcloneQuota: RcloneQuota? = nil
@@ -277,6 +278,14 @@ struct JasnaEnvCardView: View {
             if showStorageSection {
                 Divider().opacity(0.45)
                 let singleDiskMount = overview.env.diskList.first?.mountPoint ?? "/"
+                let singleDiskList: [DiskMountInfo] = overview.env.diskList.isEmpty
+                    ? [DiskMountInfo(mountPoint: singleDiskMount, usedGB: overview.env.diskUsedGB ?? 0, totalGB: overview.env.diskTotalGB ?? 0, freeGB: overview.env.diskFreeGB, isPrimary: true)]
+                    : overview.env.diskList
+                let outputDiskMount = StorageTargetCapacity.resolveOutputDiskMount(
+                    outputDir: effectiveOutputDir,
+                    username: overview.env.username,
+                    disks: singleDiskList
+                )
                 let displayedLocalMounts: [String] = overview.env.diskList.count <= 1
                     ? [singleDiskMount]
                     : overview.env.diskList.map(\.mountPoint)
@@ -298,12 +307,16 @@ struct JasnaEnvCardView: View {
                     .foregroundColor(.secondary)
                     if overview.env.diskList.count <= 1 {
                         let matchedSingleStorage = StorageTargetCapacity.matchingDiskMount(singleDiskMount, in: storageTargets)
+                        let isSingleOutputStorage = outputDiskMount != nil && StorageTargetCapacity.cleanMountPath(singleDiskMount) == outputDiskMount
                         VStack(alignment: .leading, spacing: 4) {
                             HStack(spacing: 6) {
                                 Text(singleDiskMount)
                                     .font(.caption2.monospaced().weight(.semibold))
                                     .lineLimit(1)
                                 StatusBadge(text: "工作盘", color: .orange, compact: true)
+                                if isSingleOutputStorage {
+                                    StatusBadge(text: "存储盘", color: .cyan, compact: true)
+                                }
                                 if matchedSingleStorage != nil {
                                     StatusBadge(text: "上传盘", color: .green, compact: true)
                                 }
@@ -321,6 +334,7 @@ struct JasnaEnvCardView: View {
                         ForEach(overview.env.diskList) { diskItem in
                             let pct = diskItem.totalGB > 0 ? min(1.0, max(0.0, diskItem.usedGB / diskItem.totalGB)) : 0
                             let isLow = (diskItem.freeGB > 0 && diskItem.freeGB < 10) || pct >= 0.85
+                            let isOutputStorage = outputDiskMount != nil && StorageTargetCapacity.cleanMountPath(diskItem.mountPoint) == outputDiskMount
                             let matchedStorage = StorageTargetCapacity.matchingDiskMount(diskItem.mountPoint, in: storageTargets)
                             VStack(alignment: .leading, spacing: 4) {
                                 HStack(spacing: 6) {
@@ -332,7 +346,8 @@ struct JasnaEnvCardView: View {
                                         StatusBadge(text: "工作盘", color: .orange, compact: true)
                                     } else if diskItem.mountPoint == "/" {
                                         StatusBadge(text: "系统盘", color: .secondary, compact: true)
-                                    } else if matchedStorage == nil {
+                                    }
+                                    if isOutputStorage {
                                         StatusBadge(text: "存储盘", color: .cyan, compact: true)
                                     }
                                     if matchedStorage != nil {

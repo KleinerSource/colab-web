@@ -2194,6 +2194,31 @@ struct StorageTargetCapacity: Codable, Equatable, Hashable, Identifiable {
         return targets.first { $0.kind == "local_dir" && cleanMountPath($0.mountPoint) == cleaned }
     }
 
+    static func resolveOutputDiskMount(outputDir: String?, username: String?, disks: [DiskMountInfo]) -> String? {
+        var raw = (outputDir ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty, !disks.isEmpty else { return nil }
+        if raw == "~" || raw.hasPrefix("~/") {
+            let user = (username ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !user.isEmpty else { return nil }
+            let home = user == "root" ? "/root" : "/home/\(user)"
+            raw = raw == "~" ? home : "\(home)/\(String(raw.dropFirst(2)))"
+        }
+        guard raw.hasPrefix("/") else { return nil }
+        let cleaned = cleanMountPath(raw)
+        var bestMount: String? = nil
+        var bestLen = -1
+        for d in disks {
+            let mp = cleanMountPath(d.mountPoint)
+            guard !mp.isEmpty else { continue }
+            let matched = mp == "/" ? cleaned.hasPrefix("/") : (cleaned == mp || cleaned.hasPrefix("\(mp)/"))
+            if matched && mp.count > bestLen {
+                bestMount = mp
+                bestLen = mp.count
+            }
+        }
+        return bestMount
+    }
+
     enum CodingKeys: String, CodingKey {
         case kind
         case label

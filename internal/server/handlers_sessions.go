@@ -70,6 +70,28 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "无效的创建设备参数", "")
 		return
 	}
+	if s.colabSvc != nil {
+		accID := strings.TrimSpace(req.AccountID)
+		if s.store != nil {
+			accID = s.store.ResolveAccount(accID).ID
+		}
+		var tierInfo colab.AccountTierInfo
+		snap := s.colabSvc.CachedAccountSnapshot(accID)
+		if snap.Tier != nil {
+			tierInfo = *snap.Tier
+		} else {
+			tCtx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+			if probed, err := s.colabSvc.GetAccountTierForAccount(tCtx, accID, false); err == nil {
+				tierInfo = probed
+			}
+			cancel()
+		}
+		if err := colab.ValidateCreateSessionForTier(req, tierInfo); err != nil {
+			s.recordAccountEvent(eventlog.LevelWarning, eventlog.CategoryDevice, "device.create_blocked_tier", "设备规格受当前账号等级限制", err.Error(), accID, "", "devices")
+			writeError(w, http.StatusForbidden, err.Error(), "请改选当前账号支持的硬件规格（如 T4 / CPU），或切换至更高会员等级的 Colab 账号")
+			return
+		}
+	}
 	job, err := s.jobs.StartNewSession(req)
 	if err != nil {
 		s.recordAccountEvent(eventlog.LevelError, eventlog.CategoryDevice, "device.create_submit_failed", "提交创建设备任务失败", err.Error(), req.AccountID, "", "devices")

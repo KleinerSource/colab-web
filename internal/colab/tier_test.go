@@ -264,3 +264,84 @@ func TestServiceTierIntegrationWithUsageAndWhoAmI(t *testing.T) {
 	}
 	_ = calls.Load()
 }
+
+func TestValidateCreateSessionForTier(t *testing.T) {
+	// 1. Unknown tier & empty hardware lists -> fail open
+	if err := ValidateCreateSessionForTier(CreateSessionRequest{Name: "s1", GPU: "H100", HighMem: true}, AccountTierInfo{}); err != nil {
+		t.Fatalf("expected fail-open when tier unknown, got %v", err)
+	}
+
+	// 2. Free tier with explicit eligible/ineligible lists
+	freeTier := AccountTierInfo{
+		SubscriptionTier: SubscriptionTierFree,
+		EligibleGPUs:     []string{"T4"},
+		IneligibleGPUs:   []string{"H100", "G4", "A100", "L4"},
+		IneligibleTPUs:   []string{"V5E1", "V6E1"},
+	}
+	if err := ValidateCreateSessionForTier(CreateSessionRequest{Name: "cpu1"}, freeTier); err != nil {
+		t.Fatalf("expected CPU allowed on free tier, got %v", err)
+	}
+	if err := ValidateCreateSessionForTier(CreateSessionRequest{Name: "t4", GPU: "T4"}, freeTier); err != nil {
+		t.Fatalf("expected standard T4 allowed on free tier, got %v", err)
+	}
+	if err := ValidateCreateSessionForTier(CreateSessionRequest{Name: "t4hm", GPU: "T4", HighMem: true}, freeTier); err == nil {
+		t.Fatalf("expected HighMem T4 rejected on free tier")
+	}
+	for _, gpu := range []string{"A100", "H100", "L4", "G4"} {
+		if err := ValidateCreateSessionForTier(CreateSessionRequest{Name: "g", GPU: gpu}, freeTier); err == nil {
+			t.Fatalf("expected %s rejected on free tier", gpu)
+		}
+	}
+	for _, tpu := range []string{"V5E1", "V6E1"} {
+		if err := ValidateCreateSessionForTier(CreateSessionRequest{Name: "t", TPU: tpu}, freeTier); err == nil {
+			t.Fatalf("expected TPU %s rejected on free tier", tpu)
+		}
+	}
+
+	// 3. Free tier with empty GPU/TPU lists fallback
+	freeMinimal := AccountTierInfo{SubscriptionTier: SubscriptionTierFree}
+	if err := ValidateCreateSessionForTier(CreateSessionRequest{Name: "t4", GPU: "T4"}, freeMinimal); err != nil {
+		t.Fatalf("expected T4 allowed on free minimal tier, got %v", err)
+	}
+	if err := ValidateCreateSessionForTier(CreateSessionRequest{Name: "a100", GPU: "A100"}, freeMinimal); err == nil {
+		t.Fatalf("expected A100 rejected on free minimal tier")
+	}
+	if err := ValidateCreateSessionForTier(CreateSessionRequest{Name: "v6e1", TPU: "V6E1"}, freeMinimal); err == nil {
+		t.Fatalf("expected V6E1 rejected on free minimal tier")
+	}
+	if err := ValidateCreateSessionForTier(CreateSessionRequest{Name: "cpuhm", HighMem: true}, freeMinimal); err == nil {
+		t.Fatalf("expected HighMem CPU rejected on free minimal tier")
+	}
+
+	// 4. Paid/Pro tier with partial GPU eligibility (e.g. L4 + T4 only, no H100/A100)
+	proTier := AccountTierInfo{
+		SubscriptionTier: SubscriptionTierPro,
+		EligibleGPUs:     []string{"L4", "T4"},
+		IneligibleGPUs:   []string{"H100", "A100"},
+	}
+	if err := ValidateCreateSessionForTier(CreateSessionRequest{Name: "l4", GPU: "L4", HighMem: true}, proTier); err != nil {
+		t.Fatalf("expected L4 (single-shape) allowed on proTier even with HighMem flag, got %v", err)
+	}
+	if err := ValidateCreateSessionForTier(CreateSessionRequest{Name: "t4hm", GPU: "T4", HighMem: true}, proTier); err != nil {
+		t.Fatalf("expected T4 HighMem allowed on proTier, got %v", err)
+	}
+	for _, gpu := range []string{"H100", "A100", "G4"} {
+		if err := ValidateCreateSessionForTier(CreateSessionRequest{Name: "g", GPU: gpu}, proTier); err == nil {
+			t.Fatalf("expected %s rejected on partial proTier", gpu)
+		}
+	}
+
+	// 5. Pro+ with full GPUs and TPUs
+	proPlusTier := AccountTierInfo{
+		SubscriptionTier: SubscriptionTierProPlus,
+		EligibleGPUs:     []string{"H100", "G4", "A100", "L4", "T4"},
+		EligibleTPUs:     []string{"V6E1", "V5E1"},
+	}
+	if err := ValidateCreateSessionForTier(CreateSessionRequest{Name: "h100", GPU: "H100", HighMem: true}, proPlusTier); err != nil {
+		t.Fatalf("expected H100 HighMem allowed on proPlusTier, got %v", err)
+	}
+	if err := ValidateCreateSessionForTier(CreateSessionRequest{Name: "v6e1", TPU: "V6E1"}, proPlusTier); err != nil {
+		t.Fatalf("expected V6E1 allowed on proPlusTier, got %v", err)
+	}
+}
+

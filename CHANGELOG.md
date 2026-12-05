@@ -2,6 +2,20 @@
 
 本项目所有重要版本变更均记录在此文件中。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，版本号遵循语义化版本规范。
 
+## [0.8.7] - 2026-12-05
+
+### 新增与改进
+
+- **按账号会员等级与可用加速器限制可创建的 Colab 设备（Go + Web + iOS）**：
+  - 后端新增 [`ValidateCreateSessionForTier`](internal/colab/tier.go) 校验并在 [`POST /api/sessions`](internal/server/handlers_sessions.go) 拦截受当前账号等级或 `eligible_gpus` / `ineligible_gpus` / `eligible_tpus` / `ineligible_tpus` 限制的 GPU、TPU 与免费版高内存规格（`High-RAM`）创建请求，返回明确原因与 `403` 状态码（当等级尚未探测完成时保持宽松放行；新增 [`tier_test.go`](internal/colab/tier_test.go) 与 [`session_tier_limit_test.go`](internal/server/session_tier_limit_test.go) 测试覆盖）。
+  - Web 端（[`hardware.ts`](web/src/constants/hardware.ts)、[`HardwareSelector.tsx`](web/src/components/HardwareSelector.tsx)、[`ColabDeviceCreateForm.tsx`](web/src/components/ColabDeviceCreateForm.tsx)）与 iOS 端（[`AccountBadgeView.swift`](ios/ColabManager/Components/AccountBadgeView.swift)、[`ColabDeviceCreateFormView.swift`](ios/ColabManager/Features/Devices/ColabDeviceCreateFormView.swift)、[`CreateDeviceSheet.swift`](ios/ColabManager/Features/Devices/CreateDeviceSheet.swift)、[`SetupWizardSheet.swift`](ios/ColabManager/Features/Onboarding/SetupWizardSheet.swift)、[`ModelDecodingTests.swift`](ios/ColabManagerTests/ModelDecodingTests.swift)）同步禁用受限硬件选项与高内存开关、展示等级受限原因并在切换账号时自动回退至允许的规格。
+- **修复 iOS 任务中心节点状态卡片高度不统一与构建参数缺失**：
+  - 在 [`DesignSystem.swift`](ios/ColabManager/Components/DesignSystem.swift) 新增基于 SwiftUI `Layout` 协议的 `EqualHeightHStack`，并在 [`JasnaTaskCenterView.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCenterView.swift) 与 [`JasnaTaskCenterComponents.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCenterComponents.swift) 中将「算力节点状态」横向卡片栏统一拉伸至同行最高卡片高度并保持内容顶部对齐，解决无上传盘进度条的节点卡片悬浮居中、高度参差的问题。
+  - 修复 [`DeviceDetailView.swift`](ios/ColabManager/Features/Devices/DeviceDetailView.swift) 与 [`JasnaEnvCardView.swift`](ios/ColabManager/Features/Jasna/JasnaEnvCardView.swift) 中单盘兜底构造 `DiskMountInfo` 时缺少 `device` / `fsType` 参数导致的 iOS 编译失败（同步自前一修复提交 `6f92273`）。
+- **优化 iOS 亮色模式（Light Mode）视觉对比度（保持暗色模式不变）**：
+  - 在 [`DesignSystem.swift`](ios/ColabManager/Components/DesignSystem.swift) 新增仅在亮色模式生效的 `AppTheme.readableTint`，加深橙、绿、青、蓝、灰等语义前景色与分隔边框，并在亮色下为卡片增加更清晰的边框与轻微投影、为带色/中性按钮补充边框与进度条轨道对比度。
+  - 升级 [`StatusBadge.swift`](ios/ColabManager/Components/StatusBadge.swift)、[`JasnaTaskCenterComponents.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCenterComponents.swift)（节点卡片指标、上传盘徽标、阶段进度条与运行中百分比）与 [`JasnaManagedTaskDetailSheet.swift`](ios/ColabManager/Features/Jasna/JasnaManagedTaskDetailSheet.swift)（补齐分组画布背景 `canvasBackground` 与导航栏 `toolbarBackground`，提升路径时间文本和告警/百分比文字在亮色底下的可读性）。
+
 ## [0.8.6] - 2026-12-05
 
 ### 新增功能

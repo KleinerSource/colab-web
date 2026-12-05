@@ -48,12 +48,13 @@ struct JasnaManagedTaskDetailSheet: View {
                 VStack(alignment: .leading, spacing: 14) {
                     headerCard
                     if let wait = liveTask.waitReason, !wait.isEmpty, liveTask.state.isQueued {
+                        let waitTint = AppTheme.readableTint(.orange, for: colorScheme)
                         HStack(spacing: 8) {
                             Image(systemName: "clock.badge.exclamationmark")
-                                .foregroundColor(.orange)
+                                .foregroundColor(waitTint)
                             Text("调度等待原因：\(wait)")
                                 .font(.caption)
-                                .foregroundColor(.orange)
+                                .foregroundColor(waitTint)
                         }
                         .appCard(padding: 12, tint: .orange)
                     }
@@ -70,12 +71,13 @@ struct JasnaManagedTaskDetailSheet: View {
                         attemptsCard
                     }
                     if let err = liveTask.error, !err.isEmpty {
+                        let errTint = AppTheme.readableTint(.red, for: colorScheme)
                         HStack(alignment: .top, spacing: 8) {
                             Image(systemName: "exclamationmark.triangle.fill")
-                                .foregroundColor(.red)
+                                .foregroundColor(errTint)
                             Text(err)
                                 .font(.caption)
-                                .foregroundColor(.red)
+                                .foregroundColor(errTint)
                         }
                         .appCard(padding: 12, tint: .red)
                     }
@@ -88,8 +90,11 @@ struct JasnaManagedTaskDetailSheet: View {
             .reliableRefreshable {
                 await store.refreshTaskPool()
             }
+            .background(AppTheme.canvasBackground)
             .navigationTitle(liveTask.title)
             .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(AppTheme.cardBackground, for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") { dismiss() }
@@ -136,7 +141,7 @@ struct JasnaManagedTaskDetailSheet: View {
                 Spacer(minLength: 6)
                 Text(pctText)
                     .font(.title2.monospacedDigit().bold())
-                    .foregroundColor(stateColor)
+                    .foregroundColor(AppTheme.readableTint(stateColor, for: colorScheme))
                     .fixedSize(horizontal: true, vertical: false)
             }
             FlowLayout(horizontalSpacing: 6, verticalSpacing: 6) {
@@ -169,7 +174,7 @@ struct JasnaManagedTaskDetailSheet: View {
         HStack(spacing: 8) {
             Text("等待交互确认：\(liveTask.confirmPrompt ?? "[y/N]")")
                 .font(.caption)
-                .foregroundColor(.orange)
+                .foregroundColor(AppTheme.readableTint(.orange, for: colorScheme))
             Spacer()
             ActionPillButton(title: "确认 (Y)", tint: .orange, variant: .primary, size: .compact) {
                 Task { await sendConfirm("y") }
@@ -223,7 +228,7 @@ struct JasnaManagedTaskDetailSheet: View {
                     Text("输出路径: \(out)")
                 }
                 if let remote = liveTask.remotePath, !remote.isEmpty {
-                    Text("Google Drive: \(remote)").foregroundColor(.indigo)
+                    Text("Google Drive: \(remote)").foregroundColor(AppTheme.readableTint(.indigo, for: colorScheme))
                 }
                 Text("创建: \(liveTask.createdAt)")
                 if let fin = liveTask.finishedAt, !fin.isEmpty {
@@ -231,7 +236,7 @@ struct JasnaManagedTaskDetailSheet: View {
                 }
             }
             .font(.caption2.monospaced())
-            .foregroundColor(.secondary)
+            .foregroundColor(colorScheme == .dark ? .secondary : Color.primary.opacity(0.75))
             .textSelection(.enabled)
         }
         .appCard()
@@ -317,7 +322,7 @@ struct JasnaManagedTaskDetailSheet: View {
                         )
                     }
                     if let err = att.error, !err.isEmpty {
-                        Text(err).font(.caption2).foregroundColor(.red)
+                        Text(err).font(.caption2).foregroundColor(AppTheme.readableTint(.red, for: colorScheme))
                     }
                 }
             }

@@ -1,9 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Check, ChevronDown, Coins, Cpu, Flame, Info, Sparkles } from 'lucide-react';
+import { Check, ChevronDown, Coins, Cpu, Flame, Info, Lock, Sparkles } from 'lucide-react';
 import {
   getHardwarePreset,
+  getHardwareRestrictionReason,
   HARDWARE_PRESETS,
   PRICING_DISCLAIMER,
+  type AccountHardwareEligibility,
   type HardwarePreset,
 } from '../constants/hardware';
 import { getSubscriptionTierMeta } from './AccountBadge';
@@ -46,14 +48,23 @@ export const HardwareSelector: React.FC<HardwareSelectorProps> = ({
   const estHours =
     balance !== undefined && current.avgCU > 0 ? Math.max(0, balance / current.avgCU) : null;
   const tierMeta = getSubscriptionTierMeta(subscriptionTier, subscriptionTierSource);
+  const elig: AccountHardwareEligibility = {
+    subscriptionTier,
+    subscriptionTierSource,
+    eligibleGpus,
+    ineligibleGpus,
+    eligibleTpus,
+    ineligibleTpus,
+  };
+  const currentRestriction = getHardwareRestrictionReason(current, elig);
 
   const getPresetAvailability = (p: HardwarePreset): 'eligible' | 'ineligible' | 'unknown' => {
     if (p.category === 'CPU') return 'unknown';
     const key = (p.gpu || p.tpu || p.id).toUpperCase();
-    const elig = (p.category === 'TPU' ? eligibleTpus : eligibleGpus)?.map((x) => x.toUpperCase()) || [];
-    const inelig = (p.category === 'TPU' ? ineligibleTpus : ineligibleGpus)?.map((x) => x.toUpperCase()) || [];
-    if (elig.includes(key)) return 'eligible';
-    if (inelig.includes(key)) return 'ineligible';
+    const eligList = (p.category === 'TPU' ? eligibleTpus : eligibleGpus)?.map((x) => x.toUpperCase()) || [];
+    const ineligList = (p.category === 'TPU' ? ineligibleTpus : ineligibleGpus)?.map((x) => x.toUpperCase()) || [];
+    if (eligList.includes(key)) return 'eligible';
+    if (ineligList.includes(key)) return 'ineligible';
     return 'unknown';
   };
 
@@ -122,6 +133,11 @@ export const HardwareSelector: React.FC<HardwareSelectorProps> = ({
                     {current.badge}
                   </span>
                 )}
+                {currentRestriction && (
+                  <span className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded-full bg-rose-500/15 text-rose-500 dark:text-rose-400 font-medium">
+                    <Lock className="w-2.5 h-2.5" /> 等级受限
+                  </span>
+                )}
               </div>
               <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 mt-1 text-[11px] text-slate-500 dark:text-slate-400">
                 <span className="font-mono">{current.vramOrMem}</span>
@@ -172,18 +188,25 @@ export const HardwareSelector: React.FC<HardwareSelectorProps> = ({
               {visiblePresets.map((p) => {
                 const active = selected === p.id;
                 const avail = getPresetAvailability(p);
+                const restrictionReason = getHardwareRestrictionReason(p, elig);
+                const isRestricted = Boolean(restrictionReason);
                 return (
                   <button
                     key={p.id}
                     type="button"
+                    disabled={disabled || isRestricted}
                     onClick={() => {
+                      if (isRestricted) return;
                       onSelect(p.id);
                       setOpen(false);
                     }}
-                    className={`text-left p-3 rounded-xl border transition-all flex items-start gap-3 cursor-pointer ${
-                      active
-                        ? 'border-amber-500 bg-amber-500/10 ring-1 ring-amber-500/40'
-                        : 'border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 hover:border-slate-300 dark:hover:border-slate-700'
+                    title={restrictionReason || undefined}
+                    className={`text-left p-3 rounded-xl border transition-all flex items-start gap-3 ${
+                      isRestricted
+                        ? 'opacity-55 cursor-not-allowed border-slate-200/70 dark:border-slate-800/70 bg-slate-100/60 dark:bg-slate-950/40'
+                        : active
+                        ? 'cursor-pointer border-amber-500 bg-amber-500/10 ring-1 ring-amber-500/40'
+                        : 'cursor-pointer border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 hover:border-slate-300 dark:hover:border-slate-700'
                     }`}
                   >
                     <div className={`p-2 rounded-lg shrink-0 mt-0.5 ${categoryIconBoxClass(p.category)}`}>
@@ -201,23 +224,22 @@ export const HardwareSelector: React.FC<HardwareSelectorProps> = ({
                               {p.badge}
                             </span>
                           )}
-                          {avail === 'eligible' && (
+                          {isRestricted ? (
+                            <span className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded-full bg-rose-500/15 text-rose-500 dark:text-rose-400 font-medium">
+                              <Lock className="w-2.5 h-2.5" /> 等级受限
+                            </span>
+                          ) : avail === 'eligible' ? (
                             <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-medium">
                               账号可用
                             </span>
-                          )}
-                          {avail === 'ineligible' && (
-                            <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-rose-500/15 text-rose-500 dark:text-rose-400 font-medium">
-                              当前受限
-                            </span>
-                          )}
+                          ) : null}
                         </div>
                         <div className="flex items-center gap-1.5 shrink-0">
                           <span className="inline-flex items-center gap-1 text-[11px] font-mono font-semibold text-amber-500">
                             <Coins className="w-3 h-3" />
                             {p.rateLabel}
                           </span>
-                          {active && <Check className="w-3.5 h-3.5 text-amber-500" />}
+                          {active && !isRestricted && <Check className="w-3.5 h-3.5 text-amber-500" />}
                         </div>
                       </div>
 
@@ -231,6 +253,11 @@ export const HardwareSelector: React.FC<HardwareSelectorProps> = ({
                       </div>
 
                       <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">{p.desc}</p>
+                      {restrictionReason && (
+                        <p className="text-[11px] text-rose-500 dark:text-rose-400 leading-snug font-medium">
+                          {restrictionReason}
+                        </p>
+                      )}
                     </div>
                   </button>
                 );

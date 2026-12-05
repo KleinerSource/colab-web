@@ -13,7 +13,41 @@ enum AppTheme {
     static let insetBackground = Color(UIColor.tertiarySystemGroupedBackground)
 
     static func hairlineBorder(for colorScheme: ColorScheme) -> Color {
-        colorScheme == .dark ? Color.white.opacity(0.09) : Color.black.opacity(0.06)
+        colorScheme == .dark ? Color.white.opacity(0.09) : Color.black.opacity(0.11)
+    }
+
+    static func readableTint(_ color: Color, for colorScheme: ColorScheme) -> Color {
+        guard colorScheme == .light else { return color }
+        switch color {
+        case .green:
+            return Color(red: 0.08, green: 0.50, blue: 0.24)
+        case .orange:
+            return Color(red: 0.72, green: 0.35, blue: 0.02)
+        case .yellow:
+            return Color(red: 0.62, green: 0.42, blue: 0.00)
+        case .cyan:
+            return Color(red: 0.03, green: 0.47, blue: 0.62)
+        case .teal:
+            return Color(red: 0.05, green: 0.48, blue: 0.46)
+        case .mint:
+            return Color(red: 0.06, green: 0.50, blue: 0.42)
+        case .blue:
+            return Color(red: 0.00, green: 0.38, blue: 0.78)
+        case .indigo:
+            return Color(red: 0.26, green: 0.22, blue: 0.68)
+        case .purple:
+            return Color(red: 0.48, green: 0.16, blue: 0.68)
+        case .pink:
+            return Color(red: 0.74, green: 0.11, blue: 0.34)
+        case .red:
+            return Color(red: 0.76, green: 0.12, blue: 0.14)
+        case .accentColor:
+            return Color(red: 0.68, green: 0.34, blue: 0.01)
+        case .secondary, .gray:
+            return Color(UIColor.label).opacity(0.68)
+        default:
+            return color
+        }
     }
 }
 
@@ -34,7 +68,7 @@ struct AppCardModifier: ViewModifier {
                 ZStack {
                     shape.fill(AppTheme.cardBackground)
                     if let tint = tint {
-                        shape.fill(tint.opacity(colorScheme == .dark ? 0.08 : 0.05))
+                        shape.fill(tint.opacity(colorScheme == .dark ? 0.08 : 0.07))
                     }
                 }
             )
@@ -42,11 +76,12 @@ struct AppCardModifier: ViewModifier {
             .overlay(
                 shape.strokeBorder(
                     tint != nil
-                        ? tint!.opacity(colorScheme == .dark ? 0.30 : 0.24)
+                        ? AppTheme.readableTint(tint!, for: colorScheme).opacity(colorScheme == .dark ? 0.30 : 0.34)
                         : AppTheme.hairlineBorder(for: colorScheme),
-                    lineWidth: tint != nil ? 0.75 : 0.5
+                    lineWidth: colorScheme == .dark ? (tint != nil ? 0.75 : 0.5) : (tint != nil ? 1.0 : 0.67)
                 )
             )
+            .shadow(color: colorScheme == .dark ? .clear : Color.black.opacity(0.04), radius: 3, x: 0, y: 1)
     }
 }
 
@@ -165,6 +200,60 @@ struct FlowLayout: Layout {
     }
 }
 
+struct EqualHeightHStack: Layout {
+    var spacing: CGFloat = 10
+
+    private func sanitized(_ value: CGFloat) -> CGFloat {
+        (value.isFinite && value > 0) ? value : 0
+    }
+
+    func sizeThatFits(
+        proposal: ProposedViewSize,
+        subviews: Subviews,
+        cache: inout ()
+    ) -> CGSize {
+        guard !subviews.isEmpty else { return .zero }
+
+        var totalWidth: CGFloat = 0
+        var maxHeight: CGFloat = 0
+        for (idx, subview) in subviews.enumerated() {
+            let size = subview.sizeThatFits(.unspecified)
+            totalWidth += sanitized(size.width)
+            maxHeight = max(maxHeight, sanitized(size.height))
+            if idx > 0 {
+                totalWidth += spacing
+            }
+        }
+        return CGSize(width: sanitized(totalWidth), height: sanitized(maxHeight))
+    }
+
+    func placeSubviews(
+        in bounds: CGRect,
+        proposal: ProposedViewSize,
+        subviews: Subviews,
+        cache: inout ()
+    ) {
+        guard !subviews.isEmpty else { return }
+
+        let sizes = subviews.map { $0.sizeThatFits(.unspecified) }
+        let naturalMaxHeight = sizes.map { sanitized($0.height) }.max() ?? 0
+        let targetHeight = (bounds.height.isFinite && bounds.height > 0)
+            ? max(bounds.height, naturalMaxHeight)
+            : naturalMaxHeight
+
+        var currentX = bounds.minX
+        for (subview, size) in zip(subviews, sizes) {
+            let w = sanitized(size.width)
+            subview.place(
+                at: CGPoint(x: currentX, y: bounds.minY),
+                anchor: .topLeading,
+                proposal: ProposedViewSize(width: w, height: targetHeight)
+            )
+            currentX += w + spacing
+        }
+    }
+}
+
 // MARK: - Action Button
 
 struct ScalePillButtonStyle: ButtonStyle {
@@ -232,11 +321,11 @@ struct ActionButtonChrome: ViewModifier {
         case .primary:
             return resolvedTint
         case .tinted:
-            return resolvedTint.opacity(colorScheme == .dark ? 0.22 : 0.13)
+            return resolvedTint.opacity(colorScheme == .dark ? 0.22 : 0.14)
         case .destructive:
-            return Color.red.opacity(colorScheme == .dark ? 0.22 : 0.12)
+            return Color.red.opacity(colorScheme == .dark ? 0.22 : 0.13)
         case .neutral:
-            return Color(UIColor.tertiarySystemFill)
+            return colorScheme == .dark ? Color(UIColor.tertiarySystemFill) : Color(UIColor.secondarySystemFill)
         }
     }
 
@@ -250,6 +339,18 @@ struct ActionButtonChrome: ViewModifier {
             .frame(maxWidth: fullWidth ? .infinity : nil)
             .background(backgroundColor)
             .clipShape(shape)
+            .overlay(
+                shape.strokeBorder(
+                    colorScheme == .dark
+                        ? .clear
+                        : (variant == .primary
+                           ? .clear
+                           : (variant == .neutral
+                              ? AppTheme.hairlineBorder(for: colorScheme)
+                              : foregroundColor.opacity(0.22))),
+                    lineWidth: 0.67
+                )
+            )
             .contentShape(shape)
     }
 }
@@ -310,7 +411,7 @@ struct ActionPillButton: View {
                 ? Color(red: 0.08, green: 0.08, blue: 0.10)
                 : .white
         case .tinted, .destructive:
-            return resolvedTint
+            return AppTheme.readableTint(resolvedTint, for: colorScheme)
         case .neutral:
             return .primary
         }
@@ -371,6 +472,7 @@ struct ActionPillButton: View {
 // MARK: - Section Header Row
 
 struct SectionHeaderRow<Trailing: View>: View {
+    @Environment(\.colorScheme) private var colorScheme
     let title: String
     var count: Int? = nil
     @ViewBuilder var trailing: () -> Trailing
@@ -393,7 +495,7 @@ struct SectionHeaderRow<Trailing: View>: View {
             if let count = count {
                 Text("\(count)")
                     .font(.caption2.monospacedDigit().weight(.semibold))
-                    .foregroundColor(.secondary)
+                    .foregroundColor(AppTheme.readableTint(.secondary, for: colorScheme))
                     .padding(.horizontal, 7)
                     .padding(.vertical, 2)
                     .background(Color.secondary.opacity(0.14))
@@ -492,6 +594,7 @@ struct IconBadgeTile: View {
 // MARK: - Linear Progress Track
 
 struct LinearProgressTrack: View {
+    @Environment(\.colorScheme) private var colorScheme
     let progress: Double
     var tint: Color = .accentColor
     var height: CGFloat = 6
@@ -505,7 +608,7 @@ struct LinearProgressTrack: View {
             let fillWidth = clamped > 0 ? max(height, geo.size.width * clamped) : 0
             ZStack(alignment: .leading) {
                 Capsule()
-                    .fill(Color.primary.opacity(0.09))
+                    .fill(Color.primary.opacity(colorScheme == .dark ? 0.09 : 0.13))
                 Capsule()
                     .fill(
                         LinearGradient(
@@ -547,16 +650,16 @@ struct InfoTooltipBadge: View {
 
     private var pillBackground: Color {
         if tint == .secondary {
-            return Color.primary.opacity(colorScheme == .dark ? 0.11 : 0.06)
+            return Color.primary.opacity(colorScheme == .dark ? 0.11 : 0.08)
         }
-        return tint.opacity(colorScheme == .dark ? 0.16 : 0.10)
+        return tint.opacity(colorScheme == .dark ? 0.16 : 0.13)
     }
 
     private var pillBorder: Color {
         if tint == .secondary {
             return AppTheme.hairlineBorder(for: colorScheme)
         }
-        return tint.opacity(colorScheme == .dark ? 0.30 : 0.22)
+        return AppTheme.readableTint(tint, for: colorScheme).opacity(colorScheme == .dark ? 0.30 : 0.32)
     }
 
     var body: some View {
@@ -571,7 +674,7 @@ struct InfoTooltipBadge: View {
                     .font(.caption2.weight(.medium))
                     .lineLimit(1)
             }
-            .foregroundColor(tint == .secondary ? .secondary : tint)
+            .foregroundColor(AppTheme.readableTint(tint, for: colorScheme))
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
             .background(pillBackground)

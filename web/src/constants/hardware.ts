@@ -129,3 +129,127 @@ export const HARDWARE_PRESETS: HardwarePreset[] = [
 export function getHardwarePreset(id: string): HardwarePreset {
   return HARDWARE_PRESETS.find((p) => p.id === id) || HARDWARE_PRESETS[0];
 }
+
+export interface AccountHardwareEligibility {
+  subscriptionTier?: string;
+  subscriptionTierSource?: string;
+  eligibleGpus?: string[];
+  ineligibleGpus?: string[];
+  eligibleTpus?: string[];
+  ineligibleTpus?: string[];
+}
+
+function normalizeUpperList(list?: string[]): string[] {
+  return (list || []).map((x) => x.trim().toUpperCase()).filter(Boolean);
+}
+
+function formatTierLabelForLimit(tier?: string): string {
+  switch ((tier || '').trim().toLowerCase()) {
+    case 'pro_plus':
+      return 'Colab Pro+';
+    case 'pro':
+      return 'Colab Pro';
+    case 'paid':
+      return '付费算力';
+    case 'free':
+      return '免费版';
+    default:
+      return '当前账号';
+  }
+}
+
+export function getHardwareRestrictionReason(
+  preset: HardwarePreset,
+  elig?: AccountHardwareEligibility,
+): string | null {
+  const normTier = (elig?.subscriptionTier || '').trim().toLowerCase();
+  const eligGpus = normalizeUpperList(elig?.eligibleGpus);
+  const ineligGpus = normalizeUpperList(elig?.ineligibleGpus);
+  const eligTpus = normalizeUpperList(elig?.eligibleTpus);
+  const ineligTpus = normalizeUpperList(elig?.ineligibleTpus);
+
+  if (
+    !normTier &&
+    eligGpus.length === 0 &&
+    ineligGpus.length === 0 &&
+    eligTpus.length === 0 &&
+    ineligTpus.length === 0
+  ) {
+    return null;
+  }
+
+  if (preset.category === 'CPU') {
+    return null;
+  }
+
+  const tierLabel = formatTierLabelForLimit(normTier);
+
+  if (preset.category === 'GPU') {
+    const gpu = (preset.gpu || preset.id).toUpperCase();
+    if (ineligGpus.includes(gpu)) {
+      return eligGpus.length > 0
+        ? `${tierLabel}不支持 ${gpu}（可用 GPU：${eligGpus.join(' / ')}）`
+        : `${tierLabel}不支持 ${gpu}`;
+    }
+    if (eligGpus.length > 0 && !eligGpus.includes(gpu)) {
+      return `${tierLabel}不支持 ${gpu}（可用 GPU：${eligGpus.join(' / ')}）`;
+    }
+    if (eligGpus.length === 0 && normTier === 'free' && gpu !== 'T4') {
+      return `免费版账号不支持 ${gpu}，仅支持 CPU 或 T4`;
+    }
+    return null;
+  }
+
+  if (preset.category === 'TPU') {
+    const tpu = (preset.tpu || preset.id).toUpperCase();
+    if (ineligTpus.includes(tpu)) {
+      return eligTpus.length > 0
+        ? `${tierLabel}不支持 TPU ${tpu}（可用 TPU：${eligTpus.join(' / ')}）`
+        : `${tierLabel}不支持 TPU ${tpu}`;
+    }
+    if (eligTpus.length > 0 && !eligTpus.includes(tpu)) {
+      return `${tierLabel}不支持 TPU ${tpu}（可用 TPU：${eligTpus.join(' / ')}）`;
+    }
+    if (eligTpus.length === 0 && normTier === 'free' && (tpu === 'V6E1' || eligGpus.length > 0)) {
+      return `${tierLabel}不支持 TPU ${tpu}`;
+    }
+    return null;
+  }
+
+  return null;
+}
+
+export function getHighMemRestrictionReason(
+  preset: HardwarePreset,
+  elig?: AccountHardwareEligibility,
+): string | null {
+  if (preset.singleShape) {
+    return null;
+  }
+  const normTier = (elig?.subscriptionTier || '').trim().toLowerCase();
+  if (normTier === 'free') {
+    return '免费版账号不支持高内存规格 (High-RAM)，仅付费或 Colab Pro / Pro+ 账号可用';
+  }
+  return null;
+}
+
+export function pickAllowedHardwareId(
+  currentId: string,
+  elig?: AccountHardwareEligibility,
+): string {
+  const current = getHardwarePreset(currentId);
+  if (!getHardwareRestrictionReason(current, elig)) {
+    return current.id;
+  }
+  const t4 = getHardwarePreset('T4');
+  if (!getHardwareRestrictionReason(t4, elig)) {
+    return t4.id;
+  }
+  const firstAllowedGPU = HARDWARE_PRESETS.find(
+    (p) => p.category === 'GPU' && !getHardwareRestrictionReason(p, elig),
+  );
+  if (firstAllowedGPU) {
+    return firstAllowedGPU.id;
+  }
+  return 'CPU';
+}

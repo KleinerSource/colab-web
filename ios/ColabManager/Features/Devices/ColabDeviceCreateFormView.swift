@@ -37,6 +37,20 @@ struct ColabDeviceCreateDraft: Equatable {
         } else if let first = candidates.first {
             accountId = first.id
         }
+        let matched = candidates.first(where: { $0.id == accountId })
+        enforceRestrictions(for: matched)
+    }
+
+    mutating func enforceRestrictions(for account: AccountSummary?) {
+        if HardwareEligibilitySummary.restrictionReason(for: selectedPreset, account: account) != nil {
+            let fallback = HardwareEligibilitySummary.preferredAllowedPreset(currentID: selectedPresetID, for: account)
+            selectedPresetID = fallback.id
+            category = fallback.category
+        }
+        let nextPreset = HardwarePreset.preset(for: selectedPresetID)
+        if highMem && (nextPreset.singleShape || HardwareEligibilitySummary.highMemRestrictionReason(for: nextPreset, account: account) != nil) {
+            highMem = false
+        }
     }
 
     func toRequest(accountsEmpty: Bool) -> CreateSessionRequest {
@@ -68,7 +82,7 @@ struct ColabDeviceCreateFormSections: View {
 
     var body: some View {
         if !accounts.isEmpty {
-            Section("目标 Google 账号") {
+            Section {
                 Picker("所属账号", selection: $draft.accountId) {
                     ForEach(accounts) { acc in
                         HStack {
@@ -85,6 +99,13 @@ struct ColabDeviceCreateFormSections: View {
                         .tag(acc.id)
                     }
                 }
+                if let notice = HardwareEligibilitySummary.accountRestrictionNotice(for: selectedAccount) {
+                    Label(notice, systemImage: "lock.fill")
+                        .font(.caption)
+                        .foregroundColor(.orange)
+                }
+            } header: {
+                Text("目标 Google 账号")
             }
         }
 
@@ -102,9 +123,11 @@ struct ColabDeviceCreateFormSections: View {
             }
             .pickerStyle(.segmented)
             .onChange(of: draft.category) { newCat in
-                if let first = HardwarePreset.all.first(where: { $0.category == newCat }) {
-                    draft.selectedPresetID = first.id
-                    if first.singleShape { draft.highMem = false }
+                if let firstAllowed = HardwarePreset.all.first(where: {
+                    $0.category == newCat && HardwareEligibilitySummary.restrictionReason(for: $0, account: selectedAccount) == nil
+                }) {
+                    draft.selectedPresetID = firstAllowed.id
+                    draft.enforceRestrictions(for: selectedAccount)
                 }
             }
 
@@ -116,14 +139,17 @@ struct ColabDeviceCreateFormSections: View {
                     eligibleTpus: selectedAccount?.eligibleTpus,
                     ineligibleTpus: selectedAccount?.ineligibleTpus
                 )
+                let restriction = HardwareEligibilitySummary.restrictionReason(for: preset, account: selectedAccount)
+                let isRestricted = restriction != nil
                 Button {
+                    guard !isRestricted else { return }
                     draft.selectedPresetID = preset.id
-                    if preset.singleShape { draft.highMem = false }
+                    draft.enforceRestrictions(for: selectedAccount)
                     HapticManager.selection()
                 } label: {
                     HStack(alignment: .top, spacing: 10) {
-                        Image(systemName: draft.selectedPresetID == preset.id ? "checkmark.circle.fill" : "circle")
-                            .foregroundColor(draft.selectedPresetID == preset.id ? .accentColor : .secondary)
+                        Image(systemName: isRestricted ? "lock.fill" : (draft.selectedPresetID == preset.id ? "checkmark.circle.fill" : "circle"))
+                            .foregroundColor(isRestricted ? .orange : (draft.selectedPresetID == preset.id ? .accentColor : .secondary))
                             .padding(.top, 2)
                         VStack(alignment: .leading, spacing: 4) {
                             HStack(spacing: 6) {
@@ -133,10 +159,10 @@ struct ColabDeviceCreateFormSections: View {
                                 if let badge = preset.badge {
                                     StatusBadge(text: badge, color: .orange)
                                 }
-                                if avail == .eligible {
+                                if isRestricted {
+                                    StatusBadge(text: "等级受限", color: .orange, icon: "lock.fill", compact: true)
+                                } else if avail == .eligible {
                                     StatusBadge(text: "可用", color: .green, compact: true)
-                                } else if avail == .ineligible {
-                                    StatusBadge(text: "受限", color: .orange, compact: true)
                                 }
                                 Spacer()
                                 Text(preset.rateLabel)
@@ -152,11 +178,18 @@ struct ColabDeviceCreateFormSections: View {
                             Text(preset.desc)
                                 .font(.caption2)
                                 .foregroundColor(.secondary)
+                            if let restriction {
+                                Text(restriction)
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundColor(.orange)
+                            }
                         }
                     }
                     .padding(.vertical, 4)
+                    .opacity(isRestricted ? 0.55 : 1.0)
                 }
                 .buttonStyle(.plain)
+                .disabled(isRestricted)
             }
         } header: {
             Text("硬件规格")
@@ -165,12 +198,20 @@ struct ColabDeviceCreateFormSections: View {
         }
 
         Section("内存与抢卡策略") {
+            let highMemRestriction = HardwareEligibilitySummary.highMemRestrictionReason(
+                for: draft.selectedPreset,
+                account: selectedAccount
+            )
             Toggle("高内存规格 (High-RAM)", isOn: $draft.highMem)
-                .disabled(draft.selectedPreset.singleShape)
+                .disabled(draft.selectedPreset.singleShape || highMemRestriction != nil)
             if draft.selectedPreset.singleShape {
                 Text("\(draft.selectedPreset.label) 为固定单规格实例，无需单独开启 High-RAM。")
                     .font(.caption)
                     .foregroundColor(.secondary)
+            } else if let highMemRestriction {
+                Text(highMemRestriction)
+                    .font(.caption)
+                    .foregroundColor(.orange)
             }
 
             Toggle("配额不足时后台自动重试", isOn: $draft.autoRetry)
@@ -202,6 +243,15 @@ struct ColabDeviceCreateFormSections: View {
                     in: 0...100
                 )
             }
+        }
+        .onAppear {
+            draft.enforceRestrictions(for: selectedAccount)
+        }
+        .onChange(of: draft.accountId) { _ in
+            draft.enforceRestrictions(for: selectedAccount)
+        }
+        .onChange(of: selectedAccount) { nextAccount in
+            draft.enforceRestrictions(for: nextAccount)
         }
     }
 }

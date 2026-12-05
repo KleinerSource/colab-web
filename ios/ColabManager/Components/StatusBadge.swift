@@ -1,6 +1,8 @@
 import SwiftUI
 
 struct StatusBadge: View {
+    @Environment(\.colorScheme) private var colorScheme
+
     let text: String
     let color: Color
     var icon: String? = nil
@@ -9,10 +11,19 @@ struct StatusBadge: View {
     var flexibleWidth: Bool = false
 
     var body: some View {
+        let fg = AppTheme.readableTint(color, for: colorScheme)
+        let isNeutral = (color == .secondary || color == .gray)
+        let bgColor: Color = colorScheme == .dark
+            ? color.opacity(0.14)
+            : (isNeutral ? Color.primary.opacity(0.08) : color.opacity(0.15))
+        let borderColor: Color = colorScheme == .dark
+            ? color.opacity(0.28)
+            : (isNeutral ? Color.black.opacity(0.16) : fg.opacity(0.35))
+
         HStack(spacing: compact ? 3.5 : 4.5) {
             if dot {
                 Circle()
-                    .fill(color)
+                    .fill(fg)
                     .frame(width: 6, height: 6)
             } else if let icon = icon {
                 Image(systemName: icon)
@@ -25,11 +36,11 @@ struct StatusBadge: View {
         }
         .padding(.horizontal, compact ? 7 : 8.5)
         .padding(.vertical, compact ? 3 : 4)
-        .foregroundColor(color)
-        .background(color.opacity(0.14))
+        .foregroundColor(fg)
+        .background(bgColor)
         .overlay(
             Capsule()
-                .strokeBorder(color.opacity(0.28), lineWidth: 0.75)
+                .strokeBorder(borderColor, lineWidth: 0.75)
         )
         .clipShape(Capsule())
         .fixedSize(horizontal: !flexibleWidth && text.count <= 14, vertical: false)

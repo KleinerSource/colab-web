@@ -720,3 +720,89 @@ func (s *Service) probeAccountTierDefault(ctx context.Context, acc config.Accoun
 	}
 	return info, bothDenied, nil
 }
+
+// SubscriptionTierDisplayLabel returns a readable Chinese label for a normalized subscription tier.
+func SubscriptionTierDisplayLabel(tier string) string {
+	switch strings.ToLower(strings.TrimSpace(tier)) {
+	case SubscriptionTierProPlus:
+		return "Colab Pro+"
+	case SubscriptionTierPro:
+		return "Colab Pro"
+	case SubscriptionTierPaid:
+		return "付费算力"
+	case SubscriptionTierFree:
+		return "免费版"
+	default:
+		return "当前账号"
+	}
+}
+
+func containsUpper(list []string, target string) bool {
+	want := strings.ToUpper(strings.TrimSpace(target))
+	if want == "" {
+		return false
+	}
+	for _, item := range list {
+		if strings.ToUpper(strings.TrimSpace(item)) == want {
+			return true
+		}
+	}
+	return false
+}
+
+func isSingleShapeAccelerator(gpu, tpu string) bool {
+	g := strings.ToUpper(strings.TrimSpace(gpu))
+	t := strings.ToUpper(strings.TrimSpace(tpu))
+	return g == "L4" || t == "V5E1" || t == "V6E1"
+}
+
+// ValidateCreateSessionForTier checks whether req is permitted under the account's detected tier and eligible hardware.
+// It fails open when tier and hardware eligibility lists are all empty (not yet detected).
+func ValidateCreateSessionForTier(req CreateSessionRequest, tier AccountTierInfo) error {
+	normTier := strings.ToLower(strings.TrimSpace(tier.SubscriptionTier))
+	if normTier == "" &&
+		len(tier.EligibleGPUs) == 0 &&
+		len(tier.IneligibleGPUs) == 0 &&
+		len(tier.EligibleTPUs) == 0 &&
+		len(tier.IneligibleTPUs) == 0 {
+		return nil
+	}
+
+	label := SubscriptionTierDisplayLabel(normTier)
+	gpu := strings.ToUpper(strings.TrimSpace(req.GPU))
+	tpu := strings.ToUpper(strings.TrimSpace(req.TPU))
+
+	if gpu != "" {
+		switch {
+		case containsUpper(tier.IneligibleGPUs, gpu):
+			if len(tier.EligibleGPUs) > 0 {
+				return fmt.Errorf("当前账号等级（%s）不支持创建 %s 设备（可用 GPU：%s）", label, gpu, strings.Join(tier.EligibleGPUs, " / "))
+			}
+			return fmt.Errorf("当前账号等级（%s）不支持创建 %s 设备", label, gpu)
+		case len(tier.EligibleGPUs) > 0 && !containsUpper(tier.EligibleGPUs, gpu):
+			return fmt.Errorf("当前账号等级（%s）不支持创建 %s 设备（可用 GPU：%s）", label, gpu, strings.Join(tier.EligibleGPUs, " / "))
+		case len(tier.EligibleGPUs) == 0 && normTier == SubscriptionTierFree && gpu != "T4":
+			return fmt.Errorf("免费版账号不支持创建 %s 设备，仅支持 CPU 或 T4", gpu)
+		}
+	}
+
+	if tpu != "" {
+		switch {
+		case containsUpper(tier.IneligibleTPUs, tpu):
+			if len(tier.EligibleTPUs) > 0 {
+				return fmt.Errorf("当前账号等级（%s）不支持创建 TPU %s 设备（可用 TPU：%s）", label, tpu, strings.Join(tier.EligibleTPUs, " / "))
+			}
+			return fmt.Errorf("当前账号等级（%s）不支持创建 TPU %s 设备", label, tpu)
+		case len(tier.EligibleTPUs) > 0 && !containsUpper(tier.EligibleTPUs, tpu):
+			return fmt.Errorf("当前账号等级（%s）不支持创建 TPU %s 设备（可用 TPU：%s）", label, tpu, strings.Join(tier.EligibleTPUs, " / "))
+		case len(tier.EligibleTPUs) == 0 && normTier == SubscriptionTierFree && (tpu == "V6E1" || len(tier.EligibleGPUs) > 0):
+			return fmt.Errorf("当前账号等级（%s）不支持创建 TPU %s 设备", label, tpu)
+		}
+	}
+
+	if req.HighMem && !isSingleShapeAccelerator(gpu, tpu) && normTier == SubscriptionTierFree {
+		return errors.New("免费版账号不支持高内存规格 (High-RAM)，请关闭高内存选项或切换至付费 / Colab Pro 账号")
+	}
+	return nil
+}
+

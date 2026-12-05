@@ -223,4 +223,105 @@ enum HardwareEligibilitySummary {
         if inelig.contains(key) { return .ineligible }
         return .unknown
     }
+
+    private static func tierDisplayLabel(_ tier: String?) -> String {
+        switch (tier ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "pro_plus": return "Colab Pro+"
+        case "pro": return "Colab Pro"
+        case "paid": return "付费算力"
+        case "free": return "免费版"
+        default: return "当前账号"
+        }
+    }
+
+    static func restrictionReason(for preset: HardwarePreset, account: AccountSummary?) -> String? {
+        guard let account else { return nil }
+        let normTier = (account.subscriptionTier ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let eligGpus = (account.eligibleGpus ?? []).map { $0.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() }.filter { !$0.isEmpty }
+        let ineligGpus = (account.ineligibleGpus ?? []).map { $0.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() }.filter { !$0.isEmpty }
+        let eligTpus = (account.eligibleTpus ?? []).map { $0.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() }.filter { !$0.isEmpty }
+        let ineligTpus = (account.ineligibleTpus ?? []).map { $0.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() }.filter { !$0.isEmpty }
+
+        if normTier.isEmpty && eligGpus.isEmpty && ineligGpus.isEmpty && eligTpus.isEmpty && ineligTpus.isEmpty {
+            return nil
+        }
+        if preset.category == .cpu {
+            return nil
+        }
+
+        let label = tierDisplayLabel(normTier)
+        if preset.category == .gpu {
+            let gpu = (preset.gpu ?? preset.id).uppercased()
+            if ineligGpus.contains(gpu) {
+                return eligGpus.isEmpty
+                    ? "\(label)不支持 \(gpu)"
+                    : "\(label)不支持 \(gpu)（可用 GPU：\(eligGpus.joined(separator: " / "))）"
+            }
+            if !eligGpus.isEmpty && !eligGpus.contains(gpu) {
+                return "\(label)不支持 \(gpu)（可用 GPU：\(eligGpus.joined(separator: " / "))）"
+            }
+            if eligGpus.isEmpty && normTier == "free" && gpu != "T4" {
+                return "免费版账号不支持 \(gpu)，仅支持 CPU 或 T4"
+            }
+            return nil
+        }
+
+        if preset.category == .tpu {
+            let tpu = (preset.tpu ?? preset.id).uppercased()
+            if ineligTpus.contains(tpu) {
+                return eligTpus.isEmpty
+                    ? "\(label)不支持 TPU \(tpu)"
+                    : "\(label)不支持 TPU \(tpu)（可用 TPU：\(eligTpus.joined(separator: " / "))）"
+            }
+            if !eligTpus.isEmpty && !eligTpus.contains(tpu) {
+                return "\(label)不支持 TPU \(tpu)（可用 TPU：\(eligTpus.joined(separator: " / "))）"
+            }
+            if eligTpus.isEmpty && normTier == "free" && (tpu == "V6E1" || !eligGpus.isEmpty) {
+                return "\(label)不支持 TPU \(tpu)"
+            }
+            return nil
+        }
+
+        return nil
+    }
+
+    static func highMemRestrictionReason(for preset: HardwarePreset, account: AccountSummary?) -> String? {
+        guard !preset.singleShape, let account else { return nil }
+        let normTier = (account.subscriptionTier ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if normTier == "free" {
+            return "免费版账号不支持高内存规格 (High-RAM)，仅付费或 Colab Pro / Pro+ 账号可用"
+        }
+        return nil
+    }
+
+    static func preferredAllowedPreset(currentID: String, for account: AccountSummary?) -> HardwarePreset {
+        let current = HardwarePreset.preset(for: currentID)
+        if restrictionReason(for: current, account: account) == nil {
+            return current
+        }
+        let t4 = HardwarePreset.preset(for: "T4")
+        if restrictionReason(for: t4, account: account) == nil {
+            return t4
+        }
+        if let firstGPU = HardwarePreset.all.first(where: { $0.category == .gpu && restrictionReason(for: $0, account: account) == nil }) {
+            return firstGPU
+        }
+        return HardwarePreset.preset(for: "CPU")
+    }
+
+    static func accountRestrictionNotice(for account: AccountSummary?) -> String? {
+        guard let account else { return nil }
+        let normTier = (account.subscriptionTier ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let hasRestrictedPreset = HardwarePreset.all.contains { restrictionReason(for: $0, account: account) != nil }
+        let hasHighMemRestriction = normTier == "free"
+        guard hasRestrictedPreset || hasHighMemRestriction else { return nil }
+        if normTier == "free" {
+            return "当前账号为免费版，已限制仅可创建允许的设备规格（不支持 High-RAM 与受限高阶 GPU/TPU）。"
+        }
+        let gpus = (account.eligibleGpus ?? []).filter { !$0.isEmpty }
+        if !gpus.isEmpty {
+            return "已按当前账号等级限制可选设备（可用 GPU：\(gpus.joined(separator: " · "))）。"
+        }
+        return "已按当前账号等级限制可选设备。"
+    }
 }

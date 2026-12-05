@@ -236,4 +236,46 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertEqual(usage.subscriptionTierSource, "ccu_info")
         XCTAssertEqual(usage.accounts?.first?.eligibleGpus ?? [], ["H100", "T4"])
     }
+
+    func testHardwareEligibilityRestrictions() throws {
+        let decoder = JSONDecoder()
+        let freeAcc = try decoder.decode(AccountSummary.self, from: """
+        {
+          "id": "acc_free",
+          "name": "免费账号",
+          "subscription_tier": "free",
+          "subscription_tier_source": "ccu_info",
+          "eligible_gpus": ["T4"],
+          "ineligible_gpus": ["H100", "G4", "A100", "L4"],
+          "ineligible_tpus": ["V5E1", "V6E1"]
+        }
+        """.data(using: .utf8)!)
+
+        XCTAssertNil(HardwareEligibilitySummary.restrictionReason(for: HardwarePreset.preset(for: "CPU"), account: freeAcc))
+        XCTAssertNil(HardwareEligibilitySummary.restrictionReason(for: HardwarePreset.preset(for: "T4"), account: freeAcc))
+        XCTAssertNotNil(HardwareEligibilitySummary.restrictionReason(for: HardwarePreset.preset(for: "A100"), account: freeAcc))
+        XCTAssertNotNil(HardwareEligibilitySummary.restrictionReason(for: HardwarePreset.preset(for: "V6E1"), account: freeAcc))
+        XCTAssertNotNil(HardwareEligibilitySummary.highMemRestrictionReason(for: HardwarePreset.preset(for: "T4"), account: freeAcc))
+        XCTAssertEqual(HardwareEligibilitySummary.preferredAllowedPreset(currentID: "H100", for: freeAcc).id, "T4")
+
+        let partialPaidAcc = try decoder.decode(AccountSummary.self, from: """
+        {
+          "id": "acc_paid",
+          "name": "付费账号",
+          "subscription_tier": "pro",
+          "subscription_tier_source": "public_api",
+          "eligible_gpus": ["L4", "T4"],
+          "ineligible_gpus": ["H100", "A100"]
+        }
+        """.data(using: .utf8)!)
+        XCTAssertNil(HardwareEligibilitySummary.restrictionReason(for: HardwarePreset.preset(for: "L4"), account: partialPaidAcc))
+        XCTAssertNotNil(HardwareEligibilitySummary.restrictionReason(for: HardwarePreset.preset(for: "H100"), account: partialPaidAcc))
+        XCTAssertNil(HardwareEligibilitySummary.highMemRestrictionReason(for: HardwarePreset.preset(for: "T4"), account: partialPaidAcc))
+
+        let unknownAcc = try decoder.decode(AccountSummary.self, from: """
+        {"id": "acc_unknown", "name": "未探测账号"}
+        """.data(using: .utf8)!)
+        XCTAssertNil(HardwareEligibilitySummary.restrictionReason(for: HardwarePreset.preset(for: "H100"), account: unknownAcc))
+        XCTAssertNil(HardwareEligibilitySummary.highMemRestrictionReason(for: HardwarePreset.preset(for: "T4"), account: unknownAcc))
+    }
 }

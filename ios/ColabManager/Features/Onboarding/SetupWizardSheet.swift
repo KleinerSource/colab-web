@@ -464,6 +464,10 @@ struct SetupWizardSheet: View {
             }
 
             Section {
+                let selectedColabAccount = store.readyColabAccounts.first(where: { $0.id == colabDraft.accountId })
+                let isHardwareRestricted =
+                    HardwareEligibilitySummary.restrictionReason(for: colabDraft.selectedPreset, account: selectedColabAccount) != nil ||
+                    (colabDraft.highMem && HardwareEligibilitySummary.highMemRestrictionReason(for: colabDraft.selectedPreset, account: selectedColabAccount) != nil)
                 Button {
                     Task { await createColabInstance() }
                 } label: {
@@ -481,6 +485,7 @@ struct SetupWizardSheet: View {
                 .disabled(
                     creatingColab ||
                     (colabJob?.isActive == true) ||
+                    isHardwareRestricted ||
                     trimmedOrNil(colabDraft.sessionName) == nil ||
                     !colabReady
                 )
@@ -610,6 +615,8 @@ struct SetupWizardSheet: View {
 
     private func syncColabAccountSelection() {
         colabDraft.syncDefaultAccount(from: store, onlyReadyAccounts: true)
+        let matched = store.readyColabAccounts.first(where: { $0.id == colabDraft.accountId })
+        colabDraft.enforceRestrictions(for: matched)
     }
 
     private func trimmedOrNil(_ s: String) -> String? {

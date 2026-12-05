@@ -297,7 +297,7 @@ struct JasnaTaskCenterView: View {
                 .appCard(padding: 11)
             } else if nodesExpanded {
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 10) {
+                    EqualHeightHStack(spacing: 10) {
                         ForEach(sortedNodes) { node in
                             TaskCenterNodeCard(node: node) {
                                 onSelectNodeManage(node.nodeKey)

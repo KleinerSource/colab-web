@@ -10,6 +10,15 @@ struct CreateDeviceSheet: View {
     @State private var submitting = false
     @State private var createdJob: Job?
 
+    private var selectedAccount: AccountSummary? {
+        store.enabledAccounts.first(where: { $0.id == draft.accountId })
+    }
+
+    private var isHardwareRestricted: Bool {
+        HardwareEligibilitySummary.restrictionReason(for: draft.selectedPreset, account: selectedAccount) != nil ||
+            (draft.highMem && HardwareEligibilitySummary.highMemRestrictionReason(for: draft.selectedPreset, account: selectedAccount) != nil)
+    }
+
     var body: some View {
         NavigationStack {
             Form {
@@ -35,7 +44,7 @@ struct CreateDeviceSheet: View {
                                 .fontWeight(.semibold)
                         }
                     }
-                    .disabled(submitting || draft.sessionName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (!store.accounts.isEmpty && store.enabledAccounts.isEmpty))
+                    .disabled(submitting || isHardwareRestricted || draft.sessionName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (!store.accounts.isEmpty && store.enabledAccounts.isEmpty))
                 }
             }
             .onAppear {

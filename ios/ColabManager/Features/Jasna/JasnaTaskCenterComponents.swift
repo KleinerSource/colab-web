@@ -269,6 +269,7 @@ struct TaskCenterKPIStrip: View {
 }
 
 struct TaskCenterNodeCard: View {
+    @Environment(\.colorScheme) private var colorScheme
     let node: NodeScheduleCandidate
     let onSelect: () -> Void
 
@@ -363,7 +364,7 @@ struct TaskCenterNodeCard: View {
                                 .foregroundColor(.secondary)
                             Spacer(minLength: 2)
                             Text("\(utilPct)%")
-                                .foregroundColor(.green)
+                                .foregroundColor(AppTheme.readableTint(.green, for: colorScheme))
                                 .fontWeight(.semibold)
                         }
                         .font(.system(size: 10, weight: .medium).monospacedDigit())
@@ -377,7 +378,7 @@ struct TaskCenterNodeCard: View {
                                 .foregroundColor(.secondary)
                             Spacer(minLength: 2)
                             Text(String(format: "%.1f/%.0fG", gpuMetrics.memUsedGB, gpuMetrics.memTotalGB))
-                                .foregroundColor(.indigo)
+                                .foregroundColor(AppTheme.readableTint(.indigo, for: colorScheme))
                                 .fontWeight(.semibold)
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.8)
@@ -405,17 +406,22 @@ struct TaskCenterNodeCard: View {
                                     .foregroundColor(.secondary)
                                     .lineLimit(1)
                                     .truncationMode(.middle)
+                                let badgeFg = AppTheme.readableTint(.green, for: colorScheme)
                                 Text(st.displayBadge)
                                     .font(.system(size: 9, weight: .semibold))
-                                    .foregroundColor(.green)
+                                    .foregroundColor(badgeFg)
                                     .padding(.horizontal, 4)
                                     .padding(.vertical, 1)
-                                    .background(Color.green.opacity(0.14))
+                                    .background(Color.green.opacity(colorScheme == .dark ? 0.14 : 0.15))
                                     .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                            .strokeBorder(colorScheme == .dark ? .clear : badgeFg.opacity(0.32), lineWidth: 0.6)
+                                    )
                                 Spacer(minLength: 4)
                                 Text(st.compactValueText)
                                     .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                                    .foregroundColor(valTint)
+                                    .foregroundColor(AppTheme.readableTint(valTint, for: colorScheme))
                                     .lineLimit(1)
                                     .minimumScaleFactor(0.8)
                             }
@@ -496,7 +502,8 @@ struct TaskCenterNodeCard: View {
                 )
             }
         }
-        .frame(width: 244, alignment: .leading)
+        .frame(width: 244, alignment: .topLeading)
+        .frame(maxHeight: .infinity, alignment: .topLeading)
         .appCard(padding: 12, tint: cardTint)
         .contentShape(Rectangle())
         .onTapGesture(perform: onSelect)
@@ -539,6 +546,7 @@ private struct StageSegmentBar: View {
 }
 
 struct TaskCenterStageStrip: View {
+    @Environment(\.colorScheme) private var colorScheme
     let stages: [JasnaStageStep]
     let progressText: String?
     var fallbackProgress: Double = 0
@@ -560,7 +568,7 @@ struct TaskCenterStageStrip: View {
                     )
                     Text(title)
                         .font(.system(size: 10, weight: step.status == "active" ? .semibold : .medium))
-                        .foregroundColor(step.status == "pending" ? .secondary : stepColor)
+                        .foregroundColor(step.status == "pending" ? AppTheme.readableTint(.secondary, for: colorScheme) : AppTheme.readableTint(stepColor, for: colorScheme))
                         .lineLimit(1)
                         .minimumScaleFactor(0.72)
                 }
@@ -593,7 +601,7 @@ struct TaskCenterStageStrip: View {
         case "failed":
             return Color.red.opacity(0.22)
         default:
-            return Color.primary.opacity(0.10)
+            return Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.14)
         }
     }
 
@@ -662,7 +670,7 @@ struct RunningManagedTaskCard: View {
                     Spacer(minLength: 6)
                     Text(JasnaHelpers.formatPct(task.progress))
                         .font(.subheadline.monospacedDigit().bold())
-                        .foregroundColor(runningTint)
+                        .foregroundColor(AppTheme.readableTint(runningTint, for: colorScheme))
                 }
 
                 FlowLayout(horizontalSpacing: 6, verticalSpacing: 5) {

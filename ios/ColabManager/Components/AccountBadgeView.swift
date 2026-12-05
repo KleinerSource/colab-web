@@ -131,16 +131,16 @@ struct SubscriptionTierDisplay: Equatable {
         switch norm {
         case "pro_plus":
             return SubscriptionTierDisplay(
-                label: "Colab Pro+",
-                shortLabel: "Pro+",
+                label: isOfficial ? "Colab Pro+" : "Pro+ / Ultra",
+                shortLabel: isOfficial ? "Pro+" : "Pro+ / Ultra",
                 sourceLabel: sourceLabel,
                 iconName: "crown.fill",
                 tint: .purple
             )
         case "pro":
             return SubscriptionTierDisplay(
-                label: "Colab Pro",
-                shortLabel: "Pro",
+                label: isOfficial ? "Colab Pro" : "Pro / 付费",
+                shortLabel: isOfficial ? "Pro" : "Pro / 付费",
                 sourceLabel: sourceLabel,
                 iconName: "sparkles",
                 tint: .orange
@@ -224,10 +224,11 @@ enum HardwareEligibilitySummary {
         return .unknown
     }
 
-    private static func tierDisplayLabel(_ tier: String?) -> String {
+    private static func tierDisplayLabel(_ tier: String?, source: String?) -> String {
+        let isInferred = (source ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "ccu_info"
         switch (tier ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "pro_plus": return "Colab Pro+"
-        case "pro": return "Colab Pro"
+        case "pro_plus": return isInferred ? "Pro+ / Ultra" : "Colab Pro+"
+        case "pro": return isInferred ? "Pro / 付费" : "Colab Pro"
         case "paid": return "付费算力"
         case "free": return "免费版"
         default: return "当前账号"
@@ -249,7 +250,7 @@ enum HardwareEligibilitySummary {
             return nil
         }
 
-        let label = tierDisplayLabel(normTier)
+        let label = tierDisplayLabel(normTier, source: account.subscriptionTierSource)
         if preset.category == .gpu {
             let gpu = (preset.gpu ?? preset.id).uppercased()
             if ineligGpus.contains(gpu) {

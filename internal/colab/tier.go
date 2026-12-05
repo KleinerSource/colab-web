@@ -136,6 +136,10 @@ func normalizeAccelerators(list []string) []string {
 	return out
 }
 
+func hasFlagshipAccelerator(eligGPUs, ineligGPUs []string) bool {
+	return containsUpper(eligGPUs, "H100") && !containsUpper(ineligGPUs, "H100")
+}
+
 func hasPaidOnlyAccelerator(gpus, tpus []string) bool {
 	for _, g := range gpus {
 		switch strings.ToUpper(strings.TrimSpace(g)) {
@@ -202,9 +206,14 @@ func resolveTierFromProbe(probe rawTierProbeResult) AccountTierInfo {
 	}
 	if probe.HasCCUInfo {
 		info.SubscriptionTierSource = TierSourceCCUInfo
-		if probe.CurrentBalance > 0 || hasPaidOnlyAccelerator(eligGPUs, eligTPUs) {
+		switch {
+		case hasFlagshipAccelerator(eligGPUs, ineligGPUs):
+			info.SubscriptionTier = SubscriptionTierProPlus
+		case hasPaidOnlyAccelerator(eligGPUs, eligTPUs) || (probe.CurrentBalance > 0 && containsUpper(ineligGPUs, "H100")):
+			info.SubscriptionTier = SubscriptionTierPro
+		case probe.CurrentBalance > 0:
 			info.SubscriptionTier = SubscriptionTierPaid
-		} else {
+		default:
 			info.SubscriptionTier = SubscriptionTierFree
 		}
 		return info
@@ -721,12 +730,19 @@ func (s *Service) probeAccountTierDefault(ctx context.Context, acc config.Accoun
 	return info, bothDenied, nil
 }
 
-// SubscriptionTierDisplayLabel returns a readable Chinese label for a normalized subscription tier.
-func SubscriptionTierDisplayLabel(tier string) string {
+// SubscriptionTierDisplayLabelWithSource returns a readable label for a normalized subscription tier and source.
+func SubscriptionTierDisplayLabelWithSource(tier, source string) string {
+	isInferred := strings.ToLower(strings.TrimSpace(source)) == TierSourceCCUInfo
 	switch strings.ToLower(strings.TrimSpace(tier)) {
 	case SubscriptionTierProPlus:
+		if isInferred {
+			return "Pro+ / Ultra"
+		}
 		return "Colab Pro+"
 	case SubscriptionTierPro:
+		if isInferred {
+			return "Pro / 付费"
+		}
 		return "Colab Pro"
 	case SubscriptionTierPaid:
 		return "付费算力"
@@ -735,6 +751,11 @@ func SubscriptionTierDisplayLabel(tier string) string {
 	default:
 		return "当前账号"
 	}
+}
+
+// SubscriptionTierDisplayLabel returns a readable Chinese label for a normalized subscription tier.
+func SubscriptionTierDisplayLabel(tier string) string {
+	return SubscriptionTierDisplayLabelWithSource(tier, "")
 }
 
 func containsUpper(list []string, target string) bool {
@@ -768,7 +789,7 @@ func ValidateCreateSessionForTier(req CreateSessionRequest, tier AccountTierInfo
 		return nil
 	}
 
-	label := SubscriptionTierDisplayLabel(normTier)
+	label := SubscriptionTierDisplayLabelWithSource(normTier, tier.SubscriptionTierSource)
 	gpu := strings.ToUpper(strings.TrimSpace(req.GPU))
 	tpu := strings.ToUpper(strings.TrimSpace(req.TPU))
 

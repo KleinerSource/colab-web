@@ -143,12 +143,13 @@ function normalizeUpperList(list?: string[]): string[] {
   return (list || []).map((x) => x.trim().toUpperCase()).filter(Boolean);
 }
 
-function formatTierLabelForLimit(tier?: string): string {
+function formatTierLabelForLimit(tier?: string, source?: string): string {
+  const isInferred = (source || '').trim().toLowerCase() === 'ccu_info';
   switch ((tier || '').trim().toLowerCase()) {
     case 'pro_plus':
-      return 'Colab Pro+';
+      return isInferred ? 'Pro+ / Ultra' : 'Colab Pro+';
     case 'pro':
-      return 'Colab Pro';
+      return isInferred ? 'Pro / 付费' : 'Colab Pro';
     case 'paid':
       return '付费算力';
     case 'free':
@@ -182,7 +183,7 @@ export function getHardwareRestrictionReason(
     return null;
   }
 
-  const tierLabel = formatTierLabelForLimit(normTier);
+  const tierLabel = formatTierLabelForLimit(normTier, elig?.subscriptionTierSource);
 
   if (preset.category === 'GPU') {
     const gpu = (preset.gpu || preset.id).toUpperCase();

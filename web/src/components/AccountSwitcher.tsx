@@ -223,14 +223,14 @@ export const AccountSwitcher: React.FC<AccountSwitcherProps> = ({
                           : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
                       } ${!acc.enabled ? 'opacity-55' : ''}`}
                     >
-                      <div className="flex items-center gap-2 min-w-0">
+                      <div className="flex items-center gap-2 min-w-0 flex-1">
                         <span className={`w-2 h-2 rounded-full shrink-0 ${getAccountDotClass(acc.color)}`} />
-                        <div className="min-w-0">
-                          <div className="truncate flex items-center gap-1">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1 min-w-0">
                             <span className="truncate">{acc.name}</span>
-                            <SubscriptionTierBadge tier={acc.subscription_tier} source={acc.subscription_tier_source} compact />
+                            <SubscriptionTierBadge tier={acc.subscription_tier} source={acc.subscription_tier_source} iconOnly />
                             {acc.is_default && (
-                              <span className="text-[9px] px-1 py-0.5 rounded bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300">
+                              <span className="text-[9px] px-1 py-0.5 rounded bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300 shrink-0">
                                 默认
                               </span>
                             )}

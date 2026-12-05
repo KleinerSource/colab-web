@@ -277,5 +277,23 @@ final class ModelDecodingTests: XCTestCase {
         """.data(using: .utf8)!)
         XCTAssertNil(HardwareEligibilitySummary.restrictionReason(for: HardwarePreset.preset(for: "H100"), account: unknownAcc))
         XCTAssertNil(HardwareEligibilitySummary.highMemRestrictionReason(for: HardwarePreset.preset(for: "T4"), account: unknownAcc))
+
+        XCTAssertEqual(SubscriptionTierDisplay.resolve(tier: "pro_plus", source: "ccu_info")?.label, "Pro+ / Ultra")
+        XCTAssertEqual(SubscriptionTierDisplay.resolve(tier: "pro", source: "ccu_info")?.label, "Pro / 付费")
+
+        let inferredProAcc = try decoder.decode(AccountSummary.self, from: """
+        {
+          "id": "acc_ccu_pro",
+          "name": "Pro付费",
+          "subscription_tier": "pro",
+          "subscription_tier_source": "ccu_info",
+          "eligible_gpus": ["G4", "A100", "L4", "T4"],
+          "ineligible_gpus": ["H100"]
+        }
+        """.data(using: .utf8)!)
+        let h100Reason = HardwareEligibilitySummary.restrictionReason(for: HardwarePreset.preset(for: "H100"), account: inferredProAcc)
+        XCTAssertNotNil(h100Reason)
+        XCTAssertTrue(h100Reason?.contains("Pro / 付费") == true)
+        XCTAssertNil(HardwareEligibilitySummary.restrictionReason(for: HardwarePreset.preset(for: "G4"), account: inferredProAcc))
     }
 }

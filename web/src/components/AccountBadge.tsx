@@ -183,19 +183,23 @@ export function getSubscriptionTierMeta(tier?: string, source?: string): Subscri
     case 'pro_plus':
       return {
         kind: 'pro_plus',
-        label: 'Colab Pro+',
-        shortLabel: 'Pro+',
+        label: isOfficial ? 'Colab Pro+' : 'Pro+ / Ultra',
+        shortLabel: isOfficial ? 'Pro+' : 'Pro+ / Ultra',
         sourceLabel,
-        tooltip: `Colab Pro+ 会员（来源：${sourceLabel}）`,
+        tooltip: isOfficial
+          ? `Colab Pro+ 会员（来源：${sourceLabel}）`
+          : '根据 /tun/m/ccu-info 开放 H100 旗舰权限推断为 Colab Pro+ / Google AI Ultra 级套餐',
         className: 'bg-violet-500/15 text-violet-600 dark:text-violet-300 border-violet-500/35',
       };
     case 'pro':
       return {
         kind: 'pro',
-        label: 'Colab Pro',
-        shortLabel: 'Pro',
+        label: isOfficial ? 'Colab Pro' : 'Pro / 付费',
+        shortLabel: isOfficial ? 'Pro' : 'Pro / 付费',
         sourceLabel,
-        tooltip: `Colab Pro 会员（来源：${sourceLabel}）`,
+        tooltip: isOfficial
+          ? `Colab Pro 会员（来源：${sourceLabel}）`
+          : '根据 /tun/m/ccu-info 具备付费算力（不含 H100）推断为 Colab Pro / Google AI Pro 或按量付费套餐',
         className: 'bg-amber-500/15 text-amber-600 dark:text-amber-300 border-amber-500/35',
       };
     case 'paid':
@@ -204,7 +208,7 @@ export function getSubscriptionTierMeta(tier?: string, source?: string): Subscri
         label: '付费算力',
         shortLabel: '付费',
         sourceLabel,
-        tooltip: '根据 /tun/m/ccu-info 余额与高阶加速器权限推断为付费订阅或 Pay-As-You-Go 账号',
+        tooltip: '根据 /tun/m/ccu-info 余额推断为付费算力账号（未获取到细粒度 GPU 权限）',
         className: 'bg-orange-500/15 text-orange-600 dark:text-orange-300 border-orange-500/35',
       };
     case 'free':
@@ -225,7 +229,8 @@ export const SubscriptionTierBadge: React.FC<{
   tier?: string;
   source?: string;
   compact?: boolean;
-}> = ({ tier, source, compact = false }) => {
+  iconOnly?: boolean;
+}> = ({ tier, source, compact = false, iconOnly = false }) => {
   const meta = getSubscriptionTierMeta(tier, source);
   if (!meta) return null;
   const Icon =
@@ -236,6 +241,17 @@ export const SubscriptionTierBadge: React.FC<{
       : meta.kind === 'paid'
       ? Zap
       : User;
+  if (iconOnly) {
+    return (
+      <span
+        title={`${meta.label} · ${meta.tooltip}`}
+        aria-label={meta.label}
+        className={`inline-flex items-center justify-center w-4 h-4 rounded-full border shrink-0 ${meta.className}`}
+      >
+        <Icon className="w-2.5 h-2.5 shrink-0" />
+      </span>
+    );
+  }
   return (
     <span
       title={meta.tooltip}

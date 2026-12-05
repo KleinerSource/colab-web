@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -76,18 +77,39 @@ func TestResolveTierFromProbe(t *testing.T) {
 		t.Fatalf("unexpected GAPI ineligible GPUs: %+v", gapiPro.IneligibleGPUs)
 	}
 
-	// 3. Fallback ccu-info paid inference (positive balance + paid GPUs)
-	paidFallback := resolveTierFromProbe(rawTierProbeResult{
+	// 3. Fallback ccu-info flagship inference (H100 eligible -> Pro+ / Ultra)
+	proPlusFallback := resolveTierFromProbe(rawTierProbeResult{
 		HasCCUInfo:     true,
 		CurrentBalance: 2466.76,
 		EligibleGPUs:   []string{"H100", "G4", "A100", "L4", "T4"},
 		EligibleTPUs:   []string{"V6E1", "V5E1"},
 	})
-	if paidFallback.SubscriptionTier != SubscriptionTierPaid || paidFallback.SubscriptionTierSource != TierSourceCCUInfo {
-		t.Fatalf("expected paid from ccu_info, got %+v", paidFallback)
+	if proPlusFallback.SubscriptionTier != SubscriptionTierProPlus || proPlusFallback.SubscriptionTierSource != TierSourceCCUInfo {
+		t.Fatalf("expected pro_plus from ccu_info, got %+v", proPlusFallback)
 	}
 
-	// 4. Fallback ccu-info free inference
+	// 4. Fallback ccu-info standard paid / Pro inference (paid GPUs eligible, H100 ineligible -> Pro / 付费)
+	proFallback := resolveTierFromProbe(rawTierProbeResult{
+		HasCCUInfo:     true,
+		CurrentBalance: 947.64,
+		EligibleGPUs:   []string{"G4", "A100", "L4", "T4"},
+		IneligibleGPUs: []string{"H100"},
+		EligibleTPUs:   []string{"V6E1", "V5E1"},
+	})
+	if proFallback.SubscriptionTier != SubscriptionTierPro || proFallback.SubscriptionTierSource != TierSourceCCUInfo {
+		t.Fatalf("expected pro from ccu_info, got %+v", proFallback)
+	}
+
+	// 5. Fallback ccu-info positive balance without GPU eligibility lists -> paid
+	paidFallback := resolveTierFromProbe(rawTierProbeResult{
+		HasCCUInfo:     true,
+		CurrentBalance: 50,
+	})
+	if paidFallback.SubscriptionTier != SubscriptionTierPaid || paidFallback.SubscriptionTierSource != TierSourceCCUInfo {
+		t.Fatalf("expected paid from ccu_info when balance > 0 and GPU list empty, got %+v", paidFallback)
+	}
+
+	// 6. Fallback ccu-info free inference
 	freeFallback := resolveTierFromProbe(rawTierProbeResult{
 		HasCCUInfo:       true,
 		CurrentBalance:   0,
@@ -137,7 +159,7 @@ func TestProbeColabTierHTTPFallbackAndHeaders(t *testing.T) {
 	if !bothDenied {
 		t.Fatalf("expected bothDenied=true when both official APIs return 403")
 	}
-	if info.SubscriptionTier != SubscriptionTierPaid || info.SubscriptionTierSource != TierSourceCCUInfo {
+	if info.SubscriptionTier != SubscriptionTierProPlus || info.SubscriptionTierSource != TierSourceCCUInfo {
 		t.Fatalf("unexpected fallback tier: %+v", info)
 	}
 	if !reflect.DeepEqual(info.EligibleGPUs, []string{"H100", "T4"}) || !reflect.DeepEqual(info.EligibleTPUs, []string{"V5E1"}) {
@@ -342,6 +364,24 @@ func TestValidateCreateSessionForTier(t *testing.T) {
 	}
 	if err := ValidateCreateSessionForTier(CreateSessionRequest{Name: "v6e1", TPU: "V6E1"}, proPlusTier); err != nil {
 		t.Fatalf("expected V6E1 allowed on proPlusTier, got %v", err)
+	}
+
+	// 6. Inferred Pro (ccu_info) with G4/A100/L4/T4 eligible and H100 ineligible
+	proCCU := AccountTierInfo{
+		SubscriptionTier:       SubscriptionTierPro,
+		SubscriptionTierSource: TierSourceCCUInfo,
+		EligibleGPUs:           []string{"G4", "A100", "L4", "T4"},
+		IneligibleGPUs:         []string{"H100"},
+	}
+	if err := ValidateCreateSessionForTier(CreateSessionRequest{Name: "h100", GPU: "H100"}, proCCU); err == nil {
+		t.Fatalf("expected H100 rejected on inferred proCCU tier")
+	} else if !strings.Contains(err.Error(), "Pro / 付费") {
+		t.Fatalf("expected rejection error to include 'Pro / 付费', got %q", err.Error())
+	}
+	for _, gpu := range []string{"G4", "A100", "L4", "T4"} {
+		if err := ValidateCreateSessionForTier(CreateSessionRequest{Name: "g", GPU: gpu}, proCCU); err != nil {
+			t.Fatalf("expected %s allowed on inferred proCCU tier, got %v", gpu, err)
+		}
 	}
 }
 

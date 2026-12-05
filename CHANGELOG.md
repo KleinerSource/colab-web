@@ -6,6 +6,12 @@
 
 ### 新增与改进
 
+- **基于 `/tun/m/ccu-info` 精细化区分付费算力等级（Go + Web + iOS）**：
+  - 后端 [`resolveTierFromProbe`](internal/colab/tier.go) 在回退至 `ccu-info` 时不再将全部付费账号统一归类为 `paid`：具备 `H100` 权限（且不在 `ineligible_gpus`）推断为 `pro_plus`（展示为 **`Pro+ / Ultra`**），不含 `H100` 权限但具备付费算力/高阶加速器或正余额时推断为 `pro`（展示为 **`Pro / 付费`**），仅正余额且无硬件列表时兜底为 `paid`（`付费算力`）；官方 API 来源维持 `Colab Pro+` / `Colab Pro`。
+  - Go 设备限制校验提示（[`SubscriptionTierDisplayLabelWithSource`](internal/colab/tier.go)）、Web 端（[`AccountBadge.tsx`](web/src/components/AccountBadge.tsx)、[`hardware.ts`](web/src/constants/hardware.ts)）与 iOS 端（[`AccountBadgeView.swift`](ios/ColabManager/Components/AccountBadgeView.swift)）同步区分徽章、悬浮说明与受限文案，并更新 [`tier_test.go`](internal/colab/tier_test.go) 与 [`ModelDecodingTests.swift`](ios/ColabManagerTests/ModelDecodingTests.swift) 测试覆盖。
+
+- **优化 Web 侧边栏账号切换器的会员/算力等级徽标展示**：
+  - 在 [`AccountBadge.tsx`](web/src/components/AccountBadge.tsx) 为 `SubscriptionTierBadge` 新增 `iconOnly` 模式并在 [`AccountSwitcher.tsx`](web/src/components/AccountSwitcher.tsx) 启用，窄幅下拉菜单项中仅展示紧凑圆形等级图标（悬停可查看完整说明）而不再挤压账号名称。
 - **修复 iOS 任务中心卡片点击「编辑调度策略」后点取消误入任务详情的问题**：
   - 在 [`JasnaTaskCenterComponents.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCenterComponents.swift) 中将待调度队列卡片 `QueuedManagedTaskCard` 与历史记录卡片 `HistoryManagedTaskCard` 右上角 `...` `Menu` 拆出父级 `.onTapGesture(perform: onOpenDetail)` 容器（改为 `.buttonStyle(.borderless)`），避免点击菜单按钮时穿透触发详情选中状态；同步在 [`JasnaStudioView.swift`](ios/ColabManager/Features/Jasna/JasnaStudioView.swift) 弹出发布/编辑/复用/日志弹窗时互斥清理 `selectedManagedTask`。
 - **全栈历史代码、死符号与冗余 API 接口清理（Go + Worker + Web + iOS + 构建脚本）**：

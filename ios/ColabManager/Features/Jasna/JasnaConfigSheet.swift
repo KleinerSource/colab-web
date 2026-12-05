@@ -78,9 +78,7 @@ struct JasnaConfigSheet: View {
     }
 
     private var rcloneConfiguredNow: Bool {
-        rcloneConfigured ||
-            (nodeCfg?.nodeRcloneConfigSet == true && !clearRclone) ||
-            (nodeCfg?.globalRcloneConfigSet == true) ||
+        ((rcloneConfigured || nodeCfg?.nodeRcloneConfigSet == true) && !clearRclone) ||
             !rcloneConfigText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
@@ -576,17 +574,13 @@ struct JasnaConfigSheet: View {
             } else {
                 VStack(alignment: .leading, spacing: 4) {
                     if !rcloneConfigText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        Label("已载入待保存的 rclone.conf", systemImage: "checkmark.circle.fill")
-                            .font(.caption)
-                            .foregroundColor(.green)
-                    } else if nodeCfg?.nodeRcloneConfigSet == true && !clearRclone {
-                        Label("当前节点已配置独立 rclone.conf", systemImage: "checkmark.circle.fill")
+                        Label("已载入待一次性下发的 rclone.conf", systemImage: "checkmark.circle.fill")
                             .font(.caption)
                             .foregroundColor(.green)
                     } else {
-                        Label("当前继承共享 rclone.conf", systemImage: "arrow.triangle.branch")
+                        Label("当前节点磁盘已存在 rclone.conf（不继承全局）", systemImage: "checkmark.circle.fill")
                             .font(.caption)
-                            .foregroundColor(.blue)
+                            .foregroundColor(.green)
                     }
                     Text("已识别远端：\(availableRcloneRemotes.map { "\($0):" }.joined(separator: ", "))")
                         .font(.caption2.monospaced())
@@ -664,16 +658,12 @@ struct JasnaConfigSheet: View {
                 }
 
                 Section {
-                    if nodeCfg?.nodeRcloneConfigSet == true && !clearRclone {
-                        Label("当前节点已配置独立 rclone.conf", systemImage: "checkmark.circle.fill")
+                    if (rcloneConfigured || nodeCfg?.nodeRcloneConfigSet == true) && !clearRclone {
+                        Label("当前节点磁盘已存在 rclone.conf（粘贴新内容将一次性覆盖）", systemImage: "checkmark.circle.fill")
                             .font(.caption)
                             .foregroundColor(.green)
-                    } else if nodeCfg?.globalRcloneConfigSet == true {
-                        Label("当前继承共享 rclone.conf（粘贴新内容可覆盖）", systemImage: "arrow.triangle.branch")
-                            .font(.caption)
-                            .foregroundColor(.blue)
                     } else {
-                        Label("尚未配置 rclone.conf", systemImage: "exclamationmark.triangle.fill")
+                        Label("当前节点尚未配置 rclone.conf（无全局继承）", systemImage: "exclamationmark.triangle.fill")
                             .font(.caption)
                             .foregroundColor(.orange)
                     }
@@ -702,8 +692,8 @@ struct JasnaConfigSheet: View {
                         }
                     }
 
-                    if nodeCfg?.nodeRcloneConfigSet == true {
-                        Toggle("保存时清除当前节点的独立 rclone.conf", isOn: $clearRclone)
+                    if rcloneConfigured || nodeCfg?.nodeRcloneConfigSet == true {
+                        Toggle("清除当前节点磁盘上的 rclone.conf", isOn: $clearRclone)
                             .tint(.red)
                     }
                 } header: {

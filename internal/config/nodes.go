@@ -156,7 +156,7 @@ func normalizeNodeJasnaOverride(raw *AccountJasnaOverride) *AccountJasnaOverride
 	ov.LocalCopyDir = strings.TrimSpace(ov.LocalCopyDir)
 	ov.DriveDest = strings.TrimSpace(ov.DriveDest)
 	ov.DriveMountDir = ""
-	ov.RcloneConfig = strings.ReplaceAll(strings.TrimSpace(ov.RcloneConfig), "\r\n", "\n")
+	ov.RcloneConfig = ""
 	ov.DriveChunkSize = strings.TrimSpace(ov.DriveChunkSize)
 	if ov.DriveTransfers < 0 {
 		ov.DriveTransfers = 0
@@ -615,6 +615,8 @@ func applyNonColabDefaults(j JasnaConfig, jasnaRoot, workDir, dlDir, outputDir s
 	j.OutputDir = strings.TrimSpace(outputDir)
 	// SSH and local nodes never support Colab /content/drive mount; clear DriveMountDir.
 	j.DriveMountDir = ""
+	// rclone.conf is strictly one-shot per node; never inherit global cfg.Jasna.RcloneConfig.
+	j.RcloneConfig = ""
 	hasExplicitUpload := false
 	if ov != nil {
 		if ov.ReleaseVersion != "" {

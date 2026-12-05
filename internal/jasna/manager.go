@@ -721,7 +721,7 @@ func (m *Manager) sessionJasnaConfig(rawSession string) config.JasnaConfig {
 		}
 	}
 	if ref, err := m.parseSessionRef(rawSession); err == nil {
-		return m.store.ResolveAccountJasnaConfig(ref.AccountID)
+		return m.store.ResolveColabSessionJasnaConfig(ref.AccountID, ref.StorageKey())
 	}
 	return m.store.Get().Jasna
 }
@@ -1355,7 +1355,7 @@ func (m *Manager) Deploy(ctx context.Context, session string, req DeployRequest)
 		"update":           req.Update,
 		"upload_mode":      cfg.UploadMode,
 		"drive_dest":       cfg.DriveDest,
-		"rclone_config":    cfg.RcloneConfig,
+		"rclone_config":    strings.TrimSpace(req.RcloneConfig),
 		"drive_chunk_size": cfg.DriveChunkSize,
 		"drive_transfers":  cfg.DriveTransfers,
 		"http_proxy":       httpProxy,
@@ -1771,6 +1771,38 @@ func (m *Manager) notifyRcloneQuotaUpdated(session string) {
 	}
 }
 
+func (m *Manager) sessionRcloneRemotes(session string, cfg config.JasnaConfig, ov *DeviceOverview) []string {
+	if ov == nil && m != nil {
+		ov = m.cachedOverviewClone(session)
+	}
+	var out []string
+	seen := make(map[string]struct{})
+	add := func(list []string) {
+		for _, item := range list {
+			name := strings.TrimSpace(item)
+			if name == "" {
+				continue
+			}
+			if !strings.HasSuffix(name, ":") {
+				name += ":"
+			}
+			if !reRcloneRemoteName.MatchString(name) {
+				continue
+			}
+			if _, ok := seen[name]; ok {
+				continue
+			}
+			seen[name] = struct{}{}
+			out = append(out, name)
+		}
+	}
+	if ov != nil {
+		add(ov.Env.RcloneRemotes)
+	}
+	add(extractRcloneRemotesFromINI(cfg.RcloneConfig))
+	return out
+}
+
 func (m *Manager) cachedRcloneQuotaLocked(session string) *RcloneQuota {
 	if len(m.rcloneQuotaCache) == 0 {
 		return nil
@@ -1780,7 +1812,16 @@ func (m *Manager) cachedRcloneQuotaLocked(session string) *RcloneQuota {
 		return nil
 	}
 	cfg := m.sessionJasnaConfig(session)
-	remotes := extractRcloneRemotesFromINI(cfg.RcloneConfig)
+	var ov *DeviceOverview
+	if ce, ok := m.overviewCache[session]; ok && ce.data != nil {
+		ov = ce.data
+	}
+	var remotes []string
+	if ov != nil && len(ov.Env.RcloneRemotes) > 0 {
+		remotes = ov.Env.RcloneRemotes
+	} else {
+		remotes = extractRcloneRemotesFromINI(cfg.RcloneConfig)
+	}
 	prefRemote, _ := normalizeRcloneRemoteSpec("", cfg.DriveDest, remotes)
 	if prefRemote != "" {
 		if ce, ok := m.rcloneQuotaCache[canon+"|"+prefRemote]; ok && ce.data != nil && ce.data.HasQuota && time.Since(ce.fetchedAt) < rcloneQuotaStaleDisplayTTL {
@@ -1814,10 +1855,7 @@ func (m *Manager) IsRcloneConfiguredForSession(session string) bool {
 	}
 	cfg := m.sessionJasnaConfig(session)
 	ov := m.cachedOverviewClone(session)
-	if ov != nil && !ov.Env.RcloneInstalled {
-		return false
-	}
-	return strings.TrimSpace(cfg.RcloneConfig) != "" || (ov != nil && ov.Env.RcloneConfigured)
+	return m.isRcloneConfiguredWithOverview(session, cfg.RcloneConfig, ov)
 }
 
 // CachedRcloneQuota returns a cached RcloneQuota for session when rclone is configured, or nil if absent/expired.
@@ -1845,7 +1883,7 @@ func (m *Manager) WarmRcloneQuotaAsyncWithForce(session string, force bool) {
 		return
 	}
 	cfg := m.sessionJasnaConfig(session)
-	remotes := extractRcloneRemotesFromINI(cfg.RcloneConfig)
+	remotes := m.sessionRcloneRemotes(session, cfg, nil)
 	remote, err := normalizeRcloneRemoteSpec("", cfg.DriveDest, remotes)
 	if err != nil {
 		return
@@ -1903,7 +1941,7 @@ func (m *Manager) buildRcloneBasePayload(session string, cfg config.JasnaConfig)
 	httpProxy, httpsProxy, noProxy := m.sessionNodeProxyEnv(session)
 	payload := map[string]string{
 		"jasna_root":    cfg.JasnaRoot,
-		"rclone_config": cfg.RcloneConfig,
+		"rclone_config": "",
 	}
 	if v := strings.TrimSpace(httpProxy); v != "" {
 		payload["http_proxy"] = v
@@ -1917,13 +1955,101 @@ func (m *Manager) buildRcloneBasePayload(session string, cfg config.JasnaConfig)
 	return payload
 }
 
+// SyncNodeRcloneConfig pushes a one-shot rclone.conf directly to session's disk without persisting it into server-side inheritable config.
+func (m *Manager) SyncNodeRcloneConfig(ctx context.Context, session, rawConfig string) ([]string, error) {
+	if err := m.requireOnlineSession(session); err != nil {
+		return nil, err
+	}
+	trimmed := strings.ReplaceAll(strings.TrimSpace(rawConfig), "\r\n", "\n")
+	if trimmed == "" {
+		return nil, errors.New("请粘贴或导入需要下发的 rclone.conf 内容")
+	}
+	cfg := m.sessionJasnaConfig(session)
+	httpProxy, httpsProxy, noProxy := m.sessionNodeProxyEnv(session)
+	payload := map[string]any{
+		"jasna_root":    cfg.JasnaRoot,
+		"rclone_config": trimmed,
+	}
+	if v := strings.TrimSpace(httpProxy); v != "" {
+		payload["http_proxy"] = v
+	}
+	if v := strings.TrimSpace(httpsProxy); v != "" {
+		payload["https_proxy"] = v
+	}
+	if v := strings.TrimSpace(noProxy); v != "" {
+		payload["no_proxy"] = v
+	}
+	res, err := m.execWorker(ctx, session, []string{"sync-rclone"}, payload, 60)
+	if err != nil {
+		return nil, formatRcloneWorkerErr(res, err)
+	}
+	var resp struct {
+		OK               bool     `json:"ok"`
+		RcloneConfigured bool     `json:"rclone_configured"`
+		RcloneRemotes    []string `json:"rclone_remotes"`
+	}
+	for _, line := range strings.Split(strings.ReplaceAll(res.Stdout, "\r\n", "\n"), "\n") {
+		s := strings.TrimSpace(line)
+		if strings.HasPrefix(s, "{") {
+			if jErr := json.Unmarshal([]byte(s), &resp); jErr == nil {
+				break
+			}
+		}
+	}
+	remotes := resp.RcloneRemotes
+	if len(remotes) == 0 {
+		remotes = extractRcloneRemotesFromINI(trimmed)
+	}
+	m.invalidateRcloneQuotaCacheLockedSafe(session)
+	m.markOverviewEnvAndRefresh(session, func(env *EnvStatus) {
+		env.RcloneInstalled = true
+		env.RcloneConfigured = resp.RcloneConfigured || true
+		env.RcloneRemotes = append([]string(nil), remotes...)
+	})
+	return remotes, nil
+}
+
+// ClearNodeRcloneConfig deletes rclone.conf on the remote node's disk and updates live overview state.
+func (m *Manager) ClearNodeRcloneConfig(ctx context.Context, session string) error {
+	if err := m.requireOnlineSession(session); err != nil {
+		return err
+	}
+	cfg := m.sessionJasnaConfig(session)
+	res, err := m.execWorker(ctx, session, []string{"sync-rclone"}, map[string]any{
+		"jasna_root": cfg.JasnaRoot,
+		"clear":      true,
+	}, 30)
+	if err != nil {
+		return formatRcloneWorkerErr(res, err)
+	}
+	var resp struct {
+		RcloneConfigured bool     `json:"rclone_configured"`
+		RcloneRemotes    []string `json:"rclone_remotes"`
+	}
+	for _, line := range strings.Split(strings.ReplaceAll(res.Stdout, "\r\n", "\n"), "\n") {
+		s := strings.TrimSpace(line)
+		if strings.HasPrefix(s, "{") {
+			if jErr := json.Unmarshal([]byte(s), &resp); jErr == nil {
+				break
+			}
+		}
+	}
+	m.invalidateRcloneQuotaCacheLockedSafe(session)
+	m.markOverviewEnvAndRefresh(session, func(env *EnvStatus) {
+		env.RcloneConfigured = resp.RcloneConfigured
+		env.RcloneRemotes = append([]string(nil), resp.RcloneRemotes...)
+		env.RcloneQuota = nil
+	})
+	return nil
+}
+
 // GetRcloneAbout returns remote quota details for session via `rclone about --json` (cached 60s unless force).
 func (m *Manager) GetRcloneAbout(ctx context.Context, session, rawRemote string, force bool) (*RcloneQuota, error) {
 	if err := m.requireOnlineSession(session); err != nil {
 		return nil, err
 	}
 	cfg := m.sessionJasnaConfig(session)
-	remotes := extractRcloneRemotesFromINI(cfg.RcloneConfig)
+	remotes := m.sessionRcloneRemotes(session, cfg, nil)
 	remote, err := normalizeRcloneRemoteSpec(rawRemote, cfg.DriveDest, remotes)
 	if err != nil {
 		return nil, err
@@ -1988,7 +2114,7 @@ func (m *Manager) ListRcloneFiles(ctx context.Context, session, targetPath strin
 		return nil, err
 	}
 	cfg := m.sessionJasnaConfig(session)
-	remotes := extractRcloneRemotesFromINI(cfg.RcloneConfig)
+	remotes := m.sessionRcloneRemotes(session, cfg, nil)
 	_, defaultClean, defErr := normalizeRcloneBrowsePath("", cfg.DriveDest, remotes)
 	if defErr != nil {
 		defaultClean = ""
@@ -2063,7 +2189,7 @@ func (m *Manager) DeleteRcloneEntry(ctx context.Context, session, targetPath str
 		return err
 	}
 	cfg := m.sessionJasnaConfig(session)
-	remotes := extractRcloneRemotesFromINI(cfg.RcloneConfig)
+	remotes := m.sessionRcloneRemotes(session, cfg, nil)
 	if strings.TrimSpace(targetPath) == "" {
 		return errors.New("请指定要删除的 rclone 文件或目录路径")
 	}
@@ -2079,7 +2205,7 @@ func (m *Manager) DeleteRcloneEntry(ctx context.Context, session, targetPath str
 		"jasna_root":    cfg.JasnaRoot,
 		"path":          cleanPath,
 		"is_dir":        isDir,
-		"rclone_config": cfg.RcloneConfig,
+		"rclone_config": "",
 	}
 	httpProxy, httpsProxy, noProxy := m.sessionNodeProxyEnv(session)
 	if v := strings.TrimSpace(httpProxy); v != "" {
@@ -2394,7 +2520,7 @@ func (m *Manager) submitTaskToNode(ctx context.Context, session string, req Subm
 		"upload_suffix":        uploadSuffix,
 		"drive_dest":           driveDest,
 		"local_copy_dir":       localCopyDir,
-		"rclone_config":        cfg.RcloneConfig,
+		"rclone_config":        "",
 		"drive_chunk_size":     cfg.DriveChunkSize,
 		"drive_transfers":      cfg.DriveTransfers,
 		"input_source":         req.InputSource,
@@ -2741,7 +2867,7 @@ func (m *Manager) cloneOverviewWithQuotaLocked(session string, ov *DeviceOvervie
 	if cloned == nil {
 		return nil
 	}
-	if cloned.Env.RcloneInstalled && (cloned.Env.RcloneConfigured || cloned.RcloneSet) {
+	if m.isRcloneConfiguredWithOverview(session, m.sessionJasnaConfig(session).RcloneConfig, cloned) {
 		if q := m.cachedRcloneQuotaLocked(session); q != nil {
 			cloned.Env.RcloneQuota = q
 		}
@@ -2750,6 +2876,14 @@ func (m *Manager) cloneOverviewWithQuotaLocked(session string, ov *DeviceOvervie
 	}
 	cloned.Env.StorageTargets = m.cachedStorageTargetsLocked(session, cloned)
 	return cloned
+}
+
+// CachedOverview returns a copy of the cached DeviceOverview for session without blocking on worker RPC.
+func (m *Manager) CachedOverview(session string) *DeviceOverview {
+	if m == nil {
+		return nil
+	}
+	return m.cachedOverviewClone(session)
 }
 
 func (m *Manager) cachedOverviewClone(session string) *DeviceOverview {
@@ -3165,7 +3299,7 @@ func (m *Manager) hydrateRawOverview(ctx context.Context, session string, raw ra
 		ov.SSHChannels = 0
 	}
 
-	if ov.Env.RcloneInstalled && (ov.Env.RcloneConfigured || ov.RcloneSet) {
+	if m.isRcloneConfiguredWithOverview(session, m.sessionJasnaConfig(session).RcloneConfig, ov) {
 		ov.Env.RcloneQuota = m.CachedRcloneQuota(session)
 	}
 	ov.Env.StorageTargets = m.CachedStorageTargets(session, ov.Env.Disks)

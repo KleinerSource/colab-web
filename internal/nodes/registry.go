@@ -478,7 +478,7 @@ func (r *Registry) ResolveNodePathsFull(rawKey string) (workDir, jasnaRoot, down
 		return workDir, jasnaRoot, downloadDir, outputDir
 
 	default:
-		jCfg := r.store.ResolveAccountJasnaConfig(nk.AccountID)
+		jCfg := r.store.ResolveColabSessionJasnaConfig(nk.AccountID, nk.Raw)
 		return "/content", jCfg.JasnaRoot, jCfg.DownloadDir, strings.TrimSpace(jCfg.OutputDir)
 	}
 }

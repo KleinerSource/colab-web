@@ -94,7 +94,7 @@ type JasnaConfig struct {
 	UploadSuffix        string            `json:"upload_suffix"`
 	DriveDest           string            `json:"drive_dest"`
 	DriveMountDir       string            `json:"drive_mount_dir"`
-	RcloneConfig        string            `json:"rclone_config"`
+	RcloneConfig        string            `json:"-"`
 	DriveChunkSize      string            `json:"drive_chunk_size"`
 	DriveTransfers      int               `json:"drive_transfers"`
 	MaxConcurrent       int               `json:"max_concurrent"`
@@ -123,9 +123,10 @@ type AppConfig struct {
 	RuntimeAlertIntervalHours int              `json:"runtime_alert_interval_hours"`
 	AutoRefreshSec            int              `json:"auto_refresh_sec"`
 	Language                  string           `json:"language"`
-	DefaultAccountID          string           `json:"default_account_id,omitempty"`
-	Accounts                  []AccountProfile `json:"accounts,omitempty"`
-	LocalNode                 LocalNodeConfig  `json:"local_node"`
+	DefaultAccountID          string                           `json:"default_account_id,omitempty"`
+	Accounts                  []AccountProfile                 `json:"accounts,omitempty"`
+	ColabSessionOverrides     map[string]*AccountJasnaOverride `json:"colab_session_overrides,omitempty"`
+	LocalNode                 LocalNodeConfig                  `json:"local_node"`
 	SSHNodes                  []SSHNodeConfig  `json:"ssh_nodes,omitempty"`
 	Telegram                  TelegramConfig   `json:"telegram"`
 	Jasna                     JasnaConfig      `json:"jasna"`
@@ -246,14 +247,60 @@ func (s *Store) load() error {
 	}
 	var legacy struct {
 		Jasna struct {
-			LicenseCode string `json:"license_code"`
+			LicenseCode  string `json:"license_code"`
+			RcloneConfig string `json:"rclone_config"`
 		} `json:"jasna"`
+		Accounts []struct {
+			JasnaOverride *struct {
+				RcloneConfig string `json:"rclone_config"`
+			} `json:"jasna_override"`
+		} `json:"accounts"`
+		LocalNode struct {
+			JasnaOverride *struct {
+				RcloneConfig string `json:"rclone_config"`
+			} `json:"jasna_override"`
+		} `json:"local_node"`
+		SSHNodes []struct {
+			JasnaOverride *struct {
+				RcloneConfig string `json:"rclone_config"`
+			} `json:"jasna_override"`
+		} `json:"ssh_nodes"`
+		ColabSessionOverrides map[string]*struct {
+			RcloneConfig string `json:"rclone_config"`
+		} `json:"colab_session_overrides"`
 	}
 	_ = json.Unmarshal(data, &legacy)
 	normalizeConfig(&cfg)
 	s.cfg = cfg
-	if strings.TrimSpace(legacy.Jasna.LicenseCode) != "" {
-		// Automatically purge any legacy stored license code from disk.
+	hasLegacySecrets := strings.TrimSpace(legacy.Jasna.LicenseCode) != "" ||
+		strings.TrimSpace(legacy.Jasna.RcloneConfig) != "" ||
+		(legacy.LocalNode.JasnaOverride != nil && strings.TrimSpace(legacy.LocalNode.JasnaOverride.RcloneConfig) != "")
+	if !hasLegacySecrets {
+		for _, a := range legacy.Accounts {
+			if a.JasnaOverride != nil && strings.TrimSpace(a.JasnaOverride.RcloneConfig) != "" {
+				hasLegacySecrets = true
+				break
+			}
+		}
+	}
+	if !hasLegacySecrets {
+		for _, n := range legacy.SSHNodes {
+			if n.JasnaOverride != nil && strings.TrimSpace(n.JasnaOverride.RcloneConfig) != "" {
+				hasLegacySecrets = true
+				break
+			}
+		}
+	}
+	if !hasLegacySecrets {
+		for _, ov := range legacy.ColabSessionOverrides {
+			if ov != nil && strings.TrimSpace(ov.RcloneConfig) != "" {
+				hasLegacySecrets = true
+				break
+			}
+		}
+	}
+	if hasLegacySecrets {
+		// Automatically purge any legacy stored license_code / rclone_config secrets from disk.
 		_ = writeConfigFile(s.path, cfg)
 	}
 	return nil
@@ -462,7 +509,7 @@ func normalizeConfig(cfg *AppConfig) {
 	if j.DriveMountDir == "" {
 		j.DriveMountDir = "/content/drive/MyDrive/Jasna/output"
 	}
-	j.RcloneConfig = strings.ReplaceAll(strings.TrimSpace(j.RcloneConfig), "\r\n", "\n")
+	j.RcloneConfig = ""
 	j.DriveChunkSize = strings.TrimSpace(j.DriveChunkSize)
 	if j.DriveChunkSize == "" {
 		j.DriveChunkSize = "64M"
@@ -600,6 +647,7 @@ func normalizeConfig(cfg *AppConfig) {
 	}
 
 	normalizeAccountsConfig(cfg)
+	normalizeColabSessionOverrides(cfg)
 	normalizeSSHNodesConfig(cfg)
 }
 
@@ -633,6 +681,16 @@ func Sanitized(cfg AppConfig) AppConfig {
 			}
 		}
 		cfg.Accounts = accs
+	}
+	if cfg.ColabSessionOverrides != nil {
+		ovMap := cloneColabSessionOverrides(cfg.ColabSessionOverrides)
+		for k, ov := range ovMap {
+			if ov != nil {
+				ov.RcloneConfig = ""
+			}
+			ovMap[k] = ov
+		}
+		cfg.ColabSessionOverrides = ovMap
 	}
 	if cfg.LocalNode.JasnaOverride != nil {
 		ov := cloneJasnaOverride(cfg.LocalNode.JasnaOverride)
@@ -668,6 +726,7 @@ func cloneAppConfig(cfg AppConfig) AppConfig {
 		cfg.Jasna.TaskPresets = presets
 	}
 	cfg.Accounts = cloneAccounts(cfg.Accounts)
+	cfg.ColabSessionOverrides = cloneColabSessionOverrides(cfg.ColabSessionOverrides)
 	cfg.LocalNode.JasnaOverride = cloneJasnaOverride(cfg.LocalNode.JasnaOverride)
 	cfg.SSHNodes = cloneSSHNodes(cfg.SSHNodes)
 	return cfg

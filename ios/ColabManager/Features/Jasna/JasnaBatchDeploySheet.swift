@@ -283,16 +283,11 @@ struct JasnaBatchDeploySheet: View {
 
     private var rcloneSection: some View {
         Section {
-            Toggle("统一下发共享 rclone.conf 到所选节点", isOn: $syncRcloneConfig)
+            Toggle("一次性下发 rclone.conf 到所选节点（不继承）", isOn: $syncRcloneConfig)
             if syncRcloneConfig {
-                if cfgMeta?.rcloneConfigSet == true && !clearRclone {
-                    Label("本机已存共享 rclone.conf (留空将直接下发已保存配置)", systemImage: "checkmark.circle.fill")
-                        .font(.caption)
-                        .foregroundColor(.green)
-                }
                 ZStack(alignment: .topLeading) {
                     if rcloneConfig.isEmpty {
-                        Text("粘贴完整 [gdrive] 配置区块 (留空沿用已存配置)")
+                        Text("粘贴完整 [gdrive] 配置区块（仅一次性写入当前选中节点）")
                             .font(.caption.monospaced())
                             .foregroundColor(.secondary)
                             .padding(.horizontal, 12)
@@ -317,14 +312,11 @@ struct JasnaBatchDeploySheet: View {
                 } label: {
                     Label("复制 rclone authorize 命令", systemImage: "doc.on.doc")
                 }
-
-                if cfgMeta?.rcloneConfigSet == true {
-                    Toggle("保存默认配置时清除已存储的 rclone.conf", isOn: $clearRclone)
-                        .tint(.red)
-                }
             }
         } header: {
-            Text("共享 rclone.conf 凭证 (可选统一下发)")
+            Text("rclone.conf 凭证（一次性按节点下发）")
+        } footer: {
+            Text("仅当次写入所选节点磁盘，不会写入全局默认模板或单设备继承配置，后续新建设备保持干净无继承。")
         }
     }
 
@@ -412,12 +404,13 @@ struct JasnaBatchDeploySheet: View {
             maxConcurrent = max(1, min(3, cfg.maxConcurrent))
             autoUpgradeWorker = cfg.autoUpgradeWorker
         }
-        syncRcloneConfig = cfgMeta?.rcloneConfigSet == true
+        syncRcloneConfig = false
     }
 
     private func saveDefaultsOnly() async {
         savingDefaults = true
         defer { savingDefaults = false }
+        let globalMode = uploadMode == "rclone" ? "none" : uploadMode
         var payload = cfgMeta?.config ?? JasnaConfig()
         payload.workDir = workDir.trimmingCharacters(in: .whitespacesAndNewlines)
         if payload.workDir.isEmpty { payload.workDir = "~/jasna-work" }
@@ -426,23 +419,23 @@ struct JasnaBatchDeploySheet: View {
         payload.downloadDir = downloadDir.trimmingCharacters(in: .whitespacesAndNewlines)
         if payload.downloadDir.isEmpty { payload.downloadDir = "~/jasna-work/inputs" }
         payload.outputDir = outputDir.trimmingCharacters(in: .whitespacesAndNewlines)
-        payload.uploadMode = uploadMode
-        payload.autoUpload = uploadMode != "none"
+        payload.uploadMode = globalMode
+        payload.autoUpload = globalMode != "none"
         let trimmedLocalCopy = localCopyDir.trimmingCharacters(in: .whitespacesAndNewlines)
-        payload.localCopyDir = uploadMode == "local_dir" ? (trimmedLocalCopy.isEmpty ? "~/jasna-archive" : trimmedLocalCopy) : ""
+        payload.localCopyDir = globalMode == "local_dir" ? (trimmedLocalCopy.isEmpty ? "~/jasna-archive" : trimmedLocalCopy) : ""
         payload.releaseVersion = releaseVersion.trimmingCharacters(in: .whitespacesAndNewlines)
         payload.maxConcurrent = maxConcurrent
         payload.autoUpgradeWorker = autoUpgradeWorker
         payload.licenseCode = ""
-        payload.rcloneConfig = clearRclone ? "" : rcloneConfig.trimmingCharacters(in: .whitespacesAndNewlines)
+        payload.rcloneConfig = ""
         do {
             let updated = try await store.api.updateJasnaConfig(
                 payload,
                 clearLicenseCode: false,
-                clearRcloneConfig: clearRclone
+                clearRcloneConfig: true
             )
             cfgMeta = updated
-            if clearRclone { rcloneConfig = "" }
+            rcloneConfig = ""
             store.showToast(.success, title: "批量部署默认配置已保存")
         } catch {
             store.showToast(.error, title: "保存默认配置失败", detail: error.localizedDescription)
@@ -450,6 +443,11 @@ struct JasnaBatchDeploySheet: View {
     }
 
     private func submit() async {
+        let trimmedRclone = rcloneConfig.trimmingCharacters(in: .whitespacesAndNewlines)
+        if syncRcloneConfig && trimmedRclone.isEmpty {
+            store.showToast(.error, title: "请填写 rclone.conf 内容", detail: "rclone 为一次性下发配置，不支持留空继承。")
+            return
+        }
         submitting = true
         defer { submitting = false }
         let trimmedLocalCopy = localCopyDir.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -467,7 +465,7 @@ struct JasnaBatchDeploySheet: View {
             maxConcurrent: applyConfig ? maxConcurrent : nil,
             autoUpgradeWorker: applyConfig ? autoUpgradeWorker : nil,
             syncRcloneConfig: syncRcloneConfig,
-            rcloneConfig: rcloneConfig.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : rcloneConfig
+            rcloneConfig: syncRcloneConfig ? trimmedRclone : nil
         )
         do {
             let res = try await store.api.batchDeployJasnaNodes(payload)

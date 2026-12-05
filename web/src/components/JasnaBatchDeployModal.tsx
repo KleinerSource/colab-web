@@ -17,7 +17,6 @@ import { Modal } from './ui/Modal';
 interface JasnaBatchDeployModalProps {
   nodes: NodeScheduleCandidate[];
   initialConfig?: JasnaConfig | null;
-  rcloneConfigSet?: boolean;
   onClose: () => void;
   onDeployed?: () => void;
 }
@@ -34,7 +33,6 @@ function normalizeInitialUploadMode(raw?: string): AllowedBatchUploadMode {
 export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
   nodes,
   initialConfig,
-  rcloneConfigSet = false,
   onClose,
   onDeployed,
 }) => {
@@ -69,9 +67,8 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
     Math.max(1, Math.min(3, initialConfig?.max_concurrent || 3))
   );
 
-  const [syncRcloneConfig, setSyncRcloneConfig] = useState(Boolean(rcloneConfigSet));
+  const [syncRcloneConfig, setSyncRcloneConfig] = useState(false);
   const [rcloneConfig, setRcloneConfig] = useState('');
-  const [clearRclone, setClearRclone] = useState(false);
   const [autoUpgradeWorker, setAutoUpgradeWorker] = useState<boolean>(
     initialConfig?.auto_upgrade_worker ?? true
   );
@@ -115,7 +112,6 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
         return;
       }
       setRcloneConfig(content);
-      setClearRclone(false);
       setSyncRcloneConfig(true);
       pushToast({ type: 'success', title: `已载入 ${file.name}` });
     };
@@ -126,6 +122,7 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
   const handleSaveDefaultsOnly = async () => {
     setSavingDefaults(true);
     try {
+      const effectiveGlobalUploadMode = uploadMode === 'rclone' ? 'none' : uploadMode;
       const base: JasnaConfig = {
         jasna_root: jasnaRoot.trim() || '~/jasna-pipeline',
         work_dir: workDir.trim() || '~/jasna-work',
@@ -144,14 +141,14 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
         upscale: initialConfig?.upscale || 'none',
         upscale_height: initialConfig?.upscale_height ?? 1080,
         encoder_settings: initialConfig?.encoder_settings || '',
-        auto_upload: uploadMode !== 'none',
-        upload_mode: uploadMode,
+        auto_upload: effectiveGlobalUploadMode !== 'none',
+        upload_mode: effectiveGlobalUploadMode,
         upload_suffix: initialConfig?.upload_suffix ?? '.bin',
         drive_dest: initialConfig?.drive_dest || 'gdrive:Jasna/output',
         drive_mount_dir: initialConfig?.drive_mount_dir || '/content/drive/MyDrive/Jasna/output',
-        local_copy_dir: uploadMode === 'local_dir' ? localCopyDir.trim() || '~/jasna-archive' : '',
+        local_copy_dir: effectiveGlobalUploadMode === 'local_dir' ? localCopyDir.trim() || '~/jasna-archive' : '',
         output_dir: outputDir.trim(),
-        rclone_config: clearRclone ? '' : rcloneConfig.trim(),
+        rclone_config: '',
         drive_chunk_size: initialConfig?.drive_chunk_size || '64M',
         drive_transfers: initialConfig?.drive_transfers ?? 4,
         max_concurrent: maxConcurrent,
@@ -167,9 +164,13 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
       await api.updateJasnaConfig({
         ...base,
         clear_license_code: false,
-        clear_rclone_config: clearRclone,
+        clear_rclone_config: true,
       });
-      pushToast({ type: 'success', title: '批量部署默认配置已保存' });
+      pushToast({
+        type: 'success',
+        title: '批量部署默认配置已保存',
+        detail: uploadMode === 'rclone' ? 'rclone 凭证为一次性按节点下发，未写入全局默认' : undefined,
+      });
       onDeployed?.();
     } catch (err) {
       pushToast({
@@ -188,11 +189,11 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
       pushToast({ type: 'error', title: '请至少选择一个算力节点' });
       return;
     }
-    if (syncRcloneConfig && !rcloneConfig.trim() && (!rcloneConfigSet || clearRclone)) {
+    if (syncRcloneConfig && !rcloneConfig.trim()) {
       pushToast({
         type: 'error',
-        title: '尚未提供共享 rclone.conf 凭证',
-        detail: '请粘贴或导入 rclone.conf 内容，或取消勾选「统一下发共享 rclone.conf 凭证」',
+        title: '尚未提供一次性下发的 rclone.conf 凭证',
+        detail: '请粘贴或导入本次要下发到所选节点的 rclone.conf（不会保存为全局配置，也不会被新设备继承）',
       });
       return;
     }
@@ -213,7 +214,7 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
         max_concurrent: applyConfig ? maxConcurrent : undefined,
         auto_upgrade_worker: applyConfig ? autoUpgradeWorker : undefined,
         sync_rclone_config: syncRcloneConfig,
-        rclone_config: clearRclone ? '' : rcloneConfig.trim() || undefined,
+        rclone_config: syncRcloneConfig ? rcloneConfig.trim() : undefined,
       });
       if (res.queued) {
         pushToast({
@@ -245,7 +246,7 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
       open
       onClose={onClose}
       title="批量部署 Jasna 与公共配置"
-      subtitle="多选或全选算力节点一键部署，并统一管理公共安装/输出路径与共享 rclone.conf 凭证（任务级参数可在发布任务时调整）"
+      subtitle="多选或全选算力节点一键部署；公共安装/输出路径会写入默认模板，rclone.conf 仅一次性下发给本次所选节点，新建设备不会继承。"
       icon={<Rocket className="w-5 h-5 text-amber-500" />}
       maxWidth="3xl"
       busy={submitting || savingDefaults}
@@ -507,7 +508,7 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
             )}
           </div>
 
-          {/* Shared rclone.conf uniform push */}
+          {/* One-shot rclone.conf uniform push */}
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3.5 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <label className="flex items-center gap-2 font-semibold text-slate-800 dark:text-slate-200 cursor-pointer">
@@ -517,12 +518,9 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
                   onChange={(e) => setSyncRcloneConfig(e.target.checked)}
                   className="accent-amber-500"
                 />
-                统一下发共享 <code className="font-mono">rclone.conf</code> 凭证到所选节点
+                一次性下发 <code className="font-mono">rclone.conf</code> 到本次所选节点（不继承）
               </label>
               <div className="flex items-center gap-2">
-                {rcloneConfigSet && (
-                  <span className="text-[11px] text-emerald-600 dark:text-emerald-400">本机已存共享 rclone.conf</span>
-                )}
                 <input
                   ref={rcloneFileInputRef}
                   type="file"
@@ -547,26 +545,14 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
                   value={rcloneConfig}
                   onChange={(e) => {
                     setRcloneConfig(e.target.value);
-                    setClearRclone(false);
                   }}
-                  placeholder={
-                    rcloneConfigSet && !clearRclone
-                      ? '留空将直接下发本机已保存的共享 rclone.conf；如需更换可在此粘贴新配置'
-                      : '[gdrive]\ntype = drive\nscope = drive\ntoken = {"access_token":"..."}'
-                  }
+                  placeholder={'[gdrive]\ntype = drive\nscope = drive\ntoken = {"access_token":"..."}'}
                   spellCheck={false}
                   className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-950 text-slate-100 p-2.5 font-mono text-[11px]"
                 />
-                {rcloneConfigSet && (
-                  <label className="inline-flex items-center gap-1.5 text-[11px] text-rose-600 dark:text-rose-400 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={clearRclone}
-                      onChange={(e) => setClearRclone(e.target.checked)}
-                    />
-                    保存默认配置时清除已存储的共享 rclone.conf
-                  </label>
-                )}
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  仅当次推送至已勾选节点磁盘，不会保存为全局共享配置或单设备持久化模板，后续新建 Colab/SSH 设备保持干净无继承。
+                </p>
               </>
             )}
           </div>

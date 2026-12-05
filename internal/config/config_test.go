@@ -417,7 +417,18 @@ func TestMultiAccountMigrationCRUDAndIsolation(t *testing.T) {
 		t.Fatalf("expected error deleting last remaining account")
 	}
 
-	// Add second managed OAuth account with per-account proxy & Jasna Drive override.
+	if san := Sanitized(store.Get()); san.Jasna.RcloneConfig != "" {
+		t.Fatalf("expected global RcloneConfig purged on load, got %q", san.Jasna.RcloneConfig)
+	}
+	rawLoadedBytes, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(rawLoadedBytes), "GLOBAL") {
+		t.Fatalf("expected legacy global rclone_config purged from %s on load, got %s", cfgPath, string(rawLoadedBytes))
+	}
+
+	// Add second managed OAuth account with per-account proxy & Jasna Drive override (no rclone_config persisted/inherited).
 	emptySuffix := ""
 	lowBal := 25.0
 	added, err := store.AddAccount(AccountProfile{
@@ -442,13 +453,16 @@ func TestMultiAccountMigrationCRUDAndIsolation(t *testing.T) {
 		t.Fatalf("expected managed credentials and session config paths, got %+v", added)
 	}
 
-	// Verify Sanitized strips rclone_config on accounts without mutating store.
+	// Verify rclone_config is stripped and never inherited.
 	sanitized := Sanitized(store.Get())
 	if sanitized.Accounts[1].JasnaOverride == nil || sanitized.Accounts[1].JasnaOverride.RcloneConfig != "" {
-		t.Fatalf("expected sanitized account rclone_config cleared, got %+v", sanitized.Accounts[1].JasnaOverride)
+		t.Fatalf("expected account rclone_config cleared, got %+v", sanitized.Accounts[1].JasnaOverride)
 	}
-	if got := store.ResolveAccountJasnaConfig("acc_work"); got.DriveDest != "gdrive:Jasna/work" || got.UploadSuffix != "" || !strings.Contains(got.RcloneConfig, "WORK_SECRET") {
+	if got := store.ResolveAccountJasnaConfig("acc_work"); got.DriveDest != "gdrive:Jasna/work" || got.UploadSuffix != "" || got.RcloneConfig != "" {
 		t.Fatalf("unexpected resolved Jasna override: %+v", got)
+	}
+	if got := store.ResolveColabSessionJasnaConfig("acc_work", "acc_work::new-vm"); got.UploadMode != "none" || got.RcloneConfig != "" || got.LicenseCode != "" {
+		t.Fatalf("expected new Colab session NOT to inherit global upload_mode=rclone / rclone_config / license_code, got %+v", got)
 	}
 	if got := store.ResolveAccountJasnaConfig(DefaultSystemAccountID); got.DriveDest != "gdrive:Jasna/global" || got.UploadSuffix != ".bin" {
 		t.Fatalf("default account Jasna config should stay global, got %+v", got)
@@ -584,5 +598,58 @@ func TestNormalizeGPUIndex(t *testing.T) {
 		if err == nil && got != tc.want {
 			t.Fatalf("NormalizeGPUIndex(%q) = %q, want %q", tc.in, got, tc.want)
 		}
+	}
+}
+
+func TestColabSessionOverridesIsolationSanitizationAndDelete(t *testing.T) {
+	tmp := t.TempDir()
+	store, err := NewStore(filepath.Join(tmp, "config.json"), AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	_, err = store.AddAccount(AccountProfile{
+		ID:      "acc_work",
+		Name:    "工作号",
+		Enabled: true,
+	})
+	if err != nil {
+		t.Fatalf("AddAccount failed: %v", err)
+	}
+
+	if err := store.UpdateColabSessionJasnaOverride("acc_work::T4-1", func(ov *AccountJasnaOverride) {
+		ov.UploadMode = "rclone"
+		ov.RcloneConfig = "[gdrive]\ntoken=SESSION1_SECRET"
+		ov.OutputDir = "/content/out-1"
+	}); err != nil {
+		t.Fatalf("UpdateColabSessionJasnaOverride failed: %v", err)
+	}
+
+	eff1 := store.ResolveColabSessionJasnaConfig("acc_work", "acc_work::T4-1")
+	if eff1.UploadMode != "rclone" || eff1.RcloneConfig != "" || eff1.OutputDir != "/content/out-1" {
+		t.Fatalf("expected session 1 override applied with rclone_config never stored, got %+v", eff1)
+	}
+
+	// Same account's second session and account-level config must NOT inherit session 1's override.
+	eff2 := store.ResolveColabSessionJasnaConfig("acc_work", "acc_work::T4-2")
+	if eff2.RcloneConfig != "" || eff2.OutputDir == "/content/out-1" || eff2.UploadMode == "rclone" {
+		t.Fatalf("expected session 2 not to inherit session 1 override, got %+v", eff2)
+	}
+	effAcc := store.ResolveAccountJasnaConfig("acc_work")
+	if effAcc.RcloneConfig != "" || effAcc.OutputDir == "/content/out-1" {
+		t.Fatalf("expected account-level config not polluted by session override, got %+v", effAcc)
+	}
+
+	san := Sanitized(store.Get())
+	if sanOv := san.ColabSessionOverrides["acc_work::T4-1"]; sanOv == nil || sanOv.RcloneConfig != "" {
+		t.Fatalf("expected zero-persistence of session rclone_config, got %+v", sanOv)
+	}
+
+	if err := store.DeleteColabSessionJasnaOverride("acc_work::T4-1"); err != nil {
+		t.Fatalf("DeleteColabSessionJasnaOverride failed: %v", err)
+	}
+	if store.GetColabSessionJasnaOverride("acc_work::T4-1") != nil {
+		t.Fatal("expected deleted session override to be nil")
 	}
 }

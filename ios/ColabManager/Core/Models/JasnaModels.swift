@@ -680,6 +680,7 @@ struct JasnaEnvStatus: Codable, Equatable {
     let activated: Bool
     var rcloneInstalled: Bool
     var rcloneConfigured: Bool
+    var rcloneRemotes: [String]?
     var rcloneQuota: RcloneQuota?
     var storageTargets: [StorageTargetCapacity]?
     var driveMounted: Bool
@@ -722,6 +723,7 @@ struct JasnaEnvStatus: Codable, Equatable {
         case activated
         case rcloneInstalled = "rclone_installed"
         case rcloneConfigured = "rclone_configured"
+        case rcloneRemotes = "rclone_remotes"
         case rcloneQuota = "rclone_quota"
         case storageTargets = "storage_targets"
         case driveMounted = "drive_mounted"

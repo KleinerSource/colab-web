@@ -162,6 +162,8 @@ func (s *Server) registerRoutes(ui http.Handler) {
 	s.mux.HandleFunc("GET /api/sessions", s.handleListSessions)
 	s.mux.HandleFunc("POST /api/sessions", s.handleCreateSession)
 	s.mux.HandleFunc("POST /api/sessions/stop-idle", s.handleStopIdleSessions)
+	s.mux.HandleFunc("POST /api/sessions/orphan/adopt", s.handleAdoptOrphanSession)
+	s.mux.HandleFunc("POST /api/sessions/orphan/stop", s.handleStopOrphanSession)
 	s.mux.HandleFunc("GET /api/sessions/{name}/status", s.handleSessionStatus)
 	s.mux.HandleFunc("POST /api/sessions/{name}/stop", s.handleStopSession)
 	s.mux.HandleFunc("POST /api/sessions/{name}/restart-kernel", s.handleRestartKernel)

@@ -407,6 +407,18 @@ export const api = {
     }),
   stopSession: (name: string) =>
     request<{ stopped: string; message: string }>(`/api/sessions/${encodeURIComponent(name)}/stop`, { method: 'POST' }),
+  adoptOrphanSession: (payload: { account_id?: string; endpoint: string; name?: string; key?: string }) =>
+    request<{ session: SessionInfo; key: string; message: string }>('/api/sessions/orphan/adopt', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  stopOrphanSession: (payload: { account_id?: string; endpoint: string; key?: string }) =>
+    request<{ stopped: string; endpoint: string; message: string }>('/api/sessions/orphan/stop', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
   stopIdleSessions: (account?: string) => {
     const qs = account && account !== 'all' ? `?account=${encodeURIComponent(account)}` : '';
     return request<{ stopped: string[]; errors: string[] }>(`/api/sessions/stop-idle${qs}`, { method: 'POST' });

@@ -126,6 +126,95 @@ func cloneJasnaOverride(src *AccountJasnaOverride) *AccountJasnaOverride {
 	return &cp
 }
 
+func cloneColabSessionOverrides(src map[string]*AccountJasnaOverride) map[string]*AccountJasnaOverride {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make(map[string]*AccountJasnaOverride, len(src))
+	for k, v := range src {
+		if v == nil {
+			continue
+		}
+		out[k] = cloneJasnaOverride(v)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func normalizeColabJasnaOverride(raw *AccountJasnaOverride) *AccountJasnaOverride {
+	if raw == nil {
+		return nil
+	}
+	ov := cloneJasnaOverride(raw)
+	ov.JasnaRoot = cleanOptionalUnixDir(ov.JasnaRoot)
+	ov.DownloadDir = cleanOptionalUnixDir(ov.DownloadDir)
+	ov.OutputDir = cleanOptionalUnixDir(ov.OutputDir)
+	ov.ReleaseVersion = strings.TrimSpace(ov.ReleaseVersion)
+	if ov.MaxConcurrent < 0 {
+		ov.MaxConcurrent = 0
+	} else if ov.MaxConcurrent > 3 {
+		ov.MaxConcurrent = 3
+	}
+	ov.UploadMode = normalizeUploadMode(ov.UploadMode, true)
+	ov.LocalCopyDir = strings.TrimSpace(ov.LocalCopyDir)
+	ov.DriveDest = strings.TrimSpace(ov.DriveDest)
+	ov.DriveMountDir = strings.TrimSpace(ov.DriveMountDir)
+	ov.RcloneConfig = ""
+	ov.DriveChunkSize = strings.TrimSpace(ov.DriveChunkSize)
+	if ov.DriveTransfers < 0 {
+		ov.DriveTransfers = 0
+	} else if ov.DriveTransfers > 16 {
+		ov.DriveTransfers = 16
+	}
+	if ov.UploadSuffix != nil {
+		if norm, err := NormalizeUploadSuffix(*ov.UploadSuffix); err == nil {
+			ov.UploadSuffix = &norm
+		} else {
+			ov.UploadSuffix = nil
+		}
+	}
+	if ov.JasnaRoot == "" &&
+		ov.DownloadDir == "" &&
+		ov.OutputDir == "" &&
+		ov.ReleaseVersion == "" &&
+		ov.MaxConcurrent == 0 &&
+		ov.UploadMode == "" &&
+		ov.LocalCopyDir == "" &&
+		ov.DriveDest == "" &&
+		ov.DriveMountDir == "" &&
+		ov.RcloneConfig == "" &&
+		ov.DriveChunkSize == "" &&
+		ov.DriveTransfers == 0 &&
+		ov.UploadSuffix == nil {
+		return nil
+	}
+	return ov
+}
+
+func normalizeColabSessionOverrides(cfg *AppConfig) {
+	if len(cfg.ColabSessionOverrides) == 0 {
+		cfg.ColabSessionOverrides = nil
+		return
+	}
+	cleaned := make(map[string]*AccountJasnaOverride, len(cfg.ColabSessionOverrides))
+	for rawKey, rawOv := range cfg.ColabSessionOverrides {
+		key := strings.TrimSpace(rawKey)
+		if key == "" {
+			continue
+		}
+		if norm := normalizeColabJasnaOverride(rawOv); norm != nil {
+			cleaned[key] = norm
+		}
+	}
+	if len(cleaned) == 0 {
+		cfg.ColabSessionOverrides = nil
+		return
+	}
+	cfg.ColabSessionOverrides = cleaned
+}
+
 func cloneAccount(src AccountProfile) AccountProfile {
 	cp := src
 	if src.AlertLowBalance != nil {
@@ -186,53 +275,7 @@ func normalizeAccountProfile(acc AccountProfile, idx int) (AccountProfile, bool)
 		acc.AlertLowBalance = &v
 	}
 
-	if acc.JasnaOverride != nil {
-		ov := cloneJasnaOverride(acc.JasnaOverride)
-		ov.JasnaRoot = cleanOptionalUnixDir(ov.JasnaRoot)
-		ov.DownloadDir = cleanOptionalUnixDir(ov.DownloadDir)
-		ov.OutputDir = cleanOptionalUnixDir(ov.OutputDir)
-		ov.ReleaseVersion = strings.TrimSpace(ov.ReleaseVersion)
-		if ov.MaxConcurrent < 0 {
-			ov.MaxConcurrent = 0
-		} else if ov.MaxConcurrent > 3 {
-			ov.MaxConcurrent = 3
-		}
-		ov.UploadMode = normalizeUploadMode(ov.UploadMode, true)
-		ov.LocalCopyDir = strings.TrimSpace(ov.LocalCopyDir)
-		ov.DriveDest = strings.TrimSpace(ov.DriveDest)
-		ov.DriveMountDir = strings.TrimSpace(ov.DriveMountDir)
-		ov.RcloneConfig = strings.ReplaceAll(strings.TrimSpace(ov.RcloneConfig), "\r\n", "\n")
-		ov.DriveChunkSize = strings.TrimSpace(ov.DriveChunkSize)
-		if ov.DriveTransfers < 0 {
-			ov.DriveTransfers = 0
-		} else if ov.DriveTransfers > 16 {
-			ov.DriveTransfers = 16
-		}
-		if ov.UploadSuffix != nil {
-			if norm, err := NormalizeUploadSuffix(*ov.UploadSuffix); err == nil {
-				ov.UploadSuffix = &norm
-			} else {
-				ov.UploadSuffix = nil
-			}
-		}
-		if ov.JasnaRoot == "" &&
-			ov.DownloadDir == "" &&
-			ov.OutputDir == "" &&
-			ov.ReleaseVersion == "" &&
-			ov.MaxConcurrent == 0 &&
-			ov.UploadMode == "" &&
-			ov.LocalCopyDir == "" &&
-			ov.DriveDest == "" &&
-			ov.DriveMountDir == "" &&
-			ov.RcloneConfig == "" &&
-			ov.DriveChunkSize == "" &&
-			ov.DriveTransfers == 0 &&
-			ov.UploadSuffix == nil {
-			acc.JasnaOverride = nil
-		} else {
-			acc.JasnaOverride = ov
-		}
-	}
+	acc.JasnaOverride = normalizeColabJasnaOverride(acc.JasnaOverride)
 
 	return acc, true
 }
@@ -614,15 +657,10 @@ func (s *Store) ResolveAccountAlertLowBalance(accountID string) float64 {
 	return cfg.AlertLowBalance
 }
 
-// ResolveAccountJasnaConfig returns global JasnaConfig merged with any account-specific Drive upload overrides.
-func (s *Store) ResolveAccountJasnaConfig(accountID string) JasnaConfig {
-	cfg := s.Get()
-	acc := resolveAccountFromConfig(cfg, accountID)
-	j := cfg.Jasna
-	if acc.JasnaOverride == nil {
+func applyJasnaOverride(j JasnaConfig, ov *AccountJasnaOverride) JasnaConfig {
+	if ov == nil {
 		return j
 	}
-	ov := acc.JasnaOverride
 	if ov.JasnaRoot != "" {
 		j.JasnaRoot = ov.JasnaRoot
 	}
@@ -664,6 +702,84 @@ func (s *Store) ResolveAccountJasnaConfig(accountID string) JasnaConfig {
 		j.UploadSuffix = *ov.UploadSuffix
 	}
 	return j
+}
+
+// ResolveAccountJasnaConfig returns global JasnaConfig merged with any account-specific Drive upload overrides.
+func (s *Store) ResolveAccountJasnaConfig(accountID string) JasnaConfig {
+	cfg := s.Get()
+	acc := resolveAccountFromConfig(cfg, accountID)
+	return applyJasnaOverride(cfg.Jasna, acc.JasnaOverride)
+}
+
+// GetColabSessionJasnaOverride returns a deep copy of the per-Colab-session Jasna override, or nil if unset.
+func (s *Store) GetColabSessionJasnaOverride(sessionKey string) *AccountJasnaOverride {
+	key := strings.TrimSpace(sessionKey)
+	if key == "" {
+		return nil
+	}
+	cfg := s.Get()
+	return cloneJasnaOverride(cfg.ColabSessionOverrides[key])
+}
+
+// ResolveColabSessionJasnaConfig resolves effective JasnaConfig for a specific Colab session (Global -> Account -> Session).
+// rclone_config is strictly one-shot per node and is NEVER inherited from global Jasna config or account overrides.
+// Inherited global/account UploadMode == "rclone" is also downgraded to "none" unless this session explicitly enables it or supplies its own rclone_config.
+func (s *Store) ResolveColabSessionJasnaConfig(accountID, sessionKey string) JasnaConfig {
+	cfg := s.Get()
+	acc := resolveAccountFromConfig(cfg, accountID)
+	j := applyJasnaOverride(cfg.Jasna, acc.JasnaOverride)
+	j.RcloneConfig = ""
+	var sessOv *AccountJasnaOverride
+	if key := strings.TrimSpace(sessionKey); key != "" && len(cfg.ColabSessionOverrides) > 0 {
+		sessOv = cfg.ColabSessionOverrides[key]
+		j = applyJasnaOverride(j, sessOv)
+	}
+	if (sessOv == nil || sessOv.UploadMode == "") && strings.EqualFold(strings.TrimSpace(j.UploadMode), "rclone") && strings.TrimSpace(j.RcloneConfig) == "" {
+		j.UploadMode = "none"
+		j.AutoUpload = false
+	}
+	return j
+}
+
+// UpdateColabSessionJasnaOverride updates (or clears if empty after normalization) the per-session override for sessionKey.
+func (s *Store) UpdateColabSessionJasnaOverride(sessionKey string, fn func(*AccountJasnaOverride)) error {
+	key := strings.TrimSpace(sessionKey)
+	if key == "" {
+		return errors.New("Colab 会话标识不能为空")
+	}
+	_, err := s.Update(func(c *AppConfig) {
+		if c.ColabSessionOverrides == nil {
+			c.ColabSessionOverrides = make(map[string]*AccountJasnaOverride)
+		}
+		ov := cloneJasnaOverride(c.ColabSessionOverrides[key])
+		if ov == nil {
+			ov = &AccountJasnaOverride{}
+		}
+		if fn != nil {
+			fn(ov)
+		}
+		if norm := normalizeColabJasnaOverride(ov); norm != nil {
+			c.ColabSessionOverrides[key] = norm
+		} else {
+			delete(c.ColabSessionOverrides, key)
+		}
+	})
+	return err
+}
+
+// DeleteColabSessionJasnaOverride removes any stored override for sessionKey without writing if absent.
+func (s *Store) DeleteColabSessionJasnaOverride(sessionKey string) error {
+	key := strings.TrimSpace(sessionKey)
+	if key == "" {
+		return nil
+	}
+	if existing := s.GetColabSessionJasnaOverride(key); existing == nil {
+		return nil
+	}
+	_, err := s.Update(func(c *AppConfig) {
+		delete(c.ColabSessionOverrides, key)
+	})
+	return err
 }
 
 func (s *Store) collectActiveProxyURLsLocked(cfg AppConfig) []string {

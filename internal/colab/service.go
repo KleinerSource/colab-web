@@ -278,10 +278,12 @@ type AccountCachedSnapshot struct {
 
 // Service exposes high-level typed operations over colab CLI and local state across one or more accounts.
 type Service struct {
-	runner      Runner
-	store       *config.Store
-	sshExec     SSHExecutor
-	tierFetcher func(ctx context.Context, acc config.AccountProfile, skipOfficial bool) (AccountTierInfo, bool, error)
+	runner        Runner
+	store         *config.Store
+	sshExec       SSHExecutor
+	colabAPIBase  string
+	oauthTokenURL string
+	tierFetcher   func(ctx context.Context, acc config.AccountProfile, skipOfficial bool) (AccountTierInfo, bool, error)
 
 	acctMu        sync.Mutex
 	accountCaches map[string]*accountCache
@@ -1167,7 +1169,11 @@ func (s *Service) enrichSessionWithActivity(sess *SessionInfo) {
 }
 
 // StopSession terminates a session and releases the remote VM.
+// Also supports orphan keys ("<accountID>::?::<endpoint>") for backward compatibility.
 func (s *Service) StopSession(ctx context.Context, rawSession string) (string, error) {
+	if accID, ep, ok := ParseOrphanSessionKey(rawSession); ok {
+		return s.StopOrphanSession(ctx, accID, ep)
+	}
 	ref, err := s.parseRef(rawSession)
 	if err != nil {
 		return "", err

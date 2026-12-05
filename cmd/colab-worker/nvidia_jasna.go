@@ -500,9 +500,10 @@ func cmdDeployStart() error {
 				return fmt.Errorf("检查 GitHub 发行版本失败: %w", err)
 			}
 			if skip, reason := shouldSkipJasnaInstall(installedTag, targetTag, m.Version); skip {
-				rcloneOK := m.UploadMode != "rclone" || resolveRcloneBin(m.JasnaRoot) != ""
+				needOneShotRclone := strings.TrimSpace(m.RcloneConfig) != ""
+				rcloneOK := (m.UploadMode != "rclone" && !needOneShotRclone) || resolveRcloneBin(m.JasnaRoot) != ""
 				if rcloneOK && testNVENC(m.JasnaRoot, "hevc", "0") == nil {
-					if m.UploadMode == "rclone" && strings.TrimSpace(m.RcloneConfig) != "" {
+					if needOneShotRclone {
 						_, _ = syncRcloneConfig(m.JasnaRoot, m.RcloneConfig)
 					}
 					logPath := filepath.Join(deployDir, "deploy.log")
@@ -626,16 +627,22 @@ func cmdDeployRun() error {
 		return fail("部署失败", err)
 	}
 
-	if m.UploadMode == "rclone" {
+	needOneShotRclone := strings.TrimSpace(m.RcloneConfig) != ""
+	if m.UploadMode == "rclone" || needOneShotRclone {
 		setDeploy("deploying", "检查远程上传工具 (rclone)", 0, "", 0, "")
 		rcloneBin, _, rcErr := ensureRcloneInstalled(jasnaRoot, logPath, m.HTTPProxy, m.HTTPSProxy, m.NoProxy, logBoth)
 		if rcErr != nil {
 			return fail("安装 rclone 失败", rcErr)
 		}
 		logBoth("rclone 已就绪：" + rcloneBin)
-		if strings.TrimSpace(m.RcloneConfig) != "" {
-			setDeploy("deploying", "校验 Google Drive (rclone)", 0, "", 0, "")
-			if rcPath, err := syncRcloneConfig(jasnaRoot, m.RcloneConfig); err == nil && rcPath != "" {
+		if needOneShotRclone {
+			setDeploy("deploying", "写入一次性 rclone.conf 凭证", 0, "", 0, "")
+			rcPath, err := syncRcloneConfig(jasnaRoot, m.RcloneConfig)
+			if err != nil {
+				return fail("写入 rclone.conf 失败", err)
+			}
+			if rcPath != "" {
+				logBoth("已下发一次性 rclone.conf 到当前节点：" + rcPath)
 				remote := strings.SplitN(m.DriveDest, ":", 2)[0] + ":"
 				if reRcloneRemote.MatchString(remote) {
 					cmd := exec.Command(rcloneBin, "lsd", remote)

@@ -490,6 +490,66 @@ final class APIClient {
         let _: [String: String] = try await request("/api/sessions/\(seg)/stop", method: "POST")
     }
 
+    func adoptOrphanSession(
+        accountId: String?,
+        endpoint: String,
+        name: String? = nil,
+        key: String? = nil
+    ) async throws -> AdoptOrphanSessionResponse {
+        struct Req: Encodable {
+            let accountId: String?
+            let endpoint: String
+            let name: String?
+            let key: String?
+
+            enum CodingKeys: String, CodingKey {
+                case accountId = "account_id"
+                case endpoint
+                case name
+                case key
+            }
+        }
+        return try await request(
+            "/api/sessions/orphan/adopt",
+            method: "POST",
+            body: Req(
+                accountId: (accountId?.isEmpty == false) ? accountId : nil,
+                endpoint: endpoint,
+                name: name?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? name : nil,
+                key: (key?.isEmpty == false) ? key : nil
+            ),
+            timeout: 30
+        )
+    }
+
+    func stopOrphanSession(
+        accountId: String?,
+        endpoint: String,
+        key: String? = nil
+    ) async throws -> StopOrphanSessionResponse {
+        struct Req: Encodable {
+            let accountId: String?
+            let endpoint: String
+            let key: String?
+
+            enum CodingKeys: String, CodingKey {
+                case accountId = "account_id"
+                case endpoint
+                case key
+            }
+        }
+        return try await request(
+            "/api/sessions/orphan/stop",
+            method: "POST",
+            body: Req(
+                accountId: (accountId?.isEmpty == false) ? accountId : nil,
+                endpoint: endpoint,
+                key: (key?.isEmpty == false) ? key : nil
+            ),
+            timeout: 30
+        )
+    }
+
     func stopIdleSessions(account: String? = nil) async throws -> (stopped: [String], errors: [String]) {
         struct Resp: Codable {
             let stopped: [String]?

@@ -665,3 +665,15 @@ struct CreateSessionRequest: Encodable {
         case maxRetries = "max_retries"
     }
 }
+
+struct AdoptOrphanSessionResponse: Decodable {
+    let session: SessionInfo
+    let key: String
+    let message: String
+}
+
+struct StopOrphanSessionResponse: Decodable {
+    let stopped: String?
+    let endpoint: String?
+    let message: String?
+}

@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -122,6 +123,11 @@ func (s *Server) handleStopSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.recordEvent(eventlog.LevelSuccess, eventlog.CategoryDevice, "device.stopped", "已停止并释放设备", msg, name, "", "devices")
+	if s.store != nil {
+		if ref, parseErr := colab.ParseSessionRef(name, config.DefaultSystemAccountID); parseErr == nil {
+			_ = s.store.DeleteColabSessionJasnaOverride(ref.StorageKey())
+		}
+	}
 	if s.telemetry != nil {
 		s.telemetry.Invalidate(name)
 	}
@@ -163,6 +169,11 @@ func (s *Server) handleStopIdleSessions(w http.ResponseWriter, r *http.Request) 
 			strings.Join(stopped, ", "), accountID, "", "devices")
 	}
 	for _, name := range stopped {
+		if s.store != nil {
+			if ref, parseErr := colab.ParseSessionRef(name, config.DefaultSystemAccountID); parseErr == nil {
+				_ = s.store.DeleteColabSessionJasnaOverride(ref.StorageKey())
+			}
+		}
 		if s.telemetry != nil {
 			s.telemetry.Invalidate(name)
 		}
@@ -181,6 +192,160 @@ func (s *Server) handleStopIdleSessions(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"stopped": stopped,
 		"errors":  errs,
+	})
+}
+
+func resolveOrphanTarget(accountID, endpoint, key string) (accID, ep string, err error) {
+	accID = strings.ToLower(strings.TrimSpace(accountID))
+	ep = strings.TrimSpace(endpoint)
+	if key != "" {
+		if parsedAcc, parsedEp, ok := colab.ParseOrphanSessionKey(key); ok {
+			if accID == "" {
+				accID = parsedAcc
+			}
+			if ep == "" {
+				ep = parsedEp
+			}
+		} else if ep == "" {
+			return "", "", errors.New("无效的孤立会话 Key")
+		}
+	}
+	if !colab.IsValidEndpoint(ep) {
+		return "", "", errors.New("无效的孤立设备 Endpoint")
+	}
+	if accID == "" {
+		accID = config.DefaultSystemAccountID
+	}
+	if !config.IsValidAccountID(accID) {
+		return "", "", errors.New("无效的账号 ID")
+	}
+	return accID, ep, nil
+}
+
+func (s *Server) handleAdoptOrphanSession(w http.ResponseWriter, r *http.Request) {
+	if s.colabSvc == nil {
+		writeError(w, http.StatusServiceUnavailable, "Colab 服务未初始化", "")
+		return
+	}
+	var req struct {
+		AccountID string `json:"account_id"`
+		Endpoint  string `json:"endpoint"`
+		Name      string `json:"name"`
+		Key       string `json:"key"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "无效的纳管参数", "")
+		return
+	}
+	accID, ep, err := resolveOrphanTarget(req.AccountID, req.Endpoint, req.Key)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error(), "")
+		return
+	}
+	trimmedName := strings.TrimSpace(req.Name)
+	if trimmedName != "" && (trimmedName == "?" || !colab.IsValidSessionName(trimmedName)) {
+		writeError(w, http.StatusBadRequest, "无效的设备名称（仅支持字母数字开头，可含 ._- 且不超过 64 字符）", "")
+		return
+	}
+
+	sess, err := s.colabSvc.AdoptOrphanSession(r.Context(), accID, ep, trimmedName)
+	if err != nil {
+		s.recordAccountEvent(eventlog.LevelError, eventlog.CategoryDevice, "device.orphan_adopt_failed", "纳管孤立设备失败", extractErrDetail(err), accID, ep, "devices")
+		if errors.Is(err, colab.ErrOrphanValidation) {
+			writeError(w, http.StatusBadRequest, err.Error(), "")
+			return
+		}
+		writeCLIError(w, http.StatusBadGateway, err)
+		return
+	}
+
+	if s.nodeReg != nil {
+		if enriched := s.enrichSessionsWithRcloneQuota([]colab.SessionInfo{*sess}); len(enriched) == 1 {
+			cp := enriched[0]
+			sess = &cp
+		}
+		s.nodeReg.EmitSnapshot()
+	} else if enriched := s.enrichSessionsWithRcloneQuota([]colab.SessionInfo{*sess}); len(enriched) == 1 {
+		cp := enriched[0]
+		sess = &cp
+	}
+
+	s.recordAccountEvent(eventlog.LevelSuccess, eventlog.CategoryDevice, "device.orphan_adopted",
+		fmt.Sprintf("已纳管孤立设备为 %s", sess.Name),
+		fmt.Sprintf("Endpoint: %s -> Key: %s", ep, sess.Key),
+		accID, sess.Key, "devices")
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		_, _ = s.colabSvc.ListSessionsWithOptions(ctx, true)
+		if s.nodeReg != nil {
+			s.nodeReg.EmitSnapshot()
+		}
+	}()
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"session": sess,
+		"key":     sess.Key,
+		"message": fmt.Sprintf("已纳管孤立会话为 %s", sess.Name),
+	})
+}
+
+func (s *Server) handleStopOrphanSession(w http.ResponseWriter, r *http.Request) {
+	if s.colabSvc == nil {
+		writeError(w, http.StatusServiceUnavailable, "Colab 服务未初始化", "")
+		return
+	}
+	var req struct {
+		AccountID string `json:"account_id"`
+		Endpoint  string `json:"endpoint"`
+		Key       string `json:"key"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "无效的释放参数", "")
+		return
+	}
+	accID, ep, err := resolveOrphanTarget(req.AccountID, req.Endpoint, req.Key)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error(), "")
+		return
+	}
+
+	orphanKey := colab.FormatOrphanSessionKey(accID, ep)
+	msg, err := s.colabSvc.StopOrphanSession(r.Context(), accID, ep)
+	if err != nil {
+		s.recordAccountEvent(eventlog.LevelError, eventlog.CategoryDevice, "device.orphan_stop_failed", "释放孤立设备失败", extractErrDetail(err), accID, orphanKey, "devices")
+		writeCLIError(w, http.StatusBadGateway, err)
+		return
+	}
+
+	s.recordAccountEvent(eventlog.LevelSuccess, eventlog.CategoryDevice, "device.stopped", "已释放孤立 Colab 实例", msg, accID, orphanKey, "devices")
+	if s.telemetry != nil {
+		s.telemetry.Invalidate(orphanKey)
+	}
+	if s.jasna != nil {
+		s.jasna.InvalidateSession(orphanKey)
+	}
+	if s.notifier != nil {
+		s.notifier.NotifyDeviceStopped([]string{ep}, false)
+	}
+	if s.nodeReg != nil {
+		s.nodeReg.EmitSnapshot()
+	}
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		_, _ = s.colabSvc.ListSessionsWithOptions(ctx, true)
+		if s.nodeReg != nil {
+			s.nodeReg.EmitSnapshot()
+		}
+	}()
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"stopped":  orphanKey,
+		"endpoint": ep,
+		"message":  msg,
 	})
 }
 

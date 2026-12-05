@@ -218,6 +218,49 @@ func TestCachedStorageTargetsIgnoresStaleLocalCopyDirWhenNotLocalDirMode(t *test
 	}
 }
 
+func TestStorageTargetsSuppressRcloneWhileDeployingWithoutRemoteConf(t *testing.T) {
+	store, _, mgr := newRcloneTestEnv(t)
+	_, err := store.Update(func(c *config.AppConfig) {
+		c.Jasna.UploadMode = "rclone"
+		c.Jasna.RcloneConfig = "[gdrive]\ntype = drive\n"
+		c.Jasna.DriveDest = "gdrive:Jasna/output"
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	canonG4 := rcloneQuotaCacheSessionKey("g4")
+	mgr.mu.Lock()
+	mgr.overviewCache["g4"] = overviewCacheEntry{
+		data: &DeviceOverview{
+			Session: "g4",
+			Deploy:  &DeployStatus{Stage: "deploying"},
+			Env: EnvStatus{
+				IsColab:          true,
+				RcloneInstalled:  true,
+				RcloneConfigured: false,
+				InstallLocked:    true,
+			},
+		},
+		fetchedAt: time.Now(),
+	}
+	mgr.rcloneQuotaCache[canonG4+"|gdrive:"] = rcloneQuotaCacheEntry{
+		data:      &RcloneQuota{Remote: "gdrive:", TotalBytes: 3000, UsedBytes: 1000, FreeBytes: 2000, HasQuota: true},
+		fetchedAt: time.Now(),
+	}
+	mgr.mu.Unlock()
+
+	if mgr.IsRcloneConfiguredForSession("g4") {
+		t.Fatal("expected IsRcloneConfiguredForSession to return false while deploying without remote rclone.conf")
+	}
+	if targets := mgr.CachedStorageTargets("g4"); len(targets) != 0 {
+		t.Fatalf("expected zero rclone storage targets while deploying without remote rclone.conf, got %+v", targets)
+	}
+	if ov := mgr.cachedOverviewClone("g4"); ov != nil && ov.Env.RcloneQuota != nil {
+		t.Fatalf("expected overview RcloneQuota suppressed while deploying without remote rclone.conf, got %+v", ov.Env.RcloneQuota)
+	}
+}
+
 func stringsJoinLines(lines ...string) string {
 	out := ""
 	for i, l := range lines {

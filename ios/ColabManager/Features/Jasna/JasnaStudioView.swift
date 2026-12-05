@@ -804,7 +804,10 @@ struct JasnaStudioView: View {
                 deploying: deploying,
                 onDeploy: { Task { await deploy(update: false) } },
                 onUpdate: { confirmUpdate = true },
-                onActivate: { showActivateSheet = true },
+                onActivate: {
+                    inlineLicenseCode = ""
+                    showActivateSheet = true
+                },
                 onOpenDeployLogs: { deploy in
                     selectedLogTarget = JasnaLogTarget(deploy: deploy)
                 },
@@ -1181,7 +1184,10 @@ struct JasnaStudioView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { showActivateSheet = false }
+                    Button("取消") {
+                        inlineLicenseCode = ""
+                        showActivateSheet = false
+                    }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button {
@@ -1215,12 +1221,14 @@ struct JasnaStudioView: View {
     private func syncSessionSelection() {
         if let target = store.selectedSessionForJasna, activeSessions.contains(where: { $0.apiKey == target }) {
             selectedSession = target
+            inlineLicenseCode = ""
             store.selectedSessionForJasna = nil
             Task { await loadOverview() }
             return
         }
         if !sessionExists, let first = activeSessions.first {
             selectedSession = first.apiKey
+            inlineLicenseCode = ""
             Task { await loadOverview() }
         }
     }

@@ -710,6 +710,7 @@ export interface JasnaEnvStatus {
   activated: boolean;
   rclone_installed: boolean;
   rclone_configured: boolean;
+  rclone_remotes?: string[];
   rclone_quota?: RcloneQuota;
   storage_targets?: StorageTargetCapacity[];
   drive_mounted: boolean;

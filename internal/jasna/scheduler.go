@@ -516,12 +516,6 @@ func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 
 		if ov == nil {
 			cand.OverviewReady = false
-			if s.mgr.IsRcloneConfiguredForSession(nodeKey) {
-				cand.RcloneReady = true
-				cand.RcloneQuota = s.mgr.CachedRcloneQuota(nodeKey)
-			}
-			cand.StorageTargets = s.mgr.CachedStorageTargets(nodeKey)
-			s.mgr.WarmStorageTargetsAsync(nodeKey)
 			if cand.DeployBusy {
 				reason := cand.DeployStep
 				if reason == "" {
@@ -548,7 +542,7 @@ func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 			cand.DeployStage = "deploying"
 		}
 		cand.RcloneInstalled = ov.Env.RcloneInstalled
-		cand.RcloneReady = ov.Env.RcloneInstalled && (ov.Env.RcloneConfigured || strings.TrimSpace(nodeCfg.RcloneConfig) != "")
+		cand.RcloneReady = ov.Env.RcloneInstalled && (ov.Env.RcloneConfigured || (!cand.DeployBusy && strings.TrimSpace(nodeCfg.RcloneConfig) != ""))
 		if cand.RcloneReady {
 			cand.RcloneQuota = s.mgr.CachedRcloneQuota(nodeKey)
 		}

@@ -19,12 +19,11 @@ import (
 
 func (s *Server) handleGetJasnaConfig(w http.ResponseWriter, r *http.Request) {
 	eff := s.store.Get()
-	persisted := s.store.GetPersisted()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"config":            config.Sanitized(eff).Jasna,
 		"license_set":       false,
 		"license_masked":    "",
-		"rclone_config_set": persisted.Jasna.RcloneConfig != "",
+		"rclone_config_set": false,
 	})
 }
 
@@ -98,12 +97,13 @@ func (s *Server) handleUpdateJasnaConfig(w http.ResponseWriter, r *http.Request)
 	}
 
 	updated, err := s.store.Update(func(c *config.AppConfig) {
-		prevRclone := c.Jasna.RcloneConfig
 		prevUploadSuffix := c.Jasna.UploadSuffix
 		prevPresets := c.Jasna.TaskPresets
 		prevAutoUpgradeWorker := c.Jasna.AutoUpgradeWorker
 		c.Jasna = body.JasnaConfig
 		c.Jasna.LicenseCode = ""
+		// Never store shared global rclone_config; rclone is strictly one-shot per node.
+		c.Jasna.RcloneConfig = ""
 		if body.AutoUpgradeWorker != nil {
 			c.Jasna.AutoUpgradeWorker = *body.AutoUpgradeWorker
 		} else {
@@ -119,11 +119,6 @@ func (s *Server) handleUpdateJasnaConfig(w http.ResponseWriter, r *http.Request)
 		} else {
 			c.Jasna.TaskPresets = prevPresets
 		}
-		if body.ClearRcloneConfig {
-			c.Jasna.RcloneConfig = ""
-		} else if c.Jasna.RcloneConfig == "" {
-			c.Jasna.RcloneConfig = prevRclone
-		}
 	})
 	if err != nil {
 		s.recordAccountEvent(eventlog.LevelError, eventlog.CategoryJasna, "jasna.config_save_failed", "保存 Jasna 默认配置失败", err.Error(), "", "", "jasna")
@@ -138,12 +133,11 @@ func (s *Server) handleUpdateJasnaConfig(w http.ResponseWriter, r *http.Request)
 		s.jasna.NotifyQuotaUpdated()
 	}
 
-	persisted := s.store.GetPersisted()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"config":            config.Sanitized(updated).Jasna,
 		"license_set":       false,
 		"license_masked":    "",
-		"rclone_config_set": persisted.Jasna.RcloneConfig != "",
+		"rclone_config_set": false,
 	})
 }
 
@@ -332,9 +326,6 @@ func (s *Server) buildSessionJasnaConfigResponse(session string) (sessionJasnaCo
 	if err != nil {
 		return sessionJasnaConfigResponse{}, http.StatusBadRequest, err
 	}
-	persisted := s.store.GetPersisted()
-	globalRcloneSet := strings.TrimSpace(persisted.Jasna.RcloneConfig) != ""
-
 	resolvePaths := func(effCfg config.JasnaConfig, fallbackWorkDir string) (workDir, jasnaRoot, dlDir, outDir string) {
 		if s.nodeReg != nil {
 			wd, jr, dl, od := s.nodeReg.ResolveNodePathsFull(nk.Raw)
@@ -343,6 +334,21 @@ func (s *Server) buildSessionJasnaConfigResponse(session string) (sessionJasnaCo
 			}
 		}
 		return fallbackWorkDir, effCfg.JasnaRoot, effCfg.DownloadDir, strings.TrimSpace(effCfg.OutputDir)
+	}
+
+	liveRcloneState := func(sessionKey string, effCfg config.JasnaConfig) (bool, []string) {
+		var ov *jasna.DeviceOverview
+		if s.jasna != nil {
+			ov = s.jasna.CachedOverview(sessionKey)
+		}
+		set := ov != nil && ov.Env.RcloneConfigured
+		var remotes []string
+		if ov != nil && len(ov.Env.RcloneRemotes) > 0 {
+			remotes = append(remotes, ov.Env.RcloneRemotes...)
+		} else if len(effCfg.RcloneConfig) > 0 {
+			remotes = extractRcloneRemotes(effCfg.RcloneConfig)
+		}
+		return set, remotes
 	}
 
 	switch nk.Provider {
@@ -362,7 +368,8 @@ func (s *Server) buildSessionJasnaConfigResponse(session string) (sessionJasnaCo
 			MaxConcurrent: ln.MaxConcurrent,
 			GPUIndex:      ln.GPUIndex,
 		}
-		nodeRcloneSet := populateConfigOverrideValues(&cfgVal, ln.JasnaOverride, false)
+		_ = populateConfigOverrideValues(&cfgVal, ln.JasnaOverride, false)
+		liveSet, remotes := liveRcloneState(config.LocalNodeKey, eff)
 		return sessionJasnaConfigResponse{
 			Session:               config.LocalNodeKey,
 			Provider:              string(nodes.ProviderLocal),
@@ -372,10 +379,10 @@ func (s *Server) buildSessionJasnaConfigResponse(session string) (sessionJasnaCo
 			SupportsWorkDir:       true,
 			Config:                cfgVal,
 			Effective:             makeEffectiveJasnaValues(eff, wd, jr, dl, od, false),
-			NodeRcloneConfigSet:   nodeRcloneSet,
-			GlobalRcloneConfigSet: globalRcloneSet,
-			RcloneConfigSet:       nodeRcloneSet || globalRcloneSet,
-			RcloneRemotes:         extractRcloneRemotes(eff.RcloneConfig),
+			NodeRcloneConfigSet:   liveSet,
+			GlobalRcloneConfigSet: false,
+			RcloneConfigSet:       liveSet,
+			RcloneRemotes:         remotes,
 		}, http.StatusOK, nil
 
 	case nodes.ProviderSSH:
@@ -397,7 +404,8 @@ func (s *Server) buildSessionJasnaConfigResponse(session string) (sessionJasnaCo
 			MaxConcurrent: node.MaxConcurrent,
 			GPUIndex:      node.GPUIndex,
 		}
-		nodeRcloneSet := populateConfigOverrideValues(&cfgVal, node.JasnaOverride, false)
+		_ = populateConfigOverrideValues(&cfgVal, node.JasnaOverride, false)
+		liveSet, remotes := liveRcloneState(nk.Raw, eff)
 		return sessionJasnaConfigResponse{
 			Session:               nk.Raw,
 			Provider:              string(nodes.ProviderSSH),
@@ -407,10 +415,10 @@ func (s *Server) buildSessionJasnaConfigResponse(session string) (sessionJasnaCo
 			SupportsWorkDir:       true,
 			Config:                cfgVal,
 			Effective:             makeEffectiveJasnaValues(eff, wd, jr, dl, od, false),
-			NodeRcloneConfigSet:   nodeRcloneSet,
-			GlobalRcloneConfigSet: globalRcloneSet,
-			RcloneConfigSet:       nodeRcloneSet || globalRcloneSet,
-			RcloneRemotes:         extractRcloneRemotes(eff.RcloneConfig),
+			NodeRcloneConfigSet:   liveSet,
+			GlobalRcloneConfigSet: false,
+			RcloneConfigSet:       liveSet,
+			RcloneRemotes:         remotes,
 		}, http.StatusOK, nil
 
 	default:
@@ -419,20 +427,23 @@ func (s *Server) buildSessionJasnaConfigResponse(session string) (sessionJasnaCo
 			return sessionJasnaConfigResponse{}, http.StatusBadRequest, parseErr
 		}
 		acc := s.store.ResolveAccount(ref.AccountID)
-		eff := s.store.ResolveAccountJasnaConfig(acc.ID)
+		sessionKey := ref.StorageKey()
+		sessOv := s.store.GetColabSessionJasnaOverride(sessionKey)
+		eff := s.store.ResolveColabSessionJasnaConfig(acc.ID, sessionKey)
 		wd, jr, dl, od := resolvePaths(eff, "/content")
 		cfgVal := sessionJasnaConfigValues{
 			WorkDir: "/content",
 		}
-		if acc.JasnaOverride != nil {
-			cfgVal.JasnaRoot = acc.JasnaOverride.JasnaRoot
-			cfgVal.DownloadDir = acc.JasnaOverride.DownloadDir
-			cfgVal.OutputDir = acc.JasnaOverride.OutputDir
-			cfgVal.MaxConcurrent = acc.JasnaOverride.MaxConcurrent
+		if sessOv != nil {
+			cfgVal.JasnaRoot = sessOv.JasnaRoot
+			cfgVal.DownloadDir = sessOv.DownloadDir
+			cfgVal.OutputDir = sessOv.OutputDir
+			cfgVal.MaxConcurrent = sessOv.MaxConcurrent
 		}
-		nodeRcloneSet := populateConfigOverrideValues(&cfgVal, acc.JasnaOverride, true)
+		_ = populateConfigOverrideValues(&cfgVal, sessOv, true)
+		liveSet, remotes := liveRcloneState(sessionKey, eff)
 		return sessionJasnaConfigResponse{
-			Session:               ref.StorageKey(),
+			Session:               sessionKey,
 			Provider:              string(nodes.ProviderColab),
 			NodeName:              ref.SessionName,
 			AccountID:             acc.ID,
@@ -442,10 +453,10 @@ func (s *Server) buildSessionJasnaConfigResponse(session string) (sessionJasnaCo
 			SupportsWorkDir:       false,
 			Config:                cfgVal,
 			Effective:             makeEffectiveJasnaValues(eff, wd, jr, dl, od, true),
-			NodeRcloneConfigSet:   nodeRcloneSet,
-			GlobalRcloneConfigSet: globalRcloneSet,
-			RcloneConfigSet:       nodeRcloneSet || globalRcloneSet,
-			RcloneRemotes:         extractRcloneRemotes(eff.RcloneConfig),
+			NodeRcloneConfigSet:   liveSet,
+			GlobalRcloneConfigSet: false,
+			RcloneConfigSet:       liveSet,
+			RcloneRemotes:         remotes,
 		}, http.StatusOK, nil
 	}
 }
@@ -591,6 +602,16 @@ func (s *Server) handleUpdateSessionJasnaConfig(w http.ResponseWriter, r *http.R
 		}
 	}
 
+	oneShotRclone := ""
+	if req.RcloneConfig != nil {
+		oneShotRclone = strings.ReplaceAll(strings.TrimSpace(*req.RcloneConfig), "\r\n", "\n")
+	}
+	clearOneShotRclone := req.ClearRcloneConfig
+	// Never persist rclone_config into server-side node/session config so it cannot leak or be inherited.
+	req.RcloneConfig = nil
+	req.ClearRcloneConfig = true
+
+	targetNodeKey := nk.Raw
 	switch nk.Provider {
 	case nodes.ProviderLocal:
 		updated, err := s.store.UpdateLocalNode(func(ln *config.LocalNodeConfig) {
@@ -700,18 +721,17 @@ func (s *Server) handleUpdateSessionJasnaConfig(w http.ResponseWriter, r *http.R
 			writeError(w, http.StatusBadRequest, parseErr.Error(), "")
 			return
 		}
-		acc, err := s.store.UpdateAccount(ref.AccountID, func(a *config.AccountProfile) {
-			if a.JasnaOverride == nil {
-				a.JasnaOverride = &config.AccountJasnaOverride{}
-			}
+		sessionKey := ref.StorageKey()
+		targetNodeKey = sessionKey
+		if err := s.store.UpdateColabSessionJasnaOverride(sessionKey, func(ov *config.AccountJasnaOverride) {
 			if hasJasnaRoot {
-				a.JasnaOverride.JasnaRoot = jasnaRoot
+				ov.JasnaRoot = jasnaRoot
 			}
 			if hasDownloadDir {
-				a.JasnaOverride.DownloadDir = downloadDir
+				ov.DownloadDir = downloadDir
 			}
 			if hasOutputDir {
-				a.JasnaOverride.OutputDir = outputDir
+				ov.OutputDir = outputDir
 			}
 			if req.MaxConcurrent != nil {
 				mc := *req.MaxConcurrent
@@ -720,10 +740,10 @@ func (s *Server) handleUpdateSessionJasnaConfig(w http.ResponseWriter, r *http.R
 				} else if mc > 3 {
 					mc = 3
 				}
-				a.JasnaOverride.MaxConcurrent = mc
+				ov.MaxConcurrent = mc
 			}
 			applyCommonSessionOverrideUpdate(
-				a.JasnaOverride,
+				ov,
 				req,
 				normUploadMode, hasUploadMode,
 				localCopyDir, hasLocalCopyDir,
@@ -731,20 +751,26 @@ func (s *Server) handleUpdateSessionJasnaConfig(w http.ResponseWriter, r *http.R
 				normSuffix,
 				true,
 			)
-		})
-		if err != nil {
-			writeError(w, http.StatusBadRequest, "保存 Colab 账号 Jasna 配置失败: "+err.Error(), "")
+		}); err != nil {
+			writeError(w, http.StatusBadRequest, "保存 Colab 节点 Jasna 配置失败: "+err.Error(), "")
 			return
 		}
-		if s.jasna != nil {
-			s.jasna.InvalidateAccount(acc.ID)
-		}
-		s.broadcastAccountsChanged()
-		s.recordAccountEvent(eventlog.LevelSuccess, eventlog.CategoryJasna, "jasna.node_config_updated", "已更新 Colab 节点 Jasna 与通道配置", ref.SessionName, acc.ID, ref.StorageKey(), "jasna")
+		acc := s.store.ResolveAccount(ref.AccountID)
+		s.recordAccountEvent(eventlog.LevelSuccess, eventlog.CategoryJasna, "jasna.node_config_updated", "已更新 Colab 节点 Jasna 与通道配置", ref.SessionName, acc.ID, sessionKey, "jasna")
 	}
 
 	if s.jasna != nil {
-		s.jasna.InvalidateRcloneQuota(session)
+		if clearOneShotRclone {
+			_ = s.jasna.ClearNodeRcloneConfig(r.Context(), targetNodeKey)
+		} else if oneShotRclone != "" {
+			if _, pushErr := s.jasna.SyncNodeRcloneConfig(r.Context(), targetNodeKey, oneShotRclone); pushErr != nil {
+				writeError(w, http.StatusBadRequest, "向节点一次性下发 rclone.conf 失败: "+pushErr.Error(), "")
+				return
+			}
+		} else {
+			s.jasna.InvalidateRcloneQuota(targetNodeKey)
+			s.jasna.RefreshOverview(targetNodeKey)
+		}
 		s.broadcastEnrichedSessions()
 		s.jasna.NotifyQuotaUpdated()
 	}

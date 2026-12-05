@@ -89,19 +89,18 @@ func TestIsRcloneConfiguredForSession(t *testing.T) {
 		t.Fatal("expected missing rclone binary to return false")
 	}
 
-	// With no overview cache yet, global RcloneConfig -> true.
+	// With no overview cache yet, even if a caller passes global RcloneConfig, return false (strictly per-node, never inherited).
 	mgr.mu.Lock()
 	delete(mgr.overviewCache, "g4")
 	mgr.mu.Unlock()
-	if !mgr.IsRcloneConfiguredForSession("g4") {
-		t.Fatal("expected global rclone_config with unknown overview to return true")
+	if mgr.IsRcloneConfiguredForSession("g4") {
+		t.Fatal("expected unknown overview to return false instead of inheriting global config")
 	}
 }
 
 func TestCachedRcloneQuotaCanonicalAndStaleness(t *testing.T) {
 	store, _, mgr := newRcloneTestEnv(t)
 	_, err := store.Update(func(c *config.AppConfig) {
-		c.Jasna.RcloneConfig = "[gdrive]\ntype = drive\n"
 		c.Jasna.DriveDest = "gdrive:Jasna/output"
 	})
 	if err != nil {
@@ -110,6 +109,18 @@ func TestCachedRcloneQuotaCanonicalAndStaleness(t *testing.T) {
 
 	canonG4 := rcloneQuotaCacheSessionKey("g4")
 	mgr.mu.Lock()
+	mgr.overviewCache["g4"] = overviewCacheEntry{
+		data: &DeviceOverview{
+			Session: "g4",
+			Env: EnvStatus{
+				RcloneInstalled:  true,
+				RcloneConfigured: true,
+				RcloneRemotes:    []string{"gdrive"},
+			},
+		},
+		fetchedAt: time.Now(),
+	}
+	mgr.overviewCache["default::g4"] = mgr.overviewCache["g4"]
 	mgr.rcloneQuotaCache[canonG4+"|gdrive:"] = rcloneQuotaCacheEntry{
 		data: &RcloneQuota{
 			Remote:     "gdrive:",
@@ -127,22 +138,23 @@ func TestCachedRcloneQuotaCanonicalAndStaleness(t *testing.T) {
 		t.Fatalf("expected canonical cache hit for default::g4 -> %s, got %+v", canonG4, q)
 	}
 
-	// Clearing rclone configuration hides cached quota immediately.
-	_, err = store.Update(func(c *config.AppConfig) {
-		c.Jasna.RcloneConfig = ""
-	})
-	if err != nil {
-		t.Fatal(err)
+	// Clearing live node rclone configuration hides cached quota immediately.
+	mgr.mu.Lock()
+	mgr.overviewCache["g4"] = overviewCacheEntry{
+		data:      &DeviceOverview{Session: "g4", Env: EnvStatus{RcloneInstalled: true, RcloneConfigured: false}},
+		fetchedAt: time.Now(),
 	}
+	mgr.mu.Unlock()
 	if hidden := mgr.CachedRcloneQuota("g4"); hidden != nil {
-		t.Fatalf("expected nil when rclone is no longer configured, got %+v", hidden)
+		t.Fatalf("expected nil when rclone is no longer configured on node, got %+v", hidden)
 	}
 
-	// Re-enable and simulate stale (> rcloneQuotaStaleDisplayTTL) entry -> hidden.
-	_, _ = store.Update(func(c *config.AppConfig) {
-		c.Jasna.RcloneConfig = "[gdrive]\ntype = drive\n"
-	})
+	// Re-enable on node and simulate stale (> rcloneQuotaStaleDisplayTTL) entry -> hidden.
 	mgr.mu.Lock()
+	mgr.overviewCache["g4"] = overviewCacheEntry{
+		data:      &DeviceOverview{Session: "g4", Env: EnvStatus{RcloneInstalled: true, RcloneConfigured: true, RcloneRemotes: []string{"gdrive"}}},
+		fetchedAt: time.Now(),
+	}
 	mgr.rcloneQuotaCache[canonG4+"|gdrive:"] = rcloneQuotaCacheEntry{
 		data: &RcloneQuota{
 			Remote:     "gdrive:",
@@ -170,12 +182,24 @@ func TestWarmRcloneQuotaAsyncDeduplicationBackoffAndHook(t *testing.T) {
 	}
 
 	_, err := store.Update(func(c *config.AppConfig) {
-		c.Jasna.RcloneConfig = "[gdrive]\ntype = drive\n"
 		c.Jasna.DriveDest = "gdrive:Jasna/output"
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
+	mgr.mu.Lock()
+	mgr.overviewCache["g4"] = overviewCacheEntry{
+		data: &DeviceOverview{
+			Session: "g4",
+			Env: EnvStatus{
+				RcloneInstalled:  true,
+				RcloneConfigured: true,
+				RcloneRemotes:    []string{"gdrive"},
+			},
+		},
+		fetchedAt: time.Now(),
+	}
+	mgr.mu.Unlock()
 
 	var calls atomic.Int32
 	var failNext atomic.Bool

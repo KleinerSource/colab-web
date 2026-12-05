@@ -46,6 +46,7 @@ func TestSSHNodeCRUDAndSanitization(t *testing.T) {
 		t.Fatalf("expected persisted password, got %q", got.Password)
 	}
 
+	// RcloneConfig is never persisted to disk, so HasRcloneConfig stays false and RcloneConfig is cleared.
 	san := Sanitized(store.Get())
 	if len(san.SSHNodes) != 1 {
 		t.Fatalf("expected 1 ssh node in sanitized config, got %d", len(san.SSHNodes))
@@ -54,8 +55,8 @@ func TestSSHNodeCRUDAndSanitization(t *testing.T) {
 	if sn.Password != "" || !sn.HasPassword {
 		t.Fatalf("expected password stripped and HasPassword=true, got password=%q has=%v", sn.Password, sn.HasPassword)
 	}
-	if sn.JasnaOverride == nil || sn.JasnaOverride.RcloneConfig != "" || !sn.HasRcloneConfig {
-		t.Fatalf("expected rclone_config stripped and HasRcloneConfig=true, got %+v", sn.JasnaOverride)
+	if sn.HasRcloneConfig || (sn.JasnaOverride != nil && sn.JasnaOverride.RcloneConfig != "") {
+		t.Fatalf("expected rclone_config never stored and HasRcloneConfig=false, got has=%v ov=%+v", sn.HasRcloneConfig, sn.JasnaOverride)
 	}
 
 	updated, err := store.UpdateSSHNode(node.ID, func(n *SSHNodeConfig) {
@@ -282,7 +283,7 @@ func TestNodeGPUIndexOverridesGlobal(t *testing.T) {
 		t.Fatalf("expected fallback OutputDir=~/pool-outputs, got %q", autoCfg.OutputDir)
 	}
 
-	// LocalNode.JasnaOverride.RcloneConfig must be redacted by Sanitized().
+	// LocalNode.JasnaOverride.RcloneConfig must never be stored/persisted or leaked.
 	if _, err := store.UpdateLocalNode(func(l *LocalNodeConfig) {
 		l.JasnaOverride = &AccountJasnaOverride{
 			UploadMode:   "rclone",
@@ -292,8 +293,8 @@ func TestNodeGPUIndexOverridesGlobal(t *testing.T) {
 		t.Fatal(err)
 	}
 	sanCfg := Sanitized(store.Get())
-	if sanCfg.LocalNode.JasnaOverride == nil || sanCfg.LocalNode.JasnaOverride.RcloneConfig != "" {
-		t.Fatalf("expected Sanitized to strip LocalNode.JasnaOverride.RcloneConfig, got %+v", sanCfg.LocalNode.JasnaOverride)
+	if sanCfg.LocalNode.JasnaOverride == nil || sanCfg.LocalNode.JasnaOverride.RcloneConfig != "" || store.ResolveLocalNodeJasnaConfig().RcloneConfig != "" {
+		t.Fatalf("expected LocalNode.JasnaOverride.RcloneConfig never stored or inherited, got %+v", sanCfg.LocalNode.JasnaOverride)
 	}
 
 	// SSH & Local nodes must never keep drive_mount or drive_mount_dir even if inherited from global Jasna defaults.

@@ -45,8 +45,9 @@ type EnvStatus struct {
 	JasnaInstalled             bool     `json:"jasna_installed"`
 	JasnaVersion               string   `json:"jasna_version,omitempty"`
 	Activated                  bool     `json:"activated"`
-	RcloneInstalled            bool                    `json:"rclone_installed"`
-	RcloneConfigured           bool                    `json:"rclone_configured"`
+	RcloneInstalled            bool     `json:"rclone_installed"`
+	RcloneConfigured           bool     `json:"rclone_configured"`
+	RcloneRemotes              []string `json:"rclone_remotes,omitempty"`
 	RcloneQuota                *RcloneQuota            `json:"rclone_quota,omitempty"`
 	StorageTargets             []StorageTargetCapacity `json:"storage_targets,omitempty"`
 	DriveMounted               bool                    `json:"drive_mounted"`
@@ -276,10 +277,11 @@ type DeviceOverview struct {
 	CollectedAt     time.Time         `json:"collected_at"`
 }
 
-// DeployRequest triggers remote worker deployment + Jasna & rclone install.
+// DeployRequest triggers remote worker deployment + Jasna & optional one-shot rclone sync.
 type DeployRequest struct {
-	Version string `json:"version,omitempty"`
-	Update  bool   `json:"update,omitempty"`
+	Version      string `json:"version,omitempty"`
+	Update       bool   `json:"update,omitempty"`
+	RcloneConfig string `json:"rclone_config,omitempty"`
 }
 
 // TaskInputManifestItem describes a single input source item passed to colab-worker.

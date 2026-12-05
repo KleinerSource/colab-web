@@ -4,16 +4,21 @@ import "time"
 
 // NodeCapabilities describes supported operations for a compute node (local / ssh / colab).
 type NodeCapabilities struct {
-	CanExecNotebook  bool `json:"can_exec_notebook"`
-	CanDriveMount    bool `json:"can_drive_mount"`
-	CanStop          bool `json:"can_stop"`
-	CanRestartKernel bool `json:"can_restart_kernel"`
-	CanManagePip     bool `json:"can_manage_pip"`
-	HasRuntimeLimit  bool `json:"has_runtime_limit"`
-	SupportsTerminal bool `json:"supports_terminal"`
-	SupportsFiles    bool `json:"supports_files"`
-	SupportsJasna    bool `json:"supports_jasna"`
-	SupportsMultiGPU bool `json:"supports_multi_gpu"`
+	CanExecNotebook       bool `json:"can_exec_notebook"`
+	CanDriveMount         bool `json:"can_drive_mount"`
+	CanStop               bool `json:"can_stop"`
+	CanRestartKernel      bool `json:"can_restart_kernel"`
+	CanManagePip          bool `json:"can_manage_pip"`
+	SupportsStop          bool `json:"supports_stop"`
+	SupportsRestartKernel bool `json:"supports_restart_kernel"`
+	SupportsPackages      bool `json:"supports_packages"`
+	SupportsDriveMount    bool `json:"supports_drive_mount"`
+	SupportsColabURL      bool `json:"supports_colab_url"`
+	HasRuntimeLimit       bool `json:"has_runtime_limit"`
+	SupportsTerminal      bool `json:"supports_terminal"`
+	SupportsFiles         bool `json:"supports_files"`
+	SupportsJasna         bool `json:"supports_jasna"`
+	SupportsMultiGPU      bool `json:"supports_multi_gpu"`
 }
 
 // DefaultCapabilitiesForProvider returns standard capabilities for "local", "ssh", or "colab" nodes.
@@ -21,29 +26,39 @@ func DefaultCapabilitiesForProvider(provider string) *NodeCapabilities {
 	switch provider {
 	case "local", "ssh":
 		return &NodeCapabilities{
-			CanExecNotebook:  false,
-			CanDriveMount:    false,
-			CanStop:          false,
-			CanRestartKernel: false,
-			CanManagePip:     false,
-			HasRuntimeLimit:  false,
-			SupportsTerminal: true,
-			SupportsFiles:    true,
-			SupportsJasna:    true,
-			SupportsMultiGPU: true,
+			CanExecNotebook:       false,
+			CanDriveMount:         false,
+			CanStop:               false,
+			CanRestartKernel:      false,
+			CanManagePip:          false,
+			SupportsStop:          false,
+			SupportsRestartKernel: false,
+			SupportsPackages:      false,
+			SupportsDriveMount:    false,
+			SupportsColabURL:      false,
+			HasRuntimeLimit:       false,
+			SupportsTerminal:      true,
+			SupportsFiles:         true,
+			SupportsJasna:         true,
+			SupportsMultiGPU:      true,
 		}
 	default:
 		return &NodeCapabilities{
-			CanExecNotebook:  true,
-			CanDriveMount:    true,
-			CanStop:          true,
-			CanRestartKernel: true,
-			CanManagePip:     true,
-			HasRuntimeLimit:  true,
-			SupportsTerminal: true,
-			SupportsFiles:    true,
-			SupportsJasna:    true,
-			SupportsMultiGPU: false,
+			CanExecNotebook:       true,
+			CanDriveMount:         true,
+			CanStop:               true,
+			CanRestartKernel:      true,
+			CanManagePip:          true,
+			SupportsStop:          true,
+			SupportsRestartKernel: true,
+			SupportsPackages:      true,
+			SupportsDriveMount:    true,
+			SupportsColabURL:      true,
+			HasRuntimeLimit:       true,
+			SupportsTerminal:      true,
+			SupportsFiles:         true,
+			SupportsJasna:         true,
+			SupportsMultiGPU:      false,
 		}
 	}
 }

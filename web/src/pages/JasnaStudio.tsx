@@ -477,6 +477,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
     setDetailTaskId('');
     setExpandedDownloads({});
     setOptimisticQueueOrder(null);
+    setInlineLicenseCode('');
     cleanupDragListenersRef.current?.();
     cleanupDragListenersRef.current = null;
     dragSessionRef.current = null;
@@ -3918,7 +3919,6 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
         <JasnaBatchDeployModal
           nodes={effectiveTaskPool?.nodes || []}
           initialConfig={cfgMeta?.config}
-          rcloneConfigSet={cfgMeta?.rclone_config_set}
           onClose={() => setBatchDeployOpen(false)}
           onDeployed={() => {
             void fetchTaskPool(true);
@@ -4153,9 +4153,7 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
   const effectiveSupportsWorkDir = nodeCfg ? nodeCfg.supports_work_dir : false;
   const rcloneReady = Boolean(env?.rclone_configured);
   const rcloneConfiguredNow = Boolean(
-    rcloneReady ||
-      (nodeCfg?.node_rclone_config_set && !clearRclone) ||
-      nodeCfg?.global_rclone_config_set ||
+    ((rcloneReady || nodeCfg?.node_rclone_config_set) && !clearRclone) ||
       rcloneConfigText.trim() !== ''
   );
   const driveMounted = effectiveSupportsDriveMount && (Boolean(env?.drive_mounted) || mountedInModal);
@@ -4289,27 +4287,27 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
     }
     setSaving(true);
     try {
+      const pastedRclone = rcloneConfigText.trim();
       const updated = await persistNodeConfig();
       if (!updated) return;
       const effMode = (updated.effective.upload_mode || 'none').toLowerCase();
-      const shouldSyncRclone =
+      const shouldTestRclone =
         sessionExists &&
         effMode === 'rclone' &&
         !clearRclone &&
-        (rcloneConfigText.trim() !== '' || (updated.rclone_config_set && !rcloneReady));
-      if (shouldSyncRclone) {
+        (pastedRclone !== '' || (updated.rclone_config_set && !rcloneReady));
+      if (shouldTestRclone) {
         try {
           const res = await api.jasnaTestUpload(session, {
             upload_mode: 'rclone',
             drive_dest: updated.effective.drive_dest,
-            rclone_config: rcloneConfigText.trim() ? rcloneConfigText : undefined,
           });
           if (res.ok) {
             onUploadSynced?.('rclone', true);
           }
           pushToast({
             type: res.ok ? 'success' : 'info',
-            title: res.ok ? '节点配置已保存并同步 rclone 凭证' : '节点配置已保存（通道检测提示）',
+            title: res.ok ? '节点配置已保存并一次性下发 rclone 凭证' : '节点配置已保存（通道检测提示）',
             detail: res.message,
           });
         } catch (syncErr) {
@@ -4817,10 +4815,8 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
                         <div className="flex flex-wrap items-center gap-2 text-[11px]">
                           <span className="font-semibold text-emerald-600 dark:text-emerald-400">
                             {rcloneConfigText.trim()
-                              ? '已载入待保存的 rclone.conf'
-                              : nodeCfg?.node_rclone_config_set && !clearRclone
-                              ? '当前节点已配置独立 rclone.conf'
-                              : '当前继承共享 rclone.conf'}
+                              ? '已载入待一次性下发的 rclone.conf'
+                              : '当前节点已配置 rclone.conf（仅存于该节点磁盘）'}
                           </span>
                           <span className="text-slate-500 dark:text-slate-400 font-mono">
                             已识别远端：{availableRcloneRemotes.map((r) => `${r}:`).join(', ') || 'gdrive:'}
@@ -5129,12 +5125,10 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <label className="font-semibold">第 2 步：导入或粘贴 rclone.conf</label>
             <div className="flex items-center gap-2">
-              {nodeCfg?.node_rclone_config_set && !clearRclone ? (
-                <span className="text-emerald-400">当前节点已配置独立 rclone.conf</span>
-              ) : nodeCfg?.global_rclone_config_set ? (
-                <span className="text-sky-400">当前继承共享 rclone.conf</span>
+              {(rcloneReady || nodeCfg?.node_rclone_config_set) && !clearRclone ? (
+                <span className="text-emerald-400">当前节点磁盘已存在 rclone.conf</span>
               ) : (
-                <span className="text-amber-400">尚未配置 rclone.conf</span>
+                <span className="text-amber-400">当前节点尚未配置 rclone.conf（无全局继承）</span>
               )}
               <input
                 ref={rcloneFileInputRef}
@@ -5167,10 +5161,8 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
               }
             }}
             placeholder={
-              nodeCfg?.node_rclone_config_set
-                ? '留空表示保留当前节点已存储的 rclone.conf；粘贴新内容将覆盖当前节点配置'
-                : nodeCfg?.global_rclone_config_set
-                ? '当前继承批量部署共享 rclone.conf；如需为本节点单独指定凭证，请粘贴 [gdrive] 区块'
+              (rcloneReady || nodeCfg?.node_rclone_config_set)
+                ? '留空表示保持当前节点磁盘上的 rclone.conf；粘贴新内容将一次性覆盖下发到该节点'
                 : '[gdrive]\ntype = drive\nscope = drive\ntoken = {"access_token":"...","token_type":"Bearer","refresh_token":"...","expiry":"..."}'
             }
             spellCheck={false}
@@ -5197,14 +5189,14 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
             )
           )}
 
-          {nodeCfg?.node_rclone_config_set && (
+          {(rcloneReady || nodeCfg?.node_rclone_config_set) && (
             <label className="mt-1 inline-flex items-center gap-1.5 text-rose-400 cursor-pointer">
               <input
                 type="checkbox"
                 checked={clearRclone}
                 onChange={(e) => setClearRclone(e.target.checked)}
               />
-              清除当前节点的独立 rclone.conf
+              清除当前节点磁盘上的 rclone.conf
             </label>
           )}
         </div>

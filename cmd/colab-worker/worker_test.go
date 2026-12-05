@@ -1752,3 +1752,137 @@ func TestSplitAndValidateRclonePath(t *testing.T) {
 		}
 	}
 }
+
+func TestPrepareRcloneAboutRuntimeDoesNotWritePersistentConf(t *testing.T) {
+	tmp := t.TempDir()
+	jasnaRoot := filepath.Join(tmp, "jasna")
+	if err := os.MkdirAll(jasnaRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Isolate home dir and PATH so pre-existing host rclone binary/conf cannot leak into the test.
+	homeDir := filepath.Join(tmp, "home")
+	if err := os.MkdirAll(homeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", homeDir)
+	t.Setenv("USERPROFILE", homeDir)
+
+	emptyBin := filepath.Join(tmp, "empty-bin")
+	if err := os.MkdirAll(emptyBin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", emptyBin)
+
+	if _, _, _, _, err := prepareRcloneAboutRuntime(jasnaRoot, "[gdrive]\ntype = drive\n", "", "", ""); err == nil {
+		t.Fatal("expected prepareRcloneAboutRuntime to fail when rclone binary is not installed instead of downloading it")
+	}
+	if fileExists(filepath.Join(jasnaRoot, "rclone.conf")) {
+		t.Fatal("expected prepareRcloneAboutRuntime not to write persistent rclone.conf when binary missing")
+	}
+
+	binDir := filepath.Join(tmp, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	binName := "rclone"
+	if runtime.GOOS == "windows" {
+		binName = "rclone.bat"
+	}
+	if err := os.WriteFile(filepath.Join(binDir, binName), []byte("@echo off\r\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir)
+
+	rcloneBin, rcPath, _, cleanup, err := prepareRcloneAboutRuntime(jasnaRoot, "[gdrive]\ntype = drive\n", "", "", "")
+	if err != nil {
+		t.Fatalf("prepareRcloneAboutRuntime failed: %v", err)
+	}
+	if rcloneBin == "" || rcPath == "" || cleanup == nil {
+		t.Fatalf("expected resolved binary, temp rcPath, and cleanup; got bin=%q rc=%q cleanup=%v", rcloneBin, rcPath, cleanup != nil)
+	}
+	if !fileExists(rcPath) {
+		t.Fatalf("expected ephemeral config file %q to exist before cleanup", rcPath)
+	}
+	if fileExists(filepath.Join(jasnaRoot, "rclone.conf")) {
+		t.Fatalf("expected jasna_root/rclone.conf NOT to be persisted by read-only about probe")
+	}
+	cleanup()
+	if fileExists(rcPath) {
+		t.Fatalf("expected cleanup to delete temp config file %q", rcPath)
+	}
+}
+
+func TestCmdSyncRcloneWriteParseAndClear(t *testing.T) {
+	tmp := t.TempDir()
+	jasnaRoot := filepath.Join(tmp, "jasna")
+	homeDir := filepath.Join(tmp, "home")
+	if err := os.MkdirAll(jasnaRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(homeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", homeDir)
+	t.Setenv("USERPROFILE", homeDir)
+
+	binDir := filepath.Join(tmp, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	binName := "rclone"
+	if runtime.GOOS == "windows" {
+		binName = "rclone.bat"
+	}
+	if err := os.WriteFile(filepath.Join(binDir, binName), []byte("@echo off\r\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir)
+
+	runSync := func(payload string) {
+		t.Helper()
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.WriteString(payload); err != nil {
+			t.Fatal(err)
+		}
+		_ = w.Close()
+		origStdin := os.Stdin
+		os.Stdin = r
+		defer func() {
+			os.Stdin = origStdin
+			_ = r.Close()
+		}()
+		if err := cmdSyncRclone(); err != nil {
+			t.Fatalf("cmdSyncRclone(%s) failed: %v", payload, err)
+		}
+	}
+
+	writePayload, _ := json.Marshal(map[string]any{
+		"jasna_root":    jasnaRoot,
+		"rclone_config": "[gd_one]\ntype = drive\n\n[gd_two]\ntype = s3\n",
+	})
+	runSync(string(writePayload))
+	rcPath := filepath.Join(jasnaRoot, "config", "rclone", "rclone.conf")
+	if !fileExists(rcPath) {
+		t.Fatalf("expected sync-rclone to write %q", rcPath)
+	}
+	remotes := parseRcloneRemotesFromFile(rcPath)
+	if len(remotes) != 2 || remotes[0] != "gd_one" || remotes[1] != "gd_two" {
+		t.Fatalf("unexpected parsed remotes: %+v", remotes)
+	}
+
+	clearPayload, _ := json.Marshal(map[string]any{
+		"jasna_root": jasnaRoot,
+		"clear":      true,
+	})
+	runSync(string(clearPayload))
+	if fileExists(rcPath) {
+		t.Fatalf("expected sync-rclone clear=true to delete %q", rcPath)
+	}
+	if got := parseRcloneRemotesFromFile(rcPath); len(got) != 0 {
+		t.Fatalf("expected no remotes after clear, got %+v", got)
+	}
+}

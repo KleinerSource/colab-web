@@ -188,7 +188,7 @@ func TestServerSecurityAndSessionsRedaction(t *testing.T) {
 		t.Fatalf("GET /api/settings leaked token or missing telegram_token_set: %s", rec.Body.String())
 	}
 
-	// 6. Jasna license code is NEVER persisted; rclone config must NEVER leak and must persist when omitted
+	// 6. Neither Jasna license_code nor global rclone_config is EVER persisted or leaked
 	jasnaPut := `{"script_dir":"/content/jasna-colab","jasna_root":"/root/jasna-pipeline","default_model":"ltx-undistilled","license_code":"JASNA-LIVE-KEY-9876","rclone_config":"[gdrive]\ntoken=RCLONE_SECRET_ABC"}`
 	req = httptest.NewRequest(http.MethodPut, "/api/jasna/config", strings.NewReader(jasnaPut))
 	req.Header.Set("Authorization", "Bearer secret-123")
@@ -197,8 +197,8 @@ func TestServerSecurityAndSessionsRedaction(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("PUT /api/jasna/config failed: %d %s", rec.Code, rec.Body.String())
 	}
-	if strings.Contains(rec.Body.String(), "JASNA-LIVE-KEY-9876") || strings.Contains(rec.Body.String(), "RCLONE_SECRET_ABC") || !strings.Contains(rec.Body.String(), `"license_set":false`) {
-		t.Fatalf("jasna secret leaked or license_set not false in PUT /api/jasna/config response: %s", rec.Body.String())
+	if strings.Contains(rec.Body.String(), "JASNA-LIVE-KEY-9876") || strings.Contains(rec.Body.String(), "RCLONE_SECRET_ABC") || !strings.Contains(rec.Body.String(), `"license_set":false`) || !strings.Contains(rec.Body.String(), `"rclone_config_set":false`) {
+		t.Fatalf("jasna secret leaked or unexpected flags in PUT /api/jasna/config response: %s", rec.Body.String())
 	}
 
 	jasnaPut2 := `{"script_dir":"/content/jasna-colab","jasna_root":"/root/jasna-pipeline","default_model":"ltx-4step","license_code":"","rclone_config":""}`
@@ -209,8 +209,8 @@ func TestServerSecurityAndSessionsRedaction(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("second PUT /api/jasna/config failed: %d", rec.Code)
 	}
-	if store.Get().Jasna.LicenseCode != "" || !strings.Contains(store.Get().Jasna.RcloneConfig, "RCLONE_SECRET_ABC") || store.Get().Jasna.UploadSuffix != ".bin" || !store.Get().Jasna.AutoUpgradeWorker {
-		t.Fatalf("expected license code never stored, rclone preserved, upload_suffix=.bin preserved, and auto_upgrade_worker=true preserved, got %+v", store.Get().Jasna)
+	if store.Get().Jasna.LicenseCode != "" || store.Get().Jasna.RcloneConfig != "" || store.Get().Jasna.UploadSuffix != ".bin" || !store.Get().Jasna.AutoUpgradeWorker {
+		t.Fatalf("expected neither license_code nor rclone_config stored, upload_suffix=.bin preserved, and auto_upgrade_worker=true preserved, got %+v", store.Get().Jasna)
 	}
 
 	// Explicit auto_upgrade_worker=false persists and can be switched back without losing existing setting when omitted

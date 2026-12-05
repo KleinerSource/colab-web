@@ -97,8 +97,8 @@ func TestSessionJasnaConfigEndpoints(t *testing.T) {
 		if got.SupportsDriveMount || !got.SupportsGPUIndex || !got.SupportsWorkDir {
 			t.Fatalf("unexpected SSH capabilities: %+v", got)
 		}
-		if got.NodeRcloneConfigSet || !got.GlobalRcloneConfigSet || !got.RcloneConfigSet {
-			t.Fatalf("unexpected SSH rclone flags before override: %+v", got)
+		if got.NodeRcloneConfigSet || got.GlobalRcloneConfigSet || got.RcloneConfigSet {
+			t.Fatalf("expected zero rclone inheritance before live probe: %+v", got)
 		}
 
 		// Reject drive_mount on SSH node
@@ -133,7 +133,7 @@ func TestSessionJasnaConfigEndpoints(t *testing.T) {
 			t.Fatalf("expected 400 on root '/' output_dir, got %d", badRootResp.StatusCode)
 		}
 
-		// Valid full update
+		// Valid full update (rclone_config omitted since s.jasna is nil here; verify no persisted/global leakage)
 		putBody := `{
 			"work_dir": "/srv/work",
 			"jasna_root": "/opt/jasna",
@@ -148,8 +148,7 @@ func TestSessionJasnaConfigEndpoints(t *testing.T) {
 			"drive_dest": "gd_a100:Jasna/out",
 			"drive_mount_dir": "/content/drive/MyDrive/Ignored",
 			"drive_chunk_size": "128M",
-			"drive_transfers": 8,
-			"rclone_config": "[gd_a100]\ntype = drive\ntoken = {\"access_token\":\"NODE_SSH\"}"
+			"drive_transfers": 8
 		}`
 		req, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/sessions/ssh::gpu_a/jasna/config", strings.NewReader(putBody))
 		putResp, err := client.Do(req)
@@ -164,14 +163,14 @@ func TestSessionJasnaConfigEndpoints(t *testing.T) {
 		if putResp.StatusCode != http.StatusOK {
 			t.Fatalf("PUT ssh config status = %d", putResp.StatusCode)
 		}
-		if !updated.NodeRcloneConfigSet || updated.Config.DriveMountDir != "" || updated.Effective.DriveMountDir != "" {
+		if updated.NodeRcloneConfigSet || updated.GlobalRcloneConfigSet || updated.Config.DriveMountDir != "" || updated.Effective.DriveMountDir != "" {
 			t.Fatalf("unexpected updated SSH response: %+v", updated)
 		}
 		if !updated.Config.UploadSuffixOverridden || updated.Effective.UploadSuffix != "" {
 			t.Fatalf("expected explicit empty upload_suffix override, got %+v", updated)
 		}
 
-		// Verify stored SSH node preserves credentials & applies Jasna settings
+		// Verify stored SSH node preserves credentials & applies Jasna settings without storing rclone_config
 		storedSSH, ok := store.GetSSHNode("gpu_a")
 		if !ok {
 			t.Fatal("ssh node missing")
@@ -184,7 +183,7 @@ func TestSessionJasnaConfigEndpoints(t *testing.T) {
 			effSSH.ReleaseVersion != "v2.4.0" || effSSH.MaxConcurrent != 2 || effSSH.GPUIndex != "1" ||
 			effSSH.UploadMode != "local_dir" || effSSH.LocalCopyDir != "/data/archive" || effSSH.UploadSuffix != "" ||
 			effSSH.DriveDest != "gd_a100:Jasna/out" || effSSH.DriveChunkSize != "128M" || effSSH.DriveTransfers != 8 ||
-			!strings.Contains(effSSH.RcloneConfig, "NODE_SSH") || effSSH.DriveMountDir != "" {
+			effSSH.RcloneConfig != "" || effSSH.DriveMountDir != "" {
 			t.Fatalf("unexpected ResolveSSHNodeJasnaConfig: %+v", effSSH)
 		}
 		wd, jr, dl, od := nodeReg.ResolveNodePathsFull("ssh::gpu_a")
@@ -192,10 +191,10 @@ func TestSessionJasnaConfigEndpoints(t *testing.T) {
 			t.Fatalf("unexpected ResolveNodePathsFull: wd=%q jr=%q dl=%q od=%q", wd, jr, dl, od)
 		}
 
-		// Verify global cfg.Jasna remained untouched
+		// Verify global cfg.Jasna remained untouched and holds no persisted rclone_config
 		globalCfg := store.GetPersisted().Jasna
-		if globalCfg.UploadSuffix != ".bin" || !strings.Contains(globalCfg.RcloneConfig, "SHARED") || globalCfg.JasnaRoot == "/opt/jasna" {
-			t.Fatalf("global Jasna config was unexpectedly mutated: %+v", globalCfg)
+		if globalCfg.UploadSuffix != ".bin" || globalCfg.RcloneConfig != "" || globalCfg.JasnaRoot == "/opt/jasna" {
+			t.Fatalf("global Jasna config unexpected: %+v", globalCfg)
 		}
 	}
 
@@ -243,8 +242,19 @@ func TestSessionJasnaConfigEndpoints(t *testing.T) {
 		}
 	}
 
-	// 3. Colab account-scoped node GET/PUT (allows drive_mount + Jasna/path overrides)
+	// 3. Colab session-scoped node GET/PUT (allows drive_mount + Jasna/path overrides isolated per Colab device)
 	{
+		// Pushing rclone_config while node is offline must return 400 instead of persisting it in config.json.
+		offlineRcloneReq, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/sessions/acc_work::T4-1/jasna/config", strings.NewReader(`{"rclone_config":"[gdrive]\ntype = drive\ntoken = {\"access_token\":\"OFFLINE_SECRET\"}"}`))
+		offlineRcloneResp, err := client.Do(offlineRcloneReq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = offlineRcloneResp.Body.Close()
+		if offlineRcloneResp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("expected 400 when pushing one-shot rclone_config to offline node, got %d", offlineRcloneResp.StatusCode)
+		}
+
 		putBody := `{
 			"jasna_root": "/content/custom-jasna",
 			"download_dir": "/content/custom-in",
@@ -254,8 +264,7 @@ func TestSessionJasnaConfigEndpoints(t *testing.T) {
 			"upload_mode": "drive_mount",
 			"drive_mount_dir": "/content/drive/MyDrive/CustomOut",
 			"drive_dest": "gdrive:Custom",
-			"upload_suffix": ".dat",
-			"rclone_config": "[gdrive]\ntype = drive\ntoken = {\"access_token\":\"COLAB_ACC\"}"
+			"upload_suffix": ".dat"
 		}`
 		req, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/sessions/acc_work::T4-1/jasna/config", strings.NewReader(putBody))
 		resp, err := client.Do(req)
@@ -273,20 +282,39 @@ func TestSessionJasnaConfigEndpoints(t *testing.T) {
 		if !updated.SupportsDriveMount || updated.SupportsGPUIndex || updated.SupportsWorkDir || updated.AccountID != "acc_work" {
 			t.Fatalf("unexpected colab capabilities/account: %+v", updated)
 		}
-		if len(updated.RcloneRemotes) != 1 || updated.RcloneRemotes[0] != "gdrive" {
-			t.Fatalf("expected RcloneRemotes=[gdrive], got %+v", updated.RcloneRemotes)
+		if updated.GlobalRcloneConfigSet || updated.NodeRcloneConfigSet {
+			t.Fatalf("expected zero stored/global rclone flags without live node overview, got %+v", updated)
 		}
-		effColab := store.ResolveAccountJasnaConfig("acc_work")
-		if effColab.JasnaRoot != "/content/custom-jasna" || effColab.DownloadDir != "/content/custom-in" ||
-			effColab.OutputDir != "/content/custom-out" || effColab.ReleaseVersion != "v2.5.1" ||
-			effColab.MaxConcurrent != 2 || effColab.UploadMode != "drive_mount" ||
-			effColab.DriveMountDir != "/content/drive/MyDrive/CustomOut" || effColab.UploadSuffix != ".dat" ||
-			!strings.Contains(effColab.RcloneConfig, "COLAB_ACC") {
-			t.Fatalf("unexpected ResolveAccountJasnaConfig: %+v", effColab)
+		effSession1 := store.ResolveColabSessionJasnaConfig("acc_work", "acc_work::T4-1")
+		if effSession1.JasnaRoot != "/content/custom-jasna" || effSession1.DownloadDir != "/content/custom-in" ||
+			effSession1.OutputDir != "/content/custom-out" || effSession1.ReleaseVersion != "v2.5.1" ||
+			effSession1.MaxConcurrent != 2 || effSession1.UploadMode != "drive_mount" ||
+			effSession1.DriveMountDir != "/content/drive/MyDrive/CustomOut" || effSession1.UploadSuffix != ".dat" ||
+			effSession1.RcloneConfig != "" {
+			t.Fatalf("unexpected ResolveColabSessionJasnaConfig: %+v", effSession1)
+		}
+		effAcc := store.ResolveAccountJasnaConfig("acc_work")
+		if effAcc.RcloneConfig != "" || effAcc.OutputDir == "/content/custom-out" {
+			t.Fatalf("expected ResolveAccountJasnaConfig NOT to inherit session override, got %+v", effAcc)
 		}
 		wd, jr, dl, od := nodeReg.ResolveNodePathsFull("acc_work::T4-1")
 		if wd != "/content" || jr != "/content/custom-jasna" || dl != "/content/custom-in" || od != "/content/custom-out" {
 			t.Fatalf("unexpected Colab ResolveNodePathsFull: wd=%q jr=%q dl=%q od=%q", wd, jr, dl, od)
+		}
+
+		// A new Colab session under the same account must NOT inherit T4-1's rclone_config or custom paths.
+		resp2, err := client.Get(ts.URL + "/api/sessions/acc_work::T4-2/jasna/config")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got2 sessionJasnaConfigResponse
+		if err := json.NewDecoder(resp2.Body).Decode(&got2); err != nil {
+			t.Fatal(err)
+		}
+		resp2.Body.Close()
+		effSession2 := store.ResolveColabSessionJasnaConfig("acc_work", "acc_work::T4-2")
+		if got2.NodeRcloneConfigSet || got2.GlobalRcloneConfigSet || got2.Effective.OutputDir == "/content/custom-out" || effSession2.RcloneConfig != "" {
+			t.Fatalf("expected new Colab session acc_work::T4-2 not to inherit T4-1 or global rclone config, got resp=%+v eff=%+v", got2, effSession2)
 		}
 	}
 }

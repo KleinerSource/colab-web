@@ -2,6 +2,7 @@ import SwiftUI
 
 struct DevicesView: View {
     @EnvironmentObject private var store: AppStore
+    @Environment(\.colorScheme) private var colorScheme
 
     @State private var selectedJob: Job?
     @State private var confirmStopSession: SessionInfo?
@@ -246,19 +247,27 @@ struct DevicesView: View {
                         if !visibleOrphanSessions.isEmpty {
                             Section {
                                 ForEach(visibleOrphanSessions) { sess in
-                                    sessionRow(sess)
+                                    orphanSessionRow(sess)
+                                        .swipeActions(edge: .leading) {
+                                            Button {
+                                                Task { await adoptOrphan(sess) }
+                                            } label: {
+                                                Label("纳管", systemImage: "checkmark.circle.fill")
+                                            }
+                                            .tint(.green)
+                                        }
                                         .swipeActions(edge: .trailing) {
                                             Button(role: .destructive) {
                                                 confirmStopSession = sess
                                             } label: {
-                                                Label("停止", systemImage: "trash")
+                                                Label("释放", systemImage: "trash")
                                             }
                                         }
                                 }
                             } header: {
                                 Text("孤立会话 (\(visibleOrphanSessions.count))")
                             } footer: {
-                                Text("服务端存在但本地会话文件缺失的实例，可左滑停止释放以节省配额。")
+                                Text("服务端存在但本地会话文件缺失的实例。点击「纳管启用」即可纳入管理并配置/使用，或点击「释放」直接回收以节省配额。")
                             }
                         }
                     }
@@ -350,7 +359,7 @@ struct DevicesView: View {
                 Button("取消", role: .cancel) {}
             }
             .confirmationDialog(
-                "确认停止并释放设备？",
+                confirmStopSession?.isOrphan == true ? "确认释放并删除孤立实例？" : "确认停止并释放设备？",
                 isPresented: Binding(
                     get: { confirmStopSession != nil },
                     set: { if !$0 { confirmStopSession = nil } }
@@ -358,8 +367,9 @@ struct DevicesView: View {
                 titleVisibility: .visible
             ) {
                 if let sess = confirmStopSession {
-                    Button("停止并释放 \(sess.name)", role: .destructive) {
-                        Task { await stopSession(sess.apiKey, displayName: sess.name) }
+                    let targetName = sess.isOrphan ? sess.endpoint : sess.name
+                    Button(sess.isOrphan ? "释放 \(targetName)" : "停止并释放 \(targetName)", role: .destructive) {
+                        Task { await stopSession(sess) }
                     }
                 }
                 Button("取消", role: .cancel) {}
@@ -392,6 +402,87 @@ struct DevicesView: View {
                 Button("取消", role: .cancel) {}
             }
         }
+    }
+
+    private func orphanSessionRow(_ sess: SessionInfo) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                IconBadgeTile(
+                    icon: "questionmark.diamond",
+                    color: .orange,
+                    size: 40,
+                    cornerRadius: 11
+                )
+
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Text("孤立实例")
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                            .layoutPriority(1)
+                        ProviderBadgeView(session: sess, compact: true)
+                        if !sess.accelerator.isEmpty {
+                            StatusBadge(text: sess.accelerator, color: .orange, compact: true)
+                        }
+                        StatusBadge(text: "孤立", color: .orange, compact: true)
+                    }
+                    Text(sess.endpoint)
+                        .font(.caption.monospaced())
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Text(sessionSubtitle(sess))
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                }
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+
+                if busySession == sess.apiKey {
+                    ProgressView()
+                } else {
+                    StatusBadge(
+                        text: sess.status.isEmpty ? "ACTIVE" : sess.status,
+                        color: .orange,
+                        compact: true,
+                        dot: true
+                    )
+                }
+            }
+
+            HStack(spacing: 8) {
+                Button {
+                    Task { await adoptOrphan(sess) }
+                } label: {
+                    Label("纳管启用", systemImage: "checkmark.circle.fill")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(AppTheme.readableTint(.green, for: colorScheme).opacity(0.14))
+                        .foregroundColor(AppTheme.readableTint(.green, for: colorScheme))
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(busySession == sess.apiKey)
+
+                Button {
+                    confirmStopSession = sess
+                } label: {
+                    Label("释放", systemImage: "trash")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Color.red.opacity(0.12))
+                        .foregroundColor(.red)
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(busySession == sess.apiKey)
+
+                Spacer()
+            }
+        }
+        .padding(.vertical, 4)
     }
 
     private func sessionRow(_ sess: SessionInfo) -> some View {
@@ -548,15 +639,41 @@ struct DevicesView: View {
         }
     }
 
-    private func stopSession(_ apiKey: String, displayName: String) async {
-        busySession = apiKey
+    private func adoptOrphan(_ sess: SessionInfo) async {
+        busySession = sess.apiKey
         defer { busySession = nil }
         do {
-            try await store.api.stopSession(apiKey)
-            store.showToast(.success, title: "已停止设备", detail: displayName)
+            let res = try await store.api.adoptOrphanSession(
+                accountId: sess.accountId,
+                endpoint: sess.endpoint,
+                key: sess.apiKey
+            )
+            store.showToast(.success, title: "已纳管设备", detail: res.session.name)
             await store.refreshAll()
         } catch {
-            store.showToast(.error, title: "停止失败", detail: error.localizedDescription)
+            store.showToast(.error, title: "纳管失败", detail: error.localizedDescription)
+        }
+    }
+
+    private func stopSession(_ sess: SessionInfo) async {
+        busySession = sess.apiKey
+        defer { busySession = nil }
+        let displayName = sess.isOrphan ? sess.endpoint : sess.name
+        do {
+            if sess.isOrphan {
+                _ = try await store.api.stopOrphanSession(
+                    accountId: sess.accountId,
+                    endpoint: sess.endpoint,
+                    key: sess.apiKey
+                )
+                store.showToast(.success, title: "已释放孤立实例", detail: displayName)
+            } else {
+                try await store.api.stopSession(sess.apiKey)
+                store.showToast(.success, title: "已停止设备", detail: displayName)
+            }
+            await store.refreshAll()
+        } catch {
+            store.showToast(.error, title: sess.isOrphan ? "释放失败" : "停止失败", detail: error.localizedDescription)
         }
     }
 

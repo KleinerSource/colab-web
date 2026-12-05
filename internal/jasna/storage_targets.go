@@ -131,14 +131,14 @@ func (m *Manager) configuredStorageTargetSpecsWithOverview(session string, ov *D
 	return specs, driveMounted || mode == "drive_mount"
 }
 
-func (m *Manager) isRcloneConfiguredWithOverview(session, rcloneConfig string, ov *DeviceOverview) bool {
-	if ov != nil && !ov.Env.RcloneInstalled {
+func (m *Manager) isRcloneConfiguredWithOverview(session, _ string, ov *DeviceOverview) bool {
+	if ov == nil || !ov.Env.RcloneInstalled {
 		return false
 	}
-	if strings.TrimSpace(rcloneConfig) != "" {
-		return true
+	if ov.Env.InstallLocked || (ov.Deploy != nil && (ov.Deploy.Stage == "deploying" || ov.Deploy.Stage == "queued")) {
+		return false
 	}
-	return ov != nil && ov.Env.RcloneConfigured
+	return ov.Env.RcloneConfigured
 }
 
 func isPathPrefixClean(base, target string) bool {

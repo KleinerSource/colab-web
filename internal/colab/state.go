@@ -7,8 +7,11 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
+
+var localSessionsFileMu sync.Mutex
 
 // localSessionState mirrors ~/.config/colab-cli/sessions.json.
 // Token is read internally if ever needed for diagnostics, but MUST NEVER be returned via API.
@@ -54,6 +57,104 @@ func loadLocalSessions(path string) (map[string]localSessionState, error) {
 		out = map[string]localSessionState{}
 	}
 	return out, nil
+}
+
+func saveLocalSessionsAtomic(path string, sessions map[string]localSessionState) error {
+	cleanPath := strings.TrimSpace(path)
+	if cleanPath == "" {
+		return errors.New("未找到本地 sessions.json 路径")
+	}
+	dir := filepath.Dir(cleanPath)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	if sessions == nil {
+		sessions = map[string]localSessionState{}
+	}
+	data, err := json.MarshalIndent(sessions, "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+
+	tmpFile, err := os.CreateTemp(dir, ".sessions-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmpFile.Name()
+	cleanupTmp := true
+	defer func() {
+		if cleanupTmp {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if err := tmpFile.Chmod(0o600); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if _, err := tmpFile.Write(data); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, cleanPath); err != nil {
+		_ = os.Remove(cleanPath)
+		if err2 := os.Rename(tmpPath, cleanPath); err2 != nil {
+			return err2
+		}
+	}
+	cleanupTmp = false
+	return nil
+}
+
+func upsertLocalSession(path string, state localSessionState) error {
+	localSessionsFileMu.Lock()
+	defer localSessionsFileMu.Unlock()
+
+	sessions, err := loadLocalSessions(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if sessions == nil {
+		sessions = map[string]localSessionState{}
+	}
+	sessions[state.Name] = state
+	return saveLocalSessionsAtomic(path, sessions)
+}
+
+func deleteLocalSessionByEndpoint(path, endpoint string) ([]string, error) {
+	ep := strings.TrimSpace(endpoint)
+	if strings.TrimSpace(path) == "" || ep == "" {
+		return nil, nil
+	}
+	localSessionsFileMu.Lock()
+	defer localSessionsFileMu.Unlock()
+
+	sessions, err := loadLocalSessions(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var removed []string
+	for name, st := range sessions {
+		if strings.TrimSpace(st.Endpoint) == ep {
+			delete(sessions, name)
+			removed = append(removed, name)
+		}
+	}
+	if len(removed) == 0 {
+		return nil, nil
+	}
+	sort.Strings(removed)
+	if err := saveLocalSessionsAtomic(path, sessions); err != nil {
+		return nil, err
+	}
+	return removed, nil
 }
 
 // HasLocalSession reports whether name currently exists in the CLI's local sessions.json.

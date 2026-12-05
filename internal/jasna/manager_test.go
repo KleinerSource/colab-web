@@ -810,8 +810,8 @@ func TestPersistTaskDefaultsExcludesPathsAndPreservesSecrets(t *testing.T) {
 	if got.DriveDest != "gdrive:Original/Dir" {
 		t.Fatalf("expected rclone DriveDest preserved when saving drive_mount, got %q", got.DriveDest)
 	}
-	if got.LicenseCode != "" || !strings.Contains(got.RcloneConfig, "SECRET_TOKEN") {
-		t.Fatalf("expected license code NOT persisted and rclone preserved, got license=%q rclone=%q", got.LicenseCode, got.RcloneConfig)
+	if got.LicenseCode != "" || got.RcloneConfig != "" {
+		t.Fatalf("expected neither license code nor rclone_config persisted in config.json, got license=%q rclone=%q", got.LicenseCode, got.RcloneConfig)
 	}
 
 	rawBytes, err := os.ReadFile(cfgPath)
@@ -819,7 +819,7 @@ func TestPersistTaskDefaultsExcludesPathsAndPreservesSecrets(t *testing.T) {
 		t.Fatal(err)
 	}
 	rawJSON := string(rawBytes)
-	for _, excluded := range []string{secretURL, secretInput, secretOutput, "JASNA-SECRET-KEY-XYZ"} {
+	for _, excluded := range []string{secretURL, secretInput, secretOutput, "JASNA-SECRET-KEY-XYZ", "SECRET_TOKEN"} {
 		if strings.Contains(rawJSON, excluded) {
 			t.Fatalf("expected %q NOT to be persisted in %s", excluded, cfgPath)
 		}
@@ -920,16 +920,16 @@ func TestLegacyLicenseCodePurgedOnStoreLoad(t *testing.T) {
 	if got := store.Get().Jasna.LicenseCode; got != "" {
 		t.Fatalf("expected legacy license code cleared on load, got %q", got)
 	}
-	if !strings.Contains(store.Get().Jasna.RcloneConfig, "token=OK") {
-		t.Fatalf("expected rclone_config preserved, got %q", store.Get().Jasna.RcloneConfig)
+	if got := store.Get().Jasna.RcloneConfig; got != "" {
+		t.Fatalf("expected legacy rclone_config cleared on load, got %q", got)
 	}
 
 	diskBytes, err := os.ReadFile(cfgPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(diskBytes), "LEGACY-CODE-123") {
-		t.Fatalf("expected legacy license code purged from disk %s", cfgPath)
+	if strings.Contains(string(diskBytes), "LEGACY-CODE-123") || strings.Contains(string(diskBytes), "token=OK") {
+		t.Fatalf("expected legacy license_code and rclone_config purged from disk %s", cfgPath)
 	}
 }
 
@@ -3238,8 +3238,8 @@ func TestPreflightColabFallsBackFromSSHToExecAndSendsRequestJSON(t *testing.T) {
 	payload := string(rawJSON)
 	if !strings.Contains(payload, `"jasna_root":"/content/jasna-custom"`) ||
 		!strings.Contains(payload, `"work_dir":"/content"`) ||
-		!strings.Contains(payload, `"upload_mode":"rclone"`) {
-		t.Fatalf("expected preflight stdin JSON to include jasna_root, work_dir, upload_mode, got %s", payload)
+		!strings.Contains(payload, `"upload_mode":"none"`) {
+		t.Fatalf("expected preflight stdin JSON to include jasna_root, work_dir, upload_mode=none (never inheriting global rclone), got %s", payload)
 	}
 }
 
@@ -3453,6 +3453,17 @@ func TestRcloneAboutListAndDelete(t *testing.T) {
 	mgr := NewManager(spy, store, nil, nil)
 	mgr.mu.Lock()
 	mgr.workerReady["g_rc"] = workerbin.SHA256()
+	mgr.overviewCache["g_rc"] = overviewCacheEntry{
+		data: &DeviceOverview{
+			Session: "g_rc",
+			Env: EnvStatus{
+				RcloneInstalled:  true,
+				RcloneConfigured: true,
+				RcloneRemotes:    []string{"gdrive", "onedrive"},
+			},
+		},
+		fetchedAt: time.Now(),
+	}
 	mgr.mu.Unlock()
 	defer mgr.Shutdown()
 

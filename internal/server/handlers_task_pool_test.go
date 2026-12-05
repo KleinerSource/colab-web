@@ -285,7 +285,18 @@ func TestHandleBatchDeployNodesValidationAndApplyConfig(t *testing.T) {
 		t.Fatalf("expected 400 for invalid work_dir in batch deploy, got %d", respBadDir.StatusCode)
 	}
 
-	// 3. Valid apply_config + sync_rclone_config updates allowed fields + rclone without overwriting per-node GPU/DriveDest/DriveMountDir
+	// 2d. sync_rclone_config without inline rclone_config must fail 400 (no global inheritance)
+	respNoInlineRclone, err := http.Post(ts.URL+"/api/jasna/nodes/batch-deploy", "application/json", strings.NewReader(`{"nodes":["ssh::gpu1"],"sync_rclone_config":true}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = respNoInlineRclone.Body.Close()
+	if respNoInlineRclone.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 when sync_rclone_config=true without inline rclone_config, got %d", respNoInlineRclone.StatusCode)
+	}
+
+	// 3. Valid apply_config + one-shot sync_rclone_config updates allowed fields on selected nodes ONLY,
+	// without overwriting per-node GPU/DriveDest/DriveMountDir, and without persisting rclone_config or global upload_mode=rclone.
 	body := `{
 		"nodes": ["ssh::gpu1", "ssh::gpu2"],
 		"apply_config": true,
@@ -297,7 +308,8 @@ func TestHandleBatchDeployNodesValidationAndApplyConfig(t *testing.T) {
 		"local_copy_dir": "/data/archive",
 		"release_version": "v0.12.9",
 		"max_concurrent": 2,
-		"sync_rclone_config": true
+		"sync_rclone_config": true,
+		"rclone_config": "[gdrive]\ntype = drive\ntoken = ONE_SHOT_SECRET"
 	}`
 	respOK, err := http.Post(ts.URL+"/api/jasna/nodes/batch-deploy", "application/json", strings.NewReader(body))
 	if err != nil {
@@ -329,10 +341,14 @@ func TestHandleBatchDeployNodesValidationAndApplyConfig(t *testing.T) {
 	if gpu1.JasnaOverride == nil ||
 		gpu1.JasnaOverride.UploadMode != "rclone" ||
 		gpu1.JasnaOverride.LocalCopyDir != "/data/archive" ||
-		!strings.Contains(gpu1.JasnaOverride.RcloneConfig, "SHARED_SECRET") ||
+		gpu1.JasnaOverride.RcloneConfig != "" ||
 		gpu1.JasnaOverride.DriveDest != "gd1:custom-dir" ||
 		gpu1.JasnaOverride.DriveMountDir != "" {
 		t.Fatalf("unexpected gpu1 JasnaOverride after batch apply: %+v", gpu1.JasnaOverride)
+	}
+	globalJasna := store.GetPersisted().Jasna
+	if globalJasna.RcloneConfig != "" || globalJasna.UploadMode == "rclone" {
+		t.Fatalf("expected global Jasna not to inherit rclone_config or upload_mode=rclone, got %+v", globalJasna)
 	}
 
 	gpu2, _ := store.GetSSHNode("gpu2")

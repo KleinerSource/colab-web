@@ -56,6 +56,7 @@ type EnvStatus struct {
 	Activated                  bool     `json:"activated"`
 	RcloneInstalled            bool     `json:"rclone_installed"`
 	RcloneConfigured           bool     `json:"rclone_configured"`
+	RcloneRemotes              []string `json:"rclone_remotes,omitempty"`
 	DriveMounted               bool     `json:"drive_mounted"`
 	InstallLocked              bool     `json:"install_locked"`
 	ProcessLocked              bool     `json:"process_locked"`
@@ -949,6 +950,11 @@ func collectOverviewWithWorkDir(jasnaRoot, workDir string, maxConc int, state *w
 	}
 	installBusy := isInstallLockHeld(jasnaRoot) || deployRunning
 
+	rcPath := findRcloneConfigPath(jasnaRoot)
+	var rcRemotes []string
+	if rcPath != "" {
+		rcRemotes = parseRcloneRemotesFromFile(rcPath)
+	}
 	env := EnvStatus{
 		ScriptsReady:          true,
 		WorkerReady:           true,
@@ -971,7 +977,8 @@ func collectOverviewWithWorkDir(jasnaRoot, workDir string, maxConc int, state *w
 		LibCUDAOK:             staticMeta.hasLibCUDA,
 		JasnaInstalled:        isExecFile(filepath.Join(jasnaRoot, "current", "jasna")),
 		RcloneInstalled:       resolveRcloneBin(jasnaRoot) != "",
-		RcloneConfigured:      findRcloneConfigPath(jasnaRoot) != "",
+		RcloneConfigured:      rcPath != "",
+		RcloneRemotes:         rcRemotes,
 		DriveMounted:          isMountPoint("/content/drive") || dirExists("/content/drive/MyDrive"),
 		InstallLocked:         installBusy,
 		CPUCores:              cpuCores,

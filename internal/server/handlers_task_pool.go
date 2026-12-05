@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"jasna-studio/internal/colab"
 	"jasna-studio/internal/config"
 	"jasna-studio/internal/eventlog"
 	"jasna-studio/internal/jasna"
@@ -361,20 +362,21 @@ func validateBatchUnixDir(raw, label string) (string, error) {
 	return validateNodeUnixDir(raw, label)
 }
 
-func applyBatchDeployNodeOverride(ov **config.AccountJasnaOverride, uploadMode, localCopyDir, sharedRclone string, applyCfg, syncRclone bool) {
+func applyBatchDeployNodeOverride(ov **config.AccountJasnaOverride, uploadMode, localCopyDir string, applyCfg bool) {
+	if !applyCfg {
+		return
+	}
+	if uploadMode == "" && localCopyDir == "" {
+		return
+	}
 	if *ov == nil {
 		*ov = &config.AccountJasnaOverride{}
 	}
-	if applyCfg {
-		if uploadMode != "" {
-			(*ov).UploadMode = uploadMode
-		}
-		if localCopyDir != "" {
-			(*ov).LocalCopyDir = localCopyDir
-		}
+	if uploadMode != "" {
+		(*ov).UploadMode = uploadMode
 	}
-	if syncRclone && sharedRclone != "" {
-		(*ov).RcloneConfig = sharedRclone
+	if localCopyDir != "" {
+		(*ov).LocalCopyDir = localCopyDir
 	}
 }
 
@@ -452,110 +454,148 @@ func (s *Server) handleBatchDeployNodes(w http.ResponseWriter, r *http.Request) 
 	}
 
 	inlineRclone := strings.ReplaceAll(strings.TrimSpace(req.RcloneConfig), "\r\n", "\n")
-	sharedRclone := inlineRclone
-	if req.SyncRcloneConfig && sharedRclone == "" && s.store != nil {
-		sharedRclone = strings.TrimSpace(s.store.GetPersisted().Jasna.RcloneConfig)
-	}
-	if req.SyncRcloneConfig && sharedRclone == "" {
-		writeError(w, http.StatusBadRequest, "尚未填写或保存共享 rclone.conf 凭证", "")
+	if req.SyncRcloneConfig && inlineRclone == "" {
+		writeError(w, http.StatusBadRequest, "请粘贴或导入本次需要一次性下发的 rclone.conf 内容（不继承全局配置）", "")
 		return
 	}
+	oneShotRclone := ""
+	if req.SyncRcloneConfig {
+		oneShotRclone = inlineRclone
+	}
 
-	if s.store != nil && (req.ApplyConfig || req.SyncRcloneConfig || inlineRclone != "") {
+	if s.store != nil && req.ApplyConfig {
 		selectedSSH := make(map[string]struct{})
+		selectedColab := make(map[string]struct{})
 		localSelected := false
 		for _, k := range selectedKeys {
 			if nk, err := nodes.ParseNodeKey(k); err == nil {
-				if nk.Provider == nodes.ProviderLocal {
+				switch nk.Provider {
+				case nodes.ProviderLocal:
 					localSelected = true
-				} else if nk.Provider == nodes.ProviderSSH && nk.ID != "" {
-					selectedSSH[nk.ID] = struct{}{}
+				case nodes.ProviderSSH:
+					if nk.ID != "" {
+						selectedSSH[nk.ID] = struct{}{}
+					}
+				case nodes.ProviderColab:
+					if ref, refErr := colab.ParseSessionRef(k, config.DefaultSystemAccountID); refErr == nil {
+						selectedColab[ref.StorageKey()] = struct{}{}
+					}
 				}
 			}
 		}
 
 		if _, err := s.store.Update(func(c *config.AppConfig) {
-			if req.ApplyConfig {
+			if workDir != "" {
+				c.Jasna.WorkDir = workDir
+			}
+			if jasnaRoot != "" {
+				c.Jasna.JasnaRoot = jasnaRoot
+			}
+			if downloadDir != "" {
+				c.Jasna.DownloadDir = downloadDir
+			}
+			if outputDir != "" {
+				c.Jasna.OutputDir = outputDir
+			}
+			// Never persist upload_mode = "rclone" into global defaults so new nodes stay clean unless explicitly configured.
+			if uploadMode == "rclone" {
+				if c.Jasna.UploadMode == "rclone" {
+					c.Jasna.UploadMode = "none"
+					c.Jasna.AutoUpload = false
+				}
+			} else if uploadMode != "" {
+				c.Jasna.UploadMode = uploadMode
+				c.Jasna.AutoUpload = uploadMode != "none"
+			}
+			if localCopyDir != "" {
+				c.Jasna.LocalCopyDir = localCopyDir
+			}
+			if releaseVersion != "" {
+				c.Jasna.ReleaseVersion = releaseVersion
+			}
+			if maxConc > 0 {
+				c.Jasna.MaxConcurrent = maxConc
+			}
+			if req.AutoUpgradeWorker != nil {
+				c.Jasna.AutoUpgradeWorker = *req.AutoUpgradeWorker
+			}
+			// Never persist rclone_config into global/node config; it is strictly one-shot per node.
+			c.Jasna.RcloneConfig = ""
+
+			if localSelected {
 				if workDir != "" {
-					c.Jasna.WorkDir = workDir
+					c.LocalNode.WorkDir = workDir
 				}
 				if jasnaRoot != "" {
-					c.Jasna.JasnaRoot = jasnaRoot
+					c.LocalNode.JasnaRoot = jasnaRoot
 				}
 				if downloadDir != "" {
-					c.Jasna.DownloadDir = downloadDir
+					c.LocalNode.DownloadDir = downloadDir
 				}
 				if outputDir != "" {
-					c.Jasna.OutputDir = outputDir
-				}
-				if uploadMode != "" {
-					c.Jasna.UploadMode = uploadMode
-					c.Jasna.AutoUpload = uploadMode != "none"
-				}
-				if localCopyDir != "" {
-					c.Jasna.LocalCopyDir = localCopyDir
-				}
-				if releaseVersion != "" {
-					c.Jasna.ReleaseVersion = releaseVersion
+					c.LocalNode.OutputDir = outputDir
 				}
 				if maxConc > 0 {
-					c.Jasna.MaxConcurrent = maxConc
+					c.LocalNode.MaxConcurrent = maxConc
 				}
-				if req.AutoUpgradeWorker != nil {
-					c.Jasna.AutoUpgradeWorker = *req.AutoUpgradeWorker
-				}
-			}
-			if inlineRclone != "" {
-				c.Jasna.RcloneConfig = inlineRclone
-			}
-
-			if localSelected && (req.ApplyConfig || req.SyncRcloneConfig) {
-				if req.ApplyConfig {
-					if workDir != "" {
-						c.LocalNode.WorkDir = workDir
-					}
-					if jasnaRoot != "" {
-						c.LocalNode.JasnaRoot = jasnaRoot
-					}
-					if downloadDir != "" {
-						c.LocalNode.DownloadDir = downloadDir
-					}
-					if outputDir != "" {
-						c.LocalNode.OutputDir = outputDir
-					}
-					if maxConc > 0 {
-						c.LocalNode.MaxConcurrent = maxConc
-					}
-				}
-				if (req.ApplyConfig && (uploadMode != "" || localCopyDir != "")) || (req.SyncRcloneConfig && sharedRclone != "") {
-					applyBatchDeployNodeOverride(&c.LocalNode.JasnaOverride, uploadMode, localCopyDir, sharedRclone, req.ApplyConfig, req.SyncRcloneConfig)
+				if uploadMode != "" || localCopyDir != "" {
+					applyBatchDeployNodeOverride(&c.LocalNode.JasnaOverride, uploadMode, localCopyDir, true)
 				}
 			}
 
-			if len(selectedSSH) > 0 && (req.ApplyConfig || req.SyncRcloneConfig) {
+			if len(selectedSSH) > 0 {
 				for i := range c.SSHNodes {
 					if _, ok := selectedSSH[c.SSHNodes[i].ID]; !ok {
 						continue
 					}
-					if req.ApplyConfig {
-						if workDir != "" {
-							c.SSHNodes[i].WorkDir = workDir
-						}
-						if jasnaRoot != "" {
-							c.SSHNodes[i].JasnaRoot = jasnaRoot
-						}
-						if downloadDir != "" {
-							c.SSHNodes[i].DownloadDir = downloadDir
-						}
-						if outputDir != "" {
-							c.SSHNodes[i].OutputDir = outputDir
-						}
-						if maxConc > 0 {
-							c.SSHNodes[i].MaxConcurrent = maxConc
-						}
+					if workDir != "" {
+						c.SSHNodes[i].WorkDir = workDir
 					}
-					if (req.ApplyConfig && (uploadMode != "" || localCopyDir != "")) || (req.SyncRcloneConfig && sharedRclone != "") {
-						applyBatchDeployNodeOverride(&c.SSHNodes[i].JasnaOverride, uploadMode, localCopyDir, sharedRclone, req.ApplyConfig, req.SyncRcloneConfig)
+					if jasnaRoot != "" {
+						c.SSHNodes[i].JasnaRoot = jasnaRoot
+					}
+					if downloadDir != "" {
+						c.SSHNodes[i].DownloadDir = downloadDir
+					}
+					if outputDir != "" {
+						c.SSHNodes[i].OutputDir = outputDir
+					}
+					if maxConc > 0 {
+						c.SSHNodes[i].MaxConcurrent = maxConc
+					}
+					if uploadMode != "" || localCopyDir != "" {
+						applyBatchDeployNodeOverride(&c.SSHNodes[i].JasnaOverride, uploadMode, localCopyDir, true)
+					}
+				}
+			}
+
+			if len(selectedColab) > 0 && (jasnaRoot != "" || downloadDir != "" || outputDir != "" || maxConc > 0 || uploadMode == "rclone" || localCopyDir != "") {
+				if c.ColabSessionOverrides == nil {
+					c.ColabSessionOverrides = make(map[string]*config.AccountJasnaOverride)
+				}
+				for sessKey := range selectedColab {
+					ov := c.ColabSessionOverrides[sessKey]
+					if ov == nil {
+						ov = &config.AccountJasnaOverride{}
+						c.ColabSessionOverrides[sessKey] = ov
+					}
+					if jasnaRoot != "" {
+						ov.JasnaRoot = jasnaRoot
+					}
+					if downloadDir != "" {
+						ov.DownloadDir = downloadDir
+					}
+					if outputDir != "" {
+						ov.OutputDir = outputDir
+					}
+					if maxConc > 0 {
+						ov.MaxConcurrent = maxConc
+					}
+					if uploadMode != "" {
+						ov.UploadMode = uploadMode
+					}
+					if localCopyDir != "" {
+						ov.LocalCopyDir = localCopyDir
 					}
 				}
 			}
@@ -564,7 +604,7 @@ func (s *Server) handleBatchDeployNodes(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 
-		if req.ApplyConfig && (workDir != "" || jasnaRoot != "" || downloadDir != "" || outputDir != "") {
+		if workDir != "" || jasnaRoot != "" || downloadDir != "" || outputDir != "" {
 			if localSelected {
 				go s.ensureNodeConfiguredDirs(config.LocalNodeKey)
 			}
@@ -573,7 +613,7 @@ func (s *Server) handleBatchDeployNodes(w http.ResponseWriter, r *http.Request) 
 			}
 		}
 
-		if req.ApplyConfig && req.AutoUpgradeWorker != nil && s.jasna != nil {
+		if req.AutoUpgradeWorker != nil && s.jasna != nil {
 			s.jasna.OnAutoUpgradeWorkerChanged(*req.AutoUpgradeWorker)
 		}
 	}
@@ -637,8 +677,9 @@ func (s *Server) handleBatchDeployNodes(w http.ResponseWriter, r *http.Request) 
 					s.ensureNodeConfiguredDirs(key)
 				}
 				st, err := s.jasna.Deploy(ctx, key, jasna.DeployRequest{
-					Version: releaseVersion,
-					Update:  doUpdate,
+					Version:      releaseVersion,
+					Update:       doUpdate,
+					RcloneConfig: oneShotRclone,
 				})
 				if err != nil {
 					mu.Lock()

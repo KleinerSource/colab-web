@@ -2,14 +2,37 @@ import SwiftUI
 import UIKit
 
 struct AccountsView: View {
+    private enum ActiveSheet: Identifiable {
+        case add
+        case reauth(AccountSummary)
+        case edit(AccountSummary)
+        case errorDetail(AccountSummary)
+
+        var id: String {
+            switch self {
+            case .add:
+                return "add"
+            case .reauth(let acc):
+                return "reauth:\(acc.id)"
+            case .edit(let acc):
+                return "edit:\(acc.id)"
+            case .errorDetail(let acc):
+                return "error:\(acc.id)"
+            }
+        }
+    }
+
     @EnvironmentObject private var store: AppStore
 
-    @State private var showAddSheet = false
-    @State private var reauthTarget: AccountSummary?
-    @State private var editTarget: AccountSummary?
-    @State private var errorDetailAccount: AccountSummary?
+    @State private var activeSheet: ActiveSheet?
     @State private var busyAccountId: String?
     @State private var deleteCandidate: AccountSummary?
+
+    private func presentSheet(_ sheet: ActiveSheet) {
+        DispatchQueue.main.async {
+            activeSheet = sheet
+        }
+    }
 
     var body: some View {
         List {
@@ -32,8 +55,7 @@ struct AccountsView: View {
                             variant: .primary,
                             size: .compact
                         ) {
-                            reauthTarget = nil
-                            showAddSheet = true
+                            activeSheet = .add
                         }
                     }
                     .frame(maxWidth: .infinity)
@@ -89,8 +111,7 @@ struct AccountsView: View {
                     }
                 }
                 Button {
-                    reauthTarget = nil
-                    showAddSheet = true
+                    activeSheet = .add
                 } label: {
                     Label("添加账号", systemImage: "plus")
                 }
@@ -99,102 +120,102 @@ struct AccountsView: View {
         .reliableRefreshable {
             await store.refreshAll()
         }
-        .sheet(isPresented: $showAddSheet) {
-            AddAccountSheet(reauthAccount: nil)
-                .environmentObject(store)
-        }
-        .sheet(item: $reauthTarget) { acc in
-            AddAccountSheet(reauthAccount: acc)
-                .environmentObject(store)
-        }
-        .sheet(item: $editTarget) { acc in
-            EditAccountSheet(account: acc)
-                .environmentObject(store)
-        }
-        .sheet(item: $errorDetailAccount) { acc in
-            let liveAcc = store.accounts.first(where: { $0.id == acc.id }) ?? acc
-            let liveErr = (liveAcc.lastError ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            NavigationStack {
-                VStack(alignment: .leading, spacing: 14) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 8) {
-                            Circle()
-                                .fill(AccountColorPalette.color(for: liveAcc.color))
-                                .frame(width: 10, height: 10)
-                            Text(liveAcc.name)
-                                .font(.headline)
-                        }
-                        if let email = liveAcc.email, !email.isEmpty {
-                            Text(email)
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                        }
-                    }
-
-                    if liveErr.isEmpty {
-                        Label("当前账号未记录诊断错误。", systemImage: "checkmark.circle.fill")
-                            .font(.subheadline)
-                            .foregroundColor(.green)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding()
-                            .background(Color.green.opacity(0.08))
-                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    } else {
-                        ScrollView {
-                            Text(liveErr)
-                                .font(.caption.monospaced())
-                                .foregroundColor(.red)
-                                .textSelection(.enabled)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        .padding(12)
-                        .background(Color.red.opacity(0.08))
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .strokeBorder(Color.red.opacity(0.28), lineWidth: 0.75)
-                        )
-                    }
-
-                    HStack(spacing: 10) {
-                        if !liveErr.isEmpty {
-                            ActionPillButton(
-                                title: "复制错误信息",
-                                icon: "doc.on.doc",
-                                tint: .secondary,
-                                variant: .neutral,
-                                size: .compact
-                            ) {
-                                UIPasteboard.general.string = liveErr
-                                store.showToast(.success, title: "已复制错误信息")
+        .sheet(item: $activeSheet) { sheet in
+            switch sheet {
+            case .add:
+                AddAccountSheet(reauthAccount: nil)
+                    .environmentObject(store)
+            case .reauth(let acc):
+                AddAccountSheet(reauthAccount: acc)
+                    .environmentObject(store)
+            case .edit(let acc):
+                EditAccountSheet(account: acc)
+                    .environmentObject(store)
+            case .errorDetail(let acc):
+                let liveAcc = store.accounts.first(where: { $0.id == acc.id }) ?? acc
+                let liveErr = (liveAcc.lastError ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                NavigationStack {
+                    VStack(alignment: .leading, spacing: 14) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 8) {
+                                Circle()
+                                    .fill(AccountColorPalette.color(for: liveAcc.color))
+                                    .frame(width: 10, height: 10)
+                                Text(liveAcc.name)
+                                    .font(.headline)
+                            }
+                            if let email = liveAcc.email, !email.isEmpty {
+                                Text(email)
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
                             }
                         }
 
-                        ActionPillButton(
-                            title: busyAccountId == liveAcc.id ? "刷新中..." : "重新刷新诊断",
-                            icon: "arrow.clockwise",
-                            tint: .orange,
-                            variant: .tinted,
-                            size: .compact,
-                            isLoading: busyAccountId == liveAcc.id
-                        ) {
-                            Task { await refreshAccount(liveAcc) }
+                        if liveErr.isEmpty {
+                            Label("当前账号未记录诊断错误。", systemImage: "checkmark.circle.fill")
+                                .font(.subheadline)
+                                .foregroundColor(.green)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding()
+                                .background(Color.green.opacity(0.08))
+                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        } else {
+                            ScrollView {
+                                Text(liveErr)
+                                    .font(.caption.monospaced())
+                                    .foregroundColor(.red)
+                                    .textSelection(.enabled)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            .padding(12)
+                            .background(Color.red.opacity(0.08))
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .strokeBorder(Color.red.opacity(0.28), lineWidth: 0.75)
+                            )
                         }
-                        .disabled(busyAccountId == liveAcc.id)
 
-                        Spacer()
+                        HStack(spacing: 10) {
+                            if !liveErr.isEmpty {
+                                ActionPillButton(
+                                    title: "复制错误信息",
+                                    icon: "doc.on.doc",
+                                    tint: .secondary,
+                                    variant: .neutral,
+                                    size: .compact
+                                ) {
+                                    UIPasteboard.general.string = liveErr
+                                    store.showToast(.success, title: "已复制错误信息")
+                                }
+                            }
+
+                            ActionPillButton(
+                                title: busyAccountId == liveAcc.id ? "刷新中..." : "重新刷新诊断",
+                                icon: "arrow.clockwise",
+                                tint: .orange,
+                                variant: .tinted,
+                                size: .compact,
+                                isLoading: busyAccountId == liveAcc.id
+                            ) {
+                                Task { await refreshAccount(liveAcc) }
+                            }
+                            .disabled(busyAccountId == liveAcc.id)
+
+                            Spacer()
+                        }
+                    }
+                    .padding(16)
+                    .navigationTitle("账号诊断错误详情")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("关闭") { activeSheet = nil }
+                        }
                     }
                 }
-                .padding(16)
-                .navigationTitle("账号诊断错误详情")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("关闭") { errorDetailAccount = nil }
-                    }
-                }
+                .presentationDetents([.medium, .large])
             }
-            .presentationDetents([.medium, .large])
         }
         .confirmationDialog(
             "删除账号",
@@ -243,7 +264,7 @@ struct AccountsView: View {
                             }
                             if hasErr {
                                 Button {
-                                    errorDetailAccount = acc
+                                    activeSheet = .errorDetail(acc)
                                 } label: {
                                     StatusBadge(
                                         text: (acc.healthy == false || !acc.credentialsSet) ? "需检查 · 详情" : "最近异常",
@@ -302,21 +323,21 @@ struct AccountsView: View {
 
                         if acc.authType != "system_default" {
                             Button {
-                                reauthTarget = acc
+                                presentSheet(.reauth(acc))
                             } label: {
                                 Label("OAuth 重新授权", systemImage: "key.fill")
                             }
                         }
 
                         Button {
-                            editTarget = acc
+                            presentSheet(.edit(acc))
                         } label: {
                             Label("编辑配置（代理 / Drive / 颜色）", systemImage: "slider.horizontal.3")
                         }
 
                         if let err = acc.lastError, !err.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             Button {
-                                errorDetailAccount = acc
+                                presentSheet(.errorDetail(acc))
                             } label: {
                                 Label("查看诊断错误", systemImage: "exclamationmark.triangle")
                             }
@@ -369,7 +390,7 @@ struct AccountsView: View {
         .padding(.vertical, 4)
         .contentShape(Rectangle())
         .onTapGesture {
-            editTarget = acc
+            activeSheet = .edit(acc)
         }
     }
 

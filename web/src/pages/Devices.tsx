@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
   Clock,
@@ -117,6 +118,7 @@ export const Devices: React.FC<DevicesProps> = ({
   const [editingSSHNode, setEditingSSHNode] = useState<SSHNodeConfig | null>(null);
   const [localNodeModalOpen, setLocalNodeModalOpen] = useState(false);
   const [preflightSession, setPreflightSession] = useState<string | null>(null);
+  const [adoptNameInput, setAdoptNameInput] = useState<string>('');
   const [localNodeState, setLocalNodeState] = useState<{
     node: LocalNodeConfig;
     supported: boolean;
@@ -292,8 +294,12 @@ export const Devices: React.FC<DevicesProps> = ({
     const cur = sessions.find((s) => getSessionKey(s) === selectedKey);
     if (!cur) {
       // If selected orphan key disappeared after sessions.json reconciliation, match by endpoint or pick first non-orphan.
-      const orphanMarkerIdx = selectedKey.indexOf('::orphan::');
-      const prevEndpoint = orphanMarkerIdx >= 0 ? selectedKey.slice(orphanMarkerIdx + '::orphan::'.length) : '';
+      let prevEndpoint = '';
+      if (selectedKey.includes('::?::')) {
+        prevEndpoint = selectedKey.split('::?::')[1] || '';
+      } else if (selectedKey.includes('::orphan::')) {
+        prevEndpoint = selectedKey.split('::orphan::')[1] || '';
+      }
       const matched =
         (prevEndpoint && sessions.find((s) => !s.is_orphan && s.endpoint === prevEndpoint)) ||
         sessions.find((s) => !s.is_orphan) ||
@@ -303,9 +309,9 @@ export const Devices: React.FC<DevicesProps> = ({
       return;
     }
     if (cur.is_orphan) {
-      const sameEndpointManaged =
-        (cur.endpoint && sessions.find((s) => !s.is_orphan && s.endpoint === cur.endpoint)) ||
-        sessions.find((s) => !s.is_orphan);
+      const sameEndpointManaged = cur.endpoint
+        ? sessions.find((s) => !s.is_orphan && s.endpoint === cur.endpoint)
+        : undefined;
       if (sameEndpointManaged) {
         setSelectedKey(getSessionKey(sameEndpointManaged));
         setTelemetry(null);
@@ -355,6 +361,7 @@ export const Devices: React.FC<DevicesProps> = ({
   };
 
   useEffect(() => {
+    setAdoptNameInput('');
     if (!selectedKey || !selectedSession || selectedSession.is_orphan) {
       telemetryReqIdRef.current += 1;
       setTelemetry(null);
@@ -367,23 +374,65 @@ export const Devices: React.FC<DevicesProps> = ({
     void fetchTelemetry(selectedKey, false);
   }, [selectedKey, selectedSession?.is_orphan]);
 
+  const handleAdoptOrphan = async (session: SessionInfo, customName?: string) => {
+    const key = getSessionKey(session);
+    const trimmedName = customName?.trim() || undefined;
+    setBusyAction(`adopt:${key}`);
+    try {
+      const res = await api.adoptOrphanSession({
+        account_id: session.account_id,
+        endpoint: session.endpoint,
+        name: trimmedName,
+        key,
+      });
+      setAdoptNameInput('');
+      pushToast({
+        type: 'success',
+        title: `已纳管设备 ${res.session?.name || ''}`.trim(),
+        detail: '现在可以配置节点、采集遥测、打开终端/文件或运行 Jasna 任务',
+      });
+      if (res.key || res.session) {
+        setSelectedKey(res.key || getSessionKey(res.session));
+      }
+      onRefresh();
+    } catch (err) {
+      pushToast({
+        type: 'error',
+        title: '纳管孤立设备失败',
+        detail: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setBusyAction('');
+    }
+  };
+
   const handleStop = async (session: SessionInfo) => {
     const key = getSessionKey(session);
-    const label = session.account_name ? `[${session.account_name}] ${session.name}` : session.name;
+    const displayName = session.is_orphan ? session.endpoint : session.name;
+    const label = session.account_name ? `[${session.account_name}] ${displayName}` : displayName;
     const ok = await confirm({
-      title: `停止并释放 Colab 设备 "${label}"？`,
+      title: session.is_orphan ? `释放并删除孤立 Colab 实例 "${label}"？` : `停止并释放 Colab 设备 "${label}"？`,
       description: '内存与临时数据将被清空，但持久化任务记录仍会保留。',
-      confirmLabel: '确认停止',
+      confirmLabel: session.is_orphan ? '确认释放' : '确认停止',
       tone: 'danger',
     });
     if (!ok) return;
     setBusyAction(`stop:${key}`);
     try {
-      await api.stopSession(key);
-      pushToast({ type: 'success', title: `设备 ${label} 已停止并释放` });
+      if (session.is_orphan) {
+        await api.stopOrphanSession({
+          account_id: session.account_id,
+          endpoint: session.endpoint,
+          key,
+        });
+        pushToast({ type: 'success', title: `孤立实例 ${label} 已释放` });
+      } else {
+        await api.stopSession(key);
+        pushToast({ type: 'success', title: `设备 ${label} 已停止并释放` });
+      }
       onRefresh();
     } catch (err) {
-      pushToast({ type: 'error', title: '停止设备失败', detail: err instanceof Error ? err.message : String(err) });
+      pushToast({ type: 'error', title: session.is_orphan ? '释放孤立实例失败' : '停止设备失败', detail: err instanceof Error ? err.message : String(err) });
     } finally {
       setBusyAction('');
     }
@@ -1054,7 +1103,49 @@ export const Devices: React.FC<DevicesProps> = ({
                       </div>
 
                       <div className="flex flex-wrap items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
-                        {!s.is_orphan && (
+                        {s.is_orphan ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => void handleAdoptOrphan(s)}
+                              disabled={busyAction === `adopt:${sessionKey}` || busyAction === `stop:${sessionKey}`}
+                              title="写入本地会话索引，使其可直接配置、使用与管理"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-300 text-xs font-medium cursor-pointer disabled:opacity-60"
+                            >
+                              {busyAction === `adopt:${sessionKey}` ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                              )}
+                              纳管启用
+                            </button>
+                            {s.connect_url && (
+                              <a
+                                href={s.connect_url}
+                                target="_blank"
+                                rel="noreferrer"
+                                title="在官方 Google Colab 网页中附着打开"
+                                className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-amber-500"
+                              >
+                                <ExternalLink className="w-4 h-4" />
+                              </a>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => void handleStop(s)}
+                              disabled={busyAction === `stop:${sessionKey}` || busyAction === `adopt:${sessionKey}`}
+                              title="直接释放并删除此孤立 Colab 实例"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-600 dark:text-rose-400 text-xs font-medium cursor-pointer disabled:opacity-60"
+                            >
+                              {busyAction === `stop:${sessionKey}` ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Trash2 className="w-3.5 h-3.5" />
+                              )}
+                              释放
+                            </button>
+                          </>
+                        ) : (
                           <>
                             <button
                               type="button"
@@ -1088,10 +1179,13 @@ export const Devices: React.FC<DevicesProps> = ({
                             >
                               <ShieldCheck className="w-3.5 h-3.5" /> 预检
                             </button>
-                            {(s.capabilities?.supports_restart_kernel || s.provider !== 'local' || s.capabilities?.supports_colab_url || s.capabilities?.supports_stop) && (
+                            {((s.capabilities?.supports_restart_kernel ?? s.capabilities?.can_restart_kernel) ||
+                              s.provider !== 'local' ||
+                              (s.capabilities?.supports_colab_url ?? isColabSession(s)) ||
+                              (s.capabilities?.supports_stop ?? s.capabilities?.can_stop)) && (
                               <span className="h-4 w-px bg-slate-200 dark:bg-slate-800 mx-0.5 hidden sm:inline-block" />
                             )}
-                            {s.capabilities?.supports_restart_kernel && (
+                            {(s.capabilities?.supports_restart_kernel ?? s.capabilities?.can_restart_kernel) && (
                               <button
                                 type="button"
                                 onClick={() => onNavigate('workbench', sessionKey)}
@@ -1111,7 +1205,7 @@ export const Devices: React.FC<DevicesProps> = ({
                                 <KeyRound className="w-4 h-4" />
                               </button>
                             )}
-                            {s.capabilities?.supports_restart_kernel && (
+                            {(s.capabilities?.supports_restart_kernel ?? s.capabilities?.can_restart_kernel) && (
                               <button
                                 type="button"
                                 onClick={() => handleRestartKernel(s)}
@@ -1122,29 +1216,29 @@ export const Devices: React.FC<DevicesProps> = ({
                                 <RotateCcw className={`w-4 h-4 ${busyAction === `restart:${sessionKey}` ? 'animate-spin' : ''}`} />
                               </button>
                             )}
+                            {s.connect_url && (s.capabilities?.supports_colab_url ?? (!s.provider || s.provider === 'colab')) && (
+                              <a
+                                href={s.connect_url}
+                                target="_blank"
+                                rel="noreferrer"
+                                title="在官方 Google Colab 网页中附着打开"
+                                className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-amber-500"
+                              >
+                                <ExternalLink className="w-4 h-4" />
+                              </a>
+                            )}
+                            {(s.capabilities?.supports_stop ?? s.capabilities?.can_stop) && (
+                              <button
+                                type="button"
+                                onClick={() => handleStop(s)}
+                                disabled={busyAction === `stop:${sessionKey}`}
+                                title="停止并释放 Colab 设备"
+                                className="p-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-600 dark:text-rose-400 cursor-pointer"
+                              >
+                                <Square className="w-4 h-4 fill-current" />
+                              </button>
+                            )}
                           </>
-                        )}
-                        {s.connect_url && s.capabilities?.supports_colab_url && (
-                          <a
-                            href={s.connect_url}
-                            target="_blank"
-                            rel="noreferrer"
-                            title="在官方 Google Colab 网页中附着打开"
-                            className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-amber-500"
-                          >
-                            <ExternalLink className="w-4 h-4" />
-                          </a>
-                        )}
-                        {!s.is_orphan && s.capabilities?.supports_stop && (
-                          <button
-                            type="button"
-                            onClick={() => handleStop(s)}
-                            disabled={busyAction === `stop:${sessionKey}`}
-                            title="停止并释放 Colab 设备"
-                            className="p-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-600 dark:text-rose-400 cursor-pointer"
-                          >
-                            <Square className="w-4 h-4 fill-current" />
-                          </button>
                         )}
                       </div>
                     </div>
@@ -1185,9 +1279,67 @@ export const Devices: React.FC<DevicesProps> = ({
           {!selectedSession ? (
             <div className="text-xs text-slate-500 py-10 text-center">选择一台算力节点后将自动获取硬件遥测信息</div>
           ) : selectedSession.is_orphan ? (
-            <div className="rounded-xl bg-amber-500/10 border border-amber-500/30 p-4 text-xs text-amber-800 dark:text-amber-200 space-y-2">
-              <div className="font-semibold">孤立会话提示</div>
-              <p>该设备存在于服务端但本地 sessions.json 无记录（可能由网页端或其他机器创建）。你可以点击右侧链接在浏览器打开接管。</p>
+            <div className="rounded-xl bg-amber-500/10 border border-amber-500/30 p-4 text-xs space-y-3">
+              <div className="space-y-1 text-amber-900 dark:text-amber-200">
+                <div className="font-semibold text-sm">孤立服务端会话 [?]</div>
+                <p className="text-amber-800/90 dark:text-amber-200/80">
+                  该实例在 Google Colab 服务端运行，但当前账号本地 <span className="font-mono">sessions.json</span> 缺少代理凭证记录（可能由网页端或其他机器创建）。
+                </p>
+              </div>
+              <div className="rounded-lg bg-white/70 dark:bg-slate-950/60 border border-amber-500/20 p-2.5 space-y-1 text-[11px] font-mono text-slate-600 dark:text-slate-300">
+                <div>Endpoint: {selectedSession.endpoint}</div>
+                <div>规格: {[selectedSession.hardware, selectedSession.shape].filter(Boolean).join(' · ') || 'Colab VM'}</div>
+              </div>
+              <div className="space-y-1.5">
+                <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                  自定义设备名（可选，留空将自动命名）
+                </label>
+                <input
+                  type="text"
+                  value={adoptNameInput}
+                  onChange={(e) => setAdoptNameInput(e.target.value)}
+                  placeholder="例如: t4-c3rbwh（留空自动生成）"
+                  className="w-full px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+                />
+              </div>
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => void handleAdoptOrphan(selectedSession, adoptNameInput)}
+                  disabled={busyAction === `adopt:${selectedKey}` || busyAction === `stop:${selectedKey}`}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-500 text-slate-950 font-semibold hover:bg-emerald-400 cursor-pointer disabled:opacity-60"
+                >
+                  {busyAction === `adopt:${selectedKey}` ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                  )}
+                  纳管并启用设备
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleStop(selectedSession)}
+                  disabled={busyAction === `stop:${selectedKey}` || busyAction === `adopt:${selectedKey}`}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-rose-500/15 text-rose-600 dark:text-rose-400 hover:bg-rose-500/25 font-medium cursor-pointer disabled:opacity-60"
+                >
+                  {busyAction === `stop:${selectedKey}` ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Trash2 className="w-3.5 h-3.5" />
+                  )}
+                  释放并删除实例
+                </button>
+                {selectedSession.connect_url && (
+                  <a
+                    href={selectedSession.connect_url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5 text-amber-500" /> 官方网页
+                  </a>
+                )}
+              </div>
             </div>
           ) : !telemetry ? (
             loadingTel ? (

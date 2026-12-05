@@ -384,6 +384,46 @@ func prepareRcloneRuntime(jasnaRoot, rcloneCfg, httpProxy, httpsProxy, noProxy s
 	return rcloneBin, rcPath, env, nil
 }
 
+func prepareRcloneAboutRuntime(jasnaRoot, rcloneCfg, httpProxy, httpsProxy, noProxy string) (rcloneBin, rcPath string, env []string, cleanup func(), err error) {
+	resolvedRoot := resolveJasnaRoot(jasnaRoot)
+	rcloneBin = resolveRcloneBin(resolvedRoot)
+	if rcloneBin == "" {
+		return "", "", nil, nil, errors.New("当前节点尚未安装 rclone")
+	}
+	rcPath = findRcloneConfigPath(resolvedRoot)
+	if rcPath == "" {
+		trimmed := strings.TrimSpace(strings.ReplaceAll(rcloneCfg, "\r\n", "\n"))
+		if trimmed == "" {
+			return "", "", nil, nil, errors.New("当前节点尚未配置 rclone.conf")
+		}
+		f, tmpErr := os.CreateTemp("", "jasna-rclone-about-*.conf")
+		if tmpErr != nil {
+			return "", "", nil, nil, fmt.Errorf("创建临时 rclone 配置失败: %w", tmpErr)
+		}
+		tmpPath := f.Name()
+		cleanup = func() { _ = os.Remove(tmpPath) }
+		if chmodErr := f.Chmod(0o600); chmodErr != nil {
+			_ = f.Close()
+			cleanup()
+			return "", "", nil, nil, fmt.Errorf("设置临时 rclone 配置权限失败: %w", chmodErr)
+		}
+		if _, writeErr := f.WriteString(trimmed + "\n"); writeErr != nil {
+			_ = f.Close()
+			cleanup()
+			return "", "", nil, nil, fmt.Errorf("写入临时 rclone 配置失败: %w", writeErr)
+		}
+		if closeErr := f.Close(); closeErr != nil {
+			cleanup()
+			return "", "", nil, nil, fmt.Errorf("关闭临时 rclone 配置失败: %w", closeErr)
+		}
+		rcPath = tmpPath
+	} else {
+		_ = os.Chmod(rcPath, 0o600)
+	}
+	env = append(buildProxyEnv(httpProxy, httpsProxy, noProxy), "RCLONE_CONFIG="+rcPath)
+	return rcloneBin, rcPath, env, cleanup, nil
+}
+
 func formatRcloneCmdError(out []byte, runErr error, fallback string) string {
 	msg := strings.TrimSpace(string(out))
 	if msg == "" && runErr != nil {
@@ -433,9 +473,12 @@ func cmdRcloneAbout() error {
 		return fmt.Errorf("无效的 rclone 远端名称: %q", rawRemote)
 	}
 
-	rcloneBin, _, env, err := prepareRcloneRuntime(req.JasnaRoot, req.RcloneConfig, req.HTTPProxy, req.HTTPSProxy, req.NoProxy)
+	rcloneBin, _, env, cleanup, err := prepareRcloneAboutRuntime(req.JasnaRoot, req.RcloneConfig, req.HTTPProxy, req.HTTPSProxy, req.NoProxy)
 	if err != nil {
 		return err
+	}
+	if cleanup != nil {
+		defer cleanup()
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
@@ -506,9 +549,12 @@ func cmdRcloneList() error {
 		return err
 	}
 
-	rcloneBin, _, env, err := prepareRcloneRuntime(req.JasnaRoot, req.RcloneConfig, req.HTTPProxy, req.HTTPSProxy, req.NoProxy)
+	rcloneBin, _, env, cleanup, err := prepareRcloneAboutRuntime(req.JasnaRoot, req.RcloneConfig, req.HTTPProxy, req.HTTPSProxy, req.NoProxy)
 	if err != nil {
 		return err
+	}
+	if cleanup != nil {
+		defer cleanup()
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
@@ -616,9 +662,12 @@ func cmdRcloneDelete() error {
 		return errors.New("禁止删除远端根目录")
 	}
 
-	rcloneBin, _, env, err := prepareRcloneRuntime(req.JasnaRoot, req.RcloneConfig, req.HTTPProxy, req.HTTPSProxy, req.NoProxy)
+	rcloneBin, _, env, cleanup, err := prepareRcloneAboutRuntime(req.JasnaRoot, req.RcloneConfig, req.HTTPProxy, req.HTTPSProxy, req.NoProxy)
 	if err != nil {
 		return err
+	}
+	if cleanup != nil {
+		defer cleanup()
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
@@ -634,6 +683,90 @@ func cmdRcloneDelete() error {
 	}
 
 	b, _ := json.Marshal(map[string]any{"ok": true, "path": fullPath})
+	fmt.Println(string(b))
+	return nil
+}
+
+func parseRcloneRemotesFromFile(rcPath string) []string {
+	if strings.TrimSpace(rcPath) == "" {
+		return nil
+	}
+	raw, err := os.ReadFile(rcPath)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	seen := make(map[string]struct{})
+	for _, line := range strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n") {
+		s := strings.TrimSpace(line)
+		if len(s) < 3 || s[0] != '[' || s[len(s)-1] != ']' {
+			continue
+		}
+		name := strings.TrimSpace(s[1 : len(s)-1])
+		if name == "" || strings.ContainsAny(name, " \t:/\\[]") {
+			continue
+		}
+		if _, ok := seen[name]; ok {
+			continue
+		}
+		seen[name] = struct{}{}
+		out = append(out, name)
+	}
+	return out
+}
+
+func cmdSyncRclone() error {
+	var req struct {
+		JasnaRoot    string `json:"jasna_root"`
+		RcloneConfig string `json:"rclone_config"`
+		Clear        bool   `json:"clear"`
+		HTTPProxy    string `json:"http_proxy"`
+		HTTPSProxy   string `json:"https_proxy"`
+		NoProxy      string `json:"no_proxy"`
+	}
+	if err := json.NewDecoder(os.Stdin).Decode(&req); err != nil {
+		return fmt.Errorf("解析 sync-rclone 参数失败: %w", err)
+	}
+	resolvedRoot := resolveJasnaRoot(req.JasnaRoot)
+	if req.Clear {
+		targetPath := filepath.Join(resolvedRoot, "config", "rclone", "rclone.conf")
+		if err := os.Remove(targetPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("删除 rclone.conf 失败: %w", err)
+		}
+		if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+			for _, extra := range []string{
+				filepath.Join(home, ".config", "rclone", "rclone.conf"),
+				filepath.Join(home, ".rclone.conf"),
+			} {
+				_ = os.Remove(extra)
+			}
+		}
+		remaining := findRcloneConfigPath(resolvedRoot)
+		b, _ := json.Marshal(map[string]any{
+			"ok":                true,
+			"rclone_configured": remaining != "",
+			"rclone_remotes":    parseRcloneRemotesFromFile(remaining),
+		})
+		fmt.Println(string(b))
+		return nil
+	}
+
+	if strings.TrimSpace(req.RcloneConfig) == "" {
+		return errors.New("未提供需要写入的 rclone.conf 内容")
+	}
+	if _, _, err := ensureRcloneInstalled(resolvedRoot, "", req.HTTPProxy, req.HTTPSProxy, req.NoProxy, nil); err != nil {
+		return err
+	}
+	rcPath, err := syncRcloneConfig(resolvedRoot, req.RcloneConfig)
+	if err != nil {
+		return fmt.Errorf("写入 rclone.conf 失败: %w", err)
+	}
+	remotes := parseRcloneRemotesFromFile(rcPath)
+	b, _ := json.Marshal(map[string]any{
+		"ok":                true,
+		"rclone_configured": rcPath != "",
+		"rclone_remotes":    remotes,
+	})
 	fmt.Println(string(b))
 	return nil
 }

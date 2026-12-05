@@ -56,8 +56,9 @@ func TestEnrichSessionsWithRcloneQuotaDoesNotMutateInput(t *testing.T) {
 	if len(enriched) != len(input) {
 		t.Fatalf("unexpected enriched length %d", len(enriched))
 	}
-	if !enriched[0].RcloneConfigured {
-		t.Fatalf("expected online node to have RcloneConfigured=true")
+	// Without a live node overview confirming rclone_configured on disk, no node should inherit RcloneConfigured=true.
+	if enriched[0].RcloneConfigured {
+		t.Fatalf("expected unprobed online node NOT to inherit RcloneConfigured=true from global config")
 	}
 	if enriched[1].RcloneConfigured {
 		t.Fatalf("expected offline node to keep RcloneConfigured=false")

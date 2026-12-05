@@ -289,8 +289,9 @@ struct JasnaTaskCardView: View {
                         .lineLimit(1)
                 }
 
+                Spacer(minLength: remainingTimeInfo == nil ? 0 : 6)
+
                 if let eta = remainingTimeInfo {
-                    Spacer(minLength: 6)
                     StatusBadge(text: eta.primaryLabel, color: .cyan, icon: "clock", compact: true)
                 }
             }
@@ -308,10 +309,12 @@ struct JasnaTaskCardView: View {
                     .font(.caption2.monospaced())
                     .foregroundColor(.secondary)
                     .lineLimit(3)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(AppTheme.insetBackground)
         .clipShape(RoundedRectangle(cornerRadius: AppTheme.innerRadius, style: .continuous))
         .overlay(

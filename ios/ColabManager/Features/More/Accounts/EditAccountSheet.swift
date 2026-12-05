@@ -19,8 +19,6 @@ struct EditAccountSheet: View {
     @State private var driveDest: String
     @State private var driveMountDir: String
     @State private var uploadSuffix: String
-    @State private var rcloneConfig: String = ""
-    @State private var clearRcloneConfig: Bool = false
 
     @State private var saving: Bool = false
     @State private var saveError: String?
@@ -125,30 +123,6 @@ struct EditAccountSheet: View {
                         TextField("输出文件后缀（可选）", text: $uploadSuffix)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
-
-                        if account.rcloneConfigSet && !clearRcloneConfig {
-                            HStack {
-                                Text("已配置账号专属 rclone.conf")
-                                    .font(.caption)
-                                    .foregroundColor(.green)
-                                Spacer()
-                                Button("清除", role: .destructive) {
-                                    clearRcloneConfig = true
-                                }
-                                .font(.caption)
-                            }
-                        }
-
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("更新 rclone.conf（留空则保持不变）")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                            TextEditor(text: $rcloneConfig)
-                                .font(.caption.monospaced())
-                                .frame(minHeight: 80)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
-                        }
                     }
                 } header: {
                     Text("Jasna Drive 上传隔离")
@@ -223,10 +197,8 @@ struct EditAccountSheet: View {
                 driveDest: driveDest.trimmingCharacters(in: .whitespacesAndNewlines),
                 driveMountDir: driveMountDir.trimmingCharacters(in: .whitespacesAndNewlines),
                 localCopyDir: trimmedLocalDir.isEmpty ? nil : trimmedLocalDir,
-                rcloneConfig: rcloneConfig.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : rcloneConfig,
                 uploadSuffix: uploadSuffix.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : uploadSuffix.trimmingCharacters(in: .whitespacesAndNewlines)
             )
-            req.clearRcloneConfig = clearRcloneConfig
         } else {
             req.clearJasnaOverride = true
         }

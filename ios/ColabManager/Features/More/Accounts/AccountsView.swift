@@ -25,11 +25,30 @@ struct AccountsView: View {
     @EnvironmentObject private var store: AppStore
 
     @State private var activeSheet: ActiveSheet?
+    @State private var pendingSheetTask: Task<Void, Never>?
     @State private var busyAccountId: String?
     @State private var deleteCandidate: AccountSummary?
 
+    private func openSheetImmediately(_ sheet: ActiveSheet) {
+        pendingSheetTask?.cancel()
+        pendingSheetTask = nil
+        activeSheet = sheet
+    }
+
+    private func presentAfterMenuDismiss(_ action: @escaping @MainActor () -> Void) {
+        pendingSheetTask?.cancel()
+        pendingSheetTask = Task { @MainActor in
+            // Wait for UIKit's UIContextMenuInteraction dismissal animation (~0.25-0.3s)
+            // so .sheet/.confirmationDialog presentation is not suppressed or deferred.
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            guard !Task.isCancelled else { return }
+            pendingSheetTask = nil
+            action()
+        }
+    }
+
     private func presentSheet(_ sheet: ActiveSheet) {
-        DispatchQueue.main.async {
+        presentAfterMenuDismiss {
             activeSheet = sheet
         }
     }
@@ -55,7 +74,7 @@ struct AccountsView: View {
                             variant: .primary,
                             size: .compact
                         ) {
-                            activeSheet = .add
+                            openSheetImmediately(.add)
                         }
                     }
                     .frame(maxWidth: .infinity)
@@ -111,11 +130,15 @@ struct AccountsView: View {
                     }
                 }
                 Button {
-                    activeSheet = .add
+                    openSheetImmediately(.add)
                 } label: {
                     Label("添加账号", systemImage: "plus")
                 }
             }
+        }
+        .onDisappear {
+            pendingSheetTask?.cancel()
+            pendingSheetTask = nil
         }
         .reliableRefreshable {
             await store.refreshAll()
@@ -240,158 +263,165 @@ struct AccountsView: View {
         let liveSessions = store.sessionCount(forAccount: acc.id)
         let displayDevices = max(liveSessions, acc.sessionCount)
 
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top, spacing: 10) {
-                Circle()
-                    .fill(AccountColorPalette.color(for: acc.color))
-                    .frame(width: 11, height: 11)
-                    .padding(.top, 5)
+        HStack(alignment: .top, spacing: 10) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .top, spacing: 10) {
+                    Circle()
+                        .fill(AccountColorPalette.color(for: acc.color))
+                        .frame(width: 11, height: 11)
+                        .padding(.top, 5)
 
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 6) {
-                        Text(acc.name)
-                            .font(.subheadline.weight(.semibold))
-                        SubscriptionTierBadgeView(tier: acc.subscriptionTier, source: acc.subscriptionTierSource, compact: true)
-                        if acc.isDefault {
-                            StatusBadge(text: "默认", color: .orange, compact: true)
-                        }
-                        if !acc.enabled {
-                            StatusBadge(text: "已停用", color: .gray, compact: true)
-                        } else {
-                            let hasErr = acc.lastError?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
-                            if acc.healthy == true {
-                                StatusBadge(text: "凭据正常", color: .green, compact: true)
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 6) {
+                            Text(acc.name)
+                                .font(.subheadline.weight(.semibold))
+                            SubscriptionTierBadgeView(tier: acc.subscriptionTier, source: acc.subscriptionTierSource, compact: true)
+                            if acc.isDefault {
+                                StatusBadge(text: "默认", color: .orange, compact: true)
                             }
-                            if hasErr {
-                                Button {
-                                    activeSheet = .errorDetail(acc)
-                                } label: {
-                                    StatusBadge(
-                                        text: (acc.healthy == false || !acc.credentialsSet) ? "需检查 · 详情" : "最近异常",
-                                        color: .red,
-                                        icon: "exclamationmark.triangle.fill",
-                                        compact: true
-                                    )
+                            if !acc.enabled {
+                                StatusBadge(text: "已停用", color: .gray, compact: true)
+                            } else {
+                                let hasErr = acc.lastError?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+                                if acc.healthy == true {
+                                    StatusBadge(text: "凭据正常", color: .green, compact: true)
                                 }
-                                .buttonStyle(.plain)
-                            } else if acc.healthy == false || !acc.credentialsSet {
-                                StatusBadge(text: "需授权", color: .red, compact: true)
-                            }
-                        }
-                    }
-
-                    Text(acc.email?.isEmpty == false ? acc.email! : acc.authTypeLabel)
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                        .lineLimit(1)
-                }
-
-                Spacer(minLength: 4)
-
-                if isBusy {
-                    ProgressView()
-                } else {
-                    Menu {
-                        if acc.isReadyForColab {
-                            Button {
-                                store.openCreateColabDevice(accountId: acc.id)
-                            } label: {
-                                Label("为此账号创建设备", systemImage: "plus.circle")
+                                if hasErr {
+                                    Button {
+                                        openSheetImmediately(.errorDetail(acc))
+                                    } label: {
+                                        StatusBadge(
+                                            text: (acc.healthy == false || !acc.credentialsSet) ? "需检查 · 详情" : "最近异常",
+                                            color: .red,
+                                            icon: "exclamationmark.triangle.fill",
+                                            compact: true
+                                        )
+                                    }
+                                    .buttonStyle(.borderless)
+                                } else if acc.healthy == false || !acc.credentialsSet {
+                                    StatusBadge(text: "需授权", color: .red, compact: true)
+                                }
                             }
                         }
 
-                        Button {
-                            store.selectedAccountFilter = acc.id
-                            store.selectedTab = .devices
-                        } label: {
-                            Label("只看此账号设备", systemImage: "server.rack")
-                        }
-
-                        Button {
-                            Task { await refreshAccount(acc) }
-                        } label: {
-                            Label("立即检测配额与状态", systemImage: "arrow.clockwise")
-                        }
-
-                        if !acc.isDefault && acc.enabled {
-                            Button {
-                                Task { await setDefault(acc) }
-                            } label: {
-                                Label("设为默认账号", systemImage: "star")
-                            }
-                        }
-
-                        if acc.authType != "system_default" {
-                            Button {
-                                presentSheet(.reauth(acc))
-                            } label: {
-                                Label("OAuth 重新授权", systemImage: "key.fill")
-                            }
-                        }
-
-                        Button {
-                            presentSheet(.edit(acc))
-                        } label: {
-                            Label("编辑配置（代理 / Drive / 颜色）", systemImage: "slider.horizontal.3")
-                        }
-
-                        if let err = acc.lastError, !err.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            Button {
-                                presentSheet(.errorDetail(acc))
-                            } label: {
-                                Label("查看诊断错误", systemImage: "exclamationmark.triangle")
-                            }
-                        }
-
-                        if acc.id != "default" {
-                            Divider()
-                            Button(role: .destructive) {
-                                deleteCandidate = acc
-                            } label: {
-                                Label("删除账号", systemImage: "trash")
-                            }
-                        }
-                    } label: {
-                        Image(systemName: "ellipsis.circle")
-                            .font(.title3)
+                        Text(acc.email?.isEmpty == false ? acc.email! : acc.authTypeLabel)
+                            .font(.caption)
                             .foregroundColor(.secondary)
+                            .lineLimit(1)
                     }
                 }
-            }
 
-            HStack(spacing: 12) {
-                Label {
-                    Text(acc.balance.map { String(format: "%.1f CU", $0) } ?? "-- CU")
+                HStack(spacing: 12) {
+                    Label {
+                        Text(acc.balance.map { String(format: "%.1f CU", $0) } ?? "-- CU")
+                            .font(.caption.monospacedDigit())
+                            .foregroundColor(acc.lowBalanceAlert ? .red : .primary)
+                    } icon: {
+                        Image(systemName: "bolt.fill")
+                            .foregroundColor(acc.lowBalanceAlert ? .red : .orange)
+                    }
+
+                    Label("\(displayDevices) 台设备", systemImage: "server.rack")
                         .font(.caption.monospacedDigit())
-                        .foregroundColor(acc.lowBalanceAlert ? .red : .primary)
-                } icon: {
-                    Image(systemName: "bolt.fill")
-                        .foregroundColor(acc.lowBalanceAlert ? .red : .orange)
-                }
+                        .foregroundColor(.secondary)
 
-                Label("\(displayDevices) 台设备", systemImage: "server.rack")
-                    .font(.caption.monospacedDigit())
-                    .foregroundColor(.secondary)
+                    if acc.httpsProxy?.isEmpty == false || acc.httpProxy?.isEmpty == false {
+                        Label("独立代理", systemImage: "network")
+                            .font(.caption2)
+                            .foregroundColor(.blue)
+                    }
 
-                if acc.httpsProxy?.isEmpty == false || acc.httpProxy?.isEmpty == false {
-                    Label("独立代理", systemImage: "network")
-                        .font(.caption2)
-                        .foregroundColor(.blue)
+                    if acc.jasnaOverride != nil {
+                        Label("Drive 覆盖", systemImage: "externaldrive.fill")
+                            .font(.caption2)
+                            .foregroundColor(.purple)
+                    }
                 }
-
-                if acc.jasnaOverride != nil {
-                    Label("Drive 覆盖", systemImage: "externaldrive.fill")
-                        .font(.caption2)
-                        .foregroundColor(.purple)
-                }
+                .font(.caption)
             }
-            .font(.caption)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                openSheetImmediately(.edit(acc))
+            }
+
+            if isBusy {
+                ProgressView()
+                    .padding(.top, 2)
+            } else {
+                Menu {
+                    if acc.isReadyForColab {
+                        Button {
+                            store.openCreateColabDevice(accountId: acc.id)
+                        } label: {
+                            Label("为此账号创建设备", systemImage: "plus.circle")
+                        }
+                    }
+
+                    Button {
+                        store.selectedAccountFilter = acc.id
+                        store.selectedTab = .devices
+                    } label: {
+                        Label("只看此账号设备", systemImage: "server.rack")
+                    }
+
+                    Button {
+                        Task { await refreshAccount(acc) }
+                    } label: {
+                        Label("立即检测配额与状态", systemImage: "arrow.clockwise")
+                    }
+
+                    if !acc.isDefault && acc.enabled {
+                        Button {
+                            Task { await setDefault(acc) }
+                        } label: {
+                            Label("设为默认账号", systemImage: "star")
+                        }
+                    }
+
+                    if acc.authType != "system_default" {
+                        Button {
+                            presentSheet(.reauth(acc))
+                        } label: {
+                            Label("OAuth 重新授权", systemImage: "key.fill")
+                        }
+                    }
+
+                    Button {
+                        presentSheet(.edit(acc))
+                    } label: {
+                        Label("编辑配置（代理 / Drive / 颜色）", systemImage: "slider.horizontal.3")
+                    }
+
+                    if let err = acc.lastError, !err.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Button {
+                            presentSheet(.errorDetail(acc))
+                        } label: {
+                            Label("查看诊断错误", systemImage: "exclamationmark.triangle")
+                        }
+                    }
+
+                    if acc.id != "default" {
+                        Divider()
+                        Button(role: .destructive) {
+                            presentAfterMenuDismiss {
+                                deleteCandidate = acc
+                            }
+                        } label: {
+                            Label("删除账号", systemImage: "trash")
+                        }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.title3)
+                        .foregroundColor(.secondary)
+                        .frame(width: 32, height: 32, alignment: .center)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+            }
         }
         .padding(.vertical, 4)
-        .contentShape(Rectangle())
-        .onTapGesture {
-            activeSheet = .edit(acc)
-        }
     }
 
     private func refreshAccount(_ acc: AccountSummary) async {

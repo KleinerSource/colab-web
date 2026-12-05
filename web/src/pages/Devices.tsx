@@ -1407,7 +1407,7 @@ export const Devices: React.FC<DevicesProps> = ({
                                   title={[
                                     d.device,
                                     d.fs_type,
-                                    matchedStorage ? `存储盘: ${matchedStorage.target}` : '',
+                                    matchedStorage ? `上传盘: ${matchedStorage.target}` : '',
                                     `可用 ${formatStorageGB(d.free_gb)}`,
                                   ]
                                     .filter(Boolean)
@@ -1420,9 +1420,11 @@ export const Devices: React.FC<DevicesProps> = ({
                                         <span className="px-1 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-500 text-[10px] shrink-0">工作盘</span>
                                       ) : d.mount_point === '/' ? (
                                         <span className="px-1 py-0.5 rounded bg-slate-500/15 text-slate-500 dark:text-slate-400 text-[10px] shrink-0">系统盘</span>
+                                      ) : !matchedStorage ? (
+                                        <span className="px-1 py-0.5 rounded bg-cyan-500/15 text-cyan-600 dark:text-cyan-400 text-[10px] shrink-0">存储盘</span>
                                       ) : null}
                                       {matchedStorage && (
-                                        <span className="px-1 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[10px] shrink-0">存储盘</span>
+                                        <span className="px-1 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[10px] shrink-0">上传盘</span>
                                       )}
                                     </span>
                                     <span className="font-mono text-slate-500 dark:text-slate-400 shrink-0">
@@ -1441,12 +1443,12 @@ export const Devices: React.FC<DevicesProps> = ({
                           </div>
                         </div>
                       ) : (
-                        <div title={singleMatchedStorage ? `存储盘: ${singleMatchedStorage.target}` : undefined}>
+                        <div title={singleMatchedStorage ? `上传盘: ${singleMatchedStorage.target}` : undefined}>
                           <div className="flex justify-between mb-1">
                             <span className="inline-flex items-center gap-1.5 text-slate-400">
                               <HardDrive className="w-3.5 h-3.5" /> {singleLabel} 磁盘
                               {singleMatchedStorage && (
-                                <span className="px-1 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[10px] shrink-0">存储盘</span>
+                                <span className="px-1 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[10px] shrink-0">上传盘</span>
                               )}
                             </span>
                             <span className="font-mono">

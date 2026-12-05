@@ -150,6 +150,74 @@ func TestCachedStorageTargetsColabOrderingAndDiskFallback(t *testing.T) {
 	}
 }
 
+func TestCachedStorageTargetsIgnoresStaleLocalCopyDirWhenNotLocalDirMode(t *testing.T) {
+	store, _, mgr := newRcloneTestEnv(t)
+	_, err := store.Update(func(c *config.AppConfig) {
+		c.Jasna.UploadMode = "rclone"
+		c.Jasna.LocalCopyDir = "~/jasna-archive"
+		c.Jasna.RcloneConfig = "[gdrive]\ntype = drive\n"
+		c.Jasna.DriveDest = "gdrive:Jasna/output"
+		c.SSHNodes = []config.SSHNodeConfig{
+			{
+				ID:   "s2",
+				Name: "Server 2",
+				Host: "10.0.0.2",
+				User: "root",
+				JasnaOverride: &config.AccountJasnaOverride{
+					UploadMode:   "none",
+					LocalCopyDir: "~/jasna-archive",
+				},
+			},
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	canonG4 := rcloneQuotaCacheSessionKey("g4")
+	mgr.mu.Lock()
+	mgr.overviewCache["g4"] = overviewCacheEntry{
+		data: &DeviceOverview{
+			Session: "g4",
+			Env: EnvStatus{
+				IsColab:          true,
+				RcloneInstalled:  true,
+				RcloneConfigured: true,
+				Disks:            []DiskMountInfo{{MountPoint: "/", TotalGB: 100, UsedGB: 20, FreeGB: 80}},
+			},
+		},
+		fetchedAt: time.Now(),
+	}
+	mgr.rcloneQuotaCache[canonG4+"|gdrive:"] = rcloneQuotaCacheEntry{
+		data:      &RcloneQuota{Remote: "gdrive:", TotalBytes: 3000, UsedBytes: 1000, FreeBytes: 2000, HasQuota: true},
+		fetchedAt: time.Now(),
+	}
+	mgr.pathQuotaCache[canonG4+"|local_dir|~/jasna-archive"] = pathQuotaCacheEntry{
+		data: &StorageTargetCapacity{
+			Kind:       "local_dir",
+			Label:      "本地归档",
+			Target:     "~/jasna-archive",
+			MountPoint: "/",
+			TotalBytes: 100,
+			UsedBytes:  20,
+			FreeBytes:  80,
+			HasQuota:   true,
+		},
+		fetchedAt: time.Now(),
+	}
+	mgr.mu.Unlock()
+
+	targets := mgr.CachedStorageTargets("g4")
+	if len(targets) != 1 || targets[0].Kind != "rclone" {
+		t.Fatalf("expected only rclone target when upload_mode=rclone (even with stale local_copy_dir), got %+v", targets)
+	}
+
+	sshTargets := mgr.CachedStorageTargets("ssh::s2", []DiskMountInfo{{MountPoint: "/", TotalGB: 100, UsedGB: 20, FreeGB: 80}})
+	if len(sshTargets) != 0 {
+		t.Fatalf("expected 0 upload targets when upload_mode=none on SSH node, got %+v", sshTargets)
+	}
+}
+
 func stringsJoinLines(lines ...string) string {
 	out := ""
 	for i, l := range lines {

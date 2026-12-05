@@ -289,10 +289,10 @@ struct JasnaEnvCardView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(
                         overview.env.diskList.count > 1 && !extraTargets.isEmpty
-                            ? "存储空间 (\(overview.env.diskList.count) 块硬盘 + 存储盘)"
+                            ? "存储空间 (\(overview.env.diskList.count) 块硬盘 + 上传盘)"
                             : (overview.env.diskList.count > 1
                                ? "多硬盘挂载状态 (\(overview.env.diskList.count) 块)"
-                               : "存储空间 (硬盘 + 存储盘)")
+                               : "存储空间 (硬盘 + 上传盘)")
                     )
                     .font(.caption2.weight(.semibold))
                     .foregroundColor(.secondary)
@@ -305,7 +305,7 @@ struct JasnaEnvCardView: View {
                                     .lineLimit(1)
                                 StatusBadge(text: "工作盘", color: .orange, compact: true)
                                 if matchedSingleStorage != nil {
-                                    StatusBadge(text: "存储盘", color: .green, compact: true)
+                                    StatusBadge(text: "上传盘", color: .green, compact: true)
                                 }
                                 Spacer(minLength: 4)
                                 Text(disk.valueText)
@@ -332,9 +332,11 @@ struct JasnaEnvCardView: View {
                                         StatusBadge(text: "工作盘", color: .orange, compact: true)
                                     } else if diskItem.mountPoint == "/" {
                                         StatusBadge(text: "系统盘", color: .secondary, compact: true)
+                                    } else if matchedStorage == nil {
+                                        StatusBadge(text: "存储盘", color: .cyan, compact: true)
                                     }
                                     if matchedStorage != nil {
-                                        StatusBadge(text: "存储盘", color: .green, compact: true)
+                                        StatusBadge(text: "上传盘", color: .green, compact: true)
                                     }
                                     Spacer(minLength: 4)
                                     Text("\(formatCompactDiskGB(diskItem.usedGB))/\(formatCompactDiskGB(diskItem.totalGB)) (剩\(formatCompactDiskGB(diskItem.freeGB)))")

@@ -751,10 +751,12 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
               const diskTooltip = hasMultiDisk
                 ? diskSummary.disks
                     .map((d) => {
+                      const matchedUpload = isDiskStorageTarget(d.mount_point, storageTargets);
                       const tags: string[] = [];
                       if (d.is_primary) tags.push('工作盘');
                       else if (d.mount_point === '/') tags.push('系统盘');
-                      if (isDiskStorageTarget(d.mount_point, storageTargets)) tags.push('存储盘');
+                      else if (!matchedUpload) tags.push('存储盘');
+                      if (matchedUpload) tags.push('上传盘');
                       const tagText = tags.length > 0 ? ` (${tags.join(' · ')})` : '';
                       return `${d.mount_point}${tagText}: 已用 ${formatStorageGB(d.used_gb)} / ${formatStorageGB(d.total_gb)} · 剩 ${formatStorageGB(d.free_gb)}`;
                     })

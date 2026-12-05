@@ -62,7 +62,7 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
     normalizeInitialUploadMode(initialConfig?.upload_mode)
   );
   const [localCopyDir, setLocalCopyDir] = useState(
-    initialConfig?.local_copy_dir || '~/jasna-archive'
+    initialConfig?.local_copy_dir || ''
   );
   const [releaseVersion, setReleaseVersion] = useState(initialConfig?.release_version || '');
   const [maxConcurrent, setMaxConcurrent] = useState<number>(
@@ -149,7 +149,7 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
         upload_suffix: initialConfig?.upload_suffix ?? '.bin',
         drive_dest: initialConfig?.drive_dest || 'gdrive:Jasna/output',
         drive_mount_dir: initialConfig?.drive_mount_dir || '/content/drive/MyDrive/Jasna/output',
-        local_copy_dir: localCopyDir.trim(),
+        local_copy_dir: uploadMode === 'local_dir' ? localCopyDir.trim() || '~/jasna-archive' : '',
         output_dir: outputDir.trim(),
         rclone_config: clearRclone ? '' : rcloneConfig.trim(),
         drive_chunk_size: initialConfig?.drive_chunk_size || '64M',
@@ -208,7 +208,7 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
         download_dir: applyConfig ? downloadDir.trim() : undefined,
         output_dir: applyConfig ? outputDir.trim() : undefined,
         upload_mode: applyConfig ? uploadMode : undefined,
-        local_copy_dir: applyConfig ? localCopyDir.trim() : undefined,
+        local_copy_dir: applyConfig && uploadMode === 'local_dir' ? localCopyDir.trim() || '~/jasna-archive' : undefined,
         release_version: applyConfig ? releaseVersion.trim() : undefined,
         max_concurrent: applyConfig ? maxConcurrent : undefined,
         auto_upgrade_worker: applyConfig ? autoUpgradeWorker : undefined,
@@ -449,15 +449,17 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
                       <option value="rclone">rclone 无头上传（网盘 / S3）</option>
                     </select>
                   </div>
-                  <div>
-                    <label className="block font-semibold mb-1">上传 / 归档目录 (local_copy_dir)</label>
-                    <input
-                      value={localCopyDir}
-                      onChange={(e) => setLocalCopyDir(e.target.value)}
-                      placeholder="~/jasna-archive 或 /mnt/nas/output"
-                      className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 font-mono"
-                    />
-                  </div>
+                  {uploadMode === 'local_dir' && (
+                    <div>
+                      <label className="block font-semibold mb-1">本地归档目录 (local_copy_dir)</label>
+                      <input
+                        value={localCopyDir}
+                        onChange={(e) => setLocalCopyDir(e.target.value)}
+                        placeholder="默认: ~/jasna-archive（例如 /mnt/nas/output）"
+                        className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 font-mono"
+                      />
+                    </div>
+                  )}
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

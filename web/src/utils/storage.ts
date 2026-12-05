@@ -163,7 +163,7 @@ export interface StorageTargetSummary {
   key: string;
   kind: 'rclone' | 'drive_mount' | 'local_dir' | string;
   kindLabel: string;
-  badgeLabel: '存储盘';
+  badgeLabel: '上传盘';
   target: string;
   displayTarget: string;
   mountPoint?: string;
@@ -213,7 +213,7 @@ function resolveStorageKindLabel(kind: string, fallback?: string): string {
   if (kind === 'drive_mount') return 'GD 直连';
   if (kind === 'rclone') return 'rclone';
   if (kind === 'local_dir') return '本地归档';
-  return (fallback || '').trim() || '存储盘';
+  return (fallback || '').trim() || '上传盘';
 }
 
 export function summarizeStorageTargets(
@@ -254,7 +254,7 @@ export function summarizeStorageTargets(
     const kindLabel = resolveStorageKindLabel(kind, item.label);
     const displayTarget = formatStorageTargetDisplay(kind, target, mp);
     const mpSuffix = mp && mp !== target ? ` [${mp}]` : '';
-    const tooltipText = `存储盘 (${kindLabel}) · ${target}${mpSuffix} · 已用 ${formatBytesHuman(used)}${
+    const tooltipText = `上传盘 (${kindLabel}) · ${target}${mpSuffix} · 已用 ${formatBytesHuman(used)}${
       total > 0 ? ` / 总计 ${formatBytesHuman(total)}` : ''
     } · 剩余 ${formatBytesHuman(free)}`;
 
@@ -262,7 +262,7 @@ export function summarizeStorageTargets(
       key: `${kind}:${target}:${idx}`,
       kind,
       kindLabel,
-      badgeLabel: '存储盘',
+      badgeLabel: '上传盘',
       target,
       displayTarget,
       mountPoint: mp || undefined,

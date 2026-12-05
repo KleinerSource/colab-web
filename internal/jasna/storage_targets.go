@@ -101,17 +101,19 @@ func (m *Manager) configuredStorageTargetSpecsWithOverview(session string, ov *D
 		})
 	}
 
-	localTarget := strings.TrimSpace(cfg.LocalCopyDir)
-	if localTarget == "" && mode == "local_dir" {
-		localTarget = strings.TrimSpace(cfg.OutputDir)
-	}
-	if localTarget != "" {
-		specs = append(specs, storageTargetSpec{
-			kind:     "local_dir",
-			label:    "本地归档",
-			target:   localTarget,
-			isActive: mode == "local_dir",
-		})
+	if mode == "local_dir" {
+		localTarget := strings.TrimSpace(cfg.LocalCopyDir)
+		if localTarget == "" {
+			localTarget = strings.TrimSpace(cfg.OutputDir)
+		}
+		if localTarget != "" {
+			specs = append(specs, storageTargetSpec{
+				kind:     "local_dir",
+				label:    "本地归档",
+				target:   localTarget,
+				isActive: true,
+			})
+		}
 	}
 
 	if len(specs) > 1 {

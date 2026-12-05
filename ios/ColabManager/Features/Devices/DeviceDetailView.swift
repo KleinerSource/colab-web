@@ -261,8 +261,8 @@ struct DeviceDetailView: View {
                     ForEach(tel.disks) { disk in
                         let ratio = disk.totalGB > 0 ? disk.usedGB / disk.totalGB : 0
                         let matchedStorage = StorageTargetCapacity.matchingDiskMount(disk.mountPoint, in: detailTargets)
-                        let roleTag = (disk.isPrimary == true) ? "工作盘" : (disk.mountPoint == "/" ? "系统盘" : "")
-                        let tags = [roleTag, matchedStorage != nil ? "存储盘" : ""].filter { !$0.isEmpty }
+                        let roleTag = (disk.isPrimary == true) ? "工作盘" : (disk.mountPoint == "/" ? "系统盘" : (matchedStorage == nil ? "存储盘" : ""))
+                        let tags = [roleTag, matchedStorage != nil ? "上传盘" : ""].filter { !$0.isEmpty }
                         let tagSuffix = tags.isEmpty ? "" : " [\(tags.joined(separator: "·"))]"
                         MetricProgressBar(
                             label: "\(disk.mountPoint)\(tagSuffix)",
@@ -275,7 +275,7 @@ struct DeviceDetailView: View {
                     let diskRatio = tel.diskTotalGB > 0 ? tel.diskUsedGB / tel.diskTotalGB : 0
                     let singleMount = tel.disks.first?.mountPoint
                     let matchedStorage = singleMount.flatMap { StorageTargetCapacity.matchingDiskMount($0, in: detailTargets) }
-                    let storageSuffix = matchedStorage != nil ? " [存储盘]" : ""
+                    let storageSuffix = matchedStorage != nil ? " [上传盘]" : ""
                     MetricProgressBar(
                         label: (singleMount.map { "\($0) 磁盘" } ?? "磁盘空间") + storageSuffix,
                         valueText: "\(formatDiskSizeGB(tel.diskUsedGB)) / \(formatDiskSizeGB(tel.diskTotalGB))",

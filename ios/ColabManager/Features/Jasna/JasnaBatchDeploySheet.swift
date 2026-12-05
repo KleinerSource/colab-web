@@ -18,7 +18,7 @@ struct JasnaBatchDeploySheet: View {
     @State private var downloadDir = "~/jasna-work/inputs"
     @State private var outputDir = "~/jasna-work/outputs"
     @State private var uploadMode = "none"
-    @State private var localCopyDir = "~/jasna-archive"
+    @State private var localCopyDir = ""
     @State private var releaseVersion = ""
     @State private var maxConcurrent = 3
     @State private var autoUpgradeWorker = true
@@ -428,7 +428,8 @@ struct JasnaBatchDeploySheet: View {
         payload.outputDir = outputDir.trimmingCharacters(in: .whitespacesAndNewlines)
         payload.uploadMode = uploadMode
         payload.autoUpload = uploadMode != "none"
-        payload.localCopyDir = localCopyDir.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedLocalCopy = localCopyDir.trimmingCharacters(in: .whitespacesAndNewlines)
+        payload.localCopyDir = uploadMode == "local_dir" ? (trimmedLocalCopy.isEmpty ? "~/jasna-archive" : trimmedLocalCopy) : ""
         payload.releaseVersion = releaseVersion.trimmingCharacters(in: .whitespacesAndNewlines)
         payload.maxConcurrent = maxConcurrent
         payload.autoUpgradeWorker = autoUpgradeWorker
@@ -451,6 +452,7 @@ struct JasnaBatchDeploySheet: View {
     private func submit() async {
         submitting = true
         defer { submitting = false }
+        let trimmedLocalCopy = localCopyDir.trimmingCharacters(in: .whitespacesAndNewlines)
         let payload = BatchDeployNodesRequest(
             nodes: Array(selectedNodes),
             update: updateExisting,
@@ -460,7 +462,7 @@ struct JasnaBatchDeploySheet: View {
             downloadDir: applyConfig ? downloadDir.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
             outputDir: applyConfig ? outputDir.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
             uploadMode: applyConfig ? uploadMode : nil,
-            localCopyDir: applyConfig ? localCopyDir.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
+            localCopyDir: (applyConfig && uploadMode == "local_dir") ? (trimmedLocalCopy.isEmpty ? "~/jasna-archive" : trimmedLocalCopy) : nil,
             releaseVersion: applyConfig ? releaseVersion.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
             maxConcurrent: applyConfig ? maxConcurrent : nil,
             autoUpgradeWorker: applyConfig ? autoUpgradeWorker : nil,

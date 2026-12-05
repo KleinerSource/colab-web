@@ -2092,7 +2092,7 @@ struct StorageTargetCapacity: Codable, Equatable, Hashable, Identifiable {
     let updatedAt: String?
 
     var id: String { "\(kind)|\(target)" }
-    var displayBadge: String { "存储盘" }
+    var displayBadge: String { "上传盘" }
     var isCloud: Bool { kind == "rclone" || kind == "drive_mount" }
 
     var kindDisplayName: String {
@@ -2100,7 +2100,7 @@ struct StorageTargetCapacity: Codable, Equatable, Hashable, Identifiable {
         case "drive_mount": return "GD 直连"
         case "rclone": return "rclone"
         case "local_dir": return "本地归档"
-        default: return label.isEmpty ? "存储盘" : label
+        default: return label.isEmpty ? "上传盘" : label
         }
     }
 

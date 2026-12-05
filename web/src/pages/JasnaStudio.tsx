@@ -348,6 +348,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   const [startingTaskId, setStartingTaskId] = useState<string>('');
   const [activating, setActivating] = useState(false);
   const [inlineLicenseCode, setInlineLicenseCode] = useState('');
+  const [activateModalOpen, setActivateModalOpen] = useState(false);
 
   // Waiting queue drag-and-drop state (ONLY waiting tasks are draggable/reorderable)
   const [optimisticQueueOrder, setOptimisticQueueOrder] = useState<string[] | null>(null);
@@ -478,6 +479,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
     setExpandedDownloads({});
     setOptimisticQueueOrder(null);
     setInlineLicenseCode('');
+    setActivateModalOpen(false);
     cleanupDragListenersRef.current?.();
     cleanupDragListenersRef.current = null;
     dragSessionRef.current = null;
@@ -492,6 +494,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   useEffect(() => {
     if (!sessionExists) {
       setPreflightOpen(false);
+      setActivateModalOpen(false);
     }
   }, [sessionExists]);
 
@@ -1254,6 +1257,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
     try {
       await api.jasnaActivate(session, code);
       setInlineLicenseCode('');
+      setActivateModalOpen(false);
       pushToast({
         type: 'success',
         title: 'Jasna 在线激活成功',
@@ -2656,44 +2660,49 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                       </span>
                     </span>
                   )}
-                  <span
-                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full leading-4 font-medium ${
-                      initialProbing
-                        ? 'bg-slate-700/40 text-slate-400'
-                        : overview?.env.jasna_installed && overview?.env.activated
-                        ? 'bg-emerald-500/15 text-emerald-400'
-                        : 'bg-amber-500/15 text-amber-400'
-                    }`}
-                  >
-                    {initialProbing ? (
-                      <>
-                        <Loader2 className="w-3 h-3 animate-spin" />
-                        Jasna 检测中...
-                      </>
-                    ) : overview?.env.jasna_installed ? (
-                      (() => {
-                        const rawVer = (overview.env.jasna_version || '').trim();
-                        const baseLabel = rawVer
-                          ? /^jasna\b/i.test(rawVer)
-                            ? rawVer
-                            : `Jasna ${rawVer}`
-                          : 'Jasna 已部署';
-                        return overview.env.activated ? (
-                          <>
-                            <CheckCircle2 className="w-3 h-3" /> {baseLabel} · 已激活
-                          </>
-                        ) : (
-                          <>
-                            <KeyRound className="w-3 h-3" /> {baseLabel} · 待激活
-                          </>
-                        );
-                      })()
-                    ) : (
-                      <>
-                        <ArrowDownCircle className="w-3 h-3 shrink-0" /> Jasna 未部署
-                      </>
-                    )}
-                  </span>
+                  {(() => {
+                    if (initialProbing) {
+                      return (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full leading-4 font-medium bg-slate-700/40 text-slate-400">
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                          Jasna 检测中...
+                        </span>
+                      );
+                    }
+                    if (!overview?.env.jasna_installed) {
+                      return (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full leading-4 font-medium bg-amber-500/15 text-amber-400">
+                          <ArrowDownCircle className="w-3 h-3 shrink-0" /> Jasna 未部署
+                        </span>
+                      );
+                    }
+                    const rawVer = (overview.env.jasna_version || '').trim();
+                    const baseLabel = rawVer
+                      ? /^jasna\b/i.test(rawVer)
+                        ? rawVer
+                        : `Jasna ${rawVer}`
+                      : 'Jasna 已部署';
+                    if (overview.env.activated) {
+                      return (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full leading-4 font-medium bg-emerald-500/15 text-emerald-400">
+                          <CheckCircle2 className="w-3 h-3" /> {baseLabel} · 已激活
+                        </span>
+                      );
+                    }
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setInlineLicenseCode('');
+                          setActivateModalOpen(true);
+                        }}
+                        title="点击输入激活码并在线激活"
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full leading-4 font-medium bg-amber-500/15 text-amber-400 hover:bg-amber-500/25 border border-amber-500/30 cursor-pointer transition-colors"
+                      >
+                        <KeyRound className="w-3 h-3" /> {baseLabel} · 待激活
+                      </button>
+                    );
+                  })()}
                   {(() => {
                     const effectiveNodeUploadMode = (
                       sessionCfgMeta?.effective.upload_mode ||
@@ -2866,32 +2875,6 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                 </div>
               )}
             </div>
-
-            {overview?.env.jasna_installed && !overview?.env.activated && (
-              <div className="flex items-center gap-1.5">
-                <input
-                  type="password"
-                  value={inlineLicenseCode}
-                  onChange={(e) => setInlineLicenseCode(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      void handleActivateNow();
-                    }
-                  }}
-                  placeholder="输入激活码 (--online)"
-                  className="flex-1 min-w-0 max-w-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 text-[11px] font-mono"
-                />
-                <button
-                  type="button"
-                  onClick={() => void handleActivateNow()}
-                  disabled={activating || !inlineLicenseCode.trim()}
-                  className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-[11px] font-semibold disabled:opacity-40 shrink-0 cursor-pointer"
-                >
-                  {activating ? '激活中...' : '激活'}
-                </button>
-              </div>
-            )}
 
             {overview?.deploy?.stage === 'deploying' && (
               <div className="space-y-1 pt-0.5">
@@ -3944,6 +3927,71 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
         bodyClassName="p-4"
       >
         <PreflightPanel session={session} />
+      </Modal>
+
+      {/* Node Online Activation Modal */}
+      <Modal
+        open={activateModalOpen && sessionExists}
+        onClose={() => {
+          if (!activating) {
+            setActivateModalOpen(false);
+            setInlineLicenseCode('');
+          }
+        }}
+        busy={activating}
+        maxWidth="md"
+        icon={<KeyRound className="w-4 h-4 text-amber-500" />}
+        title={
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="truncate">Jasna 在线激活</span>
+            <span className="text-xs font-mono px-2 py-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 truncate">
+              {selectedSessInfo?.name || session}
+            </span>
+          </div>
+        }
+        bodyClassName="p-4"
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void handleActivateNow();
+          }}
+          className="space-y-4 text-xs"
+        >
+          <div className="space-y-1.5">
+            <label className="block font-semibold text-slate-700 dark:text-slate-200">Jasna 激活码</label>
+            <input
+              type="password"
+              autoFocus
+              value={inlineLicenseCode}
+              onChange={(e) => setInlineLicenseCode(e.target.value)}
+              placeholder="输入 Jasna 激活码 (--online)"
+              disabled={activating}
+              className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs font-mono"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-1">
+            <button
+              type="button"
+              disabled={activating}
+              onClick={() => {
+                setActivateModalOpen(false);
+                setInlineLicenseCode('');
+              }}
+              className="px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-40"
+            >
+              取消
+            </button>
+            <button
+              type="submit"
+              disabled={activating || !inlineLicenseCode.trim()}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold cursor-pointer disabled:opacity-40"
+            >
+              {activating && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              {activating ? '激活中...' : '在线激活'}
+            </button>
+          </div>
+        </form>
       </Modal>
     </div>
   );

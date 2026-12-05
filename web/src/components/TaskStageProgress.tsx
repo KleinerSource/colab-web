@@ -191,7 +191,7 @@ export const TaskStageStepper: React.FC<TaskStageStepperProps> = ({ task, compac
     <div
       className={
         compact
-          ? 'flex flex-nowrap items-center gap-0.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden'
+          ? 'flex flex-wrap items-center gap-x-0.5 gap-y-1'
           : 'flex flex-wrap items-center gap-1'
       }
     >
@@ -234,7 +234,7 @@ export const TaskStageStepper: React.FC<TaskStageStepperProps> = ({ task, compac
           <React.Fragment key={st.key}>
             {idx > 0 && (
               <ChevronRight
-                className={`${compact ? 'w-3 h-3' : 'w-3.5 h-3.5'} text-slate-400 dark:text-slate-600 shrink-0`}
+                className={`${compact ? 'w-2.5 h-2.5' : 'w-3.5 h-3.5'} text-slate-400 dark:text-slate-600 shrink-0`}
               />
             )}
             <span

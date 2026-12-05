@@ -343,17 +343,10 @@ struct TaskCenterNodeCard: View {
                 )
             }
 
-            HStack(spacing: 6) {
-                Text(gpuText)
-                    .font(.caption2)
-                    .foregroundColor(.secondary)
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-                Text(node.compactDiskSummaryText)
-                    .font(.caption2.monospacedDigit().weight(.medium))
-                    .foregroundColor(node.isDiskLow ? .orange : .secondary)
-                    .fixedSize(horizontal: true, vertical: false)
-            }
+            Text(gpuText)
+                .font(.caption2)
+                .foregroundColor(.secondary)
+                .lineLimit(1)
 
             if node.online, let gpuMetrics = TaskCenterHelpers.gpuAggregateMetrics(node.gpus) {
                 let utilPct = Int(gpuMetrics.utilPercent.rounded())
@@ -662,7 +655,18 @@ struct RunningManagedTaskCard: View {
 
         VStack(alignment: .leading, spacing: 11) {
             VStack(alignment: .leading, spacing: 8) {
-                HStack(alignment: .center, spacing: 8) {
+                HStack(alignment: .center, spacing: 6) {
+                    if !task.assignedNode.isEmpty {
+                        StatusBadge(
+                            text: task.assignedNodeName.isEmpty ? task.assignedNode : task.assignedNodeName,
+                            color: .green,
+                            icon: "server.rack",
+                            compact: true,
+                            dot: true
+                        )
+                    } else {
+                        StatusBadge(text: "派发中", color: .blue, compact: true, dot: true)
+                    }
                     Text(task.title)
                         .font(.subheadline.weight(.semibold))
                         .foregroundColor(.primary)
@@ -671,21 +675,10 @@ struct RunningManagedTaskCard: View {
                     Text(JasnaHelpers.formatPct(task.progress))
                         .font(.subheadline.monospacedDigit().bold())
                         .foregroundColor(AppTheme.readableTint(runningTint, for: colorScheme))
+                        .fixedSize(horizontal: true, vertical: false)
                 }
 
                 FlowLayout(horizontalSpacing: 6, verticalSpacing: 5) {
-                    if !task.assignedNode.isEmpty {
-                        StatusBadge(
-                            text: task.assignedNodeName.isEmpty ? task.assignedNode : task.assignedNodeName,
-                            color: .green,
-                            icon: "server.rack",
-                            compact: true,
-                            dot: true,
-                            flexibleWidth: true
-                        )
-                    } else {
-                        StatusBadge(text: "派发中", color: .blue, compact: true, dot: true)
-                    }
                     if let eta = JasnaHelpers.parseTaskRemainingTime(
                         task.progressText,
                         stage: task.effectiveStage,

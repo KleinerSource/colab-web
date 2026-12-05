@@ -149,12 +149,24 @@ struct JasnaEnvCardView: View {
                         )
                     }
                     let jasnaBadge = jasnaStatusBadge
-                    StatusBadge(
-                        text: jasnaBadge.text,
-                        color: jasnaBadge.color,
-                        icon: jasnaBadge.icon,
-                        compact: true
-                    )
+                    if overview.env.jasnaInstalled && !overview.env.activated {
+                        Button(action: onActivate) {
+                            StatusBadge(
+                                text: jasnaBadge.text,
+                                color: jasnaBadge.color,
+                                icon: jasnaBadge.icon,
+                                compact: true
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    } else {
+                        StatusBadge(
+                            text: jasnaBadge.text,
+                            color: jasnaBadge.color,
+                            icon: jasnaBadge.icon,
+                            compact: true
+                        )
+                    }
                     let uploadBadge = uploadChannelBadge
                     Button(action: onConfigureDrive) {
                         StatusBadge(
@@ -761,17 +773,6 @@ struct JasnaEnvCardView: View {
                     )
                     .disabled(deploying || activeTaskCount > 0 || isLoadingOverview)
 
-                    if !overview.env.activated {
-                        ActionPillButton(
-                            title: "在线激活",
-                            icon: "key.fill",
-                            tint: .orange,
-                            variant: .tinted,
-                            size: .compact,
-                            action: onActivate
-                        )
-                    }
-
                     if let onPreflight {
                         ActionPillButton(
                             title: "环境预检",
@@ -782,12 +783,6 @@ struct JasnaEnvCardView: View {
                             action: onPreflight
                         )
                     }
-                }
-
-                if activeTaskCount > 0 {
-                    Text("任务运行中暂不可更新 Jasna 版本")
-                        .font(.caption2)
-                        .foregroundColor(.secondary)
                 }
             }
         }

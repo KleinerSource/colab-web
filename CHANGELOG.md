@@ -6,6 +6,12 @@
 
 ### 新增与改进
 
+- **节点环境卡片改为点击「待激活」徽标弹出激活窗并精简 iOS 冗余文案（Web + iOS）**：
+  - Web 端 [`JasnaStudio.tsx`](web/src/pages/JasnaStudio.tsx) 移除节点卡片内的常驻内联激活码输入框与按钮，点击「Jasna ... · 待激活」徽标时弹出独立「Jasna 在线激活」模态框。
+  - iOS 端 [`JasnaEnvCardView.swift`](ios/ColabManager/Features/Jasna/JasnaEnvCardView.swift) 移除底部独立的「在线激活」按钮与「任务运行中暂不可更新 Jasna 版本」提示文本，改为直接点击环境徽标栏中的「Jasna ... · 待激活」徽标打开激活输入弹窗；同时移除 [`JasnaTaskCenterComponents.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCenterComponents.swift) 算力节点状态卡片副标题中的总剩余磁盘展示。
+- **优化运行中任务卡片宽度、设备名称前置与阶段徽标换行（Web + iOS）**：
+  - 将 [`JasnaTaskCenterPanel.tsx`](web/src/components/JasnaTaskCenterPanel.tsx) 中「跨节点运行中」「本地待调度队列」与「历史调度记录」三栏卡片网格统一设为最小宽度 `380px`（`grid gap-2.5 [grid-template-columns:repeat(auto-fill,minmax(min(100%,380px),1fr))]`），并将 [`TaskStageProgress.tsx`](web/src/components/TaskStageProgress.tsx) `compact` 模式下的 `TaskStageStepper` 箭头微调并由横向滚动截断改为自动换行（`flex-wrap gap-y-1`），保证三栏卡片宽度完全一致且不截断阶段徽标。
+  - 在 Web [`JasnaTaskCenterPanel.tsx`](web/src/components/JasnaTaskCenterPanel.tsx) 与 iOS [`JasnaTaskCenterComponents.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCenterComponents.swift)（`RunningManagedTaskCard`）中将运行中任务的执行设备名称徽标前置到影片名称之前展示，方便跨节点并发时快速识别所属设备。
 - **基于 `/tun/m/ccu-info` 精细化区分付费算力等级（Go + Web + iOS）**：
   - 后端 [`resolveTierFromProbe`](internal/colab/tier.go) 在回退至 `ccu-info` 时不再将全部付费账号统一归类为 `paid`：具备 `H100` 权限（且不在 `ineligible_gpus`）推断为 `pro_plus`（展示为 **`Pro+ / Ultra`**），不含 `H100` 权限但具备付费算力/高阶加速器或正余额时推断为 `pro`（展示为 **`Pro / 付费`**），仅正余额且无硬件列表时兜底为 `paid`（`付费算力`）；官方 API 来源维持 `Colab Pro+` / `Colab Pro`。
   - Go 设备限制校验提示（[`SubscriptionTierDisplayLabelWithSource`](internal/colab/tier.go)）、Web 端（[`AccountBadge.tsx`](web/src/components/AccountBadge.tsx)、[`hardware.ts`](web/src/constants/hardware.ts)）与 iOS 端（[`AccountBadgeView.swift`](ios/ColabManager/Components/AccountBadgeView.swift)）同步区分徽章、悬浮说明与受限文案，并更新 [`tier_test.go`](internal/colab/tier_test.go) 与 [`ModelDecodingTests.swift`](ios/ColabManagerTests/ModelDecodingTests.swift) 测试覆盖。

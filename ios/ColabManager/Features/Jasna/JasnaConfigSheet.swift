@@ -574,11 +574,11 @@ struct JasnaConfigSheet: View {
             } else {
                 VStack(alignment: .leading, spacing: 4) {
                     if !rcloneConfigText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        Label("已载入待一次性下发的 rclone.conf", systemImage: "checkmark.circle.fill")
+                        Label("已载入待同步的 rclone.conf", systemImage: "checkmark.circle.fill")
                             .font(.caption)
                             .foregroundColor(.green)
                     } else {
-                        Label("当前节点磁盘已存在 rclone.conf（不继承全局）", systemImage: "checkmark.circle.fill")
+                        Label("当前节点已配置 rclone.conf", systemImage: "checkmark.circle.fill")
                             .font(.caption)
                             .foregroundColor(.green)
                     }
@@ -659,11 +659,11 @@ struct JasnaConfigSheet: View {
 
                 Section {
                     if (rcloneConfigured || nodeCfg?.nodeRcloneConfigSet == true) && !clearRclone {
-                        Label("当前节点磁盘已存在 rclone.conf（粘贴新内容将一次性覆盖）", systemImage: "checkmark.circle.fill")
+                        Label("当前节点已配置 rclone.conf（粘贴新内容将覆盖）", systemImage: "checkmark.circle.fill")
                             .font(.caption)
                             .foregroundColor(.green)
                     } else {
-                        Label("当前节点尚未配置 rclone.conf（无全局继承）", systemImage: "exclamationmark.triangle.fill")
+                        Label("当前节点尚未配置 rclone.conf", systemImage: "exclamationmark.triangle.fill")
                             .font(.caption)
                             .foregroundColor(.orange)
                     }

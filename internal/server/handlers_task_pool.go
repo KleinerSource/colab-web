@@ -455,7 +455,7 @@ func (s *Server) handleBatchDeployNodes(w http.ResponseWriter, r *http.Request) 
 
 	inlineRclone := strings.ReplaceAll(strings.TrimSpace(req.RcloneConfig), "\r\n", "\n")
 	if req.SyncRcloneConfig && inlineRclone == "" {
-		writeError(w, http.StatusBadRequest, "请粘贴或导入本次需要一次性下发的 rclone.conf 内容（不继承全局配置）", "")
+		writeError(w, http.StatusBadRequest, "请粘贴或导入 rclone.conf 内容", "")
 		return
 	}
 	oneShotRclone := ""

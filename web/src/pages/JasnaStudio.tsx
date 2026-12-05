@@ -4307,7 +4307,7 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
           }
           pushToast({
             type: res.ok ? 'success' : 'info',
-            title: res.ok ? '节点配置已保存并一次性下发 rclone 凭证' : '节点配置已保存（通道检测提示）',
+            title: res.ok ? '节点配置已保存并同步 rclone 凭证' : '节点配置已保存（通道检测提示）',
             detail: res.message,
           });
         } catch (syncErr) {
@@ -4815,8 +4815,8 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
                         <div className="flex flex-wrap items-center gap-2 text-[11px]">
                           <span className="font-semibold text-emerald-600 dark:text-emerald-400">
                             {rcloneConfigText.trim()
-                              ? '已载入待一次性下发的 rclone.conf'
-                              : '当前节点已配置 rclone.conf（仅存于该节点磁盘）'}
+                              ? '已载入待同步的 rclone.conf'
+                              : '当前节点已配置 rclone.conf'}
                           </span>
                           <span className="text-slate-500 dark:text-slate-400 font-mono">
                             已识别远端：{availableRcloneRemotes.map((r) => `${r}:`).join(', ') || 'gdrive:'}
@@ -5126,9 +5126,9 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
             <label className="font-semibold">第 2 步：导入或粘贴 rclone.conf</label>
             <div className="flex items-center gap-2">
               {(rcloneReady || nodeCfg?.node_rclone_config_set) && !clearRclone ? (
-                <span className="text-emerald-400">当前节点磁盘已存在 rclone.conf</span>
+                <span className="text-emerald-400">当前节点已配置 rclone.conf</span>
               ) : (
-                <span className="text-amber-400">当前节点尚未配置 rclone.conf（无全局继承）</span>
+                <span className="text-amber-400">当前节点尚未配置 rclone.conf</span>
               )}
               <input
                 ref={rcloneFileInputRef}
@@ -5162,7 +5162,7 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
             }}
             placeholder={
               (rcloneReady || nodeCfg?.node_rclone_config_set)
-                ? '留空表示保持当前节点磁盘上的 rclone.conf；粘贴新内容将一次性覆盖下发到该节点'
+                ? '留空表示保持当前节点的 rclone.conf；粘贴新内容将覆盖当前节点配置'
                 : '[gdrive]\ntype = drive\nscope = drive\ntoken = {"access_token":"...","token_type":"Bearer","refresh_token":"...","expiry":"..."}'
             }
             spellCheck={false}

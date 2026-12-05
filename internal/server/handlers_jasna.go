@@ -764,7 +764,7 @@ func (s *Server) handleUpdateSessionJasnaConfig(w http.ResponseWriter, r *http.R
 			_ = s.jasna.ClearNodeRcloneConfig(r.Context(), targetNodeKey)
 		} else if oneShotRclone != "" {
 			if _, pushErr := s.jasna.SyncNodeRcloneConfig(r.Context(), targetNodeKey, oneShotRclone); pushErr != nil {
-				writeError(w, http.StatusBadRequest, "向节点一次性下发 rclone.conf 失败: "+pushErr.Error(), "")
+				writeError(w, http.StatusBadRequest, "同步 rclone.conf 到节点失败: "+pushErr.Error(), "")
 				return
 			}
 		} else {

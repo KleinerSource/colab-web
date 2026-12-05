@@ -283,11 +283,11 @@ struct JasnaBatchDeploySheet: View {
 
     private var rcloneSection: some View {
         Section {
-            Toggle("一次性下发 rclone.conf 到所选节点（不继承）", isOn: $syncRcloneConfig)
+            Toggle("同步 rclone.conf 到所选节点", isOn: $syncRcloneConfig)
             if syncRcloneConfig {
                 ZStack(alignment: .topLeading) {
                     if rcloneConfig.isEmpty {
-                        Text("粘贴完整 [gdrive] 配置区块（仅一次性写入当前选中节点）")
+                        Text("粘贴完整 [gdrive] 配置区块")
                             .font(.caption.monospaced())
                             .foregroundColor(.secondary)
                             .padding(.horizontal, 12)
@@ -314,9 +314,7 @@ struct JasnaBatchDeploySheet: View {
                 }
             }
         } header: {
-            Text("rclone.conf 凭证（一次性按节点下发）")
-        } footer: {
-            Text("仅当次写入所选节点磁盘，不会写入全局默认模板或单设备继承配置，后续新建设备保持干净无继承。")
+            Text("rclone.conf 凭证")
         }
     }
 
@@ -445,7 +443,7 @@ struct JasnaBatchDeploySheet: View {
     private func submit() async {
         let trimmedRclone = rcloneConfig.trimmingCharacters(in: .whitespacesAndNewlines)
         if syncRcloneConfig && trimmedRclone.isEmpty {
-            store.showToast(.error, title: "请填写 rclone.conf 内容", detail: "rclone 为一次性下发配置，不支持留空继承。")
+            store.showToast(.error, title: "请填写 rclone.conf 内容", detail: "请先粘贴要同步到所选节点的 rclone.conf。")
             return
         }
         submitting = true

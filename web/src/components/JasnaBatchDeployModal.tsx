@@ -169,7 +169,6 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
       pushToast({
         type: 'success',
         title: '批量部署默认配置已保存',
-        detail: uploadMode === 'rclone' ? 'rclone 凭证为一次性按节点下发，未写入全局默认' : undefined,
       });
       onDeployed?.();
     } catch (err) {
@@ -192,8 +191,8 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
     if (syncRcloneConfig && !rcloneConfig.trim()) {
       pushToast({
         type: 'error',
-        title: '尚未提供一次性下发的 rclone.conf 凭证',
-        detail: '请粘贴或导入本次要下发到所选节点的 rclone.conf（不会保存为全局配置，也不会被新设备继承）',
+        title: '请先提供 rclone.conf 内容',
+        detail: '请粘贴或导入要同步到所选节点的 rclone.conf',
       });
       return;
     }
@@ -246,7 +245,7 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
       open
       onClose={onClose}
       title="批量部署 Jasna 与公共配置"
-      subtitle="多选或全选算力节点一键部署；公共安装/输出路径会写入默认模板，rclone.conf 仅一次性下发给本次所选节点，新建设备不会继承。"
+      subtitle="多选或全选算力节点一键部署并同步公共安装/输出路径配置。"
       icon={<Rocket className="w-5 h-5 text-amber-500" />}
       maxWidth="3xl"
       busy={submitting || savingDefaults}
@@ -518,7 +517,7 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
                   onChange={(e) => setSyncRcloneConfig(e.target.checked)}
                   className="accent-amber-500"
                 />
-                一次性下发 <code className="font-mono">rclone.conf</code> 到本次所选节点（不继承）
+                同步 <code className="font-mono">rclone.conf</code> 到所选节点
               </label>
               <div className="flex items-center gap-2">
                 <input
@@ -539,21 +538,16 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
             </div>
 
             {syncRcloneConfig && (
-              <>
-                <textarea
-                  rows={3}
-                  value={rcloneConfig}
-                  onChange={(e) => {
-                    setRcloneConfig(e.target.value);
-                  }}
-                  placeholder={'[gdrive]\ntype = drive\nscope = drive\ntoken = {"access_token":"..."}'}
-                  spellCheck={false}
-                  className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-950 text-slate-100 p-2.5 font-mono text-[11px]"
-                />
-                <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  仅当次推送至已勾选节点磁盘，不会保存为全局共享配置或单设备持久化模板，后续新建 Colab/SSH 设备保持干净无继承。
-                </p>
-              </>
+              <textarea
+                rows={3}
+                value={rcloneConfig}
+                onChange={(e) => {
+                  setRcloneConfig(e.target.value);
+                }}
+                placeholder={'[gdrive]\ntype = drive\nscope = drive\ntoken = {"access_token":"..."}'}
+                spellCheck={false}
+                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-950 text-slate-100 p-2.5 font-mono text-[11px]"
+              />
             )}
           </div>
 

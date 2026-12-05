@@ -1717,13 +1717,6 @@ enum JasnaHelpers {
             let primaryDuration = formatRemainingDuration(runSec)
             guard !primaryDuration.isEmpty else { return nil }
             let primaryLabel = "剩余 \(primaryDuration)"
-            var stageLabel: String?
-            if let stageSec = stageRemainingSec, abs(runSec - stageSec) >= 60 {
-                let stageDur = formatRemainingDuration(stageSec)
-                if !stageDur.isEmpty {
-                    stageLabel = "本阶段 \(stageDur)"
-                }
-            }
             return TaskRemainingTimeInfo(
                 runRemainingSec: runSec,
                 stageRemainingSec: stageRemainingSec,
@@ -1731,15 +1724,22 @@ enum JasnaHelpers {
                 isWholeRun: true,
                 primaryDuration: primaryDuration,
                 primaryLabel: primaryLabel,
-                stageLabel: stageLabel
+                stageLabel: nil
             )
         }
 
         if let stageSec = stageRemainingSec {
+            let modelLower = model.lowercased()
+            let stageLower = stage.lowercased()
+            if modelLower.hasPrefix("ltx")
+                || stageLower == "downloading"
+                || stageLower == "scanning"
+                || stageLower == "uploading" {
+                return nil
+            }
             let primaryDuration = formatRemainingDuration(stageSec)
             guard !primaryDuration.isEmpty else { return nil }
-            let isEarlyLTX = model.lowercased().hasPrefix("ltx") && (stage == "scanning" || stage == "encoding" || stage == "denoising")
-            let primaryLabel = isEarlyLTX ? "本阶段剩余 \(primaryDuration)" : "剩余 \(primaryDuration)"
+            let primaryLabel = "剩余 \(primaryDuration)"
             return TaskRemainingTimeInfo(
                 runRemainingSec: nil,
                 stageRemainingSec: stageSec,

@@ -3672,6 +3672,20 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
             }
           }}
           onOverviewRefresh={() => void fetchOverview(true, true)}
+          onUploadSynced={(syncedMode, ok) => {
+            if (!ok) return;
+            setOverview((prev) => {
+              if (!prev) return prev;
+              const nextEnv = { ...prev.env };
+              if (syncedMode === 'rclone') {
+                nextEnv.rclone_installed = true;
+                nextEnv.rclone_configured = true;
+              } else if (syncedMode === 'drive_mount') {
+                nextEnv.drive_mounted = true;
+              }
+              return { ...prev, env: nextEnv };
+            });
+          }}
           onConfigPersisted={(updatedSessionCfg) => {
             setSessionCfgMeta(updatedSessionCfg);
             void Promise.allSettled([fetchTaskPool(true), loadConfig()]);
@@ -3821,6 +3835,7 @@ interface JasnaConfigModalProps {
   env?: JasnaOverview['env'];
   onOpenTerminal?: () => void;
   onOverviewRefresh?: () => void;
+  onUploadSynced?: (uploadMode: string, ok: boolean) => void;
   onConfigPersisted?: (updated: SessionJasnaConfigResponse) => void;
   onClose: () => void;
   onSaved: (updated: SessionJasnaConfigResponse) => void;
@@ -3834,6 +3849,7 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
   env,
   onOpenTerminal,
   onOverviewRefresh,
+  onUploadSynced,
   onConfigPersisted,
   onClose,
   onSaved,
@@ -4067,6 +4083,9 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
             drive_dest: updated.effective.drive_dest,
             rclone_config: rcloneConfigText.trim() ? rcloneConfigText : undefined,
           });
+          if (res.ok) {
+            onUploadSynced?.('rclone', true);
+          }
           pushToast({
             type: res.ok ? 'success' : 'info',
             title: res.ok ? '节点配置已保存并同步 rclone 凭证' : '节点配置已保存（通道检测提示）',
@@ -4145,6 +4164,9 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
         local_copy_dir: updated.effective.local_copy_dir,
         rclone_config: !clearRclone && rcloneConfigText.trim() ? rcloneConfigText : undefined,
       });
+      if (res.ok) {
+        onUploadSynced?.(testMode, true);
+      }
       setTestResult(res);
       pushToast({
         type: res.ok ? 'success' : 'error',

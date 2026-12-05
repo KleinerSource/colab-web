@@ -31,6 +31,7 @@
   - **双端 UI 与 Worker 优化（累积改动）**：
     - 统一双端任务中心徽章图标、进度文案与剩余时间徽标展示；重构 `ActionButtonChrome` 与无描边按钮样式，修复 iOS 详情页单行排布、历史 Tab 切换及终端节点选择器宽度截断问题。
     - **rclone 配置与上传链路按需自动下载部署**：新增 [`rclone.go`](cmd/colab-worker/rclone.go) 托管检索与自动安装（免 root 优先从官方静态包拉取并部署至 `<jasnaRoot>/bin/rclone`，支持代理转发，失败时兜底系统包管理器）；当节点此前仅以本地模式部署好 Jasna，后续在面板保存/测试 `rclone` 通道或执行 `rclone` 拉取/上传时若缺失会自动下载部署，不再报「缺少 rclone，请先点击一键部署」；同步更新 Worker 至 `2.3.4`（`linux/amd64` 嵌入式二进制已重新生成）并将 `TestUpload` 服务端/iOS 端超时放宽至 90/95 秒。
+    - **修复保存 rclone 配置后网页未即时显示「rclone 就绪」的问题**：[`TestUpload`](internal/jasna/manager.go) 在 `rclone` / `drive_mount` 校验通过后立即乐观更新缓存并推送 SSE（配合 `overviewEpoch` 代际锁屏蔽配置写入前的陈旧并发探测覆盖），Web 端 [`JasnaStudio.tsx`](web/src/pages/JasnaStudio.tsx) 在保存/测试成功后同步刷新前端环境状态，无需手动刷新网页即可切为「rclone 就绪」。
 
 ## [0.8.4] - 2026-12-04
 

@@ -57,9 +57,10 @@ type overviewCacheEntry struct {
 }
 
 type overviewInflightCall struct {
-	done chan struct{}
-	res  *DeviceOverview
-	err  error
+	done  chan struct{}
+	epoch uint64
+	res   *DeviceOverview
+	err   error
 }
 
 type downloadsCacheEntry struct {
@@ -134,6 +135,7 @@ type Manager struct {
 	sysMetricsCompatCache  map[string]sysMetricsCompatCacheEntry
 	preflightCache         map[string]preflightCacheEntry
 	overviewCache          map[string]overviewCacheEntry
+	overviewEpoch          map[string]uint64
 	overviewInflight       map[string]*overviewInflightCall
 	downloadsCache         map[string]downloadsCacheEntry
 	downloadsInflight      map[string]*downloadsInflightCall
@@ -188,6 +190,7 @@ func NewManager(runner colab.Runner, store *config.Store, notifier *notify.Teleg
 		sysMetricsCompatCache:  make(map[string]sysMetricsCompatCacheEntry),
 		preflightCache:         make(map[string]preflightCacheEntry),
 		overviewCache:          make(map[string]overviewCacheEntry),
+		overviewEpoch:          make(map[string]uint64),
 		overviewInflight:       make(map[string]*overviewInflightCall),
 		downloadsCache:         make(map[string]downloadsCacheEntry),
 		downloadsInflight:      make(map[string]*downloadsInflightCall),
@@ -866,28 +869,50 @@ func (m *Manager) RefreshOverview(session string) {
 }
 
 func (m *Manager) markOverviewStaleAndRefresh(session string, optimisticTask *TaskStatus) {
+	if optimisticTask == nil {
+		m.markOverviewMutateAndRefresh(session, false, nil)
+		return
+	}
+	m.markOverviewMutateAndRefresh(session, true, func(cloned *DeviceOverview) {
+		replaced := false
+		for i := range cloned.Tasks {
+			if cloned.Tasks[i].ID == optimisticTask.ID {
+				cloned.Tasks[i] = *optimisticTask
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			cloned.Tasks = append([]TaskStatus{*optimisticTask}, cloned.Tasks...)
+		}
+		maxConc := cloned.MaxConcurrent
+		if maxConc <= 0 && m.store != nil {
+			maxConc = effectiveMaxConcurrent(m.sessionJasnaConfig(session))
+		}
+		recomputeOverviewTaskStats(cloned, maxConc)
+	})
+}
+
+func (m *Manager) markOverviewEnvAndRefresh(session string, mutateEnv func(*EnvStatus)) {
+	m.markOverviewMutateAndRefresh(session, false, func(cloned *DeviceOverview) {
+		if mutateEnv != nil {
+			mutateEnv(&cloned.Env)
+		}
+	})
+}
+
+func (m *Manager) markOverviewMutateAndRefresh(session string, notifyActivity bool, mutate func(*DeviceOverview)) {
 	var broadcastOv *DeviceOverview
 	m.mu.Lock()
+	if m.overviewEpoch == nil {
+		m.overviewEpoch = make(map[string]uint64)
+	}
+	m.overviewEpoch[session]++
 	if ce, ok := m.overviewCache[session]; ok && ce.data != nil {
 		ce.fetchedAt = time.Time{}
-		if optimisticTask != nil {
+		if mutate != nil {
 			cloned := cloneOverview(ce.data)
-			replaced := false
-			for i := range cloned.Tasks {
-				if cloned.Tasks[i].ID == optimisticTask.ID {
-					cloned.Tasks[i] = *optimisticTask
-					replaced = true
-					break
-				}
-			}
-			if !replaced {
-				cloned.Tasks = append([]TaskStatus{*optimisticTask}, cloned.Tasks...)
-			}
-			maxConc := cloned.MaxConcurrent
-			if maxConc <= 0 && m.store != nil {
-				maxConc = effectiveMaxConcurrent(m.sessionJasnaConfig(session))
-			}
-			recomputeOverviewTaskStats(cloned, maxConc)
+			mutate(cloned)
 			ce.data = cloned
 			broadcastOv = cloneOverview(cloned)
 		}
@@ -902,11 +927,11 @@ func (m *Manager) markOverviewStaleAndRefresh(session string, optimisticTask *Ta
 		}
 		hub.nudge()
 	}
-	if optimisticTask != nil {
+	if notifyActivity {
 		m.maybeNotifyActivityChanged(session)
-		if broadcastOv != nil && m.scheduler != nil {
-			m.scheduler.SyncNodeOverview(session, broadcastOv)
-		}
+	}
+	if broadcastOv != nil && m.scheduler != nil {
+		m.scheduler.SyncNodeOverview(session, broadcastOv)
 	}
 
 	if m.requireOnlineSession(session) == nil {
@@ -1474,8 +1499,19 @@ func (m *Manager) TestUpload(ctx context.Context, session string, override *Test
 		if strings.HasPrefix(line, "{") {
 			if jErr := json.Unmarshal([]byte(line), &resp); jErr == nil {
 				// Refresh overview cache whenever rclone.conf was synced or upload check completed
-				// so Drive readiness badges (rclone_configured / drive_mounted) reflect live VM state.
-				m.markOverviewStaleAndRefresh(session, nil)
+				// so Drive readiness badges (rclone_configured / drive_mounted) reflect live VM state immediately.
+				if resp.OK && uploadMode == "rclone" {
+					m.markOverviewEnvAndRefresh(session, func(env *EnvStatus) {
+						env.RcloneInstalled = true
+						env.RcloneConfigured = true
+					})
+				} else if resp.OK && uploadMode == "drive_mount" {
+					m.markOverviewEnvAndRefresh(session, func(env *EnvStatus) {
+						env.DriveMounted = true
+					})
+				} else {
+					m.markOverviewStaleAndRefresh(session, nil)
+				}
 				return resp.OK, resp.Message, nil
 			}
 		}
@@ -2118,7 +2154,11 @@ func (m *Manager) refreshOverviewAsync(session string) {
 		m.mu.Unlock()
 		return
 	}
-	call := &overviewInflightCall{done: make(chan struct{})}
+	var epoch uint64
+	if m.overviewEpoch != nil {
+		epoch = m.overviewEpoch[session]
+	}
+	call := &overviewInflightCall{done: make(chan struct{}), epoch: epoch}
 	m.overviewInflight[session] = call
 	m.bgWG.Add(1)
 	m.mu.Unlock()
@@ -2138,7 +2178,13 @@ func (m *Manager) executeAndStoreOverview(ctx context.Context, session string, c
 	if cur, ok := m.overviewInflight[session]; ok && cur == call {
 		delete(m.overviewInflight, session)
 	}
-	if err == nil && res != nil {
+	var curEpoch uint64
+	if m.overviewEpoch != nil {
+		curEpoch = m.overviewEpoch[session]
+	}
+	isStaleEpoch := curEpoch != call.epoch
+	stopped := m.stopped
+	if err == nil && res != nil && !isStaleEpoch {
 		m.overviewCache[session] = overviewCacheEntry{
 			data:      res,
 			fetchedAt: time.Now(),
@@ -2154,10 +2200,10 @@ func (m *Manager) executeAndStoreOverview(ctx context.Context, session string, c
 	hub := m.streamHubs[session]
 	m.mu.Unlock()
 
-	if err == nil && res != nil && hub != nil {
+	if err == nil && res != nil && !isStaleEpoch && hub != nil {
 		hub.broadcast(SessionStreamEvent{Type: "overview", Overview: cloneOverview(res)})
 	}
-	if err == nil && res != nil {
+	if err == nil && res != nil && !isStaleEpoch {
 		m.maybeNotifyActivityChanged(session)
 		if m.scheduler != nil {
 			m.scheduler.SyncNodeOverview(session, res)
@@ -2167,6 +2213,9 @@ func (m *Manager) executeAndStoreOverview(ctx context.Context, session string, c
 	call.res = res
 	call.err = err
 	close(call.done)
+	if isStaleEpoch && !stopped && m.requireOnlineSession(session) == nil {
+		m.refreshOverviewAsync(session)
+	}
 	if err != nil || res == nil {
 		return nil, err
 	}
@@ -2220,9 +2269,16 @@ func (m *Manager) GetOverviewWithOptions(ctx context.Context, session string, fo
 			}
 		}
 		if call, ok := m.overviewInflight[session]; ok {
+			var wantEpoch uint64
+			if m.overviewEpoch != nil {
+				wantEpoch = m.overviewEpoch[session]
+			}
 			m.mu.Unlock()
 			select {
 			case <-call.done:
+				if force && call.epoch < wantEpoch && ctx.Err() == nil {
+					continue
+				}
 				if call.err == nil && call.res != nil {
 					return cloneOverview(call.res), nil
 				}
@@ -2245,7 +2301,11 @@ func (m *Manager) GetOverviewWithOptions(ctx context.Context, session string, fo
 				return nil, formatOverviewProbeError(ctx.Err())
 			}
 		}
-		call := &overviewInflightCall{done: make(chan struct{})}
+		var callEpoch uint64
+		if m.overviewEpoch != nil {
+			callEpoch = m.overviewEpoch[session]
+		}
+		call := &overviewInflightCall{done: make(chan struct{}), epoch: callEpoch}
 		m.overviewInflight[session] = call
 		m.mu.Unlock()
 

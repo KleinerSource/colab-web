@@ -250,15 +250,7 @@ export function parseTaskRemainingTime(
     const primaryDuration = formatRemainingDuration(runRemainingSec);
     if (!primaryDuration) return null;
     const primaryLabel = `剩余 ${primaryDuration}`;
-    let stageLabel: string | undefined;
-    let tooltip = `整任务预计剩余: ${primaryDuration}`;
-    if (stageRemainingSec !== undefined && Math.abs(runRemainingSec - stageRemainingSec) >= 60) {
-      const stageDur = formatRemainingDuration(stageRemainingSec);
-      if (stageDur) {
-        stageLabel = `本阶段 ${stageDur}`;
-        tooltip = `整任务预计剩余: ${primaryDuration}（含后续阶段）\n当前阶段预计剩余: ${stageDur}`;
-      }
-    }
+    const tooltip = `整任务预计剩余: ${primaryDuration}`;
     return {
       runRemainingSec,
       stageRemainingSec,
@@ -266,28 +258,31 @@ export function parseTaskRemainingTime(
       isWholeRun: true,
       primaryDuration,
       primaryLabel,
-      stageLabel,
       tooltip,
     };
   }
 
   if (stageRemainingSec !== undefined) {
+    const modelLower = (opts?.model || '').toLowerCase();
+    const stageLower = (opts?.stage || '').toLowerCase();
+    if (
+      modelLower.startsWith('ltx') ||
+      stageLower === 'downloading' ||
+      stageLower === 'scanning' ||
+      stageLower === 'uploading'
+    ) {
+      return null;
+    }
     const primaryDuration = formatRemainingDuration(stageRemainingSec);
     if (!primaryDuration) return null;
-    const isEarlyLTX =
-      (opts?.model || '').toLowerCase().startsWith('ltx') &&
-      (opts?.stage === 'scanning' || opts?.stage === 'encoding' || opts?.stage === 'denoising');
-    const primaryLabel = isEarlyLTX ? `本阶段剩余 ${primaryDuration}` : `剩余 ${primaryDuration}`;
-    const tooltip = isEarlyLTX
-      ? `当前阶段预计剩余: ${primaryDuration}（整任务剩余时间将在进入编码阶段后由 Jasna 估算）`
-      : `当前阶段预计剩余: ${primaryDuration}`;
+    const primaryLabel = `剩余 ${primaryDuration}`;
     return {
       stageRemainingSec,
       primarySec: stageRemainingSec,
       isWholeRun: false,
       primaryDuration,
       primaryLabel,
-      tooltip,
+      tooltip: `预计剩余: ${primaryDuration}`,
     };
   }
 

@@ -1893,10 +1893,96 @@ func TestTestUploadOverrideAndOverviewInvalidation(t *testing.T) {
 	}
 
 	mgr.mu.Lock()
-	staleAt := mgr.overviewCache["g4"].fetchedAt
+	ceAfter := mgr.overviewCache["g4"]
+	staleAt := ceAfter.fetchedAt
+	rcloneCfgAfter := ceAfter.data.Env.RcloneConfigured
+	rcloneInstAfter := ceAfter.data.Env.RcloneInstalled
 	mgr.mu.Unlock()
 	if !staleAt.IsZero() {
 		t.Fatalf("expected overview cache for g4 to be invalidated after TestUpload, got fetchedAt=%v", staleAt)
+	}
+	if !rcloneCfgAfter || !rcloneInstAfter {
+		t.Fatalf("expected TestUpload(ok=true, rclone) to optimistically mark RcloneInstalled & RcloneConfigured true, got installed=%v configured=%v", rcloneInstAfter, rcloneCfgAfter)
+	}
+}
+
+func TestTestUploadOptimisticallyUpdatesOverviewAndBlocksStaleInflight(t *testing.T) {
+	tmp := t.TempDir()
+	sessionsPath := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessionsPath, []byte(`{"g4":{"name":"g4","endpoint":"m-s-test"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "webcfg.json"), config.AppOverrides{
+		SessionConfigPath: sessionsPath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	probeStarted := make(chan struct{})
+	releaseFirstProbe := make(chan struct{})
+	var probeSeq atomic.Int32
+
+	runner := &spyRunner{
+		onRun: func(args []string, script string) (colab.RunResult, error) {
+			if strings.Contains(script, "test-upload") {
+				return colab.RunResult{Stdout: `{"ok":true,"message":"rclone ready"}` + "\n"}, nil
+			}
+			seq := probeSeq.Add(1)
+			if seq == 1 {
+				close(probeStarted)
+				<-releaseFirstProbe
+				return colab.RunResult{Stdout: overviewSentinel + `{"env":{"jasna_installed":true,"rclone_installed":false,"rclone_configured":false},"tasks":[]}` + "\n"}, nil
+			}
+			return colab.RunResult{Stdout: overviewSentinel + `{"env":{"jasna_installed":true,"rclone_installed":true,"rclone_configured":true},"tasks":[]}` + "\n"}, nil
+		},
+	}
+	mgr := NewManager(runner, store, nil, nil)
+	defer mgr.Shutdown()
+
+	mgr.mu.Lock()
+	mgr.workerReady["g4"] = workerbin.SHA256()
+	mgr.overviewCache["g4"] = overviewCacheEntry{
+		data:      &DeviceOverview{Env: EnvStatus{JasnaInstalled: true, RcloneInstalled: false, RcloneConfigured: false}},
+		fetchedAt: time.Now(),
+	}
+	mgr.mu.Unlock()
+
+	// Start a concurrent force overview probe BEFORE TestUpload completes (epoch 0).
+	staleCallDone := make(chan struct{})
+	go func() {
+		defer close(staleCallDone)
+		_, _ = mgr.GetOverviewWithOptions(context.Background(), "g4", true)
+	}()
+
+	<-probeStarted
+
+	// Perform TestUpload while the pre-sync probe is still in flight; this bumps overviewEpoch to 1
+	// and optimistically sets RcloneInstalled=true, RcloneConfigured=true.
+	ok, _, err := mgr.TestUpload(context.Background(), "g4", &TestUploadRequest{
+		UploadMode:   "rclone",
+		DriveDest:    "gdrive:Jasna/output",
+		RcloneConfig: "[gdrive]\ntype = drive\n",
+	})
+	if err != nil || !ok {
+		t.Fatalf("TestUpload failed: ok=%v err=%v", ok, err)
+	}
+
+	// Release the pre-sync probe which returns rclone_configured: false; it must NOT overwrite epoch 1 cache.
+	close(releaseFirstProbe)
+	<-staleCallDone
+
+	mgr.mu.Lock()
+	cachedEnv := mgr.overviewCache["g4"].data.Env
+	mgr.mu.Unlock()
+	if !cachedEnv.RcloneConfigured || !cachedEnv.RcloneInstalled {
+		t.Fatalf("expected stale pre-sync probe NOT to overwrite optimistic rclone state, got %+v", cachedEnv)
+	}
+
+	// Force-fetching overview afterwards returns fresh post-sync state (rclone_configured: true).
+	fresh, err := mgr.GetOverviewWithOptions(context.Background(), "g4", true)
+	if err != nil || fresh == nil || !fresh.Env.RcloneConfigured || !fresh.Env.RcloneInstalled {
+		t.Fatalf("expected fresh force GetOverview to report rclone_configured=true, got err=%v ov=%+v", err, fresh)
 	}
 }
 

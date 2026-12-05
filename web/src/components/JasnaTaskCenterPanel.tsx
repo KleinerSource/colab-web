@@ -997,11 +997,11 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
       <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
         <div className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
           <Play className="w-3.5 h-3.5 text-emerald-400 fill-current" />
-          跨节点运行中 ({runningTasks.length})
+          运行中的任务 ({runningTasks.length})
         </div>
 
         {runningTasks.length === 0 ? (
-          <div className="text-xs text-slate-500 py-2">当前无正在运行的跨节点任务</div>
+          <div className="text-xs text-slate-500 py-2">当前无正在运行的任务</div>
         ) : (
           <div className="grid gap-2.5 [grid-template-columns:repeat(auto-fill,minmax(min(100%,380px),1fr))]">
             {runningTasks.map((mt) => {

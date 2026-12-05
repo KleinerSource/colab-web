@@ -339,7 +339,7 @@ struct JasnaTaskCenterView: View {
         } else {
             if !runningTasks.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
-                    SectionHeaderRow(title: "跨节点运行中", count: runningTasks.count)
+                    SectionHeaderRow(title: "运行中的任务", count: runningTasks.count)
                     ForEach(runningTasks) { mt in
                         RunningManagedTaskCard(
                             task: mt,

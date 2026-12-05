@@ -606,6 +606,8 @@ struct NodeScheduleCandidate: Codable, Identifiable, Equatable, Hashable {
     let deployNeedsConfirm: Bool
     let rcloneInstalled: Bool
     let rcloneReady: Bool
+    let rcloneQuota: RcloneQuota?
+    let storageTargets: [StorageTargetCapacity]?
     let driveMounted: Bool
     let diskUsedGB: Double?
     let diskTotalGB: Double?
@@ -652,6 +654,8 @@ struct NodeScheduleCandidate: Codable, Identifiable, Equatable, Hashable {
         case deployNeedsConfirm = "deploy_needs_confirm"
         case rcloneInstalled = "rclone_installed"
         case rcloneReady = "rclone_ready"
+        case rcloneQuota = "rclone_quota"
+        case storageTargets = "storage_targets"
         case driveMounted = "drive_mounted"
         case diskUsedGB = "disk_used_gb"
         case diskTotalGB = "disk_total_gb"
@@ -700,6 +704,8 @@ struct NodeScheduleCandidate: Codable, Identifiable, Equatable, Hashable {
         deployNeedsConfirm = try c.decodeIfPresent(Bool.self, forKey: .deployNeedsConfirm) ?? false
         rcloneInstalled = try c.decodeIfPresent(Bool.self, forKey: .rcloneInstalled) ?? false
         rcloneReady = try c.decodeIfPresent(Bool.self, forKey: .rcloneReady) ?? false
+        rcloneQuota = try c.decodeIfPresent(RcloneQuota.self, forKey: .rcloneQuota)
+        storageTargets = try c.decodeIfPresent([StorageTargetCapacity].self, forKey: .storageTargets)
         driveMounted = try c.decodeIfPresent(Bool.self, forKey: .driveMounted) ?? false
         diskUsedGB = try c.decodeIfPresent(Double.self, forKey: .diskUsedGB)
         diskTotalGB = try c.decodeIfPresent(Double.self, forKey: .diskTotalGB)

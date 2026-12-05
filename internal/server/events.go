@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -76,6 +77,54 @@ func (h *globalEventHub) publish(event string, data any) {
 	}
 }
 
+func (s *Server) enrichSessionsWithRcloneQuota(list []colab.SessionInfo) []colab.SessionInfo {
+	if s == nil || s.jasna == nil || len(list) == 0 {
+		return list
+	}
+	out := make([]colab.SessionInfo, len(list))
+	copy(out, list)
+	for i := range out {
+		if out[i].IsOrphan {
+			continue
+		}
+		statusUpper := strings.ToUpper(strings.TrimSpace(out[i].Status))
+		if statusUpper == "OFFLINE" || statusUpper == "ERROR" || statusUpper == "STOPPED" {
+			continue
+		}
+		key := strings.TrimSpace(out[i].Key)
+		if key == "" {
+			key = out[i].Name
+		}
+		configured := s.jasna.IsRcloneConfiguredForSession(key)
+		out[i].RcloneConfigured = configured
+		if configured {
+			if q := s.jasna.CachedRcloneQuota(key); q != nil && q.HasQuota {
+				out[i].RcloneQuota = q
+			}
+		} else {
+			out[i].RcloneQuota = nil
+		}
+		out[i].StorageTargets = s.jasna.CachedStorageTargets(key)
+		s.jasna.WarmStorageTargetsAsync(key)
+	}
+	return out
+}
+
+func (s *Server) broadcastEnrichedSessions() {
+	if s == nil || s.eventsHub == nil {
+		return
+	}
+	if s.nodeReg != nil {
+		s.eventsHub.publish("sessions", map[string]any{"sessions": s.enrichSessionsWithRcloneQuota(s.nodeReg.CachedNodes())})
+		return
+	}
+	if s.colabSvc != nil {
+		if list, has := s.colabSvc.CachedSessions(); has {
+			s.eventsHub.publish("sessions", map[string]any{"sessions": s.enrichSessionsWithRcloneQuota(list)})
+		}
+	}
+}
+
 func (s *Server) emitSessionsUpdate() {
 	if s.nodeReg != nil {
 		s.nodeReg.EmitSnapshot()
@@ -90,7 +139,7 @@ func (s *Server) bindEventHooks() {
 	if s.nodeReg != nil {
 		s.nodeReg.SetActivityProvider(s.resolveSessionActivity)
 		s.nodeReg.SetChangeHook(func(list []colab.SessionInfo) {
-			s.eventsHub.publish("sessions", map[string]any{"sessions": list})
+			s.eventsHub.publish("sessions", map[string]any{"sessions": s.enrichSessionsWithRcloneQuota(list)})
 			if s.notifier != nil {
 				for _, alert := range s.notifier.CheckSessionRuntimes(list) {
 					s.eventsHub.publish("runtime_alert", alert)
@@ -114,7 +163,7 @@ func (s *Server) bindEventHooks() {
 					s.nodeReg.EmitSnapshotWithColab(list)
 					return
 				}
-				s.eventsHub.publish("sessions", map[string]any{"sessions": list})
+				s.eventsHub.publish("sessions", map[string]any{"sessions": s.enrichSessionsWithRcloneQuota(list)})
 				if s.notifier != nil {
 					for _, alert := range s.notifier.CheckSessionRuntimes(list) {
 						s.eventsHub.publish("runtime_alert", alert)
@@ -147,6 +196,9 @@ func (s *Server) bindEventHooks() {
 	if s.jasna != nil {
 		s.jasna.SetActivityHook(func(_ string) {
 			s.emitSessionsUpdate()
+		})
+		s.jasna.SetRcloneQuotaHook(func(_ string) {
+			s.broadcastEnrichedSessions()
 		})
 		s.jasna.SetTaskPoolHook(func(snap jasna.TaskPoolSnapshot) {
 			s.eventsHub.publish("task_pool", snap)
@@ -292,7 +344,7 @@ func (s *Server) handleGlobalEventsStream(w http.ResponseWriter, r *http.Request
 
 	// Immediately push available cached snapshots (zero blocking).
 	if s.nodeReg != nil {
-		if !writeSSEEvent(w, flusher, "sessions", map[string]any{"sessions": s.nodeReg.CachedNodes()}) {
+		if !writeSSEEvent(w, flusher, "sessions", map[string]any{"sessions": s.enrichSessionsWithRcloneQuota(s.nodeReg.CachedNodes())}) {
 			return
 		}
 		if s.colabSvc != nil && (s.store == nil || s.store.IsColabEnabled()) {
@@ -306,7 +358,7 @@ func (s *Server) handleGlobalEventsStream(w http.ResponseWriter, r *http.Request
 		}
 	} else if s.colabSvc != nil {
 		if list, has := s.colabSvc.CachedSessions(); has {
-			if !writeSSEEvent(w, flusher, "sessions", map[string]any{"sessions": list}) {
+			if !writeSSEEvent(w, flusher, "sessions", map[string]any{"sessions": s.enrichSessionsWithRcloneQuota(list)}) {
 				return
 			}
 		} else {

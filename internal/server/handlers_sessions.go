@@ -10,6 +10,7 @@ import (
 	"jasna-studio/internal/colab"
 	"jasna-studio/internal/config"
 	"jasna-studio/internal/eventlog"
+	"jasna-studio/internal/jasna"
 	"jasna-studio/internal/jobs"
 	"jasna-studio/internal/nodes"
 	"jasna-studio/internal/terminal"
@@ -30,6 +31,7 @@ func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 			writeCLIError(w, http.StatusBadGateway, err)
 			return
 		}
+		list = s.enrichSessionsWithRcloneQuota(list)
 		writeJSON(w, http.StatusOK, map[string]any{
 			"sessions": list,
 			"nodes":    list,
@@ -56,6 +58,7 @@ func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 		writeCLIError(w, http.StatusBadGateway, err)
 		return
 	}
+	list = s.enrichSessionsWithRcloneQuota(list)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"sessions": list,
 	})
@@ -194,6 +197,38 @@ func (s *Server) handleSessionTelemetry(w http.ResponseWriter, r *http.Request) 
 	if err != nil {
 		writeCLIError(w, http.StatusBadGateway, err)
 		return
+	}
+	if s.jasna != nil {
+		configured := s.jasna.IsRcloneConfiguredForSession(name)
+		cp := *tel
+		cp.RcloneConfigured = configured
+		if configured {
+			if q := s.jasna.CachedRcloneQuota(name); q != nil && q.HasQuota {
+				cp.RcloneQuota = q
+			} else {
+				cp.RcloneQuota = nil
+			}
+		} else {
+			cp.RcloneQuota = nil
+		}
+		var telDisks []jasna.DiskMountInfo
+		if len(tel.Disks) > 0 {
+			telDisks = make([]jasna.DiskMountInfo, len(tel.Disks))
+			for i, d := range tel.Disks {
+				telDisks[i] = jasna.DiskMountInfo{
+					MountPoint: d.MountPoint,
+					Device:     d.Device,
+					FSType:     d.FSType,
+					UsedGB:     d.UsedGB,
+					TotalGB:    d.TotalGB,
+					FreeGB:     d.FreeGB,
+					IsPrimary:  d.IsPrimary,
+				}
+			}
+		}
+		s.jasna.WarmStorageTargetsAsyncWithForce(name, force)
+		cp.StorageTargets = s.jasna.CachedStorageTargets(name, telDisks)
+		tel = &cp
 	}
 	writeJSON(w, http.StatusOK, tel)
 }

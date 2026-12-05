@@ -12,6 +12,7 @@ import {
   Film,
   Flame,
   FolderOpen,
+  HardDrive,
   Play,
   Plus,
   Server,
@@ -35,6 +36,7 @@ import { NodeRequiredEmptyState } from '../components/NodeRequiredEmptyState';
 import { useToast } from '../components/Toast';
 import { useConfirm } from '../components/ui/ConfirmDialog';
 import { getSessionRuntimeStats } from '../utils/runtime';
+import { summarizeStorageTargets } from '../utils/storage';
 
 interface DashboardProps {
   sessions: SessionInfo[];
@@ -51,6 +53,7 @@ interface DashboardProps {
   onNavigate: (tab: NavTab, session?: string) => void;
   onOpenCreate: () => void;
   onOpenWizard: (source?: WizardSource) => void;
+  onOpenRcloneFiles?: (session: string) => void;
   onRefresh: () => void;
 }
 
@@ -76,6 +79,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
   onNavigate,
   onOpenCreate,
   onOpenWizard,
+  onOpenRcloneFiles,
   onRefresh,
 }) => {
   const { pushToast } = useToast();
@@ -478,6 +482,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                   : !s.provider || s.provider === 'colab';
               const runtimeStats = hasLimit ? getSessionRuntimeStats(s.created_at, nowMs, runtimeAlertIntervalHours) : null;
               const hwSummary = [s.hardware, s.os_info || s.shape].filter(Boolean).join(' · ') || '-';
+              const storageTargets = summarizeStorageTargets(s.storage_targets, s.rclone_quota);
               return (
                 <div
                   key={`${sessionKey}-${s.endpoint}`}
@@ -548,6 +553,87 @@ export const Dashboard: React.FC<DashboardProps> = ({
                   >
                     {hwSummary}
                   </div>
+
+                  {/* Row 3.5: Configured Storage Targets Capacity */}
+                  {storageTargets.length > 0 && (
+                    <div className="space-y-1.5">
+                      {storageTargets.map((st) => {
+                        const isClickableRclone = st.kind === 'rclone' && Boolean(onOpenRcloneFiles);
+                        const iconCls =
+                          st.kind === 'drive_mount'
+                            ? 'text-sky-400'
+                            : st.kind === 'local_dir'
+                            ? 'text-violet-400'
+                            : 'text-emerald-400';
+                        const valCls = st.isCritical
+                          ? 'text-rose-400'
+                          : st.isLow
+                          ? 'text-amber-400'
+                          : st.kind === 'drive_mount'
+                          ? 'text-sky-400'
+                          : st.kind === 'local_dir'
+                          ? 'text-violet-400'
+                          : 'text-emerald-400';
+                        const barCls = st.isCritical
+                          ? 'bg-rose-500'
+                          : st.isLow
+                          ? 'bg-amber-500'
+                          : st.kind === 'drive_mount'
+                          ? 'bg-sky-500'
+                          : st.kind === 'local_dir'
+                          ? 'bg-violet-500'
+                          : 'bg-emerald-500';
+                        const content = (
+                          <>
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="inline-flex items-center gap-1 min-w-0">
+                                {st.isCloud ? (
+                                  <Cloud className={`w-3 h-3 shrink-0 ${iconCls}`} />
+                                ) : (
+                                  <HardDrive className={`w-3 h-3 shrink-0 ${iconCls}`} />
+                                )}
+                                <code className="font-mono text-slate-600 dark:text-slate-300 truncate">{st.displayTarget}</code>
+                                <span className="px-1 rounded bg-emerald-500/15 text-emerald-500 dark:text-emerald-400 text-[10px] shrink-0">
+                                  {st.badgeLabel}
+                                </span>
+                              </span>
+                              <span className={`font-mono font-medium tabular-nums shrink-0 ${valCls}`}>
+                                {st.valueText}
+                              </span>
+                            </div>
+                            <div className="h-1 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                              <div
+                                className={`h-full rounded-full transition-all duration-500 ${barCls}`}
+                                style={{ width: `${st.pct}%` }}
+                              />
+                            </div>
+                          </>
+                        );
+                        if (isClickableRclone) {
+                          return (
+                            <button
+                              key={st.key}
+                              type="button"
+                              onClick={() => onOpenRcloneFiles?.(sessionKey)}
+                              title={`${st.tooltipText}（点击查看云盘文件）`}
+                              className="w-full text-left space-y-1 text-[11px] rounded-lg border border-emerald-500/20 bg-emerald-500/5 hover:bg-emerald-500/10 px-2.5 py-1.5 transition-colors cursor-pointer"
+                            >
+                              {content}
+                            </button>
+                          );
+                        }
+                        return (
+                          <div
+                            key={st.key}
+                            title={st.tooltipText}
+                            className="w-full text-left space-y-1 text-[11px] rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-100/70 dark:bg-slate-900/60 px-2.5 py-1.5"
+                          >
+                            {content}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
 
                   {/* Row 4: Optional Runtime Countdown */}
                   {runtimeStats && (

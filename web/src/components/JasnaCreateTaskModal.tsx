@@ -1022,7 +1022,7 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
 
             {dispatchMode === 'auto' && (
               <div className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
-                系统自动筛选所有「配置完整」的在线节点，按空闲槽位、GPU 利用率与显存余量综合打分派发；工作目录、暂存目录与成品输出路径由实际执行节点自身配置控制。
+                系统自动筛选所有「配置完整」的在线节点，按空闲槽位、GPU 负载与显存余量综合打分派发；工作目录、暂存目录与成品输出路径由实际执行节点自身配置控制。
               </div>
             )}
 

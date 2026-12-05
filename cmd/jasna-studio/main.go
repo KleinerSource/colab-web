@@ -245,9 +245,11 @@ func main() {
 			DiskUsedGB:      ov.Env.DiskUsedGB,
 			DiskTotalGB:     ov.Env.DiskTotalGB,
 			Disks:           disks,
-			LibCUDAOK:       ov.Env.LibCUDAOK,
-			DriveMounted:    ov.Env.DriveMounted,
-			GPUs:            gpus,
+			LibCUDAOK:        ov.Env.LibCUDAOK,
+			DriveMounted:     ov.Env.DriveMounted,
+			RcloneConfigured: jasnaMgr.IsRcloneConfiguredForSession(session),
+			RcloneQuota:      jasnaMgr.CachedRcloneQuota(session),
+			GPUs:             gpus,
 		}, true
 	})
 

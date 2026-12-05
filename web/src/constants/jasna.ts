@@ -370,7 +370,7 @@ export function formatGPUOptionLabel(g: JasnaGPUStatus, idx: number, activeTaskC
   const totalGB = Math.round(g.mem_total_mb / 1024);
   const util = Math.round(g.util_percent || 0);
   const statusText = activeTaskCountOnGpu > 0 ? `运行中 (${activeTaskCountOnGpu} 任务)` : '空闲';
-  return `GPU #${gpuId} · ${g.name} · 显存 ${usedGB}/${totalGB} GB · 负载 ${util}% · ${statusText}`;
+  return `GPU #${gpuId} · ${g.name} · 负载 ${util}% · 显存 ${usedGB}/${totalGB} GB · ${statusText}`;
 }
 
 export function formatDispatchModeLabel(mode?: string): string {

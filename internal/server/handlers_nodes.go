@@ -147,6 +147,7 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 			writeCLIError(w, http.StatusBadGateway, err)
 			return
 		}
+		list = s.enrichSessionsWithRcloneQuota(list)
 		writeJSON(w, http.StatusOK, map[string]any{
 			"nodes":    list,
 			"sessions": list,
@@ -174,6 +175,7 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 		writeCLIError(w, http.StatusBadGateway, err)
 		return
 	}
+	list = s.enrichSessionsWithRcloneQuota(list)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"nodes":    list,
 		"sessions": list,

@@ -820,7 +820,7 @@ struct JasnaStudioView: View {
                 effectiveUploadMode: sessionCfgMeta?.session == selectedSession ? sessionCfgMeta?.effective.uploadMode : cfgMeta?.config.uploadMode,
                 hasRuntimeLimit: selectedSessionObj?.hasRuntimeLimit ?? false,
                 sessionCreatedAt: (selectedSessionObj?.hasRuntimeLimit ?? false) ? selectedSessionObj?.createdAt : nil,
-                rcloneQuota: rcloneQuota,
+                rcloneQuota: (rcloneQuota?.hasQuota == true ? rcloneQuota : nil) ?? overview?.env.rcloneQuota,
                 onOpenCloudFiles: { store.openFileManager(session: selectedSession, source: .rclone) }
             )
         } else if loading {

@@ -133,6 +133,9 @@ func (s *Server) handleUpdateJasnaConfig(w http.ResponseWriter, r *http.Request)
 
 	if s.jasna != nil {
 		s.jasna.OnAutoUpgradeWorkerChanged(updated.Jasna.AutoUpgradeWorker)
+		s.jasna.InvalidateAllRcloneQuotaCache()
+		s.broadcastEnrichedSessions()
+		s.jasna.NotifyQuotaUpdated()
 	}
 
 	persisted := s.store.GetPersisted()
@@ -740,6 +743,11 @@ func (s *Server) handleUpdateSessionJasnaConfig(w http.ResponseWriter, r *http.R
 		s.recordAccountEvent(eventlog.LevelSuccess, eventlog.CategoryJasna, "jasna.node_config_updated", "已更新 Colab 节点 Jasna 与通道配置", ref.SessionName, acc.ID, ref.StorageKey(), "jasna")
 	}
 
+	if s.jasna != nil {
+		s.jasna.InvalidateRcloneQuota(session)
+		s.broadcastEnrichedSessions()
+		s.jasna.NotifyQuotaUpdated()
+	}
 	resp, status, err := s.buildSessionJasnaConfigResponse(session)
 	if err != nil {
 		writeError(w, status, err.Error(), "")

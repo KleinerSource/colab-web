@@ -40,6 +40,7 @@ import type {
   Job,
   LocalNodeConfig,
   LogLine,
+  RcloneQuota,
   SessionInfo,
   SSHNodeConfig,
   WizardSource,
@@ -62,7 +63,7 @@ import { useToast } from '../components/Toast';
 import { useConfirm } from '../components/ui/ConfirmDialog';
 import { Modal } from '../components/ui/Modal';
 import { getSessionRuntimeStats } from '../utils/runtime';
-import { formatStorageGB, summarizeDisks } from '../utils/storage';
+import { formatStorageGB, isDiskStorageTarget, summarizeDisks, summarizeStorageTargets } from '../utils/storage';
 
 interface DevicesProps {
   sessions: SessionInfo[];
@@ -77,6 +78,7 @@ interface DevicesProps {
   onJobsChanged: () => void;
   onOpenCreate: () => void;
   onOpenWizard: (source?: WizardSource) => void;
+  onOpenRcloneFiles?: (session: string) => void;
   onNavigate: (tab: NavTab, session?: string) => void;
 }
 
@@ -93,12 +95,14 @@ export const Devices: React.FC<DevicesProps> = ({
   onJobsChanged,
   onOpenCreate,
   onOpenWizard,
+  onOpenRcloneFiles,
   onNavigate,
 }) => {
   const { pushToast } = useToast();
   const confirm = useConfirm();
   const [selectedKey, setSelectedKey] = useState<string>('');
   const [telemetry, setTelemetry] = useState<DeviceTelemetry | null>(null);
+  const [rcloneQuota, setRcloneQuota] = useState<RcloneQuota | null>(null);
   const [loadingTel, setLoadingTel] = useState(false);
   const [busyAction, setBusyAction] = useState<string>('');
   const [sshModalSession, setSshModalSession] = useState<string | null>(null);
@@ -312,6 +316,23 @@ export const Devices: React.FC<DevicesProps> = ({
       const data = await api.telemetry(sessionKey, force);
       if (telemetryReqIdRef.current !== reqId) return;
       setTelemetry(data);
+      if (data.rclone_quota?.has_quota) {
+        setRcloneQuota(data.rclone_quota);
+      }
+      const sessObj = sessions.find((s) => getSessionKey(s) === sessionKey);
+      const configured = Boolean(data.rclone_configured ?? sessObj?.rclone_configured);
+      if (configured && (force || !data.rclone_quota?.has_quota)) {
+        void api
+          .jasnaRcloneAbout(sessionKey, undefined, force)
+          .then((q) => {
+            if (telemetryReqIdRef.current === reqId && q?.has_quota) {
+              setRcloneQuota(q);
+            }
+          })
+          .catch(() => {
+            // ignore silent cloud quota error
+          });
+      }
     } catch (err) {
       if (telemetryReqIdRef.current !== reqId) return;
       pushToast({
@@ -330,10 +351,12 @@ export const Devices: React.FC<DevicesProps> = ({
     if (!selectedKey || !selectedSession || selectedSession.is_orphan) {
       telemetryReqIdRef.current += 1;
       setTelemetry(null);
+      setRcloneQuota(null);
       setLoadingTel(false);
       return;
     }
     setTelemetry(null);
+    setRcloneQuota(selectedSession.rclone_quota?.has_quota ? selectedSession.rclone_quota : null);
     void fetchTelemetry(selectedKey, false);
   }, [selectedKey, selectedSession?.is_orphan]);
 
@@ -922,6 +945,7 @@ export const Devices: React.FC<DevicesProps> = ({
                     ? s.capabilities.has_runtime_limit
                     : !s.provider || s.provider === 'colab';
                 const runtimeStats = hasLimit ? getSessionRuntimeStats(s.created_at, nowMs, runtimeAlertIntervalHours) : null;
+                const rowStorageTargets = summarizeStorageTargets(s.storage_targets, s.rclone_quota);
                 return (
                   <div
                     key={`${sessionKey}-${s.endpoint}`}
@@ -974,6 +998,69 @@ export const Devices: React.FC<DevicesProps> = ({
                         {s.connection_error && (
                           <div className="text-xs text-rose-400">
                             连接异常: {s.connection_error}
+                          </div>
+                        )}
+                        {rowStorageTargets.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {rowStorageTargets.map((st) => {
+                              const isClickableRclone = st.kind === 'rclone' && Boolean(onOpenRcloneFiles);
+                              const iconCls =
+                                st.kind === 'drive_mount'
+                                  ? 'text-sky-400'
+                                  : st.kind === 'local_dir'
+                                  ? 'text-violet-400'
+                                  : 'text-emerald-400';
+                              const valCls = st.isCritical
+                                ? 'text-rose-400'
+                                : st.isLow
+                                ? 'text-amber-400'
+                                : st.kind === 'drive_mount'
+                                ? 'text-sky-500 dark:text-sky-400'
+                                : st.kind === 'local_dir'
+                                ? 'text-violet-500 dark:text-violet-400'
+                                : 'text-emerald-500 dark:text-emerald-400';
+                              const inner = (
+                                <>
+                                  {st.isCloud ? (
+                                    <Cloud className={`w-3 h-3 shrink-0 ${iconCls}`} />
+                                  ) : (
+                                    <HardDrive className={`w-3 h-3 shrink-0 ${iconCls}`} />
+                                  )}
+                                  <span className="px-1 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-sans text-[9px] shrink-0">
+                                    {st.badgeLabel}
+                                  </span>
+                                  <span className="text-slate-600 dark:text-slate-300 truncate max-w-[140px]">{st.displayTarget}</span>
+                                  <span className={`tabular-nums font-medium ${valCls}`}>
+                                    {st.valueText}
+                                  </span>
+                                </>
+                              );
+                              if (isClickableRclone) {
+                                return (
+                                  <button
+                                    key={st.key}
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      onOpenRcloneFiles?.(sessionKey);
+                                    }}
+                                    title={`${st.tooltipText}（点击浏览云盘文件）`}
+                                    className="inline-flex items-center gap-1.5 text-[11px] font-mono px-2 py-0.5 rounded-md border border-emerald-500/25 bg-emerald-500/5 hover:bg-emerald-500/15 transition-colors cursor-pointer"
+                                  >
+                                    {inner}
+                                  </button>
+                                );
+                              }
+                              return (
+                                <span
+                                  key={st.key}
+                                  title={st.tooltipText}
+                                  className="inline-flex items-center gap-1.5 text-[11px] font-mono px-2 py-0.5 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-100/70 dark:bg-slate-900/60"
+                                >
+                                  {inner}
+                                </span>
+                              );
+                            })}
                           </div>
                         )}
                         {runtimeStats && (
@@ -1190,6 +1277,18 @@ export const Devices: React.FC<DevicesProps> = ({
                         </span>
                       </div>
                       <div className="grid grid-cols-2 gap-2.5">
+                        <div className="space-y-1">
+                          <div className="flex justify-between text-[11px]">
+                            <span className="text-slate-400">负载</span>
+                            <span className="font-mono tabular-nums text-emerald-400">{Math.round(g.util_percent)}%</span>
+                          </div>
+                          <div className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                            <div
+                              className="h-full bg-emerald-500 rounded-full transition-all duration-300"
+                              style={{ width: `${Math.min(100, Math.max(0, g.util_percent))}%` }}
+                            />
+                          </div>
+                        </div>
                         <div className="space-y-1" title={`${g.mem_used_mb.toFixed(0)} / ${g.mem_total_mb.toFixed(0)} MB`}>
                           <div className="flex justify-between text-[11px]">
                             <span className="text-slate-400">显存</span>
@@ -1201,18 +1300,6 @@ export const Devices: React.FC<DevicesProps> = ({
                             <div
                               className="h-full bg-indigo-500 rounded-full transition-all duration-300"
                               style={{ width: `${g.mem_total_mb > 0 ? Math.min(100, (g.mem_used_mb / g.mem_total_mb) * 100) : 0}%` }}
-                            />
-                          </div>
-                        </div>
-                        <div className="space-y-1">
-                          <div className="flex justify-between text-[11px]">
-                            <span className="text-slate-400">核心利用率</span>
-                            <span className="font-mono tabular-nums text-emerald-400">{Math.round(g.util_percent)}%</span>
-                          </div>
-                          <div className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
-                            <div
-                              className="h-full bg-emerald-500 rounded-full transition-all duration-300"
-                              style={{ width: `${Math.min(100, Math.max(0, g.util_percent))}%` }}
                             />
                           </div>
                         </div>
@@ -1259,16 +1346,108 @@ export const Devices: React.FC<DevicesProps> = ({
                     telemetry.disk_total_gb,
                     Math.max(0, telemetry.disk_total_gb - telemetry.disk_used_gb)
                   );
-                  if (diskSummary.count > 1) {
-                    return (
-                      <div className="space-y-2">
-                        <div>
-                          <div
-                            className="flex justify-between mb-1"
-                            title={`共 ${diskSummary.count} 块挂载磁盘 · 总可用 ${formatStorageGB(diskSummary.totalFreeGB)}`}
-                          >
+                  const activeCloudQuota = telemetry.rclone_quota?.has_quota
+                    ? telemetry.rclone_quota
+                    : rcloneQuota?.has_quota
+                    ? rcloneQuota
+                    : selectedSession.rclone_quota;
+                  const detailTargets = summarizeStorageTargets(
+                    telemetry.storage_targets && telemetry.storage_targets.length > 0
+                      ? telemetry.storage_targets
+                      : selectedSession.storage_targets,
+                    activeCloudQuota,
+                  );
+                  const singleLabel =
+                    diskSummary.disks[0]?.mount_point || selectedSession.work_dir || '/content';
+                  const displayedLocalMounts =
+                    diskSummary.count > 1
+                      ? diskSummary.disks.map((d) => d.mount_point)
+                      : [singleLabel];
+                  const extraTargets = detailTargets.filter(
+                    (st) =>
+                      st.kind !== 'local_dir' ||
+                      !st.mountPoint ||
+                      !displayedLocalMounts.some((mp) => mp === st.mountPoint),
+                  );
+                  const singleMatchedStorage =
+                    diskSummary.count <= 1
+                      ? isDiskStorageTarget(singleLabel, detailTargets)
+                      : undefined;
+
+                  return (
+                    <>
+                      {diskSummary.count > 1 ? (
+                        <div className="space-y-2">
+                          <div>
+                            <div
+                              className="flex justify-between mb-1"
+                              title={`共 ${diskSummary.count} 块挂载磁盘 · 总可用 ${formatStorageGB(diskSummary.totalFreeGB)}`}
+                            >
+                              <span className="inline-flex items-center gap-1.5 text-slate-400">
+                                <HardDrive className="w-3.5 h-3.5" /> 磁盘总计 ({diskSummary.count} 块)
+                              </span>
+                              <span className="font-mono">
+                                {formatStorageGB(diskSummary.totalUsedGB)} / {formatStorageGB(diskSummary.totalSizeGB)}
+                              </span>
+                            </div>
+                            <div className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                              <div
+                                className="h-full bg-amber-500 rounded-full"
+                                style={{ width: `${diskSummary.totalPct}%` }}
+                              />
+                            </div>
+                          </div>
+                          <div className="space-y-1 pl-2 border-l border-slate-200 dark:border-slate-800">
+                            {diskSummary.disks.map((d) => {
+                              const pct = d.total_gb > 0 ? Math.min(100, Math.round((d.used_gb / d.total_gb) * 100)) : 0;
+                              const matchedStorage = isDiskStorageTarget(d.mount_point, detailTargets);
+                              return (
+                                <div
+                                  key={d.mount_point}
+                                  title={[
+                                    d.device,
+                                    d.fs_type,
+                                    matchedStorage ? `存储盘: ${matchedStorage.target}` : '',
+                                    `可用 ${formatStorageGB(d.free_gb)}`,
+                                  ]
+                                    .filter(Boolean)
+                                    .join(' · ')}
+                                >
+                                  <div className="flex items-center justify-between gap-2 text-[11px] mb-0.5">
+                                    <span className="inline-flex items-center gap-1 min-w-0">
+                                      <code className="font-mono text-slate-600 dark:text-slate-300 truncate">{d.mount_point}</code>
+                                      {d.is_primary ? (
+                                        <span className="px-1 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-500 text-[10px] shrink-0">工作盘</span>
+                                      ) : d.mount_point === '/' ? (
+                                        <span className="px-1 py-0.5 rounded bg-slate-500/15 text-slate-500 dark:text-slate-400 text-[10px] shrink-0">系统盘</span>
+                                      ) : null}
+                                      {matchedStorage && (
+                                        <span className="px-1 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[10px] shrink-0">存储盘</span>
+                                      )}
+                                    </span>
+                                    <span className="font-mono text-slate-500 dark:text-slate-400 shrink-0">
+                                      {formatStorageGB(d.used_gb)} / {formatStorageGB(d.total_gb)} (剩 {formatStorageGB(d.free_gb)})
+                                    </span>
+                                  </div>
+                                  <div className="h-1 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                                    <div
+                                      className={`h-full rounded-full ${pct >= 85 || d.free_gb < 10 ? 'bg-amber-500' : 'bg-cyan-500'}`}
+                                      style={{ width: `${pct}%` }}
+                                    />
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      ) : (
+                        <div title={singleMatchedStorage ? `存储盘: ${singleMatchedStorage.target}` : undefined}>
+                          <div className="flex justify-between mb-1">
                             <span className="inline-flex items-center gap-1.5 text-slate-400">
-                              <HardDrive className="w-3.5 h-3.5" /> 磁盘总计 ({diskSummary.count} 块)
+                              <HardDrive className="w-3.5 h-3.5" /> {singleLabel} 磁盘
+                              {singleMatchedStorage && (
+                                <span className="px-1 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[10px] shrink-0">存储盘</span>
+                              )}
                             </span>
                             <span className="font-mono">
                               {formatStorageGB(diskSummary.totalUsedGB)} / {formatStorageGB(diskSummary.totalSizeGB)}
@@ -1281,59 +1460,81 @@ export const Devices: React.FC<DevicesProps> = ({
                             />
                           </div>
                         </div>
-                        <div className="space-y-1 pl-2 border-l border-slate-200 dark:border-slate-800">
-                          {diskSummary.disks.map((d) => {
-                            const pct = d.total_gb > 0 ? Math.min(100, Math.round((d.used_gb / d.total_gb) * 100)) : 0;
-                            return (
+                      )}
+
+                      {extraTargets.map((st) => {
+                        const isClickableRclone = st.kind === 'rclone' && Boolean(onOpenRcloneFiles);
+                        const sessKey = getSessionKey(selectedSession);
+                        const iconCls =
+                          st.kind === 'drive_mount'
+                            ? 'text-sky-400'
+                            : st.kind === 'local_dir'
+                            ? 'text-violet-400'
+                            : 'text-emerald-400';
+                        const valCls = st.isCritical
+                          ? 'text-rose-400'
+                          : st.isLow
+                          ? 'text-amber-400'
+                          : st.kind === 'drive_mount'
+                          ? 'text-sky-400'
+                          : st.kind === 'local_dir'
+                          ? 'text-violet-400'
+                          : 'text-emerald-400';
+                        const barCls = st.isCritical
+                          ? 'bg-rose-500'
+                          : st.isLow
+                          ? 'bg-amber-500'
+                          : st.kind === 'drive_mount'
+                          ? 'bg-sky-500'
+                          : st.kind === 'local_dir'
+                          ? 'bg-violet-500'
+                          : 'bg-emerald-500';
+                        const body = (
+                          <>
+                            <div className="flex items-center justify-between gap-2 mb-1">
+                              <span className="inline-flex items-center gap-1.5 min-w-0 text-slate-400">
+                                {st.isCloud ? (
+                                  <Cloud className={`w-3.5 h-3.5 shrink-0 ${iconCls}`} />
+                                ) : (
+                                  <HardDrive className={`w-3.5 h-3.5 shrink-0 ${iconCls}`} />
+                                )}
+                                <code className="font-mono text-slate-600 dark:text-slate-300 truncate">{st.displayTarget}</code>
+                                <span className="px-1 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[10px] shrink-0">
+                                  {st.badgeLabel}
+                                </span>
+                              </span>
+                              <span className={`font-mono tabular-nums shrink-0 ${valCls}`}>
+                                {st.valueText}
+                              </span>
+                            </div>
+                            <div className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
                               <div
-                                key={d.mount_point}
-                                title={[d.device, d.fs_type, `可用 ${formatStorageGB(d.free_gb)}`].filter(Boolean).join(' · ')}
-                              >
-                                <div className="flex items-center justify-between gap-2 text-[11px] mb-0.5">
-                                  <span className="inline-flex items-center gap-1.5 min-w-0">
-                                    <code className="font-mono text-slate-600 dark:text-slate-300 truncate">{d.mount_point}</code>
-                                    {d.is_primary ? (
-                                      <span className="px-1 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-500 text-[10px] shrink-0">工作盘</span>
-                                    ) : d.mount_point === '/' ? (
-                                      <span className="px-1 py-0.5 rounded bg-slate-500/15 text-slate-500 dark:text-slate-400 text-[10px] shrink-0">系统盘</span>
-                                    ) : null}
-                                  </span>
-                                  <span className="font-mono text-slate-500 dark:text-slate-400 shrink-0">
-                                    {formatStorageGB(d.used_gb)} / {formatStorageGB(d.total_gb)} (剩 {formatStorageGB(d.free_gb)})
-                                  </span>
-                                </div>
-                                <div className="h-1 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
-                                  <div
-                                    className={`h-full rounded-full ${pct >= 85 || d.free_gb < 10 ? 'bg-amber-500' : 'bg-cyan-500'}`}
-                                    style={{ width: `${pct}%` }}
-                                  />
-                                </div>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    );
-                  }
-                  const singleLabel =
-                    diskSummary.disks[0]?.mount_point || selectedSession.work_dir || '/content';
-                  return (
-                    <div>
-                      <div className="flex justify-between mb-1">
-                        <span className="inline-flex items-center gap-1.5 text-slate-400">
-                          <HardDrive className="w-3.5 h-3.5" /> {singleLabel} 磁盘
-                        </span>
-                        <span className="font-mono">
-                          {formatStorageGB(diskSummary.totalUsedGB)} / {formatStorageGB(diskSummary.totalSizeGB)}
-                        </span>
-                      </div>
-                      <div className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
-                        <div
-                          className="h-full bg-amber-500 rounded-full"
-                          style={{ width: `${diskSummary.totalPct}%` }}
-                        />
-                      </div>
-                    </div>
+                                className={`h-full rounded-full transition-all duration-500 ${barCls}`}
+                                style={{ width: `${st.pct}%` }}
+                              />
+                            </div>
+                          </>
+                        );
+                        if (isClickableRclone) {
+                          return (
+                            <button
+                              key={st.key}
+                              type="button"
+                              onClick={() => onOpenRcloneFiles?.(sessKey)}
+                              title={`${st.tooltipText}（点击前往文件管理器查看）`}
+                              className="w-full text-left rounded-lg -mx-1 px-1 py-1 hover:bg-slate-100/70 dark:hover:bg-slate-800/50 transition-colors cursor-pointer"
+                            >
+                              {body}
+                            </button>
+                          );
+                        }
+                        return (
+                          <div key={st.key} title={st.tooltipText} className="w-full text-left py-0.5">
+                            {body}
+                          </div>
+                        );
+                      })}
+                    </>
                   );
                 })()}
               </div>

@@ -9,6 +9,7 @@ import {
   FileText,
   Film,
   GripVertical,
+  HardDrive,
   Monitor,
   Pause,
   Play,
@@ -42,7 +43,7 @@ import {
   managedTaskToJasnaStatus,
   parseTaskRemainingTime,
 } from '../constants/jasna';
-import { formatStorageCompactGB, formatStorageGB, summarizeDisks } from '../utils/storage';
+import { formatStorageCompactGB, formatStorageGB, isDiskStorageTarget, summarizeDisks, summarizeStorageTargets } from '../utils/storage';
 
 interface JasnaTaskCenterPanelProps {
   taskPool: TaskPoolSnapshot | null;
@@ -69,6 +70,7 @@ interface JasnaTaskCenterPanelProps {
   ) => void;
   onConfirmTask: (taskId: string, answer?: string) => void;
   onDeleteTask: (task: ManagedTask) => void;
+  onOpenRcloneFiles?: (session: string) => void;
 }
 
 type HistoryFilter = 'all' | 'succeeded' | 'failed' | 'cancelled';
@@ -745,12 +747,17 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
               const isDiskLow =
                 (node.disk_free_gb > 0 && node.disk_free_gb < 10) ||
                 (displayDiskTotalGB > 0 && diskSummary.totalPct >= 85);
+              const storageTargets = summarizeStorageTargets(node.storage_targets, node.rclone_quota);
               const diskTooltip = hasMultiDisk
                 ? diskSummary.disks
-                    .map(
-                      (d) =>
-                        `${d.mount_point}${d.is_primary ? ' (工作盘)' : d.mount_point === '/' ? ' (系统盘)' : ''}: 已用 ${formatStorageGB(d.used_gb)} / ${formatStorageGB(d.total_gb)} · 剩 ${formatStorageGB(d.free_gb)}`,
-                    )
+                    .map((d) => {
+                      const tags: string[] = [];
+                      if (d.is_primary) tags.push('工作盘');
+                      else if (d.mount_point === '/') tags.push('系统盘');
+                      if (isDiskStorageTarget(d.mount_point, storageTargets)) tags.push('存储盘');
+                      const tagText = tags.length > 0 ? ` (${tags.join(' · ')})` : '';
+                      return `${d.mount_point}${tagText}: 已用 ${formatStorageGB(d.used_gb)} / ${formatStorageGB(d.total_gb)} · 剩 ${formatStorageGB(d.free_gb)}`;
+                    })
                     .join('\n')
                 : displayDiskTotalGB > 0
                 ? `已用 ${formatStorageGB(diskSummary.totalUsedGB)} / 总计 ${formatStorageGB(displayDiskTotalGB)} · 剩余可用 ${formatStorageGB(displayDiskFreeGB)}`
@@ -865,6 +872,62 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                           />
                         </div>
                       </div>
+                    </div>
+                  )}
+                  {storageTargets.length > 0 && (
+                    <div className="space-y-1.5 pt-0.5">
+                      {storageTargets.map((st) => {
+                        const iconCls =
+                          st.kind === 'drive_mount'
+                            ? 'text-sky-400'
+                            : st.kind === 'local_dir'
+                            ? 'text-violet-400'
+                            : 'text-emerald-400';
+                        const valCls = st.isCritical
+                          ? 'text-rose-400'
+                          : st.isLow
+                          ? 'text-amber-400'
+                          : st.kind === 'drive_mount'
+                          ? 'text-sky-400'
+                          : st.kind === 'local_dir'
+                          ? 'text-violet-400'
+                          : 'text-emerald-400';
+                        const barCls = st.isCritical
+                          ? 'bg-rose-500'
+                          : st.isLow
+                          ? 'bg-amber-500'
+                          : st.kind === 'drive_mount'
+                          ? 'bg-sky-500'
+                          : st.kind === 'local_dir'
+                          ? 'bg-violet-500'
+                          : 'bg-emerald-500';
+                        return (
+                          <div key={st.key} className="space-y-0.5" title={st.tooltipText}>
+                            <div className="flex items-center justify-between gap-2 text-[10px] font-mono">
+                              <span className="inline-flex items-center gap-1 min-w-0 text-slate-500">
+                                {st.isCloud ? (
+                                  <Cloud className={`w-3 h-3 shrink-0 ${iconCls}`} />
+                                ) : (
+                                  <HardDrive className={`w-3 h-3 shrink-0 ${iconCls}`} />
+                                )}
+                                <span className="truncate text-slate-400">{st.displayTarget}</span>
+                                <span className="px-1 rounded bg-emerald-500/15 text-emerald-500 dark:text-emerald-400 font-sans text-[9px] shrink-0">
+                                  {st.badgeLabel}
+                                </span>
+                              </span>
+                              <span className={`tabular-nums shrink-0 ${valCls}`}>
+                                {st.valueText}
+                              </span>
+                            </div>
+                            <div className="h-1 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                              <div
+                                className={`h-full rounded-full transition-all duration-300 ${barCls}`}
+                                style={{ width: `${st.pct}%` }}
+                              />
+                            </div>
+                          </div>
+                        );
+                      })}
                     </div>
                   )}
                   {isDeploying ? (

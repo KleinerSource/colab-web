@@ -580,12 +580,17 @@ const AppInner: React.FC = () => {
     }
   }, [authenticated, sessionsLoaded, health, sessions, jobs]);
 
-  const navigate = (nextTab: NavTab, session?: string) => {
+  const navigate = useCallback((nextTab: NavTab, session?: string) => {
     const nextSess = session !== undefined ? session : targetSession;
     if (session !== undefined) setTargetSession(session);
     setTab(nextTab);
     pushRoute(nextTab, nextSess);
-  };
+  }, [targetSession]);
+
+  const openRcloneFiles = useCallback((sess: string) => {
+    setFilesSubTabReq({ seq: Date.now(), subTab: 'rclone', session: sess });
+    navigate('files', sess);
+  }, [navigate]);
 
   const scopedSessions = React.useMemo(() => {
     if (accountScope === 'all') return sessions;
@@ -705,6 +710,7 @@ const AppInner: React.FC = () => {
             onNavigate={navigate}
             onOpenCreate={() => openCreateColab()}
             onOpenWizard={openWizard}
+            onOpenRcloneFiles={openRcloneFiles}
             onRefresh={() => void refreshAll(true)}
           />
         )}
@@ -722,6 +728,7 @@ const AppInner: React.FC = () => {
             onJobsChanged={refreshJobsOnly}
             onOpenCreate={() => openCreateColab()}
             onOpenWizard={openWizard}
+            onOpenRcloneFiles={openRcloneFiles}
             onNavigate={navigate}
           />
         )}
@@ -743,10 +750,7 @@ const AppInner: React.FC = () => {
             onOpenWizard={openWizard}
             onOpenCreateColab={() => openCreateColab()}
             onNavigate={navigate}
-            onOpenRcloneFiles={(sess) => {
-              setFilesSubTabReq({ seq: Date.now(), subTab: 'rclone', session: sess });
-              navigate('files', sess);
-            }}
+            onOpenRcloneFiles={openRcloneFiles}
             onOpenTerminal={(sess, tabId, title) => {
               setAttachTabReq({ seq: Date.now(), session: sess, tabId, title });
               navigate('terminal', sess);

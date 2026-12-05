@@ -49,6 +49,9 @@ struct SessionInfo: Codable, Identifiable, Hashable {
     let accountName: String?
     let accountEmail: String?
     let accountColor: String?
+    let rcloneConfigured: Bool?
+    let rcloneQuota: RcloneQuota?
+    let storageTargets: [StorageTargetCapacity]?
     let name: String
     let endpoint: String
     let hardware: String
@@ -85,6 +88,9 @@ struct SessionInfo: Codable, Identifiable, Hashable {
         case accountName = "account_name"
         case accountEmail = "account_email"
         case accountColor = "account_color"
+        case rcloneConfigured = "rclone_configured"
+        case rcloneQuota = "rclone_quota"
+        case storageTargets = "storage_targets"
         case name
         case endpoint
         case hardware
@@ -123,6 +129,9 @@ struct SessionInfo: Codable, Identifiable, Hashable {
         accountName = try c.decodeIfPresent(String.self, forKey: .accountName)
         accountEmail = try c.decodeIfPresent(String.self, forKey: .accountEmail)
         accountColor = try c.decodeIfPresent(String.self, forKey: .accountColor)
+        rcloneConfigured = try c.decodeIfPresent(Bool.self, forKey: .rcloneConfigured)
+        rcloneQuota = try c.decodeIfPresent(RcloneQuota.self, forKey: .rcloneQuota)
+        storageTargets = try c.decodeIfPresent([StorageTargetCapacity].self, forKey: .storageTargets)
         name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
         endpoint = try c.decodeIfPresent(String.self, forKey: .endpoint) ?? ""
         hardware = try c.decodeIfPresent(String.self, forKey: .hardware) ?? ""
@@ -174,6 +183,9 @@ struct SessionInfo: Codable, Identifiable, Hashable {
         self.accountName = node.accountName
         self.accountEmail = nil
         self.accountColor = node.accountColor
+        self.rcloneConfigured = node.rcloneReady
+        self.rcloneQuota = node.rcloneQuota
+        self.storageTargets = node.storageTargets
         self.name = node.name.isEmpty ? trimmedKey : node.name
         self.endpoint = ""
         self.hardware = firstGpu
@@ -416,6 +428,9 @@ struct DeviceTelemetry: Codable, Equatable {
     let torchVersion: String
     let torchCudaAvailable: Bool
     let driveMounted: Bool
+    let rcloneConfigured: Bool?
+    let rcloneQuota: RcloneQuota?
+    let storageTargets: [StorageTargetCapacity]?
     let gpus: [GPUInfo]
     let probeMethod: String
     let collectedAt: String
@@ -439,6 +454,9 @@ struct DeviceTelemetry: Codable, Equatable {
         case torchVersion = "torch_version"
         case torchCudaAvailable = "torch_cuda_available"
         case driveMounted = "drive_mounted"
+        case rcloneConfigured = "rclone_configured"
+        case rcloneQuota = "rclone_quota"
+        case storageTargets = "storage_targets"
         case gpus
         case probeMethod = "probe_method"
         case collectedAt = "collected_at"
@@ -464,6 +482,9 @@ struct DeviceTelemetry: Codable, Equatable {
         torchCudaAvailable = try c.decodeIfPresent(Bool.self, forKey: .torchCudaAvailable) ?? false
         cudaAvailable = try c.decodeIfPresent(Bool.self, forKey: .cudaAvailable) ?? torchCudaAvailable
         driveMounted = try c.decodeIfPresent(Bool.self, forKey: .driveMounted) ?? false
+        rcloneConfigured = try c.decodeIfPresent(Bool.self, forKey: .rcloneConfigured)
+        rcloneQuota = try c.decodeIfPresent(RcloneQuota.self, forKey: .rcloneQuota)
+        storageTargets = try c.decodeIfPresent([StorageTargetCapacity].self, forKey: .storageTargets)
         gpus = try c.decodeIfPresent([GPUInfo].self, forKey: .gpus) ?? []
         probeMethod = try c.decodeIfPresent(String.self, forKey: .probeMethod) ?? ""
         collectedAt = try c.decodeIfPresent(String.self, forKey: .collectedAt) ?? ""
@@ -488,6 +509,9 @@ struct DeviceTelemetry: Codable, Equatable {
             torchVersion == other.torchVersion &&
             torchCudaAvailable == other.torchCudaAvailable &&
             driveMounted == other.driveMounted &&
+            rcloneConfigured == other.rcloneConfigured &&
+            rcloneQuota == other.rcloneQuota &&
+            storageTargets == other.storageTargets &&
             gpus == other.gpus &&
             probeMethod == other.probeMethod
     }

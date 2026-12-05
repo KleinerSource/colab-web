@@ -680,6 +680,8 @@ struct JasnaEnvStatus: Codable, Equatable {
     let activated: Bool
     var rcloneInstalled: Bool
     var rcloneConfigured: Bool
+    var rcloneQuota: RcloneQuota?
+    var storageTargets: [StorageTargetCapacity]?
     var driveMounted: Bool
     let installLocked: Bool
     let processLocked: Bool
@@ -720,6 +722,8 @@ struct JasnaEnvStatus: Codable, Equatable {
         case activated
         case rcloneInstalled = "rclone_installed"
         case rcloneConfigured = "rclone_configured"
+        case rcloneQuota = "rclone_quota"
+        case storageTargets = "storage_targets"
         case driveMounted = "drive_mounted"
         case installLocked = "install_locked"
         case processLocked = "process_locked"
@@ -1963,7 +1967,7 @@ struct JasnaStreamMode: Codable, Equatable {
     }
 }
 
-struct RcloneQuota: Codable, Equatable {
+struct RcloneQuota: Codable, Equatable, Hashable {
     let remote: String
     let totalBytes: Int64
     let usedBytes: Int64
@@ -1973,6 +1977,59 @@ struct RcloneQuota: Codable, Equatable {
     let hasQuota: Bool
     let updatedAt: String?
     let error: String?
+
+    var displayRemote: String {
+        let trimmed = remote.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "gdrive:" : trimmed
+    }
+
+    var usageRatio: Double {
+        let total = max(0, totalBytes)
+        let used = max(0, usedBytes)
+        guard total > 0 else { return 0 }
+        return min(1.0, max(0.0, Double(used) / Double(total)))
+    }
+
+    var isCritical: Bool {
+        usageRatio >= 0.95
+    }
+
+    var isLow: Bool {
+        usageRatio >= 0.85 || (freeBytes > 0 && freeBytes < 10 * 1024 * 1024 * 1024)
+    }
+
+    var compactValueText: String {
+        let total = max(0, totalBytes)
+        let used = max(0, usedBytes)
+        let free = max(0, freeBytes)
+        if total > 0 {
+            return "\(Self.formatBytesCompact(used))/\(Self.formatBytesCompact(total)) (剩\(Self.formatBytesCompact(free)))"
+        }
+        let freeSuffix = free > 0 ? " (剩\(Self.formatBytesCompact(free)))" : ""
+        return "已用 \(Self.formatBytesCompact(used))\(freeSuffix)"
+    }
+
+    static func formatBytesCompact(_ bytes: Int64) -> String {
+        let safe = max(0.0, Double(bytes))
+        let tb = 1024.0 * 1024.0 * 1024.0 * 1024.0
+        let gb = 1024.0 * 1024.0 * 1024.0
+        let mb = 1024.0 * 1024.0
+        let kb = 1024.0
+        if safe >= tb {
+            return String(format: "%.1fT", safe / tb)
+        }
+        if safe >= gb {
+            let val = safe / gb
+            return val >= 10 ? String(format: "%.0fG", val) : String(format: "%.1fG", val)
+        }
+        if safe >= mb {
+            return String(format: "%.0fM", safe / mb)
+        }
+        if safe >= kb {
+            return String(format: "%.0fK", safe / kb)
+        }
+        return String(format: "%.0fB", safe)
+    }
 
     enum CodingKeys: String, CodingKey {
         case remote
@@ -2019,6 +2076,135 @@ struct RcloneQuota: Codable, Equatable {
         hasQuota = try c.decodeIfPresent(Bool.self, forKey: .hasQuota) ?? false
         updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt)
         error = try c.decodeIfPresent(String.self, forKey: .error)
+    }
+}
+
+struct StorageTargetCapacity: Codable, Equatable, Hashable, Identifiable {
+    let kind: String
+    let label: String
+    let target: String
+    let mountPoint: String?
+    let totalBytes: Int64
+    let usedBytes: Int64
+    let freeBytes: Int64
+    let hasQuota: Bool
+    let isActive: Bool?
+    let updatedAt: String?
+
+    var id: String { "\(kind)|\(target)" }
+    var displayBadge: String { "存储盘" }
+    var isCloud: Bool { kind == "rclone" || kind == "drive_mount" }
+
+    var kindDisplayName: String {
+        switch kind {
+        case "drive_mount": return "GD 直连"
+        case "rclone": return "rclone"
+        case "local_dir": return "本地归档"
+        default: return label.isEmpty ? "存储盘" : label
+        }
+    }
+
+    var displayTarget: String {
+        let trimmedTarget = target.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanedMP = Self.cleanMountPath(mountPoint)
+        if kind == "drive_mount" {
+            if trimmedTarget.hasPrefix("/content/drive/MyDrive") {
+                let sub = String(trimmedTarget.dropFirst("/content/drive/MyDrive".count)).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                return sub.isEmpty ? "GD:/MyDrive" : "GD:/MyDrive/\(sub)"
+            }
+            if trimmedTarget.hasPrefix("/content/drive") {
+                let sub = String(trimmedTarget.dropFirst("/content/drive".count)).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                return sub.isEmpty ? "GD:/content/drive" : "GD:/\(sub)"
+            }
+            return trimmedTarget.isEmpty ? "GD:/MyDrive" : trimmedTarget
+        }
+        if kind == "local_dir" {
+            if !cleanedMP.isEmpty && cleanedMP != "/" {
+                return cleanedMP
+            }
+            return trimmedTarget.isEmpty ? (cleanedMP.isEmpty ? "/" : cleanedMP) : trimmedTarget
+        }
+        return trimmedTarget.isEmpty ? "gdrive:" : trimmedTarget
+    }
+
+    var usageRatio: Double {
+        let total = max(0, totalBytes)
+        let used = max(0, usedBytes)
+        guard total > 0 else { return 0 }
+        return min(1.0, max(0.0, Double(used) / Double(total)))
+    }
+
+    var isCritical: Bool {
+        usageRatio >= 0.95
+    }
+
+    var isLow: Bool {
+        usageRatio >= 0.85 || (freeBytes > 0 && freeBytes < 10 * 1024 * 1024 * 1024)
+    }
+
+    var compactValueText: String {
+        let total = max(0, totalBytes)
+        let used = max(0, usedBytes)
+        let free = max(0, freeBytes)
+        if total > 0 {
+            return "\(RcloneQuota.formatBytesCompact(used))/\(RcloneQuota.formatBytesCompact(total)) (剩\(RcloneQuota.formatBytesCompact(free)))"
+        }
+        let freeSuffix = free > 0 ? " (剩\(RcloneQuota.formatBytesCompact(free)))" : ""
+        return "已用 \(RcloneQuota.formatBytesCompact(used))\(freeSuffix)"
+    }
+
+    static func cleanMountPath(_ raw: String?) -> String {
+        let trimmed = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return "" }
+        if trimmed == "/" { return "/" }
+        var res = trimmed
+        while res.count > 1 && res.hasSuffix("/") {
+            res.removeLast()
+        }
+        return res
+    }
+
+    static func resolve(_ targets: [StorageTargetCapacity]?, fallbackRclone: RcloneQuota?) -> [StorageTargetCapacity] {
+        let valid = (targets ?? []).filter { $0.hasQuota }
+        if !valid.isEmpty {
+            return valid
+        }
+        if let q = fallbackRclone, q.hasQuota {
+            return [
+                StorageTargetCapacity(
+                    kind: "rclone",
+                    label: "rclone",
+                    target: q.displayRemote,
+                    mountPoint: nil,
+                    totalBytes: q.totalBytes,
+                    usedBytes: q.usedBytes,
+                    freeBytes: q.freeBytes,
+                    hasQuota: true,
+                    isActive: nil,
+                    updatedAt: q.updatedAt
+                )
+            ]
+        }
+        return []
+    }
+
+    static func matchingDiskMount(_ mountPath: String, in targets: [StorageTargetCapacity]) -> StorageTargetCapacity? {
+        let cleaned = cleanMountPath(mountPath)
+        guard !cleaned.isEmpty else { return nil }
+        return targets.first { $0.kind == "local_dir" && cleanMountPath($0.mountPoint) == cleaned }
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case kind
+        case label
+        case target
+        case mountPoint = "mount_point"
+        case totalBytes = "total_bytes"
+        case usedBytes = "used_bytes"
+        case freeBytes = "free_bytes"
+        case hasQuota = "has_quota"
+        case isActive = "is_active"
+        case updatedAt = "updated_at"
     }
 }
 

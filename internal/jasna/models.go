@@ -1,6 +1,10 @@
 package jasna
 
-import "time"
+import (
+	"time"
+
+	"jasna-studio/internal/colab"
+)
 
 // GPUStatus holds live NVIDIA GPU utilization and memory statistics for a compute node.
 type GPUStatus struct {
@@ -41,9 +45,11 @@ type EnvStatus struct {
 	JasnaInstalled             bool     `json:"jasna_installed"`
 	JasnaVersion               string   `json:"jasna_version,omitempty"`
 	Activated                  bool     `json:"activated"`
-	RcloneInstalled            bool     `json:"rclone_installed"`
-	RcloneConfigured           bool     `json:"rclone_configured"`
-	DriveMounted               bool     `json:"drive_mounted"`
+	RcloneInstalled            bool                    `json:"rclone_installed"`
+	RcloneConfigured           bool                    `json:"rclone_configured"`
+	RcloneQuota                *RcloneQuota            `json:"rclone_quota,omitempty"`
+	StorageTargets             []StorageTargetCapacity `json:"storage_targets,omitempty"`
+	DriveMounted               bool                    `json:"drive_mounted"`
 	InstallLocked              bool     `json:"install_locked"`
 	ProcessLocked              bool     `json:"process_locked"`
 	CPUCores                   int      `json:"cpu_cores,omitempty"`
@@ -412,17 +418,10 @@ type DownloadLogsResponse struct {
 }
 
 // RcloneQuota describes remote storage capacity and remaining quota reported by `rclone about --json`.
-type RcloneQuota struct {
-	Remote       string `json:"remote"`
-	TotalBytes   int64  `json:"total_bytes"`
-	UsedBytes    int64  `json:"used_bytes"`
-	FreeBytes    int64  `json:"free_bytes"`
-	TrashedBytes int64  `json:"trashed_bytes"`
-	OtherBytes   int64  `json:"other_bytes,omitempty"`
-	HasQuota     bool   `json:"has_quota"`
-	UpdatedAt    string `json:"updated_at,omitempty"`
-	Error        string `json:"error,omitempty"`
-}
+type RcloneQuota = colab.RcloneQuota
+
+// StorageTargetCapacity describes live capacity for a configured upload/archive storage target.
+type StorageTargetCapacity = colab.StorageTargetCapacity
 
 // RcloneEntry represents a remote file or directory returned by `rclone lsjson`.
 type RcloneEntry struct {

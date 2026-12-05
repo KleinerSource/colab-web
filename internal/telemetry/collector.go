@@ -51,9 +51,11 @@ type LiveNodeSnapshot struct {
 	DiskUsedGB      float64
 	DiskTotalGB     float64
 	Disks           []DiskMountInfo
-	LibCUDAOK       bool
-	DriveMounted    bool
-	GPUs            []GPUInfo
+	LibCUDAOK        bool
+	DriveMounted     bool
+	RcloneConfigured bool
+	RcloneQuota      *colab.RcloneQuota
+	GPUs             []GPUInfo
 }
 
 // LiveSnapshotProvider returns a cached live node snapshot if available and fresher than maxAge.
@@ -77,9 +79,12 @@ type DeviceTelemetry struct {
 	CUDAVersion        string          `json:"cuda_version"`
 	CUDAAvailable      bool            `json:"cuda_available,omitempty"`
 	TorchVersion       string          `json:"torch_version"`
-	TorchCUDAAvailable bool            `json:"torch_cuda_available"`
-	DriveMounted       bool            `json:"drive_mounted"`
-	GPUs               []GPUInfo       `json:"gpus"`
+	TorchCUDAAvailable bool               `json:"torch_cuda_available"`
+	DriveMounted       bool                          `json:"drive_mounted"`
+	RcloneConfigured   bool                          `json:"rclone_configured,omitempty"`
+	RcloneQuota        *colab.RcloneQuota            `json:"rclone_quota,omitempty"`
+	StorageTargets     []colab.StorageTargetCapacity `json:"storage_targets,omitempty"`
+	GPUs               []GPUInfo          `json:"gpus"`
 	ProbeMethod        string          `json:"probe_method"` // "ssh" or "exec"
 	CollectedAt        time.Time       `json:"collected_at"`
 }
@@ -747,20 +752,27 @@ func (c *Collector) synthesizeFromLiveSnapshotLocked(session string, snap *LiveN
 	if collectedAt.IsZero() {
 		collectedAt = now
 	}
+	var rcloneQuota *colab.RcloneQuota
+	if snap.RcloneQuota != nil {
+		cp := *snap.RcloneQuota
+		rcloneQuota = &cp
+	}
 	tel := &DeviceTelemetry{
-		Session:         session,
-		Hostname:        snap.Hostname,
-		OSInfo:          snap.OSInfo,
-		CPUCores:        snap.CPUCores,
-		CPUUsagePercent: snap.CPUUsagePercent,
-		RAMUsedMB:       snap.RAMUsedGB * 1024.0,
-		RAMTotalMB:      snap.RAMTotalGB * 1024.0,
-		DiskUsedGB:      snap.DiskUsedGB,
-		DiskTotalGB:     snap.DiskTotalGB,
-		Disks:           disks,
-		CUDAAvailable:   snap.LibCUDAOK && len(snap.GPUs) > 0,
-		DriveMounted:    snap.DriveMounted,
-		GPUs:            gpus,
+		Session:          session,
+		Hostname:         snap.Hostname,
+		OSInfo:           snap.OSInfo,
+		CPUCores:         snap.CPUCores,
+		CPUUsagePercent:  snap.CPUUsagePercent,
+		RAMUsedMB:        snap.RAMUsedGB * 1024.0,
+		RAMTotalMB:       snap.RAMTotalGB * 1024.0,
+		DiskUsedGB:       snap.DiskUsedGB,
+		DiskTotalGB:      snap.DiskTotalGB,
+		Disks:            disks,
+		CUDAAvailable:    snap.LibCUDAOK && len(snap.GPUs) > 0,
+		DriveMounted:     snap.DriveMounted,
+		RcloneConfigured: snap.RcloneConfigured,
+		RcloneQuota:      rcloneQuota,
+		GPUs:             gpus,
 		ProbeMethod:     "watch",
 		CollectedAt:     collectedAt,
 	}

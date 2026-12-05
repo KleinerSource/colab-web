@@ -264,6 +264,9 @@ export interface SessionInfo {
   account_name?: string;
   account_email?: string;
   account_color?: string;
+  rclone_configured?: boolean;
+  rclone_quota?: RcloneQuota;
+  storage_targets?: StorageTargetCapacity[];
   name: string;
   endpoint: string;
   hardware: string;
@@ -374,6 +377,9 @@ export interface DeviceTelemetry {
   torch_version: string;
   torch_cuda_available: boolean;
   drive_mounted: boolean;
+  rclone_configured?: boolean;
+  rclone_quota?: RcloneQuota;
+  storage_targets?: StorageTargetCapacity[];
   gpus: GPUInfo[];
   probe_method: string;
   collected_at: string;
@@ -676,6 +682,8 @@ export interface JasnaEnvStatus {
   activated: boolean;
   rclone_installed: boolean;
   rclone_configured: boolean;
+  rclone_quota?: RcloneQuota;
+  storage_targets?: StorageTargetCapacity[];
   drive_mounted: boolean;
   install_locked: boolean;
   process_locked: boolean;
@@ -1241,6 +1249,8 @@ export interface NodeScheduleCandidate {
   deploy_needs_confirm?: boolean;
   rclone_installed: boolean;
   rclone_ready: boolean;
+  rclone_quota?: RcloneQuota;
+  storage_targets?: StorageTargetCapacity[];
   drive_mounted: boolean;
   disk_used_gb?: number;
   disk_total_gb?: number;
@@ -1373,6 +1383,19 @@ export interface RcloneQuota {
   has_quota: boolean;
   updated_at?: string;
   error?: string;
+}
+
+export interface StorageTargetCapacity {
+  kind: 'rclone' | 'drive_mount' | 'local_dir' | string;
+  label: string;
+  target: string;
+  mount_point?: string;
+  total_bytes: number;
+  used_bytes: number;
+  free_bytes: number;
+  has_quota: boolean;
+  is_active?: boolean;
+  updated_at?: string;
 }
 
 export interface RcloneEntry {

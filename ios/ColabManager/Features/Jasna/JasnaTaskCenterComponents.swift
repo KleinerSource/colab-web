@@ -389,6 +389,42 @@ struct TaskCenterNodeCard: View {
                 }
             }
 
+            let storageTargets = StorageTargetCapacity.resolve(node.storageTargets, fallbackRclone: node.rcloneQuota)
+            if !storageTargets.isEmpty {
+                VStack(alignment: .leading, spacing: 5) {
+                    ForEach(storageTargets) { st in
+                        let baseTint: Color = st.kind == "drive_mount" ? .blue : (st.kind == "local_dir" ? .purple : .green)
+                        let valTint: Color = st.isCritical ? .red : (st.isLow ? .orange : baseTint)
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 4) {
+                                Image(systemName: st.isCloud ? "icloud.fill" : "externaldrive.fill")
+                                    .font(.system(size: 9.5))
+                                    .foregroundColor(baseTint)
+                                Text(st.displayTarget)
+                                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                Text(st.displayBadge)
+                                    .font(.system(size: 9, weight: .semibold))
+                                    .foregroundColor(.green)
+                                    .padding(.horizontal, 4)
+                                    .padding(.vertical, 1)
+                                    .background(Color.green.opacity(0.14))
+                                    .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                                Spacer(minLength: 4)
+                                Text(st.compactValueText)
+                                    .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                                    .foregroundColor(valTint)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.8)
+                            }
+                            LinearProgressTrack(progress: st.usageRatio, tint: valTint, height: 4)
+                        }
+                    }
+                }
+            }
+
             if isDeploying {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {

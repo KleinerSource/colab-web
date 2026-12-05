@@ -21,31 +21,9 @@ import { api } from '../api/client';
 import type { RcloneEntry, RcloneListResult, RcloneQuota } from '../types';
 import { useToast } from './Toast';
 import { useConfirm } from './ui/ConfirmDialog';
+import { formatBytesCompact, formatBytesHuman } from '../utils/storage';
 
-export function formatBytesHuman(bytes: number, decimals = 1): string {
-  const safe = Math.max(0, Number.isFinite(bytes) ? bytes : 0);
-  if (safe === 0) return '0 B';
-  const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
-  const idx = Math.min(units.length - 1, Math.floor(Math.log(safe) / Math.log(1024)));
-  const val = safe / Math.pow(1024, idx);
-  return `${val.toFixed(idx <= 1 ? 0 : decimals)} ${units[idx]}`;
-}
-
-export function formatBytesCompact(bytes: number): string {
-  const safe = Math.max(0, Number.isFinite(bytes) ? bytes : 0);
-  const tb = 1024 * 1024 * 1024 * 1024;
-  const gb = 1024 * 1024 * 1024;
-  const mb = 1024 * 1024;
-  const kb = 1024;
-  if (safe >= tb) return `${(safe / tb).toFixed(1)}T`;
-  if (safe >= gb) {
-    const val = safe / gb;
-    return `${val >= 10 ? Math.round(val) : val.toFixed(1)}G`;
-  }
-  if (safe >= mb) return `${Math.round(safe / mb)}M`;
-  if (safe >= kb) return `${Math.round(safe / kb)}K`;
-  return `${Math.round(safe)}B`;
-}
+export { formatBytesCompact, formatBytesHuman };
 
 function splitRcloneBreadcrumbs(fullPath: string): { remote: string; segments: { label: string; path: string }[] } {
   const trimmed = fullPath.trim();

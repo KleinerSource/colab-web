@@ -423,6 +423,32 @@ struct DevicesView: View {
                     .foregroundColor(.secondary)
                     .lineLimit(1)
                     .truncationMode(.tail)
+                let storageTargets = StorageTargetCapacity.resolve(sess.storageTargets, fallbackRclone: sess.rcloneQuota)
+                ForEach(storageTargets) { st in
+                    let baseTint: Color = st.kind == "drive_mount" ? .blue : (st.kind == "local_dir" ? .purple : .green)
+                    let valTint: Color = st.isCritical ? .red : (st.isLow ? .orange : baseTint)
+                    HStack(spacing: 4) {
+                        Image(systemName: st.isCloud ? "icloud.fill" : "externaldrive.fill")
+                            .font(.system(size: 10))
+                            .foregroundColor(baseTint)
+                        Text(st.displayBadge)
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundColor(.green)
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 1)
+                            .background(Color.green.opacity(0.14))
+                            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                        Text(st.displayTarget)
+                            .font(.caption2.monospaced())
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Text(st.compactValueText)
+                            .font(.caption2.monospacedDigit().weight(.medium))
+                            .foregroundColor(valTint)
+                            .lineLimit(1)
+                    }
+                }
                 if let connErr = sess.connectionError, !connErr.isEmpty {
                     Text("连接异常：\(connErr)")
                         .font(.caption2)

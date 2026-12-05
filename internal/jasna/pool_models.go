@@ -174,9 +174,11 @@ type NodeScheduleCandidate struct {
 	DeployProgressText string      `json:"deploy_progress_text,omitempty"`
 	DeployError        string      `json:"deploy_error,omitempty"`
 	DeployNeedsConfirm bool        `json:"deploy_needs_confirm,omitempty"`
-	RcloneInstalled    bool        `json:"rclone_installed"`
-	RcloneReady       bool        `json:"rclone_ready"`
-	DriveMounted      bool            `json:"drive_mounted"`
+	RcloneInstalled    bool                    `json:"rclone_installed"`
+	RcloneReady        bool                    `json:"rclone_ready"`
+	RcloneQuota        *RcloneQuota            `json:"rclone_quota,omitempty"`
+	StorageTargets     []StorageTargetCapacity `json:"storage_targets,omitempty"`
+	DriveMounted       bool                    `json:"drive_mounted"`
 	DiskUsedGB        float64         `json:"disk_used_gb,omitempty"`
 	DiskTotalGB       float64         `json:"disk_total_gb,omitempty"`
 	DiskFreeGB        float64         `json:"disk_free_gb"`

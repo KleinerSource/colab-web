@@ -44,6 +44,10 @@ const (
 	jasnaStateBase     = "/tmp/colab-web-jasna"
 	deployTabID       = "jasna_deploy"
 	deployTmuxName    = "cw_jasna_deploy"
+
+	rcloneQuotaFreshTTL        = 60 * time.Second
+	rcloneQuotaStaleDisplayTTL = 10 * time.Minute
+	rcloneQuotaErrorBackoff    = 3 * time.Minute
 )
 
 var (
@@ -118,10 +122,11 @@ type Manager struct {
 	taskStore    *TaskStore
 	poolStore    *TaskPoolStore
 	scheduler    *Scheduler
-	notifier     *notify.TelegramNotifier
-	eventHook    func(eventlog.Entry)
-	activityHook func(session string)
-	sshPool      *sshpool.Pool
+	notifier        *notify.TelegramNotifier
+	eventHook       func(eventlog.Entry)
+	activityHook    func(session string)
+	rcloneQuotaHook func(session string)
+	sshPool         *sshpool.Pool
 	transport    *transport.Executor
 	nodeReg      *nodes.Registry
 	logger       *slog.Logger
@@ -141,6 +146,11 @@ type Manager struct {
 	sysMetricsCompatCache  map[string]sysMetricsCompatCacheEntry
 	preflightCache         map[string]preflightCacheEntry
 	rcloneQuotaCache       map[string]rcloneQuotaCacheEntry
+	rcloneQuotaInflight    map[string]bool
+	rcloneQuotaRetryAfter  map[string]time.Time
+	pathQuotaCache         map[string]pathQuotaCacheEntry
+	pathQuotaInflight      map[string]bool
+	pathQuotaRetryAfter    map[string]time.Time
 	overviewCache          map[string]overviewCacheEntry
 	overviewEpoch          map[string]uint64
 	overviewInflight       map[string]*overviewInflightCall
@@ -197,6 +207,11 @@ func NewManager(runner colab.Runner, store *config.Store, notifier *notify.Teleg
 		sysMetricsCompatCache:  make(map[string]sysMetricsCompatCacheEntry),
 		preflightCache:         make(map[string]preflightCacheEntry),
 		rcloneQuotaCache:       make(map[string]rcloneQuotaCacheEntry),
+		rcloneQuotaInflight:    make(map[string]bool),
+		rcloneQuotaRetryAfter:  make(map[string]time.Time),
+		pathQuotaCache:         make(map[string]pathQuotaCacheEntry),
+		pathQuotaInflight:      make(map[string]bool),
+		pathQuotaRetryAfter:    make(map[string]time.Time),
 		overviewCache:          make(map[string]overviewCacheEntry),
 		overviewEpoch:          make(map[string]uint64),
 		overviewInflight:       make(map[string]*overviewInflightCall),
@@ -239,6 +254,13 @@ func (m *Manager) SetEventHook(fn func(eventlog.Entry)) {
 func (m *Manager) SetActivityHook(fn func(session string)) {
 	m.mu.Lock()
 	m.activityHook = fn
+	m.mu.Unlock()
+}
+
+// SetRcloneQuotaHook registers a callback invoked whenever a session's cached rclone quota updates.
+func (m *Manager) SetRcloneQuotaHook(fn func(session string)) {
+	m.mu.Lock()
+	m.rcloneQuotaHook = fn
 	m.mu.Unlock()
 }
 
@@ -837,6 +859,21 @@ func (m *Manager) purgeSessionCaches(session string) {
 		for k := range m.rcloneQuotaCache {
 			if strings.HasPrefix(k, qPrefix) {
 				delete(m.rcloneQuotaCache, k)
+			}
+		}
+		for k := range m.rcloneQuotaRetryAfter {
+			if strings.HasPrefix(k, qPrefix) {
+				delete(m.rcloneQuotaRetryAfter, k)
+			}
+		}
+		for k := range m.pathQuotaCache {
+			if strings.HasPrefix(k, qPrefix) {
+				delete(m.pathQuotaCache, k)
+			}
+		}
+		for k := range m.pathQuotaRetryAfter {
+			if strings.HasPrefix(k, qPrefix) {
+				delete(m.pathQuotaRetryAfter, k)
 			}
 		}
 		prefix := key + ":"
@@ -1538,14 +1575,54 @@ func (m *Manager) invalidateRcloneQuotaCacheLockedSafe(session string) {
 	if m == nil {
 		return
 	}
-	canon := canonicalSessionKey(session)
+	canon := rcloneQuotaCacheSessionKey(session)
 	m.mu.Lock()
 	for k := range m.rcloneQuotaCache {
-		if strings.HasPrefix(k, session+"|") || (canon != "" && strings.HasPrefix(k, canon+"|")) {
+		if (session != "" && strings.HasPrefix(k, session+"|")) || (canon != "" && strings.HasPrefix(k, canon+"|")) {
 			delete(m.rcloneQuotaCache, k)
 		}
 	}
+	for k := range m.rcloneQuotaRetryAfter {
+		if (session != "" && strings.HasPrefix(k, session+"|")) || (canon != "" && strings.HasPrefix(k, canon+"|")) {
+			delete(m.rcloneQuotaRetryAfter, k)
+		}
+	}
+	for k := range m.pathQuotaCache {
+		if (session != "" && strings.HasPrefix(k, session+"|")) || (canon != "" && strings.HasPrefix(k, canon+"|")) {
+			delete(m.pathQuotaCache, k)
+		}
+	}
+	for k := range m.pathQuotaRetryAfter {
+		if (session != "" && strings.HasPrefix(k, session+"|")) || (canon != "" && strings.HasPrefix(k, canon+"|")) {
+			delete(m.pathQuotaRetryAfter, k)
+		}
+	}
 	m.mu.Unlock()
+}
+
+// InvalidateRcloneQuota drops cached rclone quota and retry backoff for session.
+func (m *Manager) InvalidateRcloneQuota(session string) {
+	m.invalidateRcloneQuotaCacheLockedSafe(session)
+}
+
+// InvalidateAllRcloneQuotaCache drops all cached rclone quota entries and backoff timers across all sessions.
+func (m *Manager) InvalidateAllRcloneQuotaCache() {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	clear(m.rcloneQuotaCache)
+	clear(m.rcloneQuotaRetryAfter)
+	clear(m.pathQuotaCache)
+	clear(m.pathQuotaRetryAfter)
+	m.mu.Unlock()
+}
+
+// NotifyQuotaUpdated asks the task-pool scheduler to push an updated snapshot containing newly cached quota.
+func (m *Manager) NotifyQuotaUpdated() {
+	if m != nil && m.scheduler != nil {
+		m.scheduler.NotifyQuotaUpdated()
+	}
 }
 
 func extractRcloneRemotesFromINI(raw string) []string {
@@ -1656,6 +1733,172 @@ func cloneRcloneQuota(q *RcloneQuota) *RcloneQuota {
 	return &cp
 }
 
+func rcloneQuotaCacheSessionKey(session string) string {
+	trimmed := strings.TrimSpace(session)
+	if trimmed == "" {
+		return ""
+	}
+	if canon := canonicalSessionKey(trimmed); canon != "" {
+		return canon
+	}
+	return trimmed
+}
+
+func rcloneQuotaEqual(a, b *RcloneQuota) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Remote == b.Remote &&
+		a.TotalBytes == b.TotalBytes &&
+		a.UsedBytes == b.UsedBytes &&
+		a.FreeBytes == b.FreeBytes &&
+		a.TrashedBytes == b.TrashedBytes &&
+		a.HasQuota == b.HasQuota
+}
+
+func (m *Manager) notifyRcloneQuotaUpdated(session string) {
+	if m == nil {
+		return
+	}
+	if m.scheduler != nil {
+		m.scheduler.NotifyQuotaUpdated()
+	}
+	m.mu.Lock()
+	hook := m.rcloneQuotaHook
+	m.mu.Unlock()
+	if hook != nil {
+		hook(session)
+	}
+}
+
+func (m *Manager) cachedRcloneQuotaLocked(session string) *RcloneQuota {
+	if len(m.rcloneQuotaCache) == 0 {
+		return nil
+	}
+	canon := rcloneQuotaCacheSessionKey(session)
+	if canon == "" {
+		return nil
+	}
+	cfg := m.sessionJasnaConfig(session)
+	remotes := extractRcloneRemotesFromINI(cfg.RcloneConfig)
+	prefRemote, _ := normalizeRcloneRemoteSpec("", cfg.DriveDest, remotes)
+	if prefRemote != "" {
+		if ce, ok := m.rcloneQuotaCache[canon+"|"+prefRemote]; ok && ce.data != nil && ce.data.HasQuota && time.Since(ce.fetchedAt) < rcloneQuotaStaleDisplayTTL {
+			return cloneRcloneQuota(ce.data)
+		}
+	}
+	prefix := canon + "|"
+	var best *rcloneQuotaCacheEntry
+	for k, ce := range m.rcloneQuotaCache {
+		if !strings.HasPrefix(k, prefix) || ce.data == nil || !ce.data.HasQuota {
+			continue
+		}
+		if time.Since(ce.fetchedAt) >= rcloneQuotaStaleDisplayTTL {
+			continue
+		}
+		if best == nil || ce.fetchedAt.After(best.fetchedAt) {
+			copyEntry := ce
+			best = &copyEntry
+		}
+	}
+	if best == nil {
+		return nil
+	}
+	return cloneRcloneQuota(best.data)
+}
+
+// IsRcloneConfiguredForSession reports whether rclone appears configured on session (without blocking on SSH).
+func (m *Manager) IsRcloneConfiguredForSession(session string) bool {
+	if m == nil {
+		return false
+	}
+	cfg := m.sessionJasnaConfig(session)
+	ov := m.cachedOverviewClone(session)
+	if ov != nil && !ov.Env.RcloneInstalled {
+		return false
+	}
+	return strings.TrimSpace(cfg.RcloneConfig) != "" || (ov != nil && ov.Env.RcloneConfigured)
+}
+
+// CachedRcloneQuota returns a cached RcloneQuota for session when rclone is configured, or nil if absent/expired.
+func (m *Manager) CachedRcloneQuota(session string) *RcloneQuota {
+	if !m.IsRcloneConfiguredForSession(session) {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.cachedRcloneQuotaLocked(session)
+}
+
+// WarmRcloneQuotaAsync triggers a deduplicated background `rclone about` probe if rclone is configured and cache is stale.
+func (m *Manager) WarmRcloneQuotaAsync(session string) {
+	m.WarmRcloneQuotaAsyncWithForce(session, false)
+}
+
+// WarmRcloneQuotaAsyncWithForce triggers a deduplicated background `rclone about` probe (bypassing fresh TTL when force is true).
+func (m *Manager) WarmRcloneQuotaAsyncWithForce(session string, force bool) {
+	if !m.IsRcloneConfiguredForSession(session) {
+		return
+	}
+	canon := rcloneQuotaCacheSessionKey(session)
+	if canon == "" {
+		return
+	}
+	cfg := m.sessionJasnaConfig(session)
+	remotes := extractRcloneRemotesFromINI(cfg.RcloneConfig)
+	remote, err := normalizeRcloneRemoteSpec("", cfg.DriveDest, remotes)
+	if err != nil {
+		return
+	}
+	cacheKey := canon + "|" + remote
+
+	m.mu.Lock()
+	if m.stopped {
+		m.mu.Unlock()
+		return
+	}
+	if m.rcloneQuotaInflight[cacheKey] {
+		m.mu.Unlock()
+		return
+	}
+	if !force {
+		if ce, ok := m.rcloneQuotaCache[cacheKey]; ok && ce.data != nil && time.Since(ce.fetchedAt) < rcloneQuotaFreshTTL {
+			m.mu.Unlock()
+			return
+		}
+		if retryAt, ok := m.rcloneQuotaRetryAfter[cacheKey]; ok && time.Now().Before(retryAt) {
+			m.mu.Unlock()
+			return
+		}
+	}
+	if m.rcloneQuotaInflight == nil {
+		m.rcloneQuotaInflight = make(map[string]bool)
+	}
+	m.rcloneQuotaInflight[cacheKey] = true
+	m.bgWG.Add(1)
+	m.mu.Unlock()
+
+	go func() {
+		defer m.bgWG.Done()
+		defer func() {
+			m.mu.Lock()
+			delete(m.rcloneQuotaInflight, cacheKey)
+			m.mu.Unlock()
+		}()
+		ctx, cancel := context.WithTimeout(m.bgCtx, 25*time.Second)
+		defer cancel()
+		q, err := m.GetRcloneAbout(ctx, session, remote, force)
+		if err != nil || q == nil || !q.HasQuota {
+			m.mu.Lock()
+			if m.rcloneQuotaRetryAfter == nil {
+				m.rcloneQuotaRetryAfter = make(map[string]time.Time)
+			}
+			m.rcloneQuotaRetryAfter[cacheKey] = time.Now().Add(rcloneQuotaErrorBackoff)
+			m.mu.Unlock()
+		}
+	}()
+}
+
 func (m *Manager) buildRcloneBasePayload(session string, cfg config.JasnaConfig) map[string]string {
 	httpProxy, httpsProxy, noProxy := m.sessionNodeProxyEnv(session)
 	payload := map[string]string{
@@ -1686,10 +1929,11 @@ func (m *Manager) GetRcloneAbout(ctx context.Context, session, rawRemote string,
 		return nil, err
 	}
 
-	cacheKey := session + "|" + remote
+	canon := rcloneQuotaCacheSessionKey(session)
+	cacheKey := canon + "|" + remote
 	if !force {
 		m.mu.Lock()
-		if ce, ok := m.rcloneQuotaCache[cacheKey]; ok && ce.data != nil && time.Since(ce.fetchedAt) < 60*time.Second {
+		if ce, ok := m.rcloneQuotaCache[cacheKey]; ok && ce.data != nil && time.Since(ce.fetchedAt) < rcloneQuotaFreshTTL {
 			cp := cloneRcloneQuota(ce.data)
 			m.mu.Unlock()
 			return cp, nil
@@ -1718,11 +1962,19 @@ func (m *Manager) GetRcloneAbout(ctx context.Context, session, rawRemote string,
 				if m.rcloneQuotaCache == nil {
 					m.rcloneQuotaCache = make(map[string]rcloneQuotaCacheEntry)
 				}
+				prev := m.rcloneQuotaCache[cacheKey].data
 				m.rcloneQuotaCache[cacheKey] = rcloneQuotaCacheEntry{
 					data:      cloneRcloneQuota(&q),
 					fetchedAt: time.Now(),
 				}
+				if q.HasQuota {
+					delete(m.rcloneQuotaRetryAfter, cacheKey)
+				}
+				changed := q.HasQuota && !rcloneQuotaEqual(prev, &q)
 				m.mu.Unlock()
+				if changed {
+					m.notifyRcloneQuotaUpdated(session)
+				}
 				return &q, nil
 			}
 		}
@@ -2439,6 +2691,11 @@ func cloneOverview(ov *DeviceOverview) *DeviceOverview {
 		cp.Env.Disks = make([]DiskMountInfo, len(ov.Env.Disks))
 		copy(cp.Env.Disks, ov.Env.Disks)
 	}
+	cp.Env.RcloneQuota = cloneRcloneQuota(ov.Env.RcloneQuota)
+	if ov.Env.StorageTargets != nil {
+		cp.Env.StorageTargets = make([]StorageTargetCapacity, len(ov.Env.StorageTargets))
+		copy(cp.Env.StorageTargets, ov.Env.StorageTargets)
+	}
 	if ov.Deploy != nil {
 		d := *ov.Deploy
 		cp.Deploy = &d
@@ -2476,11 +2733,27 @@ func formatOverviewProbeError(err error) error {
 	return err
 }
 
+func (m *Manager) cloneOverviewWithQuotaLocked(session string, ov *DeviceOverview) *DeviceOverview {
+	cloned := cloneOverview(ov)
+	if cloned == nil {
+		return nil
+	}
+	if cloned.Env.RcloneInstalled && (cloned.Env.RcloneConfigured || cloned.RcloneSet) {
+		if q := m.cachedRcloneQuotaLocked(session); q != nil {
+			cloned.Env.RcloneQuota = q
+		}
+	} else {
+		cloned.Env.RcloneQuota = nil
+	}
+	cloned.Env.StorageTargets = m.cachedStorageTargetsLocked(session, cloned)
+	return cloned
+}
+
 func (m *Manager) cachedOverviewClone(session string) *DeviceOverview {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if ce, ok := m.overviewCache[session]; ok && ce.data != nil {
-		return cloneOverview(ce.data)
+		return m.cloneOverviewWithQuotaLocked(session, ce.data)
 	}
 	return nil
 }
@@ -2538,11 +2811,15 @@ func (m *Manager) executeAndStoreOverview(ctx context.Context, session string, c
 			}
 		}
 	}
+	var broadcastCopy *DeviceOverview
+	if err == nil && res != nil && !isStaleEpoch {
+		broadcastCopy = m.cloneOverviewWithQuotaLocked(session, res)
+	}
 	hub := m.streamHubs[session]
 	m.mu.Unlock()
 
-	if err == nil && res != nil && !isStaleEpoch && hub != nil {
-		hub.broadcast(SessionStreamEvent{Type: "overview", Overview: cloneOverview(res)})
+	if broadcastCopy != nil && hub != nil {
+		hub.broadcast(SessionStreamEvent{Type: "overview", Overview: broadcastCopy})
 	}
 	if err == nil && res != nil && !isStaleEpoch {
 		m.maybeNotifyActivityChanged(session)
@@ -2601,7 +2878,7 @@ func (m *Manager) GetOverviewWithOptions(ctx context.Context, session string, fo
 				if streamHealthy && time.Since(ce.fetchedAt) >= freshTTL {
 					stale = true
 				}
-				cached := cloneOverview(ce.data)
+				cached := m.cloneOverviewWithQuotaLocked(session, ce.data)
 				m.mu.Unlock()
 				if stale {
 					m.refreshOverviewAsync(session)
@@ -2884,6 +3161,12 @@ func (m *Manager) hydrateRawOverview(ctx context.Context, session string, raw ra
 		ov.SSHTunnelActive = false
 		ov.SSHChannels = 0
 	}
+
+	if ov.Env.RcloneInstalled && (ov.Env.RcloneConfigured || ov.RcloneSet) {
+		ov.Env.RcloneQuota = m.CachedRcloneQuota(session)
+	}
+	ov.Env.StorageTargets = m.CachedStorageTargets(session, ov.Env.Disks)
+	m.WarmStorageTargetsAsync(session)
 
 	return ov
 }

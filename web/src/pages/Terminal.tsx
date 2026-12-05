@@ -566,24 +566,26 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex items-center gap-1.5">
-            <NodeSelect
-              sessions={activeSessions}
-              allSessions={allSessions}
-              value={selectedNode}
-              onChange={setSelectedNode}
-              showBadges={false}
-              placeholder="无可用活跃设备"
-            />
-            <button
-              type="button"
-              onClick={() => createNewTab(selectedNode)}
-              disabled={!selectedNode}
-              className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer shrink-0"
-            >
-              <Plus className="w-3.5 h-3.5" /> 创建终端
-            </button>
-          </div>
+          {tabs.length > 0 && (
+            <div className="inline-flex items-center gap-1.5">
+              <NodeSelect
+                sessions={activeSessions}
+                allSessions={allSessions}
+                value={selectedNode}
+                onChange={setSelectedNode}
+                showBadges={false}
+                placeholder="无可用活跃设备"
+              />
+              <button
+                type="button"
+                onClick={() => createNewTab(selectedNode)}
+                disabled={!selectedNode}
+                className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" /> 创建终端
+              </button>
+            </div>
+          )}
 
           <button
             onClick={() => setShowMonitorBar((v) => !v)}
@@ -674,7 +676,7 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
               </span>
               {monitorOverview?.gpu && (
                 <span className="font-mono text-[11px] text-slate-400">
-                  GPU {Math.round(monitorOverview.gpu.util_percent)}% | 显存{' '}
+                  GPU 负载 {Math.round(monitorOverview.gpu.util_percent)}% | 显存{' '}
                   {(monitorOverview.gpu.mem_used_mb / 1024).toFixed(1)}/
                   {Math.round(monitorOverview.gpu.mem_total_mb / 1024)} GB
                 </span>

@@ -69,9 +69,12 @@ type SessionInfo struct {
 	Capabilities    *NodeCapabilities `json:"capabilities,omitempty"`
 	AccountID       string            `json:"account_id"`
 	AccountName     string            `json:"account_name"`
-	AccountEmail    string            `json:"account_email,omitempty"`
-	AccountColor    string            `json:"account_color,omitempty"`
-	Name            string            `json:"name"`
+	AccountEmail     string            `json:"account_email,omitempty"`
+	AccountColor     string            `json:"account_color,omitempty"`
+	RcloneConfigured bool                    `json:"rclone_configured,omitempty"`
+	RcloneQuota      *RcloneQuota            `json:"rclone_quota,omitempty"`
+	StorageTargets   []StorageTargetCapacity `json:"storage_targets,omitempty"`
+	Name             string                  `json:"name"`
 	Endpoint        string            `json:"endpoint"`
 	Hardware        string            `json:"hardware"`
 	Accelerator     string            `json:"accelerator"`
@@ -93,6 +96,33 @@ type LastExecution struct {
 	File string `json:"file"`
 	Cell string `json:"cell,omitempty"`
 	Time string `json:"time"`
+}
+
+// RcloneQuota describes remote storage capacity and remaining quota reported by `rclone about --json`.
+type RcloneQuota struct {
+	Remote       string `json:"remote"`
+	TotalBytes   int64  `json:"total_bytes"`
+	UsedBytes    int64  `json:"used_bytes"`
+	FreeBytes    int64  `json:"free_bytes"`
+	TrashedBytes int64  `json:"trashed_bytes"`
+	OtherBytes   int64  `json:"other_bytes,omitempty"`
+	HasQuota     bool   `json:"has_quota"`
+	UpdatedAt    string `json:"updated_at,omitempty"`
+	Error        string `json:"error,omitempty"`
+}
+
+// StorageTargetCapacity describes live capacity and remaining space for a configured upload/archive storage target.
+type StorageTargetCapacity struct {
+	Kind       string `json:"kind"`                  // "rclone" | "drive_mount" | "local_dir"
+	Label      string `json:"label"`                 // "rclone" | "GD 直连" | "本地归档"
+	Target     string `json:"target"`                // e.g. "gdrive:" | "/content/drive/MyDrive/Jasna/output" | "/mnt/samsung2tb/output"
+	MountPoint string `json:"mount_point,omitempty"` // resolved filesystem mount point (for drive_mount/local_dir)
+	TotalBytes int64  `json:"total_bytes"`
+	UsedBytes  int64  `json:"used_bytes"`
+	FreeBytes  int64  `json:"free_bytes"`
+	HasQuota   bool   `json:"has_quota"`
+	IsActive   bool   `json:"is_active,omitempty"`
+	UpdatedAt  string `json:"updated_at,omitempty"`
 }
 
 // AccountUsageItem represents compute-unit balance and rate for a single Colab account.

@@ -227,7 +227,7 @@ struct JasnaEnvCardView: View {
         return VStack(alignment: .leading, spacing: 8) {
             LazyVGrid(columns: cols, spacing: 8) {
                 MetricProgressBar(
-                    label: "GPU",
+                    label: "GPU 负载",
                     valueText: gpu != nil ? String(format: "%.0f%%", gpu?.utilPercent ?? 0) : "--",
                     progress: gpu != nil ? min(1.0, max(0.0, (gpu?.utilPercent ?? 0) / 100.0)) : 0,
                     tint: .green
@@ -272,27 +272,41 @@ struct JasnaEnvCardView: View {
                 )
             }
 
-            let hasCloudQuota = rcloneQuota?.hasQuota == true
-            let showStorageSection = overview.env.diskList.count > 1 || hasCloudQuota
+            let storageTargets = StorageTargetCapacity.resolve(overview.env.storageTargets, fallbackRclone: rcloneQuota)
+            let showStorageSection = overview.env.diskList.count > 1 || !storageTargets.isEmpty
             if showStorageSection {
                 Divider().opacity(0.45)
+                let singleDiskMount = overview.env.diskList.first?.mountPoint ?? "/"
+                let displayedLocalMounts: [String] = overview.env.diskList.count <= 1
+                    ? [singleDiskMount]
+                    : overview.env.diskList.map(\.mountPoint)
+                let extraTargets = storageTargets.filter { st in
+                    guard st.kind == "local_dir", let mp = st.mountPoint else { return true }
+                    let cleaned = StorageTargetCapacity.cleanMountPath(mp)
+                    return !displayedLocalMounts.contains { StorageTargetCapacity.cleanMountPath($0) == cleaned }
+                }
+
                 VStack(alignment: .leading, spacing: 6) {
                     Text(
-                        overview.env.diskList.count > 1 && hasCloudQuota
-                            ? "存储空间 (\(overview.env.diskList.count) 块硬盘 + 云盘)"
+                        overview.env.diskList.count > 1 && !extraTargets.isEmpty
+                            ? "存储空间 (\(overview.env.diskList.count) 块硬盘 + 存储盘)"
                             : (overview.env.diskList.count > 1
                                ? "多硬盘挂载状态 (\(overview.env.diskList.count) 块)"
-                               : "存储空间 (硬盘 + 云盘)")
+                               : "存储空间 (硬盘 + 存储盘)")
                     )
                     .font(.caption2.weight(.semibold))
                     .foregroundColor(.secondary)
-                    if overview.env.diskList.count <= 1 && hasCloudQuota {
+                    if overview.env.diskList.count <= 1 {
+                        let matchedSingleStorage = StorageTargetCapacity.matchingDiskMount(singleDiskMount, in: storageTargets)
                         VStack(alignment: .leading, spacing: 4) {
                             HStack(spacing: 6) {
-                                Text("/")
+                                Text(singleDiskMount)
                                     .font(.caption2.monospaced().weight(.semibold))
                                     .lineLimit(1)
                                 StatusBadge(text: "工作盘", color: .orange, compact: true)
+                                if matchedSingleStorage != nil {
+                                    StatusBadge(text: "存储盘", color: .green, compact: true)
+                                }
                                 Spacer(minLength: 4)
                                 Text(disk.valueText)
                                     .font(.caption2.monospacedDigit().weight(.medium))
@@ -307,6 +321,7 @@ struct JasnaEnvCardView: View {
                         ForEach(overview.env.diskList) { diskItem in
                             let pct = diskItem.totalGB > 0 ? min(1.0, max(0.0, diskItem.usedGB / diskItem.totalGB)) : 0
                             let isLow = (diskItem.freeGB > 0 && diskItem.freeGB < 10) || pct >= 0.85
+                            let matchedStorage = StorageTargetCapacity.matchingDiskMount(diskItem.mountPoint, in: storageTargets)
                             VStack(alignment: .leading, spacing: 4) {
                                 HStack(spacing: 6) {
                                     Text(diskItem.mountPoint)
@@ -317,6 +332,9 @@ struct JasnaEnvCardView: View {
                                         StatusBadge(text: "工作盘", color: .orange, compact: true)
                                     } else if diskItem.mountPoint == "/" {
                                         StatusBadge(text: "系统盘", color: .secondary, compact: true)
+                                    }
+                                    if matchedStorage != nil {
+                                        StatusBadge(text: "存储盘", color: .green, compact: true)
                                     }
                                     Spacer(minLength: 4)
                                     Text("\(formatCompactDiskGB(diskItem.usedGB))/\(formatCompactDiskGB(diskItem.totalGB)) (剩\(formatCompactDiskGB(diskItem.freeGB)))")
@@ -331,43 +349,37 @@ struct JasnaEnvCardView: View {
                         }
                     }
 
-                    if let q = rcloneQuota, q.hasQuota {
-                        let total = max(0, q.totalBytes)
-                        let used = max(0, q.usedBytes)
-                        let free = max(0, q.freeBytes)
-                        let pct = total > 0 ? min(1.0, max(0.0, Double(used) / Double(total))) : 0.0
-                        let isLow = pct >= 0.85 || (free > 0 && free < 10 * 1024 * 1024 * 1024)
-                        let tint: Color = pct >= 0.95 ? .red : (isLow ? .orange : .green)
-                        let valueText = total > 0
-                            ? "\(formatRcloneBytesCompact(used))/\(formatRcloneBytesCompact(total)) (剩\(formatRcloneBytesCompact(free)))"
-                            : "已用 \(formatRcloneBytesCompact(used))\(free > 0 ? " (剩\(formatRcloneBytesCompact(free)))" : "")"
+                    ForEach(extraTargets) { st in
+                        let baseTint: Color = st.kind == "drive_mount" ? .blue : (st.kind == "local_dir" ? .purple : .green)
+                        let tint: Color = st.isCritical ? .red : (st.isLow ? .orange : baseTint)
+                        let isClickableRclone = st.kind == "rclone" && onOpenCloudFiles != nil
                         let row = VStack(alignment: .leading, spacing: 4) {
                             HStack(spacing: 6) {
-                                Image(systemName: "icloud.fill")
+                                Image(systemName: st.isCloud ? "icloud.fill" : "externaldrive.fill")
                                     .font(.caption2)
-                                    .foregroundColor(.green)
-                                Text(q.remote.isEmpty ? "gdrive:" : q.remote)
+                                    .foregroundColor(baseTint)
+                                Text(st.displayTarget)
                                     .font(.caption2.monospaced().weight(.semibold))
                                     .lineLimit(1)
                                     .truncationMode(.middle)
-                                StatusBadge(text: "云盘", color: .green, compact: true)
+                                StatusBadge(text: st.displayBadge, color: .green, compact: true)
                                 Spacer(minLength: 4)
-                                Text(valueText)
+                                Text(st.compactValueText)
                                     .font(.caption2.monospacedDigit().weight(.medium))
                                     .foregroundColor(tint)
-                                if onOpenCloudFiles != nil {
+                                if isClickableRclone {
                                     Image(systemName: "chevron.right")
                                         .font(.system(size: 9, weight: .semibold))
                                         .foregroundColor(.secondary)
                                 }
                             }
-                            LinearProgressTrack(progress: pct, tint: tint, height: 4)
+                            LinearProgressTrack(progress: st.usageRatio, tint: tint, height: 4)
                         }
                         .padding(7)
                         .background(AppTheme.canvasBackground.opacity(0.45))
                         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
 
-                        if let onOpenCloudFiles {
+                        if isClickableRclone, let onOpenCloudFiles {
                             Button(action: onOpenCloudFiles) {
                                 row
                             }

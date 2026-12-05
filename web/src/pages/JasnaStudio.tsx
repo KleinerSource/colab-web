@@ -63,13 +63,12 @@ import type {
 } from '../types';
 import { pushRoute } from '../utils/router';
 import { getSessionRuntimeStats } from '../utils/runtime';
-import { formatStorageCompactGB, formatStorageGB, summarizeDisks } from '../utils/storage';
+import { formatStorageCompactGB, formatStorageGB, isDiskStorageTarget, summarizeDisks, summarizeStorageTargets } from '../utils/storage';
 import { getSessionKey, isAccountReadyForColab, ProviderBadge } from '../components/AccountBadge';
 import { DriveMountWidget } from '../components/DriveMountWidget';
 import { NodeSelect } from '../components/NodeSelect';
 import { NodeRequiredEmptyState } from '../components/NodeRequiredEmptyState';
 import { PreflightPanel } from '../components/PreflightPanel';
-import { formatBytesCompact, formatBytesHuman } from '../components/RcloneFilesPanel';
 import { useToast } from '../components/Toast';
 import { CardActionButton } from '../components/ui/CardActionButton';
 import { useConfirm } from '../components/ui/ConfirmDialog';
@@ -2128,6 +2127,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
           onRetryTask={handleRetryManagedTask}
           onConfirmTask={handleConfirmManagedTask}
           onDeleteTask={handleDeleteManagedTask}
+          onOpenRcloneFiles={onOpenRcloneFiles}
         />
       ) : !session || !sessionExists ? (
         <NodeRequiredEmptyState
@@ -2279,7 +2279,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                 {/* GPU Utilization */}
                 <div className="min-w-0 space-y-1">
                   <div className="flex items-center justify-between gap-1 text-[11px]">
-                    <span className="text-slate-500 shrink-0">GPU</span>
+                    <span className="text-slate-500 shrink-0">GPU 负载</span>
                     <span className="font-mono font-semibold text-emerald-400 tabular-nums truncate">
                       {gpu ? `${utilPct}%` : '--'}
                     </span>
@@ -2311,7 +2311,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                 {/* CPU */}
                 <div
                   className="min-w-0 space-y-1"
-                  title={cpuCores > 0 ? `CPU ${cpuCores} 核 · 当前负载 ${cpuPct}%` : 'CPU 使用率'}
+                  title={cpuCores > 0 ? `CPU ${cpuCores} 核 · 当前负载 ${cpuPct}%` : 'CPU 负载'}
                 >
                   <div className="flex items-center justify-between gap-1 text-[11px]">
                     <span className="text-slate-500 shrink-0">
@@ -2350,12 +2350,22 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                   className={`min-w-0 space-y-1 ${runtimeStats ? '' : 'col-span-2 sm:col-span-1'}`}
                   title={
                     hasMultiDisk
-                      ? diskSummary.disks
-                          .map(
-                            (d) =>
-                              `${d.mount_point}${d.is_primary ? ' (工作盘)' : ''}: 已用 ${formatStorageGB(d.used_gb)} / ${formatStorageGB(d.total_gb)}, 剩 ${formatStorageGB(d.free_gb)}`
-                          )
-                          .join('\n')
+                      ? (() => {
+                          const stripTargets = summarizeStorageTargets(
+                            overview?.env.storage_targets,
+                            rcloneQuota ?? overview?.env.rclone_quota ?? null,
+                          );
+                          return diskSummary.disks
+                            .map((d) => {
+                              const tags: string[] = [];
+                              if (d.is_primary) tags.push('工作盘');
+                              else if (d.mount_point === '/') tags.push('系统盘');
+                              if (isDiskStorageTarget(d.mount_point, stripTargets)) tags.push('存储盘');
+                              const tagText = tags.length > 0 ? ` (${tags.join(' · ')})` : '';
+                              return `${d.mount_point}${tagText}: 已用 ${formatStorageGB(d.used_gb)} / ${formatStorageGB(d.total_gb)}, 剩 ${formatStorageGB(d.free_gb)}`;
+                            })
+                            .join('\n');
+                        })()
                       : tileDiskTotalGB > 0
                       ? `已用 ${formatStorageGB(tileDiskUsedGB)} / 总计 ${formatStorageGB(tileDiskTotalGB)} · 剩余可用 ${formatStorageGB(tileDiskFreeGB)}`
                       : `剩余可用 ${formatStorageGB(tileDiskFreeGB)}`
@@ -2424,8 +2434,9 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
               </div>
 
               {(() => {
-                const hasCloudQuota = Boolean(rcloneQuota?.has_quota);
-                const showStorageStrip = hasMultiDisk || hasCloudQuota;
+                const activeQuota = rcloneQuota ?? overview?.env.rclone_quota ?? null;
+                const storageTargets = summarizeStorageTargets(overview?.env.storage_targets, activeQuota);
+                const showStorageStrip = hasMultiDisk || storageTargets.length > 0;
                 if (!showStorageStrip) return null;
                 const localDisks = diskSummary.disks.length > 0
                   ? diskSummary.disks
@@ -2440,28 +2451,21 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                       },
                     ]
                   : [];
-                const storageTileCount = localDisks.length + (hasCloudQuota ? 1 : 0);
+                const extraTargets = storageTargets.filter(
+                  (st) =>
+                    st.kind !== 'local_dir' ||
+                    !st.mountPoint ||
+                    !localDisks.some((d) => d.mount_point === st.mountPoint),
+                );
+                const storageTileCount = localDisks.length + extraTargets.length;
                 const gridColsClass = storageTileCount >= 4 ? 'lg:grid-cols-4' : 'lg:grid-cols-3';
-
-                const cloudTotal = Math.max(0, rcloneQuota?.total_bytes ?? 0);
-                const cloudUsed = Math.max(0, rcloneQuota?.used_bytes ?? 0);
-                const cloudFree = Math.max(0, rcloneQuota?.free_bytes ?? 0);
-                const cloudPct = cloudTotal > 0 ? Math.min(100, Math.round((cloudUsed / cloudTotal) * 100)) : 0;
-                const cloudCritical = cloudPct >= 95;
-                const cloudLow = cloudPct >= 85 || (cloudFree > 0 && cloudFree < 10 * 1024 * 1024 * 1024);
-                const cloudValueText =
-                  cloudTotal > 0
-                    ? `${formatBytesCompact(cloudUsed)}/${formatBytesCompact(cloudTotal)} (剩${formatBytesCompact(cloudFree)})`
-                    : `已用 ${formatBytesCompact(cloudUsed)}${cloudFree > 0 ? ` (剩${formatBytesCompact(cloudFree)})` : ''}`;
-                const cloudTitle = `${rcloneQuota?.remote || 'gdrive:'} 云盘 · 已用 ${formatBytesHuman(cloudUsed)}${
-                  cloudTotal > 0 ? ` / 总计 ${formatBytesHuman(cloudTotal)}` : ''
-                } · 剩余 ${formatBytesHuman(cloudFree)}${onOpenRcloneFiles ? '（点击前往文件管理器查看）' : ''}`;
 
                 return (
                   <div className={`grid grid-cols-1 sm:grid-cols-2 ${gridColsClass} gap-2 pt-1.5 border-t border-slate-200/60 dark:border-slate-800/70`}>
                     {localDisks.map((d) => {
                       const pct = d.total_gb > 0 ? Math.min(100, Math.round((d.used_gb / d.total_gb) * 100)) : 0;
                       const low = pct >= 85 || (d.free_gb > 0 && d.free_gb < 10);
+                      const matchedStorage = isDiskStorageTarget(d.mount_point, storageTargets);
                       return (
                         <div
                           key={d.mount_point}
@@ -2469,6 +2473,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                           title={[
                             'device' in d ? d.device : '',
                             'fs_type' in d ? d.fs_type : '',
+                            matchedStorage ? `存储盘: ${matchedStorage.target}` : '',
                             `已用 ${formatStorageGB(d.used_gb)} / 总计 ${formatStorageGB(d.total_gb)} · 剩 ${formatStorageGB(d.free_gb)}`,
                           ]
                             .filter(Boolean)
@@ -2483,6 +2488,9 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                               ) : d.mount_point === '/' ? (
                                 <span className="px-1 rounded bg-slate-500/15 text-slate-400 text-[10px] shrink-0">系统盘</span>
                               ) : null}
+                              {matchedStorage && (
+                                <span className="px-1 rounded bg-emerald-500/15 text-emerald-500 dark:text-emerald-400 text-[10px] shrink-0">存储盘</span>
+                              )}
                             </span>
                             <span className={`font-mono font-medium tabular-nums shrink-0 ${low ? 'text-amber-400' : 'text-cyan-400'}`}>
                               {formatStorageCompactGB(d.used_gb)}/{formatStorageCompactGB(d.total_gb)} (剩{formatStorageCompactGB(d.free_gb)})
@@ -2498,42 +2506,79 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                       );
                     })}
 
-                    {hasCloudQuota && rcloneQuota && (
-                      <button
-                        type="button"
-                        onClick={() => session && onOpenRcloneFiles?.(session)}
-                        disabled={!session || !onOpenRcloneFiles}
-                        title={cloudTitle}
-                        className="min-w-0 space-y-1 text-left rounded-md -mx-1 px-1 py-0.5 hover:bg-slate-200/50 dark:hover:bg-slate-800/50 transition-colors cursor-pointer disabled:cursor-default disabled:hover:bg-transparent"
-                      >
-                        <div className="flex items-center justify-between gap-1.5 text-[11px]">
-                          <span className="inline-flex items-center gap-1 min-w-0">
-                            <Cloud className="w-3 h-3 text-emerald-400 shrink-0" />
-                            <code className="font-mono text-slate-600 dark:text-slate-300 truncate">
-                              {rcloneQuota.remote || 'gdrive:'}
-                            </code>
-                            <span className="px-1 rounded bg-emerald-500/15 text-emerald-500 dark:text-emerald-400 text-[10px] shrink-0">
-                              云盘
+                    {extraTargets.map((st) => {
+                      const isClickableRclone = st.kind === 'rclone' && Boolean(session && onOpenRcloneFiles);
+                      const iconCls =
+                        st.kind === 'drive_mount'
+                          ? 'text-sky-400'
+                          : st.kind === 'local_dir'
+                          ? 'text-violet-400'
+                          : 'text-emerald-400';
+                      const valCls = st.isCritical
+                        ? 'text-rose-400'
+                        : st.isLow
+                        ? 'text-amber-400'
+                        : st.kind === 'drive_mount'
+                        ? 'text-sky-400'
+                        : st.kind === 'local_dir'
+                        ? 'text-violet-400'
+                        : 'text-emerald-400';
+                      const barCls = st.isCritical
+                        ? 'bg-rose-500'
+                        : st.isLow
+                        ? 'bg-amber-500'
+                        : st.kind === 'drive_mount'
+                        ? 'bg-sky-500'
+                        : st.kind === 'local_dir'
+                        ? 'bg-violet-500'
+                        : 'bg-emerald-500';
+                      const inner = (
+                        <>
+                          <div className="flex items-center justify-between gap-1.5 text-[11px]">
+                            <span className="inline-flex items-center gap-1 min-w-0">
+                              {st.isCloud ? (
+                                <Cloud className={`w-3 h-3 shrink-0 ${iconCls}`} />
+                              ) : (
+                                <HardDrive className={`w-3 h-3 shrink-0 ${iconCls}`} />
+                              )}
+                              <code className="font-mono text-slate-600 dark:text-slate-300 truncate">
+                                {st.displayTarget}
+                              </code>
+                              <span className="px-1 rounded bg-emerald-500/15 text-emerald-500 dark:text-emerald-400 text-[10px] shrink-0">
+                                {st.badgeLabel}
+                              </span>
                             </span>
-                          </span>
-                          <span
-                            className={`font-mono font-medium tabular-nums shrink-0 ${
-                              cloudCritical ? 'text-rose-400' : cloudLow ? 'text-amber-400' : 'text-emerald-400'
-                            }`}
+                            <span className={`font-mono font-medium tabular-nums shrink-0 ${valCls}`}>
+                              {st.valueText}
+                            </span>
+                          </div>
+                          <div className="h-1 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                            <div
+                              className={`h-full rounded-full transition-all duration-500 ${barCls}`}
+                              style={{ width: `${st.pct}%` }}
+                            />
+                          </div>
+                        </>
+                      );
+                      if (isClickableRclone) {
+                        return (
+                          <button
+                            key={st.key}
+                            type="button"
+                            onClick={() => session && onOpenRcloneFiles?.(session)}
+                            title={`${st.tooltipText}（点击前往文件管理器查看）`}
+                            className="min-w-0 space-y-1 text-left rounded-md -mx-1 px-1 py-0.5 hover:bg-slate-200/50 dark:hover:bg-slate-800/50 transition-colors cursor-pointer"
                           >
-                            {cloudValueText}
-                          </span>
+                            {inner}
+                          </button>
+                        );
+                      }
+                      return (
+                        <div key={st.key} title={st.tooltipText} className="min-w-0 space-y-1 text-left py-0.5">
+                          {inner}
                         </div>
-                        <div className="h-1 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
-                          <div
-                            className={`h-full rounded-full transition-all duration-500 ${
-                              cloudCritical ? 'bg-rose-500' : cloudLow ? 'bg-amber-500' : 'bg-emerald-500'
-                            }`}
-                            style={{ width: `${cloudPct}%` }}
-                          />
-                        </div>
-                      </button>
-                    )}
+                      );
+                    })}
                   </div>
                 );
               })()}

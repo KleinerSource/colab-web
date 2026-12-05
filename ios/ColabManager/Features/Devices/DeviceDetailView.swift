@@ -7,6 +7,7 @@ struct DeviceDetailView: View {
     let session: SessionInfo
 
     @State private var telemetry: DeviceTelemetry?
+    @State private var rcloneQuota: RcloneQuota? = nil
     @State private var loadingTelemetry = false
     @State private var telemetryError: String?
     @State private var poolStatus: SSHTunnelStatus?
@@ -186,19 +187,22 @@ struct DeviceDetailView: View {
                                     .clipShape(Capsule())
                                     .fixedSize(horizontal: true, vertical: false)
                             }
-                            MetricProgressBar(
-                                label: "核心利用率",
-                                valueText: String(format: "%.0f%%", gpu.utilPercent),
-                                progress: gpu.utilPercent / 100.0,
-                                tint: .green
-                            )
-                            let vramRatio = gpu.memTotalMB > 0 ? gpu.memUsedMB / gpu.memTotalMB : 0
-                            MetricProgressBar(
-                                label: "显存占用",
-                                valueText: String(format: "%.0f / %.0f MB", gpu.memUsedMB, gpu.memTotalMB),
-                                progress: vramRatio,
-                                tint: .orange
-                            )
+                            let utilRatio = min(1.0, max(0.0, gpu.utilPercent / 100.0))
+                            let vramRatio = gpu.memTotalMB > 0 ? min(1.0, max(0.0, gpu.memUsedMB / gpu.memTotalMB)) : 0
+                            HStack(spacing: 10) {
+                                MetricProgressBar(
+                                    label: "负载",
+                                    valueText: String(format: "%.0f%%", utilRatio * 100.0),
+                                    progress: utilRatio,
+                                    tint: .green
+                                )
+                                MetricProgressBar(
+                                    label: "显存",
+                                    valueText: String(format: "%.1f/%.0fG", gpu.memUsedMB / 1024.0, gpu.memTotalMB / 1024.0),
+                                    progress: vramRatio,
+                                    tint: .indigo
+                                )
+                            }
                         }
                         .padding(.vertical, 4)
                     }
@@ -234,6 +238,16 @@ struct DeviceDetailView: View {
                     progress: ramRatio,
                     tint: .purple
                 )
+                let detailTargets = effectiveStorageTargets
+                let displayedLocalMounts: [String] = tel.disks.count > 1
+                    ? tel.disks.map(\.mountPoint)
+                    : [tel.disks.first?.mountPoint ?? session.effectiveWorkDir]
+                let extraTargets = detailTargets.filter { st in
+                    guard st.kind == "local_dir", let mp = st.mountPoint else { return true }
+                    let cleaned = StorageTargetCapacity.cleanMountPath(mp)
+                    return !displayedLocalMounts.contains { StorageTargetCapacity.cleanMountPath($0) == cleaned }
+                }
+
                 if tel.disks.count > 1 {
                     let sumUsed = tel.disks.reduce(0.0) { $0 + max(0, $1.usedGB) }
                     let sumTotal = tel.disks.reduce(0.0) { $0 + max(0, $1.totalGB) }
@@ -246,9 +260,12 @@ struct DeviceDetailView: View {
                     )
                     ForEach(tel.disks) { disk in
                         let ratio = disk.totalGB > 0 ? disk.usedGB / disk.totalGB : 0
-                        let tag = (disk.isPrimary == true) ? " [工作盘]" : (disk.mountPoint == "/" ? " [系统盘]" : "")
+                        let matchedStorage = StorageTargetCapacity.matchingDiskMount(disk.mountPoint, in: detailTargets)
+                        let roleTag = (disk.isPrimary == true) ? "工作盘" : (disk.mountPoint == "/" ? "系统盘" : "")
+                        let tags = [roleTag, matchedStorage != nil ? "存储盘" : ""].filter { !$0.isEmpty }
+                        let tagSuffix = tags.isEmpty ? "" : " [\(tags.joined(separator: "·"))]"
                         MetricProgressBar(
-                            label: "\(disk.mountPoint)\(tag)",
+                            label: "\(disk.mountPoint)\(tagSuffix)",
                             valueText: "\(formatDiskSizeGB(disk.usedGB)) / \(formatDiskSizeGB(disk.totalGB))",
                             progress: ratio,
                             tint: (ratio > 0.85 || disk.freeGB < 10) ? .orange : .cyan
@@ -257,12 +274,58 @@ struct DeviceDetailView: View {
                 } else {
                     let diskRatio = tel.diskTotalGB > 0 ? tel.diskUsedGB / tel.diskTotalGB : 0
                     let singleMount = tel.disks.first?.mountPoint
+                    let matchedStorage = singleMount.flatMap { StorageTargetCapacity.matchingDiskMount($0, in: detailTargets) }
+                    let storageSuffix = matchedStorage != nil ? " [存储盘]" : ""
                     MetricProgressBar(
-                        label: singleMount.map { "\($0) 磁盘" } ?? "磁盘空间",
+                        label: (singleMount.map { "\($0) 磁盘" } ?? "磁盘空间") + storageSuffix,
                         valueText: "\(formatDiskSizeGB(tel.diskUsedGB)) / \(formatDiskSizeGB(tel.diskTotalGB))",
                         progress: diskRatio,
                         tint: diskRatio > 0.85 ? .red : .teal
                     )
+                }
+
+                ForEach(extraTargets) { st in
+                    let baseTint: Color = st.kind == "drive_mount" ? .blue : (st.kind == "local_dir" ? .purple : .green)
+                    let valTint: Color = st.isCritical ? .red : (st.isLow ? .orange : baseTint)
+                    let isClickableRclone = st.kind == "rclone"
+                    let content = VStack(alignment: .leading, spacing: 5) {
+                        HStack(spacing: 6) {
+                            Image(systemName: st.isCloud ? "icloud.fill" : "externaldrive.fill")
+                                .font(.caption)
+                                .foregroundColor(baseTint)
+                            Text(st.displayTarget)
+                                .font(.caption.monospaced().weight(.semibold))
+                                .foregroundColor(.primary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            StatusBadge(text: st.displayBadge, color: .green, compact: true)
+                            Spacer(minLength: 4)
+                            Text(st.compactValueText)
+                                .font(.caption.monospacedDigit().weight(.semibold))
+                                .foregroundColor(valTint)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                            if isClickableRclone {
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundColor(.secondary)
+                            }
+                        }
+                        LinearProgressTrack(progress: st.usageRatio, tint: valTint, height: 5)
+                    }
+                    .padding(.vertical, 2)
+                    .contentShape(Rectangle())
+
+                    if isClickableRclone {
+                        Button {
+                            store.openFileManager(session: session.apiKey, source: .rclone)
+                        } label: {
+                            content
+                        }
+                        .buttonStyle(.plain)
+                    } else {
+                        content
+                    }
                 }
 
                 LabeledContent("主机名", value: tel.hostname)
@@ -369,6 +432,26 @@ struct DeviceDetailView: View {
         }
     }
 
+    private var effectiveStorageTargets: [StorageTargetCapacity] {
+        let raw = (telemetry?.storageTargets?.isEmpty == false)
+            ? telemetry?.storageTargets
+            : session.storageTargets
+        return StorageTargetCapacity.resolve(raw, fallbackRclone: effectiveRcloneQuota)
+    }
+
+    private var effectiveRcloneQuota: RcloneQuota? {
+        if let q = telemetry?.rcloneQuota, q.hasQuota {
+            return q
+        }
+        if let q = rcloneQuota, q.hasQuota {
+            return q
+        }
+        if let q = session.rcloneQuota, q.hasQuota {
+            return q
+        }
+        return nil
+    }
+
     private func loadAll(forceTelemetry: Bool, isPullRefresh: Bool = false) async {
         let shouldShowLoading = !isPullRefresh && telemetry == nil
         if shouldShowLoading { loadingTelemetry = true }
@@ -384,8 +467,17 @@ struct DeviceDetailView: View {
             if telemetry?.hasSameContent(as: t) != true {
                 telemetry = t
             }
+            if let q = t.rcloneQuota, q.hasQuota {
+                rcloneQuota = q
+            }
             if telemetryError != nil {
                 telemetryError = nil
+            }
+            let configured = (t.rcloneConfigured == true) || (session.rcloneConfigured == true)
+            if configured && (forceTelemetry || t.rcloneQuota?.hasQuota != true) {
+                if let q = try? await store.api.jasnaRcloneAbout(session: session.apiKey, force: forceTelemetry), q.hasQuota {
+                    rcloneQuota = q
+                }
             }
         case .failure(let err):
             if !err.isRequestCancellation {
@@ -405,9 +497,13 @@ struct DeviceDetailView: View {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 10_000_000_000)
                 if Task.isCancelled { break }
-                if let t = try? await store.api.telemetry(session.apiKey, force: false),
-                   telemetry?.hasSameContent(as: t) != true {
-                    telemetry = t
+                if let t = try? await store.api.telemetry(session.apiKey, force: false) {
+                    if telemetry?.hasSameContent(as: t) != true {
+                        telemetry = t
+                    }
+                    if let q = t.rcloneQuota, q.hasQuota {
+                        rcloneQuota = q
+                    }
                 }
                 if session.isColabNode,
                    let p = try? await store.api.sshPoolStatus(session.apiKey),

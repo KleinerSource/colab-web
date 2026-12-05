@@ -18,25 +18,7 @@ func formatRcloneBytesHuman(_ bytes: Int64) -> String {
 }
 
 func formatRcloneBytesCompact(_ bytes: Int64) -> String {
-    let safe = max(0.0, Double(bytes))
-    let tb = 1024.0 * 1024.0 * 1024.0 * 1024.0
-    let gb = 1024.0 * 1024.0 * 1024.0
-    let mb = 1024.0 * 1024.0
-    let kb = 1024.0
-    if safe >= tb {
-        return String(format: "%.1fT", safe / tb)
-    }
-    if safe >= gb {
-        let val = safe / gb
-        return val >= 10 ? String(format: "%.0fG", val) : String(format: "%.1fG", val)
-    }
-    if safe >= mb {
-        return String(format: "%.0fM", safe / mb)
-    }
-    if safe >= kb {
-        return String(format: "%.0fK", safe / kb)
-    }
-    return String(format: "%.0fB", safe)
+    RcloneQuota.formatBytesCompact(bytes)
 }
 
 struct RcloneFilesPanelView: View {

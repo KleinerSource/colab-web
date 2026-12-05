@@ -97,7 +97,9 @@ struct TerminalContainerView: View {
             .toolbarBackground(.visible, for: .tabBar)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
-                    deviceMenu
+                    if activeTab != nil {
+                        deviceMenu
+                    }
                 }
                 ToolbarItemGroup(placement: .navigationBarTrailing) {
                     if let ctrl = activeController {

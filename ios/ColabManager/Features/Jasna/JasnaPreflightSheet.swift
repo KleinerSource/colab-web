@@ -158,7 +158,7 @@ struct JasnaPreflightSheet: View {
                     let memPct = Int((memRatio * 100.0).rounded())
                     HStack(spacing: 10) {
                         MetricProgressBar(
-                            label: "GPU 负载",
+                            label: "负载",
                             valueText: String(format: "%.0f%%", utilRatio * 100.0),
                             progress: utilRatio,
                             tint: .green

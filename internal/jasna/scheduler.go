@@ -168,6 +168,11 @@ func (s *Scheduler) NotifyNodesChanged() {
 	s.emitSnapshot(false)
 }
 
+// NotifyQuotaUpdated triggers a debounced task_pool snapshot broadcast without waking a dispatch cycle.
+func (s *Scheduler) NotifyQuotaUpdated() {
+	s.emitSnapshot(false)
+}
+
 func (s *Scheduler) emitSnapshot(immediate bool) {
 	s.mu.Lock()
 	fn := s.onChange
@@ -511,6 +516,12 @@ func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 
 		if ov == nil {
 			cand.OverviewReady = false
+			if s.mgr.IsRcloneConfiguredForSession(nodeKey) {
+				cand.RcloneReady = true
+				cand.RcloneQuota = s.mgr.CachedRcloneQuota(nodeKey)
+			}
+			cand.StorageTargets = s.mgr.CachedStorageTargets(nodeKey)
+			s.mgr.WarmStorageTargetsAsync(nodeKey)
 			if cand.DeployBusy {
 				reason := cand.DeployStep
 				if reason == "" {
@@ -538,6 +549,9 @@ func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 		}
 		cand.RcloneInstalled = ov.Env.RcloneInstalled
 		cand.RcloneReady = ov.Env.RcloneInstalled && (ov.Env.RcloneConfigured || strings.TrimSpace(nodeCfg.RcloneConfig) != "")
+		if cand.RcloneReady {
+			cand.RcloneQuota = s.mgr.CachedRcloneQuota(nodeKey)
+		}
 		cand.DriveMounted = ov.Env.DriveMounted
 		cand.DiskUsedGB = ov.Env.DiskUsedGB
 		cand.DiskTotalGB = ov.Env.DiskTotalGB
@@ -546,6 +560,8 @@ func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 			cand.Disks = make([]DiskMountInfo, len(ov.Env.Disks))
 			copy(cand.Disks, ov.Env.Disks)
 		}
+		cand.StorageTargets = s.mgr.CachedStorageTargets(nodeKey, cand.Disks)
+		s.mgr.WarmStorageTargetsAsync(nodeKey)
 
 		autoUpgrade := false
 		if s.mgr.store != nil {

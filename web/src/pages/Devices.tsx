@@ -952,7 +952,6 @@ export const Devices: React.FC<DevicesProps> = ({
                     ? s.capabilities.has_runtime_limit
                     : !s.provider || s.provider === 'colab';
                 const runtimeStats = hasLimit ? getSessionRuntimeStats(s.created_at, nowMs, runtimeAlertIntervalHours) : null;
-                const rowStorageTargets = summarizeStorageTargets(s.storage_targets, s.rclone_quota);
                 return (
                   <div
                     key={`${sessionKey}-${s.endpoint}`}
@@ -1005,69 +1004,6 @@ export const Devices: React.FC<DevicesProps> = ({
                         {s.connection_error && (
                           <div className="text-xs text-rose-400">
                             连接异常: {s.connection_error}
-                          </div>
-                        )}
-                        {rowStorageTargets.length > 0 && (
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            {rowStorageTargets.map((st) => {
-                              const isClickableRclone = st.kind === 'rclone' && Boolean(onOpenRcloneFiles);
-                              const iconCls =
-                                st.kind === 'drive_mount'
-                                  ? 'text-sky-400'
-                                  : st.kind === 'local_dir'
-                                  ? 'text-violet-400'
-                                  : 'text-emerald-400';
-                              const valCls = st.isCritical
-                                ? 'text-rose-400'
-                                : st.isLow
-                                ? 'text-amber-400'
-                                : st.kind === 'drive_mount'
-                                ? 'text-sky-500 dark:text-sky-400'
-                                : st.kind === 'local_dir'
-                                ? 'text-violet-500 dark:text-violet-400'
-                                : 'text-emerald-500 dark:text-emerald-400';
-                              const inner = (
-                                <>
-                                  {st.isCloud ? (
-                                    <Cloud className={`w-3 h-3 shrink-0 ${iconCls}`} />
-                                  ) : (
-                                    <HardDrive className={`w-3 h-3 shrink-0 ${iconCls}`} />
-                                  )}
-                                  <span className="px-1 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-sans text-[9px] shrink-0">
-                                    {st.badgeLabel}
-                                  </span>
-                                  <span className="text-slate-600 dark:text-slate-300 truncate max-w-[140px]">{st.displayTarget}</span>
-                                  <span className={`tabular-nums font-medium ${valCls}`}>
-                                    {st.valueText}
-                                  </span>
-                                </>
-                              );
-                              if (isClickableRclone) {
-                                return (
-                                  <button
-                                    key={st.key}
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      onOpenRcloneFiles?.(sessionKey);
-                                    }}
-                                    title={`${st.tooltipText}（点击浏览云盘文件）`}
-                                    className="inline-flex items-center gap-1.5 text-[11px] font-mono px-2 py-0.5 rounded-md border border-emerald-500/25 bg-emerald-500/5 hover:bg-emerald-500/15 transition-colors cursor-pointer"
-                                  >
-                                    {inner}
-                                  </button>
-                                );
-                              }
-                              return (
-                                <span
-                                  key={st.key}
-                                  title={st.tooltipText}
-                                  className="inline-flex items-center gap-1.5 text-[11px] font-mono px-2 py-0.5 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-100/70 dark:bg-slate-900/60"
-                                >
-                                  {inner}
-                                </span>
-                              );
-                            })}
                           </div>
                         )}
                         {runtimeStats && (

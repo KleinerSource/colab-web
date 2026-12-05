@@ -271,9 +271,6 @@ struct DashboardView: View {
         let matchedAcc = store.accounts.first(where: { $0.id == (who.accountId ?? "default") })
         let effectiveTier = who.subscriptionTier ?? matchedAcc?.subscriptionTier
         let effectiveTierSource = who.subscriptionTierSource ?? matchedAcc?.subscriptionTierSource
-        let effectiveEligibleGpus = (who.eligibleGpus?.isEmpty == false) ? who.eligibleGpus : matchedAcc?.eligibleGpus
-        let effectiveEligibleTpus = (who.eligibleTpus?.isEmpty == false) ? who.eligibleTpus : matchedAcc?.eligibleTpus
-        let hwSummary = HardwareEligibilitySummary.format(gpus: effectiveEligibleGpus, tpus: effectiveEligibleTpus)
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 10) {
@@ -321,13 +318,6 @@ struct DashboardView: View {
                         .font(.caption)
                         .foregroundColor(.secondary)
                         .lineLimit(1)
-
-                    if let hwSummary {
-                        Text("可用: \(hwSummary)")
-                            .font(.caption2.monospaced())
-                            .foregroundColor(.secondary)
-                            .lineLimit(2)
-                    }
                 }
             }
 
@@ -475,32 +465,6 @@ struct DashboardView: View {
                                     .foregroundColor(.secondary)
                                     .lineLimit(1)
                                     .truncationMode(.tail)
-                                let storageTargets = StorageTargetCapacity.resolve(sess.storageTargets, fallbackRclone: sess.rcloneQuota)
-                                ForEach(storageTargets) { st in
-                                    let baseTint: Color = st.kind == "drive_mount" ? .blue : (st.kind == "local_dir" ? .purple : .green)
-                                    let valTint: Color = st.isCritical ? .red : (st.isLow ? .orange : baseTint)
-                                    HStack(spacing: 4) {
-                                        Image(systemName: st.isCloud ? "icloud.fill" : "externaldrive.fill")
-                                            .font(.system(size: 10))
-                                            .foregroundColor(baseTint)
-                                        Text(st.displayBadge)
-                                            .font(.system(size: 9, weight: .semibold))
-                                            .foregroundColor(.green)
-                                            .padding(.horizontal, 4)
-                                            .padding(.vertical, 1)
-                                            .background(Color.green.opacity(0.14))
-                                            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-                                        Text(st.displayTarget)
-                                            .font(.caption2.monospaced())
-                                            .foregroundColor(.secondary)
-                                            .lineLimit(1)
-                                            .truncationMode(.middle)
-                                        Text(st.compactValueText)
-                                            .font(.caption2.monospacedDigit().weight(.medium))
-                                            .foregroundColor(valTint)
-                                            .lineLimit(1)
-                                    }
-                                }
                             }
                             .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
 

@@ -365,13 +365,6 @@ struct AccountsView: View {
                 }
             }
             .font(.caption)
-
-            if let hwText = HardwareEligibilitySummary.format(gpus: acc.eligibleGpus, tpus: acc.eligibleTpus) {
-                Label(hwText, systemImage: "cpu")
-                    .font(.caption2.monospaced())
-                    .foregroundColor(.secondary)
-                    .lineLimit(2)
-            }
         }
         .padding(.vertical, 4)
         .contentShape(Rectangle())

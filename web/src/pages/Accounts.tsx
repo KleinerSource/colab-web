@@ -5,7 +5,6 @@ import {
   CheckCircle2,
   Cloud,
   Copy,
-  Cpu,
   Edit3,
   Globe,
   HardDrive,
@@ -23,7 +22,6 @@ import { api } from '../api/client';
 import type { AccountSummary, SessionInfo, WizardSource } from '../types';
 import type { NavTab } from '../components/Layout';
 import {
-  formatEligibleHardwareSummary,
   getAccountDotClass,
   isAccountReadyForColab,
   isColabSession,
@@ -406,24 +404,6 @@ export const AccountsPage: React.FC<AccountsPageProps> = ({
                   {hasDriveOverride && (
                     <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-500/15 text-emerald-400">
                       <HardDrive className="w-3 h-3" /> 独立 Drive
-                    </span>
-                  )}
-                  {((acc.eligible_gpus && acc.eligible_gpus.length > 0) ||
-                    (acc.eligible_tpus && acc.eligible_tpus.length > 0)) && (
-                    <span
-                      title={[
-                        formatEligibleHardwareSummary(acc.eligible_gpus, acc.eligible_tpus),
-                        acc.ineligible_gpus?.length ? `受限 GPU: ${acc.ineligible_gpus.join(' · ')}` : '',
-                        acc.ineligible_tpus?.length ? `受限 TPU: ${acc.ineligible_tpus.join(' · ')}` : '',
-                      ]
-                        .filter(Boolean)
-                        .join(' | ')}
-                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-violet-500/10 text-violet-600 dark:text-violet-300 border border-violet-500/20 font-mono text-[10px]"
-                    >
-                      <Cpu className="w-3 h-3 shrink-0" />
-                      <span className="truncate max-w-[260px]">
-                        {formatEligibleHardwareSummary(acc.eligible_gpus, acc.eligible_tpus)}
-                      </span>
                     </span>
                   )}
                 </div>

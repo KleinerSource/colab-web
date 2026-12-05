@@ -15,6 +15,10 @@
 - **优化 iOS 亮色模式（Light Mode）视觉对比度（保持暗色模式不变）**：
   - 在 [`DesignSystem.swift`](ios/ColabManager/Components/DesignSystem.swift) 新增仅在亮色模式生效的 `AppTheme.readableTint`，加深橙、绿、青、蓝、灰等语义前景色与分隔边框，并在亮色下为卡片增加更清晰的边框与轻微投影、为带色/中性按钮补充边框与进度条轨道对比度。
   - 升级 [`StatusBadge.swift`](ios/ColabManager/Components/StatusBadge.swift)、[`JasnaTaskCenterComponents.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCenterComponents.swift)（节点卡片指标、上传盘徽标、阶段进度条与运行中百分比）与 [`JasnaManagedTaskDetailSheet.swift`](ios/ColabManager/Features/Jasna/JasnaManagedTaskDetailSheet.swift)（补齐分组画布背景 `canvasBackground` 与导航栏 `toolbarBackground`，提升路径时间文本和告警/百分比文字在亮色底下的可读性）。
+- **精简「在线算力节点」列表展示（Web + iOS）**：
+  - 移除总览与算力节点页面「在线算力节点」列表卡片中的「上传盘」信息行（涉及 iOS [`DashboardView.swift`](ios/ColabManager/Features/Dashboard/DashboardView.swift)、[`DevicesView.swift`](ios/ColabManager/Features/Devices/DevicesView.swift) 与 Web [`Dashboard.tsx`](web/src/pages/Dashboard.tsx)、[`Devices.tsx`](web/src/pages/Devices.tsx)），保留 Jasna 任务中心节点概览及设备详情面板中的上传盘容量展示。
+- **精简总览与账号卡片的可用硬件摘要（Web + iOS）**：
+  - 移除总览与账号管理页中「可用 GPU/TPU 加速器」文本摘要（涉及 iOS [`DashboardView.swift`](ios/ColabManager/Features/Dashboard/DashboardView.swift)、[`AccountsView.swift`](ios/ColabManager/Features/More/Accounts/AccountsView.swift) 与 Web [`Dashboard.tsx`](web/src/pages/Dashboard.tsx)、[`Accounts.tsx`](web/src/pages/Accounts.tsx)），保留会员等级徽标及创建 Colab 设备页中的硬件可用性检验与展示。
 
 ## [0.8.6] - 2026-12-05
 

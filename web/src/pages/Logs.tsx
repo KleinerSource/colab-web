@@ -320,7 +320,7 @@ export const LogsPage: React.FC<LogsPageProps> = ({
   };
 
   return (
-    <div className="space-y-5 max-w-7xl mx-auto">
+    <div className="w-full space-y-5">
       {/* Header & Sub-tab Switcher */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>

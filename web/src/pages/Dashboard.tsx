@@ -226,7 +226,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
   const hasReadyColabAccount = accounts.some(isAccountReadyForColab);
 
   return (
-    <div className="space-y-6 max-w-7xl mx-auto">
+    <div className="w-full space-y-6">
       {totalActiveNodeCount === 0 && (
         <div className="rounded-2xl border border-amber-500/35 bg-gradient-to-r from-amber-500/10 via-amber-500/5 to-transparent p-5 flex flex-wrap items-center justify-between gap-4">
           <div className="space-y-1.5 min-w-0">

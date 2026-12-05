@@ -686,7 +686,7 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
             暂无算力节点，仍可先发布任务保存在本地队列，待创建或连接节点后自动分配执行。
           </div>
         ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5 gap-2.5">
             {nodes.map((node) => {
               const badge = getNodeReadinessBadge(node);
               const gpuText = formatGPUSummary(node.gpus);
@@ -923,7 +923,7 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
         {runningTasks.length === 0 ? (
           <div className="text-xs text-slate-500 py-2">当前无正在运行的跨节点任务</div>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5">
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-2.5">
             {runningTasks.map((mt) => {
               const adapted = managedTaskToJasnaStatus(mt);
               const activeStepDetail =
@@ -947,20 +947,20 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                         </span>
                       </div>
                       <div className="flex flex-wrap items-center gap-1">
-                        <span className="inline-flex items-center justify-center gap-1 h-5 px-1.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 text-[10px] leading-none font-mono whitespace-nowrap">
-                          {mt.assigned_node && <Server className="w-2.5 h-2.5 shrink-0" />}
+                        <span className="inline-flex items-center justify-center gap-1 h-[22px] px-1.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 text-[10px] leading-normal font-mono whitespace-nowrap">
+                          {mt.assigned_node && <Server className="w-3 h-3 shrink-0" />}
                           <span>{mt.assigned_node_name || mt.assigned_node || '派发中'}</span>
                         </span>
-                        <span className="inline-flex items-center justify-center h-5 px-1.5 rounded border border-indigo-500/30 bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 text-[10px] leading-none whitespace-nowrap">
+                        <span className="inline-flex items-center justify-center h-[22px] px-1.5 rounded border border-indigo-500/30 bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 text-[10px] leading-normal whitespace-nowrap">
                           {formatCompactModelLabel(mt.spec.model, mt.spec.model_label)}
                         </span>
                         {etaInfo && (
                           <span
                             title={etaInfo.tooltip}
-                            className="inline-flex items-center justify-center gap-1 h-5 px-1.5 rounded bg-sky-500/10 text-sky-600 dark:text-sky-300 border border-sky-500/30 text-[10px] leading-none font-medium whitespace-nowrap"
+                            className="inline-flex items-center justify-center gap-1 h-[22px] px-1.5 rounded border border-sky-500/30 bg-sky-500/10 text-sky-600 dark:text-sky-300 text-[10px] leading-normal font-medium whitespace-nowrap"
                           >
-                            <Clock className="w-2.5 h-2.5 shrink-0" />
-                            <span>{etaInfo.primaryLabel}</span>
+                            <Clock className="w-3 h-3 shrink-0" />
+                            <span className="tabular-nums">{etaInfo.primaryLabel}</span>
                           </span>
                         )}
                         {mt.assigned_gpu && (
@@ -1048,7 +1048,7 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
             待调度队列为空，点击右上角「发布任务」即可向多节点任务池投递任务
           </div>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5">
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-2.5">
             {displayedQueuedTasks.map((mt, idx) => {
               const isDragging = dragTaskId === mt.id;
               const canReorder = displayedQueuedTasks.length > 1;
@@ -1145,7 +1145,7 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
         {historyTasks.length === 0 ? (
           <div className="text-xs text-slate-500 py-2">暂无匹配的历史任务记录</div>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5">
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-2.5">
             {historyTasks.map((mt) => {
               const readyList = readyNodesForMode(mt.spec.mode);
               const targetNode = dispatchPickerByTask[mt.id] ?? '';

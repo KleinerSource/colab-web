@@ -503,7 +503,7 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
 
   if (activeSessions.length === 0) {
     return (
-      <div className="max-w-7xl mx-auto space-y-5">
+      <div className="w-full space-y-5">
         <div className="flex items-center justify-between">
           <div>
             <h2 className="text-lg font-bold flex items-center gap-2">

@@ -428,7 +428,7 @@ export const SettingsPage: React.FC<{
   ];
 
   return (
-    <div className="space-y-6 max-w-6xl mx-auto">
+    <div className="w-full space-y-6">
       {/* Top Page Header */}
       <div>
         <h2 className="text-lg font-bold tracking-tight">系统设置</h2>

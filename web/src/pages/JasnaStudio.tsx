@@ -1877,7 +1877,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   const isDiskLow = diskPct >= 85 || (diskFreeGB > 0 && diskFreeGB < 10) || (hasMultiDisk && diskSummary.totalPct >= 85);
 
   return (
-    <div className="space-y-4 sm:space-y-5 max-w-7xl mx-auto">
+    <div className="w-full space-y-4 sm:space-y-5">
       {/* Header Toolbar */}
       <div className="space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -2830,21 +2830,21 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                             {primaryTitle}
                           </div>
                           <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="inline-flex items-center justify-center h-5 px-1.5 rounded border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 text-[10px] leading-none whitespace-nowrap">
+                            <span className="inline-flex items-center justify-center h-[22px] px-1.5 rounded border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 text-[10px] leading-normal whitespace-nowrap">
                               {formatInputSourceLabel(linkedMt?.input_source || t.input_source)}
                             </span>
                             {compactModel && compactModel !== primaryTitle && (
-                              <span className="inline-flex items-center justify-center h-5 px-1.5 rounded border border-indigo-500/30 bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 text-[10px] leading-none whitespace-nowrap">
+                              <span className="inline-flex items-center justify-center h-[22px] px-1.5 rounded border border-indigo-500/30 bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 text-[10px] leading-normal whitespace-nowrap">
                                 {compactModel}
                               </span>
                             )}
                             {etaInfo && (
                               <span
                                 title={etaInfo.tooltip}
-                                className="inline-flex items-center justify-center gap-1 h-5 px-1.5 rounded border border-sky-500/30 bg-sky-500/10 text-sky-400 text-[10px] leading-none font-medium whitespace-nowrap"
+                                className="inline-flex items-center justify-center gap-1 h-[22px] px-1.5 rounded border border-sky-500/30 bg-sky-500/10 text-sky-400 text-[10px] leading-normal font-medium whitespace-nowrap"
                               >
-                                <Clock className="w-2.5 h-2.5 shrink-0" />
-                                <span>{etaInfo.primaryLabel}</span>
+                                <Clock className="w-3 h-3 shrink-0" />
+                                <span className="tabular-nums">{etaInfo.primaryLabel}</span>
                               </span>
                             )}
                           </div>

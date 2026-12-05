@@ -234,29 +234,31 @@ export const TaskStageStepper: React.FC<TaskStageStepperProps> = ({ task, compac
           <React.Fragment key={st.key}>
             {idx > 0 && (
               <ChevronRight
-                className={`${compact ? 'w-2.5 h-2.5' : 'w-3.5 h-3.5'} text-slate-400 dark:text-slate-600 shrink-0`}
+                className={`${compact ? 'w-3 h-3' : 'w-3.5 h-3.5'} text-slate-400 dark:text-slate-600 shrink-0`}
               />
             )}
             <span
               title={`${st.label}${exactPctText ? ` · ${exactPctText}` : st.status === 'done' ? ' · 100%' : ''}`}
-              className={`inline-flex items-center justify-center whitespace-nowrap rounded-lg border leading-none shrink-0 ${
-                compact ? 'h-5 px-1.5 gap-0.5 text-[10px]' : 'h-6 px-2 gap-1 text-[11px]'
+              className={`inline-flex items-center justify-center whitespace-nowrap rounded-lg border leading-normal shrink-0 ${
+                compact ? 'h-[22px] px-1.5 gap-1 text-[11px]' : 'h-6 px-2 gap-1 text-xs'
               } ${pillCls}`}
             >
               {st.status === 'done' && (
-                <CheckCircle2 className={`${compact ? 'w-2.5 h-2.5' : 'w-3 h-3'} shrink-0`} />
+                <CheckCircle2 className={`${compact ? 'w-3 h-3' : 'w-3.5 h-3.5'} shrink-0`} />
               )}
               {st.status === 'active' && (
-                <Loader2 className={`${compact ? 'w-2.5 h-2.5' : 'w-3 h-3'} animate-spin shrink-0`} />
+                <Loader2 className={`${compact ? 'w-3 h-3' : 'w-3.5 h-3.5'} animate-spin shrink-0`} />
               )}
               {st.status === 'failed' && (
-                <XCircle className={`${compact ? 'w-2.5 h-2.5' : 'w-3 h-3'} shrink-0`} />
+                <XCircle className={`${compact ? 'w-3 h-3' : 'w-3.5 h-3.5'} shrink-0`} />
               )}
               {st.status === 'pending' && (
-                <Clock className={`${compact ? 'w-2.5 h-2.5' : 'w-3 h-3'} shrink-0`} />
+                <Clock className={`${compact ? 'w-3 h-3' : 'w-3.5 h-3.5'} shrink-0`} />
               )}
-              <span>{stepSubRatio ? `${labelText}(${stepSubRatio})` : labelText}</span>
-              {stepPctText && <span className="font-mono opacity-90">{stepPctText}</span>}
+              <span>
+                {stepSubRatio ? `${labelText}(${stepSubRatio})` : labelText}
+                {stepPctText && <span className="ml-0.5 tabular-nums opacity-90">{stepPctText}</span>}
+              </span>
             </span>
           </React.Fragment>
         );

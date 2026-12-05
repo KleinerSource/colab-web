@@ -66,7 +66,7 @@ export const Files: React.FC<FilesProps> = ({
   }, [visible, initialSession, activeSessions, session, sessionExists]);
 
   return (
-    <div className="space-y-5 max-w-7xl mx-auto">
+    <div className="w-full space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-lg font-bold">远程文件管理器与在线编辑器</h2>

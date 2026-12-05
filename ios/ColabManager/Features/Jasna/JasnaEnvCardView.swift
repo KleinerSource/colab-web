@@ -279,7 +279,7 @@ struct JasnaEnvCardView: View {
                 Divider().opacity(0.45)
                 let singleDiskMount = overview.env.diskList.first?.mountPoint ?? "/"
                 let singleDiskList: [DiskMountInfo] = overview.env.diskList.isEmpty
-                    ? [DiskMountInfo(mountPoint: singleDiskMount, usedGB: overview.env.diskUsedGB ?? 0, totalGB: overview.env.diskTotalGB ?? 0, freeGB: overview.env.diskFreeGB, isPrimary: true)]
+                    ? [DiskMountInfo(mountPoint: singleDiskMount, device: nil, fsType: nil, usedGB: overview.env.diskUsedGB ?? 0, totalGB: overview.env.diskTotalGB ?? 0, freeGB: overview.env.diskFreeGB, isPrimary: true)]
                     : overview.env.diskList
                 let outputDiskMount = StorageTargetCapacity.resolveOutputDiskMount(
                     outputDir: effectiveOutputDir,

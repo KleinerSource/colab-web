@@ -241,6 +241,8 @@ struct DeviceDetailView: View {
                 let detailTargets = effectiveStorageTargets
                 let singleDiskFallback = DiskMountInfo(
                     mountPoint: tel.disks.first?.mountPoint ?? session.effectiveWorkDir,
+                    device: nil,
+                    fsType: nil,
                     usedGB: tel.diskUsedGB,
                     totalGB: tel.diskTotalGB,
                     freeGB: max(0, tel.diskTotalGB - tel.diskUsedGB),

@@ -139,17 +139,10 @@ struct DashboardView: View {
                         }
                     }
                     Spacer(minLength: 8)
-                    HStack(spacing: 6) {
-                        SubscriptionTierBadgeView(
-                            tier: usage.subscriptionTier,
-                            source: usage.subscriptionTierSource,
-                            compact: true
-                        )
-                        if usage.lowBalanceAlert {
-                            StatusBadge(text: "低余额预警", color: .red, icon: "exclamationmark.triangle.fill")
-                        } else {
-                            StatusBadge(text: "配额正常", color: .green, icon: "checkmark.seal.fill")
-                        }
+                    if usage.lowBalanceAlert {
+                        StatusBadge(text: "低余额预警", color: .red, icon: "exclamationmark.triangle.fill")
+                    } else {
+                        StatusBadge(text: "配额正常", color: .green, icon: "checkmark.seal.fill")
                     }
                 }
 

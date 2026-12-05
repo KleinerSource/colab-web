@@ -67,10 +67,9 @@ export const AccountSwitcher: React.FC<AccountSwitcherProps> = ({
     if (scope === 'provider:ssh') return `${sshCount} 台私有服务器`;
     if (scope === 'provider:colab') return `${colabCount} 台 Colab 设备`;
     if (selectedAcc) {
-      return (
-        selectedAcc.email ||
-        (selectedAcc.balance !== undefined ? `${selectedAcc.balance.toFixed(1)} 单元` : '点击切换节点视图')
-      );
+      return selectedAcc.balance !== undefined
+        ? `${selectedAcc.balance.toFixed(1)} 单元`
+        : `${countForAccount(selectedAcc.id)} 台设备`;
     }
     const parts: string[] = [];
     if (localCount > 0) parts.push(`本机 ${localCount}`);
@@ -225,19 +224,19 @@ export const AccountSwitcher: React.FC<AccountSwitcherProps> = ({
                     >
                       <div className="flex items-center gap-2 min-w-0 flex-1">
                         <span className={`w-2 h-2 rounded-full shrink-0 ${getAccountDotClass(acc.color)}`} />
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1 min-w-0">
-                            <span className="truncate">{acc.name}</span>
-                            <SubscriptionTierBadge tier={acc.subscription_tier} source={acc.subscription_tier_source} iconOnly />
-                            {acc.is_default && (
-                              <span className="text-[9px] px-1 py-0.5 rounded bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300 shrink-0">
-                                默认
-                              </span>
-                            )}
-                          </div>
-                          <div className="text-[10px] text-slate-400 truncate">
-                            {acc.email || (acc.enabled ? '未识别邮箱' : '已停用')}
-                          </div>
+                        <div className="flex items-center gap-1 min-w-0 flex-1">
+                          <span className="truncate">{acc.name}</span>
+                          <SubscriptionTierBadge tier={acc.subscription_tier} source={acc.subscription_tier_source} iconOnly />
+                          {acc.is_default && (
+                            <span className="text-[9px] px-1 py-0.5 rounded bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300 shrink-0">
+                              默认
+                            </span>
+                          )}
+                          {!acc.enabled && (
+                            <span className="text-[9px] px-1 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-slate-500 shrink-0">
+                              已停用
+                            </span>
+                          )}
                         </div>
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0">

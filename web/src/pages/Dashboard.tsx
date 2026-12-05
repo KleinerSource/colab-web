@@ -439,10 +439,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
           <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 p-5">
             <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
               <span>Colab 计算单元余额</span>
-              <div className="flex items-center gap-1.5">
-                <SubscriptionTierBadge tier={usage?.subscription_tier} source={usage?.subscription_tier_source} compact />
-                <Activity className="w-4 h-4 text-amber-500" />
-              </div>
+              <Activity className="w-4 h-4 text-amber-500" />
             </div>
             <div className="mt-2 text-2xl font-bold tracking-tight">
               {usage ? usage.balance.toFixed(2) : usageError ? '获取失败' : '--'}

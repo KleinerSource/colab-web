@@ -6,6 +6,9 @@
 
 ### 新增与改进
 
+- **精简总览余额卡与侧边栏账号切换器展示（Web + iOS）**：
+  - 移除 Web [`Dashboard.tsx`](web/src/pages/Dashboard.tsx) 与 iOS [`DashboardView.swift`](ios/ColabManager/Features/Dashboard/DashboardView.swift) 总计算单元余额卡片上的单一会员等级徽标（多账号混合权益汇总余额不应绑定单个等级展示，独立账号行仍保留各自等级徽标）。
+  - 移除 Web [`AccountSwitcher.tsx`](web/src/components/AccountSwitcher.tsx) 侧边栏切换器当前选中区与下拉账号项中的邮箱文本，未启用账号改为行内紧凑展示「已停用」。
 - **统一 Web 端弹窗与抽屉遮罩背景视觉规范**：
   - 在 [`Modal.tsx`](web/src/components/ui/Modal.tsx) 提取共享常量 `OVERLAY_BACKDROP_CLASS`（`bg-black/65` 纯半透明暗色，无毛玻璃模糊），并同步应用到 [`TerminalModal.tsx`](web/src/components/TerminalModal.tsx)、[`LogCenterDrawer.tsx`](web/src/components/LogCenterDrawer.tsx) 与 [`Layout.tsx`](web/src/components/Layout.tsx) 移动端抽屉遮罩，统一全部弹窗与抽屉的暗色半透明背景。
 - **节点环境卡片改为点击「待激活」徽标弹出激活窗并精简 iOS 冗余文案（Web + iOS）**：

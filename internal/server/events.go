@@ -175,13 +175,15 @@ func (s *Server) bindEventHooks() {
 				s.eventsHub.publish("logs_cleared", map[string]any{
 					"latest_seq":    s.eventLog.LatestSeq(),
 					"last_read_seq": s.eventLog.LastReadSeq(),
+					"read_seqs":     s.eventLog.ReadSeqs(),
 				})
 			},
 		)
-		s.eventLog.SetReadHook(func(lastReadSeq int64) {
+		s.eventLog.SetReadHook(func(lastReadSeq int64, readSeqs []int64) {
 			s.eventsHub.publish("logs_read", map[string]any{
 				"last_read_seq": lastReadSeq,
 				"latest_seq":    s.eventLog.LatestSeq(),
+				"read_seqs":     readSeqs,
 			})
 		})
 	}

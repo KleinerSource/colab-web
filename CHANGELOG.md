@@ -8,11 +8,19 @@
 
 - **修复多节点任务池失败通知死循环与并发重复派发（Go 调度器）**：
   - 修复 [`SyncNodeOverview`](internal/jasna/scheduler.go) 中 `remoteByPoolID` 在同节点存在多次尝试时被旧失败记录覆盖的问题，优先匹配非 `LocalOnly`、活跃且创建时间最新的远端任务，并禁止在 `StateDispatching` 尚未写回 `RemoteTaskID` 或已持有新 `RemoteTaskID` 时误匹配历史失败尝试。
+  - 修复节点已在执行某任务池任务（如 `mt_*`），本地记录仍停留在 `StatePending`（等待调度）或 `StatePaused` 时未能认领同步导致「跨节点运行中 (0)」且队列卡在待调度的分裂问题：[`SyncNodeOverview`](internal/jasna/scheduler.go)、[`runDispatchCycle`](internal/jasna/scheduler.go) 与 [`BuildSnapshot`](internal/jasna/scheduler.go) 统一调用 `reconcileActiveRemoteTasksForNode` / `reconcileCachedActiveRemoteTasks` 自动将活跃远端任务认领并恢复为 `StateRunning`（解析可读节点名/提供方并续接 `Attempts` 防止误回拉陈旧失败帧，同时防止调度循环重复派发），并在 [`mergePrevTiming`](internal/jasna/task_store.go) 与 [`FindByRemote`](internal/jasna/task_pool_store.go) 补充 `PoolTaskID`、`GPUIndex` 保留与规范化 Key + `Attempts` 兜底匹配。
   - 修复失败/取消任务恢复为 `StateRunning` 时未同步更新 `RemoteTaskID` 导致 `StateFailed ↔ StateRunning` 每轮轮询来回震荡并持续触发失败告警与耗时增长的死循环；禁止已成功任务和刚手动取消任务被陈旧实时帧错误回拉，并为 `notifyManagedTerminal` 增加按尝试次序的终态通知去重及精确耗时计算。
+- **取消任务日志降级与三端单条已读（Go + Web + iOS）**：
+  - 将 `jasna.task_cancelled` 与 `download.cancelled` 日志级别由 `warning` 调整为 `info`，并在加载历史日志时自动归正旧记录（[`store.go`](internal/eventlog/store.go)、[`handlers_task_pool.go`](internal/server/handlers_task_pool.go)、[`handlers_jasna.go`](internal/server/handlers_jasna.go)、[`handlers_downloads.go`](internal/server/handlers_downloads.go)）。
+  - 后端新增稀疏单条已读列表 `read_seqs`（支持连续已读自动并入水位线 `last_read_seq`、持久化与 SSE `logs_read`/`logs_cleared` 实时同步，[`POST /api/logs/read`](internal/server/handlers_logs.go) 新增 `single: true` 支持），Web 通知抽屉/日志中心与 iOS 日志中心均接入单条「已读」按钮与跨端状态同步。
+- **统一双端任务卡片任务类型与模型等级徽标展示（Web + iOS）**：
+  - Web 任务中心（[`JasnaTaskCenterPanel.tsx`](web/src/components/JasnaTaskCenterPanel.tsx)）、节点管理任务卡（[`JasnaStudio.tsx`](web/src/pages/JasnaStudio.tsx)）与 iOS 任务中心/节点管理任务卡（[`JasnaTaskCenterComponents.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCenterComponents.swift)、[`JasnaTaskCardView.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCardView.swift)）为排队与历史卡片统一补齐「试用测速 / 正式修复」任务类型与可读模型等级（如 `LTX Top Quality`）徽标（运行中卡片仅展示模型等级，避免与阶段条重复），并将 Web 历史卡片的「尝试次数」与时间移至徽标行下方展示。
   - 为 `runDispatchCycle` 增加并发串行锁 `dispatchMu`，并在 [`EvaluateNodes`](internal/jasna/scheduler.go) 中合并统计 `poolStore` 内尚未被远端状态快照反映的 `StateRunning` / `StateDispatching` 任务及规范化 `inFlight` 计数，彻底杜绝陈旧状态帧导致单卡节点被连续自动派发多个任务；同时对刚派发任务增加 15 秒陈旧状态宽限期避免误判掉线重排。
   - **单卡默认单任务、多独立 GPU 一卡一任务、手动推送最多 3 并发**：
     - 自动调度严格按每张独立 GPU 最多 1 个任务且单节点不超过 3 个并发（单卡节点/Colab 固定自动并发 `1`，多卡设备按 `min(3, GPUCount)` 自动分配空闲独立 GPU 索引并透传至 `GPUIndex`）。
     - 用户通过「立即派发」手动指定目标节点时允许突破单卡默认并发限制，最多同时运行 `3` 个任务（超出 3 个明确拦截报错），Web（[`JasnaTaskCenterPanel.tsx`](web/src/components/JasnaTaskCenterPanel.tsx)）与 iOS（[`JasnaTaskCenterComponents.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCenterComponents.swift)）同步展示「余 N 槽 / 手动并行 X/3 / 已满 3/3」。
+  - **下发前 GPU 负载与剩余显存双阈值校验**：
+    - 在 [`scheduler.go`](internal/jasna/scheduler.go) 与 [`manager.go`](internal/jasna/manager.go) 为自动调度选点、多卡 GPU 挑选、手动指定派发及直连 `SubmitTask` 增加派发前校验：当目标 GPU 负载 `> 80%` **且** 剩余显存 `< 8 GB` 时拒绝向该卡/设备下发任务并提示明确负载与剩余显存原因；多卡设备自动避开过载卡并仅统计与使用健康卡槽位。
 - **多节点任务池失败最多自动重试 3 次后自动暂停，并明确阶段与报错原因（Go + Worker + Web + iOS）**：
   - 在 [`parser.go`](internal/jasna/parser.go)、[`manager.go`](internal/jasna/manager.go) 与 [`overview.go`](cmd/colab-worker/overview.go) 新增 `StageDisplayNameCN`、`ExtractFailureReasonFromLog`、`FormatTaskFailureReason`：自动识别失败所处阶段（如下载阶段、AI 推理阶段、VAE 编码阶段、上传成品阶段、派发阶段等）并从日志尾部提取具体根因（如 HTTP 403/404/401/429/5xx、DNS/网络超时、CUDA OOM/SIGKILL、磁盘满、NVENC/驱动异常、授权异常等），避免仅显示笼统的「后台 tmux 进程意外退出」。
   - 在 [`scheduler.go`](internal/jasna/scheduler.go) 将自动调度默认最大重试次数调整并封顶为 3 次，并精细化重试策略：

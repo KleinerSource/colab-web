@@ -1,6 +1,8 @@
 package eventlog
 
 import (
+	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -187,7 +189,7 @@ func TestStoreMarkReadPersistenceAndClear(t *testing.T) {
 
 	var hookSeqs []int64
 	var mu sync.Mutex
-	s.SetReadHook(func(seq int64) {
+	s.SetReadHook(func(seq int64, _ []int64) {
 		mu.Lock()
 		hookSeqs = append(hookSeqs, seq)
 		mu.Unlock()
@@ -201,24 +203,24 @@ func TestStoreMarkReadPersistenceAndClear(t *testing.T) {
 		t.Fatalf("expected initial LastReadSeq=0, got %d", got)
 	}
 
-	readSeq, latestSeq := s.MarkRead(2)
+	readSeq, latestSeq, _ := s.MarkRead(2)
 	if readSeq != 2 || latestSeq != 3 {
 		t.Fatalf("expected readSeq=2 latestSeq=3, got %d / %d", readSeq, latestSeq)
 	}
 
 	// Lower seq must be ignored monotonically without triggering hook again.
-	readSeq, _ = s.MarkRead(1)
+	readSeq, _, _ = s.MarkRead(1)
 	if readSeq != 2 {
 		t.Fatalf("expected monotonic LastReadSeq=2, got %d", readSeq)
 	}
 
 	// seq <= 0 marks up to latestSeq, and oversized seq clamps to latestSeq.
-	readSeq, _ = s.MarkRead(999)
+	readSeq, _, _ = s.MarkRead(999)
 	if readSeq != 3 {
 		t.Fatalf("expected clamped LastReadSeq=3, got %d", readSeq)
 	}
 	s.Add(Entry{Level: LevelSuccess, Category: CategoryDevice, Title: "four"})
-	readSeq, latestSeq = s.MarkRead(0)
+	readSeq, latestSeq, _ = s.MarkRead(0)
 	if readSeq != 4 || latestSeq != 4 {
 		t.Fatalf("expected MarkRead(0) to advance to 4/4, got %d / %d", readSeq, latestSeq)
 	}
@@ -248,5 +250,74 @@ func TestStoreMarkReadPersistenceAndClear(t *testing.T) {
 	defer mu.Unlock()
 	if len(hookSeqs) != 3 || hookSeqs[0] != 2 || hookSeqs[1] != 3 || hookSeqs[2] != 4 {
 		t.Fatalf("unexpected read hook calls: %v", hookSeqs)
+	}
+}
+
+func TestStoreMarkEntryReadAndLegacyCancelNormalization(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "single-read.json")
+	s := NewStore(path, 20)
+
+	s.Add(Entry{Level: LevelInfo, Category: CategorySystem, Title: "one"})
+	s.Add(Entry{Level: LevelWarning, Category: CategoryJasna, Action: "jasna.task_cancelled", Title: "已取消任务 · clip.mp4"})
+	s.Add(Entry{Level: LevelError, Category: CategoryJasna, Title: "failed"})
+
+	// Mark seq=2 individually: LastReadSeq stays 0 and ReadSeqs == [2].
+	lastRead, latest, readSeqs := s.MarkEntryRead(2)
+	if lastRead != 0 || latest != 3 || len(readSeqs) != 1 || readSeqs[0] != 2 {
+		t.Fatalf("unexpected state after MarkEntryRead(2): lastRead=%d latest=%d readSeqs=%v", lastRead, latest, readSeqs)
+	}
+
+	// Mark seq=3 individually: ReadSeqs == [2, 3].
+	lastRead, _, readSeqs = s.MarkEntryRead(3)
+	if lastRead != 0 || len(readSeqs) != 2 || readSeqs[0] != 2 || readSeqs[1] != 3 {
+		t.Fatalf("unexpected state after MarkEntryRead(3): lastRead=%d readSeqs=%v", lastRead, readSeqs)
+	}
+
+	// Persist and reload; verify ReadSeqs survives restart and legacy cancelled warning normalizes to info.
+	s.Shutdown()
+
+	// Also simulate a legacy persisted warning entry for download.cancelled.
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pf persistedFile
+	if err := json.Unmarshal(raw, &pf); err != nil {
+		t.Fatal(err)
+	}
+	pf.Entries = append(pf.Entries, Entry{
+		ID:       "evt_4_deadbeef",
+		Seq:      4,
+		Level:    LevelWarning,
+		Category: CategoryDownload,
+		Action:   "download.cancelled",
+		Title:    "已取消批量下载 (dl_1)",
+	})
+	pf.NextSeq = 5
+	updated, err := json.MarshalIndent(pf, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, updated, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	reloaded := NewStore(path, 20)
+	defer reloaded.Shutdown()
+
+	qRes := reloaded.Query(QueryFilter{Limit: 10})
+	if qRes.LastReadSeq != 0 || len(qRes.ReadSeqs) != 2 || qRes.ReadSeqs[0] != 2 || qRes.ReadSeqs[1] != 3 {
+		t.Fatalf("unexpected reloaded read state: lastRead=%d readSeqs=%v", qRes.LastReadSeq, qRes.ReadSeqs)
+	}
+	for _, e := range qRes.Entries {
+		if e.Action == "download.cancelled" && e.Level != LevelInfo {
+			t.Fatalf("expected legacy download.cancelled to normalize to info, got %s", e.Level)
+		}
+	}
+
+	// Marking seq=1 should compact contiguous read entries 1,2,3 into LastReadSeq=3 with empty ReadSeqs.
+	lastRead, _, readSeqs = reloaded.MarkEntryRead(1)
+	if lastRead != 3 || len(readSeqs) != 0 {
+		t.Fatalf("expected compaction to lastRead=3 readSeqs=[], got %d / %v", lastRead, readSeqs)
 	}
 }

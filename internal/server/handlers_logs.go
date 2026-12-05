@@ -48,11 +48,13 @@ func (s *Server) handleMarkLogsRead(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"last_read_seq": 0,
 			"latest_seq":    0,
+			"read_seqs":     []int64{},
 		})
 		return
 	}
 	var body struct {
-		Seq int64 `json:"seq"`
+		Seq    int64 `json:"seq"`
+		Single bool  `json:"single"`
 	}
 	if r.Body != nil {
 		if err := decodeJSON(r, &body); err != nil && !errors.Is(err, io.EOF) {
@@ -60,10 +62,20 @@ func (s *Server) handleMarkLogsRead(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	lastRead, latest := s.eventLog.MarkRead(body.Seq)
+	var (
+		lastRead int64
+		latest   int64
+		readSeqs []int64
+	)
+	if body.Single && body.Seq > 0 {
+		lastRead, latest, readSeqs = s.eventLog.MarkEntryRead(body.Seq)
+	} else {
+		lastRead, latest, readSeqs = s.eventLog.MarkRead(body.Seq)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"last_read_seq": lastRead,
 		"latest_seq":    latest,
+		"read_seqs":     readSeqs,
 	})
 }
 
@@ -74,6 +86,7 @@ func (s *Server) handleClearLogs(w http.ResponseWriter, r *http.Request) {
 			"remaining":     0,
 			"latest_seq":    0,
 			"last_read_seq": 0,
+			"read_seqs":     []int64{},
 		})
 		return
 	}
@@ -83,6 +96,7 @@ func (s *Server) handleClearLogs(w http.ResponseWriter, r *http.Request) {
 		"remaining":     remaining,
 		"latest_seq":    s.eventLog.LatestSeq(),
 		"last_read_seq": s.eventLog.LastReadSeq(),
+		"read_seqs":     s.eventLog.ReadSeqs(),
 	})
 }
 

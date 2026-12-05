@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -92,6 +93,7 @@ type QueryResult struct {
 	HasMore     bool        `json:"has_more"`
 	LatestSeq   int64       `json:"latest_seq"`
 	LastReadSeq int64       `json:"last_read_seq"`
+	ReadSeqs    []int64     `json:"read_seqs"`
 	Counts      LevelCounts `json:"counts"`
 }
 
@@ -99,6 +101,7 @@ type persistedFile struct {
 	Version     int     `json:"version"`
 	NextSeq     int64   `json:"next_seq"`
 	LastReadSeq int64   `json:"last_read_seq,omitempty"`
+	ReadSeqs    []int64 `json:"read_seqs,omitempty"`
 	Entries     []Entry `json:"entries"`
 }
 
@@ -110,13 +113,15 @@ type Store struct {
 	maxEntries  int
 	nextSeq     int64
 	lastReadSeq int64
+	readSeqs    map[int64]struct{}
+	stateRev    uint64
 	entries     []Entry // stored chronologically (oldest first, newest last)
 	dirty       bool
 	lastBytes   []byte
 
 	onAdd   func(Entry)
 	onClear func()
-	onRead  func(int64)
+	onRead  func(int64, []int64)
 
 	saveCh   chan struct{}
 	stopCh   chan struct{}
@@ -133,6 +138,7 @@ func NewStore(filePath string, maxEntries int) *Store {
 		path:       strings.TrimSpace(filePath),
 		maxEntries: maxEntries,
 		nextSeq:    1,
+		readSeqs:   make(map[int64]struct{}),
 		entries:    make([]Entry, 0, min(maxEntries, 128)),
 		saveCh:     make(chan struct{}, 1),
 		stopCh:     make(chan struct{}),
@@ -155,8 +161,8 @@ func (s *Store) SetHooks(onAdd func(Entry), onClear func()) {
 	s.mu.Unlock()
 }
 
-// SetReadHook registers an optional callback invoked outside internal locks when lastReadSeq advances.
-func (s *Store) SetReadHook(onRead func(int64)) {
+// SetReadHook registers an optional callback invoked outside internal locks when read state advances.
+func (s *Store) SetReadHook(onRead func(int64, []int64)) {
 	s.mu.Lock()
 	s.onRead = onRead
 	s.mu.Unlock()
@@ -198,7 +204,9 @@ func (s *Store) Add(entry Entry) Entry {
 		drop := len(s.entries) - s.maxEntries
 		copy(s.entries, s.entries[drop:])
 		s.entries = s.entries[:s.maxEntries]
+		s.compactReadStateLocked()
 	}
+	s.stateRev++
 	s.dirty = true
 	hook := s.onAdd
 	s.mu.Unlock()
@@ -230,8 +238,66 @@ func (s *Store) LastReadSeq() int64 {
 	return s.lastReadSeq
 }
 
+// ReadSeqs returns the sorted list of individually marked-read sequence numbers above LastReadSeq.
+func (s *Store) ReadSeqs() []int64 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.sortedReadSeqsLocked()
+}
+
+func (s *Store) sortedReadSeqsLocked() []int64 {
+	if len(s.readSeqs) == 0 {
+		return []int64{}
+	}
+	out := make([]int64, 0, len(s.readSeqs))
+	for seq := range s.readSeqs {
+		out = append(out, seq)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out
+}
+
+func (s *Store) hasEntrySeqLocked(seq int64) bool {
+	for _, e := range s.entries {
+		if e.Seq == seq {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Store) compactReadStateLocked() {
+	if len(s.readSeqs) == 0 {
+		return
+	}
+	existing := make(map[int64]struct{}, len(s.entries))
+	for _, e := range s.entries {
+		existing[e.Seq] = struct{}{}
+	}
+	for seq := range s.readSeqs {
+		if seq <= s.lastReadSeq {
+			delete(s.readSeqs, seq)
+			continue
+		}
+		if _, ok := existing[seq]; !ok {
+			delete(s.readSeqs, seq)
+		}
+	}
+	for _, e := range s.entries {
+		if e.Seq <= s.lastReadSeq {
+			continue
+		}
+		if _, ok := s.readSeqs[e.Seq]; ok {
+			s.lastReadSeq = e.Seq
+			delete(s.readSeqs, e.Seq)
+		} else {
+			break
+		}
+	}
+}
+
 // MarkRead advances the global read cursor monotonically up to seq (or the latest sequence if seq <= 0).
-func (s *Store) MarkRead(seq int64) (lastReadSeq int64, latestSeq int64) {
+func (s *Store) MarkRead(seq int64) (lastReadSeq int64, latestSeq int64, readSeqs []int64) {
 	s.mu.Lock()
 	if len(s.entries) > 0 {
 		latestSeq = s.entries[len(s.entries)-1].Seq
@@ -252,20 +318,55 @@ func (s *Store) MarkRead(seq int64) (lastReadSeq int64, latestSeq int64) {
 	changed := false
 	if target > s.lastReadSeq {
 		s.lastReadSeq = target
+		s.compactReadStateLocked()
+		s.stateRev++
 		s.dirty = true
 		changed = true
 	}
 	readSeq := s.lastReadSeq
+	readSeqs = s.sortedReadSeqsLocked()
 	hook := s.onRead
 	s.mu.Unlock()
 
 	if changed {
 		_ = s.Flush()
 		if hook != nil {
-			hook(readSeq)
+			hook(readSeq, readSeqs)
 		}
 	}
-	return readSeq, latestSeq
+	return readSeq, latestSeq, readSeqs
+}
+
+// MarkEntryRead marks a single log entry sequence number as read, advancing LastReadSeq when contiguous.
+func (s *Store) MarkEntryRead(seq int64) (lastReadSeq int64, latestSeq int64, readSeqs []int64) {
+	s.mu.Lock()
+	if len(s.entries) > 0 {
+		latestSeq = s.entries[len(s.entries)-1].Seq
+	} else if s.nextSeq > 1 {
+		latestSeq = s.nextSeq - 1
+	}
+	changed := false
+	if seq > s.lastReadSeq && seq <= latestSeq && s.hasEntrySeqLocked(seq) {
+		if _, exists := s.readSeqs[seq]; !exists {
+			s.readSeqs[seq] = struct{}{}
+			s.compactReadStateLocked()
+			s.stateRev++
+			s.dirty = true
+			changed = true
+		}
+	}
+	lastReadSeq = s.lastReadSeq
+	readSeqs = s.sortedReadSeqsLocked()
+	hook := s.onRead
+	s.mu.Unlock()
+
+	if changed {
+		_ = s.Flush()
+		if hook != nil {
+			hook(lastReadSeq, readSeqs)
+		}
+	}
+	return lastReadSeq, latestSeq, readSeqs
 }
 
 // Query returns newest-first filtered entries along with summary level counts.
@@ -293,6 +394,7 @@ func (s *Store) Query(filter QueryFilter) QueryResult {
 		latestSeq = s.nextSeq - 1
 	}
 	lastReadSeq := s.lastReadSeq
+	readSeqs := s.sortedReadSeqsLocked()
 	s.mu.RUnlock()
 
 	var counts LevelCounts
@@ -338,6 +440,7 @@ func (s *Store) Query(filter QueryFilter) QueryResult {
 		HasMore:     hasMore,
 		LatestSeq:   latestSeq,
 		LastReadSeq: lastReadSeq,
+		ReadSeqs:    readSeqs,
 		Counts:      counts,
 	}
 }
@@ -375,12 +478,19 @@ func (s *Store) Clear(filter QueryFilter) (deleted int, remaining int) {
 		if s.nextSeq > 1 {
 			maxSeq = s.nextSeq - 1
 		}
+		if len(s.readSeqs) > 0 {
+			s.readSeqs = make(map[int64]struct{})
+			s.dirty = true
+		}
 		if maxSeq > s.lastReadSeq {
 			s.lastReadSeq = maxSeq
 			s.dirty = true
 		}
+	} else if deleted > 0 {
+		s.compactReadStateLocked()
 	}
-	if deleted > 0 {
+	if deleted > 0 || s.dirty {
+		s.stateRev++
 		s.dirty = true
 	}
 	needFlush := s.dirty
@@ -414,6 +524,8 @@ func (s *Store) Flush() error {
 	copy(snapshot, s.entries)
 	nextSeq := s.nextSeq
 	lastReadSeq := s.lastReadSeq
+	readSeqs := s.sortedReadSeqsLocked()
+	rev := s.stateRev
 	lastBytes := s.lastBytes
 	s.mu.RUnlock()
 
@@ -421,6 +533,7 @@ func (s *Store) Flush() error {
 		Version:     1,
 		NextSeq:     nextSeq,
 		LastReadSeq: lastReadSeq,
+		ReadSeqs:    readSeqs,
 		Entries:     snapshot,
 	}, "", "  ")
 	if err != nil {
@@ -451,8 +564,8 @@ func (s *Store) Flush() error {
 
 	s.mu.Lock()
 	s.lastBytes = payload
-	// Only clear dirty if no newer entries or read cursor updates arrived after our snapshot.
-	if s.nextSeq == nextSeq && len(s.entries) == len(snapshot) && s.lastReadSeq == lastReadSeq {
+	// Only clear dirty if no newer entries or read state updates arrived after our snapshot.
+	if s.stateRev == rev {
 		s.dirty = false
 	}
 	s.mu.Unlock()
@@ -517,14 +630,18 @@ func (s *Store) load() {
 	}
 	var maxSeq int64
 	loaded := make([]Entry, 0, len(parsed.Entries))
-	strippedLegacy := false
+	mutated := false
 	for _, e := range parsed.Entries {
 		if e.Action == "system.started" {
 			if e.Seq > maxSeq {
 				maxSeq = e.Seq
 			}
-			strippedLegacy = true
+			mutated = true
 			continue
+		}
+		if (e.Action == "jasna.task_cancelled" || e.Action == "download.cancelled") && e.Level == LevelWarning {
+			e.Level = LevelInfo
+			mutated = true
 		}
 		e.Level = normalizeLevel(e.Level)
 		e.Category = normalizeCategory(e.Category)
@@ -559,7 +676,16 @@ func (s *Store) load() {
 	s.entries = loaded
 	s.nextSeq = nextSeq
 	s.lastReadSeq = lastRead
-	if strippedLegacy {
+	s.readSeqs = make(map[int64]struct{}, len(parsed.ReadSeqs))
+	for _, seq := range parsed.ReadSeqs {
+		if seq > s.lastReadSeq {
+			s.readSeqs[seq] = struct{}{}
+		} else {
+			mutated = true
+		}
+	}
+	s.compactReadStateLocked()
+	if mutated || s.lastReadSeq != parsed.LastReadSeq || len(s.readSeqs) != len(parsed.ReadSeqs) {
 		s.dirty = true
 	} else {
 		s.lastBytes = data

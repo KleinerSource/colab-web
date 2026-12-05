@@ -73,11 +73,22 @@ const AppInner: React.FC = () => {
     const raw = Number(localStorage.getItem('colab_logs_last_read_seq') || '0');
     return Number.isFinite(raw) && raw > 0 ? raw : 0;
   });
+  const [readLogSeqs, setReadLogSeqs] = useState<number[]>(() => {
+    try {
+      const parsed = JSON.parse(localStorage.getItem('colab_logs_read_seqs') || '[]');
+      return Array.isArray(parsed)
+        ? parsed.filter((x): x is number => typeof x === 'number' && Number.isFinite(x) && x > 0)
+        : [];
+    } catch {
+      return [];
+    }
+  });
   const [logDrawerOpen, setLogDrawerOpen] = useState(false);
   const [latestLogEntry, setLatestLogEntry] = useState<ActivityLogEntry | null>(null);
   const [logsClearedTick, setLogsClearedTick] = useState(0);
   const prevJobStatusRef = useRef<Record<string, Job['status']>>({});
   const pendingMarkReadSeqRef = useRef<number>(0);
+  const pendingSingleReadSeqsRef = useRef<Set<number>>(new Set());
   const postCreateRefreshTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -93,25 +104,86 @@ const AppInner: React.FC = () => {
     setLatestLogSeq((prev) => (seq > prev ? seq : prev));
   }, []);
 
-  const syncLastReadLogSeq = useCallback((seq?: number) => {
-    if (typeof seq !== 'number' || !Number.isFinite(seq) || seq < 0) {
-      return;
+  const syncLastReadLogSeq = useCallback((seq?: number, readSeqs?: number[]) => {
+    let effectiveLastRead: number | undefined;
+    if (typeof seq === 'number' && Number.isFinite(seq) && seq >= 0) {
+      let nextVal = seq;
+      if (seq >= pendingMarkReadSeqRef.current) {
+        pendingMarkReadSeqRef.current = 0;
+      } else {
+        nextVal = Math.max(seq, pendingMarkReadSeqRef.current);
+      }
+      effectiveLastRead = nextVal;
+      setLastReadLogSeq(nextVal);
+      localStorage.setItem('colab_logs_last_read_seq', String(nextVal));
     }
-    let nextVal = seq;
-    if (seq >= pendingMarkReadSeqRef.current) {
-      pendingMarkReadSeqRef.current = 0;
-    } else {
-      nextVal = Math.max(seq, pendingMarkReadSeqRef.current);
+
+    if (Array.isArray(readSeqs)) {
+      const merged = new Set<number>();
+      for (const item of readSeqs) {
+        if (typeof item === 'number' && Number.isFinite(item) && item > 0) {
+          if (effectiveLastRead === undefined || item > effectiveLastRead) {
+            merged.add(item);
+          }
+        }
+      }
+      for (const p of pendingSingleReadSeqsRef.current) {
+        if (effectiveLastRead === undefined || p > effectiveLastRead) {
+          merged.add(p);
+        } else {
+          pendingSingleReadSeqsRef.current.delete(p);
+        }
+      }
+      const nextArr = Array.from(merged).sort((a, b) => a - b);
+      setReadLogSeqs(nextArr);
+      localStorage.setItem('colab_logs_read_seqs', JSON.stringify(nextArr));
+    } else if (effectiveLastRead !== undefined) {
+      const watermark = effectiveLastRead;
+      setReadLogSeqs((prev) => {
+        const filtered = prev.filter((item) => item > watermark);
+        if (filtered.length !== prev.length) {
+          localStorage.setItem('colab_logs_read_seqs', JSON.stringify(filtered));
+          return filtered;
+        }
+        return prev;
+      });
     }
-    setLastReadLogSeq(nextVal);
-    localStorage.setItem('colab_logs_last_read_seq', String(nextVal));
   }, []);
+
+  const markSingleLogRead = useCallback(
+    (seq: number) => {
+      if (!seq || seq <= lastReadLogSeq) return;
+      pendingSingleReadSeqsRef.current.add(seq);
+      setReadLogSeqs((prev) => {
+        if (prev.includes(seq)) return prev;
+        const next = [...prev, seq].sort((a, b) => a - b);
+        localStorage.setItem('colab_logs_read_seqs', JSON.stringify(next));
+        return next;
+      });
+      void api
+        .markActivityLogsRead(seq, true)
+        .then((res) => {
+          pendingSingleReadSeqsRef.current.delete(seq);
+          syncLastReadLogSeq(res.last_read_seq, res.read_seqs);
+          if (res.latest_seq > 0) {
+            syncLatestLogSeq(res.latest_seq);
+          }
+        })
+        .catch(() => {
+          pendingSingleReadSeqsRef.current.delete(seq);
+        });
+    },
+    [lastReadLogSeq, syncLastReadLogSeq, syncLatestLogSeq]
+  );
 
   const markAllLogsRead = useCallback(() => {
     const target = Math.max(latestLogSeq, recentLogs[0]?.seq || 0);
     if (target > pendingMarkReadSeqRef.current) {
       pendingMarkReadSeqRef.current = target;
     }
+    pendingSingleReadSeqsRef.current.clear();
+    setReadLogSeqs([]);
+    localStorage.removeItem('colab_logs_read_seqs');
     setLastReadLogSeq((prev) => {
       const next = Math.max(prev, target);
       localStorage.setItem('colab_logs_last_read_seq', String(next));
@@ -123,7 +195,7 @@ const AppInner: React.FC = () => {
         if (pendingMarkReadSeqRef.current <= Math.max(target, res.last_read_seq)) {
           pendingMarkReadSeqRef.current = 0;
         }
-        syncLastReadLogSeq(res.last_read_seq);
+        syncLastReadLogSeq(res.last_read_seq, res.read_seqs);
         if (res.latest_seq > 0) {
           syncLatestLogSeq(res.latest_seq);
         }
@@ -277,7 +349,7 @@ const AppInner: React.FC = () => {
             if (l.latest_seq > 0) {
               setLatestLogSeq((prev) => Math.max(prev, l.latest_seq));
             }
-            syncLastReadLogSeq(l.last_read_seq);
+            syncLastReadLogSeq(l.last_read_seq, l.read_seqs);
           }),
           api.listManagedTasks().then((tp) => setTaskPool(tp)),
         ]);
@@ -363,7 +435,7 @@ const AppInner: React.FC = () => {
         if (snap.latest_seq > 0) {
           setLatestLogSeq((prev) => Math.max(prev, snap.latest_seq));
         }
-        syncLastReadLogSeq(snap.last_read_seq);
+        syncLastReadLogSeq(snap.last_read_seq, snap.read_seqs);
       },
       onLogEntry: (entry) => {
         setRecentLogs((prev) => {
@@ -398,11 +470,11 @@ const AppInner: React.FC = () => {
         if (payload.latest_seq && payload.latest_seq > 0) {
           setLatestLogSeq((prev) => Math.max(prev, payload.latest_seq || 0));
         }
-        syncLastReadLogSeq(payload.last_read_seq);
+        syncLastReadLogSeq(payload.last_read_seq, payload.read_seqs);
         setLogsClearedTick((n) => n + 1);
       },
       onLogsRead: (payload) => {
-        syncLastReadLogSeq(payload.last_read_seq);
+        syncLastReadLogSeq(payload.last_read_seq, payload.read_seqs);
         if (payload.latest_seq && payload.latest_seq > 0) {
           syncLatestLogSeq(payload.latest_seq);
         }
@@ -548,6 +620,8 @@ const AppInner: React.FC = () => {
     };
   }, [usage, accountScope]);
 
+  const readLogSeqSet = React.useMemo(() => new Set(readLogSeqs), [readLogSeqs]);
+
   if (!authChecked) {
     return <div className="min-h-screen bg-slate-950 flex items-center justify-center text-sm text-slate-400">正在初始化控制台...</div>;
   }
@@ -576,12 +650,14 @@ const AppInner: React.FC = () => {
     );
   }
 
-  const unreadInRecent = recentLogs.filter((e) => e.seq > lastReadLogSeq);
+  const unreadInRecent = recentLogs.filter((e) => e.seq > lastReadLogSeq && !readLogSeqSet.has(e.seq));
   const hasUnfetchedOlderUnread =
-    recentLogs.length >= 50 && unreadInRecent.length === recentLogs.length;
+    recentLogs.length >= 50 &&
+    recentLogs.every((e) => e.seq > lastReadLogSeq) &&
+    unreadInRecent.length > 0;
   const unreadLogCount =
     hasUnfetchedOlderUnread && latestLogSeq > lastReadLogSeq
-      ? Math.max(unreadInRecent.length, latestLogSeq - lastReadLogSeq)
+      ? Math.max(unreadInRecent.length, latestLogSeq - lastReadLogSeq - readLogSeqSet.size)
       : unreadInRecent.length;
   const unreadErrorCount = unreadInRecent.filter((e) => e.level === 'error').length;
 
@@ -754,10 +830,12 @@ const AppInner: React.FC = () => {
           <LogsPage
             accountScope={accountScope}
             lastReadSeq={lastReadLogSeq}
+            readSeqs={readLogSeqs}
             unreadCount={unreadLogCount}
             latestLogEntry={latestLogEntry}
             logsClearedTick={logsClearedTick}
             initialSubTab={logsInitialSubTab}
+            onMarkSingleRead={markSingleLogRead}
             onMarkAllRead={markAllLogsRead}
             onSyncLatestSeq={syncLatestLogSeq}
             onSyncLastReadSeq={syncLastReadLogSeq}
@@ -837,8 +915,10 @@ const AppInner: React.FC = () => {
         onClose={() => setLogDrawerOpen(false)}
         entries={recentLogs}
         lastReadSeq={lastReadLogSeq}
+        readSeqs={readLogSeqs}
         unreadCount={unreadLogCount}
         unreadErrorCount={unreadErrorCount}
+        onMarkSingleRead={markSingleLogRead}
         onMarkAllRead={markAllLogsRead}
         onOpenFullCenter={() => navigate('logs')}
         onNavigate={navigate}

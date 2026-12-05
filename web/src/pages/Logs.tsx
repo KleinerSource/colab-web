@@ -23,13 +23,15 @@ import { useToast } from '../components/Toast';
 interface LogsPageProps {
   accountScope: string;
   lastReadSeq: number;
+  readSeqs: number[];
   unreadCount: number;
   latestLogEntry: ActivityLogEntry | null;
   logsClearedTick: number;
   initialSubTab?: 'events' | 'cli';
+  onMarkSingleRead: (seq: number) => void;
   onMarkAllRead: () => void;
   onSyncLatestSeq: (seq: number) => void;
-  onSyncLastReadSeq?: (seq?: number) => void;
+  onSyncLastReadSeq?: (seq?: number, readSeqs?: number[]) => void;
   onNavigate: (tab: NavTab, session?: string) => void;
 }
 
@@ -82,10 +84,12 @@ const LEVEL_CARDS: {
 export const LogsPage: React.FC<LogsPageProps> = ({
   accountScope,
   lastReadSeq,
+  readSeqs,
   unreadCount,
   latestLogEntry,
   logsClearedTick,
   initialSubTab,
+  onMarkSingleRead,
   onMarkAllRead,
   onSyncLatestSeq,
   onSyncLastReadSeq,
@@ -163,7 +167,7 @@ export const LogsPage: React.FC<LogsPageProps> = ({
         if (res.latest_seq > 0) {
           onSyncLatestSeq(res.latest_seq);
         }
-        onSyncLastReadSeq?.(res.last_read_seq);
+        onSyncLastReadSeq?.(res.last_read_seq, res.read_seqs);
       } catch (err) {
         pushToast({
           type: 'error',
@@ -245,10 +249,12 @@ export const LogsPage: React.FC<LogsPageProps> = ({
     }
   }, [subTab, loadCliLogs]);
 
+  const readSeqSet = useMemo(() => new Set(readSeqs), [readSeqs]);
+
   const displayedEntries = useMemo(() => {
     if (!onlyUnread) return entries;
-    return entries.filter((e) => e.seq > lastReadSeq);
-  }, [entries, onlyUnread, lastReadSeq]);
+    return entries.filter((e) => e.seq > lastReadSeq && !readSeqSet.has(e.seq));
+  }, [entries, onlyUnread, lastReadSeq, readSeqSet]);
 
   const handleClear = async () => {
     setClearing(true);
@@ -261,7 +267,7 @@ export const LogsPage: React.FC<LogsPageProps> = ({
       if (res.latest_seq && res.latest_seq > 0) {
         onSyncLatestSeq(res.latest_seq);
       }
-      onSyncLastReadSeq?.(res.last_read_seq);
+      onSyncLastReadSeq?.(res.last_read_seq, res.read_seqs);
       setConfirmClear(false);
       pushToast({
         type: 'info',
@@ -530,7 +536,7 @@ export const LogsPage: React.FC<LogsPageProps> = ({
               </div>
             ) : (
               displayedEntries.map((entry) => {
-                const isUnread = entry.seq > lastReadSeq;
+                const isUnread = entry.seq > lastReadSeq && !readSeqSet.has(entry.seq);
                 const defaultOpen = isUnread && entry.level === 'error';
                 const expanded = expandedIds[entry.id] ?? defaultOpen;
 
@@ -543,6 +549,7 @@ export const LogsPage: React.FC<LogsPageProps> = ({
                     copied={copiedId === entry.id}
                     onToggleExpand={() => toggleExpand(entry.id, defaultOpen)}
                     onCopy={() => void copyDetail(entry)}
+                    onMarkRead={isUnread ? () => onMarkSingleRead(entry.seq) : undefined}
                     onNavigate={onNavigate}
                   />
                 );

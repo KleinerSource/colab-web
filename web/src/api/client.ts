@@ -164,18 +164,31 @@ export const api = {
     if (params?.category && params.category !== 'all') qs.set('category', params.category);
     if (params?.account && params.account !== 'all') qs.set('account', params.account);
     const suffix = qs.toString();
-    return request<{ deleted: number; remaining: number; latest_seq?: number; last_read_seq?: number }>(
+    return request<{
+      deleted: number;
+      remaining: number;
+      latest_seq?: number;
+      last_read_seq?: number;
+      read_seqs?: number[];
+    }>(
       `/api/logs${suffix ? `?${suffix}` : ''}`,
       {
         method: 'DELETE',
       }
     );
   },
-  markActivityLogsRead: (seq?: number) =>
-    request<{ last_read_seq: number; latest_seq: number }>('/api/logs/read', {
+  markActivityLogsRead: (seq?: number, single?: boolean) => {
+    const payload =
+      single && seq && seq > 0
+        ? { seq, single: true }
+        : seq && seq > 0
+        ? { seq }
+        : {};
+    return request<{ last_read_seq: number; latest_seq: number; read_seqs?: number[] }>('/api/logs/read', {
       method: 'POST',
-      body: JSON.stringify(seq && seq > 0 ? { seq } : {}),
-    }),
+      body: JSON.stringify(payload),
+    });
+  },
   exportActivityLogsUrl: (
     format: 'txt' | 'json',
     params?: { level?: string; category?: string; account?: string; q?: string }
@@ -1287,8 +1300,8 @@ export function subscribeGlobalEvents(handlers: {
   onRuntimeAlert?: (alert: RuntimeAlertEvent) => void;
   onLogsSnapshot?: (snapshot: ActivityLogsResponse) => void;
   onLogEntry?: (entry: ActivityLogEntry) => void;
-  onLogsCleared?: (payload: { latest_seq?: number; last_read_seq?: number }) => void;
-  onLogsRead?: (payload: { last_read_seq: number; latest_seq?: number }) => void;
+  onLogsCleared?: (payload: { latest_seq?: number; last_read_seq?: number; read_seqs?: number[] }) => void;
+  onLogsRead?: (payload: { last_read_seq: number; latest_seq?: number; read_seqs?: number[] }) => void;
   onTaskPool?: (snapshot: TaskPoolSnapshot) => void;
   onStateChange?: (connected: boolean) => void;
 }): () => void {
@@ -1389,7 +1402,11 @@ export function subscribeGlobalEvents(handlers: {
 
     es.addEventListener('logs_cleared', (ev) => {
       try {
-        const parsed = JSON.parse((ev as MessageEvent).data) as { latest_seq?: number; last_read_seq?: number };
+        const parsed = JSON.parse((ev as MessageEvent).data) as {
+          latest_seq?: number;
+          last_read_seq?: number;
+          read_seqs?: number[];
+        };
         handlers.onLogsCleared?.(parsed || {});
       } catch {
         handlers.onLogsCleared?.({});
@@ -1398,9 +1415,17 @@ export function subscribeGlobalEvents(handlers: {
 
     es.addEventListener('logs_read', (ev) => {
       try {
-        const parsed = JSON.parse((ev as MessageEvent).data) as { last_read_seq?: number; latest_seq?: number };
+        const parsed = JSON.parse((ev as MessageEvent).data) as {
+          last_read_seq?: number;
+          latest_seq?: number;
+          read_seqs?: number[];
+        };
         if (typeof parsed?.last_read_seq === 'number') {
-          handlers.onLogsRead?.({ last_read_seq: parsed.last_read_seq, latest_seq: parsed.latest_seq });
+          handlers.onLogsRead?.({
+            last_read_seq: parsed.last_read_seq,
+            latest_seq: parsed.latest_seq,
+            read_seqs: Array.isArray(parsed.read_seqs) ? parsed.read_seqs : undefined,
+          });
         }
       } catch {
         // ignore

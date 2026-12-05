@@ -176,7 +176,7 @@ func (s *Server) handleCancelManagedTask(w http.ResponseWriter, r *http.Request)
 		writeCLIError(w, http.StatusBadRequest, err)
 		return
 	}
-	s.recordEvent(eventlog.LevelWarning, eventlog.CategoryJasna, "jasna.task_cancelled", fmt.Sprintf("已取消任务 · %s", t.Title), "", t.AssignedNode, id, "jasna")
+	s.recordEvent(eventlog.LevelInfo, eventlog.CategoryJasna, "jasna.task_cancelled", fmt.Sprintf("已取消任务 · %s", t.Title), "", t.AssignedNode, id, "jasna")
 	writeJSON(w, http.StatusOK, map[string]any{"task": t, "cancelled": id})
 }
 

@@ -1630,24 +1630,28 @@ func (m *Manager) submitTaskToNode(ctx context.Context, session string, req Subm
 		} else {
 			return nil, err
 		}
-		if gpuIndex != "" {
-			m.mu.Lock()
-			ce, hasOv := m.overviewCache[session]
-			m.mu.Unlock()
-			if hasOv && ce.data != nil && len(ce.data.GPUs) > 0 {
-				matched := false
-				avail := make([]string, 0, len(ce.data.GPUs))
-				for _, g := range ce.data.GPUs {
-					idxStr := fmt.Sprintf("%d", g.Index)
-					avail = append(avail, "#"+idxStr)
-					if idxStr == gpuIndex {
-						matched = true
-					}
-				}
-				if !matched {
-					return nil, fmt.Errorf("指定的 GPU #%s 不存在，当前节点可用 GPU: %s", gpuIndex, strings.Join(avail, ", "))
+	}
+
+	m.mu.Lock()
+	ce, hasOv := m.overviewCache[session]
+	m.mu.Unlock()
+	if hasOv && ce.data != nil {
+		if gpuIndex != "" && len(ce.data.GPUs) > 0 {
+			matched := false
+			avail := make([]string, 0, len(ce.data.GPUs))
+			for _, g := range ce.data.GPUs {
+				idxStr := fmt.Sprintf("%d", g.Index)
+				avail = append(avail, "#"+idxStr)
+				if idxStr == gpuIndex {
+					matched = true
 				}
 			}
+			if !matched {
+				return nil, fmt.Errorf("指定的 GPU #%s 不存在，当前节点可用 GPU: %s", gpuIndex, strings.Join(avail, ", "))
+			}
+		}
+		if gpuErr := checkOverviewGPUHealthForDispatch(ce.data, gpuIndex); gpuErr != nil {
+			return nil, gpuErr
 		}
 	}
 

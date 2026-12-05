@@ -52,7 +52,7 @@ struct LogCenterView: View {
 
     private var displayedEntries: [ActivityLogEntry] {
         guard onlyUnread else { return entries }
-        return entries.filter { $0.seq > store.lastReadLogSeq }
+        return entries.filter { store.isLogUnread($0) }
     }
 
     var body: some View {
@@ -280,12 +280,14 @@ struct LogCenterView: View {
                     .padding(.top, 20)
                 } else {
                     ForEach(displayedEntries) { entry in
+                        let entryUnread = store.isLogUnread(entry)
                         LogEntryCardView(
                             entry: entry,
-                            isUnread: entry.seq > store.lastReadLogSeq,
+                            isUnread: entryUnread,
                             isExpanded: isEntryExpanded(entry),
                             onToggleExpand: { toggleExpand(entry) },
                             onCopy: { copyEntry(entry) },
+                            onMarkRead: entryUnread ? { store.markLogRead(seq: entry.seq) } : nil,
                             onNavigate: { tab, session in
                                 if isSheet { dismiss() }
                                 store.handleLogNavigation(targetTab: tab, session: session)
@@ -329,7 +331,7 @@ struct LogCenterView: View {
         if expandedIds.contains(entry.id) {
             return true
         }
-        return (entry.seq > store.lastReadLogSeq) && entry.level == "error"
+        return store.isLogUnread(entry) && entry.level == "error"
     }
 
     private func toggleExpand(_ entry: ActivityLogEntry) {
@@ -422,7 +424,7 @@ struct LogCenterView: View {
             counts = res.counts
             hasMore = res.hasMore
             store.syncLatestLogSeq(res.latestSeq)
-            store.syncLastReadLogSeq(res.lastReadSeq)
+            store.syncLastReadLogSeq(res.lastReadSeq, readSeqs: res.readSeqs)
         } catch {
             if !error.isRequestCancellation {
                 store.showToast(.error, title: "读取日志失败", detail: error.localizedDescription)
@@ -442,7 +444,7 @@ struct LogCenterView: View {
             if let latest = res.latestSeq {
                 store.syncLatestLogSeq(latest)
             }
-            store.syncLastReadLogSeq(res.lastReadSeq)
+            store.syncLastReadLogSeq(res.lastReadSeq, readSeqs: res.readSeqs)
             store.showToast(.info, title: "已清理 \(res.deleted) 条日志")
             await loadLogs()
         } catch {
@@ -591,6 +593,7 @@ private struct LogEntryCardView: View {
     let isExpanded: Bool
     let onToggleExpand: () -> Void
     let onCopy: () -> Void
+    var onMarkRead: (() -> Void)? = nil
     let onNavigate: (String, String?) -> Void
 
     var body: some View {
@@ -665,6 +668,16 @@ private struct LogEntryCardView: View {
                 } label: {
                     Label("复制", systemImage: "doc.on.doc")
                         .font(.caption.weight(.medium))
+                }
+
+                if isUnread, let onMarkRead = onMarkRead {
+                    Button {
+                        onMarkRead()
+                    } label: {
+                        Label("已读", systemImage: "checkmark")
+                            .font(.caption.weight(.medium))
+                    }
+                    .foregroundColor(.green)
                 }
 
                 Spacer(minLength: 0)

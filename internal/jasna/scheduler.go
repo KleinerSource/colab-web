@@ -27,7 +27,23 @@ const (
 	defaultAutoErrorMaxRetries = 3
 	jasnaLicenseCooldown       = 15 * time.Minute
 	maxNodeHardConcurrent      = 3
+	gpuOverloadUtilThreshold   = 80.0
+	gpuMinFreeVRAMMB           = 8.0 * 1024.0
 )
+
+var errGPUOverloadedLowVRAM = errors.New("GPU 负载过高且剩余显存不足")
+
+type gpuOverloadError struct {
+	reason string
+}
+
+func (e *gpuOverloadError) Error() string {
+	return e.reason
+}
+
+func (e *gpuOverloadError) Unwrap() error {
+	return errGPUOverloadedLowVRAM
+}
 
 // Scheduler orchestrates local-first ManagedTasks across all eligible compute nodes.
 type Scheduler struct {
@@ -204,6 +220,98 @@ func normalizeGPUIndexKey(raw string) string {
 	return s
 }
 
+func gpuFreeVRAMMB(g GPUStatus) float64 {
+	if g.MemTotalMB <= 0 {
+		return 0
+	}
+	return max(0, g.MemTotalMB-g.MemUsedMB)
+}
+
+func isGPUOverloadedAndLowVRAM(g GPUStatus) bool {
+	if g.MemTotalMB <= 0 {
+		return false
+	}
+	return g.UtilPercent > gpuOverloadUtilThreshold && gpuFreeVRAMMB(g) < gpuMinFreeVRAMMB
+}
+
+func formatGPUOverloadReason(g GPUStatus, includeIndex bool) string {
+	freeGB := gpuFreeVRAMMB(g) / 1024.0
+	if includeIndex {
+		return fmt.Sprintf("GPU #%d 负载过高且剩余显存不足（负载 %.0f%% > 80%%，剩余显存 %.1f GB < 8 GB）", g.Index, g.UtilPercent, freeGB)
+	}
+	return fmt.Sprintf("GPU 负载过高且剩余显存不足（负载 %.0f%% > 80%%，剩余显存 %.1f GB < 8 GB）", g.UtilPercent, freeGB)
+}
+
+func checkGPUHealthForDispatch(gpus []GPUStatus, targetGPU string, busyGPUs []string, allowShare bool) (bool, string) {
+	if len(gpus) == 0 {
+		return true, ""
+	}
+	target := normalizeGPUIndexKey(targetGPU)
+	if target != "" {
+		for _, g := range gpus {
+			if strconv.Itoa(g.Index) == target {
+				if isGPUOverloadedAndLowVRAM(g) {
+					return false, formatGPUOverloadReason(g, len(gpus) > 1)
+				}
+				return true, ""
+			}
+		}
+		return true, ""
+	}
+	if len(gpus) == 1 {
+		if isGPUOverloadedAndLowVRAM(gpus[0]) {
+			return false, formatGPUOverloadReason(gpus[0], false)
+		}
+		return true, ""
+	}
+
+	busySet := make(map[string]bool, len(busyGPUs))
+	if !allowShare {
+		for _, bg := range busyGPUs {
+			if nb := normalizeGPUIndexKey(bg); nb != "" {
+				busySet[nb] = true
+			}
+		}
+	}
+
+	var overloaded []GPUStatus
+	for _, g := range gpus {
+		if !allowShare && busySet[strconv.Itoa(g.Index)] {
+			continue
+		}
+		if !isGPUOverloadedAndLowVRAM(g) {
+			return true, ""
+		}
+		overloaded = append(overloaded, g)
+	}
+	if len(overloaded) > 0 {
+		sort.SliceStable(overloaded, func(i, j int) bool {
+			return overloaded[i].Index < overloaded[j].Index
+		})
+		if len(overloaded) == 1 {
+			return false, formatGPUOverloadReason(overloaded[0], true)
+		}
+		blocked := overloaded[0]
+		return false, fmt.Sprintf("所有可用 GPU 均负载过高且剩余显存不足（如 GPU #%d 负载 %.0f%% > 80%%，剩余显存 %.1f GB < 8 GB）",
+			blocked.Index, blocked.UtilPercent, gpuFreeVRAMMB(blocked)/1024.0)
+	}
+	return true, ""
+}
+
+func checkOverviewGPUHealthForDispatch(ov *DeviceOverview, targetGPU string) error {
+	if ov == nil {
+		return nil
+	}
+	gpus := ov.GPUs
+	if len(gpus) == 0 && ov.GPU != nil {
+		gpus = []GPUStatus{*ov.GPU}
+	}
+	if ok, reason := checkGPUHealthForDispatch(gpus, targetGPU, nil, true); !ok {
+		return &gpuOverloadError{reason: reason}
+	}
+	return nil
+}
+
 func pickFreeGPUForNode(cand NodeScheduleCandidate, busyCounts map[string]int, requestedGPU string, allowShare bool) (string, bool) {
 	if strings.EqualFold(strings.TrimSpace(cand.Provider), "colab") || len(cand.GPUs) <= 1 {
 		return "", true
@@ -211,13 +319,18 @@ func pickFreeGPUForNode(cand NodeScheduleCandidate, busyCounts map[string]int, r
 	reqGPU := normalizeGPUIndexKey(requestedGPU)
 	if reqGPU != "" {
 		found := false
+		var matchedGPU GPUStatus
 		for _, g := range cand.GPUs {
 			if strconv.Itoa(g.Index) == reqGPU {
 				found = true
+				matchedGPU = g
 				break
 			}
 		}
 		if !found {
+			return "", false
+		}
+		if isGPUOverloadedAndLowVRAM(matchedGPU) {
 			return "", false
 		}
 		if !allowShare && busyCounts[reqGPU] > 0 {
@@ -228,14 +341,14 @@ func pickFreeGPUForNode(cand NodeScheduleCandidate, busyCounts map[string]int, r
 
 	freeGPUs := make([]GPUStatus, 0, len(cand.GPUs))
 	for _, g := range cand.GPUs {
-		if busyCounts[strconv.Itoa(g.Index)] == 0 {
+		if busyCounts[strconv.Itoa(g.Index)] == 0 && !isGPUOverloadedAndLowVRAM(g) {
 			freeGPUs = append(freeGPUs, g)
 		}
 	}
 	if len(freeGPUs) > 0 {
 		sort.SliceStable(freeGPUs, func(i, j int) bool {
-			freeI := freeGPUs[i].MemTotalMB - freeGPUs[i].MemUsedMB
-			freeJ := freeGPUs[j].MemTotalMB - freeGPUs[j].MemUsedMB
+			freeI := gpuFreeVRAMMB(freeGPUs[i])
+			freeJ := gpuFreeVRAMMB(freeGPUs[j])
 			if freeI != freeJ {
 				return freeI > freeJ
 			}
@@ -250,25 +363,32 @@ func pickFreeGPUForNode(cand NodeScheduleCandidate, busyCounts map[string]int, r
 		return "", false
 	}
 
-	allGPUs := make([]GPUStatus, len(cand.GPUs))
-	copy(allGPUs, cand.GPUs)
-	sort.SliceStable(allGPUs, func(i, j int) bool {
-		bI := busyCounts[strconv.Itoa(allGPUs[i].Index)]
-		bJ := busyCounts[strconv.Itoa(allGPUs[j].Index)]
+	healthyGPUs := make([]GPUStatus, 0, len(cand.GPUs))
+	for _, g := range cand.GPUs {
+		if !isGPUOverloadedAndLowVRAM(g) {
+			healthyGPUs = append(healthyGPUs, g)
+		}
+	}
+	if len(healthyGPUs) == 0 {
+		return "", false
+	}
+	sort.SliceStable(healthyGPUs, func(i, j int) bool {
+		bI := busyCounts[strconv.Itoa(healthyGPUs[i].Index)]
+		bJ := busyCounts[strconv.Itoa(healthyGPUs[j].Index)]
 		if bI != bJ {
 			return bI < bJ
 		}
-		freeI := allGPUs[i].MemTotalMB - allGPUs[i].MemUsedMB
-		freeJ := allGPUs[j].MemTotalMB - allGPUs[j].MemUsedMB
+		freeI := gpuFreeVRAMMB(healthyGPUs[i])
+		freeJ := gpuFreeVRAMMB(healthyGPUs[j])
 		if freeI != freeJ {
 			return freeI > freeJ
 		}
-		if allGPUs[i].UtilPercent != allGPUs[j].UtilPercent {
-			return allGPUs[i].UtilPercent < allGPUs[j].UtilPercent
+		if healthyGPUs[i].UtilPercent != healthyGPUs[j].UtilPercent {
+			return healthyGPUs[i].UtilPercent < healthyGPUs[j].UtilPercent
 		}
-		return allGPUs[i].Index < allGPUs[j].Index
+		return healthyGPUs[i].Index < healthyGPUs[j].Index
 	})
-	return strconv.Itoa(allGPUs[0].Index), true
+	return strconv.Itoa(healthyGPUs[0].Index), true
 }
 
 // EvaluateNodes computes current readiness, configuration completeness, slots, and load scores across all nodes.
@@ -595,10 +715,14 @@ func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 			cand.FreeSlots = 0
 		} else {
 			cand.FreeSlots = max(0, autoLimit-cand.ActiveSlots)
-			if len(gpus) > 1 {
+			if len(gpus) == 1 {
+				if isGPUOverloadedAndLowVRAM(gpus[0]) {
+					cand.FreeSlots = 0
+				}
+			} else if len(gpus) > 1 {
 				idleGPUs := 0
 				for _, g := range gpus {
-					if busyGPUCounts[strconv.Itoa(g.Index)] == 0 {
+					if busyGPUCounts[strconv.Itoa(g.Index)] == 0 && !isGPUOverloadedAndLowVRAM(g) {
 						idleGPUs++
 					}
 				}
@@ -609,7 +733,11 @@ func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 			}
 		}
 		if cand.EligibleForRun && cand.FreeSlots == 0 {
-			cand.IneligibleReasons = append(cand.IneligibleReasons, fmt.Sprintf("算力槽位已满 (%d/%d)", cand.ActiveSlots, autoLimit))
+			if ok, gpuReason := checkGPUHealthForDispatch(gpus, "", cand.BusyGPUs, false); !ok {
+				cand.IneligibleReasons = append(cand.IneligibleReasons, gpuReason)
+			} else {
+				cand.IneligibleReasons = append(cand.IneligibleReasons, fmt.Sprintf("算力槽位已满 (%d/%d)", cand.ActiveSlots, autoLimit))
+			}
 		}
 
 		cand.Score = scoreNodeCandidate(cand)
@@ -637,11 +765,24 @@ func scoreNodeCandidate(c NodeScheduleCandidate) float64 {
 	if len(c.GPUs) > 0 {
 		first := true
 		for _, g := range c.GPUs {
-			freeGB := max(0, g.MemTotalMB-g.MemUsedMB) / 1024.0
+			if isGPUOverloadedAndLowVRAM(g) {
+				continue
+			}
+			freeGB := gpuFreeVRAMMB(g) / 1024.0
 			if first || freeGB > bestFreeVRAMGB || (freeGB == bestFreeVRAMGB && g.UtilPercent < bestUtil) {
 				bestFreeVRAMGB = freeGB
 				bestUtil = g.UtilPercent
 				first = false
+			}
+		}
+		if first {
+			for _, g := range c.GPUs {
+				freeGB := gpuFreeVRAMMB(g) / 1024.0
+				if first || freeGB > bestFreeVRAMGB || (freeGB == bestFreeVRAMGB && g.UtilPercent < bestUtil) {
+					bestFreeVRAMGB = freeGB
+					bestUtil = g.UtilPercent
+					first = false
+				}
 			}
 		}
 	}
@@ -772,6 +913,14 @@ func checkNodeEligibleForTaskWithForce(cand NodeScheduleCandidate, task ManagedT
 		}
 	}
 
+	healthTargetGPU := ""
+	if task.Dispatch.Mode == DispatchModePinned && targetGPU != "" {
+		healthTargetGPU = targetGPU
+	}
+	if ok, gpuReason := checkGPUHealthForDispatch(cand.GPUs, healthTargetGPU, cand.BusyGPUs, allowManualExceedAuto); !ok {
+		return false, gpuReason
+	}
+
 	if allowManualExceedAuto {
 		hardLimit := min(maxNodeHardConcurrent, max(1, cand.MaxConcurrent))
 		if cand.ActiveSlots >= hardLimit {
@@ -898,6 +1047,11 @@ func (s *Scheduler) runDispatchCycle() {
 			pending = s.poolStore.PendingTasksOrdered()
 			nodesSnapshot = s.EvaluateNodes(context.Background())
 		}
+		if s.reconcileCachedActiveRemoteTasks(nodesSnapshot) {
+			changed = true
+			pending = s.poolStore.PendingTasksOrdered()
+			nodesSnapshot = s.EvaluateNodes(context.Background())
+		}
 		if len(pending) == 0 {
 			return
 		}
@@ -941,6 +1095,9 @@ func (s *Scheduler) runDispatchCycle() {
 				chosenGPU, gpuOK := pickFreeGPUForNode(*picked, busyGPUByNode[picked.NodeKey], task.Dispatch.TargetGPU, false)
 				if !gpuOK {
 					noGPURsn := "目标节点暂无空闲独立 GPU"
+					if okHealth, gpuHealthRsn := checkGPUHealthForDispatch(picked.GPUs, task.Dispatch.TargetGPU, picked.BusyGPUs, false); !okHealth && gpuHealthRsn != "" {
+						noGPURsn = gpuHealthRsn
+					}
 					if task.WaitReason != noGPURsn {
 						if _, ok := s.poolStore.UpdateIfExists(task.ID, func(t *ManagedTask) bool {
 							if t.State != StatePending || t.WaitReason == noGPURsn {
@@ -1017,7 +1174,7 @@ func (s *Scheduler) runDispatchCycle() {
 					if len(nodesSnapshot[i].GPUs) > 1 {
 						idleGPUs := 0
 						for _, g := range nodesSnapshot[i].GPUs {
-							if busyGPUByNode[picked.NodeKey][strconv.Itoa(g.Index)] == 0 {
+							if busyGPUByNode[picked.NodeKey][strconv.Itoa(g.Index)] == 0 && !isGPUOverloadedAndLowVRAM(g) {
 								idleGPUs++
 							}
 						}
@@ -1077,6 +1234,21 @@ func (s *Scheduler) executeDispatch(taskID, nodeKey, nodeName, provider string) 
 	nowISO := time.Now().UTC().Format(time.RFC3339)
 
 	if err != nil {
+		if errors.Is(err, errGPUOverloadedLowVRAM) {
+			waitReason := fmt.Sprintf("目标节点 %s %s，暂不派发，等待显存/负载释放", nodeName, strings.TrimSpace(err.Error()))
+			_, _ = s.poolStore.UpdateIfExists(taskID, func(t *ManagedTask) bool {
+				canonKey := canonicalSessionKey(nodeKey)
+				if t.State != StateDispatching || (canonKey != "" && canonicalSessionKey(t.AssignedNode) != canonKey) {
+					return false
+				}
+				keepOrder := t.QueueOrder
+				resetManagedTaskForRequeue(t, nowISO, waitReason)
+				t.QueueOrder = keepOrder
+				return true
+			})
+			s.emitSnapshot(true)
+			return
+		}
 		errMsg := strings.TrimSpace(err.Error())
 		detailedErr := errMsg
 		if !strings.HasPrefix(detailedErr, "派发阶段") {
@@ -1294,6 +1466,298 @@ func isFreshDispatchGrace(mt ManagedTask, now time.Time) bool {
 	return d >= 0 && d < 15*time.Second
 }
 
+func isOfflineDisconnectAttemptError(errMsg string) bool {
+	return strings.Contains(errMsg, "离线") || strings.Contains(errMsg, "回收") || strings.Contains(errMsg, "断开")
+}
+
+func (s *Scheduler) resolveNodeDisplayMeta(nodeKey string) (name, provider string) {
+	trimmed := strings.TrimSpace(nodeKey)
+	if trimmed == "" {
+		return "", ""
+	}
+	canon := canonicalSessionKey(trimmed)
+	if s.mgr != nil && s.mgr.nodeReg != nil {
+		for _, nd := range s.mgr.nodeReg.CachedNodes() {
+			if nd.Key == trimmed || (canon != "" && canonicalSessionKey(nd.Key) == canon) {
+				name = strings.TrimSpace(nd.Name)
+				provider = strings.ToLower(strings.TrimSpace(nd.Provider))
+				break
+			}
+		}
+	}
+	if nk, err := nodes.ParseNodeKey(trimmed); err == nil {
+		if provider == "" {
+			provider = strings.ToLower(strings.TrimSpace(string(nk.Provider)))
+		}
+		if name == "" {
+			switch nk.Provider {
+			case nodes.ProviderSSH:
+				if s.mgr != nil && s.mgr.store != nil {
+					if sshNode, ok := s.mgr.store.GetSSHNode(nk.ID); ok && strings.TrimSpace(sshNode.Name) != "" {
+						name = strings.TrimSpace(sshNode.Name)
+					}
+				}
+				if name == "" {
+					name = nk.ID
+				}
+			case nodes.ProviderLocal:
+				name = "本机节点"
+			case nodes.ProviderColab:
+				if ref, refErr := colab.ParseSessionRef(trimmed, config.DefaultSystemAccountID); refErr == nil && strings.TrimSpace(ref.SessionName) != "" {
+					name = strings.TrimSpace(ref.SessionName)
+				}
+			}
+		}
+	} else if name == "" {
+		if ref, refErr := colab.ParseSessionRef(trimmed, config.DefaultSystemAccountID); refErr == nil && strings.TrimSpace(ref.SessionName) != "" {
+			name = strings.TrimSpace(ref.SessionName)
+		}
+	}
+	if provider == "" {
+		provider = "colab"
+	}
+	if name == "" {
+		name = trimmed
+	}
+	return name, provider
+}
+
+func canAdoptActiveRemoteAttempt(mt ManagedTask, nodeKey string, rt TaskStatus, now time.Time) bool {
+	switch mt.State {
+	case StatePending, StatePaused, StateFailed, StateCancelled:
+	default:
+		return false
+	}
+
+	if mt.State == StateCancelled && mt.RemoteTaskID == rt.ID && rt.ResumeCount <= mt.ResumeCount {
+		if fin, okFin := parseTaskTimestamp(mt.FinishedAt); okFin && now.Sub(fin) < 5*time.Second {
+			if upd, okUpd := parseTaskTimestamp(rt.UpdatedAt); !okUpd || !upd.After(fin) {
+				return false
+			}
+		}
+	}
+
+	canonNode := canonicalSessionKey(nodeKey)
+	var latestAttempt *TaskAttempt
+	for i := len(mt.Attempts) - 1; i >= 0; i-- {
+		att := mt.Attempts[i]
+		if att.RemoteTaskID != rt.ID || att.Status == "running" {
+			continue
+		}
+		if att.NodeKey == "" || (canonNode != "" && canonicalSessionKey(att.NodeKey) == canonNode) || att.NodeKey == nodeKey {
+			cp := att
+			latestAttempt = &cp
+			break
+		}
+	}
+	if latestAttempt == nil {
+		return true
+	}
+
+	if rt.ResumeCount > mt.ResumeCount {
+		return true
+	}
+	if (mt.State == StateFailed || mt.State == StateCancelled) && canonNode != "" && canonicalSessionKey(mt.AssignedNode) == canonNode && rt.ResumeCount > 0 {
+		return true
+	}
+	if (mt.State == StatePending || mt.State == StatePaused) && rt.TmuxAlive {
+		if isOfflineDisconnectAttemptError(latestAttempt.Error) {
+			return true
+		}
+		if fin, okFin := parseTaskTimestamp(latestAttempt.FinishedAt); okFin {
+			if upd, okUpd := parseTaskTimestamp(rt.UpdatedAt); okUpd && upd.After(fin) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func reconcileAdoptedTaskAttempt(t *ManagedTask, nodeKey, nodeName, provider, gpuIndex, remoteID, startedAt string, prevResumeCount int, rtResumeCount int) {
+	canonNode := canonicalSessionKey(nodeKey)
+	matchesAtt := func(att TaskAttempt) bool {
+		if att.RemoteTaskID != remoteID {
+			return false
+		}
+		if att.NodeKey == "" || att.NodeKey == nodeKey {
+			return true
+		}
+		return canonNode != "" && canonicalSessionKey(att.NodeKey) == canonNode
+	}
+
+	for i := len(t.Attempts) - 1; i >= 0; i-- {
+		if t.Attempts[i].Status == "running" && matchesAtt(t.Attempts[i]) {
+			if nodeName != "" {
+				t.Attempts[i].NodeName = nodeName
+			}
+			if provider != "" {
+				t.Attempts[i].Provider = provider
+			}
+			if gpuIndex != "" {
+				t.Attempts[i].GPUIndex = gpuIndex
+			}
+			return
+		}
+	}
+
+	if n := len(t.Attempts); n > 0 && matchesAtt(t.Attempts[n-1]) && rtResumeCount <= prevResumeCount {
+		t.Attempts[n-1].Status = "running"
+		t.Attempts[n-1].FinishedAt = ""
+		t.Attempts[n-1].Error = ""
+		if nodeName != "" {
+			t.Attempts[n-1].NodeName = nodeName
+		}
+		if provider != "" {
+			t.Attempts[n-1].Provider = provider
+		}
+		if gpuIndex != "" {
+			t.Attempts[n-1].GPUIndex = gpuIndex
+		}
+		return
+	}
+
+	t.Attempts = append(t.Attempts, TaskAttempt{
+		Attempt:      len(t.Attempts) + 1,
+		NodeKey:      nodeKey,
+		NodeName:     nodeName,
+		Provider:     provider,
+		GPUIndex:     gpuIndex,
+		RemoteTaskID: remoteID,
+		StartedAt:    startedAt,
+		Status:       "running",
+	})
+}
+
+func (s *Scheduler) reconcileActiveRemoteTasksForNode(nodeKey string, ov *DeviceOverview, now time.Time) bool {
+	if s.poolStore == nil || ov == nil {
+		return false
+	}
+	nowISO := now.UTC().Format(time.RFC3339)
+	canonNode := canonicalSessionKey(nodeKey)
+	changed := false
+	metaResolved := false
+	var nodeName, nodeProvider string
+
+	for _, rt := range ov.Tasks {
+		if rt.LocalOnly || !isRemoteTaskActive(rt) {
+			continue
+		}
+		var mt ManagedTask
+		var found bool
+		if rt.PoolTaskID != "" {
+			mt, found = s.poolStore.Get(rt.PoolTaskID)
+		}
+		if !found {
+			mt, found = s.poolStore.FindByRemote(nodeKey, rt.ID)
+		}
+		if !found {
+			continue
+		}
+		switch mt.State {
+		case StatePending, StatePaused, StateFailed, StateCancelled:
+		default:
+			continue
+		}
+		if !metaResolved {
+			nodeName, nodeProvider = s.resolveNodeDisplayMeta(nodeKey)
+			metaResolved = true
+		}
+
+		adopted := false
+		updatedOK := false
+		_, updatedOK = s.poolStore.UpdateIfExists(mt.ID, func(t *ManagedTask) bool {
+			if !canAdoptActiveRemoteAttempt(*t, nodeKey, rt, now) {
+				return false
+			}
+			adopted = true
+			prevNode := t.AssignedNode
+			prevResumeCount := t.ResumeCount
+
+			t.State = StateRunning
+			t.WaitReason = ""
+			t.RetryAfter = ""
+			t.AssignedNode = nodeKey
+			if nodeName != "" && (t.AssignedNodeName == "" || t.AssignedNodeName == prevNode || t.AssignedNodeName == nodeKey || canonicalSessionKey(prevNode) != canonNode) {
+				t.AssignedNodeName = nodeName
+			} else if t.AssignedNodeName == "" {
+				t.AssignedNodeName = nodeKey
+			}
+			if nodeProvider != "" {
+				t.AssignedProvider = nodeProvider
+			}
+			if g := normalizeGPUIndexKey(rt.GPUIndex); g != "" {
+				t.AssignedGPU = g
+			}
+			t.RemoteTaskID = rt.ID
+			t.Stage = rt.Stage
+			t.LastStage = rt.LastStage
+			t.Stages = append([]StageStep(nil), rt.Stages...)
+			t.Progress = rt.Progress
+			t.ProgressText = rt.ProgressText
+			t.NeedsConfirm = rt.NeedsConfirm
+			t.ConfirmPrompt = rt.ConfirmPrompt
+			t.TmuxAlive = rt.TmuxAlive
+			if rt.OutputPath != "" {
+				t.OutputPath = rt.OutputPath
+			}
+			if rt.RemotePath != "" {
+				t.RemotePath = rt.RemotePath
+			}
+			t.TotalItems = rt.TotalItems
+			t.CompletedItems = rt.CompletedItems
+			t.FailedItems = rt.FailedItems
+			t.CurrentItemIndex = rt.CurrentItemIndex
+			t.CurrentItemName = rt.CurrentItemName
+			if len(rt.Items) > 0 {
+				t.Items = append([]TaskItemStatus(nil), rt.Items...)
+			}
+			t.ResumeCount = rt.ResumeCount
+			t.Resumable = rt.Resumable
+			t.HasResumeCache = rt.HasResumeCache
+			t.Error = ""
+			t.ExitCode = 0
+			t.FinishedAt = ""
+			if rt.StartedAt != "" {
+				t.StartedAt = rt.StartedAt
+			} else if t.StartedAt == "" {
+				t.StartedAt = nowISO
+			}
+			if rt.UpdatedAt != "" {
+				t.UpdatedAt = rt.UpdatedAt
+			} else {
+				t.UpdatedAt = nowISO
+			}
+			reconcileAdoptedTaskAttempt(t, nodeKey, t.AssignedNodeName, t.AssignedProvider, t.AssignedGPU, rt.ID, t.StartedAt, prevResumeCount, rt.ResumeCount)
+			return true
+		})
+		if updatedOK && adopted {
+			changed = true
+		}
+	}
+	return changed
+}
+
+func (s *Scheduler) reconcileCachedActiveRemoteTasks(nodesList []NodeScheduleCandidate) bool {
+	if s.mgr == nil || s.poolStore == nil {
+		return false
+	}
+	now := time.Now()
+	changed := false
+	for _, nd := range nodesList {
+		if !nd.Online {
+			continue
+		}
+		ov := s.mgr.cachedOverviewClone(nd.NodeKey)
+		if ov == nil {
+			continue
+		}
+		if s.reconcileActiveRemoteTasksForNode(nd.NodeKey, ov, now) {
+			changed = true
+		}
+	}
+	return changed
+}
+
 // SyncNodeOverview reconciles remote TaskStatus entries from a node's DeviceOverview into local ManagedTask records.
 func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 	if s.poolStore == nil || ov == nil {
@@ -1306,7 +1770,6 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 	s.mu.Unlock()
 
 	deploying := (ov.Deploy != nil && ov.Deploy.Stage == "deploying") || ov.Env.InstallLocked
-	running := s.poolStore.RunningTasksForNode(nodeKey)
 
 	remoteByID := make(map[string]TaskStatus, len(ov.Tasks))
 	remoteListByPoolID := make(map[string][]TaskStatus, len(ov.Tasks))
@@ -1330,76 +1793,12 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 	nowISO := now.UTC().Format(time.RFC3339)
 	canonNode := canonicalSessionKey(nodeKey)
 
-	// Reconcile pool tasks resumed directly on the node back into StateRunning.
-	for _, rt := range ov.Tasks {
-		if rt.LocalOnly || !isRemoteTaskActive(rt) {
-			continue
-		}
-		var targetID string
-		if rt.PoolTaskID != "" {
-			if mt, ok := s.poolStore.Get(rt.PoolTaskID); ok && (mt.State == StateFailed || mt.State == StateCancelled) {
-				targetID = mt.ID
-			}
-		} else if mt, ok := s.poolStore.FindByRemote(nodeKey, rt.ID); ok && (mt.State == StateFailed || mt.State == StateCancelled) {
-			targetID = mt.ID
-		}
-		if targetID == "" {
-			continue
-		}
-		_, updatedOK := s.poolStore.UpdateIfExists(targetID, func(t *ManagedTask) bool {
-			if t.State != StateFailed && t.State != StateCancelled {
-				return false
-			}
-			if isSupersededPriorAttempt(*t, nodeKey, rt.ID) {
-				if canonicalSessionKey(t.AssignedNode) != canonNode || rt.ResumeCount <= 0 {
-					return false
-				}
-			}
-			if t.State == StateCancelled && t.RemoteTaskID == rt.ID && rt.ResumeCount <= t.ResumeCount {
-				if fin, okFin := parseTaskTimestamp(t.FinishedAt); okFin && now.Sub(fin) < 5*time.Second {
-					if upd, okUpd := parseTaskTimestamp(rt.UpdatedAt); !okUpd || !upd.After(fin) {
-						return false
-					}
-				}
-			}
-			prevNode := t.AssignedNode
-			t.State = StateRunning
-			t.AssignedNode = nodeKey
-			if canonicalSessionKey(prevNode) != "" && canonicalSessionKey(prevNode) != canonNode {
-				t.AssignedNodeName = nodeKey
-			}
-			if rt.GPUIndex != "" {
-				t.AssignedGPU = rt.GPUIndex
-			}
-			t.RemoteTaskID = rt.ID
-			t.Stage = rt.Stage
-			t.LastStage = rt.LastStage
-			t.Stages = append([]StageStep(nil), rt.Stages...)
-			t.Progress = rt.Progress
-			t.ProgressText = rt.ProgressText
-			t.NeedsConfirm = rt.NeedsConfirm
-			t.ConfirmPrompt = rt.ConfirmPrompt
-			t.TmuxAlive = rt.TmuxAlive
-			t.ResumeCount = rt.ResumeCount
-			t.Resumable = rt.Resumable
-			t.HasResumeCache = rt.HasResumeCache
-			t.Error = ""
-			t.ExitCode = 0
-			t.FinishedAt = ""
-			if rt.StartedAt != "" {
-				t.StartedAt = rt.StartedAt
-			}
-			if rt.UpdatedAt != "" {
-				t.UpdatedAt = rt.UpdatedAt
-			} else {
-				t.UpdatedAt = nowISO
-			}
-			return true
-		})
-		if updatedOK {
-			stateChanged = true
-		}
+	// Reconcile locally pending/paused/failed/cancelled pool tasks whose remote task is actively running on this node.
+	if s.reconcileActiveRemoteTasksForNode(nodeKey, ov, now) {
+		stateChanged = true
 	}
+
+	running := s.poolStore.RunningTasksForNode(nodeKey)
 
 	for _, mt := range running {
 		if mt.State == StateDispatching && mt.RemoteTaskID == "" {
@@ -2626,6 +3025,12 @@ func (s *Scheduler) BuildSnapshot(ctx context.Context) TaskPoolSnapshot {
 		poolTasks = s.poolStore.List()
 	}
 	nodesList := s.EvaluateNodes(ctx)
+	if s.reconcileCachedActiveRemoteTasks(nodesList) {
+		if s.poolStore != nil {
+			poolTasks = s.poolStore.List()
+		}
+		nodesList = s.EvaluateNodes(ctx)
+	}
 	extTasks := s.collectExternalTasks(nodesList, poolTasks)
 
 	tasks := make([]ManagedTask, 0, len(poolTasks)+len(extTasks))
@@ -3274,7 +3679,10 @@ func (s *Scheduler) DispatchNow(ctx context.Context, id string, req DispatchNowR
 		}
 		pickedGPU, gpuOK := pickFreeGPUForNode(*cand, busyMap, effectiveTargetGPU, true)
 		if !gpuOK {
-			return fmt.Errorf("无法派发到节点 %s：指定的 GPU #%s 不可用", cand.Name, effectiveTargetGPU)
+			if effectiveTargetGPU != "" {
+				return fmt.Errorf("无法派发到节点 %s：指定的 GPU #%s 不可用", cand.Name, effectiveTargetGPU)
+			}
+			return fmt.Errorf("无法派发到节点 %s：暂无可用 GPU", cand.Name)
 		}
 
 		flightKey := inFlightKey(cand.NodeKey)

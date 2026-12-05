@@ -3,6 +3,8 @@ package jasna
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -2825,5 +2827,492 @@ func TestMultiGPUAutoDispatchAssignsOneTaskPerIndependentGPUUpTo3(t *testing.T) 
 	}
 	if g3.State != StatePending || len(g3.Attempts) != 0 {
 		t.Fatalf("expected 3rd task on 2-GPU node to stay pending under auto-dispatch, got state=%s attempts=%d", g3.State, len(g3.Attempts))
+	}
+}
+
+func TestSyncNodeOverviewAdoptsPendingAndPausedPoolTaskRunningOnNode(t *testing.T) {
+	tmp := t.TempDir()
+	sessFile := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessFile, []byte(`{"259bf0":{"name":"259bf0","endpoint":"m-s-259bf0"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "config.json"), config.AppOverrides{
+		SessionConfigPath: sessFile,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	colabRunner := &mockReclaimColabRunner{}
+	colabRunner.setSessions(
+		"[259bf0] m-s-259bf0 | Hardware: T4 | Shape: Standard | Variant: GPU\n",
+		"[259bf0] m-s-259bf0 | Hardware: T4 | Shape: Standard | Variant: GPU | Status: IDLE\n",
+	)
+	colabSvc := colab.NewService(colabRunner, store)
+	defer colabSvc.Shutdown()
+	if _, err := colabSvc.ListSessionsWithOptions(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+
+	_, _ = store.AddSSHNode(config.SSHNodeConfig{ID: "n1", Name: "Node-1", Host: "10.0.6.1", User: "root", Enabled: true})
+	_, _ = store.AddSSHNode(config.SSHNodeConfig{ID: "n2", Name: "Node-2", Host: "10.0.6.2", User: "root", Enabled: true})
+
+	reg := nodes.NewRegistry(store, colabSvc)
+	reg.UpdateProbeCache("default::259bf0", nodes.ProbeSummary{Online: true, GPUCount: 1, ProbedAtSec: time.Now().Unix()})
+	reg.UpdateProbeCache("ssh::n1", nodes.ProbeSummary{Online: true, GPUCount: 1, ProbedAtSec: time.Now().Unix()})
+	reg.UpdateProbeCache("ssh::n2", nodes.ProbeSummary{Online: true, GPUCount: 1, ProbedAtSec: time.Now().Unix()})
+
+	mgr := NewManager(&spyRunner{}, store, nil, nil)
+	mgr.SetRegistry(reg)
+	defer mgr.Shutdown()
+
+	now := time.Now().UTC()
+	nowISO := now.Format(time.RFC3339)
+	olderISO := now.Add(-2 * time.Minute).Format(time.RFC3339)
+	failAtISO := now.Add(-10 * time.Second).Format(time.RFC3339)
+	staleBeforeFailISO := now.Add(-15 * time.Second).Format(time.RFC3339)
+
+	mgr.poolStore.AddBatch([]ManagedTask{
+		{
+			ID:          "mt_a69d3a9c",
+			Title:       "sdam-8303.mp4",
+			InputSource: "url",
+			InputItem:   &TaskInputItem{Source: "url", URL: "https://cdn.example.com/sdam-8303.mp4"},
+			Spec:        TaskSpec{Mode: "trial", Model: "ltx-undistilled", UploadMode: "none"},
+			Dispatch:    DispatchPolicy{Mode: DispatchModeAuto},
+			State:       StatePending,
+			WaitReason:  "等待调度",
+			QueueOrder:  1,
+			CreatedAt:   olderISO,
+			UpdatedAt:   olderISO,
+		},
+		{
+			ID:          "mt_flap",
+			Title:       "flap.mp4",
+			InputSource: "url",
+			InputItem:   &TaskInputItem{Source: "url", URL: "https://cdn.example.com/flap.mp4"},
+			Spec:        TaskSpec{Mode: "run", Model: "ltx-undistilled", UploadMode: "none"},
+			Dispatch:    DispatchPolicy{Mode: DispatchModeAuto},
+			State:       StatePending,
+			WaitReason:  "原 Colab 设备 259bf0 已被回收，已自动回到队列等待新设备",
+			RetryCount:  1,
+			QueueOrder:  2,
+			CreatedAt:   olderISO,
+			UpdatedAt:   olderISO,
+			Attempts: []TaskAttempt{
+				{
+					Attempt:      1,
+					NodeKey:      "default::259bf0",
+					NodeName:     "259bf0",
+					Provider:     "colab",
+					RemoteTaskID: "jasna_flap",
+					StartedAt:    olderISO,
+					FinishedAt:   failAtISO,
+					Status:       "failed",
+					Error:        "Colab 设备已被回收或离线",
+				},
+			},
+		},
+		{
+			ID:          "mt_stale",
+			Title:       "stale.mp4",
+			InputSource: "url",
+			InputItem:   &TaskInputItem{Source: "url", URL: "https://cdn.example.com/stale.mp4"},
+			Spec:        TaskSpec{Mode: "run", Model: "ltx-undistilled", UploadMode: "none"},
+			Dispatch:    DispatchPolicy{Mode: DispatchModeAuto},
+			State:       StatePending,
+			RetryAfter:  now.Add(10 * time.Minute).Format(time.RFC3339),
+			QueueOrder:  3,
+			CreatedAt:   olderISO,
+			UpdatedAt:   olderISO,
+			Attempts: []TaskAttempt{
+				{
+					Attempt:      1,
+					NodeKey:      "ssh::n1",
+					NodeName:     "Node-1",
+					Provider:     "ssh",
+					RemoteTaskID: "jasna_dead",
+					StartedAt:    olderISO,
+					FinishedAt:   failAtISO,
+					Status:       "failed",
+					Error:        "编码阶段报错：CUDA OOM",
+				},
+			},
+		},
+		{
+			ID:          "mt_paused_live",
+			Title:       "paused-live.mp4",
+			InputSource: "url",
+			InputItem:   &TaskInputItem{Source: "url", URL: "https://cdn.example.com/paused.mp4"},
+			Spec:        TaskSpec{Mode: "run", Model: "ltx-undistilled", UploadMode: "none"},
+			Dispatch:    DispatchPolicy{Mode: DispatchModeAuto},
+			State:       StatePaused,
+			WaitReason:  "已手动暂停调度",
+			QueueOrder:  4,
+			CreatedAt:   olderISO,
+			UpdatedAt:   olderISO,
+		},
+	})
+
+	// Part 1 & 2 & 3: SyncNodeOverview adopts live pending task (mt_a69d3a9c) and offline-flap task (mt_flap),
+	// while ignoring stale pre-failure frame for mt_stale.
+	colabOv := &DeviceOverview{
+		Session: "default::259bf0",
+		Env:     EnvStatus{JasnaInstalled: true, Activated: false, WorkerVersion: minWorkerVersionForStaging, DiskFreeGB: 200},
+		Tasks: []TaskStatus{
+			{
+				ID:           "jasna_live1",
+				PoolTaskID:   "mt_a69d3a9c",
+				Mode:         "trial",
+				Model:        "ltx-undistilled",
+				Stage:        "scanning",
+				Progress:     12,
+				ProgressText: "正在加载模型与初始化推理...",
+				TmuxAlive:    true,
+				StartedAt:    olderISO,
+				UpdatedAt:    nowISO,
+			},
+			{
+				ID:           "jasna_flap",
+				PoolTaskID:   "mt_flap",
+				Mode:         "run",
+				Model:        "ltx-undistilled",
+				Stage:        "encoding",
+				Progress:     35,
+				ProgressText: "VAE 编码中",
+				TmuxAlive:    true,
+				StartedAt:    olderISO,
+				UpdatedAt:    nowISO,
+			},
+		},
+	}
+	mgr.mu.Lock()
+	mgr.overviewCache["default::259bf0"] = overviewCacheEntry{fetchedAt: time.Now(), data: cloneOverview(colabOv)}
+	mgr.mu.Unlock()
+	mgr.scheduler.SyncNodeOverview("default::259bf0", colabOv)
+
+	mgr.scheduler.SyncNodeOverview("ssh::n1", &DeviceOverview{
+		Session: "ssh::n1",
+		Env:     EnvStatus{JasnaInstalled: true, Activated: true, WorkerVersion: minWorkerVersionForStaging, DiskFreeGB: 200},
+		Tasks: []TaskStatus{
+			{
+				ID:           "jasna_dead",
+				PoolTaskID:   "mt_stale",
+				Mode:         "run",
+				Model:        "ltx-undistilled",
+				Stage:        "encoding",
+				TmuxAlive:    true,
+				ResumeCount:  0,
+				StartedAt:    olderISO,
+				UpdatedAt:    staleBeforeFailISO,
+			},
+		},
+	})
+
+	liveGot, _ := mgr.GetManagedTask("mt_a69d3a9c")
+	if liveGot.State != StateRunning || liveGot.RemoteTaskID != "jasna_live1" || liveGot.AssignedNodeName != "259bf0" || liveGot.WaitReason != "" {
+		t.Fatalf("expected mt_a69d3a9c to be adopted as StateRunning on 259bf0, got %+v", liveGot)
+	}
+	if len(liveGot.Attempts) != 1 || liveGot.Attempts[0].Status != "running" || liveGot.Attempts[0].RemoteTaskID != "jasna_live1" {
+		t.Fatalf("expected 1 running attempt recorded for mt_a69d3a9c, got %+v", liveGot.Attempts)
+	}
+
+	flapGot, _ := mgr.GetManagedTask("mt_flap")
+	if flapGot.State != StateRunning || flapGot.RemoteTaskID != "jasna_flap" || flapGot.Stage != "encoding" || flapGot.WaitReason != "" {
+		t.Fatalf("expected offline-flap task mt_flap to be re-adopted as StateRunning, got %+v", flapGot)
+	}
+	if len(flapGot.Attempts) != 1 || flapGot.Attempts[0].Status != "running" || flapGot.Attempts[0].Error != "" {
+		t.Fatalf("expected flap attempt reopened as running, got %+v", flapGot.Attempts)
+	}
+
+	staleGot, _ := mgr.GetManagedTask("mt_stale")
+	if staleGot.State != StatePending {
+		t.Fatalf("expected stale pre-failure frame NOT to adopt mt_stale, got state=%s", staleGot.State)
+	}
+
+	// Part 4: BuildSnapshot reconciles cached overview for StatePaused task without an explicit SyncNodeOverview call,
+	// and runDispatchCycle does NOT double-dispatch already-adopted tasks to ssh::n2.
+	mgr.mu.Lock()
+	mgr.overviewCache["ssh::n1"] = overviewCacheEntry{
+		fetchedAt: time.Now(),
+		data: &DeviceOverview{
+			Session: "ssh::n1",
+			Env:     EnvStatus{JasnaInstalled: true, Activated: true, WorkerVersion: minWorkerVersionForStaging, DiskFreeGB: 200},
+			Tasks: []TaskStatus{
+				{
+					ID:           "jasna_paused_live",
+					PoolTaskID:   "mt_paused_live",
+					Mode:         "run",
+					Model:        "ltx-undistilled",
+					Stage:        "denoising",
+					Progress:     50,
+					ProgressText: "AI 推理中",
+					TmuxAlive:    true,
+					StartedAt:    olderISO,
+					UpdatedAt:    nowISO,
+				},
+			},
+		},
+	}
+	mgr.overviewCache["ssh::n2"] = overviewCacheEntry{
+		fetchedAt: time.Now(),
+		data: &DeviceOverview{
+			Session: "ssh::n2",
+			Env:     EnvStatus{JasnaInstalled: true, Activated: true, WorkerVersion: minWorkerVersionForStaging, DiskFreeGB: 200},
+		},
+	}
+	mgr.mu.Unlock()
+
+	snap := mgr.GetTaskPoolSnapshot(context.Background())
+	if snap.Summary.Running != 3 || snap.Summary.Paused != 0 {
+		t.Fatalf("expected Summary.Running=3 and Summary.Paused=0 after BuildSnapshot reconciliation, got %+v", snap.Summary)
+	}
+	for _, tk := range snap.Tasks {
+		if tk.External && (tk.RemoteTaskID == "jasna_live1" || tk.RemoteTaskID == "jasna_paused_live") {
+			t.Fatalf("expected no duplicate external task after adoption, got %+v", tk)
+		}
+	}
+
+	pausedGot, _ := mgr.GetManagedTask("mt_paused_live")
+	if pausedGot.State != StateRunning || pausedGot.AssignedNodeName != "Node-1" || pausedGot.RemoteTaskID != "jasna_paused_live" {
+		t.Fatalf("expected StatePaused task to be reconciled into StateRunning on Node-1, got %+v", pausedGot)
+	}
+
+	mgr.scheduler.runDispatchCycle()
+	mgr.scheduler.wg.Wait()
+
+	liveAfterCycle, _ := mgr.GetManagedTask("mt_a69d3a9c")
+	if liveAfterCycle.AssignedNode != "default::259bf0" || len(liveAfterCycle.Attempts) != 1 {
+		t.Fatalf("expected runDispatchCycle NOT to double-dispatch mt_a69d3a9c, got node=%s attempts=%d", liveAfterCycle.AssignedNode, len(liveAfterCycle.Attempts))
+	}
+}
+
+func TestGPUOverloadAndLowVRAMBlocksDispatch(t *testing.T) {
+	// 1. Boundary checks for isGPUOverloadedAndLowVRAM (>80% util AND <8GB free VRAM)
+	if !isGPUOverloadedAndLowVRAM(GPUStatus{Index: 0, UtilPercent: 85, MemUsedMB: 9216, MemTotalMB: 15360}) {
+		t.Fatal("expected util 85% and free 6GB to be blocked")
+	}
+	if isGPUOverloadedAndLowVRAM(GPUStatus{Index: 0, UtilPercent: 80, MemUsedMB: 9216, MemTotalMB: 15360}) {
+		t.Fatal("expected exact 80% util NOT to be blocked (requires > 80%)")
+	}
+	if isGPUOverloadedAndLowVRAM(GPUStatus{Index: 0, UtilPercent: 90, MemUsedMB: 7168, MemTotalMB: 15360}) {
+		t.Fatal("expected exact 8GB free VRAM NOT to be blocked (requires < 8GB)")
+	}
+	if isGPUOverloadedAndLowVRAM(GPUStatus{Index: 0, UtilPercent: 95, MemUsedMB: 2048, MemTotalMB: 15360}) {
+		t.Fatal("expected 95% util with 13GB free VRAM NOT to be blocked")
+	}
+	if isGPUOverloadedAndLowVRAM(GPUStatus{Index: 0, UtilPercent: 30, MemUsedMB: 12000, MemTotalMB: 15360}) {
+		t.Fatal("expected 30% util with 3.3GB free VRAM NOT to be blocked")
+	}
+	if isGPUOverloadedAndLowVRAM(GPUStatus{Index: 0, UtilPercent: 95, MemTotalMB: 0}) {
+		t.Fatal("expected missing MemTotalMB telemetry NOT to be blocked")
+	}
+
+	tmp := t.TempDir()
+	sessFile := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessFile, []byte(`{"healthy":{"name":"healthy","endpoint":"m-s-healthy"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "config.json"), config.AppOverrides{
+		SessionConfigPath: sessFile,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	colabRunner := &mockReclaimColabRunner{}
+	colabRunner.setSessions(
+		"[healthy] m-s-healthy | Hardware: L4 | Shape: Standard | Variant: GPU\n",
+		"[healthy] m-s-healthy | Hardware: L4 | Shape: Standard | Variant: GPU | Status: IDLE\n",
+	)
+	colabSvc := colab.NewService(colabRunner, store)
+	defer colabSvc.Shutdown()
+	if _, err := colabSvc.ListSessionsWithOptions(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+
+	_, _ = store.AddSSHNode(config.SSHNodeConfig{ID: "overloaded", Name: "Node-Busy", Host: "10.0.8.1", User: "root", Enabled: true, MaxConcurrent: 3})
+	reg := nodes.NewRegistry(store, colabSvc)
+	reg.UpdateProbeCache("ssh::overloaded", nodes.ProbeSummary{Online: true, GPUCount: 1, ProbedAtSec: time.Now().Unix()})
+
+	var submitCount atomic.Int32
+	spy := &spyRunner{
+		onRun: func(args []string, script string) (colab.RunResult, error) {
+			if strings.Contains(script, "task-submit") {
+				n := submitCount.Add(1)
+				launched := TaskStatus{ID: fmt.Sprintf("jasna_gpu_%d", n), Stage: "downloading", TmuxAlive: true}
+				b, _ := json.Marshal(launched)
+				return colab.RunResult{Stdout: workerReadySentinel + "\n" + submitSentinel + string(b) + "\n"}, nil
+			}
+			return colab.RunResult{Stdout: workerReadySentinel + "\n"}, nil
+		},
+	}
+
+	mgr := NewManager(spy, store, nil, nil)
+	mgr.SetRegistry(reg)
+	defer mgr.Shutdown()
+
+	nowISO := time.Now().UTC().Format(time.RFC3339)
+	mgr.mu.Lock()
+	mgr.overviewCache["ssh::overloaded"] = overviewCacheEntry{
+		fetchedAt: time.Now(),
+		data: &DeviceOverview{
+			Session:       "ssh::overloaded",
+			MaxConcurrent: 3,
+			GPU:           &GPUStatus{Index: 0, Name: "Tesla T4", UtilPercent: 92, MemUsedMB: 12000, MemTotalMB: 15360},
+			GPUs:          []GPUStatus{{Index: 0, Name: "Tesla T4", UtilPercent: 92, MemUsedMB: 12000, MemTotalMB: 15360}},
+			Env:           EnvStatus{JasnaInstalled: true, Activated: true, WorkerVersion: minWorkerVersionForStaging, DiskFreeGB: 200},
+		},
+	}
+	// Keep healthy Colab unready until part 4
+	mgr.overviewCache["healthy"] = overviewCacheEntry{
+		fetchedAt: time.Now(),
+		data: &DeviceOverview{
+			Session: "healthy",
+			Env:     EnvStatus{JasnaInstalled: false},
+		},
+	}
+	mgr.mu.Unlock()
+
+	// 2. EvaluateNodes shows FreeSlots == 0 and GPU reason
+	cands := mgr.EvaluateNodeReadiness(context.Background())
+	var busyCand *NodeScheduleCandidate
+	for i := range cands {
+		if cands[i].NodeKey == "ssh::overloaded" {
+			busyCand = &cands[i]
+			break
+		}
+	}
+	if busyCand == nil || busyCand.FreeSlots != 0 {
+		t.Fatalf("expected overloaded low-VRAM node to have 0 free slots, got %+v", busyCand)
+	}
+	joinedReasons := strings.Join(busyCand.IneligibleReasons, " ")
+	if !strings.Contains(joinedReasons, "负载过高") || !strings.Contains(joinedReasons, "显存") {
+		t.Fatalf("expected IneligibleReasons to mention GPU overload and VRAM, got %v", busyCand.IneligibleReasons)
+	}
+
+	// 3. Auto-dispatch skips overloaded node; manual DispatchNow & direct SubmitTask also reject
+	mgr.poolStore.AddBatch([]ManagedTask{
+		{
+			ID:          "mt_gpu_wait",
+			Title:       "wait.mp4",
+			InputSource: "url",
+			InputItem:   &TaskInputItem{Source: "url", URL: "https://cdn.example.com/wait.mp4"},
+			Spec:        TaskSpec{Mode: "run", Model: "ltx-undistilled", UploadMode: "none"},
+			Dispatch:    DispatchPolicy{Mode: DispatchModeAuto, AllowAutoReassign: false},
+			State:       StatePending,
+			QueueOrder:  1,
+			CreatedAt:   nowISO,
+			UpdatedAt:   nowISO,
+		},
+	})
+	mgr.scheduler.runDispatchCycle()
+	mgr.scheduler.wg.Wait()
+
+	tkWait, _ := mgr.GetManagedTask("mt_gpu_wait")
+	if tkWait.State != StatePending || len(tkWait.Attempts) != 0 || submitCount.Load() != 0 {
+		t.Fatalf("expected auto-dispatch NOT to push task to overloaded node, got state=%s attempts=%d submits=%d", tkWait.State, len(tkWait.Attempts), submitCount.Load())
+	}
+	if !strings.Contains(tkWait.WaitReason, "负载过高") || !strings.Contains(tkWait.WaitReason, "显存") {
+		t.Fatalf("expected WaitReason to explain GPU overload & VRAM, got %q", tkWait.WaitReason)
+	}
+
+	if _, err := mgr.DispatchNowManagedTask(context.Background(), "mt_gpu_wait", DispatchNowRequest{TargetNode: "ssh::overloaded"}); err == nil || !strings.Contains(err.Error(), "负载过高") || !strings.Contains(err.Error(), "显存") {
+		t.Fatalf("expected manual DispatchNow to reject overloaded node, got err=%v", err)
+	}
+	if _, err := mgr.SubmitTask(context.Background(), "ssh::overloaded", SubmitTaskRequest{
+		Mode: "run", Model: "ltx-undistilled", InputSource: "remote", InputPath: "/content/direct.mp4",
+	}); err == nil || !errors.Is(err, errGPUOverloadedLowVRAM) {
+		t.Fatalf("expected direct SubmitTask to fail with errGPUOverloadedLowVRAM, got err=%v", err)
+	}
+
+	// 4. Readying healthy node routes auto-dispatch there instead of overloaded node
+	mgr.mu.Lock()
+	mgr.overviewCache["healthy"] = overviewCacheEntry{
+		fetchedAt: time.Now(),
+		data: &DeviceOverview{
+			Session:       "healthy",
+			MaxConcurrent: 1,
+			GPUs:          []GPUStatus{{Index: 0, Name: "NVIDIA L4", UtilPercent: 20, MemUsedMB: 1000, MemTotalMB: 23034}},
+			Env:           EnvStatus{JasnaInstalled: true, Activated: true, WorkerVersion: minWorkerVersionForStaging, DiskFreeGB: 200},
+		},
+	}
+	mgr.mu.Unlock()
+
+	mgr.scheduler.runDispatchCycle()
+	mgr.scheduler.wg.Wait()
+
+	tkWait, _ = mgr.GetManagedTask("mt_gpu_wait")
+	if tkWait.State != StateRunning || tkWait.AssignedNode != "healthy" {
+		t.Fatalf("expected task to dispatch to healthy node healthy, got state=%s node=%s wait=%q", tkWait.State, tkWait.AssignedNode, tkWait.WaitReason)
+	}
+
+	// 5. Multi-GPU node skips overloaded GPU #0 and only uses healthy GPU #1 (FreeSlots=1, not 2)
+	_, _ = store.AddSSHNode(config.SSHNodeConfig{ID: "multi", Name: "Node-MultiGPU", Host: "10.0.8.3", User: "root", Enabled: true, MaxConcurrent: 3})
+	reg.UpdateProbeCache("ssh::multi", nodes.ProbeSummary{Online: true, GPUCount: 2, ProbedAtSec: time.Now().Unix()})
+	mgr.mu.Lock()
+	mgr.overviewCache["ssh::multi"] = overviewCacheEntry{
+		fetchedAt: time.Now(),
+		data: &DeviceOverview{
+			Session:       "ssh::multi",
+			MaxConcurrent: 3,
+			GPUs: []GPUStatus{
+				{Index: 0, Name: "RTX 4090", UtilPercent: 90, MemUsedMB: 20000, MemTotalMB: 24576}, // 4.5GB free -> blocked
+				{Index: 1, Name: "RTX 4090", UtilPercent: 15, MemUsedMB: 2000, MemTotalMB: 24576},  // 22GB free -> healthy
+			},
+			Env: EnvStatus{JasnaInstalled: true, Activated: true, WorkerVersion: minWorkerVersionForStaging, DiskFreeGB: 200},
+		},
+	}
+	mgr.mu.Unlock()
+
+	candsAfter := mgr.EvaluateNodeReadiness(context.Background())
+	for _, c := range candsAfter {
+		if c.NodeKey == "ssh::multi" && c.FreeSlots != 1 {
+			t.Fatalf("expected multi-GPU node with 1 overloaded GPU to expose FreeSlots=1, got %d", c.FreeSlots)
+		}
+	}
+
+	mgr.poolStore.AddBatch([]ManagedTask{
+		{
+			ID:          "mt_mg_1",
+			Title:       "mg1.mp4",
+			InputSource: "url",
+			InputItem:   &TaskInputItem{Source: "url", URL: "https://cdn.example.com/mg1.mp4"},
+			Spec:        TaskSpec{Mode: "run", Model: "ltx-undistilled", UploadMode: "none"},
+			Dispatch:    DispatchPolicy{Mode: DispatchModePinned, TargetNode: "ssh::multi", AllowAutoReassign: false},
+			State:       StatePending,
+			QueueOrder:  2,
+			CreatedAt:   nowISO,
+			UpdatedAt:   nowISO,
+		},
+		{
+			ID:          "mt_mg_2",
+			Title:       "mg2.mp4",
+			InputSource: "url",
+			InputItem:   &TaskInputItem{Source: "url", URL: "https://cdn.example.com/mg2.mp4"},
+			Spec:        TaskSpec{Mode: "run", Model: "ltx-undistilled", UploadMode: "none"},
+			Dispatch:    DispatchPolicy{Mode: DispatchModePinned, TargetNode: "ssh::multi", AllowAutoReassign: false},
+			State:       StatePending,
+			QueueOrder:  3,
+			CreatedAt:   nowISO,
+			UpdatedAt:   nowISO,
+		},
+	})
+
+	mgr.scheduler.runDispatchCycle()
+	mgr.scheduler.wg.Wait()
+
+	mg1, _ := mgr.GetManagedTask("mt_mg_1")
+	mg2, _ := mgr.GetManagedTask("mt_mg_2")
+	if len(mg1.Attempts) != 1 || mg1.Attempts[0].NodeKey != "ssh::multi" || mg1.Attempts[0].GPUIndex != "1" {
+		t.Fatalf("expected mt_mg_1 to be dispatched to ssh::multi GPU #1, got attempts=%+v state=%s", mg1.Attempts, mg1.State)
+	}
+	if mg2.State != StatePending || len(mg2.Attempts) != 0 {
+		t.Fatalf("expected mt_mg_2 NOT to use overloaded GPU #0, got state=%s attempts=%d", mg2.State, len(mg2.Attempts))
+	}
+	if _, err := mgr.DispatchNowManagedTask(context.Background(), "mt_mg_2", DispatchNowRequest{TargetNode: "ssh::multi", TargetGPU: "0"}); err == nil || !strings.Contains(err.Error(), "GPU #0") || !strings.Contains(err.Error(), "负载过高") {
+		t.Fatalf("expected manual DispatchNow pinning overloaded GPU #0 to be rejected, got err=%v", err)
 	}
 }

@@ -369,14 +369,32 @@ func (s *TaskPoolStore) FindByRemote(nodeKey, remoteTaskID string) (ManagedTask,
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	want := canonicalSessionKey(nodeKey)
+	matchesNode := func(nk string) bool {
+		if nk == "" {
+			return false
+		}
+		return nk == nodeKey || (want != "" && canonicalSessionKey(nk) == want)
+	}
+
 	for _, t := range s.tasks {
-		if t.AssignedNode == nodeKey && t.RemoteTaskID == remoteTaskID && (t.State == StateRunning || t.State == StateDispatching) {
+		if matchesNode(t.AssignedNode) && t.RemoteTaskID == remoteTaskID && (t.State == StateRunning || t.State == StateDispatching) {
 			return cloneManagedTask(t), true
 		}
 	}
 	for _, t := range s.tasks {
-		if t.AssignedNode == nodeKey && t.RemoteTaskID == remoteTaskID {
+		if matchesNode(t.AssignedNode) && t.RemoteTaskID == remoteTaskID {
 			return cloneManagedTask(t), true
+		}
+	}
+	for _, t := range s.tasks {
+		if t.State == StateSucceeded {
+			continue
+		}
+		for _, att := range t.Attempts {
+			if att.RemoteTaskID == remoteTaskID && matchesNode(att.NodeKey) {
+				return cloneManagedTask(t), true
+			}
 		}
 	}
 	return ManagedTask{}, false

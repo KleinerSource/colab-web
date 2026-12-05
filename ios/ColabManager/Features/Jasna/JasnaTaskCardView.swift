@@ -91,8 +91,14 @@ struct JasnaTaskCardView: View {
 
     private var secondaryBadges: [HeaderBadgeItem] {
         var result: [HeaderBadgeItem] = []
-        if task.mode == "trial" {
-            result.append(HeaderBadgeItem(id: "trial", text: "片段试用", color: .purple))
+        if !task.isActive {
+            result.append(
+                HeaderBadgeItem(
+                    id: "mode",
+                    text: task.mode == "trial" ? "试用测速" : "正式修复",
+                    color: task.mode == "trial" ? .orange : .green
+                )
+            )
         }
         if showInferenceTag {
             result.append(HeaderBadgeItem(id: "inference", text: "推理", color: .green, icon: "wand.and.stars"))

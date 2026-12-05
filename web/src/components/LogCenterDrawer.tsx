@@ -14,8 +14,10 @@ interface LogCenterDrawerProps {
   onClose: () => void;
   entries: ActivityLogEntry[];
   lastReadSeq: number;
+  readSeqs: number[];
   unreadCount: number;
   unreadErrorCount: number;
+  onMarkSingleRead: (seq: number) => void;
   onMarkAllRead: () => void;
   onOpenFullCenter: () => void;
   onNavigate: (tab: NavTab, session?: string) => void;
@@ -33,8 +35,10 @@ export const LogCenterDrawer: React.FC<LogCenterDrawerProps> = ({
   onClose,
   entries,
   lastReadSeq,
+  readSeqs,
   unreadCount,
   unreadErrorCount,
+  onMarkSingleRead,
   onMarkAllRead,
   onOpenFullCenter,
   onNavigate,
@@ -52,9 +56,11 @@ export const LogCenterDrawer: React.FC<LogCenterDrawerProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, onClose]);
 
+  const readSeqSet = useMemo(() => new Set(readSeqs), [readSeqs]);
+
   const unreadEntries = useMemo(
-    () => entries.filter((e) => e.seq > lastReadSeq),
-    [entries, lastReadSeq]
+    () => entries.filter((e) => e.seq > lastReadSeq && !readSeqSet.has(e.seq)),
+    [entries, lastReadSeq, readSeqSet]
   );
 
   const counts = useMemo(() => {
@@ -205,7 +211,7 @@ export const LogCenterDrawer: React.FC<LogCenterDrawerProps> = ({
             </div>
           ) : (
             filtered.map((entry) => {
-              const isUnread = entry.seq > lastReadSeq;
+              const isUnread = entry.seq > lastReadSeq && !readSeqSet.has(entry.seq);
               const defaultExpanded = entry.level === 'error';
               const isExpanded = expandedIds[entry.id] ?? defaultExpanded;
 
@@ -219,6 +225,7 @@ export const LogCenterDrawer: React.FC<LogCenterDrawerProps> = ({
                   compact
                   onToggleExpand={() => toggleExpand(entry.id, defaultExpanded)}
                   onCopy={() => void copyEntry(entry)}
+                  onMarkRead={isUnread ? () => onMarkSingleRead(entry.seq) : undefined}
                   onNavigate={(tab, sess) => {
                     onClose();
                     onNavigate(tab, sess);

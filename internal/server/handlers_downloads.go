@@ -128,7 +128,7 @@ func (s *Server) handleCancelDownload(w http.ResponseWriter, r *http.Request) {
 		writeCLIError(w, http.StatusBadRequest, err)
 		return
 	}
-	s.recordEvent(eventlog.LevelWarning, eventlog.CategoryDownload, "download.cancelled", fmt.Sprintf("已取消批量下载 (%s)", batchID), "", session, batchID, "files")
+	s.recordEvent(eventlog.LevelInfo, eventlog.CategoryDownload, "download.cancelled", fmt.Sprintf("已取消批量下载 (%s)", batchID), "", session, batchID, "files")
 	writeJSON(w, http.StatusOK, map[string]any{"cancelled": batchID})
 }
 

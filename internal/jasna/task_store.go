@@ -358,6 +358,12 @@ func (s *TaskStore) MergeSessionTasks(session string, remoteTasks []TaskStatus, 
 }
 
 func mergePrevTiming(prev, next TaskStatus) TaskStatus {
+	if next.PoolTaskID == "" {
+		next.PoolTaskID = prev.PoolTaskID
+	}
+	if next.GPUIndex == "" {
+		next.GPUIndex = prev.GPUIndex
+	}
 	if next.CreatedAt == "" {
 		next.CreatedAt = prev.CreatedAt
 	}

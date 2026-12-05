@@ -30,6 +30,7 @@ import type {
 import { TaskStageProgress } from './TaskStageProgress';
 import { CardActionButton } from './ui/CardActionButton';
 import {
+  formatCompactModelLabel,
   formatDispatchModeLabel,
   formatGPUSummary,
   formatInputSourceLabel,
@@ -480,6 +481,18 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
             </span>
             <span className="inline-flex items-center justify-center h-5 px-1.5 rounded border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-900 text-slate-600 dark:text-slate-400 text-[10px] leading-none whitespace-nowrap">
               {formatInputSourceLabel(mt.input_source)}
+            </span>
+            <span
+              className={`inline-flex items-center justify-center h-5 px-1.5 rounded border text-[10px] leading-none whitespace-nowrap ${
+                mt.spec.mode === 'trial'
+                  ? 'border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-400'
+                  : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
+              }`}
+            >
+              {mt.spec.mode === 'trial' ? '试用测速' : '正式修复'}
+            </span>
+            <span className="inline-flex items-center justify-center h-5 px-1.5 rounded border border-indigo-500/30 bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 text-[10px] leading-none whitespace-nowrap">
+              {formatCompactModelLabel(mt.spec.model, mt.spec.model_label)}
             </span>
           </div>
           {mt.state === 'paused' && (mt.error || '').trim() && (
@@ -938,6 +951,9 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                           {mt.assigned_node && <Server className="w-2.5 h-2.5 shrink-0" />}
                           <span>{mt.assigned_node_name || mt.assigned_node || '派发中'}</span>
                         </span>
+                        <span className="inline-flex items-center justify-center h-5 px-1.5 rounded border border-indigo-500/30 bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 text-[10px] leading-none whitespace-nowrap">
+                          {formatCompactModelLabel(mt.spec.model, mt.spec.model_label)}
+                        </span>
                         {etaInfo && (
                           <span
                             title={etaInfo.tooltip}
@@ -1174,35 +1190,48 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                           {mt.assigned_node_name || mt.assigned_node}
                         </span>
                       )}
+                      <span
+                        className={`inline-flex items-center justify-center h-5 px-1.5 rounded border text-[10px] leading-none whitespace-nowrap ${
+                          mt.spec.mode === 'trial'
+                            ? 'border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-400'
+                            : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
+                        }`}
+                      >
+                        {mt.spec.mode === 'trial' ? '试用测速' : '正式修复'}
+                      </span>
+                      <span className="inline-flex items-center justify-center h-5 px-1.5 rounded border border-indigo-500/30 bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 text-[10px] leading-none whitespace-nowrap">
+                        {formatCompactModelLabel(mt.spec.model, mt.spec.model_label)}
+                      </span>
                       {mt.external && (
                         <span className="inline-flex items-center justify-center h-5 px-1.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30 text-[10px] leading-none whitespace-nowrap">
                           节点独立
                         </span>
                       )}
-                      {(mt.attempts?.length ?? 0) > 1 && (
-                        <span className="text-amber-500 dark:text-amber-400">
-                          {mt.attempts?.length} 次尝试
-                        </span>
-                      )}
-                      <span className="ml-auto font-mono text-slate-500">
-                        {formatTaskTime(mt.finished_at || mt.updated_at)}
-                      </span>
                     </div>
 
-                    {detailLine && (
-                      <div
-                        className="text-[11px] font-mono truncate text-slate-400"
-                        title={detailLine}
-                      >
-                        {mt.error ? (
-                          <span className="text-rose-400">{mt.error}</span>
-                        ) : mt.remote_path ? (
-                          <span className="text-indigo-400">GD: {mt.remote_path}</span>
-                        ) : (
-                          mt.output_path
-                        )}
+                    <div className="flex items-center justify-between gap-2 text-[11px] min-w-0">
+                      <div className="font-mono truncate text-slate-400 min-w-0 flex-1" title={detailLine}>
+                        {detailLine ? (
+                          mt.error ? (
+                            <span className="text-rose-400">{mt.error}</span>
+                          ) : mt.remote_path ? (
+                            <span className="text-indigo-400">GD: {mt.remote_path}</span>
+                          ) : (
+                            mt.output_path
+                          )
+                        ) : null}
                       </div>
-                    )}
+                      <div className="flex items-center gap-2 shrink-0 text-[10px]">
+                        {(mt.attempts?.length ?? 0) > 1 && (
+                          <span className="text-amber-500 dark:text-amber-400 whitespace-nowrap">
+                            {mt.attempts?.length} 次尝试
+                          </span>
+                        )}
+                        <span className="font-mono text-slate-500 whitespace-nowrap">
+                          {formatTaskTime(mt.finished_at || mt.updated_at)}
+                        </span>
+                      </div>
+                    </div>
                   </div>
 
                   <div

@@ -184,3 +184,56 @@ func TestLogsReadStateAPIAndSSEBroadcast(t *testing.T) {
 		t.Fatalf("unexpected logs_cleared SSE payload: %+v", clearedPayload)
 	}
 }
+
+func TestLogsSingleEntryReadAPIAndSSE(t *testing.T) {
+	evtStore := eventlog.NewStore(filepath.Join(t.TempDir(), "single-read-api.json"), 50)
+	defer evtStore.Shutdown()
+
+	evtStore.Add(eventlog.Entry{Level: eventlog.LevelInfo, Category: eventlog.CategoryJasna, Action: "jasna.task_cancelled", Title: "已取消任务"})
+	evtStore.Add(eventlog.Entry{Level: eventlog.LevelSuccess, Category: eventlog.CategoryDevice, Title: "创建成功"})
+
+	srv := New(Options{
+		EventLog:  evtStore,
+		UIHandler: http.NotFoundHandler(),
+	})
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// 1. Mark only seq=2 as read (`single: true`).
+	resp, err := http.Post(ts.URL+"/api/logs/read", "application/json", strings.NewReader(`{"seq":2,"single":true}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var res1 struct {
+		LastReadSeq int64   `json:"last_read_seq"`
+		LatestSeq   int64   `json:"latest_seq"`
+		ReadSeqs    []int64 `json:"read_seqs"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&res1); err != nil {
+		resp.Body.Close()
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if res1.LastReadSeq != 0 || res1.LatestSeq != 2 || len(res1.ReadSeqs) != 1 || res1.ReadSeqs[0] != 2 {
+		t.Fatalf("unexpected single read response #1: %+v", res1)
+	}
+
+	// 2. Mark seq=1 (`single: true`) -> compacts into last_read_seq=2, read_seqs=[].
+	resp2, err := http.Post(ts.URL+"/api/logs/read", "application/json", strings.NewReader(`{"seq":1,"single":true}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var res2 struct {
+		LastReadSeq int64   `json:"last_read_seq"`
+		LatestSeq   int64   `json:"latest_seq"`
+		ReadSeqs    []int64 `json:"read_seqs"`
+	}
+	if err := json.NewDecoder(resp2.Body).Decode(&res2); err != nil {
+		resp2.Body.Close()
+		t.Fatal(err)
+	}
+	resp2.Body.Close()
+	if res2.LastReadSeq != 2 || res2.LatestSeq != 2 || len(res2.ReadSeqs) != 0 {
+		t.Fatalf("unexpected single read compaction response #2: %+v", res2)
+	}
+}

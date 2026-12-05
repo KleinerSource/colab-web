@@ -1039,7 +1039,7 @@ func (s *Server) handleJasnaCancelTask(w http.ResponseWriter, r *http.Request) {
 		writeCLIError(w, http.StatusBadRequest, err)
 		return
 	}
-	s.recordEvent(eventlog.LevelWarning, eventlog.CategoryJasna, "jasna.task_cancelled", fmt.Sprintf("已取消 Jasna 任务 (%s)", taskID), "", session, taskID, "jasna")
+	s.recordEvent(eventlog.LevelInfo, eventlog.CategoryJasna, "jasna.task_cancelled", fmt.Sprintf("已取消 Jasna 任务 (%s)", taskID), "", session, taskID, "jasna")
 	writeJSON(w, http.StatusOK, map[string]any{"cancelled": taskID})
 }
 

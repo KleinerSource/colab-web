@@ -3,6 +3,7 @@ import {
   AlertCircle,
   AlertTriangle,
   ArrowRight,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -54,6 +55,7 @@ export interface LogEntryCardProps {
   compact?: boolean;
   onToggleExpand: () => void;
   onCopy: () => void;
+  onMarkRead?: () => void;
   onNavigate: (tab: NavTab, session?: string) => void;
 }
 
@@ -65,6 +67,7 @@ export const LogEntryCard: React.FC<LogEntryCardProps> = ({
   compact = false,
   onToggleExpand,
   onCopy,
+  onMarkRead,
   onNavigate,
 }) => {
   const meta = LOG_LEVEL_META[entry.level] || LOG_LEVEL_META.info;
@@ -163,6 +166,16 @@ export const LogEntryCard: React.FC<LogEntryCardProps> = ({
                   <Copy className="w-3 h-3" />
                   <span>{copied ? '已复制' : '复制'}</span>
                 </button>
+                {isUnread && onMarkRead && (
+                  <button
+                    type="button"
+                    onClick={onMarkRead}
+                    className="inline-flex items-center gap-0.5 text-[11px] text-emerald-600 dark:text-emerald-400 hover:text-emerald-700 dark:hover:text-emerald-300 font-medium cursor-pointer"
+                  >
+                    <Check className="w-3 h-3" />
+                    <span>已读</span>
+                  </button>
+                )}
               </div>
 
               {targetTab && targetTab !== 'logs' && (
@@ -297,6 +310,16 @@ export const LogEntryCard: React.FC<LogEntryCardProps> = ({
               <Copy className="w-3.5 h-3.5" />
               <span>{copied ? '已复制' : '复制日志'}</span>
             </button>
+            {isUnread && onMarkRead && (
+              <button
+                type="button"
+                onClick={onMarkRead}
+                className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 hover:text-emerald-700 dark:hover:text-emerald-300 font-medium cursor-pointer"
+              >
+                <Check className="w-3.5 h-3.5" />
+                <span>标为已读</span>
+              </button>
+            )}
           </div>
 
           {targetTab && targetTab !== 'logs' && (

@@ -95,6 +95,7 @@ final class AppStore: ObservableObject {
     @Published var recentLogs: [ActivityLogEntry] = []
     @Published var latestLogSeq: Int64 = 0
     @Published var lastReadLogSeq: Int64 = 0
+    @Published var readLogSeqs: Set<Int64> = []
     @Published var showLogCenterSheet: Bool = false
     @Published var logCenterInitialMode: String? = nil
     @Published var logsClearedTick: Int = 0
@@ -112,6 +113,7 @@ final class AppStore: ObservableObject {
     private var activeRefreshForcedWhoami: Bool = false
     private var prevNewJobStatuses: [String: String] = [:]
     private var pendingMarkReadSeq: Int64 = 0
+    private var pendingSingleReadSeqs: Set<Int64> = []
 
     init() {
         let profiles = ServerProfileStore()
@@ -291,15 +293,20 @@ final class AppStore: ObservableObject {
         }
     }
 
+    func isLogUnread(_ entry: ActivityLogEntry) -> Bool {
+        entry.seq > lastReadLogSeq && !readLogSeqs.contains(entry.seq)
+    }
+
     var unreadLogsInRecent: [ActivityLogEntry] {
-        recentLogs.filter { $0.seq > lastReadLogSeq }
+        recentLogs.filter { isLogUnread($0) }
     }
 
     var unreadLogCount: Int {
         let recentCount = unreadLogsInRecent.count
-        let hasUnfetchedOlderUnread = recentLogs.count >= 50 && recentCount == recentLogs.count
-        if hasUnfetchedOlderUnread && latestLogSeq > lastReadLogSeq {
-            return max(recentCount, Int(min(Int64(Int.max), latestLogSeq - lastReadLogSeq)))
+        let allRecentAboveWatermark = recentLogs.count >= 50 && recentLogs.allSatisfy { $0.seq > lastReadLogSeq }
+        if allRecentAboveWatermark && recentCount > 0 && latestLogSeq > lastReadLogSeq {
+            let estimated = latestLogSeq - lastReadLogSeq - Int64(readLogSeqs.count)
+            return max(recentCount, Int(min(Int64(Int.max), estimated)))
         }
         return recentCount
     }
@@ -318,23 +325,76 @@ final class AppStore: ObservableObject {
         return "colab.lastReadLogSeq.\(id)"
     }
 
+    private var readLogSeqsDefaultsKey: String {
+        let id = profileStore.activeProfile?.id.uuidString ?? "default"
+        return "colab.readLogSeqs.\(id)"
+    }
+
     private func loadLastReadLogSeq() {
         let raw = UserDefaults.standard.object(forKey: lastReadSeqDefaultsKey) as? NSNumber
         lastReadLogSeq = raw?.int64Value ?? 0
+        let rawSeqs = (UserDefaults.standard.array(forKey: readLogSeqsDefaultsKey) as? [NSNumber]) ?? []
+        readLogSeqs = Set(rawSeqs.map { $0.int64Value }.filter { $0 > lastReadLogSeq })
     }
 
-    func syncLastReadLogSeq(_ seq: Int64?) {
-        guard let seq = seq, seq >= 0 else { return }
-        var effective = seq
-        if seq >= pendingMarkReadSeq {
-            pendingMarkReadSeq = 0
+    private func persistReadLogSeqs() {
+        let arr = readLogSeqs.sorted().map { NSNumber(value: $0) }
+        UserDefaults.standard.set(arr, forKey: readLogSeqsDefaultsKey)
+    }
+
+    func syncLastReadLogSeq(_ seq: Int64?, readSeqs: [Int64]? = nil) {
+        if let seq = seq, seq >= 0 {
+            var effective = seq
+            if seq >= pendingMarkReadSeq {
+                pendingMarkReadSeq = 0
+            } else {
+                effective = max(seq, pendingMarkReadSeq)
+            }
+            if lastReadLogSeq != effective {
+                lastReadLogSeq = effective
+            }
+            UserDefaults.standard.set(NSNumber(value: effective), forKey: lastReadSeqDefaultsKey)
+        }
+
+        if let serverReadSeqs = readSeqs {
+            let watermark = lastReadLogSeq
+            var merged = Set(serverReadSeqs.filter { $0 > watermark })
+            pendingSingleReadSeqs = pendingSingleReadSeqs.filter { $0 > watermark }
+            merged.formUnion(pendingSingleReadSeqs)
+            if readLogSeqs != merged {
+                readLogSeqs = merged
+            }
+            persistReadLogSeqs()
         } else {
-            effective = max(seq, pendingMarkReadSeq)
+            let filtered = readLogSeqs.filter { $0 > lastReadLogSeq }
+            if filtered.count != readLogSeqs.count {
+                readLogSeqs = filtered
+                persistReadLogSeqs()
+            }
         }
-        if lastReadLogSeq != effective {
-            lastReadLogSeq = effective
+    }
+
+    func markLogRead(seq: Int64) {
+        guard seq > 0, seq > lastReadLogSeq else { return }
+        pendingSingleReadSeqs.insert(seq)
+        if readLogSeqs.insert(seq).inserted {
+            persistReadLogSeqs()
         }
-        UserDefaults.standard.set(NSNumber(value: effective), forKey: lastReadSeqDefaultsKey)
+
+        Task { [weak self] in
+            guard let self = self, self.isAuthenticated else { return }
+            defer { self.pendingSingleReadSeqs.remove(seq) }
+            do {
+                let res = try await self.api.markActivityLogsRead(seq: seq, single: true)
+                self.pendingSingleReadSeqs.remove(seq)
+                self.syncLastReadLogSeq(res.lastReadSeq, readSeqs: res.readSeqs)
+                if let latest = res.latestSeq {
+                    self.syncLatestLogSeq(latest)
+                }
+            } catch {
+                // ignore transient network errors
+            }
+        }
     }
 
     func markAllLogsRead() {
@@ -342,6 +402,9 @@ final class AppStore: ObservableObject {
         if target > pendingMarkReadSeq {
             pendingMarkReadSeq = target
         }
+        pendingSingleReadSeqs.removeAll()
+        readLogSeqs.removeAll()
+        UserDefaults.standard.removeObject(forKey: readLogSeqsDefaultsKey)
         let nextLocal = max(lastReadLogSeq, target)
         lastReadLogSeq = nextLocal
         UserDefaults.standard.set(NSNumber(value: nextLocal), forKey: lastReadSeqDefaultsKey)
@@ -353,7 +416,7 @@ final class AppStore: ObservableObject {
                 if self.pendingMarkReadSeq <= max(target, res.lastReadSeq) {
                     self.pendingMarkReadSeq = 0
                 }
-                self.syncLastReadLogSeq(res.lastReadSeq)
+                self.syncLastReadLogSeq(res.lastReadSeq, readSeqs: res.readSeqs)
                 if let latest = res.latestSeq {
                     self.syncLatestLogSeq(latest)
                 }
@@ -378,7 +441,7 @@ final class AppStore: ObservableObject {
                 recentLogs = res.entries
             }
             syncLatestLogSeq(res.latestSeq)
-            syncLastReadLogSeq(res.lastReadSeq)
+            syncLastReadLogSeq(res.lastReadSeq, readSeqs: res.readSeqs)
         }
     }
 
@@ -500,7 +563,9 @@ final class AppStore: ObservableObject {
         recentLogs = []
         latestLogSeq = 0
         lastReadLogSeq = 0
+        readLogSeqs = []
         pendingMarkReadSeq = 0
+        pendingSingleReadSeqs = []
         showLogCenterSheet = false
         await checkAndConnectActiveProfile()
     }
@@ -514,7 +579,9 @@ final class AppStore: ObservableObject {
         recentLogs = []
         latestLogSeq = 0
         lastReadLogSeq = 0
+        readLogSeqs = []
         pendingMarkReadSeq = 0
+        pendingSingleReadSeqs = []
         showLogCenterSheet = false
         isConnected = false
         isAuthenticated = false
@@ -586,7 +653,7 @@ final class AppStore: ObservableObject {
                     recentLogs = l.entries
                 }
                 syncLatestLogSeq(l.latestSeq)
-                syncLastReadLogSeq(l.lastReadSeq)
+                syncLastReadLogSeq(l.lastReadSeq, readSeqs: l.readSeqs)
             }
         }
 
@@ -840,20 +907,20 @@ final class AppStore: ObservableObject {
                                 self.recentLogs = snap.entries
                             }
                             self.syncLatestLogSeq(snap.latestSeq)
-                            self.syncLastReadLogSeq(snap.lastReadSeq)
+                            self.syncLastReadLogSeq(snap.lastReadSeq, readSeqs: snap.readSeqs)
                         case .logEntry(let entry):
                             self.handleIncomingLogEntry(entry)
-                        case .logsCleared(let latest, let lastRead):
+                        case .logsCleared(let latest, let lastRead, let readSeqs):
                             if !self.recentLogs.isEmpty {
                                 self.recentLogs = []
                             }
                             if let latest = latest {
                                 self.syncLatestLogSeq(latest)
                             }
-                            self.syncLastReadLogSeq(lastRead)
+                            self.syncLastReadLogSeq(lastRead, readSeqs: readSeqs)
                             self.logsClearedTick += 1
-                        case .logsRead(let lastRead, let latest):
-                            self.syncLastReadLogSeq(lastRead)
+                        case .logsRead(let lastRead, let latest, let readSeqs):
+                            self.syncLastReadLogSeq(lastRead, readSeqs: readSeqs)
                             if let latest = latest {
                                 self.syncLatestLogSeq(latest)
                             }

@@ -655,7 +655,7 @@ struct RunningManagedTaskCard: View {
                     if task.external {
                         StatusBadge(text: "节点独立", color: .orange, compact: true)
                     }
-                    StatusBadge(text: modelBadgeText, color: .secondary, compact: true)
+                    StatusBadge(text: modelBadgeText, color: .indigo, compact: true)
                 }
 
                 if !task.stages.isEmpty {
@@ -843,10 +843,12 @@ struct QueuedManagedTaskCard: View {
                     }()
                     StatusBadge(text: dispatchText, color: .blue, compact: true, flexibleWidth: true)
                     StatusBadge(text: JasnaHelpers.inputSourceLabel(task.inputSource), color: .secondary, compact: true)
-                    StatusBadge(text: TaskCenterHelpers.compactModelLabel(model: task.spec.model, label: task.spec.modelLabel), color: .secondary, compact: true)
-                    if task.spec.mode == "trial" {
-                        StatusBadge(text: "片段试用", color: .purple, compact: true)
-                    }
+                    StatusBadge(
+                        text: task.spec.mode == "trial" ? "试用测速" : "正式修复",
+                        color: task.spec.mode == "trial" ? .orange : .green,
+                        compact: true
+                    )
+                    StatusBadge(text: TaskCenterHelpers.compactModelLabel(model: task.spec.model, label: task.spec.modelLabel), color: .indigo, compact: true)
                 }
 
                 if isErrorPaused {
@@ -1034,8 +1036,13 @@ struct HistoryManagedTaskCard: View {
                         StatusBadge(text: "节点独立", color: .orange, compact: true)
                     }
                     StatusBadge(
-                        text: "\(task.spec.model) / \(task.spec.outputFormat.uppercased())",
-                        color: .secondary,
+                        text: task.spec.mode == "trial" ? "试用测速" : "正式修复",
+                        color: task.spec.mode == "trial" ? .orange : .green,
+                        compact: true
+                    )
+                    StatusBadge(
+                        text: TaskCenterHelpers.compactModelLabel(model: task.spec.model, label: task.spec.modelLabel),
+                        color: .indigo,
                         compact: true
                     )
                     if !durationText.isEmpty {

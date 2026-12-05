@@ -2833,8 +2833,8 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                             <span className="inline-flex items-center justify-center h-5 px-1.5 rounded border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 text-[10px] leading-none whitespace-nowrap">
                               {formatInputSourceLabel(linkedMt?.input_source || t.input_source)}
                             </span>
-                            {linkedMt && (
-                              <span className="inline-flex items-center justify-center h-5 px-1.5 rounded border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 text-[10px] leading-none whitespace-nowrap">
+                            {compactModel && compactModel !== primaryTitle && (
+                              <span className="inline-flex items-center justify-center h-5 px-1.5 rounded border border-indigo-500/30 bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 text-[10px] leading-none whitespace-nowrap">
                                 {compactModel}
                               </span>
                             )}
@@ -3082,6 +3082,15 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                             <div className="flex flex-wrap items-center gap-2">
                               <span className="px-1.5 py-0.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 text-emerald-400 text-[10px] font-semibold">
                                 推理
+                              </span>
+                              <span
+                                className={`px-1.5 py-0.5 rounded-md border text-[10px] font-medium ${
+                                  t.mode === 'trial'
+                                    ? 'border-amber-500/30 bg-amber-500/10 text-amber-400'
+                                    : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-400'
+                                }`}
+                              >
+                                {t.mode === 'trial' ? '试用测速' : '正式修复'}
                               </span>
                               <span className="font-mono font-semibold">{t.id}</span>
                               {supportsMultiGPU && t.gpu_index && (

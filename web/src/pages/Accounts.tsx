@@ -308,39 +308,45 @@ export const AccountsPage: React.FC<AccountsPageProps> = ({
       </div>
 
       {/* Account Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+      <div className="grid gap-3 [grid-template-columns:repeat(auto-fill,minmax(min(100%,375px),1fr))]">
         {accounts.map((acc) => {
           const devCount = countSessions(acc.id);
           const hasProxyOverride = Boolean(acc.http_proxy || acc.https_proxy);
+          const authLabel =
+            acc.auth_type === 'system_default'
+              ? `系统默认 (${acc.effective_auth_mode})`
+              : acc.auth_type === 'oauth_managed'
+              ? 'OAuth2 独立托管'
+              : 'ADC 凭据文件';
           return (
             <div
               key={acc.id}
-              className={`rounded-2xl border p-5 flex flex-col transition-colors ${
+              className={`rounded-xl border p-3.5 flex flex-col transition-colors ${
                 acc.enabled
                   ? 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70'
                   : 'border-slate-200/70 dark:border-slate-800/60 bg-slate-100/70 dark:bg-slate-900/35 opacity-75'
               }`}
             >
-              <div className="space-y-4 flex-1">
-                <div className="flex items-start justify-between gap-3">
-                  <div className="flex items-start gap-3 min-w-0">
-                    <span className={`w-3 h-3 rounded-full mt-1.5 shrink-0 ${getAccountDotClass(acc.color)}`} />
+              <div className="space-y-2 flex-1">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-start gap-2 min-w-0">
+                    <span className={`w-2.5 h-2.5 rounded-full mt-1.5 shrink-0 ${getAccountDotClass(acc.color)}`} />
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-base font-bold truncate">{acc.name}</span>
-                        <SubscriptionTierBadge tier={acc.subscription_tier} source={acc.subscription_tier_source} />
+                        <span className="text-sm font-bold truncate">{acc.name}</span>
+                        <SubscriptionTierBadge tier={acc.subscription_tier} source={acc.subscription_tier_source} compact />
                         {acc.is_default && (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/15 text-amber-500 border border-amber-500/30">
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/15 text-amber-500 border border-amber-500/30">
                             <Star className="w-2.5 h-2.5 fill-current" /> 默认
                           </span>
                         )}
                         {!acc.enabled && (
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-500/20 text-slate-400">
+                          <span className="px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-slate-500/20 text-slate-400">
                             已停用
                           </span>
                         )}
                         {acc.healthy === true && (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium bg-emerald-500/15 text-emerald-500">
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-emerald-500/15 text-emerald-500">
                             <CheckCircle2 className="w-3 h-3" /> 正常
                           </span>
                         )}
@@ -352,7 +358,7 @@ export const AccountsPage: React.FC<AccountsPageProps> = ({
                               onOpenDetail={() => setErrorAccountId(acc.id)}
                             />
                           ) : (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium bg-rose-500/15 text-rose-400">
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-rose-500/15 text-rose-400">
                               <ShieldAlert className="w-3 h-3" /> 需检查
                             </span>
                           )
@@ -365,60 +371,59 @@ export const AccountsPage: React.FC<AccountsPageProps> = ({
                           />
                         )}
                       </div>
-                      <div className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
-                        {acc.email || '未识别邮箱（点击刷新诊断获取）'}
-                      </div>
-                      <div className="text-[11px] text-slate-400 font-mono mt-0.5">
-                        {acc.id} ·{' '}
-                        {acc.auth_type === 'system_default'
-                          ? `系统默认 (${acc.effective_auth_mode})`
-                          : acc.auth_type === 'oauth_managed'
-                          ? 'OAuth2 独立托管'
-                          : 'ADC 凭据文件'}
+                      <div
+                        className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5"
+                        title={`${acc.email || '未识别邮箱'} · ${acc.id} · ${authLabel}`}
+                      >
+                        {acc.email || '未识别邮箱（点击刷新诊断）'}
+                        <span className="text-slate-400 dark:text-slate-500"> · {authLabel}</span>
                       </div>
                     </div>
                   </div>
 
                   <div className="text-right shrink-0">
-                    <div className={`text-lg font-bold font-mono ${acc.low_balance_alert ? 'text-rose-400' : 'text-amber-500'}`}>
+                    <div className={`text-base font-bold font-mono leading-tight ${acc.low_balance_alert ? 'text-rose-400' : 'text-amber-500'}`}>
                       {acc.balance !== undefined ? `${acc.balance.toFixed(2)}` : '--'}
                     </div>
-                    <div className="text-[11px] text-slate-400">
+                    <div className="text-[11px] text-slate-400 font-mono leading-tight mt-0.5">
                       {acc.usage_rate_hourly !== undefined ? `${acc.usage_rate_hourly.toFixed(2)}/hr` : '计算单元'}
                     </div>
                   </div>
                 </div>
 
-                {/* Meta badges */}
-                <div className="flex flex-wrap items-center gap-2 text-[11px]">
-                  <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300">
-                    <Server className="w-3 h-3 text-emerald-500" />
-                    活跃设备: <strong>{devCount}</strong>
-                  </span>
-                  <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300">
+                {/* Meta strip */}
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300">
                     <Activity className="w-3 h-3 text-amber-500" />
                     预警线: {acc.effective_alert_low_balance}
                   </span>
                   {hasProxyOverride && (
-                    <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-sky-500/15 text-sky-400">
+                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-sky-500/15 text-sky-400">
                       <Globe className="w-3 h-3" /> 独立代理
                     </span>
                   )}
+                  {acc.notes && (
+                    <span
+                      className="text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-full"
+                      title={acc.notes}
+                    >
+                      备注：{acc.notes}
+                    </span>
+                  )}
                 </div>
-
-                {acc.notes && <div className="text-xs text-slate-500 dark:text-slate-400">备注：{acc.notes}</div>}
               </div>
 
               {/* Actions */}
-              <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
+              <div className="mt-2.5 pt-2.5 border-t border-slate-100 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-1.5">
                 <div className="flex items-center gap-1.5">
                   {acc.enabled && (
                     <button
                       type="button"
                       onClick={() => onOpenCreateForAccount(acc.id)}
-                      className={`inline-flex items-center gap-1 h-7 px-2.5 rounded-lg text-xs whitespace-nowrap ${CREATE_COLAB_BTN_TINTED_CLASS}`}
+                      title={CREATE_COLAB_DEVICE_LABEL}
+                      className={`inline-flex items-center gap-1 h-7 px-2 rounded-lg text-[11px] whitespace-nowrap ${CREATE_COLAB_BTN_TINTED_CLASS}`}
                     >
-                      <Cloud className="w-3.5 h-3.5" /> {CREATE_COLAB_DEVICE_LABEL}
+                      <Cloud className="w-3.5 h-3.5" /> 创建设备
                     </button>
                   )}
 
@@ -426,7 +431,7 @@ export const AccountsPage: React.FC<AccountsPageProps> = ({
                     type="button"
                     onClick={() => onSelectScopeAndNavigate(acc.id, 'devices')}
                     title={`查看 "${acc.name}" 下的设备 (${devCount})`}
-                    className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg text-xs font-medium whitespace-nowrap bg-emerald-500/15 text-emerald-600 dark:text-emerald-500 hover:bg-emerald-500/25 transition-colors cursor-pointer"
+                    className="inline-flex items-center gap-1 h-7 px-2 rounded-lg text-[11px] font-medium whitespace-nowrap bg-emerald-500/15 text-emerald-600 dark:text-emerald-500 hover:bg-emerald-500/25 transition-colors cursor-pointer"
                   >
                     <Server className="w-3.5 h-3.5" /> 设备 ({devCount})
                   </button>

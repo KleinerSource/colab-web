@@ -3517,6 +3517,59 @@ func TestRcloneAboutListAndDelete(t *testing.T) {
 	_ = listCalls
 }
 
+func TestReadNodeRcloneConfig(t *testing.T) {
+	tmp := t.TempDir()
+	sessionsPath := filepath.Join(tmp, "sessions.json")
+	_ = os.WriteFile(sessionsPath, []byte(`{"g_rc_read":{"name":"g_rc_read","endpoint":"m-s-rc-read"}}`), 0o600)
+
+	store, err := config.NewStore(filepath.Join(tmp, "webcfg.json"), config.AppOverrides{
+		SessionConfigPath: sessionsPath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	oldWorker := false
+	spy := &spyRunner{
+		onRun: func(args []string, script string) (colab.RunResult, error) {
+			if strings.Contains(script, "read-rclone") {
+				if oldWorker {
+					return colab.RunResult{Stderr: "unknown subcommand: read-rclone"}, errors.New("exit status 1")
+				}
+				return colab.RunResult{
+					Stdout: `{"ok":true,"exists":true,"path":"/root/jasna-pipeline/config/rclone/rclone.conf","content":"[gdrive]\ntype = drive\ntoken = {\"access_token\":\"LIVE\"}\n","remotes":["gdrive"]}` + "\n",
+				}, nil
+			}
+			return colab.RunResult{}, nil
+		},
+	}
+
+	mgr := NewManager(spy, store, nil, nil)
+	mgr.mu.Lock()
+	mgr.workerReady["g_rc_read"] = workerbin.SHA256()
+	mgr.mu.Unlock()
+	defer mgr.Shutdown()
+
+	got, err := mgr.ReadNodeRcloneConfig(context.Background(), "g_rc_read")
+	if err != nil {
+		t.Fatalf("ReadNodeRcloneConfig failed: %v", err)
+	}
+	if !got.Exists || got.Path != "/root/jasna-pipeline/config/rclone/rclone.conf" || !strings.Contains(got.Content, "LIVE") || len(got.Remotes) != 1 || got.Remotes[0] != "gdrive" {
+		t.Fatalf("unexpected ReadNodeRcloneConfig result: %+v", got)
+	}
+
+	// Live read must never persist rclone_config into config.json.
+	if stored := store.Get().Jasna.RcloneConfig; stored != "" {
+		t.Fatalf("expected live ReadNodeRcloneConfig not to persist global rclone_config, got %q", stored)
+	}
+
+	oldWorker = true
+	if _, err := mgr.ReadNodeRcloneConfig(context.Background(), "g_rc_read"); err == nil || !strings.Contains(err.Error(), "升级 Worker") {
+		t.Fatalf("expected friendly upgrade prompt for old worker, got %v", err)
+	}
+}
+
 func TestWorkerShellAndPythonScriptsHaveValidSyntax(t *testing.T) {
 	shellCases := []struct {
 		name   string

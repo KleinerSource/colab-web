@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	workerVersion = "2.3.7"
+	workerVersion = "2.3.8"
 
 	overviewSentinel       = "__COLAB_WEB_JASNA_OVERVIEW__"
 	logsSentinel           = "__COLAB_WEB_JASNA_LOGS__"
@@ -76,6 +76,8 @@ func main() {
 		err = cmdTestUpload()
 	case "sync-rclone":
 		err = cmdSyncRclone()
+	case "read-rclone":
+		err = cmdReadRclone()
 	case "rclone-about":
 		err = cmdRcloneAbout()
 	case "rclone-list":

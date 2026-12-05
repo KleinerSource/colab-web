@@ -233,6 +233,7 @@ func (s *Server) registerRoutes(ui http.Handler) {
 	s.mux.HandleFunc("POST /api/sessions/{name}/jasna/upgrade-worker", s.handleJasnaUpgradeWorker)
 	s.mux.HandleFunc("POST /api/sessions/{name}/jasna/activate", s.handleJasnaActivate)
 	s.mux.HandleFunc("POST /api/sessions/{name}/jasna/test-upload", s.handleJasnaTestUpload)
+	s.mux.HandleFunc("GET /api/sessions/{name}/jasna/rclone/config", s.handleJasnaRcloneConfig)
 	s.mux.HandleFunc("GET /api/sessions/{name}/jasna/rclone/about", s.handleJasnaRcloneAbout)
 	s.mux.HandleFunc("GET /api/sessions/{name}/jasna/rclone/files", s.handleJasnaRcloneFiles)
 	s.mux.HandleFunc("DELETE /api/sessions/{name}/jasna/rclone/files", s.handleJasnaRcloneDelete)

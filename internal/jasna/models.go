@@ -284,6 +284,14 @@ type DeployRequest struct {
 	RcloneConfig string `json:"rclone_config,omitempty"`
 }
 
+// NodeRcloneConfig holds the live rclone.conf contents read from a node's disk.
+type NodeRcloneConfig struct {
+	Exists  bool     `json:"exists"`
+	Path    string   `json:"path,omitempty"`
+	Content string   `json:"content"`
+	Remotes []string `json:"remotes,omitempty"`
+}
+
 // TaskInputManifestItem describes a single input source item passed to colab-worker.
 type TaskInputManifestItem struct {
 	Source     string `json:"source"` // url | rclone | shared_path | remote

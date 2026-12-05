@@ -770,3 +770,55 @@ func cmdSyncRclone() error {
 	fmt.Println(string(b))
 	return nil
 }
+
+const maxRcloneConfigReadBytes = 512 * 1024
+
+func cmdReadRclone() error {
+	var req struct {
+		JasnaRoot string `json:"jasna_root"`
+	}
+	if err := json.NewDecoder(os.Stdin).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		return fmt.Errorf("解析 read-rclone 参数失败: %w", err)
+	}
+	resolvedRoot := resolveJasnaRoot(req.JasnaRoot)
+	rcPath := findRcloneConfigPath(resolvedRoot)
+	if rcPath == "" {
+		b, _ := json.Marshal(map[string]any{
+			"ok":      true,
+			"exists":  false,
+			"path":    "",
+			"content": "",
+			"remotes": []string{},
+		})
+		fmt.Println(string(b))
+		return nil
+	}
+
+	f, err := os.Open(rcPath)
+	if err != nil {
+		return fmt.Errorf("读取 rclone.conf 失败: %w", err)
+	}
+	defer f.Close()
+
+	raw, err := io.ReadAll(io.LimitReader(f, maxRcloneConfigReadBytes+1))
+	if err != nil {
+		return fmt.Errorf("读取 rclone.conf 失败: %w", err)
+	}
+	if len(raw) > maxRcloneConfigReadBytes {
+		return errors.New("rclone.conf 文件过大，超出读取上限")
+	}
+
+	remotes := parseRcloneRemotesFromFile(rcPath)
+	if remotes == nil {
+		remotes = []string{}
+	}
+	b, _ := json.Marshal(map[string]any{
+		"ok":      true,
+		"exists":  true,
+		"path":    rcPath,
+		"content": strings.ReplaceAll(string(raw), "\r\n", "\n"),
+		"remotes": remotes,
+	})
+	fmt.Println(string(b))
+	return nil
+}

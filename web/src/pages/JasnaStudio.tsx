@@ -4099,6 +4099,11 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
   const [driveTransfers, setDriveTransfers] = useState<number>(initialSessionConfig?.config.drive_transfers ?? 0);
 
   const [rcloneConfigText, setRcloneConfigText] = useState('');
+  const [rcloneConfigDirty, setRcloneConfigDirty] = useState(false);
+  const [rcloneConfigLoaded, setRcloneConfigLoaded] = useState(false);
+  const [rcloneConfigPath, setRcloneConfigPath] = useState('');
+  const [loadingRcloneConfig, setLoadingRcloneConfig] = useState(false);
+  const [rcloneConfigLoadErr, setRcloneConfigLoadErr] = useState('');
   const [clearRclone, setClearRclone] = useState(false);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -4110,6 +4115,12 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
   useEffect(() => {
     setMountedInModal(false);
     setActiveWizard(null);
+    setRcloneConfigText('');
+    setRcloneConfigDirty(false);
+    setRcloneConfigLoaded(false);
+    setRcloneConfigPath('');
+    setRcloneConfigLoadErr('');
+    setClearRclone(false);
   }, [session]);
 
   const applyResponseToForm = useCallback((res: SessionJasnaConfigResponse) => {
@@ -4211,6 +4222,7 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
         return;
       }
       setRcloneConfigText(content);
+      setRcloneConfigDirty(true);
       setClearRclone(false);
       setTestResult(null);
       pushToast({ type: 'success', title: `已载入 ${file.name}` });
@@ -4218,6 +4230,41 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
     reader.readAsText(file);
     e.target.value = '';
   };
+
+  const loadNodeRcloneConfig = useCallback(
+    async (force = false) => {
+      if (!sessionExists || !session) return;
+      if (!force && rcloneConfigLoaded) return;
+      setLoadingRcloneConfig(true);
+      setRcloneConfigLoadErr('');
+      try {
+        const res = await api.jasnaRcloneConfig(session);
+        setRcloneConfigPath(res.path || '');
+        setRcloneConfigLoaded(true);
+        if (force || !rcloneConfigDirty) {
+          setRcloneConfigText(res.content || '');
+          setRcloneConfigDirty(false);
+          setClearRclone(false);
+        }
+      } catch (err) {
+        setRcloneConfigLoadErr(err instanceof Error ? err.message : String(err));
+      } finally {
+        setLoadingRcloneConfig(false);
+      }
+    },
+    [sessionExists, session, rcloneConfigLoaded, rcloneConfigDirty]
+  );
+
+  useEffect(() => {
+    if (
+      activeWizard === 'rclone' &&
+      sessionExists &&
+      (rcloneReady || nodeCfg?.node_rclone_config_set) &&
+      !rcloneConfigLoaded
+    ) {
+      void loadNodeRcloneConfig(false);
+    }
+  }, [activeWizard, sessionExists, rcloneReady, nodeCfg?.node_rclone_config_set, rcloneConfigLoaded, loadNodeRcloneConfig]);
 
   const persistNodeConfig = async (): Promise<SessionJasnaConfigResponse | null> => {
     if (!nodeCfg) return null;
@@ -4236,7 +4283,7 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
       drive_dest: driveDest.trim(),
       drive_chunk_size: driveChunkSize.trim(),
       drive_transfers: driveTransfers,
-      rclone_config: rcloneConfigText,
+      rclone_config: rcloneConfigDirty ? rcloneConfigText : '',
       clear_rclone_config: clearRclone,
     };
     if (effectiveSupportsWorkDir) {
@@ -4260,6 +4307,8 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
     const updated = await api.updateSessionJasnaConfig(session, payload);
     applyResponseToForm(updated);
     setRcloneConfigText('');
+    setRcloneConfigDirty(false);
+    setRcloneConfigLoaded(false);
     setClearRclone(false);
     return updated;
   };
@@ -4287,7 +4336,7 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
     }
     setSaving(true);
     try {
-      const pastedRclone = rcloneConfigText.trim();
+      const pastedRclone = rcloneConfigDirty ? rcloneConfigText.trim() : '';
       const updated = await persistNodeConfig();
       if (!updated) return;
       const effMode = (updated.effective.upload_mode || 'none').toLowerCase();
@@ -4359,6 +4408,7 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
     setTestResult(null);
     let didPersist = false;
     try {
+      const editedRclone = rcloneConfigDirty ? rcloneConfigText.trim() : '';
       const updated = await persistNodeConfig();
       if (!updated) return;
       didPersist = true;
@@ -4371,7 +4421,7 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
         updated.supports_drive_mount &&
         driveMounted &&
         !rcloneReady &&
-        !rcloneConfigText.trim() &&
+        !editedRclone &&
         testMode === 'rclone'
       ) {
         testMode = 'drive_mount';
@@ -4381,7 +4431,7 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
         drive_dest: updated.effective.drive_dest,
         drive_mount_dir: updated.supports_drive_mount ? updated.effective.drive_mount_dir : undefined,
         local_copy_dir: updated.effective.local_copy_dir,
-        rclone_config: !clearRclone && rcloneConfigText.trim() ? rcloneConfigText : undefined,
+        rclone_config: !clearRclone && editedRclone ? editedRclone : undefined,
       });
       if (res.ok) {
         onUploadSynced?.(testMode, true);
@@ -4814,8 +4864,8 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
                       <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 px-3 py-2.5 flex flex-wrap items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-2 text-[11px]">
                           <span className="font-semibold text-emerald-600 dark:text-emerald-400">
-                            {rcloneConfigText.trim()
-                              ? '已载入待同步的 rclone.conf'
+                            {rcloneConfigDirty && rcloneConfigText.trim()
+                              ? '已修改待保存的 rclone.conf'
                               : '当前节点已配置 rclone.conf'}
                           </span>
                           <span className="text-slate-500 dark:text-slate-400 font-mono">
@@ -4837,7 +4887,7 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
                             onClick={() => setActiveWizard('rclone')}
                             className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-medium cursor-pointer shrink-0"
                           >
-                            重新配置凭证
+                            查看 / 编辑配置
                           </button>
                         </div>
                       </div>
@@ -5123,12 +5173,31 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
 
         <div className="space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <label className="font-semibold">第 2 步：导入或粘贴 rclone.conf</label>
-            <div className="flex items-center gap-2">
+            <label className="font-semibold">第 2 步：查看或编辑 rclone.conf</label>
+            <div className="flex flex-wrap items-center gap-2">
               {(rcloneReady || nodeCfg?.node_rclone_config_set) && !clearRclone ? (
                 <span className="text-emerald-400">当前节点已配置 rclone.conf</span>
               ) : (
                 <span className="text-amber-400">当前节点尚未配置 rclone.conf</span>
+              )}
+              {sessionExists && (
+                <button
+                  type="button"
+                  disabled={loadingRcloneConfig}
+                  onClick={() => void loadNodeRcloneConfig(true)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3 h-3 ${loadingRcloneConfig ? 'animate-spin' : ''}`} /> 重新读取
+                </button>
+              )}
+              {rcloneConfigText.trim() !== '' && (
+                <button
+                  type="button"
+                  onClick={() => void copySnippet(rcloneConfigText, 'rclone.conf 配置')}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-sky-500/30 text-sky-400 hover:bg-sky-500/15 cursor-pointer"
+                >
+                  <Copy className="w-3 h-3" /> 复制配置
+                </button>
               )}
               <input
                 ref={rcloneFileInputRef}
@@ -5147,12 +5216,30 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
             </div>
           </div>
 
+          {loadingRcloneConfig && (
+            <div className="rounded-lg border border-sky-500/30 bg-sky-500/10 px-3 py-1.5 text-[11px] text-sky-400 flex items-center gap-1.5">
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              正在从节点读取 rclone.conf...
+            </div>
+          )}
+          {rcloneConfigLoadErr && (
+            <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-[11px] text-amber-400">
+              读取节点 rclone.conf 失败：{rcloneConfigLoadErr}
+            </div>
+          )}
+          {rcloneConfigPath && (
+            <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono truncate">
+              文件路径：{rcloneConfigPath}
+            </div>
+          )}
+
           <textarea
-            rows={7}
+            rows={10}
             value={rcloneConfigText}
             onChange={(e) => {
               const txt = e.target.value;
               setRcloneConfigText(txt);
+              setRcloneConfigDirty(true);
               setClearRclone(false);
               setTestResult(null);
               const remotes = extractRcloneRemotes(txt);
@@ -5162,7 +5249,7 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
             }}
             placeholder={
               (rcloneReady || nodeCfg?.node_rclone_config_set)
-                ? '留空表示保持当前节点的 rclone.conf；粘贴新内容将覆盖当前节点配置'
+                ? '正在加载节点 rclone.conf；也可以直接粘贴或修改完整配置内容'
                 : '[gdrive]\ntype = drive\nscope = drive\ntoken = {"access_token":"...","token_type":"Bearer","refresh_token":"...","expiry":"..."}'
             }
             spellCheck={false}

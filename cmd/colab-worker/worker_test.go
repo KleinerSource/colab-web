@@ -1886,3 +1886,121 @@ func TestCmdSyncRcloneWriteParseAndClear(t *testing.T) {
 		t.Fatalf("expected no remotes after clear, got %+v", got)
 	}
 }
+
+func TestCmdReadRclone(t *testing.T) {
+	tmp := t.TempDir()
+	jasnaRoot := filepath.Join(tmp, "jasna")
+	homeDir := filepath.Join(tmp, "home")
+	if err := os.MkdirAll(jasnaRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(homeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", homeDir)
+	t.Setenv("USERPROFILE", homeDir)
+
+	binDir := filepath.Join(tmp, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	binName := "rclone"
+	if runtime.GOOS == "windows" {
+		binName = "rclone.bat"
+	}
+	if err := os.WriteFile(filepath.Join(binDir, binName), []byte("@echo off\r\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir)
+
+	runRead := func(payload string) map[string]any {
+		t.Helper()
+		inR, inW, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := inW.WriteString(payload); err != nil {
+			t.Fatal(err)
+		}
+		_ = inW.Close()
+
+		outR, outW, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		origStdin := os.Stdin
+		origStdout := os.Stdout
+		os.Stdin = inR
+		os.Stdout = outW
+		callErr := cmdReadRclone()
+		_ = outW.Close()
+		os.Stdin = origStdin
+		os.Stdout = origStdout
+		_ = inR.Close()
+
+		var outBuf strings.Builder
+		buf := make([]byte, 4096)
+		for {
+			n, rErr := outR.Read(buf)
+			if n > 0 {
+				outBuf.Write(buf[:n])
+			}
+			if rErr != nil {
+				break
+			}
+		}
+		_ = outR.Close()
+		if callErr != nil {
+			t.Fatalf("cmdReadRclone failed: %v", callErr)
+		}
+		var parsed map[string]any
+		if err := json.Unmarshal([]byte(strings.TrimSpace(outBuf.String())), &parsed); err != nil {
+			t.Fatalf("decode read-rclone output %q: %v", outBuf.String(), err)
+		}
+		return parsed
+	}
+
+	readReq, _ := json.Marshal(map[string]any{"jasna_root": jasnaRoot})
+	resMissing := runRead(string(readReq))
+	if exists, _ := resMissing["exists"].(bool); exists {
+		t.Fatalf("expected exists=false before sync, got %+v", resMissing)
+	}
+	if content, _ := resMissing["content"].(string); content != "" {
+		t.Fatalf("expected empty content before sync, got %q", content)
+	}
+
+	// Sync a config with CRLF and multiple remotes, then verify cmdReadRclone returns full content.
+	syncPayload, _ := json.Marshal(map[string]any{
+		"jasna_root":    jasnaRoot,
+		"rclone_config": "[gdrive]\r\ntype = drive\r\nscope = drive\r\n\r\n[onedrive]\r\ntype = onedrive\r\n",
+	})
+	inR, inW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = inW.Write(syncPayload)
+	_ = inW.Close()
+	origStdin := os.Stdin
+	os.Stdin = inR
+	syncErr := cmdSyncRclone()
+	os.Stdin = origStdin
+	_ = inR.Close()
+	if syncErr != nil {
+		t.Fatalf("cmdSyncRclone failed: %v", syncErr)
+	}
+
+	resPresent := runRead(string(readReq))
+	if exists, _ := resPresent["exists"].(bool); !exists {
+		t.Fatalf("expected exists=true after sync, got %+v", resPresent)
+	}
+	if p, _ := resPresent["path"].(string); p == "" {
+		t.Fatalf("expected non-empty path after sync, got %+v", resPresent)
+	}
+	if content, _ := resPresent["content"].(string); !strings.Contains(content, "[gdrive]") || !strings.Contains(content, "[onedrive]") || strings.Contains(content, "\r\n") {
+		t.Fatalf("unexpected content from read-rclone: %q", content)
+	}
+	remsRaw, _ := resPresent["remotes"].([]any)
+	if len(remsRaw) != 2 || remsRaw[0] != "gdrive" || remsRaw[1] != "onedrive" {
+		t.Fatalf("unexpected remotes from read-rclone: %+v", remsRaw)
+	}
+}

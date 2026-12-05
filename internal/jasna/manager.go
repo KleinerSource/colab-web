@@ -2043,6 +2043,42 @@ func (m *Manager) ClearNodeRcloneConfig(ctx context.Context, session string) err
 	return nil
 }
 
+// ReadNodeRcloneConfig reads the live rclone.conf content from the node's disk via worker without persisting it.
+func (m *Manager) ReadNodeRcloneConfig(ctx context.Context, session string) (*NodeRcloneConfig, error) {
+	if err := m.requireOnlineSession(session); err != nil {
+		return nil, err
+	}
+	cfg := m.sessionJasnaConfig(session)
+	res, err := m.execWorker(ctx, session, []string{"read-rclone"}, map[string]any{
+		"jasna_root": cfg.JasnaRoot,
+	}, 25)
+	if err != nil {
+		if strings.Contains(err.Error(), "unknown subcommand") || strings.Contains(res.Stderr, "unknown subcommand") {
+			return nil, errors.New("当前节点 Worker 版本较旧，暂不支持读取 rclone.conf，请先点击「升级 Worker」更新后再试")
+		}
+		return nil, formatRcloneWorkerErr(res, err)
+	}
+	var out NodeRcloneConfig
+	parsed := false
+	lines := strings.Split(strings.ReplaceAll(res.Stdout, "\r\n", "\n"), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		s := strings.TrimSpace(lines[i])
+		if strings.HasPrefix(s, "{") {
+			if jErr := json.Unmarshal([]byte(s), &out); jErr == nil {
+				parsed = true
+				break
+			}
+		}
+	}
+	if !parsed {
+		return nil, errors.New("未收到有效的 rclone 配置文件读取响应")
+	}
+	if out.Remotes == nil {
+		out.Remotes = []string{}
+	}
+	return &out, nil
+}
+
 // GetRcloneAbout returns remote quota details for session via `rclone about --json` (cached 60s unless force).
 func (m *Manager) GetRcloneAbout(ctx context.Context, session, rawRemote string, force bool) (*RcloneQuota, error) {
 	if err := m.requireOnlineSession(session); err != nil {

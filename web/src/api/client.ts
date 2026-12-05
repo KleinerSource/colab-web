@@ -32,6 +32,7 @@ import type {
   LogLine,
   ManagedTask,
   NodeScheduleCandidate,
+  NodeRcloneConfigResponse,
   NotificationRecord,
   OAuthExchangeResponse,
   OAuthStartResponse,
@@ -764,6 +765,8 @@ export const api = {
           }
         : {}),
     }),
+  jasnaRcloneConfig: (session: string) =>
+    request<NodeRcloneConfigResponse>(`/api/sessions/${encodeURIComponent(session)}/jasna/rclone/config`),
   jasnaRcloneAbout: (session: string, remote?: string, force = false) => {
     const qs = new URLSearchParams();
     if (remote) qs.set('remote', remote);

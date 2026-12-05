@@ -1248,6 +1248,11 @@ final class APIClient {
         return (res.ok, res.message)
     }
 
+    func jasnaRcloneConfig(session: String) async throws -> NodeRcloneConfigResponse {
+        let seg = Self.encodePathSegment(session)
+        return try await request("/api/sessions/\(seg)/jasna/rclone/config", timeout: 30)
+    }
+
     func jasnaRcloneAbout(session: String, remote: String? = nil, force: Bool = false) async throws -> RcloneQuota {
         let seg = Self.encodePathSegment(session)
         var query: [URLQueryItem] = []

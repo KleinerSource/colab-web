@@ -940,6 +940,19 @@ func (s *Server) handleJasnaTestUpload(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": ok, "message": msg})
 }
 
+func (s *Server) handleJasnaRcloneConfig(w http.ResponseWriter, r *http.Request) {
+	if !s.requireJasna(w) {
+		return
+	}
+	session := r.PathValue("name")
+	cfg, err := s.jasna.ReadNodeRcloneConfig(r.Context(), session)
+	if err != nil {
+		writeCLIError(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, cfg)
+}
+
 func (s *Server) handleJasnaRcloneAbout(w http.ResponseWriter, r *http.Request) {
 	if !s.requireJasna(w) {
 		return

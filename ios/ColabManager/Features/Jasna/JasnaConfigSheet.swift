@@ -45,6 +45,12 @@ struct JasnaConfigSheet: View {
     }
 
     @State private var rcloneConfigText = ""
+    @State private var rcloneConfigDirty = false
+    @State private var rcloneConfigLoaded = false
+    @State private var rcloneConfigPath = ""
+    @State private var loadingRcloneConfig = false
+    @State private var rcloneConfigLoadError = ""
+    @State private var suppressNextRcloneOnChange = false
     @State private var clearRclone = false
     @State private var saving = false
     @State private var testing = false
@@ -573,8 +579,8 @@ struct JasnaConfigSheet: View {
                 }
             } else {
                 VStack(alignment: .leading, spacing: 4) {
-                    if !rcloneConfigText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        Label("已载入待同步的 rclone.conf", systemImage: "checkmark.circle.fill")
+                    if rcloneConfigDirty && !rcloneConfigText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Label("已修改待保存的 rclone.conf", systemImage: "checkmark.circle.fill")
                             .font(.caption)
                             .foregroundColor(.green)
                     } else {
@@ -589,7 +595,7 @@ struct JasnaConfigSheet: View {
                 Button {
                     activeWizard = .rclone
                 } label: {
-                    Label("重新配置 rclone 凭证", systemImage: "key.fill")
+                    Label("查看 / 编辑 rclone 配置", systemImage: "doc.text.magnifyingglass")
                 }
                 if hasActiveSession, let onOpenCloudFiles {
                     Button {
@@ -658,8 +664,20 @@ struct JasnaConfigSheet: View {
                 }
 
                 Section {
-                    if (rcloneConfigured || nodeCfg?.nodeRcloneConfigSet == true) && !clearRclone {
-                        Label("当前节点已配置 rclone.conf（粘贴新内容将覆盖）", systemImage: "checkmark.circle.fill")
+                    if loadingRcloneConfig {
+                        HStack(spacing: 8) {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text("正在从节点读取 rclone.conf...")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    } else if !rcloneConfigLoadError.isEmpty {
+                        Text("读取节点 rclone.conf 失败：\(rcloneConfigLoadError)")
+                            .font(.caption)
+                            .foregroundColor(.orange)
+                    } else if (rcloneConfigured || nodeCfg?.nodeRcloneConfigSet == true) && !clearRclone {
+                        Label("当前节点已配置 rclone.conf（粘贴或修改内容将覆盖）", systemImage: "checkmark.circle.fill")
                             .font(.caption)
                             .foregroundColor(.green)
                     } else {
@@ -668,10 +686,42 @@ struct JasnaConfigSheet: View {
                             .foregroundColor(.orange)
                     }
 
+                    if !rcloneConfigPath.isEmpty {
+                        Text("文件路径：\(rcloneConfigPath)")
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.secondary)
+                    }
+
+                    if hasActiveSession {
+                        HStack(spacing: 12) {
+                            Button {
+                                Task { await loadNodeRcloneConfig(force: true) }
+                            } label: {
+                                Label("重新读取", systemImage: "arrow.clockwise")
+                            }
+                            .disabled(loadingRcloneConfig)
+
+                            if hasTypedText {
+                                Button {
+                                    UIPasteboard.general.string = rcloneConfigText
+                                    store.showToast(.success, title: "已复制 rclone.conf")
+                                } label: {
+                                    Label("复制配置", systemImage: "doc.on.doc")
+                                }
+                            }
+                        }
+                        .font(.caption)
+                    }
+
                     TextEditor(text: $rcloneConfigText)
                         .font(.caption.monospaced())
-                        .frame(minHeight: 150)
+                        .frame(minHeight: 190)
                         .onChange(of: rcloneConfigText) { txt in
+                            if suppressNextRcloneOnChange {
+                                suppressNextRcloneOnChange = false
+                                return
+                            }
+                            rcloneConfigDirty = true
                             clearRclone = false
                             testResultOK = nil
                             let remotes = Self.extractRcloneRemotes(txt)
@@ -697,11 +747,16 @@ struct JasnaConfigSheet: View {
                             .tint(.red)
                     }
                 } header: {
-                    Text("第 2 步：粘贴 rclone.conf 配置")
+                    Text("第 2 步：查看或编辑 rclone.conf")
                 }
             }
             .navigationTitle("rclone 配置向导")
             .navigationBarTitleDisplayMode(.inline)
+            .task {
+                if hasActiveSession && (rcloneConfigured || nodeCfg?.nodeRcloneConfigSet == true) && !rcloneConfigLoaded {
+                    await loadNodeRcloneConfig(force: false)
+                }
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") { activeWizard = nil }
@@ -954,6 +1009,29 @@ struct JasnaConfigSheet: View {
         }
     }
 
+    private func loadNodeRcloneConfig(force: Bool = false) async {
+        guard hasActiveSession else { return }
+        if !force && rcloneConfigLoaded { return }
+        loadingRcloneConfig = true
+        rcloneConfigLoadError = ""
+        defer { loadingRcloneConfig = false }
+        do {
+            let res = try await store.api.jasnaRcloneConfig(session: trimmedSession)
+            rcloneConfigPath = res.path ?? ""
+            rcloneConfigLoaded = true
+            if force || !rcloneConfigDirty {
+                if rcloneConfigText != res.content {
+                    suppressNextRcloneOnChange = true
+                    rcloneConfigText = res.content
+                }
+                rcloneConfigDirty = false
+                clearRclone = false
+            }
+        } catch {
+            rcloneConfigLoadError = error.localizedDescription
+        }
+    }
+
     private func persistConfig() async throws -> SessionJasnaConfigResponse {
         guard hasActiveSession, let cur = nodeCfg else {
             throw APIError.serverError(status: 400, message: "尚未选择在线节点", hint: nil)
@@ -986,7 +1064,7 @@ struct JasnaConfigSheet: View {
             driveMountDir: resolvedMountDir,
             driveChunkSize: driveChunkSize.trimmingCharacters(in: .whitespacesAndNewlines),
             driveTransfers: driveTransfers,
-            rcloneConfig: rcloneConfigText,
+            rcloneConfig: rcloneConfigDirty ? rcloneConfigText : "",
             clearRcloneConfig: clearRclone
         )
         if !cur.supportsDriveMount {
@@ -994,7 +1072,12 @@ struct JasnaConfigSheet: View {
         }
         let res = try await store.api.updateSessionJasnaConfig(session: trimmedSession, body: body)
         applyResponse(res)
-        rcloneConfigText = ""
+        if !rcloneConfigText.isEmpty {
+            suppressNextRcloneOnChange = true
+            rcloneConfigText = ""
+        }
+        rcloneConfigDirty = false
+        rcloneConfigLoaded = false
         clearRclone = false
         return res
     }
@@ -1012,7 +1095,7 @@ struct JasnaConfigSheet: View {
         }
         saving = true
         defer { saving = false }
-        let trimmedRclone = rcloneConfigText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedRclone = rcloneConfigDirty ? rcloneConfigText.trimmingCharacters(in: .whitespacesAndNewlines) : ""
         let didClearRclone = clearRclone
         do {
             let res = try await persistConfig()
@@ -1065,7 +1148,7 @@ struct JasnaConfigSheet: View {
             }
             testing = false
         }
-        let trimmedRclone = rcloneConfigText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedRclone = rcloneConfigDirty ? rcloneConfigText.trimmingCharacters(in: .whitespacesAndNewlines) : ""
         let didClearRclone = clearRclone
         do {
             let resCfg = try await persistConfig()

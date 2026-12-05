@@ -2313,3 +2313,25 @@ struct RcloneListResult: Codable, Equatable {
         quota = try c.decodeIfPresent(RcloneQuota.self, forKey: .quota)
     }
 }
+
+struct NodeRcloneConfigResponse: Codable, Equatable {
+    let exists: Bool
+    let path: String?
+    let content: String
+    let remotes: [String]?
+
+    init(exists: Bool, path: String? = nil, content: String, remotes: [String]? = nil) {
+        self.exists = exists
+        self.path = path
+        self.content = content
+        self.remotes = remotes
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        exists = try c.decodeIfPresent(Bool.self, forKey: .exists) ?? false
+        path = try c.decodeIfPresent(String.self, forKey: .path)
+        content = try c.decodeIfPresent(String.self, forKey: .content) ?? ""
+        remotes = try c.decodeIfPresent([String].self, forKey: .remotes)
+    }
+}

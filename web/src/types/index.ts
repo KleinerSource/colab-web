@@ -1445,3 +1445,10 @@ export interface RcloneListResult {
   entries: RcloneEntry[];
   quota?: RcloneQuota;
 }
+
+export interface NodeRcloneConfigResponse {
+  exists: boolean;
+  path?: string;
+  content: string;
+  remotes?: string[];
+}

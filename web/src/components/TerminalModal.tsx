@@ -11,6 +11,7 @@ import {
 import { FileManagerPanel } from './FileManagerPanel';
 import { TerminalPane, TerminalPaneHandle, TerminalStatus } from './TerminalPane';
 import { useToast } from './Toast';
+import { OVERLAY_BACKDROP_CLASS } from './ui/Modal';
 
 export interface TerminalModalTarget {
   session: string;
@@ -180,12 +181,12 @@ export function TerminalModal({
 
   return (
     <div
-      className="fixed inset-0 z-[70] flex items-center justify-center bg-black/70 p-2 sm:p-4"
+      className={`fixed inset-0 z-[70] flex items-center justify-center ${OVERLAY_BACKDROP_CLASS} p-2 sm:p-4`}
       role="dialog"
       aria-modal="true"
     >
       <div
-        className={`rounded-2xl border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 flex flex-col shadow-2xl overflow-hidden transition-all duration-150 ${
+        className={`rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 flex flex-col shadow-2xl overflow-hidden transition-all duration-150 ${
           maximized
             ? 'w-[98vw] max-w-none h-[95dvh]'
             : showFilesPane

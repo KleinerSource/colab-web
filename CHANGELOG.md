@@ -6,6 +6,8 @@
 
 ### 新增与改进
 
+- **统一 Web 端弹窗与抽屉遮罩背景视觉规范**：
+  - 在 [`Modal.tsx`](web/src/components/ui/Modal.tsx) 提取共享常量 `OVERLAY_BACKDROP_CLASS`（`bg-black/65` 纯半透明暗色，无毛玻璃模糊），并同步应用到 [`TerminalModal.tsx`](web/src/components/TerminalModal.tsx)、[`LogCenterDrawer.tsx`](web/src/components/LogCenterDrawer.tsx) 与 [`Layout.tsx`](web/src/components/Layout.tsx) 移动端抽屉遮罩，统一全部弹窗与抽屉的暗色半透明背景。
 - **节点环境卡片改为点击「待激活」徽标弹出激活窗并精简 iOS 冗余文案（Web + iOS）**：
   - Web 端 [`JasnaStudio.tsx`](web/src/pages/JasnaStudio.tsx) 移除节点卡片内的常驻内联激活码输入框与按钮，点击「Jasna ... · 待激活」徽标时弹出独立「Jasna 在线激活」模态框。
   - iOS 端 [`JasnaEnvCardView.swift`](ios/ColabManager/Features/Jasna/JasnaEnvCardView.swift) 移除底部独立的「在线激活」按钮与「任务运行中暂不可更新 Jasna 版本」提示文本，改为直接点击环境徽标栏中的「Jasna ... · 待激活」徽标打开激活输入弹窗；同时移除 [`JasnaTaskCenterComponents.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCenterComponents.swift) 算力节点状态卡片副标题中的总剩余磁盘展示。

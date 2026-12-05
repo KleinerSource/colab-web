@@ -25,6 +25,7 @@ import {
 import type { AccountSummary, HealthInfo, Job, NavTab, SessionInfo, UsageInfo, WizardSource } from '../types';
 import { TAB_TO_PATH } from '../utils/router';
 import { AccountSwitcher } from './AccountSwitcher';
+import { OVERLAY_BACKDROP_CLASS } from './ui/Modal';
 
 export type { NavTab };
 
@@ -338,7 +339,7 @@ export const Layout: React.FC<LayoutProps> = ({
       {mobileNavOpen && (
         <div className="fixed inset-0 z-50 lg:hidden flex">
           <div
-            className="fixed inset-0 bg-black/65"
+            className={`fixed inset-0 ${OVERLAY_BACKDROP_CLASS}`}
             onClick={() => setMobileNavOpen(false)}
           />
           <aside className="relative z-10 w-72 max-w-[82vw] h-full bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 flex flex-col shadow-2xl">

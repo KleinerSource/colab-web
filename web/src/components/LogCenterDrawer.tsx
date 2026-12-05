@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import type { ActivityLogEntry, LogLevel, NavTab } from '../types';
 import { formatLogCopyText, LogEntryCard } from './LogEntryCard';
+import { OVERLAY_BACKDROP_CLASS } from './ui/Modal';
 
 interface LogCenterDrawerProps {
   open: boolean;
@@ -102,7 +103,7 @@ export const LogCenterDrawer: React.FC<LogCenterDrawerProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex justify-end">
-      <div className="fixed inset-0 bg-black/65" onClick={onClose} />
+      <div className={`fixed inset-0 ${OVERLAY_BACKDROP_CLASS}`} onClick={onClose} />
       <aside className="relative z-10 w-full max-w-md h-full bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col">
         {/* Header */}
         <div className="px-4 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">

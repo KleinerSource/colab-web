@@ -1,6 +1,8 @@
 import React, { useEffect } from 'react';
 import { X } from 'lucide-react';
 
+export const OVERLAY_BACKDROP_CLASS = 'bg-black/65';
+
 export type ModalMaxWidth = 'md' | 'lg' | 'xl' | '2xl' | '3xl' | '4xl';
 
 const MAX_WIDTH_CLASSES: Record<ModalMaxWidth, string> = {
@@ -67,7 +69,7 @@ export const Modal: React.FC<ModalProps> = ({
 
   return (
     <div
-      className={`fixed inset-0 ${zIndexClass} flex items-center justify-center bg-black/70 backdrop-blur-sm p-3 sm:p-4`}
+      className={`fixed inset-0 ${zIndexClass} flex items-center justify-center ${OVERLAY_BACKDROP_CLASS} p-3 sm:p-4`}
       role="dialog"
       aria-modal="true"
       onMouseDown={(e) => {

@@ -1201,6 +1201,7 @@ export interface ManagedTask {
   has_resume_cache?: boolean;
   resume_count?: number;
   retry_count?: number;
+  retry_after?: string;
   error?: string;
   exit_code: number;
   log_excerpt?: string;
@@ -1249,6 +1250,7 @@ export interface NodeScheduleCandidate {
   output_dir?: string;
   gpu_count: number;
   gpus?: JasnaGPUStatus[];
+  busy_gpus?: string[];
   active_slots: number;
   in_flight_slots: number;
   auto_dispatch_limit: number;

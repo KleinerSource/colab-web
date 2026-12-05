@@ -2,6 +2,27 @@
 
 本项目所有重要版本变更均记录在此文件中。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，版本号遵循语义化版本规范。
 
+## [0.8.5] - 2026-12-05
+
+### 修复与改进
+
+- **修复多节点任务池失败通知死循环与并发重复派发（Go 调度器）**：
+  - 修复 [`SyncNodeOverview`](internal/jasna/scheduler.go) 中 `remoteByPoolID` 在同节点存在多次尝试时被旧失败记录覆盖的问题，优先匹配非 `LocalOnly`、活跃且创建时间最新的远端任务，并禁止在 `StateDispatching` 尚未写回 `RemoteTaskID` 或已持有新 `RemoteTaskID` 时误匹配历史失败尝试。
+  - 修复失败/取消任务恢复为 `StateRunning` 时未同步更新 `RemoteTaskID` 导致 `StateFailed ↔ StateRunning` 每轮轮询来回震荡并持续触发失败告警与耗时增长的死循环；禁止已成功任务和刚手动取消任务被陈旧实时帧错误回拉，并为 `notifyManagedTerminal` 增加按尝试次序的终态通知去重及精确耗时计算。
+  - 为 `runDispatchCycle` 增加并发串行锁 `dispatchMu`，并在 [`EvaluateNodes`](internal/jasna/scheduler.go) 中合并统计 `poolStore` 内尚未被远端状态快照反映的 `StateRunning` / `StateDispatching` 任务及规范化 `inFlight` 计数，彻底杜绝陈旧状态帧导致单卡节点被连续自动派发多个任务；同时对刚派发任务增加 15 秒陈旧状态宽限期避免误判掉线重排。
+  - **单卡默认单任务、多独立 GPU 一卡一任务、手动推送最多 3 并发**：
+    - 自动调度严格按每张独立 GPU 最多 1 个任务且单节点不超过 3 个并发（单卡节点/Colab 固定自动并发 `1`，多卡设备按 `min(3, GPUCount)` 自动分配空闲独立 GPU 索引并透传至 `GPUIndex`）。
+    - 用户通过「立即派发」手动指定目标节点时允许突破单卡默认并发限制，最多同时运行 `3` 个任务（超出 3 个明确拦截报错），Web（[`JasnaTaskCenterPanel.tsx`](web/src/components/JasnaTaskCenterPanel.tsx)）与 iOS（[`JasnaTaskCenterComponents.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCenterComponents.swift)）同步展示「余 N 槽 / 手动并行 X/3 / 已满 3/3」。
+- **多节点任务池失败最多自动重试 3 次后自动暂停，并明确阶段与报错原因（Go + Worker + Web + iOS）**：
+  - 在 [`parser.go`](internal/jasna/parser.go)、[`manager.go`](internal/jasna/manager.go) 与 [`overview.go`](cmd/colab-worker/overview.go) 新增 `StageDisplayNameCN`、`ExtractFailureReasonFromLog`、`FormatTaskFailureReason`：自动识别失败所处阶段（如下载阶段、AI 推理阶段、VAE 编码阶段、上传成品阶段、派发阶段等）并从日志尾部提取具体根因（如 HTTP 403/404/401/429/5xx、DNS/网络超时、CUDA OOM/SIGKILL、磁盘满、NVENC/驱动异常、授权异常等），避免仅显示笼统的「后台 tmux 进程意外退出」。
+  - 在 [`scheduler.go`](internal/jasna/scheduler.go) 将自动调度默认最大重试次数调整并封顶为 3 次，并精细化重试策略：
+    - **下载阶段错误分级**：识别 `HTTP 404 / 401 / 403`、无效链接/视频格式、缺失 `rclone` 配置等不可重试错误，**不重试直接停止并暂停本次任务**（`StatePaused`）同时立即调度其他任务；对网络断开、连接超时、DNS 异常、`HTTP 429` 限流及 `HTTP 5xx` 等瞬态错误最多重试 3 次，失败后暂停并继续调度其他任务。
+    - **Jasna 处理阶段 15 分钟激活码冷却**：当检测（`scanning`）、编码（`encoding`）、推理（`denoising`）、导出（`exporting`）等阶段异常停止时，自动校验从任务启动到停止的时长；已满 15 分钟直接允许立即重试，不足 15 分钟则设置 `retry_after` 冷却至满 15 分钟后再自动重试，期间优先调度队列中其他任务。
+    - 重试任务会移至队列末尾并优先避开先前失败节点；连续重试 3 次仍报错后自动转为 `StatePaused`（「重试失败已暂停」），立即触发调度其他任务并推送一次完整阶段+原因告警；手动恢复、立即调度或重派时自动清零重试次数与冷却时间。
+  - 在 Web（[`JasnaCreateTaskModal.tsx`](web/src/components/JasnaCreateTaskModal.tsx)、[`JasnaTaskCenterPanel.tsx`](web/src/components/JasnaTaskCenterPanel.tsx)）与 iOS（[`JasnaPublishTaskSheet.swift`](ios/ColabManager/Features/Jasna/JasnaPublishTaskSheet.swift)、[`JasnaTaskCenterComponents.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCenterComponents.swift)）同步默认最大重试 3 次，并在任务卡片高亮展示「重试失败已暂停 / 失败已暂停」标签及具体报错阶段与原因。
+- **双端 UI 与 Worker 优化（累积改动）**：
+  - 统一双端任务中心徽章图标、进度文案与剩余时间徽标展示；重构 `ActionButtonChrome` 与无描边按钮样式，修复 iOS 详情页单行排布、历史 Tab 切换及终端节点选择器宽度截断问题；更新 `linux/amd64` Worker 二进制。
+
 ## [0.8.4] - 2026-12-04
 
 ### 新增功能与体验优化

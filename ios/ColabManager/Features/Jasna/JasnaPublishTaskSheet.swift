@@ -1213,7 +1213,7 @@ struct JasnaPublishTaskSheet: View {
             targetGPU: dispatchMode == .pinned ? targetGPU : "",
             candidateNodes: dispatchMode == .pool ? filteredPool : [],
             allowAutoReassign: allowAutoReassign,
-            maxRetries: 2
+            maxRetries: 3
         )
         let effectiveAutoUpload = (mode == "run") && autoUpload
         let effectiveUploadMode = effectiveAutoUpload ? "" : "none"

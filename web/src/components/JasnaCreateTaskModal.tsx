@@ -754,7 +754,7 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
       target_gpu: dispatchMode === 'pinned' && supportsMultiGPU ? gpuIndex.trim() || undefined : undefined,
       candidate_nodes: dispatchMode === 'pool' ? validPoolNodes : undefined,
       allow_auto_reassign: dispatchMode !== 'pinned' ? allowAutoReassign : false,
-      max_retries: dispatchMode !== 'pinned' && allowAutoReassign ? 2 : 0,
+      max_retries: dispatchMode !== 'pinned' && allowAutoReassign ? 3 : 0,
     };
 
     // Editing existing pending/paused/failed/cancelled task

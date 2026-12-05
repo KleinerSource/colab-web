@@ -136,6 +136,7 @@ type ManagedTask struct {
 	HasResumeCache   bool             `json:"has_resume_cache,omitempty"`
 	ResumeCount      int              `json:"resume_count,omitempty"`
 	RetryCount       int              `json:"retry_count,omitempty"`
+	RetryAfter       string           `json:"retry_after,omitempty"`
 	Error            string           `json:"error,omitempty"`
 	ExitCode         int              `json:"exit_code"`
 	LogExcerpt       string           `json:"log_excerpt,omitempty"`
@@ -185,6 +186,7 @@ type NodeScheduleCandidate struct {
 	OutputDir         string      `json:"output_dir,omitempty"`
 	GPUCount          int         `json:"gpu_count"`
 	GPUs              []GPUStatus `json:"gpus,omitempty"`
+	BusyGPUs          []string    `json:"busy_gpus,omitempty"`
 	ActiveSlots       int         `json:"active_slots"`
 	InFlightSlots     int         `json:"in_flight_slots"`
 	AutoDispatchLimit int         `json:"auto_dispatch_limit"`

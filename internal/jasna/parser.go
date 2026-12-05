@@ -2239,3 +2239,336 @@ func DeriveInputItemName(it TaskInputItem) (fileName, stem string) {
 	}
 }
 
+func truncateRunes(s string, maxLen int) string {
+	s = strings.TrimSpace(s)
+	if maxLen <= 0 || s == "" {
+		return s
+	}
+	runes := []rune(s)
+	if len(runes) <= maxLen {
+		return s
+	}
+	return strings.TrimSpace(string(runes[:maxLen])) + "..."
+}
+
+// StageDisplayNameCN returns a concise Chinese stage label for a Jasna task stage key.
+func StageDisplayNameCN(stage, mode string) string {
+	isTrial := strings.EqualFold(strings.TrimSpace(mode), "trial")
+	switch strings.ToLower(strings.TrimSpace(stage)) {
+	case "downloading":
+		return "下载阶段"
+	case "activating":
+		return "在线激活阶段"
+	case "scanning":
+		return "检测扫描阶段"
+	case "encoding":
+		return "VAE 编码阶段"
+	case "denoising":
+		if isTrial {
+			return "试用推理阶段"
+		}
+		return "AI 推理阶段"
+	case "processing":
+		if isTrial {
+			return "试用测速阶段"
+		}
+		return "AI 处理阶段"
+	case "upscaling":
+		return "超分增强阶段"
+	case "exporting":
+		return "合成导出阶段"
+	case "uploading":
+		return "上传成品阶段"
+	case "queued", "waiting":
+		return "启动准备阶段"
+	default:
+		return "执行阶段"
+	}
+}
+
+var (
+	reStageMarkerLine = regexp.MustCompile(`=== \[COLAB_STAGE:([a-zA-Z0-9_-]+)\] ===`)
+	reGenericExitCode = regexp.MustCompile(`^(?:退出码\s*-?\d+|exit status \d+|进程异常退出(?:\s*\(退出码\s*-?\d+\))?)$`)
+	reHTTP401         = regexp.MustCompile(`(?i)(?:\bhttp(?:/[0-9.]+)?\s+401\b|\b(?:status|code|error)[:=\s]+401\b|\b401\s+unauthorized\b|\bunauthorized\b)`)
+	reHTTP403         = regexp.MustCompile(`(?i)(?:\bhttp(?:/[0-9.]+)?\s+403\b|\b(?:status|code|error)[:=\s]+403\b|\b403\s+forbidden\b|\bforbidden\b)`)
+	reHTTP404         = regexp.MustCompile(`(?i)(?:\bhttp(?:/[0-9.]+)?\s+404\b|\b(?:status|code|error)[:=\s]+404\b|\b404\s+not\s+found\b)`)
+	reHTTP429         = regexp.MustCompile(`(?i)(?:\bhttp(?:/[0-9.]+)?\s+429\b|\b(?:status|code|error)[:=\s]+429\b|\b429\s+too\s+many\b|\btoo\s+many\s+requests\b|\brate\s*limit)`)
+	reHTTP5xx         = regexp.MustCompile(`(?i)(?:\bhttp(?:/[0-9.]+)?\s+5[0-9]{2}\b|\b(?:status|code|error)[:=\s]+5[0-9]{2}\b|\b50[0234]\s+(?:internal|bad\s+gateway|service\s+unavailable|gateway)|\bhttp\s+5xx\b|\bservice\s+unavailable\b|\bbad\s+gateway\b|\bgateway\s+timeout\b)`)
+	reHTTP408         = regexp.MustCompile(`(?i)(?:\bhttp(?:/[0-9.]+)?\s+408\b|\b(?:status|code|error)[:=\s]+408\b|\b408\s+request\s+timeout\b)`)
+	reHTTP4xxPerm     = regexp.MustCompile(`(?i)(?:\bhttp(?:/[0-9.]+)?\s+(?:400|410|451)\b|\b(?:status|code|error)[:=\s]+(?:400|410|451)\b|\b400\s+bad\s+request\b|\b410\s+gone\b)`)
+)
+
+func isGenericTaskError(errMsg string) bool {
+	s := strings.TrimSpace(errMsg)
+	if s == "" {
+		return true
+	}
+	if strings.Contains(s, "后台 tmux 进程意外退出") {
+		return true
+	}
+	switch s {
+	case "下载失败", "拉取失败", "拉取输入视频失败", "执行失败", "任务失败", "处理失败", "上传失败":
+		return true
+	}
+	return reGenericExitCode.MatchString(s)
+}
+
+func hasStageErrorPrefix(errMsg string) bool {
+	s := strings.TrimSpace(errMsg)
+	return strings.Contains(s, "阶段报错：") || strings.Contains(s, "阶段失败") || strings.HasPrefix(s, "派发阶段")
+}
+
+func stripWorkerLogErrorPrefix(line string) string {
+	s := strings.TrimSpace(line)
+	for _, prefix := range []string{
+		"[jasna-studio] 错误：",
+		"[jasna-studio] 错误:",
+		"[jasna-studio] 拉取输入视频失败:",
+		"[jasna-studio] 拉取输入视频失败：",
+		"[jasna-studio] 上传失败:",
+		"[jasna-studio] 上传失败：",
+	} {
+		if strings.HasPrefix(s, prefix) {
+			s = strings.TrimSpace(strings.TrimPrefix(s, prefix))
+		}
+	}
+	return s
+}
+
+// ExtractFailureReasonFromLog inspects the task log tail from bottom to top and extracts a human-readable root cause.
+func ExtractFailureReasonFromLog(rawTail string) string {
+	if strings.TrimSpace(rawTail) == "" {
+		return ""
+	}
+	lines := splitCleanedLines(rawTail)
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(lines[i])
+		if line == "" || reStageMarkerLine.MatchString(line) {
+			continue
+		}
+		cleaned := stripWorkerLogErrorPrefix(line)
+		if cleaned == "" {
+			continue
+		}
+		low := strings.ToLower(cleaned)
+		if strings.Contains(low, "cuda out of memory") ||
+			strings.Contains(low, "outofmemoryerror") ||
+			strings.Contains(low, "cumemalloc") ||
+			strings.Contains(low, "cublas_status_alloc_failed") ||
+			strings.Contains(low, "out of memory") {
+			return "显存不足 (CUDA OOM)：" + truncateRunes(cleaned, 140)
+		}
+		if strings.Contains(low, "oom-killer") ||
+			strings.Contains(low, "sigkill") ||
+			strings.Contains(low, "exit status 137") ||
+			low == "killed" ||
+			strings.HasSuffix(low, " killed") ||
+			strings.Contains(low, ": killed") {
+			return "进程被系统强杀（疑似内存或显存耗尽 / OOM）"
+		}
+		if strings.Contains(low, "no space left on device") || strings.Contains(low, "disk full") {
+			return "节点磁盘空间不足 (No space left on device)"
+		}
+		if reHTTP403.MatchString(cleaned) {
+			return "HTTP 403 拒绝访问（链接已过期或无访问权限）"
+		}
+		if reHTTP404.MatchString(cleaned) ||
+			(strings.Contains(low, "not found") &&
+				(strings.Contains(low, "http") || strings.Contains(low, "status") || strings.Contains(low, "download") ||
+					strings.Contains(low, "curl") || strings.Contains(low, "wget") || strings.Contains(low, "rclone") ||
+					strings.Contains(low, "拉取") || strings.Contains(low, "下载"))) {
+			return "HTTP 404 资源不存在（链接失效或路径错误）"
+		}
+		if reHTTP401.MatchString(cleaned) {
+			return "HTTP 401 未授权（需要鉴权或链接已失效）"
+		}
+		if reHTTP429.MatchString(cleaned) {
+			return "HTTP 429 请求过于频繁被限流"
+		}
+		if reHTTP5xx.MatchString(cleaned) {
+			return "远端服务器错误 (HTTP 5xx)"
+		}
+		if strings.Contains(low, "no such host") ||
+			strings.Contains(low, "temporary failure in name resolution") ||
+			strings.Contains(low, "could not resolve host") {
+			return "域名解析失败（DNS 或网络异常）"
+		}
+		if strings.Contains(low, "connection refused") ||
+			strings.Contains(low, "connection reset") ||
+			strings.Contains(low, "i/o timeout") ||
+			strings.Contains(low, "timed out") ||
+			strings.Contains(low, "tls handshake") ||
+			strings.Contains(low, "unexpected eof") ||
+			strings.Contains(low, "broken pipe") {
+			return "网络连接超时或中断（" + truncateRunes(cleaned, 120) + "）"
+		}
+		if strings.Contains(low, "permission denied") {
+			return "文件或目录权限不足（" + truncateRunes(cleaned, 120) + "）"
+		}
+		if strings.Contains(low, "no such file or directory") {
+			return "文件或目录不存在（" + truncateRunes(cleaned, 120) + "）"
+		}
+		if strings.Contains(low, "invalid data found when processing input") ||
+			strings.Contains(low, "moov atom not found") ||
+			strings.Contains(cleaned, "不是有效视频") ||
+			strings.Contains(cleaned, "缺少视频流") {
+			return "视频文件损坏或不是有效视频格式"
+		}
+		if strings.Contains(low, "nvenc") ||
+			strings.Contains(low, "openencodesession") ||
+			strings.Contains(low, "cuda driver") ||
+			(strings.Contains(low, "nvidia-smi") && strings.Contains(low, "fail")) {
+			return "GPU 驱动或 NVENC 编码器异常（" + truncateRunes(cleaned, 120) + "）"
+		}
+		if strings.Contains(low, "license") ||
+			strings.Contains(cleaned, "尚未完成 Jasna 在线激活") ||
+			strings.Contains(cleaned, "未激活") {
+			return "Jasna 在线激活或授权异常（" + truncateRunes(cleaned, 120) + "）"
+		}
+	}
+
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(lines[i])
+		if line == "" || reStageMarkerLine.MatchString(line) {
+			continue
+		}
+		cleaned := stripWorkerLogErrorPrefix(line)
+		low := strings.ToLower(cleaned)
+		if strings.Contains(line, "[jasna-studio] 错误") ||
+			strings.Contains(line, "[jasna-studio] 拉取输入视频失败") ||
+			strings.Contains(line, "[jasna-studio] 上传失败") ||
+			strings.Contains(low, "runtimeerror:") ||
+			strings.Contains(low, "valueerror:") ||
+			strings.Contains(low, "error:") ||
+			strings.Contains(low, "fatal:") ||
+			strings.Contains(low, "exception:") {
+			return truncateRunes(cleaned, 180)
+		}
+	}
+	return ""
+}
+
+func resolveFailedStageKey(lastStage string, stages []StageStep, rawTail, mode, model, upscale string) string {
+	cand := strings.ToLower(strings.TrimSpace(lastStage))
+	if cand == "failed" || cand == "cancelled" {
+		cand = ""
+	}
+	for _, st := range stages {
+		if st.Status == "failed" && strings.TrimSpace(st.Key) != "" {
+			stKey := strings.ToLower(strings.TrimSpace(st.Key))
+			if cand == "" || cand == "processing" {
+				cand = stKey
+			}
+			break
+		}
+	}
+	if cand == "" && rawTail != "" {
+		if m := reStageMarkerLine.FindAllStringSubmatch(rawTail, -1); len(m) > 0 {
+			cand = strings.ToLower(strings.TrimSpace(m[len(m)-1][1]))
+		}
+	}
+	if (cand == "" || cand == "processing") && rawTail != "" {
+		effStage, _, _, _, _ := ParseTaskStageAndProgressForModel("processing", mode, model, upscale, rawTail)
+		if isProcessingSubStage(effStage) {
+			cand = effStage
+		}
+	}
+	return cand
+}
+
+// FormatTaskFailureReason formats a failure message that states both the failed stage and the concrete cause.
+func FormatTaskFailureReason(t *TaskStatus, rawTail string) string {
+	if t == nil {
+		return "执行阶段报错：未知错误"
+	}
+	rawErr := strings.TrimSpace(t.Error)
+	if hasStageErrorPrefix(rawErr) && !isGenericTaskError(rawErr) {
+		return rawErr
+	}
+
+	stageKey := resolveFailedStageKey(t.LastStage, t.Stages, rawTail, t.Mode, t.Model, t.Upscale)
+	stageLabel := StageDisplayNameCN(stageKey, t.Mode)
+	logReason := ExtractFailureReasonFromLog(rawTail)
+
+	var reason string
+	switch {
+	case logReason != "" && isGenericTaskError(rawErr):
+		if strings.Contains(rawErr, "后台 tmux 进程意外退出") {
+			reason = logReason + "（后台 tmux 进程已退出）"
+		} else {
+			reason = logReason
+		}
+	case rawErr != "":
+		if strings.Contains(rawErr, "后台 tmux 进程意外退出") {
+			reason = "后台 tmux 进程意外退出（疑似 OOM 或进程崩溃，请检查处理日志）"
+		} else {
+			reason = rawErr
+		}
+	case logReason != "":
+		reason = logReason
+	case t.ExitCode != 0:
+		reason = fmt.Sprintf("进程异常退出 (退出码 %d)", t.ExitCode)
+	default:
+		reason = "未知错误，请检查处理日志"
+	}
+
+	return stageLabel + "报错：" + reason
+}
+
+// FormatManagedFailureReason formats a stage-qualified error message for ManagedTask records.
+func FormatManagedFailureReason(rawErr, lastStage string, stages []StageStep, mode string, exitCode int) string {
+	return FormatTaskFailureReason(&TaskStatus{
+		Error:     rawErr,
+		LastStage: lastStage,
+		Stages:    stages,
+		Mode:      mode,
+		ExitCode:  exitCode,
+	}, "")
+}
+
+func isNonRetryableDownloadError(errMsg string) bool {
+	s := strings.TrimSpace(errMsg)
+	if s == "" {
+		return false
+	}
+	low := strings.ToLower(s)
+	if reHTTP429.MatchString(s) || reHTTP5xx.MatchString(s) || reHTTP408.MatchString(s) {
+		return false
+	}
+	for _, transient := range []string{
+		"限流", "overloaded", "connection reset", "connection refused", "connection closed",
+		"i/o timeout", "timed out", "timeout", "unexpected eof", "broken pipe", "tls handshake",
+		"no such host", "name resolution", "could not resolve", "网络连接超时", "网络中断",
+		"域名解析失败", "network is unreachable", "temporary failure",
+	} {
+		if strings.Contains(low, transient) {
+			return false
+		}
+	}
+	if reHTTP404.MatchString(s) || reHTTP401.MatchString(s) || reHTTP403.MatchString(s) || reHTTP4xxPerm.MatchString(s) {
+		return true
+	}
+	for _, perm := range []string{
+		"not found", "资源不存在", "链接失效", "object not found", "does not exist",
+		"未授权", "需要鉴权", "authentication required", "拒绝访问", "access denied",
+		"permission denied", "无访问权限", "invalid url", "unsupported protocol",
+		"链接无效", "不是有效视频", "缺少视频流", "视频文件损坏", "moov atom not found",
+		"invalid data found when processing input", "rclone 远程路径不能为空",
+		"未安装 rclone", "缺少有效的 rclone.conf",
+	} {
+		if strings.Contains(low, perm) {
+			return true
+		}
+	}
+	return false
+}
+
+func isJasnaLicenseCooldownStage(stage string) bool {
+	switch strings.ToLower(strings.TrimSpace(stage)) {
+	case "scanning", "encoding", "denoising", "exporting", "upscaling", "processing":
+		return true
+	default:
+		return false
+	}
+}
+

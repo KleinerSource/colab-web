@@ -2349,6 +2349,17 @@ func (m *Manager) hydrateRawOverview(ctx context.Context, session string, raw ra
 			ComputeBatchProgress(t, subPct, subDetail)
 		}
 		t.Stages = BuildTaskStages(t, tail)
+		if t.Stage == "failed" {
+			if t.LastStage == "" {
+				for _, st := range t.Stages {
+					if st.Status == "failed" && st.Key != "" {
+						t.LastStage = st.Key
+						break
+					}
+				}
+			}
+			t.Error = FormatTaskFailureReason(t, tail)
+		}
 	}
 
 	now := time.Now()

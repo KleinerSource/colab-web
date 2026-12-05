@@ -1044,6 +1044,9 @@ func collectOverviewWithWorkDir(jasnaRoot, workDir string, maxConc int, state *w
 				hasWaiting = true
 			}
 		} else if !alive && isActiveTaskStage(t.Stage) {
+			if t.Stage != "" {
+				t.LastStage = t.Stage
+			}
 			t.Stage = "failed"
 			if t.FinishedAt == "" {
 				t.FinishedAt = utcNow()

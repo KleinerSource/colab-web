@@ -7,11 +7,13 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"jasna-studio/internal/colab"
 	"jasna-studio/internal/config"
+	"jasna-studio/internal/eventlog"
 	"jasna-studio/internal/nodes"
 )
 
@@ -1387,5 +1389,1441 @@ func TestPollOnlineSessionsRequeuesVanishedSession(t *testing.T) {
 	}
 	if cached := mgr.cachedOverviewClone("edcb1a"); cached != nil {
 		t.Fatalf("expected vanished session overviewCache to be purged, got %+v", cached)
+	}
+}
+
+func TestSyncNodeOverviewRedispatchSameNodeDoesNotPingPongOrSpamNotifications(t *testing.T) {
+	tmp := t.TempDir()
+	store, err := config.NewStore(filepath.Join(tmp, "config.json"), config.AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	mgr := NewManager(&spyRunner{}, store, nil, nil)
+	defer mgr.Shutdown()
+
+	var mu sync.Mutex
+	var failedEvents []eventlog.Entry
+	mgr.SetEventHook(func(e eventlog.Entry) {
+		if e.Action == "jasna.failed" {
+			mu.Lock()
+			failedEvents = append(failedEvents, e)
+			mu.Unlock()
+		}
+	})
+
+	now := time.Now().UTC()
+	oldStarted := now.Add(-2 * time.Minute).Format(time.RFC3339)
+	oldFinished := now.Add(-100 * time.Second).Format(time.RFC3339)
+	newStarted := now.Add(-16 * time.Second).Format(time.RFC3339)
+
+	// 1. StateDispatching task with RemoteTaskID == "" must NOT bind to old failed attempt jasna_old1.
+	mgr.poolStore.AddBatch([]ManagedTask{{
+		ID:               "mt_de4620d2",
+		Title:            "SW-318.mkv",
+		InputSource:      "url",
+		InputItem:        &TaskInputItem{Source: "url", URL: "https://cdn.example.com/SW-318.mkv"},
+		Spec:             TaskSpec{Mode: "run", Model: "ltx-undistilled"},
+		Dispatch:         DispatchPolicy{Mode: DispatchModeAuto},
+		State:            StateDispatching,
+		AssignedNode:     "259bf0",
+		AssignedNodeName: "259bf0",
+		Attempts: []TaskAttempt{
+			{Attempt: 1, NodeKey: "259bf0", RemoteTaskID: "jasna_old1", StartedAt: oldStarted, FinishedAt: oldFinished, Status: "failed", Error: "后台 tmux 进程意外退出，请检查处理日志"},
+		},
+		CreatedAt: oldStarted,
+		UpdatedAt: now.Format(time.RFC3339),
+	}})
+
+	// Even when overview carries both [jasna_new1 (newest), jasna_old1 (older failed)] or only [jasna_old1],
+	// StateDispatching must remain untouched until executeDispatch writes back RemoteTaskID.
+	mgr.scheduler.SyncNodeOverview("259bf0", &DeviceOverview{
+		Session: "259bf0",
+		Tasks: []TaskStatus{
+			{ID: "jasna_old1", PoolTaskID: "mt_de4620d2", Stage: "failed", Error: "后台 tmux 进程意外退出，请检查处理日志", CreatedAt: oldStarted, FinishedAt: oldFinished},
+		},
+	})
+	dispatchingTask, _ := mgr.GetManagedTask("mt_de4620d2")
+	if dispatchingTask.State != StateDispatching || dispatchingTask.RemoteTaskID != "" {
+		t.Fatalf("expected StateDispatching task not to bind to old failed task, got %+v", dispatchingTask)
+	}
+
+	// 2. Simulate corrupted state {StateFailed, RemoteTaskID: "jasna_old1"} while [jasna_new1 (active), jasna_old1 (failed)] exist.
+	// Tick 1 must self-heal to StateRunning + RemoteTaskID="jasna_new1", and stay stable across 5 ticks with 0 failed notifications.
+	_, _ = mgr.poolStore.Update("mt_de4620d2", func(mt *ManagedTask) error {
+		mt.State = StateFailed
+		mt.RemoteTaskID = "jasna_old1"
+		mt.FinishedAt = oldFinished
+		mt.Attempts = append(mt.Attempts, TaskAttempt{
+			Attempt:      2,
+			NodeKey:      "259bf0",
+			RemoteTaskID: "jasna_new1",
+			StartedAt:    newStarted,
+			Status:       "running",
+		})
+		return nil
+	})
+
+	activePairOverview := &DeviceOverview{
+		Session: "259bf0",
+		Tasks: []TaskStatus{
+			{ID: "jasna_new1", PoolTaskID: "mt_de4620d2", Stage: "scanning", Progress: 10, TmuxAlive: true, CreatedAt: newStarted, StartedAt: newStarted, UpdatedAt: now.Format(time.RFC3339)},
+			{ID: "jasna_old1", PoolTaskID: "mt_de4620d2", Stage: "failed", Error: "后台 tmux 进程意外退出，请检查处理日志", CreatedAt: oldStarted, FinishedAt: oldFinished},
+		},
+	}
+	for i := 0; i < 5; i++ {
+		mgr.scheduler.SyncNodeOverview("259bf0", activePairOverview)
+		cur, _ := mgr.GetManagedTask("mt_de4620d2")
+		if cur.State != StateRunning || cur.RemoteTaskID != "jasna_new1" {
+			t.Fatalf("tick %d: expected self-healed StateRunning tracking jasna_new1, got state=%s remote=%s", i+1, cur.State, cur.RemoteTaskID)
+		}
+	}
+	mu.Lock()
+	if len(failedEvents) != 0 {
+		t.Fatalf("expected 0 jasna.failed events during active ticks, got %d: %+v", len(failedEvents), failedEvents)
+	}
+	mu.Unlock()
+
+	// 3. When jasna_new1 actually fails after 16s, repeated SyncNodeOverview calls must emit exactly 1 failed notification with accurate duration.
+	newFinished := now.Format(time.RFC3339)
+	failedOverview := &DeviceOverview{
+		Session: "259bf0",
+		Tasks: []TaskStatus{
+			{ID: "jasna_new1", PoolTaskID: "mt_de4620d2", Stage: "failed", Error: "后台 tmux 进程意外退出，请检查处理日志", CreatedAt: newStarted, StartedAt: newStarted, FinishedAt: newFinished, UpdatedAt: newFinished},
+			{ID: "jasna_old1", PoolTaskID: "mt_de4620d2", Stage: "failed", Error: "后台 tmux 进程意外退出，请检查处理日志", CreatedAt: oldStarted, FinishedAt: oldFinished},
+		},
+	}
+	for i := 0; i < 3; i++ {
+		mgr.scheduler.SyncNodeOverview("259bf0", failedOverview)
+	}
+	finalTask, _ := mgr.GetManagedTask("mt_de4620d2")
+	if finalTask.State != StateFailed || finalTask.RemoteTaskID != "jasna_new1" {
+		t.Fatalf("expected final StateFailed on jasna_new1, got %+v", finalTask)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(failedEvents) != 1 {
+		t.Fatalf("expected exactly 1 jasna.failed event, got %d: %+v", len(failedEvents), failedEvents)
+	}
+	if !strings.Contains(failedEvents[0].Detail, "耗时 16秒") {
+		t.Fatalf("expected failure detail to include exact duration '耗时 16秒', got %q", failedEvents[0].Detail)
+	}
+}
+
+func TestSyncNodeOverviewRunningTaskDoesNotFallbackToOlderFailedAttempt(t *testing.T) {
+	tmp := t.TempDir()
+	store, err := config.NewStore(filepath.Join(tmp, "config.json"), config.AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	mgr := NewManager(&spyRunner{}, store, nil, nil)
+	defer mgr.Shutdown()
+
+	var failedCount int
+	mgr.SetEventHook(func(e eventlog.Entry) {
+		if e.Action == "jasna.failed" {
+			failedCount++
+		}
+	})
+
+	now := time.Now().UTC()
+	nowISO := now.Format(time.RFC3339)
+	mgr.poolStore.AddBatch([]ManagedTask{{
+		ID:               "mt_nofallback",
+		Title:            "clip.mp4",
+		InputSource:      "url",
+		InputItem:        &TaskInputItem{Source: "url", URL: "https://cdn.example.com/clip.mp4"},
+		Spec:             TaskSpec{Mode: "run", Model: "ltx-undistilled"},
+		Dispatch:         DispatchPolicy{Mode: DispatchModeAuto},
+		State:            StateRunning,
+		AssignedNode:     "ssh::n1",
+		AssignedNodeName: "n1",
+		RemoteTaskID:     "jasna_new2",
+		Stage:            "denoising",
+		StartedAt:        nowISO,
+		Attempts: []TaskAttempt{
+			{Attempt: 1, NodeKey: "ssh::n1", RemoteTaskID: "jasna_old2", Status: "failed"},
+			{Attempt: 2, NodeKey: "ssh::n1", RemoteTaskID: "jasna_new2", Status: "running", StartedAt: nowISO},
+		},
+		CreatedAt: nowISO,
+		UpdatedAt: nowISO,
+	}})
+
+	// Receive stale overview containing only jasna_old2 (jasna_new2 temporarily absent)
+	mgr.scheduler.SyncNodeOverview("ssh::n1", &DeviceOverview{
+		Session: "ssh::n1",
+		Tasks: []TaskStatus{
+			{ID: "jasna_old2", PoolTaskID: "mt_nofallback", Stage: "failed", Error: "old error"},
+		},
+	})
+
+	got, _ := mgr.GetManagedTask("mt_nofallback")
+	if got.State != StateRunning || got.RemoteTaskID != "jasna_new2" {
+		t.Fatalf("expected running task with RemoteTaskID=jasna_new2 not to fall back to jasna_old2, got %+v", got)
+	}
+	if failedCount != 0 {
+		t.Fatalf("expected 0 failed notifications, got %d", failedCount)
+	}
+}
+
+func TestSyncNodeOverviewGuardsSucceededAndFreshCancelledTasks(t *testing.T) {
+	tmp := t.TempDir()
+	store, err := config.NewStore(filepath.Join(tmp, "config.json"), config.AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	mgr := NewManager(&spyRunner{}, store, nil, nil)
+	defer mgr.Shutdown()
+
+	now := time.Now().UTC()
+	finishedRecent := now.Add(-1 * time.Second).Format(time.RFC3339)
+	staleUpdated := now.Add(-3 * time.Second).Format(time.RFC3339)
+	freshUpdated := now.Format(time.RFC3339)
+
+	mgr.poolStore.AddBatch([]ManagedTask{
+		{
+			ID:           "mt_done_guard",
+			Title:        "done.mp4",
+			InputSource:  "url",
+			InputItem:    &TaskInputItem{Source: "url", URL: "https://cdn.example.com/done.mp4"},
+			Spec:         TaskSpec{Mode: "run", Model: "ltx-undistilled"},
+			Dispatch:     DispatchPolicy{Mode: DispatchModeAuto},
+			State:        StateSucceeded,
+			AssignedNode: "ssh::n2",
+			RemoteTaskID: "jasna_done2",
+			Stage:        "succeeded",
+			FinishedAt:   finishedRecent,
+			CreatedAt:    staleUpdated,
+			UpdatedAt:    finishedRecent,
+		},
+		{
+			ID:           "mt_cancel_guard",
+			Title:        "cancel.mp4",
+			InputSource:  "url",
+			InputItem:    &TaskInputItem{Source: "url", URL: "https://cdn.example.com/cancel.mp4"},
+			Spec:         TaskSpec{Mode: "run", Model: "ltx-undistilled"},
+			Dispatch:     DispatchPolicy{Mode: DispatchModeAuto},
+			State:        StateCancelled,
+			AssignedNode: "ssh::n1",
+			RemoteTaskID: "jasna_can1",
+			Stage:        "cancelled",
+			ResumeCount:  0,
+			FinishedAt:   finishedRecent,
+			CreatedAt:    staleUpdated,
+			UpdatedAt:    finishedRecent,
+		},
+	})
+
+	// 1. StateSucceeded must NOT be reverted to StateRunning; stale active frame before cancel must NOT bounce StateCancelled.
+	mgr.scheduler.SyncNodeOverview("ssh::n1", &DeviceOverview{
+		Session: "ssh::n1",
+		Tasks: []TaskStatus{
+			{ID: "jasna_old_n1", PoolTaskID: "mt_done_guard", Stage: "processing", TmuxAlive: true, UpdatedAt: freshUpdated},
+			{ID: "jasna_can1", PoolTaskID: "mt_cancel_guard", Stage: "denoising", TmuxAlive: true, ResumeCount: 0, UpdatedAt: staleUpdated},
+		},
+	})
+	doneGot, _ := mgr.GetManagedTask("mt_done_guard")
+	if doneGot.State != StateSucceeded || doneGot.AssignedNode != "ssh::n2" {
+		t.Fatalf("expected StateSucceeded task not to revert, got %+v", doneGot)
+	}
+	cancelGot, _ := mgr.GetManagedTask("mt_cancel_guard")
+	if cancelGot.State != StateCancelled {
+		t.Fatalf("expected freshly cancelled task not to bounce on stale pre-cancel frame, got %+v", cancelGot)
+	}
+
+	// 2. Explicit resume on node (ResumeCount: 1) MUST promote StateCancelled back to StateRunning.
+	mgr.scheduler.SyncNodeOverview("ssh::n1", &DeviceOverview{
+		Session: "ssh::n1",
+		Tasks: []TaskStatus{
+			{ID: "jasna_can1", PoolTaskID: "mt_cancel_guard", Stage: "denoising", TmuxAlive: true, ResumeCount: 1, UpdatedAt: freshUpdated},
+		},
+	})
+	resumedGot, _ := mgr.GetManagedTask("mt_cancel_guard")
+	if resumedGot.State != StateRunning || resumedGot.ResumeCount != 1 {
+		t.Fatalf("expected explicitly resumed cancelled task to promote to StateRunning, got %+v", resumedGot)
+	}
+}
+
+func TestRunDispatchCycleSerializesConcurrentSlotAllocation(t *testing.T) {
+	tmp := t.TempDir()
+	sessFile := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessFile, []byte(`{"259bf0":{"name":"259bf0","endpoint":"m-s-259bf0"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "config.json"), config.AppOverrides{
+		SessionConfigPath: sessFile,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	runner := &mockReclaimColabRunner{}
+	runner.setSessions(
+		"[259bf0] m-s-259bf0 | Hardware: T4 | Shape: Standard | Variant: GPU\n",
+		"[259bf0] m-s-259bf0 | Hardware: T4 | Shape: Standard | Variant: GPU | Status: IDLE\n",
+	)
+	colabSvc := colab.NewService(runner, store)
+	defer colabSvc.Shutdown()
+	if _, err := colabSvc.ListSessionsWithOptions(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+
+	var submitCount atomic.Int32
+	spy := &spyRunner{
+		onRun: func(args []string, script string) (colab.RunResult, error) {
+			if strings.Contains(script, "task-submit") {
+				n := submitCount.Add(1)
+				time.Sleep(80 * time.Millisecond)
+				launched := TaskStatus{ID: "jasna_conc_" + string(rune('0'+n)), Stage: "downloading", TmuxAlive: true}
+				b, _ := json.Marshal(launched)
+				return colab.RunResult{Stdout: workerReadySentinel + "\n" + submitSentinel + string(b) + "\n"}, nil
+			}
+			return colab.RunResult{Stdout: workerReadySentinel + "\n"}, nil
+		},
+	}
+
+	reg := nodes.NewRegistry(store, colabSvc)
+	mgr := NewManager(spy, store, nil, nil)
+	mgr.SetRegistry(reg)
+	defer mgr.Shutdown()
+
+	mgr.mu.Lock()
+	mgr.overviewCache["259bf0"] = overviewCacheEntry{
+		fetchedAt: time.Now(),
+		data: &DeviceOverview{
+			Session:       "259bf0",
+			MaxConcurrent: 1,
+			GPUs:          []GPUStatus{{Index: 0, Name: "Tesla T4", MemTotalMB: 15360}},
+			Env:           EnvStatus{JasnaInstalled: true, Activated: true, WorkerVersion: minWorkerVersionForStaging, DiskFreeGB: 100},
+		},
+	}
+	mgr.mu.Unlock()
+
+	nowISO := time.Now().UTC().Format(time.RFC3339)
+	mgr.poolStore.AddBatch([]ManagedTask{
+		{
+			ID:          "mt_conc_1",
+			Title:       "a.mp4",
+			InputSource: "url",
+			InputItem:   &TaskInputItem{Source: "url", URL: "https://cdn.example.com/a.mp4"},
+			Spec:        TaskSpec{Mode: "trial", Model: "ltx-undistilled", UploadMode: "none"},
+			Dispatch:    DispatchPolicy{Mode: DispatchModeAuto},
+			State:       StatePending,
+			QueueOrder:  1,
+			CreatedAt:   nowISO,
+			UpdatedAt:   nowISO,
+		},
+		{
+			ID:          "mt_conc_2",
+			Title:       "b.mp4",
+			InputSource: "url",
+			InputItem:   &TaskInputItem{Source: "url", URL: "https://cdn.example.com/b.mp4"},
+			Spec:        TaskSpec{Mode: "trial", Model: "ltx-undistilled", UploadMode: "none"},
+			Dispatch:    DispatchPolicy{Mode: DispatchModeAuto},
+			State:       StatePending,
+			QueueOrder:  2,
+			CreatedAt:   nowISO,
+			UpdatedAt:   nowISO,
+		},
+	})
+
+	startGate := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-startGate
+			mgr.scheduler.runDispatchCycle()
+		}()
+	}
+	close(startGate)
+	wg.Wait()
+	mgr.scheduler.wg.Wait()
+
+	if gotSubmits := submitCount.Load(); gotSubmits != 1 {
+		t.Fatalf("expected exactly 1 remote task submit on 1-GPU node under concurrent runDispatchCycle, got %d", gotSubmits)
+	}
+	t1, _ := mgr.GetManagedTask("mt_conc_1")
+	t2, _ := mgr.GetManagedTask("mt_conc_2")
+	if t1.State != StateRunning || t2.State != StatePending {
+		t.Fatalf("expected mt_conc_1=running and mt_conc_2=pending, got t1=%s t2=%s", t1.State, t2.State)
+	}
+}
+
+func TestFormatTaskFailureReasonExplainsStageAndCause(t *testing.T) {
+	// 1. Download stage HTTP 403 error replacing generic/raw message
+	dlErr := FormatTaskFailureReason(&TaskStatus{
+		Stage:     "failed",
+		LastStage: "downloading",
+		Mode:      "run",
+		Error:     "下载失败",
+	}, "=== [COLAB_STAGE:downloading] ===\ncurl: (22) The requested URL returned error: 403 Forbidden\n")
+	if !strings.Contains(dlErr, "下载阶段报错：") || !strings.Contains(dlErr, "HTTP 403") {
+		t.Fatalf("expected download stage + HTTP 403 reason, got %q", dlErr)
+	}
+
+	// 2. Download stage rclone failure
+	rcloneErr := FormatTaskFailureReason(&TaskStatus{
+		Stage:     "failed",
+		LastStage: "downloading",
+		Mode:      "run",
+		Error:     "rclone 拉取视频失败 (退出码 1)",
+	}, "")
+	if !strings.Contains(rcloneErr, "下载阶段报错：") || !strings.Contains(rcloneErr, "rclone") {
+		t.Fatalf("expected download stage + rclone reason, got %q", rcloneErr)
+	}
+
+	// 3. Denoising stage CUDA OOM replacing generic tmux exit message
+	oomErr := FormatTaskFailureReason(&TaskStatus{
+		Stage:     "failed",
+		LastStage: "denoising",
+		Mode:      "run",
+		Error:     "后台 tmux 进程意外退出，请检查处理日志",
+	}, "=== [COLAB_STAGE:processing] ===\nRuntimeError: CUDA out of memory. Tried to allocate 2.00 GiB\n")
+	if !strings.Contains(oomErr, "AI 推理阶段报错：") || !strings.Contains(oomErr, "显存不足 (CUDA OOM)") {
+		t.Fatalf("expected AI inference stage + CUDA OOM reason, got %q", oomErr)
+	}
+
+	// 4. Encoding stage SIGKILL / Killed
+	killErr := FormatTaskFailureReason(&TaskStatus{
+		Stage:     "failed",
+		LastStage: "encoding",
+		Mode:      "run",
+		Error:     "后台 tmux 进程意外退出，请检查处理日志",
+	}, "=== [COLAB_STAGE:processing] ===\nLTX 2/4 encode 50%|...| 100/200\nKilled\n")
+	if !strings.Contains(killErr, "VAE 编码阶段报错：") || !strings.Contains(killErr, "OOM") {
+		t.Fatalf("expected VAE encoding stage + OOM reason, got %q", killErr)
+	}
+
+	// 5. Uploading stage error
+	upErr := FormatTaskFailureReason(&TaskStatus{
+		Stage:     "failed",
+		LastStage: "uploading",
+		Mode:      "run",
+		Error:     "Google Drive 配额已满",
+	}, "")
+	if !strings.Contains(upErr, "上传成品阶段报错：") || !strings.Contains(upErr, "配额已满") {
+		t.Fatalf("expected upload stage + reason, got %q", upErr)
+	}
+
+	// 6. Idempotent when already formatted
+	if got := FormatTaskFailureReason(&TaskStatus{Stage: "failed", LastStage: "downloading", Error: dlErr}, ""); got != dlErr {
+		t.Fatalf("expected idempotent formatting, got %q vs %q", got, dlErr)
+	}
+}
+
+func TestSchedulerRetriesFailedTaskUpTo3TimesThenPausesAndDispatchesOthers(t *testing.T) {
+	tmp := t.TempDir()
+	sessFile := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessFile, []byte(`{"n_1gpu":{"name":"n_1gpu","endpoint":"m-s-n_1gpu"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "config.json"), config.AppOverrides{
+		SessionConfigPath: sessFile,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	runner := &mockReclaimColabRunner{}
+	runner.setSessions(
+		"[n_1gpu] m-s-n_1gpu | Hardware: T4 | Shape: Standard | Variant: GPU\n",
+		"[n_1gpu] m-s-n_1gpu | Hardware: T4 | Shape: Standard | Variant: GPU | Status: IDLE\n",
+	)
+	colabSvc := colab.NewService(runner, store)
+	defer colabSvc.Shutdown()
+	if _, err := colabSvc.ListSessionsWithOptions(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+
+	var submitSeq atomic.Int32
+	spy := &spyRunner{
+		onRun: func(args []string, script string) (colab.RunResult, error) {
+			if strings.Contains(script, "task-submit") {
+				n := submitSeq.Add(1)
+				launched := TaskStatus{ID: "jasna_try_" + string(rune('0'+n)), Stage: "downloading", TmuxAlive: true}
+				b, _ := json.Marshal(launched)
+				return colab.RunResult{Stdout: workerReadySentinel + "\n" + submitSentinel + string(b) + "\n"}, nil
+			}
+			return colab.RunResult{Stdout: workerReadySentinel + "\n"}, nil
+		},
+	}
+
+	reg := nodes.NewRegistry(store, colabSvc)
+	mgr := NewManager(spy, store, nil, nil)
+	mgr.SetRegistry(reg)
+	defer mgr.Shutdown()
+
+	var evMu sync.Mutex
+	var failedEvents []eventlog.Entry
+	mgr.SetEventHook(func(e eventlog.Entry) {
+		if e.Action == "jasna.failed" {
+			evMu.Lock()
+			failedEvents = append(failedEvents, e)
+			evMu.Unlock()
+		}
+	})
+
+	setNodeIdle := func() {
+		mgr.mu.Lock()
+		mgr.overviewCache["n_1gpu"] = overviewCacheEntry{
+			fetchedAt: time.Now(),
+			data: &DeviceOverview{
+				Session:       "n_1gpu",
+				MaxConcurrent: 1,
+				GPUs:          []GPUStatus{{Index: 0, Name: "Tesla T4", MemTotalMB: 15360}},
+				Env:           EnvStatus{JasnaInstalled: true, Activated: true, WorkerVersion: minWorkerVersionForStaging, DiskFreeGB: 100},
+			},
+		}
+		mgr.mu.Unlock()
+	}
+	setNodeIdle()
+
+	nowISO := time.Now().UTC().Format(time.RFC3339)
+	mgr.poolStore.AddBatch([]ManagedTask{
+		{
+			ID:          "mt_bad",
+			Title:       "bad-link.mkv",
+			InputSource: "url",
+			InputItem:   &TaskInputItem{Source: "url", URL: "https://cdn.example.com/bad.mkv"},
+			Spec:        TaskSpec{Mode: "trial", Model: "ltx-undistilled", UploadMode: "none"},
+			Dispatch:    DispatchPolicy{Mode: DispatchModeAuto, AllowAutoReassign: true, MaxRetries: 3},
+			State:       StatePending,
+			QueueOrder:  1,
+			CreatedAt:   nowISO,
+			UpdatedAt:   nowISO,
+		},
+		{
+			ID:          "mt_good",
+			Title:       "good-video.mp4",
+			InputSource: "url",
+			InputItem:   &TaskInputItem{Source: "url", URL: "https://cdn.example.com/good.mp4"},
+			Spec:        TaskSpec{Mode: "trial", Model: "ltx-undistilled", UploadMode: "none"},
+			Dispatch:    DispatchPolicy{Mode: DispatchModeAuto, AllowAutoReassign: true, MaxRetries: 3},
+			State:       StatePending,
+			QueueOrder:  2,
+			CreatedAt:   nowISO,
+			UpdatedAt:   nowISO,
+		},
+	})
+
+	// Initial dispatch picks mt_bad (QueueOrder=1)
+	mgr.scheduler.runDispatchCycle()
+	mgr.scheduler.wg.Wait()
+	bad, _ := mgr.GetManagedTask("mt_bad")
+	if bad.State != StateRunning {
+		t.Fatalf("expected mt_bad to start running first, got %s", bad.State)
+	}
+
+	failBad := func(remoteID string) {
+		mgr.scheduler.SyncNodeOverview("n_1gpu", &DeviceOverview{
+			Session:       "n_1gpu",
+			MaxConcurrent: 1,
+			GPUs:          []GPUStatus{{Index: 0, Name: "Tesla T4", MemTotalMB: 15360}},
+			Env:           EnvStatus{JasnaInstalled: true, Activated: true, WorkerVersion: minWorkerVersionForStaging, DiskFreeGB: 100},
+			Tasks: []TaskStatus{{
+				ID:         remoteID,
+				PoolTaskID: "mt_bad",
+				Mode:       "trial",
+				Stage:      "failed",
+				LastStage:  "downloading",
+				Error:      "下载阶段报错：HTTP 429 请求过于频繁被限流",
+			}},
+		})
+	}
+
+	// Failure #1 -> RetryCount=1, mt_bad moves to tail (QueueOrder > mt_good), mt_good dispatches next!
+	failBad(bad.RemoteTaskID)
+	bad1, _ := mgr.GetManagedTask("mt_bad")
+	good1, _ := mgr.GetManagedTask("mt_good")
+	if bad1.State != StatePending || bad1.RetryCount != 1 || bad1.QueueOrder <= good1.QueueOrder {
+		t.Fatalf("expected mt_bad pending at tail with RetryCount=1, got state=%s retry=%d qBad=%d qGood=%d", bad1.State, bad1.RetryCount, bad1.QueueOrder, good1.QueueOrder)
+	}
+	if !strings.Contains(bad1.WaitReason, "下载阶段报错") || !strings.Contains(bad1.WaitReason, "(1/3)") {
+		t.Fatalf("expected clear download retry WaitReason, got %q", bad1.WaitReason)
+	}
+
+	setNodeIdle()
+	mgr.scheduler.runDispatchCycle()
+	mgr.scheduler.wg.Wait()
+	goodRunning, _ := mgr.GetManagedTask("mt_good")
+	if goodRunning.State != StateRunning {
+		t.Fatalf("expected mt_good to be dispatched ahead of retried mt_bad, got %s", goodRunning.State)
+	}
+
+	// Succeed mt_good so node is free to retry mt_bad
+	mgr.scheduler.SyncNodeOverview("n_1gpu", &DeviceOverview{
+		Session:       "n_1gpu",
+		MaxConcurrent: 1,
+		GPUs:          []GPUStatus{{Index: 0, Name: "Tesla T4", MemTotalMB: 15360}},
+		Env:           EnvStatus{JasnaInstalled: true, Activated: true, WorkerVersion: minWorkerVersionForStaging, DiskFreeGB: 100},
+		Tasks: []TaskStatus{{
+			ID:         goodRunning.RemoteTaskID,
+			PoolTaskID: "mt_good",
+			Stage:      "succeeded",
+			Progress:   100,
+		}},
+	})
+	setNodeIdle()
+
+	// Retry #1 & Retry #2 fail -> still requeues cleanly (RetryCount=2, RetryCount=3)
+	for wantRetry := 2; wantRetry <= 3; wantRetry++ {
+		mgr.scheduler.runDispatchCycle()
+		mgr.scheduler.wg.Wait()
+		curBad, _ := mgr.GetManagedTask("mt_bad")
+		if curBad.State != StateRunning {
+			t.Fatalf("expected mt_bad running before failure #%d, got %s", wantRetry, curBad.State)
+		}
+		failBad(curBad.RemoteTaskID)
+		afterFail, _ := mgr.GetManagedTask("mt_bad")
+		if afterFail.State != StatePending || afterFail.RetryCount != wantRetry {
+			t.Fatalf("expected mt_bad pending with RetryCount=%d, got state=%s retry=%d", wantRetry, afterFail.State, afterFail.RetryCount)
+		}
+		setNodeIdle()
+	}
+
+	evMu.Lock()
+	if len(failedEvents) != 0 {
+		t.Fatalf("expected 0 terminal failed notifications during intermediate 3 retries, got %d", len(failedEvents))
+	}
+	evMu.Unlock()
+
+	// Add another pending task mt_other to verify it dispatches immediately after mt_bad hits max 3 retries and pauses
+	mgr.poolStore.AddBatch([]ManagedTask{{
+		ID:          "mt_other",
+		Title:       "next-in-queue.mp4",
+		InputSource: "url",
+		InputItem:   &TaskInputItem{Source: "url", URL: "https://cdn.example.com/other.mp4"},
+		Spec:        TaskSpec{Mode: "trial", Model: "ltx-undistilled", UploadMode: "none"},
+		Dispatch:    DispatchPolicy{Mode: DispatchModeAuto, AllowAutoReassign: true, MaxRetries: 3},
+		State:       StatePending,
+		QueueOrder:  999,
+		CreatedAt:   nowISO,
+		UpdatedAt:   nowISO,
+	}})
+
+	// Dispatch retry #3 (mt_bad has lower QueueOrder than mt_other), then fail it -> MUST auto-pause!
+	mgr.scheduler.runDispatchCycle()
+	mgr.scheduler.wg.Wait()
+	curBad3, _ := mgr.GetManagedTask("mt_bad")
+	if curBad3.State != StateRunning {
+		t.Fatalf("expected mt_bad running for 3rd retry, got %s", curBad3.State)
+	}
+	failBad(curBad3.RemoteTaskID)
+	setNodeIdle()
+	mgr.scheduler.runDispatchCycle()
+	mgr.scheduler.wg.Wait()
+
+	finalBad, _ := mgr.GetManagedTask("mt_bad")
+	if finalBad.State != StatePaused || finalBad.RetryCount != 3 {
+		t.Fatalf("expected mt_bad auto-paused after 3 retries, got state=%s retry=%d", finalBad.State, finalBad.RetryCount)
+	}
+	if !strings.Contains(finalBad.Error, "下载阶段报错") || !strings.Contains(finalBad.Error, "HTTP 429") {
+		t.Fatalf("expected paused task to keep stage+cause Error, got %q", finalBad.Error)
+	}
+	if !strings.Contains(finalBad.WaitReason, "已自动暂停下发") {
+		t.Fatalf("expected clear auto-paused WaitReason, got %q", finalBad.WaitReason)
+	}
+
+	otherAfter, _ := mgr.GetManagedTask("mt_other")
+	if otherAfter.State != StateRunning {
+		t.Fatalf("expected mt_other to be dispatched while mt_bad is paused, got %s", otherAfter.State)
+	}
+
+	evMu.Lock()
+	if len(failedEvents) != 1 || !strings.Contains(failedEvents[0].Detail, "下载阶段报错") || !strings.Contains(failedEvents[0].Detail, "自动暂停") {
+		t.Fatalf("expected exactly 1 terminal paused-failure notification with stage+cause, got %+v", failedEvents)
+	}
+	evMu.Unlock()
+
+	// Unpause resets RetryCount to 0 and clears previous error
+	unpaused, err := mgr.UnpauseManagedTask("mt_bad")
+	if err != nil {
+		t.Fatalf("UnpauseManagedTask failed: %v", err)
+	}
+	if unpaused.State != StatePending || unpaused.RetryCount != 0 || unpaused.Error != "" {
+		t.Fatalf("expected unpaused task reset cleanly, got %+v", unpaused)
+	}
+}
+
+func TestSchedulerSelectBestNodePrefersHealthyNodeOnRetry(t *testing.T) {
+	tmp := t.TempDir()
+	store, err := config.NewStore(filepath.Join(tmp, "config.json"), config.AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	mgr := NewManager(&spyRunner{}, store, nil, nil)
+	defer mgr.Shutdown()
+
+	cands := []NodeScheduleCandidate{
+		{NodeKey: "ssh::n1", Name: "N1", Online: true, OverviewReady: true, JasnaInstalled: true, Activated: true, SupportsStaging: true, FreeSlots: 1, AutoDispatchLimit: 1, Score: 1300},
+		{NodeKey: "ssh::n2", Name: "N2", Online: true, OverviewReady: true, JasnaInstalled: true, Activated: true, SupportsStaging: true, FreeSlots: 1, AutoDispatchLimit: 1, Score: 1280},
+	}
+	task := ManagedTask{
+		ID:          "mt_retry_node",
+		InputSource: "url",
+		Spec:        TaskSpec{Mode: "run", UploadMode: "none"},
+		Dispatch:    DispatchPolicy{Mode: DispatchModeAuto, AllowAutoReassign: true, MaxRetries: 3},
+		Attempts: []TaskAttempt{
+			{Attempt: 1, NodeKey: "ssh::n1", Status: "failed", Error: "下载阶段报错：HTTP 403"},
+		},
+	}
+	picked, reason := mgr.scheduler.selectBestNodeForTask(cands, task)
+	if picked == nil || picked.NodeKey != "ssh::n2" {
+		t.Fatalf("expected retry to prefer healthy node ssh::n2 over failed ssh::n1, got picked=%+v reason=%q", picked, reason)
+	}
+}
+
+func TestSchedulerStopsImmediatelyOnNonRetryableDownloadError(t *testing.T) {
+	// 1. Unit assertions for isNonRetryableDownloadError including filename boundary checks
+	dlCases := []struct {
+		err      string
+		expected bool
+	}{
+		{"下载阶段报错：HTTP 404 资源不存在（链接失效或路径错误）", true},
+		{"下载阶段报错：HTTP 401 未授权（需要鉴权或链接已失效）", true},
+		{"下载阶段报错：HTTP 403 拒绝访问（链接已过期或无访问权限）", true},
+		{"下载阶段报错：rclone 远程路径不能为空", true},
+		{"下载阶段报错：视频文件损坏或不是有效视频格式", true},
+		{"下载阶段报错：HTTP 429 请求过于频繁被限流", false},
+		{"下载阶段报错：远端服务器错误 (HTTP 5xx)", false},
+		{"下载阶段报错：网络连接超时或中断（connection reset by peer）", false},
+		{"下载阶段报错：域名解析失败（DNS 或网络异常）", false},
+		{"下载阶段报错：网络连接超时或中断（downloading SW-404.mkv: i/o timeout）", false},
+	}
+	for _, tc := range dlCases {
+		if got := isNonRetryableDownloadError(tc.err); got != tc.expected {
+			t.Fatalf("isNonRetryableDownloadError(%q) = %v, want %v", tc.err, got, tc.expected)
+		}
+	}
+
+	// 2. End-to-end scheduler check: HTTP 404 and HTTP 403 stop immediately without retry and dispatch next task
+	tmp := t.TempDir()
+	sessFile := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessFile, []byte(`{"n_dl":{"name":"n_dl","endpoint":"m-s-n_dl"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "config.json"), config.AppOverrides{
+		SessionConfigPath: sessFile,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	runner := &mockReclaimColabRunner{}
+	runner.setSessions(
+		"[n_dl] m-s-n_dl | Hardware: T4 | Shape: Standard | Variant: GPU\n",
+		"[n_dl] m-s-n_dl | Hardware: T4 | Shape: Standard | Variant: GPU | Status: IDLE\n",
+	)
+	colabSvc := colab.NewService(runner, store)
+	defer colabSvc.Shutdown()
+	if _, err := colabSvc.ListSessionsWithOptions(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+
+	var submitSeq atomic.Int32
+	spy := &spyRunner{
+		onRun: func(args []string, script string) (colab.RunResult, error) {
+			if strings.Contains(script, "task-submit") {
+				n := submitSeq.Add(1)
+				launched := TaskStatus{ID: "jasna_dl_" + string(rune('0'+n)), Stage: "downloading", TmuxAlive: true}
+				b, _ := json.Marshal(launched)
+				return colab.RunResult{Stdout: workerReadySentinel + "\n" + submitSentinel + string(b) + "\n"}, nil
+			}
+			return colab.RunResult{Stdout: workerReadySentinel + "\n"}, nil
+		},
+	}
+
+	reg := nodes.NewRegistry(store, colabSvc)
+	mgr := NewManager(spy, store, nil, nil)
+	mgr.SetRegistry(reg)
+	defer mgr.Shutdown()
+
+	var evMu sync.Mutex
+	var failedEvents []eventlog.Entry
+	mgr.SetEventHook(func(e eventlog.Entry) {
+		if e.Action == "jasna.failed" {
+			evMu.Lock()
+			failedEvents = append(failedEvents, e)
+			evMu.Unlock()
+		}
+	})
+
+	setNodeIdle := func() {
+		mgr.mu.Lock()
+		mgr.overviewCache["n_dl"] = overviewCacheEntry{
+			fetchedAt: time.Now(),
+			data: &DeviceOverview{
+				Session:       "n_dl",
+				MaxConcurrent: 1,
+				GPUs:          []GPUStatus{{Index: 0, Name: "Tesla T4", MemTotalMB: 15360}},
+				Env:           EnvStatus{JasnaInstalled: true, Activated: true, WorkerVersion: minWorkerVersionForStaging, DiskFreeGB: 100},
+			},
+		}
+		mgr.mu.Unlock()
+	}
+	setNodeIdle()
+
+	nowISO := time.Now().UTC().Format(time.RFC3339)
+	mgr.poolStore.AddBatch([]ManagedTask{
+		{
+			ID:          "mt_404",
+			Title:       "missing-404.mkv",
+			InputSource: "url",
+			InputItem:   &TaskInputItem{Source: "url", URL: "https://cdn.example.com/404.mkv"},
+			Spec:        TaskSpec{Mode: "trial", Model: "ltx-undistilled", UploadMode: "none"},
+			Dispatch:    DispatchPolicy{Mode: DispatchModeAuto, AllowAutoReassign: true, MaxRetries: 3},
+			State:       StatePending,
+			QueueOrder:  1,
+			CreatedAt:   nowISO,
+			UpdatedAt:   nowISO,
+		},
+		{
+			ID:          "mt_403",
+			Title:       "auth-403.mkv",
+			InputSource: "url",
+			InputItem:   &TaskInputItem{Source: "url", URL: "https://cdn.example.com/403.mkv"},
+			Spec:        TaskSpec{Mode: "trial", Model: "ltx-undistilled", UploadMode: "none"},
+			Dispatch:    DispatchPolicy{Mode: DispatchModeAuto, AllowAutoReassign: true, MaxRetries: 3},
+			State:       StatePending,
+			QueueOrder:  2,
+			CreatedAt:   nowISO,
+			UpdatedAt:   nowISO,
+		},
+		{
+			ID:          "mt_next",
+			Title:       "valid.mp4",
+			InputSource: "url",
+			InputItem:   &TaskInputItem{Source: "url", URL: "https://cdn.example.com/valid.mp4"},
+			Spec:        TaskSpec{Mode: "trial", Model: "ltx-undistilled", UploadMode: "none"},
+			Dispatch:    DispatchPolicy{Mode: DispatchModeAuto, AllowAutoReassign: true, MaxRetries: 3},
+			State:       StatePending,
+			QueueOrder:  3,
+			CreatedAt:   nowISO,
+			UpdatedAt:   nowISO,
+		},
+	})
+
+	// 1. Dispatch mt_404 -> fail with HTTP 404 -> immediately StatePaused with RetryCount=0 -> mt_403 dispatches
+	mgr.scheduler.runDispatchCycle()
+	mgr.scheduler.wg.Wait()
+	cur404, _ := mgr.GetManagedTask("mt_404")
+	mgr.scheduler.SyncNodeOverview("n_dl", &DeviceOverview{
+		Session: "n_dl",
+		Tasks: []TaskStatus{{
+			ID:         cur404.RemoteTaskID,
+			PoolTaskID: "mt_404",
+			Mode:       "trial",
+			Stage:      "failed",
+			LastStage:  "downloading",
+			Error:      "下载阶段报错：HTTP 404 资源不存在（链接失效或路径错误）",
+		}},
+	})
+	setNodeIdle()
+	mgr.scheduler.runDispatchCycle()
+	mgr.scheduler.wg.Wait()
+
+	after404, _ := mgr.GetManagedTask("mt_404")
+	if after404.State != StatePaused || after404.RetryCount != 0 {
+		t.Fatalf("expected HTTP 404 download error to pause immediately with 0 retries, got state=%s retry=%d", after404.State, after404.RetryCount)
+	}
+	if !strings.Contains(after404.WaitReason, "不可重试") || !strings.Contains(after404.Error, "HTTP 404") {
+		t.Fatalf("unexpected paused 404 WaitReason/Error: wait=%q err=%q", after404.WaitReason, after404.Error)
+	}
+
+	// 2. mt_403 should now be running -> fail with HTTP 403 -> immediately StatePaused with RetryCount=0 -> mt_next dispatches!
+	cur403, _ := mgr.GetManagedTask("mt_403")
+	if cur403.State != StateRunning {
+		t.Fatalf("expected mt_403 dispatched after mt_404 paused, got %s", cur403.State)
+	}
+	mgr.scheduler.SyncNodeOverview("n_dl", &DeviceOverview{
+		Session: "n_dl",
+		Tasks: []TaskStatus{{
+			ID:         cur403.RemoteTaskID,
+			PoolTaskID: "mt_403",
+			Mode:       "trial",
+			Stage:      "failed",
+			LastStage:  "downloading",
+			Error:      "下载阶段报错：HTTP 403 拒绝访问（链接已过期或无访问权限）",
+		}},
+	})
+	setNodeIdle()
+	mgr.scheduler.runDispatchCycle()
+	mgr.scheduler.wg.Wait()
+
+	after403, _ := mgr.GetManagedTask("mt_403")
+	if after403.State != StatePaused || after403.RetryCount != 0 {
+		t.Fatalf("expected HTTP 403 download error to pause immediately with 0 retries, got state=%s retry=%d", after403.State, after403.RetryCount)
+	}
+	nextTask, _ := mgr.GetManagedTask("mt_next")
+	if nextTask.State != StateRunning {
+		t.Fatalf("expected mt_next to be dispatched while non-retryable tasks paused, got %s", nextTask.State)
+	}
+
+	evMu.Lock()
+	defer evMu.Unlock()
+	if len(failedEvents) != 2 {
+		t.Fatalf("expected 2 immediate failure events (mt_404 and mt_403), got %d", len(failedEvents))
+	}
+}
+
+func TestSchedulerApplies15MinLicenseCooldownForJasnaProcessingStages(t *testing.T) {
+	tmp := t.TempDir()
+	sessFile := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessFile, []byte(`{"n_cd":{"name":"n_cd","endpoint":"m-s-n_cd"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "config.json"), config.AppOverrides{
+		SessionConfigPath: sessFile,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	runner := &mockReclaimColabRunner{}
+	runner.setSessions(
+		"[n_cd] m-s-n_cd | Hardware: T4 | Shape: Standard | Variant: GPU\n",
+		"[n_cd] m-s-n_cd | Hardware: T4 | Shape: Standard | Variant: GPU | Status: IDLE\n",
+	)
+	colabSvc := colab.NewService(runner, store)
+	defer colabSvc.Shutdown()
+	if _, err := colabSvc.ListSessionsWithOptions(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+
+	var submitSeq atomic.Int32
+	spy := &spyRunner{
+		onRun: func(args []string, script string) (colab.RunResult, error) {
+			if strings.Contains(script, "task-submit") {
+				n := submitSeq.Add(1)
+				launched := TaskStatus{ID: "jasna_cd_" + string(rune('0'+n)), Stage: "scanning", TmuxAlive: true}
+				b, _ := json.Marshal(launched)
+				return colab.RunResult{Stdout: workerReadySentinel + "\n" + submitSentinel + string(b) + "\n"}, nil
+			}
+			return colab.RunResult{Stdout: workerReadySentinel + "\n"}, nil
+		},
+	}
+
+	reg := nodes.NewRegistry(store, colabSvc)
+	mgr := NewManager(spy, store, nil, nil)
+	mgr.SetRegistry(reg)
+	defer mgr.Shutdown()
+
+	setNodeIdle := func() {
+		mgr.mu.Lock()
+		mgr.overviewCache["n_cd"] = overviewCacheEntry{
+			fetchedAt: time.Now(),
+			data: &DeviceOverview{
+				Session:       "n_cd",
+				MaxConcurrent: 1,
+				GPUs:          []GPUStatus{{Index: 0, Name: "Tesla T4", MemTotalMB: 15360}},
+				Env:           EnvStatus{JasnaInstalled: true, Activated: true, WorkerVersion: minWorkerVersionForStaging, DiskFreeGB: 100},
+			},
+		}
+		mgr.mu.Unlock()
+	}
+	setNodeIdle()
+
+	// Part 1: Test all 4 core Jasna stages (scanning, encoding, denoising, exporting) under <15m and >=15m directly
+	now := time.Now().UTC()
+	for _, stage := range []string{"scanning", "encoding", "denoising", "exporting"} {
+		// < 15 minutes (4 minutes elapsed) -> requires cooldown until start + 15m
+		start4m := now.Add(-4 * time.Minute).Format(time.RFC3339)
+		ra, elapsed, needsCD := computeJasnaLicenseRetryAfter(stage, start4m, "", now.Format(time.RFC3339), now)
+		if !needsCD || elapsed < 3*time.Minute || ra.Sub(now) < 10*time.Minute {
+			t.Fatalf("stage %s (4m elapsed): expected ~11m cooldown, got needs=%v elapsed=%v ra=%v", stage, needsCD, elapsed, ra)
+		}
+		// >= 15 minutes (16 minutes elapsed) -> NO cooldown, immediate retry
+		start16m := now.Add(-16 * time.Minute).Format(time.RFC3339)
+		_, elapsed16, needsCD16 := computeJasnaLicenseRetryAfter(stage, start16m, "", now.Format(time.RFC3339), now)
+		if needsCD16 || elapsed16 < 15*time.Minute {
+			t.Fatalf("stage %s (16m elapsed): expected immediate retry without cooldown, got needs=%v elapsed=%v", stage, needsCD16, elapsed16)
+		}
+	}
+
+	// Part 2: End-to-end SyncNodeOverview + runDispatchCycle skips cooling-down task and runs mt_other first
+	start4mISO := now.Add(-4 * time.Minute).Format(time.RFC3339)
+	nowISO := now.Format(time.RFC3339)
+	mgr.poolStore.AddBatch([]ManagedTask{
+		{
+			ID:               "mt_cd_short",
+			Title:            "short-crash.mp4",
+			InputSource:      "url",
+			InputItem:        &TaskInputItem{Source: "url", URL: "https://cdn.example.com/short.mp4"},
+			Spec:             TaskSpec{Mode: "run", Model: "ltx-undistilled", UploadMode: "none"},
+			Dispatch:         DispatchPolicy{Mode: DispatchModeAuto, AllowAutoReassign: true, MaxRetries: 3},
+			State:            StateRunning,
+			QueueOrder:       1,
+			AssignedNode:     "n_cd",
+			AssignedNodeName: "n_cd",
+			RemoteTaskID:     "jasna_short1",
+			Stage:            "encoding",
+			StartedAt:        start4mISO,
+			CreatedAt:        start4mISO,
+			UpdatedAt:        nowISO,
+		},
+		{
+			ID:          "mt_cd_other",
+			Title:       "other-task.mp4",
+			InputSource: "url",
+			InputItem:   &TaskInputItem{Source: "url", URL: "https://cdn.example.com/other.mp4"},
+			Spec:        TaskSpec{Mode: "run", Model: "ltx-undistilled", UploadMode: "none"},
+			Dispatch:    DispatchPolicy{Mode: DispatchModeAuto, AllowAutoReassign: true, MaxRetries: 3},
+			State:       StatePending,
+			QueueOrder:  5,
+			CreatedAt:   nowISO,
+			UpdatedAt:   nowISO,
+		},
+	})
+
+	mgr.scheduler.SyncNodeOverview("n_cd", &DeviceOverview{
+		Session: "n_cd",
+		Tasks: []TaskStatus{{
+			ID:         "jasna_short1",
+			PoolTaskID: "mt_cd_short",
+			Mode:       "run",
+			Stage:      "failed",
+			LastStage:  "encoding",
+			Error:      "后台 tmux 进程意外退出，请检查处理日志",
+			StartedAt:  start4mISO,
+			FinishedAt: nowISO,
+		}},
+	})
+	setNodeIdle()
+	mgr.scheduler.runDispatchCycle()
+	mgr.scheduler.wg.Wait()
+
+	shortAfter, _ := mgr.GetManagedTask("mt_cd_short")
+	otherAfter, _ := mgr.GetManagedTask("mt_cd_other")
+	if shortAfter.State != StatePending || shortAfter.RetryCount != 1 || shortAfter.RetryAfter == "" {
+		t.Fatalf("expected mt_cd_short pending in 15m cooldown, got state=%s retry=%d retryAfter=%q", shortAfter.State, shortAfter.RetryCount, shortAfter.RetryAfter)
+	}
+	if !strings.Contains(shortAfter.WaitReason, "等待激活码释放") {
+		t.Fatalf("expected cooldown WaitReason, got %q", shortAfter.WaitReason)
+	}
+	if otherAfter.State != StateRunning {
+		t.Fatalf("expected mt_cd_other to dispatch while mt_cd_short is cooling down, got %s", otherAfter.State)
+	}
+
+	// Complete mt_cd_other and fast-forward mt_cd_short's RetryAfter into the past -> must dispatch immediately & clear RetryAfter
+	mgr.scheduler.SyncNodeOverview("n_cd", &DeviceOverview{
+		Session: "n_cd",
+		Tasks: []TaskStatus{{
+			ID:         otherAfter.RemoteTaskID,
+			PoolTaskID: "mt_cd_other",
+			Stage:      "succeeded",
+			Progress:   100,
+		}},
+	})
+	_, _ = mgr.poolStore.Update("mt_cd_short", func(t *ManagedTask) error {
+		t.RetryAfter = time.Now().UTC().Add(-2 * time.Second).Format(time.RFC3339)
+		return nil
+	})
+	setNodeIdle()
+	mgr.scheduler.runDispatchCycle()
+	mgr.scheduler.wg.Wait()
+
+	shortResumed, _ := mgr.GetManagedTask("mt_cd_short")
+	if shortResumed.State != StateRunning || shortResumed.RetryAfter != "" {
+		t.Fatalf("expected mt_cd_short to dispatch after 15m cooldown expired and clear RetryAfter, got state=%s retryAfter=%q", shortResumed.State, shortResumed.RetryAfter)
+	}
+
+	// Part 3: Failure after >= 15m runtime (in denoising stage) retries immediately with RetryAfter==""
+	start16mISO := time.Now().UTC().Add(-16 * time.Minute).Format(time.RFC3339)
+	mgr.scheduler.SyncNodeOverview("n_cd", &DeviceOverview{
+		Session: "n_cd",
+		Tasks: []TaskStatus{{
+			ID:         shortResumed.RemoteTaskID,
+			PoolTaskID: "mt_cd_short",
+			Mode:       "run",
+			Stage:      "failed",
+			LastStage:  "denoising",
+			Error:      "显存不足",
+			StartedAt:  start16mISO,
+			FinishedAt: time.Now().UTC().Format(time.RFC3339),
+		}},
+	})
+	shortAfter16, _ := mgr.GetManagedTask("mt_cd_short")
+	if shortAfter16.State != StatePending || shortAfter16.RetryCount != 2 || shortAfter16.RetryAfter != "" {
+		t.Fatalf("expected >=15m failure to requeue immediately without RetryAfter, got state=%s retry=%d retryAfter=%q", shortAfter16.State, shortAfter16.RetryCount, shortAfter16.RetryAfter)
+	}
+	if !strings.Contains(shortAfter16.WaitReason, "已运行满 15 分钟") {
+		t.Fatalf("expected immediate-retry note after 15m runtime, got %q", shortAfter16.WaitReason)
+	}
+}
+
+func TestAutoDispatchNeverExceedsOneTaskOnSingleGPUNodeEvenWithStaleOverview(t *testing.T) {
+	tmp := t.TempDir()
+	sessFile := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessFile, []byte(`{"n_1gpu_stale":{"name":"n_1gpu_stale","endpoint":"m-s-n_1gpu_stale"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "config.json"), config.AppOverrides{
+		SessionConfigPath: sessFile,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	runner := &mockReclaimColabRunner{}
+	runner.setSessions(
+		"[n_1gpu_stale] m-s-n_1gpu_stale | Hardware: T4 | Shape: Standard | Variant: GPU\n",
+		"[n_1gpu_stale] m-s-n_1gpu_stale | Hardware: T4 | Shape: Standard | Variant: GPU | Status: IDLE\n",
+	)
+	colabSvc := colab.NewService(runner, store)
+	defer colabSvc.Shutdown()
+	if _, err := colabSvc.ListSessionsWithOptions(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+
+	var submitCount atomic.Int32
+	spy := &spyRunner{
+		onRun: func(args []string, script string) (colab.RunResult, error) {
+			if strings.Contains(script, "task-submit") {
+				n := submitCount.Add(1)
+				launched := TaskStatus{ID: "jasna_stale_" + string(rune('0'+n)), Stage: "downloading", TmuxAlive: true}
+				b, _ := json.Marshal(launched)
+				return colab.RunResult{Stdout: workerReadySentinel + "\n" + submitSentinel + string(b) + "\n"}, nil
+			}
+			return colab.RunResult{Stdout: workerReadySentinel + "\n"}, nil
+		},
+	}
+
+	reg := nodes.NewRegistry(store, colabSvc)
+	mgr := NewManager(spy, store, nil, nil)
+	mgr.SetRegistry(reg)
+	defer mgr.Shutdown()
+
+	setStaleEmptyOverview := func() {
+		mgr.mu.Lock()
+		mgr.overviewCache["n_1gpu_stale"] = overviewCacheEntry{
+			fetchedAt: time.Now(),
+			data: &DeviceOverview{
+				Session:         "n_1gpu_stale",
+				MaxConcurrent:   3,
+				ActiveTaskCount: 0,
+				GPUs:            []GPUStatus{{Index: 0, Name: "Tesla T4", MemTotalMB: 15360}},
+				Env:             EnvStatus{JasnaInstalled: true, Activated: true, WorkerVersion: minWorkerVersionForStaging, DiskFreeGB: 100},
+			},
+		}
+		mgr.mu.Unlock()
+	}
+	setStaleEmptyOverview()
+
+	nowISO := time.Now().UTC().Format(time.RFC3339)
+	mgr.poolStore.AddBatch([]ManagedTask{
+		{
+			ID:          "mt_stale_1",
+			Title:       "one.mp4",
+			InputSource: "url",
+			InputItem:   &TaskInputItem{Source: "url", URL: "https://cdn.example.com/1.mp4"},
+			Spec:        TaskSpec{Mode: "trial", Model: "ltx-undistilled", UploadMode: "none"},
+			Dispatch:    DispatchPolicy{Mode: DispatchModeAuto},
+			State:       StatePending,
+			QueueOrder:  1,
+			CreatedAt:   nowISO,
+			UpdatedAt:   nowISO,
+		},
+		{
+			ID:          "mt_stale_2",
+			Title:       "two.mp4",
+			InputSource: "url",
+			InputItem:   &TaskInputItem{Source: "url", URL: "https://cdn.example.com/2.mp4"},
+			Spec:        TaskSpec{Mode: "trial", Model: "ltx-undistilled", UploadMode: "none"},
+			Dispatch:    DispatchPolicy{Mode: DispatchModeAuto},
+			State:       StatePending,
+			QueueOrder:  2,
+			CreatedAt:   nowISO,
+			UpdatedAt:   nowISO,
+		},
+	})
+
+	// 1. Dispatch mt_stale_1 -> inFlight drops back to 0, mt_stale_1 is StateRunning.
+	mgr.scheduler.runDispatchCycle()
+	mgr.scheduler.wg.Wait()
+	t1, _ := mgr.GetManagedTask("mt_stale_1")
+	t2, _ := mgr.GetManagedTask("mt_stale_2")
+	if t1.State != StateRunning || t2.State != StatePending {
+		t.Fatalf("expected only mt_stale_1 running and mt_stale_2 pending, got t1=%s t2=%s", t1.State, t2.State)
+	}
+
+	// 2. Overwrite overviewCache with stale pre-submit empty DeviceOverview (simulates lagged SSH watch frame).
+	setStaleEmptyOverview()
+	cands := mgr.scheduler.EvaluateNodes(context.Background())
+	if len(cands) != 1 || cands[0].ActiveSlots != 1 || cands[0].AutoDispatchLimit != 1 || cands[0].FreeSlots != 0 {
+		t.Fatalf("expected stale overview still to report ActiveSlots=1 AutoDispatchLimit=1 FreeSlots=0, got %+v", cands)
+	}
+
+	// 3. Running dispatch cycle again must NOT push mt_stale_2 onto the 1-GPU node!
+	mgr.scheduler.runDispatchCycle()
+	mgr.scheduler.wg.Wait()
+	if got := submitCount.Load(); got != 1 {
+		t.Fatalf("expected total remote submits to remain 1 despite stale overview, got %d", got)
+	}
+	t2After, _ := mgr.GetManagedTask("mt_stale_2")
+	if t2After.State != StatePending {
+		t.Fatalf("expected mt_stale_2 to remain StatePending, got %s", t2After.State)
+	}
+}
+
+func TestManualDispatchAllowsUpTo3TasksOnSingleGPUNodeAndRejects4th(t *testing.T) {
+	tmp := t.TempDir()
+	sessFile := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessFile, []byte(`{"n_manual":{"name":"n_manual","endpoint":"m-s-n_manual"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "config.json"), config.AppOverrides{
+		SessionConfigPath: sessFile,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	runner := &mockReclaimColabRunner{}
+	runner.setSessions(
+		"[n_manual] m-s-n_manual | Hardware: T4 | Shape: Standard | Variant: GPU\n",
+		"[n_manual] m-s-n_manual | Hardware: T4 | Shape: Standard | Variant: GPU | Status: IDLE\n",
+	)
+	colabSvc := colab.NewService(runner, store)
+	defer colabSvc.Shutdown()
+	if _, err := colabSvc.ListSessionsWithOptions(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+
+	var submitSeq atomic.Int32
+	spy := &spyRunner{
+		onRun: func(args []string, script string) (colab.RunResult, error) {
+			if strings.Contains(script, "task-submit") {
+				n := submitSeq.Add(1)
+				launched := TaskStatus{ID: "jasna_man_" + string(rune('0'+n)), Stage: "downloading", TmuxAlive: true}
+				b, _ := json.Marshal(launched)
+				return colab.RunResult{Stdout: workerReadySentinel + "\n" + submitSentinel + string(b) + "\n"}, nil
+			}
+			return colab.RunResult{Stdout: workerReadySentinel + "\n"}, nil
+		},
+	}
+
+	reg := nodes.NewRegistry(store, colabSvc)
+	mgr := NewManager(spy, store, nil, nil)
+	mgr.SetRegistry(reg)
+	defer mgr.Shutdown()
+
+	mgr.mu.Lock()
+	mgr.overviewCache["n_manual"] = overviewCacheEntry{
+		fetchedAt: time.Now(),
+		data: &DeviceOverview{
+			Session:       "n_manual",
+			MaxConcurrent: 3,
+			GPUs:          []GPUStatus{{Index: 0, Name: "Tesla T4", MemTotalMB: 15360}},
+			Env:           EnvStatus{JasnaInstalled: true, Activated: true, WorkerVersion: minWorkerVersionForStaging, DiskFreeGB: 100},
+		},
+	}
+	mgr.mu.Unlock()
+
+	nowISO := time.Now().UTC().Format(time.RFC3339)
+	mgr.poolStore.AddBatch([]ManagedTask{
+		{ID: "mt_m1", Title: "m1.mp4", InputSource: "url", InputItem: &TaskInputItem{Source: "url", URL: "https://cdn.example.com/1.mp4"}, Spec: TaskSpec{Mode: "trial", Model: "ltx-undistilled", UploadMode: "none"}, Dispatch: DispatchPolicy{Mode: DispatchModeAuto}, State: StatePending, QueueOrder: 1, CreatedAt: nowISO, UpdatedAt: nowISO},
+		{ID: "mt_m2", Title: "m2.mp4", InputSource: "url", InputItem: &TaskInputItem{Source: "url", URL: "https://cdn.example.com/2.mp4"}, Spec: TaskSpec{Mode: "trial", Model: "ltx-undistilled", UploadMode: "none"}, Dispatch: DispatchPolicy{Mode: DispatchModeAuto}, State: StatePending, QueueOrder: 2, CreatedAt: nowISO, UpdatedAt: nowISO},
+		{ID: "mt_m3", Title: "m3.mp4", InputSource: "url", InputItem: &TaskInputItem{Source: "url", URL: "https://cdn.example.com/3.mp4"}, Spec: TaskSpec{Mode: "trial", Model: "ltx-undistilled", UploadMode: "none"}, Dispatch: DispatchPolicy{Mode: DispatchModeAuto}, State: StatePending, QueueOrder: 3, CreatedAt: nowISO, UpdatedAt: nowISO},
+		{ID: "mt_m4", Title: "m4.mp4", InputSource: "url", InputItem: &TaskInputItem{Source: "url", URL: "https://cdn.example.com/4.mp4"}, Spec: TaskSpec{Mode: "trial", Model: "ltx-undistilled", UploadMode: "none"}, Dispatch: DispatchPolicy{Mode: DispatchModeAuto}, State: StatePending, QueueOrder: 4, CreatedAt: nowISO, UpdatedAt: nowISO},
+	})
+
+	// 1. Auto dispatch pushes only mt_m1 (1/1 auto slot)
+	mgr.scheduler.runDispatchCycle()
+	mgr.scheduler.wg.Wait()
+	if m1, _ := mgr.GetManagedTask("mt_m1"); m1.State != StateRunning {
+		t.Fatalf("expected mt_m1 running, got %s", m1.State)
+	}
+	if m2, _ := mgr.GetManagedTask("mt_m2"); m2.State != StatePending {
+		t.Fatalf("expected mt_m2 still pending after auto-dispatch, got %s", m2.State)
+	}
+
+	// 2. Manual DispatchNow pushes mt_m2 (2/3) and mt_m3 (3/3)
+	if _, err := mgr.DispatchNowManagedTask(context.Background(), "mt_m2", DispatchNowRequest{TargetNode: "n_manual"}); err != nil {
+		t.Fatalf("expected manual push #2 to succeed, got %v", err)
+	}
+	mgr.scheduler.wg.Wait()
+	if m2, _ := mgr.GetManagedTask("mt_m2"); m2.State != StateRunning {
+		t.Fatalf("expected mt_m2 running after manual push, got %s", m2.State)
+	}
+
+	if _, err := mgr.DispatchNowManagedTask(context.Background(), "mt_m3", DispatchNowRequest{TargetNode: "n_manual"}); err != nil {
+		t.Fatalf("expected manual push #3 to succeed, got %v", err)
+	}
+	mgr.scheduler.wg.Wait()
+	if m3, _ := mgr.GetManagedTask("mt_m3"); m3.State != StateRunning {
+		t.Fatalf("expected mt_m3 running after manual push, got %s", m3.State)
+	}
+
+	// 3. Manual DispatchNow for 4th task MUST fail with max-3 limit error and keep mt_m4 pending
+	if _, err := mgr.DispatchNowManagedTask(context.Background(), "mt_m4", DispatchNowRequest{TargetNode: "n_manual"}); err == nil || !strings.Contains(err.Error(), "3/3") {
+		t.Fatalf("expected 4th manual push to reject with (3/3) cap error, got err=%v", err)
+	}
+	if m4, _ := mgr.GetManagedTask("mt_m4"); m4.State != StatePending {
+		t.Fatalf("expected mt_m4 to remain StatePending after rejection, got %s", m4.State)
+	}
+}
+
+func TestMultiGPUAutoDispatchAssignsOneTaskPerIndependentGPUUpTo3(t *testing.T) {
+	// Part A: 4-GPU node -> auto-dispatch pushes at most 3 tasks, each assigned to a distinct GPU index!
+	tmp := t.TempDir()
+	store, err := config.NewStore(filepath.Join(tmp, "config.json"), config.AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	_, err = store.AddSSHNode(config.SSHNodeConfig{
+		ID:            "gpu4",
+		Name:          "Node-4GPU",
+		Host:          "10.0.5.1",
+		User:          "root",
+		Enabled:       true,
+		MaxConcurrent: 3,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	reg := nodes.NewRegistry(store, nil)
+	reg.UpdateProbeCache("ssh::gpu4", nodes.ProbeSummary{
+		Online:      true,
+		GPUNames:    []string{"RTX 4090", "RTX 4090", "RTX 4090", "RTX 4090"},
+		GPUCount:    4,
+		ProbedAtSec: time.Now().Unix(),
+	})
+
+	mgr := NewManager(&spyRunner{}, store, nil, nil)
+	mgr.SetRegistry(reg)
+	defer mgr.Shutdown()
+
+	mgr.mu.Lock()
+	mgr.overviewCache["ssh::gpu4"] = overviewCacheEntry{
+		fetchedAt: time.Now(),
+		data: &DeviceOverview{
+			Session:       "ssh::gpu4",
+			MaxConcurrent: 3,
+			GPUs: []GPUStatus{
+				{Index: 0, Name: "RTX 4090", UtilPercent: 0, MemUsedMB: 500, MemTotalMB: 24576},
+				{Index: 1, Name: "RTX 4090", UtilPercent: 0, MemUsedMB: 500, MemTotalMB: 24576},
+				{Index: 2, Name: "RTX 4090", UtilPercent: 0, MemUsedMB: 500, MemTotalMB: 24576},
+				{Index: 3, Name: "RTX 4090", UtilPercent: 0, MemUsedMB: 500, MemTotalMB: 24576},
+			},
+			Env: EnvStatus{JasnaInstalled: true, Activated: true, WorkerVersion: minWorkerVersionForStaging, DiskFreeGB: 500},
+		},
+	}
+	mgr.mu.Unlock()
+
+	nowISO := time.Now().UTC().Format(time.RFC3339)
+	mgr.poolStore.AddBatch([]ManagedTask{
+		{ID: "mt_4g_1", Title: "g1.mp4", InputSource: "url", InputItem: &TaskInputItem{Source: "url", URL: "https://cdn.example.com/1.mp4"}, Spec: TaskSpec{Mode: "run", Model: "ltx-undistilled", UploadMode: "none"}, Dispatch: DispatchPolicy{Mode: DispatchModeAuto, AllowAutoReassign: false}, State: StatePending, QueueOrder: 1, CreatedAt: nowISO, UpdatedAt: nowISO},
+		{ID: "mt_4g_2", Title: "g2.mp4", InputSource: "url", InputItem: &TaskInputItem{Source: "url", URL: "https://cdn.example.com/2.mp4"}, Spec: TaskSpec{Mode: "run", Model: "ltx-undistilled", UploadMode: "none"}, Dispatch: DispatchPolicy{Mode: DispatchModeAuto, AllowAutoReassign: false}, State: StatePending, QueueOrder: 2, CreatedAt: nowISO, UpdatedAt: nowISO},
+		{ID: "mt_4g_3", Title: "g3.mp4", InputSource: "url", InputItem: &TaskInputItem{Source: "url", URL: "https://cdn.example.com/3.mp4"}, Spec: TaskSpec{Mode: "run", Model: "ltx-undistilled", UploadMode: "none"}, Dispatch: DispatchPolicy{Mode: DispatchModeAuto, AllowAutoReassign: false}, State: StatePending, QueueOrder: 3, CreatedAt: nowISO, UpdatedAt: nowISO},
+		{ID: "mt_4g_4", Title: "g4.mp4", InputSource: "url", InputItem: &TaskInputItem{Source: "url", URL: "https://cdn.example.com/4.mp4"}, Spec: TaskSpec{Mode: "run", Model: "ltx-undistilled", UploadMode: "none"}, Dispatch: DispatchPolicy{Mode: DispatchModeAuto, AllowAutoReassign: false}, State: StatePending, QueueOrder: 4, CreatedAt: nowISO, UpdatedAt: nowISO},
+	})
+
+	mgr.scheduler.runDispatchCycle()
+	mgr.scheduler.wg.Wait()
+
+	seenGPUs := make(map[string]bool)
+	for _, tid := range []string{"mt_4g_1", "mt_4g_2", "mt_4g_3"} {
+		tk, _ := mgr.GetManagedTask(tid)
+		if len(tk.Attempts) != 1 || tk.Attempts[0].GPUIndex == "" {
+			t.Fatalf("expected %s to have been dispatched with explicit GPUIndex in attempt, got %+v", tid, tk)
+		}
+		gpu := tk.Attempts[0].GPUIndex
+		if seenGPUs[gpu] {
+			t.Fatalf("duplicate GPU %s assigned across concurrent auto-dispatched tasks", gpu)
+		}
+		seenGPUs[gpu] = true
+		if req := buildSubmitTaskRequestFromManaged(tk); req.GPUIndex != gpu {
+			t.Fatalf("expected buildSubmitTaskRequestFromManaged GPUIndex=%q, got %q", gpu, req.GPUIndex)
+		}
+	}
+	if len(seenGPUs) != 3 {
+		t.Fatalf("expected 3 distinct GPUs assigned, got %v", seenGPUs)
+	}
+	t4, _ := mgr.GetManagedTask("mt_4g_4")
+	if t4.State != StatePending || len(t4.Attempts) != 0 {
+		t.Fatalf("expected 4th task mt_4g_4 to stay StatePending due to max-3 node cap, got state=%s attempts=%d", t4.State, len(t4.Attempts))
+	}
+
+	// Part B: 2-GPU node -> auto-dispatch pushes only 2 tasks (1 per GPU), leaving 3rd pending even though hard cap is 3
+	_, err = store.AddSSHNode(config.SSHNodeConfig{
+		ID:            "gpu2",
+		Name:          "Node-2GPU",
+		Host:          "10.0.5.2",
+		User:          "root",
+		Enabled:       true,
+		MaxConcurrent: 3,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg.UpdateProbeCache("ssh::gpu2", nodes.ProbeSummary{
+		Online:      true,
+		GPUNames:    []string{"RTX 4090", "RTX 4090"},
+		GPUCount:    2,
+		ProbedAtSec: time.Now().Unix(),
+	})
+
+	tmp2 := t.TempDir()
+	store2, err := config.NewStore(filepath.Join(tmp2, "config.json"), config.AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store2.Close()
+	_, _ = store2.AddSSHNode(config.SSHNodeConfig{ID: "gpu2", Name: "Node-2GPU", Host: "10.0.5.2", User: "root", Enabled: true, MaxConcurrent: 3})
+	reg2 := nodes.NewRegistry(store2, nil)
+	reg2.UpdateProbeCache("ssh::gpu2", nodes.ProbeSummary{Online: true, GPUNames: []string{"RTX 4090", "RTX 4090"}, GPUCount: 2, ProbedAtSec: time.Now().Unix()})
+	mgr2 := NewManager(&spyRunner{}, store2, nil, nil)
+	mgr2.SetRegistry(reg2)
+	defer mgr2.Shutdown()
+
+	mgr2.mu.Lock()
+	mgr2.overviewCache["ssh::gpu2"] = overviewCacheEntry{
+		fetchedAt: time.Now(),
+		data: &DeviceOverview{
+			Session:       "ssh::gpu2",
+			MaxConcurrent: 3,
+			GPUs: []GPUStatus{
+				{Index: 0, Name: "RTX 4090", UtilPercent: 0, MemUsedMB: 500, MemTotalMB: 24576},
+				{Index: 1, Name: "RTX 4090", UtilPercent: 0, MemUsedMB: 500, MemTotalMB: 24576},
+			},
+			Env: EnvStatus{JasnaInstalled: true, Activated: true, WorkerVersion: minWorkerVersionForStaging, DiskFreeGB: 500},
+		},
+	}
+	mgr2.mu.Unlock()
+
+	mgr2.poolStore.AddBatch([]ManagedTask{
+		{ID: "mt_2g_1", Title: "a.mp4", InputSource: "url", InputItem: &TaskInputItem{Source: "url", URL: "https://cdn.example.com/a.mp4"}, Spec: TaskSpec{Mode: "run", Model: "ltx-undistilled", UploadMode: "none"}, Dispatch: DispatchPolicy{Mode: DispatchModeAuto, AllowAutoReassign: false}, State: StatePending, QueueOrder: 1, CreatedAt: nowISO, UpdatedAt: nowISO},
+		{ID: "mt_2g_2", Title: "b.mp4", InputSource: "url", InputItem: &TaskInputItem{Source: "url", URL: "https://cdn.example.com/b.mp4"}, Spec: TaskSpec{Mode: "run", Model: "ltx-undistilled", UploadMode: "none"}, Dispatch: DispatchPolicy{Mode: DispatchModeAuto, AllowAutoReassign: false}, State: StatePending, QueueOrder: 2, CreatedAt: nowISO, UpdatedAt: nowISO},
+		{ID: "mt_2g_3", Title: "c.mp4", InputSource: "url", InputItem: &TaskInputItem{Source: "url", URL: "https://cdn.example.com/c.mp4"}, Spec: TaskSpec{Mode: "run", Model: "ltx-undistilled", UploadMode: "none"}, Dispatch: DispatchPolicy{Mode: DispatchModeAuto, AllowAutoReassign: false}, State: StatePending, QueueOrder: 3, CreatedAt: nowISO, UpdatedAt: nowISO},
+	})
+	mgr2.scheduler.runDispatchCycle()
+	mgr2.scheduler.wg.Wait()
+
+	g1, _ := mgr2.GetManagedTask("mt_2g_1")
+	g2, _ := mgr2.GetManagedTask("mt_2g_2")
+	g3, _ := mgr2.GetManagedTask("mt_2g_3")
+	if len(g1.Attempts) != 1 || len(g2.Attempts) != 1 || g1.Attempts[0].GPUIndex == g2.Attempts[0].GPUIndex {
+		t.Fatalf("expected 2-GPU node to dispatch 2 tasks onto distinct GPUs, got g1=%+v g2=%+v", g1.Attempts, g2.Attempts)
+	}
+	if g3.State != StatePending || len(g3.Attempts) != 0 {
+		t.Fatalf("expected 3rd task on 2-GPU node to stay pending under auto-dispatch, got state=%s attempts=%d", g3.State, len(g3.Attempts))
 	}
 }

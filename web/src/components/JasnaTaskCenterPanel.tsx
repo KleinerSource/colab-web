@@ -412,16 +412,20 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
             </div>
             {(() => {
               const waitReason = (mt.wait_reason || '').trim();
+              const isErrorPaused = mt.state === 'paused' && Boolean((mt.error || '').trim());
               const badgeClass = `inline-flex items-center justify-center gap-1 h-5 px-1.5 rounded border text-[10px] leading-none whitespace-nowrap ${
-                mt.state === 'paused'
-                  ? 'border-slate-300 dark:border-slate-600/40 bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
-                  : 'border-amber-500/30 bg-amber-500/15 text-amber-700 dark:text-amber-400'
+                isErrorPaused
+                  ? 'border-rose-500/35 bg-rose-500/15 text-rose-700 dark:text-rose-400'
+                  : mt.state === 'paused'
+                    ? 'border-slate-300 dark:border-slate-600/40 bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                    : 'border-amber-500/30 bg-amber-500/15 text-amber-700 dark:text-amber-400'
               }`;
-              const badgeLabel = mt.state === 'paused' ? '已暂停' : '等待调度';
+              const badgeLabel = isErrorPaused ? '重试失败已暂停' : mt.state === 'paused' ? '已暂停' : '等待调度';
               if (!waitReason) {
                 return (
                   <span className={`${badgeClass} shrink-0`}>
-                    {badgeLabel}
+                    {isErrorPaused && <AlertTriangle className="w-2.5 h-2.5 shrink-0" />}
+                    <span>{badgeLabel}</span>
                   </span>
                 );
               }
@@ -436,7 +440,7 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
               return (
                 <div className="relative group/wait shrink-0" tabIndex={0} data-no-drag="true">
                   <span className={`${badgeClass} cursor-help`}>
-                    {mt.state !== 'paused' && <AlertTriangle className="w-2.5 h-2.5 shrink-0" />}
+                    {(mt.state !== 'paused' || isErrorPaused) && <AlertTriangle className="w-2.5 h-2.5 shrink-0" />}
                     <span>{badgeLabel}</span>
                   </span>
                   <div
@@ -478,6 +482,14 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
               {formatInputSourceLabel(mt.input_source)}
             </span>
           </div>
+          {mt.state === 'paused' && (mt.error || '').trim() && (
+            <div
+              className="text-[11px] leading-snug text-rose-600 dark:text-rose-400 bg-rose-500/10 border border-rose-500/20 rounded-lg px-2 py-1 line-clamp-2 break-all"
+              title={mt.error}
+            >
+              {mt.error}
+            </div>
+          )}
         </div>
 
         <div
@@ -501,11 +513,21 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                   className="bg-white dark:bg-slate-900 text-[10px] text-slate-700 dark:text-slate-200 focus:outline-none max-w-[92px] truncate rounded px-0.5"
                 >
                   <option value="">自动选点</option>
-                  {readyList.map((n) => (
-                    <option key={n.node_key} value={n.node_key}>
-                      {n.name}
-                    </option>
-                  ))}
+                  {readyList.map((n) => {
+                    const hardLimit = Math.min(3, Math.max(1, n.max_concurrent || 3));
+                    const isFull = n.active_slots >= hardLimit;
+                    const suffix = isFull
+                      ? ` (已满 ${n.active_slots}/${hardLimit})`
+                      : n.free_slots === 0
+                        ? ` (手动并行 ${n.active_slots}/${hardLimit})`
+                        : ` (余 ${n.free_slots} 槽)`;
+                    return (
+                      <option key={n.node_key} value={n.node_key} disabled={isFull}>
+                        {n.name}
+                        {suffix}
+                      </option>
+                    );
+                  })}
                 </select>
                 <button
                   type="button"

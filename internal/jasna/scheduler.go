@@ -9,6 +9,7 @@ import (
 	"math"
 	"path"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -20,9 +21,12 @@ import (
 )
 
 const (
-	schedulerFallbackTick   = 3 * time.Second
-	progressPushThrottle    = 800 * time.Millisecond
-	maxColabReclaimRequeues = 20
+	schedulerFallbackTick      = 3 * time.Second
+	progressPushThrottle       = 800 * time.Millisecond
+	maxColabReclaimRequeues    = 20
+	defaultAutoErrorMaxRetries = 3
+	jasnaLicenseCooldown       = 15 * time.Minute
+	maxNodeHardConcurrent      = 3
 )
 
 // Scheduler orchestrates local-first ManagedTasks across all eligible compute nodes.
@@ -31,11 +35,13 @@ type Scheduler struct {
 	poolStore *TaskPoolStore
 
 	mu                sync.Mutex
+	dispatchMu        sync.Mutex
 	inFlight          map[string]int // nodeKey -> reserved dispatching slots
 	nodeOfflineStreak map[string]int
 	seenOverview      map[string]bool
 	externalTasks     map[string]ManagedTask
 	lastExternalSig   map[string]string
+	notifiedTerminal  map[string]struct{}
 	onChange          func(TaskPoolSnapshot)
 	lastProgressPush  time.Time
 	progressTimer     *time.Timer
@@ -57,6 +63,7 @@ func NewScheduler(mgr *Manager, poolStore *TaskPoolStore) *Scheduler {
 		seenOverview:      make(map[string]bool),
 		externalTasks:     make(map[string]ManagedTask),
 		lastExternalSig:   make(map[string]string),
+		notifiedTerminal:  make(map[string]struct{}),
 		nudgeCh:           make(chan struct{}, 1),
 		stopCh:            make(chan struct{}),
 	}
@@ -182,6 +189,88 @@ func (s *Scheduler) emitSnapshot(immediate bool) {
 	fn(s.BuildSnapshot(context.Background()))
 }
 
+func inFlightKey(nodeKey string) string {
+	if canon := canonicalSessionKey(nodeKey); canon != "" {
+		return canon
+	}
+	return strings.TrimSpace(nodeKey)
+}
+
+func normalizeGPUIndexKey(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || strings.EqualFold(s, "auto") {
+		return ""
+	}
+	return s
+}
+
+func pickFreeGPUForNode(cand NodeScheduleCandidate, busyCounts map[string]int, requestedGPU string, allowShare bool) (string, bool) {
+	if strings.EqualFold(strings.TrimSpace(cand.Provider), "colab") || len(cand.GPUs) <= 1 {
+		return "", true
+	}
+	reqGPU := normalizeGPUIndexKey(requestedGPU)
+	if reqGPU != "" {
+		found := false
+		for _, g := range cand.GPUs {
+			if strconv.Itoa(g.Index) == reqGPU {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return "", false
+		}
+		if !allowShare && busyCounts[reqGPU] > 0 {
+			return "", false
+		}
+		return reqGPU, true
+	}
+
+	freeGPUs := make([]GPUStatus, 0, len(cand.GPUs))
+	for _, g := range cand.GPUs {
+		if busyCounts[strconv.Itoa(g.Index)] == 0 {
+			freeGPUs = append(freeGPUs, g)
+		}
+	}
+	if len(freeGPUs) > 0 {
+		sort.SliceStable(freeGPUs, func(i, j int) bool {
+			freeI := freeGPUs[i].MemTotalMB - freeGPUs[i].MemUsedMB
+			freeJ := freeGPUs[j].MemTotalMB - freeGPUs[j].MemUsedMB
+			if freeI != freeJ {
+				return freeI > freeJ
+			}
+			if freeGPUs[i].UtilPercent != freeGPUs[j].UtilPercent {
+				return freeGPUs[i].UtilPercent < freeGPUs[j].UtilPercent
+			}
+			return freeGPUs[i].Index < freeGPUs[j].Index
+		})
+		return strconv.Itoa(freeGPUs[0].Index), true
+	}
+	if !allowShare {
+		return "", false
+	}
+
+	allGPUs := make([]GPUStatus, len(cand.GPUs))
+	copy(allGPUs, cand.GPUs)
+	sort.SliceStable(allGPUs, func(i, j int) bool {
+		bI := busyCounts[strconv.Itoa(allGPUs[i].Index)]
+		bJ := busyCounts[strconv.Itoa(allGPUs[j].Index)]
+		if bI != bJ {
+			return bI < bJ
+		}
+		freeI := allGPUs[i].MemTotalMB - allGPUs[i].MemUsedMB
+		freeJ := allGPUs[j].MemTotalMB - allGPUs[j].MemUsedMB
+		if freeI != freeJ {
+			return freeI > freeJ
+		}
+		if allGPUs[i].UtilPercent != allGPUs[j].UtilPercent {
+			return allGPUs[i].UtilPercent < allGPUs[j].UtilPercent
+		}
+		return allGPUs[i].Index < allGPUs[j].Index
+	})
+	return strconv.Itoa(allGPUs[0].Index), true
+}
+
 // EvaluateNodes computes current readiness, configuration completeness, slots, and load scores across all nodes.
 func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 	if s.mgr == nil {
@@ -217,9 +306,20 @@ func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 	s.mu.Lock()
 	inFlightCopy := make(map[string]int, len(s.inFlight))
 	for k, v := range s.inFlight {
-		inFlightCopy[k] = v
+		if ck := inFlightKey(k); ck != "" {
+			inFlightCopy[ck] += v
+		}
 	}
 	s.mu.Unlock()
+
+	poolActiveByNode := make(map[string][]ManagedTask)
+	if s.poolStore != nil {
+		for _, mt := range s.poolStore.ActiveTasks() {
+			if nk := inFlightKey(mt.AssignedNode); nk != "" {
+				poolActiveByNode[nk] = append(poolActiveByNode[nk], mt)
+			}
+		}
+	}
 
 	out := make([]NodeScheduleCandidate, 0, len(activeSessions))
 	var needRefresh []string
@@ -229,6 +329,7 @@ func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 		if nodeKey == "" {
 			nodeKey = sess.Name
 		}
+		nkKey := inFlightKey(nodeKey)
 		provider := strings.ToLower(strings.TrimSpace(sess.Provider))
 		if provider == "" {
 			if nk, err := nodes.ParseNodeKey(nodeKey); err == nil {
@@ -243,7 +344,7 @@ func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 
 		nodeCfg := s.mgr.sessionJasnaConfig(nodeKey)
 		nodeWorkDir, _, nodeDownloadDir, nodeOutputDir := s.mgr.sessionNodePaths(nodeKey)
-		maxConc := effectiveMaxConcurrent(nodeCfg)
+		hardMaxConc := min(maxNodeHardConcurrent, max(1, effectiveMaxConcurrent(nodeCfg)))
 		ov := s.mgr.cachedOverviewClone(nodeKey)
 
 		cand := NodeScheduleCandidate{
@@ -258,8 +359,8 @@ func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 			WorkDir:       nodeWorkDir,
 			DownloadDir:   nodeDownloadDir,
 			OutputDir:     nodeOutputDir,
-			MaxConcurrent: maxConc,
-			InFlightSlots: inFlightCopy[nodeKey],
+			MaxConcurrent: hardMaxConc,
+			InFlightSlots: inFlightCopy[nkKey],
 			GPUCount:      sess.GPUCount,
 		}
 		if cand.Name == "" {
@@ -336,29 +437,98 @@ func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 		if len(gpus) == 0 && ov.GPU != nil {
 			gpus = []GPUStatus{*ov.GPU}
 		}
-		cand.GPUs = gpus
-		if len(gpus) > 0 {
-			cand.GPUCount = len(gpus)
-		}
-		if cand.GPUCount <= 0 {
+		if strings.EqualFold(provider, "colab") {
+			if len(gpus) > 1 {
+				gpus = gpus[:1]
+			}
+			cand.GPUs = gpus
 			cand.GPUCount = 1
+		} else {
+			cand.GPUs = gpus
+			if len(gpus) > 0 {
+				cand.GPUCount = len(gpus)
+			}
+			if cand.GPUCount <= 0 {
+				cand.GPUCount = 1
+			}
 		}
 
-		autoLimit := min(maxConc, max(1, cand.GPUCount))
+		autoLimit := min(hardMaxConc, max(1, cand.GPUCount))
 		cand.AutoDispatchLimit = autoLimit
 
 		activeWorkerCount := 0
 		activeWorkerRun := 0
 		activeWorkerTrial := 0
+		activeRemoteIDs := make(map[string]struct{}, len(ov.Tasks))
+		activePoolIDs := make(map[string]struct{}, len(ov.Tasks))
+		remoteGPUByID := make(map[string]string, len(ov.Tasks))
+		remoteGPUByPoolID := make(map[string]string, len(ov.Tasks))
+		busyGPUCounts := make(map[string]int, len(gpus))
+		unknownGPUSlots := 0
+
 		for _, rt := range ov.Tasks {
 			if rt.LocalOnly || !isRemoteTaskActive(rt) {
 				continue
 			}
 			activeWorkerCount++
+			activeRemoteIDs[rt.ID] = struct{}{}
+			if rt.PoolTaskID != "" {
+				activePoolIDs[rt.PoolTaskID] = struct{}{}
+			}
 			if strings.EqualFold(strings.TrimSpace(rt.Mode), "trial") {
 				activeWorkerTrial++
 			} else {
 				activeWorkerRun++
+			}
+			g := normalizeGPUIndexKey(rt.GPUIndex)
+			remoteGPUByID[rt.ID] = g
+			if rt.PoolTaskID != "" {
+				remoteGPUByPoolID[rt.PoolTaskID] = g
+			}
+			if g != "" {
+				busyGPUCounts[g]++
+			} else if len(gpus) > 1 {
+				unknownGPUSlots++
+			}
+		}
+
+		unreflectedRunning := 0
+		unreflectedDispatching := 0
+		for _, mt := range poolActiveByNode[nkKey] {
+			_, seenRemote := activeRemoteIDs[mt.RemoteTaskID]
+			_, seenPool := activePoolIDs[mt.ID]
+			reflected := (mt.RemoteTaskID != "" && seenRemote) || seenPool
+			if reflected {
+				if len(gpus) > 1 {
+					remGPU := remoteGPUByID[mt.RemoteTaskID]
+					if remGPU == "" {
+						remGPU = remoteGPUByPoolID[mt.ID]
+					}
+					if remGPU == "" {
+						if mg := normalizeGPUIndexKey(mt.AssignedGPU); mg != "" {
+							busyGPUCounts[mg]++
+							if unknownGPUSlots > 0 {
+								unknownGPUSlots--
+							}
+						}
+					}
+				}
+				continue
+			}
+			if mt.State == StateDispatching {
+				unreflectedDispatching++
+			} else {
+				unreflectedRunning++
+				if strings.EqualFold(strings.TrimSpace(mt.Spec.Mode), "trial") {
+					activeWorkerTrial++
+				} else {
+					activeWorkerRun++
+				}
+			}
+			if mg := normalizeGPUIndexKey(mt.AssignedGPU); mg != "" {
+				busyGPUCounts[mg]++
+			} else if len(gpus) > 1 {
+				unknownGPUSlots++
 			}
 		}
 
@@ -372,7 +542,25 @@ func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 		if len(ov.Env.LegacyRunningTasks) > remoteActive {
 			remoteActive = len(ov.Env.LegacyRunningTasks)
 		}
-		cand.ActiveSlots = remoteActive + cand.InFlightSlots
+		if len(gpus) > 1 && remoteActive > activeWorkerCount {
+			unknownGPUSlots += remoteActive - activeWorkerCount
+		}
+
+		dispatchingSlots := max(inFlightCopy[nkKey], unreflectedDispatching)
+		cand.InFlightSlots = dispatchingSlots
+		cand.ActiveSlots = remoteActive + unreflectedRunning + dispatchingSlots
+
+		if len(busyGPUCounts) > 0 {
+			busyList := make([]string, 0, len(busyGPUCounts))
+			for g, cnt := range busyGPUCounts {
+				if cnt > 0 {
+					busyList = append(busyList, g)
+				}
+			}
+			sort.Strings(busyList)
+			cand.BusyGPUs = busyList
+		}
+
 		cand.RunningTaskCount = cand.ActiveSlots
 		if cand.RunningTaskCount > 0 {
 			baseLabel := "修复中"
@@ -407,6 +595,18 @@ func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 			cand.FreeSlots = 0
 		} else {
 			cand.FreeSlots = max(0, autoLimit-cand.ActiveSlots)
+			if len(gpus) > 1 {
+				idleGPUs := 0
+				for _, g := range gpus {
+					if busyGPUCounts[strconv.Itoa(g.Index)] == 0 {
+						idleGPUs++
+					}
+				}
+				availGPUs := max(0, idleGPUs-unknownGPUSlots)
+				if availGPUs < cand.FreeSlots {
+					cand.FreeSlots = availGPUs
+				}
+			}
 		}
 		if cand.EligibleForRun && cand.FreeSlots == 0 {
 			cand.IneligibleReasons = append(cand.IneligibleReasons, fmt.Sprintf("算力槽位已满 (%d/%d)", cand.ActiveSlots, autoLimit))
@@ -496,6 +696,10 @@ func taskRequiresRcloneInput(task ManagedTask) bool {
 }
 
 func checkNodeEligibleForTask(cand NodeScheduleCandidate, task ManagedTask, nodeCfg config.JasnaConfig) (bool, string) {
+	return checkNodeEligibleForTaskWithForce(cand, task, nodeCfg, false)
+}
+
+func checkNodeEligibleForTaskWithForce(cand NodeScheduleCandidate, task ManagedTask, nodeCfg config.JasnaConfig, allowManualExceedAuto bool) (bool, string) {
 	if !cand.Online {
 		return false, "节点离线"
 	}
@@ -547,17 +751,33 @@ func checkNodeEligibleForTask(cand NodeScheduleCandidate, task ManagedTask, node
 		}
 	}
 
-	if task.Dispatch.Mode == DispatchModePinned && task.Dispatch.TargetGPU != "" && len(cand.GPUs) > 0 {
+	targetGPU := normalizeGPUIndexKey(task.Dispatch.TargetGPU)
+	if task.Dispatch.Mode == DispatchModePinned && targetGPU != "" && len(cand.GPUs) > 0 {
 		matched := false
 		for _, g := range cand.GPUs {
-			if fmt.Sprintf("%d", g.Index) == task.Dispatch.TargetGPU {
+			if fmt.Sprintf("%d", g.Index) == targetGPU {
 				matched = true
 				break
 			}
 		}
 		if !matched {
-			return false, fmt.Sprintf("目标 GPU #%s 不存在", task.Dispatch.TargetGPU)
+			return false, fmt.Sprintf("目标 GPU #%s 不存在", targetGPU)
 		}
+		if !allowManualExceedAuto && len(cand.GPUs) > 1 {
+			for _, busyG := range cand.BusyGPUs {
+				if busyG == targetGPU {
+					return false, fmt.Sprintf("目标 GPU #%s 正在执行任务", targetGPU)
+				}
+			}
+		}
+	}
+
+	if allowManualExceedAuto {
+		hardLimit := min(maxNodeHardConcurrent, max(1, cand.MaxConcurrent))
+		if cand.ActiveSlots >= hardLimit {
+			return false, fmt.Sprintf("节点并发已达最大上限 (%d/%d)", cand.ActiveSlots, hardLimit)
+		}
+		return true, ""
 	}
 
 	if cand.FreeSlots <= 0 {
@@ -630,8 +850,10 @@ func (s *Scheduler) selectBestNodeForTask(all []NodeScheduleCandidate, task Mana
 	}
 
 	sort.SliceStable(eligible, func(i, j int) bool {
-		if eligible[i].Score != eligible[j].Score {
-			return eligible[i].Score > eligible[j].Score
+		scoreI := eligible[i].Score - float64(countFailedAttemptsOnNode(task.Attempts, eligible[i].NodeKey))*500.0
+		scoreJ := eligible[j].Score - float64(countFailedAttemptsOnNode(task.Attempts, eligible[j].NodeKey))*500.0
+		if scoreI != scoreJ {
+			return scoreI > scoreJ
 		}
 		if eligible[i].ActiveSlots != eligible[j].ActiveSlots {
 			return eligible[i].ActiveSlots < eligible[j].ActiveSlots
@@ -651,21 +873,6 @@ func (s *Scheduler) runDispatchCycle() {
 	if s.mgr == nil || s.poolStore == nil {
 		return
 	}
-	active := s.poolStore.ActiveTasks()
-	pending := s.poolStore.PendingTasksOrdered()
-	if len(pending) == 0 && len(active) == 0 {
-		return
-	}
-
-	nodesSnapshot := s.EvaluateNodes(context.Background())
-	if len(active) > 0 && s.reconcileActiveTasksWithNodes(nodesSnapshot, active) {
-		pending = s.poolStore.PendingTasksOrdered()
-		nodesSnapshot = s.EvaluateNodes(context.Background())
-	}
-	if len(pending) == 0 {
-		return
-	}
-	changed := false
 
 	type dispatchJob struct {
 		taskID   string
@@ -674,76 +881,165 @@ func (s *Scheduler) runDispatchCycle() {
 		provider string
 	}
 	var toLaunch []dispatchJob
+	changed := false
 
-	for _, task := range pending {
-		picked, reason := s.selectBestNodeForTask(nodesSnapshot, task)
-		if picked == nil {
-			if task.WaitReason != reason {
-				if _, ok := s.poolStore.UpdateIfExists(task.ID, func(t *ManagedTask) bool {
-					if t.State != StatePending || t.WaitReason == reason {
-						return false
-					}
-					t.WaitReason = reason
-					return true
-				}); ok {
-					changed = true
+	func() {
+		s.dispatchMu.Lock()
+		defer s.dispatchMu.Unlock()
+
+		active := s.poolStore.ActiveTasks()
+		pending := s.poolStore.PendingTasksOrdered()
+		if len(pending) == 0 && len(active) == 0 {
+			return
+		}
+
+		nodesSnapshot := s.EvaluateNodes(context.Background())
+		if len(active) > 0 && s.reconcileActiveTasksWithNodes(nodesSnapshot, active) {
+			pending = s.poolStore.PendingTasksOrdered()
+			nodesSnapshot = s.EvaluateNodes(context.Background())
+		}
+		if len(pending) == 0 {
+			return
+		}
+
+		busyGPUByNode := make(map[string]map[string]int, len(nodesSnapshot))
+		for _, nd := range nodesSnapshot {
+			m := make(map[string]int, len(nd.BusyGPUs))
+			for _, g := range nd.BusyGPUs {
+				if ng := normalizeGPUIndexKey(g); ng != "" {
+					m[ng]++
 				}
 			}
-			continue
+			busyGPUByNode[nd.NodeKey] = m
 		}
 
-		// Reserve slot atomically under s.mu before marking dispatching
-		s.mu.Lock()
-		s.inFlight[picked.NodeKey]++
-		s.mu.Unlock()
-
-		nowISO := time.Now().UTC().Format(time.RFC3339)
-		_, err := s.poolStore.Update(task.ID, func(t *ManagedTask) error {
-			if t.State != StatePending {
-				return errors.New("task is no longer pending")
+		now := time.Now()
+		for _, task := range pending {
+			if task.RetryAfter != "" {
+				if ra, ok := parseTaskTimestamp(task.RetryAfter); ok && now.Before(ra) {
+					continue
+				}
 			}
-			t.State = StateDispatching
-			t.WaitReason = ""
-			t.AssignedNode = picked.NodeKey
-			t.AssignedNodeName = picked.Name
-			t.AssignedProvider = picked.Provider
-			t.AssignedGPU = t.Dispatch.TargetGPU
-			t.Stage = "queued"
-			t.Progress = 0
-			t.ProgressText = "正在派发到节点 " + picked.Name + "..."
-			t.Error = ""
-			t.DispatchedAt = nowISO
-			t.UpdatedAt = nowISO
-			return nil
-		})
-		if err != nil {
+			picked, reason := s.selectBestNodeForTask(nodesSnapshot, task)
+			if picked == nil {
+				if task.WaitReason != reason {
+					if _, ok := s.poolStore.UpdateIfExists(task.ID, func(t *ManagedTask) bool {
+						if t.State != StatePending || t.WaitReason == reason {
+							return false
+						}
+						t.WaitReason = reason
+						return true
+					}); ok {
+						changed = true
+					}
+				}
+				continue
+			}
+
+			assignedGPU := normalizeGPUIndexKey(task.Dispatch.TargetGPU)
+			if !strings.EqualFold(picked.Provider, "colab") && len(picked.GPUs) > 1 {
+				chosenGPU, gpuOK := pickFreeGPUForNode(*picked, busyGPUByNode[picked.NodeKey], task.Dispatch.TargetGPU, false)
+				if !gpuOK {
+					noGPURsn := "目标节点暂无空闲独立 GPU"
+					if task.WaitReason != noGPURsn {
+						if _, ok := s.poolStore.UpdateIfExists(task.ID, func(t *ManagedTask) bool {
+							if t.State != StatePending || t.WaitReason == noGPURsn {
+								return false
+							}
+							t.WaitReason = noGPURsn
+							return true
+						}); ok {
+							changed = true
+						}
+					}
+					continue
+				}
+				assignedGPU = chosenGPU
+			}
+
+			// Reserve slot atomically under s.mu before marking dispatching
+			flightKey := inFlightKey(picked.NodeKey)
 			s.mu.Lock()
-			if s.inFlight[picked.NodeKey] > 0 {
-				s.inFlight[picked.NodeKey]--
-			}
+			s.inFlight[flightKey]++
 			s.mu.Unlock()
-			continue
-		}
 
-		// Update local snapshot slot count so next pending task in the same cycle sees accurate remaining capacity
-		for i := range nodesSnapshot {
-			if nodesSnapshot[i].NodeKey == picked.NodeKey {
-				nodesSnapshot[i].InFlightSlots++
-				nodesSnapshot[i].ActiveSlots++
-				nodesSnapshot[i].FreeSlots = max(0, nodesSnapshot[i].AutoDispatchLimit-nodesSnapshot[i].ActiveSlots)
-				nodesSnapshot[i].Score = scoreNodeCandidate(nodesSnapshot[i])
-				break
+			nowISO := time.Now().UTC().Format(time.RFC3339)
+			_, err := s.poolStore.Update(task.ID, func(t *ManagedTask) error {
+				if t.State != StatePending {
+					return errors.New("task is no longer pending")
+				}
+				t.State = StateDispatching
+				t.WaitReason = ""
+				t.RetryAfter = ""
+				t.AssignedNode = picked.NodeKey
+				t.AssignedNodeName = picked.Name
+				t.AssignedProvider = picked.Provider
+				t.AssignedGPU = assignedGPU
+				t.Stage = "queued"
+				t.Progress = 0
+				t.ProgressText = "正在派发到节点 " + picked.Name + "..."
+				t.Error = ""
+				t.DispatchedAt = nowISO
+				t.UpdatedAt = nowISO
+				return nil
+			})
+			if err != nil {
+				s.mu.Lock()
+				if s.inFlight[flightKey] > 0 {
+					s.inFlight[flightKey]--
+				}
+				s.mu.Unlock()
+				continue
 			}
-		}
 
-		changed = true
-		toLaunch = append(toLaunch, dispatchJob{
-			taskID:   task.ID,
-			nodeKey:  picked.NodeKey,
-			nodeName: picked.Name,
-			provider: picked.Provider,
-		})
-	}
+			// Update local snapshot slot & GPU counts so next pending task in the same cycle sees accurate remaining capacity
+			for i := range nodesSnapshot {
+				if nodesSnapshot[i].NodeKey == picked.NodeKey {
+					nodesSnapshot[i].InFlightSlots++
+					nodesSnapshot[i].ActiveSlots++
+					if assignedGPU != "" {
+						if busyGPUByNode[picked.NodeKey] == nil {
+							busyGPUByNode[picked.NodeKey] = make(map[string]int)
+						}
+						busyGPUByNode[picked.NodeKey][assignedGPU]++
+						alreadyInBusy := false
+						for _, bg := range nodesSnapshot[i].BusyGPUs {
+							if bg == assignedGPU {
+								alreadyInBusy = true
+								break
+							}
+						}
+						if !alreadyInBusy {
+							nodesSnapshot[i].BusyGPUs = append(nodesSnapshot[i].BusyGPUs, assignedGPU)
+						}
+					}
+					freeSlots := max(0, nodesSnapshot[i].AutoDispatchLimit-nodesSnapshot[i].ActiveSlots)
+					if len(nodesSnapshot[i].GPUs) > 1 {
+						idleGPUs := 0
+						for _, g := range nodesSnapshot[i].GPUs {
+							if busyGPUByNode[picked.NodeKey][strconv.Itoa(g.Index)] == 0 {
+								idleGPUs++
+							}
+						}
+						if idleGPUs < freeSlots {
+							freeSlots = idleGPUs
+						}
+					}
+					nodesSnapshot[i].FreeSlots = freeSlots
+					nodesSnapshot[i].Score = scoreNodeCandidate(nodesSnapshot[i])
+					break
+				}
+			}
+
+			changed = true
+			toLaunch = append(toLaunch, dispatchJob{
+				taskID:   task.ID,
+				nodeKey:  picked.NodeKey,
+				nodeName: picked.Name,
+				provider: picked.Provider,
+			})
+		}
+	}()
 
 	if changed {
 		s.emitSnapshot(true)
@@ -759,10 +1055,11 @@ func (s *Scheduler) runDispatchCycle() {
 }
 
 func (s *Scheduler) executeDispatch(taskID, nodeKey, nodeName, provider string) {
+	flightKey := inFlightKey(nodeKey)
 	defer func() {
 		s.mu.Lock()
-		if s.inFlight[nodeKey] > 0 {
-			s.inFlight[nodeKey]--
+		if s.inFlight[flightKey] > 0 {
+			s.inFlight[flightKey]--
 		}
 		s.mu.Unlock()
 	}()
@@ -780,10 +1077,16 @@ func (s *Scheduler) executeDispatch(taskID, nodeKey, nodeName, provider string) 
 	nowISO := time.Now().UTC().Format(time.RFC3339)
 
 	if err != nil {
-		errMsg := err.Error()
-		var terminalFailed bool
+		errMsg := strings.TrimSpace(err.Error())
+		detailedErr := errMsg
+		if !strings.HasPrefix(detailedErr, "派发阶段") {
+			detailedErr = fmt.Sprintf("派发阶段报错（节点 %s）：%s", nodeName, errMsg)
+		}
+		nextOrder := s.poolStore.NextQueueOrder()
+		var terminalNotify bool
 		var colabRequeuedNode string
-		_, _ = s.poolStore.UpdateIfExists(taskID, func(t *ManagedTask) bool {
+		var requeueEventTitle, requeueEventDetail string
+		updated, ok := s.poolStore.UpdateIfExists(taskID, func(t *ManagedTask) bool {
 			canonKey := canonicalSessionKey(nodeKey)
 			if t.State != StateDispatching || (canonKey != "" && canonicalSessionKey(t.AssignedNode) != canonKey) {
 				return false
@@ -797,7 +1100,7 @@ func (s *Scheduler) executeDispatch(taskID, nodeKey, nodeName, provider string) 
 				StartedAt:  nowISO,
 				FinishedAt: nowISO,
 				Status:     "failed",
-				Error:      errMsg,
+				Error:      detailedErr,
 			})
 			isColabTask := isColabNodeKey(nodeKey) || strings.EqualFold(provider, "colab")
 			if !taskUsesNodeLocalInput(*t) && isColabTask && s.mgr != nil && s.mgr.requireOnlineSession(nodeKey) != nil && t.RetryCount < maxColabReclaimRequeues {
@@ -807,17 +1110,27 @@ func (s *Scheduler) executeDispatch(taskID, nodeKey, nodeName, provider string) 
 				colabRequeuedNode = nodeKey
 				return true
 			}
-			if !taskUsesNodeLocalInput(*t) && t.Dispatch.AllowAutoReassign && t.Dispatch.Mode != DispatchModePinned && t.RetryCount < t.Dispatch.MaxRetries {
+			limit := effectiveErrorRetryLimit(*t)
+			if limit > 0 && t.RetryCount < limit {
 				t.RetryCount++
-				resetManagedTaskForRequeue(t, nowISO, fmt.Sprintf("节点 %s 派发失败（%s），等待重派 (%d/%d)", nodeName, errMsg, t.RetryCount, t.Dispatch.MaxRetries))
+				waitReason := fmt.Sprintf("%s，自动重试 (%d/%d)", detailedErr, t.RetryCount, limit)
+				resetManagedTaskForRequeue(t, nowISO, waitReason)
+				t.QueueOrder = nextOrder
+				requeueEventTitle = fmt.Sprintf("派发失败，任务已回队重试 (%d/%d) · %s", t.RetryCount, limit, t.Title)
+				requeueEventDetail = detailedErr
 				return true
 			}
-			terminalFailed = true
+			if limit > 0 {
+				pauseManagedTaskAfterRetries(t, nowISO, detailedErr, t.RetryCount, limit)
+				terminalNotify = true
+				return true
+			}
+			terminalNotify = true
 			t.State = StateFailed
 			t.Stage = "failed"
 			t.WaitReason = ""
-			t.Error = fmt.Sprintf("派发到节点 %s 失败: %s", nodeName, errMsg)
-			t.ProgressText = t.Error
+			t.Error = detailedErr
+			t.ProgressText = detailedErr
 			t.FinishedAt = nowISO
 			t.UpdatedAt = nowISO
 			return true
@@ -828,9 +1141,11 @@ func (s *Scheduler) executeDispatch(taskID, nodeKey, nodeName, provider string) 
 				fmt.Sprintf("Colab 设备已回收，任务已回到队列 · %s", task.Title),
 				fmt.Sprintf("原节点 %s 已回收或离线（%s），任务已回到等待队列并等待新设备就绪后重派。", nodeName, errMsg),
 				colabRequeuedNode, taskID)
+		} else if requeueEventTitle != "" {
+			s.recordPoolEvent(eventlog.LevelWarning, "jasna.requeued", requeueEventTitle, requeueEventDetail, nodeKey, taskID)
 		}
-		if terminalFailed {
-			s.recordPoolEvent(eventlog.LevelError, "jasna.failed", fmt.Sprintf("Jasna 任务派发失败 · %s", task.Title), errMsg, nodeKey, taskID)
+		if ok && terminalNotify {
+			s.notifyManagedTerminal(updated)
 		}
 		s.emitSnapshot(true)
 		s.Nudge()
@@ -895,6 +1210,90 @@ func resolveEffectiveDeployStatus(pendingDeploy, ovDeploy *DeployStatus) *Deploy
 	return nil
 }
 
+func isLaterTimestamp(a, b string) bool {
+	ta, okA := parseTaskTimestamp(a)
+	tb, okB := parseTaskTimestamp(b)
+	if okA && okB {
+		if !ta.Equal(tb) {
+			return ta.After(tb)
+		}
+		return false
+	}
+	return strings.TrimSpace(a) > strings.TrimSpace(b)
+}
+
+func selectBestRemoteTaskForPool(list []TaskStatus) (TaskStatus, bool) {
+	if len(list) == 0 {
+		return TaskStatus{}, false
+	}
+	best := list[0]
+	for _, cand := range list[1:] {
+		if !cand.LocalOnly && best.LocalOnly {
+			best = cand
+			continue
+		}
+		if cand.LocalOnly && !best.LocalOnly {
+			continue
+		}
+		candActive := isRemoteTaskActive(cand)
+		bestActive := isRemoteTaskActive(best)
+		if candActive && !bestActive {
+			best = cand
+			continue
+		}
+		if !candActive && bestActive {
+			continue
+		}
+		if isLaterTimestamp(cand.CreatedAt, best.CreatedAt) {
+			best = cand
+			continue
+		}
+		if isLaterTimestamp(best.CreatedAt, cand.CreatedAt) {
+			continue
+		}
+		if isLaterTimestamp(cand.UpdatedAt, best.UpdatedAt) {
+			best = cand
+			continue
+		}
+		if isLaterTimestamp(best.UpdatedAt, cand.UpdatedAt) {
+			continue
+		}
+		if cand.ID > best.ID {
+			best = cand
+		}
+	}
+	return best, true
+}
+
+func isSupersededPriorAttempt(mt ManagedTask, nodeKey, remoteID string) bool {
+	if remoteID == "" || remoteID == mt.RemoteTaskID {
+		return false
+	}
+	canonNode := canonicalSessionKey(nodeKey)
+	for _, att := range mt.Attempts {
+		if att.RemoteTaskID != remoteID || att.Status == "running" {
+			continue
+		}
+		if att.NodeKey == "" || canonicalSessionKey(att.NodeKey) == canonNode {
+			return true
+		}
+	}
+	return false
+}
+
+func isFreshDispatchGrace(mt ManagedTask, now time.Time) bool {
+	ref := mt.DispatchedAt
+	if ref == "" {
+		ref = mt.StartedAt
+	}
+	ts, ok := parseTaskTimestamp(ref)
+	if !ok {
+		return false
+	}
+	d := now.Sub(ts)
+	return d >= 0 && d < 15*time.Second
+}
+
 // SyncNodeOverview reconciles remote TaskStatus entries from a node's DeviceOverview into local ManagedTask records.
 func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 	if s.poolStore == nil || ov == nil {
@@ -910,11 +1309,17 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 	running := s.poolStore.RunningTasksForNode(nodeKey)
 
 	remoteByID := make(map[string]TaskStatus, len(ov.Tasks))
-	remoteByPoolID := make(map[string]TaskStatus, len(ov.Tasks))
+	remoteListByPoolID := make(map[string][]TaskStatus, len(ov.Tasks))
 	for _, rt := range ov.Tasks {
 		remoteByID[rt.ID] = rt
 		if rt.PoolTaskID != "" {
-			remoteByPoolID[rt.PoolTaskID] = rt
+			remoteListByPoolID[rt.PoolTaskID] = append(remoteListByPoolID[rt.PoolTaskID], rt)
+		}
+	}
+	remoteByPoolID := make(map[string]TaskStatus, len(remoteListByPoolID))
+	for poolID, list := range remoteListByPoolID {
+		if best, ok := selectBestRemoteTaskForPool(list); ok {
+			remoteByPoolID[poolID] = best
 		}
 	}
 
@@ -923,6 +1328,7 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 	freedSlot := false
 	now := time.Now()
 	nowISO := now.UTC().Format(time.RFC3339)
+	canonNode := canonicalSessionKey(nodeKey)
 
 	// Reconcile pool tasks resumed directly on the node back into StateRunning.
 	for _, rt := range ov.Tasks {
@@ -931,24 +1337,41 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 		}
 		var targetID string
 		if rt.PoolTaskID != "" {
-			if mt, ok := s.poolStore.Get(rt.PoolTaskID); ok && isManagedTerminalState(mt.State) {
+			if mt, ok := s.poolStore.Get(rt.PoolTaskID); ok && (mt.State == StateFailed || mt.State == StateCancelled) {
 				targetID = mt.ID
 			}
-		} else if mt, ok := s.poolStore.FindByRemote(nodeKey, rt.ID); ok && isManagedTerminalState(mt.State) {
+		} else if mt, ok := s.poolStore.FindByRemote(nodeKey, rt.ID); ok && (mt.State == StateFailed || mt.State == StateCancelled) {
 			targetID = mt.ID
 		}
 		if targetID == "" {
 			continue
 		}
 		_, updatedOK := s.poolStore.UpdateIfExists(targetID, func(t *ManagedTask) bool {
-			if !isManagedTerminalState(t.State) {
+			if t.State != StateFailed && t.State != StateCancelled {
 				return false
 			}
+			if isSupersededPriorAttempt(*t, nodeKey, rt.ID) {
+				if canonicalSessionKey(t.AssignedNode) != canonNode || rt.ResumeCount <= 0 {
+					return false
+				}
+			}
+			if t.State == StateCancelled && t.RemoteTaskID == rt.ID && rt.ResumeCount <= t.ResumeCount {
+				if fin, okFin := parseTaskTimestamp(t.FinishedAt); okFin && now.Sub(fin) < 5*time.Second {
+					if upd, okUpd := parseTaskTimestamp(rt.UpdatedAt); !okUpd || !upd.After(fin) {
+						return false
+					}
+				}
+			}
+			prevNode := t.AssignedNode
 			t.State = StateRunning
 			t.AssignedNode = nodeKey
-			if t.RemoteTaskID == "" {
-				t.RemoteTaskID = rt.ID
+			if canonicalSessionKey(prevNode) != "" && canonicalSessionKey(prevNode) != canonNode {
+				t.AssignedNodeName = nodeKey
 			}
+			if rt.GPUIndex != "" {
+				t.AssignedGPU = rt.GPUIndex
+			}
+			t.RemoteTaskID = rt.ID
 			t.Stage = rt.Stage
 			t.LastStage = rt.LastStage
 			t.Stages = append([]StageStep(nil), rt.Stages...)
@@ -963,6 +1386,9 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 			t.Error = ""
 			t.ExitCode = 0
 			t.FinishedAt = ""
+			if rt.StartedAt != "" {
+				t.StartedAt = rt.StartedAt
+			}
 			if rt.UpdatedAt != "" {
 				t.UpdatedAt = rt.UpdatedAt
 			} else {
@@ -977,15 +1403,17 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 
 	for _, mt := range running {
 		if mt.State == StateDispatching && mt.RemoteTaskID == "" {
-			if rt, ok := remoteByPoolID[mt.ID]; ok {
-				mt.RemoteTaskID = rt.ID
-			} else {
-				continue
-			}
+			continue
 		}
-		rt, found := remoteByID[mt.RemoteTaskID]
-		if !found {
+		var rt TaskStatus
+		var found bool
+		if mt.RemoteTaskID != "" {
+			rt, found = remoteByID[mt.RemoteTaskID]
+		} else {
 			rt, found = remoteByPoolID[mt.ID]
+			if found && (rt.LocalOnly || isSupersededPriorAttempt(mt, nodeKey, rt.ID)) {
+				found = false
+			}
 		}
 		if !found {
 			continue
@@ -993,39 +1421,83 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 
 		// Ignore stale dispatching transition before remote state catches up
 		if mt.State == StateRunning && rt.LocalOnly {
+			if isFreshDispatchGrace(mt, now) {
+				continue
+			}
+			nextOrder := s.poolStore.NextQueueOrder()
+			rawLostErr := strings.TrimSpace(rt.Error)
+			if rawLostErr == "" {
+				rawLostErr = "远端节点任务状态已清理（可能已重启或回收）"
+			}
+			lostStageKey := resolveFailedStageKey(rt.LastStage, rt.Stages, "", mt.Spec.Mode, mt.Spec.Model, mt.Spec.Upscale)
+			if lostStageKey == "" {
+				lostStageKey = mt.LastStage
+			}
+			if lostStageKey == "" && mt.Stage != "failed" && mt.Stage != "cancelled" {
+				lostStageKey = mt.Stage
+			}
+			detailedLostErr := FormatManagedFailureReason(rawLostErr, lostStageKey, rt.Stages, mt.Spec.Mode, rt.ExitCode)
+			var requeueEventTitle, requeueEventDetail string
+			shouldNotifyLost := false
 			// Remote VM lost /tmp state -> treat as node-lost failure or auto-reassign
-			var updated ManagedTask
-			_, ok := s.poolStore.UpdateIfExists(mt.ID, func(t *ManagedTask) bool {
+			updated, ok := s.poolStore.UpdateIfExists(mt.ID, func(t *ManagedTask) bool {
+				if t.State != StateRunning || (t.RemoteTaskID != "" && t.RemoteTaskID != rt.ID) {
+					return false
+				}
+				prevStartedAt := t.StartedAt
+				prevDispatchedAt := t.DispatchedAt
 				t.TmuxAlive = false
-				finishLatestAttempt(t, "failed", "远端节点任务状态丢失（可能已重启或重置）", nowISO)
-				if t.Dispatch.AllowAutoReassign && t.Dispatch.Mode != DispatchModePinned && t.RetryCount < t.Dispatch.MaxRetries {
+				finishLatestAttempt(t, "failed", detailedLostErr, nowISO)
+				limit := effectiveErrorRetryLimit(*t)
+				if limit > 0 && lostStageKey == "downloading" && isNonRetryableDownloadError(detailedLostErr) {
+					pauseManagedTaskNonRetryable(t, nowISO, detailedLostErr)
+					shouldNotifyLost = true
+					return true
+				}
+				if limit > 0 && t.RetryCount < limit {
+					retryAfter, elapsed, needsCooldown := computeJasnaLicenseRetryAfter(lostStageKey, prevStartedAt, prevDispatchedAt, nowISO, now)
 					t.RetryCount++
-					t.State = StatePending
-					t.AssignedNode = ""
-					t.AssignedNodeName = ""
-					t.AssignedProvider = ""
-					t.AssignedGPU = ""
-					t.RemoteTaskID = ""
-					t.Stage = ""
-					t.Progress = 0
-					t.ProgressText = ""
-					t.WaitReason = fmt.Sprintf("原节点 %s 状态丢失，自动重新排队 (%d/%d)", mt.AssignedNodeName, t.RetryCount, t.Dispatch.MaxRetries)
-					t.UpdatedAt = nowISO
+					var waitReason string
+					if needsCooldown {
+						remaining := retryAfter.Sub(now)
+						waitReason = fmt.Sprintf("节点 %s %s，任务运行时长 %s（未满 15 分钟），等待激活码释放至 %s（约 %s 后）自动重试 (%d/%d)",
+							mt.AssignedNodeName, detailedLostErr, FormatDurationCN(int64(elapsed.Seconds())),
+							retryAfter.Local().Format("15:04:05"), FormatDurationCN(int64(math.Ceil(remaining.Seconds()))), t.RetryCount, limit)
+						resetManagedTaskForRequeue(t, nowISO, waitReason)
+						t.RetryAfter = retryAfter.UTC().Format(time.RFC3339)
+						requeueEventTitle = fmt.Sprintf("远端状态丢失，等待激活码释放后重试 (%d/%d) · %s", t.RetryCount, limit, t.Title)
+						requeueEventDetail = fmt.Sprintf("节点 %s: %s（运行时长 %s，将于 %s 自动重试）", mt.AssignedNodeName, detailedLostErr, FormatDurationCN(int64(elapsed.Seconds())), retryAfter.Local().Format("15:04:05"))
+					} else {
+						extra := ""
+						if isJasnaLicenseCooldownStage(lostStageKey) {
+							extra = "（已运行满 15 分钟，立即重试）"
+						}
+						waitReason = fmt.Sprintf("节点 %s %s%s，自动重试 (%d/%d)", mt.AssignedNodeName, detailedLostErr, extra, t.RetryCount, limit)
+						resetManagedTaskForRequeue(t, nowISO, waitReason)
+						requeueEventTitle = fmt.Sprintf("远端状态丢失，任务已回队重试 (%d/%d) · %s", t.RetryCount, limit, t.Title)
+						requeueEventDetail = fmt.Sprintf("节点 %s: %s", mt.AssignedNodeName, detailedLostErr)
+					}
+					t.QueueOrder = nextOrder
+					return true
+				}
+				if limit > 0 {
+					pauseManagedTaskAfterRetries(t, nowISO, detailedLostErr, t.RetryCount, limit)
+					shouldNotifyLost = true
 					return true
 				}
 				t.State = StateFailed
 				t.Stage = "failed"
-				t.Error = rt.Error
-				if t.Error == "" {
-					t.Error = "远端节点任务状态已清理（可能已重启或回收）"
-				}
+				t.Error = detailedLostErr
 				t.FinishedAt = nowISO
 				t.UpdatedAt = nowISO
+				shouldNotifyLost = true
 				return true
 			})
 			if ok {
-				updated, _ = s.poolStore.Get(mt.ID)
-				if updated.State == StateFailed {
+				if requeueEventTitle != "" {
+					s.recordPoolEvent(eventlog.LevelWarning, "jasna.requeued", requeueEventTitle, requeueEventDetail, nodeKey, mt.ID)
+				}
+				if shouldNotifyLost {
 					s.notifyManagedTerminal(updated)
 				}
 				stateChanged = true
@@ -1034,10 +1506,24 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 			continue
 		}
 
-		var notifyTask *ManagedTask
-		_, ok := s.poolStore.UpdateIfExists(mt.ID, func(t *ManagedTask) bool {
+		nextOrderForRetry := 0
+		if rt.Stage == "failed" {
+			nextOrderForRetry = s.poolStore.NextQueueOrder()
+		}
+		shouldNotifyTerminal := false
+		var requeueEventTitle, requeueEventDetail string
+		updated, ok := s.poolStore.UpdateIfExists(mt.ID, func(t *ManagedTask) bool {
+			if isManagedTerminalState(t.State) {
+				return false
+			}
+			if t.RemoteTaskID != "" && t.RemoteTaskID != rt.ID {
+				return false
+			}
 			prevState := t.State
 			prevStage := t.Stage
+			prevLastStage := t.LastStage
+			prevStartedAt := t.StartedAt
+			prevDispatchedAt := t.DispatchedAt
 			prevProgress := t.Progress
 			prevText := t.ProgressText
 
@@ -1092,13 +1578,73 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 				}
 				finishLatestAttempt(t, "succeeded", "", t.FinishedAt)
 			case "failed":
-				finishLatestAttempt(t, "failed", rt.Error, nowISO)
-				t.State = StateFailed
-				if rt.FinishedAt != "" {
-					t.FinishedAt = rt.FinishedAt
-				} else {
-					t.FinishedAt = nowISO
+				failedStageKey := resolveFailedStageKey(rt.LastStage, rt.Stages, "", t.Spec.Mode, t.Spec.Model, t.Spec.Upscale)
+				if failedStageKey == "" {
+					failedStageKey = prevLastStage
 				}
+				if failedStageKey == "" && prevStage != "" && prevStage != "failed" && prevStage != "cancelled" {
+					failedStageKey = prevStage
+				}
+				if t.LastStage == "" && failedStageKey != "" {
+					t.LastStage = failedStageKey
+				}
+				detailedErr := FormatManagedFailureReason(rt.Error, failedStageKey, rt.Stages, t.Spec.Mode, rt.ExitCode)
+				t.Error = detailedErr
+				finAt := rt.FinishedAt
+				if finAt == "" {
+					finAt = nowISO
+				}
+				finishLatestAttempt(t, "failed", detailedErr, finAt)
+				limit := effectiveErrorRetryLimit(*t)
+				if limit > 0 && failedStageKey == "downloading" && isNonRetryableDownloadError(detailedErr) {
+					pauseManagedTaskNonRetryable(t, finAt, detailedErr)
+					t.UpdatedAt = nowISO
+					stateChanged = true
+					freedSlot = true
+					shouldNotifyTerminal = true
+					return true
+				}
+				if limit > 0 && t.RetryCount < limit {
+					effectiveStarted := rt.StartedAt
+					if effectiveStarted == "" {
+						effectiveStarted = prevStartedAt
+					}
+					retryAfter, elapsed, needsCooldown := computeJasnaLicenseRetryAfter(failedStageKey, effectiveStarted, prevDispatchedAt, finAt, now)
+					t.RetryCount++
+					if needsCooldown {
+						remaining := retryAfter.Sub(now)
+						waitReason := fmt.Sprintf("%s，任务运行时长 %s（未满 15 分钟），等待激活码释放至 %s（约 %s 后）自动重试 (%d/%d)",
+							detailedErr, FormatDurationCN(int64(elapsed.Seconds())),
+							retryAfter.Local().Format("15:04:05"), FormatDurationCN(int64(math.Ceil(remaining.Seconds()))), t.RetryCount, limit)
+						resetManagedTaskForRequeue(t, nowISO, waitReason)
+						t.RetryAfter = retryAfter.UTC().Format(time.RFC3339)
+						requeueEventTitle = fmt.Sprintf("任务异常停止，等待激活码释放后重试 (%d/%d) · %s", t.RetryCount, limit, t.Title)
+						requeueEventDetail = fmt.Sprintf("节点 %s: %s（运行时长 %s，将于 %s 自动重试）", mt.AssignedNodeName, detailedErr, FormatDurationCN(int64(elapsed.Seconds())), retryAfter.Local().Format("15:04:05"))
+					} else {
+						extra := ""
+						if isJasnaLicenseCooldownStage(failedStageKey) {
+							extra = "（已运行满 15 分钟，立即重试）"
+						}
+						waitReason := fmt.Sprintf("%s%s，自动重试 (%d/%d)", detailedErr, extra, t.RetryCount, limit)
+						resetManagedTaskForRequeue(t, nowISO, waitReason)
+						requeueEventTitle = fmt.Sprintf("任务执行报错，已回队自动重试 (%d/%d) · %s", t.RetryCount, limit, t.Title)
+						requeueEventDetail = fmt.Sprintf("节点 %s: %s", mt.AssignedNodeName, detailedErr)
+					}
+					t.QueueOrder = nextOrderForRetry
+					stateChanged = true
+					freedSlot = true
+					return true
+				}
+				if limit > 0 {
+					pauseManagedTaskAfterRetries(t, finAt, detailedErr, t.RetryCount, limit)
+					t.UpdatedAt = nowISO
+					stateChanged = true
+					freedSlot = true
+					shouldNotifyTerminal = true
+					return true
+				}
+				t.State = StateFailed
+				t.FinishedAt = finAt
 			case "cancelled":
 				finishLatestAttempt(t, "cancelled", rt.Error, nowISO)
 				t.State = StateCancelled
@@ -1116,8 +1662,7 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 				stateChanged = true
 				if isManagedTerminalState(t.State) {
 					freedSlot = true
-					cp := cloneManagedTask(*t)
-					notifyTask = &cp
+					shouldNotifyTerminal = true
 				}
 				return true
 			}
@@ -1127,16 +1672,19 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 			}
 			return false
 		})
-		_ = ok
-		if notifyTask != nil {
-			s.notifyManagedTerminal(*notifyTask)
+		if ok {
+			if requeueEventTitle != "" {
+				s.recordPoolEvent(eventlog.LevelWarning, "jasna.requeued", requeueEventTitle, requeueEventDetail, nodeKey, mt.ID)
+			}
+			if shouldNotifyTerminal {
+				s.notifyManagedTerminal(updated)
+			}
 		}
 	}
 
 	// Detect state/progress transitions for standalone (non-pool) node tasks on this node.
 	poolTasks := s.poolStore.List()
 	poolByID, poolByNodeRemote := buildPoolTaskLookup(poolTasks)
-	canonNode := canonicalSessionKey(nodeKey)
 	var sigParts []string
 	var activeExtCount int
 	for _, rt := range ov.Tasks {
@@ -1216,8 +1764,96 @@ func (s *Scheduler) OnNodeOfflineConfirmed(nodeKey string, colabReclaimed bool) 
 	s.handleNodeOffline(nodeKey, true, colabReclaimed)
 }
 
+func effectiveErrorRetryLimit(t ManagedTask) int {
+	if taskUsesNodeLocalInput(t) || !t.Dispatch.AllowAutoReassign || t.Dispatch.Mode == DispatchModePinned {
+		return 0
+	}
+	if t.Dispatch.MaxRetries > 0 {
+		if t.Dispatch.MaxRetries > defaultAutoErrorMaxRetries {
+			return defaultAutoErrorMaxRetries
+		}
+		return t.Dispatch.MaxRetries
+	}
+	return defaultAutoErrorMaxRetries
+}
+
+func countFailedAttemptsOnNode(attempts []TaskAttempt, nodeKey string) int {
+	want := canonicalSessionKey(nodeKey)
+	if want == "" {
+		want = nodeKey
+	}
+	cnt := 0
+	for _, att := range attempts {
+		if att.Status != "failed" {
+			continue
+		}
+		ak := canonicalSessionKey(att.NodeKey)
+		if ak == "" {
+			ak = att.NodeKey
+		}
+		if ak == want {
+			cnt++
+		}
+	}
+	return cnt
+}
+
+func computeJasnaLicenseRetryAfter(stageKey, startedAt, dispatchedAt, finishedAt string, now time.Time) (retryAfter time.Time, elapsed time.Duration, needsCooldown bool) {
+	if !isJasnaLicenseCooldownStage(stageKey) {
+		return time.Time{}, 0, false
+	}
+	start, okStart := parseTaskTimestamp(startedAt)
+	if !okStart {
+		start, okStart = parseTaskTimestamp(dispatchedAt)
+	}
+	if !okStart {
+		start = now
+	}
+	stop, okStop := parseTaskTimestamp(finishedAt)
+	if !okStop {
+		stop = now
+	}
+	elapsed = stop.Sub(start)
+	if elapsed < 0 {
+		elapsed = 0
+	}
+	if elapsed >= jasnaLicenseCooldown {
+		return time.Time{}, elapsed, false
+	}
+	target := start.Add(jasnaLicenseCooldown)
+	if !target.After(now) {
+		return time.Time{}, now.Sub(start), false
+	}
+	return target, elapsed, true
+}
+
+func pauseManagedTaskNonRetryable(t *ManagedTask, nowISO, detailedErr string) {
+	t.State = StatePaused
+	t.Stage = "failed"
+	t.TmuxAlive = false
+	t.RetryAfter = ""
+	t.Error = detailedErr
+	t.ProgressText = detailedErr
+	t.WaitReason = fmt.Sprintf("遇到不可重试错误，已直接停止下发：%s", detailedErr)
+	t.FinishedAt = nowISO
+	t.UpdatedAt = nowISO
+}
+
+func pauseManagedTaskAfterRetries(t *ManagedTask, nowISO, detailedErr string, retriesUsed, maxRetries int) {
+	t.State = StatePaused
+	t.Stage = "failed"
+	t.TmuxAlive = false
+	t.RetryAfter = ""
+	t.Error = detailedErr
+	t.ProgressText = detailedErr
+	t.WaitReason = fmt.Sprintf("连续重试 %d/%d 次后仍报错，已自动暂停下发：%s", retriesUsed, maxRetries, detailedErr)
+	t.FinishedAt = nowISO
+	t.UpdatedAt = nowISO
+}
+
 func resetManagedTaskForRequeue(t *ManagedTask, nowISO, waitReason string) {
 	t.State = StatePending
+	t.RetryAfter = ""
 	t.AssignedNode = ""
 	t.AssignedNodeName = ""
 	t.AssignedProvider = ""
@@ -1413,7 +2049,7 @@ func (s *Scheduler) handleNodeOffline(nodeKey string, confirmed bool, colabRecla
 		if mt.State != StateRunning && mt.State != StateDispatching {
 			continue
 		}
-		var notifyTask *ManagedTask
+		shouldNotifyTerminal := false
 		var requeueEventTitle string
 		var requeueEventDetail string
 		nodeLabel := strings.TrimSpace(mt.AssignedNodeName)
@@ -1424,7 +2060,8 @@ func (s *Scheduler) handleNodeOffline(nodeKey string, confirmed bool, colabRecla
 			nodeLabel = nodeKey
 		}
 
-		_, ok := s.poolStore.UpdateIfExists(mt.ID, func(t *ManagedTask) bool {
+		nextOrder := s.poolStore.NextQueueOrder()
+		updated, ok := s.poolStore.UpdateIfExists(mt.ID, func(t *ManagedTask) bool {
 			if t.State != StateRunning && t.State != StateDispatching {
 				return false
 			}
@@ -1449,20 +2086,28 @@ func (s *Scheduler) handleNodeOffline(nodeKey string, confirmed bool, colabRecla
 				requeueEventDetail = fmt.Sprintf("原节点 %s 已被异常或提前回收，任务已自动重回调度队列等待新设备就绪。", nodeLabel)
 				return true
 			}
-			if !nodeLocal && t.Dispatch.AllowAutoReassign && t.Dispatch.Mode != DispatchModePinned && t.RetryCount < t.Dispatch.MaxRetries {
+			limit := effectiveErrorRetryLimit(*t)
+			if limit > 0 && t.RetryCount < limit {
 				t.RetryCount++
-				waitReason := fmt.Sprintf("原节点 %s 已离线，自动重新排队 (%d/%d)", nodeLabel, t.RetryCount, t.Dispatch.MaxRetries)
+				waitReason := fmt.Sprintf("节点连接阶段报错（节点 %s）：原节点已离线，自动重试 (%d/%d)", nodeLabel, t.RetryCount, limit)
 				resetManagedTaskForRequeue(t, nowISO, waitReason)
-				requeueEventTitle = fmt.Sprintf("节点离线，任务已重新排队 · %s", t.Title)
-				requeueEventDetail = fmt.Sprintf("原节点 %s 已离线或断开连接，任务已自动返回队列等待调度 (%d/%d)。", nodeLabel, t.RetryCount, t.Dispatch.MaxRetries)
+				t.QueueOrder = nextOrder
+				requeueEventTitle = fmt.Sprintf("节点离线，任务已重新排队 (%d/%d) · %s", t.RetryCount, limit, t.Title)
+				requeueEventDetail = fmt.Sprintf("原节点 %s 已离线或断开连接，任务已自动返回队列等待调度 (%d/%d)。", nodeLabel, t.RetryCount, limit)
+				return true
+			}
+			if limit > 0 {
+				detailedErr := fmt.Sprintf("节点连接阶段报错（节点 %s）：算力节点已离线或断开连接", nodeLabel)
+				pauseManagedTaskAfterRetries(t, nowISO, detailedErr, t.RetryCount, limit)
+				shouldNotifyTerminal = true
 				return true
 			}
 
-			errMsg := "算力节点已离线或断开连接"
+			errMsg := "节点连接阶段报错：算力节点已离线或断开连接"
 			if nodeLocal {
-				errMsg = fmt.Sprintf("原节点 %s 已离线或被回收，节点本地文件任务无法迁移至其他节点", nodeLabel)
+				errMsg = fmt.Sprintf("节点连接阶段报错：原节点 %s 已离线或被回收，节点本地文件任务无法迁移至其他节点", nodeLabel)
 			} else if isColabTask {
-				errMsg = fmt.Sprintf("Colab 设备 %s 已被回收或离线", nodeLabel)
+				errMsg = fmt.Sprintf("节点连接阶段报错：Colab 设备 %s 已被回收或离线", nodeLabel)
 			}
 			t.State = StateFailed
 			t.Stage = "failed"
@@ -1472,8 +2117,7 @@ func (s *Scheduler) handleNodeOffline(nodeKey string, confirmed bool, colabRecla
 			t.ProgressText = errMsg
 			t.FinishedAt = nowISO
 			t.UpdatedAt = nowISO
-			cp := cloneManagedTask(*t)
-			notifyTask = &cp
+			shouldNotifyTerminal = true
 			return true
 		})
 		if ok {
@@ -1481,8 +2125,8 @@ func (s *Scheduler) handleNodeOffline(nodeKey string, confirmed bool, colabRecla
 			if requeueEventTitle != "" {
 				s.recordPoolEvent(eventlog.LevelWarning, "jasna.requeued", requeueEventTitle, requeueEventDetail, nodeKey, mt.ID)
 			}
-			if notifyTask != nil {
-				s.notifyManagedTerminal(*notifyTask)
+			if shouldNotifyTerminal {
+				s.notifyManagedTerminal(updated)
 			}
 		}
 	}
@@ -1512,6 +2156,25 @@ func finishLatestAttempt(t *ManagedTask, status, errMsg, finishedAt string) {
 }
 
 func (s *Scheduler) notifyManagedTerminal(t ManagedTask) {
+	isErrorPaused := t.State == StatePaused && strings.TrimSpace(t.Error) != ""
+	if !isManagedTerminalState(t.State) && !isErrorPaused {
+		return
+	}
+	dedupKey := fmt.Sprintf("%s|%s|%s|%d|%d|%d|%s", t.ID, canonicalSessionKey(t.AssignedNode), t.RemoteTaskID, t.ResumeCount, len(t.Attempts), t.RetryCount, t.State)
+	s.mu.Lock()
+	if s.notifiedTerminal == nil {
+		s.notifiedTerminal = make(map[string]struct{})
+	}
+	if _, seen := s.notifiedTerminal[dedupKey]; seen {
+		s.mu.Unlock()
+		return
+	}
+	if len(s.notifiedTerminal) >= 4096 {
+		s.notifiedTerminal = make(map[string]struct{})
+	}
+	s.notifiedTerminal[dedupKey] = struct{}{}
+	s.mu.Unlock()
+
 	label := t.Spec.ModelLabel
 	if label == "" {
 		label = ModelDisplayName(t.Spec.Model)
@@ -1537,19 +2200,33 @@ func (s *Scheduler) notifyManagedTerminal(t ManagedTask) {
 				s.mgr.notifier.NotifyJasnaEvent("uploaded", t.AssignedNode, t.ID, label+" · "+t.Title, t.RemotePath)
 			}
 		}
-	case StateFailed:
+	case StateFailed, StatePaused:
 		errDetail := t.Error
 		if errDetail == "" {
-			errDetail = fmt.Sprintf("退出码 %d", t.ExitCode)
+			errDetail = fmt.Sprintf("执行阶段报错：进程异常退出 (退出码 %d)", t.ExitCode)
 		}
-		if t.AssignedNodeName != "" {
+		if t.AssignedNodeName != "" && !strings.Contains(errDetail, t.AssignedNodeName) {
 			errDetail = fmt.Sprintf("节点 %s: %s", t.AssignedNodeName, errDetail)
+		}
+		if isErrorPaused {
+			if t.RetryCount == 0 {
+				errDetail += "（不可重试错误，已直接停止下发）"
+			} else {
+				errDetail += fmt.Sprintf("（连续重试 %d 次后仍失败，已自动暂停下发）", t.RetryCount)
+			}
 		}
 		if t.DurationSec > 0 {
 			errDetail += " (耗时 " + FormatDurationCN(t.DurationSec) + ")"
 		}
-		s.recordPoolEvent(eventlog.LevelError, "jasna.failed",
-			fmt.Sprintf("Jasna 任务失败 · %s (%s)", t.Title, label), errDetail, t.AssignedNode, t.ID)
+		eventTitle := fmt.Sprintf("Jasna 任务失败 · %s (%s)", t.Title, label)
+		if isErrorPaused {
+			if t.RetryCount == 0 {
+				eventTitle = fmt.Sprintf("Jasna 任务遇到不可重试错误已暂停 · %s (%s)", t.Title, label)
+			} else {
+				eventTitle = fmt.Sprintf("Jasna 任务重试失败已暂停 · %s (%s)", t.Title, label)
+			}
+		}
+		s.recordPoolEvent(eventlog.LevelError, "jasna.failed", eventTitle, errDetail, t.AssignedNode, t.ID)
 		if s.mgr.notifier != nil {
 			s.mgr.notifier.NotifyJasnaEvent("failed", t.AssignedNode, t.ID, label+" · "+t.Title, errDetail)
 		}
@@ -1999,9 +2676,12 @@ func buildSubmitTaskRequestFromManaged(task ManagedTask) SubmitTaskRequest {
 	encSettings := task.Spec.EncoderSettings
 	uploadSuffix := task.Spec.UploadSuffix
 
-	gpuIdx := strings.TrimSpace(task.Spec.GPUIndex)
-	if task.Dispatch.Mode == DispatchModePinned && strings.TrimSpace(task.Dispatch.TargetGPU) != "" {
-		gpuIdx = strings.TrimSpace(task.Dispatch.TargetGPU)
+	gpuIdx := normalizeGPUIndexKey(task.AssignedGPU)
+	if gpuIdx == "" && task.Dispatch.Mode == DispatchModePinned {
+		gpuIdx = normalizeGPUIndexKey(task.Dispatch.TargetGPU)
+	}
+	if gpuIdx == "" {
+		gpuIdx = normalizeGPUIndexKey(task.Spec.GPUIndex)
 	}
 
 	uploadMode := strings.ToLower(strings.TrimSpace(task.Spec.UploadMode))
@@ -2190,8 +2870,11 @@ func (s *Scheduler) PublishTasks(ctx context.Context, req PublishTasksRequest) (
 	}
 
 	dispatch := req.Dispatch
+	if dispatch.MaxRetries > defaultAutoErrorMaxRetries {
+		dispatch.MaxRetries = defaultAutoErrorMaxRetries
+	}
 	if dispatch.MaxRetries == 0 && dispatch.AllowAutoReassign && dispatch.Mode != DispatchModePinned {
-		dispatch.MaxRetries = 2
+		dispatch.MaxRetries = defaultAutoErrorMaxRetries
 	}
 
 	nowISO := time.Now().UTC().Format(time.RFC3339)
@@ -2446,13 +3129,21 @@ func (s *Scheduler) PauseTask(id string) (*ManagedTask, error) {
 // UnpauseTask resumes a paused task back into pending state and nudges the scheduler.
 func (s *Scheduler) UnpauseTask(id string) (*ManagedTask, error) {
 	nowISO := time.Now().UTC().Format(time.RFC3339)
+	nextOrder := s.poolStore.NextQueueOrder()
 	updated, err := s.poolStore.Update(id, func(t *ManagedTask) error {
 		if t.State != StatePaused {
 			return errors.New("仅支持恢复已暂停的任务")
 		}
-		t.State = StatePending
-		t.WaitReason = "恢复排队，等待调度器分配..."
-		t.UpdatedAt = nowISO
+		if t.RetryCount > 0 || strings.TrimSpace(t.Error) != "" || t.Stage == "failed" {
+			t.RetryCount = 0
+			resetManagedTaskForRequeue(t, nowISO, "已手动恢复排队，等待调度器分配...")
+			t.QueueOrder = nextOrder
+		} else {
+			t.State = StatePending
+			t.RetryAfter = ""
+			t.WaitReason = "恢复排队，等待调度器分配..."
+			t.UpdatedAt = nowISO
+		}
 		return nil
 	})
 	if err != nil {
@@ -2464,9 +3155,18 @@ func (s *Scheduler) UnpauseTask(id string) (*ManagedTask, error) {
 }
 
 // DispatchNow optionally updates target node/GPU and triggers immediate scheduling.
+// When manually targeting a node, allows concurrent execution up to the node hard limit (max 3),
+// while automatic selection strictly obeys per-GPU limits (1 per single-GPU node).
 func (s *Scheduler) DispatchNow(ctx context.Context, id string, req DispatchNowRequest) (*ManagedTask, error) {
-	nowISO := time.Now().UTC().Format(time.RFC3339)
-	targetNode := strings.TrimSpace(req.TargetNode)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	cur, ok := s.poolStore.Get(id)
+	if !ok {
+		return nil, fmt.Errorf("未找到任务 %q", id)
+	}
+
+	explicitTargetNode := strings.TrimSpace(req.TargetNode)
 	targetGPU := strings.TrimSpace(req.TargetGPU)
 	if targetGPU != "" {
 		norm, err := config.NormalizeGPUIndex(targetGPU)
@@ -2476,39 +3176,168 @@ func (s *Scheduler) DispatchNow(ctx context.Context, id string, req DispatchNowR
 		targetGPU = norm
 	}
 
-	_, err := s.poolStore.Update(id, func(t *ManagedTask) error {
-		if t.State != StatePending && t.State != StatePaused {
+	manualNode := explicitTargetNode
+	if manualNode == "" && cur.Dispatch.Mode == DispatchModePinned && strings.TrimSpace(cur.Dispatch.TargetNode) != "" {
+		manualNode = strings.TrimSpace(cur.Dispatch.TargetNode)
+	}
+
+	nowISO := time.Now().UTC().Format(time.RFC3339)
+
+	if manualNode == "" {
+		_, err := s.poolStore.Update(id, func(t *ManagedTask) error {
+			if t.State != StatePending && t.State != StatePaused {
+				return errors.New("仅支持对排队中或已暂停的任务触发立即调度")
+			}
+			if t.State == StatePaused && (t.RetryCount > 0 || strings.TrimSpace(t.Error) != "" || t.Stage == "failed") {
+				t.RetryCount = 0
+				resetManagedTaskForRequeue(t, nowISO, "已触发立即调度...")
+			} else {
+				t.State = StatePending
+				t.RetryAfter = ""
+				t.WaitReason = "已触发立即调度..."
+			}
+			t.Priority = max(t.Priority, 10)
+			t.UpdatedAt = nowISO
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+
+		s.runDispatchCycle()
+		s.emitSnapshot(true)
+		latest, _ := s.poolStore.Get(id)
+		return &latest, nil
+	}
+
+	var (
+		launchNodeKey  string
+		launchNodeName string
+		launchProvider string
+		updatedTask    ManagedTask
+	)
+	err := func() error {
+		s.dispatchMu.Lock()
+		defer s.dispatchMu.Unlock()
+
+		latest, exists := s.poolStore.Get(id)
+		if !exists {
+			return fmt.Errorf("未找到任务 %q", id)
+		}
+		if latest.State != StatePending && latest.State != StatePaused {
 			return errors.New("仅支持对排队中或已暂停的任务触发立即调度")
 		}
-		t.State = StatePending
-		t.Priority = max(t.Priority, 10)
-		if targetNode != "" {
-			if taskUsesNodeLocalInput(*t) {
-				origNode := strings.TrimSpace(t.Dispatch.TargetNode)
-				if origNode == "" {
-					origNode = strings.TrimSpace(t.AssignedNode)
-				}
-				if origNode != "" && targetNode != origNode {
-					return errors.New("节点本地文件/目录任务不可派发至其他节点")
-				}
+		if explicitTargetNode != "" && taskUsesNodeLocalInput(latest) {
+			origNode := strings.TrimSpace(latest.Dispatch.TargetNode)
+			if origNode == "" {
+				origNode = strings.TrimSpace(latest.AssignedNode)
 			}
-			t.Dispatch.Mode = DispatchModePinned
-			t.Dispatch.TargetNode = targetNode
-			t.Dispatch.TargetGPU = targetGPU
-			t.Spec.GPUIndex = targetGPU
+			if origNode != "" && inFlightKey(explicitTargetNode) != inFlightKey(origNode) {
+				return errors.New("节点本地文件/目录任务不可派发至其他节点")
+			}
 		}
-		t.WaitReason = "已触发立即调度..."
-		t.UpdatedAt = nowISO
+
+		nodesSnapshot := s.EvaluateNodes(ctx)
+		wantNodeKey := inFlightKey(manualNode)
+		var cand *NodeScheduleCandidate
+		for i := range nodesSnapshot {
+			if inFlightKey(nodesSnapshot[i].NodeKey) == wantNodeKey {
+				c := nodesSnapshot[i]
+				cand = &c
+				break
+			}
+		}
+		if cand == nil {
+			return fmt.Errorf("指定的节点 %q 当前未在线或不存在", manualNode)
+		}
+
+		effectiveTargetGPU := targetGPU
+		if effectiveTargetGPU == "" && explicitTargetNode == "" {
+			effectiveTargetGPU = normalizeGPUIndexKey(latest.Dispatch.TargetGPU)
+		}
+
+		candTask := cloneManagedTask(latest)
+		candTask.Dispatch.Mode = DispatchModePinned
+		candTask.Dispatch.TargetNode = cand.NodeKey
+		candTask.Dispatch.TargetGPU = effectiveTargetGPU
+		candTask.Spec.GPUIndex = effectiveTargetGPU
+
+		if eligible, reason := checkNodeEligibleForTaskWithForce(*cand, candTask, s.mgr.sessionJasnaConfig(cand.NodeKey), true); !eligible {
+			return fmt.Errorf("无法派发到节点 %s：%s", cand.Name, reason)
+		}
+
+		busyMap := make(map[string]int, len(cand.BusyGPUs))
+		for _, g := range cand.BusyGPUs {
+			if ng := normalizeGPUIndexKey(g); ng != "" {
+				busyMap[ng]++
+			}
+		}
+		pickedGPU, gpuOK := pickFreeGPUForNode(*cand, busyMap, effectiveTargetGPU, true)
+		if !gpuOK {
+			return fmt.Errorf("无法派发到节点 %s：指定的 GPU #%s 不可用", cand.Name, effectiveTargetGPU)
+		}
+
+		flightKey := inFlightKey(cand.NodeKey)
+		s.mu.Lock()
+		s.inFlight[flightKey]++
+		s.mu.Unlock()
+
+		mutated, updateErr := s.poolStore.Update(id, func(t *ManagedTask) error {
+			if t.State != StatePending && t.State != StatePaused {
+				return errors.New("仅支持对排队中或已暂停的任务触发立即调度")
+			}
+			if t.State == StatePaused && (t.RetryCount > 0 || strings.TrimSpace(t.Error) != "" || t.Stage == "failed") {
+				t.RetryCount = 0
+				resetManagedTaskForRequeue(t, nowISO, "")
+			}
+			if explicitTargetNode != "" {
+				t.Dispatch.Mode = DispatchModePinned
+				t.Dispatch.TargetNode = cand.NodeKey
+				t.Dispatch.TargetGPU = targetGPU
+				t.Spec.GPUIndex = targetGPU
+			}
+			t.State = StateDispatching
+			t.WaitReason = ""
+			t.RetryAfter = ""
+			t.AssignedNode = cand.NodeKey
+			t.AssignedNodeName = cand.Name
+			t.AssignedProvider = cand.Provider
+			t.AssignedGPU = pickedGPU
+			t.Stage = "queued"
+			t.Progress = 0
+			t.ProgressText = "正在手动派发到节点 " + cand.Name + "..."
+			t.Error = ""
+			t.DispatchedAt = nowISO
+			t.UpdatedAt = nowISO
+			return nil
+		})
+		if updateErr != nil {
+			s.mu.Lock()
+			if s.inFlight[flightKey] > 0 {
+				s.inFlight[flightKey]--
+			}
+			s.mu.Unlock()
+			return updateErr
+		}
+
+		updatedTask = mutated
+		launchNodeKey = cand.NodeKey
+		launchNodeName = cand.Name
+		launchProvider = cand.Provider
 		return nil
-	})
+	}()
 	if err != nil {
 		return nil, err
 	}
 
-	s.runDispatchCycle()
 	s.emitSnapshot(true)
-	cur, _ := s.poolStore.Get(id)
-	return &cur, nil
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		s.executeDispatch(id, launchNodeKey, launchNodeName, launchProvider)
+	}()
+
+	return &updatedTask, nil
 }
 
 // CancelTask cancels either a local pending/paused task, an active remote task, or an external node task.
@@ -2703,6 +3532,8 @@ func (s *Scheduler) RetryTask(ctx context.Context, id string, req RetryManagedTa
 			}
 		}
 		t.State = StatePending
+		t.RetryCount = 0
+		t.RetryAfter = ""
 		t.QueueOrder = nextOrder
 		t.AssignedNode = ""
 		t.AssignedNodeName = ""

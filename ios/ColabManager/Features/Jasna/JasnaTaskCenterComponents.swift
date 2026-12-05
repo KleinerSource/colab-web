@@ -758,7 +758,7 @@ struct QueuedManagedTaskCard: View {
     var isDragging: Bool = false
 
     private var canDispatchTargeted: Bool {
-        !task.usesNodeLocalInput && readyNodes.count > 1
+        !task.usesNodeLocalInput && !readyNodes.isEmpty
     }
 
     private var showDispatchButton: Bool {
@@ -769,6 +769,15 @@ struct QueuedManagedTaskCard: View {
     }
 
     private func shortWaitReasonLabel(_ reason: String) -> String {
+        if reason.contains("激活码") || reason.contains("未满 15 分钟") {
+            return "等待激活码释放"
+        }
+        if reason.contains("暂停") || reason.contains("失败") || reason.contains("报错") {
+            return "失败已暂停"
+        }
+        if reason.contains("自动重试") {
+            return "自动重试中"
+        }
         if reason.contains("暂无") || reason.contains("无可用") || reason.contains("没有可用") {
             return "暂无可用节点"
         }
@@ -779,7 +788,9 @@ struct QueuedManagedTaskCard: View {
     }
 
     var body: some View {
-        let queueTint: Color = task.state == .paused ? .secondary : .indigo
+        let trimmedError = (task.error ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let isErrorPaused = task.state == .paused && !trimmedError.isEmpty
+        let queueTint: Color = isErrorPaused ? .red : (task.state == .paused ? .secondary : .indigo)
 
         VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 7) {
@@ -797,7 +808,7 @@ struct QueuedManagedTaskCard: View {
                         .lineLimit(1)
                     Spacer(minLength: 4)
                     StatusBadge(
-                        text: task.state.label,
+                        text: isErrorPaused ? "失败已暂停" : task.state.label,
                         color: queueTint,
                         compact: true
                     )
@@ -837,6 +848,13 @@ struct QueuedManagedTaskCard: View {
                         StatusBadge(text: "片段试用", color: .purple, compact: true)
                     }
                 }
+
+                if isErrorPaused {
+                    Text(trimmedError)
+                        .font(.caption2)
+                        .foregroundColor(.red)
+                        .lineLimit(2)
+                }
             }
             .contentShape(Rectangle())
             .onTapGesture(perform: onOpenDetail)
@@ -847,10 +865,10 @@ struct QueuedManagedTaskCard: View {
                 if let reason = task.waitReason, !reason.isEmpty {
                     InfoTooltipBadge(
                         label: shortWaitReasonLabel(reason),
-                        title: "等待调度原因",
+                        title: isErrorPaused ? "暂停原因" : "等待调度原因",
                         message: reason,
-                        icon: "info.circle",
-                        tint: .secondary
+                        icon: isErrorPaused ? "exclamationmark.triangle.fill" : "info.circle",
+                        tint: isErrorPaused ? .red : .secondary
                     )
                 }
 
@@ -877,11 +895,19 @@ struct QueuedManagedTaskCard: View {
                             }
                             Divider()
                             ForEach(readyNodes) { node in
+                                let hardLimit = min(3, max(1, node.maxConcurrent))
+                                let isFull = node.activeSlots >= hardLimit
+                                let statusText = isFull
+                                    ? "已满 \(node.activeSlots)/\(hardLimit)"
+                                    : (node.freeSlots == 0
+                                        ? "手动并行 \(node.activeSlots)/\(hardLimit)"
+                                        : "余 \(node.freeSlots) 槽")
                                 Button {
                                     onDispatchNow(node.nodeKey)
                                 } label: {
-                                    Text("\(node.name) (余 \(node.freeSlots) 槽)")
+                                    Text("\(node.name) (\(statusText))")
                                 }
+                                .disabled(isFull)
                             }
                         } label: {
                             HStack(spacing: 4) {

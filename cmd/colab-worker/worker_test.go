@@ -1,6 +1,7 @@
 package main
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -9,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1556,5 +1558,103 @@ func TestCleanupStagedFileSkipsWhenOtherTaskNeedsSource(t *testing.T) {
 	}
 	if got := lookupSourceIndex(stageRoot, "url:"+sharedURL); got != "" {
 		t.Fatalf("expected source_index entry to be pruned after cleanup, got %q", got)
+	}
+}
+
+func TestInstallRcloneFromZipAndResolve(t *testing.T) {
+	cases := map[string]string{
+		"amd64": "amd64",
+		"arm64": "arm64",
+		"386":   "386",
+		"arm":   "arm-v7",
+	}
+	for in, want := range cases {
+		got, ok := rcloneDownloadArch(in)
+		if !ok || got != want {
+			t.Fatalf("rcloneDownloadArch(%q) = (%q, %v), want (%q, true)", in, got, ok, want)
+		}
+	}
+	if _, ok := rcloneDownloadArch("mips64"); ok {
+		t.Fatal("expected unsupported arch to return false")
+	}
+
+	var zipBuf bytes.Buffer
+	zw := zip.NewWriter(&zipBuf)
+	fw, err := zw.Create("rclone-v1.68.2-linux-amd64/rclone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantPayload := []byte("#!/bin/sh\necho rclone v1.68.2\n")
+	if _, err := fw.Write(wantPayload); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	var badZipBuf bytes.Buffer
+	zwBad := zip.NewWriter(&badZipBuf)
+	fwBad, err := zwBad.Create("rclone-v1.68.2-linux-amd64/README.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = fwBad.Write([]byte("no binary here"))
+	_ = zwBad.Close()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "bad") {
+			_, _ = w.Write(badZipBuf.Bytes())
+			return
+		}
+		_, _ = w.Write(zipBuf.Bytes())
+	}))
+	defer srv.Close()
+
+	prevURLFn := rcloneDownloadURLFunc
+	prevVerifyFn := rcloneVerifyBinFunc
+	t.Cleanup(func() {
+		rcloneDownloadURLFunc = prevURLFn
+		rcloneVerifyBinFunc = prevVerifyFn
+	})
+
+	tmp := t.TempDir()
+	jasnaRoot := filepath.Join(tmp, "jasna")
+	rcloneDownloadURLFunc = func(arch string) string {
+		return srv.URL + "/rclone-current-linux-" + arch + ".zip"
+	}
+	verifiedPath := ""
+	rcloneVerifyBinFunc = func(binPath string) error {
+		verifiedPath = binPath
+		return nil
+	}
+
+	destPath, err := downloadAndInstallRcloneBinary(jasnaRoot, "", "", "", nil)
+	if err != nil {
+		t.Fatalf("downloadAndInstallRcloneBinary failed: %v", err)
+	}
+	wantDest := filepath.Join(jasnaRoot, "bin", "rclone")
+	if destPath != wantDest || verifiedPath != wantDest {
+		t.Fatalf("unexpected rclone dest=%q verified=%q want=%q", destPath, verifiedPath, wantDest)
+	}
+	gotBytes, err := os.ReadFile(destPath)
+	if err != nil || !bytes.Equal(gotBytes, wantPayload) {
+		t.Fatalf("installed rclone content mismatch: err=%v len=%d", err, len(gotBytes))
+	}
+	if runtime.GOOS != "windows" {
+		if resolved := resolveRcloneBin(jasnaRoot); resolved != wantDest {
+			t.Fatalf("resolveRcloneBin(%q) = %q, want %q", jasnaRoot, resolved, wantDest)
+		}
+	}
+
+	// Verify invalid archive fails cleanly and removes temp files
+	badRoot := filepath.Join(tmp, "bad-jasna")
+	rcloneDownloadURLFunc = func(arch string) string {
+		return srv.URL + "/bad.zip"
+	}
+	if _, err := downloadAndInstallRcloneBinary(badRoot, "", "", "", nil); err == nil {
+		t.Fatal("expected archive without rclone entry to fail")
+	}
+	if fileExists(filepath.Join(badRoot, "bin", "rclone")) {
+		t.Fatal("expected failed archive not to leave bin/rclone behind")
 	}
 }

@@ -1181,9 +1181,9 @@ final class APIClient {
                 local_copy_dir: localCopyDir?.isEmpty == false ? localCopyDir : nil,
                 rclone_config: rcloneConfig?.isEmpty == false ? rcloneConfig : nil
             )
-            res = try await request("/api/sessions/\(seg)/jasna/test-upload", method: "POST", body: body, timeout: 45)
+            res = try await request("/api/sessions/\(seg)/jasna/test-upload", method: "POST", body: body, timeout: 95)
         } else {
-            res = try await request("/api/sessions/\(seg)/jasna/test-upload", method: "POST", timeout: 45)
+            res = try await request("/api/sessions/\(seg)/jasna/test-upload", method: "POST", timeout: 95)
         }
         return (res.ok, res.message)
     }

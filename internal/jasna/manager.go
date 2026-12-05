@@ -1443,6 +1443,7 @@ func (m *Manager) TestUpload(ctx context.Context, session string, override *Test
 		driveMountDir = ""
 	}
 
+	httpProxy, httpsProxy, noProxy := m.sessionNodeProxyEnv(session)
 	payload := map[string]string{
 		"jasna_root":      cfg.JasnaRoot,
 		"upload_mode":     uploadMode,
@@ -1451,7 +1452,16 @@ func (m *Manager) TestUpload(ctx context.Context, session string, override *Test
 		"local_copy_dir":  localCopyDir,
 		"rclone_config":   rcloneConfig,
 	}
-	res, err := m.execWorker(ctx, session, []string{"test-upload"}, payload, 25)
+	if v := strings.TrimSpace(httpProxy); v != "" {
+		payload["http_proxy"] = v
+	}
+	if v := strings.TrimSpace(httpsProxy); v != "" {
+		payload["https_proxy"] = v
+	}
+	if v := strings.TrimSpace(noProxy); v != "" {
+		payload["no_proxy"] = v
+	}
+	res, err := m.execWorker(ctx, session, []string{"test-upload"}, payload, 90)
 	if err != nil {
 		return false, "", err
 	}

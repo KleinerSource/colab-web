@@ -1874,6 +1874,24 @@ func TestTestUploadOverrideAndOverviewInvalidation(t *testing.T) {
 		}
 	}
 
+	// Verify SSH node proxy env resolution used by TestUpload
+	if _, addErr := store.AddSSHNode(config.SSHNodeConfig{
+		ID:         "p1",
+		Name:       "ProxySSH",
+		Host:       "10.0.9.9",
+		User:       "root",
+		Enabled:    true,
+		HTTPProxy:  "http://127.0.0.1:7890",
+		HTTPSProxy: "http://127.0.0.1:7891",
+		NoProxy:    "localhost,127.0.0.1",
+	}); addErr != nil {
+		t.Fatal(addErr)
+	}
+	hp, hsp, np := mgr.sessionNodeProxyEnv("ssh::p1")
+	if hp != "http://127.0.0.1:7890" || hsp != "http://127.0.0.1:7891" || np != "localhost,127.0.0.1" {
+		t.Fatalf("unexpected sessionNodeProxyEnv(ssh::p1): (%q, %q, %q)", hp, hsp, np)
+	}
+
 	mgr.mu.Lock()
 	staleAt := mgr.overviewCache["g4"].fetchedAt
 	mgr.mu.Unlock()

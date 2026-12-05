@@ -500,7 +500,7 @@ func cmdDeployStart() error {
 				return fmt.Errorf("检查 GitHub 发行版本失败: %w", err)
 			}
 			if skip, reason := shouldSkipJasnaInstall(installedTag, targetTag, m.Version); skip {
-				rcloneOK := m.UploadMode != "rclone" || hasCmd("rclone")
+				rcloneOK := m.UploadMode != "rclone" || resolveRcloneBin(m.JasnaRoot) != ""
 				if rcloneOK && testNVENC(m.JasnaRoot, "hevc", "0") == nil {
 					if m.UploadMode == "rclone" && strings.TrimSpace(m.RcloneConfig) != "" {
 						_, _ = syncRcloneConfig(m.JasnaRoot, m.RcloneConfig)
@@ -628,32 +628,28 @@ func cmdDeployRun() error {
 
 	if m.UploadMode == "rclone" {
 		setDeploy("deploying", "检查远程上传工具 (rclone)", 0, "", 0, "")
-		if !hasCmd("rclone") {
-			logBoth("正在安装 rclone...")
-			if err := installMissingSystemPackages(logPath, []string{"rclone"}); err != nil {
-				return fail("安装 rclone 失败", err)
-			}
-		} else {
-			logBoth("rclone 已就绪。")
+		rcloneBin, _, rcErr := ensureRcloneInstalled(jasnaRoot, logPath, m.HTTPProxy, m.HTTPSProxy, m.NoProxy, logBoth)
+		if rcErr != nil {
+			return fail("安装 rclone 失败", rcErr)
 		}
-	} else if !hasCmd("rclone") {
-		logBoth("当前输出模式为本地保存，跳过 rclone 安装。")
-	}
-
-	if m.UploadMode == "rclone" && strings.TrimSpace(m.RcloneConfig) != "" {
-		setDeploy("deploying", "校验 Google Drive (rclone)", 0, "", 0, "")
-		if rcPath, err := syncRcloneConfig(jasnaRoot, m.RcloneConfig); err == nil && rcPath != "" {
-			remote := strings.SplitN(m.DriveDest, ":", 2)[0] + ":"
-			if reRcloneRemote.MatchString(remote) {
-				cmd := exec.Command("rclone", "lsd", remote)
-				cmd.Env = append(os.Environ(), "RCLONE_CONFIG="+rcPath)
-				if out, err := cmd.CombinedOutput(); err == nil {
-					logBoth("Google Drive (rclone) 连接校验通过。")
-				} else {
-					logBoth("提示：rclone 连接校验未通过（可稍后在控制台重试）：" + strings.TrimSpace(string(out)))
+		logBoth("rclone 已就绪：" + rcloneBin)
+		if strings.TrimSpace(m.RcloneConfig) != "" {
+			setDeploy("deploying", "校验 Google Drive (rclone)", 0, "", 0, "")
+			if rcPath, err := syncRcloneConfig(jasnaRoot, m.RcloneConfig); err == nil && rcPath != "" {
+				remote := strings.SplitN(m.DriveDest, ":", 2)[0] + ":"
+				if reRcloneRemote.MatchString(remote) {
+					cmd := exec.Command(rcloneBin, "lsd", remote)
+					cmd.Env = append(buildProxyEnv(m.HTTPProxy, m.HTTPSProxy, m.NoProxy), "RCLONE_CONFIG="+rcPath)
+					if out, err := cmd.CombinedOutput(); err == nil {
+						logBoth("Google Drive (rclone) 连接校验通过。")
+					} else {
+						logBoth("提示：rclone 连接校验未通过（可稍后在控制台重试）：" + strings.TrimSpace(string(out)))
+					}
 				}
 			}
 		}
+	} else if resolveRcloneBin(jasnaRoot) == "" {
+		logBoth("当前输出模式为本地保存，跳过 rclone 安装（后续启用 rclone 时将按需自动下载部署）。")
 	}
 
 	preserveOrSeedEnvProbeCache(jasnaRoot, resolvedTag)
@@ -1130,6 +1126,9 @@ func cmdTestUpload() error {
 		DriveDest     string `json:"drive_dest"`
 		DriveMountDir string `json:"drive_mount_dir"`
 		RcloneConfig  string `json:"rclone_config"`
+		HTTPProxy     string `json:"http_proxy"`
+		HTTPSProxy    string `json:"https_proxy"`
+		NoProxy       string `json:"no_proxy"`
 	}
 	if err := json.NewDecoder(os.Stdin).Decode(&req); err != nil {
 		return fmt.Errorf("解析上传测试参数失败: %w", err)
@@ -1178,10 +1177,11 @@ func cmdTestUpload() error {
 		return respond(true, "Google Drive 本地挂载目录可用: "+targetDir)
 	}
 
-	if !hasCmd("rclone") {
-		return respond(false, "缺少 rclone，请先点击「一键部署 Jasna LTX」安装")
-	}
 	jasnaRoot := resolveJasnaRoot(req.JasnaRoot)
+	rcloneBin, installedNow, rcErr := ensureRcloneInstalled(jasnaRoot, "", req.HTTPProxy, req.HTTPSProxy, req.NoProxy, nil)
+	if rcErr != nil {
+		return respond(false, rcErr.Error())
+	}
 	rcPath, err := syncRcloneConfig(jasnaRoot, req.RcloneConfig)
 	if err != nil {
 		return respond(false, "写入 rclone.conf 失败: "+err.Error())
@@ -1190,7 +1190,11 @@ func cmdTestUpload() error {
 		rcPath = findRcloneConfigPath(jasnaRoot)
 	}
 	if rcPath == "" {
-		return respond(false, "尚未配置 rclone.conf。请点击「凭证与配置」粘贴或导入 rclone.conf（支持本机 rclone authorize \"drive\" 或远端终端 rclone config），保存并测试同步后即可自动上传。")
+		prefix := ""
+		if installedNow {
+			prefix = "已自动下载并部署 rclone。\n"
+		}
+		return respond(false, prefix+"尚未配置 rclone.conf。请点击「凭证与配置」粘贴或导入 rclone.conf（支持本机 rclone authorize \"drive\" 或远端终端 rclone config），保存并测试同步后即可自动上传。")
 	}
 	driveDest := strings.TrimSpace(req.DriveDest)
 	if driveDest == "" {
@@ -1201,10 +1205,8 @@ func cmdTestUpload() error {
 		return respond(false, "远程名应形如 gdrive:")
 	}
 
-	cmd := exec.Command("rclone", "lsd", remote)
-	if rcPath != "" {
-		cmd.Env = append(os.Environ(), "RCLONE_CONFIG="+rcPath)
-	}
+	cmd := exec.Command(rcloneBin, "lsd", remote)
+	cmd.Env = append(buildProxyEnv(req.HTTPProxy, req.HTTPSProxy, req.NoProxy), "RCLONE_CONFIG="+rcPath)
 	out, runErr := cmd.CombinedOutput()
 	if runErr != nil {
 		msg := strings.TrimSpace(string(out))
@@ -1214,6 +1216,9 @@ func cmdTestUpload() error {
 		if strings.Contains(msg, "didn't find section in config file") {
 			msg += "\n提示：请检查「Drive 目标目录」冒号前的远程名（如 gdrive:）是否与 rclone.conf 中的 [section] 名称一致。"
 		}
+		if installedNow {
+			msg += "\n（提示：已自动完成 rclone 下载与部署，请检查 rclone.conf 凭证或远程目录配置）"
+		}
 		return respond(false, msg)
 	}
 	msg := strings.TrimSpace(string(out))
@@ -1221,6 +1226,9 @@ func cmdTestUpload() error {
 		msg = "Google Drive 连接正常。"
 	} else {
 		msg = msg + "\nGoogle Drive 连接正常。"
+	}
+	if installedNow {
+		msg = "已自动下载并部署 rclone。\n" + msg
 	}
 	return respond(true, msg)
 }

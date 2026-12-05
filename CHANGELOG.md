@@ -28,8 +28,9 @@
     - **Jasna 处理阶段 15 分钟激活码冷却**：当检测（`scanning`）、编码（`encoding`）、推理（`denoising`）、导出（`exporting`）等阶段异常停止时，自动校验从任务启动到停止的时长；已满 15 分钟直接允许立即重试，不足 15 分钟则设置 `retry_after` 冷却至满 15 分钟后再自动重试，期间优先调度队列中其他任务。
     - 重试任务会移至队列末尾并优先避开先前失败节点；连续重试 3 次仍报错后自动转为 `StatePaused`（「重试失败已暂停」），立即触发调度其他任务并推送一次完整阶段+原因告警；手动恢复、立即调度或重派时自动清零重试次数与冷却时间。
   - 在 Web（[`JasnaCreateTaskModal.tsx`](web/src/components/JasnaCreateTaskModal.tsx)、[`JasnaTaskCenterPanel.tsx`](web/src/components/JasnaTaskCenterPanel.tsx)）与 iOS（[`JasnaPublishTaskSheet.swift`](ios/ColabManager/Features/Jasna/JasnaPublishTaskSheet.swift)、[`JasnaTaskCenterComponents.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCenterComponents.swift)）同步默认最大重试 3 次，并在任务卡片高亮展示「重试失败已暂停 / 失败已暂停」标签及具体报错阶段与原因。
-- **双端 UI 与 Worker 优化（累积改动）**：
-  - 统一双端任务中心徽章图标、进度文案与剩余时间徽标展示；重构 `ActionButtonChrome` 与无描边按钮样式，修复 iOS 详情页单行排布、历史 Tab 切换及终端节点选择器宽度截断问题；更新 `linux/amd64` Worker 二进制。
+  - **双端 UI 与 Worker 优化（累积改动）**：
+    - 统一双端任务中心徽章图标、进度文案与剩余时间徽标展示；重构 `ActionButtonChrome` 与无描边按钮样式，修复 iOS 详情页单行排布、历史 Tab 切换及终端节点选择器宽度截断问题。
+    - **rclone 配置与上传链路按需自动下载部署**：新增 [`rclone.go`](cmd/colab-worker/rclone.go) 托管检索与自动安装（免 root 优先从官方静态包拉取并部署至 `<jasnaRoot>/bin/rclone`，支持代理转发，失败时兜底系统包管理器）；当节点此前仅以本地模式部署好 Jasna，后续在面板保存/测试 `rclone` 通道或执行 `rclone` 拉取/上传时若缺失会自动下载部署，不再报「缺少 rclone，请先点击一键部署」；同步更新 Worker 至 `2.3.4`（`linux/amd64` 嵌入式二进制已重新生成）并将 `TestUpload` 服务端/iOS 端超时放宽至 90/95 秒。
 
 ## [0.8.4] - 2026-12-04
 

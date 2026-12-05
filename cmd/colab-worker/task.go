@@ -1591,14 +1591,15 @@ func stageTaskInputWithLease(
 				return "", false, release, dlErr
 			}
 		} else {
-			if !hasCmd("rclone") {
-				return "", false, release, errors.New("当前节点未安装 rclone，无法拉取远程文件")
-			}
 			jasnaRoot := ""
 			rcCfg := ""
 			if m != nil {
 				jasnaRoot = m.JasnaRoot
 				rcCfg = m.RcloneConfig
+			}
+			rcloneBin, _, rcErr := ensureRcloneInstalled(jasnaRoot, "", "", "", "", logBoth)
+			if rcErr != nil {
+				return "", false, release, rcErr
 			}
 			if _, err := syncRcloneConfig(jasnaRoot, rcCfg); err != nil && logBoth != nil {
 				logBoth("[jasna-studio] 同步 rclone.conf 警告: " + err.Error())
@@ -1612,7 +1613,7 @@ func stageTaskInputWithLease(
 			if logBoth != nil {
 				logBoth(fmt.Sprintf("[jasna-studio] 正在通过 rclone 拉取视频: %s -> %s", rclonePath, dst))
 			}
-			cmd := exec.CommandContext(ctx, "rclone", "copyto", rclonePath, tmpDst,
+			cmd := exec.CommandContext(ctx, rcloneBin, "copyto", rclonePath, tmpDst,
 				"--retries", "5", "--low-level-retries", "10",
 				"--stats", "2s", "--stats-one-line", "--stats-log-level", "NOTICE",
 			)

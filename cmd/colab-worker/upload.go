@@ -158,8 +158,9 @@ func findRcloneConfigPath(jasnaRoot string) string {
 }
 
 func rcloneUpload(filePath, driveDest, jasnaRoot, chunkSize string, transfers int, logFn func(string)) (string, error) {
-	if !hasCmd("rclone") {
-		return "", errors.New("缺少 rclone，请先部署安装")
+	rcloneBin, _, rcErr := ensureRcloneInstalled(jasnaRoot, "", "", "", "", logFn)
+	if rcErr != nil {
+		return "", rcErr
 	}
 	st, err := os.Stat(filePath)
 	if err != nil || st.IsDir() || st.Size() <= 0 {
@@ -201,7 +202,7 @@ func rcloneUpload(filePath, driveDest, jasnaRoot, chunkSize string, transfers in
 		logFn("正在上传至 " + remote)
 	}
 
-	cmd := exec.Command("rclone", "copyto", filePath, remote,
+	cmd := exec.Command(rcloneBin, "copyto", filePath, remote,
 		"--checksum", "--immutable",
 		"--retries", "5", "--low-level-retries", "10",
 		"--drive-chunk-size", chunkSize,
@@ -220,7 +221,7 @@ func rcloneUpload(filePath, driveDest, jasnaRoot, chunkSize string, transfers in
 		return "", fmt.Errorf("rclone 上传失败 (退出码 %d)", rc)
 	}
 
-	statCmd := exec.Command("rclone", "lsjson", remote, "--stat", "--hash")
+	statCmd := exec.Command(rcloneBin, "lsjson", remote, "--stat", "--hash")
 	if env != nil {
 		statCmd.Env = env
 	}
@@ -311,8 +312,8 @@ func uploadOneFile(
 			return "", err
 		}
 	default:
-		if !hasCmd("rclone") {
-			return "", errors.New("缺少 rclone，请先完成部署")
+		if _, _, rcErr := ensureRcloneInstalled(jasnaRoot, "", "", "", "", logFn); rcErr != nil {
+			return "", rcErr
 		}
 		if driveDest == "" {
 			driveDest = "gdrive:Jasna/output"

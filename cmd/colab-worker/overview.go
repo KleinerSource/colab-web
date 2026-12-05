@@ -970,7 +970,7 @@ func collectOverviewWithWorkDir(jasnaRoot, workDir string, maxConc int, state *w
 		DriverOK:              drvMajor >= 580,
 		LibCUDAOK:             staticMeta.hasLibCUDA,
 		JasnaInstalled:        isExecFile(filepath.Join(jasnaRoot, "current", "jasna")),
-		RcloneInstalled:       staticMeta.hasRclone,
+		RcloneInstalled:       resolveRcloneBin(jasnaRoot) != "",
 		RcloneConfigured:      findRcloneConfigPath(jasnaRoot) != "",
 		DriveMounted:          isMountPoint("/content/drive") || dirExists("/content/drive/MyDrive"),
 		InstallLocked:         installBusy,

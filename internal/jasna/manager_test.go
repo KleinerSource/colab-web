@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -3502,4 +3504,77 @@ func TestRcloneAboutListAndDelete(t *testing.T) {
 		t.Fatalf("expected friendly Worker upgrade message on unknown subcommand, got err=%v", err)
 	}
 	_ = listCalls
+}
+
+func TestWorkerShellAndPythonScriptsHaveValidSyntax(t *testing.T) {
+	shellCases := []struct {
+		name   string
+		script string
+	}{
+		{"sshCheck", buildSSHWorkerCheckCmd(workerbin.SHA256(), "/root/jasna-pipeline")},
+		{"sshInstall", buildSSHWorkerInstallCmd("/root/jasna-pipeline")},
+		{"sshDynamicCheck", buildSSHWorkerCheckCmdDynamic(workerbin.SHA256(), "~/jasna-pipeline")},
+		{"sshDynamicInstall", buildSSHWorkerInstallCmdDynamic("~/jasna-pipeline")},
+		{"localCheck", buildLocalWorkerCheckCmd("/tmp/colab-web-jasna", "~/jasna-pipeline")},
+		{"localSwap", buildLocalWorkerSwapCmd("/tmp/colab-web-jasna", "/tmp/colab-web-jasna/colab-worker", "/tmp/colab-web-jasna/.tmp", "~/jasna-pipeline")},
+		{"busyDetectLockTrue", buildSSHWorkerBusyDetectSnippet("/root/jasna-pipeline", true)},
+		{"busyDetectLockFalse", buildSSHWorkerBusyDetectSnippet("/root/jasna-pipeline", false)},
+		{"busyDetectDynamicLockTrue", buildSSHWorkerBusyDetectDynamic("~/jasna-pipeline", true)},
+		{"busyDetectDynamicLockFalse", buildSSHWorkerBusyDetectDynamic("~/jasna-pipeline", false)},
+	}
+
+	for _, tc := range shellCases {
+		if strings.Contains(tc.script, "; ;") || strings.Contains(tc.script, ";  ;") {
+			t.Fatalf("%s contains invalid double semicolon in generated shell script:\n%s", tc.name, tc.script)
+		}
+	}
+
+	bashPath, err := exec.LookPath("bash")
+	if err != nil && runtime.GOOS == "windows" {
+		for _, cand := range []string{`C:\Program Files\Git\bin\bash.exe`, `C:\Program Files\Git\usr\bin\bash.exe`} {
+			if _, statErr := os.Stat(cand); statErr == nil {
+				bashPath = cand
+				err = nil
+				break
+			}
+		}
+	}
+	if err != nil {
+		t.Skipf("bash not found in environment: %v", err)
+	}
+
+	for _, tc := range shellCases {
+		cmd := exec.Command(bashPath, "-n", "-c", tc.script)
+		if out, runErr := cmd.CombinedOutput(); runErr != nil {
+			t.Fatalf("bash -n failed for %s: %v\noutput: %s\nscript: %s", tc.name, runErr, strings.TrimSpace(string(out)), tc.script)
+		}
+	}
+
+	var pyPath string
+	for _, cand := range []string{"python3", "python"} {
+		if p, pErr := exec.LookPath(cand); pErr == nil {
+			if exec.Command(p, "--version").Run() == nil {
+				pyPath = p
+				break
+			}
+		}
+	}
+	if pyPath == "" {
+		t.Skip("python interpreter not found in environment")
+	}
+
+	pyCases := []struct {
+		name   string
+		script string
+	}{
+		{"pyCheck", buildPyWorkerCheckScript(workerbin.SHA256(), "/root/jasna-pipeline")},
+		{"pyPush", buildPyWorkerPushScript(base64.StdEncoding.EncodeToString([]byte("test")), "/root/jasna-pipeline")},
+	}
+	for _, tc := range pyCases {
+		cmd := exec.Command(pyPath, "-c", "import sys; compile(sys.stdin.read(), '<script>', 'exec')")
+		cmd.Stdin = strings.NewReader(tc.script)
+		if out, runErr := cmd.CombinedOutput(); runErr != nil {
+			t.Fatalf("python compile check failed for %s: %v\noutput: %s", tc.name, runErr, strings.TrimSpace(string(out)))
+		}
+	}
 }

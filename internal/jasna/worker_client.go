@@ -427,7 +427,7 @@ func buildSSHWorkerBusyDetectSnippet(jasnaRoot string, checkQueueLock bool) stri
 	if checkQueueLock {
 		qLock := shellQuote(jasnaStateBase + "/queue.lock")
 		queueLockCheck = fmt.Sprintf(
-			"if [ -z \"$BUSY_DETAIL\" ] && command -v flock >/dev/null 2>&1 && [ -f %s ] && ! flock -n %s true 2>/dev/null; then BUSY_DETAIL=\"queue.lock held\"; fi; ",
+			"; if [ -z \"$BUSY_DETAIL\" ] && command -v flock >/dev/null 2>&1 && [ -f %s ] && ! flock -n %s true 2>/dev/null; then BUSY_DETAIL=\"queue.lock held\"; fi",
 			qLock, qLock,
 		)
 	}
@@ -490,8 +490,7 @@ func buildSSHWorkerBusyDetectSnippet(jasnaRoot string, checkQueueLock bool) stri
 			"if [ \"$_match\" -eq 1 ]; then BUSY_DETAIL=\"PID $_pid: $(printf '%%.100s' \"$_cmd\")\"; break; fi ;; "+
 			"esac; "+
 			"done; "+
-			"fi; "+
-			"%s",
+			"fi%s",
 		workerBusySentinel,
 		workerInstallBusySentinel,
 		queueLockCheck,
@@ -579,7 +578,7 @@ func buildSSHWorkerBusyDetectDynamic(jasnaRoot string, checkQueueLock bool) stri
 	_ = jasnaRoot
 	queueLockCheck := ""
 	if checkQueueLock {
-		queueLockCheck = `if [ -z "$BUSY_DETAIL" ] && command -v flock >/dev/null 2>&1 && [ -f "$SB/queue.lock" ] && ! flock -n "$SB/queue.lock" true 2>/dev/null; then BUSY_DETAIL="queue.lock held"; fi; `
+		queueLockCheck = `; if [ -z "$BUSY_DETAIL" ] && command -v flock >/dev/null 2>&1 && [ -f "$SB/queue.lock" ] && ! flock -n "$SB/queue.lock" true 2>/dev/null; then BUSY_DETAIL="queue.lock held"; fi`
 	}
 	return fmt.Sprintf(
 		"if [ -d /proc ]; then "+
@@ -640,8 +639,7 @@ func buildSSHWorkerBusyDetectDynamic(jasnaRoot string, checkQueueLock bool) stri
 			"if [ \"$_match\" -eq 1 ]; then BUSY_DETAIL=\"PID $_pid: $(printf '%%.100s' \"$_cmd\")\"; break; fi ;; "+
 			"esac; "+
 			"done; "+
-			"fi; "+
-			"%s",
+			"fi%s",
 		workerBusySentinel,
 		workerInstallBusySentinel,
 		queueLockCheck,
@@ -708,6 +706,34 @@ func fileSHA256Hex(path string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
+func buildLocalWorkerCheckCmd(stateBase, jasnaRoot string) string {
+	return fmt.Sprintf("SB=%s; BUSY_DETAIL=\"\"; %s; if [ -n \"$BUSY_DETAIL\" ]; then printf '%%s:%%s\\n' %s \"$BUSY_DETAIL\"; fi",
+		shellQuote(stateBase), buildSSHWorkerBusyDetectDynamic(jasnaRoot, false), workerBusySentinel)
+}
+
+func buildLocalWorkerSwapCmd(stateBase, workerPath, tmpPath, jasnaRoot string) string {
+	return fmt.Sprintf(
+		"set -e; SB=%s; P=%s; TMP=%s; "+
+			"if [ -x \"$P\" ]; then "+
+			"if command -v flock >/dev/null 2>&1; then "+
+			"exec 9>>\"$SB/queue.lock\"; "+
+			"if ! flock -w 5 9; then printf '%%s:%%s\\n' %s \"queue.lock held\"; exit 0; fi; "+
+			"fi; "+
+			"BUSY_DETAIL=\"\"; "+
+			"%s; "+
+			"if [ -n \"$BUSY_DETAIL\" ]; then printf '%%s:%%s\\n' %s \"$BUSY_DETAIL\"; exit 0; fi; "+
+			"fi; "+
+			"mv -f -- \"$TMP\" \"$P\"; echo %s",
+		shellQuote(stateBase),
+		shellQuote(workerPath),
+		shellQuote(tmpPath),
+		workerInstallBusySentinel,
+		buildSSHWorkerBusyDetectDynamic(jasnaRoot, false),
+		workerInstallBusySentinel,
+		workerReadySentinel,
+	)
+}
+
 func (m *Manager) ensureLocalWorker(ctx context.Context, session, wantSHA, jasnaRoot string, policy workerEnsurePolicy, alreadyMandatory bool, handleBusy func(string, bool) error) error {
 	if runtime.GOOS != "linux" {
 		return errors.New("本机计算节点仅支持 Linux 系统")
@@ -734,8 +760,7 @@ func (m *Manager) ensureLocalWorker(ctx context.Context, session, wantSHA, jasna
 			remoteVer = strings.TrimSpace(strings.SplitN(verOut, "\n", 2)[0])
 		}
 		needsMandatory = needsMandatory || !isWorkerVersionCompatible(remoteVer, minRequiredWorkerVersion)
-		chkCmd := fmt.Sprintf("SB=%s; BUSY_DETAIL=\"\"; %s; if [ -n \"$BUSY_DETAIL\" ]; then printf '%%s:%%s\\n' %s \"$BUSY_DETAIL\"; fi",
-			shellQuote(stateBase), buildSSHWorkerBusyDetectDynamic(jasnaRoot, false), workerBusySentinel)
+		chkCmd := buildLocalWorkerCheckCmd(stateBase, jasnaRoot)
 		if chkOut, _, _ := m.execRemoteShell(ctx, session, chkCmd, nil); chkOut != "" {
 			if busy, detail := extractWorkerBusyDetail(chkOut); busy {
 				return handleBusy(detail, needsMandatory)
@@ -780,26 +805,7 @@ func (m *Manager) ensureLocalWorker(ctx context.Context, session, wantSHA, jasna
 	}
 
 	if !isMissing {
-		swapCmd := fmt.Sprintf(
-			"set -e; SB=%s; P=%s; TMP=%s; "+
-				"if [ -x \"$P\" ]; then "+
-				"if command -v flock >/dev/null 2>&1; then "+
-				"exec 9>>\"$SB/queue.lock\"; "+
-				"if ! flock -w 5 9; then printf '%%s:%%s\\n' %s \"queue.lock held\"; exit 0; fi; "+
-				"fi; "+
-				"BUSY_DETAIL=\"\"; "+
-				"%s; "+
-				"if [ -n \"$BUSY_DETAIL\" ]; then printf '%%s:%%s\\n' %s \"$BUSY_DETAIL\"; exit 0; fi; "+
-				"fi; "+
-				"mv -f -- \"$TMP\" \"$P\"; echo %s",
-			shellQuote(stateBase),
-			shellQuote(workerPath),
-			shellQuote(tmpPath),
-			workerInstallBusySentinel,
-			buildSSHWorkerBusyDetectDynamic(jasnaRoot, false),
-			workerInstallBusySentinel,
-			workerReadySentinel,
-		)
+		swapCmd := buildLocalWorkerSwapCmd(stateBase, workerPath, tmpPath, jasnaRoot)
 		stOut, stErr, iErr := m.execRemoteShell(ctx, session, swapCmd, nil)
 		if iErr != nil {
 			msg := strings.TrimSpace(stErr)

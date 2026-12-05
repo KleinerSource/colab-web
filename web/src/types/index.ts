@@ -25,10 +25,8 @@ export type UploadMode = 'none' | 'local_dir' | 'rclone' | 'drive_mount';
 
 export interface NodeCapabilities {
   can_exec_notebook?: boolean;
-  can_drive_mount?: boolean;
   can_stop?: boolean;
   can_restart_kernel?: boolean;
-  can_manage_pip?: boolean;
   supports_terminal: boolean;
   supports_files: boolean;
   supports_jasna: boolean;
@@ -551,7 +549,6 @@ export interface JasnaTaskPreset {
 }
 
 export interface JasnaConfig {
-  script_dir?: string;
   jasna_root: string;
   release_version: string;
   license_code: string;
@@ -683,12 +680,9 @@ export interface JasnaGPUStatus {
 }
 
 export interface JasnaEnvStatus {
-  scripts_ready: boolean;
-  worker_ready?: boolean;
   worker_version?: string;
   control_mode?: 'worker' | 'hybrid' | string;
   active_slots?: number;
-  legacy_scripts_detected?: boolean;
   legacy_running_tasks?: string[];
   legacy_waiting_tasks?: string[];
   worker_upgrade_pending?: boolean;
@@ -740,7 +734,6 @@ export interface JasnaWorkerUpgradeResult {
   control_mode: string;
   worker_version: string;
   migrated_tasks?: string[];
-  bridge_updated?: boolean;
   message: string;
 }
 

@@ -99,66 +99,6 @@ export function formatBytesCompact(bytes: number): string {
   return `${Math.round(safe)}B`;
 }
 
-export interface RcloneQuotaSummary {
-  hasQuota: boolean;
-  remote: string;
-  total: number;
-  used: number;
-  free: number;
-  pct: number;
-  isCritical: boolean;
-  isLow: boolean;
-  valueText: string;
-  compactFreeText: string;
-  tooltipText: string;
-}
-
-export function summarizeRcloneQuota(quota?: RcloneQuota | null): RcloneQuotaSummary {
-  const remote = (quota?.remote || '').trim() || 'gdrive:';
-  if (!quota || !quota.has_quota) {
-    return {
-      hasQuota: false,
-      remote,
-      total: 0,
-      used: 0,
-      free: 0,
-      pct: 0,
-      isCritical: false,
-      isLow: false,
-      valueText: '',
-      compactFreeText: '',
-      tooltipText: '',
-    };
-  }
-  const total = Math.max(0, quota.total_bytes || 0);
-  const used = Math.max(0, quota.used_bytes || 0);
-  const free = Math.max(0, quota.free_bytes || 0);
-  const pct = total > 0 ? Math.min(100, Math.round((used / total) * 100)) : 0;
-  const isCritical = pct >= 95;
-  const isLow = pct >= 85 || (free > 0 && free < 10 * 1024 * 1024 * 1024);
-  const valueText =
-    total > 0
-      ? `${formatBytesCompact(used)}/${formatBytesCompact(total)} (剩${formatBytesCompact(free)})`
-      : `已用 ${formatBytesCompact(used)}${free > 0 ? ` (剩${formatBytesCompact(free)})` : ''}`;
-  const compactFreeText = free > 0 ? `剩${formatBytesCompact(free)}` : `已用${formatBytesCompact(used)}`;
-  const tooltipText = `${remote} 云盘 · 已用 ${formatBytesHuman(used)}${
-    total > 0 ? ` / 总计 ${formatBytesHuman(total)}` : ''
-  } · 剩余 ${formatBytesHuman(free)}`;
-  return {
-    hasQuota: true,
-    remote,
-    total,
-    used,
-    free,
-    pct,
-    isCritical,
-    isLow,
-    valueText,
-    compactFreeText,
-    tooltipText,
-  };
-}
-
 export interface StorageTargetSummary {
   key: string;
   kind: 'rclone' | 'drive_mount' | 'local_dir' | string;

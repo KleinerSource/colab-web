@@ -16,11 +16,6 @@ struct SessionInfo: Codable, Identifiable, Hashable {
 
     var id: String { apiKey }
 
-    var displayWithAccount: String {
-        let suffix = providerDisplayName
-        return suffix.isEmpty ? name : "\(name) (\(suffix))"
-    }
-
     func selectorLabel(in sessions: [SessionInfo]) -> String {
         let hasDupName = sessions.filter { $0.name == name }.count > 1
         if hasDupName {
@@ -277,11 +272,6 @@ struct SessionInfo: Codable, Identifiable, Hashable {
             return d
         }
         return isColabNode ? "/content/jasna-inputs" : "\(effectiveWorkDir)/jasna-inputs"
-    }
-
-    func runtimeStats(now: Date = Date()) -> SessionRuntimeStats? {
-        guard hasRuntimeLimit else { return nil }
-        return SessionRuntimeStats.compute(createdAt: createdAt, now: now)
     }
 }
 

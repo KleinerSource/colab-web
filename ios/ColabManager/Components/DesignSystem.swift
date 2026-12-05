@@ -6,7 +6,6 @@ import UIKit
 enum AppTheme {
     static let cardRadius: CGFloat = 16
     static let innerRadius: CGFloat = 12
-    static let pillRadius: CGFloat = 10
 
     static let canvasBackground = Color(UIColor.systemGroupedBackground)
     static let cardBackground = Color(UIColor.secondarySystemGroupedBackground)

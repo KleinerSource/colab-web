@@ -1,6 +1,6 @@
 PYTHON ?= python3
 
-.PHONY: all build build-web build-worker build-go test dev clean bump-patch bump-minor version-sync version-check
+.PHONY: all build build-web build-worker build-go test dev-backend dev-frontend clean bump-patch bump-minor version-sync version-check
 
 all: build
 

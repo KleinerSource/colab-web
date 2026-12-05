@@ -248,12 +248,3 @@ export const SubscriptionTierBadge: React.FC<{
     </span>
   );
 };
-
-export function formatEligibleHardwareSummary(gpus?: string[], tpus?: string[]): string {
-  const gpuText = (gpus || []).filter(Boolean).join(' · ');
-  const tpuText = (tpus || []).filter(Boolean).join(' · ');
-  if (gpuText && tpuText) return `GPU: ${gpuText} | TPU: ${tpuText}`;
-  if (gpuText) return `GPU: ${gpuText}`;
-  if (tpuText) return `TPU: ${tpuText}`;
-  return '';
-}

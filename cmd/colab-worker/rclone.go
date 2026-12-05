@@ -361,29 +361,6 @@ func splitAndValidateRclonePath(raw string) (remote, subPath, fullPath string, e
 	return remotePrefix, subPath, fullPath, nil
 }
 
-func prepareRcloneRuntime(jasnaRoot, rcloneCfg, httpProxy, httpsProxy, noProxy string) (rcloneBin, rcPath string, env []string, err error) {
-	resolvedRoot := resolveJasnaRoot(jasnaRoot)
-	rcloneBin, _, err = ensureRcloneInstalled(resolvedRoot, "", httpProxy, httpsProxy, noProxy, nil)
-	if err != nil {
-		return "", "", nil, err
-	}
-	if strings.TrimSpace(rcloneCfg) != "" {
-		rcPath, err = syncRcloneConfig(resolvedRoot, rcloneCfg)
-		if err != nil {
-			return "", "", nil, fmt.Errorf("写入 rclone.conf 失败: %w", err)
-		}
-	}
-	if rcPath == "" {
-		rcPath = findRcloneConfigPath(resolvedRoot)
-	}
-	if rcPath == "" {
-		return "", "", nil, errors.New("当前节点尚未配置 rclone.conf")
-	}
-	_ = os.Chmod(rcPath, 0o600)
-	env = append(buildProxyEnv(httpProxy, httpsProxy, noProxy), "RCLONE_CONFIG="+rcPath)
-	return rcloneBin, rcPath, env, nil
-}
-
 func prepareRcloneAboutRuntime(jasnaRoot, rcloneCfg, httpProxy, httpsProxy, noProxy string) (rcloneBin, rcPath string, env []string, cleanup func(), err error) {
 	resolvedRoot := resolveJasnaRoot(jasnaRoot)
 	rcloneBin = resolveRcloneBin(resolvedRoot)

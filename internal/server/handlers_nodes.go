@@ -328,12 +328,11 @@ func (s *Server) handleUpdateSSHNode(w http.ResponseWriter, r *http.Request) {
 	}
 	var body struct {
 		config.SSHNodeConfig
-		ClearPassword      bool `json:"clear_password"`
-		ClearSudoPassword  bool `json:"clear_sudo_password"`
-		ClearPrivateKey    bool `json:"clear_private_key"`
-		ClearPassphrase    bool `json:"clear_passphrase"`
-		ClearRcloneConfig  bool `json:"clear_rclone_config"`
-		ResetHostKey       bool `json:"reset_host_fingerprint"`
+		ClearPassword     bool `json:"clear_password"`
+		ClearSudoPassword bool `json:"clear_sudo_password"`
+		ClearPrivateKey   bool `json:"clear_private_key"`
+		ClearPassphrase   bool `json:"clear_passphrase"`
+		ResetHostKey      bool `json:"reset_host_fingerprint"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "无效的 SSH 节点更新 JSON", "")
@@ -350,10 +349,6 @@ func (s *Server) handleUpdateSSHNode(w http.ResponseWriter, r *http.Request) {
 		prevPEM := n.PrivateKeyPEM
 		prevPassphrase := n.Passphrase
 		prevFingerprint := n.HostFingerprint
-		var prevRclone string
-		if n.JasnaOverride != nil {
-			prevRclone = n.JasnaOverride.RcloneConfig
-		}
 
 		body.SSHNodeConfig.ID = n.ID
 		body.SSHNodeConfig.CreatedAt = n.CreatedAt
@@ -383,13 +378,6 @@ func (s *Server) handleUpdateSSHNode(w http.ResponseWriter, r *http.Request) {
 			n.HostFingerprint = ""
 		} else if strings.TrimSpace(n.HostFingerprint) == "" {
 			n.HostFingerprint = prevFingerprint
-		}
-		if body.ClearRcloneConfig {
-			if n.JasnaOverride != nil {
-				n.JasnaOverride.RcloneConfig = ""
-			}
-		} else if n.JasnaOverride != nil && n.JasnaOverride.RcloneConfig == "" && prevRclone != "" {
-			n.JasnaOverride.RcloneConfig = prevRclone
 		}
 	})
 	if err != nil {

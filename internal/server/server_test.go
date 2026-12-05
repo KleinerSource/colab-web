@@ -189,7 +189,7 @@ func TestServerSecurityAndSessionsRedaction(t *testing.T) {
 	}
 
 	// 6. Neither Jasna license_code nor global rclone_config is EVER persisted or leaked
-	jasnaPut := `{"script_dir":"/content/jasna-colab","jasna_root":"/root/jasna-pipeline","default_model":"ltx-undistilled","license_code":"JASNA-LIVE-KEY-9876","rclone_config":"[gdrive]\ntoken=RCLONE_SECRET_ABC"}`
+	jasnaPut := `{"jasna_root":"/root/jasna-pipeline","default_model":"ltx-undistilled","license_code":"JASNA-LIVE-KEY-9876","rclone_config":"[gdrive]\ntoken=RCLONE_SECRET_ABC"}`
 	req = httptest.NewRequest(http.MethodPut, "/api/jasna/config", strings.NewReader(jasnaPut))
 	req.Header.Set("Authorization", "Bearer secret-123")
 	rec = httptest.NewRecorder()
@@ -201,7 +201,7 @@ func TestServerSecurityAndSessionsRedaction(t *testing.T) {
 		t.Fatalf("jasna secret leaked or unexpected flags in PUT /api/jasna/config response: %s", rec.Body.String())
 	}
 
-	jasnaPut2 := `{"script_dir":"/content/jasna-colab","jasna_root":"/root/jasna-pipeline","default_model":"ltx-4step","license_code":"","rclone_config":""}`
+	jasnaPut2 := `{"jasna_root":"/root/jasna-pipeline","default_model":"ltx-4step","license_code":"","rclone_config":""}`
 	req = httptest.NewRequest(http.MethodPut, "/api/jasna/config", strings.NewReader(jasnaPut2))
 	req.Header.Set("Authorization", "Bearer secret-123")
 	rec = httptest.NewRecorder()
@@ -214,7 +214,7 @@ func TestServerSecurityAndSessionsRedaction(t *testing.T) {
 	}
 
 	// Explicit auto_upgrade_worker=false persists and can be switched back without losing existing setting when omitted
-	jasnaPutManual := `{"script_dir":"/content/jasna-colab","jasna_root":"/root/jasna-pipeline","default_model":"ltx-4step","auto_upgrade_worker":false}`
+	jasnaPutManual := `{"jasna_root":"/root/jasna-pipeline","default_model":"ltx-4step","auto_upgrade_worker":false}`
 	req = httptest.NewRequest(http.MethodPut, "/api/jasna/config", strings.NewReader(jasnaPutManual))
 	req.Header.Set("Authorization", "Bearer secret-123")
 	rec = httptest.NewRecorder()
@@ -224,7 +224,7 @@ func TestServerSecurityAndSessionsRedaction(t *testing.T) {
 	}
 
 	// Custom upload_suffix normalization, explicit empty string preservation, and invalid suffix rejection
-	jasnaPutCustom := `{"script_dir":"/content/jasna-colab","jasna_root":"/root/jasna-pipeline","default_model":"ltx-4step","upload_suffix":"dat"}`
+	jasnaPutCustom := `{"jasna_root":"/root/jasna-pipeline","default_model":"ltx-4step","upload_suffix":"dat"}`
 	req = httptest.NewRequest(http.MethodPut, "/api/jasna/config", strings.NewReader(jasnaPutCustom))
 	req.Header.Set("Authorization", "Bearer secret-123")
 	rec = httptest.NewRecorder()
@@ -233,7 +233,7 @@ func TestServerSecurityAndSessionsRedaction(t *testing.T) {
 		t.Fatalf("expected custom upload_suffix normalized to .dat, got code=%d suffix=%q body=%s", rec.Code, store.Get().Jasna.UploadSuffix, rec.Body.String())
 	}
 
-	jasnaPutEmpty := `{"script_dir":"/content/jasna-colab","jasna_root":"/root/jasna-pipeline","default_model":"ltx-4step","upload_suffix":""}`
+	jasnaPutEmpty := `{"jasna_root":"/root/jasna-pipeline","default_model":"ltx-4step","upload_suffix":""}`
 	req = httptest.NewRequest(http.MethodPut, "/api/jasna/config", strings.NewReader(jasnaPutEmpty))
 	req.Header.Set("Authorization", "Bearer secret-123")
 	rec = httptest.NewRecorder()
@@ -242,7 +242,7 @@ func TestServerSecurityAndSessionsRedaction(t *testing.T) {
 		t.Fatalf("expected explicit empty upload_suffix persisted, got code=%d suffix=%q body=%s", rec.Code, store.Get().Jasna.UploadSuffix, rec.Body.String())
 	}
 
-	jasnaPutInvalid := `{"script_dir":"/content/jasna-colab","jasna_root":"/root/jasna-pipeline","default_model":"ltx-4step","upload_suffix":"../bad"}`
+	jasnaPutInvalid := `{"jasna_root":"/root/jasna-pipeline","default_model":"ltx-4step","upload_suffix":"../bad"}`
 	req = httptest.NewRequest(http.MethodPut, "/api/jasna/config", strings.NewReader(jasnaPutInvalid))
 	req.Header.Set("Authorization", "Bearer secret-123")
 	rec = httptest.NewRecorder()

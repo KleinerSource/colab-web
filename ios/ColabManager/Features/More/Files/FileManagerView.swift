@@ -866,11 +866,7 @@ struct FileManagerView: View {
     private func deletePaths(_ paths: [String]) async {
         guard !paths.isEmpty else { return }
         do {
-            if paths.count == 1, let single = paths.first {
-                try await store.api.deleteFile(session: selectedSession, path: single)
-            } else {
-                try await store.api.batchDeleteFiles(session: selectedSession, paths: paths)
-            }
+            try await store.api.batchDeleteFiles(session: selectedSession, paths: paths)
             selection.removeAll()
             editMode = .inactive
             store.showToast(.success, title: "已删除")

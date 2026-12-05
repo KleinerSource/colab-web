@@ -12,7 +12,6 @@ import (
 	"sync"
 	"time"
 
-	"jasna-studio/internal/colab"
 	"jasna-studio/internal/nodes"
 	"jasna-studio/internal/sshpool"
 	"jasna-studio/internal/workerbin"
@@ -345,28 +344,11 @@ func (h *sessionStreamHub) broadcast(evt SessionStreamEvent) {
 	}
 }
 
-func (m *Manager) canStreamSSH() bool {
-	return m.openStreamFn != nil || m.isSSHReady()
-}
-
 func (m *Manager) canStreamSSHFor(session string) bool {
 	if m.openStreamFn != nil {
 		return true
 	}
 	return m.isTransportReadyForSession(session)
-}
-
-func (m *Manager) openCommandStream(ctx context.Context, session, command string) (*sshpool.CommandStream, error) {
-	if m.openStreamFn != nil {
-		return m.openStreamFn(ctx, session, command)
-	}
-	if m.transport != nil {
-		return m.transport.OpenCommandStream(ctx, session, command)
-	}
-	if m.sshPool == nil {
-		return nil, errors.New("SSH pool not configured")
-	}
-	return m.sshPool.OpenCommandStream(ctx, session, command)
 }
 
 func (m *Manager) openWorkerBinaryStream(ctx context.Context, session, binPath string, args []string) (*sshpool.CommandStream, error) {
@@ -1172,6 +1154,3 @@ func (m *Manager) runLogsPollFallback(
 		}
 	}
 }
-
-// Keep unused colab import guard if needed in future edits.
-var _ = colab.IsValidSessionName

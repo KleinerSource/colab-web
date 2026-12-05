@@ -490,11 +490,6 @@ func (m *Manager) checkAndNotifyDownloadTransitions(session string, batches []Do
 	}
 }
 
-// ListDownloadBatches lists all remote batch download tasks on the given VM ordered newest first (using cache unless stale).
-func (m *Manager) ListDownloadBatches(ctx context.Context, session string) ([]DownloadBatchStatus, error) {
-	return m.ListDownloadBatchesWithOptions(ctx, session, false)
-}
-
 // ListDownloadBatchesWithOptions lists remote batch downloads, bypassing cache when force is true.
 func (m *Manager) ListDownloadBatchesWithOptions(ctx context.Context, session string, force bool) ([]DownloadBatchStatus, error) {
 	if err := m.requireOnlineSession(session); err != nil {

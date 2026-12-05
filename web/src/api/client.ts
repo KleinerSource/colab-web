@@ -31,7 +31,6 @@ import type {
   LocalNodeConfig,
   LogLine,
   ManagedTask,
-  NodeScheduleCandidate,
   NodeRcloneConfigResponse,
   NotificationRecord,
   OAuthExchangeResponse,
@@ -73,7 +72,7 @@ export class ApiError extends Error {
 
 const TOKEN_STORAGE_KEY = 'colab_web_token';
 
-export function getSavedToken(): string {
+function getSavedToken(): string {
   return localStorage.getItem(TOKEN_STORAGE_KEY) || '';
 }
 
@@ -304,14 +303,6 @@ export const api = {
       }
     ),
 
-  listNodes: (force = false, provider?: string, account?: string) => {
-    const qs = new URLSearchParams();
-    if (force) qs.set('force', '1');
-    if (provider && provider !== 'all') qs.set('provider', provider);
-    if (account && account !== 'all') qs.set('account', account);
-    const suffix = qs.toString();
-    return request<{ nodes: SessionInfo[]; sessions: SessionInfo[] }>(`/api/nodes${suffix ? `?${suffix}` : ''}`);
-  },
   getLocalNode: () =>
     request<{
       node: LocalNodeConfig;
@@ -426,8 +417,6 @@ export const api = {
   },
   restartKernel: (name: string) =>
     request<{ restarted: string; message: string }>(`/api/sessions/${encodeURIComponent(name)}/restart-kernel`, { method: 'POST' }),
-  sessionURL: (name: string) =>
-    request<{ url: string }>(`/api/sessions/${encodeURIComponent(name)}/url`),
   telemetry: (name: string, force = false) =>
     request<DeviceTelemetry>(`/api/sessions/${encodeURIComponent(name)}/telemetry${force ? '?force=1' : ''}`),
   sshConfig: (name: string) =>
@@ -470,17 +459,6 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ path, content }),
     }),
-  uploadFiles: (session: string, dir: string, files: File[]) => {
-    const fd = new FormData();
-    fd.append('dir', dir);
-    for (const f of files) {
-      fd.append('files', f);
-    }
-    return request<{ uploaded: string[] }>(`/api/sessions/${encodeURIComponent(session)}/files/upload`, {
-      method: 'POST',
-      body: fd,
-    });
-  },
   uploadFilesWithProgress: (
     session: string,
     dir: string,
@@ -533,10 +511,6 @@ export const api = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ path }),
-    }),
-  deleteFile: (session: string, path: string) =>
-    request<{ deleted: string }>(`/api/sessions/${encodeURIComponent(session)}/files?path=${encodeURIComponent(path)}`, {
-      method: 'DELETE',
     }),
   moveFiles: (
     session: string,
@@ -792,43 +766,6 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ path, is_dir: isDir }),
     }),
-  jasnaSubmitTask: (
-    session: string,
-    payload: {
-      mode: 'run' | 'trial';
-      input_source: 'remote' | 'batch' | 'dir';
-      input_path?: string;
-      input_paths?: string[];
-      input_dir?: string;
-      output_path?: string;
-      output_dir?: string;
-      output_pattern?: string;
-      output_format?: 'mp4' | 'mkv';
-      model: string;
-      codec?: string;
-      cq?: number;
-      ltx_fast?: boolean;
-      ltx_large_canvas?: boolean;
-      ltx_overlap?: number;
-      ltx_vae_encoder?: string;
-      ltx_vae_decoder?: string;
-      ltx_seed?: number;
-      upscale?: string;
-      upscale_height?: number;
-      encoder_settings?: string;
-      gpu_index?: string;
-      auto_upload?: boolean;
-      upload_mode?: UploadMode | string;
-      upload_suffix?: string;
-      drive_dest?: string;
-      local_copy_dir?: string;
-    }
-  ) =>
-    request<{ task: JasnaTaskStatus }>(`/api/sessions/${encodeURIComponent(session)}/jasna/tasks`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    }),
   jasnaTaskLogs: (session: string, taskId: string, tail = 200) =>
     request<JasnaTaskLogs>(
       `/api/sessions/${encodeURIComponent(session)}/jasna/tasks/${encodeURIComponent(taskId)}/logs?tail=${tail}`
@@ -937,8 +874,6 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     }),
-  getManagedTask: (id: string) =>
-    request<{ task: ManagedTask }>(`/api/jasna/tasks/${encodeURIComponent(id)}`),
   updateManagedTask: (
     id: string,
     payload: { title?: string; priority?: number; dispatch?: DispatchPolicy; spec?: TaskSpec }
@@ -1002,8 +937,6 @@ export const api = {
     request<{ deleted: string }>(`/api/jasna/tasks/${encodeURIComponent(id)}`, {
       method: 'DELETE',
     }),
-  jasnaNodesReadiness: () =>
-    request<{ nodes: NodeScheduleCandidate[]; updated_at: string }>('/api/jasna/nodes/readiness'),
   batchDeployJasnaNodes: (payload: BatchDeployRequest) =>
     request<BatchDeployResponse>('/api/jasna/nodes/batch-deploy', {
       method: 'POST',

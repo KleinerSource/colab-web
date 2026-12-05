@@ -2,7 +2,6 @@ package nodes
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path"
@@ -480,40 +479,6 @@ func (r *Registry) ResolveNodePathsFull(rawKey string) (workDir, jasnaRoot, down
 	default:
 		jCfg := r.store.ResolveColabSessionJasnaConfig(nk.AccountID, nk.Raw)
 		return "/content", jCfg.JasnaRoot, jCfg.DownloadDir, strings.TrimSpace(jCfg.OutputDir)
-	}
-}
-
-// NodeExistsAndEnabled checks whether rawKey refers to a valid configured/active node.
-func (r *Registry) NodeExistsAndEnabled(rawKey string) (ProviderKind, bool, error) {
-	nk, err := ParseNodeKey(rawKey)
-	if err != nil {
-		return "", false, err
-	}
-	switch nk.Provider {
-	case ProviderLocal:
-		if runtime.GOOS != "linux" {
-			return ProviderLocal, false, errors.New("本机 GPU 节点仅支持在 Linux 宿主机上运行")
-		}
-		if !r.store.GetLocalNode().Enabled {
-			return ProviderLocal, false, errors.New("本机 GPU 节点未启用，请在“算力节点”或“系统设置”中开启")
-		}
-		return ProviderLocal, true, nil
-
-	case ProviderSSH:
-		n, ok := r.store.GetSSHNode(nk.ID)
-		if !ok {
-			return ProviderSSH, false, fmt.Errorf("SSH 服务器节点 %q 不存在", nk.ID)
-		}
-		if !n.Enabled {
-			return ProviderSSH, false, fmt.Errorf("SSH 服务器节点 %q 已被禁用", n.Name)
-		}
-		return ProviderSSH, true, nil
-
-	default:
-		if r.store != nil && !colab.HasLocalSession(r.store.ResolveAccountSessionFilePath(nk.AccountID), nk.ID) {
-			return ProviderColab, false, fmt.Errorf("Colab 会话 %q 已不存在或已离线", nk.Raw)
-		}
-		return ProviderColab, true, nil
 	}
 }
 

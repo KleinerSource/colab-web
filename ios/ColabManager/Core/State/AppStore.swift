@@ -60,7 +60,6 @@ final class AppStore: ObservableObject {
 
     @Published var isConnected: Bool = false
     @Published var isAuthenticated: Bool = false
-    @Published var authRequired: Bool = false
     @Published var isConnecting: Bool = false
     @Published var connectionError: String?
 
@@ -91,7 +90,6 @@ final class AppStore: ObservableObject {
     @Published var setupWizardInitialSource: SetupWizardSource? = nil
     @Published var setupWizardAutoOpened: Bool = false
     @Published var hasCompletedInitialLoad: Bool = false
-    @Published var showSSHNodeEditor: Bool = false
     @Published var pendingTerminalAttach: TerminalAttachRequest?
     @Published var pendingFileManagerOpen: FileManagerOpenRequest?
     @Published private(set) var connectedTerminalTabIds: Set<String> = []
@@ -140,10 +138,6 @@ final class AppStore: ObservableObject {
 
     var activeSessions: [SessionInfo] {
         sessions.filter { !$0.isOrphan }
-    }
-
-    var orphanSessions: [SessionInfo] {
-        sessions.filter { $0.isOrphan }
     }
 
     var colabEnabled: Bool {
@@ -490,7 +484,6 @@ final class AppStore: ObservableObject {
 
         do {
             let status = try await api.authStatus()
-            authRequired = status.required
             if status.required && !status.authenticated {
                 isConnected = true
                 isAuthenticated = false
@@ -540,7 +533,6 @@ final class AppStore: ObservableObject {
                 lastConnectedAt: Date()
             )
             profileStore.upsert(profile, token: token, setActive: true)
-            authRequired = status.required
             isConnected = true
             isAuthenticated = true
             loadLastReadLogSeq()

@@ -839,23 +839,28 @@ struct QueuedManagedTaskCard: View {
         VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 7) {
                 HStack(spacing: 7) {
-                    Text("#\(index + 1)")
-                        .font(.caption.monospacedDigit().bold())
-                        .foregroundColor(queueTint)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
-                        .background(queueTint.opacity(0.14))
-                        .clipShape(Capsule())
-                    Text(task.title)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundColor(.primary)
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
-                    StatusBadge(
-                        text: isErrorPaused ? "失败已暂停" : task.state.label,
-                        color: queueTint,
-                        compact: true
-                    )
+                    HStack(spacing: 7) {
+                        Text("#\(index + 1)")
+                            .font(.caption.monospacedDigit().bold())
+                            .foregroundColor(queueTint)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(queueTint.opacity(0.14))
+                            .clipShape(Capsule())
+                        Text(task.title)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(.primary)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        StatusBadge(
+                            text: isErrorPaused ? "失败已暂停" : task.state.label,
+                            color: queueTint,
+                            compact: true
+                        )
+                    }
+                    .contentShape(Rectangle())
+                    .onTapGesture(perform: onOpenDetail)
+
                     Menu {
                         Button(action: onEdit) {
                             Label("编辑调度策略", systemImage: "slider.horizontal.3")
@@ -874,36 +879,39 @@ struct QueuedManagedTaskCard: View {
                             .frame(width: 28, height: 28)
                             .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.borderless)
                 }
 
-                FlowLayout(horizontalSpacing: 6, verticalSpacing: 5) {
-                    let dispatchText: String = {
-                        let base = JasnaHelpers.dispatchModeLabel(task.dispatch.mode)
-                        if task.dispatch.mode == "pinned", let target = resolvedTargetName, !target.isEmpty {
-                            return "\(base): \(target)"
-                        }
-                        return base
-                    }()
-                    StatusBadge(text: dispatchText, color: .blue, compact: true, flexibleWidth: true)
-                    StatusBadge(text: JasnaHelpers.inputSourceLabel(task.inputSource), color: .secondary, compact: true)
-                    StatusBadge(
-                        text: task.spec.mode == "trial" ? "试用测速" : "正式修复",
-                        color: task.spec.mode == "trial" ? .orange : .green,
-                        compact: true
-                    )
-                    StatusBadge(text: TaskCenterHelpers.compactModelLabel(model: task.spec.model, label: task.spec.modelLabel), color: .indigo, compact: true)
-                }
+                VStack(alignment: .leading, spacing: 7) {
+                    FlowLayout(horizontalSpacing: 6, verticalSpacing: 5) {
+                        let dispatchText: String = {
+                            let base = JasnaHelpers.dispatchModeLabel(task.dispatch.mode)
+                            if task.dispatch.mode == "pinned", let target = resolvedTargetName, !target.isEmpty {
+                                return "\(base): \(target)"
+                            }
+                            return base
+                        }()
+                        StatusBadge(text: dispatchText, color: .blue, compact: true, flexibleWidth: true)
+                        StatusBadge(text: JasnaHelpers.inputSourceLabel(task.inputSource), color: .secondary, compact: true)
+                        StatusBadge(
+                            text: task.spec.mode == "trial" ? "试用测速" : "正式修复",
+                            color: task.spec.mode == "trial" ? .orange : .green,
+                            compact: true
+                        )
+                        StatusBadge(text: TaskCenterHelpers.compactModelLabel(model: task.spec.model, label: task.spec.modelLabel), color: .indigo, compact: true)
+                    }
 
-                if isErrorPaused {
-                    Text(trimmedError)
-                        .font(.caption2)
-                        .foregroundColor(.red)
-                        .lineLimit(2)
+                    if isErrorPaused {
+                        Text(trimmedError)
+                            .font(.caption2)
+                            .foregroundColor(.red)
+                            .lineLimit(2)
+                    }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+                .onTapGesture(perform: onOpenDetail)
             }
-            .contentShape(Rectangle())
-            .onTapGesture(perform: onOpenDetail)
 
             Divider().opacity(0.45)
 
@@ -1036,15 +1044,20 @@ struct HistoryManagedTaskCard: View {
         VStack(alignment: .leading, spacing: 9) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 7) {
-                    Image(systemName: meta.icon)
-                        .font(.subheadline)
-                        .foregroundColor(meta.color)
-                    Text(task.title)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundColor(.primary)
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
-                    StatusBadge(text: task.state.label, color: meta.color, compact: true)
+                    HStack(spacing: 7) {
+                        Image(systemName: meta.icon)
+                            .font(.subheadline)
+                            .foregroundColor(meta.color)
+                        Text(task.title)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(.primary)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        StatusBadge(text: task.state.label, color: meta.color, compact: true)
+                    }
+                    .contentShape(Rectangle())
+                    .onTapGesture(perform: onOpenDetail)
+
                     Menu {
                         Button(action: onOpenDetail) {
                             Label("查看任务详情", systemImage: "info.circle")
@@ -1063,58 +1076,61 @@ struct HistoryManagedTaskCard: View {
                             .frame(width: 28, height: 28)
                             .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.borderless)
                 }
 
-                FlowLayout(horizontalSpacing: 6, verticalSpacing: 5) {
-                    if !task.assignedNode.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    FlowLayout(horizontalSpacing: 6, verticalSpacing: 5) {
+                        if !task.assignedNode.isEmpty {
+                            StatusBadge(
+                                text: task.assignedNodeName.isEmpty ? task.assignedNode : task.assignedNodeName,
+                                color: .secondary,
+                                icon: "server.rack",
+                                compact: true,
+                                flexibleWidth: true
+                            )
+                        }
+                        if task.external {
+                            StatusBadge(text: "节点独立", color: .orange, compact: true)
+                        }
                         StatusBadge(
-                            text: task.assignedNodeName.isEmpty ? task.assignedNode : task.assignedNodeName,
-                            color: .secondary,
-                            icon: "server.rack",
-                            compact: true,
-                            flexibleWidth: true
+                            text: task.spec.mode == "trial" ? "试用测速" : "正式修复",
+                            color: task.spec.mode == "trial" ? .orange : .green,
+                            compact: true
                         )
+                        StatusBadge(
+                            text: TaskCenterHelpers.compactModelLabel(model: task.spec.model, label: task.spec.modelLabel),
+                            color: .indigo,
+                            compact: true
+                        )
+                        if !durationText.isEmpty {
+                            StatusBadge(text: durationText, color: .secondary, icon: "clock", compact: true)
+                        }
                     }
-                    if task.external {
-                        StatusBadge(text: "节点独立", color: .orange, compact: true)
-                    }
-                    StatusBadge(
-                        text: task.spec.mode == "trial" ? "试用测速" : "正式修复",
-                        color: task.spec.mode == "trial" ? .orange : .green,
-                        compact: true
-                    )
-                    StatusBadge(
-                        text: TaskCenterHelpers.compactModelLabel(model: task.spec.model, label: task.spec.modelLabel),
-                        color: .indigo,
-                        compact: true
-                    )
-                    if !durationText.isEmpty {
-                        StatusBadge(text: durationText, color: .secondary, icon: "clock", compact: true)
-                    }
-                }
 
-                if let err = task.error, !err.isEmpty {
-                    Text(JasnaHelpers.cleanErrorMessage(err))
-                        .font(.caption2)
-                        .foregroundColor(.red)
-                        .lineLimit(2)
-                } else if let remote = task.remotePath, !remote.isEmpty {
-                    Text("GD: \(remote)")
-                        .font(.caption2.monospaced())
-                        .foregroundColor(.indigo)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                } else if let out = task.outputPath, !out.isEmpty {
-                    Text(out)
-                        .font(.caption2.monospaced())
-                        .foregroundColor(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                    if let err = task.error, !err.isEmpty {
+                        Text(JasnaHelpers.cleanErrorMessage(err))
+                            .font(.caption2)
+                            .foregroundColor(.red)
+                            .lineLimit(2)
+                    } else if let remote = task.remotePath, !remote.isEmpty {
+                        Text("GD: \(remote)")
+                            .font(.caption2.monospaced())
+                            .foregroundColor(.indigo)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    } else if let out = task.outputPath, !out.isEmpty {
+                        Text(out)
+                            .font(.caption2.monospaced())
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+                .onTapGesture(perform: onOpenDetail)
             }
-            .contentShape(Rectangle())
-            .onTapGesture(perform: onOpenDetail)
 
             Divider().opacity(0.45)
 

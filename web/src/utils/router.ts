@@ -58,7 +58,7 @@ export function parseRouteFromLocation(): { tab: NavTab; session?: string } {
 }
 
 export function buildRouteUrl(tab: NavTab, session?: string): string {
-  const base = TAB_TO_PATH[tab] || '/jasna';
+  const base = TAB_TO_PATH[tab] || '/dashboard';
   if (session && (tab === 'jasna' || tab === 'workbench' || tab === 'files' || tab === 'terminal' || tab === 'packages')) {
     return `${base}?session=${encodeURIComponent(session)}`;
   }

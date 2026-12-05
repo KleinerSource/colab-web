@@ -24,13 +24,6 @@ enum APIError: LocalizedError, Equatable {
             return "响应数据解析失败：\(msg)"
         }
     }
-
-    var hintText: String? {
-        if case .serverError(_, _, let hint) = self {
-            return hint
-        }
-        return nil
-    }
 }
 
 extension Error {
@@ -466,18 +459,19 @@ final class APIClient {
     // MARK: - Sessions / Devices
 
     func listSessions(force: Bool = false, account: String? = nil) async throws -> [SessionInfo] {
-        if let nodes = try? await listNodes(force: force, account: account) {
-            return nodes
+        do {
+            return try await listNodes(force: force, account: account)
+        } catch APIError.serverError(let status, _, _) where status == 404 {
+            var query: [URLQueryItem] = []
+            if force {
+                query.append(URLQueryItem(name: "force", value: "1"))
+            }
+            if let account = account, !account.isEmpty, account != "all" {
+                query.append(URLQueryItem(name: "account", value: account))
+            }
+            let res: SessionsListResponse = try await request("/api/sessions", query: query)
+            return res.sessions
         }
-        var query: [URLQueryItem] = []
-        if force {
-            query.append(URLQueryItem(name: "force", value: "1"))
-        }
-        if let account = account, !account.isEmpty, account != "all" {
-            query.append(URLQueryItem(name: "account", value: account))
-        }
-        let res: SessionsListResponse = try await request("/api/sessions", query: query)
-        return res.sessions
     }
 
     func createSession(_ payload: CreateSessionRequest) async throws -> Job {
@@ -697,14 +691,6 @@ final class APIClient {
         struct Resp: Codable { let created: String }
         let seg = Self.encodePathSegment(session)
         let _: Resp = try await request("/api/sessions/\(seg)/files/mkdir", method: "POST", body: ["path": path])
-    }
-
-    func deleteFile(session: String, path: String) async throws {
-        struct Resp: Codable { let deleted: String }
-        let seg = Self.encodePathSegment(session)
-        let _: Resp = try await request("/api/sessions/\(seg)/files", method: "DELETE", query: [
-            URLQueryItem(name: "path", value: path)
-        ])
     }
 
     func moveFiles(session: String, sources: [String], destDir: String? = nil, newName: String? = nil, overwrite: Bool = false) async throws {
@@ -1299,13 +1285,6 @@ final class APIClient {
         )
     }
 
-    func jasnaSubmitTask(session: String, payload: JasnaSubmitTaskRequest) async throws -> JasnaTaskStatus {
-        struct Resp: Codable { let task: JasnaTaskStatus }
-        let seg = Self.encodePathSegment(session)
-        let res: Resp = try await request("/api/sessions/\(seg)/jasna/tasks", method: "POST", body: payload, timeout: 60)
-        return res.task
-    }
-
     func jasnaTaskLogs(session: String, taskId: String, tail: Int = 300) async throws -> JasnaTaskLogs {
         let sSeg = Self.encodePathSegment(session)
         let tSeg = Self.encodePathSegment(taskId)
@@ -1385,12 +1364,6 @@ final class APIClient {
 
     func publishManagedTasks(_ payload: PublishTasksRequest) async throws -> PublishTasksResponse {
         return try await request("/api/jasna/tasks", method: "POST", body: payload, timeout: 60)
-    }
-
-    func getManagedTask(id: String) async throws -> ManagedTask {
-        let tSeg = Self.encodePathSegment(id)
-        let res: ManagedTaskWrapperResponse = try await request("/api/jasna/tasks/\(tSeg)")
-        return res.task
     }
 
     func updateManagedTask(id: String, payload: UpdateManagedTaskRequest) async throws -> ManagedTask {
@@ -1477,10 +1450,6 @@ final class APIClient {
         struct Resp: Codable { let deleted: String? }
         let tSeg = Self.encodePathSegment(id)
         let _: Resp = try await request("/api/jasna/tasks/\(tSeg)", method: "DELETE")
-    }
-
-    func jasnaNodesReadiness() async throws -> NodeReadinessResponse {
-        return try await request("/api/jasna/nodes/readiness")
     }
 
     func batchDeployJasnaNodes(_ payload: BatchDeployNodesRequest) async throws -> BatchDeployNodesResponse {

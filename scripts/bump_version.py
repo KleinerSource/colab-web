@@ -53,20 +53,6 @@ def _write_lf(path: pathlib.Path, content: str) -> None:
     path.write_bytes(content.replace("\r\n", "\n").encode("utf-8"))
 
 
-def _sync_regex(path: pathlib.Path, pattern: str, repl: str, expected_desc: str, check_only: bool) -> list[str]:
-    text = path.read_text(encoding="utf-8")
-    m = re.search(pattern, text, flags=re.MULTILINE)
-    if not m:
-        return [f"{path.relative_to(ROOT)}: missing {expected_desc}"]
-    current_val = m.group(1)
-    if check_only:
-        return []
-    new_text = re.sub(pattern, repl, text, count=1, flags=re.MULTILINE)
-    if new_text != text:
-        _write_lf(path, new_text)
-    return [current_val]
-
-
 def sync_all(version: str, root: pathlib.Path = ROOT, write_version_file: bool = True) -> list[str]:
     changed: list[str] = []
     if write_version_file:

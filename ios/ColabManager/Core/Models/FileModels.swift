@@ -33,12 +33,6 @@ struct FileEntry: Codable, Identifiable, Hashable {
             lower.hasSuffix($0)
         }
     }
-
-    var isLikelyText: Bool {
-        let lower = name.lowercased()
-        let exts = [".txt", ".py", ".sh", ".json", ".yaml", ".yml", ".toml", ".md", ".log", ".conf", ".ini", ".csv", ".env", ".ipynb", ".js", ".ts", ".go", ".swift"]
-        return exts.contains { lower.hasSuffix($0) } || !name.contains(".")
-    }
 }
 
 struct FileListResponse: Codable {

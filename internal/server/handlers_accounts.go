@@ -210,7 +210,6 @@ func (s *Server) buildAccountsPayload() map[string]any {
 	cfg := config.Sanitized(s.store.Get())
 	items := make([]AccountSummary, 0, len(cfg.Accounts))
 	for _, acc := range cfg.Accounts {
-		// Re-read raw account from store to check RcloneConfig presence accurately before sanitization.
 		rawAcc := s.store.ResolveAccount(acc.ID)
 		items = append(items, s.buildAccountSummary(rawAcc, cfg.DefaultAccountID))
 	}
@@ -273,10 +272,9 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) {
 		HTTPProxy       string                       `json:"http_proxy"`
 		HTTPSProxy      string                       `json:"https_proxy"`
 		NoProxy         string                       `json:"no_proxy"`
-		AlertLowBalance *float64                     `json:"alert_low_balance"`
-		JasnaOverride   *config.AccountJasnaOverride `json:"jasna_override"`
-		Notes           string                       `json:"notes"`
-		SetDefault      bool                         `json:"set_default"`
+		AlertLowBalance *float64 `json:"alert_low_balance"`
+		Notes           string   `json:"notes"`
+		SetDefault      bool     `json:"set_default"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "无效的账号请求 JSON", "")
@@ -404,12 +402,9 @@ func (s *Server) handleUpdateAccount(w http.ResponseWriter, r *http.Request) {
 		HTTPProxy            *string                      `json:"http_proxy"`
 		HTTPSProxy           *string                      `json:"https_proxy"`
 		NoProxy              *string                      `json:"no_proxy"`
-		AlertLowBalance      *float64                     `json:"alert_low_balance"`
-		ClearAlertLowBalance bool                         `json:"clear_alert_low_balance"`
-		JasnaOverride        *config.AccountJasnaOverride `json:"jasna_override"`
-		ClearJasnaOverride   bool                         `json:"clear_jasna_override"`
-		ClearRcloneConfig    bool                         `json:"clear_rclone_config"`
-		Notes                *string                      `json:"notes"`
+		AlertLowBalance      *float64 `json:"alert_low_balance"`
+		ClearAlertLowBalance bool     `json:"clear_alert_low_balance"`
+		Notes                *string  `json:"notes"`
 		CredentialsJSON      string                       `json:"credentials_json"`
 		CredentialsPath      *string                      `json:"credentials_path"`
 	}
@@ -665,10 +660,9 @@ func (s *Server) handleExchangeAccountOAuth(w http.ResponseWriter, r *http.Reque
 		HTTPProxy       string                       `json:"http_proxy"`
 		HTTPSProxy      string                       `json:"https_proxy"`
 		NoProxy         string                       `json:"no_proxy"`
-		AlertLowBalance *float64                     `json:"alert_low_balance"`
-		JasnaOverride   *config.AccountJasnaOverride `json:"jasna_override"`
-		Notes           string                       `json:"notes"`
-		SetDefault      bool                         `json:"set_default"`
+		AlertLowBalance *float64 `json:"alert_low_balance"`
+		Notes           string   `json:"notes"`
+		SetDefault      bool     `json:"set_default"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "无效的授权提交 JSON", "")

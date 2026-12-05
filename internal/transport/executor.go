@@ -5,9 +5,7 @@ import (
 	"errors"
 	"io"
 	"os/exec"
-	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"time"
 
@@ -244,7 +242,5 @@ func probeLocalHostFallback() nodes.ProbeSummary {
 			}
 		}
 	}
-	_ = filepath.Separator
-	_ = strconv.Itoa(0)
 	return sum
 }

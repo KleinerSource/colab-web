@@ -41,11 +41,6 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.colabweb.manager
         PRODUCT_NAME: ColabManager
         INFOPLIST_FILE: ColabManager/Info.plist
-        CODE_SIGN_STYLE: Manual
-        CODE_SIGN_IDENTITY: ""
-        CODE_SIGNING_REQUIRED: NO
-        CODE_SIGNING_ALLOWED: NO
-        AD_HOC_CODE_SIGNING_ALLOWED: NO
     info:
       path: ColabManager/Info.plist
       properties:
@@ -74,8 +69,6 @@ targets:
         NSLocalNetworkUsageDescription: Jasna Studio 需要访问局域网以连接您本地或内网运行的 jasna-studio 后端服务。
         NSPhotoLibraryUsageDescription: 用于选择相册中的视频或文件上传至算力节点。
         NSPhotoLibraryAddUsageDescription: 用于保存代码工作台生成的 Matplotlib 图像或下载的媒体文件到相册。
-        LSApplicationQueriesSchemes:
-          - apple-magnifier
 
   ColabManagerTests:
     type: bundle.unit-test
@@ -90,10 +83,6 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.colabweb.manager.tests
         TEST_HOST: $(BUILT_PRODUCTS_DIR)/ColabManager.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/ColabManager
         BUNDLE_LOADER: $(TEST_HOST)
-        CODE_SIGN_STYLE: Manual
-        CODE_SIGN_IDENTITY: ""
-        CODE_SIGNING_REQUIRED: NO
-        CODE_SIGNING_ALLOWED: NO
 
 schemes:
   ColabManager:

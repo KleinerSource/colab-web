@@ -47,8 +47,6 @@ struct JasnaStudioView: View {
     @State private var loading = false
     @State private var autoPoll = true
     @State private var streamTask: Task<Void, Never>?
-    @State private var streamMode: JasnaStreamMode?
-    @State private var streamConnected = false
 
     @State private var showCreateDownload = false
     @State private var showConfigSheet = false
@@ -216,6 +214,7 @@ struct JasnaStudioView: View {
                 if workspaceMode == 0 {
                     JasnaTaskCenterView(
                         onOpenPublish: {
+                            selectedManagedTask = nil
                             publishTarget = JasnaPublishSheetTarget(cloneTask: nil, editTask: nil)
                         },
                         onOpenBatchDeploy: {
@@ -228,15 +227,19 @@ struct JasnaStudioView: View {
                             Task { await loadOverview() }
                         },
                         onSelectTask: { mt in
+                            publishTarget = nil
                             selectedManagedTask = mt
                         },
                         onOpenLogs: { mt in
+                            selectedManagedTask = nil
                             selectedLogTarget = JasnaLogTarget(managedTask: mt)
                         },
                         onEditTask: { mt in
+                            selectedManagedTask = nil
                             publishTarget = JasnaPublishSheetTarget(cloneTask: nil, editTask: mt)
                         },
                         onCloneTask: { mt in
+                            selectedManagedTask = nil
                             publishTarget = JasnaPublishSheetTarget(cloneTask: mt, editTask: nil)
                         }
                     )
@@ -352,7 +355,6 @@ struct JasnaStudioView: View {
             }
             .onDisappear {
                 streamTask?.cancel()
-                streamConnected = false
             }
             .onChange(of: workspaceMode) { nextMode in
                 if nextMode == 0 {
@@ -378,14 +380,11 @@ struct JasnaStudioView: View {
                     startStreaming()
                 } else {
                     streamTask?.cancel()
-                    streamConnected = false
-                    streamMode = nil
                 }
             }
             .onChange(of: scenePhase) { phase in
                 if phase == .background {
                     streamTask?.cancel()
-                    streamConnected = false
                 } else if phase == .active {
                     if workspaceMode == 0 {
                         Task { await store.refreshTaskPool() }
@@ -1235,8 +1234,6 @@ struct JasnaStudioView: View {
 
     private func startStreaming() {
         streamTask?.cancel()
-        streamConnected = false
-        streamMode = nil
         let targetSession = selectedSession
         guard autoPoll && sessionExists && !targetSession.isEmpty else {
             streamTask = Task { await loadConfig() }
@@ -1256,7 +1253,6 @@ struct JasnaStudioView: View {
                     let req = try store.api.jasnaStreamRequest(session: targetSession)
                     for try await evt in SSEClient.streamJasna(request: req) {
                         if Task.isCancelled { return }
-                        streamConnected = true
                         consecutiveFailures = 0
                         retryDelaySec = 1
                         switch evt {
@@ -1271,11 +1267,7 @@ struct JasnaStudioView: View {
                             if downloads != dls {
                                 downloads = dls
                             }
-                        case .mode(let mode):
-                            if streamMode != mode {
-                                streamMode = mode
-                            }
-                        case .error:
+                        case .mode, .error:
                             break
                         }
                     }
@@ -1283,7 +1275,6 @@ struct JasnaStudioView: View {
                     if Task.isCancelled { return }
                 }
 
-                streamConnected = false
                 consecutiveFailures += 1
                 if consecutiveFailures >= 2 {
                     await loadOverview(silent: true)

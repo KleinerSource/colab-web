@@ -30,11 +30,9 @@ func (s *Server) handleGetJasnaConfig(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleUpdateJasnaConfig(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		config.JasnaConfig
-		UploadSuffix      *string                  `json:"upload_suffix"`
+		UploadSuffix      *string                   `json:"upload_suffix"`
 		TaskPresets       *[]config.JasnaTaskPreset `json:"task_presets"`
-		AutoUpgradeWorker *bool                    `json:"auto_upgrade_worker"`
-		ClearLicenseCode  bool                     `json:"clear_license_code"`
-		ClearRcloneConfig bool                     `json:"clear_rclone_config"`
+		AutoUpgradeWorker *bool                     `json:"auto_upgrade_worker"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "无效的 Jasna 配置 JSON", "")
@@ -244,9 +242,9 @@ func validateOptionalNodeDir(raw *string, label string) (string, bool, error) {
 	return cleaned, true, nil
 }
 
-func populateConfigOverrideValues(cfgVal *sessionJasnaConfigValues, ov *config.AccountJasnaOverride, includeDriveMount bool) bool {
+func populateConfigOverrideValues(cfgVal *sessionJasnaConfigValues, ov *config.AccountJasnaOverride, includeDriveMount bool) {
 	if ov == nil {
-		return false
+		return
 	}
 	cfgVal.ReleaseVersion = ov.ReleaseVersion
 	cfgVal.UploadMode = ov.UploadMode
@@ -264,28 +262,6 @@ func populateConfigOverrideValues(cfgVal *sessionJasnaConfigValues, ov *config.A
 		cfgVal.UploadSuffix = *ov.UploadSuffix
 		cfgVal.UploadSuffixOverridden = true
 	}
-	return strings.TrimSpace(ov.RcloneConfig) != ""
-}
-
-func extractRcloneRemotes(raw string) []string {
-	var out []string
-	seen := make(map[string]struct{})
-	for _, line := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
-		s := strings.TrimSpace(line)
-		if len(s) < 3 || s[0] != '[' || s[len(s)-1] != ']' {
-			continue
-		}
-		name := strings.TrimSpace(s[1 : len(s)-1])
-		if name == "" || strings.ContainsAny(name, " \t:/\\[]") {
-			continue
-		}
-		if _, ok := seen[name]; ok {
-			continue
-		}
-		seen[name] = struct{}{}
-		out = append(out, name)
-	}
-	return out
 }
 
 func makeEffectiveJasnaValues(j config.JasnaConfig, workDir, jasnaRoot, downloadDir, outputDir string, includeDriveMount bool) sessionJasnaEffectiveValues {
@@ -336,7 +312,7 @@ func (s *Server) buildSessionJasnaConfigResponse(session string) (sessionJasnaCo
 		return fallbackWorkDir, effCfg.JasnaRoot, effCfg.DownloadDir, strings.TrimSpace(effCfg.OutputDir)
 	}
 
-	liveRcloneState := func(sessionKey string, effCfg config.JasnaConfig) (bool, []string) {
+	liveRcloneState := func(sessionKey string) (bool, []string) {
 		var ov *jasna.DeviceOverview
 		if s.jasna != nil {
 			ov = s.jasna.CachedOverview(sessionKey)
@@ -345,8 +321,6 @@ func (s *Server) buildSessionJasnaConfigResponse(session string) (sessionJasnaCo
 		var remotes []string
 		if ov != nil && len(ov.Env.RcloneRemotes) > 0 {
 			remotes = append(remotes, ov.Env.RcloneRemotes...)
-		} else if len(effCfg.RcloneConfig) > 0 {
-			remotes = extractRcloneRemotes(effCfg.RcloneConfig)
 		}
 		return set, remotes
 	}
@@ -368,8 +342,8 @@ func (s *Server) buildSessionJasnaConfigResponse(session string) (sessionJasnaCo
 			MaxConcurrent: ln.MaxConcurrent,
 			GPUIndex:      ln.GPUIndex,
 		}
-		_ = populateConfigOverrideValues(&cfgVal, ln.JasnaOverride, false)
-		liveSet, remotes := liveRcloneState(config.LocalNodeKey, eff)
+		populateConfigOverrideValues(&cfgVal, ln.JasnaOverride, false)
+		liveSet, remotes := liveRcloneState(config.LocalNodeKey)
 		return sessionJasnaConfigResponse{
 			Session:               config.LocalNodeKey,
 			Provider:              string(nodes.ProviderLocal),
@@ -404,8 +378,8 @@ func (s *Server) buildSessionJasnaConfigResponse(session string) (sessionJasnaCo
 			MaxConcurrent: node.MaxConcurrent,
 			GPUIndex:      node.GPUIndex,
 		}
-		_ = populateConfigOverrideValues(&cfgVal, node.JasnaOverride, false)
-		liveSet, remotes := liveRcloneState(nk.Raw, eff)
+		populateConfigOverrideValues(&cfgVal, node.JasnaOverride, false)
+		liveSet, remotes := liveRcloneState(nk.Raw)
 		return sessionJasnaConfigResponse{
 			Session:               nk.Raw,
 			Provider:              string(nodes.ProviderSSH),
@@ -440,8 +414,8 @@ func (s *Server) buildSessionJasnaConfigResponse(session string) (sessionJasnaCo
 			cfgVal.OutputDir = sessOv.OutputDir
 			cfgVal.MaxConcurrent = sessOv.MaxConcurrent
 		}
-		_ = populateConfigOverrideValues(&cfgVal, sessOv, true)
-		liveSet, remotes := liveRcloneState(sessionKey, eff)
+		populateConfigOverrideValues(&cfgVal, sessOv, true)
+		liveSet, remotes := liveRcloneState(sessionKey)
 		return sessionJasnaConfigResponse{
 			Session:               sessionKey,
 			Provider:              string(nodes.ProviderColab),
@@ -509,11 +483,7 @@ func applyCommonSessionOverrideUpdate(ov *config.AccountJasnaOverride, req sessi
 		v := normSuffix
 		ov.UploadSuffix = &v
 	}
-	if req.ClearRcloneConfig {
-		ov.RcloneConfig = ""
-	} else if req.RcloneConfig != nil && strings.TrimSpace(*req.RcloneConfig) != "" {
-		ov.RcloneConfig = strings.ReplaceAll(strings.TrimSpace(*req.RcloneConfig), "\r\n", "\n")
-	}
+	ov.RcloneConfig = ""
 }
 
 func (s *Server) handleUpdateSessionJasnaConfig(w http.ResponseWriter, r *http.Request) {
@@ -1011,25 +981,6 @@ func (s *Server) handleJasnaRcloneDelete(w http.ResponseWriter, r *http.Request)
 	}
 	s.recordEvent(eventlog.LevelInfo, eventlog.CategoryJasna, "jasna.rclone_deleted", "已删除 rclone 云盘文件", req.Path, session, "", "jasna")
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": req.Path})
-}
-
-func (s *Server) handleJasnaSubmitTask(w http.ResponseWriter, r *http.Request) {
-	if !s.requireJasna(w) {
-		return
-	}
-	session := r.PathValue("name")
-	var req jasna.SubmitTaskRequest
-	if err := decodeJSON(r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, "无效的 Jasna 任务请求体", "")
-		return
-	}
-	task, err := s.jasna.SubmitTask(r.Context(), session, req)
-	if err != nil {
-		s.recordEvent(eventlog.LevelError, eventlog.CategoryJasna, "jasna.task_submit_failed", "提交 Jasna 任务失败", extractErrDetail(err), session, "", "jasna")
-		writeCLIError(w, http.StatusBadRequest, err)
-		return
-	}
-	writeJSON(w, http.StatusAccepted, map[string]any{"task": task})
 }
 
 func (s *Server) handleJasnaTaskLogs(w http.ResponseWriter, r *http.Request) {

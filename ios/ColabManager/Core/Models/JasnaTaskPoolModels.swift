@@ -522,63 +522,6 @@ struct ManagedTask: Codable, Identifiable, Equatable, Hashable {
         if inputItem?.source == "remote" { return true }
         return inputItems.contains(where: { $0.source == "remote" })
     }
-
-    func asJasnaTaskStatus() -> JasnaTaskStatus {
-        JasnaTaskStatus(
-            id: remoteTaskId.isEmpty ? id : remoteTaskId,
-            poolTaskId: id,
-            tabId: "",
-            tmuxSession: "",
-            session: assignedNode,
-            mode: spec.mode,
-            model: spec.model,
-            modelLabel: spec.modelLabel.isEmpty ? spec.model : spec.modelLabel,
-            inputSource: inputSource,
-            videoURL: inputItem?.url,
-            inputRclonePath: inputItem?.rclonePath,
-            inputPath: inputItem?.path ?? inputItem?.url ?? inputItem?.rclonePath,
-            inputPaths: inputItems.compactMap { $0.path ?? $0.url ?? $0.rclonePath },
-            inputDir: inputDir.isEmpty ? nil : inputDir,
-            outputPath: outputPath ?? (spec.outputPath.isEmpty ? nil : spec.outputPath),
-            outputDir: spec.outputDir.isEmpty ? nil : spec.outputDir,
-            outputPattern: spec.outputPattern.isEmpty ? nil : spec.outputPattern,
-            workDir: nil,
-            gpuIndex: assignedGPU.isEmpty ? (spec.gpuIndex.isEmpty ? nil : spec.gpuIndex) : assignedGPU,
-            autoUpload: spec.autoUpload,
-            uploadMode: spec.uploadMode,
-            uploadSuffix: spec.uploadSuffix.isEmpty ? nil : spec.uploadSuffix,
-            driveDest: spec.driveDest.isEmpty ? nil : spec.driveDest,
-            localCopyDir: spec.localCopyDir.isEmpty ? nil : spec.localCopyDir,
-            remotePath: remotePath,
-            stage: effectiveStage,
-            lastStage: lastStage,
-            stages: stages,
-            progress: progress,
-            progressText: progressText,
-            totalItems: totalItems,
-            completedItems: completedItems,
-            failedItems: failedItems,
-            currentItemIndex: currentItemIndex,
-            currentItemName: currentItemName,
-            items: items.isEmpty ? nil : items,
-            resumeCount: resumeCount,
-            resumable: resumable,
-            hasResumeCache: hasResumeCache,
-            queuedAt: queuedAt,
-            queuePosition: nil,
-            needsConfirm: needsConfirm,
-            confirmPrompt: confirmPrompt,
-            tmuxAlive: tmuxAlive,
-            localOnly: nil,
-            createdAt: createdAt.isEmpty ? nil : createdAt,
-            startedAt: startedAt,
-            updatedAt: updatedAt.isEmpty ? nil : updatedAt,
-            finishedAt: finishedAt,
-            durationSec: durationSec,
-            exitCode: exitCode,
-            error: error
-        )
-    }
 }
 
 struct NodeScheduleCandidate: Codable, Identifiable, Equatable, Hashable {
@@ -1035,22 +978,6 @@ struct ReorderManagedTasksRequest: Encodable {
 
 struct ManagedTaskWrapperResponse: Codable {
     let task: ManagedTask
-}
-
-struct NodeReadinessResponse: Codable {
-    let nodes: [NodeScheduleCandidate]
-    let updatedAt: String
-
-    enum CodingKeys: String, CodingKey {
-        case nodes
-        case updatedAt = "updated_at"
-    }
-
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        nodes = try c.decodeIfPresent([NodeScheduleCandidate].self, forKey: .nodes) ?? []
-        updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt) ?? ""
-    }
 }
 
 struct BatchDeployNodesRequest: Encodable {

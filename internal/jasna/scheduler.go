@@ -1053,8 +1053,9 @@ func (s *Scheduler) runDispatchCycle() {
 			return
 		}
 
+		colabWarmBeforeEval := s.mgr.nodeReg == nil || s.mgr.nodeReg.HasWarmColabSnapshot()
 		nodesSnapshot := s.EvaluateNodes(context.Background())
-		if len(active) > 0 && s.reconcileActiveTasksWithNodes(nodesSnapshot, active) {
+		if len(active) > 0 && s.reconcileActiveTasksWithNodes(nodesSnapshot, active, colabWarmBeforeEval) {
 			pending = s.poolStore.PendingTasksOrdered()
 			nodesSnapshot = s.EvaluateNodes(context.Background())
 		}
@@ -2164,11 +2165,6 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 	}
 }
 
-// OnNodeOffline handles a node transitioning offline or being removed (debounced for probe hiccups).
-func (s *Scheduler) OnNodeOffline(nodeKey string) {
-	s.handleNodeOffline(nodeKey, false, isColabNodeKey(nodeKey))
-}
-
 // OnNodeOfflineConfirmed immediately reconciles running/dispatching tasks for a node confirmed gone/stopped.
 func (s *Scheduler) OnNodeOfflineConfirmed(nodeKey string, colabReclaimed bool) {
 	s.handleNodeOffline(nodeKey, true, colabReclaimed)
@@ -2326,7 +2322,7 @@ func adjustDispatchPolicyForReclaimedColab(t *ManagedTask, canonNodeKey string) 
 	}
 }
 
-func (s *Scheduler) reconcileActiveTasksWithNodes(nodesSnapshot []NodeScheduleCandidate, active []ManagedTask) bool {
+func (s *Scheduler) reconcileActiveTasksWithNodes(nodesSnapshot []NodeScheduleCandidate, active []ManagedTask, colabWarmBeforeEval bool) bool {
 	if s.poolStore == nil || len(active) == 0 {
 		return false
 	}
@@ -2373,7 +2369,7 @@ func (s *Scheduler) reconcileActiveTasksWithNodes(nodesSnapshot []NodeScheduleCa
 
 	changed := false
 	hasNodeReg := s.mgr != nil && s.mgr.nodeReg != nil
-	colabWarm := !hasNodeReg || s.mgr.nodeReg.HasWarmColabSnapshot()
+	colabWarm := !hasNodeReg || colabWarmBeforeEval
 
 	for _, ck := range assignedOrder {
 		info := assignedByCanon[ck]

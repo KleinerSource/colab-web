@@ -809,24 +809,6 @@ func TestParsePaneBusyLine(t *testing.T) {
 	if parsePaneBusyLine("1|python3|1002", hasChild) {
 		t.Fatalf("expected dead pane to not be busy")
 	}
-	if !isTaskCmdline("/root/.colab-web-jasna/colab-worker task-run --task-id jasna_123") {
-		t.Fatalf("expected colab-worker task-run to match isTaskCmdline")
-	}
-	if !isTaskCmdline("/tmp/colab-web-jasna/colab-worker download-run --batch-id dl_03769108") {
-		t.Fatalf("expected colab-worker download-run to match isTaskCmdline")
-	}
-	if isTaskCmdline("tmux new-session -d -s cw_dl_03769108 -x 120 -y 34 /tmp/colab-web-jasna/colab-worker download-run --batch-id dl_03769108") {
-		t.Fatalf("expected tmux server daemon historical argv NOT to match isTaskCmdline")
-	}
-	if isTaskCmdline("tail -f /var/log/syslog") || isTaskCmdline("-bash") {
-		t.Fatalf("expected non-task shell/utility command not to match isTaskCmdline")
-	}
-	if !isTaskCmdline("/root/jasna-pipeline/current/jasna --input /a.mp4 --output /b.mkv") {
-		t.Fatalf("expected jasna --input/--output to match isTaskCmdline")
-	}
-	if isTaskCmdline("/root/jasna-pipeline/current/jasna --activation-status") || isTaskCmdline("/root/jasna-pipeline/current/jasna --version") {
-		t.Fatalf("expected read-only jasna probe commands NOT to match isTaskCmdline")
-	}
 }
 
 func TestDetectRunningJasnaFromSnapshots(t *testing.T) {

@@ -191,12 +191,6 @@ const quickProbeCmd = `echo "__WHO__=$(id -un 2>/dev/null)"; ` +
 	`if [ -r /etc/os-release ]; then . /etc/os-release 2>/dev/null; echo "__OS__=${PRETTY_NAME:-$NAME $VERSION_ID}"; else echo "__OS__=$(uname -sr)"; fi; ` +
 	`if command -v nvidia-smi >/dev/null 2>&1; then nvidia-smi --query-gpu=name,driver_version --format=csv,noheader 2>/dev/null | sed 's/^/__GPU__=/'; fi`
 
-// ProbeSSHClient collects lightweight OS, arch, HOME, and GPU info on an established *ssh.Client.
-func ProbeSSHClient(ctx context.Context, client *ssh.Client) (nodes.ProbeSummary, error) {
-	sum, _, err := ProbeSSHClientWithSudo(ctx, client, false, "")
-	return sum, err
-}
-
 // ProbeSSHClientWithSudo collects host/GPU metadata on client, optionally escalating via `sudo -i`.
 func ProbeSSHClientWithSudo(ctx context.Context, client *ssh.Client, sudoEnabled bool, sudoPassword string) (nodes.ProbeSummary, string, error) {
 	if client == nil {

@@ -951,10 +951,6 @@ type releaseAsset struct {
 	Part int
 }
 
-func fetchJasnaReleaseAssets(endpoint string) (string, []releaseAsset, error) {
-	return fetchJasnaReleaseAssetsWithOptions(endpoint, 30*time.Second, 3)
-}
-
 func fetchJasnaReleaseAssetsWithOptions(endpoint string, timeout time.Duration, retries int) (string, []releaseAsset, error) {
 	return fetchJasnaReleaseAssetsWithProxy(endpoint, timeout, retries, "", "")
 }

@@ -23,46 +23,7 @@ func isNonColabNodeKey(raw string) bool {
 }
 
 func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
-	force := r.URL.Query().Get("force") == "1"
-	provider := strings.TrimSpace(r.URL.Query().Get("provider"))
-	accountID := strings.TrimSpace(r.URL.Query().Get("account"))
-	if s.nodeReg != nil {
-		list, err := s.nodeReg.ListNodes(r.Context(), force, provider, accountID)
-		if err != nil {
-			writeCLIError(w, http.StatusBadGateway, err)
-			return
-		}
-		list = s.enrichSessionsWithRcloneQuota(list)
-		writeJSON(w, http.StatusOK, map[string]any{
-			"sessions": list,
-			"nodes":    list,
-		})
-		return
-	}
-	if s.colabSvc == nil {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"sessions": []colab.SessionInfo{},
-			"nodes":    []colab.SessionInfo{},
-		})
-		return
-	}
-	var (
-		list []colab.SessionInfo
-		err  error
-	)
-	if accountID != "" && accountID != "all" {
-		list, err = s.colabSvc.ListSessionsForAccount(r.Context(), accountID, force)
-	} else {
-		list, err = s.colabSvc.ListSessionsWithOptions(r.Context(), force)
-	}
-	if err != nil {
-		writeCLIError(w, http.StatusBadGateway, err)
-		return
-	}
-	list = s.enrichSessionsWithRcloneQuota(list)
-	writeJSON(w, http.StatusOK, map[string]any{
-		"sessions": list,
-	})
+	s.handleListNodes(w, r)
 }
 
 func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {

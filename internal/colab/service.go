@@ -2015,15 +2015,10 @@ func (s *Service) requireLocalSessionRef(session string) (SessionRef, error) {
 	return ref, nil
 }
 
-func (s *Service) requireLocalSession(session string) error {
-	_, err := s.requireLocalSessionRef(session)
-	return err
-}
-
 func isProtectedPath(p string) bool {
 	norm := path.Clean(strings.ReplaceAll(strings.TrimSpace(p), "\\", "/"))
 	switch norm {
-	case "/", ".", "/content", "/root", "/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/var", "/proc", "/sys", "/dev":
+	case "/", ".", "/content", "/root", "/home", "/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/var", "/proc", "/sys", "/dev":
 		return true
 	default:
 		return false

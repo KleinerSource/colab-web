@@ -25,7 +25,6 @@ struct JasnaBatchDeploySheet: View {
 
     @State private var syncRcloneConfig = false
     @State private var rcloneConfig = ""
-    @State private var clearRclone = false
     @State private var updateExisting = false
 
     @State private var submitting = false

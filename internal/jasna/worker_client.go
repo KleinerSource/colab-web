@@ -559,17 +559,6 @@ func extractWorkerPath(stdout string) string {
 	return ""
 }
 
-func resolveShellJasnaRootExpr(jasnaRoot string) string {
-	jasnaRoot = normalizeJasnaRootOrDefault(jasnaRoot)
-	if jasnaRoot == "~" {
-		return "\"$HOME\""
-	}
-	if strings.HasPrefix(jasnaRoot, "~/") {
-		return "\"$HOME/" + strings.TrimPrefix(jasnaRoot, "~/") + "\""
-	}
-	return shellQuote(jasnaRoot)
-}
-
 func buildDynamicStateBaseSnippet() string {
 	return `SB=/tmp/colab-web-jasna; if [ "$(id -u 2>/dev/null || echo 0)" -ne 0 ]; then SB="/tmp/jasna-worker-$(id -u)/jasna"; fi`
 }

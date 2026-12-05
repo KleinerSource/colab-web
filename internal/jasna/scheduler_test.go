@@ -1307,6 +1307,7 @@ func TestSchedulerReclaimGuardsColdStartWarmup(t *testing.T) {
 	defer colabSvc.Shutdown()
 
 	reg := nodes.NewRegistry(store, colabSvc)
+	defer reg.Shutdown()
 	mgr := NewManager(&spyRunner{}, store, nil, nil)
 	mgr.SetRegistry(reg)
 	defer mgr.Shutdown()

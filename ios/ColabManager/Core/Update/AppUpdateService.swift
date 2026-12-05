@@ -485,12 +485,6 @@ enum TrollStoreURLBuilder {
         }
         return URL(string: "apple-magnifier://install?url=\(encoded)")
     }
-
-    @MainActor
-    static func canOpenTrollStoreScheme() -> Bool {
-        guard let url = URL(string: "apple-magnifier://") else { return false }
-        return UIApplication.shared.canOpenURL(url)
-    }
 }
 
 enum AppUpdateCheckResult: Equatable {

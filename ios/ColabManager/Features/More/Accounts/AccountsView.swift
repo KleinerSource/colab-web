@@ -330,12 +330,6 @@ struct AccountsView: View {
                             .font(.caption2)
                             .foregroundColor(.blue)
                     }
-
-                    if acc.jasnaOverride != nil {
-                        Label("Drive 覆盖", systemImage: "externaldrive.fill")
-                            .font(.caption2)
-                            .foregroundColor(.purple)
-                    }
                 }
                 .font(.caption)
             }
@@ -390,7 +384,7 @@ struct AccountsView: View {
                     Button {
                         presentSheet(.edit(acc))
                     } label: {
-                        Label("编辑配置（代理 / Drive / 颜色）", systemImage: "slider.horizontal.3")
+                        Label("编辑配置（代理 / 颜色）", systemImage: "slider.horizontal.3")
                     }
 
                     if let err = acc.lastError, !err.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {

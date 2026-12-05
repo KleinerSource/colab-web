@@ -2745,8 +2745,7 @@ func (m *Manager) submitTaskToNode(ctx context.Context, session string, req Subm
 		skipDrivePersistence = true
 	} else if m.store != nil {
 		if ref, rErr := m.parseSessionRef(session); rErr == nil {
-			acc := m.store.ResolveAccount(ref.AccountID)
-			skipDrivePersistence = acc.JasnaOverride != nil
+			skipDrivePersistence = m.store.GetColabSessionJasnaOverride(ref.StorageKey()) != nil
 		}
 	}
 	if req.PoolTaskID == "" {

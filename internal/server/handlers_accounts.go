@@ -87,14 +87,8 @@ func (s *Server) hasSystemDefaultCredentials() bool {
 }
 
 func (s *Server) buildAccountSummary(acc config.AccountProfile, defaultID string) AccountSummary {
-	rcloneSet := acc.JasnaOverride != nil && strings.TrimSpace(acc.JasnaOverride.RcloneConfig) != ""
-
 	sanitizedAcc := acc
-	if sanitizedAcc.JasnaOverride != nil {
-		ovCopy := *sanitizedAcc.JasnaOverride
-		ovCopy.RcloneConfig = ""
-		sanitizedAcc.JasnaOverride = &ovCopy
-	}
+	sanitizedAcc.JasnaOverride = nil
 
 	credSet := false
 	if acc.AuthType == config.AuthTypeSystemDefault {
@@ -111,7 +105,7 @@ func (s *Server) buildAccountSummary(acc config.AccountProfile, defaultID string
 		EffectiveAuthMode:   s.store.ResolveAccountAuthMode(acc.ID),
 		SessionFilePath:     s.store.ResolveAccountSessionFilePath(acc.ID),
 		CredentialsSet:      credSet,
-		RcloneConfigSet:     rcloneSet,
+		RcloneConfigSet:     false,
 		EffectiveLowBalance: s.store.ResolveAccountAlertLowBalance(acc.ID),
 	}
 
@@ -262,37 +256,6 @@ func (s *Server) refreshAccountAndBroadcast(ctx context.Context, accountID strin
 	s.broadcastAccountsChanged()
 }
 
-func sanitizeAccountJasnaOverrideInput(ov *config.AccountJasnaOverride) (*config.AccountJasnaOverride, error) {
-	if ov == nil {
-		return nil, nil
-	}
-	cp := *ov
-	var err error
-	if cp.JasnaRoot, err = validateNodeUnixDir(cp.JasnaRoot, "Jasna 安装目录"); err != nil {
-		return nil, err
-	}
-	if cp.DownloadDir, err = validateNodeUnixDir(cp.DownloadDir, "默认下载 / 输入目录"); err != nil {
-		return nil, err
-	}
-	if cp.OutputDir, err = validateNodeUnixDir(cp.OutputDir, "默认输出目录"); err != nil {
-		return nil, err
-	}
-	if cp.LocalCopyDir, err = validateNodeUnixDir(cp.LocalCopyDir, "本地归档目录"); err != nil {
-		return nil, err
-	}
-	if cp.DriveMountDir, err = validateNodeUnixDir(cp.DriveMountDir, "Drive 挂载盘目录"); err != nil {
-		return nil, err
-	}
-	if cp.UploadSuffix != nil {
-		norm, err := config.NormalizeUploadSuffix(*cp.UploadSuffix)
-		if err != nil {
-			return nil, err
-		}
-		cp.UploadSuffix = &norm
-	}
-	return &cp, nil
-}
-
 func (s *Server) handleListAccounts(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.buildAccountsPayload())
 }
@@ -326,11 +289,6 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := config.ValidateProxyURL(body.HTTPSProxy); err != nil {
 		writeError(w, http.StatusBadRequest, "HTTPS 代理配置无效: "+err.Error(), "")
-		return
-	}
-	jasnaOv, err := sanitizeAccountJasnaOverrideInput(body.JasnaOverride)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error(), "")
 		return
 	}
 
@@ -398,7 +356,6 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) {
 		HTTPSProxy:        strings.TrimSpace(body.HTTPSProxy),
 		NoProxy:           strings.TrimSpace(body.NoProxy),
 		AlertLowBalance:   body.AlertLowBalance,
-		JasnaOverride:     jasnaOv,
 		Notes:             strings.TrimSpace(body.Notes),
 	})
 	if err != nil {
@@ -473,15 +430,6 @@ func (s *Server) handleUpdateAccount(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	var sanitizedOv *config.AccountJasnaOverride
-	if body.JasnaOverride != nil {
-		var err error
-		sanitizedOv, err = sanitizeAccountJasnaOverrideInput(body.JasnaOverride)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, err.Error(), "")
-			return
-		}
-	}
 
 	var newCredPath string
 	if rawCreds := strings.TrimSpace(body.CredentialsJSON); rawCreds != "" {
@@ -550,23 +498,7 @@ func (s *Server) handleUpdateAccount(w http.ResponseWriter, r *http.Request) {
 			v := *body.AlertLowBalance
 			acc.AlertLowBalance = &v
 		}
-		if body.ClearJasnaOverride {
-			acc.JasnaOverride = nil
-		} else if sanitizedOv != nil {
-			prevRclone := ""
-			if acc.JasnaOverride != nil {
-				prevRclone = acc.JasnaOverride.RcloneConfig
-			}
-			nextOv := *sanitizedOv
-			if body.ClearRcloneConfig {
-				nextOv.RcloneConfig = ""
-			} else if strings.TrimSpace(nextOv.RcloneConfig) == "" {
-				nextOv.RcloneConfig = prevRclone
-			}
-			acc.JasnaOverride = &nextOv
-		} else if body.ClearRcloneConfig && acc.JasnaOverride != nil {
-			acc.JasnaOverride.RcloneConfig = ""
-		}
+		acc.JasnaOverride = nil
 		if body.Notes != nil {
 			acc.Notes = strings.TrimSpace(*body.Notes)
 		}
@@ -750,11 +682,6 @@ func (s *Server) handleExchangeAccountOAuth(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusBadRequest, "HTTPS 代理配置无效: "+err.Error(), "")
 		return
 	}
-	jasnaOv, err := sanitizeAccountJasnaOverrideInput(body.JasnaOverride)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error(), "")
-		return
-	}
 
 	targetID := strings.ToLower(strings.TrimSpace(body.AccountID))
 	httpProxy := strings.TrimSpace(body.HTTPProxy)
@@ -828,7 +755,6 @@ func (s *Server) handleExchangeAccountOAuth(w http.ResponseWriter, r *http.Reque
 			HTTPSProxy:        httpsProxy,
 			NoProxy:           strings.TrimSpace(body.NoProxy),
 			AlertLowBalance:   body.AlertLowBalance,
-			JasnaOverride:     jasnaOv,
 			Notes:             strings.TrimSpace(body.Notes),
 		})
 		if err != nil {

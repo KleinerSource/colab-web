@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { HardDrive, Loader2, Save, UserCog } from 'lucide-react';
+import { Loader2, Save, UserCog } from 'lucide-react';
 import { api } from '../api/client';
-import type { AccountColor, AccountJasnaOverride, AccountSummary } from '../types';
+import type { AccountColor, AccountSummary } from '../types';
 import {
   buildProxyConfig,
   createEmptyProxyDraft,
@@ -11,7 +11,7 @@ import {
 import { AccountColorPicker } from './AccountBadge';
 import { ProxyConfigFields } from './ProxyConfigFields';
 import { useToast } from './Toast';
-import { CHECKBOX_CLASS, INPUT_CLASS, INPUT_SM_CLASS, SELECT_SM_CLASS } from './ui/FormControls';
+import { CHECKBOX_CLASS, INPUT_CLASS, INPUT_SM_CLASS } from './ui/FormControls';
 import { Modal } from './ui/Modal';
 
 interface EditAccountModalProps {
@@ -33,15 +33,6 @@ export const EditAccountModal: React.FC<EditAccountModalProps> = ({ account, onC
   const [noProxy, setNoProxy] = useState('');
   const [lowBalanceStr, setLowBalanceStr] = useState('');
 
-  const [overrideDrive, setOverrideDrive] = useState(false);
-  const [uploadMode, setUploadMode] = useState<'rclone' | 'drive_mount' | ''>('');
-  const [driveDest, setDriveDest] = useState('');
-  const [driveMountDir, setDriveMountDir] = useState('');
-  const [overrideSuffix, setOverrideSuffix] = useState(false);
-  const [uploadSuffix, setUploadSuffix] = useState('');
-  const [rcloneConfig, setRcloneConfig] = useState('');
-  const [clearRclone, setClearRclone] = useState(false);
-
   const [saving, setSaving] = useState(false);
   const [testingProxy, setTestingProxy] = useState(false);
 
@@ -62,17 +53,6 @@ export const EditAccountModal: React.FC<EditAccountModalProps> = ({ account, onC
         ? String(account.alert_low_balance)
         : ''
     );
-
-    const ov = account.jasna_override;
-    const hasOv = Boolean(ov || account.rclone_config_set);
-    setOverrideDrive(hasOv);
-    setUploadMode((ov?.upload_mode as 'rclone' | 'drive_mount' | '') || '');
-    setDriveDest(ov?.drive_dest || '');
-    setDriveMountDir(ov?.drive_mount_dir || '');
-    setOverrideSuffix(ov?.upload_suffix !== undefined && ov?.upload_suffix !== null);
-    setUploadSuffix(ov?.upload_suffix ?? '');
-    setRcloneConfig('');
-    setClearRclone(false);
   }, [account]);
 
   if (!account) return null;
@@ -146,17 +126,6 @@ export const EditAccountModal: React.FC<EditAccountModalProps> = ({ account, onC
         return;
       }
 
-      let jasnaOv: AccountJasnaOverride | undefined;
-      if (overrideDrive) {
-        jasnaOv = {
-          upload_mode: uploadMode || undefined,
-          drive_dest: driveDest.trim() || undefined,
-          drive_mount_dir: driveMountDir.trim() || undefined,
-          rclone_config: rcloneConfig.trim() || undefined,
-          upload_suffix: overrideSuffix ? uploadSuffix.trim() : null,
-        };
-      }
-
       const res = await api.updateAccount(account.id, {
         name: name.trim(),
         color,
@@ -167,9 +136,8 @@ export const EditAccountModal: React.FC<EditAccountModalProps> = ({ account, onC
         no_proxy: noProxy.trim(),
         alert_low_balance: parsedBal === null ? undefined : parsedBal,
         clear_alert_low_balance: parsedBal === null,
-        jasna_override: jasnaOv,
-        clear_jasna_override: !overrideDrive,
-        clear_rclone_config: clearRclone,
+        clear_jasna_override: true,
+        clear_rclone_config: true,
       });
 
       pushToast({ type: 'success', title: `已保存账号 "${res.account.name}" 配置` });
@@ -271,122 +239,6 @@ export const EditAccountModal: React.FC<EditAccountModalProps> = ({ account, onC
               testLabel="测试连通性"
               testButtonVariant="pill"
             />
-          </div>
-
-          {/* Per-account Jasna Drive Override */}
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-3">
-            <label className="flex items-center justify-between cursor-pointer">
-              <div className="flex items-center gap-2 text-xs font-semibold">
-                <HardDrive className="w-4 h-4 text-emerald-500 dark:text-emerald-400" />
-                独立 Jasna Google Drive 上传覆盖
-              </div>
-              <input
-                type="checkbox"
-                checked={overrideDrive}
-                onChange={(e) => setOverrideDrive(e.target.checked)}
-                className={CHECKBOX_CLASS}
-              />
-            </label>
-
-            {overrideDrive && (
-              <div className="space-y-3 pt-1">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">上传模式</label>
-                    <select
-                      value={uploadMode}
-                      onChange={(e) => setUploadMode(e.target.value as 'rclone' | 'drive_mount' | '')}
-                      className={SELECT_SM_CLASS}
-                    >
-                      <option value="">继承全局模式</option>
-                      <option value="rclone">rclone 独立上传</option>
-                      <option value="drive_mount">Drive 挂载盘拷贝</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">Drive 目标 (rclone)</label>
-                    <input
-                      type="text"
-                      value={driveDest}
-                      onChange={(e) => setDriveDest(e.target.value)}
-                      placeholder="留空继承全局，例如 gdrive2:Jasna/output"
-                      className={`${INPUT_SM_CLASS} font-mono`}
-                    />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">Drive 挂载目录</label>
-                    <input
-                      type="text"
-                      value={driveMountDir}
-                      onChange={(e) => setDriveMountDir(e.target.value)}
-                      placeholder="留空继承全局"
-                      className={`${INPUT_SM_CLASS} font-mono`}
-                    />
-                  </div>
-                  <div>
-                    <div className="flex items-center justify-between mb-1">
-                      <label className="text-[11px] text-slate-500 dark:text-slate-400">独立上传后缀重命名</label>
-                      <label className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={overrideSuffix}
-                          onChange={(e) => setOverrideSuffix(e.target.checked)}
-                          className={CHECKBOX_CLASS}
-                        />
-                        覆盖后缀
-                      </label>
-                    </div>
-                    <input
-                      type="text"
-                      value={uploadSuffix}
-                      disabled={!overrideSuffix}
-                      onChange={(e) => setUploadSuffix(e.target.value)}
-                      placeholder={overrideSuffix ? '.bin（留空表示保留原后缀）' : '继承全局后缀设置'}
-                      className={`${INPUT_SM_CLASS} font-mono disabled:opacity-50`}
-                    />
-                  </div>
-                </div>
-
-                {uploadMode === 'drive_mount' && (
-                  <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-700 dark:text-amber-300 leading-relaxed">
-                    提示：使用「Drive 挂载盘拷贝」前，需在目标 Colab 设备的「节点凭证与 Jasna 配置」中先完成{' '}
-                    <code className="font-mono">/content/drive</code> 挂载盘直连挂载，否则该设备不允许启用挂载盘通道。
-                  </div>
-                )}
-
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="text-[11px] text-slate-500 dark:text-slate-400">
-                      独立 rclone.conf{' '}
-                      {account.rclone_config_set && (
-                        <span className="text-emerald-600 dark:text-emerald-400">（已配置，留空保持不变）</span>
-                      )}
-                    </label>
-                    {account.rclone_config_set && (
-                      <label className="flex items-center gap-1.5 text-[11px] text-rose-600 dark:text-rose-400 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={clearRclone}
-                          onChange={(e) => setClearRclone(e.target.checked)}
-                          className={CHECKBOX_CLASS}
-                        />
-                        清空独立 rclone.conf
-                      </label>
-                    )}
-                  </div>
-                  <textarea
-                    rows={3}
-                    value={rcloneConfig}
-                    onChange={(e) => setRcloneConfig(e.target.value)}
-                    placeholder="留空继承全局或保持现有独立配置..."
-                    className={`${INPUT_SM_CLASS} font-mono`}
-                  />
-                </div>
-              </div>
-            )}
           </div>
 
           <div>

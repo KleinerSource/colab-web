@@ -13,13 +13,6 @@ struct EditAccountSheet: View {
     @State private var proxyDraft: ProxyDraft
     @State private var notes: String
 
-    @State private var useJasnaOverride: Bool
-    @State private var uploadMode: String
-    @State private var localCopyDir: String
-    @State private var driveDest: String
-    @State private var driveMountDir: String
-    @State private var uploadSuffix: String
-
     @State private var saving: Bool = false
     @State private var saveError: String?
 
@@ -42,22 +35,6 @@ struct EditAccountSheet: View {
         )
         _proxyDraft = State(initialValue: draft)
         _notes = State(initialValue: account.notes ?? "")
-
-        if let ov = account.jasnaOverride {
-            _useJasnaOverride = State(initialValue: true)
-            _uploadMode = State(initialValue: ov.uploadMode ?? "")
-            _localCopyDir = State(initialValue: ov.localCopyDir ?? "")
-            _driveDest = State(initialValue: ov.driveDest ?? "")
-            _driveMountDir = State(initialValue: ov.driveMountDir ?? "")
-            _uploadSuffix = State(initialValue: ov.uploadSuffix ?? "")
-        } else {
-            _useJasnaOverride = State(initialValue: false)
-            _uploadMode = State(initialValue: "")
-            _localCopyDir = State(initialValue: "")
-            _driveDest = State(initialValue: "")
-            _driveMountDir = State(initialValue: "")
-            _uploadSuffix = State(initialValue: "")
-        }
     }
 
     var body: some View {
@@ -92,40 +69,6 @@ struct EditAccountSheet: View {
                     }
                 } header: {
                     Text("代理配置（留空继承全局代理）")
-                }
-
-                Section {
-                    Toggle("覆盖全局 Jasna Drive 上传配置", isOn: $useJasnaOverride)
-                    if useJasnaOverride {
-                        Picker("上传通道", selection: $uploadMode) {
-                            Text("沿用全局").tag("")
-                            Text("不上传").tag("none")
-                            Text("本地归档目录").tag("local_dir")
-                            Text("rclone 独立通道").tag("rclone")
-                            Text("Google Drive 挂载").tag("drive_mount")
-                        }
-                        if uploadMode == "drive_mount" {
-                            Label("使用 Google Drive 挂载盘前，需先在目标 Colab 设备的「节点凭证与 Jasna 配置」中完成 /content/drive 直连挂载。", systemImage: "exclamationmark.triangle.fill")
-                                .font(.caption)
-                                .foregroundColor(.orange)
-                        }
-                        if uploadMode == "local_dir" || !localCopyDir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            TextField("本地归档目录 (如 ~/jasna-archive)", text: $localCopyDir)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
-                        }
-                        TextField("Drive 目标路径 (如 gdrive:outputs)", text: $driveDest)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                        TextField("Drive 挂载目录 (如 /content/drive/MyDrive)", text: $driveMountDir)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                        TextField("输出文件后缀（可选）", text: $uploadSuffix)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                    }
-                } header: {
-                    Text("Jasna Drive 上传隔离")
                 }
             }
             .navigationTitle("编辑账号")
@@ -189,19 +132,8 @@ struct EditAccountSheet: View {
         } else if let val = parsedLow {
             req.alertLowBalance = val
         }
-
-        if useJasnaOverride {
-            let trimmedLocalDir = localCopyDir.trimmingCharacters(in: .whitespacesAndNewlines)
-            req.jasnaOverride = AccountJasnaOverride(
-                uploadMode: uploadMode,
-                driveDest: driveDest.trimmingCharacters(in: .whitespacesAndNewlines),
-                driveMountDir: driveMountDir.trimmingCharacters(in: .whitespacesAndNewlines),
-                localCopyDir: trimmedLocalDir.isEmpty ? nil : trimmedLocalDir,
-                uploadSuffix: uploadSuffix.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : uploadSuffix.trimmingCharacters(in: .whitespacesAndNewlines)
-            )
-        } else {
-            req.clearJasnaOverride = true
-        }
+        req.clearJasnaOverride = true
+        req.clearRcloneConfig = true
 
         do {
             let updated = try await store.api.updateAccount(id: account.id, payload: req)

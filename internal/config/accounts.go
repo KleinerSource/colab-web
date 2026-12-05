@@ -275,7 +275,7 @@ func normalizeAccountProfile(acc AccountProfile, idx int) (AccountProfile, bool)
 		acc.AlertLowBalance = &v
 	}
 
-	acc.JasnaOverride = normalizeColabJasnaOverride(acc.JasnaOverride)
+	acc.JasnaOverride = nil
 
 	return acc, true
 }
@@ -704,11 +704,11 @@ func applyJasnaOverride(j JasnaConfig, ov *AccountJasnaOverride) JasnaConfig {
 	return j
 }
 
-// ResolveAccountJasnaConfig returns global JasnaConfig merged with any account-specific Drive upload overrides.
+// ResolveAccountJasnaConfig returns the global JasnaConfig baseline.
+// Colab account-level Jasna/Drive overrides are deprecated; per-node settings use Global -> ColabSessionOverrides.
 func (s *Store) ResolveAccountJasnaConfig(accountID string) JasnaConfig {
-	cfg := s.Get()
-	acc := resolveAccountFromConfig(cfg, accountID)
-	return applyJasnaOverride(cfg.Jasna, acc.JasnaOverride)
+	_ = accountID
+	return s.Get().Jasna
 }
 
 // GetColabSessionJasnaOverride returns a deep copy of the per-Colab-session Jasna override, or nil if unset.
@@ -721,13 +721,13 @@ func (s *Store) GetColabSessionJasnaOverride(sessionKey string) *AccountJasnaOve
 	return cloneJasnaOverride(cfg.ColabSessionOverrides[key])
 }
 
-// ResolveColabSessionJasnaConfig resolves effective JasnaConfig for a specific Colab session (Global -> Account -> Session).
-// rclone_config is strictly one-shot per node and is NEVER inherited from global Jasna config or account overrides.
-// Inherited global/account UploadMode == "rclone" is also downgraded to "none" unless this session explicitly enables it or supplies its own rclone_config.
+// ResolveColabSessionJasnaConfig resolves effective JasnaConfig for a specific Colab session (Global -> Session).
+// rclone_config is strictly one-shot per node and is NEVER inherited from global Jasna config.
+// Inherited global UploadMode == "rclone" is also downgraded to "none" unless this session explicitly enables it or supplies its own rclone_config.
 func (s *Store) ResolveColabSessionJasnaConfig(accountID, sessionKey string) JasnaConfig {
+	_ = accountID
 	cfg := s.Get()
-	acc := resolveAccountFromConfig(cfg, accountID)
-	j := applyJasnaOverride(cfg.Jasna, acc.JasnaOverride)
+	j := cfg.Jasna
 	j.RcloneConfig = ""
 	var sessOv *AccountJasnaOverride
 	if key := strings.TrimSpace(sessionKey); key != "" && len(cfg.ColabSessionOverrides) > 0 {

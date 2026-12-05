@@ -453,16 +453,16 @@ func TestMultiAccountMigrationCRUDAndIsolation(t *testing.T) {
 		t.Fatalf("expected managed credentials and session config paths, got %+v", added)
 	}
 
-	// Verify rclone_config is stripped and never inherited.
+	// Verify account jasna_override & rclone_config are stripped and never inherited.
 	sanitized := Sanitized(store.Get())
-	if sanitized.Accounts[1].JasnaOverride == nil || sanitized.Accounts[1].JasnaOverride.RcloneConfig != "" {
-		t.Fatalf("expected account rclone_config cleared, got %+v", sanitized.Accounts[1].JasnaOverride)
+	if sanitized.Accounts[1].JasnaOverride != nil {
+		t.Fatalf("expected account jasna_override cleared, got %+v", sanitized.Accounts[1].JasnaOverride)
 	}
-	if got := store.ResolveAccountJasnaConfig("acc_work"); got.DriveDest != "gdrive:Jasna/work" || got.UploadSuffix != "" || got.RcloneConfig != "" {
-		t.Fatalf("unexpected resolved Jasna override: %+v", got)
+	if got := store.ResolveAccountJasnaConfig("acc_work"); got.DriveDest != "gdrive:Jasna/global" || got.UploadSuffix != ".bin" || got.RcloneConfig != "" {
+		t.Fatalf("expected ResolveAccountJasnaConfig to stay on global defaults without account override, got %+v", got)
 	}
-	if got := store.ResolveColabSessionJasnaConfig("acc_work", "acc_work::new-vm"); got.UploadMode != "none" || got.RcloneConfig != "" || got.LicenseCode != "" {
-		t.Fatalf("expected new Colab session NOT to inherit global upload_mode=rclone / rclone_config / license_code, got %+v", got)
+	if got := store.ResolveColabSessionJasnaConfig("acc_work", "acc_work::new-vm"); got.UploadMode != "none" || got.RcloneConfig != "" || got.LicenseCode != "" || got.DriveDest != "gdrive:Jasna/global" {
+		t.Fatalf("expected new Colab session NOT to inherit account override or global upload_mode=rclone / rclone_config / license_code, got %+v", got)
 	}
 	if got := store.ResolveAccountJasnaConfig(DefaultSystemAccountID); got.DriveDest != "gdrive:Jasna/global" || got.UploadSuffix != ".bin" {
 		t.Fatalf("default account Jasna config should stay global, got %+v", got)

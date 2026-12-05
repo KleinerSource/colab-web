@@ -103,7 +103,7 @@ struct MoreHubView: View {
                                         .font(.subheadline.weight(.medium))
                                         .foregroundColor(.primary)
                                         .lineLimit(1)
-                                    Text("独立 OAuth/ADC 凭据、代理与 Drive 上传")
+                                    Text("独立 OAuth/ADC 凭据、代理与色标")
                                         .font(.caption2)
                                         .foregroundColor(.secondary)
                                         .lineLimit(1)

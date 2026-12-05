@@ -277,7 +277,7 @@ func (s *Store) load() error {
 		(legacy.LocalNode.JasnaOverride != nil && strings.TrimSpace(legacy.LocalNode.JasnaOverride.RcloneConfig) != "")
 	if !hasLegacySecrets {
 		for _, a := range legacy.Accounts {
-			if a.JasnaOverride != nil && strings.TrimSpace(a.JasnaOverride.RcloneConfig) != "" {
+			if a.JasnaOverride != nil {
 				hasLegacySecrets = true
 				break
 			}

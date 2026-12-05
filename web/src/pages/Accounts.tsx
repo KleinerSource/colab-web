@@ -7,7 +7,6 @@ import {
   Copy,
   Edit3,
   Globe,
-  HardDrive,
   KeyRound,
   Plus,
   RefreshCw,
@@ -308,7 +307,6 @@ export const AccountsPage: React.FC<AccountsPageProps> = ({
         {accounts.map((acc) => {
           const devCount = countSessions(acc.id);
           const hasProxyOverride = Boolean(acc.http_proxy || acc.https_proxy);
-          const hasDriveOverride = Boolean(acc.jasna_override || acc.rclone_config_set);
           return (
             <div
               key={acc.id}
@@ -399,11 +397,6 @@ export const AccountsPage: React.FC<AccountsPageProps> = ({
                   {hasProxyOverride && (
                     <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-sky-500/15 text-sky-400">
                       <Globe className="w-3 h-3" /> 独立代理
-                    </span>
-                  )}
-                  {hasDriveOverride && (
-                    <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-500/15 text-emerald-400">
-                      <HardDrive className="w-3 h-3" /> 独立 Drive
                     </span>
                   )}
                 </div>

@@ -9,9 +9,9 @@ enum DispatchMode: String, Codable, CaseIterable, Identifiable {
 
     var label: String {
         switch self {
-        case .auto: return "系统自动分配"
-        case .pool: return "自定义节点池"
-        case .pinned: return "指定单个节点"
+        case .auto: return "自动分配"
+        case .pool: return "自定义池"
+        case .pinned: return "单节点"
         }
     }
 }

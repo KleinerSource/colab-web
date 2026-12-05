@@ -1050,6 +1050,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   };
 
   const openEditManagedModal = (mt: ManagedTask) => {
+    setDetailManagedTaskId('');
     setCloneManagedTask(null);
     setEditManagedTask(mt);
     setCreateModalOpen(true);
@@ -3641,9 +3642,10 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
           setEditManagedTask(null);
         }}
         onPublished={(published) => {
+          const wasEditing = Boolean(editManagedTask);
           setCloneManagedTask(null);
           setEditManagedTask(null);
-          if (published.length === 1) {
+          if (!wasEditing && published.length === 1) {
             setDetailManagedTaskId(published[0].id);
           }
           void fetchTaskPool(true);

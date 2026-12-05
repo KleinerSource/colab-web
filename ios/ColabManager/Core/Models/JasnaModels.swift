@@ -1214,9 +1214,9 @@ enum JasnaHelpers {
 
     static func dispatchModeLabel(_ mode: String) -> String {
         switch mode {
-        case "pool": return "自定义节点池"
-        case "pinned": return "指定节点"
-        default: return "系统自动分配"
+        case "pool": return "自定义池"
+        case "pinned": return "单节点"
+        default: return "自动分配"
         }
     }
 

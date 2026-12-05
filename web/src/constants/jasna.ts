@@ -376,11 +376,11 @@ export function formatGPUOptionLabel(g: JasnaGPUStatus, idx: number, activeTaskC
 export function formatDispatchModeLabel(mode?: string): string {
   switch (mode) {
     case 'pool':
-      return '自定义节点池';
+      return '自定义池';
     case 'pinned':
-      return '指定节点';
+      return '单节点';
     default:
-      return '系统自动分配';
+      return '自动分配';
   }
 }
 

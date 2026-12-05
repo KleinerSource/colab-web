@@ -986,9 +986,9 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
               <div className="flex items-center gap-1 rounded-lg bg-slate-200/70 dark:bg-slate-900 p-0.5 text-xs">
                 {(
                   [
-                    { key: 'auto', label: '系统自动分配' },
-                    { key: 'pool', label: '自定义节点池' },
-                    { key: 'pinned', label: '指定单节点' },
+                    { key: 'auto', label: '自动分配' },
+                    { key: 'pool', label: '自定义池' },
+                    { key: 'pinned', label: '单节点' },
                   ] as const
                 ).map((opt) => {
                   const lockedOut = editingNodeLocal && opt.key !== 'pinned';

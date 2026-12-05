@@ -6,6 +6,10 @@
 
 ### 新增与改进
 
+- **修复 Web 端编辑任务保存后误跳转详情弹窗的问题**：
+  - 在 [`JasnaStudio.tsx`](web/src/pages/JasnaStudio.tsx) 中区分新建与编辑保存回调：编辑任务保存后直接关闭编辑窗口并刷新队列返回当前页面，不再打开任务详情弹窗。
+- **精简调度策略显示文案（Web + iOS）**：
+  - 将任务队列、详情与新建表单中的调度策略名称统一精简为 **「自动分配」**（原系统自动分配）、**「自定义池」**（原自定义节点池）与 **「单节点」**（原指定节点 / 指定单节点），涉及 Web [`jasna.ts`](web/src/constants/jasna.ts)、[`JasnaCreateTaskModal.tsx`](web/src/components/JasnaCreateTaskModal.tsx) 与 iOS [`JasnaModels.swift`](ios/ColabManager/Core/Models/JasnaModels.swift)、[`JasnaTaskPoolModels.swift`](ios/ColabManager/Core/Models/JasnaTaskPoolModels.swift)。
 - **精简总览余额卡与侧边栏账号切换器展示（Web + iOS）**：
   - 移除 Web [`Dashboard.tsx`](web/src/pages/Dashboard.tsx) 与 iOS [`DashboardView.swift`](ios/ColabManager/Features/Dashboard/DashboardView.swift) 总计算单元余额卡片上的单一会员等级徽标（多账号混合权益汇总余额不应绑定单个等级展示，独立账号行仍保留各自等级徽标）。
   - 移除 Web [`AccountSwitcher.tsx`](web/src/components/AccountSwitcher.tsx) 侧边栏切换器当前选中区与下拉账号项中的邮箱文本，未启用账号改为行内紧凑展示「已停用」。

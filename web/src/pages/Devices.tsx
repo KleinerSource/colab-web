@@ -9,7 +9,6 @@ import {
   Code2,
   Cpu,
   Edit3,
-  ExternalLink,
   Film,
   FolderOpen,
   HardDrive,
@@ -63,6 +62,7 @@ import { SSHNodeModal } from '../components/SSHNodeModal';
 import { useToast } from '../components/Toast';
 import { useConfirm } from '../components/ui/ConfirmDialog';
 import { Modal } from '../components/ui/Modal';
+import { CREATE_COLAB_BTN_TINTED_CLASS, CREATE_COLAB_DEVICE_LABEL } from '../constants/hardware';
 import { getSessionRuntimeStats } from '../utils/runtime';
 import {
   formatStorageGB,
@@ -555,9 +555,9 @@ export const Devices: React.FC<DevicesProps> = ({
               <button
                 type="button"
                 onClick={onOpenCreate}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold border border-amber-500/40 bg-amber-500/10 text-amber-500 hover:bg-amber-500/20 cursor-pointer"
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs ${CREATE_COLAB_BTN_TINTED_CLASS}`}
               >
-                <Cloud className="w-3.5 h-3.5" /> 新建 Colab
+                <Cloud className="w-3.5 h-3.5" /> {CREATE_COLAB_DEVICE_LABEL}
               </button>
               <button
                 type="button"
@@ -1119,17 +1119,6 @@ export const Devices: React.FC<DevicesProps> = ({
                               )}
                               纳管启用
                             </button>
-                            {s.connect_url && (
-                              <a
-                                href={s.connect_url}
-                                target="_blank"
-                                rel="noreferrer"
-                                title="在官方 Google Colab 网页中附着打开"
-                                className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-amber-500"
-                              >
-                                <ExternalLink className="w-4 h-4" />
-                              </a>
-                            )}
                             <button
                               type="button"
                               onClick={() => void handleStop(s)}
@@ -1181,7 +1170,6 @@ export const Devices: React.FC<DevicesProps> = ({
                             </button>
                             {((s.capabilities?.supports_restart_kernel ?? s.capabilities?.can_restart_kernel) ||
                               s.provider !== 'local' ||
-                              (s.capabilities?.supports_colab_url ?? isColabSession(s)) ||
                               (s.capabilities?.supports_stop ?? s.capabilities?.can_stop)) && (
                               <span className="h-4 w-px bg-slate-200 dark:bg-slate-800 mx-0.5 hidden sm:inline-block" />
                             )}
@@ -1215,17 +1203,6 @@ export const Devices: React.FC<DevicesProps> = ({
                               >
                                 <RotateCcw className={`w-4 h-4 ${busyAction === `restart:${sessionKey}` ? 'animate-spin' : ''}`} />
                               </button>
-                            )}
-                            {s.connect_url && (s.capabilities?.supports_colab_url ?? (!s.provider || s.provider === 'colab')) && (
-                              <a
-                                href={s.connect_url}
-                                target="_blank"
-                                rel="noreferrer"
-                                title="在官方 Google Colab 网页中附着打开"
-                                className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-amber-500"
-                              >
-                                <ExternalLink className="w-4 h-4" />
-                              </a>
                             )}
                             {(s.capabilities?.supports_stop ?? s.capabilities?.can_stop) && (
                               <button
@@ -1329,16 +1306,6 @@ export const Devices: React.FC<DevicesProps> = ({
                   )}
                   释放并删除实例
                 </button>
-                {selectedSession.connect_url && (
-                  <a
-                    href={selectedSession.connect_url}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200"
-                  >
-                    <ExternalLink className="w-3.5 h-3.5 text-amber-500" /> 官方网页
-                  </a>
-                )}
               </div>
             </div>
           ) : !telemetry ? (

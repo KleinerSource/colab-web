@@ -31,6 +31,11 @@ import { EditAccountModal } from '../components/EditAccountModal';
 import { useToast } from '../components/Toast';
 import { useConfirm } from '../components/ui/ConfirmDialog';
 import { Modal } from '../components/ui/Modal';
+import {
+  CREATE_COLAB_BTN_PRIMARY_CLASS,
+  CREATE_COLAB_BTN_TINTED_CLASS,
+  CREATE_COLAB_DEVICE_LABEL,
+} from '../constants/hardware';
 
 interface AccountsPageProps {
   accounts: AccountSummary[];
@@ -227,10 +232,10 @@ export const AccountsPage: React.FC<AccountsPageProps> = ({
             <button
               type="button"
               onClick={() => onOpenCreateForAccount()}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-emerald-500/40 bg-emerald-500/15 text-emerald-500 hover:bg-emerald-500/25 text-xs font-semibold cursor-pointer"
+              className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs ${CREATE_COLAB_BTN_TINTED_CLASS}`}
             >
               <Cloud className="w-4 h-4" />
-              创建 Colab 设备
+              {CREATE_COLAB_DEVICE_LABEL}
             </button>
           )}
           <button
@@ -261,9 +266,9 @@ export const AccountsPage: React.FC<AccountsPageProps> = ({
             <button
               type="button"
               onClick={() => onOpenCreateForAccount(readyAccounts[0]?.id)}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold cursor-pointer"
+              className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs shadow-sm ${CREATE_COLAB_BTN_PRIMARY_CLASS}`}
             >
-              <Plus className="w-4 h-4" /> 立即创建 Colab 设备
+              <Cloud className="w-4 h-4" /> {CREATE_COLAB_DEVICE_LABEL}
             </button>
             <button
               type="button"
@@ -411,9 +416,9 @@ export const AccountsPage: React.FC<AccountsPageProps> = ({
                     <button
                       type="button"
                       onClick={() => onOpenCreateForAccount(acc.id)}
-                      className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg text-xs font-semibold whitespace-nowrap bg-amber-500/15 text-amber-600 dark:text-amber-500 hover:bg-amber-500/25 transition-colors cursor-pointer"
+                      className={`inline-flex items-center gap-1 h-7 px-2.5 rounded-lg text-xs whitespace-nowrap ${CREATE_COLAB_BTN_TINTED_CLASS}`}
                     >
-                      <Plus className="w-3.5 h-3.5" /> 创建设备
+                      <Cloud className="w-3.5 h-3.5" /> {CREATE_COLAB_DEVICE_LABEL}
                     </button>
                   )}
 

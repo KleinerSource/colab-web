@@ -27,7 +27,7 @@ struct CreateDeviceSheet: View {
                     accounts: store.enabledAccounts
                 )
             }
-            .navigationTitle("新建 Colab 设备")
+            .navigationTitle(HardwarePreset.createColabDeviceLabel)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

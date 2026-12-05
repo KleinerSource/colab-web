@@ -1,6 +1,8 @@
 import React, { useEffect } from 'react';
-import { Loader2, Lock, MemoryStick, Plus, RefreshCw } from 'lucide-react';
+import { Cloud, Loader2, Lock, MemoryStick, RefreshCw } from 'lucide-react';
 import {
+  CREATE_COLAB_BTN_PRIMARY_CLASS,
+  CREATE_COLAB_DEVICE_LABEL,
   getHardwarePreset,
   getHardwareRestrictionReason,
   getHighMemRestrictionReason,
@@ -52,7 +54,7 @@ export const ColabDeviceCreateForm: React.FC<ColabDeviceCreateFormProps> = ({
   usage,
   defaultAccountId = 'default',
   submitting = false,
-  submitLabel = '提交后台创建',
+  submitLabel = CREATE_COLAB_DEVICE_LABEL,
   submitIcon,
   secondaryActions,
   onSubmit,
@@ -312,9 +314,9 @@ export const ColabDeviceCreateForm: React.FC<ColabDeviceCreateFormProps> = ({
             Boolean(currentHardwareRestriction) ||
             (values.highMem && Boolean(highMemRestriction))
           }
-          className="inline-flex items-center gap-2 px-5 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 disabled:opacity-60 transition-colors cursor-pointer"
+          className={`inline-flex items-center gap-2 px-5 py-2 rounded-xl text-xs sm:text-sm disabled:opacity-60 ${CREATE_COLAB_BTN_PRIMARY_CLASS}`}
         >
-          {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : submitIcon || <Plus className="w-4 h-4" />}
+          {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : submitIcon || <Cloud className="w-4 h-4" />}
           {submitLabel}
         </button>
       </div>

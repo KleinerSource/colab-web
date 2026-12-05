@@ -93,8 +93,8 @@ struct AccountsView: View {
                                 .font(.caption)
                                 .foregroundColor(.secondary)
                             ActionPillButton(
-                                title: "创建 Colab 设备",
-                                icon: "plus.circle.fill",
+                                title: HardwarePreset.createColabDeviceLabel,
+                                icon: HardwarePreset.createColabDeviceIcon,
                                 tint: .accentColor,
                                 variant: .primary,
                                 size: .compact
@@ -113,7 +113,7 @@ struct AccountsView: View {
                 } header: {
                     Text("已配置账号 (\(store.enabledAccounts.count) 启用 / 共 \(store.accounts.count))")
                 } footer: {
-                    Text("Colab 账号用于创建并绑定云端算力节点；点击“为此账号创建设备”可直接进入创建流程。")
+                    Text("Colab 账号用于创建并绑定云端算力节点；点击「创建 Colab 设备」可直接进入创建流程。")
                 }
             }
         }
@@ -126,7 +126,7 @@ struct AccountsView: View {
                     Button {
                         store.openCreateColabDevice()
                     } label: {
-                        Label("创建设备", systemImage: "cpu")
+                        Label(HardwarePreset.createColabDeviceLabel, systemImage: HardwarePreset.createColabDeviceIcon)
                     }
                 }
                 Button {
@@ -348,7 +348,7 @@ struct AccountsView: View {
                         Button {
                             store.openCreateColabDevice(accountId: acc.id)
                         } label: {
-                            Label("为此账号创建设备", systemImage: "plus.circle")
+                            Label(HardwarePreset.createColabDeviceLabel, systemImage: HardwarePreset.createColabDeviceIcon)
                         }
                     }
 

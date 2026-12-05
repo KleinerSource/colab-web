@@ -109,8 +109,8 @@ struct NodeRequiredEmptyStateView: View {
 
                     HStack(spacing: 10) {
                         ActionPillButton(
-                            title: colabReady ? "创建 Colab 设备" : "前往 Colab 向导配置",
-                            icon: colabReady ? "plus.circle.fill" : "wand.and.stars",
+                            title: colabReady ? HardwarePreset.createColabDeviceLabel : "前往 Colab 向导配置",
+                            icon: colabReady ? HardwarePreset.createColabDeviceIcon : "wand.and.stars",
                             tint: .accentColor,
                             variant: .primary,
                             size: .regular

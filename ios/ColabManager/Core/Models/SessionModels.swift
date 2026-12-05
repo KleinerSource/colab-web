@@ -567,8 +567,12 @@ struct HardwarePreset: Identifiable, Hashable {
     let priceHint: String
     let desc: String
     let badge: String?
+    var nvencBadge: String? = nil
+    var nvencWarning: String? = nil
 
     static let pricingDisclaimer = "费用按 Google Colab 动态计算单元参考费率（1 CU ≈ $0.10）估算，实际消耗会随地区与实时负载动态浮动。"
+    static let createColabDeviceLabel = "创建 Colab 设备"
+    static let createColabDeviceIcon = "cloud.fill"
 
     static let all: [HardwarePreset] = [
         HardwarePreset(
@@ -597,7 +601,9 @@ struct HardwarePreset: Identifiable, Hashable {
             category: .gpu, gpu: "A100", tpu: nil, singleShape: false,
             vramOrMem: "40 / 80 GB HBM2e VRAM · 83.5 / 167 GB RAM",
             rateLabel: "~5.30–6.77 CU/hr", avgCU: 6.0, priceHint: "≈ $0.53–$0.68/hr",
-            desc: "高带宽 HBM2e 显存，大批量训练与全量微调主力卡（需 Pro/Pro+）", badge: "训练主力"
+            desc: "高带宽 HBM2e 显存，大批量训练与全量微调主力卡（需 Pro/Pro+）", badge: "训练主力",
+            nvencBadge: "无 NVENC",
+            nvencWarning: "该 GPU 无硬件 NVENC 编码器，无法用于 Jasna HEVC 硬件编码（推荐选择 L4 / T4 / G4）"
         ),
         HardwarePreset(
             id: "G4", label: "G4", realModel: "NVIDIA RTX PRO 6000 Blackwell",
@@ -611,7 +617,9 @@ struct HardwarePreset: Identifiable, Hashable {
             category: .gpu, gpu: "H100", tpu: nil, singleShape: false,
             vramOrMem: "80 GB HBM3 VRAM · ~167 GB RAM",
             rateLabel: "~18.05 CU/hr", avgCU: 18.05, priceHint: "≈ $1.81/hr",
-            desc: "旗舰 Hopper 架构 + FP8 Transformer Engine，极速训练首选", badge: "旗舰算力"
+            desc: "旗舰 Hopper 架构 + FP8 Transformer Engine，极速训练首选", badge: "旗舰算力",
+            nvencBadge: "无 NVENC",
+            nvencWarning: "该 GPU 无硬件 NVENC 编码器，无法用于 Jasna HEVC 硬件编码（推荐选择 L4 / T4 / G4）"
         ),
         HardwarePreset(
             id: "V5E1", label: "TPU v5e-1", realModel: "Google TPU v5e-1 (v5 Lite)",

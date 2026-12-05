@@ -23,7 +23,7 @@ import {
   UserPlus,
 } from 'lucide-react';
 import { api, subscribeJobStream } from '../api/client';
-import { getHardwarePreset } from '../constants/hardware';
+import { CREATE_COLAB_DEVICE_LABEL, getHardwarePreset } from '../constants/hardware';
 import type {
   AccountSummary,
   HealthInfo,
@@ -924,8 +924,8 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                   usage={usage}
                   defaultAccountId={defaultAccountId}
                   submitting={creatingColab}
-                  submitLabel="创建 Colab 设备"
-                  submitIcon={<Plus className="w-4 h-4" />}
+                  submitLabel={CREATE_COLAB_DEVICE_LABEL}
+                  submitIcon={<Cloud className="w-4 h-4" />}
                   secondaryActions={
                     <button
                       type="button"

@@ -316,7 +316,7 @@ struct DevicesView: View {
                         Button {
                             store.openCreateColabDevice()
                         } label: {
-                            Label(store.colabEnabled ? "新建 Colab 云端实例" : "开启 Colab 并创建实例", systemImage: "cloud.fill")
+                            Label(store.colabEnabled ? HardwarePreset.createColabDeviceLabel : "接入 Colab 并创建设备", systemImage: HardwarePreset.createColabDeviceIcon)
                         }
                     } label: {
                         Image(systemName: "plus.circle.fill")

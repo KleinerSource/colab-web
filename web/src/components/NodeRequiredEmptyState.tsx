@@ -1,5 +1,6 @@
 import React from 'react';
-import { ArrowRight, CheckCircle2, Cloud, Cpu, FilterX, Layers, Plus, Server, Sparkles, Users } from 'lucide-react';
+import { ArrowRight, CheckCircle2, Cloud, Cpu, FilterX, Layers, Server, Sparkles, Users } from 'lucide-react';
+import { CREATE_COLAB_BTN_PRIMARY_CLASS, CREATE_COLAB_DEVICE_LABEL } from '../constants/hardware';
 import type { NavTab, WizardSource } from '../types';
 
 interface NodeRequiredEmptyStateProps {
@@ -124,10 +125,10 @@ export const NodeRequiredEmptyState: React.FC<NodeRequiredEmptyStateProps> = ({
             <button
               type="button"
               onClick={() => (onOpenCreateColab ? onOpenCreateColab() : onOpenWizard('colab'))}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer"
+              className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs ${CREATE_COLAB_BTN_PRIMARY_CLASS}`}
             >
-              <Plus className="w-4 h-4" />
-              立即创建 Colab 设备
+              <Cloud className="w-4 h-4" />
+              {CREATE_COLAB_DEVICE_LABEL}
             </button>
           ) : (
             <button

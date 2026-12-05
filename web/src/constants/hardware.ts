@@ -12,10 +12,18 @@ export interface HardwarePreset {
   priceHint: string;
   desc: string;
   badge?: string;
+  nvencBadge?: string;
+  nvencWarning?: string;
 }
 
 export const PRICING_DISCLAIMER =
   '费用按 Google Colab 动态计算单元参考费率（1 CU ≈ $0.10）估算，实际消耗会随地区与实时负载动态浮动。';
+
+export const CREATE_COLAB_DEVICE_LABEL = '创建 Colab 设备';
+export const CREATE_COLAB_BTN_PRIMARY_CLASS =
+  'bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold transition-colors cursor-pointer';
+export const CREATE_COLAB_BTN_TINTED_CLASS =
+  'border border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-400 hover:bg-amber-500/20 font-semibold transition-colors cursor-pointer';
 
 export const HARDWARE_PRESETS: HardwarePreset[] = [
   {
@@ -69,6 +77,8 @@ export const HARDWARE_PRESETS: HardwarePreset[] = [
     priceHint: '≈ $0.53–$0.68/hr',
     desc: '高带宽 HBM2e 显存，大批量训练与全量微调主力卡（需 Pro/Pro+）',
     badge: '训练主力',
+    nvencBadge: '无 NVENC',
+    nvencWarning: '该 GPU 无硬件 NVENC 编码器，无法用于 Jasna HEVC 硬件编码（推荐选择 L4 / T4 / G4）',
   },
   {
     id: 'G4',
@@ -95,6 +105,8 @@ export const HARDWARE_PRESETS: HardwarePreset[] = [
     priceHint: '≈ $1.81/hr',
     desc: '旗舰 Hopper 架构 + FP8 Transformer Engine，极速训练首选',
     badge: '旗舰算力',
+    nvencBadge: '无 NVENC',
+    nvencWarning: '该 GPU 无硬件 NVENC 编码器，无法用于 Jasna HEVC 硬件编码（推荐选择 L4 / T4 / G4）',
   },
   {
     id: 'V5E1',

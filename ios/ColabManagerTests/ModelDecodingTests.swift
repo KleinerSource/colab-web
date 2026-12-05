@@ -296,4 +296,17 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertTrue(h100Reason?.contains("Pro / 付费") == true)
         XCTAssertNil(HardwareEligibilitySummary.restrictionReason(for: HardwarePreset.preset(for: "G4"), account: inferredProAcc))
     }
+
+    func testHardwarePresetNVENCWarnings() {
+        for id in ["A100", "H100"] {
+            let preset = HardwarePreset.preset(for: id)
+            XCTAssertEqual(preset.nvencBadge, "无 NVENC")
+            XCTAssertNotNil(preset.nvencWarning)
+        }
+        for id in ["T4", "L4", "G4", "CPU", "V5E1", "V6E1"] {
+            let preset = HardwarePreset.preset(for: id)
+            XCTAssertNil(preset.nvencBadge)
+            XCTAssertNil(preset.nvencWarning)
+        }
+    }
 }

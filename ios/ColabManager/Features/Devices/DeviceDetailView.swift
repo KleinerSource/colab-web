@@ -13,8 +13,6 @@ struct DeviceDetailView: View {
     @State private var poolStatus: SSHTunnelStatus?
     @State private var sshBundle: SSHConfigBundle?
     @State private var showSSHConfigSheet = false
-    @State private var safariURL: URL?
-    @State private var showSafari = false
     @State private var confirmStop = false
     @State private var confirmRestart = false
     @State private var showPreflightSheet = false
@@ -54,12 +52,6 @@ struct DeviceDetailView: View {
         .sheet(isPresented: $showPreflightSheet) {
             JasnaPreflightSheet(session: session.apiKey, nodeDisplayName: session.name)
                 .environmentObject(store)
-        }
-        .sheet(isPresented: $showSafari) {
-            if let url = safariURL {
-                SafariView(url: url)
-                    .ignoresSafeArea()
-            }
         }
         .confirmationDialog("确认停止并释放 \(session.name)？", isPresented: $confirmStop, titleVisibility: .visible) {
             Button("停止释放", role: .destructive) {
@@ -121,14 +113,6 @@ struct DeviceDetailView: View {
                         .foregroundColor(.secondary)
                     Spacer()
                     ProviderBadgeView(session: session, compact: false)
-                }
-            }
-
-            if session.effectiveCapabilities.supportsColabUrl {
-                Button {
-                    Task { await openColabPage() }
-                } label: {
-                    Label("在浏览器中附着官方 Colab 页面", systemImage: "safari")
                 }
             }
         }
@@ -547,18 +531,6 @@ struct DeviceDetailView: View {
             showSSHConfigSheet = true
         } catch {
             store.showToast(.error, title: "获取 SSH 配置失败", detail: error.localizedDescription)
-        }
-    }
-
-    private func openColabPage() async {
-        do {
-            let urlStr = try await store.api.sessionURL(session.apiKey)
-            if let url = URL(string: urlStr) {
-                safariURL = url
-                showSafari = true
-            }
-        } catch {
-            store.showToast(.error, title: "获取 Colab 链接失败", detail: error.localizedDescription)
         }
     }
 

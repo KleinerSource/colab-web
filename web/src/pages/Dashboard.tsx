@@ -39,6 +39,7 @@ import { NodeRequiredEmptyState } from '../components/NodeRequiredEmptyState';
 import { useToast } from '../components/Toast';
 import { useConfirm } from '../components/ui/ConfirmDialog';
 import { getSessionRuntimeStats } from '../utils/runtime';
+import { CREATE_COLAB_BTN_TINTED_CLASS, CREATE_COLAB_DEVICE_LABEL } from '../constants/hardware';
 
 interface DashboardProps {
   sessions: SessionInfo[];
@@ -489,9 +490,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
               <button
                 type="button"
                 onClick={onOpenCreate}
-                className="inline-flex items-center gap-1 text-xs px-3 py-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-500 font-medium hover:bg-amber-500/20 cursor-pointer"
+                className={`inline-flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-lg ${CREATE_COLAB_BTN_TINTED_CLASS}`}
               >
-                <Cloud className="w-3.5 h-3.5" /> 创建 Colab
+                <Cloud className="w-3.5 h-3.5" /> {CREATE_COLAB_DEVICE_LABEL}
               </button>
             )}
             <button
@@ -653,16 +654,6 @@ export const Dashboard: React.FC<DashboardProps> = ({
                           )}
                           纳管启用
                         </button>
-                        {s.connect_url && (
-                          <a
-                            href={s.connect_url}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="inline-flex items-center gap-1 text-xs px-2.5 py-1.5 rounded-lg bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700"
-                          >
-                            <ExternalLink className="w-3.5 h-3.5 text-amber-500 dark:text-amber-400" /> 官方网页
-                          </a>
-                        )}
                         <button
                           type="button"
                           onClick={() => void handleStopSession(s)}
@@ -708,16 +699,6 @@ export const Dashboard: React.FC<DashboardProps> = ({
                           >
                             <Code2 className="w-3.5 h-3.5 text-sky-500 dark:text-sky-400" /> 工作台
                           </button>
-                        )}
-                        {s.connect_url && (s.capabilities?.supports_colab_url ?? (!s.provider || s.provider === 'colab')) && (
-                          <a
-                            href={s.connect_url}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="inline-flex items-center gap-1 text-xs px-2.5 py-1.5 rounded-lg bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700"
-                          >
-                            <ExternalLink className="w-3.5 h-3.5 text-amber-500 dark:text-amber-400" /> 官方网页
-                          </a>
                         )}
                         {(s.capabilities?.supports_stop ?? s.capabilities?.can_stop) && (
                           <button
@@ -879,10 +860,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                         <span className="text-slate-500">会员等级</span>
                         <div className="flex items-center gap-1.5">
                           {tierMeta ? (
-                            <>
-                              <SubscriptionTierBadge tier={tier} source={source} compact />
-                              <span className="text-[10px] text-slate-400">{tierMeta.sourceLabel}</span>
-                            </>
+                            <SubscriptionTierBadge tier={tier} source={source} compact />
                           ) : (
                             <span className="text-slate-400">未检测</span>
                           )}

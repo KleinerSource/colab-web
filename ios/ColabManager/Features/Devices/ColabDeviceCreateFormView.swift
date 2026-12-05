@@ -156,18 +156,25 @@ struct ColabDeviceCreateFormSections: View {
                                 Text(preset.label)
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundColor(.primary)
-                                if let badge = preset.badge {
-                                    StatusBadge(text: badge, color: .orange)
-                                }
-                                if isRestricted {
-                                    StatusBadge(text: "等级受限", color: .orange, icon: "lock.fill", compact: true)
-                                } else if avail == .eligible {
-                                    StatusBadge(text: "可用", color: .green, compact: true)
-                                }
                                 Spacer()
                                 Text(preset.rateLabel)
                                     .font(.caption.monospacedDigit())
                                     .foregroundColor(.accentColor)
+                            }
+                            if preset.badge != nil || preset.nvencBadge != nil || isRestricted || avail == .eligible {
+                                FlowLayout(horizontalSpacing: 5, verticalSpacing: 4) {
+                                    if let badge = preset.badge {
+                                        StatusBadge(text: badge, color: .orange, compact: true)
+                                    }
+                                    if let nvencBadge = preset.nvencBadge {
+                                        StatusBadge(text: nvencBadge, color: .red, icon: "exclamationmark.triangle.fill", compact: true)
+                                    }
+                                    if isRestricted {
+                                        StatusBadge(text: "等级受限", color: .orange, icon: "lock.fill", compact: true)
+                                    } else if avail == .eligible {
+                                        StatusBadge(text: "可用", color: .green, compact: true)
+                                    }
+                                }
                             }
                             Text(preset.realModel)
                                 .font(.caption)
@@ -178,6 +185,11 @@ struct ColabDeviceCreateFormSections: View {
                             Text(preset.desc)
                                 .font(.caption2)
                                 .foregroundColor(.secondary)
+                            if let nvencWarning = preset.nvencWarning {
+                                Label(nvencWarning, systemImage: "exclamationmark.triangle.fill")
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundColor(.red)
+                            }
                             if let restriction {
                                 Text(restriction)
                                     .font(.caption2.weight(.medium))

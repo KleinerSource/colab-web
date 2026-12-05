@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { Plus, Server } from 'lucide-react';
+import { Cloud } from 'lucide-react';
 import { api } from '../api/client';
-import { getHardwarePreset } from '../constants/hardware';
+import { CREATE_COLAB_DEVICE_LABEL, getHardwarePreset } from '../constants/hardware';
 import type { AccountSummary, Job, UsageInfo } from '../types';
 import { isAccountReadyForColab } from './AccountBadge';
 import {
@@ -107,9 +107,9 @@ export const CreateDeviceModal: React.FC<CreateDeviceModalProps> = ({
       open={open}
       onClose={onClose}
       busy={submitting}
-      title="后台调度创建 Colab 设备"
+      title={CREATE_COLAB_DEVICE_LABEL}
       subtitle="提交后立即关闭弹窗在后台执行，不阻塞您继续操作其他页面"
-      icon={<Plus className="w-5 h-5 text-amber-500" />}
+      icon={<Cloud className="w-5 h-5 text-amber-500" />}
       maxWidth="3xl"
     >
       <ColabDeviceCreateForm
@@ -119,8 +119,8 @@ export const CreateDeviceModal: React.FC<CreateDeviceModalProps> = ({
         usage={usage}
         defaultAccountId={defaultAccountId}
         submitting={submitting}
-        submitLabel="提交后台创建"
-        submitIcon={<Server className="w-4 h-4" />}
+        submitLabel={CREATE_COLAB_DEVICE_LABEL}
+        submitIcon={<Cloud className="w-4 h-4" />}
         secondaryActions={
           <button
             type="button"

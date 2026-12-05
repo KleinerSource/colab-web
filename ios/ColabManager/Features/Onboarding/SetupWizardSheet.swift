@@ -476,7 +476,7 @@ struct SetupWizardSheet: View {
                         if creatingColab || (colabJob?.isActive == true) {
                             ProgressView()
                         } else {
-                            Label("创建并接入 Colab 算力节点", systemImage: "play.circle.fill")
+                            Label(HardwarePreset.createColabDeviceLabel, systemImage: HardwarePreset.createColabDeviceIcon)
                                 .font(.subheadline.weight(.semibold))
                         }
                         Spacer()

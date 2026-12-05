@@ -6,6 +6,14 @@
 
 ### 新增与改进
 
+- **移除总览页诊断卡会员等级旁的来源文本**：
+  - 在 Web [`Dashboard.tsx`](web/src/pages/Dashboard.tsx)「Colab 身份与权限诊断」卡片中移除会员等级徽标旁的 `sourceLabel`（如 `ccu-info 推断`）文本，仅保留会员等级徽标。
+- **移除设备卡片与详情页的 Colab 官方网页附着按钮（Web + iOS）**：
+  - 清理 Web [`Dashboard.tsx`](web/src/pages/Dashboard.tsx)、[`Devices.tsx`](web/src/pages/Devices.tsx) 中的「官方网页」及外链图标按钮，并移除 iOS [`DeviceDetailView.swift`](ios/ColabManager/Features/Devices/DeviceDetailView.swift) 中的「在浏览器中附着官方 Colab 页面」按钮与关联 Safari 状态。
+- **统一全端「创建 Colab 设备」文案、云朵图标与琥珀色按钮风格（Web + iOS）**：
+  - 将总览、算力节点、账号管理、空状态引导、创建设备弹窗与初始化向导中的 Colab 设备创建入口统一收敛为 **`创建 Colab 设备`** 与云朵图标（Web [`hardware.ts`](web/src/constants/hardware.ts)、[`Dashboard.tsx`](web/src/pages/Dashboard.tsx)、[`Devices.tsx`](web/src/pages/Devices.tsx)、[`Accounts.tsx`](web/src/pages/Accounts.tsx)、[`NodeRequiredEmptyState.tsx`](web/src/components/NodeRequiredEmptyState.tsx)、[`ColabDeviceCreateForm.tsx`](web/src/components/ColabDeviceCreateForm.tsx)、[`CreateDeviceModal.tsx`](web/src/components/CreateDeviceModal.tsx)、[`SetupWizardModal.tsx`](web/src/components/SetupWizardModal.tsx) 与 iOS [`SessionModels.swift`](ios/ColabManager/Core/Models/SessionModels.swift)、[`CreateDeviceSheet.swift`](ios/ColabManager/Features/Devices/CreateDeviceSheet.swift)、[`DevicesView.swift`](ios/ColabManager/Features/Devices/DevicesView.swift)、[`AccountsView.swift`](ios/ColabManager/Features/More/Accounts/AccountsView.swift)、[`NodeRequiredEmptyStateView.swift`](ios/ColabManager/Components/NodeRequiredEmptyStateView.swift)、[`SetupWizardSheet.swift`](ios/ColabManager/Features/Onboarding/SetupWizardSheet.swift)），并将账号管理页原绿色入口按钮统一为标准琥珀色主/辅按钮样式。
+- **在加速器规格选择器中主动提示无 NVENC 硬件编码器的 GPU（Web + iOS）**：
+  - 在 Web [`hardware.ts`](web/src/constants/hardware.ts)、[`HardwareSelector.tsx`](web/src/components/HardwareSelector.tsx) 与 iOS [`SessionModels.swift`](ios/ColabManager/Core/Models/SessionModels.swift)、[`ColabDeviceCreateFormView.swift`](ios/ColabManager/Features/Devices/ColabDeviceCreateFormView.swift) 中为无 NVENC 单元的 `A100` / `H100` 规格新增红色 **`无 NVENC`** 徽标及行内说明提示（仍保留可选，推荐用于 Jasna HEVC 编码任务时选用 `L4` / `T4` / `G4`），并补充 [`ModelDecodingTests.swift`](ios/ColabManagerTests/ModelDecodingTests.swift) 单元测试。
 - **修复 Web 端编辑任务保存后误跳转详情弹窗的问题**：
   - 在 [`JasnaStudio.tsx`](web/src/pages/JasnaStudio.tsx) 中区分新建与编辑保存回调：编辑任务保存后直接关闭编辑窗口并刷新队列返回当前页面，不再打开任务详情弹窗。
 - **精简调度策略显示文案（Web + iOS）**：

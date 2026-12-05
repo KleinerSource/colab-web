@@ -125,12 +125,41 @@ type StorageTargetCapacity struct {
 	UpdatedAt  string `json:"updated_at,omitempty"`
 }
 
+// Subscription tier constants returned by Colab APIs or inferred from ccu-info.
+const (
+	SubscriptionTierFree    = "free"
+	SubscriptionTierPaid    = "paid"
+	SubscriptionTierPro     = "pro"
+	SubscriptionTierProPlus = "pro_plus"
+
+	TierSourcePublicAPI = "public_api"
+	TierSourceGAPI      = "gapi"
+	TierSourceCCUInfo   = "ccu_info"
+)
+
+// AccountTierInfo represents a Colab account's subscription tier and eligible hardware accelerators.
+type AccountTierInfo struct {
+	SubscriptionTier       string   `json:"subscription_tier,omitempty"`        // free | paid | pro | pro_plus
+	SubscriptionTierSource string   `json:"subscription_tier_source,omitempty"` // public_api | gapi | ccu_info
+	EligibleGPUs           []string `json:"eligible_gpus,omitempty"`
+	IneligibleGPUs         []string `json:"ineligible_gpus,omitempty"`
+	EligibleTPUs           []string `json:"eligible_tpus,omitempty"`
+	IneligibleTPUs         []string `json:"ineligible_tpus,omitempty"`
+	UpdatedAt              string   `json:"updated_at,omitempty"`
+}
+
 // AccountUsageItem represents compute-unit balance and rate for a single Colab account.
 type AccountUsageItem struct {
 	AccountID               string   `json:"account_id"`
 	AccountName             string   `json:"account_name"`
 	AccountEmail            string   `json:"account_email,omitempty"`
 	AccountColor            string   `json:"account_color,omitempty"`
+	SubscriptionTier        string   `json:"subscription_tier,omitempty"`
+	SubscriptionTierSource  string   `json:"subscription_tier_source,omitempty"`
+	EligibleGPUs            []string `json:"eligible_gpus,omitempty"`
+	IneligibleGPUs          []string `json:"ineligible_gpus,omitempty"`
+	EligibleTPUs            []string `json:"eligible_tpus,omitempty"`
+	IneligibleTPUs          []string `json:"ineligible_tpus,omitempty"`
 	Balance                 float64  `json:"balance"`
 	UsageRateHourly         float64  `json:"usage_rate_hourly"`
 	ActiveAssignments       int      `json:"active_assignments"`
@@ -146,6 +175,12 @@ type UsageInfo struct {
 	AccountName             string             `json:"account_name,omitempty"`
 	AccountEmail            string             `json:"account_email,omitempty"`
 	AccountColor            string             `json:"account_color,omitempty"`
+	SubscriptionTier        string             `json:"subscription_tier,omitempty"`
+	SubscriptionTierSource  string             `json:"subscription_tier_source,omitempty"`
+	EligibleGPUs            []string           `json:"eligible_gpus,omitempty"`
+	IneligibleGPUs          []string           `json:"ineligible_gpus,omitempty"`
+	EligibleTPUs            []string           `json:"eligible_tpus,omitempty"`
+	IneligibleTPUs          []string           `json:"ineligible_tpus,omitempty"`
 	Balance                 float64            `json:"balance"`
 	UsageRateHourly         float64            `json:"usage_rate_hourly"`
 	ActiveAssignments       int                `json:"active_assignments"`
@@ -157,19 +192,25 @@ type UsageInfo struct {
 
 // WhoAmIInfo represents credential identity and Colab scope health.
 type WhoAmIInfo struct {
-	AccountID     string   `json:"account_id,omitempty"`
-	AccountName   string   `json:"account_name,omitempty"`
-	AccountColor  string   `json:"account_color,omitempty"`
-	AuthProvider  string   `json:"auth_provider"`
-	Email         string   `json:"email"`
-	Audience      string   `json:"audience"`
-	ExpiresIn     string   `json:"expires_in"`
-	Scopes        []string `json:"scopes"`
-	MissingScopes []string `json:"missing_scopes"`
-	Healthy       bool     `json:"healthy"`
-	Error         string   `json:"error,omitempty"`
-	Hint          string   `json:"hint,omitempty"`
-	FixCommand    string   `json:"fix_command,omitempty"`
+	AccountID              string   `json:"account_id,omitempty"`
+	AccountName            string   `json:"account_name,omitempty"`
+	AccountColor           string   `json:"account_color,omitempty"`
+	SubscriptionTier       string   `json:"subscription_tier,omitempty"`
+	SubscriptionTierSource string   `json:"subscription_tier_source,omitempty"`
+	EligibleGPUs           []string `json:"eligible_gpus,omitempty"`
+	IneligibleGPUs         []string `json:"ineligible_gpus,omitempty"`
+	EligibleTPUs           []string `json:"eligible_tpus,omitempty"`
+	IneligibleTPUs         []string `json:"ineligible_tpus,omitempty"`
+	AuthProvider           string   `json:"auth_provider"`
+	Email                  string   `json:"email"`
+	Audience               string   `json:"audience"`
+	ExpiresIn              string   `json:"expires_in"`
+	Scopes                 []string `json:"scopes"`
+	MissingScopes          []string `json:"missing_scopes"`
+	Healthy                bool     `json:"healthy"`
+	Error                  string   `json:"error,omitempty"`
+	Hint                   string   `json:"hint,omitempty"`
+	FixCommand             string   `json:"fix_command,omitempty"`
 }
 
 // FileEntry represents a remote file or directory inside a Colab VM.

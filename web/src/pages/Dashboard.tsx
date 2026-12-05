@@ -25,11 +25,14 @@ import { api } from '../api/client';
 import type { AccountSummary, HealthInfo, HistorySessionSummary, Job, SessionInfo, UsageInfo, WhoAmIInfo, WizardSource } from '../types';
 import {
   AccountBadge,
+  formatEligibleHardwareSummary,
   getAccountDotClass,
   getSessionKey,
+  getSubscriptionTierMeta,
   isAccountReadyForColab,
   isColabSession,
   ProviderBadge,
+  SubscriptionTierBadge,
 } from '../components/AccountBadge';
 import type { NavTab } from '../components/Layout';
 import { NodeRequiredEmptyState } from '../components/NodeRequiredEmptyState';
@@ -392,9 +395,12 @@ export const Dashboard: React.FC<DashboardProps> = ({
 
         {colabEnabled ? (
           <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 p-5">
-            <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+            <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
               <span>Colab 计算单元余额</span>
-              <Activity className="w-4 h-4 text-amber-500" />
+              <div className="flex items-center gap-1.5">
+                <SubscriptionTierBadge tier={usage?.subscription_tier} source={usage?.subscription_tier_source} compact />
+                <Activity className="w-4 h-4 text-amber-500" />
+              </div>
             </div>
             <div className="mt-2 text-2xl font-bold tracking-tight">
               {usage ? usage.balance.toFixed(2) : usageError ? '获取失败' : '--'}
@@ -791,9 +797,14 @@ export const Dashboard: React.FC<DashboardProps> = ({
                           }`}
                         >
                           <div className="flex items-center justify-between gap-2">
-                            <div className="flex items-center gap-2 min-w-0">
+                            <div className="flex items-center gap-1.5 min-w-0">
                               <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${getAccountDotClass(acc.color)}`} />
                               <span className="text-xs font-semibold truncate">{acc.name}</span>
+                              <SubscriptionTierBadge
+                                tier={usageItem?.subscription_tier ?? acc.subscription_tier}
+                                source={usageItem?.subscription_tier_source ?? acc.subscription_tier_source}
+                                compact
+                              />
                             </div>
                             {acc.low_balance_alert && (
                               <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-rose-500/15 text-rose-400 font-medium shrink-0">
@@ -804,6 +815,11 @@ export const Dashboard: React.FC<DashboardProps> = ({
                           <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-1">
                             {acc.email || (acc.credentials_set ? '已配置凭据' : '未授权')}
                           </div>
+                          {(usageItem?.eligible_gpus?.length || acc.eligible_gpus?.length) ? (
+                            <div className="text-[10px] font-mono text-slate-400 truncate mt-1">
+                              可用 GPU: {(usageItem?.eligible_gpus || acc.eligible_gpus || []).join(' · ')}
+                            </div>
+                          ) : null}
                           <div className="flex items-center justify-between text-xs mt-2 pt-2 border-t border-slate-200/70 dark:border-slate-800/70">
                             <span className="font-mono font-semibold text-amber-500">
                               {balance !== undefined ? `${balance.toFixed(1)} CU` : '--'}
@@ -862,6 +878,40 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     <span className="text-slate-500">Token 有效期</span>
                     <span className="font-mono">{whoami.expires_in || '-'}</span>
                   </div>
+                  {(() => {
+                    const matchedAcc = accounts.find((a) => a.id === (whoami.account_id || diagAccountId));
+                    const tier = whoami.subscription_tier || matchedAcc?.subscription_tier;
+                    const source = whoami.subscription_tier_source || matchedAcc?.subscription_tier_source;
+                    const tierMeta = getSubscriptionTierMeta(tier, source);
+                    const gpus = whoami.eligible_gpus?.length ? whoami.eligible_gpus : matchedAcc?.eligible_gpus;
+                    const tpus = whoami.eligible_tpus?.length ? whoami.eligible_tpus : matchedAcc?.eligible_tpus;
+                    const hwSummary = formatEligibleHardwareSummary(gpus, tpus);
+                    return (
+                      <>
+                        <div className="flex items-center justify-between gap-2 py-1 border-b border-slate-200 dark:border-slate-800">
+                          <span className="text-slate-500">会员等级</span>
+                          <div className="flex items-center gap-1.5">
+                            {tierMeta ? (
+                              <>
+                                <SubscriptionTierBadge tier={tier} source={source} compact />
+                                <span className="text-[10px] text-slate-400">{tierMeta.sourceLabel}</span>
+                              </>
+                            ) : (
+                              <span className="text-slate-400">未检测</span>
+                            )}
+                          </div>
+                        </div>
+                        {hwSummary && (
+                          <div className="flex items-center justify-between gap-2 py-1 border-b border-slate-200 dark:border-slate-800">
+                            <span className="text-slate-500 shrink-0">可用加速器</span>
+                            <span className="font-mono text-[11px] text-slate-700 dark:text-slate-300 truncate" title={hwSummary}>
+                              {hwSummary}
+                            </span>
+                          </div>
+                        )}
+                      </>
+                    );
+                  })()}
 
                   {whoami.error ? (
                     <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 space-y-1.5 text-amber-800 dark:text-amber-200">

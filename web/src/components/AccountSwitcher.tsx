@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Check, ChevronDown, Cpu, Layers, Server, Users } from 'lucide-react';
 import type { AccountSummary, SessionInfo } from '../types';
-import { getAccountDotClass } from './AccountBadge';
+import { getAccountDotClass, SubscriptionTierBadge } from './AccountBadge';
 
 interface AccountSwitcherProps {
   accounts: AccountSummary[];
@@ -228,6 +228,7 @@ export const AccountSwitcher: React.FC<AccountSwitcherProps> = ({
                         <div className="min-w-0">
                           <div className="truncate flex items-center gap-1">
                             <span className="truncate">{acc.name}</span>
+                            <SubscriptionTierBadge tier={acc.subscription_tier} source={acc.subscription_tier_source} compact />
                             {acc.is_default && (
                               <span className="text-[9px] px-1 py-0.5 rounded bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300">
                                 默认

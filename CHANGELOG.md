@@ -2,6 +2,14 @@
 
 本项目所有重要版本变更均记录在此文件中。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，版本号遵循语义化版本规范。
 
+## [0.8.6] - 2026-12-05
+
+### 新增功能
+
+- **Colab 账户会员等级与可用加速器自动探测及全端展示（Go + Web + iOS）**：
+  - 后端新增 [`tier.go`](internal/colab/tier.go) 与 [`AccountTierInfo`](internal/colab/models.go)（含 [`tier_test.go`](internal/colab/tier_test.go) 单元测试）：优先探测官方 `colaboratory.googleapis.com/v1beta/subscription` 与 `colab.pa.googleapis.com/v1/user-info` 获取精确会员等级（`free` / `pro` / `pro_plus`），当受限于公共 OAuth 客户端配额项目权限返回 `403` 时自动降级查询 `/tun/m/ccu-info` 提取可用/受限 GPU/TPU 列表并推断 `paid`（付费算力）或 `free`（免费版），经 [`service.go`](internal/colab/service.go) 与 [`handlers_accounts.go`](internal/server/handlers_accounts.go) 缓存并透传至账户列表、用量汇总与 `whoami` 诊断接口。
+  - Web 端（[`AccountBadge.tsx`](web/src/components/AccountBadge.tsx)、[`Accounts.tsx`](web/src/pages/Accounts.tsx)、[`Dashboard.tsx`](web/src/pages/Dashboard.tsx)、[`AccountSwitcher.tsx`](web/src/components/AccountSwitcher.tsx)、[`ColabDeviceCreateForm.tsx`](web/src/components/ColabDeviceCreateForm.tsx)、[`HardwareSelector.tsx`](web/src/components/HardwareSelector.tsx)）与 iOS 端（[`AccountModels.swift`](ios/ColabManager/Core/Models/AccountModels.swift)、[`SystemModels.swift`](ios/ColabManager/Core/Models/SystemModels.swift)、[`AppStore.swift`](ios/ColabManager/Core/State/AppStore.swift)、[`AccountBadgeView.swift`](ios/ColabManager/Components/AccountBadgeView.swift)、[`AccountsView.swift`](ios/ColabManager/Features/More/Accounts/AccountsView.swift)、[`DashboardView.swift`](ios/ColabManager/Features/Dashboard/DashboardView.swift)、[`ColabDeviceCreateFormView.swift`](ios/ColabManager/Features/Devices/ColabDeviceCreateFormView.swift)、[`ModelDecodingTests.swift`](ios/ColabManagerTests/ModelDecodingTests.swift)）同步展示会员等级徽标、可用 GPU/TPU 列表与创建设备时的硬件可用性标识。
+
 ## [0.8.5] - 2026-12-05
 
 ### 修复与改进

@@ -1,0 +1,266 @@
+package colab
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"reflect"
+	"sync/atomic"
+	"testing"
+
+	"jasna-studio/internal/config"
+)
+
+func TestNormalizeSubscriptionTierAndXSSIPrefix(t *testing.T) {
+	cases := map[string]string{
+		"SUBSCRIPTION_TIER_PRO_PLUS":    SubscriptionTierProPlus,
+		"pro_plus":                      SubscriptionTierProPlus,
+		"2":                             SubscriptionTierProPlus,
+		"SUBSCRIPTION_TIER_PRO":         SubscriptionTierPro,
+		"pro":                           SubscriptionTierPro,
+		"1":                             SubscriptionTierPro,
+		"SUBSCRIPTION_TIER_FREE":        SubscriptionTierFree,
+		"SUBSCRIPTION_TIER_NONE":        SubscriptionTierFree,
+		"0":                             SubscriptionTierFree,
+		"SUBSCRIPTION_TIER_UNSPECIFIED": "",
+		"":                              "",
+	}
+	for raw, want := range cases {
+		if got := NormalizeSubscriptionTier(raw); got != want {
+			t.Fatalf("NormalizeSubscriptionTier(%q) = %q, want %q", raw, got, want)
+		}
+	}
+
+	stripped := stripXSSIPrefix([]byte(")]}'\n{\"currentBalance\": 12.5}"))
+	if string(stripped) != `{"currentBalance": 12.5}` {
+		t.Fatalf("unexpected stripped payload: %q", string(stripped))
+	}
+}
+
+func TestResolveTierFromProbe(t *testing.T) {
+	// 1. Public API Pro+ overrides ccu-info
+	proPlus := resolveTierFromProbe(rawTierProbeResult{
+		HasCCUInfo:     true,
+		CurrentBalance: 500,
+		EligibleGPUs:   []string{"h100", "a100", "T4", "h100"},
+		EligibleTPUs:   []string{"v6e1", "v5e1"},
+		PublicTierRaw:  "SUBSCRIPTION_TIER_PRO_PLUS",
+	})
+	if proPlus.SubscriptionTier != SubscriptionTierProPlus || proPlus.SubscriptionTierSource != TierSourcePublicAPI {
+		t.Fatalf("expected pro_plus from public_api, got %+v", proPlus)
+	}
+	if !reflect.DeepEqual(proPlus.EligibleGPUs, []string{"H100", "A100", "T4"}) {
+		t.Fatalf("unexpected normalized eligible GPUs: %+v", proPlus.EligibleGPUs)
+	}
+
+	// 2. GAPI user-info Pro + accelerators when ccu-info absent
+	gapiPro := resolveTierFromProbe(rawTierProbeResult{
+		GAPITierRaw: "SUBSCRIPTION_TIER_PRO",
+		GAPIEligible: []rawGAPIUserInfoAccelerator{
+			{Variant: "VARIANT_GPU", Models: []string{"L4", "T4"}},
+			{Variant: "VARIANT_TPU", Models: []string{"V5E1"}},
+		},
+		GAPIIneligible: []rawGAPIUserInfoAccelerator{
+			{Variant: "VARIANT_GPU", Models: []string{"H100"}},
+		},
+	})
+	if gapiPro.SubscriptionTier != SubscriptionTierPro || gapiPro.SubscriptionTierSource != TierSourceGAPI {
+		t.Fatalf("expected pro from gapi, got %+v", gapiPro)
+	}
+	if !reflect.DeepEqual(gapiPro.EligibleGPUs, []string{"L4", "T4"}) || !reflect.DeepEqual(gapiPro.EligibleTPUs, []string{"V5E1"}) {
+		t.Fatalf("unexpected GAPI accelerators: %+v", gapiPro)
+	}
+	if !reflect.DeepEqual(gapiPro.IneligibleGPUs, []string{"H100"}) {
+		t.Fatalf("unexpected GAPI ineligible GPUs: %+v", gapiPro.IneligibleGPUs)
+	}
+
+	// 3. Fallback ccu-info paid inference (positive balance + paid GPUs)
+	paidFallback := resolveTierFromProbe(rawTierProbeResult{
+		HasCCUInfo:     true,
+		CurrentBalance: 2466.76,
+		EligibleGPUs:   []string{"H100", "G4", "A100", "L4", "T4"},
+		EligibleTPUs:   []string{"V6E1", "V5E1"},
+	})
+	if paidFallback.SubscriptionTier != SubscriptionTierPaid || paidFallback.SubscriptionTierSource != TierSourceCCUInfo {
+		t.Fatalf("expected paid from ccu_info, got %+v", paidFallback)
+	}
+
+	// 4. Fallback ccu-info free inference
+	freeFallback := resolveTierFromProbe(rawTierProbeResult{
+		HasCCUInfo:       true,
+		CurrentBalance:   0,
+		HasFreeQuotaInfo: true,
+		EligibleGPUs:     []string{"T4"},
+		IneligibleGPUs:   []string{"H100", "A100", "L4"},
+	})
+	if freeFallback.SubscriptionTier != SubscriptionTierFree || freeFallback.SubscriptionTierSource != TierSourceCCUInfo {
+		t.Fatalf("expected free from ccu_info, got %+v", freeFallback)
+	}
+}
+
+func TestProbeColabTierHTTPFallbackAndHeaders(t *testing.T) {
+	var seenUserProject string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer tok-123" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if proj := r.Header.Get("X-Goog-User-Project"); proj != "" {
+			seenUserProject = proj
+		}
+		switch r.URL.Path {
+		case "/tun/m/ccu-info":
+			_, _ = w.Write([]byte(")]}'\n" + `{"currentBalance": 120.5, "consumptionRateHourly": 1.2, "assignmentsCount": 1, "eligibleGpus": ["H100", "T4"], "eligibleTpus": ["V5E1"]}`))
+		case "/v1beta/subscription":
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":{"code":403,"status":"PERMISSION_DENIED"}}`))
+		case "/v1/user-info":
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":{"code":403,"status":"PERMISSION_DENIED"}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	ep := tierEndpoints{
+		ccuInfoURL:      srv.URL + "/tun/m/ccu-info?authuser=0",
+		publicSubURL:    srv.URL + "/v1beta/subscription",
+		gapiUserInfoURL: srv.URL + "/v1/user-info?get_ccu_consumption_info=true",
+	}
+	info, bothDenied, err := probeColabTierHTTP(context.Background(), srv.Client(), ep, "tok-123", "my-quota-proj", false)
+	if err != nil {
+		t.Fatalf("probeColabTierHTTP failed: %v", err)
+	}
+	if !bothDenied {
+		t.Fatalf("expected bothDenied=true when both official APIs return 403")
+	}
+	if info.SubscriptionTier != SubscriptionTierPaid || info.SubscriptionTierSource != TierSourceCCUInfo {
+		t.Fatalf("unexpected fallback tier: %+v", info)
+	}
+	if !reflect.DeepEqual(info.EligibleGPUs, []string{"H100", "T4"}) || !reflect.DeepEqual(info.EligibleTPUs, []string{"V5E1"}) {
+		t.Fatalf("unexpected accelerators: %+v", info)
+	}
+
+	// Verify official public_api path with X-Goog-User-Project
+	srvOfficial := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/tun/m/ccu-info":
+			_, _ = w.Write([]byte(`{"currentBalance": 500, "eligibleGpus": ["H100", "A100", "T4"]}`))
+		case "/v1beta/subscription":
+			_ = json.NewEncoder(w).Encode(map[string]string{"name": "subscription", "tier": "SUBSCRIPTION_TIER_PRO_PLUS"})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srvOfficial.Close()
+	epOfficial := tierEndpoints{
+		ccuInfoURL:      srvOfficial.URL + "/tun/m/ccu-info?authuser=0",
+		publicSubURL:    srvOfficial.URL + "/v1beta/subscription",
+		gapiUserInfoURL: srvOfficial.URL + "/v1/user-info?get_ccu_consumption_info=true",
+	}
+	officialInfo, denied2, err := probeColabTierHTTP(context.Background(), srvOfficial.Client(), epOfficial, "tok-123", "proj-1", false)
+	if err != nil || denied2 {
+		t.Fatalf("unexpected official tier probe result: info=%+v denied=%v err=%v", officialInfo, denied2, err)
+	}
+	if officialInfo.SubscriptionTier != SubscriptionTierProPlus || officialInfo.SubscriptionTierSource != TierSourcePublicAPI {
+		t.Fatalf("expected pro_plus from public_api, got %+v", officialInfo)
+	}
+	_ = seenUserProject
+}
+
+func TestServiceTierIntegrationWithUsageAndWhoAmI(t *testing.T) {
+	tmp := t.TempDir()
+	store, err := config.NewStore(filepath.Join(tmp, "config.json"), config.AppOverrides{
+		SessionConfigPath: filepath.Join(tmp, "sessions.json"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	_, err = store.AddAccount(config.AccountProfile{
+		ID:       "acc_b",
+		Name:     "备用账号",
+		Enabled:  true,
+		AuthType: config.AuthTypeOAuthManaged,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	svc := NewService(&multiAccountMockRunner{}, store)
+	defer svc.Shutdown()
+
+	var calls atomic.Int32
+	var sawSkipOfficialOnSecond atomic.Bool
+	svc.SetTierFetcher(func(_ context.Context, acc config.AccountProfile, skipOfficial bool) (AccountTierInfo, bool, error) {
+		calls.Add(1)
+		if acc.ID == "acc_b" {
+			if skipOfficial {
+				sawSkipOfficialOnSecond.Store(true)
+			}
+			return AccountTierInfo{
+				SubscriptionTier:       SubscriptionTierFree,
+				SubscriptionTierSource: TierSourceCCUInfo,
+				EligibleGPUs:           []string{"T4"},
+				IneligibleGPUs:         []string{"H100", "A100"},
+			}, true, nil
+		}
+		return AccountTierInfo{
+			SubscriptionTier:       SubscriptionTierProPlus,
+			SubscriptionTierSource: TierSourcePublicAPI,
+			EligibleGPUs:           []string{"H100", "A100", "T4"},
+			EligibleTPUs:           []string{"V6E1"},
+		}, false, nil
+	})
+
+	ctx := context.Background()
+	usage, err := svc.GetUsageWithOptions(ctx, true)
+	if err != nil {
+		t.Fatalf("GetUsageWithOptions failed: %v", err)
+	}
+	if len(usage.Accounts) != 2 {
+		t.Fatalf("expected 2 account usage items, got %d", len(usage.Accounts))
+	}
+	if usage.Accounts[0].SubscriptionTier != SubscriptionTierProPlus || usage.Accounts[0].SubscriptionTierSource != TierSourcePublicAPI {
+		t.Fatalf("unexpected default account tier in usage: %+v", usage.Accounts[0])
+	}
+	if usage.Accounts[1].SubscriptionTier != SubscriptionTierFree || !reflect.DeepEqual(usage.Accounts[1].IneligibleGPUs, []string{"H100", "A100"}) {
+		t.Fatalf("unexpected acc_b tier in usage: %+v", usage.Accounts[1])
+	}
+
+	who := svc.WhoAmIForAccount(ctx, "acc_b", true)
+	if who.SubscriptionTier != SubscriptionTierFree || len(who.EligibleGPUs) != 1 || who.EligibleGPUs[0] != "T4" {
+		t.Fatalf("expected whoami to carry cached tier info, got %+v", who)
+	}
+
+	snap := svc.CachedAccountSnapshot("default")
+	if snap.Tier == nil || snap.Tier.SubscriptionTier != SubscriptionTierProPlus {
+		t.Fatalf("expected CachedAccountSnapshot to expose tier, got %+v", snap.Tier)
+	}
+
+	// Non-forced GetAccountTierForAccount after 403 backoff should pass skipOfficial=true if cache expired or invalidated via slot only;
+	// force=true must reset skipOfficial to false.
+	c := svc.getAccountCache("acc_b")
+	c.tierCache.invalidate()
+	if _, err := svc.GetAccountTierForAccount(ctx, "acc_b", false); err != nil {
+		t.Fatal(err)
+	}
+	if !sawSkipOfficialOnSecond.Load() {
+		t.Fatalf("expected 403 backoff to pass skipOfficial=true on non-forced re-probe")
+	}
+
+	// InvalidateAccount resets 403 backoff.
+	sawSkipOfficialOnSecond.Store(false)
+	svc.InvalidateAccount("acc_b")
+	if _, err := svc.GetAccountTierForAccount(ctx, "acc_b", false); err != nil {
+		t.Fatal(err)
+	}
+	if sawSkipOfficialOnSecond.Load() {
+		t.Fatalf("expected InvalidateAccount to clear 403 backoff")
+	}
+	_ = calls.Load()
+}

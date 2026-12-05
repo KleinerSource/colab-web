@@ -162,4 +162,78 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertTrue(compatCfg.telegram.notifyRuntimeAlert)
         XCTAssertEqual(compatCfg.autoRefreshSec, 15)
     }
+
+    func testDecodeAccountTierAndUsage() throws {
+        let fullAccountJSON = """
+        {
+          "id": "default",
+          "name": "主账号",
+          "color": "amber",
+          "enabled": true,
+          "auth_type": "system_default",
+          "is_default": true,
+          "effective_auth_mode": "oauth2",
+          "session_file_path": "/tmp/sessions.json",
+          "credentials_set": true,
+          "rclone_config_set": false,
+          "effective_alert_low_balance": 50.0,
+          "subscription_tier": "pro_plus",
+          "subscription_tier_source": "public_api",
+          "eligible_gpus": ["H100", "A100", "T4"],
+          "ineligible_gpus": [],
+          "eligible_tpus": ["V6E1", "V5E1"],
+          "balance": 500.0,
+          "usage_rate_hourly": 1.25,
+          "active_assignments": 1,
+          "low_balance_alert": false,
+          "session_count": 1
+        }
+        """.data(using: .utf8)!
+        let acc = try JSONDecoder().decode(AccountSummary.self, from: fullAccountJSON)
+        XCTAssertEqual(acc.subscriptionTier, "pro_plus")
+        XCTAssertEqual(acc.subscriptionTierSource, "public_api")
+        XCTAssertEqual(acc.eligibleGpus ?? [], ["H100", "A100", "T4"])
+        XCTAssertEqual(acc.eligibleTpus ?? [], ["V6E1", "V5E1"])
+
+        let legacyAccountJSON = """
+        {
+          "id": "acc_legacy",
+          "name": "旧账号"
+        }
+        """.data(using: .utf8)!
+        let legacyAcc = try JSONDecoder().decode(AccountSummary.self, from: legacyAccountJSON)
+        XCTAssertNil(legacyAcc.subscriptionTier)
+        XCTAssertNil(legacyAcc.eligibleGpus)
+
+        let usageJSON = """
+        {
+          "account_id": "default",
+          "subscription_tier": "paid",
+          "subscription_tier_source": "ccu_info",
+          "eligible_gpus": ["H100", "G4", "A100", "L4", "T4"],
+          "eligible_tpus": ["V6E1", "V5E1"],
+          "balance": 2466.76,
+          "usage_rate_hourly": 1.32,
+          "active_assignments": 1,
+          "low_balance_alert": false,
+          "accounts": [
+            {
+              "account_id": "default",
+              "account_name": "主账号",
+              "subscription_tier": "paid",
+              "subscription_tier_source": "ccu_info",
+              "eligible_gpus": ["H100", "T4"],
+              "balance": 2466.76,
+              "usage_rate_hourly": 1.32,
+              "active_assignments": 1,
+              "low_balance_alert": false
+            }
+          ]
+        }
+        """.data(using: .utf8)!
+        let usage = try JSONDecoder().decode(UsageInfo.self, from: usageJSON)
+        XCTAssertEqual(usage.subscriptionTier, "paid")
+        XCTAssertEqual(usage.subscriptionTierSource, "ccu_info")
+        XCTAssertEqual(usage.accounts?.first?.eligibleGpus ?? [], ["H100", "T4"])
+    }
 }

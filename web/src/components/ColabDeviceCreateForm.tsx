@@ -2,7 +2,7 @@ import React from 'react';
 import { Loader2, MemoryStick, Plus, RefreshCw } from 'lucide-react';
 import { getHardwarePreset } from '../constants/hardware';
 import type { AccountSummary, UsageInfo } from '../types';
-import { AccountBadge, isAccountReadyForColab } from './AccountBadge';
+import { AccountBadge, getSubscriptionTierMeta, isAccountReadyForColab } from './AccountBadge';
 import { HardwareSelector } from './HardwareSelector';
 import { CHECKBOX_CLASS, INPUT_CLASS, SELECT_CLASS } from './ui/FormControls';
 
@@ -58,6 +58,15 @@ export const ColabDeviceCreateForm: React.FC<ColabDeviceCreateFormProps> = ({
   const matchedAccountUsage = usage?.accounts?.find((item) => item.account_id === values.accountId);
   const effectiveBalance =
     matchedAccountUsage?.balance ?? selectedAccount?.balance ?? usage?.balance;
+  const effectiveTier = matchedAccountUsage?.subscription_tier ?? selectedAccount?.subscription_tier;
+  const effectiveTierSource =
+    matchedAccountUsage?.subscription_tier_source ?? selectedAccount?.subscription_tier_source;
+  const effectiveEligibleGpus = matchedAccountUsage?.eligible_gpus ?? selectedAccount?.eligible_gpus;
+  const effectiveIneligibleGpus =
+    matchedAccountUsage?.ineligible_gpus ?? selectedAccount?.ineligible_gpus;
+  const effectiveEligibleTpus = matchedAccountUsage?.eligible_tpus ?? selectedAccount?.eligible_tpus;
+  const effectiveIneligibleTpus =
+    matchedAccountUsage?.ineligible_tpus ?? selectedAccount?.ineligible_tpus;
 
   return (
     <form onSubmit={onSubmit} className="space-y-4">
@@ -90,7 +99,12 @@ export const ColabDeviceCreateForm: React.FC<ColabDeviceCreateFormProps> = ({
               {selectableAccounts.map((acc) => {
                 const accUsage = usage?.accounts?.find((u) => u.account_id === acc.id);
                 const bal = accUsage?.balance ?? acc.balance;
+                const tierMeta = getSubscriptionTierMeta(
+                  accUsage?.subscription_tier ?? acc.subscription_tier,
+                  accUsage?.subscription_tier_source ?? acc.subscription_tier_source,
+                );
                 const parts = [acc.name];
+                if (tierMeta) parts.push(tierMeta.label);
                 if (acc.email) parts.push(acc.email);
                 if (bal !== undefined) parts.push(`${bal.toFixed(1)} CU`);
                 if (acc.is_default || acc.id === defaultAccountId) parts.push('默认');
@@ -128,6 +142,12 @@ export const ColabDeviceCreateForm: React.FC<ColabDeviceCreateFormProps> = ({
           selected={values.hardware}
           onSelect={(hw) => onChange((prev) => ({ ...prev, hardware: hw }))}
           balance={effectiveBalance}
+          subscriptionTier={effectiveTier}
+          subscriptionTierSource={effectiveTierSource}
+          eligibleGpus={effectiveEligibleGpus}
+          ineligibleGpus={effectiveIneligibleGpus}
+          eligibleTpus={effectiveEligibleTpus}
+          ineligibleTpus={effectiveIneligibleTpus}
           disabled={submitting}
         />
       </div>

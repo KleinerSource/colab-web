@@ -115,3 +115,112 @@ struct ProviderBadgeView: View {
         .fixedSize(horizontal: true, vertical: false)
     }
 }
+
+struct SubscriptionTierDisplay: Equatable {
+    let label: String
+    let shortLabel: String
+    let sourceLabel: String
+    let iconName: String
+    let tint: Color
+
+    static func resolve(tier: String?, source: String?) -> SubscriptionTierDisplay? {
+        let norm = (tier ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !norm.isEmpty else { return nil }
+        let isOfficial = source == "public_api" || source == "gapi"
+        let sourceLabel = source == "public_api" ? "Colab API" : (source == "gapi" ? "Colab GAPI" : "ccu-info 推断")
+        switch norm {
+        case "pro_plus":
+            return SubscriptionTierDisplay(
+                label: "Colab Pro+",
+                shortLabel: "Pro+",
+                sourceLabel: sourceLabel,
+                iconName: "crown.fill",
+                tint: .purple
+            )
+        case "pro":
+            return SubscriptionTierDisplay(
+                label: "Colab Pro",
+                shortLabel: "Pro",
+                sourceLabel: sourceLabel,
+                iconName: "sparkles",
+                tint: .orange
+            )
+        case "paid":
+            return SubscriptionTierDisplay(
+                label: "付费算力",
+                shortLabel: "付费",
+                sourceLabel: sourceLabel,
+                iconName: "bolt.fill",
+                tint: .orange
+            )
+        case "free":
+            return SubscriptionTierDisplay(
+                label: isOfficial ? "Free" : "免费版",
+                shortLabel: "Free",
+                sourceLabel: sourceLabel,
+                iconName: "person.fill",
+                tint: .secondary
+            )
+        default:
+            return nil
+        }
+    }
+}
+
+struct SubscriptionTierBadgeView: View {
+    let tier: String?
+    var source: String? = nil
+    var compact: Bool = true
+
+    var body: some View {
+        if let meta = SubscriptionTierDisplay.resolve(tier: tier, source: source) {
+            StatusBadge(
+                text: meta.label,
+                color: meta.tint,
+                icon: meta.iconName,
+                compact: compact
+            )
+        }
+    }
+}
+
+enum HardwareEligibilitySummary {
+    static func format(gpus: [String]?, tpus: [String]?) -> String? {
+        let gpuList = (gpus ?? []).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        let tpuList = (tpus ?? []).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        let gpuText = gpuList.joined(separator: " · ")
+        let tpuText = tpuList.joined(separator: " · ")
+        if !gpuText.isEmpty && !tpuText.isEmpty {
+            return "GPU: \(gpuText) | TPU: \(tpuText)"
+        }
+        if !gpuText.isEmpty {
+            return "GPU: \(gpuText)"
+        }
+        if !tpuText.isEmpty {
+            return "TPU: \(tpuText)"
+        }
+        return nil
+    }
+
+    enum PresetStatus {
+        case eligible
+        case ineligible
+        case unknown
+    }
+
+    static func status(
+        for preset: HardwarePreset,
+        eligibleGpus: [String]?,
+        ineligibleGpus: [String]?,
+        eligibleTpus: [String]?,
+        ineligibleTpus: [String]?
+    ) -> PresetStatus {
+        guard preset.category != .cpu else { return .unknown }
+        let key = (preset.gpu ?? preset.tpu ?? preset.id).uppercased()
+        let elig = ((preset.category == .tpu ? eligibleTpus : eligibleGpus) ?? []).map { $0.uppercased() }
+        if elig.contains(key) { return .eligible }
+        let inelig = ((preset.category == .tpu ? ineligibleTpus : ineligibleGpus) ?? []).map { $0.uppercased() }
+        if inelig.contains(key) { return .ineligible }
+        return .unknown
+    }
+}

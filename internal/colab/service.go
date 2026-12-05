@@ -197,11 +197,15 @@ type accountCache struct {
 	sessionsCache cachedSlot[[]SessionInfo]
 	usageCache    cachedSlot[UsageInfo]
 	whoamiCache   cachedSlot[WhoAmIInfo]
+	tierCache     cachedSlot[AccountTierInfo]
 
-	errMu          sync.RWMutex
-	lastSessionErr string
-	lastUsageErr   string
-	usageUpdatedAt time.Time
+	errMu                  sync.RWMutex
+	lastSessionErr         string
+	lastUsageErr           string
+	usageUpdatedAt         time.Time
+	officialAPIDeniedUntil time.Time
+	cachedAccessToken      string
+	cachedTokenExpiresAt   time.Time
 }
 
 func (a *accountCache) setSessionError(msg string) {
@@ -228,6 +232,38 @@ func (a *accountCache) errors() (sessErr, usageErr string, usageAt time.Time) {
 	return sessErr, usageErr, usageAt
 }
 
+func (a *accountCache) isOfficialAPIDenied() bool {
+	a.errMu.RLock()
+	until := a.officialAPIDeniedUntil
+	a.errMu.RUnlock()
+	return !until.IsZero() && time.Now().Before(until)
+}
+
+func (a *accountCache) markOfficialAPIDenied(dur time.Duration) {
+	a.errMu.Lock()
+	if dur <= 0 {
+		a.officialAPIDeniedUntil = time.Time{}
+	} else {
+		a.officialAPIDeniedUntil = time.Now().Add(dur)
+	}
+	a.errMu.Unlock()
+}
+
+func (a *accountCache) getAccessToken() (string, time.Time) {
+	a.errMu.RLock()
+	tok := a.cachedAccessToken
+	exp := a.cachedTokenExpiresAt
+	a.errMu.RUnlock()
+	return tok, exp
+}
+
+func (a *accountCache) setAccessToken(tok string, exp time.Time) {
+	a.errMu.Lock()
+	a.cachedAccessToken = tok
+	a.cachedTokenExpiresAt = exp
+	a.errMu.Unlock()
+}
+
 // AccountCachedSnapshot summarizes non-blocking cached state for a single account.
 type AccountCachedSnapshot struct {
 	SessionCount int
@@ -237,13 +273,15 @@ type AccountCachedSnapshot struct {
 	UsageError   string
 	UsageAt      time.Time
 	WhoAmI       *WhoAmIInfo
+	Tier         *AccountTierInfo
 }
 
 // Service exposes high-level typed operations over colab CLI and local state across one or more accounts.
 type Service struct {
-	runner  Runner
-	store   *config.Store
-	sshExec SSHExecutor
+	runner      Runner
+	store       *config.Store
+	sshExec     SSHExecutor
+	tierFetcher func(ctx context.Context, acc config.AccountProfile, skipOfficial bool) (AccountTierInfo, bool, error)
 
 	acctMu        sync.Mutex
 	accountCaches map[string]*accountCache
@@ -444,13 +482,26 @@ func (s *Service) CachedAccountSnapshot(accountID string) AccountCachedSnapshot 
 	if w, ok := c.whoamiCache.peek(nil); ok {
 		snap.WhoAmI = &w
 	}
+	if t, ok := c.tierCache.peek(cloneAccountTierInfo); ok {
+		snap.Tier = &t
+	}
 	return snap
 }
 
 func cloneUsageInfo(u UsageInfo) UsageInfo {
+	u.EligibleGPUs = cloneStringSlice(u.EligibleGPUs)
+	u.IneligibleGPUs = cloneStringSlice(u.IneligibleGPUs)
+	u.EligibleTPUs = cloneStringSlice(u.EligibleTPUs)
+	u.IneligibleTPUs = cloneStringSlice(u.IneligibleTPUs)
 	if u.Accounts != nil {
 		items := make([]AccountUsageItem, len(u.Accounts))
-		copy(items, u.Accounts)
+		for i, item := range u.Accounts {
+			item.EligibleGPUs = cloneStringSlice(item.EligibleGPUs)
+			item.IneligibleGPUs = cloneStringSlice(item.IneligibleGPUs)
+			item.EligibleTPUs = cloneStringSlice(item.EligibleTPUs)
+			item.IneligibleTPUs = cloneStringSlice(item.IneligibleTPUs)
+			items[i] = item
+		}
 		u.Accounts = items
 	}
 	return u
@@ -485,13 +536,24 @@ func (s *Service) notifyAccountUsageChanged(accountID string, u UsageInfo) {
 
 // NewService creates a Colab Service.
 func NewService(runner Runner, store *config.Store) *Service {
-	return &Service{
+	svc := &Service{
 		runner:              runner,
 		store:               store,
 		accountCaches:       make(map[string]*accountCache),
 		sessionCreatedCache: make(map[string]time.Time),
 		stopCh:              make(chan struct{}),
 	}
+	if _, isExec := runner.(*ExecRunner); isExec {
+		svc.tierFetcher = svc.probeAccountTierDefault
+	}
+	return svc
+}
+
+// SetTierFetcher overrides the subscription-tier prober (primarily for tests).
+func (s *Service) SetTierFetcher(fn func(ctx context.Context, acc config.AccountProfile, skipOfficial bool) (AccountTierInfo, bool, error)) {
+	s.hookMu.Lock()
+	s.tierFetcher = fn
+	s.hookMu.Unlock()
 }
 
 func (s *Service) resolveSessionCreatedAt(accountID, sessionName, endpoint string) *time.Time {
@@ -649,8 +711,11 @@ func (s *Service) InvalidateAccount(accountID string) {
 	c.sessionsCache.invalidate()
 	c.usageCache.invalidate()
 	c.whoamiCache.invalidate()
+	c.tierCache.invalidate()
 	c.setSessionError("")
 	c.setUsageResult("", false)
+	c.markOfficialAPIDenied(0)
+	c.setAccessToken("", time.Time{})
 
 	s.aggInflightMu.Lock()
 	s.aggSessionsGen++
@@ -701,6 +766,8 @@ func (s *Service) InvalidateAllCaches() {
 		c.sessionsCache.invalidate()
 		c.usageCache.invalidate()
 		c.whoamiCache.invalidate()
+		c.tierCache.invalidate()
+		c.markOfficialAPIDenied(0)
 	}
 	s.acctMu.Unlock()
 	s.aggInflightMu.Lock()
@@ -1301,6 +1368,12 @@ func (s *Service) GetUsageWithOptions(ctx context.Context, force bool) (UsageInf
 			}
 		} else {
 			anySucceeded = true
+			item.SubscriptionTier = res.usage.SubscriptionTier
+			item.SubscriptionTierSource = res.usage.SubscriptionTierSource
+			item.EligibleGPUs = cloneStringSlice(res.usage.EligibleGPUs)
+			item.IneligibleGPUs = cloneStringSlice(res.usage.IneligibleGPUs)
+			item.EligibleTPUs = cloneStringSlice(res.usage.EligibleTPUs)
+			item.IneligibleTPUs = cloneStringSlice(res.usage.IneligibleTPUs)
 			item.Balance = res.usage.Balance
 			item.UsageRateHourly = res.usage.UsageRateHourly
 			item.ActiveAssignments = res.usage.ActiveAssignments
@@ -1332,6 +1405,12 @@ func (s *Service) GetUsageWithOptions(ctx context.Context, force bool) (UsageInf
 			agg.AccountName = results[0].acc.Name
 			agg.AccountEmail = results[0].acc.Email
 			agg.AccountColor = results[0].acc.Color
+			agg.SubscriptionTier = results[0].usage.SubscriptionTier
+			agg.SubscriptionTierSource = results[0].usage.SubscriptionTierSource
+			agg.EligibleGPUs = cloneStringSlice(results[0].usage.EligibleGPUs)
+			agg.IneligibleGPUs = cloneStringSlice(results[0].usage.IneligibleGPUs)
+			agg.EligibleTPUs = cloneStringSlice(results[0].usage.EligibleTPUs)
+			agg.IneligibleTPUs = cloneStringSlice(results[0].usage.IneligibleTPUs)
 			agg.Raw = results[0].usage.Raw
 		}
 		s.aggMu.Lock()
@@ -1357,7 +1436,61 @@ func (s *Service) GetUsageWithOptions(ctx context.Context, force bool) (UsageInf
 	return agg, nil
 }
 
+// GetAccountTierForAccount probes or returns cached Colab subscription tier and eligible hardware for one account.
+func (s *Service) GetAccountTierForAccount(ctx context.Context, accountID string, force bool) (AccountTierInfo, error) {
+	s.hookMu.RLock()
+	fetcher := s.tierFetcher
+	s.hookMu.RUnlock()
+	if fetcher == nil {
+		return AccountTierInfo{}, errors.New("tier fetcher not configured")
+	}
+
+	acc := s.resolveAccount(accountID)
+	c := s.getAccountCache(acc.ID)
+	return c.tierCache.get(
+		ctx,
+		force,
+		func(v AccountTierInfo) time.Duration {
+			if v.SubscriptionTier == "" {
+				return 60 * time.Second
+			}
+			return 5 * time.Minute
+		},
+		func(fetchCtx context.Context) (AccountTierInfo, error) {
+			skipOfficial := !force && c.isOfficialAPIDenied()
+			info, bothDenied, err := fetcher(fetchCtx, acc, skipOfficial)
+			if bothDenied {
+				c.markOfficialAPIDenied(30 * time.Minute)
+			} else if info.SubscriptionTierSource == TierSourcePublicAPI || info.SubscriptionTierSource == TierSourceGAPI {
+				c.markOfficialAPIDenied(0)
+			}
+			return info, err
+		},
+		cloneAccountTierInfo,
+	)
+}
+
 func (s *Service) fetchUsageForAccount(ctx context.Context, acc config.AccountProfile, cache *accountCache) (UsageInfo, error) {
+	var (
+		tierInfo AccountTierInfo
+		tierErr  error
+		tierDone = make(chan struct{})
+	)
+	s.hookMu.RLock()
+	hasFetcher := s.tierFetcher != nil
+	s.hookMu.RUnlock()
+
+	if hasFetcher {
+		go func() {
+			defer close(tierDone)
+			tCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
+			tierInfo, tierErr = s.GetAccountTierForAccount(tCtx, acc.ID, false)
+		}()
+	} else {
+		close(tierDone)
+	}
+
 	res, err := s.runner.Run(ctx, RunOptions{AccountID: acc.ID}, "usage")
 	if err != nil {
 		cache.setUsageResult(err.Error(), false)
@@ -1373,6 +1506,17 @@ func (s *Service) fetchUsageForAccount(ctx context.Context, acc config.AccountPr
 	u.AccountName = acc.Name
 	u.AccountEmail = acc.Email
 	u.AccountColor = acc.Color
+
+	<-tierDone
+	if tierErr == nil {
+		u.SubscriptionTier = tierInfo.SubscriptionTier
+		u.SubscriptionTierSource = tierInfo.SubscriptionTierSource
+		u.EligibleGPUs = cloneStringSlice(tierInfo.EligibleGPUs)
+		u.IneligibleGPUs = cloneStringSlice(tierInfo.IneligibleGPUs)
+		u.EligibleTPUs = cloneStringSlice(tierInfo.EligibleTPUs)
+		u.IneligibleTPUs = cloneStringSlice(tierInfo.IneligibleTPUs)
+	}
+
 	cache.setUsageResult("", true)
 	s.notifyAccountUsageChanged(acc.ID, u)
 	return u, nil
@@ -1468,7 +1612,40 @@ func (s *Service) fetchWhoAmIForAccount(ctx context.Context, acc config.AccountP
 			a.Email = out.Email
 		})
 	}
+	s.applyCachedOrProbeTierToWhoAmI(ctx, acc.ID, &out)
 	return out
+}
+
+func (s *Service) applyCachedOrProbeTierToWhoAmI(ctx context.Context, accountID string, out *WhoAmIInfo) {
+	if out == nil {
+		return
+	}
+	cache := s.getAccountCache(accountID)
+	if t, ok := cache.tierCache.peek(cloneAccountTierInfo); ok {
+		out.SubscriptionTier = t.SubscriptionTier
+		out.SubscriptionTierSource = t.SubscriptionTierSource
+		out.EligibleGPUs = cloneStringSlice(t.EligibleGPUs)
+		out.IneligibleGPUs = cloneStringSlice(t.IneligibleGPUs)
+		out.EligibleTPUs = cloneStringSlice(t.EligibleTPUs)
+		out.IneligibleTPUs = cloneStringSlice(t.IneligibleTPUs)
+		return
+	}
+	s.hookMu.RLock()
+	hasFetcher := s.tierFetcher != nil
+	s.hookMu.RUnlock()
+	if !hasFetcher || !out.Healthy {
+		return
+	}
+	tCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	if t, err := s.GetAccountTierForAccount(tCtx, accountID, false); err == nil {
+		out.SubscriptionTier = t.SubscriptionTier
+		out.SubscriptionTierSource = t.SubscriptionTierSource
+		out.EligibleGPUs = cloneStringSlice(t.EligibleGPUs)
+		out.IneligibleGPUs = cloneStringSlice(t.IneligibleGPUs)
+		out.EligibleTPUs = cloneStringSlice(t.EligibleTPUs)
+		out.IneligibleTPUs = cloneStringSlice(t.IneligibleTPUs)
+	}
 }
 
 // GetVersion reads `colab version` and local settings.json update metadata (cached 10m).

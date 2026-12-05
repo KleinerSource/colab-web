@@ -62,6 +62,10 @@ struct ColabDeviceCreateFormSections: View {
         HardwarePreset.all.filter { $0.category == draft.category }
     }
 
+    private var selectedAccount: AccountSummary? {
+        accounts.first(where: { $0.id == draft.accountId })
+    }
+
     var body: some View {
         if !accounts.isEmpty {
             Section("目标 Google 账号") {
@@ -69,6 +73,10 @@ struct ColabDeviceCreateFormSections: View {
                     ForEach(accounts) { acc in
                         HStack {
                             Text(acc.name)
+                            if let tierMeta = SubscriptionTierDisplay.resolve(tier: acc.subscriptionTier, source: acc.subscriptionTierSource) {
+                                Text("· \(tierMeta.shortLabel)")
+                                    .foregroundColor(.secondary)
+                            }
                             if let bal = acc.balance {
                                 Text(String(format: "· %.1f CU", bal))
                                     .foregroundColor(.secondary)
@@ -101,6 +109,13 @@ struct ColabDeviceCreateFormSections: View {
             }
 
             ForEach(filteredPresets) { preset in
+                let avail = HardwareEligibilitySummary.status(
+                    for: preset,
+                    eligibleGpus: selectedAccount?.eligibleGpus,
+                    ineligibleGpus: selectedAccount?.ineligibleGpus,
+                    eligibleTpus: selectedAccount?.eligibleTpus,
+                    ineligibleTpus: selectedAccount?.ineligibleTpus
+                )
                 Button {
                     draft.selectedPresetID = preset.id
                     if preset.singleShape { draft.highMem = false }
@@ -117,6 +132,11 @@ struct ColabDeviceCreateFormSections: View {
                                     .foregroundColor(.primary)
                                 if let badge = preset.badge {
                                     StatusBadge(text: badge, color: .orange)
+                                }
+                                if avail == .eligible {
+                                    StatusBadge(text: "可用", color: .green, compact: true)
+                                } else if avail == .ineligible {
+                                    StatusBadge(text: "受限", color: .orange, compact: true)
                                 }
                                 Spacer()
                                 Text(preset.rateLabel)

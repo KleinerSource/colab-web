@@ -622,6 +622,12 @@ const AppInner: React.FC = () => {
       account_name: matched.account_name,
       account_email: matched.account_email,
       account_color: matched.account_color,
+      subscription_tier: matched.subscription_tier,
+      subscription_tier_source: matched.subscription_tier_source,
+      eligible_gpus: matched.eligible_gpus,
+      ineligible_gpus: matched.ineligible_gpus,
+      eligible_tpus: matched.eligible_tpus,
+      ineligible_tpus: matched.ineligible_tpus,
       accounts: usage.accounts,
     };
   }, [usage, accountScope]);

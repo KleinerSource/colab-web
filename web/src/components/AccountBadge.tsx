@@ -1,5 +1,5 @@
 import React from 'react';
-import { Cloud, Monitor, Server } from 'lucide-react';
+import { Cloud, Crown, Monitor, Server, Sparkles, User, Zap } from 'lucide-react';
 import type { AccountColor, AccountSummary, SessionInfo } from '../types';
 
 export const ACCOUNT_COLOR_OPTIONS: { id: AccountColor; label: string; dotClass: string }[] = [
@@ -164,3 +164,96 @@ export const AccountBadge: React.FC<AccountBadgeProps> = ({ name, color, email, 
     </span>
   );
 };
+
+export interface SubscriptionTierMeta {
+  kind: 'pro_plus' | 'pro' | 'paid' | 'free';
+  label: string;
+  shortLabel: string;
+  sourceLabel: string;
+  tooltip: string;
+  className: string;
+}
+
+export function getSubscriptionTierMeta(tier?: string, source?: string): SubscriptionTierMeta | null {
+  const norm = (tier || '').trim().toLowerCase();
+  if (!norm) return null;
+  const isOfficial = source === 'public_api' || source === 'gapi';
+  const sourceLabel = source === 'public_api' ? 'Colab API' : source === 'gapi' ? 'Colab GAPI' : 'ccu-info 推断';
+  switch (norm) {
+    case 'pro_plus':
+      return {
+        kind: 'pro_plus',
+        label: 'Colab Pro+',
+        shortLabel: 'Pro+',
+        sourceLabel,
+        tooltip: `Colab Pro+ 会员（来源：${sourceLabel}）`,
+        className: 'bg-violet-500/15 text-violet-600 dark:text-violet-300 border-violet-500/35',
+      };
+    case 'pro':
+      return {
+        kind: 'pro',
+        label: 'Colab Pro',
+        shortLabel: 'Pro',
+        sourceLabel,
+        tooltip: `Colab Pro 会员（来源：${sourceLabel}）`,
+        className: 'bg-amber-500/15 text-amber-600 dark:text-amber-300 border-amber-500/35',
+      };
+    case 'paid':
+      return {
+        kind: 'paid',
+        label: '付费算力',
+        shortLabel: '付费',
+        sourceLabel,
+        tooltip: '根据 /tun/m/ccu-info 余额与高阶加速器权限推断为付费订阅或 Pay-As-You-Go 账号',
+        className: 'bg-orange-500/15 text-orange-600 dark:text-orange-300 border-orange-500/35',
+      };
+    case 'free':
+      return {
+        kind: 'free',
+        label: isOfficial ? 'Free' : '免费版',
+        shortLabel: 'Free',
+        sourceLabel,
+        tooltip: isOfficial ? `Colab 免费版（来源：${sourceLabel}）` : '根据 /tun/m/ccu-info 推断当前无有效付费算力/会员配额',
+        className: 'bg-slate-500/15 text-slate-600 dark:text-slate-300 border-slate-400/30',
+      };
+    default:
+      return null;
+  }
+}
+
+export const SubscriptionTierBadge: React.FC<{
+  tier?: string;
+  source?: string;
+  compact?: boolean;
+}> = ({ tier, source, compact = false }) => {
+  const meta = getSubscriptionTierMeta(tier, source);
+  if (!meta) return null;
+  const Icon =
+    meta.kind === 'pro_plus'
+      ? Crown
+      : meta.kind === 'pro'
+      ? Sparkles
+      : meta.kind === 'paid'
+      ? Zap
+      : User;
+  return (
+    <span
+      title={meta.tooltip}
+      className={`inline-flex items-center gap-1 rounded-full border font-semibold whitespace-nowrap shrink-0 ${
+        compact ? 'px-1.5 py-0.5 text-[10px]' : 'px-2 py-0.5 text-[10px]'
+      } ${meta.className}`}
+    >
+      <Icon className="w-2.5 h-2.5 shrink-0" />
+      <span>{meta.label}</span>
+    </span>
+  );
+};
+
+export function formatEligibleHardwareSummary(gpus?: string[], tpus?: string[]): string {
+  const gpuText = (gpus || []).filter(Boolean).join(' · ');
+  const tpuText = (tpus || []).filter(Boolean).join(' · ');
+  if (gpuText && tpuText) return `GPU: ${gpuText} | TPU: ${tpuText}`;
+  if (gpuText) return `GPU: ${gpuText}`;
+  if (tpuText) return `TPU: ${tpuText}`;
+  return '';
+}

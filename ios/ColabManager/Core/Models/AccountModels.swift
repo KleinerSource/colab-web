@@ -59,6 +59,12 @@ struct AccountSummary: Codable, Identifiable, Equatable, Hashable {
     let effectiveAlertLowBalance: Double
     let healthy: Bool?
     let missingScopes: [String]?
+    let subscriptionTier: String?
+    let subscriptionTierSource: String?
+    let eligibleGpus: [String]?
+    let ineligibleGpus: [String]?
+    let eligibleTpus: [String]?
+    let ineligibleTpus: [String]?
     let balance: Double?
     let usageRateHourly: Double?
     let activeAssignments: Int
@@ -91,6 +97,12 @@ struct AccountSummary: Codable, Identifiable, Equatable, Hashable {
         case effectiveAlertLowBalance = "effective_alert_low_balance"
         case healthy
         case missingScopes = "missing_scopes"
+        case subscriptionTier = "subscription_tier"
+        case subscriptionTierSource = "subscription_tier_source"
+        case eligibleGpus = "eligible_gpus"
+        case ineligibleGpus = "ineligible_gpus"
+        case eligibleTpus = "eligible_tpus"
+        case ineligibleTpus = "ineligible_tpus"
         case balance
         case usageRateHourly = "usage_rate_hourly"
         case activeAssignments = "active_assignments"
@@ -125,6 +137,12 @@ struct AccountSummary: Codable, Identifiable, Equatable, Hashable {
         effectiveAlertLowBalance = try c.decodeIfPresent(Double.self, forKey: .effectiveAlertLowBalance) ?? 0
         healthy = try c.decodeIfPresent(Bool.self, forKey: .healthy)
         missingScopes = try c.decodeIfPresent([String].self, forKey: .missingScopes)
+        subscriptionTier = try c.decodeIfPresent(String.self, forKey: .subscriptionTier)
+        subscriptionTierSource = try c.decodeIfPresent(String.self, forKey: .subscriptionTierSource)
+        eligibleGpus = try c.decodeIfPresent([String].self, forKey: .eligibleGpus)
+        ineligibleGpus = try c.decodeIfPresent([String].self, forKey: .ineligibleGpus)
+        eligibleTpus = try c.decodeIfPresent([String].self, forKey: .eligibleTpus)
+        ineligibleTpus = try c.decodeIfPresent([String].self, forKey: .ineligibleTpus)
         balance = try c.decodeIfPresent(Double.self, forKey: .balance)
         usageRateHourly = try c.decodeIfPresent(Double.self, forKey: .usageRateHourly)
         activeAssignments = try c.decodeIfPresent(Int.self, forKey: .activeAssignments) ?? 0
@@ -183,6 +201,12 @@ struct AccountUsageItem: Codable, Identifiable, Equatable, Hashable {
     let accountName: String
     let accountEmail: String?
     let accountColor: String?
+    let subscriptionTier: String?
+    let subscriptionTierSource: String?
+    let eligibleGpus: [String]?
+    let ineligibleGpus: [String]?
+    let eligibleTpus: [String]?
+    let ineligibleTpus: [String]?
     let balance: Double
     let usageRateHourly: Double
     let activeAssignments: Int
@@ -196,6 +220,12 @@ struct AccountUsageItem: Codable, Identifiable, Equatable, Hashable {
         case accountName = "account_name"
         case accountEmail = "account_email"
         case accountColor = "account_color"
+        case subscriptionTier = "subscription_tier"
+        case subscriptionTierSource = "subscription_tier_source"
+        case eligibleGpus = "eligible_gpus"
+        case ineligibleGpus = "ineligible_gpus"
+        case eligibleTpus = "eligible_tpus"
+        case ineligibleTpus = "ineligible_tpus"
         case balance
         case usageRateHourly = "usage_rate_hourly"
         case activeAssignments = "active_assignments"

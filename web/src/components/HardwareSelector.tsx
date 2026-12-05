@@ -6,11 +6,18 @@ import {
   PRICING_DISCLAIMER,
   type HardwarePreset,
 } from '../constants/hardware';
+import { getSubscriptionTierMeta } from './AccountBadge';
 
 interface HardwareSelectorProps {
   selected: string;
   onSelect: (id: string) => void;
   balance?: number;
+  subscriptionTier?: string;
+  subscriptionTierSource?: string;
+  eligibleGpus?: string[];
+  ineligibleGpus?: string[];
+  eligibleTpus?: string[];
+  ineligibleTpus?: string[];
   disabled?: boolean;
   compact?: boolean;
 }
@@ -19,6 +26,12 @@ export const HardwareSelector: React.FC<HardwareSelectorProps> = ({
   selected,
   onSelect,
   balance,
+  subscriptionTier,
+  subscriptionTierSource,
+  eligibleGpus,
+  ineligibleGpus,
+  eligibleTpus,
+  ineligibleTpus,
   disabled,
   compact = false,
 }) => {
@@ -32,6 +45,17 @@ export const HardwareSelector: React.FC<HardwareSelectorProps> = ({
 
   const estHours =
     balance !== undefined && current.avgCU > 0 ? Math.max(0, balance / current.avgCU) : null;
+  const tierMeta = getSubscriptionTierMeta(subscriptionTier, subscriptionTierSource);
+
+  const getPresetAvailability = (p: HardwarePreset): 'eligible' | 'ineligible' | 'unknown' => {
+    if (p.category === 'CPU') return 'unknown';
+    const key = (p.gpu || p.tpu || p.id).toUpperCase();
+    const elig = (p.category === 'TPU' ? eligibleTpus : eligibleGpus)?.map((x) => x.toUpperCase()) || [];
+    const inelig = (p.category === 'TPU' ? ineligibleTpus : ineligibleGpus)?.map((x) => x.toUpperCase()) || [];
+    if (elig.includes(key)) return 'eligible';
+    if (inelig.includes(key)) return 'ineligible';
+    return 'unknown';
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -135,7 +159,9 @@ export const HardwareSelector: React.FC<HardwareSelectorProps> = ({
                   </button>
                 ))}
               </div>
-              <span className="text-[11px] text-slate-400">可用性取决于当前账号 Colab 订阅等级</span>
+              <span className="text-[11px] text-slate-400">
+                {tierMeta ? `当前等级：${tierMeta.label}` : '可用性取决于当前账号 Colab 订阅等级'}
+              </span>
             </div>
 
             <div
@@ -145,6 +171,7 @@ export const HardwareSelector: React.FC<HardwareSelectorProps> = ({
             >
               {visiblePresets.map((p) => {
                 const active = selected === p.id;
+                const avail = getPresetAvailability(p);
                 return (
                   <button
                     key={p.id}
@@ -172,6 +199,16 @@ export const HardwareSelector: React.FC<HardwareSelectorProps> = ({
                           {p.badge && (
                             <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-amber-500/20 text-amber-600 dark:text-amber-300 font-medium">
                               {p.badge}
+                            </span>
+                          )}
+                          {avail === 'eligible' && (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-medium">
+                              账号可用
+                            </span>
+                          )}
+                          {avail === 'ineligible' && (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-rose-500/15 text-rose-500 dark:text-rose-400 font-medium">
+                              当前受限
                             </span>
                           )}
                         </div>

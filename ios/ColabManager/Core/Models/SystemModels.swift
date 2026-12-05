@@ -88,6 +88,12 @@ struct UsageInfo: Codable, Equatable {
     let accountName: String?
     let accountEmail: String?
     let accountColor: String?
+    let subscriptionTier: String?
+    let subscriptionTierSource: String?
+    let eligibleGpus: [String]?
+    let ineligibleGpus: [String]?
+    let eligibleTpus: [String]?
+    let ineligibleTpus: [String]?
     let balance: Double
     let usageRateHourly: Double
     let activeAssignments: Int
@@ -101,6 +107,12 @@ struct UsageInfo: Codable, Equatable {
         case accountName = "account_name"
         case accountEmail = "account_email"
         case accountColor = "account_color"
+        case subscriptionTier = "subscription_tier"
+        case subscriptionTierSource = "subscription_tier_source"
+        case eligibleGpus = "eligible_gpus"
+        case ineligibleGpus = "ineligible_gpus"
+        case eligibleTpus = "eligible_tpus"
+        case ineligibleTpus = "ineligible_tpus"
         case balance
         case usageRateHourly = "usage_rate_hourly"
         case activeAssignments = "active_assignments"
@@ -115,6 +127,12 @@ struct UsageInfo: Codable, Equatable {
         accountName: String? = nil,
         accountEmail: String? = nil,
         accountColor: String? = nil,
+        subscriptionTier: String? = nil,
+        subscriptionTierSource: String? = nil,
+        eligibleGpus: [String]? = nil,
+        ineligibleGpus: [String]? = nil,
+        eligibleTpus: [String]? = nil,
+        ineligibleTpus: [String]? = nil,
         balance: Double,
         usageRateHourly: Double,
         activeAssignments: Int,
@@ -127,6 +145,12 @@ struct UsageInfo: Codable, Equatable {
         self.accountName = accountName
         self.accountEmail = accountEmail
         self.accountColor = accountColor
+        self.subscriptionTier = subscriptionTier
+        self.subscriptionTierSource = subscriptionTierSource
+        self.eligibleGpus = eligibleGpus
+        self.ineligibleGpus = ineligibleGpus
+        self.eligibleTpus = eligibleTpus
+        self.ineligibleTpus = ineligibleTpus
         self.balance = balance
         self.usageRateHourly = usageRateHourly
         self.activeAssignments = activeAssignments
@@ -147,6 +171,12 @@ struct WhoAmIInfo: Codable, Identifiable, Equatable {
     let accountId: String?
     let accountName: String?
     let accountColor: String?
+    let subscriptionTier: String?
+    let subscriptionTierSource: String?
+    let eligibleGpus: [String]?
+    let ineligibleGpus: [String]?
+    let eligibleTpus: [String]?
+    let ineligibleTpus: [String]?
     let authProvider: String
     let email: String
     let audience: String
@@ -162,6 +192,12 @@ struct WhoAmIInfo: Codable, Identifiable, Equatable {
         case accountId = "account_id"
         case accountName = "account_name"
         case accountColor = "account_color"
+        case subscriptionTier = "subscription_tier"
+        case subscriptionTierSource = "subscription_tier_source"
+        case eligibleGpus = "eligible_gpus"
+        case ineligibleGpus = "ineligible_gpus"
+        case eligibleTpus = "eligible_tpus"
+        case ineligibleTpus = "ineligible_tpus"
         case authProvider = "auth_provider"
         case email
         case audience
@@ -179,6 +215,12 @@ struct WhoAmIInfo: Codable, Identifiable, Equatable {
         accountId = try c.decodeIfPresent(String.self, forKey: .accountId)
         accountName = try c.decodeIfPresent(String.self, forKey: .accountName)
         accountColor = try c.decodeIfPresent(String.self, forKey: .accountColor)
+        subscriptionTier = try c.decodeIfPresent(String.self, forKey: .subscriptionTier)
+        subscriptionTierSource = try c.decodeIfPresent(String.self, forKey: .subscriptionTierSource)
+        eligibleGpus = try c.decodeIfPresent([String].self, forKey: .eligibleGpus)
+        ineligibleGpus = try c.decodeIfPresent([String].self, forKey: .ineligibleGpus)
+        eligibleTpus = try c.decodeIfPresent([String].self, forKey: .eligibleTpus)
+        ineligibleTpus = try c.decodeIfPresent([String].self, forKey: .ineligibleTpus)
         authProvider = try c.decodeIfPresent(String.self, forKey: .authProvider) ?? ""
         email = try c.decodeIfPresent(String.self, forKey: .email) ?? ""
         audience = try c.decodeIfPresent(String.self, forKey: .audience) ?? ""

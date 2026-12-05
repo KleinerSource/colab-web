@@ -230,6 +230,7 @@ struct AccountsView: View {
                     HStack(spacing: 6) {
                         Text(acc.name)
                             .font(.subheadline.weight(.semibold))
+                        SubscriptionTierBadgeView(tier: acc.subscriptionTier, source: acc.subscriptionTierSource, compact: true)
                         if acc.isDefault {
                             StatusBadge(text: "默认", color: .orange, compact: true)
                         }
@@ -364,6 +365,13 @@ struct AccountsView: View {
                 }
             }
             .font(.caption)
+
+            if let hwText = HardwareEligibilitySummary.format(gpus: acc.eligibleGpus, tpus: acc.eligibleTpus) {
+                Label(hwText, systemImage: "cpu")
+                    .font(.caption2.monospaced())
+                    .foregroundColor(.secondary)
+                    .lineLimit(2)
+            }
         }
         .padding(.vertical, 4)
         .contentShape(Rectangle())

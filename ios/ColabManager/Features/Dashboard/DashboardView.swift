@@ -139,10 +139,17 @@ struct DashboardView: View {
                         }
                     }
                     Spacer(minLength: 8)
-                    if usage.lowBalanceAlert {
-                        StatusBadge(text: "低余额预警", color: .red, icon: "exclamationmark.triangle.fill")
-                    } else {
-                        StatusBadge(text: "配额正常", color: .green, icon: "checkmark.seal.fill")
+                    HStack(spacing: 6) {
+                        SubscriptionTierBadgeView(
+                            tier: usage.subscriptionTier,
+                            source: usage.subscriptionTierSource,
+                            compact: true
+                        )
+                        if usage.lowBalanceAlert {
+                            StatusBadge(text: "低余额预警", color: .red, icon: "exclamationmark.triangle.fill")
+                        } else {
+                            StatusBadge(text: "配额正常", color: .green, icon: "checkmark.seal.fill")
+                        }
                     }
                 }
 
@@ -261,6 +268,13 @@ struct DashboardView: View {
             return "默认账号"
         }()
 
+        let matchedAcc = store.accounts.first(where: { $0.id == (who.accountId ?? "default") })
+        let effectiveTier = who.subscriptionTier ?? matchedAcc?.subscriptionTier
+        let effectiveTierSource = who.subscriptionTierSource ?? matchedAcc?.subscriptionTierSource
+        let effectiveEligibleGpus = (who.eligibleGpus?.isEmpty == false) ? who.eligibleGpus : matchedAcc?.eligibleGpus
+        let effectiveEligibleTpus = (who.eligibleTpus?.isEmpty == false) ? who.eligibleTpus : matchedAcc?.eligibleTpus
+        let hwSummary = HardwareEligibilitySummary.format(gpus: effectiveEligibleGpus, tpus: effectiveEligibleTpus)
+
         return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 10) {
                 IconBadgeTile(
@@ -274,6 +288,7 @@ struct DashboardView: View {
                     if showAccountBadge {
                         HStack(spacing: 6) {
                             AccountBadgeView(name: acctLabel, colorKey: who.accountColor, compact: true)
+                            SubscriptionTierBadgeView(tier: effectiveTier, source: effectiveTierSource, compact: true)
                             Spacer(minLength: 6)
                             StatusBadge(
                                 text: who.healthy ? "正常" : "异常",
@@ -292,6 +307,7 @@ struct DashboardView: View {
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundColor(.primary)
                                 .lineLimit(1)
+                            SubscriptionTierBadgeView(tier: effectiveTier, source: effectiveTierSource, compact: true)
                             Spacer(minLength: 6)
                             StatusBadge(
                                 text: who.healthy ? "正常" : "异常",
@@ -305,6 +321,13 @@ struct DashboardView: View {
                         .font(.caption)
                         .foregroundColor(.secondary)
                         .lineLimit(1)
+
+                    if let hwSummary {
+                        Text("可用: \(hwSummary)")
+                            .font(.caption2.monospaced())
+                            .foregroundColor(.secondary)
+                            .lineLimit(2)
+                    }
                 }
             }
 

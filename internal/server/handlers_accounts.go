@@ -28,6 +28,12 @@ type AccountSummary struct {
 	EffectiveLowBalance float64  `json:"effective_alert_low_balance"`
 	Healthy             *bool    `json:"healthy,omitempty"`
 	MissingScopes       []string `json:"missing_scopes,omitempty"`
+	SubscriptionTier       string   `json:"subscription_tier,omitempty"`
+	SubscriptionTierSource string   `json:"subscription_tier_source,omitempty"`
+	EligibleGPUs           []string `json:"eligible_gpus,omitempty"`
+	IneligibleGPUs         []string `json:"ineligible_gpus,omitempty"`
+	EligibleTPUs           []string `json:"eligible_tpus,omitempty"`
+	IneligibleTPUs         []string `json:"ineligible_tpus,omitempty"`
 	Balance             *float64 `json:"balance,omitempty"`
 	UsageRateHourly     *float64 `json:"usage_rate_hourly,omitempty"`
 	ActiveAssignments   int      `json:"active_assignments,omitempty"`
@@ -140,6 +146,37 @@ func (s *Server) buildAccountSummary(acc config.AccountProfile, defaultID string
 			sum.ActiveAssignments = snap.Usage.ActiveAssignments
 			sum.LowBalanceAlert = snap.Usage.LowBalanceAlert
 		}
+		if snap.Tier != nil {
+			sum.SubscriptionTier = snap.Tier.SubscriptionTier
+			sum.SubscriptionTierSource = snap.Tier.SubscriptionTierSource
+			if len(snap.Tier.EligibleGPUs) > 0 {
+				sum.EligibleGPUs = append([]string(nil), snap.Tier.EligibleGPUs...)
+			}
+			if len(snap.Tier.IneligibleGPUs) > 0 {
+				sum.IneligibleGPUs = append([]string(nil), snap.Tier.IneligibleGPUs...)
+			}
+			if len(snap.Tier.EligibleTPUs) > 0 {
+				sum.EligibleTPUs = append([]string(nil), snap.Tier.EligibleTPUs...)
+			}
+			if len(snap.Tier.IneligibleTPUs) > 0 {
+				sum.IneligibleTPUs = append([]string(nil), snap.Tier.IneligibleTPUs...)
+			}
+		} else if snap.Usage != nil {
+			sum.SubscriptionTier = snap.Usage.SubscriptionTier
+			sum.SubscriptionTierSource = snap.Usage.SubscriptionTierSource
+			if len(snap.Usage.EligibleGPUs) > 0 {
+				sum.EligibleGPUs = append([]string(nil), snap.Usage.EligibleGPUs...)
+			}
+			if len(snap.Usage.IneligibleGPUs) > 0 {
+				sum.IneligibleGPUs = append([]string(nil), snap.Usage.IneligibleGPUs...)
+			}
+			if len(snap.Usage.EligibleTPUs) > 0 {
+				sum.EligibleTPUs = append([]string(nil), snap.Usage.EligibleTPUs...)
+			}
+			if len(snap.Usage.IneligibleTPUs) > 0 {
+				sum.IneligibleTPUs = append([]string(nil), snap.Usage.IneligibleTPUs...)
+			}
+		}
 		if !snap.UsageAt.IsZero() {
 			sum.LastUpdatedAt = snap.UsageAt.Format(time.RFC3339)
 		}
@@ -200,7 +237,7 @@ func (s *Server) refreshAccountAndBroadcast(ctx context.Context, accountID strin
 		return
 	}
 	var wg sync.WaitGroup
-	wg.Add(3)
+	wg.Add(4)
 	go func() {
 		defer wg.Done()
 		_ = s.colabSvc.WhoAmIForAccount(ctx, accountID, true)
@@ -212,6 +249,10 @@ func (s *Server) refreshAccountAndBroadcast(ctx context.Context, accountID strin
 	go func() {
 		defer wg.Done()
 		_, _ = s.colabSvc.ListSessionsForAccount(ctx, accountID, true)
+	}()
+	go func() {
+		defer wg.Done()
+		_, _ = s.colabSvc.GetAccountTierForAccount(ctx, accountID, true)
 	}()
 	wg.Wait()
 

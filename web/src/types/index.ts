@@ -13,6 +13,10 @@ export type NavTab =
 
 export type AccountColor = 'amber' | 'sky' | 'emerald' | 'violet' | 'rose' | 'cyan' | 'indigo' | 'orange';
 
+export type SubscriptionTier = 'free' | 'paid' | 'pro' | 'pro_plus' | string;
+
+export type SubscriptionTierSource = 'public_api' | 'gapi' | 'ccu_info' | string;
+
 export type NodeProvider = 'local' | 'ssh' | 'colab';
 
 export type WizardSource = 'local' | 'ssh' | 'colab';
@@ -197,6 +201,12 @@ export interface AccountSummary {
   effective_alert_low_balance: number;
   healthy?: boolean;
   missing_scopes?: string[];
+  subscription_tier?: SubscriptionTier;
+  subscription_tier_source?: SubscriptionTierSource;
+  eligible_gpus?: string[];
+  ineligible_gpus?: string[];
+  eligible_tpus?: string[];
+  ineligible_tpus?: string[];
   balance?: number;
   usage_rate_hourly?: number;
   active_assignments?: number;
@@ -211,6 +221,12 @@ export interface AccountUsageItem {
   account_name: string;
   account_email?: string;
   account_color?: string;
+  subscription_tier?: SubscriptionTier;
+  subscription_tier_source?: SubscriptionTierSource;
+  eligible_gpus?: string[];
+  ineligible_gpus?: string[];
+  eligible_tpus?: string[];
+  ineligible_tpus?: string[];
   balance: number;
   usage_rate_hourly: number;
   active_assignments: number;
@@ -289,6 +305,12 @@ export interface UsageInfo {
   account_name?: string;
   account_email?: string;
   account_color?: string;
+  subscription_tier?: SubscriptionTier;
+  subscription_tier_source?: SubscriptionTierSource;
+  eligible_gpus?: string[];
+  ineligible_gpus?: string[];
+  eligible_tpus?: string[];
+  ineligible_tpus?: string[];
   balance: number;
   usage_rate_hourly: number;
   active_assignments: number;
@@ -302,6 +324,12 @@ export interface WhoAmIInfo {
   account_id?: string;
   account_name?: string;
   account_color?: string;
+  subscription_tier?: SubscriptionTier;
+  subscription_tier_source?: SubscriptionTierSource;
+  eligible_gpus?: string[];
+  ineligible_gpus?: string[];
+  eligible_tpus?: string[];
+  ineligible_tpus?: string[];
   auth_provider: string;
   email: string;
   audience: string;

@@ -19,6 +19,7 @@ export const STAGE_LABELS: Record<string, { label: string; cls: string }> = {
   waiting: { label: '等待排队', cls: 'bg-amber-500/15 text-amber-400 border-amber-500/30' },
   queued: { label: '排队启动中', cls: 'bg-sky-500/15 text-sky-400 border-sky-500/30' },
   downloading: { label: '拉取影片中', cls: 'bg-sky-500/15 text-sky-400 border-sky-500/30' },
+  downloading_weights: { label: '下载模型权重', cls: 'bg-cyan-500/15 text-cyan-400 border-cyan-500/30' },
   activating: { label: '在线激活校验', cls: 'bg-amber-500/15 text-amber-400 border-amber-500/30' },
   scanning: { label: '检测扫描中', cls: 'bg-sky-500/15 text-sky-400 border-sky-500/30' },
   encoding: { label: 'VAE 编码中', cls: 'bg-violet-500/15 text-violet-400 border-violet-500/30' },
@@ -27,6 +28,7 @@ export const STAGE_LABELS: Record<string, { label: string; cls: string }> = {
   upscaling: { label: '超分增强中', cls: 'bg-fuchsia-500/15 text-fuchsia-400 border-fuchsia-500/30' },
   exporting: { label: '合成导出中', cls: 'bg-cyan-500/15 text-cyan-400 border-cyan-500/30' },
   uploading: { label: '上传 Google Drive', cls: 'bg-indigo-500/15 text-indigo-400 border-indigo-500/30' },
+  retrying: { label: '冷却等待重试', cls: 'bg-amber-500/15 text-amber-400 border-amber-500/30' },
   succeeded: { label: '已完成', cls: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30' },
   failed: { label: '失败', cls: 'bg-rose-500/15 text-rose-400 border-rose-500/30' },
   cancelled: { label: '已取消', cls: 'bg-slate-600/25 text-slate-300 border-slate-600/40' },
@@ -36,6 +38,7 @@ export const COMPACT_STAGE_LABELS: Record<string, string> = {
   waiting: '排队中',
   queued: '启动中',
   downloading: '拉取中',
+  downloading_weights: '权重下载',
   activating: '激活中',
   scanning: '检测中',
   encoding: '编码中',
@@ -44,6 +47,7 @@ export const COMPACT_STAGE_LABELS: Record<string, string> = {
   upscaling: '超分中',
   exporting: '导出中',
   uploading: '上传中',
+  retrying: '等待重试',
   succeeded: '已完成',
   failed: '失败',
   cancelled: '已取消',
@@ -52,6 +56,7 @@ export const COMPACT_STAGE_LABELS: Record<string, string> = {
 export const ACTIVE_TASK_STAGES = new Set([
   'queued',
   'downloading',
+  'downloading_weights',
   'activating',
   'scanning',
   'encoding',
@@ -60,6 +65,7 @@ export const ACTIVE_TASK_STAGES = new Set([
   'upscaling',
   'exporting',
   'uploading',
+  'retrying',
 ]);
 
 export function getTaskStageMeta(task: JasnaTaskStatus, compact = false): { label: string; cls: string } {

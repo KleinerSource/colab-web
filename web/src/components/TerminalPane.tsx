@@ -25,6 +25,46 @@ export interface TerminalPaneProps {
   onClose?: () => void;
 }
 
+function copyTextToClipboard(text: string): void {
+  if (!text) return;
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    navigator.clipboard.writeText(text).catch(() => {
+      fallbackCopyText(text);
+    });
+    return;
+  }
+  fallbackCopyText(text);
+}
+
+function fallbackCopyText(text: string): void {
+  if (typeof document === 'undefined' || !document.body) return;
+  const textarea = document.createElement('textarea');
+  textarea.value = text;
+  textarea.setAttribute('readonly', '');
+  textarea.style.position = 'fixed';
+  textarea.style.left = '-9999px';
+  textarea.style.top = '0';
+  textarea.style.opacity = '0';
+  document.body.appendChild(textarea);
+  textarea.select();
+  try {
+    document.execCommand('copy');
+  } catch {
+    // ignore copy error
+  } finally {
+    document.body.removeChild(textarea);
+  }
+}
+
+function decodeBase64Utf8(b64: string): string {
+  const binary = atob(b64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new TextDecoder('utf-8').decode(bytes);
+}
+
 export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
   (
     {
@@ -115,10 +155,13 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
 
       let disposed = false;
 
+      const containerEl = containerRef.current;
       const term = new XTerm({
         cursorBlink: activeRef.current && !document.hidden,
         fontSize: 13,
         fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+        scrollback: 10000,
+        macOptionClickForcesSelection: true,
         theme: {
           background: '#020617',
           foreground: '#e2e8f0',
@@ -129,10 +172,26 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
       const fitAddon = new FitAddon();
       term.loadAddon(fitAddon);
       term.loadAddon(new WebLinksAddon());
-      term.open(containerRef.current);
-      if (containerRef.current.clientWidth > 0 && containerRef.current.clientHeight > 0) {
+      term.open(containerEl);
+      if (containerEl.clientWidth > 0 && containerEl.clientHeight > 0) {
         fitAddon.fit();
       }
+
+      const osc52Disposable = term.parser.registerOscHandler(52, (data) => {
+        const sep = data.indexOf(';');
+        if (sep < 0) return false;
+        const payload = data.slice(sep + 1).trim();
+        if (!payload || payload === '?') return true;
+        try {
+          const decoded = decodeBase64Utf8(payload);
+          if (decoded) {
+            copyTextToClipboard(decoded);
+          }
+        } catch {
+          // ignore malformed base64
+        }
+        return true;
+      });
 
       termRef.current = term;
       fitAddonRef.current = fitAddon;
@@ -199,6 +258,76 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
         }
       });
 
+      term.attachCustomKeyEventHandler((ev) => {
+        if (ev.type !== 'keydown') return true;
+        const lowerKey = ev.key.toLowerCase();
+        if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && lowerKey === 'c' && term.hasSelection()) {
+          copyTextToClipboard(term.getSelection());
+          return false;
+        }
+        if ((ev.ctrlKey || ev.metaKey) && !ev.shiftKey && !ev.altKey && lowerKey === 'c' && term.hasSelection()) {
+          copyTextToClipboard(term.getSelection());
+          term.clearSelection();
+          return false;
+        }
+        if (
+          ev.shiftKey &&
+          (ev.key === 'PageUp' || ev.key === 'PageDown') &&
+          term.buffer.active.type === 'alternate' &&
+          term.modes.mouseTrackingMode !== 'none'
+        ) {
+          if (ws.readyState === WebSocket.OPEN) {
+            const seq = ev.key === 'PageUp' ? '\x1b[<64;1;1M' : '\x1b[<65;1;1M';
+            ws.send(JSON.stringify({ type: 'input', data: seq.repeat(3) }));
+          }
+          ev.preventDefault();
+          return false;
+        }
+        return true;
+      });
+
+      let lastTouchY: number | null = null;
+      let touchAccumY = 0;
+      const onTouchStart = (e: TouchEvent) => {
+        if (e.touches.length === 1) {
+          lastTouchY = e.touches[0].clientY;
+          touchAccumY = 0;
+        } else {
+          lastTouchY = null;
+          touchAccumY = 0;
+        }
+      };
+      const onTouchMove = (e: TouchEvent) => {
+        if (
+          e.touches.length !== 1 ||
+          lastTouchY === null ||
+          term.modes.mouseTrackingMode === 'none' ||
+          ws.readyState !== WebSocket.OPEN
+        ) {
+          return;
+        }
+        const curY = e.touches[0].clientY;
+        const dy = curY - lastTouchY;
+        lastTouchY = curY;
+        touchAccumY += dy;
+        const step = 24;
+        const ticks = Math.trunc(touchAccumY / step);
+        if (ticks !== 0) {
+          touchAccumY -= ticks * step;
+          const seq = ticks > 0 ? '\x1b[<64;1;1M' : '\x1b[<65;1;1M';
+          ws.send(JSON.stringify({ type: 'input', data: seq.repeat(Math.abs(ticks)) }));
+        }
+        e.preventDefault();
+      };
+      const onTouchEnd = () => {
+        lastTouchY = null;
+        touchAccumY = 0;
+      };
+      containerEl.addEventListener('touchstart', onTouchStart, { passive: true });
+      containerEl.addEventListener('touchmove', onTouchMove, { passive: false });
+      containerEl.addEventListener('touchend', onTouchEnd, { passive: true });
+      containerEl.addEventListener('touchcancel', onTouchEnd, { passive: true });
+
       const handleResize = () => {
         if (disposed) return;
         const el = containerRef.current;
@@ -243,8 +372,13 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
         }
         window.clearInterval(keepaliveTimer);
         document.removeEventListener('visibilitychange', handleVisibilityChange);
+        containerEl.removeEventListener('touchstart', onTouchStart);
+        containerEl.removeEventListener('touchmove', onTouchMove);
+        containerEl.removeEventListener('touchend', onTouchEnd);
+        containerEl.removeEventListener('touchcancel', onTouchEnd);
         resizeObserver?.disconnect();
         window.removeEventListener('resize', handleResize);
+        osc52Disposable.dispose();
         dataDisposable.dispose();
         ws.close();
         term.dispose();

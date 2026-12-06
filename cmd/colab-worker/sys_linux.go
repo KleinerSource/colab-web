@@ -14,6 +14,9 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unsafe"
+
+	"golang.org/x/sys/unix"
 )
 
 func flockFile(f *os.File, exclusive, nonBlocking bool) error {
@@ -386,4 +389,104 @@ func killProcessTree(pid int, sig syscall.Signal) error {
 
 func ignoreSIGHUP() {
 	signal.Ignore(syscall.SIGHUP)
+}
+
+func isTerminalFile(f *os.File) bool {
+	if f == nil {
+		return false
+	}
+	_, err := unix.IoctlGetTermios(int(f.Fd()), unix.TCGETS)
+	return err == nil
+}
+
+func openLinuxPTY(rows, cols int) (*os.File, *os.File, error) {
+	ptmx, err := os.OpenFile("/dev/ptmx", os.O_RDWR, 0)
+	if err != nil {
+		return nil, nil, err
+	}
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = ptmx.Close()
+		}
+	}()
+
+	var unlock int32
+	if _, _, errno := unix.Syscall(unix.SYS_IOCTL, ptmx.Fd(), unix.TIOCSPTLCK, uintptr(unsafe.Pointer(&unlock))); errno != 0 {
+		return nil, nil, errno
+	}
+	var ptn uint32
+	if _, _, errno := unix.Syscall(unix.SYS_IOCTL, ptmx.Fd(), unix.TIOCGPTN, uintptr(unsafe.Pointer(&ptn))); errno != 0 {
+		return nil, nil, errno
+	}
+
+	ptsName := "/dev/pts/" + strconv.Itoa(int(ptn))
+	pts, err := os.OpenFile(ptsName, os.O_RDWR|syscall.O_NOCTTY, 0)
+	if err != nil {
+		return nil, nil, err
+	}
+	_ = resizeLinuxPTY(ptmx, rows, cols)
+	cleanup = false
+	return ptmx, pts, nil
+}
+
+func resizeLinuxPTY(ptmx *os.File, rows, cols int) error {
+	if ptmx == nil || rows <= 0 || cols <= 0 {
+		return nil
+	}
+	ws := unix.Winsize{
+		Row: uint16(rows),
+		Col: uint16(cols),
+	}
+	_, _, errno := unix.Syscall(unix.SYS_IOCTL, ptmx.Fd(), unix.TIOCSWINSZ, uintptr(unsafe.Pointer(&ws)))
+	if errno != 0 {
+		return errno
+	}
+	return nil
+}
+
+func startProcessPTY(cmd *exec.Cmd, rows, cols int) (*os.File, error) {
+	ptmx, pts, err := openLinuxPTY(rows, cols)
+	if err != nil {
+		return nil, err
+	}
+	cmd.Stdin = pts
+	cmd.Stdout = pts
+	cmd.Stderr = pts
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	cmd.SysProcAttr.Setsid = true
+	cmd.SysProcAttr.Setctty = true
+
+	hasTerm := false
+	for _, kv := range cmd.Env {
+		if strings.HasPrefix(kv, "TERM=") {
+			hasTerm = true
+			break
+		}
+	}
+	if !hasTerm {
+		if cmd.Env == nil {
+			cmd.Env = append(os.Environ(), "TERM=xterm-256color")
+		} else {
+			cmd.Env = append(cmd.Env, "TERM=xterm-256color")
+		}
+	}
+
+	if err := cmd.Start(); err != nil {
+		_ = pts.Close()
+		_ = ptmx.Close()
+		return nil, err
+	}
+	_ = pts.Close()
+	return ptmx, nil
+}
+
+func interruptProcessGroup(pid int) {
+	if pid <= 1 {
+		return
+	}
+	_ = syscall.Kill(-pid, syscall.SIGINT)
+	_ = syscall.Kill(pid, syscall.SIGINT)
 }

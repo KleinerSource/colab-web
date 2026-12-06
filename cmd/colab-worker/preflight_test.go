@@ -103,3 +103,57 @@ func TestBuildRclonePreflightCheck(t *testing.T) {
 		t.Fatalf("unexpected missing rclone check: %+v", chkMissing)
 	}
 }
+
+func TestBuildWeightsPreflightCheck(t *testing.T) {
+	// 1. Non-LTX model -> pass
+	chkBasic := buildWeightsPreflightCheck(LTXWeightInspectResult{
+		Model:    "basicvsrpp",
+		Required: false,
+		Ready:    true,
+	}, false)
+	if chkBasic.Key != "weights" || chkBasic.Status != "pass" {
+		t.Fatalf("expected pass for non-LTX model, got %+v", chkBasic)
+	}
+
+	// 2. All LTX weights cached -> pass
+	chkReady := buildWeightsPreflightCheck(LTXWeightInspectResult{
+		Model:         "ltx-undistilled",
+		Branch:        "0.13.0",
+		Required:      true,
+		Ready:         true,
+		RequiredFiles: []string{"a.safetensors.enc", "vae.safetensors.enc"},
+		PresentFiles:  []string{"a.safetensors.enc", "vae.safetensors.enc"},
+		TotalBytes:    2 * 1024 * 1024 * 1024,
+	}, false)
+	if chkReady.Status != "pass" || !strings.Contains(chkReady.Summary, "已就绪 2 个权重文件") {
+		t.Fatalf("expected pass for ready weights, got %+v", chkReady)
+	}
+
+	// 3. Partial / resumable -> warn
+	chkPartial := buildWeightsPreflightCheck(LTXWeightInspectResult{
+		Model:         "ltx",
+		Branch:        "0.13.0",
+		Required:      true,
+		Ready:         false,
+		RequiredFiles: []string{"a.safetensors.enc", "b.safetensors.enc", "c.safetensors.enc"},
+		PresentFiles:  []string{"a.safetensors.enc"},
+		MissingFiles:  []string{"b.safetensors.enc", "c.safetensors.enc"},
+		PartialFiles:  []string{"b.safetensors.enc"},
+	}, true)
+	if chkPartial.Status != "warn" || !strings.Contains(chkPartial.Summary, "断点分片可续传") || !strings.Contains(chkPartial.Detail, "b.safetensors.enc") {
+		t.Fatalf("expected warn with resumable partial summary, got %+v", chkPartial)
+	}
+
+	// 4. None cached & Jasna installed -> warn mentioning pre-download without activation
+	chkNone := buildWeightsPreflightCheck(LTXWeightInspectResult{
+		Model:         "ltx-undistilled",
+		Branch:        "0.13.0",
+		Required:      true,
+		Ready:         false,
+		RequiredFiles: []string{"a.safetensors.enc"},
+		MissingFiles:  []string{"a.safetensors.enc"},
+	}, true)
+	if chkNone.Status != "warn" || !strings.Contains(chkNone.Summary, "未激活状态单独预下载") {
+		t.Fatalf("expected warn mentioning unactivated pre-download, got %+v", chkNone)
+	}
+}

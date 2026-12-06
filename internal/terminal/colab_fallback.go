@@ -61,7 +61,7 @@ func (b *Bridge) handleColabSSHFallbackWithSpec(
 		_ = ws.Close(websocket.StatusNormalClosure, "interactive pty unavailable")
 		return
 	}
-	b.runColabExecFallbackTerminal(ctx, cancel, ws, nk, tabID, workDir, cols, rows, writeWSText, writeWSBinary, sendStatus, sendErr)
+	b.runColabExecFallbackTerminalWithRoot(ctx, cancel, ws, nk, tabID, workDir, spec.JasnaRoot, cols, rows, writeWSText, writeWSBinary, sendStatus, sendErr)
 }
 
 func (b *Bridge) buildProxyHTTPClients(accountID, targetURL string, timeout time.Duration) (reqClient *http.Client, wsClient *http.Client) {
@@ -302,18 +302,44 @@ func (b *Bridge) tryColabJupyterTerminalWithProxySpec(
 }
 
 func buildExecShellScript(cwd, command string) string {
+	return buildExecShellScriptWithRoot(cwd, command, "")
+}
+
+func buildExecShellScriptWithRoot(cwd, command, jasnaRoot string) string {
 	b64Cwd := base64.StdEncoding.EncodeToString([]byte(cwd))
 	b64Cmd := base64.StdEncoding.EncodeToString([]byte(command))
-	return fmt.Sprintf(`import base64, os, subprocess, sys
+	b64Root := base64.StdEncoding.EncodeToString([]byte(strings.TrimSpace(jasnaRoot)))
+	return fmt.Sprintf(`import base64, os, shutil, subprocess, sys
 _cwd = os.path.expanduser(base64.b64decode(%q).decode("utf-8", "replace") or "/content")
 if not os.path.isdir(_cwd):
     _cwd = "/content"
 _cmd = base64.b64decode(%q).decode("utf-8", "replace")
+_raw_root = base64.b64decode(%q).decode("utf-8", "replace").strip() or "~/jasna-pipeline"
+_root = os.path.expanduser(_raw_root)
+_cfg = os.path.expanduser(os.environ.get("JASNA_ONLINE_CONFIG_DIR") or "~/.jasna-studio/config-online")
+try:
+    os.makedirs(_cfg, mode=0o700, exist_ok=True)
+    os.chmod(_cfg, 0o700)
+except Exception:
+    pass
+_has_cfg = os.path.isdir(_cfg) and any(True for _, _, _fs in os.walk(_cfg) if _fs)
+if not _has_cfg:
+    for _cand in (os.path.join(_root, "config-online"), os.path.expanduser("~/jasna-pipeline/config-online")):
+        if os.path.isdir(_cand) and any(True for _, _, _fs in os.walk(_cand) if _fs):
+            try:
+                shutil.copytree(_cand, _cfg, dirs_exist_ok=True)
+                break
+            except Exception:
+                pass
+_env = os.environ.copy()
+_env["XDG_CONFIG_HOME"] = _cfg
+_env["JASNA_ROOT"] = _root
+_env["PATH"] = os.path.join(_root, "bin") + ":" + os.path.join(_root, "current") + ":" + _env.get("PATH", "")
 _wrap = _cmd + "\n__rc=$?\n_p=\"$(pwd -P 2>/dev/null || pwd)\"\nprintf '\\n%s%%s__%%d__\\n' \"$(printf '%%s' \"$_p\" | base64 -w0 2>/dev/null || printf '%%s' \"$_p\" | base64 | tr -d '\\n')\" \"$__rc\"\nexit $__rc\n"
-_proc = subprocess.run(["bash", "-lc", _wrap], cwd=_cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+_proc = subprocess.run(["bash", "-lc", _wrap], cwd=_cwd, env=_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 if _proc.stdout:
     sys.stdout.write(_proc.stdout.decode("utf-8", "replace"))
-`, b64Cwd, b64Cmd, execShellSentinelPrefix)
+`, b64Cwd, b64Cmd, b64Root, execShellSentinelPrefix)
 }
 
 func parseExecShellOutput(raw, fallbackCwd string) (output, nextCwd string, exitCode int) {
@@ -344,7 +370,11 @@ func parseExecShellOutput(raw, fallbackCwd string) (output, nextCwd string, exit
 }
 
 func (b *Bridge) runExecShellCommand(ctx context.Context, accountID, sessionName, cwd, command string) (output, nextCwd string, exitCode int, err error) {
-	script := buildExecShellScript(cwd, command)
+	return b.runExecShellCommandWithRoot(ctx, accountID, sessionName, cwd, command, "")
+}
+
+func (b *Bridge) runExecShellCommandWithRoot(ctx context.Context, accountID, sessionName, cwd, command, jasnaRoot string) (output, nextCwd string, exitCode int, err error) {
+	script := buildExecShellScriptWithRoot(cwd, command, jasnaRoot)
 	execCtx, execCancel := context.WithTimeout(ctx, 125*time.Second)
 	defer execCancel()
 
@@ -375,6 +405,21 @@ func (b *Bridge) runColabExecFallbackTerminal(
 	ws *websocket.Conn,
 	nk nodes.NodeKey,
 	tabID, workDir string,
+	cols, rows int,
+	writeWSText func(string),
+	writeWSBinary func([]byte),
+	sendStatus func(string),
+	sendErr func(string),
+) {
+	b.runColabExecFallbackTerminalWithRoot(ctx, cancel, ws, nk, tabID, workDir, "", cols, rows, writeWSText, writeWSBinary, sendStatus, sendErr)
+}
+
+func (b *Bridge) runColabExecFallbackTerminalWithRoot(
+	ctx context.Context,
+	cancel context.CancelFunc,
+	ws *websocket.Conn,
+	nk nodes.NodeKey,
+	tabID, workDir, jasnaRoot string,
 	_ int, _ int,
 	writeWSText func(string),
 	_ func([]byte),
@@ -396,7 +441,7 @@ func (b *Bridge) runColabExecFallbackTerminal(
 	if isTaskTab {
 		persistName := "cw_" + sanitizeTabID(tabID)
 		snapCmd := fmt.Sprintf("tmux capture-pane -p -S -60 -t %q 2>/dev/null || echo '[提示] 后台会话 %s 尚未启动或已结束'", "="+persistName, persistName)
-		if snapOut, _, _, err := b.runExecShellCommand(ctx, nk.AccountID, nk.ID, cwd, snapCmd); err == nil && strings.TrimSpace(snapOut) != "" {
+		if snapOut, _, _, err := b.runExecShellCommandWithRoot(ctx, nk.AccountID, nk.ID, cwd, snapCmd, jasnaRoot); err == nil && strings.TrimSpace(snapOut) != "" {
 			writeWSText("\x1b[90m--- 后台任务终端快照 (" + persistName + ") ---\x1b[0m\r\n")
 			writeWSText(strings.ReplaceAll(snapOut, "\n", "\r\n") + "\r\n")
 			writeWSText("\x1b[90m--- 快照结束 (可继续输入命令检查进度) ---\x1b[0m\r\n")
@@ -453,7 +498,7 @@ func (b *Bridge) runColabExecFallbackTerminal(
 
 		writeWSText("\r\n")
 		go func() {
-			out, nextCwd, _, execErr := b.runExecShellCommand(cmdCtx, nk.AccountID, nk.ID, curCwd, trimmed)
+			out, nextCwd, _, execErr := b.runExecShellCommandWithRoot(cmdCtx, nk.AccountID, nk.ID, curCwd, trimmed, jasnaRoot)
 			wasCancelled := cmdCtx.Err() != nil
 			cmdCancel()
 

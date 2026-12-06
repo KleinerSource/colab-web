@@ -349,7 +349,7 @@ export function TerminalModal({
 
         <div className="px-4 py-2 border-t border-slate-800 bg-slate-900/95 text-[11px] text-slate-400 flex flex-wrap items-center justify-between gap-2">
           <span>关闭弹窗仅断开当前终端视图，远端 tmux 后台会话会继续运行；点击右上角关闭按钮退出</span>
-          <span className="hidden sm:inline text-slate-500">支持直接键盘输入、粘贴及使用 Esc / Ctrl+C</span>
+          <span className="hidden sm:inline text-slate-500">支持滚轮上下滚动历史、框选自动复制（按住 Shift 原生选中）及 Esc / Ctrl+C</span>
         </div>
       </div>
     </div>

@@ -8,9 +8,11 @@ struct JasnaPreflightSheet: View {
     var nodeDisplayName: String = ""
     var initialReport: PreflightReport? = nil
     var onDeployRequested: (() -> Void)? = nil
+    var onDownloadWeights: (() -> Void)? = nil
 
     @State private var report: PreflightReport?
     @State private var isLoading = false
+    @State private var isDownloadingWeights = false
     @State private var errorMessage: String?
     @State private var copiedKey: String?
 
@@ -126,6 +128,14 @@ struct JasnaPreflightSheet: View {
             LabeledContent("GitHub 发布源", value: report.githubReachable ? (report.latestReleaseTag ?? "可达") : "不可达")
             LabeledContent("Jasna 路径", value: report.jasnaRoot)
             LabeledContent("工作目录", value: report.workDir)
+            if let weightsReady = report.weightsReady {
+                let modelText = report.weightsModel ?? "ltx"
+                let val = weightsReady
+                    ? "已就绪 (\(modelText))"
+                    : "缺 \(report.weightsMissing?.count ?? 0) 个文件 (\(modelText))"
+                LabeledContent("LTX 模型权重", value: val)
+                    .foregroundColor(weightsReady ? .primary : .orange)
+            }
             if !report.missingDeps.isEmpty {
                 LabeledContent("缺失依赖", value: report.missingDeps.joined(separator: ", "))
                     .foregroundColor(.orange)
@@ -197,6 +207,26 @@ struct JasnaPreflightSheet: View {
                             .font(.caption2)
                             .foregroundColor(.secondary)
                     }
+                    if check.key == "weights", check.status != "pass" {
+                        let hasPartial = !(report.weightsPartial?.isEmpty ?? true)
+                        Button {
+                            if let onDownloadWeights {
+                                dismiss()
+                                onDownloadWeights()
+                            } else {
+                                Task { await triggerWeightsDownload() }
+                            }
+                        } label: {
+                            Label(
+                                hasPartial ? "续传下载权重" : "单独下载权重",
+                                systemImage: "arrow.down.circle.fill"
+                            )
+                            .font(.caption.weight(.semibold))
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.orange)
+                        .disabled(isDownloadingWeights)
+                    }
                     if let cmd = check.remediationCmd, !cmd.isEmpty {
                         HStack(spacing: 8) {
                             Text(cmd)
@@ -247,6 +277,18 @@ struct JasnaPreflightSheet: View {
             report = try await store.api.jasnaPreflight(session: session, force: force)
         } catch {
             errorMessage = error.localizedDescription
+        }
+    }
+
+    private func triggerWeightsDownload() async {
+        isDownloadingWeights = true
+        defer { isDownloadingWeights = false }
+        do {
+            _ = try await store.api.jasnaDeploy(session: session, stage: "weights")
+            store.showToast(.success, title: "已启动 LTX 模型权重预下载")
+            dismiss()
+        } catch {
+            store.showToast(.error, title: "启动权重下载失败", detail: error.localizedDescription)
         }
     }
 }

@@ -24,8 +24,12 @@ import (
 )
 
 var (
-	videoProbeFn = ffprobeHasVideo
+	videoProbeFn          = ffprobeHasVideo
 	reGenericVideoIdxName = regexp.MustCompile(`^video_\d+\.[a-z0-9]+$`)
+	workerJasnaCooldown   = 15 * time.Minute
+	workerRetrySleepFn    = sleepInterruptible
+	workerEnsureWeightsFn = ensureLTXModelWeights
+	workerRunJasnaFn      = runJasnaProcessWithHook
 )
 
 var (
@@ -177,6 +181,7 @@ type TaskStatus struct {
 	QueuePosition    int              `json:"queue_position,omitempty"`
 	CreatedAt        string           `json:"created_at,omitempty"`
 	StartedAt        string           `json:"started_at,omitempty"`
+	JasnaStartedAt   string           `json:"jasna_started_at,omitempty"`
 	UpdatedAt        string           `json:"updated_at,omitempty"`
 	FinishedAt       string           `json:"finished_at,omitempty"`
 	DurationSec      int64            `json:"duration_sec"`
@@ -202,19 +207,191 @@ func recomputeTaskCounts(st *TaskStatus) {
 	}
 }
 
+var (
+	activeChildPTY  *os.File
+	ptyRelayOnce    sync.Once
+)
+
 func setActiveChild(cmd *exec.Cmd) {
+	setActiveChildWithPTY(cmd, nil)
+}
+
+func setActiveChildWithPTY(cmd *exec.Cmd, ptmx *os.File) {
 	activeChildMu.Lock()
 	activeChildCmd = cmd
+	activeChildPTY = ptmx
 	activeChildMu.Unlock()
 }
 
 func interruptActiveChild() {
 	activeChildMu.Lock()
 	c := activeChildCmd
+	ptmx := activeChildPTY
 	activeChildMu.Unlock()
+	if ptmx != nil {
+		_, _ = ptmx.Write([]byte{3})
+	}
 	if c != nil && c.Process != nil {
+		interruptProcessGroup(c.Process.Pid)
 		_ = c.Process.Signal(os.Interrupt)
 	}
+}
+
+func ensurePTYStdinRelay() {
+	if !isTerminalFile(os.Stdin) {
+		return
+	}
+	ptyRelayOnce.Do(func() {
+		go func() {
+			buf := make([]byte, 256)
+			for {
+				n, err := os.Stdin.Read(buf)
+				if n > 0 {
+					activeChildMu.Lock()
+					ptmx := activeChildPTY
+					activeChildMu.Unlock()
+					if ptmx != nil {
+						_, _ = ptmx.Write(buf[:n])
+					}
+				}
+				if err != nil {
+					return
+				}
+			}
+		}()
+	})
+}
+
+func shouldAutoConfirmModelDownload(line string) bool {
+	low := strings.ToLower(strings.TrimSpace(line))
+	if low == "" {
+		return false
+	}
+	hasDownload := strings.Contains(low, "download") || strings.Contains(low, "下载")
+	if !hasDownload {
+		return false
+	}
+	hasModelTarget := strings.Contains(low, "model") ||
+		strings.Contains(low, "weight") ||
+		strings.Contains(low, "ltx") ||
+		strings.Contains(low, "gb") ||
+		strings.Contains(low, "file") ||
+		strings.Contains(low, "模型") ||
+		strings.Contains(low, "权重")
+	if !hasModelTarget {
+		return false
+	}
+	return strings.Contains(low, "[y/n]") ||
+		strings.Contains(low, "[n/y]") ||
+		strings.Contains(low, "(y/n)") ||
+		strings.Contains(low, "proceed?") ||
+		strings.Contains(low, "continue?") ||
+		strings.Contains(low, "yes/no") ||
+		strings.Contains(low, "confirm")
+}
+
+func streamProcessWithPTY(cmd *exec.Cmd, autoConfirm bool, onLine func(line string, sep byte), logBoth func(string)) ([]string, string, int, error) {
+	ptmx, err := startProcessPTY(cmd, 40, 160)
+	if err != nil {
+		if cmd.Stdin == nil {
+			cmd.Stdin = os.Stdin
+		}
+		return streamProcess(cmd, onLine)
+	}
+	ensurePTYStdinRelay()
+	setActiveChildWithPTY(cmd, ptmx)
+	defer func() {
+		setActiveChildWithPTY(nil, nil)
+		_ = ptmx.Close()
+	}()
+
+	var tail []string
+	var fullBuf strings.Builder
+	var lineBuf []byte
+	readBuf := make([]byte, 256)
+	var lastAutoConfirm time.Time
+	prevCR := false
+
+	flush := func(sep byte) {
+		if len(lineBuf) == 0 {
+			return
+		}
+		txt := string(lineBuf)
+		lineBuf = lineBuf[:0]
+		if onLine != nil {
+			onLine(txt, sep)
+		}
+		if fullBuf.Len() < 128*1024 {
+			fullBuf.WriteString(txt)
+			fullBuf.WriteByte(sep)
+		}
+		if sep == '\n' {
+			clean := strings.TrimSpace(txt)
+			if clean != "" {
+				tail = append(tail, truncateStr(clean, 300))
+				if len(tail) > 12 {
+					tail = tail[1:]
+				}
+			}
+		}
+	}
+
+	for {
+		n, readErr := ptmx.Read(readBuf)
+		if n > 0 {
+			for _, b := range readBuf[:n] {
+				if b == '\n' {
+					if prevCR {
+						// Complete \r\n sequence cleanly as a single newline
+						prevCR = false
+						flush('\n')
+						continue
+					}
+					flush('\n')
+					continue
+				}
+				if prevCR {
+					flush('\r')
+					prevCR = false
+				}
+				if b == '\r' {
+					prevCR = true
+					continue
+				}
+				lineBuf = append(lineBuf, b)
+			}
+			if autoConfirm && len(lineBuf) > 0 && shouldAutoConfirmModelDownload(string(lineBuf)) {
+				if lastAutoConfirm.IsZero() || time.Since(lastAutoConfirm) >= 5*time.Second {
+					lastAutoConfirm = time.Now()
+					_, _ = ptmx.Write([]byte("y\n"))
+					flush('\n')
+					if logBoth != nil {
+						logBoth("[jasna-studio] 检测到模型权重下载确认提示，已自动确认开始下载...")
+					}
+				}
+			}
+		}
+		if readErr != nil {
+			if prevCR {
+				flush('\r')
+				prevCR = false
+			}
+			break
+		}
+	}
+	flush('\n')
+
+	waitErr := cmd.Wait()
+	rc := 0
+	if waitErr != nil {
+		var exitErr *exec.ExitError
+		if errors.As(waitErr, &exitErr) {
+			rc = exitErr.ExitCode()
+		} else {
+			rc = 1
+		}
+	}
+	return tail, fullBuf.String(), rc, waitErr
 }
 
 func streamProcess(cmd *exec.Cmd, onLine func(line string, sep byte)) ([]string, string, int, error) {
@@ -473,24 +650,29 @@ func collectActiveTaskGPUCounts(excludeTaskID string) map[string]int {
 }
 
 func runJasnaProcess(m *TaskManifest, taskID, inputPath, outputPath string, isDir bool, logBoth func(string), logLineRaw func(string, byte)) ([]string, int, error) {
+	tail, _, rc, err := runJasnaProcessWithHook(m, taskID, inputPath, outputPath, isDir, logBoth, logLineRaw, nil)
+	return tail, rc, err
+}
+
+func runJasnaProcessWithHook(m *TaskManifest, taskID, inputPath, outputPath string, isDir bool, logBoth func(string), logLineRaw func(string, byte), onJasnaLaunch func(time.Time)) ([]string, string, int, error) {
 	jasnaRoot := resolveJasnaRoot(m.JasnaRoot)
 	curDir := filepath.Join(jasnaRoot, "current")
 	jasnaBin := filepath.Join(curDir, "jasna")
 	if !isExecFile(jasnaBin) {
-		return nil, 1, fmt.Errorf("尚未检测到 Jasna 运行时 (%s)，请先完成部署安装", jasnaBin)
+		return nil, "", 1, fmt.Errorf("尚未检测到 Jasna 运行时 (%s)，请先完成部署安装", jasnaBin)
 	}
 
-	_ = os.MkdirAll(filepath.Join(jasnaRoot, "config-online"), 0o700)
+	_ = os.MkdirAll(resolveJasnaOnlineConfigDir(jasnaRoot), 0o700)
 	installLock, err := os.OpenFile(filepath.Join(jasnaRoot, "install.lock"), os.O_CREATE|os.O_RDWR, 0o600)
 	if err == nil {
 		defer installLock.Close()
 		if err := flockFile(installLock, false, true); err != nil {
-			return nil, 1, errors.New("正在安装或更新，请稍后重试。")
+			return nil, "", 1, errors.New("正在安装或更新，请稍后重试。")
 		}
 	}
 
 	if err := ensureColabNvidiaLibs(logBoth); err != nil {
-		return nil, 1, err
+		return nil, "", 1, err
 	}
 
 	inputPath = expandHomeTilde(inputPath)
@@ -501,11 +683,11 @@ func runJasnaProcess(m *TaskManifest, taskID, inputPath, outputPath string, isDi
 	}
 	if isDir {
 		if !dirExists(inputPath) {
-			return nil, 1, errors.New("请指定存在的本地视频目录。")
+			return nil, "", 1, errors.New("请指定存在的本地视频目录。")
 		}
 		entries, err := os.ReadDir(inputPath)
 		if err != nil {
-			return nil, 1, err
+			return nil, "", 1, err
 		}
 		hasFile := false
 		for _, e := range entries {
@@ -515,14 +697,14 @@ func runJasnaProcess(m *TaskManifest, taskID, inputPath, outputPath string, isDi
 			}
 		}
 		if !hasFile {
-			return nil, 1, errors.New("输入目录为空，未找到任何文件。")
+			return nil, "", 1, errors.New("输入目录为空，未找到任何文件。")
 		}
 	} else {
 		if !fileExists(inputPath) {
-			return nil, 1, errors.New("请指定存在的本地输入视频。")
+			return nil, "", 1, errors.New("请指定存在的本地输入视频。")
 		}
 		if !ffprobeHasVideo(inputPath) {
-			return nil, 1, errors.New("输入文件无法读取为视频。")
+			return nil, "", 1, errors.New("输入文件无法读取为视频。")
 		}
 	}
 
@@ -531,17 +713,17 @@ func runJasnaProcess(m *TaskManifest, taskID, inputPath, outputPath string, isDi
 	}
 	if isDir {
 		if outputPath == inputPath || fileExists(outputPath) {
-			return nil, 1, errors.New("输出目录不能与输入目录相同，且不能是已存在的普通文件。")
+			return nil, "", 1, errors.New("输出目录不能与输入目录相同，且不能是已存在的普通文件。")
 		}
 		if err := os.MkdirAll(outputPath, 0o755); err != nil {
-			return nil, 1, err
+			return nil, "", 1, err
 		}
 	} else {
 		if outputPath == inputPath {
-			return nil, 1, errors.New("输出与输入指向同一文件。")
+			return nil, "", 1, errors.New("输出与输入指向同一文件。")
 		}
 		if err := os.MkdirAll(filepath.Dir(outputPath), 0o755); err != nil {
-			return nil, 1, err
+			return nil, "", 1, err
 		}
 	}
 
@@ -562,16 +744,16 @@ func runJasnaProcess(m *TaskManifest, taskID, inputPath, outputPath string, isDi
 	jobDir := filepath.Join(workDir, key)
 	jobWork := filepath.Join(jobDir, "work")
 	if err := os.MkdirAll(jobWork, 0o700); err != nil {
-		return nil, 1, err
+		return nil, "", 1, err
 	}
 
 	jobLock, err := os.OpenFile(filepath.Join(jobDir, "job.lock"), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
-		return nil, 1, err
+		return nil, "", 1, err
 	}
 	defer jobLock.Close()
 	if err := flockFile(jobLock, true, true); err != nil {
-		return nil, 1, errors.New("该输出路径已有任务正在处理。")
+		return nil, "", 1, errors.New("该输出路径已有任务正在处理。")
 	}
 
 	curTarget, _ := filepath.EvalSymlinks(curDir)
@@ -583,7 +765,7 @@ func runJasnaProcess(m *TaskManifest, taskID, inputPath, outputPath string, isDi
 	if existingSpec, err := os.ReadFile(specPath); err == nil {
 		trimmedSpec := strings.TrimSpace(string(existingSpec))
 		if trimmedSpec != sig && trimmedSpec != compatSig {
-			return nil, 1, errors.New("输入或处理规格已变化，请使用不同输出路径或新工作目录。")
+			return nil, "", 1, errors.New("输入或处理规格已变化，请使用不同输出路径或新工作目录。")
 		}
 		hasResume := false
 		_ = filepath.WalkDir(jobWork, func(p string, d os.DirEntry, walkErr error) error {
@@ -599,38 +781,38 @@ func runJasnaProcess(m *TaskManifest, taskID, inputPath, outputPath string, isDi
 	} else {
 		if !isDir {
 			if _, statErr := os.Stat(outputPath); statErr == nil {
-				return nil, 1, errors.New("输出文件已存在，拒绝覆盖。")
+				return nil, "", 1, errors.New("输出文件已存在，拒绝覆盖。")
 			}
 		}
 		if err := writeFileAtomic(specPath, []byte(sig+"\n"), 0o600); err != nil {
-			return nil, 1, err
+			return nil, "", 1, err
 		}
 	}
 
 	if isDir {
 		if fileExists(filepath.Join(jobDir, "done.dir")) && os.Getenv("JASNA_FORCE_RECHECK") != "1" {
 			logBoth("[jasna-studio] 目录批处理任务已完成，跳过重复推理。")
-			return nil, 0, nil
+			return nil, "", 0, nil
 		}
 	} else {
 		if fileExists(filepath.Join(jobDir, "done.sha256")) {
 			if verifyDoneSHA256(filepath.Join(jobDir, "done.sha256"), outputPath) {
 				logBoth("[jasna-studio] 任务已完成，跳过重复推理。")
-				return nil, 0, nil
+				return nil, "", 0, nil
 			}
-			return nil, 1, errors.New("已完成的输出文件校验失败。")
+			return nil, "", 1, errors.New("已完成的输出文件校验失败。")
 		}
 	}
 
 	if !hasCmd("nvidia-smi") || exec.Command("nvidia-smi").Run() != nil {
-		return nil, 1, errors.New("GPU 无法访问，先排查 NVIDIA 驱动。")
+		return nil, "", 1, errors.New("GPU 无法访问，先排查 NVIDIA 驱动。")
 	}
 	gpuIdx := strings.TrimSpace(m.GPUIndex)
 	if gpuIdx == "" || strings.EqualFold(gpuIdx, "auto") {
 		gpuIdx = "0"
 	}
 	if err := testNVENC(jasnaRoot, m.Codec, gpuIdx); err != nil {
-		return nil, 1, err
+		return nil, "", 1, err
 	}
 
 	if strings.HasPrefix(m.Model, "ltx") && detectIsColabEnv() {
@@ -711,30 +893,33 @@ func runJasnaProcess(m *TaskManifest, taskID, inputPath, outputPath string, isDi
 		env = append(env, "CUDA_VISIBLE_DEVICES="+gpuIdx)
 	}
 	cmd.Env = env
-	tail, combined, rc, runErr := streamProcess(cmd, func(txt string, sep byte) {
+	if onJasnaLaunch != nil {
+		onJasnaLaunch(time.Now())
+	}
+	tail, combined, rc, runErr := streamProcessWithPTY(cmd, true, func(txt string, sep byte) {
 		if logLineRaw != nil {
 			logLineRaw(txt, sep)
 		}
 		if latestFile != nil {
 			_, _ = latestFile.WriteString(txt + string(sep))
 		}
-	})
+	}, logBoth)
 
 	if cancelRequested.Load() {
-		return tail, rc, errors.New("用户手动取消")
+		return tail, combined, rc, errors.New("用户手动取消")
 	}
 	if runErr != nil || rc != 0 {
 		if rc == 0 {
 			rc = 1
 		}
-		return tail, rc, fmt.Errorf("Jasna 执行失败（退出码 %d），请检查日志。", rc)
+		return tail, combined, rc, fmt.Errorf("Jasna 执行失败（退出码 %d），请检查日志。", rc)
 	}
 	if reFatalLTX.MatchString(combined) {
-		return tail, 1, errors.New("LTX 运行时验证或推理失败。")
+		return tail, combined, 1, errors.New("LTX 运行时验证或推理失败。")
 	}
 	if m.Mode == "trial" {
 		logBoth("[jasna-studio] 试用结束（仅测速，不代表真实修复成功）。")
-		return tail, 0, nil
+		return tail, combined, 0, nil
 	}
 
 	if isDir {
@@ -742,32 +927,259 @@ func runJasnaProcess(m *TaskManifest, taskID, inputPath, outputPath string, isDi
 		tsvInfo, tsvErr := os.Stat(tsvPath)
 		if !fileExists(markerPath) && (tsvErr != nil || tsvInfo.Size() == 0) {
 			if !hasNonEmptyVideoInDir(outputPath) {
-				return tail, 1, errors.New("未收到官方导出成功回调且输出目录无有效视频文件。")
+				return tail, combined, 1, errors.New("未收到官方导出成功回调且输出目录无有效视频文件。")
 			}
 		}
 		_ = writeFileAtomic(filepath.Join(jobDir, "done.dir"), []byte("ok\n"), 0o600)
 		logBoth("目录批处理成功：" + outputPath)
-		return tail, 0, nil
+		return tail, combined, 0, nil
 	}
 
 	if !fileExists(markerPath) {
 		if !ffprobeHasVideo(outputPath) {
-			return tail, 1, errors.New("未收到官方导出成功回调。")
+			return tail, combined, 1, errors.New("未收到官方导出成功回调。")
 		}
 		logBoth("[jasna-studio] 提示：未检测到回调标记，但输出视频已存在且通过 FFprobe 校验，继续后续流程。")
 	}
 	if !ffprobeHasVideo(outputPath) {
-		return tail, 1, errors.New("输出视频校验失败。")
+		return tail, combined, 1, errors.New("输出视频校验失败。")
 	}
 	hexSum, err := computeFileSHA256(outputPath)
 	if err != nil {
-		return tail, 1, err
+		return tail, combined, 1, err
 	}
 	if err := writeFileAtomic(filepath.Join(jobDir, "done.sha256"), []byte(hexSum+"  "+outputPath+"\n"), 0o600); err != nil {
-		return tail, 1, err
+		return tail, combined, 1, err
 	}
 	logBoth("正式处理成功：" + outputPath)
-	return tail, 0, nil
+	return tail, combined, 0, nil
+}
+
+func sleepInterruptible(ctx context.Context, d time.Duration, onTick func(rem time.Duration)) bool {
+	if d <= 0 {
+		return !(cancelRequested.Load() || ctx.Err() != nil)
+	}
+	deadline := time.Now().Add(d)
+	lastTick := time.Time{}
+	for {
+		if cancelRequested.Load() || ctx.Err() != nil {
+			return false
+		}
+		rem := time.Until(deadline)
+		if rem <= 0 {
+			return true
+		}
+		if onTick != nil && (lastTick.IsZero() || time.Since(lastTick) >= 5*time.Second) {
+			onTick(rem)
+			lastTick = time.Now()
+		}
+		step := time.Second
+		if rem < step {
+			step = rem
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(step):
+		}
+	}
+}
+
+func formatShortDurationCN(d time.Duration) string {
+	sec := int64((d + time.Second - 1) / time.Second)
+	if sec < 0 {
+		sec = 0
+	}
+	if sec < 60 {
+		return fmt.Sprintf("%d 秒", sec)
+	}
+	m := sec / 60
+	s := sec % 60
+	if s == 0 {
+		return fmt.Sprintf("%d 分", m)
+	}
+	return fmt.Sprintf("%d 分 %d 秒", m, s)
+}
+
+func summarizeWorkerErrTail(tail []string, runErr error) string {
+	for i := len(tail) - 1; i >= 0; i-- {
+		s := strings.TrimSpace(tail[i])
+		if s != "" && !strings.HasPrefix(s, "[jasna-studio]") {
+			return truncateStr(s, 300)
+		}
+	}
+	if runErr != nil {
+		return truncateStr(runErr.Error(), 300)
+	}
+	return "Jasna 运行时异常退出"
+}
+
+func runJasnaWithInPlaceRetry(
+	ctx context.Context,
+	m *TaskManifest,
+	st *TaskStatus,
+	stPath, taskID, inputPath, outputPath string,
+	isDir bool,
+	setStage func(string, int, string, string, string),
+	logBoth func(string),
+	logRaw func(string, byte),
+) ([]string, int, error) {
+	weightFailCount := 0
+	jasnaAttempt := 0
+	backoffSteps := []time.Duration{30 * time.Second, 60 * time.Second, 120 * time.Second}
+
+	updateProgressText := func(stageName, msg string) {
+		if st == nil || stPath == "" {
+			return
+		}
+		_ = loadJSON(stPath, st)
+		st.Stage = stageName
+		st.ProgressText = msg
+		st.UpdatedAt = utcNow()
+		_ = saveJSONAtomic(stPath, st)
+	}
+
+	for {
+		if cancelRequested.Load() || ctx.Err() != nil {
+			return nil, 130, errors.New("用户手动取消")
+		}
+
+		if m != nil && !strings.EqualFold(strings.TrimSpace(m.Mode), "trial") && strings.HasPrefix(strings.ToLower(strings.TrimSpace(m.Model)), "ltx") {
+			if !hasAllLTXModelWeightsCached(m) {
+				setStage("downloading_weights", 0, "", "", "")
+			}
+			wErr := workerEnsureWeightsFn(ctx, m, logBoth)
+			if cancelRequested.Load() || ctx.Err() != nil {
+				return nil, 130, errors.New("用户手动取消")
+			}
+			if wErr != nil {
+				weightFailCount++
+				idx := weightFailCount - 1
+				if idx >= len(backoffSteps) {
+					idx = len(backoffSteps) - 1
+				}
+				waitDur := backoffSteps[idx]
+				errSummary := truncateStr(wErr.Error(), 240)
+				logBoth(fmt.Sprintf("[jasna-studio] LTX 模型权重预下载失败（未启动 Jasna，不占用激活码）: %s；将在 %s 后自动断点续传重试（第 %d 次）...", errSummary, formatShortDurationCN(waitDur), weightFailCount))
+				setStage("downloading_weights", 0, errSummary, "", "")
+				ok := workerRetrySleepFn(ctx, waitDur, func(rem time.Duration) {
+					updateProgressText("downloading_weights", fmt.Sprintf("LTX 权重下载失败（未占用激活码），%s 后断点续传重试（第 %d 次）", formatShortDurationCN(rem), weightFailCount))
+				})
+				if !ok {
+					return nil, 130, errors.New("用户手动取消")
+				}
+				continue
+			}
+			weightFailCount = 0
+		}
+
+		jasnaAttempt++
+		setStage("processing", 0, "", "", "")
+		var launchedAt time.Time
+		tail, combined, rc, runErr := workerRunJasnaFn(m, taskID, inputPath, outputPath, isDir, logBoth, logRaw, func(ts time.Time) {
+			launchedAt = ts
+			if st != nil && stPath != "" {
+				_ = loadJSON(stPath, st)
+				st.JasnaStartedAt = ts.UTC().Format(time.RFC3339)
+				st.UpdatedAt = utcNow()
+				_ = saveJSONAtomic(stPath, st)
+			}
+		})
+
+		if cancelRequested.Load() || ctx.Err() != nil {
+			return tail, 130, errors.New("用户手动取消")
+		}
+		if runErr == nil && rc == 0 {
+			return tail, 0, nil
+		}
+
+		errSummary := summarizeWorkerErrTail(tail, runErr)
+		if missing := parseMissingLTXWeightsFromOutput(combined); len(missing) > 0 {
+			jasnaRoot := resolveJasnaRoot(m.JasnaRoot)
+			curTarget := resolveCurrentReleaseTarget(jasnaRoot)
+			ver := extractVersionFromCurrentLink(jasnaRoot)
+			branch := resolveLTXWeightBranch(ver)
+			logBoth("[jasna-studio] 检测到 Jasna 报告缺失模型权重，正在后台补全下载: " + strings.Join(missing, ", "))
+			if wErr := ensureLTXModelWeightsForFiles(ctx, jasnaRoot, curTarget, branch, missing, logBoth); wErr != nil {
+				logBoth("[jasna-studio] 补全下载缺失权重失败，将在下次重试前继续尝试: " + wErr.Error())
+			}
+			if cancelRequested.Load() || ctx.Err() != nil {
+				return tail, 130, errors.New("用户手动取消")
+			}
+		}
+
+		var waitDur time.Duration
+		if !launchedAt.IsZero() {
+			rem := time.Until(launchedAt.Add(workerJasnaCooldown))
+			if rem > 10*time.Second {
+				waitDur = rem
+			} else {
+				waitDur = 10 * time.Second
+			}
+		} else {
+			idx := jasnaAttempt - 1
+			if idx >= len(backoffSteps) {
+				idx = len(backoffSteps) - 1
+			}
+			waitDur = backoffSteps[idx]
+		}
+
+		logBoth(fmt.Sprintf("[jasna-studio] Jasna 运行出错（%s），保留当前设备并将在 %s 后原地自动重试（第 %d 次，遵守 15 分钟激活限制）...", errSummary, formatShortDurationCN(waitDur), jasnaAttempt))
+		setStage("retrying", rc, errSummary, "", "")
+		ok := workerRetrySleepFn(ctx, waitDur, func(rem time.Duration) {
+			updateProgressText("retrying", fmt.Sprintf("Jasna 运行出错，保留当前设备并等待 %s 后原地自动重试（第 %d 次）", formatShortDurationCN(rem), jasnaAttempt))
+		})
+		if !ok {
+			return tail, 130, errors.New("用户手动取消")
+		}
+	}
+}
+
+func runUploadWithRetry(
+	ctx context.Context,
+	st *TaskStatus,
+	stPath string,
+	logBoth func(string),
+	uploadFn func() (string, error),
+) (string, error) {
+	backoffSteps := []time.Duration{30 * time.Second, 60 * time.Second, 120 * time.Second}
+	attempt := 0
+	for {
+		if cancelRequested.Load() || ctx.Err() != nil {
+			return "", errors.New("用户手动取消")
+		}
+		attempt++
+		rpath, err := uploadFn()
+		if cancelRequested.Load() || ctx.Err() != nil {
+			return "", errors.New("用户手动取消")
+		}
+		if err == nil {
+			return rpath, nil
+		}
+		idx := attempt - 1
+		if idx >= len(backoffSteps) {
+			idx = len(backoffSteps) - 1
+		}
+		waitDur := backoffSteps[idx]
+		errSummary := truncateStr(err.Error(), 240)
+		if logBoth != nil {
+			logBoth(fmt.Sprintf("[jasna-studio] 成品上传失败（%s），推理已完成且保留当前设备，%s 后自动重试上传（第 %d 次）...", errSummary, formatShortDurationCN(waitDur), attempt))
+		}
+		ok := workerRetrySleepFn(ctx, waitDur, func(rem time.Duration) {
+			if st == nil || stPath == "" {
+				return
+			}
+			_ = loadJSON(stPath, st)
+			st.Stage = "retrying"
+			st.Error = errSummary
+			st.ProgressText = fmt.Sprintf("上传出错，%s 后原地自动重试上传（第 %d 次）", formatShortDurationCN(rem), attempt)
+			st.UpdatedAt = utcNow()
+			_ = saveJSONAtomic(stPath, st)
+		})
+		if !ok {
+			return "", errors.New("用户手动取消")
+		}
+	}
 }
 
 func hasNonEmptyVideoInDir(dir string) bool {
@@ -865,9 +1277,11 @@ func cmdTaskRun(args []string) error {
 
 	setStage := func(stage string, rc int, errMsg, rpath, outp string) {
 		_ = loadJSON(stPath, &st)
-		if stage == "downloading" || stage == "activating" || stage == "processing" || stage == "uploading" {
+		if stage == "downloading" || stage == "downloading_weights" || stage == "activating" || stage == "processing" || stage == "uploading" || stage == "retrying" {
 			logBoth(fmt.Sprintf("=== [COLAB_STAGE:%s] ===", stage))
-			st.LastStage = stage
+			if stage != "retrying" {
+				st.LastStage = stage
+			}
 			if st.StartedAt == "" {
 				st.StartedAt = utcNow()
 			}
@@ -1825,6 +2239,9 @@ func runSingleMode(ctx context.Context, m *TaskManifest, st *TaskStatus, tdir, s
 	} else {
 		srcType := strings.ToLower(strings.TrimSpace(m.InputSource))
 		if srcType == "url" || srcType == "rclone" || srcType == "shared_path" {
+			if srcType == "url" || srcType == "rclone" {
+				setStage("downloading", 0, "", "", "")
+			}
 			item := TaskInputManifestItem{
 				Source:     srcType,
 				URL:        m.InputURL,
@@ -1849,6 +2266,9 @@ func runSingleMode(ctx context.Context, m *TaskManifest, st *TaskStatus, tdir, s
 			}
 			if stageErr != nil {
 				logBoth("[jasna-studio] 拉取输入视频失败: " + stageErr.Error())
+				_ = loadJSON(stPath, st)
+				st.LastStage = "downloading"
+				_ = saveJSONAtomic(stPath, st)
 				setStage("failed", 1, stageErr.Error(), "", "")
 				return stageErr
 			}
@@ -1859,8 +2279,7 @@ func runSingleMode(ctx context.Context, m *TaskManifest, st *TaskStatus, tdir, s
 			_ = saveJSONAtomic(stPath, st)
 		}
 
-		setStage("processing", 0, "", "", "")
-		_, rc, err := runJasnaProcess(m, m.ID, inputPath, outputFile, false, logBoth, logRaw)
+		_, rc, err := runJasnaWithInPlaceRetry(ctx, m, st, stPath, m.ID, inputPath, outputFile, false, setStage, logBoth, logRaw)
 		if cancelRequested.Load() {
 			setStage("cancelled", 130, "用户手动取消", "", "")
 			return errors.New("用户手动取消")
@@ -1880,17 +2299,24 @@ func runSingleMode(ctx context.Context, m *TaskManifest, st *TaskStatus, tdir, s
 		setStage("uploading", 0, "", "", outputFile)
 		var upErr error
 		destTarget := effectiveUploadDest(m.UploadMode, m.DriveDest, m.LocalCopyDir)
-		remotePath, upErr = uploadOneFile(
-			outputFile, m.UploadMode, m.UploadSuffix, destTarget, m.JasnaRoot,
-			m.DriveChunkSize, m.DriveTransfers, "", logBoth,
-			func(renamed string) {
-				outputFile = renamed
-				_ = loadJSON(stPath, st)
-				st.OutputPath = renamed
-				st.UpdatedAt = utcNow()
-				_ = saveJSONAtomic(stPath, st)
-			},
-		)
+		remotePath, upErr = runUploadWithRetry(ctx, st, stPath, logBoth, func() (string, error) {
+			setStage("uploading", 0, "", "", outputFile)
+			return uploadOneFile(
+				outputFile, m.UploadMode, m.UploadSuffix, destTarget, m.JasnaRoot,
+				m.DriveChunkSize, m.DriveTransfers, "", logBoth,
+				func(renamed string) {
+					outputFile = renamed
+					_ = loadJSON(stPath, st)
+					st.OutputPath = renamed
+					st.UpdatedAt = utcNow()
+					_ = saveJSONAtomic(stPath, st)
+				},
+			)
+		})
+		if cancelRequested.Load() {
+			setStage("cancelled", 130, "用户手动取消", "", "")
+			return errors.New("用户手动取消")
+		}
 		if upErr != nil {
 			logBoth("[jasna-studio] 上传失败: " + upErr.Error())
 			setStage("failed", 1, upErr.Error(), "", outputFile)
@@ -2033,7 +2459,7 @@ func runBatchMode(ctx context.Context, m *TaskManifest, st *TaskStatus, tdir, st
 			setStage("processing", 0, "", st.RemotePath, outRef)
 			logBoth(fmt.Sprintf("[jasna-studio] [%d/%d] 开始处理: %s -> %s", idx+1, total, inPath, outPath))
 
-			tail, rc, runErr := runJasnaProcess(m, m.ID, inPath, outPath, false, logBoth, logRaw)
+			tail, rc, runErr := runJasnaWithInPlaceRetry(ctx, m, st, stPath, m.ID, inPath, outPath, false, setStage, logBoth, logRaw)
 			if cancelRequested.Load() {
 				releaseLease()
 				it.Stage = "cancelled"
@@ -2156,7 +2582,7 @@ func runDirMode(m *TaskManifest, st *TaskStatus, tdir, stPath string, setStage f
 	scanDirItems(st, m.InputDir, m.OutputDir, m.OutputPattern, m.OutputFormat, stPath)
 	setStage("processing", 0, "", "", m.OutputDir)
 
-	_, rc, err := runJasnaProcess(m, m.ID, m.InputDir, m.OutputDir, true, logBoth, logRaw)
+	_, rc, err := runJasnaWithInPlaceRetry(context.Background(), m, st, stPath, m.ID, m.InputDir, m.OutputDir, true, setStage, logBoth, logRaw)
 	if cancelRequested.Load() {
 		setStage("cancelled", 130, "用户手动取消", "", m.OutputDir)
 		return errors.New("用户手动取消")

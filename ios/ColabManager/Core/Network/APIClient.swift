@@ -1167,14 +1167,34 @@ final class APIClient {
         return req
     }
 
-    func jasnaDeploy(session: String, version: String? = nil, update: Bool = false) async throws -> JasnaDeployStatus {
+    func jasnaDeploy(
+        session: String,
+        version: String? = nil,
+        update: Bool = false,
+        stage: String? = nil,
+        downloadWeights: Bool? = nil
+    ) async throws -> JasnaDeployStatus {
         struct Body: Encodable {
             let version: String?
             let update: Bool
+            let stage: String?
+            let downloadWeights: Bool?
+
+            enum CodingKeys: String, CodingKey {
+                case version
+                case update
+                case stage
+                case downloadWeights = "download_weights"
+            }
         }
         struct Resp: Codable { let deploy: JasnaDeployStatus }
         let seg = Self.encodePathSegment(session)
-        let res: Resp = try await request("/api/sessions/\(seg)/jasna/deploy", method: "POST", body: Body(version: version, update: update), timeout: 60)
+        let res: Resp = try await request(
+            "/api/sessions/\(seg)/jasna/deploy",
+            method: "POST",
+            body: Body(version: version, update: update, stage: stage, downloadWeights: downloadWeights),
+            timeout: 60
+        )
         return res.deploy
     }
 

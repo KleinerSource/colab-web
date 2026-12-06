@@ -110,3 +110,13 @@ func killProcessTree(_ int, _ syscall.Signal) error {
 }
 
 func ignoreSIGHUP() {}
+
+func isTerminalFile(_ *os.File) bool {
+	return false
+}
+
+func startProcessPTY(_ *exec.Cmd, _, _ int) (*os.File, error) {
+	return nil, fmt.Errorf("pty unsupported on non-linux")
+}
+
+func interruptProcessGroup(_ int) {}

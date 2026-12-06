@@ -19,6 +19,7 @@ var (
 	reGenericPct     = regexp.MustCompile(`\b(\d{1,3}(?:\.\d+)?)\s*%`)
 	reFrameRatio     = regexp.MustCompile(`(?i)(?:frame|step|frames)[s:=\s]+(\d+)\s*/\s*(\d+)`)
 	reDriveCopy      = regexp.MustCompile(`^\[DRIVE_COPY\]\s*(\d{1,3}(?:\.\d+)?)%\s*\|\s*(.+)$`)
+	reWeightPipePct  = regexp.MustCompile(`(\d{1,3}(?:\.\d+)?)%\|\s*(.+)$`)
 	reRcloneDetailed = regexp.MustCompile(`(?:Transferred:\s*|NOTICE:\s*|\b)(\d+(?:\.\d+)?\s*[KMGTPE]?i?B\s*/\s*\d+(?:\.\d+)?\s*[KMGTPE]?i?B),\s*(\d{1,3})%(?:,\s*([^,\r\n]+))?(?:,\s*ETA\s*([^\r\n]+))?`)
 	reRclonePct      = regexp.MustCompile(`Transferred:\s+[^,\r\n]+,\s*(\d{1,3})%(?:,\s*([^,\r\n]+))?(?:,\s*ETA\s*([^\r\n]+))?`)
 	reCurlTable      = regexp.MustCompile(`^\s*(\d{1,3})\s+(\S+)\s+(\d{1,3})\s+(\S+)\s+\d+\s+\S+\s+(\S+)\s+\S+\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s*$`)
@@ -528,7 +529,8 @@ func defaultPreparingDetail(stage string) string {
 
 func extractStageSlice(stage, rawText string) string {
 	switch stage {
-	case "downloading", "activating", "scanning", "encoding", "denoising", "processing", "upscaling", "exporting", "uploading":
+	case "downloading", "activating", "scanning", "encoding", "denoising", "processing", "upscaling", "exporting", "uploading",
+		"deploy_runtime", "deploy_rclone", "deploy_weights":
 	default:
 		return rawText
 	}
@@ -708,6 +710,9 @@ func ParseTaskStageAndProgressForModel(stage, mode, model, upscale, rawText stri
 	if stage == "waiting" {
 		return "waiting", 0, "等待排队中（前序任务结束后自动开始，或手动并行执行）", false, ""
 	}
+	if stage == "retrying" {
+		return "retrying", 0, "", false, ""
+	}
 	if stage == "succeeded" {
 		return "succeeded", 100, "全部阶段已完成", false, ""
 	}
@@ -751,6 +756,11 @@ func ParseTaskStageAndProgressForModel(stage, mode, model, upscale, rawText stri
 	for i := len(lines) - 1; i >= 0; i-- {
 		line := lines[i]
 		if m := reDriveCopy.FindStringSubmatch(line); len(m) == 3 {
+			if v, err := strconv.ParseFloat(m[1], 64); err == nil {
+				return stage, clampPct(v), strings.TrimSpace(m[2]), needsConfirm, confirmPrompt
+			}
+		}
+		if m := reWeightPipePct.FindStringSubmatch(line); len(m) == 3 {
 			if v, err := strconv.ParseFloat(m[1], 64); err == nil {
 				return stage, clampPct(v), strings.TrimSpace(m[2]), needsConfirm, confirmPrompt
 			}
@@ -848,10 +858,7 @@ func ParseTaskStageAndProgressForModel(stage, mode, model, upscale, rawText stri
 			if !strings.Contains(line, "% Total") && !strings.Contains(line, "% Received") {
 				if v, err := strconv.ParseFloat(m[1], 64); err == nil && v <= 100 {
 					progress = clampPct(v)
-					detail = line
-					if len(detail) > 90 {
-						detail = detail[:90]
-					}
+					detail = truncateRunes(line, 90)
 					return stage, progress, detail, needsConfirm, confirmPrompt
 				}
 			}
@@ -1554,7 +1561,8 @@ func taskHasStagingStage(t *TaskStatus) bool {
 	if t.InputRclonePath != "" || t.VideoURL != "" {
 		return true
 	}
-	return t.Stage == "downloading" || t.LastStage == "downloading"
+	return t.Stage == "downloading" || t.LastStage == "downloading" ||
+		t.Stage == "downloading_weights" || t.LastStage == "downloading_weights"
 }
 
 // BuildTaskStages builds the ordered stage steps (model-aware: [downloading] -> [activating] -> LTX scanning/encoding/denoising -> [upscaling] -> exporting -> [uploading])
@@ -1579,7 +1587,7 @@ func BuildTaskStages(t *TaskStatus, rawTail string) []StageStep {
 
 	curKey := t.Stage
 	isFailed := t.Stage == "failed" || t.Stage == "cancelled"
-	if isFailed {
+	if isFailed || t.Stage == "retrying" {
 		if t.LastStage != "" {
 			curKey = t.LastStage
 		} else if isLTX {
@@ -1666,7 +1674,9 @@ func BuildTaskStages(t *TaskStatus, rawTail string) []StageStep {
 	}
 
 	targetKey := curKey
-	if isLTX && targetKey == "processing" {
+	if targetKey == "downloading_weights" {
+		targetKey = "downloading"
+	} else if isLTX && targetKey == "processing" {
 		targetKey = "scanning"
 	} else if !isLTX && (targetKey == "scanning" || targetKey == "encoding" || targetKey == "denoising") {
 		targetKey = "processing"

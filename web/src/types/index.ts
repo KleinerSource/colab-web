@@ -160,6 +160,12 @@ export interface PreflightReport {
   jasna_installed: boolean;
   jasna_version?: string;
   activated: boolean;
+  weights_model?: string;
+  weights_branch?: string;
+  weights_ready?: boolean;
+  weights_present?: string[];
+  weights_missing?: string[];
+  weights_partial?: string[];
   rclone_installed?: boolean;
   rclone_version?: string;
   rclone_bin_path?: string;
@@ -742,9 +748,25 @@ export interface JasnaWorkerUpgradeResult {
   message: string;
 }
 
+export type DeployStageKey = 'runtime' | 'rclone' | 'weights';
+
+export interface JasnaDeployStageStep {
+  key: DeployStageKey | string;
+  label: string;
+  status: 'pending' | 'active' | 'done' | 'skipped' | 'failed';
+  progress: number;
+  detail?: string;
+  error?: string;
+  retryable?: boolean;
+  updated_at?: string;
+}
+
 export interface JasnaDeployStatus {
   stage: string;
   step?: string;
+  current_stage?: DeployStageKey | string;
+  failed_stage?: DeployStageKey | string;
+  stages?: JasnaDeployStageStep[];
   tmux_session: string;
   tab_id: string;
   tmux_alive: boolean;
@@ -1300,6 +1322,7 @@ export interface NodeScheduleCandidate {
   eligible_for_run: boolean;
   eligible_for_trial: boolean;
   ineligible_reasons?: string[];
+  license_cooldown_until?: string;
   score: number;
 }
 
@@ -1379,6 +1402,7 @@ export interface BatchDeployRequest {
   release_version?: string;
   max_concurrent?: number;
   auto_upgrade_worker?: boolean;
+  download_weights?: boolean;
   sync_rclone_config?: boolean;
   rclone_config?: string;
 }

@@ -2516,6 +2516,103 @@ func TestManagerDeployHandlesUpToDateSentinel(t *testing.T) {
 	}
 }
 
+func TestManagerDeployForwardsStageAndModelOptionsAndHydratesStages(t *testing.T) {
+	tmp := t.TempDir()
+	sessionsPath := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessionsPath, []byte(`{"g4":{"name":"g4","endpoint":"m-s-test"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "webcfg.json"), config.AppOverrides{
+		SessionConfigPath: sessionsPath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Update(func(c *config.AppConfig) {
+		c.Jasna.DefaultModel = "ltx"
+		c.Jasna.LTXFast = true
+		c.Jasna.LTXVAEEncoder = "half"
+		c.Jasna.LTXVAEDecoder = "max"
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var capturedDeployScript string
+	runner := &spyRunner{
+		onRun: func(args []string, script string) (colab.RunResult, error) {
+			if strings.Contains(script, workerReadySentinel) {
+				return colab.RunResult{Stdout: workerReadySentinel + "\n"}, nil
+			}
+			if strings.Contains(script, "deploy-start") {
+				capturedDeployScript = script
+				return colab.RunResult{Stdout: "__DEPLOY_LAUNCHED__\n"}, nil
+			}
+			return colab.RunResult{}, nil
+		},
+	}
+	mgr := NewManager(runner, store, nil, nil)
+	defer mgr.Shutdown()
+
+	dlFalse := false
+	st, err := mgr.Deploy(context.Background(), "g4", DeployRequest{
+		Stage:           "weights",
+		DownloadWeights: &dlFalse,
+	})
+	if err != nil {
+		t.Fatalf("Deploy returned unexpected error: %v", err)
+	}
+	if st == nil || st.Stage != "deploying" || !strings.Contains(st.Step, "权重") {
+		t.Fatalf("unexpected initial DeployStatus: %+v", st)
+	}
+	const b64Prefix = `_in = base64.b64decode("`
+	idxStart := strings.Index(capturedDeployScript, b64Prefix)
+	if idxStart < 0 {
+		t.Fatalf("expected base64 stdin payload in deploy script, got:\n%s", capturedDeployScript)
+	}
+	rest := capturedDeployScript[idxStart+len(b64Prefix):]
+	idxEnd := strings.Index(rest, `"`)
+	if idxEnd < 0 {
+		t.Fatalf("expected closing quote for base64 stdin payload")
+	}
+	rawJSON, decErr := base64.StdEncoding.DecodeString(rest[:idxEnd])
+	if decErr != nil {
+		t.Fatalf("failed to decode deploy stdin base64: %v", decErr)
+	}
+	payload := string(rawJSON)
+	if !strings.Contains(payload, `"stage":"weights"`) ||
+		!strings.Contains(payload, `"model":"ltx"`) ||
+		!strings.Contains(payload, `"ltx_fast":true`) ||
+		!strings.Contains(payload, `"download_weights":false`) {
+		t.Fatalf("expected deploy payload to include stage/model/ltx_fast/download_weights, got %s", payload)
+	}
+
+	// Verify hydrateRawOverview isolates deploy_weights log progress and preserves Stages
+	hydrated := mgr.hydrateRawOverview(context.Background(), "g4", rawOverviewPayload{
+		Deploy: &DeployStatus{
+			Stage:        "deploying",
+			Step:         "LTX 模型权重",
+			CurrentStage: "weights",
+			Stages: []DeployStageStep{
+				{Key: "runtime", Label: "Jasna 运行时", Status: "done", Progress: 100},
+				{Key: "rclone", Label: "远程上传组件 (rclone)", Status: "done", Progress: 100},
+				{Key: "weights", Label: "LTX 模型权重", Status: "active", Progress: 0},
+			},
+		},
+		DeployTail: strings.Join([]string{
+			"=== [COLAB_STAGE:deploy_runtime] ===",
+			"100% done",
+			"=== [COLAB_STAGE:deploy_weights] ===",
+			"[2026-12-06 12:30:00] 42.5%|权重 ltx-restore-alpha2-distill2-nvfp4.safetensors.enc: 2.1 GiB / 5.0 GiB (85.0 MB/s)",
+		}, "\n"),
+	})
+	if hydrated.Deploy == nil || hydrated.Deploy.Progress != 42.5 || !strings.Contains(hydrated.Deploy.ProgressText, "权重 ltx-restore") {
+		t.Fatalf("expected deploy_weights progress hydrated to 42.5, got %+v", hydrated.Deploy)
+	}
+	if len(hydrated.Deploy.Stages) != 3 || hydrated.Deploy.Stages[2].Progress != 42.5 {
+		t.Fatalf("expected active weights stage progress mirrored, got %+v", hydrated.Deploy.Stages)
+	}
+}
+
 func TestStandaloneJasnaScriptChecksVersionBeforeUpdate(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("..", "..", "scripts", "jasna-colab", "jasna.sh"))
 	if err != nil {
@@ -3368,8 +3465,9 @@ func TestPreflightColabFallsBackFromSSHToExecAndSendsRequestJSON(t *testing.T) {
 	payload := string(rawJSON)
 	if !strings.Contains(payload, `"jasna_root":"/content/jasna-custom"`) ||
 		!strings.Contains(payload, `"work_dir":"/content"`) ||
+		!strings.Contains(payload, `"model":"ltx-undistilled"`) ||
 		!strings.Contains(payload, `"upload_mode":"none"`) {
-		t.Fatalf("expected preflight stdin JSON to include jasna_root, work_dir, upload_mode=none (never inheriting global rclone), got %s", payload)
+		t.Fatalf("expected preflight stdin JSON to include jasna_root, work_dir, model, upload_mode=none (never inheriting global rclone), got %s", payload)
 	}
 }
 

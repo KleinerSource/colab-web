@@ -19,12 +19,16 @@ import (
 const preflightSentinel = "__JASNA_PREFLIGHT__"
 
 type PreflightRequest struct {
-	JasnaRoot  string `json:"jasna_root,omitempty"`
-	WorkDir    string `json:"work_dir,omitempty"`
-	UploadMode string `json:"upload_mode,omitempty"`
-	HTTPProxy  string `json:"http_proxy,omitempty"`
-	HTTPSProxy string `json:"https_proxy,omitempty"`
-	NoProxy    string `json:"no_proxy,omitempty"`
+	JasnaRoot     string `json:"jasna_root,omitempty"`
+	WorkDir       string `json:"work_dir,omitempty"`
+	UploadMode    string `json:"upload_mode,omitempty"`
+	Model         string `json:"model,omitempty"`
+	LTXFast       bool   `json:"ltx_fast,omitempty"`
+	LTXVAEEncoder string `json:"ltx_vae_encoder,omitempty"`
+	LTXVAEDecoder string `json:"ltx_vae_decoder,omitempty"`
+	HTTPProxy     string `json:"http_proxy,omitempty"`
+	HTTPSProxy    string `json:"https_proxy,omitempty"`
+	NoProxy       string `json:"no_proxy,omitempty"`
 }
 
 type PreflightCheck struct {
@@ -77,6 +81,12 @@ type PreflightReport struct {
 	JasnaInstalled    bool             `json:"jasna_installed"`
 	JasnaVersion      string           `json:"jasna_version,omitempty"`
 	Activated         bool             `json:"activated"`
+	WeightsModel      string           `json:"weights_model,omitempty"`
+	WeightsBranch     string           `json:"weights_branch,omitempty"`
+	WeightsReady      bool             `json:"weights_ready"`
+	WeightsPresent    []string         `json:"weights_present,omitempty"`
+	WeightsMissing    []string         `json:"weights_missing,omitempty"`
+	WeightsPartial    []string         `json:"weights_partial,omitempty"`
 	RcloneInstalled   bool             `json:"rclone_installed"`
 	RcloneVersion     string           `json:"rclone_version,omitempty"`
 	RcloneBinPath     string           `json:"rclone_bin_path,omitempty"`
@@ -303,6 +313,49 @@ func buildRclonePreflightCheck(rcloneBin, rcloneVer, rcloneCfgPath string, remot
 	chk.Detail = "一键部署将自动从官方源下载最新静态二进制并校验 CA 证书；若直连受限会自动回退系统包管理器。"
 	if pm != "" && pm != "none" {
 		chk.RemediationCmd = buildPkgInstallCommand(pm, []string{"rclone"}, !isRoot)
+	}
+	return chk
+}
+
+func buildWeightsPreflightCheck(res LTXWeightInspectResult, jasnaInstalled bool) PreflightCheck {
+	chk := PreflightCheck{
+		Key:   "weights",
+		Label: "LTX 模型权重缓存",
+	}
+	if !res.Required {
+		chk.Status = "pass"
+		chk.Summary = fmt.Sprintf("当前默认模型为 %s，无需额外下载 LTX 权重", res.Model)
+		return chk
+	}
+	if res.Ready {
+		chk.Status = "pass"
+		chk.Summary = fmt.Sprintf("已就绪 %d 个权重文件 (%s · 分支 %s · 合计 %s)", len(res.PresentFiles), res.Model, res.Branch, fmtSizeBytes(res.TotalBytes))
+		if len(res.PresentFiles) > 0 {
+			chk.Detail = "已缓存文件: " + strings.Join(res.PresentFiles, ", ")
+		}
+		return chk
+	}
+
+	chk.Status = "warn"
+	total := len(res.RequiredFiles)
+	present := len(res.PresentFiles)
+	missing := len(res.MissingFiles)
+	partial := len(res.PartialFiles)
+
+	switch {
+	case partial > 0 && present > 0:
+		chk.Summary = fmt.Sprintf("已缓存 %d/%d 个权重文件，另有 %d 个断点分片可续传（模型 %s · 分支 %s）", present, total, partial, res.Model, res.Branch)
+	case partial > 0:
+		chk.Summary = fmt.Sprintf("检测到 %d 个未完成断点分片，尚缺 %d/%d 个权重文件（模型 %s · 分支 %s）", partial, missing, total, res.Model, res.Branch)
+	case present > 0:
+		chk.Summary = fmt.Sprintf("已缓存 %d/%d 个权重文件，尚缺 %d 个（模型 %s · 分支 %s）", present, total, missing, res.Model, res.Branch)
+	case jasnaInstalled:
+		chk.Summary = fmt.Sprintf("尚未下载 LTX 模型权重（缺 %d/%d 个，模型 %s · 分支 %s，可在未激活状态单独预下载）", missing, total, res.Model, res.Branch)
+	default:
+		chk.Summary = fmt.Sprintf("尚未下载 LTX 模型权重（缺 %d/%d 个，模型 %s · 分支 %s，将在一键部署时自动预下载）", missing, total, res.Model, res.Branch)
+	}
+	if len(res.MissingFiles) > 0 {
+		chk.Detail = "缺失文件: " + strings.Join(res.MissingFiles, ", ") + "（预下载不占用激活码，支持断点续传）"
 	}
 	return chk
 }
@@ -808,6 +861,14 @@ func cmdPreflight() error {
 	// 11. Rclone & Remote Upload Component
 	checks = append(checks, buildRclonePreflightCheck(rcloneBin, rcloneVer, rcloneCfgPath, rcloneRemotes, req.UploadMode, pm, isRoot))
 
+	// 12. LTX Model Weights Cache
+	weightVer := jasnaVer
+	if weightVer == "" {
+		weightVer = latestTag
+	}
+	weightRes := inspectLTXWeights(jasnaRoot, weightVer, req.Model, req.LTXFast, req.LTXVAEEncoder, req.LTXVAEDecoder)
+	checks = append(checks, buildWeightsPreflightCheck(weightRes, jasnaInstalled))
+
 	readyToDeploy := archOK && len(gpus) > 0 && drvMajor >= 580 && jasnaWritable && workWritable &&
 		(jasnaInstalled || diskFreeGB == 0 || diskFreeGB >= 80) &&
 		(len(missingDeps) == 0 || canAuto)
@@ -842,6 +903,12 @@ func cmdPreflight() error {
 		JasnaInstalled:    jasnaInstalled,
 		JasnaVersion:      jasnaVer,
 		Activated:         activated,
+		WeightsModel:      weightRes.Model,
+		WeightsBranch:     weightRes.Branch,
+		WeightsReady:      weightRes.Ready,
+		WeightsPresent:    weightRes.PresentFiles,
+		WeightsMissing:    weightRes.MissingFiles,
+		WeightsPartial:    weightRes.PartialFiles,
 		RcloneInstalled:   rcloneInstalled,
 		RcloneVersion:     rcloneVer,
 		RcloneBinPath:     rcloneBin,

@@ -481,6 +481,9 @@ struct JasnaStudioView: View {
                     nodeDisplayName: selectedSessionObj?.name ?? selectedSession,
                     onDeployRequested: {
                         Task { await deploy(update: false) }
+                    },
+                    onDownloadWeights: {
+                        Task { await deploy(update: false, stage: "weights") }
                     }
                 )
                 .environmentObject(store)
@@ -824,7 +827,10 @@ struct JasnaStudioView: View {
                 hasRuntimeLimit: selectedSessionObj?.hasRuntimeLimit ?? false,
                 sessionCreatedAt: (selectedSessionObj?.hasRuntimeLimit ?? false) ? selectedSessionObj?.createdAt : nil,
                 rcloneQuota: (rcloneQuota?.hasQuota == true ? rcloneQuota : nil) ?? overview?.env.rcloneQuota,
-                onOpenCloudFiles: { store.openFileManager(session: selectedSession, source: .rclone) }
+                onOpenCloudFiles: { store.openFileManager(session: selectedSession, source: .rclone) },
+                onRetryDeployStage: { stage in
+                    Task { await deploy(update: false, stage: stage) }
+                }
             )
         } else if loading {
             HStack(spacing: 10) {
@@ -1343,17 +1349,30 @@ struct JasnaStudioView: View {
         }
     }
 
-    private func deploy(update: Bool) async {
+    private func deploy(update: Bool, stage: String? = nil) async {
         guard sessionExists else { return }
         deploying = true
         defer { deploying = false }
         do {
-            let deployStatus = try await store.api.jasnaDeploy(session: selectedSession, update: update)
+            let deployStatus = try await store.api.jasnaDeploy(session: selectedSession, update: update, stage: stage)
             if deployStatus.stage == "succeeded" {
                 let title = (deployStatus.step?.isEmpty == false) ? deployStatus.step! : "Jasna 已是最新版本"
                 store.showToast(.success, title: title, detail: deployStatus.progressText)
             } else {
-                store.showToast(.info, title: update ? "已启动 Jasna 更新" : "已启动 Jasna 部署")
+                let title: String
+                switch stage {
+                case "weights":
+                    title = "已启动 LTX 模型权重预下载"
+                case "rclone":
+                    title = "已启动 rclone 组件配置"
+                case "runtime":
+                    title = "已启动 Jasna 运行时重试"
+                case "resume":
+                    title = "已从失败阶段继续部署"
+                default:
+                    title = update ? "已启动 Jasna 更新" : "已启动 Jasna 部署"
+                }
+                store.showToast(.info, title: title)
             }
             await loadOverview()
         } catch {

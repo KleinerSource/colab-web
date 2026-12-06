@@ -25,13 +25,11 @@ struct JasnaEnvCardView: View {
     var sessionCreatedAt: String? = nil
     var rcloneQuota: RcloneQuota? = nil
     var onOpenCloudFiles: (() -> Void)? = nil
+    var onRetryDeployStage: ((String) -> Void)? = nil
 
     private var shouldShowDeployBanner: Bool {
         guard let deploy = overview.deploy else { return false }
-        if deploy.stage == "deploying" || deploy.needsConfirm == true {
-            return true
-        }
-        return deploy.stage == "failed" && !overview.env.jasnaInstalled
+        return deploy.stage == "deploying" || deploy.stage == "failed" || deploy.needsConfirm == true
     }
 
     private var jasnaStatusBadge: (text: String, color: Color, icon: String) {
@@ -605,6 +603,63 @@ struct JasnaEnvCardView: View {
                     .font(.caption2)
                     .foregroundColor(.red)
                     .lineLimit(2)
+            }
+
+            if let stages = deploy.stages, !stages.isEmpty {
+                FlowLayout(horizontalSpacing: 6, verticalSpacing: 6) {
+                    ForEach(stages) { st in
+                        let stColor: Color = {
+                            switch st.status {
+                            case "done", "skipped": return .green
+                            case "active": return .accentColor
+                            case "failed": return .red
+                            default: return .secondary
+                            }
+                        }()
+                        let stIcon: String = {
+                            switch st.status {
+                            case "done", "skipped": return "checkmark.circle.fill"
+                            case "active": return "arrow.triangle.2.circlepath"
+                            case "failed": return "exclamationmark.triangle.fill"
+                            default: return "clock"
+                            }
+                        }()
+                        let stText = st.status == "active" && st.progress > 0
+                            ? "\(st.label) \(Int(st.progress.rounded()))%"
+                            : st.label
+                        StatusBadge(text: stText, color: stColor, icon: stIcon, compact: true)
+                    }
+                }
+            }
+
+            if isFailed, let onRetryDeployStage {
+                HStack(spacing: 8) {
+                    let retryTarget = (deploy.failedStage == "weights") ? "weights" : "resume"
+                    let retryTitle = (deploy.failedStage == "weights") ? "仅重试权重下载" : "从失败阶段继续"
+                    ActionPillButton(
+                        title: retryTitle,
+                        icon: "arrow.clockwise",
+                        tint: .orange,
+                        variant: .primary,
+                        size: .compact,
+                        isLoading: deploying
+                    ) {
+                        onRetryDeployStage(retryTarget)
+                    }
+                    .disabled(deploying)
+
+                    if deploy.failedStage != "weights", let failed = deploy.failedStage, !failed.isEmpty {
+                        ActionPillButton(
+                            title: "仅重试当前阶段",
+                            tint: .secondary,
+                            variant: .tinted,
+                            size: .compact
+                        ) {
+                            onRetryDeployStage(failed)
+                        }
+                        .disabled(deploying)
+                    }
+                }
             }
 
             if deploy.needsConfirm == true {

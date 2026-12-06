@@ -1354,10 +1354,35 @@ func (m *Manager) Deploy(ctx context.Context, session string, req DeployRequest)
 	if ver != "" && !reVersionTag.MatchString(ver) {
 		return nil, errors.New("版本号必须符合 vX.Y.Z 格式，例如 v0.12.3")
 	}
+	stageMode := strings.ToLower(strings.TrimSpace(req.Stage))
+	switch stageMode {
+	case "", "all", "resume", "runtime", "rclone", "weights":
+	default:
+		return nil, fmt.Errorf("不支持的部署阶段 %q（仅支持 all, resume, runtime, rclone, weights）", req.Stage)
+	}
 
 	cfg := m.sessionJasnaConfig(session)
 	if ver == "" && cfg.ReleaseVersion != "" && reVersionTag.MatchString(cfg.ReleaseVersion) {
 		ver = cfg.ReleaseVersion
+	}
+	model := strings.TrimSpace(req.Model)
+	if model == "" {
+		model = strings.TrimSpace(cfg.DefaultModel)
+	}
+	if model == "" {
+		model = "ltx-undistilled"
+	}
+	ltxFast := cfg.LTXFast
+	if req.LTXFast != nil {
+		ltxFast = *req.LTXFast
+	}
+	vaeEnc := strings.TrimSpace(req.LTXVAEEncoder)
+	if vaeEnc == "" {
+		vaeEnc = cfg.LTXVAEEncoder
+	}
+	vaeDec := strings.TrimSpace(req.LTXVAEDecoder)
+	if vaeDec == "" {
+		vaeDec = cfg.LTXVAEDecoder
 	}
 	workDir := m.sessionWorkDir(session)
 	httpProxy, httpsProxy, noProxy := m.sessionNodeProxyEnv(session)
@@ -1367,6 +1392,11 @@ func (m *Manager) Deploy(ctx context.Context, session string, req DeployRequest)
 		"work_dir":         workDir,
 		"version":          ver,
 		"update":           req.Update,
+		"stage":            stageMode,
+		"model":            model,
+		"ltx_fast":         ltxFast,
+		"ltx_vae_encoder":  vaeEnc,
+		"ltx_vae_decoder":  vaeDec,
 		"upload_mode":      cfg.UploadMode,
 		"drive_dest":       cfg.DriveDest,
 		"rclone_config":    strings.TrimSpace(req.RcloneConfig),
@@ -1375,6 +1405,9 @@ func (m *Manager) Deploy(ctx context.Context, session string, req DeployRequest)
 		"http_proxy":       httpProxy,
 		"https_proxy":      httpsProxy,
 		"no_proxy":         noProxy,
+	}
+	if req.DownloadWeights != nil {
+		payload["download_weights"] = *req.DownloadWeights
 	}
 
 	res, err := m.execWorker(ctx, session, []string{"deploy-start"}, payload, 45)
@@ -1416,9 +1449,20 @@ func (m *Manager) Deploy(ctx context.Context, session string, req DeployRequest)
 		return nil, errors.New("启动远端 Jasna 部署任务失败，未收到成功确认")
 	}
 
+	initialStep := "准备部署环境"
+	switch stageMode {
+	case "weights":
+		initialStep = "准备预下载 LTX 模型权重"
+	case "rclone":
+		initialStep = "准备配置远程上传组件 (rclone)"
+	case "runtime":
+		initialStep = "准备安装/检查 Jasna 运行时"
+	case "resume":
+		initialStep = "从失败阶段继续部署"
+	}
 	initialStatus := DeployStatus{
 		Stage:       "deploying",
-		Step:        "准备部署环境",
+		Step:        initialStep,
 		TmuxSession: deployTmuxName,
 		TabID:       deployTabID,
 		TmuxAlive:   true,
@@ -3008,6 +3052,9 @@ func cloneOverview(ov *DeviceOverview) *DeviceOverview {
 	}
 	if ov.Deploy != nil {
 		d := *ov.Deploy
+		if ov.Deploy.Stages != nil {
+			d.Stages = append([]DeployStageStep(nil), ov.Deploy.Stages...)
+		}
 		cp.Deploy = &d
 	}
 	if ov.ActiveTask != nil {
@@ -3313,17 +3360,36 @@ func (m *Manager) hydrateRawOverview(ctx context.Context, session string, raw ra
 	jasnaRoot := strings.TrimRight(cfg.JasnaRoot, "/")
 	maxConc := effectiveMaxConcurrent(cfg)
 
-	if raw.Deploy != nil && raw.DeployTail != "" {
-		existingProgressText := strings.TrimSpace(raw.Deploy.ProgressText)
-		p, d, nc, cp := ParseProgressFromLog(raw.Deploy.Stage, raw.DeployTail)
-		raw.Deploy.Progress = p
-		if raw.Deploy.Stage == "succeeded" && existingProgressText != "" {
-			raw.Deploy.ProgressText = existingProgressText
-		} else {
-			raw.Deploy.ProgressText = d
+	if raw.Deploy != nil {
+		if raw.Deploy.Stage == "deploying" && raw.DeployTail != "" {
+			parseStage := raw.Deploy.Stage
+			if raw.Deploy.CurrentStage != "" {
+				parseStage = "deploy_" + raw.Deploy.CurrentStage
+			}
+			p, d, nc, cp := ParseProgressFromLog(parseStage, raw.DeployTail)
+			if p > 0 {
+				raw.Deploy.Progress = p
+			}
+			if strings.TrimSpace(d) != "" {
+				raw.Deploy.ProgressText = d
+			}
+			raw.Deploy.NeedsConfirm = nc
+			raw.Deploy.ConfirmPrompt = cp
+			if raw.Deploy.CurrentStage != "" {
+				for i := range raw.Deploy.Stages {
+					if raw.Deploy.Stages[i].Key == raw.Deploy.CurrentStage && raw.Deploy.Stages[i].Status == "active" {
+						if raw.Deploy.Progress > 0 && raw.Deploy.Stages[i].Progress == 0 {
+							raw.Deploy.Stages[i].Progress = raw.Deploy.Progress
+						}
+						if strings.TrimSpace(raw.Deploy.ProgressText) != "" && strings.TrimSpace(raw.Deploy.Stages[i].Detail) == "" {
+							raw.Deploy.Stages[i].Detail = raw.Deploy.ProgressText
+						}
+					}
+				}
+			}
+		} else if raw.Deploy.Stage == "succeeded" {
+			raw.Deploy.Progress = 100
 		}
-		raw.Deploy.NeedsConfirm = nc
-		raw.Deploy.ConfirmPrompt = cp
 	}
 
 	for i := range raw.Tasks {
@@ -4195,6 +4261,15 @@ func (m *Manager) Preflight(ctx context.Context, session string, force bool) (*P
 			if ce.data.RcloneRemotes != nil {
 				cp.RcloneRemotes = append([]string(nil), ce.data.RcloneRemotes...)
 			}
+			if ce.data.WeightsPresent != nil {
+				cp.WeightsPresent = append([]string(nil), ce.data.WeightsPresent...)
+			}
+			if ce.data.WeightsMissing != nil {
+				cp.WeightsMissing = append([]string(nil), ce.data.WeightsMissing...)
+			}
+			if ce.data.WeightsPartial != nil {
+				cp.WeightsPartial = append([]string(nil), ce.data.WeightsPartial...)
+			}
 			if ce.data.Checks != nil {
 				cp.Checks = append([]PreflightCheck(nil), ce.data.Checks...)
 			}
@@ -4206,10 +4281,18 @@ func (m *Manager) Preflight(ctx context.Context, session string, force bool) (*P
 	jasnaRoot := strings.TrimRight(cfg.JasnaRoot, "/")
 	workDir := m.sessionWorkDir(session)
 	httpProxy, httpsProxy, noProxy := m.sessionNodeProxyEnv(session)
-	preflightPayload := map[string]string{
-		"jasna_root":  jasnaRoot,
-		"work_dir":    workDir,
-		"upload_mode": strings.TrimSpace(cfg.UploadMode),
+	model := strings.TrimSpace(cfg.DefaultModel)
+	if model == "" {
+		model = "ltx-undistilled"
+	}
+	preflightPayload := map[string]any{
+		"jasna_root":      jasnaRoot,
+		"work_dir":        workDir,
+		"upload_mode":     strings.TrimSpace(cfg.UploadMode),
+		"model":           model,
+		"ltx_fast":        cfg.LTXFast,
+		"ltx_vae_encoder": strings.TrimSpace(cfg.LTXVAEEncoder),
+		"ltx_vae_decoder": strings.TrimSpace(cfg.LTXVAEDecoder),
 	}
 	if httpProxy != "" {
 		preflightPayload["http_proxy"] = httpProxy
@@ -4405,7 +4488,10 @@ else:
         or os.path.exists("/usr/lib/x86_64-linux-gnu/libcuda.so.1")
     ):
         _env.pop("LD_LIBRARY_PATH", None)
-    _env["XDG_CONFIG_HOME"] = os.path.join(_root, "config-online")
+    _canonical_cfg = os.path.expanduser(os.environ.get("JASNA_ONLINE_CONFIG_DIR") or "~/.jasna-studio/config-online")
+    _legacy_cfg = os.path.join(_root, "config-online")
+    _has_canonical = os.path.isdir(_canonical_cfg) and any(True for _, _, _fs in os.walk(_canonical_cfg) if _fs)
+    _env["XDG_CONFIG_HOME"] = _canonical_cfg if _has_canonical else _legacy_cfg
     _ver = ""
     _act = False
     try:

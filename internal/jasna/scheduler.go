@@ -45,16 +45,22 @@ func (e *gpuOverloadError) Unwrap() error {
 	return errGPUOverloadedLowVRAM
 }
 
+type nodeCooldownInfo struct {
+	Until  time.Time
+	Reason string
+}
+
 // Scheduler orchestrates local-first ManagedTasks across all eligible compute nodes.
 type Scheduler struct {
 	mgr       *Manager
 	poolStore *TaskPoolStore
 
-	mu                sync.Mutex
-	dispatchMu        sync.Mutex
-	inFlight          map[string]int // nodeKey -> reserved dispatching slots
-	nodeOfflineStreak map[string]int
-	seenOverview      map[string]bool
+	mu                  sync.Mutex
+	dispatchMu          sync.Mutex
+	inFlight            map[string]int // nodeKey -> reserved dispatching slots
+	nodeOfflineStreak   map[string]int
+	nodeLicenseCooldown map[string]nodeCooldownInfo
+	seenOverview        map[string]bool
 	externalTasks     map[string]ManagedTask
 	lastExternalSig   map[string]string
 	notifiedTerminal  map[string]struct{}
@@ -72,11 +78,12 @@ type Scheduler struct {
 // NewScheduler constructs a multi-node scheduler backed by poolStore.
 func NewScheduler(mgr *Manager, poolStore *TaskPoolStore) *Scheduler {
 	return &Scheduler{
-		mgr:               mgr,
-		poolStore:         poolStore,
-		inFlight:          make(map[string]int),
-		nodeOfflineStreak: make(map[string]int),
-		seenOverview:      make(map[string]bool),
+		mgr:                 mgr,
+		poolStore:           poolStore,
+		inFlight:            make(map[string]int),
+		nodeOfflineStreak:   make(map[string]int),
+		nodeLicenseCooldown: make(map[string]nodeCooldownInfo),
+		seenOverview:        make(map[string]bool),
 		externalTasks:     make(map[string]ManagedTask),
 		lastExternalSig:   make(map[string]string),
 		notifiedTerminal:  make(map[string]struct{}),
@@ -404,6 +411,7 @@ func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	now := time.Now()
 
 	var sessions []colab.SessionInfo
 	if s.mgr.nodeReg != nil {
@@ -713,16 +721,40 @@ func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 		if cand.DeployBusy {
 			trialReasons = append(trialReasons, "正在部署中")
 		}
-		cand.EligibleForTrial = cand.Online && cand.OverviewReady && cand.JasnaInstalled && !cand.DeployBusy && len(trialReasons) == 0
+
+		cdInfo, hasCD := s.activeNodeLicenseCooldown(nodeKey, now)
+		for _, rt := range ov.Tasks {
+			if rt.LocalOnly || strings.TrimSpace(rt.JasnaStartedAt) == "" {
+				continue
+			}
+			if js, ok := parseTaskTimestamp(rt.JasnaStartedAt); ok {
+				until := js.Add(jasnaLicenseCooldown)
+				if until.After(now) && (!hasCD || until.After(cdInfo.Until)) {
+					cdInfo = nodeCooldownInfo{Until: until, Reason: "激活码冷却中"}
+					hasCD = true
+				}
+			}
+		}
+		inLicenseCooldown := hasCD && cdInfo.Until.After(now)
+		if inLicenseCooldown {
+			cand.LicenseCooldownUntil = cdInfo.Until.UTC().Format(time.RFC3339)
+			rem := cdInfo.Until.Sub(now)
+			cdReason := fmt.Sprintf("激活码冷却中（至 %s，约 %s 后可再次启动 Jasna）",
+				cdInfo.Until.Local().Format("15:04:05"),
+				FormatDurationCN(int64(math.Ceil(rem.Seconds()))))
+			trialReasons = append(trialReasons, cdReason)
+		}
+
+		cand.EligibleForTrial = cand.Online && cand.OverviewReady && cand.JasnaInstalled && !cand.DeployBusy && !inLicenseCooldown && len(trialReasons) == 0
 
 		runReasons := append([]string(nil), trialReasons...)
 		if cand.JasnaInstalled && !cand.Activated {
 			runReasons = append(runReasons, "未在线激活")
 		}
 		cand.IneligibleReasons = runReasons
-		cand.EligibleForRun = cand.Online && cand.OverviewReady && cand.JasnaInstalled && cand.Activated && !cand.DeployBusy && len(runReasons) == 0
+		cand.EligibleForRun = cand.Online && cand.OverviewReady && cand.JasnaInstalled && cand.Activated && !cand.DeployBusy && !inLicenseCooldown && len(runReasons) == 0
 
-		if !cand.JasnaInstalled || cand.DeployBusy {
+		if !cand.JasnaInstalled || cand.DeployBusy || inLicenseCooldown {
 			cand.FreeSlots = 0
 		} else {
 			cand.FreeSlots = max(0, autoLimit-cand.ActiveSlots)
@@ -863,6 +895,17 @@ func checkNodeEligibleForTaskWithForce(cand NodeScheduleCandidate, task ManagedT
 	}
 	if cand.DeployBusy {
 		return false, "正在部署中"
+	}
+	if cand.LicenseCooldownUntil != "" {
+		if until, ok := parseTaskTimestamp(cand.LicenseCooldownUntil); ok {
+			now := time.Now()
+			if now.Before(until) {
+				rem := until.Sub(now)
+				return false, fmt.Sprintf("激活码冷却中（至 %s，约 %s 后可再次启动 Jasna）",
+					until.Local().Format("15:04:05"),
+					FormatDurationCN(int64(math.Ceil(rem.Seconds()))))
+			}
+		}
 	}
 	if task.Spec.Mode != "trial" && !cand.Activated {
 		return false, "未在线激活"
@@ -1064,6 +1107,93 @@ func (s *Scheduler) runDispatchCycle() {
 			pending = s.poolStore.PendingTasksOrdered()
 			nodesSnapshot = s.EvaluateNodes(context.Background())
 		}
+
+		now := time.Now()
+		// First re-dispatch any running tasks parked in Stage=="retrying" on their assigned node once cooldown/backoff expires.
+		activeNow := s.poolStore.ActiveTasks()
+		for _, task := range activeNow {
+			if task.State != StateRunning || !strings.EqualFold(strings.TrimSpace(task.Stage), "retrying") {
+				continue
+			}
+			assignedKey := strings.TrimSpace(task.AssignedNode)
+			if assignedKey == "" {
+				continue
+			}
+			if task.RetryAfter != "" {
+				if ra, ok := parseTaskTimestamp(task.RetryAfter); ok && now.Before(ra) {
+					continue
+				}
+			}
+			canonAssigned := canonicalSessionKey(assignedKey)
+			nodeIdx := -1
+			for i := range nodesSnapshot {
+				if canonicalSessionKey(nodesSnapshot[i].NodeKey) == canonAssigned || inFlightKey(nodesSnapshot[i].NodeKey) == inFlightKey(assignedKey) {
+					nodeIdx = i
+					break
+				}
+			}
+			if nodeIdx < 0 {
+				continue
+			}
+			nd := nodesSnapshot[nodeIdx]
+			if !nd.Online || !nd.OverviewReady || !nd.JasnaInstalled || nd.DeployBusy {
+				continue
+			}
+			if nd.LicenseCooldownUntil != "" {
+				if until, ok := parseTaskTimestamp(nd.LicenseCooldownUntil); ok && now.Before(until) {
+					continue
+				}
+			}
+			if task.Spec.Mode != "trial" && !nd.Activated {
+				continue
+			}
+			if nd.InFlightSlots > 0 {
+				continue
+			}
+			// Parked retrying task counts for 1 ActiveSlot of its own when RemoteTaskID==""
+			if nd.ActiveSlots > 1 {
+				continue
+			}
+			flightKey := inFlightKey(nd.NodeKey)
+			s.mu.Lock()
+			s.inFlight[flightKey]++
+			s.mu.Unlock()
+
+			nowISO := now.UTC().Format(time.RFC3339)
+			_, updErr := s.poolStore.Update(task.ID, func(t *ManagedTask) error {
+				if t.State != StateRunning || !strings.EqualFold(strings.TrimSpace(t.Stage), "retrying") {
+					return errors.New("task is no longer retrying")
+				}
+				t.State = StateDispatching
+				t.Stage = "queued"
+				t.RemoteTaskID = ""
+				t.WaitReason = ""
+				t.RetryAfter = ""
+				t.Error = ""
+				t.ProgressText = "正在原节点 " + nd.Name + " 自动重试..."
+				t.DispatchedAt = nowISO
+				t.UpdatedAt = nowISO
+				return nil
+			})
+			if updErr != nil {
+				s.mu.Lock()
+				if s.inFlight[flightKey] > 0 {
+					s.inFlight[flightKey]--
+				}
+				s.mu.Unlock()
+				continue
+			}
+			nodesSnapshot[nodeIdx].InFlightSlots++
+			nodesSnapshot[nodeIdx].FreeSlots = 0
+			changed = true
+			toLaunch = append(toLaunch, dispatchJob{
+				taskID:   task.ID,
+				nodeKey:  nd.NodeKey,
+				nodeName: nd.Name,
+				provider: nd.Provider,
+			})
+		}
+
 		if len(pending) == 0 {
 			return
 		}
@@ -1078,8 +1208,6 @@ func (s *Scheduler) runDispatchCycle() {
 			}
 			busyGPUByNode[nd.NodeKey] = m
 		}
-
-		now := time.Now()
 		for _, task := range pending {
 			if task.RetryAfter != "" {
 				if ra, ok := parseTaskTimestamp(task.RetryAfter); ok && now.Before(ra) {
@@ -1269,7 +1397,7 @@ func (s *Scheduler) executeDispatch(taskID, nodeKey, nodeName, provider string) 
 		nextOrder := s.poolStore.NextQueueOrder()
 		var terminalNotify bool
 		var colabRequeuedNode string
-		var requeueEventTitle, requeueEventDetail string
+		var parkRetryEventTitle, parkRetryEventDetail string
 		updated, ok := s.poolStore.UpdateIfExists(taskID, func(t *ManagedTask) bool {
 			canonKey := canonicalSessionKey(nodeKey)
 			if t.State != StateDispatching || (canonKey != "" && canonicalSessionKey(t.AssignedNode) != canonKey) {
@@ -1287,52 +1415,61 @@ func (s *Scheduler) executeDispatch(taskID, nodeKey, nodeName, provider string) 
 				Error:      detailedErr,
 			})
 			isColabTask := isColabNodeKey(nodeKey) || strings.EqualFold(provider, "colab")
-			if !taskUsesNodeLocalInput(*t) && isColabTask && s.mgr != nil && s.mgr.requireOnlineSession(nodeKey) != nil && t.RetryCount < maxColabReclaimRequeues {
+			nodeDeleted := s.mgr != nil && s.mgr.requireOnlineSession(nodeKey) != nil
+			if nodeDeleted {
+				if taskUsesNodeLocalInput(*t) {
+					terminalNotify = true
+					t.State = StateFailed
+					t.Stage = "failed"
+					t.WaitReason = ""
+					t.Error = fmt.Sprintf("原设备 %s 已删除或到期移除，节点本地文件任务无法迁移至其他设备", nodeName)
+					t.ProgressText = t.Error
+					t.FinishedAt = nowISO
+					t.UpdatedAt = nowISO
+					return true
+				}
 				t.RetryCount++
-				adjustDispatchPolicyForReclaimedColab(t, canonKey)
-				resetManagedTaskForRequeue(t, nowISO, fmt.Sprintf("原 Colab 设备 %s 已被回收，已自动回到队列等待新设备", nodeName))
+				if isColabTask {
+					adjustDispatchPolicyForReclaimedColab(t, canonKey)
+				}
+				resetManagedTaskForRequeue(t, nowISO, fmt.Sprintf("原设备 %s 已删除或到期移除，已自动回到等待队列", nodeName))
+				t.QueueOrder = nextOrder
 				colabRequeuedNode = nodeKey
 				return true
 			}
-			limit := effectiveErrorRetryLimit(*t)
-			if limit > 0 && t.RetryCount < limit {
-				t.RetryCount++
-				waitReason := fmt.Sprintf("%s，自动重试 (%d/%d)", detailedErr, t.RetryCount, limit)
-				resetManagedTaskForRequeue(t, nowISO, waitReason)
-				t.QueueOrder = nextOrder
-				requeueEventTitle = fmt.Sprintf("派发失败，任务已回队重试 (%d/%d) · %s", t.RetryCount, limit, t.Title)
-				requeueEventDetail = detailedErr
-				return true
-			}
-			if limit > 0 {
-				pauseManagedTaskAfterRetries(t, nowISO, detailedErr, t.RetryCount, limit)
-				terminalNotify = true
-				return true
-			}
-			terminalNotify = true
-			t.State = StateFailed
-			t.Stage = "failed"
-			t.WaitReason = ""
+			// Node still exists: keep task bound to this device and retry in place without returning to Waiting Queue
+			t.RetryCount++
+			t.State = StateRunning
+			t.Stage = "retrying"
+			t.RemoteTaskID = ""
+			t.TmuxAlive = false
 			t.Error = detailedErr
-			t.ProgressText = detailedErr
-			t.FinishedAt = nowISO
+			t.RetryAfter = time.Now().UTC().Add(15 * time.Second).Format(time.RFC3339)
+			t.WaitReason = fmt.Sprintf("%s，保留当前设备并将在 15 秒后原地重试（第 %d 次）", detailedErr, t.RetryCount)
+			t.ProgressText = t.WaitReason
+			t.FinishedAt = ""
 			t.UpdatedAt = nowISO
+			parkRetryEventTitle = fmt.Sprintf("派发瞬时报错，保留设备原地重试（第 %d 次）· %s", t.RetryCount, t.Title)
+			parkRetryEventDetail = detailedErr
 			return true
 		})
 		if colabRequeuedNode != "" {
 			s.mgr.purgeSessionCaches(colabRequeuedNode)
+			s.clearNodeLicenseCooldown(colabRequeuedNode)
 			s.recordPoolEvent(eventlog.LevelWarning, "jasna.requeued",
-				fmt.Sprintf("Colab 设备已回收，任务已回到队列 · %s", task.Title),
-				fmt.Sprintf("原节点 %s 已回收或离线（%s），任务已回到等待队列并等待新设备就绪后重派。", nodeName, errMsg),
+				fmt.Sprintf("设备已移除，任务已回到队列 · %s", task.Title),
+				fmt.Sprintf("原节点 %s 已删除或到期移除（%s），任务已回到等待队列等待新设备调度。", nodeName, errMsg),
 				colabRequeuedNode, taskID)
-		} else if requeueEventTitle != "" {
-			s.recordPoolEvent(eventlog.LevelWarning, "jasna.requeued", requeueEventTitle, requeueEventDetail, nodeKey, taskID)
+		} else if parkRetryEventTitle != "" {
+			s.recordPoolEvent(eventlog.LevelWarning, "jasna.retrying", parkRetryEventTitle, parkRetryEventDetail, nodeKey, taskID)
 		}
 		if ok && terminalNotify {
 			s.notifyManagedTerminal(updated)
 		}
 		s.emitSnapshot(true)
-		s.Nudge()
+		if colabRequeuedNode != "" {
+			s.Nudge()
+		}
 		return
 	}
 
@@ -1854,6 +1991,9 @@ func (s *Scheduler) reconcileSucceededRemoteTasksForNode(nodeKey string, ov *Dev
 			} else if t.StartedAt == "" {
 				t.StartedAt = nowISO
 			}
+			if rt.JasnaStartedAt != "" {
+				t.JasnaStartedAt = rt.JasnaStartedAt
+			}
 			finAt := strings.TrimSpace(rt.FinishedAt)
 			if finAt == "" {
 				finAt = nowISO
@@ -1865,6 +2005,11 @@ func (s *Scheduler) reconcileSucceededRemoteTasksForNode(nodeKey string, ov *Dev
 		})
 		if updatedOK && adopted {
 			changed = true
+			if rt.JasnaStartedAt != "" {
+				if js, ok := parseTaskTimestamp(rt.JasnaStartedAt); ok {
+					s.recordNodeLicenseCooldown(nodeKey, js, "任务已完成")
+				}
+			}
 			s.notifyManagedTerminal(updated)
 		}
 	}
@@ -1965,6 +2110,9 @@ func (s *Scheduler) reconcileActiveRemoteTasksForNode(nodeKey string, ov *Device
 			} else if t.StartedAt == "" {
 				t.StartedAt = nowISO
 			}
+			if rt.JasnaStartedAt != "" {
+				t.JasnaStartedAt = rt.JasnaStartedAt
+			}
 			if rt.UpdatedAt != "" {
 				t.UpdatedAt = rt.UpdatedAt
 			} else {
@@ -2056,6 +2204,9 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 		if mt.State == StateDispatching && mt.RemoteTaskID == "" {
 			continue
 		}
+		if mt.State == StateRunning && strings.EqualFold(strings.TrimSpace(mt.Stage), "retrying") && mt.RemoteTaskID == "" {
+			continue
+		}
 		var rt TaskStatus
 		var found bool
 		if mt.RemoteTaskID != "" {
@@ -2075,7 +2226,6 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 			if isFreshDispatchGrace(mt, now) {
 				continue
 			}
-			nextOrder := s.poolStore.NextQueueOrder()
 			rawLostErr := strings.TrimSpace(rt.Error)
 			if rawLostErr == "" {
 				rawLostErr = "远端节点任务状态已清理（可能已重启或回收）"
@@ -2089,80 +2239,62 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 			}
 			detailedLostErr := FormatManagedFailureReason(rawLostErr, lostStageKey, rt.Stages, mt.Spec.Mode, rt.ExitCode)
 			var requeueEventTitle, requeueEventDetail string
+			var lostCooldownStart time.Time
+			var lostCooldownReason string
 			shouldNotifyLost := false
-			// Remote VM lost /tmp state -> treat as node-lost failure or auto-reassign
+			// Remote VM lost /tmp state while node is still alive:
+			// downloading failure -> immediately abandon to history & free device;
+			// runtime/Jasna loss -> keep on this device & retry in place (honoring 15m cooldown).
 			updated, ok := s.poolStore.UpdateIfExists(mt.ID, func(t *ManagedTask) bool {
 				if t.State != StateRunning || (t.RemoteTaskID != "" && t.RemoteTaskID != rt.ID) {
 					return false
 				}
 				prevStartedAt := t.StartedAt
+				prevJasnaStartedAt := t.JasnaStartedAt
 				prevDispatchedAt := t.DispatchedAt
 				t.TmuxAlive = false
 				finishLatestAttempt(t, "failed", detailedLostErr, nowISO)
-				limit := effectiveErrorRetryLimit(*t)
-				if limit > 0 && lostStageKey == "downloading" && isNonRetryableDownloadError(detailedLostErr) {
-					pauseManagedTaskNonRetryable(t, nowISO, detailedLostErr)
+				if lostStageKey == "downloading" {
+					abandonManagedTaskDownloadFailure(t, nowISO, detailedLostErr)
 					shouldNotifyLost = true
 					return true
 				}
-				if limit > 0 && t.RetryCount < limit {
-					retryAfter, elapsed, needsCooldown := computeJasnaLicenseRetryAfter(lostStageKey, prevStartedAt, prevDispatchedAt, nowISO, now)
-					t.RetryCount++
-					var waitReason string
-					if needsCooldown {
-						remaining := retryAfter.Sub(now)
-						waitReason = fmt.Sprintf("节点 %s %s，任务运行时长 %s（未满 15 分钟），等待激活码释放至 %s（约 %s 后）自动重试 (%d/%d)",
-							mt.AssignedNodeName, detailedLostErr, FormatDurationCN(int64(elapsed.Seconds())),
-							retryAfter.Local().Format("15:04:05"), FormatDurationCN(int64(math.Ceil(remaining.Seconds()))), t.RetryCount, limit)
-						resetManagedTaskForRequeue(t, nowISO, waitReason)
-						t.RetryAfter = retryAfter.UTC().Format(time.RFC3339)
-						requeueEventTitle = fmt.Sprintf("远端状态丢失，等待激活码释放后重试 (%d/%d) · %s", t.RetryCount, limit, t.Title)
-						requeueEventDetail = fmt.Sprintf("节点 %s: %s（运行时长 %s，将于 %s 自动重试）", mt.AssignedNodeName, detailedLostErr, FormatDurationCN(int64(elapsed.Seconds())), retryAfter.Local().Format("15:04:05"))
-					} else {
-						extra := ""
-						if isJasnaLicenseCooldownStage(lostStageKey) {
-							extra = "（已运行满 15 分钟，立即重试）"
-						}
-						waitReason = fmt.Sprintf("节点 %s %s%s，自动重试 (%d/%d)", mt.AssignedNodeName, detailedLostErr, extra, t.RetryCount, limit)
-						resetManagedTaskForRequeue(t, nowISO, waitReason)
-						requeueEventTitle = fmt.Sprintf("远端状态丢失，任务已回队重试 (%d/%d) · %s", t.RetryCount, limit, t.Title)
-						requeueEventDetail = fmt.Sprintf("节点 %s: %s", mt.AssignedNodeName, detailedLostErr)
-					}
-					t.QueueOrder = nextOrder
-					return true
+				retryAfter, elapsed, needsCooldown := computeJasnaLicenseRetryAfterWithJasnaStart(lostStageKey, prevJasnaStartedAt, prevStartedAt, prevDispatchedAt, nowISO, now)
+				if needsCooldown {
+					lostCooldownStart = retryAfter.Add(-jasnaLicenseCooldown)
+					lostCooldownReason = detailedLostErr
+				} else if !isJasnaLicenseCooldownStage(lostStageKey) {
+					retryAfter = now.Add(15 * time.Second)
 				}
-				if limit > 0 {
-					pauseManagedTaskAfterRetries(t, nowISO, detailedLostErr, t.RetryCount, limit)
-					shouldNotifyLost = true
-					return true
+				nodeName := strings.TrimSpace(t.AssignedNodeName)
+				if nodeName == "" {
+					nodeName = nodeKey
 				}
-				t.State = StateFailed
-				t.Stage = "failed"
-				t.Error = detailedLostErr
-				t.FinishedAt = nowISO
-				t.UpdatedAt = nowISO
-				shouldNotifyLost = true
+				parkManagedTaskForSameNodeRetry(t, nodeKey, nowISO, detailedLostErr, retryAfter, elapsed, needsCooldown, isJasnaLicenseCooldownStage(lostStageKey))
+				requeueEventTitle = fmt.Sprintf("远端状态丢失，保留设备原地自动重试（第 %d 次）· %s", t.RetryCount, t.Title)
+				requeueEventDetail = fmt.Sprintf("节点 %s: %s", nodeName, t.WaitReason)
 				return true
 			})
 			if ok {
+				if !lostCooldownStart.IsZero() {
+					s.recordNodeLicenseCooldown(nodeKey, lostCooldownStart, lostCooldownReason)
+				}
 				if requeueEventTitle != "" {
-					s.recordPoolEvent(eventlog.LevelWarning, "jasna.requeued", requeueEventTitle, requeueEventDetail, nodeKey, mt.ID)
+					s.recordPoolEvent(eventlog.LevelWarning, "jasna.retrying", requeueEventTitle, requeueEventDetail, nodeKey, mt.ID)
 				}
 				if shouldNotifyLost {
 					s.notifyManagedTerminal(updated)
+					freedSlot = true
 				}
 				stateChanged = true
-				freedSlot = true
 			}
 			continue
 		}
 
-		nextOrderForRetry := 0
-		if rt.Stage == "failed" {
-			nextOrderForRetry = s.poolStore.NextQueueOrder()
-		}
 		shouldNotifyTerminal := false
 		var requeueEventTitle, requeueEventDetail string
+		var nodeCooldownStart time.Time
+		var nodeCooldownReason string
 		updated, ok := s.poolStore.UpdateIfExists(mt.ID, func(t *ManagedTask) bool {
 			if isManagedTerminalState(t.State) {
 				return false
@@ -2174,6 +2306,7 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 			prevStage := t.Stage
 			prevLastStage := t.LastStage
 			prevStartedAt := t.StartedAt
+			prevJasnaStartedAt := t.JasnaStartedAt
 			prevDispatchedAt := t.DispatchedAt
 			prevProgress := t.Progress
 			prevText := t.ProgressText
@@ -2214,8 +2347,20 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 			if rt.StartedAt != "" {
 				t.StartedAt = rt.StartedAt
 			}
+			if rt.JasnaStartedAt != "" {
+				t.JasnaStartedAt = rt.JasnaStartedAt
+			}
 			if rt.UpdatedAt != "" {
 				t.UpdatedAt = rt.UpdatedAt
+			}
+
+			effectiveJasnaStarted := strings.TrimSpace(rt.JasnaStartedAt)
+			if effectiveJasnaStarted == "" {
+				effectiveJasnaStarted = prevJasnaStartedAt
+			}
+			effectiveStarted := strings.TrimSpace(rt.StartedAt)
+			if effectiveStarted == "" {
+				effectiveStarted = prevStartedAt
 			}
 
 			switch rt.Stage {
@@ -2228,6 +2373,16 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 					t.FinishedAt = nowISO
 				}
 				finishLatestAttempt(t, "succeeded", "", t.FinishedAt)
+				succStage := resolveFailedStageKey(rt.LastStage, rt.Stages, prevLastStage, t.Spec.Mode, t.Spec.Model, t.Spec.Upscale)
+				if succStage == "" && prevStage != "" && prevStage != "succeeded" {
+					succStage = prevStage
+				}
+				if effectiveJasnaStarted != "" || isJasnaLicenseCooldownStage(succStage) {
+					if retryAfter, _, needsCD := computeJasnaLicenseRetryAfterWithJasnaStart(succStage, effectiveJasnaStarted, effectiveStarted, prevDispatchedAt, t.FinishedAt, now); needsCD {
+						nodeCooldownStart = retryAfter.Add(-jasnaLicenseCooldown)
+						nodeCooldownReason = "任务已完成"
+					}
+				}
 			case "failed":
 				failedStageKey := resolveFailedStageKey(rt.LastStage, rt.Stages, "", t.Spec.Mode, t.Spec.Model, t.Spec.Upscale)
 				if failedStageKey == "" {
@@ -2246,56 +2401,28 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 					finAt = nowISO
 				}
 				finishLatestAttempt(t, "failed", detailedErr, finAt)
-				limit := effectiveErrorRetryLimit(*t)
-				if limit > 0 && failedStageKey == "downloading" && isNonRetryableDownloadError(detailedErr) {
-					pauseManagedTaskNonRetryable(t, finAt, detailedErr)
+				if failedStageKey == "downloading" {
+					// Only video download failure abandons the task into persisted history and frees the device.
+					abandonManagedTaskDownloadFailure(t, finAt, detailedErr)
 					t.UpdatedAt = nowISO
 					stateChanged = true
 					freedSlot = true
 					shouldNotifyTerminal = true
 					return true
 				}
-				if limit > 0 && t.RetryCount < limit {
-					effectiveStarted := rt.StartedAt
-					if effectiveStarted == "" {
-						effectiveStarted = prevStartedAt
-					}
-					retryAfter, elapsed, needsCooldown := computeJasnaLicenseRetryAfter(failedStageKey, effectiveStarted, prevDispatchedAt, finAt, now)
-					t.RetryCount++
-					if needsCooldown {
-						remaining := retryAfter.Sub(now)
-						waitReason := fmt.Sprintf("%s，任务运行时长 %s（未满 15 分钟），等待激活码释放至 %s（约 %s 后）自动重试 (%d/%d)",
-							detailedErr, FormatDurationCN(int64(elapsed.Seconds())),
-							retryAfter.Local().Format("15:04:05"), FormatDurationCN(int64(math.Ceil(remaining.Seconds()))), t.RetryCount, limit)
-						resetManagedTaskForRequeue(t, nowISO, waitReason)
-						t.RetryAfter = retryAfter.UTC().Format(time.RFC3339)
-						requeueEventTitle = fmt.Sprintf("任务异常停止，等待激活码释放后重试 (%d/%d) · %s", t.RetryCount, limit, t.Title)
-						requeueEventDetail = fmt.Sprintf("节点 %s: %s（运行时长 %s，将于 %s 自动重试）", mt.AssignedNodeName, detailedErr, FormatDurationCN(int64(elapsed.Seconds())), retryAfter.Local().Format("15:04:05"))
-					} else {
-						extra := ""
-						if isJasnaLicenseCooldownStage(failedStageKey) {
-							extra = "（已运行满 15 分钟，立即重试）"
-						}
-						waitReason := fmt.Sprintf("%s%s，自动重试 (%d/%d)", detailedErr, extra, t.RetryCount, limit)
-						resetManagedTaskForRequeue(t, nowISO, waitReason)
-						requeueEventTitle = fmt.Sprintf("任务执行报错，已回队自动重试 (%d/%d) · %s", t.RetryCount, limit, t.Title)
-						requeueEventDetail = fmt.Sprintf("节点 %s: %s", mt.AssignedNodeName, detailedErr)
-					}
-					t.QueueOrder = nextOrderForRetry
-					stateChanged = true
-					freedSlot = true
-					return true
+				// Jasna/runtime failure never abandons the task and never returns to Waiting Queue while device exists.
+				retryAfter, elapsed, needsCooldown := computeJasnaLicenseRetryAfterWithJasnaStart(failedStageKey, effectiveJasnaStarted, effectiveStarted, prevDispatchedAt, finAt, now)
+				if needsCooldown {
+					nodeCooldownStart = retryAfter.Add(-jasnaLicenseCooldown)
+					nodeCooldownReason = detailedErr
+				} else if !isJasnaLicenseCooldownStage(failedStageKey) {
+					retryAfter = now.Add(15 * time.Second)
 				}
-				if limit > 0 {
-					pauseManagedTaskAfterRetries(t, finAt, detailedErr, t.RetryCount, limit)
-					t.UpdatedAt = nowISO
-					stateChanged = true
-					freedSlot = true
-					shouldNotifyTerminal = true
-					return true
-				}
-				t.State = StateFailed
-				t.FinishedAt = finAt
+				parkManagedTaskForSameNodeRetry(t, nodeKey, nowISO, detailedErr, retryAfter, elapsed, needsCooldown, isJasnaLicenseCooldownStage(failedStageKey))
+				requeueEventTitle = fmt.Sprintf("Jasna 运行异常，保留设备原地自动重试（第 %d 次）· %s", t.RetryCount, t.Title)
+				requeueEventDetail = fmt.Sprintf("节点 %s: %s", mt.AssignedNodeName, t.WaitReason)
+				stateChanged = true
+				return true
 			case "cancelled":
 				finishLatestAttempt(t, "cancelled", rt.Error, nowISO)
 				t.State = StateCancelled
@@ -2303,6 +2430,14 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 					t.FinishedAt = rt.FinishedAt
 				} else {
 					t.FinishedAt = nowISO
+				}
+				cancelStage := resolveFailedStageKey(rt.LastStage, rt.Stages, prevLastStage, t.Spec.Mode, t.Spec.Model, t.Spec.Upscale)
+				if cancelStage == "" && prevStage != "" && prevStage != "cancelled" {
+					cancelStage = prevStage
+				}
+				if retryAfter, _, needsCD := computeJasnaLicenseRetryAfterWithJasnaStart(cancelStage, effectiveJasnaStarted, effectiveStarted, prevDispatchedAt, t.FinishedAt, now); needsCD {
+					nodeCooldownStart = retryAfter.Add(-jasnaLicenseCooldown)
+					nodeCooldownReason = "任务已取消"
 				}
 			default:
 				t.State = StateRunning
@@ -2324,8 +2459,11 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 			return false
 		})
 		if ok {
+			if !nodeCooldownStart.IsZero() {
+				s.recordNodeLicenseCooldown(nodeKey, nodeCooldownStart, nodeCooldownReason)
+			}
 			if requeueEventTitle != "" {
-				s.recordPoolEvent(eventlog.LevelWarning, "jasna.requeued", requeueEventTitle, requeueEventDetail, nodeKey, mt.ID)
+				s.recordPoolEvent(eventlog.LevelWarning, "jasna.retrying", requeueEventTitle, requeueEventDetail, nodeKey, mt.ID)
 			}
 			if shouldNotifyTerminal {
 				s.notifyManagedTerminal(updated)
@@ -2411,7 +2549,19 @@ func (s *Scheduler) OnNodeOfflineConfirmed(nodeKey string, colabReclaimed bool) 
 }
 
 func effectiveErrorRetryLimit(t ManagedTask) int {
-	if taskUsesNodeLocalInput(t) || !t.Dispatch.AllowAutoReassign || t.Dispatch.Mode == DispatchModePinned {
+	if taskUsesNodeLocalInput(t) {
+		return 0
+	}
+	if t.Dispatch.Mode == DispatchModePinned {
+		if t.Dispatch.MaxRetries > 0 {
+			if t.Dispatch.MaxRetries > defaultAutoErrorMaxRetries {
+				return defaultAutoErrorMaxRetries
+			}
+			return t.Dispatch.MaxRetries
+		}
+		return 0
+	}
+	if !t.Dispatch.AllowAutoReassign {
 		return 0
 	}
 	if t.Dispatch.MaxRetries > 0 {
@@ -2421,6 +2571,53 @@ func effectiveErrorRetryLimit(t ManagedTask) int {
 		return t.Dispatch.MaxRetries
 	}
 	return defaultAutoErrorMaxRetries
+}
+
+func (s *Scheduler) recordNodeLicenseCooldown(nodeKey string, jasnaStart time.Time, reason string) {
+	nk := inFlightKey(nodeKey)
+	if nk == "" || jasnaStart.IsZero() {
+		return
+	}
+	until := jasnaStart.Add(jasnaLicenseCooldown)
+	if !until.After(time.Now()) {
+		return
+	}
+	s.mu.Lock()
+	if s.nodeLicenseCooldown == nil {
+		s.nodeLicenseCooldown = make(map[string]nodeCooldownInfo)
+	}
+	if existing, ok := s.nodeLicenseCooldown[nk]; !ok || until.After(existing.Until) {
+		s.nodeLicenseCooldown[nk] = nodeCooldownInfo{Until: until, Reason: reason}
+	}
+	s.mu.Unlock()
+}
+
+func (s *Scheduler) activeNodeLicenseCooldown(nodeKey string, now time.Time) (nodeCooldownInfo, bool) {
+	nk := inFlightKey(nodeKey)
+	if nk == "" {
+		return nodeCooldownInfo{}, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	info, ok := s.nodeLicenseCooldown[nk]
+	if !ok {
+		return nodeCooldownInfo{}, false
+	}
+	if !now.Before(info.Until) {
+		delete(s.nodeLicenseCooldown, nk)
+		return nodeCooldownInfo{}, false
+	}
+	return info, true
+}
+
+func (s *Scheduler) clearNodeLicenseCooldown(nodeKey string) {
+	nk := inFlightKey(nodeKey)
+	if nk == "" {
+		return
+	}
+	s.mu.Lock()
+	delete(s.nodeLicenseCooldown, nk)
+	s.mu.Unlock()
 }
 
 func countFailedAttemptsOnNode(attempts []TaskAttempt, nodeKey string) int {
@@ -2445,10 +2642,21 @@ func countFailedAttemptsOnNode(attempts []TaskAttempt, nodeKey string) int {
 }
 
 func computeJasnaLicenseRetryAfter(stageKey, startedAt, dispatchedAt, finishedAt string, now time.Time) (retryAfter time.Time, elapsed time.Duration, needsCooldown bool) {
-	if !isJasnaLicenseCooldownStage(stageKey) {
+	return computeJasnaLicenseRetryAfterWithJasnaStart(stageKey, "", startedAt, dispatchedAt, finishedAt, now)
+}
+
+func computeJasnaLicenseRetryAfterWithJasnaStart(stageKey, jasnaStartedAt, startedAt, dispatchedAt, finishedAt string, now time.Time) (retryAfter time.Time, elapsed time.Duration, needsCooldown bool) {
+	var start time.Time
+	var okStart bool
+	if strings.TrimSpace(jasnaStartedAt) != "" {
+		start, okStart = parseTaskTimestamp(jasnaStartedAt)
+	}
+	if !okStart && !isJasnaLicenseCooldownStage(stageKey) {
 		return time.Time{}, 0, false
 	}
-	start, okStart := parseTaskTimestamp(startedAt)
+	if !okStart {
+		start, okStart = parseTaskTimestamp(startedAt)
+	}
 	if !okStart {
 		start, okStart = parseTaskTimestamp(dispatchedAt)
 	}
@@ -2471,6 +2679,50 @@ func computeJasnaLicenseRetryAfter(stageKey, startedAt, dispatchedAt, finishedAt
 		return time.Time{}, now.Sub(start), false
 	}
 	return target, elapsed, true
+}
+
+func abandonManagedTaskDownloadFailure(t *ManagedTask, finAt, detailedErr string) {
+	t.State = StateFailed
+	t.Stage = "failed"
+	t.TmuxAlive = false
+	t.RetryAfter = ""
+	t.WaitReason = ""
+	t.Error = detailedErr
+	t.ProgressText = detailedErr
+	t.FinishedAt = finAt
+	t.UpdatedAt = finAt
+}
+
+func parkManagedTaskForSameNodeRetry(t *ManagedTask, nodeKey, nowISO, detailedErr string, retryAfter time.Time, elapsed time.Duration, needsCooldown, isCooldownStage bool) {
+	now := time.Now()
+	t.State = StateRunning
+	t.Stage = "retrying"
+	t.AssignedNode = nodeKey
+	t.RemoteTaskID = ""
+	t.TmuxAlive = false
+	t.FinishedAt = ""
+	t.Error = detailedErr
+	t.RetryCount++
+	switch {
+	case needsCooldown && !retryAfter.IsZero():
+		remaining := retryAfter.Sub(now)
+		t.RetryAfter = retryAfter.UTC().Format(time.RFC3339)
+		t.WaitReason = fmt.Sprintf("%s，任务运行时长 %s（未满 15 分钟），保留当前设备并在激活码释放至 %s（约 %s 后）原地自动重试（第 %d 次）",
+			detailedErr, FormatDurationCN(int64(elapsed.Seconds())),
+			retryAfter.Local().Format("15:04:05"), FormatDurationCN(int64(math.Ceil(remaining.Seconds()))), t.RetryCount)
+	case isCooldownStage:
+		t.RetryAfter = ""
+		t.WaitReason = fmt.Sprintf("%s（已运行满 15 分钟），保留当前设备并立即原地自动重试（第 %d 次）", detailedErr, t.RetryCount)
+	default:
+		if retryAfter.IsZero() {
+			retryAfter = now.Add(15 * time.Second)
+		}
+		t.RetryAfter = retryAfter.UTC().Format(time.RFC3339)
+		t.WaitReason = fmt.Sprintf("%s，保留当前设备并将在 %s 后原地自动重试（第 %d 次）",
+			detailedErr, FormatDurationCN(int64(math.Ceil(retryAfter.Sub(now).Seconds()))), t.RetryCount)
+	}
+	t.ProgressText = t.WaitReason
+	t.UpdatedAt = nowISO
 }
 
 func pauseManagedTaskNonRetryable(t *ManagedTask, nowISO, detailedErr string) {
@@ -2527,6 +2779,7 @@ func resetManagedTaskForRequeue(t *ManagedTask, nowISO, waitReason string) {
 	t.LogExcerpt = ""
 	t.DispatchedAt = ""
 	t.StartedAt = ""
+	t.JasnaStartedAt = ""
 	t.FinishedAt = ""
 	t.DurationSec = 0
 	t.QueuedAt = nowISO
@@ -2613,8 +2866,10 @@ func (s *Scheduler) reconcileActiveTasksWithNodes(nodesSnapshot []NodeScheduleCa
 
 	for _, ck := range assignedOrder {
 		info := assignedByCanon[ck]
-		cand, exists := liveNodes[ck]
-		if exists && cand.Online {
+		_, exists := liveNodes[ck]
+		if exists {
+			// Existing node (even if temporarily offline) keeps its assigned task bound;
+			// only deleted/expired/removed nodes return unfinished tasks to Waiting Queue.
 			continue
 		}
 		isColab := isColabNodeKey(info.rawKey) || strings.EqualFold(strings.TrimSpace(info.provider), "colab")
@@ -2622,15 +2877,9 @@ func (s *Scheduler) reconcileActiveTasksWithNodes(nodesSnapshot []NodeScheduleCa
 			if isColab && !colabWarm {
 				continue
 			}
-			if !exists {
-				s.mgr.purgeSessionCaches(info.rawKey)
-				if s.handleNodeOffline(info.rawKey, true, isColab) {
-					changed = true
-				}
-			} else {
-				if s.handleNodeOffline(info.rawKey, false, isColab) {
-					changed = true
-				}
+			s.mgr.purgeSessionCaches(info.rawKey)
+			if s.handleNodeOffline(info.rawKey, true, isColab) {
+				changed = true
 			}
 		} else if s.mgr != nil && s.mgr.store != nil {
 			if s.mgr.requireOnlineSession(info.rawKey) != nil {
@@ -2645,6 +2894,11 @@ func (s *Scheduler) reconcileActiveTasksWithNodes(nodesSnapshot []NodeScheduleCa
 }
 
 func (s *Scheduler) handleNodeOffline(nodeKey string, confirmed bool, colabReclaimed bool) bool {
+	if !confirmed {
+		// Only device deletion/expiration/removal returns unfinished tasks to Waiting Queue;
+		// temporary offline blips leave tasks bound to their device.
+		return false
+	}
 	canonKey := canonicalSessionKey(nodeKey)
 	if canonKey == "" {
 		canonKey = nodeKey
@@ -2653,40 +2907,21 @@ func (s *Scheduler) handleNodeOffline(nodeKey string, confirmed bool, colabRecla
 	s.mu.Lock()
 	delete(s.seenOverview, nodeKey)
 	delete(s.lastExternalSig, nodeKey)
+	delete(s.nodeOfflineStreak, canonKey)
 	if canonKey != nodeKey {
 		delete(s.seenOverview, canonKey)
 		delete(s.lastExternalSig, canonKey)
 	}
 	s.mu.Unlock()
+	s.clearNodeLicenseCooldown(nodeKey)
 
 	if s.poolStore == nil {
 		return false
 	}
 	running := s.poolStore.RunningTasksForNode(nodeKey)
 	if len(running) == 0 {
-		s.mu.Lock()
-		delete(s.nodeOfflineStreak, canonKey)
-		s.mu.Unlock()
-		if confirmed {
-			s.emitSnapshot(false)
-		}
+		s.emitSnapshot(false)
 		return false
-	}
-
-	s.mu.Lock()
-	if !confirmed {
-		s.nodeOfflineStreak[canonKey]++
-		streak := s.nodeOfflineStreak[canonKey]
-		s.mu.Unlock()
-		if streak < 2 {
-			return false
-		}
-		s.mu.Lock()
-		delete(s.nodeOfflineStreak, canonKey)
-		s.mu.Unlock()
-	} else {
-		delete(s.nodeOfflineStreak, canonKey)
-		s.mu.Unlock()
 	}
 	if s.mgr != nil {
 		s.mgr.purgeSessionCaches(nodeKey)
@@ -2709,7 +2944,6 @@ func (s *Scheduler) handleNodeOffline(nodeKey string, confirmed bool, colabRecla
 			nodeLabel = nodeKey
 		}
 
-		nextOrder := s.poolStore.NextQueueOrder()
 		updated, ok := s.poolStore.UpdateIfExists(mt.ID, func(t *ManagedTask) bool {
 			if t.State != StateRunning && t.State != StateDispatching {
 				return false
@@ -2719,45 +2953,27 @@ func (s *Scheduler) handleNodeOffline(nodeKey string, confirmed bool, colabRecla
 				return false
 			}
 			isColabTask := colabReclaimed || isColabNodeKey(nodeKey) || strings.EqualFold(strings.TrimSpace(t.AssignedProvider), "colab")
-			attemptReason := "算力节点已离线或断开连接"
+			attemptReason := "设备已被删除或移除"
 			if isColabTask {
-				attemptReason = "Colab 设备已被回收或离线"
+				attemptReason = "设备已到期或被回收移除"
 			}
 			finishLatestAttempt(t, "failed", attemptReason, nowISO)
 
 			nodeLocal := taskUsesNodeLocalInput(*t)
-			if !nodeLocal && isColabTask && t.RetryCount < maxColabReclaimRequeues {
-				t.RetryCount++
+			if !nodeLocal {
+				keepOrder := t.QueueOrder
 				adjustDispatchPolicyForReclaimedColab(t, canonKey)
-				waitReason := fmt.Sprintf("原 Colab 设备 %s 已被回收，已自动回到队列等待新设备", nodeLabel)
+				waitReason := fmt.Sprintf("原设备 %s 已被删除或到期移除，已自动回到等待队列等待新设备", nodeLabel)
 				resetManagedTaskForRequeue(t, nowISO, waitReason)
-				requeueEventTitle = fmt.Sprintf("Colab 设备已回收，任务已回到队列 · %s", t.Title)
-				requeueEventDetail = fmt.Sprintf("原节点 %s 已被异常或提前回收，任务已自动重回调度队列等待新设备就绪。", nodeLabel)
-				return true
-			}
-			limit := effectiveErrorRetryLimit(*t)
-			if limit > 0 && t.RetryCount < limit {
-				t.RetryCount++
-				waitReason := fmt.Sprintf("节点连接阶段报错（节点 %s）：原节点已离线，自动重试 (%d/%d)", nodeLabel, t.RetryCount, limit)
-				resetManagedTaskForRequeue(t, nowISO, waitReason)
-				t.QueueOrder = nextOrder
-				requeueEventTitle = fmt.Sprintf("节点离线，任务已重新排队 (%d/%d) · %s", t.RetryCount, limit, t.Title)
-				requeueEventDetail = fmt.Sprintf("原节点 %s 已离线或断开连接，任务已自动返回队列等待调度 (%d/%d)。", nodeLabel, t.RetryCount, limit)
-				return true
-			}
-			if limit > 0 {
-				detailedErr := fmt.Sprintf("节点连接阶段报错（节点 %s）：算力节点已离线或断开连接", nodeLabel)
-				pauseManagedTaskAfterRetries(t, nowISO, detailedErr, t.RetryCount, limit)
-				shouldNotifyTerminal = true
+				if keepOrder > 0 {
+					t.QueueOrder = keepOrder
+				}
+				requeueEventTitle = fmt.Sprintf("设备已移除，未完成任务已回到队列 · %s", t.Title)
+				requeueEventDetail = fmt.Sprintf("原节点 %s 已被删除或到期移除，未完成任务已自动返回等待队列。", nodeLabel)
 				return true
 			}
 
-			errMsg := "节点连接阶段报错：算力节点已离线或断开连接"
-			if nodeLocal {
-				errMsg = fmt.Sprintf("节点连接阶段报错：原节点 %s 已离线或被回收，节点本地文件任务无法迁移至其他节点", nodeLabel)
-			} else if isColabTask {
-				errMsg = fmt.Sprintf("节点连接阶段报错：Colab 设备 %s 已被回收或离线", nodeLabel)
-			}
+			errMsg := fmt.Sprintf("设备移除报错：原设备 %s 已被删除或到期移除，节点本地文件任务无法迁移至其他设备", nodeLabel)
 			t.State = StateFailed
 			t.Stage = "failed"
 			t.TmuxAlive = false
@@ -2962,7 +3178,7 @@ func isRemoteTaskActive(rt TaskStatus) bool {
 	switch strings.ToLower(strings.TrimSpace(rt.Stage)) {
 	case "succeeded", "failed", "cancelled":
 		return false
-	case "queued", "downloading", "activating", "scanning", "encoding", "denoising", "processing", "upscaling", "exporting", "uploading":
+	case "queued", "downloading", "downloading_weights", "activating", "scanning", "encoding", "denoising", "processing", "upscaling", "exporting", "uploading", "retrying":
 		return true
 	default:
 		return rt.TmuxAlive
@@ -3143,6 +3359,7 @@ func buildExternalManagedTask(node NodeScheduleCandidate, rt TaskStatus) Managed
 		CreatedAt:        rt.CreatedAt,
 		QueuedAt:         rt.QueuedAt,
 		StartedAt:        rt.StartedAt,
+		JasnaStartedAt:   rt.JasnaStartedAt,
 		UpdatedAt:        rt.UpdatedAt,
 		FinishedAt:       rt.FinishedAt,
 		DurationSec:      rt.DurationSec,
@@ -4238,6 +4455,7 @@ func (s *Scheduler) RetryTask(ctx context.Context, id string, req RetryManagedTa
 		t.FinishedAt = ""
 		t.DispatchedAt = ""
 		t.StartedAt = ""
+		t.JasnaStartedAt = ""
 		t.DurationSec = 0
 		t.QueuedAt = nowISO
 		t.UpdatedAt = nowISO

@@ -564,7 +564,7 @@ func buildSmartTailCached(logPath, tmuxName string, state *watchState) string {
 }
 
 func computeConfigOnlineFingerprint(jasnaRoot string) string {
-	cfgDir := filepath.Join(jasnaRoot, "config-online")
+	cfgDir := resolveJasnaOnlineConfigDir(jasnaRoot)
 	var items []string
 	if dirExists(cfgDir) {
 		_ = filepath.WalkDir(cfgDir, func(p string, d os.DirEntry, err error) error {
@@ -781,7 +781,7 @@ func hasResumeCache(t *TaskStatus, tdir string) bool {
 
 func isActiveTaskStage(stage string) bool {
 	switch stage {
-	case "queued", "downloading", "activating", "scanning", "encoding", "denoising", "processing", "upscaling", "exporting", "uploading":
+	case "queued", "downloading", "downloading_weights", "activating", "scanning", "encoding", "denoising", "processing", "upscaling", "exporting", "uploading", "retrying":
 		return true
 	}
 	return false

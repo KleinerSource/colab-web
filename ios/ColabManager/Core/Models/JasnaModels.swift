@@ -755,9 +755,47 @@ struct JasnaWorkerUpgradeResult: Codable {
     }
 }
 
+struct JasnaDeployStageStep: Codable, Equatable, Identifiable {
+    var id: String { key }
+    let key: String
+    let label: String
+    let status: String
+    let progress: Double
+    let detail: String?
+    let error: String?
+    let retryable: Bool?
+    let updatedAt: String?
+
+    enum CodingKeys: String, CodingKey {
+        case key
+        case label
+        case status
+        case progress
+        case detail
+        case error
+        case retryable
+        case updatedAt = "updated_at"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        key = try c.decode(String.self, forKey: .key)
+        label = try c.decodeIfPresent(String.self, forKey: .label) ?? key
+        status = try c.decodeIfPresent(String.self, forKey: .status) ?? "pending"
+        progress = try c.decodeIfPresent(Double.self, forKey: .progress) ?? 0
+        detail = try c.decodeIfPresent(String.self, forKey: .detail)
+        error = try c.decodeIfPresent(String.self, forKey: .error)
+        retryable = try c.decodeIfPresent(Bool.self, forKey: .retryable)
+        updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt)
+    }
+}
+
 struct JasnaDeployStatus: Codable, Equatable {
     let stage: String
     let step: String?
+    let currentStage: String?
+    let failedStage: String?
+    let stages: [JasnaDeployStageStep]?
     let tmuxSession: String
     let tabId: String
     let tmuxAlive: Bool
@@ -774,6 +812,9 @@ struct JasnaDeployStatus: Codable, Equatable {
     enum CodingKeys: String, CodingKey {
         case stage
         case step
+        case currentStage = "current_stage"
+        case failedStage = "failed_stage"
+        case stages
         case tmuxSession = "tmux_session"
         case tabId = "tab_id"
         case tmuxAlive = "tmux_alive"
@@ -1035,7 +1076,7 @@ struct JasnaTaskStatus: Codable, Identifiable, Hashable {
     }
 
     var isActive: Bool {
-        stage == "queued" || stage == "downloading" || stage == "activating" || stage == "scanning" || stage == "encoding" || stage == "denoising" || stage == "processing" || stage == "upscaling" || stage == "exporting" || stage == "uploading"
+        stage == "queued" || stage == "downloading" || stage == "downloading_weights" || stage == "activating" || stage == "scanning" || stage == "encoding" || stage == "denoising" || stage == "processing" || stage == "upscaling" || stage == "exporting" || stage == "uploading" || stage == "retrying"
     }
 
     var isFinished: Bool {

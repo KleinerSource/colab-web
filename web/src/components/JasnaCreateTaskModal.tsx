@@ -748,13 +748,23 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
       return;
     }
 
+    const isNodeLocalInput =
+      dispatchMode === 'pinned' &&
+      (inputSource === 'remote' || inputSource === 'batch' || inputSource === 'dir');
     const dispatchPolicy: DispatchPolicy = {
       mode: dispatchMode,
       target_node: dispatchMode === 'pinned' ? targetNode.trim() : undefined,
       target_gpu: dispatchMode === 'pinned' && supportsMultiGPU ? gpuIndex.trim() || undefined : undefined,
       candidate_nodes: dispatchMode === 'pool' ? validPoolNodes : undefined,
       allow_auto_reassign: dispatchMode !== 'pinned' ? allowAutoReassign : false,
-      max_retries: dispatchMode !== 'pinned' && allowAutoReassign ? 3 : 0,
+      max_retries:
+        dispatchMode === 'pinned'
+          ? isNodeLocalInput
+            ? 0
+            : 3
+          : allowAutoReassign
+          ? 3
+          : 0,
     };
 
     // Editing existing pending/paused/failed/cancelled task

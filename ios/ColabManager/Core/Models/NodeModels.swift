@@ -528,6 +528,12 @@ struct PreflightReport: Codable, Equatable {
     let jasnaInstalled: Bool
     let jasnaVersion: String?
     let activated: Bool
+    let weightsModel: String?
+    let weightsBranch: String?
+    let weightsReady: Bool?
+    let weightsPresent: [String]?
+    let weightsMissing: [String]?
+    let weightsPartial: [String]?
     let readyToDeploy: Bool
     let readyToRun: Bool
     let checks: [PreflightCheck]
@@ -565,6 +571,12 @@ struct PreflightReport: Codable, Equatable {
         case jasnaInstalled = "jasna_installed"
         case jasnaVersion = "jasna_version"
         case activated
+        case weightsModel = "weights_model"
+        case weightsBranch = "weights_branch"
+        case weightsReady = "weights_ready"
+        case weightsPresent = "weights_present"
+        case weightsMissing = "weights_missing"
+        case weightsPartial = "weights_partial"
         case readyToDeploy = "ready_to_deploy"
         case readyToRun = "ready_to_run"
         case checks
@@ -604,6 +616,12 @@ struct PreflightReport: Codable, Equatable {
         jasnaInstalled = try c.decodeIfPresent(Bool.self, forKey: .jasnaInstalled) ?? false
         jasnaVersion = try c.decodeIfPresent(String.self, forKey: .jasnaVersion)
         activated = try c.decodeIfPresent(Bool.self, forKey: .activated) ?? false
+        weightsModel = try c.decodeIfPresent(String.self, forKey: .weightsModel)
+        weightsBranch = try c.decodeIfPresent(String.self, forKey: .weightsBranch)
+        weightsReady = try c.decodeIfPresent(Bool.self, forKey: .weightsReady)
+        weightsPresent = try c.decodeIfPresent([String].self, forKey: .weightsPresent)
+        weightsMissing = try c.decodeIfPresent([String].self, forKey: .weightsMissing)
+        weightsPartial = try c.decodeIfPresent([String].self, forKey: .weightsPartial)
         readyToDeploy = try c.decodeIfPresent(Bool.self, forKey: .readyToDeploy) ?? false
         readyToRun = try c.decodeIfPresent(Bool.self, forKey: .readyToRun) ?? false
         checks = try c.decodeIfPresent([PreflightCheck].self, forKey: .checks) ?? []

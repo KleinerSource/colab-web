@@ -47,15 +47,22 @@ func TestBuildPersistentShellCommand(t *testing.T) {
 	for _, needle := range []string{
 		`S="cw_term-1"`,
 		`tmux has-session -t "=$S"`,
-		`tmux new-session -d -s "$S" -x 100 -y 30`,
+		`new-session -d -s "$S" -x 100 -y 30`,
 		`exec tmux attach-session -d -t "=$S"`,
 		`status off`,
+		`history-limit 50000`,
+		`mouse on`,
+		`set-clipboard on`,
+		`xterm*:clipboard`,
 		`screen -D -R "$S"`,
 		`trap '' HUP`,
 	} {
 		if !strings.Contains(cmd1, needle) {
 			t.Fatalf("expected command to contain %q, got:\n%s", needle, cmd1)
 		}
+	}
+	if strings.Contains(cmd1, "mouse off") {
+		t.Fatalf("expected command not to disable mouse, got:\n%s", cmd1)
 	}
 
 	nameBad, cmdBad := buildPersistentShellCommand("; whoami", 0, 0)
@@ -74,8 +81,15 @@ func TestBuildPersistentShellCommand(t *testing.T) {
 		if strings.Contains(tCmd, "tmux new-session") {
 			t.Fatalf("task tab %q must not create ghost tmux session when dead, got:\n%s", taskTab, tCmd)
 		}
-		if !strings.Contains(tCmd, `exec tmux attach-session -d -t "=$S"`) {
-			t.Fatalf("task tab %q should attach if tmux session still alive, got:\n%s", taskTab, tCmd)
+		for _, needle := range []string{
+			`mouse on`,
+			`status off`,
+			`set-clipboard on`,
+			`exec tmux attach-session -d -t "=$S"`,
+		} {
+			if !strings.Contains(tCmd, needle) {
+				t.Fatalf("task tab %q command should contain %q, got:\n%s", taskTab, needle, tCmd)
+			}
 		}
 	}
 }
@@ -379,5 +393,38 @@ func TestBuildRcloneInteractiveCommand(t *testing.T) {
 	_, cmdSafe := buildRcloneInteractiveCommand("/opt/jasna", "reconnect", "bad;rm -rf /")
 	if strings.Contains(cmdSafe, "rm -rf") || strings.Contains(cmdSafe, "reconnect") {
 		t.Fatalf("unsafe remote leaked into command: %s", cmdSafe)
+	}
+}
+
+func TestBuildTerminalStartCommandInjectsStableJasnaEnv(t *testing.T) {
+	_, cmd := buildTerminalStartCommand("term-jasna", "/content", 120, 32, false, terminalLaunchSpec{
+		JasnaRoot: "/opt/custom-jasna",
+	})
+	for _, needle := range []string{
+		`JASNA_ROOT='/opt/custom-jasna'`,
+		`.jasna-studio/config-online`,
+		`export XDG_CONFIG_HOME="$JASNA_ONLINE_CFG"`,
+		`PATH="$JASNA_ROOT/bin:$JASNA_ROOT/current:`,
+		`tmux set-environment -t "=$S" XDG_CONFIG_HOME "$XDG_CONFIG_HOME"`,
+		`tmux set-environment -t "=$S" JASNA_ROOT "$JASNA_ROOT"`,
+		`env XDG_CONFIG_HOME=\"$XDG_CONFIG_HOME\"`,
+	} {
+		if !strings.Contains(cmd, needle) {
+			t.Fatalf("expected terminal start command to contain %q, got:\n%s", needle, cmd)
+		}
+	}
+}
+
+func TestBuildExecShellScriptWithRootInjectsXDGConfigHome(t *testing.T) {
+	script := buildExecShellScriptWithRoot("/content", "jasna --activation-status", "/opt/custom-jasna")
+	b64Root := base64.StdEncoding.EncodeToString([]byte("/opt/custom-jasna"))
+	for _, needle := range []string{
+		`.jasna-studio/config-online`,
+		`XDG_CONFIG_HOME`,
+		b64Root,
+	} {
+		if !strings.Contains(script, needle) {
+			t.Fatalf("expected exec shell script to contain %q, got:\n%s", needle, script)
+		}
 	}
 }

@@ -25,38 +25,59 @@ var (
 	reVersionTag        = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+$`)
 	reAssetPart         = regexp.MustCompile(`^jasna-linux-nvidia-[a-zA-Z0-9._-]+\.tar\.zst\.part([0-9]+)$`)
 	reRcloneRemote      = regexp.MustCompile(`^[A-Za-z0-9_-]+:$`)
-	reColabDeviceFn     = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+$`)
-	jasnaReleaseAPIBase = "https://api.github.com/repos/Kruk2/jasna/releases"
+	reColabDeviceFn          = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+$`)
+	jasnaReleaseAPIBase      = "https://api.github.com/repos/Kruk2/jasna/releases"
+	jasnaOnlineConfigDirOverride string
 )
 
+type DeployStageStep struct {
+	Key       string  `json:"key"`
+	Label     string  `json:"label"`
+	Status    string  `json:"status"` // pending | active | done | skipped | failed
+	Progress  float64 `json:"progress"`
+	Detail    string  `json:"detail,omitempty"`
+	Error     string  `json:"error,omitempty"`
+	Retryable bool    `json:"retryable,omitempty"`
+	UpdatedAt string  `json:"updated_at,omitempty"`
+}
+
 type DeployManifest struct {
-	JasnaRoot      string `json:"jasna_root"`
-	WorkDir        string `json:"work_dir,omitempty"`
-	Version        string `json:"version,omitempty"`
-	Update         bool   `json:"update,omitempty"`
-	UploadMode     string `json:"upload_mode,omitempty"`
-	DriveDest      string `json:"drive_dest,omitempty"`
-	RcloneConfig   string `json:"rclone_config,omitempty"`
-	DriveChunkSize string `json:"drive_chunk_size,omitempty"`
-	DriveTransfers int    `json:"drive_transfers,omitempty"`
-	HTTPProxy      string `json:"http_proxy,omitempty"`
-	HTTPSProxy     string `json:"https_proxy,omitempty"`
-	NoProxy        string `json:"no_proxy,omitempty"`
+	JasnaRoot       string `json:"jasna_root"`
+	WorkDir         string `json:"work_dir,omitempty"`
+	Version         string `json:"version,omitempty"`
+	Update          bool   `json:"update,omitempty"`
+	Stage           string `json:"stage,omitempty"` // "" | all | resume | runtime | rclone | weights
+	Model           string `json:"model,omitempty"`
+	LTXFast         bool   `json:"ltx_fast,omitempty"`
+	LTXVAEEncoder   string `json:"ltx_vae_encoder,omitempty"`
+	LTXVAEDecoder   string `json:"ltx_vae_decoder,omitempty"`
+	DownloadWeights *bool  `json:"download_weights,omitempty"`
+	UploadMode      string `json:"upload_mode,omitempty"`
+	DriveDest       string `json:"drive_dest,omitempty"`
+	RcloneConfig    string `json:"rclone_config,omitempty"`
+	DriveChunkSize  string `json:"drive_chunk_size,omitempty"`
+	DriveTransfers  int    `json:"drive_transfers,omitempty"`
+	HTTPProxy       string `json:"http_proxy,omitempty"`
+	HTTPSProxy      string `json:"https_proxy,omitempty"`
+	NoProxy         string `json:"no_proxy,omitempty"`
 }
 
 type DeployStatus struct {
-	Stage        string  `json:"stage"`
-	Step         string  `json:"step,omitempty"`
-	TmuxSession  string  `json:"tmux_session"`
-	TabID        string  `json:"tab_id"`
-	TmuxAlive    bool    `json:"tmux_alive"`
-	Progress     float64 `json:"progress,omitempty"`
-	ProgressText string  `json:"progress_text,omitempty"`
-	Error        string  `json:"error,omitempty"`
-	StartedAt    string  `json:"started_at,omitempty"`
-	UpdatedAt    string  `json:"updated_at,omitempty"`
-	FinishedAt   string  `json:"finished_at,omitempty"`
-	ExitCode     int     `json:"exit_code"`
+	Stage        string            `json:"stage"`
+	Step         string            `json:"step,omitempty"`
+	CurrentStage string            `json:"current_stage,omitempty"`
+	FailedStage  string            `json:"failed_stage,omitempty"`
+	Stages       []DeployStageStep `json:"stages,omitempty"`
+	TmuxSession  string            `json:"tmux_session"`
+	TabID        string            `json:"tab_id"`
+	TmuxAlive    bool              `json:"tmux_alive"`
+	Progress     float64           `json:"progress,omitempty"`
+	ProgressText string            `json:"progress_text,omitempty"`
+	Error        string            `json:"error,omitempty"`
+	StartedAt    string            `json:"started_at,omitempty"`
+	UpdatedAt    string            `json:"updated_at,omitempty"`
+	FinishedAt   string            `json:"finished_at,omitempty"`
+	ExitCode     int               `json:"exit_code"`
 }
 
 func expandHomeTilde(p string) string {
@@ -90,6 +111,147 @@ func resolveJasnaRoot(raw string) string {
 		return abs
 	}
 	return filepath.Clean(r)
+}
+
+func canonicalJasnaOnlineConfigDir() string {
+	if raw := strings.TrimSpace(jasnaOnlineConfigDirOverride); raw != "" {
+		return expandHomeTilde(raw)
+	}
+	if raw := strings.TrimSpace(os.Getenv("JASNA_ONLINE_CONFIG_DIR")); raw != "" {
+		return expandHomeTilde(raw)
+	}
+	home, err := os.UserHomeDir()
+	if (err != nil || strings.TrimSpace(home) == "") && isRootUser() {
+		home = "/root"
+	}
+	if strings.TrimSpace(home) == "" {
+		return ""
+	}
+	return filepath.Join(home, ".jasna-studio", "config-online")
+}
+
+func dirHasRegularFiles(dir string) bool {
+	if !dirExists(dir) {
+		return false
+	}
+	found := false
+	_ = filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if !d.IsDir() {
+			found = true
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	return found
+}
+
+func copyDirContents(src, dst string) error {
+	if err := os.MkdirAll(dst, 0o700); err != nil {
+		return err
+	}
+	return filepath.WalkDir(src, func(p string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		rel, err := filepath.Rel(src, p)
+		if err != nil || rel == "." {
+			return err
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
+		target := filepath.Join(dst, rel)
+		if d.IsDir() {
+			return os.MkdirAll(target, 0o700)
+		}
+		if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+			return err
+		}
+		in, err := os.Open(p)
+		if err != nil {
+			return err
+		}
+		defer in.Close()
+		out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+		if err != nil {
+			return err
+		}
+		if _, err := io.Copy(out, in); err != nil {
+			_ = out.Close()
+			return err
+		}
+		if err := out.Close(); err != nil {
+			return err
+		}
+		if info, err := d.Info(); err == nil {
+			_ = os.Chtimes(target, info.ModTime(), info.ModTime())
+		}
+		return nil
+	})
+}
+
+func resolveJasnaOnlineConfigDir(jasnaRoot string) string {
+	canonical := canonicalJasnaOnlineConfigDir()
+	var legacy string
+	if strings.TrimSpace(jasnaRoot) != "" {
+		legacy = filepath.Join(jasnaRoot, "config-online")
+	}
+	if canonical == "" {
+		return legacy
+	}
+	if !dirHasRegularFiles(canonical) {
+		cleanCanonical := filepath.Clean(canonical)
+		seen := make(map[string]struct{}, 2)
+		var candidates []string
+		for _, cand := range []string{legacy, filepath.Join(resolveJasnaRoot(""), "config-online")} {
+			cand = strings.TrimSpace(cand)
+			if cand == "" {
+				continue
+			}
+			cleanCand := filepath.Clean(cand)
+			if cleanCand == cleanCanonical {
+				continue
+			}
+			if _, ok := seen[cleanCand]; ok {
+				continue
+			}
+			seen[cleanCand] = struct{}{}
+			candidates = append(candidates, cand)
+		}
+		for _, cand := range candidates {
+			if dirHasRegularFiles(cand) {
+				_ = os.MkdirAll(canonical, 0o700)
+				if err := copyDirContents(cand, canonical); err == nil && dirHasRegularFiles(canonical) {
+					break
+				}
+			}
+		}
+	}
+	return canonical
+}
+
+func ensureJasnaCLIWrapper(jasnaRoot string) {
+	if strings.TrimSpace(jasnaRoot) == "" {
+		return
+	}
+	binDir := filepath.Join(jasnaRoot, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		return
+	}
+	targetBin := filepath.Join(jasnaRoot, "current", "jasna")
+	quotedTarget := "'" + strings.ReplaceAll(targetBin, "'", "'\\''") + "'"
+	script := fmt.Sprintf(`#!/usr/bin/env sh
+set -e
+export XDG_CONFIG_HOME="${JASNA_ONLINE_CONFIG_DIR:-$HOME/.jasna-studio/config-online}"
+mkdir -p "$XDG_CONFIG_HOME" 2>/dev/null || true
+chmod 700 "$XDG_CONFIG_HOME" 2>/dev/null || true
+exec %s "$@"
+`, quotedTarget)
+	wrapperPath := filepath.Join(binDir, "jasna")
+	_ = os.WriteFile(wrapperPath, []byte(script), 0o755)
 }
 
 func resolveDefaultWorkDir(raw string) string {
@@ -192,7 +354,7 @@ func buildJasnaEnv(jasnaRoot, licenseCode string, clearLicense bool) []string {
 		}
 		env = append(env, entry)
 	}
-	env = append(env, "XDG_CONFIG_HOME="+filepath.Join(jasnaRoot, "config-online"))
+	env = append(env, "XDG_CONFIG_HOME="+resolveJasnaOnlineConfigDir(jasnaRoot))
 	if !clearLicense && licenseCode != "" {
 		env = append(env, "JASNA_LICENSE_CODE="+licenseCode)
 	}
@@ -451,6 +613,251 @@ func preserveOrSeedEnvProbeCache(jasnaRoot, resolvedTag string) {
 	_ = os.Remove(envProbeCachePath())
 }
 
+func normalizeDeployStageMode(raw string) (string, error) {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	switch s {
+	case "", "all":
+		return "all", nil
+	case "resume", "runtime", "rclone", "weights":
+		return s, nil
+	default:
+		return "", fmt.Errorf("不支持的部署阶段参数 %q（仅支持 all, resume, runtime, rclone, weights）", raw)
+	}
+}
+
+func deployStageLabel(key string) string {
+	switch key {
+	case "runtime":
+		return "Jasna 运行时"
+	case "rclone":
+		return "远程上传组件 (rclone)"
+	case "weights":
+		return "LTX 模型权重"
+	default:
+		return key
+	}
+}
+
+func shouldDownloadDeployWeights(m *DeployManifest) (bool, string) {
+	if m != nil && m.DownloadWeights != nil && !*m.DownloadWeights {
+		return false, "已关闭部署阶段权重预下载"
+	}
+	model := ""
+	if m != nil {
+		model = strings.TrimSpace(m.Model)
+	}
+	if model == "" {
+		model = "ltx-undistilled"
+	}
+	if !strings.HasPrefix(strings.ToLower(model), "ltx") {
+		return false, fmt.Sprintf("当前默认模型为 %s，无需下载 LTX 权重", model)
+	}
+	return true, model
+}
+
+func cloneDeployStages(src []DeployStageStep) []DeployStageStep {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make([]DeployStageStep, len(src))
+	copy(out, src)
+	return out
+}
+
+func findDeployStageIndex(stages []DeployStageStep, key string) int {
+	for i := range stages {
+		if stages[i].Key == key {
+			return i
+		}
+	}
+	return -1
+}
+
+var deployCheckExecFn = isExecFile
+
+func buildInitialDeployStages(m *DeployManifest, jasnaRoot string, prev *DeployStatus) []DeployStageStep {
+	stageMode := "all"
+	if m != nil {
+		if norm, err := normalizeDeployStageMode(m.Stage); err == nil {
+			stageMode = norm
+		}
+	}
+	wantW, weightModelOrReason := shouldDownloadDeployWeights(m)
+	now := utcNow()
+
+	jasnaInstalled := strings.TrimSpace(jasnaRoot) != "" && deployCheckExecFn(filepath.Join(jasnaRoot, "current", "jasna"))
+	rcloneInstalled := strings.TrimSpace(jasnaRoot) != "" && resolveRcloneBin(jasnaRoot) != ""
+	needSyncRclone := m != nil && strings.TrimSpace(m.RcloneConfig) != ""
+
+	var weightsInfo LTXWeightInspectResult
+	if wantW && strings.TrimSpace(jasnaRoot) != "" {
+		ver := ""
+		if m != nil {
+			ver = strings.TrimSpace(m.Version)
+		}
+		if ver == "" {
+			ver = extractVersionFromCurrentLink(jasnaRoot)
+		}
+		weightsInfo = inspectLTXWeights(jasnaRoot, ver, weightModelOrReason, m.LTXFast, m.LTXVAEEncoder, m.LTXVAEDecoder)
+	}
+
+	keys := []string{"runtime", "rclone", "weights"}
+	prevMap := make(map[string]DeployStageStep, 3)
+	if prev != nil {
+		for _, st := range prev.Stages {
+			prevMap[st.Key] = st
+		}
+	}
+
+	diskDoneFor := func(key string) (bool, string) {
+		switch key {
+		case "runtime":
+			if jasnaInstalled {
+				return true, "Jasna 运行时已安装"
+			}
+		case "rclone":
+			if rcloneInstalled && !needSyncRclone {
+				return true, "rclone 组件已就绪"
+			}
+		case "weights":
+			if !wantW {
+				return true, weightModelOrReason
+			}
+			if weightsInfo.Ready {
+				return true, fmt.Sprintf("已就绪 %d 个权重文件", len(weightsInfo.PresentFiles))
+			}
+		}
+		return false, ""
+	}
+
+	stages := make([]DeployStageStep, 0, len(keys))
+	switch stageMode {
+	case "all":
+		for _, k := range keys {
+			step := DeployStageStep{
+				Key:       k,
+				Label:     deployStageLabel(k),
+				Status:    "pending",
+				UpdatedAt: now,
+			}
+			if k == "weights" && !wantW {
+				step.Status = "skipped"
+				step.Progress = 100
+				step.Detail = weightModelOrReason
+			}
+			stages = append(stages, step)
+		}
+	case "resume":
+		foundPending := false
+		hasPrevStages := prev != nil && len(prev.Stages) > 0
+		for _, k := range keys {
+			step := DeployStageStep{
+				Key:       k,
+				Label:     deployStageLabel(k),
+				Status:    "pending",
+				UpdatedAt: now,
+			}
+			if k == "weights" && !wantW {
+				step.Status = "skipped"
+				step.Progress = 100
+				step.Detail = weightModelOrReason
+				stages = append(stages, step)
+				continue
+			}
+			diskOK, diskDetail := diskDoneFor(k)
+			if !foundPending {
+				if hasPrevStages {
+					if p, ok := prevMap[k]; ok && p.Status == "done" && diskOK {
+						step = p
+						step.Progress = 100
+						if step.Detail == "" {
+							step.Detail = diskDetail
+						}
+						stages = append(stages, step)
+						continue
+					}
+				} else if diskOK {
+					step.Status = "done"
+					step.Progress = 100
+					step.Detail = diskDetail
+					stages = append(stages, step)
+					continue
+				}
+				foundPending = true
+			}
+			stages = append(stages, step)
+		}
+	default:
+		// Single-stage retry: runtime | rclone | weights
+		for _, k := range keys {
+			if k == stageMode {
+				stages = append(stages, DeployStageStep{
+					Key:       k,
+					Label:     deployStageLabel(k),
+					Status:    "pending",
+					UpdatedAt: now,
+				})
+				continue
+			}
+			if p, ok := prevMap[k]; ok && (p.Status == "done" || p.Status == "skipped" || p.Status == "failed") {
+				if k == "weights" && !wantW && p.Status != "done" {
+					p.Status = "skipped"
+					p.Progress = 100
+					p.Detail = weightModelOrReason
+					p.Error = ""
+				}
+				stages = append(stages, p)
+				continue
+			}
+			step := DeployStageStep{
+				Key:       k,
+				Label:     deployStageLabel(k),
+				Status:    "pending",
+				UpdatedAt: now,
+			}
+			if k == "weights" && !wantW {
+				step.Status = "skipped"
+				step.Progress = 100
+				step.Detail = weightModelOrReason
+			} else if diskOK, diskDetail := diskDoneFor(k); diskOK {
+				step.Status = "done"
+				step.Progress = 100
+				step.Detail = diskDetail
+			}
+			stages = append(stages, step)
+		}
+	}
+	return stages
+}
+
+func willDeployRunRuntime(stageMode string, stages []DeployStageStep) bool {
+	if stageMode == "all" || stageMode == "runtime" {
+		return true
+	}
+	if stageMode == "resume" {
+		if idx := findDeployStageIndex(stages, "runtime"); idx >= 0 {
+			return stages[idx].Status != "done" && stages[idx].Status != "skipped"
+		}
+		return true
+	}
+	return false
+}
+
+func initialDeployStepLabel(stageMode string) string {
+	switch stageMode {
+	case "weights":
+		return "准备预下载 LTX 模型权重"
+	case "rclone":
+		return "准备配置远程上传组件 (rclone)"
+	case "runtime":
+		return "准备安装/检查 Jasna 运行时"
+	case "resume":
+		return "从失败阶段继续部署"
+	default:
+		return "准备部署环境"
+	}
+}
+
 func cmdDeployStart() error {
 	var m DeployManifest
 	if err := json.NewDecoder(os.Stdin).Decode(&m); err != nil {
@@ -461,26 +868,15 @@ func cmdDeployStart() error {
 	if m.Version != "" && !reVersionTag.MatchString(m.Version) {
 		return errors.New("版本号必须符合 vX.Y.Z 格式，例如 v0.12.3")
 	}
+	stageMode, err := normalizeDeployStageMode(m.Stage)
+	if err != nil {
+		return err
+	}
+	m.Stage = stageMode
 
-	if running := listRunningJasna(""); len(running) > 0 {
-		return errors.New("当前设备有正在运行的 Jasna 任务，禁止在任务运行期间更新或重装版本")
-	}
-	if countHeldProcessSlots(m.JasnaRoot) > 0 {
-		return errors.New("当前设备存在运行中的 Jasna 进程槽位占用，禁止在任务运行期间更新或重装版本")
-	}
-	if isInstallLockHeld(m.JasnaRoot) {
-		return errors.New("已有安装或更新进程正在运行，请等待完成")
-	}
-	if procs := detectRunningJasnaProcesses(m.JasnaRoot); len(procs) > 0 {
-		return fmt.Errorf("当前设备检测到正在运行的 Jasna 相关进程 (%s)，禁止在任务运行期间更新或重装版本", strings.Join(procs, ", "))
-	}
 	if isDeployRunning() {
 		fmt.Println("__ALREADY_RUNNING__")
 		return nil
-	}
-	// Clear any ghost idle shell left on cw_jasna_deploy from older builds before launching a fresh deploy.
-	if tmuxAlive(deployTmuxName) {
-		_ = exec.Command("tmux", "kill-session", "-t", "="+deployTmuxName).Run()
 	}
 
 	deployDir := filepath.Join(stateBase, "deploy")
@@ -488,7 +884,34 @@ func cmdDeployStart() error {
 		return err
 	}
 
-	if (m.Update || m.Version != "") && isExecFile(filepath.Join(m.JasnaRoot, "current", "jasna")) {
+	var prevSt DeployStatus
+	var prevPtr *DeployStatus
+	if loadJSON(filepath.Join(deployDir, "status.json"), &prevSt) == nil {
+		prevPtr = &prevSt
+	}
+	initialStages := buildInitialDeployStages(&m, m.JasnaRoot, prevPtr)
+
+	if willDeployRunRuntime(stageMode, initialStages) {
+		if running := listRunningJasna(""); len(running) > 0 {
+			return errors.New("当前设备有正在运行的 Jasna 任务，禁止在任务运行期间更新或重装版本")
+		}
+		if countHeldProcessSlots(m.JasnaRoot) > 0 {
+			return errors.New("当前设备存在运行中的 Jasna 进程槽位占用，禁止在任务运行期间更新或重装版本")
+		}
+		if isInstallLockHeld(m.JasnaRoot) {
+			return errors.New("已有安装或更新进程正在运行，请等待完成")
+		}
+		if procs := detectRunningJasnaProcesses(m.JasnaRoot); len(procs) > 0 {
+			return fmt.Errorf("当前设备检测到正在运行的 Jasna 相关进程 (%s)，禁止在任务运行期间更新或重装版本", strings.Join(procs, ", "))
+		}
+	}
+
+	// Clear any ghost idle shell left on cw_jasna_deploy from older builds before launching a fresh deploy.
+	if tmuxAlive(deployTmuxName) {
+		_ = exec.Command("tmux", "kill-session", "-t", "="+deployTmuxName).Run()
+	}
+
+	if stageMode == "all" && (m.Update || m.Version != "") && isExecFile(filepath.Join(m.JasnaRoot, "current", "jasna")) {
 		_ = ensureColabNvidiaLibs(nil)
 		if installedTag, _, ok := detectInstalledJasnaVersion(m.JasnaRoot); ok && installedTag != "" {
 			endpoint, err := jasnaReleaseEndpoint(m.Version)
@@ -502,7 +925,14 @@ func cmdDeployStart() error {
 			if skip, reason := shouldSkipJasnaInstall(installedTag, targetTag, m.Version); skip {
 				needOneShotRclone := strings.TrimSpace(m.RcloneConfig) != ""
 				rcloneOK := resolveRcloneBin(m.JasnaRoot) != ""
-				if rcloneOK && testNVENC(m.JasnaRoot, "hevc", "0") == nil {
+				wantW, weightModelOrReason := shouldDownloadDeployWeights(&m)
+				weightsOK := !wantW
+				var weightsInspect LTXWeightInspectResult
+				if wantW {
+					weightsInspect = inspectLTXWeights(m.JasnaRoot, installedTag, weightModelOrReason, m.LTXFast, m.LTXVAEEncoder, m.LTXVAEDecoder)
+					weightsOK = weightsInspect.Ready
+				}
+				if rcloneOK && weightsOK && testNVENC(m.JasnaRoot, "hevc", "0") == nil {
 					if needOneShotRclone {
 						if _, err := syncRcloneConfig(m.JasnaRoot, m.RcloneConfig); err != nil {
 							return fmt.Errorf("写入 rclone.conf 失败: %w", err)
@@ -516,15 +946,35 @@ func cmdDeployStart() error {
 					nowLog("当前已安装 Jasna 版本：" + installedTag)
 					nowLog("GitHub 目标发行版本：" + targetTag)
 					nowLog(reason)
+					if wantW {
+						nowLog(fmt.Sprintf("LTX 模型权重已就绪 (%s, %d 个文件)。", weightModelOrReason, len(weightsInspect.PresentFiles)))
+					}
 
 					step := fmt.Sprintf("已是最新版本 (%s)，无需更新", installedTag)
 					if m.Version != "" {
 						step = fmt.Sprintf("已安装目标版本 (%s)，无需重复安装", installedTag)
 					}
 					now := utcNow()
+					doneStages := []DeployStageStep{
+						{Key: "runtime", Label: deployStageLabel("runtime"), Status: "done", Progress: 100, Detail: reason, UpdatedAt: now},
+						{Key: "rclone", Label: deployStageLabel("rclone"), Status: "done", Progress: 100, Detail: "rclone 已就绪", UpdatedAt: now},
+					}
+					if wantW {
+						doneStages = append(doneStages, DeployStageStep{
+							Key: "weights", Label: deployStageLabel("weights"), Status: "done", Progress: 100,
+							Detail:    fmt.Sprintf("已就绪 %d 个权重文件 (%s)", len(weightsInspect.PresentFiles), weightModelOrReason),
+							UpdatedAt: now,
+						})
+					} else {
+						doneStages = append(doneStages, DeployStageStep{
+							Key: "weights", Label: deployStageLabel("weights"), Status: "skipped", Progress: 100,
+							Detail: weightModelOrReason, UpdatedAt: now,
+						})
+					}
 					upToDateSt := DeployStatus{
 						Stage:        "succeeded",
 						Step:         step,
+						Stages:       doneStages,
 						TmuxSession:  deployTmuxName,
 						TabID:        deployTabID,
 						TmuxAlive:    false,
@@ -553,13 +1003,23 @@ func cmdDeployStart() error {
 	if err := saveJSONAtomic(filepath.Join(deployDir, "manifest.json"), m); err != nil {
 		return err
 	}
+	now := utcNow()
+	firstStage := ""
+	for _, st := range initialStages {
+		if st.Status != "done" && st.Status != "skipped" {
+			firstStage = st.Key
+			break
+		}
+	}
 	initSt := DeployStatus{
-		Stage:       "deploying",
-		Step:        "准备部署环境",
-		TmuxSession: deployTmuxName,
-		TabID:       deployTabID,
-		StartedAt:   utcNow(),
-		UpdatedAt:   utcNow(),
+		Stage:        "deploying",
+		Step:         initialDeployStepLabel(stageMode),
+		CurrentStage: firstStage,
+		Stages:       initialStages,
+		TmuxSession:  deployTmuxName,
+		TabID:        deployTabID,
+		StartedAt:    now,
+		UpdatedAt:    now,
 	}
 	if err := saveJSONAtomic(filepath.Join(deployDir, "status.json"), initSt); err != nil {
 		return err
@@ -576,6 +1036,253 @@ func cmdDeployStart() error {
 	return nil
 }
 
+type deployStageHooks struct {
+	runRuntime   func() (skipped bool, resolvedTag, skipReason string, err error)
+	afterRuntime func(resolvedTag string)
+	runRclone    func() (detail string, err error)
+	runWeights   func(resolvedTag string, onProgress func(float64, string)) (skipped bool, detail string, err error)
+}
+
+func selectDeployStagesToRun(stageMode string, stages []DeployStageStep) []string {
+	switch stageMode {
+	case "runtime", "rclone", "weights":
+		return []string{stageMode}
+	case "resume":
+		var out []string
+		for _, st := range stages {
+			if st.Status != "done" && st.Status != "skipped" {
+				out = append(out, st.Key)
+			}
+		}
+		return out
+	default:
+		return []string{"runtime", "rclone", "weights"}
+	}
+}
+
+func executeDeployPipeline(
+	ctx context.Context,
+	m *DeployManifest,
+	jasnaRoot string,
+	initialStages []DeployStageStep,
+	hooks deployStageHooks,
+	logBoth func(string),
+	saveStatus func(DeployStatus),
+) error {
+	stageMode, err := normalizeDeployStageMode(m.Stage)
+	if err != nil {
+		return err
+	}
+	stages := cloneDeployStages(initialStages)
+	if len(stages) == 0 {
+		stages = buildInitialDeployStages(m, jasnaRoot, nil)
+	}
+	toRun := selectDeployStagesToRun(stageMode, stages)
+
+	var skippedLabels []string
+	runSet := make(map[string]bool, len(toRun))
+	for _, k := range toRun {
+		runSet[k] = true
+	}
+	for _, st := range stages {
+		if !runSet[st.Key] && (st.Status == "done" || st.Status == "skipped") {
+			skippedLabels = append(skippedLabels, st.Label)
+		}
+	}
+	if len(skippedLabels) > 0 && logBoth != nil {
+		logBoth("[jasna-studio] 保留已完成/跳过阶段：" + strings.Join(skippedLabels, "、"))
+	}
+
+	resolvedTag := strings.TrimSpace(m.Version)
+	runtimeSkipped := false
+	runtimeSkipReason := ""
+	lastRanLabel := ""
+
+	startedAt := utcNow()
+	emitStatus := func(stage, step, currentStage, failedStage string, progress float64, progressText string, rc int, errMsg string) {
+		if saveStatus == nil {
+			return
+		}
+		now := utcNow()
+		st := DeployStatus{
+			Stage:        stage,
+			Step:         step,
+			CurrentStage: currentStage,
+			FailedStage:  failedStage,
+			Stages:       cloneDeployStages(stages),
+			TmuxSession:  deployTmuxName,
+			TabID:        deployTabID,
+			Progress:     progress,
+			ProgressText: progressText,
+			Error:        errMsg,
+			StartedAt:    startedAt,
+			UpdatedAt:    now,
+			ExitCode:     rc,
+		}
+		if stage == "succeeded" || stage == "failed" {
+			st.FinishedAt = now
+		}
+		saveStatus(st)
+	}
+
+	if len(toRun) == 0 {
+		emitStatus("succeeded", "部署完成", "", "", 100, "", 0, "")
+		if logBoth != nil {
+			logBoth("[jasna-studio] 所有部署阶段均已完成。")
+		}
+		return nil
+	}
+
+	for _, key := range toRun {
+		if ctx != nil && ctx.Err() != nil {
+			return errors.New("部署已取消")
+		}
+		idx := findDeployStageIndex(stages, key)
+		if idx < 0 {
+			stages = append(stages, DeployStageStep{Key: key, Label: deployStageLabel(key)})
+			idx = len(stages) - 1
+		}
+		label := stages[idx].Label
+		lastRanLabel = label
+
+		if logBoth != nil {
+			logBoth(fmt.Sprintf("=== [COLAB_STAGE:deploy_%s] ===", key))
+		}
+		stages[idx].Status = "active"
+		stages[idx].Progress = 0
+		stages[idx].Error = ""
+		stages[idx].Detail = ""
+		stages[idx].Retryable = false
+		stages[idx].UpdatedAt = utcNow()
+		emitStatus("deploying", label, key, "", 0, "", 0, "")
+
+		var stageErr error
+		switch key {
+		case "runtime":
+			if hooks.runRuntime != nil {
+				sk, tag, reason, rErr := hooks.runRuntime()
+				stageErr = rErr
+				if rErr == nil {
+					runtimeSkipped = sk
+					runtimeSkipReason = reason
+					if strings.TrimSpace(tag) != "" {
+						resolvedTag = strings.TrimSpace(tag)
+					}
+					if hooks.afterRuntime != nil {
+						hooks.afterRuntime(resolvedTag)
+					}
+					detail := "Jasna 运行时已就绪"
+					if sk && reason != "" {
+						detail = reason
+					} else if resolvedTag != "" {
+						detail = "已安装 " + resolvedTag
+					}
+					stages[idx].Status = "done"
+					stages[idx].Progress = 100
+					stages[idx].Detail = detail
+					stages[idx].UpdatedAt = utcNow()
+				}
+			} else {
+				stages[idx].Status = "done"
+				stages[idx].Progress = 100
+				stages[idx].UpdatedAt = utcNow()
+			}
+
+		case "rclone":
+			if hooks.runRclone != nil {
+				detail, rErr := hooks.runRclone()
+				stageErr = rErr
+				if rErr == nil {
+					stages[idx].Status = "done"
+					stages[idx].Progress = 100
+					stages[idx].Detail = detail
+					stages[idx].UpdatedAt = utcNow()
+				}
+			} else {
+				stages[idx].Status = "done"
+				stages[idx].Progress = 100
+				stages[idx].UpdatedAt = utcNow()
+			}
+
+		case "weights":
+			if hooks.runWeights != nil {
+				sk, detail, wErr := hooks.runWeights(resolvedTag, func(pct float64, detailText string) {
+					stages[idx].Status = "active"
+					stages[idx].Progress = pct
+					stages[idx].Detail = detailText
+					stages[idx].UpdatedAt = utcNow()
+					emitStatus("deploying", label, "weights", "", pct, detailText, 0, "")
+				})
+				stageErr = wErr
+				if wErr == nil {
+					if sk {
+						stages[idx].Status = "skipped"
+					} else {
+						stages[idx].Status = "done"
+					}
+					stages[idx].Progress = 100
+					stages[idx].Detail = detail
+					stages[idx].UpdatedAt = utcNow()
+				}
+			} else {
+				stages[idx].Status = "done"
+				stages[idx].Progress = 100
+				stages[idx].UpdatedAt = utcNow()
+			}
+		}
+
+		if stageErr != nil {
+			errMsg := stageErr.Error()
+			stages[idx].Status = "failed"
+			stages[idx].Error = errMsg
+			stages[idx].Retryable = true
+			stages[idx].UpdatedAt = utcNow()
+			if logBoth != nil {
+				logBoth(fmt.Sprintf("错误（%s）：%s", label, errMsg))
+			}
+			emitStatus("failed", label+"失败", key, key, stages[idx].Progress, stages[idx].Detail, 1, errMsg)
+			return stageErr
+		}
+	}
+
+	for _, st := range stages {
+		if st.Status == "failed" {
+			step := fmt.Sprintf("%s已完成，仍有未完成阶段：%s", lastRanLabel, st.Label)
+			emitStatus("failed", step, "", st.Key, 0, "", 1, st.Error)
+			return fmt.Errorf("%s: %s", step, st.Error)
+		}
+	}
+
+	finalStep := "部署完成"
+	finalText := ""
+	switch stageMode {
+	case "weights":
+		finalStep = "模型权重预下载完成"
+		if idx := findDeployStageIndex(stages, "weights"); idx >= 0 {
+			finalText = stages[idx].Detail
+		}
+	case "rclone":
+		finalStep = "rclone 组件配置完成"
+		if idx := findDeployStageIndex(stages, "rclone"); idx >= 0 {
+			finalText = stages[idx].Detail
+		}
+	default:
+		if runtimeSkipped && resolvedTag != "" && (m.Update || m.Version != "") {
+			if m.Version != "" {
+				finalStep = fmt.Sprintf("已安装目标版本 (%s)，无需重复安装", resolvedTag)
+			} else {
+				finalStep = fmt.Sprintf("已是最新版本 (%s)，无需更新", resolvedTag)
+			}
+			finalText = runtimeSkipReason
+		}
+	}
+	emitStatus("succeeded", finalStep, "", "", 100, finalText, 0, "")
+	if logBoth != nil {
+		logBoth("[jasna-studio] " + finalStep)
+	}
+	return nil
+}
+
 func cmdDeployRun() error {
 	deployDir := filepath.Join(stateBase, "deploy")
 	manifestPath := filepath.Join(deployDir, "manifest.json")
@@ -588,102 +1295,110 @@ func cmdDeployRun() error {
 	}
 	jasnaRoot := resolveJasnaRoot(m.JasnaRoot)
 
+	var prevSt DeployStatus
+	_ = loadJSON(statusPath, &prevSt)
+	initialStartedAt := prevSt.StartedAt
+
 	logBoth := func(msg string) {
 		line := fmt.Sprintf("[%s] %s", time.Now().Format("2006-01-02 15:04:05"), msg)
 		fmt.Println(line)
 		appendLog(logPath, line)
 	}
-	setDeploy := func(stage, step string, progress float64, progressText string, rc int, errMsg string) {
-		var cur DeployStatus
-		_ = loadJSON(statusPath, &cur)
-		now := utcNow()
-		cur.Stage = stage
-		cur.Step = step
-		cur.TmuxSession = deployTmuxName
-		cur.TabID = deployTabID
-		cur.Progress = progress
-		cur.ProgressText = progressText
-		cur.ExitCode = rc
-		cur.Error = errMsg
-		cur.UpdatedAt = now
-		if cur.StartedAt == "" {
-			cur.StartedAt = now
+	saveStatus := func(st DeployStatus) {
+		if initialStartedAt != "" {
+			st.StartedAt = initialStartedAt
 		}
-		if stage == "succeeded" || stage == "failed" {
-			cur.FinishedAt = now
-		} else {
-			cur.FinishedAt = ""
-		}
-		_ = saveJSONAtomic(statusPath, cur)
+		_ = saveJSONAtomic(statusPath, st)
 	}
 
-	fail := func(step string, err error) error {
-		logBoth("错误：" + err.Error())
-		setDeploy("failed", step, 0, "", 1, err.Error())
-		return err
-	}
-
-	setDeploy("deploying", "安装/检查 Jasna 与 NVIDIA NVENC", 0, "", 0, "")
-	skipped, resolvedTag, skipReason, err := installOrCheckJasna(&m, jasnaRoot, logBoth, logPath)
-	if err != nil {
-		return fail("部署失败", err)
-	}
-
-	needOneShotRclone := strings.TrimSpace(m.RcloneConfig) != ""
-	setDeploy("deploying", "检查并安装远程上传组件 (rclone)", 0, "", 0, "")
-	rcloneBin, installedRcloneNow, rcErr := ensureRcloneInstalled(jasnaRoot, logPath, m.HTTPProxy, m.HTTPSProxy, m.NoProxy, logBoth)
-	if rcErr != nil {
-		if m.UploadMode == "rclone" || needOneShotRclone {
-			return fail("安装 rclone 失败", rcErr)
-		}
-		logBoth("提示：自动安装 rclone 失败（当前未启用 rclone 上传模式，已继续完成 Jasna 部署；可稍后检查网络或代理后重试）：" + rcErr.Error())
-	} else {
-		if installedRcloneNow {
-			logBoth("rclone 组件安装完成：" + rcloneBin)
-		} else {
-			logBoth("rclone 已就绪：" + rcloneBin)
-		}
-		if needOneShotRclone {
-			setDeploy("deploying", "写入一次性 rclone.conf 凭证", 0, "", 0, "")
-			rcPath, err := syncRcloneConfig(jasnaRoot, m.RcloneConfig)
-			if err != nil {
-				return fail("写入 rclone.conf 失败", err)
+	hooks := deployStageHooks{
+		runRuntime: func() (bool, string, string, error) {
+			return installOrCheckJasna(&m, jasnaRoot, logBoth, logPath)
+		},
+		afterRuntime: func(resolvedTag string) {
+			preserveOrSeedEnvProbeCache(jasnaRoot, resolvedTag)
+		},
+		runRclone: func() (string, error) {
+			needOneShotRclone := strings.TrimSpace(m.RcloneConfig) != ""
+			rcloneBin, installedRcloneNow, rcErr := ensureRcloneInstalled(jasnaRoot, logPath, m.HTTPProxy, m.HTTPSProxy, m.NoProxy, logBoth)
+			if rcErr != nil {
+				if m.UploadMode == "rclone" || needOneShotRclone {
+					return "", rcErr
+				}
+				logBoth("提示：自动安装 rclone 失败（当前未启用 rclone 上传模式，已继续完成 Jasna 部署；可稍后检查网络或代理后重试）：" + rcErr.Error())
+				return "自动安装失败（当前未启用 rclone 上传，已跳过）", nil
 			}
-			if rcPath != "" {
-				logBoth("已下发一次性 rclone.conf 到当前节点：" + rcPath)
-				remote := strings.SplitN(m.DriveDest, ":", 2)[0] + ":"
-				if reRcloneRemote.MatchString(remote) {
-					cmd := exec.Command(rcloneBin, "lsd", remote)
-					cmd.Env = append(buildProxyEnv(m.HTTPProxy, m.HTTPSProxy, m.NoProxy), "RCLONE_CONFIG="+rcPath)
-					if out, err := cmd.CombinedOutput(); err == nil {
-						logBoth("Google Drive (rclone) 连接校验通过。")
-					} else {
-						logBoth("提示：rclone 连接校验未通过（可稍后在控制台重试）：" + strings.TrimSpace(string(out)))
+			if installedRcloneNow {
+				logBoth("rclone 组件安装完成：" + rcloneBin)
+			} else {
+				logBoth("rclone 已就绪：" + rcloneBin)
+			}
+			if needOneShotRclone {
+				rcPath, err := syncRcloneConfig(jasnaRoot, m.RcloneConfig)
+				if err != nil {
+					return "", fmt.Errorf("写入 rclone.conf 失败: %w", err)
+				}
+				if rcPath != "" {
+					logBoth("已下发一次性 rclone.conf 到当前节点：" + rcPath)
+					remote := strings.SplitN(m.DriveDest, ":", 2)[0] + ":"
+					if reRcloneRemote.MatchString(remote) {
+						cmd := exec.Command(rcloneBin, "lsd", remote)
+						cmd.Env = append(buildProxyEnv(m.HTTPProxy, m.HTTPSProxy, m.NoProxy), "RCLONE_CONFIG="+rcPath)
+						if out, err := cmd.CombinedOutput(); err == nil {
+							logBoth("Google Drive (rclone) 连接校验通过。")
+						} else {
+							logBoth("提示：rclone 连接校验未通过（可稍后在控制台重试）：" + strings.TrimSpace(string(out)))
+						}
 					}
 				}
+				return "已安装并同步 rclone.conf", nil
 			}
-		}
+			if installedRcloneNow {
+				return "已安装 rclone 组件", nil
+			}
+			return "rclone 已就绪", nil
+		},
+		runWeights: func(resolvedTag string, onProgress func(float64, string)) (bool, string, error) {
+			wantW, modelOrReason := shouldDownloadDeployWeights(&m)
+			if !wantW {
+				logBoth("[jasna-studio] 跳过权重预下载：" + modelOrReason)
+				return true, modelOrReason, nil
+			}
+			ver := strings.TrimSpace(resolvedTag)
+			if ver == "" {
+				ver = extractVersionFromCurrentLink(jasnaRoot)
+			}
+			if ver == "" && isExecFile(filepath.Join(jasnaRoot, "current", "jasna")) {
+				if tag, _, ok := detectInstalledJasnaVersion(jasnaRoot); ok && tag != "" {
+					ver = tag
+				}
+			}
+			if ver == "" {
+				ver = strings.TrimSpace(m.Version)
+			}
+			branch := resolveLTXWeightBranch(ver)
+			files := requiredLTXWeightFiles(ver, modelOrReason, m.LTXFast, m.LTXVAEEncoder, m.LTXVAEDecoder)
+			if len(files) == 0 {
+				return true, fmt.Sprintf("模型 %s 无需额外权重文件", modelOrReason), nil
+			}
+			curTarget := ""
+			if isExecFile(filepath.Join(jasnaRoot, "current", "jasna")) {
+				curTarget = resolveCurrentReleaseTarget(jasnaRoot)
+			}
+			logBoth(fmt.Sprintf("[jasna-studio] 准备检查/预下载 LTX 模型权重（模型: %s, 分支: %s, 共 %d 个文件，不占用激活码）", modelOrReason, branch, len(files)))
+			if err := ensureLTXModelWeightsForFilesWithOptions(
+				context.Background(),
+				jasnaRoot, curTarget, branch, files,
+				m.HTTPProxy, m.HTTPSProxy, m.NoProxy,
+				logBoth, onProgress,
+			); err != nil {
+				return false, "", err
+			}
+			return false, fmt.Sprintf("已就绪 %d 个权重文件 (%s · 分支 %s)", len(files), modelOrReason, branch), nil
+		},
 	}
 
-	preserveOrSeedEnvProbeCache(jasnaRoot, resolvedTag)
-	if skipped && resolvedTag != "" && (m.Update || m.Version != "") {
-		step := fmt.Sprintf("已是最新版本 (%s)，无需更新", resolvedTag)
-		if installedRcloneNow {
-			step = fmt.Sprintf("Jasna 已是最新版本 (%s)，已补充安装 rclone 组件", resolvedTag)
-		}
-		if m.Version != "" {
-			step = fmt.Sprintf("已安装目标版本 (%s)，无需重复安装", resolvedTag)
-			if installedRcloneNow {
-				step = fmt.Sprintf("已安装目标版本 (%s)，已补充安装 rclone 组件", resolvedTag)
-			}
-		}
-		setDeploy("succeeded", step, 100, skipReason, 0, "")
-		logBoth("[jasna-studio] " + step)
-		return nil
-	}
-	setDeploy("succeeded", "部署完成", 100, "", 0, "")
-	logBoth("[jasna-studio] Jasna LTX 部署全部就绪！")
-	return nil
+	return executeDeployPipeline(context.Background(), &m, jasnaRoot, prevSt.Stages, hooks, logBoth, saveStatus)
 }
 
 func buildProxyEnv(httpProxy, httpsProxy, noProxy string) []string {
@@ -780,7 +1495,7 @@ func installOrCheckJasna(m *DeployManifest, jasnaRoot string, logBoth func(strin
 		return false, "", "", errors.New(msg)
 	}
 
-	cfgOnline := filepath.Join(jasnaRoot, "config-online")
+	cfgOnline := resolveJasnaOnlineConfigDir(jasnaRoot)
 	releasesDir := filepath.Join(jasnaRoot, "releases")
 	downloadsDir := filepath.Join(jasnaRoot, "downloads")
 	for _, d := range []string{jasnaRoot, cfgOnline, releasesDir, downloadsDir} {
@@ -788,6 +1503,7 @@ func installOrCheckJasna(m *DeployManifest, jasnaRoot string, logBoth func(strin
 			return false, "", "", err
 		}
 	}
+	ensureJasnaCLIWrapper(jasnaRoot)
 
 	lockFile, err := os.OpenFile(filepath.Join(jasnaRoot, "install.lock"), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
@@ -953,6 +1669,8 @@ func installOrCheckJasna(m *DeployManifest, jasnaRoot string, logBoth func(strin
 	for _, p := range parts {
 		_ = os.Remove(p)
 	}
+	linkSharedLTXWeightsIntoRelease(jasnaRoot, targetDir, tag)
+	ensureJasnaCLIWrapper(jasnaRoot)
 	logBoth(fmt.Sprintf("已安装 %s。安装成功不代表 LTX 运行时兼容。", tag))
 	return false, tag, "", nil
 }
@@ -1099,7 +1817,8 @@ func cmdActivate() error {
 		return err
 	}
 
-	_ = os.MkdirAll(filepath.Join(jasnaRoot, "config-online"), 0o700)
+	_ = os.MkdirAll(resolveJasnaOnlineConfigDir(jasnaRoot), 0o700)
+	ensureJasnaCLIWrapper(jasnaRoot)
 	lockFile, err := os.OpenFile(filepath.Join(jasnaRoot, "activate.lock"), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return err

@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   ClipboardCopy,
   Cpu,
+  Download,
   HardDrive,
   Loader2,
   RefreshCw,
@@ -20,12 +21,19 @@ interface PreflightPanelProps {
   session: string;
   autoLoad?: boolean;
   onReportLoaded?: (report: PreflightReport) => void;
+  onDownloadWeights?: () => void;
 }
 
-export const PreflightPanel: React.FC<PreflightPanelProps> = ({ session, autoLoad = true, onReportLoaded }) => {
+export const PreflightPanel: React.FC<PreflightPanelProps> = ({
+  session,
+  autoLoad = true,
+  onReportLoaded,
+  onDownloadWeights,
+}) => {
   const { pushToast } = useToast();
   const [report, setReport] = useState<PreflightReport | null>(null);
   const [loading, setLoading] = useState(false);
+  const [downloadingWeights, setDownloadingWeights] = useState(false);
   const [error, setError] = useState('');
 
   const runCheck = useCallback(
@@ -67,12 +75,37 @@ export const PreflightPanel: React.FC<PreflightPanelProps> = ({ session, autoLoa
     }
   };
 
+  const handleDownloadWeights = async () => {
+    if (onDownloadWeights) {
+      onDownloadWeights();
+      return;
+    }
+    if (!session) return;
+    setDownloadingWeights(true);
+    try {
+      await api.jasnaDeploy(session, { stage: 'weights' });
+      pushToast({
+        type: 'success',
+        title: '已启动 LTX 模型权重预下载',
+        detail: '正在后台断点续传拉取模型权重（不占用激活码）',
+      });
+    } catch (e) {
+      pushToast({
+        type: 'error',
+        title: '启动权重下载失败',
+        detail: e instanceof Error ? e.message : String(e),
+      });
+    } finally {
+      setDownloadingWeights(false);
+    }
+  };
+
   return (
     <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 p-4 space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <ShieldCheck className="w-4 h-4 text-sky-500" />
-          <h4 className="text-sm font-semibold">节点环境预检（OS / GPU 驱动 / CUDA / NVENC / 依赖与 rclone）</h4>
+          <h4 className="text-sm font-semibold">节点环境预检（OS / GPU 驱动 / CUDA / NVENC / 依赖 / rclone 与模型权重）</h4>
         </div>
         <button
           type="button"
@@ -227,6 +260,21 @@ export const PreflightPanel: React.FC<PreflightPanelProps> = ({ session, autoLoa
                         {chk.detail && <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">{chk.detail}</div>}
                       </div>
                     </div>
+                    {chk.key === 'weights' && chk.status !== 'pass' && (
+                      <button
+                        type="button"
+                        disabled={downloadingWeights}
+                        onClick={() => void handleDownloadWeights()}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-[11px] font-semibold shrink-0 cursor-pointer disabled:opacity-50"
+                      >
+                        {downloadingWeights ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <Download className="w-3 h-3" />
+                        )}
+                        {report.weights_partial?.length ? '续传下载权重' : '单独下载权重'}
+                      </button>
+                    )}
                   </div>
                   {chk.remediation_cmd && (
                     <div className="mt-2 flex items-center justify-between gap-2 rounded-lg bg-slate-950/90 text-slate-200 px-2.5 py-1.5 font-mono text-[11px]">

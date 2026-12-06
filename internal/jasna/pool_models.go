@@ -146,6 +146,7 @@ type ManagedTask struct {
 	QueuedAt         string           `json:"queued_at,omitempty"`
 	DispatchedAt     string           `json:"dispatched_at,omitempty"`
 	StartedAt        string           `json:"started_at,omitempty"`
+	JasnaStartedAt   string           `json:"jasna_started_at,omitempty"`
 	UpdatedAt        string           `json:"updated_at"`
 	FinishedAt       string           `json:"finished_at,omitempty"`
 	DurationSec      int64            `json:"duration_sec"`
@@ -196,10 +197,11 @@ type NodeScheduleCandidate struct {
 	FreeSlots         int         `json:"free_slots"`
 	RunningTaskCount  int         `json:"running_task_count,omitempty"`
 	RunningTaskLabel  string      `json:"running_task_label,omitempty"`
-	EligibleForRun    bool        `json:"eligible_for_run"`
-	EligibleForTrial  bool        `json:"eligible_for_trial"`
-	IneligibleReasons []string    `json:"ineligible_reasons,omitempty"`
-	Score             float64     `json:"score"`
+	EligibleForRun       bool        `json:"eligible_for_run"`
+	EligibleForTrial     bool        `json:"eligible_for_trial"`
+	IneligibleReasons    []string    `json:"ineligible_reasons,omitempty"`
+	LicenseCooldownUntil string      `json:"license_cooldown_until,omitempty"`
+	Score                float64     `json:"score"`
 }
 
 // TaskPoolSummary aggregates counts across the local task pool and online compute nodes.

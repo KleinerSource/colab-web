@@ -967,7 +967,7 @@ var reWorkerTaskID = regexp.MustCompile(`^jasna_[a-f0-9]{8}$`)
 
 func isWorkerTaskActiveStage(stage string) bool {
 	switch stage {
-	case "queued", "downloading", "activating", "scanning", "encoding", "denoising", "processing", "upscaling", "exporting", "uploading":
+	case "queued", "downloading", "downloading_weights", "activating", "scanning", "encoding", "denoising", "processing", "upscaling", "exporting", "uploading", "retrying":
 		return true
 	default:
 		return false

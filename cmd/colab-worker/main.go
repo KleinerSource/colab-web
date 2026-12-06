@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	workerVersion = "2.5.5"
+	workerVersion = "2.5.9"
 
 	overviewSentinel             = "__COLAB_WEB_JASNA_OVERVIEW__"
 	logsSentinel                 = "__COLAB_WEB_JASNA_LOGS__"
@@ -422,22 +422,36 @@ func launchTmux(tmuxName string, historyLimit int, envPairs []string, cmdArgs ..
 	if len(cmdArgs) == 0 {
 		return errors.New("launchTmux: empty command")
 	}
-	tmuxArgs := []string{
+	baseArgs := []string{
 		"new-session", "-d", "-s", tmuxName, "-x", "120", "-y", "34",
 	}
 	if len(envPairs) > 0 {
-		tmuxArgs = append(tmuxArgs, "env")
-		tmuxArgs = append(tmuxArgs, envPairs...)
+		baseArgs = append(baseArgs, "env")
+		baseArgs = append(baseArgs, envPairs...)
 	}
-	tmuxArgs = append(tmuxArgs, cmdArgs...)
-	if out, err := exec.Command("tmux", tmuxArgs...).CombinedOutput(); err != nil {
+	baseArgs = append(baseArgs, cmdArgs...)
+
+	var out []byte
+	var err error
+	if historyLimit > 0 {
+		chainedArgs := append(
+			[]string{"start-server", ";", "set-option", "-g", "history-limit", fmt.Sprintf("%d", historyLimit), ";"},
+			baseArgs...,
+		)
+		out, err = exec.Command("tmux", chainedArgs...).CombinedOutput()
+	}
+	if historyLimit <= 0 || err != nil {
+		out, err = exec.Command("tmux", baseArgs...).CombinedOutput()
+	}
+	if err != nil {
 		return fmt.Errorf("启动 tmux 会话 %s 失败: %v (%s)", tmuxName, err, strings.TrimSpace(string(out)))
 	}
 	_ = exec.Command("tmux", "set-option", "-t", "="+tmuxName, "status", "off").Run()
 	if historyLimit > 0 {
 		_ = exec.Command("tmux", "set-option", "-t", "="+tmuxName, "history-limit", fmt.Sprintf("%d", historyLimit)).Run()
 	}
-	_ = exec.Command("tmux", "set-option", "-t", "="+tmuxName, "mouse", "off").Run()
+	_ = exec.Command("tmux", "set-option", "-t", "="+tmuxName, "mouse", "on").Run()
+	_ = exec.Command("tmux", "set-option", "-s", "set-clipboard", "on").Run()
 	return nil
 }
 

@@ -1493,12 +1493,12 @@ func TestSyncNodeOverviewRedispatchSameNodeDoesNotPingPongOrSpamNotifications(t 
 	}
 	mu.Unlock()
 
-	// 3. When jasna_new1 actually fails after 16s, repeated SyncNodeOverview calls must emit exactly 1 failed notification with accurate duration.
+	// 3. When jasna_new1 actually fails in downloading stage after 16s, repeated SyncNodeOverview calls must emit exactly 1 failed notification with accurate duration.
 	newFinished := now.Format(time.RFC3339)
 	failedOverview := &DeviceOverview{
 		Session: "259bf0",
 		Tasks: []TaskStatus{
-			{ID: "jasna_new1", PoolTaskID: "mt_de4620d2", Stage: "failed", Error: "后台 tmux 进程意外退出，请检查处理日志", CreatedAt: newStarted, StartedAt: newStarted, FinishedAt: newFinished, UpdatedAt: newFinished},
+			{ID: "jasna_new1", PoolTaskID: "mt_de4620d2", Stage: "failed", LastStage: "downloading", Error: "HTTP 404 Not Found", CreatedAt: newStarted, StartedAt: newStarted, FinishedAt: newFinished, UpdatedAt: newFinished},
 			{ID: "jasna_old1", PoolTaskID: "mt_de4620d2", Stage: "failed", Error: "后台 tmux 进程意外退出，请检查处理日志", CreatedAt: oldStarted, FinishedAt: oldFinished},
 		},
 	}
@@ -1948,118 +1948,34 @@ func TestSchedulerRetriesFailedTaskUpTo3TimesThenPausesAndDispatchesOthers(t *te
 		})
 	}
 
-	// Failure #1 -> RetryCount=1, mt_bad moves to tail (QueueOrder > mt_good), mt_good dispatches next!
+	// Failure in downloading stage (even HTTP 429) immediately abandons mt_bad to StateFailed (history),
+	// frees the device with NO 15m cooldown, and dispatches mt_good immediately!
 	failBad(bad.RemoteTaskID)
-	bad1, _ := mgr.GetManagedTask("mt_bad")
-	good1, _ := mgr.GetManagedTask("mt_good")
-	if bad1.State != StatePending || bad1.RetryCount != 1 || bad1.QueueOrder <= good1.QueueOrder {
-		t.Fatalf("expected mt_bad pending at tail with RetryCount=1, got state=%s retry=%d qBad=%d qGood=%d", bad1.State, bad1.RetryCount, bad1.QueueOrder, good1.QueueOrder)
-	}
-	if !strings.Contains(bad1.WaitReason, "下载阶段报错") || !strings.Contains(bad1.WaitReason, "(1/3)") {
-		t.Fatalf("expected clear download retry WaitReason, got %q", bad1.WaitReason)
-	}
-
-	setNodeIdle()
-	mgr.scheduler.runDispatchCycle()
-	mgr.scheduler.wg.Wait()
-	goodRunning, _ := mgr.GetManagedTask("mt_good")
-	if goodRunning.State != StateRunning {
-		t.Fatalf("expected mt_good to be dispatched ahead of retried mt_bad, got %s", goodRunning.State)
-	}
-
-	// Succeed mt_good so node is free to retry mt_bad
-	mgr.scheduler.SyncNodeOverview("n_1gpu", &DeviceOverview{
-		Session:       "n_1gpu",
-		MaxConcurrent: 1,
-		GPUs:          []GPUStatus{{Index: 0, Name: "Tesla T4", MemTotalMB: 15360}},
-		Env:           EnvStatus{JasnaInstalled: true, Activated: true, WorkerVersion: minWorkerVersionForStaging, DiskFreeGB: 100},
-		Tasks: []TaskStatus{{
-			ID:         goodRunning.RemoteTaskID,
-			PoolTaskID: "mt_good",
-			Stage:      "succeeded",
-			Progress:   100,
-		}},
-	})
-	setNodeIdle()
-
-	// Retry #1 & Retry #2 fail -> still requeues cleanly (RetryCount=2, RetryCount=3)
-	for wantRetry := 2; wantRetry <= 3; wantRetry++ {
-		mgr.scheduler.runDispatchCycle()
-		mgr.scheduler.wg.Wait()
-		curBad, _ := mgr.GetManagedTask("mt_bad")
-		if curBad.State != StateRunning {
-			t.Fatalf("expected mt_bad running before failure #%d, got %s", wantRetry, curBad.State)
-		}
-		failBad(curBad.RemoteTaskID)
-		afterFail, _ := mgr.GetManagedTask("mt_bad")
-		if afterFail.State != StatePending || afterFail.RetryCount != wantRetry {
-			t.Fatalf("expected mt_bad pending with RetryCount=%d, got state=%s retry=%d", wantRetry, afterFail.State, afterFail.RetryCount)
-		}
-		setNodeIdle()
-	}
-
-	evMu.Lock()
-	if len(failedEvents) != 0 {
-		t.Fatalf("expected 0 terminal failed notifications during intermediate 3 retries, got %d", len(failedEvents))
-	}
-	evMu.Unlock()
-
-	// Add another pending task mt_other to verify it dispatches immediately after mt_bad hits max 3 retries and pauses
-	mgr.poolStore.AddBatch([]ManagedTask{{
-		ID:          "mt_other",
-		Title:       "next-in-queue.mp4",
-		InputSource: "url",
-		InputItem:   &TaskInputItem{Source: "url", URL: "https://cdn.example.com/other.mp4"},
-		Spec:        TaskSpec{Mode: "trial", Model: "ltx-undistilled", UploadMode: "none"},
-		Dispatch:    DispatchPolicy{Mode: DispatchModeAuto, AllowAutoReassign: true, MaxRetries: 3},
-		State:       StatePending,
-		QueueOrder:  999,
-		CreatedAt:   nowISO,
-		UpdatedAt:   nowISO,
-	}})
-
-	// Dispatch retry #3 (mt_bad has lower QueueOrder than mt_other), then fail it -> MUST auto-pause!
-	mgr.scheduler.runDispatchCycle()
-	mgr.scheduler.wg.Wait()
-	curBad3, _ := mgr.GetManagedTask("mt_bad")
-	if curBad3.State != StateRunning {
-		t.Fatalf("expected mt_bad running for 3rd retry, got %s", curBad3.State)
-	}
-	failBad(curBad3.RemoteTaskID)
 	setNodeIdle()
 	mgr.scheduler.runDispatchCycle()
 	mgr.scheduler.wg.Wait()
 
 	finalBad, _ := mgr.GetManagedTask("mt_bad")
-	if finalBad.State != StatePaused || finalBad.RetryCount != 3 {
-		t.Fatalf("expected mt_bad auto-paused after 3 retries, got state=%s retry=%d", finalBad.State, finalBad.RetryCount)
+	if finalBad.State != StateFailed || finalBad.RetryCount != 0 {
+		t.Fatalf("expected downloading failure to immediately abandon to StateFailed with 0 retries, got state=%s retry=%d", finalBad.State, finalBad.RetryCount)
 	}
 	if !strings.Contains(finalBad.Error, "下载阶段报错") || !strings.Contains(finalBad.Error, "HTTP 429") {
-		t.Fatalf("expected paused task to keep stage+cause Error, got %q", finalBad.Error)
+		t.Fatalf("expected failed task to keep stage+cause Error, got %q", finalBad.Error)
 	}
-	if !strings.Contains(finalBad.WaitReason, "已自动暂停下发") {
-		t.Fatalf("expected clear auto-paused WaitReason, got %q", finalBad.WaitReason)
+	if finalBad.WaitReason != "" {
+		t.Fatalf("expected abandoned failed task NOT to stay queued, got WaitReason=%q", finalBad.WaitReason)
 	}
 
-	otherAfter, _ := mgr.GetManagedTask("mt_other")
-	if otherAfter.State != StateRunning {
-		t.Fatalf("expected mt_other to be dispatched while mt_bad is paused, got %s", otherAfter.State)
+	goodAfterAbort, _ := mgr.GetManagedTask("mt_good")
+	if goodAfterAbort.State != StateRunning {
+		t.Fatalf("expected mt_good to dispatch immediately once downloading task abandoned, got %s", goodAfterAbort.State)
 	}
 
 	evMu.Lock()
-	if len(failedEvents) != 1 || !strings.Contains(failedEvents[0].Detail, "下载阶段报错") || !strings.Contains(failedEvents[0].Detail, "自动暂停") {
-		t.Fatalf("expected exactly 1 terminal paused-failure notification with stage+cause, got %+v", failedEvents)
+	if len(failedEvents) != 1 || !strings.Contains(failedEvents[0].Detail, "下载阶段报错") {
+		t.Fatalf("expected 1 terminal failed notification on download abandonment, got %+v", failedEvents)
 	}
 	evMu.Unlock()
-
-	// Unpause resets RetryCount to 0 and clears previous error
-	unpaused, err := mgr.UnpauseManagedTask("mt_bad")
-	if err != nil {
-		t.Fatalf("UnpauseManagedTask failed: %v", err)
-	}
-	if unpaused.State != StatePending || unpaused.RetryCount != 0 || unpaused.Error != "" {
-		t.Fatalf("expected unpaused task reset cleanly, got %+v", unpaused)
-	}
 }
 
 func TestSchedulerSelectBestNodePrefersHealthyNodeOnRetry(t *testing.T) {
@@ -2243,17 +2159,17 @@ func TestSchedulerStopsImmediatelyOnNonRetryableDownloadError(t *testing.T) {
 	mgr.scheduler.wg.Wait()
 
 	after404, _ := mgr.GetManagedTask("mt_404")
-	if after404.State != StatePaused || after404.RetryCount != 0 {
-		t.Fatalf("expected HTTP 404 download error to pause immediately with 0 retries, got state=%s retry=%d", after404.State, after404.RetryCount)
+	if after404.State != StateFailed || after404.RetryCount != 0 {
+		t.Fatalf("expected HTTP 404 download error to abandon immediately to StateFailed with 0 retries, got state=%s retry=%d", after404.State, after404.RetryCount)
 	}
-	if !strings.Contains(after404.WaitReason, "不可重试") || !strings.Contains(after404.Error, "HTTP 404") {
-		t.Fatalf("unexpected paused 404 WaitReason/Error: wait=%q err=%q", after404.WaitReason, after404.Error)
+	if !strings.Contains(after404.Error, "HTTP 404") {
+		t.Fatalf("unexpected failed 404 Error: err=%q", after404.Error)
 	}
 
-	// 2. mt_403 should now be running -> fail with HTTP 403 -> immediately StatePaused with RetryCount=0 -> mt_next dispatches!
+	// 2. mt_403 should now be running -> fail with HTTP 403 -> immediately StateFailed with RetryCount=0 -> mt_next dispatches!
 	cur403, _ := mgr.GetManagedTask("mt_403")
 	if cur403.State != StateRunning {
-		t.Fatalf("expected mt_403 dispatched after mt_404 paused, got %s", cur403.State)
+		t.Fatalf("expected mt_403 dispatched after mt_404 abandoned, got %s", cur403.State)
 	}
 	mgr.scheduler.SyncNodeOverview("n_dl", &DeviceOverview{
 		Session: "n_dl",
@@ -2271,8 +2187,8 @@ func TestSchedulerStopsImmediatelyOnNonRetryableDownloadError(t *testing.T) {
 	mgr.scheduler.wg.Wait()
 
 	after403, _ := mgr.GetManagedTask("mt_403")
-	if after403.State != StatePaused || after403.RetryCount != 0 {
-		t.Fatalf("expected HTTP 403 download error to pause immediately with 0 retries, got state=%s retry=%d", after403.State, after403.RetryCount)
+	if after403.State != StateFailed || after403.RetryCount != 0 {
+		t.Fatalf("expected HTTP 403 download error to abandon immediately to StateFailed with 0 retries, got state=%s retry=%d", after403.State, after403.RetryCount)
 	}
 	nextTask, _ := mgr.GetManagedTask("mt_next")
 	if nextTask.State != StateRunning {
@@ -2361,7 +2277,8 @@ func TestSchedulerApplies15MinLicenseCooldownForJasnaProcessingStages(t *testing
 		}
 	}
 
-	// Part 2: End-to-end SyncNodeOverview + runDispatchCycle skips cooling-down task and runs mt_other first
+	// Part 2: End-to-end SyncNodeOverview + runDispatchCycle locks the node for 15m (NO second jasna task may launch),
+	// and once 15m passes, original task mt_cd_short keeps head-of-queue QueueOrder and retries FIRST!
 	start4mISO := now.Add(-4 * time.Minute).Format(time.RFC3339)
 	nowISO := now.Format(time.RFC3339)
 	mgr.poolStore.AddBatch([]ManagedTask{
@@ -2415,26 +2332,22 @@ func TestSchedulerApplies15MinLicenseCooldownForJasnaProcessingStages(t *testing
 
 	shortAfter, _ := mgr.GetManagedTask("mt_cd_short")
 	otherAfter, _ := mgr.GetManagedTask("mt_cd_other")
-	if shortAfter.State != StatePending || shortAfter.RetryCount != 1 || shortAfter.RetryAfter == "" {
-		t.Fatalf("expected mt_cd_short pending in 15m cooldown, got state=%s retry=%d retryAfter=%q", shortAfter.State, shortAfter.RetryCount, shortAfter.RetryAfter)
+	if shortAfter.State != StateRunning || shortAfter.Stage != "retrying" || shortAfter.AssignedNode != "n_cd" || shortAfter.RetryCount != 1 || shortAfter.RetryAfter == "" {
+		t.Fatalf("expected mt_cd_short bound to n_cd in StateRunning/retrying during 15m cooldown, got state=%s stage=%s node=%q retry=%d retryAfter=%q",
+			shortAfter.State, shortAfter.Stage, shortAfter.AssignedNode, shortAfter.RetryCount, shortAfter.RetryAfter)
 	}
-	if !strings.Contains(shortAfter.WaitReason, "等待激活码释放") {
-		t.Fatalf("expected cooldown WaitReason, got %q", shortAfter.WaitReason)
+	if !strings.Contains(shortAfter.WaitReason, "保留当前设备") || !strings.Contains(shortAfter.WaitReason, "原地自动重试") {
+		t.Fatalf("expected in-place cooldown WaitReason, got %q", shortAfter.WaitReason)
 	}
-	if otherAfter.State != StateRunning {
-		t.Fatalf("expected mt_cd_other to dispatch while mt_cd_short is cooling down, got %s", otherAfter.State)
+	if otherAfter.State != StatePending {
+		t.Fatalf("expected mt_cd_other NOT to launch on cooled-down node within 15m, got %s", otherAfter.State)
+	}
+	if !strings.Contains(otherAfter.WaitReason, "激活码冷却中") {
+		t.Fatalf("expected mt_cd_other WaitReason to explain node license cooldown, got %q", otherAfter.WaitReason)
 	}
 
-	// Complete mt_cd_other and fast-forward mt_cd_short's RetryAfter into the past -> must dispatch immediately & clear RetryAfter
-	mgr.scheduler.SyncNodeOverview("n_cd", &DeviceOverview{
-		Session: "n_cd",
-		Tasks: []TaskStatus{{
-			ID:         otherAfter.RemoteTaskID,
-			PoolTaskID: "mt_cd_other",
-			Stage:      "succeeded",
-			Progress:   100,
-		}},
-	})
+	// Expire both node cooldown and mt_cd_short's RetryAfter -> mt_cd_short (original task) re-dispatches automatically onto n_cd!
+	mgr.scheduler.clearNodeLicenseCooldown("n_cd")
 	_, _ = mgr.poolStore.Update("mt_cd_short", func(t *ManagedTask) error {
 		t.RetryAfter = time.Now().UTC().Add(-2 * time.Second).Format(time.RFC3339)
 		return nil
@@ -2444,11 +2357,15 @@ func TestSchedulerApplies15MinLicenseCooldownForJasnaProcessingStages(t *testing
 	mgr.scheduler.wg.Wait()
 
 	shortResumed, _ := mgr.GetManagedTask("mt_cd_short")
-	if shortResumed.State != StateRunning || shortResumed.RetryAfter != "" {
-		t.Fatalf("expected mt_cd_short to dispatch after 15m cooldown expired and clear RetryAfter, got state=%s retryAfter=%q", shortResumed.State, shortResumed.RetryAfter)
+	otherStillPending, _ := mgr.GetManagedTask("mt_cd_other")
+	if shortResumed.State != StateRunning || shortResumed.Stage == "retrying" || shortResumed.RetryAfter != "" {
+		t.Fatalf("expected mt_cd_short to dispatch onto n_cd after 15m cooldown expired, got state=%s stage=%s retryAfter=%q", shortResumed.State, shortResumed.Stage, shortResumed.RetryAfter)
+	}
+	if otherStillPending.State != StatePending {
+		t.Fatalf("expected mt_cd_other to wait while original task mt_cd_short retries in place, got %s", otherStillPending.State)
 	}
 
-	// Part 3: Failure after >= 15m runtime (in denoising stage) retries immediately with RetryAfter==""
+	// Part 3: Failure after >= 15m runtime (in denoising stage) stays on n_cd (retrying with RetryAfter=="") and re-dispatches immediately
 	start16mISO := time.Now().UTC().Add(-16 * time.Minute).Format(time.RFC3339)
 	mgr.scheduler.SyncNodeOverview("n_cd", &DeviceOverview{
 		Session: "n_cd",
@@ -2464,11 +2381,83 @@ func TestSchedulerApplies15MinLicenseCooldownForJasnaProcessingStages(t *testing
 		}},
 	})
 	shortAfter16, _ := mgr.GetManagedTask("mt_cd_short")
-	if shortAfter16.State != StatePending || shortAfter16.RetryCount != 2 || shortAfter16.RetryAfter != "" {
-		t.Fatalf("expected >=15m failure to requeue immediately without RetryAfter, got state=%s retry=%d retryAfter=%q", shortAfter16.State, shortAfter16.RetryCount, shortAfter16.RetryAfter)
+	if shortAfter16.State != StateRunning || shortAfter16.Stage != "retrying" || shortAfter16.AssignedNode != "n_cd" || shortAfter16.RetryCount != 2 || shortAfter16.RetryAfter != "" {
+		t.Fatalf("expected >=15m failure to stay bound in retrying with RetryAfter=\"\", got state=%s stage=%s node=%q retry=%d retryAfter=%q",
+			shortAfter16.State, shortAfter16.Stage, shortAfter16.AssignedNode, shortAfter16.RetryCount, shortAfter16.RetryAfter)
 	}
 	if !strings.Contains(shortAfter16.WaitReason, "已运行满 15 分钟") {
 		t.Fatalf("expected immediate-retry note after 15m runtime, got %q", shortAfter16.WaitReason)
+	}
+
+	// Part 4: JasnaStartedAt takes precedence over long downloading StartedAt, AND MaxRetries=0 Jasna processing failure STILL keeps retrying on n_cd (never abandons!)
+	dlStart20m := time.Now().UTC().Add(-20 * time.Minute).Format(time.RFC3339)
+	jasnaStart2m := time.Now().UTC().Add(-2 * time.Minute).Format(time.RFC3339)
+	raJasna, _, needsJasnaCD := computeJasnaLicenseRetryAfterWithJasnaStart("processing", jasnaStart2m, dlStart20m, dlStart20m, time.Now().UTC().Format(time.RFC3339), time.Now().UTC())
+	if !needsJasnaCD || raJasna.Sub(time.Now().UTC()) < 11*time.Minute {
+		t.Fatalf("expected JasnaStartedAt 2m ago to enforce ~13m cooldown despite 20m StartedAt, got needs=%v ra=%v", needsJasnaCD, raJasna)
+	}
+
+	mgr.scheduler.clearNodeLicenseCooldown("n_cd")
+	mgr.poolStore.Delete("mt_cd_short")
+	mgr.poolStore.Delete("mt_cd_other")
+	pinnedStart2m := time.Now().UTC().Add(-2 * time.Minute).Format(time.RFC3339)
+	mgr.poolStore.AddBatch([]ManagedTask{
+		{
+			ID:               "mt_pinned_0retry",
+			Title:            "pinned-missing-weights.mp4",
+			InputSource:      "url",
+			InputItem:        &TaskInputItem{Source: "url", URL: "https://cdn.example.com/pw.mp4"},
+			Spec:             TaskSpec{Mode: "run", Model: "ltx-undistilled", UploadMode: "none"},
+			Dispatch:         DispatchPolicy{Mode: DispatchModePinned, TargetNode: "n_cd", MaxRetries: 0},
+			State:            StateRunning,
+			QueueOrder:       1,
+			AssignedNode:     "n_cd",
+			AssignedNodeName: "n_cd",
+			RemoteTaskID:     "jasna_pin0",
+			Stage:            "processing",
+			StartedAt:        pinnedStart2m,
+			JasnaStartedAt:   pinnedStart2m,
+			CreatedAt:        pinnedStart2m,
+			UpdatedAt:        pinnedStart2m,
+		},
+		{
+			ID:          "mt_next_wait",
+			Title:       "next-blocked.mp4",
+			InputSource: "url",
+			InputItem:   &TaskInputItem{Source: "url", URL: "https://cdn.example.com/nb.mp4"},
+			Spec:        TaskSpec{Mode: "run", Model: "ltx-undistilled", UploadMode: "none"},
+			Dispatch:    DispatchPolicy{Mode: DispatchModeAuto, AllowAutoReassign: true, MaxRetries: 3},
+			State:       StatePending,
+			QueueOrder:  2,
+			CreatedAt:   nowISO,
+			UpdatedAt:   nowISO,
+		},
+	})
+	mgr.scheduler.SyncNodeOverview("n_cd", &DeviceOverview{
+		Session: "n_cd",
+		Tasks: []TaskStatus{{
+			ID:             "jasna_pin0",
+			PoolTaskID:     "mt_pinned_0retry",
+			Mode:           "run",
+			Stage:          "failed",
+			LastStage:      "processing",
+			Error:          "Error: LTX model files missing",
+			StartedAt:      pinnedStart2m,
+			JasnaStartedAt: pinnedStart2m,
+			FinishedAt:     time.Now().UTC().Format(time.RFC3339),
+		}},
+	})
+	setNodeIdle()
+	mgr.scheduler.runDispatchCycle()
+	mgr.scheduler.wg.Wait()
+
+	pinAfter, _ := mgr.GetManagedTask("mt_pinned_0retry")
+	nextAfter, _ := mgr.GetManagedTask("mt_next_wait")
+	if pinAfter.State != StateRunning || pinAfter.Stage != "retrying" || pinAfter.AssignedNode != "n_cd" {
+		t.Fatalf("expected MaxRetries=0 Jasna failure NOT to abandon and stay retrying on n_cd, got state=%s stage=%s node=%q", pinAfter.State, pinAfter.Stage, pinAfter.AssignedNode)
+	}
+	if nextAfter.State != StatePending || !strings.Contains(nextAfter.WaitReason, "激活码冷却中") {
+		t.Fatalf("expected next task to be blocked by 15m node cooldown, got state=%s waitReason=%q", nextAfter.State, nextAfter.WaitReason)
 	}
 }
 
@@ -3741,8 +3730,8 @@ func TestNotifyManagedTerminalRunAndTrialLogsAndTelegram(t *testing.T) {
 				PoolTaskID: "mt_trial_fail",
 				Mode:       "trial",
 				Stage:      "failed",
-				LastStage:  "processing",
-				Error:      "CUDA OOM",
+				LastStage:  "downloading",
+				Error:      "HTTP 404 Not Found",
 				ExitCode:   1,
 				StartedAt:  startedAt,
 				FinishedAt: finishedAt,
@@ -3808,5 +3797,74 @@ func TestNotifyManagedTerminalRunAndTrialLogsAndTelegram(t *testing.T) {
 	}
 	if strings.Contains(joinedTG, "gdrive:should-not-upload") {
 		t.Fatalf("trial task must not emit upload notification: %q", joinedTG)
+	}
+}
+
+func TestSchedulerOnlyRequeuesUnfinishedTasksWhenDeviceDeletedNotTempOffline(t *testing.T) {
+	tmp := t.TempDir()
+	store, err := config.NewStore(filepath.Join(tmp, "config.json"), config.AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	sshNode, err := store.AddSSHNode(config.SSHNodeConfig{
+		Name:    "GPU-Server-A",
+		Enabled: true,
+		Host:    "10.0.0.10",
+		Port:    22,
+		User:    "root",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sshKey := nodes.FormatSSHNodeKey(sshNode.ID)
+
+	colabSvc := colab.NewService(&mockReclaimColabRunner{}, store)
+	defer colabSvc.Shutdown()
+	reg := nodes.NewRegistry(store, colabSvc)
+	defer reg.Shutdown()
+
+	mgr := NewManager(&spyRunner{}, store, nil, nil)
+	mgr.SetRegistry(reg)
+	defer mgr.Shutdown()
+
+	nowISO := time.Now().UTC().Format(time.RFC3339)
+	mgr.poolStore.AddBatch([]ManagedTask{{
+		ID:               "mt_ssh_retrying",
+		Title:            "ssh-keep-bound.mp4",
+		InputSource:      "url",
+		InputItem:        &TaskInputItem{Source: "url", URL: "https://cdn.example.com/a.mp4"},
+		Spec:             TaskSpec{Mode: "run", Model: "ltx-undistilled", UploadMode: "none"},
+		Dispatch:         DispatchPolicy{Mode: DispatchModeAuto, AllowAutoReassign: true, MaxRetries: 0},
+		State:            StateRunning,
+		QueueOrder:       1,
+		AssignedNode:     sshKey,
+		AssignedNodeName: "GPU-Server-A",
+		AssignedProvider: "ssh",
+		Stage:            "retrying",
+		StartedAt:        nowISO,
+		CreatedAt:        nowISO,
+		UpdatedAt:        nowISO,
+	}})
+
+	// 1. Existing SSH node temporarily goes offline (Online=false) -> task MUST stay bound (NOT return to StatePending).
+	reg.UpdateProbeCache(sshKey, nodes.ProbeSummary{Online: false, Error: "connection refused", ProbedAtSec: time.Now().Unix()})
+	for i := 0; i < 3; i++ {
+		mgr.scheduler.runDispatchCycle()
+	}
+	afterTempOffline, _ := mgr.GetManagedTask("mt_ssh_retrying")
+	if afterTempOffline.State != StateRunning || afterTempOffline.AssignedNode != sshKey {
+		t.Fatalf("expected temporary offline NOT to requeue unfinished task, got state=%s node=%q", afterTempOffline.State, afterTempOffline.AssignedNode)
+	}
+
+	// 2. Device is actually deleted/removed -> unfinished task immediately returns to Waiting Queue (StatePending) without retry-cap abandonment!
+	if err := store.DeleteSSHNode(sshNode.ID); err != nil {
+		t.Fatal(err)
+	}
+	mgr.scheduler.runDispatchCycle()
+	afterDelete, _ := mgr.GetManagedTask("mt_ssh_retrying")
+	if afterDelete.State != StatePending || afterDelete.AssignedNode != "" {
+		t.Fatalf("expected deleted device to return unfinished retrying task to StatePending, got state=%s node=%q", afterDelete.State, afterDelete.AssignedNode)
 	}
 }

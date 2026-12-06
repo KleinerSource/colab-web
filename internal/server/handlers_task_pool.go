@@ -335,6 +335,7 @@ type batchDeployNodesRequest struct {
 	ReleaseVersion    string   `json:"release_version,omitempty"`
 	MaxConcurrent     int      `json:"max_concurrent,omitempty"`
 	AutoUpgradeWorker *bool    `json:"auto_upgrade_worker,omitempty"`
+	DownloadWeights   *bool    `json:"download_weights,omitempty"`
 	SyncRcloneConfig  bool     `json:"sync_rclone_config,omitempty"`
 	RcloneConfig      string   `json:"rclone_config,omitempty"`
 }
@@ -659,6 +660,7 @@ func (s *Server) handleBatchDeployNodes(w http.ResponseWriter, r *http.Request) 
 
 	applyConfig := req.ApplyConfig
 	doUpdate := req.Update
+	downloadWeights := req.DownloadWeights
 	keysCopy := append([]string(nil), selectedKeys...)
 	s.jasna.GoBackground(func(bgCtx context.Context) {
 		ctx, cancel := context.WithTimeout(bgCtx, 5*time.Minute)
@@ -683,9 +685,10 @@ func (s *Server) handleBatchDeployNodes(w http.ResponseWriter, r *http.Request) 
 					s.ensureNodeConfiguredDirs(key)
 				}
 				st, err := s.jasna.Deploy(ctx, key, jasna.DeployRequest{
-					Version:      releaseVersion,
-					Update:       doUpdate,
-					RcloneConfig: oneShotRclone,
+					Version:         releaseVersion,
+					Update:          doUpdate,
+					DownloadWeights: downloadWeights,
+					RcloneConfig:    oneShotRclone,
 				})
 				if err != nil {
 					mu.Lock()

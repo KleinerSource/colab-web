@@ -976,8 +976,13 @@ func TestExtractVersionFromCurrentLinkAndWatchPreservesStateAcrossUpdate(t *test
 
 	tmp := t.TempDir()
 	prevState := stateBase
+	prevCfgOverride := jasnaOnlineConfigDirOverride
 	stateBase = filepath.Join(tmp, "state")
-	defer func() { stateBase = prevState }()
+	jasnaOnlineConfigDirOverride = filepath.Join(tmp, "jasna-online-cfg")
+	defer func() {
+		stateBase = prevState
+		jasnaOnlineConfigDirOverride = prevCfgOverride
+	}()
 
 	jasnaRoot := filepath.Join(tmp, "jasna-pipeline")
 	cfgDir := filepath.Join(jasnaRoot, "config-online")
@@ -1046,8 +1051,13 @@ func TestExtractVersionFromCurrentLinkAndWatchPreservesStateAcrossUpdate(t *test
 func TestIsJasnaActivatedFastRespectsFreshCache(t *testing.T) {
 	tmp := t.TempDir()
 	prevState := stateBase
+	prevCfgOverride := jasnaOnlineConfigDirOverride
 	stateBase = filepath.Join(tmp, "state")
-	defer func() { stateBase = prevState }()
+	jasnaOnlineConfigDirOverride = filepath.Join(tmp, "jasna-online-cfg")
+	defer func() {
+		stateBase = prevState
+		jasnaOnlineConfigDirOverride = prevCfgOverride
+	}()
 
 	jasnaRoot := filepath.Join(tmp, "jasna-pipeline")
 	if err := os.MkdirAll(filepath.Join(jasnaRoot, "config-online"), 0o755); err != nil {
@@ -1065,12 +1075,15 @@ func TestCmdActivateAlwaysPassesOnlineAndLicenseCodeFlag(t *testing.T) {
 	prevTimeout := activateExecTimeout
 	prevRunFn := activateRunJasnaFn
 	prevExecFn := activateCheckExecFn
+	prevCfgOverride := jasnaOnlineConfigDirOverride
 	stateBase = filepath.Join(tmp, "state")
+	jasnaOnlineConfigDirOverride = filepath.Join(tmp, "jasna-online-cfg")
 	defer func() {
 		stateBase = prevState
 		activateExecTimeout = prevTimeout
 		activateRunJasnaFn = prevRunFn
 		activateCheckExecFn = prevExecFn
+		jasnaOnlineConfigDirOverride = prevCfgOverride
 	}()
 
 	jasnaRoot := filepath.Join(tmp, "jasna-pipeline")
@@ -1160,6 +1173,100 @@ func TestCmdActivateAlwaysPassesOnlineAndLicenseCodeFlag(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "Jasna 在线激活超时") {
 		t.Fatalf("expected localized timeout error, got %v", err)
+	}
+}
+
+func TestResolveJasnaOnlineConfigDirMigratesLegacyAndSurvivesRootDrift(t *testing.T) {
+	tmp := t.TempDir()
+	prevCfgOverride := jasnaOnlineConfigDirOverride
+	canonical := filepath.Join(tmp, "canonical-config-online")
+	jasnaOnlineConfigDirOverride = canonical
+	defer func() { jasnaOnlineConfigDirOverride = prevCfgOverride }()
+
+	oldRoot := filepath.Join(tmp, "old-jasna-root")
+	oldCredFile := filepath.Join(oldRoot, "config-online", "jasna", "license.json")
+	if err := os.MkdirAll(filepath.Dir(oldCredFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	wantPayload := `{"token":"abc-123","plan":"pro"}`
+	if err := os.WriteFile(oldCredFile, []byte(wantPayload), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fixedTime := time.Unix(1730000000, 0)
+	if err := os.Chtimes(oldCredFile, fixedTime, fixedTime); err != nil {
+		t.Fatal(err)
+	}
+
+	gotDir := resolveJasnaOnlineConfigDir(oldRoot)
+	if gotDir != canonical {
+		t.Fatalf("resolveJasnaOnlineConfigDir = %q, want %q", gotDir, canonical)
+	}
+	migratedFile := filepath.Join(canonical, "jasna", "license.json")
+	migratedBytes, err := os.ReadFile(migratedFile)
+	if err != nil {
+		t.Fatalf("expected migrated file at %s: %v", migratedFile, err)
+	}
+	if string(migratedBytes) != wantPayload {
+		t.Fatalf("migrated payload = %q, want %q", string(migratedBytes), wantPayload)
+	}
+
+	newRoot := filepath.Join(tmp, "new-jasna-root")
+	env := buildJasnaEnv(newRoot, "", true)
+	var gotXDG string
+	for _, entry := range env {
+		if k, v, ok := strings.Cut(entry, "="); ok && k == "XDG_CONFIG_HOME" {
+			gotXDG = v
+			break
+		}
+	}
+	if gotXDG != canonical {
+		t.Fatalf("buildJasnaEnv XDG_CONFIG_HOME = %q, want %q", gotXDG, canonical)
+	}
+
+	fpOld := computeConfigOnlineFingerprint(oldRoot)
+	fpNew := computeConfigOnlineFingerprint(newRoot)
+	if fpOld == "" || fpOld != fpNew {
+		t.Fatalf("expected non-empty identical fingerprints across root drift: old=%q new=%q", fpOld, fpNew)
+	}
+
+	// Non-empty canonical dir must never be clobbered by stale/empty files under a new root.
+	otherFile := filepath.Join(newRoot, "config-online", "jasna", "license.json")
+	if err := os.MkdirAll(filepath.Dir(otherFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(otherFile, []byte(`{"token":"stale"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = resolveJasnaOnlineConfigDir(newRoot)
+	afterBytes, err := os.ReadFile(migratedFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(afterBytes) != wantPayload {
+		t.Fatalf("canonical credentials must not be overwritten, got %q", string(afterBytes))
+	}
+}
+
+func TestEnsureJasnaCLIWrapper(t *testing.T) {
+	tmp := t.TempDir()
+	jasnaRoot := filepath.Join(tmp, "custom'root", "jasna")
+	ensureJasnaCLIWrapper(jasnaRoot)
+
+	wrapperPath := filepath.Join(jasnaRoot, "bin", "jasna")
+	raw, err := os.ReadFile(wrapperPath)
+	if err != nil {
+		t.Fatalf("expected CLI wrapper at %s: %v", wrapperPath, err)
+	}
+	text := string(raw)
+	for _, needle := range []string{
+		`XDG_CONFIG_HOME`,
+		`.jasna-studio/config-online`,
+		`exec '`,
+		filepath.Join("current", "jasna"),
+	} {
+		if !strings.Contains(text, needle) {
+			t.Fatalf("expected wrapper script to contain %q, got:\n%s", needle, text)
+		}
 	}
 }
 
@@ -2128,5 +2235,338 @@ func TestCollectOverviewPreservesSucceededTaskAndTerminalHelper(t *testing.T) {
 	}
 	if len(payload.Tasks) != 1 || payload.Tasks[0].Stage != "succeeded" || payload.Tasks[0].Error != "" {
 		t.Fatalf("expected succeeded trial task preserved without overwriting, got %+v", payload.Tasks)
+	}
+}
+
+func TestShouldAutoConfirmModelDownload(t *testing.T) {
+	positives := []string{
+		"Download LTX model files (14.9 GB)? [Y/n]:",
+		"Model weights missing. Download 14.9 GB now? [y/N]",
+		"Proceed to download model weights? (y/n)",
+		"需要下载模型权重 (14.9 GB)，是否继续? [Y/n]",
+	}
+	for _, s := range positives {
+		if !shouldAutoConfirmModelDownload(s) {
+			t.Fatalf("expected shouldAutoConfirmModelDownload(%q) = true", s)
+		}
+	}
+
+	negatives := []string{
+		"",
+		"Error: LTX model files missing in /root/jasna-pipeline/model_weights/ltx-restore. Run jasna in a terminal to download them (14.9 GB).",
+		"LTX 1/4 scan: 50%|█████     | 500/1000",
+		"Download finished: model.mp4",
+	}
+	for _, s := range negatives {
+		if shouldAutoConfirmModelDownload(s) {
+			t.Fatalf("expected shouldAutoConfirmModelDownload(%q) = false", s)
+		}
+	}
+}
+
+func TestRunJasnaWithInPlaceRetryWeightFailureNeverLaunchesJasnaOrStampsCooldown(t *testing.T) {
+	tmp := t.TempDir()
+	stPath := filepath.Join(tmp, "status.json")
+	if err := saveJSONAtomic(stPath, TaskStatus{ID: "jasna_w1", Stage: "queued"}); err != nil {
+		t.Fatal(err)
+	}
+
+	prevEnsure := workerEnsureWeightsFn
+	prevRun := workerRunJasnaFn
+	prevSleep := workerRetrySleepFn
+	defer func() {
+		workerEnsureWeightsFn = prevEnsure
+		workerRunJasnaFn = prevRun
+		workerRetrySleepFn = prevSleep
+	}()
+
+	var sleepCalls []time.Duration
+	workerRetrySleepFn = func(ctx context.Context, d time.Duration, _ func(time.Duration)) bool {
+		sleepCalls = append(sleepCalls, d)
+		return true
+	}
+
+	weightAttempts := 0
+	jasnaCalls := 0
+	workerEnsureWeightsFn = func(ctx context.Context, m *TaskManifest, logBoth func(string)) error {
+		weightAttempts++
+		if jasnaCalls > 0 {
+			t.Fatalf("jasna must not launch before weights succeed")
+		}
+		var cur TaskStatus
+		if loadJSON(stPath, &cur) == nil && cur.JasnaStartedAt != "" {
+			t.Fatalf("JasnaStartedAt must stay empty when weight pre-download fails, got %q", cur.JasnaStartedAt)
+		}
+		if weightAttempts < 3 {
+			return errors.New("network timeout downloading weights")
+		}
+		return nil
+	}
+
+	workerRunJasnaFn = func(m *TaskManifest, taskID, inputPath, outputPath string, isDir bool, logBoth func(string), logRaw func(string, byte), onLaunch func(time.Time)) ([]string, string, int, error) {
+		jasnaCalls++
+		if onLaunch != nil {
+			onLaunch(time.Now())
+		}
+		return nil, "", 0, nil
+	}
+
+	var st TaskStatus
+	_ = loadJSON(stPath, &st)
+	setStage := func(stage string, rc int, errMsg, _, _ string) {
+		_ = loadJSON(stPath, &st)
+		st.Stage = stage
+		st.ExitCode = rc
+		st.Error = errMsg
+		_ = saveJSONAtomic(stPath, st)
+	}
+
+	m := &TaskManifest{
+		ID:        "jasna_w1",
+		JasnaRoot: filepath.Join(tmp, "jasna"),
+		Mode:      "run",
+		Model:     "ltx-undistilled",
+	}
+	_, rc, err := runJasnaWithInPlaceRetry(context.Background(), m, &st, stPath, m.ID, "/in.mp4", "/out.mkv", false, setStage, func(string) {}, nil)
+	if err != nil || rc != 0 {
+		t.Fatalf("expected success after weight pre-download retries, got rc=%d err=%v", rc, err)
+	}
+	if weightAttempts != 3 || jasnaCalls != 1 {
+		t.Fatalf("expected 3 weight attempts and 1 jasna launch, got weight=%d jasna=%d", weightAttempts, jasnaCalls)
+	}
+	if len(sleepCalls) != 2 || sleepCalls[0] != 30*time.Second || sleepCalls[1] != 60*time.Second {
+		t.Fatalf("expected 30s/60s weight backoff sleeps, got %v", sleepCalls)
+	}
+	_ = loadJSON(stPath, &st)
+	if st.JasnaStartedAt == "" {
+		t.Fatalf("expected JasnaStartedAt recorded once jasna launched")
+	}
+}
+
+func TestRunJasnaWithInPlaceRetryRespects15MinCooldownAndRetriesInPlace(t *testing.T) {
+	tmp := t.TempDir()
+	stPath := filepath.Join(tmp, "status.json")
+	if err := saveJSONAtomic(stPath, TaskStatus{ID: "jasna_r1", Stage: "queued"}); err != nil {
+		t.Fatal(err)
+	}
+
+	prevEnsure := workerEnsureWeightsFn
+	prevRun := workerRunJasnaFn
+	prevSleep := workerRetrySleepFn
+	prevCooldown := workerJasnaCooldown
+	defer func() {
+		workerEnsureWeightsFn = prevEnsure
+		workerRunJasnaFn = prevRun
+		workerRetrySleepFn = prevSleep
+		workerJasnaCooldown = prevCooldown
+	}()
+
+	workerEnsureWeightsFn = func(ctx context.Context, m *TaskManifest, logBoth func(string)) error { return nil }
+	workerJasnaCooldown = 15 * time.Minute
+
+	var sleepCalls []time.Duration
+	workerRetrySleepFn = func(ctx context.Context, d time.Duration, _ func(time.Duration)) bool {
+		sleepCalls = append(sleepCalls, d)
+		return true
+	}
+
+	jasnaCalls := 0
+	workerRunJasnaFn = func(m *TaskManifest, taskID, inputPath, outputPath string, isDir bool, logBoth func(string), logRaw func(string, byte), onLaunch func(time.Time)) ([]string, string, int, error) {
+		jasnaCalls++
+		switch jasnaCalls {
+		case 1:
+			// Failed immediately after launch (<15m) -> must wait ~15m
+			if onLaunch != nil {
+				onLaunch(time.Now().Add(-30 * time.Second))
+			}
+			return []string{"CUDA OOM"}, "CUDA OOM", 1, errors.New("exit status 1")
+		case 2:
+			// Failed after 16m runtime (>=15m) -> waits only 10s stabilization
+			if onLaunch != nil {
+				onLaunch(time.Now().Add(-16 * time.Minute))
+			}
+			return []string{"transient error"}, "transient error", 1, errors.New("exit status 1")
+		default:
+			if onLaunch != nil {
+				onLaunch(time.Now())
+			}
+			return nil, "", 0, nil
+		}
+	}
+
+	var st TaskStatus
+	_ = loadJSON(stPath, &st)
+	var stagesSeen []string
+	setStage := func(stage string, rc int, errMsg, _, _ string) {
+		stagesSeen = append(stagesSeen, stage)
+		_ = loadJSON(stPath, &st)
+		st.Stage = stage
+		st.ExitCode = rc
+		st.Error = errMsg
+		_ = saveJSONAtomic(stPath, st)
+	}
+
+	m := &TaskManifest{
+		ID:        "jasna_r1",
+		JasnaRoot: filepath.Join(tmp, "jasna"),
+		Mode:      "run",
+		Model:     "ltx-undistilled",
+	}
+	_, rc, err := runJasnaWithInPlaceRetry(context.Background(), m, &st, stPath, m.ID, "/in.mp4", "/out.mkv", false, setStage, func(string) {}, nil)
+	if err != nil || rc != 0 {
+		t.Fatalf("expected in-place retry success, got rc=%d err=%v", rc, err)
+	}
+	if jasnaCalls != 3 {
+		t.Fatalf("expected 3 jasna attempts, got %d", jasnaCalls)
+	}
+	if len(sleepCalls) != 2 || sleepCalls[0] < 14*time.Minute || sleepCalls[1] != 10*time.Second {
+		t.Fatalf("expected [~14.5m, 10s] sleeps, got %v", sleepCalls)
+	}
+	if !strings.Contains(strings.Join(stagesSeen, ","), "retrying") {
+		t.Fatalf("expected retrying stage recorded, got %v", stagesSeen)
+	}
+}
+
+func TestExecuteDeployPipelineStagedAndSingleStageRetry(t *testing.T) {
+	tmp := t.TempDir()
+	jasnaRoot := filepath.Join(tmp, "jasna-pipeline")
+	m := &DeployManifest{
+		JasnaRoot: jasnaRoot,
+		Model:     "ltx-undistilled",
+	}
+
+	var calls []string
+	var lastStatus DeployStatus
+	failWeights := true
+
+	hooks := deployStageHooks{
+		runRuntime: func() (bool, string, string, error) {
+			calls = append(calls, "runtime")
+			return false, "v0.13.0", "", nil
+		},
+		runRclone: func() (string, error) {
+			calls = append(calls, "rclone")
+			return "已安装 rclone 组件", nil
+		},
+		runWeights: func(resolvedTag string, onProgress func(float64, string)) (bool, string, error) {
+			calls = append(calls, "weights")
+			if onProgress != nil {
+				onProgress(45.5, "权重 (1/3) downloading")
+			}
+			if failWeights {
+				return false, "", errors.New("connection reset while downloading weights")
+			}
+			return false, "已就绪 3 个权重文件", nil
+		},
+	}
+
+	// 1. Full run: runtime -> rclone -> weights (fails at weights)
+	initial := buildInitialDeployStages(m, jasnaRoot, nil)
+	err := executeDeployPipeline(context.Background(), m, jasnaRoot, initial, hooks, func(string) {}, func(st DeployStatus) {
+		lastStatus = st
+	})
+	if err == nil || !strings.Contains(err.Error(), "connection reset") {
+		t.Fatalf("expected weights failure, got %v", err)
+	}
+	if strings.Join(calls, ",") != "runtime,rclone,weights" {
+		t.Fatalf("expected runtime,rclone,weights call sequence, got %v", calls)
+	}
+	if lastStatus.Stage != "failed" || lastStatus.FailedStage != "weights" {
+		t.Fatalf("expected failed stage=weights, got %+v", lastStatus)
+	}
+	if len(lastStatus.Stages) != 3 ||
+		lastStatus.Stages[0].Status != "done" ||
+		lastStatus.Stages[1].Status != "done" ||
+		lastStatus.Stages[2].Status != "failed" {
+		t.Fatalf("expected [done, done, failed], got %+v", lastStatus.Stages)
+	}
+
+	// 2. Single-stage retry ("weights"): must skip runtime & rclone (0 invocations) and succeed
+	calls = nil
+	failWeights = false
+	mRetry := &DeployManifest{
+		JasnaRoot: jasnaRoot,
+		Model:     "ltx-undistilled",
+		Stage:     "weights",
+	}
+	retryInitial := buildInitialDeployStages(mRetry, jasnaRoot, &lastStatus)
+	var retryStatus DeployStatus
+	err = executeDeployPipeline(context.Background(), mRetry, jasnaRoot, retryInitial, hooks, func(string) {}, func(st DeployStatus) {
+		retryStatus = st
+	})
+	if err != nil {
+		t.Fatalf("expected weights retry to succeed, got %v", err)
+	}
+	if strings.Join(calls, ",") != "weights" {
+		t.Fatalf("expected ONLY weights stage to execute on single-stage retry, got %v", calls)
+	}
+	if retryStatus.Stage != "succeeded" || retryStatus.FailedStage != "" || retryStatus.Progress != 100 {
+		t.Fatalf("expected succeeded status after weights retry, got %+v", retryStatus)
+	}
+	if retryStatus.Stages[0].Status != "done" || retryStatus.Stages[1].Status != "done" || retryStatus.Stages[2].Status != "done" {
+		t.Fatalf("expected all 3 stages done after retry, got %+v", retryStatus.Stages)
+	}
+}
+
+func TestExecuteDeployPipelineResumeFromFailedRcloneStage(t *testing.T) {
+	prevCheck := deployCheckExecFn
+	deployCheckExecFn = fileExists
+	defer func() { deployCheckExecFn = prevCheck }()
+
+	tmp := t.TempDir()
+	jasnaRoot := filepath.Join(tmp, "jasna-pipeline")
+	curDir := filepath.Join(jasnaRoot, "current")
+	if err := os.MkdirAll(curDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(curDir, "jasna"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	prevStatus := DeployStatus{
+		Stage:       "failed",
+		FailedStage: "rclone",
+		Stages: []DeployStageStep{
+			{Key: "runtime", Label: "Jasna 运行时", Status: "done", Progress: 100},
+			{Key: "rclone", Label: "远程上传组件 (rclone)", Status: "failed", Error: "network timeout"},
+			{Key: "weights", Label: "LTX 模型权重", Status: "pending"},
+		},
+	}
+
+	mResume := &DeployManifest{
+		JasnaRoot: jasnaRoot,
+		Model:     "ltx-undistilled",
+		Stage:     "resume",
+	}
+	initial := buildInitialDeployStages(mResume, jasnaRoot, &prevStatus)
+
+	var calls []string
+	var finalSt DeployStatus
+	hooks := deployStageHooks{
+		runRuntime: func() (bool, string, string, error) {
+			calls = append(calls, "runtime")
+			return false, "v0.13.0", "", nil
+		},
+		runRclone: func() (string, error) {
+			calls = append(calls, "rclone")
+			return "rclone 已就绪", nil
+		},
+		runWeights: func(resolvedTag string, onProgress func(float64, string)) (bool, string, error) {
+			calls = append(calls, "weights")
+			return false, "已就绪 3 个权重文件", nil
+		},
+	}
+
+	err := executeDeployPipeline(context.Background(), mResume, jasnaRoot, initial, hooks, func(string) {}, func(st DeployStatus) {
+		finalSt = st
+	})
+	if err != nil {
+		t.Fatalf("expected resume deploy to succeed, got %v", err)
+	}
+	if strings.Join(calls, ",") != "rclone,weights" {
+		t.Fatalf("expected resume to skip runtime and run rclone,weights, got %v", calls)
+	}
+	if finalSt.Stage != "succeeded" || len(finalSt.Stages) != 3 {
+		t.Fatalf("unexpected final status: %+v", finalSt)
 	}
 }

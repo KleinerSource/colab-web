@@ -72,6 +72,7 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
   const [autoUpgradeWorker, setAutoUpgradeWorker] = useState<boolean>(
     initialConfig?.auto_upgrade_worker ?? true
   );
+  const [downloadWeights, setDownloadWeights] = useState(true);
   const [updateExisting, setUpdateExisting] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
@@ -213,6 +214,7 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
         release_version: applyConfig ? releaseVersion.trim() : undefined,
         max_concurrent: applyConfig ? maxConcurrent : undefined,
         auto_upgrade_worker: applyConfig ? autoUpgradeWorker : undefined,
+        download_weights: downloadWeights,
         sync_rclone_config: effectiveSyncRclone,
         rclone_config: effectiveSyncRclone ? rcloneConfig.trim() : undefined,
       });
@@ -570,15 +572,26 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
             )}
           </div>
 
-          <label className="flex items-center gap-2 text-slate-700 dark:text-slate-300 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={updateExisting}
-              onChange={(e) => setUpdateExisting(e.target.checked)}
-              className="accent-amber-500"
-            />
-            对已部署 Jasna 的所选节点同步检查升级 (<code className="font-mono">update</code>)
-          </label>
+          <div className="space-y-2">
+            <label className="flex items-center gap-2 text-slate-700 dark:text-slate-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={downloadWeights}
+                onChange={(e) => setDownloadWeights(e.target.checked)}
+                className="accent-amber-500"
+              />
+              部署阶段同步预下载 LTX 模型权重（不占用激活码，支持断点续传与单阶段重试）
+            </label>
+            <label className="flex items-center gap-2 text-slate-700 dark:text-slate-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={updateExisting}
+                onChange={(e) => setUpdateExisting(e.target.checked)}
+                className="accent-amber-500"
+              />
+              对已部署 Jasna 的所选节点同步检查升级 (<code className="font-mono">update</code>)
+            </label>
+          </div>
       </form>
     </Modal>
   );

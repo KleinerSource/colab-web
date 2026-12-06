@@ -69,14 +69,64 @@ func sanitizeTabID(raw string) string {
 // buildPersistentShellCommand builds a remote shell bootstrap command that attaches
 // to a per-tab tmux (or screen) session so running tasks survive SSH/WebSocket disconnects.
 func buildPersistentShellCommand(rawTabID string, cols, rows int) (string, string) {
-	return buildPersistentShellCommandForDir(rawTabID, "/content", cols, rows, true)
+	return buildPersistentShellCommandForDirAndRoot(rawTabID, "/content", "", cols, rows, true)
 }
 
 func shellSingleQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
 }
 
+func buildJasnaRootShellInit(jasnaRoot string) string {
+	trimmedRoot := strings.TrimSpace(jasnaRoot)
+	switch {
+	case trimmedRoot == "" || trimmedRoot == "~":
+		return `JASNA_ROOT="$HOME/jasna-pipeline"; `
+	case strings.HasPrefix(trimmedRoot, "~/"):
+		sub := strings.TrimSuffix(strings.TrimPrefix(trimmedRoot, "~/"), "/")
+		if sub == "" {
+			return `JASNA_ROOT="$HOME"; `
+		}
+		return fmt.Sprintf(`JASNA_ROOT="$HOME/"%s; `, shellSingleQuote(sub))
+	default:
+		cleanRoot := strings.TrimRight(trimmedRoot, "/")
+		if cleanRoot == "" {
+			cleanRoot = "/"
+		}
+		return fmt.Sprintf(`JASNA_ROOT=%s; `, shellSingleQuote(cleanRoot))
+	}
+}
+
+func buildJasnaEnvShellInit(jasnaRoot string) string {
+	rootInit := buildJasnaRootShellInit(jasnaRoot)
+	return rootInit +
+		`JASNA_ONLINE_CFG="${JASNA_ONLINE_CONFIG_DIR:-$HOME/.jasna-studio/config-online}"; ` +
+		`mkdir -p "$JASNA_ONLINE_CFG" 2>/dev/null || true; ` +
+		`chmod 700 "$JASNA_ONLINE_CFG" 2>/dev/null || true; ` +
+		`if [ -z "$(ls -A "$JASNA_ONLINE_CFG" 2>/dev/null)" ]; then ` +
+		`if [ -d "$JASNA_ROOT/config-online" ] && [ -n "$(ls -A "$JASNA_ROOT/config-online" 2>/dev/null)" ]; then ` +
+		`cp -a "$JASNA_ROOT/config-online/." "$JASNA_ONLINE_CFG/" 2>/dev/null || true; ` +
+		`elif [ -d "$HOME/jasna-pipeline/config-online" ] && [ -n "$(ls -A "$HOME/jasna-pipeline/config-online" 2>/dev/null)" ]; then ` +
+		`cp -a "$HOME/jasna-pipeline/config-online/." "$JASNA_ONLINE_CFG/" 2>/dev/null || true; ` +
+		`fi; ` +
+		`fi; ` +
+		`export JASNA_ROOT; ` +
+		`export XDG_CONFIG_HOME="$JASNA_ONLINE_CFG"; ` +
+		`export PATH="$JASNA_ROOT/bin:$JASNA_ROOT/current:$HOME/.local/bin:/usr/local/bin:$PATH"; `
+}
+
+const tmuxConfigureSessionSnippet = `tmux set-option -t "=$S" status off >/dev/null 2>&1 || true; ` +
+	`tmux set-option -t "=$S" history-limit 50000 >/dev/null 2>&1 || true; ` +
+	`tmux set-option -t "=$S" mouse on >/dev/null 2>&1 || true; ` +
+	`tmux set-option -s set-clipboard on >/dev/null 2>&1 || true; ` +
+	`tmux set-environment -t "=$S" XDG_CONFIG_HOME "$XDG_CONFIG_HOME" >/dev/null 2>&1 || true; ` +
+	`tmux set-environment -t "=$S" JASNA_ROOT "$JASNA_ROOT" >/dev/null 2>&1 || true; ` +
+	`tmux show-options -s terminal-features 2>/dev/null | grep -Fq 'xterm*:clipboard' || tmux set-option -s -a terminal-features ',xterm*:clipboard' >/dev/null 2>&1 || true; `
+
 func buildPersistentShellCommandForDir(rawTabID, workDir string, cols, rows int, autoInstallTmux bool) (string, string) {
+	return buildPersistentShellCommandForDirAndRoot(rawTabID, workDir, "", cols, rows, autoInstallTmux)
+}
+
+func buildPersistentShellCommandForDirAndRoot(rawTabID, workDir, jasnaRoot string, cols, rows int, autoInstallTmux bool) (string, string) {
 	tabID := sanitizeTabID(rawTabID)
 	if cols <= 0 {
 		cols = 120
@@ -86,6 +136,7 @@ func buildPersistentShellCommandForDir(rawTabID, workDir string, cols, rows int,
 	}
 	persistName := "cw_" + tabID
 	isTaskTab := strings.HasPrefix(tabID, "jasna_") || strings.HasPrefix(tabID, "dl_")
+	jasnaEnvInit := buildJasnaEnvShellInit(jasnaRoot)
 
 	workDir = strings.TrimSpace(workDir)
 	var workDirInit string
@@ -104,15 +155,16 @@ func buildPersistentShellCommandForDir(rawTabID, workDir string, cols, rows int,
 		// Never resurrect an idle bash tmux session with a task/deploy/download prefix once it finished,
 		// otherwise dead task sessions look like active background jobs and block worker upgrades.
 		cmd = fmt.Sprintf(
-			`%scd "$WORKDIR" 2>/dev/null || true; `+
+			`%s%scd "$WORKDIR" 2>/dev/null || true; `+
 				`S=%q; `+
 				`if command -v tmux >/dev/null 2>&1 && tmux has-session -t "=$S" 2>/dev/null; then `+
+				`%s`+
 				`exec tmux attach-session -d -t "=$S"; `+
 				`else `+
 				`printf '\033[36m[jasna-studio]\033[0m 后台任务会话 %%s 已结束，已切换到临时交互 Shell。\r\n' "$S"; `+
 				`trap '' HUP; shopt -u huponexit 2>/dev/null || true; exec ${SHELL:-/bin/bash} -l; `+
 				`fi`,
-			workDirInit, persistName,
+			jasnaEnvInit, workDirInit, persistName, tmuxConfigureSessionSnippet,
 		)
 	} else {
 		tmuxInstallSnippet := ""
@@ -127,49 +179,30 @@ func buildPersistentShellCommandForDir(rawTabID, workDir string, cols, rows int,
 				`fi; ` +
 				`fi; `
 		}
+		shellCmd := `env XDG_CONFIG_HOME="$XDG_CONFIG_HOME" JASNA_ROOT="$JASNA_ROOT" PATH="$PATH" "${SHELL:-/bin/bash}" -l`
 		cmd = fmt.Sprintf(
-			`%scd "$WORKDIR" 2>/dev/null || true; `+
+			`%s%scd "$WORKDIR" 2>/dev/null || true; `+
 				`S=%q; `+
 				`%s`+
 				`if command -v tmux >/dev/null 2>&1; then `+
 				`if ! tmux has-session -t "=$S" 2>/dev/null; then `+
-				`tmux new-session -d -s "$S" -x %d -y %d -c "$WORKDIR" "${SHELL:-/bin/bash} -l"; `+
-				`tmux set-option -t "=$S" status off >/dev/null 2>&1 || true; `+
-				`tmux set-option -t "=$S" history-limit 50000 >/dev/null 2>&1 || true; `+
-				`tmux set-option -t "=$S" mouse off >/dev/null 2>&1 || true; `+
+				`tmux start-server \; set-option -g history-limit 50000 \; new-session -d -s "$S" -x %d -y %d -c "$WORKDIR" %q 2>/dev/null || tmux new-session -d -s "$S" -x %d -y %d -c "$WORKDIR" %q; `+
 				`fi; `+
+				`%s`+
 				`exec tmux attach-session -d -t "=$S"; `+
 				`elif command -v screen >/dev/null 2>&1; then `+
 				`exec screen -D -R "$S"; `+
 				`else `+
 				`trap '' HUP; shopt -u huponexit 2>/dev/null || true; exec ${SHELL:-/bin/bash} -l; `+
 				`fi`,
-			workDirInit, persistName, tmuxInstallSnippet, cols, rows,
+			jasnaEnvInit, workDirInit, persistName, tmuxInstallSnippet, cols, rows, shellCmd, cols, rows, shellCmd, tmuxConfigureSessionSnippet,
 		)
 	}
 	return persistName, cmd
 }
 
 func buildRcloneInteractiveCommand(jasnaRoot, action, remote string) (string, string) {
-	trimmedRoot := strings.TrimSpace(jasnaRoot)
-	var rootInit string
-	switch {
-	case trimmedRoot == "" || trimmedRoot == "~":
-		rootInit = `JASNA_ROOT="$HOME/jasna-pipeline"; `
-	case strings.HasPrefix(trimmedRoot, "~/"):
-		sub := strings.TrimSuffix(strings.TrimPrefix(trimmedRoot, "~/"), "/")
-		if sub == "" {
-			rootInit = `JASNA_ROOT="$HOME"; `
-		} else {
-			rootInit = fmt.Sprintf(`JASNA_ROOT="$HOME/"%s; `, shellSingleQuote(sub))
-		}
-	default:
-		cleanRoot := strings.TrimRight(trimmedRoot, "/")
-		if cleanRoot == "" {
-			cleanRoot = "/"
-		}
-		rootInit = fmt.Sprintf(`JASNA_ROOT=%s; `, shellSingleQuote(cleanRoot))
-	}
+	rootInit := buildJasnaRootShellInit(jasnaRoot)
 
 	cleanRemote := strings.TrimSuffix(strings.TrimSpace(remote), ":")
 	if !safeRcloneRemoteRe.MatchString(cleanRemote) {
@@ -207,7 +240,7 @@ func buildTerminalStartCommand(tabID, workDir string, cols, rows int, autoInstal
 	if strings.EqualFold(strings.TrimSpace(spec.Mode), "rclone_config") {
 		return buildRcloneInteractiveCommand(spec.JasnaRoot, spec.Action, spec.Remote)
 	}
-	return buildPersistentShellCommandForDir(tabID, workDir, cols, rows, autoInstallTmux)
+	return buildPersistentShellCommandForDirAndRoot(tabID, workDir, spec.JasnaRoot, cols, rows, autoInstallTmux)
 }
 
 // HandleWS upgrades to WebSocket and bridges xterm.js <-> local PTY or SSH multiplexed channel.

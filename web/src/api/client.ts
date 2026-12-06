@@ -727,7 +727,16 @@ export const api = {
     request<PreflightReport>(
       `/api/nodes/${encodeURIComponent(session)}/jasna/preflight${force ? '?force=1' : ''}`
     ),
-  jasnaDeploy: (session: string, payload?: { version?: string; update?: boolean }) =>
+  jasnaDeploy: (
+    session: string,
+    payload?: {
+      version?: string;
+      update?: boolean;
+      stage?: 'all' | 'resume' | 'runtime' | 'rclone' | 'weights';
+      download_weights?: boolean;
+      model?: string;
+    }
+  ) =>
     request<{ deploy: JasnaDeployStatus }>(`/api/sessions/${encodeURIComponent(session)}/jasna/deploy`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

@@ -2,6 +2,30 @@
 
 本项目所有重要版本变更均记录在此文件中。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，版本号遵循语义化版本规范。
 
+## [0.9.2] - 2026-12-06
+
+### 新增与改进
+
+- **分阶段 Jasna 部署流水线、部署期模型权重预下载与环境预检权重检查（Worker + 后端 + Web + iOS）**：
+  - **三阶段可断点续装部署与单阶段独立重试（[`nvidia_jasna.go`](cmd/colab-worker/nvidia_jasna.go)、[`ltx_weights.go`](cmd/colab-worker/ltx_weights.go)、[`main.go`](cmd/colab-worker/main.go)、[`manager.go`](internal/jasna/manager.go)、[`models.go`](internal/jasna/models.go)、[`parser.go`](internal/jasna/parser.go)）**：升级 `colab-worker` 至 `2.5.9`，将一键部署拆分为 `runtime`（Jasna 运行时）→ `rclone`（远程上传组件）→ `weights`（LTX 模型权重，支持代理与 `NO_PROXY`、默认开启并在批量部署中可选关闭）三个独立持久化阶段。任一阶段失败均保留已完成阶段状态，支持「仅重试权重下载」「仅重试当前阶段」或「从失败阶段继续（`resume`）」，且重跑 `weights` / `rclone` 阶段无需重装或中断正在运行的 Jasna 任务。
+  - **环境预检权重缓存检查与独立预下载入口（[`preflight.go`](cmd/colab-worker/preflight.go)、[`PreflightPanel.tsx`](web/src/components/PreflightPanel.tsx)、[`JasnaStudio.tsx`](web/src/pages/JasnaStudio.tsx)、[`JasnaBatchDeployModal.tsx`](web/src/components/JasnaBatchDeployModal.tsx)、[`JasnaEnvCardView.swift`](ios/ColabManager/Features/Jasna/JasnaEnvCardView.swift)、[`JasnaPreflightSheet.swift`](ios/ColabManager/Features/Jasna/JasnaPreflightSheet.swift)）**：`preflight` 新增 `LTX 模型权重缓存`（`weights`）检查项，识别已就绪、缺失及可续传 `.part` 分片；在未激活状态下即可通过环境预检卡片、部署失败横幅或阶段重试按钮单独触发或续传权重下载。
+
+### 缺陷修复
+
+- **重构任务失败/原地重试/设备移除回队策略与启动前 LTX 模型权重预下载机制（Worker + 后端 + Web + iOS）**：
+  - **严格区分失败边界与设备归属（[`scheduler.go`](internal/jasna/scheduler.go)、[`parser.go`](internal/jasna/parser.go)、[`task.go`](cmd/colab-worker/task.go)）**：仅视频拉取（`downloading`）阶段失败才直接将任务抛弃为终态 `failed` 移入本地持久化历史（不进入等待队列）并立即释放设备派发下一个任务；Jasna 运行及上传过程中出现任何异常均保留任务绑定当前设备并原地自动重试（严格遵守自 `jasna` 进程实际启动起算的 15 分钟激活码冷却限制），既不抛弃也不回队；仅当算力设备被删除、过期或回收移除时才将未完成任务退回等待队列等待新设备调度，临时掉线保持原设备归属。
+  - **LTX 权重启动前断点续传预下载与跨版本复用（[`ltx_weights.go`](cmd/colab-worker/ltx_weights.go)、[`nvidia_jasna.go`](cmd/colab-worker/nvidia_jasna.go)、[`main.go`](cmd/colab-worker/main.go)、[`jasna.ts`](web/src/constants/jasna.ts)、[`JasnaModels.swift`](ios/ColabManager/Core/Models/JasnaModels.swift)）**：升级 `colab-worker` 至 `2.5.8`，在启动 `jasna` 与记录 `jasna_started_at` 之前自动校验并从 `huggingface.co` / `hf-mirror.com` 分片断点续传下载所需 `.safetensors.enc` 权重至共享缓存（`<jasna_root>/model_weights/ltx-restore/<branch>`）及 `.size` 校验并链接到当前发行目录，权重下载失败时退避续传重试、绝不启动 `jasna` 或占用 15 分钟激活码；同步新增 `downloading_weights` 与 `retrying` 活动阶段展示。
+- **稳定持久化 Jasna `--online` 在线激活凭证目录，并统一 Web 终端环境变量（Worker + 后端）**：
+  - **激活目录与 `jasna_root` 解耦及自动迁移（[`nvidia_jasna.go`](cmd/colab-worker/nvidia_jasna.go)、[`overview.go`](cmd/colab-worker/overview.go)、[`task.go`](cmd/colab-worker/task.go)、[`main.go`](cmd/colab-worker/main.go)、[`manager.go`](internal/jasna/manager.go)）**：升级 `colab-worker` 至 `2.5.7`，将 `XDG_CONFIG_HOME` 统一固定至规范目录 `$HOME/.jasna-studio/config-online`（`0700`），并在该目录为空时自动无损迁移既有 `<jasna_root>/config-online`（或默认根目录）凭证，确保同节点修改 `jasna_root` 安装路径时不丢失在线激活状态；同时在 `$JASNA_ROOT/bin/jasna` 生成 CLI 包装脚本。
+  - **Web 终端自动继承一致的激活与可执行环境（[`bridge.go`](internal/terminal/bridge.go)、[`colab_fallback.go`](internal/terminal/colab_fallback.go)）**：本地 PTY、私有 SSH、Colab SSH/Jupyter PTY 及 `colab exec` 兼容终端会话均自动导出与 Worker 完全一致的 `XDG_CONFIG_HOME`、`JASNA_ROOT` 与 `PATH`（含 `tmux` 会话级环境变量注入），消除网页终端手动执行 `./jasna --activation-status` 提示未激活的偏差。
+- **修复交互式终端（`term-*` / 任务终端）无法上下滚动历史内容的问题（后端 + Worker + Web）**：
+  - **开启 `tmux` 鼠标滚轮支持与全局历史行数上限（[`bridge.go`](internal/terminal/bridge.go)、[`main.go`](cmd/colab-worker/main.go)、[`bridge_test.go`](internal/terminal/bridge_test.go)）**：将交互终端与后台任务 `tmux` 会话的 `mouse` 选项由 `off` 调整为 `on`，并移至每次 attach（含既有会话与 `jasna_*`/`dl_*` 任务标签）前统一执行；在新建 `tmux` 会话前通过 `start-server \; set-option -g history-limit 50000` 让初始窗格实际继承 50,000 行滚动历史，同时开启 `set-clipboard on` 与 `terminal-features ',xterm*:clipboard'`，修复在 `tmux` 备用屏幕下鼠标滚轮只输出上下方向键而无法回滚输出历史的问题。
+  - **补齐前端触控滚动、翻页快捷键与 OSC 52 UTF-8 剪贴板支持（[`TerminalPane.tsx`](web/src/components/TerminalPane.tsx)、[`TerminalModal.tsx`](web/src/components/TerminalModal.tsx)）**：在启用鼠标追踪模式下补充单指触控纵向滚动与 `Shift+PageUp/PageDown`（发送 SGR 滚轮序列），设置 `scrollback: 10000` 与 `macOptionClickForcesSelection: true`，注册支持 UTF-8 解码的 OSC 52 剪贴板处理器并保留 `Ctrl/Cmd+C`（无选区时仍发送中断）与按住 `Shift` 原生选中复制体验。
+- fix(colab-worker): 支持从 Base64 封装中提取 rclone OAuth Token
+- **修复 Jasna LTX 缺失模型权重无法在 PTY 中自动下载，以及 15 分钟激活冷却期内仍派发新任务顶替原任务的问题（Worker + 后端 + Web）**：
+  - **Worker 真 PTY 执行与权重下载自动确认（[`sys_linux.go`](cmd/colab-worker/sys_linux.go)、[`task.go`](cmd/colab-worker/task.go)、[`main.go`](cmd/colab-worker/main.go)）**：升级 `colab-worker` 至 `2.5.6`，通过 Linux PTY（`/dev/ptmx` + `/dev/pts/*` + `Setsid/Setctty` + `os.Stdin` 转发）启动 `jasna` 子进程，避免因无交互终端报 `LTX model files missing ... Run jasna in a terminal to download them`，并在检测到缺失权重交互下载确认提示时自动回复 `y`，同时准确记录 `jasna_started_at`。
+  - **节点级 15 分钟激活码冷却与原任务队首优先重试（[`scheduler.go`](internal/jasna/scheduler.go)、[`pool_models.go`](internal/jasna/pool_models.go)、[`JasnaCreateTaskModal.tsx`](web/src/components/JasnaCreateTaskModal.tsx)、[`scheduler_test.go`](internal/jasna/scheduler_test.go)）**：从 `jasna` 进程实际启动时间（`jasna_started_at`）起算 15 分钟激活冷却并绑定到节点（含失败/取消/丢失/短时完成场景），在冷却期内严格禁止同节点启动第二个 `jasna` 进程；同时失败回队不再把原任务挪到队尾，并支持非本地输入的固定节点任务默认自动重试，确保冷却解除后优先重试原任务而不是被新任务顶替。
+
 ## [0.9.1] - 2026-12-06
 
 ### 界面与交互优化

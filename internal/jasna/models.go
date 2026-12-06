@@ -131,6 +131,12 @@ type PreflightReport struct {
 	JasnaInstalled    bool             `json:"jasna_installed"`
 	JasnaVersion      string           `json:"jasna_version,omitempty"`
 	Activated         bool             `json:"activated"`
+	WeightsModel      string           `json:"weights_model,omitempty"`
+	WeightsBranch     string           `json:"weights_branch,omitempty"`
+	WeightsReady      bool             `json:"weights_ready"`
+	WeightsPresent    []string         `json:"weights_present,omitempty"`
+	WeightsMissing    []string         `json:"weights_missing,omitempty"`
+	WeightsPartial    []string         `json:"weights_partial,omitempty"`
 	RcloneInstalled   bool             `json:"rclone_installed"`
 	RcloneVersion     string           `json:"rclone_version,omitempty"`
 	RcloneBinPath     string           `json:"rclone_bin_path,omitempty"`
@@ -152,22 +158,37 @@ type WorkerUpgradeResult struct {
 	Message       string   `json:"message"`
 }
 
-// DeployStatus represents the state of the background Jasna + rclone install tmux job.
+// DeployStageStep describes a single stage inside a staged Jasna deployment pipeline.
+type DeployStageStep struct {
+	Key       string  `json:"key"`    // runtime | rclone | weights
+	Label     string  `json:"label"`  // Jasna 运行时 | 远程上传组件 (rclone) | LTX 模型权重
+	Status    string  `json:"status"` // pending | active | done | skipped | failed
+	Progress  float64 `json:"progress"`
+	Detail    string  `json:"detail,omitempty"`
+	Error     string  `json:"error,omitempty"`
+	Retryable bool    `json:"retryable,omitempty"`
+	UpdatedAt string  `json:"updated_at,omitempty"`
+}
+
+// DeployStatus represents the state of the background Jasna + rclone + weights deploy tmux job.
 type DeployStatus struct {
-	Stage         string `json:"stage"` // idle, deploying, succeeded, failed
-	Step          string `json:"step,omitempty"`
-	TmuxSession   string `json:"tmux_session"`
-	TabID         string `json:"tab_id"`
-	TmuxAlive     bool   `json:"tmux_alive"`
-	Progress      float64 `json:"progress"`
-	ProgressText  string `json:"progress_text,omitempty"`
-	NeedsConfirm  bool   `json:"needs_confirm,omitempty"`
-	ConfirmPrompt string `json:"confirm_prompt,omitempty"`
-	Error         string `json:"error,omitempty"`
-	StartedAt     string `json:"started_at,omitempty"`
-	UpdatedAt     string `json:"updated_at,omitempty"`
-	FinishedAt    string `json:"finished_at,omitempty"`
-	ExitCode      int    `json:"exit_code"`
+	Stage         string            `json:"stage"` // idle, deploying, succeeded, failed
+	Step          string            `json:"step,omitempty"`
+	CurrentStage  string            `json:"current_stage,omitempty"`
+	FailedStage   string            `json:"failed_stage,omitempty"`
+	Stages        []DeployStageStep `json:"stages,omitempty"`
+	TmuxSession   string            `json:"tmux_session"`
+	TabID         string            `json:"tab_id"`
+	TmuxAlive     bool              `json:"tmux_alive"`
+	Progress      float64           `json:"progress"`
+	ProgressText  string            `json:"progress_text,omitempty"`
+	NeedsConfirm  bool              `json:"needs_confirm,omitempty"`
+	ConfirmPrompt string            `json:"confirm_prompt,omitempty"`
+	Error         string            `json:"error,omitempty"`
+	StartedAt     string            `json:"started_at,omitempty"`
+	UpdatedAt     string            `json:"updated_at,omitempty"`
+	FinishedAt    string            `json:"finished_at,omitempty"`
+	ExitCode      int               `json:"exit_code"`
 }
 
 // StageStep describes one logical phase of a Jasna task pipeline
@@ -246,6 +267,7 @@ type TaskStatus struct {
 	QueuePosition    int              `json:"queue_position,omitempty"`
 	CreatedAt        string           `json:"created_at,omitempty"`
 	StartedAt        string           `json:"started_at,omitempty"`
+	JasnaStartedAt   string           `json:"jasna_started_at,omitempty"`
 	UpdatedAt        string           `json:"updated_at,omitempty"`
 	FinishedAt       string           `json:"finished_at,omitempty"`
 	DurationSec      int64            `json:"duration_sec"`
@@ -283,11 +305,17 @@ type DeviceOverview struct {
 	CollectedAt     time.Time         `json:"collected_at"`
 }
 
-// DeployRequest triggers remote worker deployment + Jasna & optional one-shot rclone sync.
+// DeployRequest triggers remote worker deployment + Jasna & optional one-shot rclone sync / weight pre-download.
 type DeployRequest struct {
-	Version      string `json:"version,omitempty"`
-	Update       bool   `json:"update,omitempty"`
-	RcloneConfig string `json:"rclone_config,omitempty"`
+	Version         string `json:"version,omitempty"`
+	Update          bool   `json:"update,omitempty"`
+	Stage           string `json:"stage,omitempty"` // "" | all | resume | runtime | rclone | weights
+	Model           string `json:"model,omitempty"`
+	LTXFast         *bool  `json:"ltx_fast,omitempty"`
+	LTXVAEEncoder   string `json:"ltx_vae_encoder,omitempty"`
+	LTXVAEDecoder   string `json:"ltx_vae_decoder,omitempty"`
+	DownloadWeights *bool  `json:"download_weights,omitempty"`
+	RcloneConfig    string `json:"rclone_config,omitempty"`
 }
 
 // NodeRcloneConfig holds the live rclone.conf contents read from a node's disk.

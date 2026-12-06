@@ -2987,3 +2987,51 @@ func TestOverviewOverlaysManifestUploadFields(t *testing.T) {
 		t.Fatalf("expected overview to reflect manifest upload fields, got %+v", got)
 	}
 }
+
+func TestFormatJasnaCommandForLog(t *testing.T) {
+	runCmd := formatJasnaCommandForLog(
+		"/root/.jasna/current/jasna",
+		[]string{
+			"--input", "/mnt/data/sample video.mp4",
+			"--output", "/mnt/out/sample's-LTX.mp4",
+			"--device", "cuda:0",
+			"--restoration-model-name", "ltx-undistilled",
+			"--codec", "hevc",
+			"--cq", "20",
+			"--post-export-video-command", "/tmp/colab-worker post-export-hook --marker '/tmp/export.ok' --input {input}",
+		},
+		"0",
+	)
+	if !strings.HasPrefix(runCmd, "CUDA_VISIBLE_DEVICES=0 /root/.jasna/current/jasna --input '/mnt/data/sample video.mp4'") {
+		t.Fatalf("unexpected run command prefix/quoting: %s", runCmd)
+	}
+	if !strings.Contains(runCmd, "'/mnt/out/sample'\\''s-LTX.mp4'") {
+		t.Fatalf("expected single quote escaping in output path: %s", runCmd)
+	}
+	if !strings.Contains(runCmd, "--post-export-video-command '/tmp/colab-worker post-export-hook") {
+		t.Fatalf("expected quoted hook command: %s", runCmd)
+	}
+	if strings.Contains(runCmd, "--ltx-trial") {
+		t.Fatalf("expected run command not to contain --ltx-trial: %s", runCmd)
+	}
+
+	trialCmd := formatJasnaCommandForLog(
+		"/root/.jasna/current/jasna",
+		[]string{
+			"--input", "/mnt/data/a.mp4",
+			"--output", "/mnt/out/a-LTX-trial.mp4",
+			"--restoration-model-name", "ltx-undistilled",
+			"--ltx-trial",
+		},
+		"auto",
+	)
+	if strings.Contains(trialCmd, "CUDA_VISIBLE_DEVICES=") {
+		t.Fatalf("expected auto GPU not to prepend CUDA_VISIBLE_DEVICES: %s", trialCmd)
+	}
+	if !strings.Contains(trialCmd, "--ltx-trial") {
+		t.Fatalf("expected trial command to contain --ltx-trial: %s", trialCmd)
+	}
+	if emptyArg := formatJasnaCommandForLog("/bin/jasna", []string{"--encoder-settings", ""}, ""); !strings.Contains(emptyArg, "--encoder-settings ''") {
+		t.Fatalf("expected empty arg quoted as '': %s", emptyArg)
+	}
+}

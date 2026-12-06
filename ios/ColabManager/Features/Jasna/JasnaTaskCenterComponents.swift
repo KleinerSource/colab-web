@@ -812,6 +812,11 @@ struct RunningManagedTaskCard: View {
                 }
 
                 FlowLayout(horizontalSpacing: 6, verticalSpacing: 5) {
+                    StatusBadge(
+                        text: task.spec.mode == "trial" ? "试用测速" : "正式修复",
+                        color: task.spec.mode == "trial" ? .orange : .green,
+                        compact: true
+                    )
                     StatusBadge(text: modelBadgeText, color: .indigo, compact: true)
                     if !task.assignedGPU.isEmpty {
                         StatusBadge(text: "GPU #\(task.assignedGPU)", color: .purple, compact: true)

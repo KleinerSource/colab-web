@@ -2,6 +2,16 @@
 
 本项目所有重要版本变更均记录在此文件中。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，版本号遵循语义化版本规范。
 
+## [0.9.7] - 2026-12-07
+
+### 缺陷修复与改进
+
+- **Worker 执行日志明确记录完整 `jasna` 命令（Worker `2.6.6`）**：
+  - [`cmd/colab-worker/task.go`](cmd/colab-worker/task.go)、[`cmd/colab-worker/main.go`](cmd/colab-worker/main.go) 规范化 `manifest.mode`（默认 `run`），在启动 `jasna` 前向 `task.log` 与 `latest.log` 输出 `[jasna-studio] 执行命令 (mode=...): ...`（含 `CUDA_VISIBLE_DEVICES`、可执行文件路径及 `--ltx-trial` 等完整参数），重建内嵌 [`internal/workerbin/worker_linux_amd64.gz`](internal/workerbin/worker_linux_amd64.gz)，并补充 [`TestFormatJasnaCommandForLog`](cmd/colab-worker/worker_test.go) 与阶段解析防回归测试 [`TestWorkerCommandLogIgnoredByStageParser`](internal/jasna/manager_test.go)。
+- **修复编辑任务将「试用测速」改为「正式修复」后的状态与续传一致性（后端 + Web + iOS）**：
+  - [`internal/jasna/scheduler.go`](internal/jasna/scheduler.go)：`UpdateTask` 规范化并校验 `Mode / Model / OutputFormat / UploadMode` 及 `trial` 约束；当核心执行规格变更时自动清空旧 `RemoteTaskID / Resumable / HasResumeCache / Stages / OutputPath`，防止「原节点续传」误复用旧 `trial` 远端 `manifest.json`；`canAdoptActiveRemoteAttempt` 与 `canAdoptSucceededRemoteAttempt` 禁止跨模式误认领，`SyncNodeOverview` 同步活跃任务的实际远端运行模式，`executeDispatch` 事件日志补充 `执行模式` 字段，并新增 [`TestUpdateManagedTaskTrialToRunDispatchesRunAndClearsStaleRemote`](internal/jasna/scheduler_test.go)。
+  - Web（[`JasnaCreateTaskModal.tsx`](web/src/components/JasnaCreateTaskModal.tsx)、[`JasnaTaskCenterPanel.tsx`](web/src/components/JasnaTaskCenterPanel.tsx)）与 iOS（[`JasnaPublishTaskSheet.swift`](ios/ColabManager/Features/Jasna/JasnaPublishTaskSheet.swift)、[`JasnaTaskCenterComponents.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCenterComponents.swift)）：编辑或复用 `trial` 任务切回「正式修复」时自动按全局默认配置恢复 `autoUpload` 开关；运行中任务卡片同步展示「试用测速 / 正式修复」模式徽章。
+
 ## [0.9.6] - 2026-12-07
 
 ### 新增与改进

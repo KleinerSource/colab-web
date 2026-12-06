@@ -663,7 +663,41 @@ func runJasnaProcess(m *TaskManifest, taskID, inputPath, outputPath string, isDi
 	return tail, rc, err
 }
 
+func formatJasnaArgForLog(arg string) string {
+	if arg == "" {
+		return "''"
+	}
+	for _, r := range arg {
+		switch {
+		case r <= ' ' || r == 127:
+			return shellQuote(arg)
+		case strings.ContainsRune("'\"\\$`|&;<>()*?[]{}~#", r):
+			return shellQuote(arg)
+		}
+	}
+	return arg
+}
+
+func formatJasnaCommandForLog(jasnaBin string, jasnaArgs []string, gpuIdx string) string {
+	parts := make([]string, 0, 1+len(jasnaArgs))
+	parts = append(parts, formatJasnaArgForLog(jasnaBin))
+	for _, a := range jasnaArgs {
+		parts = append(parts, formatJasnaArgForLog(a))
+	}
+	cmdLine := strings.Join(parts, " ")
+	gpu := strings.TrimSpace(gpuIdx)
+	if gpu != "" && !strings.EqualFold(gpu, "auto") {
+		return fmt.Sprintf("CUDA_VISIBLE_DEVICES=%s %s", formatJasnaArgForLog(gpu), cmdLine)
+	}
+	return cmdLine
+}
+
 func runJasnaProcessWithHook(m *TaskManifest, taskID, inputPath, outputPath string, isDir bool, logBoth func(string), logLineRaw func(string, byte), onJasnaLaunch func(time.Time)) ([]string, string, int, error) {
+	mode := strings.ToLower(strings.TrimSpace(m.Mode))
+	if mode == "" {
+		mode = "run"
+	}
+	m.Mode = mode
 	jasnaRoot := resolveJasnaRoot(m.JasnaRoot)
 	curDir := filepath.Join(jasnaRoot, "current")
 	jasnaBin := filepath.Join(curDir, "jasna")
@@ -884,14 +918,18 @@ func runJasnaProcessWithHook(m *TaskManifest, taskID, inputPath, outputPath stri
 	}
 
 	latestLog := filepath.Join(jobDir, "latest.log")
-	if m.Mode == "trial" {
+	if mode == "trial" {
 		logBoth("[jasna-studio] 开始试用测速，日志：" + latestLog)
 	} else {
 		logBoth("[jasna-studio] 开始正式处理，日志：" + latestLog)
 	}
+	cmdLine := formatJasnaCommandForLog(jasnaBin, jasnaArgs, gpuIdx)
+	cmdLogMsg := fmt.Sprintf("[jasna-studio] 执行命令 (mode=%s): %s", mode, cmdLine)
+	logBoth(cmdLogMsg)
 
 	latestFile, _ := os.OpenFile(latestLog, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if latestFile != nil {
+		_, _ = latestFile.WriteString(cmdLogMsg + "\n")
 		defer latestFile.Close()
 	}
 
@@ -1343,6 +1381,10 @@ func cmdTaskRun(args []string) error {
 	var m TaskManifest
 	if err := loadJSON(manifestPath, &m); err != nil {
 		return fmt.Errorf("读取任务清单失败: %w", err)
+	}
+	m.Mode = strings.ToLower(strings.TrimSpace(m.Mode))
+	if m.Mode == "" {
+		m.Mode = "run"
 	}
 	m.JasnaRoot = resolveJasnaRoot(m.JasnaRoot)
 	maxConc := clampMaxConc(m.MaxConcurrent)

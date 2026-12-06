@@ -2,6 +2,7 @@ package jasna
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,6 +22,7 @@ import (
 	"jasna-studio/internal/eventlog"
 	"jasna-studio/internal/nodes"
 	"jasna-studio/internal/notify"
+	"jasna-studio/internal/workerbin"
 )
 
 func TestValidatePublishRequest(t *testing.T) {
@@ -4049,5 +4051,272 @@ func TestSortNodeCandidatesForOverviewOrder(t *testing.T) {
 			}
 			t.Fatalf("unexpected overview order:\n got: %v\nwant: %v", got, want)
 		}
+	}
+}
+
+func TestUpdateManagedTaskTrialToRunDispatchesRunAndClearsStaleRemote(t *testing.T) {
+	tmp := t.TempDir()
+	sessFile := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessFile, []byte(`{"g_edit":{"name":"g_edit","endpoint":"m-s-gedit"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "config.json"), config.AppOverrides{
+		SessionConfigPath: sessFile,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	colabRunner := &mockReclaimColabRunner{}
+	colabRunner.setSessions(
+		"[g_edit] m-s-gedit | Hardware: L4 | Shape: Standard | Variant: GPU\n",
+		"[g_edit] m-s-gedit | Hardware: L4 | Shape: Standard | Variant: GPU | Status: IDLE\n",
+	)
+	colabSvc := colab.NewService(colabRunner, store)
+	defer colabSvc.Shutdown()
+	if _, err := colabSvc.ListSessionsWithOptions(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	var submittedManifests []map[string]any
+	runner := &spyRunner{
+		onRun: func(args []string, script string) (colab.RunResult, error) {
+			if strings.Contains(script, "task-submit") {
+				const b64Prefix = `_in = base64.b64decode("`
+				var taskID string
+				if idxStart := strings.Index(script, b64Prefix); idxStart >= 0 {
+					rest := script[idxStart+len(b64Prefix):]
+					if idxEnd := strings.Index(rest, `"`); idxEnd >= 0 {
+						rawJSON, decErr := base64.StdEncoding.DecodeString(rest[:idxEnd])
+						if decErr == nil {
+							var payload struct {
+								Manifest map[string]any `json:"manifest"`
+								Status   TaskStatus     `json:"status"`
+							}
+							if json.Unmarshal(rawJSON, &payload) == nil {
+								mu.Lock()
+								submittedManifests = append(submittedManifests, payload.Manifest)
+								mu.Unlock()
+								taskID = payload.Status.ID
+							}
+						}
+					}
+				}
+				if taskID == "" {
+					taskID = "jasna_edit0001"
+				}
+				return colab.RunResult{
+					Stdout: workerReadySentinel + "\n" + submitSentinel + fmt.Sprintf(`{"id":%q,"mode":"run","stage":"queued","tmux_alive":true}`, taskID) + "\n",
+				}, nil
+			}
+			return colab.RunResult{Stdout: workerReadySentinel + "\n"}, nil
+		},
+	}
+
+	reg := nodes.NewRegistry(store, colabSvc)
+	defer reg.Shutdown()
+	nodeKey := "g_edit"
+
+	mgr := NewManager(runner, store, nil, nil)
+	mgr.SetRegistry(reg)
+	defer mgr.Shutdown()
+	mgr.mu.Lock()
+	mgr.workerReady[nodeKey] = workerbin.SHA256()
+	mgr.overviewCache[nodeKey] = overviewCacheEntry{
+		fetchedAt: time.Now(),
+		data: &DeviceOverview{
+			Session:       nodeKey,
+			MaxConcurrent: 1,
+			GPUs:          []GPUStatus{{Index: 0, Name: "NVIDIA L4", MemTotalMB: 22528}},
+			Env: EnvStatus{
+				JasnaInstalled: false,
+				Activated:      false,
+				WorkerVersion:  minWorkerVersionForStaging,
+				DiskFreeGB:     100,
+			},
+		},
+	}
+	mgr.mu.Unlock()
+
+	// 1. Publish as trial while pending, edit to run before dispatch -> dispatched manifest must be run
+	autoUp := true
+	pub, err := mgr.PublishManagedTasks(context.Background(), PublishTasksRequest{
+		InputSource: "url",
+		Inputs:      []TaskInputItem{{Source: "url", URL: "https://cdn.example.com/edit-test.mp4"}},
+		Mode:        "trial",
+		Model:       "ltx-undistilled",
+		Dispatch:    DispatchPolicy{Mode: DispatchModePinned, TargetNode: nodeKey},
+	})
+	if err != nil {
+		t.Fatalf("PublishManagedTasks trial failed: %v", err)
+	}
+	mt := pub.Tasks[0]
+	if _, err := mgr.PauseManagedTask(mt.ID); err != nil {
+		t.Fatalf("PauseManagedTask failed: %v", err)
+	}
+	mgr.mu.Lock()
+	mgr.overviewCache[nodeKey] = overviewCacheEntry{
+		fetchedAt: time.Now(),
+		data: &DeviceOverview{
+			Session:       nodeKey,
+			MaxConcurrent: 1,
+			GPUs:          []GPUStatus{{Index: 0, Name: "NVIDIA L4", MemTotalMB: 22528}},
+			Env: EnvStatus{
+				JasnaInstalled: true,
+				Activated:      true,
+				WorkerVersion:  minWorkerVersionForStaging,
+				DiskFreeGB:     100,
+			},
+		},
+	}
+	mgr.mu.Unlock()
+	updatedSpec := mt.Spec
+	updatedSpec.Mode = "run"
+	updatedSpec.AutoUpload = autoUp
+	updatedSpec.UploadMode = ""
+	if _, err := mgr.UpdateManagedTask(context.Background(), mt.ID, UpdateManagedTaskRequest{
+		Spec: &updatedSpec,
+	}); err != nil {
+		t.Fatalf("UpdateManagedTask trial->run failed: %v", err)
+	}
+	if _, err := mgr.DispatchNowManagedTask(context.Background(), mt.ID, DispatchNowRequest{}); err != nil {
+		t.Fatalf("DispatchNowManagedTask failed: %v", err)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		mu.Lock()
+		n := len(submittedManifests)
+		mu.Unlock()
+		if n >= 1 || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	mu.Lock()
+	if len(submittedManifests) != 1 {
+		mu.Unlock()
+		t.Fatalf("expected 1 submitted manifest, got %d", len(submittedManifests))
+	}
+	m0 := submittedManifests[0]
+	mu.Unlock()
+	if m0["mode"] != "run" {
+		t.Fatalf("expected dispatched manifest mode=run after edit, got %v", m0["mode"])
+	}
+	if m0["auto_upload"] != true {
+		t.Fatalf("expected dispatched manifest auto_upload=true after edit, got %v", m0["auto_upload"])
+	}
+
+	// Free slot from task 1 and reset mock node overview to idle before testing redispatch on task 2
+	if _, err := mgr.CancelManagedTask(context.Background(), mt.ID); err != nil {
+		t.Fatalf("CancelManagedTask on task 1 failed: %v", err)
+	}
+	mgr.mu.Lock()
+	mgr.overviewCache[nodeKey] = overviewCacheEntry{
+		fetchedAt: time.Now(),
+		data: &DeviceOverview{
+			Session:       nodeKey,
+			MaxConcurrent: 1,
+			GPUs:          []GPUStatus{{Index: 0, Name: "NVIDIA L4", MemTotalMB: 22528}},
+			Env: EnvStatus{
+				JasnaInstalled: true,
+				Activated:      true,
+				WorkerVersion:  minWorkerVersionForStaging,
+				DiskFreeGB:     100,
+			},
+		},
+	}
+	mgr.mu.Unlock()
+
+	// 2. Task that already ran as trial (failed/cancelled with RemoteTaskID/Resumable) edited to run:
+	// must clear stale RemoteTaskID/Resumable and block resume_in_place, forcing clean redispatch as run.
+	nowISO := time.Now().UTC().Format(time.RFC3339)
+	mgr.poolStore.AddBatch([]ManagedTask{{
+		ID:               "mt_stale_trial",
+		Title:            "stale-trial.mp4",
+		InputSource:      "url",
+		InputItem:        &TaskInputItem{Source: "url", URL: "https://cdn.example.com/stale.mp4"},
+		Spec:             TaskSpec{Mode: "trial", Model: "ltx-undistilled", OutputFormat: "mp4", UploadMode: "none"},
+		Dispatch:         DispatchPolicy{Mode: DispatchModePinned, TargetNode: nodeKey},
+		State:            StateFailed,
+		AssignedNode:     nodeKey,
+		AssignedNodeName: "EditNode",
+		RemoteTaskID:     "jasna_oldtrial1",
+		Stage:            "failed",
+		Stages:           []StageStep{{Key: "denoising", Label: "AI 修复", Status: "failed", SpeedTest: true}},
+		Resumable:        true,
+		HasResumeCache:   true,
+		ResumeCount:      1,
+		OutputPath:       "/root/stale-LTX-trial.mp4",
+		CreatedAt:        nowISO,
+		UpdatedAt:        nowISO,
+	}})
+
+	edited, err := mgr.UpdateManagedTask(context.Background(), "mt_stale_trial", UpdateManagedTaskRequest{
+		Spec: &TaskSpec{
+			Mode:         "run",
+			Model:        "ltx-undistilled",
+			OutputFormat: "mp4",
+			AutoUpload:   true,
+			UploadMode:   "",
+		},
+	})
+	if err != nil {
+		t.Fatalf("UpdateManagedTask on failed trial failed: %v", err)
+	}
+	if edited.RemoteTaskID != "" || edited.Resumable || edited.HasResumeCache || edited.ResumeCount != 0 || edited.OutputPath != "" || len(edited.Stages) != 0 {
+		t.Fatalf("expected stale remote state cleared on spec change, got %+v", edited)
+	}
+	if _, err := mgr.RetryManagedTask(context.Background(), "mt_stale_trial", RetryManagedTaskRequest{Mode: "resume_in_place"}); err == nil {
+		t.Fatalf("expected resume_in_place to be rejected after editing spec mode from trial to run")
+	}
+	if _, err := mgr.RetryManagedTask(context.Background(), "mt_stale_trial", RetryManagedTaskRequest{Mode: "redispatch"}); err != nil {
+		t.Fatalf("expected redispatch to succeed after editing spec mode, got %v", err)
+	}
+	deadline = time.Now().Add(3 * time.Second)
+	for {
+		mu.Lock()
+		n := len(submittedManifests)
+		mu.Unlock()
+		if n >= 2 || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	mu.Lock()
+	if len(submittedManifests) != 2 {
+		mu.Unlock()
+		gotStale, _ := mgr.GetManagedTask("mt_stale_trial")
+		t.Fatalf("expected 2nd submitted manifest from redispatch, got %d (state=%s wait=%q err=%q)", len(submittedManifests), gotStale.State, gotStale.WaitReason, gotStale.Error)
+	}
+	m1 := submittedManifests[1]
+	mu.Unlock()
+	if m1["mode"] != "run" {
+		t.Fatalf("expected redispatched manifest mode=run, got %v", m1["mode"])
+	}
+
+	// 3. Reject invalid mode / model / input source combinations in UpdateTask
+	if _, err := mgr.UpdateManagedTask(context.Background(), mt.ID, UpdateManagedTaskRequest{
+		Spec: &TaskSpec{Mode: "bogus", Model: "ltx-undistilled"},
+	}); err == nil {
+		t.Fatalf("expected invalid mode rejected")
+	}
+	if _, err := mgr.UpdateManagedTask(context.Background(), mt.ID, UpdateManagedTaskRequest{
+		Spec: &TaskSpec{Mode: "trial", Model: "basicvsrpp"},
+	}); err == nil {
+		t.Fatalf("expected trial + basicvsrpp rejected")
+	}
+
+	// 4. Cross-mode remote task adoption guard
+	mtRun := ManagedTask{State: StatePending, Spec: TaskSpec{Mode: "run"}}
+	rtTrial := TaskStatus{ID: "jasna_oldtrial1", Mode: "trial", Stage: "processing", TmuxAlive: true}
+	if canAdoptActiveRemoteAttempt(mtRun, nodeKey, rtTrial, time.Now(), time.Now()) {
+		t.Fatalf("expected canAdoptActiveRemoteAttempt to reject trial remote task for run ManagedTask")
+	}
+	rtTrialDone := TaskStatus{ID: "jasna_oldtrial1", Mode: "trial", Stage: "succeeded"}
+	if canAdoptSucceededRemoteAttempt(mtRun, nodeKey, rtTrialDone) {
+		t.Fatalf("expected canAdoptSucceededRemoteAttempt to reject trial remote task for run ManagedTask")
 	}
 }

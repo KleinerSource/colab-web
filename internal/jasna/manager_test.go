@@ -3905,3 +3905,33 @@ func TestSyncActiveTasksUploadConfig(t *testing.T) {
 		t.Fatalf("expected optimistic overview task update, got %+v", ov.Tasks[0])
 	}
 }
+
+func TestWorkerCommandLogIgnoredByStageParser(t *testing.T) {
+	runLog := "=== [COLAB_STAGE:processing] ===\n" +
+		"[jasna-studio] 开始正式处理，日志：/root/work/latest.log\n" +
+		"[jasna-studio] 执行命令 (mode=run): CUDA_VISIBLE_DEVICES=0 /root/.jasna/current/jasna --input /a.mp4 --output /b.mp4 --device cuda:0 --restoration-model-name ltx-undistilled --codec hevc --cq 20 --post-export-video-command '/tmp/colab-worker post-export-hook --marker /tmp/export.ok'\n" +
+		"LTX 1/4 scan: 25%|██▌       | 25/100\n"
+	effStage, pct, _, _, _ := ParseTaskStageAndProgressForModel("processing", "run", "ltx-undistilled", "none", runLog)
+	if effStage != "scanning" || pct != 25 {
+		t.Fatalf("expected scanning 25%%, got stage=%q pct=%v", effStage, pct)
+	}
+	stages := BuildTaskStages(&TaskStatus{
+		ID:        "jasna_cmdlog_run",
+		Mode:      "run",
+		Model:     "ltx-undistilled",
+		Stage:     effStage,
+		LastStage: effStage,
+		Progress:  pct,
+	}, runLog)
+	if len(stages) != 4 || stages[0].Key != "scanning" || stages[0].Status != "active" || stages[0].SpeedTest {
+		t.Fatalf("unexpected run stages with command log line: %+v", stages)
+	}
+
+	trialLog := "=== [COLAB_STAGE:processing] ===\n" +
+		"[jasna-studio] 开始试用测速，日志：/root/work/latest.log\n" +
+		"[jasna-studio] 执行命令 (mode=trial): /root/.jasna/current/jasna --input /a.mp4 --output /b-trial.mp4 --device cuda:0 --restoration-model-name ltx-undistilled --ltx-trial --post-export-video-command '/tmp/colab-worker post-export-hook --marker /tmp/export.ok'\n"
+	effStage, pct, _, _, _ = ParseTaskStageAndProgressForModel("processing", "trial", "ltx-undistilled", "none", trialLog)
+	if effStage != "processing" || pct != 0 {
+		t.Fatalf("expected trial init processing 0%% before LTX lines, got stage=%q pct=%v", effStage, pct)
+	}
+}

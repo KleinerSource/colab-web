@@ -1027,6 +1027,15 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                         </span>
                       </div>
                       <div className="flex flex-wrap items-center gap-1">
+                        <span
+                          className={`inline-flex items-center justify-center h-[22px] px-1.5 rounded border text-[10px] leading-normal whitespace-nowrap ${
+                            mt.spec.mode === 'trial'
+                              ? 'border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-400'
+                              : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
+                          }`}
+                        >
+                          {mt.spec.mode === 'trial' ? '试用测速' : '正式修复'}
+                        </span>
                         <span className="inline-flex items-center justify-center h-[22px] px-1.5 rounded border border-indigo-500/30 bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 text-[10px] leading-normal whitespace-nowrap">
                           {formatCompactModelLabel(mt.spec.model, mt.spec.model_label)}
                         </span>

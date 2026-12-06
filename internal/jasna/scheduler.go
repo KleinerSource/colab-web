@@ -1516,7 +1516,7 @@ func (s *Scheduler) executeDispatch(taskID, nodeKey, nodeName, provider string) 
 
 	s.recordPoolEvent(eventlog.LevelInfo, "jasna.dispatched",
 		fmt.Sprintf("已自动派发任务到 %s · %s", nodeName, task.Title),
-		fmt.Sprintf("调度模式: %s | 远端任务: %s", task.Dispatch.Mode, launched.ID),
+		fmt.Sprintf("执行模式: %s | 调度模式: %s | 远端任务: %s", task.Spec.Mode, task.Dispatch.Mode, launched.ID),
 		nodeKey, taskID)
 
 	s.emitSnapshot(true)
@@ -1675,10 +1675,47 @@ func (s *Scheduler) resolveNodeDisplayMeta(nodeKey string) (name, provider strin
 	return name, provider
 }
 
+func normalizeTaskMode(raw string) string {
+	m := strings.ToLower(strings.TrimSpace(raw))
+	if m == "" {
+		return "run"
+	}
+	return m
+}
+
+func remoteTaskModeMatchesSpec(specMode, remoteMode string) bool {
+	rm := strings.ToLower(strings.TrimSpace(remoteMode))
+	if rm == "" {
+		return true
+	}
+	return normalizeTaskMode(specMode) == rm
+}
+
+func taskExecutionSpecChanged(prev, next TaskSpec) bool {
+	return normalizeTaskMode(prev.Mode) != normalizeTaskMode(next.Mode) ||
+		strings.TrimSpace(prev.Model) != strings.TrimSpace(next.Model) ||
+		strings.ToLower(strings.TrimSpace(prev.OutputFormat)) != strings.ToLower(strings.TrimSpace(next.OutputFormat)) ||
+		strings.TrimSpace(prev.Codec) != strings.TrimSpace(next.Codec) ||
+		prev.CQ != next.CQ ||
+		prev.LTXFast != next.LTXFast ||
+		prev.LTXLargeCanvas != next.LTXLargeCanvas ||
+		prev.LTXOverlap != next.LTXOverlap ||
+		strings.TrimSpace(prev.LTXVAEEncoder) != strings.TrimSpace(next.LTXVAEEncoder) ||
+		strings.TrimSpace(prev.LTXVAEDecoder) != strings.TrimSpace(next.LTXVAEDecoder) ||
+		prev.LTXSeed != next.LTXSeed ||
+		strings.TrimSpace(prev.Upscale) != strings.TrimSpace(next.Upscale) ||
+		prev.UpscaleHeight != next.UpscaleHeight ||
+		strings.TrimSpace(prev.EncoderSettings) != strings.TrimSpace(next.EncoderSettings) ||
+		strings.TrimSpace(prev.OutputPattern) != strings.TrimSpace(next.OutputPattern)
+}
+
 func canAdoptActiveRemoteAttempt(mt ManagedTask, nodeKey string, rt TaskStatus, ovCollectedAt, now time.Time) bool {
 	switch mt.State {
 	case StatePending, StatePaused, StateFailed, StateCancelled:
 	default:
+		return false
+	}
+	if !remoteTaskModeMatchesSpec(mt.Spec.Mode, rt.Mode) {
 		return false
 	}
 
@@ -1793,6 +1830,9 @@ func canAdoptSucceededRemoteAttempt(mt ManagedTask, nodeKey string, rt TaskStatu
 	switch mt.State {
 	case StatePending, StatePaused, StateFailed, StateRunning, StateDispatching:
 	default:
+		return false
+	}
+	if !remoteTaskModeMatchesSpec(mt.Spec.Mode, rt.Mode) {
 		return false
 	}
 	if mt.RemoteTaskID != "" && mt.RemoteTaskID == rt.ID {
@@ -2308,6 +2348,7 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 				return false
 			}
 			prevState := t.State
+			prevMode := t.Spec.Mode
 			prevStage := t.Stage
 			prevLastStage := t.LastStage
 			prevStartedAt := t.StartedAt
@@ -2315,6 +2356,16 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 			prevDispatchedAt := t.DispatchedAt
 			prevProgress := t.Progress
 			prevText := t.ProgressText
+
+			if rm := strings.ToLower(strings.TrimSpace(rt.Mode)); rm == "run" || rm == "trial" {
+				if t.Spec.Mode != rm {
+					t.Spec.Mode = rm
+					if rm == "trial" {
+						t.Spec.AutoUpload = false
+						t.Spec.UploadMode = "none"
+					}
+				}
+			}
 
 			if t.RemoteTaskID == "" {
 				t.RemoteTaskID = rt.ID
@@ -2449,7 +2500,7 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 				t.FinishedAt = ""
 			}
 
-			if t.State != prevState {
+			if t.State != prevState || t.Spec.Mode != prevMode {
 				stateChanged = true
 				if isManagedTerminalState(t.State) {
 					freedSlot = true
@@ -3990,6 +4041,7 @@ func (s *Scheduler) UpdateTask(ctx context.Context, id string, req UpdateManaged
 		if t.State == StateRunning || t.State == StateDispatching {
 			return errors.New("运行中或正在派发的任务不支持直接修改配置，请先取消后再编辑重派")
 		}
+		prevSpec := t.Spec
 		if req.Title != nil && strings.TrimSpace(*req.Title) != "" {
 			t.Title = strings.TrimSpace(*req.Title)
 		}
@@ -4038,21 +4090,88 @@ func (s *Scheduler) UpdateTask(ctx context.Context, id string, req UpdateManaged
 		}
 		if req.Spec != nil {
 			sp := *req.Spec
+			sp.Mode = normalizeTaskMode(sp.Mode)
+			if sp.Mode != "run" && sp.Mode != "trial" {
+				return errors.New("运行模式仅支持 run（正式修复）或 trial（测速试用）")
+			}
+			sp.Model = strings.TrimSpace(sp.Model)
+			if sp.Model == "" {
+				sp.Model = strings.TrimSpace(prevSpec.Model)
+			}
+			if sp.Model == "" {
+				sp.Model = "ltx-undistilled"
+			}
+			switch sp.Model {
+			case "ltx", "ltx-basic", "ltx-4step", "ltx-8step", "ltx-undistilled", "basicvsrpp":
+			default:
+				return fmt.Errorf("不支持的处理模型 %q", sp.Model)
+			}
+			if sp.Mode == "trial" {
+				if !strings.HasPrefix(sp.Model, "ltx") {
+					return errors.New("试用测速模式 (trial) 仅支持 LTX 系列模型")
+				}
+				if t.InputSource == "batch" || t.InputSource == "dir" {
+					return errors.New("试用测速模式 (trial) 仅支持单个视频，不支持多视频队列或目录批处理")
+				}
+			}
+			sp.ModelLabel = ModelDisplayName(sp.Model)
+
 			if strings.EqualFold(strings.TrimSpace(sp.UploadMode), "drive_mount") {
 				return errors.New("发布任务不支持 Google Drive 挂载拷贝，请由执行节点独立配置")
 			}
-			if sp.Model != "" {
-				sp.ModelLabel = ModelDisplayName(sp.Model)
-			}
 			sp.UploadMode = strings.ToLower(strings.TrimSpace(sp.UploadMode))
-			if !sp.AutoUpload || sp.Mode == "trial" {
+			if sp.Mode == "trial" {
+				sp.AutoUpload = false
 				sp.UploadMode = "none"
+			} else if !sp.AutoUpload {
+				sp.UploadMode = "none"
+			} else if sp.UploadMode != "" && sp.UploadMode != "none" && sp.UploadMode != "local_dir" && sp.UploadMode != "rclone" {
+				return errors.New("输出方式仅支持 none、local_dir 或 rclone")
 			}
+
+			outFmt := strings.ToLower(strings.TrimSpace(sp.OutputFormat))
+			if outFmt == "" {
+				outFmt = strings.ToLower(strings.TrimSpace(prevSpec.OutputFormat))
+			}
+			if outFmt == "" {
+				outFmt = "mp4"
+			}
+			if outFmt != "mp4" && outFmt != "mkv" {
+				return errors.New("输出文件后缀仅支持 mp4 或 mkv")
+			}
+			sp.OutputFormat = outFmt
+			if strings.TrimSpace(sp.OutputPattern) == "" {
+				sp.OutputPattern = DefaultOutputPattern(sp.Mode)
+			}
+
 			sp.OutputPath = ""
 			sp.OutputDir = ""
 			sp.LocalCopyDir = ""
 			sp.DriveDest = ""
+			if req.Dispatch != nil {
+				sp.GPUIndex = t.Dispatch.TargetGPU
+			}
 			t.Spec = sp
+
+			if taskExecutionSpecChanged(prevSpec, sp) {
+				t.RemoteTaskID = ""
+				t.Resumable = false
+				t.HasResumeCache = false
+				t.ResumeCount = 0
+				t.Stage = ""
+				t.LastStage = ""
+				t.Stages = nil
+				t.Progress = 0
+				t.ProgressText = ""
+				t.OutputPath = ""
+				t.RemotePath = ""
+				if t.State == StatePending || t.State == StatePaused {
+					t.AssignedNode = ""
+					t.AssignedNodeName = ""
+					t.AssignedProvider = ""
+					t.AssignedGPU = ""
+				}
+			}
 		}
 		t.UpdatedAt = nowISO
 		return nil

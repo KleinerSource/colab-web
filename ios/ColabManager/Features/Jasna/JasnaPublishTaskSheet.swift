@@ -940,7 +940,9 @@ struct JasnaPublishTaskSheet: View {
             upscale = ["none", "span", "realplksr", "rtx-super-res"].contains(s.upscale) ? s.upscale : "none"
             upscaleHeight = [1080, 1440, 2160].contains(s.upscaleHeight) ? s.upscaleHeight : 1080
             encoderSettings = s.encoderSettings
-            autoUpload = s.uploadMode == "none" ? false : s.autoUpload
+            autoUpload = nextMode == "trial"
+                ? (cfgMeta?.config.autoUpload ?? true)
+                : (s.uploadMode == "none" ? false : s.autoUpload)
             uploadSuffix = s.uploadSuffix
             cleanupStagedInput = s.cleanupStagedInput
             if src.usesNodeLocalInput {

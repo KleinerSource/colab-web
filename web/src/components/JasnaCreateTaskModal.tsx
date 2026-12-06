@@ -401,13 +401,19 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
       setUpscale(mt.spec.upscale || 'none');
       setUpscaleHeight(mt.spec.upscale_height || 1080);
       setEncoderSettings(mt.spec.encoder_settings || '');
-      setAutoUpload(mt.spec.upload_mode === 'none' ? false : Boolean(mt.spec.auto_upload));
+      setAutoUpload(
+        mt.spec.mode === 'trial'
+          ? Boolean(cfgMeta?.config.auto_upload ?? true)
+          : mt.spec.upload_mode === 'none'
+          ? false
+          : Boolean(mt.spec.auto_upload)
+      );
       setUploadSuffix(mt.spec.upload_suffix ?? '');
       setGpuIndex(mt.dispatch.target_gpu || mt.spec.gpu_index || '');
       setSelectedPresetId('');
       setPresetNameInput('');
     },
-    [session, nodeCandidates, installedNodeCandidates, installedNodeKeySet, nodeDownloadDir, nodeWorkBase]
+    [session, nodeCandidates, installedNodeCandidates, installedNodeKeySet, nodeDownloadDir, nodeWorkBase, cfgMeta]
   );
 
   const applyConfigDefaults = useCallback(

@@ -463,12 +463,22 @@ struct DashboardView: View {
 
                             Spacer(minLength: 6)
 
-                            StatusBadge(
-                                text: sess.status.isEmpty ? "UNKNOWN" : sess.status,
-                                color: sess.connectionError?.isEmpty == false ? .red : .green,
-                                compact: true,
-                                dot: true
-                            )
+                            VStack(alignment: .trailing, spacing: 4) {
+                                StatusBadge(
+                                    text: sess.status.isEmpty ? "UNKNOWN" : sess.status,
+                                    color: sess.connectionError?.isEmpty == false ? .red : (sess.status.uppercased() == "BUSY" ? .orange : .green),
+                                    compact: true,
+                                    dot: true
+                                )
+                                if let kMeta = sess.colabKernelDisplayMeta(),
+                                   kMeta.isMismatch || (kMeta.isRuntimeAPI && kMeta.tone == .active) {
+                                    StatusBadge(
+                                        text: kMeta.compactText,
+                                        color: kMeta.tone == .mismatch ? .red : .blue,
+                                        compact: true
+                                    )
+                                }
+                            }
                             Image(systemName: "chevron.right")
                                 .font(.caption2.weight(.semibold))
                                 .foregroundColor(.secondary)

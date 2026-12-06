@@ -18,6 +18,10 @@ struct DeviceDetailView: View {
     @State private var showPreflightSheet = false
     @State private var pollTask: Task<Void, Never>?
 
+    private var currentSession: SessionInfo {
+        store.sessions.first(where: { $0.apiKey == session.apiKey }) ?? session
+    }
+
     var body: some View {
         List {
             quickActionsSection
@@ -404,8 +408,35 @@ struct DeviceDetailView: View {
                 : "\(session.hardware) \(session.accelerator)"
             LabeledContent("硬件", value: hwValue)
             LabeledContent("规格", value: session.shape.isEmpty ? "standard" : session.shape)
-            LabeledContent("状态", value: session.status)
-            if let exp = session.tokenExpiresAt {
+            let statusDisplay: String = {
+                if let r = currentSession.running?.trimmingCharacters(in: .whitespacesAndNewlines), !r.isEmpty {
+                    return "\(currentSession.status) (\(r))"
+                }
+                return currentSession.status
+            }()
+            LabeledContent("状态", value: statusDisplay)
+            if let kMeta = currentSession.colabKernelDisplayMeta() {
+                HStack {
+                    Text("Colab 内核")
+                    Spacer()
+                    StatusBadge(
+                        text: kMeta.badgeText,
+                        color: kMeta.tone == .mismatch ? .red : (kMeta.tone == .active ? .blue : .secondary),
+                        compact: true
+                    )
+                }
+                if kMeta.isRuntimeAPI {
+                    if let act = kMeta.lastActivityText {
+                        LabeledContent("内核最近活跃", value: "\(act)\(kMeta.idleText.map { "（\($0)）" } ?? "")")
+                    }
+                    LabeledContent("内核连接数", value: "\(kMeta.connections)")
+                }
+                LabeledContent("状态探测来源", value: kMeta.isRuntimeAPI ? "Jupyter Runtime API" : "本地 CLI 回退")
+            }
+            if let kid = currentSession.kernelId, !kid.isEmpty {
+                LabeledContent("Kernel ID", value: String(kid.prefix(12)))
+            }
+            if let exp = currentSession.tokenExpiresAt {
                 LabeledContent("Token 过期", value: DateFormatters.formatShort(exp))
             }
             if let endpoint = session.endpoint.isEmpty ? nil : session.endpoint {

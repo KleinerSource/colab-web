@@ -370,4 +370,84 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertEqual(proPlusStats?.remainingText, "18h 0m")
         XCTAssertEqual(proPlusStats?.level, .normal)
     }
+
+    func testSessionInfoColabKernelStatusDecodingAndMismatch() throws {
+        let decoder = JSONDecoder()
+        let now = DateFormatters.parseISO8601("2026-12-06T14:51:19Z")!
+
+        let mismatchSession = try decoder.decode(SessionInfo.self, from: """
+        {
+          "key": "gpu-568",
+          "provider": "colab",
+          "name": "gpu-568",
+          "endpoint": "gpu-l4-s-abc",
+          "hardware": "L4",
+          "accelerator": "L4",
+          "shape": "Standard",
+          "variant": "GPU",
+          "status": "BUSY",
+          "running": "Jasna 任务",
+          "colab_kernel_status": "IDLE",
+          "colab_kernel_last_activity": "2026-12-06T14:39:19.265765Z",
+          "colab_kernel_connections": 1,
+          "colab_status_source": "runtime_api",
+          "is_orphan": false,
+          "connect_url": ""
+        }
+        """.data(using: .utf8)!)
+        XCTAssertEqual(mismatchSession.colabKernelStatus, "IDLE")
+        XCTAssertEqual(mismatchSession.colabKernelLastActivity, "2026-12-06T14:39:19.265765Z")
+        XCTAssertEqual(mismatchSession.colabKernelConnections, 1)
+        XCTAssertEqual(mismatchSession.colabStatusSource, "runtime_api")
+        XCTAssertTrue(mismatchSession.isColabKernelIdleMismatch)
+
+        let mismatchMeta = mismatchSession.colabKernelDisplayMeta(now: now)
+        XCTAssertEqual(mismatchMeta?.tone, .mismatch)
+        XCTAssertTrue(mismatchMeta?.isMismatch == true)
+        XCTAssertTrue(mismatchMeta?.badgeText.contains("回收风险") == true)
+        XCTAssertEqual(mismatchMeta?.idleText, "已空闲 12m")
+        XCTAssertEqual(mismatchMeta?.connections, 1)
+
+        let activeSession = try decoder.decode(SessionInfo.self, from: """
+        {
+          "key": "gpu-568",
+          "provider": "colab",
+          "name": "gpu-568",
+          "endpoint": "gpu-l4-s-abc",
+          "hardware": "L4",
+          "accelerator": "L4",
+          "shape": "Standard",
+          "variant": "GPU",
+          "status": "BUSY",
+          "running": "Jasna 任务",
+          "colab_kernel_status": "BUSY",
+          "colab_kernel_connections": 2,
+          "colab_status_source": "runtime_api",
+          "is_orphan": false,
+          "connect_url": ""
+        }
+        """.data(using: .utf8)!)
+        XCTAssertFalse(activeSession.isColabKernelIdleMismatch)
+        let activeMeta = activeSession.colabKernelDisplayMeta(now: now)
+        XCTAssertEqual(activeMeta?.tone, .active)
+        XCTAssertEqual(activeMeta?.compactText, "内核 BUSY")
+        XCTAssertEqual(activeMeta?.badgeText, "Colab 内核: BUSY · 2 连接")
+
+        let legacySession = try decoder.decode(SessionInfo.self, from: """
+        {
+          "key": "legacy",
+          "name": "legacy",
+          "endpoint": "gpu-t4",
+          "hardware": "T4",
+          "accelerator": "T4",
+          "shape": "Standard",
+          "variant": "GPU",
+          "status": "IDLE",
+          "is_orphan": false,
+          "connect_url": ""
+        }
+        """.data(using: .utf8)!)
+        XCTAssertNil(legacySession.colabKernelStatus)
+        XCTAssertNil(legacySession.colabKernelDisplayMeta(now: now))
+    }
 }

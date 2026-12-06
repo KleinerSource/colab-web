@@ -59,6 +59,10 @@ struct SessionInfo: Codable, Identifiable, Hashable {
     let kernelId: String?
     let sessionId: String?
     let tokenExpiresAt: String?
+    let colabKernelStatus: String?
+    let colabKernelLastActivity: String?
+    let colabKernelConnections: Int?
+    let colabStatusSource: String?
     let createdAt: String?
     let accountSubscriptionTier: String?
     let maxRuntimeHours: Int?
@@ -100,6 +104,10 @@ struct SessionInfo: Codable, Identifiable, Hashable {
         case kernelId = "kernel_id"
         case sessionId = "session_id"
         case tokenExpiresAt = "token_expires_at"
+        case colabKernelStatus = "colab_kernel_status"
+        case colabKernelLastActivity = "colab_kernel_last_activity"
+        case colabKernelConnections = "colab_kernel_connections"
+        case colabStatusSource = "colab_status_source"
         case createdAt = "created_at"
         case accountSubscriptionTier = "account_subscription_tier"
         case maxRuntimeHours = "max_runtime_hours"
@@ -143,6 +151,10 @@ struct SessionInfo: Codable, Identifiable, Hashable {
         kernelId = try c.decodeIfPresent(String.self, forKey: .kernelId)
         sessionId = try c.decodeIfPresent(String.self, forKey: .sessionId)
         tokenExpiresAt = try c.decodeIfPresent(String.self, forKey: .tokenExpiresAt)
+        colabKernelStatus = try c.decodeIfPresent(String.self, forKey: .colabKernelStatus)
+        colabKernelLastActivity = try c.decodeIfPresent(String.self, forKey: .colabKernelLastActivity)
+        colabKernelConnections = try c.decodeIfPresent(Int.self, forKey: .colabKernelConnections)
+        colabStatusSource = try c.decodeIfPresent(String.self, forKey: .colabStatusSource)
         createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt)
         accountSubscriptionTier = try c.decodeIfPresent(String.self, forKey: .accountSubscriptionTier)
         maxRuntimeHours = try c.decodeIfPresent(Int.self, forKey: .maxRuntimeHours)
@@ -199,6 +211,10 @@ struct SessionInfo: Codable, Identifiable, Hashable {
         self.kernelId = nil
         self.sessionId = nil
         self.tokenExpiresAt = nil
+        self.colabKernelStatus = nil
+        self.colabKernelLastActivity = nil
+        self.colabKernelConnections = nil
+        self.colabStatusSource = nil
         self.createdAt = nil
         self.accountSubscriptionTier = nil
         self.maxRuntimeHours = nil
@@ -286,6 +302,100 @@ struct SessionInfo: Codable, Identifiable, Hashable {
             return d
         }
         return isColabNode ? "/content/jasna-inputs" : "\(effectiveWorkDir)/jasna-inputs"
+    }
+
+    struct ColabKernelDisplayMeta: Equatable {
+        enum Tone: Equatable {
+            case active
+            case mismatch
+            case neutral
+        }
+
+        let badgeText: String
+        let compactText: String
+        let tone: Tone
+        let isMismatch: Bool
+        let lastActivityText: String?
+        let idleText: String?
+        let connections: Int
+        let isRuntimeAPI: Bool
+    }
+
+    var isColabKernelIdleMismatch: Bool {
+        guard isColabNode, !isOrphan else { return false }
+        guard status.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == "BUSY" else { return false }
+        let kStatus = (colabKernelStatus ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        return kStatus == "IDLE" || kStatus == "NO_KERNEL"
+    }
+
+    func colabKernelDisplayMeta(now: Date = Date()) -> ColabKernelDisplayMeta? {
+        guard isColabNode, !isOrphan else { return nil }
+        let kStatus = (colabKernelStatus ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard !kStatus.isEmpty else { return nil }
+
+        let isRuntimeAPI = (colabStatusSource ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "runtime_api"
+        let conn = colabKernelConnections ?? 0
+        let mismatch = isColabKernelIdleMismatch
+
+        var lastActivityText: String? = nil
+        var idleText: String? = nil
+        if let actDate = DateFormatters.parseISO8601(colabKernelLastActivity) {
+            lastActivityText = DateFormatters.formatMonthDayHourMinute(actDate)
+            let diffSec = max(0, now.timeIntervalSince(actDate))
+            if diffSec < 60 {
+                idleText = "已空闲 <1m"
+            } else {
+                idleText = "已空闲 \(SessionRuntimeStats.formatDurationShort(diffSec))"
+            }
+        }
+
+        if kStatus == "BUSY" || kStatus == "STARTING" {
+            let connSuffix = (isRuntimeAPI && conn > 0) ? " · \(conn) 连接" : ""
+            return ColabKernelDisplayMeta(
+                badgeText: "Colab 内核: \(kStatus)\(connSuffix)",
+                compactText: "内核 \(kStatus)",
+                tone: .active,
+                isMismatch: false,
+                lastActivityText: lastActivityText,
+                idleText: idleText,
+                connections: conn,
+                isRuntimeAPI: isRuntimeAPI
+            )
+        }
+
+        if mismatch {
+            let badgeText = kStatus == "NO_KERNEL"
+                ? "Colab 内核: 未启动（回收风险）"
+                : "Colab 内核: IDLE（回收风险）"
+            let compactText = kStatus == "NO_KERNEL" ? "内核未启动" : "内核 IDLE"
+            return ColabKernelDisplayMeta(
+                badgeText: badgeText,
+                compactText: compactText,
+                tone: .mismatch,
+                isMismatch: true,
+                lastActivityText: lastActivityText,
+                idleText: idleText,
+                connections: conn,
+                isRuntimeAPI: isRuntimeAPI
+            )
+        }
+
+        let label = kStatus == "NO_KERNEL" ? "未启动" : kStatus
+        let idleSuffix: String = {
+            guard isRuntimeAPI, let idleText else { return "" }
+            let shortIdle = idleText.hasPrefix("已") ? String(idleText.dropFirst()) : idleText
+            return " · \(shortIdle)"
+        }()
+        return ColabKernelDisplayMeta(
+            badgeText: "Colab 内核: \(label)\(idleSuffix)",
+            compactText: "内核 \(label)",
+            tone: .neutral,
+            isMismatch: false,
+            lastActivityText: lastActivityText,
+            idleText: idleText,
+            connections: conn,
+            isRuntimeAPI: isRuntimeAPI
+        )
     }
 }
 

@@ -527,6 +527,20 @@ struct DevicesView: View {
                         .lineLimit(1)
                         .truncationMode(.tail)
                 }
+                if let kMeta = sess.colabKernelDisplayMeta() {
+                    StatusBadge(
+                        text: kMeta.badgeText,
+                        color: kMeta.tone == .mismatch ? .red : (kMeta.tone == .active ? .blue : .secondary),
+                        compact: true
+                    )
+                    if kMeta.isRuntimeAPI, let act = kMeta.lastActivityText {
+                        Text("内核活跃：\(act)\(kMeta.idleText.map { "（\($0)）" } ?? "") · \(kMeta.connections) 连接")
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                }
             }
             .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
 
@@ -537,7 +551,7 @@ struct DevicesView: View {
             } else {
                 StatusBadge(
                     text: sess.status.isEmpty ? "UNKNOWN" : sess.status,
-                    color: sess.connectionError?.isEmpty == false ? .red : (sess.isOrphan ? .orange : .green),
+                    color: sess.connectionError?.isEmpty == false ? .red : ((sess.isOrphan || sess.status.uppercased() == "BUSY") ? .orange : .green),
                     compact: true,
                     dot: true
                 )

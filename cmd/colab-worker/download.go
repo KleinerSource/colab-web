@@ -292,9 +292,6 @@ func findActiveWorkerDownloadBatchLocked(isAlive func(string) bool) (batchID, ba
 			continue
 		}
 		bdir := filepath.Dir(stPath)
-		if fileExists(filepath.Join(bdir, "run_download.py")) {
-			continue
-		}
 		bid := b.ID
 		if bid == "" {
 			bid = filepath.Base(bdir)

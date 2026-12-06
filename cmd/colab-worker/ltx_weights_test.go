@@ -2,14 +2,9 @@ package main
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
-	"strconv"
 	"strings"
 	"testing"
 )
@@ -98,101 +93,194 @@ Error: LTX model files missing in /root/jasna-pipeline/releases/v0.13.0-17965273
 	}
 }
 
-func TestEnsureLTXModelWeightsResumableAndMirrorFailover(t *testing.T) {
-	payload := strings.Repeat("ABCDEF0123456789", 256) // 4096 bytes
-	expectedSize := int64(len(payload))
-	filename := "vae-decoder-full.safetensors.enc"
+func TestParseOfficialTqdmDownloadLine(t *testing.T) {
+	pct, detail, ok := parseOfficialTqdmDownloadLine("LTX download:  42%|████      | 6.25G/14.9G [00:45<01:02, 140MB/s]")
+	if !ok || pct != 42 || !strings.Contains(detail, "6.25G/14.9G") || !strings.Contains(detail, "140MB/s") {
+		t.Fatalf("unexpected tqdm parse: ok=%v pct=%v detail=%q", ok, pct, detail)
+	}
+	if _, _, ok := parseOfficialTqdmDownloadLine("No activation found."); ok {
+		t.Fatalf("expected non-progress line to return ok=false")
+	}
+}
 
-	mirror1 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, "mirror 1 unavailable", http.StatusInternalServerError)
-	}))
-	defer mirror1.Close()
-
-	var rangeRequests int
-	mirror2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, ".manifest.json") {
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"payload": map[string]any{"size": expectedSize},
-			})
-			return
-		}
-		rng := r.Header.Get("Range")
-		if strings.HasPrefix(rng, "bytes=") {
-			rangeRequests++
-			rawStart := strings.TrimSuffix(strings.TrimPrefix(rng, "bytes="), "-")
-			start, err := strconv.Atoi(rawStart)
-			if err == nil && start >= 0 && start < len(payload) {
-				w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, len(payload)-1, len(payload)))
-				w.Header().Set("Content-Length", strconv.Itoa(len(payload)-start))
-				w.WriteHeader(http.StatusPartialContent)
-				_, _ = w.Write([]byte(payload[start:]))
-				return
-			}
-		}
-		w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
-		_, _ = w.Write([]byte(payload))
-	}))
-	defer mirror2.Close()
-
-	prevMirrors := ltxWeightMirrors
-	ltxWeightMirrors = []string{mirror1.URL, mirror2.URL}
-	defer func() { ltxWeightMirrors = prevMirrors }()
+func TestEnsureLTXModelWeightsOfficialSuccessAtNoActivationBoundary(t *testing.T) {
+	prevCheck := deployCheckExecFn
+	prevDummy := ltxCreateDummyVideoFn
+	prevRun := ltxRunOfficialPreDownloadFn
+	deployCheckExecFn = fileExists
+	defer func() {
+		deployCheckExecFn = prevCheck
+		ltxCreateDummyVideoFn = prevDummy
+		ltxRunOfficialPreDownloadFn = prevRun
+	}()
 
 	tmp := t.TempDir()
 	jasnaRoot := filepath.Join(tmp, "jasna-pipeline")
-	rel1 := filepath.Join(jasnaRoot, "releases", "v0.13.0-1")
-	rel2 := filepath.Join(jasnaRoot, "releases", "v0.13.0-2")
-	if err := os.MkdirAll(rel1, 0o755); err != nil {
+	relDir := filepath.Join(jasnaRoot, "releases", "v0.13.0-1")
+	if err := os.MkdirAll(relDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(rel2, 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(relDir, "jasna"), []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
+	}
+	curLink := filepath.Join(jasnaRoot, "current")
+	if err := os.Symlink(relDir, curLink); err != nil {
+		// Windows without symlink privilege fallback: create current/jasna directly.
+		if err2 := os.MkdirAll(curLink, 0o755); err2 != nil {
+			t.Fatal(err2)
+		}
+		if err2 := os.WriteFile(filepath.Join(curLink, "jasna"), []byte("#!/bin/sh\n"), 0o755); err2 != nil {
+			t.Fatal(err2)
+		}
 	}
 
-	// Pre-populate a 1024-byte partial .part file in the shared cache to test Range resume.
-	cachePath := filepath.Join(jasnaRoot, "model_weights", "ltx-restore", "0.13.0", filename)
-	if err := os.MkdirAll(filepath.Dir(cachePath), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(cachePath+".part", []byte(payload[:1024]), 0o644); err != nil {
-		t.Fatal(err)
+	ltxCreateDummyVideoFn = func(root, dst string) error {
+		return os.WriteFile(dst, []byte("dummy-mp4"), 0o644)
 	}
 
-	var logs []string
-	err := ensureLTXModelWeightsForFiles(context.Background(), jasnaRoot, rel1, "0.13.0", []string{filename}, func(s string) {
-		logs = append(logs, s)
+	var capturedArgs []string
+	var capturedEnv []string
+	var runCalls int
+	ltxRunOfficialPreDownloadFn = func(ctx context.Context, curDir, jasnaBin string, args, env []string, logBoth func(string), onProgress func(float64, string)) ([]string, string, int, error) {
+		runCalls++
+		capturedArgs = append([]string(nil), args...)
+		capturedEnv = append([]string(nil), env...)
+		if onProgress != nil {
+			onProgress(55.0, "8.2G/14.9G | 00:30<00:25, 180MB/s")
+		}
+		var modelDir string
+		for i := 0; i < len(args)-1; i++ {
+			if args[i] == "--restoration-model-path" {
+				modelDir = args[i+1]
+				break
+			}
+		}
+		if modelDir == "" {
+			t.Fatalf("expected --restoration-model-path in args: %v", args)
+		}
+		// Simulate official jasna downloading files (even with a future custom name!)
+		for _, fname := range []string{"ltx-restore-alpha2-distill2-int8.safetensors.enc", "vae.safetensors.enc", "vae-decoder-full.safetensors.enc"} {
+			if err := os.WriteFile(filepath.Join(modelDir, fname), []byte(strings.Repeat("W", 2048)), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		combined := "LTX model files missing...\nDownload (14.9 GB)? [y/N]: y\nError: No activation found. Activate Jasna with your License code."
+		return []string{"Error: No activation found."}, combined, 1, os.ErrInvalid
+	}
+
+	var pctUpdates []float64
+	count, branch, err := ensureLTXModelWeightsOfficial(context.Background(), OfficialWeightDownloadOptions{
+		JasnaRoot:     jasnaRoot,
+		JasnaVersion:  "v0.13.0",
+		Model:         "ltx",
+		LTXVAEEncoder: "auto",
+		LTXVAEDecoder: "auto",
+		HTTPProxy:     "http://127.0.0.1:7890",
+		HTTPSProxy:    "http://127.0.0.1:7891",
+		NoProxy:       "localhost,127.0.0.1",
+	}, func(string) {}, func(pct float64, _ string) {
+		pctUpdates = append(pctUpdates, pct)
 	})
 	if err != nil {
-		t.Fatalf("ensureLTXModelWeightsForFiles failed: %v (logs=%v)", err, logs)
+		t.Fatalf("expected official pre-download to succeed at activation boundary, got %v", err)
 	}
-	if rangeRequests == 0 {
-		t.Fatalf("expected Range resume request to mirror2")
+	if count != 3 || branch != "0.13.0" || runCalls != 1 {
+		t.Fatalf("unexpected return: count=%d branch=%q runCalls=%d", count, branch, runCalls)
 	}
-
-	gotCache, err := os.ReadFile(cachePath)
-	if err != nil {
-		t.Fatalf("expected completed cache file at %s: %v", cachePath, err)
-	}
-	if string(gotCache) != payload {
-		t.Fatalf("cache payload mismatch: got %d bytes, want %d", len(gotCache), len(payload))
+	if len(pctUpdates) < 2 {
+		t.Fatalf("expected progress callbacks emitted, got %v", pctUpdates)
 	}
 
-	rel1Weight := filepath.Join(rel1, "model_weights", "ltx-restore", filename)
-	gotRel1, err := os.ReadFile(rel1Weight)
-	if err != nil || string(gotRel1) != payload {
-		t.Fatalf("expected rel1 weight file to match payload: err=%v len=%d", err, len(gotRel1))
+	// Verify XDG_CONFIG_HOME is isolated to a temp directory, JASNA_LICENSE_CODE is absent, and proxy env is set
+	envMap := map[string]string{}
+	for _, entry := range capturedEnv {
+		if k, v, ok := strings.Cut(entry, "="); ok {
+			envMap[k] = v
+		}
+	}
+	if xdg := envMap["XDG_CONFIG_HOME"]; xdg == "" || !strings.Contains(xdg, "jasna-weights-predl-") {
+		t.Fatalf("expected isolated temp XDG_CONFIG_HOME, got %q", xdg)
+	}
+	if _, hasLic := envMap["JASNA_LICENSE_CODE"]; hasLic {
+		t.Fatalf("expected JASNA_LICENSE_CODE stripped from pre-download env")
+	}
+	if envMap["HTTPS_PROXY"] != "http://127.0.0.1:7891" || envMap["HTTP_PROXY"] != "http://127.0.0.1:7890" {
+		t.Fatalf("expected proxy env forwarded, got http=%q https=%q", envMap["HTTP_PROXY"], envMap["HTTPS_PROXY"])
+	}
+	if !strings.Contains(strings.Join(capturedArgs, " "), "--restoration-model-name ltx") {
+		t.Fatalf("expected --restoration-model-name ltx in args: %v", capturedArgs)
 	}
 
-	// Stop mirror2 completely and verify a new release dir reuses the shared cache with zero network access.
-	mirror2.Close()
-	if err := ensureLTXModelWeightsForFiles(context.Background(), jasnaRoot, rel2, "0.13.0", []string{filename}, nil); err != nil {
-		t.Fatalf("expected rel2 to reuse cached weight offline, got %v", err)
+	// Verify inspectLTXWeights uses .official-verified.json fast-path and reports Ready=true
+	ins := inspectLTXWeights(jasnaRoot, "v0.13.0", "ltx", false, "auto", "auto")
+	if !ins.Ready || !ins.FromOfficialManifest || len(ins.PresentFiles) != 3 {
+		t.Fatalf("expected Ready=true from official manifest, got %+v", ins)
 	}
-	rel2Weight := filepath.Join(rel2, "model_weights", "ltx-restore", filename)
-	gotRel2, err := os.ReadFile(rel2Weight)
-	if err != nil || string(gotRel2) != payload {
-		t.Fatalf("expected rel2 weight file to match cached payload: err=%v len=%d", err, len(gotRel2))
+
+	// Second call should reuse official manifest fast-path without invoking jasna again!
+	count2, _, err2 := ensureLTXModelWeightsOfficial(context.Background(), OfficialWeightDownloadOptions{
+		JasnaRoot:     jasnaRoot,
+		JasnaVersion:  "v0.13.0",
+		Model:         "ltx",
+		LTXVAEEncoder: "auto",
+		LTXVAEDecoder: "auto",
+	}, nil, nil)
+	if err2 != nil || count2 != 3 || runCalls != 1 {
+		t.Fatalf("expected second call to reuse official manifest offline (runCalls=%d), got count=%d err=%v", runCalls, count2, err2)
+	}
+}
+
+func TestEnsureLTXModelWeightsOfficialFailsOnDownloadErrorOrLeftoverPart(t *testing.T) {
+	prevCheck := deployCheckExecFn
+	prevDummy := ltxCreateDummyVideoFn
+	prevRun := ltxRunOfficialPreDownloadFn
+	deployCheckExecFn = fileExists
+	defer func() {
+		deployCheckExecFn = prevCheck
+		ltxCreateDummyVideoFn = prevDummy
+		ltxRunOfficialPreDownloadFn = prevRun
+	}()
+
+	tmp := t.TempDir()
+	jasnaRoot := filepath.Join(tmp, "jasna-pipeline")
+	curDir := filepath.Join(jasnaRoot, "current")
+	if err := os.MkdirAll(curDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(curDir, "jasna"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ltxCreateDummyVideoFn = func(root, dst string) error {
+		return os.WriteFile(dst, []byte("dummy-mp4"), 0o644)
+	}
+
+	// Case 1: Official downloader reports network / checksum failure
+	ltxRunOfficialPreDownloadFn = func(ctx context.Context, curDir, jasnaBin string, args, env []string, logBoth func(string), onProgress func(float64, string)) ([]string, string, int, error) {
+		return nil, "Could not download vae.safetensors.enc (timed out).", 1, os.ErrInvalid
+	}
+	if _, _, err := ensureLTXModelWeightsOfficial(context.Background(), OfficialWeightDownloadOptions{
+		JasnaRoot:    jasnaRoot,
+		JasnaVersion: "0.13.0",
+		Model:        "ltx-undistilled",
+	}, nil, nil); err == nil || !strings.Contains(err.Error(), "Could not download") {
+		t.Fatalf("expected official download error, got %v", err)
+	}
+
+	// Case 2: Leftover .part file even if output mentions No activation
+	ltxRunOfficialPreDownloadFn = func(ctx context.Context, curDir, jasnaBin string, args, env []string, logBoth func(string), onProgress func(float64, string)) ([]string, string, int, error) {
+		for i := 0; i < len(args)-1; i++ {
+			if args[i] == "--restoration-model-path" {
+				_ = os.WriteFile(filepath.Join(args[i+1], "vae.safetensors.enc.part"), []byte("partial"), 0o644)
+			}
+		}
+		return nil, "No activation found.", 1, os.ErrInvalid
+	}
+	if _, _, err := ensureLTXModelWeightsOfficial(context.Background(), OfficialWeightDownloadOptions{
+		JasnaRoot:    jasnaRoot,
+		JasnaVersion: "0.13.0",
+		Model:        "ltx-undistilled",
+	}, nil, nil); err == nil || !strings.Contains(err.Error(), ".part") {
+		t.Fatalf("expected leftover .part error, got %v", err)
 	}
 }
 
@@ -251,29 +339,5 @@ func TestInspectLTXWeightsPresentMissingPartialAndNonLTX(t *testing.T) {
 	}
 	if readyRes.TotalBytes != int64(len(reqFiles)*len(bigPayload)) {
 		t.Fatalf("unexpected total bytes: got %d, want %d", readyRes.TotalBytes, len(reqFiles)*len(bigPayload))
-	}
-}
-
-func TestNewLTXWeightHTTPClientProxyAndNoProxy(t *testing.T) {
-	prev := ltxWeightHTTPClient
-	ltxWeightHTTPClient = nil
-	defer func() { ltxWeightHTTPClient = prev }()
-
-	c := newLTXWeightHTTPClient("http://127.0.0.1:7890", "http://127.0.0.1:7891", "hf-mirror.com,.internal.local")
-	tr, ok := c.Transport.(*http.Transport)
-	if !ok || tr.Proxy == nil {
-		t.Fatalf("expected http.Transport with Proxy function")
-	}
-
-	reqHF, _ := http.NewRequest(http.MethodGet, "https://huggingface.co/Kruk2/ltx-restore/resolve/0.13.0/vae.safetensors.enc", nil)
-	proxyURL, err := tr.Proxy(reqHF)
-	if err != nil || proxyURL == nil || proxyURL.String() != "http://127.0.0.1:7891" {
-		t.Fatalf("expected https proxy http://127.0.0.1:7891 for huggingface.co, got %v (err=%v)", proxyURL, err)
-	}
-
-	reqBypass, _ := http.NewRequest(http.MethodGet, "https://hf-mirror.com/Kruk2/ltx-restore/resolve/0.13.0/vae.safetensors.enc", nil)
-	bypassURL, err := tr.Proxy(reqBypass)
-	if err != nil || bypassURL != nil {
-		t.Fatalf("expected no_proxy bypass for hf-mirror.com, got %v (err=%v)", bypassURL, err)
 	}
 }

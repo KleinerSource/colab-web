@@ -3344,7 +3344,7 @@ func TestEvaluateNodesSupportsStagingDuringNativeTasksVsLegacyTasks(t *testing.T
 		data: &DeviceOverview{
 			Session:         "ssh::n2",
 			ActiveTaskCount: 1,
-			Env:             EnvStatus{JasnaInstalled: true, Activated: true, WorkerVersion: "2.1.0", LegacyRunningTasks: []string{"jasna_legacy01"}, DiskFreeGB: 100},
+			Env:             EnvStatus{JasnaInstalled: true, Activated: true, WorkerVersion: "2.2.5", ActiveSlots: 1, DiskFreeGB: 100},
 		},
 	}
 	mgr.mu.Unlock()
@@ -3355,10 +3355,22 @@ func TestEvaluateNodesSupportsStagingDuringNativeTasksVsLegacyTasks(t *testing.T
 		byKey[c.NodeKey] = c
 	}
 	if !byKey["ssh::n1"].SupportsStaging {
-		t.Fatalf("expected SupportsStaging=true when autoUpgrade=true and only native tasks are running, got %+v", byKey["ssh::n1"])
+		t.Fatalf("expected SupportsStaging=true when autoUpgrade=true even with active tasks, got %+v", byKey["ssh::n1"])
 	}
-	if byKey["ssh::n2"].SupportsStaging {
-		t.Fatalf("expected SupportsStaging=false when WorkerVersion < 2.2.0 and legacy tasks are running, got %+v", byKey["ssh::n2"])
+	if !byKey["ssh::n2"].SupportsStaging {
+		t.Fatalf("expected SupportsStaging=true when WorkerVersion >= 2.2.0, got %+v", byKey["ssh::n2"])
+	}
+
+	if _, err := store.Update(func(c *config.AppConfig) {
+		c.Jasna.AutoUpgradeWorker = false
+	}); err != nil {
+		t.Fatal(err)
+	}
+	candsDisabled := mgr.EvaluateNodeReadiness(context.Background())
+	for _, c := range candsDisabled {
+		if c.NodeKey == "ssh::n1" && c.SupportsStaging {
+			t.Fatalf("expected SupportsStaging=false when WorkerVersion < 2.2.0 and autoUpgrade=false, got %+v", c)
+		}
 	}
 }
 

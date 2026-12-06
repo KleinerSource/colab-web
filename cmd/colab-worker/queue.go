@@ -86,24 +86,6 @@ func checkJasnaBinary(jasnaRoot string) error {
 	return nil
 }
 
-const legacyQueueBridgeMarker = "# [colab-worker-queue-bridge-v1]"
-
-func isWorkerTaskDir(tdir string) bool {
-	manifestPath := filepath.Join(tdir, "manifest.json")
-	var m TaskManifest
-	if err := loadJSON(manifestPath, &m); err != nil {
-		return false
-	}
-	if m.Runner == "colab-worker" {
-		return true
-	}
-	// Legacy batch tasks also wrote manifest.json alongside run_task.sh; keep them on run_task.sh until upgraded.
-	if fileExists(filepath.Join(tdir, "run_task.sh")) {
-		return false
-	}
-	return strings.TrimSpace(m.InputSource) != "" || (strings.TrimSpace(m.ID) != "" && strings.TrimSpace(m.ScriptDir) == "")
-}
-
 func resolveTaskTmuxName(tdir, taskID string) string {
 	var st TaskStatus
 	if loadJSON(filepath.Join(tdir, "status.json"), &st) == nil && st.TmuxSession != "" {
@@ -128,74 +110,16 @@ func isDeployOrInstallBusy(jasnaRoot string) bool {
 	return isDeployRunning() || isInstallLockHeld(jasnaRoot)
 }
 
-func ensureLegacyQueueDispatchBridgeLocked() bool {
-	p := filepath.Join(stateBase, "queue_dispatch.py")
-	raw, err := os.ReadFile(p)
-	if err != nil {
-		return false
-	}
-	if strings.Contains(string(raw), legacyQueueBridgeMarker) {
-		return false
-	}
-	shim := fmt.Sprintf(`#!/usr/bin/env python3
-%s
-import json, os, subprocess, sys
-
-WORKER = %q
-
-def main():
-    if not os.path.isfile(WORKER):
-        sys.exit(0)
-    args = sys.argv[1:]
-    if not args:
-        sys.exit(0)
-    cmd = args[0]
-    rest = args[1:]
-    if cmd == "dispatch":
-        os.execv(WORKER, [WORKER, "queue-dispatch", *rest])
-    if cmd in ("start", "resume"):
-        sub = "queue-" + cmd
-        tid = rest[0] if len(rest) > 0 else ""
-        root = rest[1] if len(rest) > 1 else ""
-        mc = rest[2] if len(rest) > 2 else "3"
-        os.execv(WORKER, [WORKER, sub, "--task-id", tid, "--jasna-root", root, "--max-conc", str(mc)])
-    if cmd == "reorder":
-        ids_json = "[]"
-        i = 0
-        while i < len(rest):
-            if rest[i] == "--ids-json" and i + 1 < len(rest):
-                ids_json = rest[i + 1]
-                break
-            i += 1
-        p = subprocess.run([WORKER, "queue-reorder"], input=ids_json.encode("utf-8"))
-        sys.exit(p.returncode)
-
-if __name__ == "__main__":
-    main()
-`, legacyQueueBridgeMarker, filepath.Join(stateBase, "colab-worker"))
-	if err := writeFileAtomic(p, []byte(shim), 0o700); err != nil {
-		return false
-	}
-	return true
-}
-
 func launchTaskTmux(tdir, tmuxName, taskID string, maxConc int) error {
+	if !hasTaskRunner(tdir) {
+		return fmt.Errorf("未找到任务清单 (%s)", filepath.Join(tdir, "manifest.json"))
+	}
 	envExtra := []string{fmt.Sprintf("JASNA_MAX_CONCURRENT=%d", clampMaxConc(maxConc))}
-	if isWorkerTaskDir(tdir) {
-		return launchTmux(tmuxName, 50000, envExtra, selfExePath(), "task-run", "--task-id", taskID)
-	}
-	runSh := filepath.Join(tdir, "run_task.sh")
-	if !fileExists(runSh) {
-		return fmt.Errorf("未找到任务执行入口 (%s)", tdir)
-	}
-	var st TaskStatus
-	_ = loadJSON(filepath.Join(tdir, "status.json"), &st)
-	patchLegacyRunScript(runSh, st.InputPath)
-	return launchTmux(tmuxName, 50000, envExtra, "bash", runSh)
+	return launchTmux(tmuxName, 50000, envExtra, selfExePath(), "task-run", "--task-id", taskID)
 }
 
 func hasTaskRunner(tdir string) bool {
-	return isWorkerTaskDir(tdir) || fileExists(filepath.Join(tdir, "run_task.sh"))
+	return fileExists(filepath.Join(tdir, "manifest.json"))
 }
 
 func isJasnaActivatedFast(jasnaRoot string) bool {
@@ -291,7 +215,6 @@ func cmdTaskSubmit() error {
 	}
 
 	return withQueueLock(func() error {
-		ensureLegacyQueueDispatchBridgeLocked()
 		if err := checkJasnaBinary(m.JasnaRoot); err != nil {
 			return err
 		}
@@ -371,7 +294,6 @@ func cmdQueueStart(args []string) error {
 	}
 	maxConc = clampMaxConc(maxConc)
 	return withQueueLock(func() error {
-		ensureLegacyQueueDispatchBridgeLocked()
 		if err := checkJasnaBinary(jasnaRoot); err != nil {
 			return err
 		}
@@ -426,152 +348,6 @@ func cmdQueueStart(args []string) error {
 	})
 }
 
-var (
-	reLegacyLogTrunc = regexp.MustCompile(`(?m)^[ \t]*:[ \t]*>[ \t]*"\$LOG_FILE"[ \t]*$`)
-	reSetStageDl     = regexp.MustCompile(`^set_stage\s+["']?downloading["']?`)
-)
-
-// patchLegacyRunScript makes pre-worker run_task.sh scripts safe to resume by preserving task.log
-// and skipping download.sh if the downloaded input video already exists on disk.
-func patchLegacyRunScript(runSh, inputPath string) {
-	raw, err := os.ReadFile(runSh)
-	if err != nil {
-		return
-	}
-	src := string(raw)
-	newSrc := reLegacyLogTrunc.ReplaceAllStringFunc(src, func(string) string {
-		return `touch "$LOG_FILE"`
-	})
-	changed := newSrc != src
-
-	const marker = "# [colab-web-resume-skip-download]"
-	if !strings.Contains(newSrc, marker) && strings.Contains(newSrc, "download.sh") {
-		lines := strings.SplitAfter(newSrc, "\n")
-		dlIdx := -1
-		for i, ln := range lines {
-			trimmed := strings.TrimSpace(ln)
-			if trimmed == "" || strings.HasPrefix(trimmed, "#") {
-				continue
-			}
-			if strings.Contains(trimmed, "download.sh") {
-				dlIdx = i
-				break
-			}
-		}
-		if dlIdx >= 0 {
-			inPath := strings.TrimSpace(inputPath)
-			if inPath == "" {
-				inPath = extractOutputFlagArg(lines[dlIdx])
-			}
-			if inPath != "" {
-				startIdx := dlIdx
-				for k := dlIdx - 1; k >= 0; k-- {
-					t := strings.TrimSpace(lines[k])
-					if t == "" {
-						continue
-					}
-					if reSetStageDl.MatchString(t) {
-						startIdx = k
-					}
-					break
-				}
-				indent := lines[startIdx][:len(lines[startIdx])-len(strings.TrimLeft(lines[startIdx], " \t"))]
-				var origBlock strings.Builder
-				for i := startIdx; i <= dlIdx; i++ {
-					origBlock.WriteString(lines[i])
-				}
-				origStr := origBlock.String()
-				if origStr != "" && !strings.HasSuffix(origStr, "\n") {
-					origStr += "\n"
-				}
-				var wrapped strings.Builder
-				wrapped.WriteString(indent + marker + "\n")
-				wrapped.WriteString(fmt.Sprintf("%sif [[ -s %s ]]; then\n", indent, shellQuote(inPath)))
-				wrapped.WriteString(fmt.Sprintf("%s  echo %s | tee -a \"$LOG_FILE\"\n", indent, shellQuote("[jasna-studio] 检测到输入视频已存在，跳过重复下载: "+inPath)))
-				wrapped.WriteString(indent + "else\n")
-				for _, ol := range strings.SplitAfter(origStr, "\n") {
-					if ol == "" {
-						continue
-					}
-					if strings.TrimSpace(ol) != "" {
-						wrapped.WriteString("  " + ol)
-					} else {
-						wrapped.WriteString(ol)
-					}
-				}
-				wrapped.WriteString(indent + "fi\n")
-
-				updatedLines := append([]string{}, lines[:startIdx]...)
-				updatedLines = append(updatedLines, wrapped.String())
-				updatedLines = append(updatedLines, lines[dlIdx+1:]...)
-				newSrc = strings.Join(updatedLines, "")
-				changed = true
-			}
-		}
-	}
-
-	if changed && newSrc != src {
-		_ = writeFileAtomic(runSh, []byte(newSrc), 0o700)
-	}
-}
-
-func extractOutputFlagArg(line string) string {
-	fields := splitShellLike(line)
-	for i := 0; i+1 < len(fields); i++ {
-		if fields[i] == "-o" || fields[i] == "--output" {
-			return strings.TrimSpace(fields[i+1])
-		}
-	}
-	return ""
-}
-
-func splitShellLike(s string) []string {
-	var out []string
-	var cur strings.Builder
-	var quote byte
-	inTok := false
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if quote != 0 {
-			if c == quote {
-				quote = 0
-			} else if c == '\\' && quote == '"' && i+1 < len(s) {
-				i++
-				cur.WriteByte(s[i])
-			} else {
-				cur.WriteByte(c)
-			}
-			inTok = true
-			continue
-		}
-		if c == '\'' || c == '"' {
-			quote = c
-			inTok = true
-			continue
-		}
-		if c == ' ' || c == '\t' || c == '\n' || c == '\r' {
-			if inTok {
-				out = append(out, cur.String())
-				cur.Reset()
-				inTok = false
-			}
-			continue
-		}
-		if c == '\\' && i+1 < len(s) {
-			i++
-			cur.WriteByte(s[i])
-			inTok = true
-			continue
-		}
-		cur.WriteByte(c)
-		inTok = true
-	}
-	if inTok {
-		out = append(out, cur.String())
-	}
-	return out
-}
-
 func cmdQueueResume(args []string) error {
 	var taskID, jasnaRoot string
 	maxConc := 3
@@ -596,7 +372,6 @@ func cmdQueueResume(args []string) error {
 	}
 	maxConc = clampMaxConc(maxConc)
 	return withQueueLock(func() error {
-		ensureLegacyQueueDispatchBridgeLocked()
 		if err := checkJasnaBinary(jasnaRoot); err != nil {
 			return err
 		}
@@ -623,10 +398,6 @@ func cmdQueueResume(args []string) error {
 		case "failed", "cancelled", "queued", "downloading", "activating", "scanning", "encoding", "denoising", "processing", "upscaling", "exporting", "uploading":
 		default:
 			return errors.New("当前任务状态不支持断点续传")
-		}
-
-		if !isWorkerTaskDir(tdir) {
-			patchLegacyRunScript(filepath.Join(tdir, "run_task.sh"), st.InputPath)
 		}
 
 		now := utcNow()
@@ -696,7 +467,6 @@ func dispatchNextWaiting(excludeSession string, maxConc int, jasnaRoot string) e
 }
 
 func dispatchNextWaitingLocked(excludeSession string, maxConc int, jasnaRoot string) (string, *TaskStatus) {
-	ensureLegacyQueueDispatchBridgeLocked()
 	if isDeployOrInstallBusy(jasnaRoot) {
 		return "", nil
 	}

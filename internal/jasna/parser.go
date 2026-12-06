@@ -15,11 +15,12 @@ import (
 const stageMarkerPrefix = "=== [COLAB_STAGE:"
 
 var (
+	reTqdmBytesPct   = regexp.MustCompile(`(\d{1,3}(?:\.\d+)?)\s*%\|[^|\r\n]*\|\s*([0-9.]+\s*[KMGTPE]?i?B?\s*/\s*[0-9.]+\s*[KMGTPE]?i?B?)(?:[^\r\n]*?\[([^\]]+)\])?`)
 	rePercentBracket = regexp.MustCompile(`(\d{1,3}(?:\.\d+)?)\s*%\|[^|\r\n]*\|(?:\s*(\d+/\d+))?(?:[^\r\n]*?\[([^\]]+)\])?`)
 	reGenericPct     = regexp.MustCompile(`\b(\d{1,3}(?:\.\d+)?)\s*%`)
 	reFrameRatio     = regexp.MustCompile(`(?i)(?:frame|step|frames)[s:=\s]+(\d+)\s*/\s*(\d+)`)
 	reDriveCopy      = regexp.MustCompile(`^\[DRIVE_COPY\]\s*(\d{1,3}(?:\.\d+)?)%\s*\|\s*(.+)$`)
-	reWeightPipePct  = regexp.MustCompile(`(\d{1,3}(?:\.\d+)?)%\|\s*(.+)$`)
+	reWeightPipePct  = regexp.MustCompile(`(\d{1,3}(?:\.\d+)?)%\|\s*([^|\r\n]+)$`)
 	reRcloneDetailed = regexp.MustCompile(`(?:Transferred:\s*|NOTICE:\s*|\b)(\d+(?:\.\d+)?\s*[KMGTPE]?i?B\s*/\s*\d+(?:\.\d+)?\s*[KMGTPE]?i?B),\s*(\d{1,3})%(?:,\s*([^,\r\n]+))?(?:,\s*ETA\s*([^\r\n]+))?`)
 	reRclonePct      = regexp.MustCompile(`Transferred:\s+[^,\r\n]+,\s*(\d{1,3})%(?:,\s*([^,\r\n]+))?(?:,\s*ETA\s*([^\r\n]+))?`)
 	reCurlTable      = regexp.MustCompile(`^\s*(\d{1,3})\s+(\S+)\s+(\d{1,3})\s+(\S+)\s+\d+\s+\S+\s+(\S+)\s+\S+\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s*$`)
@@ -816,6 +817,19 @@ func ParseTaskStageAndProgressForModel(stage, mode, model, upscale, rawText stri
 			if received != "0" {
 				return stage, 0, "已下载 " + received + " | 速度 " + speed + "/s", needsConfirm, confirmPrompt
 			}
+		}
+		if m := lastSubmatch(reTqdmBytesPct, line); len(m) >= 3 {
+			if v, err := strconv.ParseFloat(m[1], 64); err == nil {
+				progress = clampPct(v)
+			}
+			var parts []string
+			if strings.TrimSpace(m[2]) != "" {
+				parts = append(parts, strings.TrimSpace(m[2]))
+			}
+			if len(m) >= 4 && strings.TrimSpace(m[3]) != "" {
+				parts = append(parts, strings.TrimSpace(m[3]))
+			}
+			return stage, progress, strings.Join(parts, " | "), needsConfirm, confirmPrompt
 		}
 		if m := lastSubmatch(rePercentBracket, line); len(m) >= 2 {
 			if v, err := strconv.ParseFloat(m[1], 64); err == nil {

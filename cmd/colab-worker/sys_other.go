@@ -79,10 +79,6 @@ func isMountPoint(p string) bool {
 	return err == nil && info.IsDir()
 }
 
-func fileStatSigJasnaSh(p string) string {
-	return fileStatSig(p)
-}
-
 func countHeldProcessSlots(_ string) int {
 	return 0
 }

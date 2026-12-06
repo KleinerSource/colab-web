@@ -96,21 +96,6 @@ func TestResolveDownloadItems(t *testing.T) {
 	}
 }
 
-func TestDownloadScriptPreservedStandalone(t *testing.T) {
-	standalonePath := filepath.Join("..", "..", "scripts", "jasna-colab", "download.sh")
-	rawStandalone, err := os.ReadFile(standalonePath)
-	if err != nil {
-		t.Fatalf("failed reading %s: %v", standalonePath, err)
-	}
-	standalone := string(rawStandalone)
-	if strings.Contains(standalone, "\r") {
-		t.Fatalf("%s contains CR bytes", standalonePath)
-	}
-	if !strings.Contains(standalone, "--skip-probe") {
-		t.Fatalf("expected standalone download.sh to support --skip-probe")
-	}
-}
-
 func TestSubmitDownloadBatchRequiresOnlineSession(t *testing.T) {
 	tmp := t.TempDir()
 	store, err := config.NewStore(filepath.Join(tmp, "cfg.json"), config.AppOverrides{

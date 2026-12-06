@@ -121,23 +121,6 @@ func isReadOnlyWorkerCommand(parts []string) bool {
 	}
 }
 
-func isReadOnlyJasnaShArgs(args []string) bool {
-	if len(args) == 0 {
-		return false
-	}
-	hasQuery := false
-	for _, raw := range args {
-		a := strings.TrimSpace(raw)
-		switch a {
-		case "run", "trial", "install", "activate":
-			return false
-		case "status", "-h", "--help":
-			hasQuery = true
-		}
-	}
-	return hasQuery
-}
-
 func detectRunningJasnaFromSnapshots(procs map[int]procSnapshot, selfPID, selfPPID int) []string {
 	if len(procs) == 0 {
 		return nil
@@ -192,23 +175,6 @@ func detectRunningJasnaFromSnapshots(procs map[int]procSnapshot, selfPID, selfPP
 	}
 	sort.Ints(pids)
 
-	knownScripts := map[string]bool{
-		"jasna.sh":           true,
-		"run_task.sh":        true,
-		"run_batch_queue.py": true,
-		"run_download.py":    true,
-		"run_deploy.sh":      true,
-	}
-
-	isInterpreter := func(base string) bool {
-		switch base {
-		case "sh", "bash", "dash", "zsh", "ash", "python", "python3":
-			return true
-		default:
-			return strings.HasPrefix(base, "python3.")
-		}
-	}
-
 	seenLabels := make(map[string]struct{})
 	var out []string
 	add := func(label string) {
@@ -251,22 +217,6 @@ func detectRunningJasnaFromSnapshots(procs map[int]procSnapshot, selfPID, selfPP
 			sub := exeParts[1]
 			if sub == "task-run" || sub == "deploy-run" || sub == "download-run" || sub == "retry-upload-run" {
 				add(fmt.Sprintf("pid:%d(colab-worker:%s)", p.PID, sub))
-			}
-		case knownScripts[exeBase]:
-			if exeBase == "jasna.sh" && isReadOnlyJasnaShArgs(exeParts[1:]) {
-				continue
-			}
-			add(fmt.Sprintf("pid:%d(%s)", p.PID, exeBase))
-		case isInterpreter(exeBase):
-			for idx, tok := range exeParts[1:] {
-				baseTok := pathBaseAny(tok)
-				if knownScripts[baseTok] {
-					if baseTok == "jasna.sh" && isReadOnlyJasnaShArgs(exeParts[1+idx+1:]) {
-						break
-					}
-					add(fmt.Sprintf("pid:%d(%s)", p.PID, baseTok))
-					break
-				}
 			}
 		}
 	}

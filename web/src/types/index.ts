@@ -692,10 +692,7 @@ export interface JasnaGPUStatus {
 
 export interface JasnaEnvStatus {
   worker_version?: string;
-  control_mode?: 'worker' | 'hybrid' | string;
   active_slots?: number;
-  legacy_running_tasks?: string[];
-  legacy_waiting_tasks?: string[];
   worker_upgrade_pending?: boolean;
   worker_upgrade_mandatory?: boolean;
   worker_upgrade_blocked_reason?: string;
@@ -742,9 +739,7 @@ export type StreamConnectionState = 'connecting' | 'live' | 'reconnecting' | 'fa
 
 export interface JasnaWorkerUpgradeResult {
   upgraded: boolean;
-  control_mode: string;
   worker_version: string;
-  migrated_tasks?: string[];
   message: string;
 }
 

@@ -20,14 +20,9 @@ type GPUStatus struct {
 
 // EnvStatus describes remote Jasna deployment, online activation, OS/driver health, and upload readiness.
 type EnvStatus struct {
-	ScriptsReady               bool     `json:"scripts_ready"`
 	WorkerReady                bool     `json:"worker_ready,omitempty"`
 	WorkerVersion              string   `json:"worker_version,omitempty"`
-	ControlMode                string   `json:"control_mode,omitempty"`
 	ActiveSlots                int      `json:"active_slots,omitempty"`
-	LegacyScriptsDetected      bool     `json:"legacy_scripts_detected,omitempty"`
-	LegacyRunningTasks         []string `json:"legacy_running_tasks,omitempty"`
-	LegacyWaitingTasks         []string `json:"legacy_waiting_tasks,omitempty"`
 	WorkerUpgradePending       bool     `json:"worker_upgrade_pending,omitempty"`
 	WorkerUpgradeMandatory     bool     `json:"worker_upgrade_mandatory,omitempty"`
 	WorkerUpgradeBlockedReason string   `json:"worker_upgrade_blocked_reason,omitempty"`
@@ -148,14 +143,11 @@ type PreflightReport struct {
 	CheckedAt         string           `json:"checked_at"`
 }
 
-// WorkerUpgradeResult describes the outcome of upgrading or migrating legacy script control to colab-worker.
+// WorkerUpgradeResult describes the outcome of upgrading colab-worker on a compute node.
 type WorkerUpgradeResult struct {
-	Upgraded      bool     `json:"upgraded"`
-	ControlMode   string   `json:"control_mode"`
-	WorkerVersion string   `json:"worker_version"`
-	MigratedTasks []string `json:"migrated_tasks,omitempty"`
-	BridgeUpdated bool     `json:"bridge_updated,omitempty"`
-	Message       string   `json:"message"`
+	Upgraded      bool   `json:"upgraded"`
+	WorkerVersion string `json:"worker_version"`
+	Message       string `json:"message"`
 }
 
 // DeployStageStep describes a single stage inside a staged Jasna deployment pipeline.

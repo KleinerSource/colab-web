@@ -42,7 +42,6 @@ final class ModelDecodingTests: XCTestCase {
         {
           "session": "gpu-l4",
           "env": {
-            "scripts_ready": true,
             "jasna_installed": true,
             "jasna_version": "1.5.0",
             "activated": true,

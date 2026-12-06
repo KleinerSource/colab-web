@@ -692,8 +692,7 @@ func (h *sessionStreamHub) runSSHWatchOnce(ctx context.Context) (failReason stri
 					Overview: ov,
 				})
 				if pendingUpgrade &&
-					(h.mgr.isAutoUpgradeWorkerEnabled() || mandatoryUpgrade) &&
-					len(ov.Env.LegacyRunningTasks) == 0 {
+					(h.mgr.isAutoUpgradeWorkerEnabled() || mandatoryUpgrade) {
 					h.maybeTriggerAutoWorkerUpgrade()
 				}
 			}

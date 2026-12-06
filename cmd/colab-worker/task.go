@@ -63,7 +63,6 @@ type TaskInputManifestItem struct {
 
 type TaskManifest struct {
 	Runner             string                  `json:"runner,omitempty"`
-	ScriptDir          string                  `json:"script_dir,omitempty"`
 	ID                 string                  `json:"id"`
 	PoolTaskID         string                  `json:"pool_task_id,omitempty"`
 	Session            string                  `json:"session"`
@@ -275,6 +274,10 @@ func shouldAutoConfirmModelDownload(line string) bool {
 		strings.Contains(low, "weight") ||
 		strings.Contains(low, "ltx") ||
 		strings.Contains(low, "gb") ||
+		strings.Contains(low, "mb") ||
+		strings.Contains(low, "gib") ||
+		strings.Contains(low, "mib") ||
+		strings.Contains(low, "download (") ||
 		strings.Contains(low, "file") ||
 		strings.Contains(low, "模型") ||
 		strings.Contains(low, "权重")
@@ -527,7 +530,7 @@ func verifyDoneSHA256(shaFile, outputFile string) bool {
 	return strings.EqualFold(parts[0], actual) && ffprobeHasVideo(outputFile)
 }
 
-func computeSpecSignatures(m *TaskManifest, inputPath, outputPath, curTarget string, isDir bool) (primarySig, compatLegacyWorkerSig string) {
+func computeSpecSignature(m *TaskManifest, inputPath, outputPath, curTarget string, isDir bool) string {
 	ltxFastInt := 0
 	if m.LTXFast {
 		ltxFastInt = 1
@@ -547,25 +550,15 @@ func computeSpecSignatures(m *TaskManifest, inputPath, outputPath, curTarget str
 			fmt.Sprintf("%d", m.LTXOverlap), m.LTXVAEEncoder, m.LTXVAEDecoder, fmt.Sprintf("%d", m.LTXSeed),
 			m.Upscale, fmt.Sprintf("%d", m.UpscaleHeight), m.EncoderSettings, curTarget,
 		}
-		primarySig = computeSHA256Hex(strings.Join(parts, "\x00") + "\x00")
-		compatLegacyWorkerSig = computeSHA256Hex(strings.Join(parts, "\x00"))
-		return primarySig, compatLegacyWorkerSig
+		return computeSHA256Hex(strings.Join(parts, "\x00") + "\x00")
 	}
-	partsPrimary := []string{
-		m.Mode, inputPath, fileStatSigJasnaSh(inputPath), outputPath, m.Model, "cuda:0", m.Codec,
-		fmt.Sprintf("%d", m.CQ), fmt.Sprintf("%d", ltxFastInt), fmt.Sprintf("%d", ltxLargeInt),
-		fmt.Sprintf("%d", m.LTXOverlap), m.LTXVAEEncoder, m.LTXVAEDecoder, fmt.Sprintf("%d", m.LTXSeed),
-		m.Upscale, fmt.Sprintf("%d", m.UpscaleHeight), m.EncoderSettings, curTarget,
-	}
-	partsCompat := []string{
+	parts := []string{
 		m.Mode, inputPath, fileStatSig(inputPath), outputPath, m.Model, "cuda:0", m.Codec,
 		fmt.Sprintf("%d", m.CQ), fmt.Sprintf("%d", ltxFastInt), fmt.Sprintf("%d", ltxLargeInt),
 		fmt.Sprintf("%d", m.LTXOverlap), m.LTXVAEEncoder, m.LTXVAEDecoder, fmt.Sprintf("%d", m.LTXSeed),
 		m.Upscale, fmt.Sprintf("%d", m.UpscaleHeight), m.EncoderSettings, curTarget,
 	}
-	primarySig = computeSHA256Hex(strings.Join(partsPrimary, "\x00") + "\x00")
-	compatLegacyWorkerSig = computeSHA256Hex(strings.Join(partsCompat, "\x00"))
-	return primarySig, compatLegacyWorkerSig
+	return computeSHA256Hex(strings.Join(parts, "\x00") + "\x00")
 }
 
 func selectBestGPU(gpus []GPUDeviceInfo, busyCounts map[string]int, requested string, isColab bool) (idx string, name string, autoPicked bool, err error) {
@@ -760,11 +753,11 @@ func runJasnaProcessWithHook(m *TaskManifest, taskID, inputPath, outputPath stri
 	if curTarget == "" {
 		curTarget = curDir
 	}
-	sig, compatSig := computeSpecSignatures(m, inputPath, outputPath, curTarget, isDir)
+	sig := computeSpecSignature(m, inputPath, outputPath, curTarget, isDir)
 	specPath := filepath.Join(jobDir, "spec")
 	if existingSpec, err := os.ReadFile(specPath); err == nil {
 		trimmedSpec := strings.TrimSpace(string(existingSpec))
-		if trimmedSpec != sig && trimmedSpec != compatSig {
+		if trimmedSpec != sig {
 			return nil, "", 1, errors.New("输入或处理规格已变化，请使用不同输出路径或新工作目录。")
 		}
 		hasResume := false
@@ -1095,12 +1088,8 @@ func runJasnaWithInPlaceRetry(
 
 		errSummary := summarizeWorkerErrTail(tail, runErr)
 		if missing := parseMissingLTXWeightsFromOutput(combined); len(missing) > 0 {
-			jasnaRoot := resolveJasnaRoot(m.JasnaRoot)
-			curTarget := resolveCurrentReleaseTarget(jasnaRoot)
-			ver := extractVersionFromCurrentLink(jasnaRoot)
-			branch := resolveLTXWeightBranch(ver)
-			logBoth("[jasna-studio] 检测到 Jasna 报告缺失模型权重，正在后台补全下载: " + strings.Join(missing, ", "))
-			if wErr := ensureLTXModelWeightsForFiles(ctx, jasnaRoot, curTarget, branch, missing, logBoth); wErr != nil {
+			logBoth("[jasna-studio] 检测到 Jasna 报告缺失模型权重，正在通过官方程序补全下载: " + strings.Join(missing, ", "))
+			if wErr := workerEnsureWeightsFn(ctx, m, logBoth); wErr != nil {
 				logBoth("[jasna-studio] 补全下载缺失权重失败，将在下次重试前继续尝试: " + wErr.Error())
 			}
 			if cancelRequested.Load() || ctx.Err() != nil {

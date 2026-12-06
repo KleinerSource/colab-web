@@ -569,7 +569,7 @@ func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 		if s.mgr.store != nil {
 			autoUpgrade = s.mgr.store.Get().Jasna.AutoUpgradeWorker
 		}
-		canAutoUpgradeNow := autoUpgrade && len(ov.Env.LegacyRunningTasks) == 0
+		canAutoUpgradeNow := autoUpgrade
 		cand.SupportsStaging = isWorkerVersionCompatible(ov.Env.WorkerVersion, minWorkerVersionForStaging) || canAutoUpgradeNow
 
 		gpus := ov.GPUs
@@ -677,9 +677,6 @@ func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 		}
 		if ov.Env.ActiveSlots > remoteActive {
 			remoteActive = ov.Env.ActiveSlots
-		}
-		if len(ov.Env.LegacyRunningTasks) > remoteActive {
-			remoteActive = len(ov.Env.LegacyRunningTasks)
 		}
 		if len(gpus) > 1 && remoteActive > activeWorkerCount {
 			unknownGPUSlots += remoteActive - activeWorkerCount
@@ -2494,12 +2491,6 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 		pctBucket := int(rt.Progress * 10)
 		sigParts = append(sigParts, fmt.Sprintf("%s:%s:%d:%s:%v", rt.ID, rt.Stage, pctBucket, rt.ProgressText, rt.NeedsConfirm))
 	}
-	for _, legacyID := range ov.Env.LegacyRunningTasks {
-		if _, exists := remoteByID[legacyID]; !exists {
-			activeExtCount++
-			sigParts = append(sigParts, "legacy:"+legacyID)
-		}
-	}
 	if ov.Env.ActiveSlots > activeExtCount {
 		// Include raw external slot signature if unaccounted slots exist.
 		sigParts = append(sigParts, fmt.Sprintf("slots:%d", ov.Env.ActiveSlots))
@@ -3383,7 +3374,7 @@ func buildExternalManagedTask(node NodeScheduleCandidate, rt TaskStatus) Managed
 	return mt
 }
 
-func buildExternalLegacyManagedTask(node NodeScheduleCandidate, tag, title, remoteTaskID string) ManagedTask {
+func buildExternalSlotManagedTask(node NodeScheduleCandidate, tag, title, remoteTaskID string) ManagedTask {
 	nowISO := time.Now().UTC().Format(time.RFC3339)
 	return ManagedTask{
 		ID:               externalNodeTaskID(node.NodeKey, tag),
@@ -3455,19 +3446,6 @@ func (s *Scheduler) collectExternalTasks(nodesList []NodeScheduleCandidate, pool
 			out = append(out, ext)
 		}
 
-		for _, legacyID := range ov.Env.LegacyRunningTasks {
-			if _, exists := seenRemote[legacyID]; exists {
-				continue
-			}
-			activeAccounted++
-			if _, ok := poolByNodeRemote[nodeRemotePair{node: canonNode, remoteID: legacyID}]; ok {
-				continue
-			}
-			ext := buildExternalLegacyManagedTask(node, "legacy:"+legacyID, "节点外部任务 "+legacyID, legacyID)
-			extMap[ext.ID] = ext
-			out = append(out, ext)
-		}
-
 		if ov.Env.ActiveSlots > activeAccounted {
 			extra := ov.Env.ActiveSlots - activeAccounted
 			for i := 1; i <= extra; i++ {
@@ -3476,7 +3454,7 @@ func (s *Scheduler) collectExternalTasks(nodesList []NodeScheduleCandidate, pool
 				if extra > 1 {
 					title = fmt.Sprintf("节点外部修复进程 #%d", i)
 				}
-				ext := buildExternalLegacyManagedTask(node, tag, title, "")
+				ext := buildExternalSlotManagedTask(node, tag, title, "")
 				extMap[ext.ID] = ext
 				out = append(out, ext)
 			}

@@ -338,7 +338,7 @@ func (m *Manager) computeSessionActivityLocked(session string) SessionActivitySu
 		case ov.WaitingTaskCount > 0:
 			addLabel(fmt.Sprintf("Jasna %d个排队", ov.WaitingTaskCount))
 			hasJasnaLabel = true
-		case ov.Env.ActiveSlots > 0 || len(ov.Env.LegacyRunningTasks) > 0 || len(ov.Env.LegacyWaitingTasks) > 0:
+		case ov.Env.ActiveSlots > 0:
 			addLabel("Jasna 运行中")
 			hasJasnaLabel = true
 		}
@@ -3481,7 +3481,7 @@ func (m *Manager) hydrateRawOverview(ctx context.Context, session string, raw ra
 	hasActiveLTXRun := hasActiveLTXRunTask(ov.Tasks)
 	if ov.Env.JasnaInstalled &&
 		(!ov.Env.Activated || ov.Env.JasnaVersion == "") &&
-		(pendingReason != "" || ov.Env.ControlMode == "hybrid" || hasActiveLTXRun || rawVerDirty) {
+		(pendingReason != "" || hasActiveLTXRun || rawVerDirty) {
 		if compatVer, compatAct, ok := m.probeLegacyEnvCompat(ctx, session, jasnaRoot); ok {
 			if compatVer != "" {
 				ov.Env.JasnaVersion = compatVer
@@ -4355,9 +4355,8 @@ func (m *Manager) Preflight(ctx context.Context, session string, force bool) (*P
 	return &report, nil
 }
 
-// UpgradeWorker safely migrates legacy script-controlled tasks and worker metadata to the native worker.
-// Running native colab-worker tasks are unaffected by atomic binary replacement and are allowed; only running
-// legacy script tasks block migration until finished.
+// UpgradeWorker atomically updates worker metadata and ensures the latest colab-worker binary is active.
+// Running native colab-worker tasks are unaffected by atomic binary replacement and are allowed.
 func (m *Manager) UpgradeWorker(ctx context.Context, session string) (*WorkerUpgradeResult, error) {
 	if err := m.requireOnlineSession(session); err != nil {
 		return nil, err

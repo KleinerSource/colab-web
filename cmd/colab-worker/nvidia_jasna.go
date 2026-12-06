@@ -1376,25 +1376,27 @@ func cmdDeployRun() error {
 			if ver == "" {
 				ver = strings.TrimSpace(m.Version)
 			}
-			branch := resolveLTXWeightBranch(ver)
-			files := requiredLTXWeightFiles(ver, modelOrReason, m.LTXFast, m.LTXVAEEncoder, m.LTXVAEDecoder)
-			if len(files) == 0 {
-				return true, fmt.Sprintf("模型 %s 无需额外权重文件", modelOrReason), nil
-			}
-			curTarget := ""
-			if isExecFile(filepath.Join(jasnaRoot, "current", "jasna")) {
-				curTarget = resolveCurrentReleaseTarget(jasnaRoot)
-			}
-			logBoth(fmt.Sprintf("[jasna-studio] 准备检查/预下载 LTX 模型权重（模型: %s, 分支: %s, 共 %d 个文件，不占用激活码）", modelOrReason, branch, len(files)))
-			if err := ensureLTXModelWeightsForFilesWithOptions(
+			logBoth(fmt.Sprintf("[jasna-studio] 准备通过官方 Jasna 程序预下载 LTX 模型权重（模型: %s，隔离激活配置，不占用激活码）", modelOrReason))
+			fileCount, branch, err := ensureLTXModelWeightsOfficial(
 				context.Background(),
-				jasnaRoot, curTarget, branch, files,
-				m.HTTPProxy, m.HTTPSProxy, m.NoProxy,
-				logBoth, onProgress,
-			); err != nil {
+				OfficialWeightDownloadOptions{
+					JasnaRoot:     jasnaRoot,
+					JasnaVersion:  ver,
+					Model:         modelOrReason,
+					LTXFast:       m.LTXFast,
+					LTXVAEEncoder: m.LTXVAEEncoder,
+					LTXVAEDecoder: m.LTXVAEDecoder,
+					HTTPProxy:     m.HTTPProxy,
+					HTTPSProxy:    m.HTTPSProxy,
+					NoProxy:       m.NoProxy,
+				},
+				logBoth,
+				onProgress,
+			)
+			if err != nil {
 				return false, "", err
 			}
-			return false, fmt.Sprintf("已就绪 %d 个权重文件 (%s · 分支 %s)", len(files), modelOrReason, branch), nil
+			return false, fmt.Sprintf("官方权重已就绪 %d 个文件 (%s · 分支 %s)", fileCount, modelOrReason, branch), nil
 		},
 	}
 

@@ -64,24 +64,6 @@ func (s *spyRunner) RunStream(ctx context.Context, opts colab.RunOptions, onLine
 	return s.Run(ctx, opts, args...)
 }
 
-func TestStandaloneScriptsPreserved(t *testing.T) {
-	dir := filepath.Join("..", "..", "scripts", "jasna-colab")
-	names := []string{"jasna.sh", "download.sh", "upload.sh", "jasna.conf", "drive.conf"}
-	for _, name := range names {
-		raw, err := os.ReadFile(filepath.Join(dir, name))
-		if err != nil {
-			t.Fatalf("failed reading standalone script %s: %v", name, err)
-		}
-		txt := string(raw)
-		if len(txt) == 0 {
-			t.Fatalf("standalone script %s is empty", name)
-		}
-		if strings.Contains(txt, "\r") {
-			t.Fatalf("standalone script %s contains CR bytes", name)
-		}
-	}
-}
-
 func TestValidateSubmitRequest(t *testing.T) {
 	valid := SubmitTaskRequest{
 		Mode:         "run",
@@ -585,40 +567,7 @@ func TestManagerRejectsMissingSessionAndSanitizesSecrets(t *testing.T) {
 	}
 }
 
-func TestStandaloneUploadScriptRenamesToBin(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("..", "..", "scripts", "jasna-colab", "upload.sh"))
-	if err != nil {
-		t.Fatalf("failed reading standalone upload.sh: %v", err)
-	}
-	txt := string(raw)
-	for _, needle := range []string{`UPLOAD_SUFFIX='.bin'`, `--no-rename`, `-s|--suffix`, `renamed_base="${file_base%.*}${UPLOAD_SUFFIX}"`, `mv -f -- "$file" "$renamed_file"`} {
-		if !strings.Contains(txt, needle) {
-			t.Fatalf("expected upload.sh to contain %q", needle)
-		}
-	}
-	driveConfRaw, err := os.ReadFile(filepath.Join("..", "..", "scripts", "jasna-colab", "drive.conf"))
-	if err != nil {
-		t.Fatalf("failed reading standalone drive.conf: %v", err)
-	}
-	if !strings.Contains(string(driveConfRaw), `UPLOAD_SUFFIX='.bin'`) {
-		t.Fatalf("expected drive.conf to contain default UPLOAD_SUFFIX")
-	}
-}
-
-func TestStandaloneJasnaScriptSupportsConcurrency(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("..", "..", "scripts", "jasna-colab", "jasna.sh"))
-	if err != nil {
-		t.Fatalf("failed reading standalone jasna.sh: %v", err)
-	}
-	txt := string(raw)
-	if strings.Contains(txt, "process.lock") {
-		t.Fatalf("expected global single-task process.lock to be removed from jasna.sh")
-	}
-	for _, needle := range []string{"acquire_process_slot", "JASNA_MAX_CONCURRENT:-3", "activate.lock", "job.lock"} {
-		if !strings.Contains(txt, needle) {
-			t.Fatalf("expected jasna.sh to contain %q", needle)
-		}
-	}
+func TestEffectiveMaxConcurrent(t *testing.T) {
 	for in, want := range map[int]int{0: 3, 1: 1, 2: 2, 3: 3, 4: 3, 16: 3} {
 		if got := effectiveMaxConcurrent(config.JasnaConfig{MaxConcurrent: in}); got != want {
 			t.Fatalf("effectiveMaxConcurrent(%d) = %d, want %d", in, got, want)
@@ -704,35 +653,6 @@ func TestModelDisplayName(t *testing.T) {
 		if got := ModelDisplayName(k); got != want {
 			t.Fatalf("ModelDisplayName(%q) = %q, want %q", k, got, want)
 		}
-	}
-}
-
-func TestStandaloneJasnaOnlineActivationOnce(t *testing.T) {
-	standalonePath := filepath.Join("..", "..", "scripts", "jasna-colab", "jasna.sh")
-	rawStandalone, err := os.ReadFile(standalonePath)
-	if err != nil {
-		t.Fatalf("failed reading %s: %v", standalonePath, err)
-	}
-	txt := string(rawStandalone)
-	for _, needle := range []string{"JASNA_ACTIVATION_CHECKED", "-u LD_PRELOAD", "--output-pattern", "JASNA_POST_VIDEO_SCRIPT", ".jasna-resume", "done.dir"} {
-		if !strings.Contains(txt, needle) {
-			t.Fatalf("expected standalone jasna.sh to contain %q", needle)
-		}
-	}
-
-	procStart := strings.Index(txt, "process(){")
-	cmdStart := strings.Index(txt, "\ncmd=${1:-help}")
-	if procStart < 0 || cmdStart <= procStart {
-		t.Fatalf("could not locate process() block in jasna.sh")
-	}
-	procBlock := txt[procStart:cmdStart]
-	if strings.Contains(procBlock, "activate_online force") {
-		t.Fatalf("process() must not force re-activation on every run")
-	}
-
-	cmdBlock := txt[cmdStart:]
-	if !strings.Contains(cmdBlock, "activate_online force") {
-		t.Fatalf("explicit activate subcommand must still call activate_online force")
 	}
 }
 
@@ -1053,16 +973,6 @@ func TestApplyOutputPatternAndBatchProgress(t *testing.T) {
 	}
 }
 
-func TestStandaloneJasnaConfExists(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("..", "..", "scripts", "jasna-colab", "jasna.conf"))
-	if err != nil {
-		t.Fatalf("failed reading standalone jasna.conf: %v", err)
-	}
-	if strings.Contains(string(raw), "\r") {
-		t.Fatalf("standalone jasna.conf contains CR bytes")
-	}
-}
-
 func TestTaskStorePersistsBatchAndResumeFields(t *testing.T) {
 	tmp := t.TempDir()
 	storePath := filepath.Join(tmp, "jasna_tasks.json")
@@ -1274,7 +1184,7 @@ func (r *overviewCacheRunner) Run(ctx context.Context, opts colab.RunOptions, ar
 	}
 	r.calls.Add(1)
 	return colab.RunResult{
-		Stdout: overviewSentinel + `{"env":{"activated":true,"scripts_ready":true,"worker_ready":true,"jasna_installed":true,"rclone_configured":true},"tasks":[],"tmux_sessions":[]}` + "\n",
+		Stdout: overviewSentinel + `{"env":{"activated":true,"worker_ready":true,"jasna_installed":true,"rclone_configured":true},"tasks":[],"tmux_sessions":[]}` + "\n",
 	}, nil
 }
 
@@ -1464,7 +1374,7 @@ func (r *queueFlowRunner) Run(ctx context.Context, opts colab.RunOptions, args .
 		}, nil
 	case strings.Contains(script, "overview"):
 		return colab.RunResult{
-			Stdout: overviewSentinel + `{"env":{"activated":true,"scripts_ready":true,"worker_ready":true,"jasna_installed":true,"rclone_configured":true},"tasks":[],"tmux_sessions":[]}` + "\n",
+			Stdout: overviewSentinel + `{"env":{"activated":true,"worker_ready":true,"jasna_installed":true,"rclone_configured":true},"tasks":[],"tmux_sessions":[]}` + "\n",
 		}, nil
 	default:
 		return colab.RunResult{}, nil
@@ -2219,24 +2129,24 @@ func TestEnsureWorkerDefersUpgradeWhenTasksRunning(t *testing.T) {
 
 	runner := &spyRunner{
 		onRun: func(args []string, script string) (colab.RunResult, error) {
-			if strings.Contains(script, workerBusySentinel) {
-				if busy {
-					return colab.RunResult{Stdout: workerBusySentinel + "\n"}, nil
-				}
+			if strings.Contains(script, workerOutdatedSentinel) {
 				return colab.RunResult{Stdout: workerOutdatedSentinel + "\n"}, nil
 			}
 			if strings.Contains(script, "base64.b64decode") && strings.Contains(script, workerRemotePath) && strings.Contains(script, "os.replace") {
+				if busy {
+					return colab.RunResult{Stdout: workerInstallBusySentinel + ":queue.lock held\n"}, nil
+				}
 				uploadCalls.Add(1)
 				return colab.RunResult{Stdout: workerReadySentinel + "\n"}, nil
 			}
 			if strings.Contains(script, "upgrade-worker") {
 				return colab.RunResult{
-					Stdout: upgradeSentinel + `{"upgraded":true,"control_mode":"worker","worker_version":"1.1.0","message":"ok"}` + "\n",
+					Stdout: upgradeSentinel + `{"upgraded":true,"worker_version":"1.1.0","message":"ok"}` + "\n",
 				}, nil
 			}
 			if strings.Contains(script, "overview") {
 				return colab.RunResult{
-					Stdout: overviewSentinel + `{"env":{"scripts_ready":true,"worker_ready":true,"worker_version":"1.0.0","control_mode":"hybrid"},"tasks":[]}` + "\n",
+					Stdout: overviewSentinel + `{"env":{"worker_ready":true,"worker_version":"1.0.0"},"tasks":[]}` + "\n",
 				}, nil
 			}
 			return colab.RunResult{}, nil
@@ -2246,22 +2156,22 @@ func TestEnsureWorkerDefersUpgradeWhenTasksRunning(t *testing.T) {
 	mgr := NewManager(runner, store, nil, nil)
 	defer mgr.Shutdown()
 
-	// 1. While tasks are active, GetOverview/ensureWorker must NOT overwrite existing worker binary,
+	// 1. While queue.lock is held, GetOverview/ensureWorker must NOT overwrite existing worker binary,
 	//    and must surface WorkerUpgradePending=true.
 	ov, err := mgr.GetOverviewWithOptions(context.Background(), "g4", true)
 	if err != nil {
 		t.Fatalf("GetOverviewWithOptions while worker busy should succeed cleanly, got %v", err)
 	}
 	if uploadCalls.Load() != 0 {
-		t.Fatalf("expected 0 binary overwrites while tasks are running, got %d", uploadCalls.Load())
+		t.Fatalf("expected 0 binary overwrites while queue.lock is held, got %d", uploadCalls.Load())
 	}
 	if !ov.Env.WorkerUpgradePending || ov.Env.WorkerUpgradeBlockedReason == "" {
 		t.Fatalf("expected WorkerUpgradePending=true and non-empty blocked reason, got %+v", ov.Env)
 	}
 
-	// 2. Explicit UpgradeWorker while busy must refuse cleanly without touching the remote binary.
+	// 2. Explicit UpgradeWorker while queue.lock is held must refuse cleanly without replacing the remote binary.
 	if _, err := mgr.UpgradeWorker(context.Background(), "g4"); err == nil {
-		t.Fatalf("expected UpgradeWorker to refuse while active tasks are running")
+		t.Fatalf("expected UpgradeWorker to refuse while queue.lock is held")
 	}
 	if uploadCalls.Load() != 0 {
 		t.Fatalf("expected 0 binary overwrites on refused UpgradeWorker, got %d", uploadCalls.Load())
@@ -2273,7 +2183,7 @@ func TestEnsureWorkerDefersUpgradeWhenTasksRunning(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected UpgradeWorker to succeed once idle, got %v", err)
 	}
-	if uploadCalls.Load() != 1 || !upRes.Upgraded || upRes.ControlMode != "worker" {
+	if uploadCalls.Load() != 1 || !upRes.Upgraded || upRes.WorkerVersion != "1.1.0" {
 		t.Fatalf("unexpected upgrade outcome (uploads=%d, res=%+v)", uploadCalls.Load(), upRes)
 	}
 	mgr.mu.Lock()
@@ -2285,7 +2195,7 @@ func TestEnsureWorkerDefersUpgradeWhenTasksRunning(t *testing.T) {
 	}
 }
 
-func TestEnsureWorkerFirstInstallAllowedWhileLegacyRunning(t *testing.T) {
+func TestEnsureWorkerFirstInstallWhenMissing(t *testing.T) {
 	tmp := t.TempDir()
 	sessionsPath := filepath.Join(tmp, "sessions.json")
 	if err := os.WriteFile(sessionsPath, []byte(`{"g4":{"name":"g4","endpoint":"m-s-test"}}`), 0o600); err != nil {
@@ -2338,8 +2248,11 @@ func TestProbeOverviewSanitizesOldWorkerVersionAndDetectsActivation(t *testing.T
 
 	runner := &spyRunner{
 		onRun: func(args []string, script string) (colab.RunResult, error) {
-			if strings.Contains(script, workerBusySentinel) {
-				return colab.RunResult{Stdout: workerBusySentinel + "\n"}, nil
+			if strings.Contains(script, workerOutdatedSentinel) {
+				return colab.RunResult{Stdout: workerOutdatedSentinel + "\n"}, nil
+			}
+			if strings.Contains(script, "base64.b64decode") && strings.Contains(script, "os.replace") {
+				return colab.RunResult{Stdout: workerInstallBusySentinel + ":queue.lock held\n"}, nil
 			}
 			if strings.Contains(script, envCompatSentinel) {
 				return colab.RunResult{
@@ -2353,7 +2266,7 @@ func TestProbeOverviewSanitizesOldWorkerVersionAndDetectsActivation(t *testing.T
 			}
 			if strings.Contains(script, "overview") {
 				return colab.RunResult{
-					Stdout: overviewSentinel + `{"env":{"scripts_ready":true,"worker_ready":true,"jasna_installed":true,"jasna_version":"Jasna: checking the installation...","activated":false,"control_mode":"hybrid"},"tasks":[{"id":"jasna_639a8cd4","session":"g4","mode":"run","model":"ltx-undistilled","stage":"denoising","tmux_alive":true}]}` + "\n",
+					Stdout: overviewSentinel + `{"env":{"worker_ready":true,"jasna_installed":true,"jasna_version":"Jasna: checking the installation...","activated":false},"tasks":[{"id":"jasna_639a8cd4","session":"g4","mode":"run","model":"ltx-undistilled","stage":"denoising","tmux_alive":true}]}` + "\n",
 				}, nil
 			}
 			return colab.RunResult{}, nil
@@ -2399,8 +2312,11 @@ func TestProbeOverviewBackfillsDisksWhenV230WorkerUpgradePending(t *testing.T) {
 
 	runner := &spyRunner{
 		onRun: func(args []string, script string) (colab.RunResult, error) {
-			if strings.Contains(script, workerBusySentinel) {
-				return colab.RunResult{Stdout: workerBusySentinel + "\n"}, nil
+			if strings.Contains(script, workerOutdatedSentinel) {
+				return colab.RunResult{Stdout: workerOutdatedSentinel + "\n"}, nil
+			}
+			if strings.Contains(script, "base64.b64decode") && strings.Contains(script, "os.replace") {
+				return colab.RunResult{Stdout: workerInstallBusySentinel + ":queue.lock held\n"}, nil
 			}
 			if strings.Contains(script, sysMetricsSentinel) {
 				return colab.RunResult{
@@ -2409,7 +2325,7 @@ func TestProbeOverviewBackfillsDisksWhenV230WorkerUpgradePending(t *testing.T) {
 			}
 			if strings.Contains(script, "overview") {
 				return colab.RunResult{
-					Stdout: overviewSentinel + `{"env":{"scripts_ready":true,"worker_ready":true,"worker_version":"2.3.0","jasna_installed":true,"jasna_version":"0.12.6","activated":true,"cpu_cores":24,"cpu_usage_percent":12.5,"ram_used_gb":32.0,"ram_total_gb":128.0,"disk_used_gb":38.2,"disk_total_gb":1000.0,"disk_free_gb":961.8},"tasks":[]}` + "\n",
+					Stdout: overviewSentinel + `{"env":{"worker_ready":true,"worker_version":"2.3.0","jasna_installed":true,"jasna_version":"0.12.6","activated":true,"cpu_cores":24,"cpu_usage_percent":12.5,"ram_used_gb":32.0,"ram_total_gb":128.0,"disk_used_gb":38.2,"disk_total_gb":1000.0,"disk_free_gb":961.8},"tasks":[]}` + "\n",
 				}, nil
 			}
 			return colab.RunResult{}, nil
@@ -2438,11 +2354,11 @@ func TestExtractWorkerBusyDetailAndSurfaceError(t *testing.T) {
 	if busy, detail := extractWorkerBusyDetail(workerOutdatedSentinel + "\n"); busy || detail != "" {
 		t.Fatalf("expected outdated sentinel not to be busy, got busy=%v detail=%q", busy, detail)
 	}
-	if busy, detail := extractWorkerBusyDetail(workerBusySentinel + "\n"); !busy || detail != "" {
+	if busy, detail := extractWorkerBusyDetail(workerInstallBusySentinel + "\n"); !busy || detail != "" {
 		t.Fatalf("expected bare busy sentinel with empty detail, got busy=%v detail=%q", busy, detail)
 	}
-	if busy, detail := extractWorkerBusyDetail(workerBusySentinel + ":PID 9876: /root/.colab-web-jasna/colab-worker task-run\n"); !busy || !strings.Contains(detail, "PID 9876") {
-		t.Fatalf("expected busy detail with PID 9876, got busy=%v detail=%q", busy, detail)
+	if busy, detail := extractWorkerBusyDetail(workerInstallBusySentinel + ":queue.lock held\n"); !busy || !strings.Contains(detail, "queue.lock held") {
+		t.Fatalf("expected busy detail with queue.lock held, got busy=%v detail=%q", busy, detail)
 	}
 
 	tmp := t.TempDir()
@@ -2456,12 +2372,13 @@ func TestExtractWorkerBusyDetailAndSurfaceError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var seenProbeScript string
 	runner := &spyRunner{
 		onRun: func(args []string, script string) (colab.RunResult, error) {
-			if strings.Contains(script, workerBusySentinel) {
-				seenProbeScript = script
-				return colab.RunResult{Stdout: workerBusySentinel + ":PID 9876: /root/.colab-web-jasna/colab-worker task-run\n"}, nil
+			if strings.Contains(script, workerOutdatedSentinel) {
+				return colab.RunResult{Stdout: workerOutdatedSentinel + "\n"}, nil
+			}
+			if strings.Contains(script, "base64.b64decode") && strings.Contains(script, "os.replace") {
+				return colab.RunResult{Stdout: workerInstallBusySentinel + ":queue.lock held\n"}, nil
 			}
 			return colab.RunResult{}, nil
 		},
@@ -2470,11 +2387,8 @@ func TestExtractWorkerBusyDetailAndSurfaceError(t *testing.T) {
 	defer mgr.Shutdown()
 
 	_, upErr := mgr.UpgradeWorker(context.Background(), "g4")
-	if upErr == nil || !strings.Contains(upErr.Error(), "PID 9876") {
-		t.Fatalf("expected UpgradeWorker error to surface busy PID detail, got %v", upErr)
-	}
-	if !strings.Contains(seenProbeScript, `_base == "tmux"`) {
-		t.Fatalf("expected probe script to skip tmux server daemon argv, got %s", seenProbeScript)
+	if upErr == nil || !strings.Contains(upErr.Error(), "queue.lock held") {
+		t.Fatalf("expected UpgradeWorker error to surface queue.lock held detail, got %v", upErr)
 	}
 }
 
@@ -2611,18 +2525,23 @@ func TestManagerDeployForwardsStageAndModelOptionsAndHydratesStages(t *testing.T
 	if len(hydrated.Deploy.Stages) != 3 || hydrated.Deploy.Stages[2].Progress != 42.5 {
 		t.Fatalf("expected active weights stage progress mirrored, got %+v", hydrated.Deploy.Stages)
 	}
-}
 
-func TestStandaloneJasnaScriptChecksVersionBeforeUpdate(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("..", "..", "scripts", "jasna-colab", "jasna.sh"))
-	if err != nil {
-		t.Fatalf("failed reading standalone jasna.sh: %v", err)
-	}
-	txt := string(raw)
-	for _, needle := range []string{"normalize_version_tag", "installed_jasna_tag", "semver_ge", "当前已安装 Jasna", "无需重复更新"} {
-		if !strings.Contains(txt, needle) {
-			t.Fatalf("expected jasna.sh to contain %q", needle)
-		}
+	// Verify official tqdm byte progress lines parse cleanly during deploy_weights
+	hydratedTqdm := mgr.hydrateRawOverview(context.Background(), "g4", rawOverviewPayload{
+		Deploy: &DeployStatus{
+			Stage:        "deploying",
+			Step:         "LTX 模型权重",
+			CurrentStage: "weights",
+			Stages: []DeployStageStep{
+				{Key: "runtime", Label: "Jasna 运行时", Status: "done", Progress: 100},
+				{Key: "rclone", Label: "远程上传组件 (rclone)", Status: "done", Progress: 100},
+				{Key: "weights", Label: "LTX 模型权重", Status: "active", Progress: 0},
+			},
+		},
+		DeployTail: "=== [COLAB_STAGE:deploy_weights] ===\nLTX download:  68%|██████▊   | 10.1G/14.9G [00:45<00:21, 220MB/s]\n",
+	})
+	if hydratedTqdm.Deploy == nil || hydratedTqdm.Deploy.Progress != 68 || !strings.Contains(hydratedTqdm.Deploy.ProgressText, "10.1G/14.9G") {
+		t.Fatalf("expected official tqdm byte progress hydrated to 68%%, got %+v", hydratedTqdm.Deploy)
 	}
 }
 
@@ -2844,7 +2763,7 @@ func TestEnsureWorkerInstallTimeTOCTOUBusyDefersCleanly(t *testing.T) {
 	}
 }
 
-func TestWorkerBusyProbeIncludesHooksLocksAndEnvUnwrap(t *testing.T) {
+func TestWorkerInstallUsesQueueLockAndNoLegacyScriptChecks(t *testing.T) {
 	tmp := t.TempDir()
 	sessionsPath := filepath.Join(tmp, "sessions.json")
 	if err := os.WriteFile(sessionsPath, []byte(`{"g4":{"name":"g4","endpoint":"m-s-test"}}`), 0o600); err != nil {
@@ -2885,65 +2804,33 @@ func TestWorkerBusyProbeIncludesHooksLocksAndEnvUnwrap(t *testing.T) {
 		"run_batch_queue.py",
 		"run_download.py",
 		"run_deploy.sh",
-		"queue.lock",
-	}
-	nativeIgnoredTokens := []string{
-		"task-run",
-		"deploy-run",
-		"download-run",
-		"retry-upload-run",
-		"post-export-hook",
-		"queue-dispatch",
-		"install.lock",
-		"slot_*.lock",
 	}
 
 	for _, tok := range legacyTokens {
-		if !strings.Contains(chkPyScript, tok) {
-			t.Fatalf("expected chkPy to contain legacy token %q", tok)
-		}
-		if !strings.Contains(pushPyScript, tok) {
-			t.Fatalf("expected pushPy to contain legacy token %q", tok)
-		}
-	}
-	for _, tok := range nativeIgnoredTokens {
 		if strings.Contains(chkPyScript, tok) {
-			t.Fatalf("expected chkPy NOT to block on native token %q", tok)
+			t.Fatalf("expected chkPy NOT to contain legacy token %q", tok)
 		}
 		if strings.Contains(pushPyScript, tok) {
-			t.Fatalf("expected pushPy NOT to block on native token %q", tok)
+			t.Fatalf("expected pushPy NOT to contain legacy token %q", tok)
 		}
 	}
-	if !strings.Contains(chkPyScript, "_unwrap_env") || !strings.Contains(pushPyScript, "_unwrap_env") {
-		t.Fatalf("expected Python probes to unwrap env wrappers")
-	}
-	if strings.Contains(pushPyScript, workerBusySentinel) {
-		t.Fatalf("expected pushPy not to contain check-time workerBusySentinel literal")
-	}
-	if !strings.Contains(pushPyScript, workerInstallBusySentinel) || !strings.Contains(pushPyScript, "time.monotonic()") {
-		t.Fatalf("expected pushPy to contain bounded flock wait and workerInstallBusySentinel")
+	if !strings.Contains(pushPyScript, "queue.lock") || !strings.Contains(pushPyScript, workerInstallBusySentinel) || !strings.Contains(pushPyScript, "time.monotonic()") {
+		t.Fatalf("expected pushPy to use queue.lock bounded flock wait and workerInstallBusySentinel")
 	}
 
 	sshChk := buildSSHWorkerCheckCmd(workerbin.SHA256(), "/root/jasna-pipeline")
 	sshInstall := buildSSHWorkerInstallCmd("/root/jasna-pipeline")
 	sshDynChk := buildSSHWorkerCheckCmdDynamic(workerbin.SHA256(), "~/jasna-pipeline")
 	sshDynInstall := buildSSHWorkerInstallCmdDynamic("~/jasna-pipeline")
-	for _, tok := range append([]string{`"env"`}, "jasna.sh", "run_task.sh", "run_batch_queue.py", "run_download.py", "run_deploy.sh") {
-		for _, script := range []string{sshChk, sshInstall, sshDynChk, sshDynInstall} {
-			if !strings.Contains(script, tok) {
-				t.Fatalf("expected SSH script to contain %q", tok)
-			}
-		}
-	}
-	for _, tok := range nativeIgnoredTokens {
+	for _, tok := range legacyTokens {
 		for _, script := range []string{sshChk, sshInstall, sshDynChk, sshDynInstall} {
 			if strings.Contains(script, tok) {
-				t.Fatalf("expected SSH script NOT to block on native token %q", tok)
+				t.Fatalf("expected SSH script NOT to contain legacy token %q", tok)
 			}
 		}
 	}
 	for _, inst := range []string{sshInstall, sshDynInstall} {
-		if !strings.Contains(inst, workerInstallBusySentinel) || !strings.Contains(inst, "flock -w 5 9") {
+		if !strings.Contains(inst, "queue.lock") || !strings.Contains(inst, workerInstallBusySentinel) || !strings.Contains(inst, "flock -w 5 9") {
 			t.Fatalf("expected SSH install script to hold queue.lock via flock -w 5 9 and emit workerInstallBusySentinel")
 		}
 	}
@@ -2979,27 +2866,25 @@ func TestAutoUpgradeWorkerToggleManualAndMandatoryPolicy(t *testing.T) {
 	runner := &spyRunner{
 		onRun: func(args []string, script string) (colab.RunResult, error) {
 			if strings.Contains(script, workerRemoteVerSentinel) {
-				if busy {
-					return colab.RunResult{
-						Stdout: fmt.Sprintf("%s:%s\n%s:PID 7777: jasna run\n", workerRemoteVerSentinel, remoteVer, workerBusySentinel),
-					}, nil
-				}
 				return colab.RunResult{
 					Stdout: fmt.Sprintf("%s:%s\n%s\n", workerRemoteVerSentinel, remoteVer, workerOutdatedSentinel),
 				}, nil
 			}
 			if strings.Contains(script, "base64.b64decode") && strings.Contains(script, workerRemotePath) && strings.Contains(script, "os.replace") {
+				if busy {
+					return colab.RunResult{Stdout: workerInstallBusySentinel + ":queue.lock held\n"}, nil
+				}
 				uploadCalls.Add(1)
 				return colab.RunResult{Stdout: workerReadySentinel + "\n"}, nil
 			}
 			if strings.Contains(script, "upgrade-worker") {
 				return colab.RunResult{
-					Stdout: upgradeSentinel + `{"upgraded":true,"control_mode":"worker","worker_version":"1.3.3","message":"ok"}` + "\n",
+					Stdout: upgradeSentinel + `{"upgraded":true,"worker_version":"1.3.3","message":"ok"}` + "\n",
 				}, nil
 			}
 			if strings.Contains(script, "overview") {
 				return colab.RunResult{
-					Stdout: overviewSentinel + `{"env":{"scripts_ready":true,"worker_ready":true,"worker_version":"1.3.2","control_mode":"worker"},"tasks":[]}` + "\n",
+					Stdout: overviewSentinel + `{"env":{"worker_ready":true,"worker_version":"1.3.2"},"tasks":[]}` + "\n",
 				}, nil
 			}
 			if strings.Contains(script, "queue-dispatch") {
@@ -3807,12 +3692,7 @@ func TestWorkerShellAndPythonScriptsHaveValidSyntax(t *testing.T) {
 		{"sshInstall", buildSSHWorkerInstallCmd("/root/jasna-pipeline")},
 		{"sshDynamicCheck", buildSSHWorkerCheckCmdDynamic(workerbin.SHA256(), "~/jasna-pipeline")},
 		{"sshDynamicInstall", buildSSHWorkerInstallCmdDynamic("~/jasna-pipeline")},
-		{"localCheck", buildLocalWorkerCheckCmd("/tmp/colab-web-jasna", "~/jasna-pipeline")},
 		{"localSwap", buildLocalWorkerSwapCmd("/tmp/colab-web-jasna", "/tmp/colab-web-jasna/colab-worker", "/tmp/colab-web-jasna/.tmp", "~/jasna-pipeline")},
-		{"busyDetectLockTrue", buildSSHWorkerBusyDetectSnippet("/root/jasna-pipeline", true)},
-		{"busyDetectLockFalse", buildSSHWorkerBusyDetectSnippet("/root/jasna-pipeline", false)},
-		{"busyDetectDynamicLockTrue", buildSSHWorkerBusyDetectDynamic("~/jasna-pipeline", true)},
-		{"busyDetectDynamicLockFalse", buildSSHWorkerBusyDetectDynamic("~/jasna-pipeline", false)},
 	}
 
 	for _, tc := range shellCases {

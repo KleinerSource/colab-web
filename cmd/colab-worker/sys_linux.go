@@ -230,17 +230,6 @@ func isMountPoint(p string) bool {
 	return false
 }
 
-func fileStatSigJasnaSh(p string) string {
-	out, err := exec.Command("stat", "-c", "%d:%i:%s:%y", p).Output()
-	if err == nil {
-		s := strings.TrimSpace(string(out))
-		if s != "" {
-			return s
-		}
-	}
-	return fileStatSig(p)
-}
-
 func countHeldProcessSlots(jasnaRoot string) int {
 	if jasnaRoot == "" {
 		return 0

@@ -570,41 +570,30 @@ func TestStreamHubAutoUpgradesDuringNativeTasksAndSkipsLegacyTasks(t *testing.T)
 	}
 	mgr.mu.Unlock()
 
-	var framePhase atomic.Int32 // 0 -> legacy running, 1 -> native active tasks only
 	mgr.openStreamFn = func(ctx context.Context, session, command string) (*sshpool.CommandStream, error) {
 		pr, pw := io.Pipe()
 		go func() {
 			defer pw.Close()
-			sendOv := func(legacy []string) {
-				ov, _ := json.Marshal(map[string]any{
-					"type": "overview",
-					"ts":   time.Now().Unix(),
-					"data": rawOverviewPayload{
-						Env: EnvStatus{
-							JasnaInstalled:     true,
-							Activated:          true,
-							WorkerReady:        true,
-							WorkerVersion:      "2.3.5",
-							ActiveSlots:        1,
-							InstallLocked:      true,
-							LegacyRunningTasks: legacy,
-						},
-						Deploy: &DeployStatus{Stage: "deploying"},
-						Tasks: []TaskStatus{
-							{ID: "jasna_11112222", Session: session, Mode: "run", Model: "ltx", Stage: "denoising", TmuxAlive: true},
-							{ID: "jasna_33334444", Session: session, Mode: "run", Model: "ltx", Stage: "waiting"},
-						},
+			ov, _ := json.Marshal(map[string]any{
+				"type": "overview",
+				"ts":   time.Now().Unix(),
+				"data": rawOverviewPayload{
+					Env: EnvStatus{
+						JasnaInstalled: true,
+						Activated:      true,
+						WorkerReady:    true,
+						WorkerVersion:  "2.3.5",
+						ActiveSlots:    1,
+						InstallLocked:  true,
 					},
-				})
-				_, _ = pw.Write(append(ov, '\n'))
-			}
-			sendOv([]string{"jasna_legacy01"})
-			for framePhase.Load() == 0 && ctx.Err() == nil {
-				time.Sleep(15 * time.Millisecond)
-			}
-			if ctx.Err() == nil {
-				sendOv(nil)
-			}
+					Deploy: &DeployStatus{Stage: "deploying"},
+					Tasks: []TaskStatus{
+						{ID: "jasna_11112222", Session: session, Mode: "run", Model: "ltx", Stage: "denoising", TmuxAlive: true},
+						{ID: "jasna_33334444", Session: session, Mode: "run", Model: "ltx", Stage: "waiting"},
+					},
+				},
+			})
+			_, _ = pw.Write(append(ov, '\n'))
 			<-ctx.Done()
 		}()
 		return &sshpool.CommandStream{
@@ -621,14 +610,7 @@ func TestStreamHubAutoUpgradesDuringNativeTasksAndSkipsLegacyTasks(t *testing.T)
 	}
 	defer sub.Unsub()
 
-	// Wait for first frame with legacy running tasks and ensure NO upgrade was triggered.
-	time.Sleep(120 * time.Millisecond)
-	if got := pushCalls.Load(); got != 0 {
-		t.Fatalf("expected 0 auto-upgrade pushes while legacy task is running, got %d", got)
-	}
-
-	// Switch to native-only running state (active task, waiting task, deploying, active download) -> upgrade MUST trigger.
-	framePhase.Store(1)
+	// Native active task, waiting task, deploying, and active download must NOT block auto-upgrade.
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		if pushCalls.Load() > 0 {
@@ -637,6 +619,6 @@ func TestStreamHubAutoUpgradesDuringNativeTasksAndSkipsLegacyTasks(t *testing.T)
 		time.Sleep(15 * time.Millisecond)
 	}
 	if got := pushCalls.Load(); got != 1 {
-		t.Fatalf("expected auto-upgrade to run during native tasks once legacy tasks finished, got %d pushes", got)
+		t.Fatalf("expected auto-upgrade to run during native tasks, got %d pushes", got)
 	}
 }

@@ -131,13 +131,6 @@ struct JasnaEnvCardView: View {
                             icon: "arrow.up.circle.fill",
                             compact: true
                         )
-                    } else if overview.env.controlMode == "hybrid" {
-                        StatusBadge(
-                            text: "兼容模式",
-                            color: .orange,
-                            icon: "exclamationmark.triangle.fill",
-                            compact: true
-                        )
                     } else if overview.env.workerReady == true {
                         StatusBadge(
                             text: workerVersionBadgeText,
@@ -697,10 +690,6 @@ struct JasnaEnvCardView: View {
         }
     }
 
-    private var hasLegacyRunningTasks: Bool {
-        !(overview.env.legacyRunningTasks ?? []).isEmpty
-    }
-
     private var actionBar: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let deploy = overview.deploy, deploy.stage == "deploying" {
@@ -726,7 +715,7 @@ struct JasnaEnvCardView: View {
                     }
                 }
             } else if !overview.env.jasnaInstalled {
-                let needsWorkerUpgrade = (overview.env.workerUpgradePending == true || overview.env.controlMode == "hybrid") && onUpgradeWorker != nil
+                let needsWorkerUpgrade = overview.env.workerUpgradePending == true && onUpgradeWorker != nil
                 if !needsWorkerUpgrade, let onPreflight {
                     HStack(spacing: 8) {
                         ActionPillButton(
@@ -767,7 +756,7 @@ struct JasnaEnvCardView: View {
                         if let onPreflight {
                             HStack(spacing: 8) {
                                 ActionPillButton(
-                                    title: overview.env.controlMode == "hybrid" ? "升级为 Worker" : "升级 Worker",
+                                    title: "升级 Worker",
                                     icon: "arrow.up.circle.fill",
                                     tint: .indigo,
                                     variant: .tinted,
@@ -776,7 +765,7 @@ struct JasnaEnvCardView: View {
                                     fullWidth: true,
                                     action: onUpgradeWorker
                                 )
-                                .disabled(upgradingWorker || hasLegacyRunningTasks || isLoadingOverview)
+                                .disabled(upgradingWorker || isLoadingOverview)
 
                                 ActionPillButton(
                                     title: "环境预检",
@@ -790,7 +779,7 @@ struct JasnaEnvCardView: View {
                             }
                         } else {
                             ActionPillButton(
-                                title: overview.env.controlMode == "hybrid" ? "升级为 Worker" : "升级 Worker",
+                                title: "升级 Worker",
                                 icon: "arrow.up.circle.fill",
                                 tint: .indigo,
                                 variant: .tinted,
@@ -799,15 +788,15 @@ struct JasnaEnvCardView: View {
                                 fullWidth: true,
                                 action: onUpgradeWorker
                             )
-                            .disabled(upgradingWorker || hasLegacyRunningTasks || isLoadingOverview)
+                            .disabled(upgradingWorker || isLoadingOverview)
                         }
                     }
                 }
             } else {
                 FlowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
-                    if (overview.env.workerUpgradePending == true || overview.env.controlMode == "hybrid"), let onUpgradeWorker {
+                    if overview.env.workerUpgradePending == true, let onUpgradeWorker {
                         ActionPillButton(
-                            title: overview.env.controlMode == "hybrid" ? "升级为 Worker" : "升级 Worker",
+                            title: "升级 Worker",
                             icon: "arrow.up.circle.fill",
                             tint: .indigo,
                             variant: .tinted,
@@ -815,7 +804,7 @@ struct JasnaEnvCardView: View {
                             isLoading: upgradingWorker,
                             action: onUpgradeWorker
                         )
-                        .disabled(upgradingWorker || hasLegacyRunningTasks || isLoadingOverview)
+                        .disabled(upgradingWorker || isLoadingOverview)
                     }
                     ActionPillButton(
                         title: "更新 Jasna 版本",

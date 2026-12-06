@@ -69,38 +69,6 @@ func TestCopyToDriveMount(t *testing.T) {
 	}
 }
 
-func TestPatchLegacyRunScript(t *testing.T) {
-	tmp := t.TempDir()
-	runSh := filepath.Join(tmp, "run_task.sh")
-	legacy := `#!/usr/bin/env bash
-set -Eeuo pipefail
-: > "$LOG_FILE"
-set_stage "downloading" 0 "" ""
-'/content/jasna-colab/download.sh' 'https://example.com/a.mp4' -o '/content/jasna-jobs/t1/input.mp4' 2>&1 | tee -a "$LOG_FILE"
-`
-	if err := os.WriteFile(runSh, []byte(legacy), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	patchLegacyRunScript(runSh, "/content/jasna-jobs/t1/input.mp4")
-	patchedBytes, err := os.ReadFile(runSh)
-	if err != nil {
-		t.Fatal(err)
-	}
-	patched := string(patchedBytes)
-	if strings.Contains(patched, `: > "$LOG_FILE"`) {
-		t.Fatalf("expected : > $LOG_FILE to be replaced")
-	}
-	if !strings.Contains(patched, `touch "$LOG_FILE"`) || !strings.Contains(patched, "# [colab-web-resume-skip-download]") {
-		t.Fatalf("expected patched script to preserve log and wrap download.sh:\n%s", patched)
-	}
-	// Idempotent second call
-	patchLegacyRunScript(runSh, "/content/jasna-jobs/t1/input.mp4")
-	patched2, _ := os.ReadFile(runSh)
-	if string(patched2) != patched {
-		t.Fatalf("expected patchLegacyRunScript to be idempotent")
-	}
-}
-
 func TestDownloadFileHTTPRangeResume(t *testing.T) {
 	fullContent := bytes.Repeat([]byte("0123456789abcdef"), 1024)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -291,39 +259,24 @@ func TestDeleteTaskAndDownloadRecord(t *testing.T) {
 	}
 }
 
-func TestIsWorkerTaskDirDistinguishesLegacyBatch(t *testing.T) {
+func TestHasTaskRunnerRequiresManifest(t *testing.T) {
 	tmp := t.TempDir()
 
-	// Legacy batch dir: old manifest.json (no runner/input_source) + run_task.sh
-	legacyBatchDir := filepath.Join(tmp, "jasna_1111aaaa")
-	_ = os.MkdirAll(legacyBatchDir, 0o700)
-	_ = os.WriteFile(filepath.Join(legacyBatchDir, "manifest.json"), []byte(`{"mode":"run","model":"ltx","script_dir":"/content/jasna-colab"}`), 0o600)
-	_ = os.WriteFile(filepath.Join(legacyBatchDir, "run_task.sh"), []byte("#!/usr/bin/env bash\nexec python3 run_batch_queue.py\n"), 0o700)
-	if isWorkerTaskDir(legacyBatchDir) {
-		t.Fatalf("expected legacy batch task dir with run_task.sh to NOT be treated as worker task dir")
-	}
-	if !hasTaskRunner(legacyBatchDir) {
-		t.Fatalf("expected legacy batch task dir to have runnable task entry via run_task.sh")
+	noManifestDir := filepath.Join(tmp, "jasna_1111aaaa")
+	_ = os.MkdirAll(noManifestDir, 0o700)
+	if hasTaskRunner(noManifestDir) {
+		t.Fatalf("expected task dir without manifest.json to not have runner")
 	}
 
-	// Explicit worker task dir (even if backup/leftover files exist)
-	workerNewDir := filepath.Join(tmp, "jasna_2222bbbb")
-	_ = os.MkdirAll(workerNewDir, 0o700)
-	_ = saveJSONAtomic(filepath.Join(workerNewDir, "manifest.json"), TaskManifest{Runner: "colab-worker", ID: "jasna_2222bbbb", InputSource: "batch"})
-	if !isWorkerTaskDir(workerNewDir) {
-		t.Fatalf("expected explicit colab-worker manifest to be treated as worker task dir")
-	}
-
-	// v1.0.0 worker task dir (input_source set, no run_task.sh)
-	workerV1Dir := filepath.Join(tmp, "jasna_3333cccc")
-	_ = os.MkdirAll(workerV1Dir, 0o700)
-	_ = saveJSONAtomic(filepath.Join(workerV1Dir, "manifest.json"), TaskManifest{ID: "jasna_3333cccc", InputSource: "remote"})
-	if !isWorkerTaskDir(workerV1Dir) {
-		t.Fatalf("expected v1.0.0 worker manifest without run_task.sh to be treated as worker task dir")
+	workerDir := filepath.Join(tmp, "jasna_2222bbbb")
+	_ = os.MkdirAll(workerDir, 0o700)
+	_ = saveJSONAtomic(filepath.Join(workerDir, "manifest.json"), TaskManifest{Runner: "colab-worker", ID: "jasna_2222bbbb", InputSource: "batch"})
+	if !hasTaskRunner(workerDir) {
+		t.Fatalf("expected task dir with manifest.json to have runner")
 	}
 }
 
-func TestSpecSignatureMatchesJasnaSh(t *testing.T) {
+func TestComputeSpecSignatureDeterministic(t *testing.T) {
 	tmp := t.TempDir()
 	inFile := filepath.Join(tmp, "in.mp4")
 	_ = os.WriteFile(inFile, []byte("video"), 0o600)
@@ -343,13 +296,15 @@ func TestSpecSignatureMatchesJasnaSh(t *testing.T) {
 	outFile := filepath.Join(tmp, "out.mkv")
 	curTarget := "/root/jasna-pipeline/releases/v0.12.3"
 
-	primary, compat := computeSpecSignatures(m, inFile, outFile, curTarget, false)
-	if primary == "" || compat == "" {
-		t.Fatalf("expected non-empty primary and compat signatures")
+	sig1 := computeSpecSignature(m, inFile, outFile, curTarget, false)
+	sig2 := computeSpecSignature(m, inFile, outFile, curTarget, false)
+	if sig1 == "" || sig1 != sig2 {
+		t.Fatalf("expected deterministic non-empty signature, got %q vs %q", sig1, sig2)
 	}
-	// Primary signature matches bash `printf '%s\0' ...` with trailing NUL byte, so it differs from v1 compat (no trailing NUL).
-	if primary == compat {
-		t.Fatalf("expected primary (trailing NUL) and v1 compat signature to differ")
+	m.CQ = 18
+	sig3 := computeSpecSignature(m, inFile, outFile, curTarget, false)
+	if sig3 == sig1 {
+		t.Fatalf("expected signature to change when CQ changes")
 	}
 }
 
@@ -375,7 +330,7 @@ func TestSelfExePathStripsDeletedAndPrefersCanonical(t *testing.T) {
 	}
 }
 
-func TestLegacyQueueBridgeAndUpgradeWorker(t *testing.T) {
+func TestUpgradeWorkerWritesMeta(t *testing.T) {
 	tmp := t.TempDir()
 	prevState := stateBase
 	prevDlState := downloadStateBase
@@ -387,80 +342,20 @@ func TestLegacyQueueBridgeAndUpgradeWorker(t *testing.T) {
 	}()
 	_ = os.MkdirAll(stateBase, 0o700)
 
-	// Legacy queue_dispatch.py exists -> should be atomically replaced with bridge shim
-	qPath := filepath.Join(stateBase, "queue_dispatch.py")
-	_ = os.WriteFile(qPath, []byte("#!/usr/bin/env python3\nprint('legacy')\n"), 0o700)
-
-	// Idle legacy batch task
-	batchDir := filepath.Join(stateBase, "jasna_batch01")
-	_ = os.MkdirAll(batchDir, 0o700)
-	_ = os.WriteFile(filepath.Join(batchDir, "manifest.json"), []byte(`{"mode":"run","model":"ltx-4step","codec":"hevc","cq":20,"script_dir":"/content/jasna-colab"}`), 0o600)
-	_ = os.WriteFile(filepath.Join(batchDir, "run_batch_queue.py"), []byte("#!/usr/bin/env python3\n"), 0o700)
-	_ = os.WriteFile(filepath.Join(batchDir, "run_task.sh"), []byte("#!/usr/bin/env bash\nexec python3 run_batch_queue.py\n"), 0o700)
-	_ = saveJSONAtomic(filepath.Join(batchDir, "status.json"), TaskStatus{
-		ID:          "jasna_batch01",
-		Session:     "g4",
-		Stage:       "waiting",
-		InputSource: "batch",
-		InputPaths:  []string{"/content/a.mp4", "/content/b.mp4"},
-		Items: []TaskItemStatus{
-			{Index: 0, InputPath: "/content/a.mp4", Stage: "succeeded"},
-			{Index: 1, InputPath: "/content/b.mp4", Stage: "pending"},
-		},
-	})
-
-	// Idle legacy remote task -> patched safely, run_task.sh kept
-	remoteDir := filepath.Join(stateBase, "jasna_rem0001")
-	_ = os.MkdirAll(remoteDir, 0o700)
-	_ = os.WriteFile(filepath.Join(remoteDir, "run_task.sh"), []byte("#!/usr/bin/env bash\n: > \"$LOG_FILE\"\n/content/jasna-colab/jasna.sh run /content/c.mp4\n"), 0o700)
-	_ = saveJSONAtomic(filepath.Join(remoteDir, "status.json"), TaskStatus{
-		ID:        "jasna_rem0001",
-		Session:   "g4",
-		Stage:     "failed",
-		InputPath: "/content/c.mp4",
-	})
-
 	if err := cmdUpgradeWorker([]string{"--jasna-root", filepath.Join(tmp, "jasna-root"), "--worker-sha", "abc123"}); err != nil {
 		t.Fatalf("cmdUpgradeWorker failed: %v", err)
 	}
 
-	// Bridge updated + idempotent
-	bridgeRaw, err := os.ReadFile(qPath)
-	if err != nil || !strings.Contains(string(bridgeRaw), legacyQueueBridgeMarker) {
-		t.Fatalf("expected queue_dispatch.py to be bridged, err=%v", err)
+	var meta map[string]any
+	if err := loadJSON(filepath.Join(stateBase, "worker_meta.json"), &meta); err != nil {
+		t.Fatalf("expected worker_meta.json written, err=%v", err)
 	}
-	if ensureLegacyQueueDispatchBridgeLocked() {
-		t.Fatalf("expected second ensureLegacyQueueDispatchBridgeLocked call to be idempotent false")
-	}
-
-	// Legacy batch migrated cleanly to worker while keeping status.json
-	var migratedManifest TaskManifest
-	if err := loadJSON(filepath.Join(batchDir, "manifest.json"), &migratedManifest); err != nil {
-		t.Fatalf("failed loading migrated manifest: %v", err)
-	}
-	if migratedManifest.Runner != "colab-worker" || len(migratedManifest.InputPaths) != 2 {
-		t.Fatalf("unexpected migrated manifest: %+v", migratedManifest)
-	}
-	if fileExists(filepath.Join(batchDir, "run_task.sh")) || !fileExists(filepath.Join(batchDir, "run_task.sh.legacy.bak")) {
-		t.Fatalf("expected batch run_task.sh backed up to run_task.sh.legacy.bak")
-	}
-	if !isWorkerTaskDir(batchDir) {
-		t.Fatalf("expected migrated batch dir to now be worker task dir")
-	}
-
-	// Legacy remote run_task.sh preserved and log-truncation patched
-	remRaw, _ := os.ReadFile(filepath.Join(remoteDir, "run_task.sh"))
-	if strings.Contains(string(remRaw), ": > \"$LOG_FILE\"") || !strings.Contains(string(remRaw), "touch \"$LOG_FILE\"") {
-		t.Fatalf("expected legacy remote run_task.sh log truncation patched, got:\n%s", string(remRaw))
-	}
-
-	// worker_meta.json written
-	if !fileExists(filepath.Join(stateBase, "worker_meta.json")) {
-		t.Fatalf("expected worker_meta.json written")
+	if meta["worker_version"] != workerVersion || meta["worker_sha256"] != "abc123" {
+		t.Fatalf("unexpected worker_meta.json content: %+v", meta)
 	}
 }
 
-func TestUpgradeWorkerAllowsNativeTasksAndBlocksLegacyScripts(t *testing.T) {
+func TestUpgradeWorkerAllowsNativeTasks(t *testing.T) {
 	tmp := t.TempDir()
 	prevState := stateBase
 	prevDlState := downloadStateBase
@@ -476,7 +371,6 @@ func TestUpgradeWorkerAllowsNativeTasksAndBlocksLegacyScripts(t *testing.T) {
 	jasnaRoot := filepath.Join(tmp, "jasna-root")
 	_ = os.MkdirAll(filepath.Join(jasnaRoot, "locks"), 0o700)
 
-	// Native colab-worker active task dir and native download dir must NOT block upgrade.
 	nativeTaskDir := filepath.Join(stateBase, "jasna_native01")
 	_ = os.MkdirAll(nativeTaskDir, 0o700)
 	_ = saveJSONAtomic(filepath.Join(nativeTaskDir, "manifest.json"), TaskManifest{
@@ -500,41 +394,12 @@ func TestUpgradeWorkerAllowsNativeTasksAndBlocksLegacyScripts(t *testing.T) {
 		TmuxSession: "cw_dl_native01",
 	})
 
-	if blockers := collectActiveBlockers(jasnaRoot); len(blockers) != 0 {
-		t.Fatalf("expected no blockers for native task/download dirs, got %v", blockers)
-	}
 	if err := cmdUpgradeWorker([]string{"--jasna-root", jasnaRoot, "--worker-sha", "sha-native"}); err != nil {
 		t.Fatalf("expected cmdUpgradeWorker to succeed with native tasks present, got %v", err)
 	}
 	var st TaskStatus
 	if err := loadJSON(filepath.Join(nativeTaskDir, "status.json"), &st); err != nil || st.Stage != "processing" {
 		t.Fatalf("expected native task status preserved untouched, err=%v st=%+v", err, st)
-	}
-
-	// Verify legacy vs native process label classification.
-	legacyLabels := []string{
-		"pid:10(jasna.sh)",
-		"pid:11(run_task.sh)",
-		"pid:12(run_batch_queue.py)",
-		"pid:13(run_download.py)",
-		"pid:14(run_deploy.sh)",
-	}
-	for _, lbl := range legacyLabels {
-		if !isLegacyScriptProcLabel(lbl) {
-			t.Fatalf("expected %q to be classified as legacy script process", lbl)
-		}
-	}
-	nativeLabels := []string{
-		"pid:20(colab-worker:task-run)",
-		"pid:21(colab-worker:download-run)",
-		"pid:22(colab-worker:deploy-run)",
-		"pid:23(colab-worker:retry-upload-run)",
-		"pid:24(jasna)",
-	}
-	for _, lbl := range nativeLabels {
-		if isLegacyScriptProcLabel(lbl) {
-			t.Fatalf("expected %q NOT to be classified as legacy script process", lbl)
-		}
 	}
 }
 
@@ -826,19 +691,14 @@ func TestDetectRunningJasnaFromSnapshots(t *testing.T) {
 		305: {PID: 305, PPID: 1, State: 'Z', Parts: []string{"/root/jasna-pipeline/current/jasna", "--input", "/content/a.mp4"}},
 		// Unrelated commands mentioning paths or tmux -> must be ignored
 		306: {PID: 306, PPID: 1, State: 'S', Parts: []string{"ls", "-la", "/root/jasna-pipeline/current/jasna"}},
-		307: {PID: 307, PPID: 1, State: 'S', Parts: []string{"grep", "jasna.sh", "foo.txt"}},
 		308: {PID: 308, PPID: 1, State: 'S', Parts: []string{"python3", "-c", "subprocess.run(['/root/jasna-pipeline/current/jasna', '--version'])"}},
 		309: {PID: 309, PPID: 1, State: 'S', Parts: []string{"tmux", "new-session", "-d", "/tmp/colab-web-jasna/colab-worker", "task-run"}},
-		// Read-only jasna.sh status -> must be ignored
-		310: {PID: 310, PPID: 1, State: 'S', Parts: []string{"bash", "/content/jasna-colab/jasna.sh", "status"}},
 		// Real active processes -> MUST be detected
 		401: {PID: 401, PPID: 1, State: 'R', Parts: []string{"/root/jasna-pipeline/current/jasna", "--input", "/content/a.mp4", "--output", "/content/b.mkv"}},
 		402: {PID: 402, PPID: 1, State: 'S', Parts: []string{"env", "XDG_CONFIG_HOME=/x", "./jasna", "--input", "/a.mp4"}},
 		403: {PID: 403, PPID: 1, State: 'S', Parts: []string{"/root/jasna-pipeline/current/jasna", "--online"}},
-		404: {PID: 404, PPID: 1, State: 'S', Parts: []string{"bash", "/content/jasna-colab/jasna.sh", "run", "/content/a.mp4"}},
 		405: {PID: 405, PPID: 1, State: 'S', Parts: []string{"/tmp/colab-web-jasna/colab-worker", "task-run", "--task-id", "jasna_1"}},
 		406: {PID: 406, PPID: 1, State: 'S', Parts: []string{"/tmp/colab-web-jasna/colab-worker", "download-run", "--batch-id", "dl_1"}},
-		407: {PID: 407, PPID: 1, State: 'S', Parts: []string{"python3", "/tmp/run_batch_queue.py"}},
 	}
 
 	got := detectRunningJasnaFromSnapshots(procs, 200, 100)
@@ -846,10 +706,8 @@ func TestDetectRunningJasnaFromSnapshots(t *testing.T) {
 		"pid:401(jasna)",
 		"pid:402(jasna)",
 		"pid:403(jasna)",
-		"pid:404(jasna.sh)",
 		"pid:405(colab-worker:task-run)",
 		"pid:406(colab-worker:download-run)",
-		"pid:407(run_batch_queue.py)",
 	}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("detectRunningJasnaFromSnapshots = %v, want %v", got, want)

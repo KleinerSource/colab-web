@@ -135,7 +135,6 @@ struct JasnaTaskPreset: Codable, Identifiable, Equatable, Hashable {
 }
 
 struct JasnaConfig: Codable, Equatable {
-    var scriptDir: String
     var jasnaRoot: String
     var releaseVersion: String
     var licenseCode: String
@@ -176,7 +175,6 @@ struct JasnaConfig: Codable, Equatable {
     var taskPresets: [JasnaTaskPreset]
 
     enum CodingKeys: String, CodingKey {
-        case scriptDir = "script_dir"
         case jasnaRoot = "jasna_root"
         case releaseVersion = "release_version"
         case licenseCode = "license_code"
@@ -218,7 +216,6 @@ struct JasnaConfig: Codable, Equatable {
     }
 
     init(
-        scriptDir: String = "",
         jasnaRoot: String = "/content/jasna",
         releaseVersion: String = "latest",
         licenseCode: String = "",
@@ -258,7 +255,6 @@ struct JasnaConfig: Codable, Equatable {
         cleanupStagedInput: Bool = true,
         taskPresets: [JasnaTaskPreset] = []
     ) {
-        self.scriptDir = scriptDir
         self.jasnaRoot = jasnaRoot
         self.releaseVersion = releaseVersion
         self.licenseCode = licenseCode
@@ -301,7 +297,6 @@ struct JasnaConfig: Codable, Equatable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        scriptDir = try c.decodeIfPresent(String.self, forKey: .scriptDir) ?? ""
         jasnaRoot = try c.decodeIfPresent(String.self, forKey: .jasnaRoot) ?? "/content/jasna"
         releaseVersion = try c.decodeIfPresent(String.self, forKey: .releaseVersion) ?? "latest"
         licenseCode = try c.decodeIfPresent(String.self, forKey: .licenseCode) ?? ""
@@ -344,7 +339,6 @@ struct JasnaConfig: Codable, Equatable {
 }
 
 struct JasnaConfigUpdateBody: Encodable {
-    let scriptDir: String
     let jasnaRoot: String
     let releaseVersion: String
     let licenseCode: String
@@ -387,7 +381,6 @@ struct JasnaConfigUpdateBody: Encodable {
     let clearRcloneConfig: Bool
 
     init(config: JasnaConfig, clearLicenseCode: Bool = false, clearRcloneConfig: Bool = false, includeTaskPresets: Bool = true) {
-        self.scriptDir = config.scriptDir
         self.jasnaRoot = config.jasnaRoot
         self.releaseVersion = config.releaseVersion
         self.licenseCode = config.licenseCode
@@ -431,7 +424,6 @@ struct JasnaConfigUpdateBody: Encodable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case scriptDir = "script_dir"
         case jasnaRoot = "jasna_root"
         case releaseVersion = "release_version"
         case licenseCode = "license_code"
@@ -656,11 +648,8 @@ struct JasnaGPUStatus: Codable, Equatable, Hashable {
 }
 
 struct JasnaEnvStatus: Codable, Equatable {
-    let scriptsReady: Bool
     let workerReady: Bool?
     let workerVersion: String?
-    let controlMode: String?
-    let legacyRunningTasks: [String]?
     let workerUpgradePending: Bool?
     let workerUpgradeMandatory: Bool?
     let workerUpgradeBlockedReason: String?
@@ -699,11 +688,8 @@ struct JasnaEnvStatus: Codable, Equatable {
     var diskList: [DiskMountInfo] { disks ?? [] }
 
     enum CodingKeys: String, CodingKey {
-        case scriptsReady = "scripts_ready"
         case workerReady = "worker_ready"
         case workerVersion = "worker_version"
-        case controlMode = "control_mode"
-        case legacyRunningTasks = "legacy_running_tasks"
         case workerUpgradePending = "worker_upgrade_pending"
         case workerUpgradeMandatory = "worker_upgrade_mandatory"
         case workerUpgradeBlockedReason = "worker_upgrade_blocked_reason"
@@ -743,13 +729,11 @@ struct JasnaEnvStatus: Codable, Equatable {
 
 struct JasnaWorkerUpgradeResult: Codable {
     let upgraded: Bool
-    let controlMode: String
     let workerVersion: String
     let message: String
 
     enum CodingKeys: String, CodingKey {
         case upgraded
-        case controlMode = "control_mode"
         case workerVersion = "worker_version"
         case message
     }

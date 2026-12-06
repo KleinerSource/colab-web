@@ -30,14 +30,9 @@ type GPUStatus struct {
 }
 
 type EnvStatus struct {
-	ScriptsReady               bool     `json:"scripts_ready"`
 	WorkerReady                bool     `json:"worker_ready"`
 	WorkerVersion              string   `json:"worker_version,omitempty"`
-	ControlMode                string   `json:"control_mode,omitempty"`
 	ActiveSlots                int      `json:"active_slots,omitempty"`
-	LegacyScriptsDetected      bool     `json:"legacy_scripts_detected,omitempty"`
-	LegacyRunningTasks         []string `json:"legacy_running_tasks,omitempty"`
-	LegacyWaitingTasks         []string `json:"legacy_waiting_tasks,omitempty"`
 	WorkerUpgradePending       bool     `json:"worker_upgrade_pending,omitempty"`
 	WorkerUpgradeBlockedReason string   `json:"worker_upgrade_blocked_reason,omitempty"`
 	OSID                       string   `json:"os_id,omitempty"`
@@ -946,7 +941,6 @@ func collectOverviewWithWorkDir(jasnaRoot, workDir string, maxConc int, state *w
 	cpuCores, cpuUsagePct := state.readCPU()
 	ramUsedGB, ramTotalGB := readMemoryGB()
 
-	legacyInfo := inspectLegacyState(jasnaRoot)
 	activeSlots := countHeldProcessSlots(jasnaRoot)
 	deployRunning := false
 	if tmuxSnap.isAlive(deployTmuxName) {
@@ -960,14 +954,9 @@ func collectOverviewWithWorkDir(jasnaRoot, workDir string, maxConc int, state *w
 		rcRemotes = parseRcloneRemotesFromFile(rcPath)
 	}
 	env := EnvStatus{
-		ScriptsReady:          true,
 		WorkerReady:           true,
 		WorkerVersion:         workerVersion,
-		ControlMode:           legacyInfo.ControlMode,
 		ActiveSlots:           activeSlots,
-		LegacyScriptsDetected: legacyInfo.LegacyScriptsDetected,
-		LegacyRunningTasks:    legacyInfo.LegacyRunningTasks,
-		LegacyWaitingTasks:    legacyInfo.LegacyWaitingTasks,
 		OSID:                  osInfo.ID,
 		OSPrettyName:          osInfo.PrettyName,
 		Arch:                  runtime.GOARCH,

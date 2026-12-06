@@ -885,11 +885,6 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   const hasRunningTasks = activeTaskCount > 0;
   const initialProbing = sessionExists && !overview;
   const jasnaReady = Boolean(overview?.env.jasna_installed);
-  const isLegacyMigration = Boolean(
-    overview?.env.control_mode === 'hybrid' || (overview?.env.legacy_waiting_tasks?.length || 0) > 0
-  );
-  const workerUpgradeLabel = isLegacyMigration ? '升级为 Worker' : '升级 Worker';
-  const hasLegacyRunningTasks = (overview?.env.legacy_running_tasks?.length || 0) > 0;
   const anyActiveWork =
     hasRunningTasks ||
     (overview?.env.active_slots || 0) > 0 ||
@@ -1257,27 +1252,19 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
 
   const handleUpgradeWorker = async () => {
     if (!session || !sessionExists) return;
-    if (hasLegacyRunningTasks) {
-      pushToast({
-        type: 'error',
-        title: isLegacyMigration ? '无法升级为 Worker 控制' : '无法升级 Worker',
-        detail: '当前设备有旧脚本控制的遗留任务正在运行，请等待遗留任务完成后再升级迁移',
-      });
-      return;
-    }
     setUpgradingWorker(true);
     try {
       const res = await api.jasnaUpgradeWorker(session);
       pushToast({
         type: 'success',
-        title: isLegacyMigration ? '已安全升级为 Worker 控制' : 'Worker 已升级至最新版本',
+        title: 'Worker 已升级至最新版本',
         detail: res.message || `Worker v${res.worker_version}`,
       });
       await fetchOverview(true);
     } catch (err) {
       pushToast({
         type: 'error',
-        title: isLegacyMigration ? '升级迁移失败' : '升级 Worker 失败',
+        title: '升级 Worker 失败',
         detail: err instanceof Error ? err.message : String(err),
       });
     } finally {
@@ -2277,22 +2264,18 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                   </button>
                 ) : (
                   <>
-                    {(overview?.env.worker_upgrade_pending || isLegacyMigration) && (
+                    {overview?.env.worker_upgrade_pending && (
                       <button
                         type="button"
                         onClick={() => void handleUpgradeWorker()}
-                        disabled={upgradingWorker || hasLegacyRunningTasks || loadingOverview}
+                        disabled={upgradingWorker || loadingOverview}
                         title={
-                          hasLegacyRunningTasks
-                            ? '当前有旧脚本遗留任务正在运行，等待完成后可安全升级为纯 Worker 控制'
-                            : isLegacyMigration
-                            ? '安全迁移遗留脚本任务并升级为纯 Worker 控制模式（原生运行中任务不受影响）'
-                            : overview?.env.worker_upgrade_blocked_reason || '更新远端 colab-worker 程序至最新版本（原生运行中任务不受影响）'
+                          overview?.env.worker_upgrade_blocked_reason || '更新远端 colab-worker 程序至最新版本（原生运行中任务不受影响）'
                         }
                         className="inline-flex items-center gap-1 px-2.5 py-1.5 sm:px-2 sm:py-1 rounded-lg text-[11px] font-medium bg-indigo-500/15 text-indigo-400 border border-indigo-500/30 hover:bg-indigo-500/25 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                       >
                         {upgradingWorker && <Loader2 className="w-3 h-3 animate-spin" />}
-                        {workerUpgradeLabel}
+                        升级 Worker
                       </button>
                     )}
                     {!overview?.env.jasna_installed ? (
@@ -2666,21 +2649,17 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                   {overview?.env && (
                     <span
                       className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full leading-4 font-medium ${
-                        overview.env.worker_upgrade_pending || overview.env.control_mode === 'hybrid'
+                        overview.env.worker_upgrade_pending
                           ? 'bg-amber-500/15 text-amber-400'
                           : 'bg-emerald-500/15 text-emerald-400'
                       }`}
                       title={
                         overview.env.worker_upgrade_blocked_reason ||
-                        (overview.env.control_mode === 'hybrid'
-                          ? '当前设备存在旧脚本任务，正以兼容模式运行，空闲后可升级为纯 Worker'
-                          : `原生 Worker 直控模式${overview.env.worker_version ? ` (v${overview.env.worker_version})` : ''}`)
+                        `原生 Worker 直控模式${overview.env.worker_version ? ` (v${overview.env.worker_version})` : ''}`
                       }
                     >
                       {overview.env.worker_upgrade_pending ? (
                         <ArrowUpCircle className="w-3 h-3 shrink-0" />
-                      ) : overview.env.control_mode === 'hybrid' ? (
-                        <AlertTriangle className="w-3 h-3 shrink-0" />
                       ) : (
                         <Zap className="w-3 h-3 shrink-0" />
                       )}
@@ -2689,8 +2668,6 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                           ? overview.env.worker_upgrade_mandatory
                             ? 'Worker 需强制升级'
                             : 'Worker 待升级'
-                          : overview.env.control_mode === 'hybrid'
-                          ? '兼容模式（旧脚本任务）'
                           : overview.env.worker_version
                           ? /^worker\b/i.test(overview.env.worker_version)
                             ? overview.env.worker_version

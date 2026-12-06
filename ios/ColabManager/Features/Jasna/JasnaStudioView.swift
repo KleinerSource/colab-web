@@ -1390,7 +1390,7 @@ struct JasnaStudioView: View {
             inlineLicenseCode = ""
             showActivateSheet = false
             store.showToast(.success, title: "Jasna 在线激活成功")
-            await loadOverview()
+            await loadOverview(silent: true, isPullRefresh: true)
         } catch {
             store.showToast(.error, title: "激活失败", detail: error.localizedDescription)
         }

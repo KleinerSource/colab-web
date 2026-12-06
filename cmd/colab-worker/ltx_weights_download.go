@@ -1097,7 +1097,7 @@ func runAcceleratedLTXPreDownload(
 	onProgress func(float64, string),
 ) ([]officialVerifiedWeightFile, error) {
 	if logBoth != nil {
-		logBoth(fmt.Sprintf("[jasna-studio] 正在通过「%s」预下载 LTX 模型权重（模型: %s, 分支: %s, 隔离激活配置，不占用激活码）...",
+		logBoth(fmt.Sprintf("[jasna-studio] 正在通过「%s」预下载 LTX 模型权重（模型: %s, 分支: %s）...",
 			weightDownloadMethodLabel(method), opts.Model, branch))
 	}
 	if onProgress != nil {

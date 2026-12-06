@@ -657,13 +657,16 @@ func (s *watchState) updateLastEnv(ver string, act bool, cfgFP string) {
 
 func probeJasnaEnvLive(jasnaRoot, fp, knownVer string, fallbackAct bool) (verStr string, actVal bool, probeOK bool) {
 	verStr = strings.TrimSpace(knownVer)
+	if verStr == "" {
+		verStr = extractVersionFromCurrentLink(jasnaRoot)
+	}
 	actVal = fallbackAct
 
 	var (
-		wg          sync.WaitGroup
-		probedVer   string
-		probedAct   bool
-		actProbeOK  bool
+		wg         sync.WaitGroup
+		probedVer  string
+		probedAct  bool
+		actProbeOK bool
 	)
 
 	if verStr == "" {
@@ -682,23 +685,19 @@ func probeJasnaEnvLive(jasnaRoot, fp, knownVer string, fallbackAct bool) (verStr
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		ctx2, c2 := context.WithTimeout(context.Background(), 12*time.Second)
+		ctx2, c2 := context.WithTimeout(context.Background(), 25*time.Second)
 		defer c2()
-		_, _, aErr := runJasnaBinarySplit(ctx2, jasnaRoot, "", true, "--activation-status")
+		actOut, actErrOut, aErr := runJasnaBinarySplit(ctx2, jasnaRoot, "", true, "--activation-status")
 		actProbeOK = ctx2.Err() == nil
 		if actProbeOK {
-			probedAct = aErr == nil
+			probedAct = isJasnaActivationPositive(actOut, actErrOut, aErr)
 		}
 	}()
 
 	wg.Wait()
 
 	if verStr == "" {
-		if probedVer != "" {
-			verStr = probedVer
-		} else {
-			verStr = extractVersionFromCurrentLink(jasnaRoot)
-		}
+		verStr = probedVer
 	}
 
 	probeOK = actProbeOK
@@ -736,8 +735,14 @@ func (s *watchState) triggerEnvProbeAsync(jasnaRoot, fp, cfgFP, knownVer string,
 			s.envProbeMu.Unlock()
 		}()
 		verStr, actVal, probeOK := probeJasnaEnvLive(jasnaRoot, fp, knownVer, fallbackAct)
-		if probeOK || verStr != "" {
+		if probeOK {
 			s.updateLastEnv(verStr, actVal, cfgFP)
+		} else if verStr != "" {
+			s.envProbeMu.Lock()
+			if s.lastJasnaVersion == "" {
+				s.lastJasnaVersion = verStr
+			}
+			s.envProbeMu.Unlock()
 		}
 	}()
 }

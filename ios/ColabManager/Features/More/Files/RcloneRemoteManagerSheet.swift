@@ -948,6 +948,9 @@ struct RcloneRemoteManagerSheet: View {
             addTestFeedback = (res.testOk, fbMsg)
             testFeedback[res.remote] = (res.testOk, fbMsg)
             store.showToast(res.testOk ? .success : .info, title: "\(res.remote) 授权配置完成", detail: fbMsg)
+            if res.testOk {
+                dismiss()
+            }
         } catch {
             addTestFeedback = (false, error.localizedDescription)
             store.showToast(.error, title: "完成授权失败", detail: error.localizedDescription)
@@ -1019,19 +1022,30 @@ struct RcloneRemoteManagerSheet: View {
                 fields: merged
             )
             let res = try await store.api.jasnaUpsertRcloneRemote(session: session, payload: req)
+            let wasEditing = editingOriginalName != nil
             cfg = res.config
             rawText = res.config.content
             editingOriginalName = nil
             existingObscuredPass = ""
             extraFields = [:]
             onUpdated?(res.config, res.remote)
-            store.showToast(.success, title: "已保存云盘 \(res.remote)")
             if andTest {
                 let test = try await store.api.jasnaTestRcloneRemote(session: session, target: res.remote)
                 addTestFeedback = (test.ok, test.message)
                 testFeedback[res.remote] = (test.ok, test.message)
+                store.showToast(
+                    test.ok ? .success : .info,
+                    title: test.ok
+                        ? "\(wasEditing ? "已更新" : "已保存")云盘 \(res.remote) 并测试通过"
+                        : "\(res.remote) 已保存，连通性待确认",
+                    detail: test.message
+                )
+                if test.ok {
+                    dismiss()
+                }
             } else {
-                tab = .list
+                store.showToast(.success, title: wasEditing ? "已更新云盘 \(res.remote)" : "已保存云盘 \(res.remote)")
+                dismiss()
             }
         } catch {
             addTestFeedback = (false, error.localizedDescription)
@@ -1040,20 +1054,25 @@ struct RcloneRemoteManagerSheet: View {
     }
 
     private func saveRaw() async {
+        let wasClearAll = clearAll
         saving = true
         defer { saving = false }
         do {
             let updated = try await store.api.jasnaSaveRcloneConfig(
                 session: session,
-                content: clearAll ? "" : rawText,
-                clear: clearAll
+                content: wasClearAll ? "" : rawText,
+                clear: wasClearAll
             )
             cfg = updated
             rawText = updated.content
             clearAll = false
             onUpdated?(updated, updated.remotes?.first)
-            store.showToast(.success, title: "已保存 rclone.conf")
-            tab = .list
+            store.showToast(.success, title: wasClearAll ? "已清空 rclone.conf" : "已保存 rclone.conf")
+            if !wasClearAll {
+                dismiss()
+            } else {
+                tab = .list
+            }
         } catch {
             store.showToast(.error, title: "保存失败", detail: error.localizedDescription)
         }

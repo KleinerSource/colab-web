@@ -8,8 +8,11 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
+
+var historyFileMu sync.Mutex
 
 // ListHistorySessions scans ~/.config/colab-cli/history/*.jsonl and returns summaries sorted by last activity.
 func ListHistorySessions(colabConfigDir string) ([]HistorySessionSummary, error) {
@@ -272,6 +275,74 @@ func FindSessionCreatedAt(colabConfigDir, sessionName, endpoint string) (time.Ti
 		return namedFallback, true
 	}
 	return time.Time{}, false
+}
+
+type sessionCreatedRecord struct {
+	Timestamp    string `json:"timestamp"`
+	EventType    string `json:"event_type"`
+	Endpoint     string `json:"endpoint"`
+	Variant      string `json:"variant,omitempty"`
+	Accelerator  string `json:"accelerator,omitempty"`
+	MachineShape string `json:"machine_shape,omitempty"`
+	Source       string `json:"source,omitempty"`
+}
+
+// AppendSessionCreatedEvent appends an idempotent session_created record for (sessionName, endpoint)
+// under configDir/history/<sessionName>.jsonl when no matching record already exists.
+func AppendSessionCreatedEvent(configDir, sessionName, endpoint, variant, accelerator, machineShape string, createdAt time.Time, source string) error {
+	configDir = strings.TrimSpace(configDir)
+	sessionName = strings.TrimSpace(sessionName)
+	endpoint = strings.TrimSpace(endpoint)
+	variant = strings.TrimSpace(variant)
+	accelerator = strings.TrimSpace(accelerator)
+	machineShape = strings.TrimSpace(machineShape)
+	source = strings.TrimSpace(source)
+
+	if configDir == "" || sessionName == "" || !IsValidSessionName(sessionName) || endpoint == "" {
+		return nil
+	}
+	if createdAt.IsZero() {
+		createdAt = time.Now().UTC()
+	} else {
+		createdAt = createdAt.UTC()
+	}
+
+	historyFileMu.Lock()
+	defer historyFileMu.Unlock()
+
+	histDir := filepath.Join(configDir, "history")
+	if err := os.MkdirAll(histDir, 0o700); err != nil {
+		return err
+	}
+	fullPath := filepath.Join(histDir, sessionName+".jsonl")
+	if _, matchedOK, _, _ := findCreatedAtInFile(fullPath, endpoint); matchedOK {
+		return nil
+	}
+
+	rec := sessionCreatedRecord{
+		Timestamp:    createdAt.Format(time.RFC3339Nano),
+		EventType:    "session_created",
+		Endpoint:     endpoint,
+		Variant:      variant,
+		Accelerator:  accelerator,
+		MachineShape: machineShape,
+		Source:       source,
+	}
+	line, err := json.Marshal(rec)
+	if err != nil {
+		return err
+	}
+
+	f, err := os.OpenFile(fullPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return err
+	}
+	_, writeErr := f.Write(append(line, '\n'))
+	closeErr := f.Close()
+	if writeErr != nil {
+		return writeErr
+	}
+	return closeErr
 }
 
 // ReadColabLog returns the tail lines of ~/.config/colab-cli/colab.log.

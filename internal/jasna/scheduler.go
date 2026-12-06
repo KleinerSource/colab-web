@@ -61,7 +61,8 @@ type Scheduler struct {
 	nodeOfflineStreak   map[string]int
 	nodeLicenseCooldown map[string]nodeCooldownInfo
 	seenOverview        map[string]bool
-	externalTasks     map[string]ManagedTask
+	seenActivated       map[string]bool
+	externalTasks       map[string]ManagedTask
 	lastExternalSig   map[string]string
 	notifiedTerminal  map[string]struct{}
 	onChange          func(TaskPoolSnapshot)
@@ -84,7 +85,8 @@ func NewScheduler(mgr *Manager, poolStore *TaskPoolStore) *Scheduler {
 		nodeOfflineStreak:   make(map[string]int),
 		nodeLicenseCooldown: make(map[string]nodeCooldownInfo),
 		seenOverview:        make(map[string]bool),
-		externalTasks:     make(map[string]ManagedTask),
+		seenActivated:       make(map[string]bool),
+		externalTasks:       make(map[string]ManagedTask),
 		lastExternalSig:   make(map[string]string),
 		notifiedTerminal:  make(map[string]struct{}),
 		nudgeCh:           make(chan struct{}, 1),
@@ -161,9 +163,11 @@ func (s *Scheduler) ForgetNodeOverview(nodeKey string) {
 	canon := canonicalSessionKey(nodeKey)
 	s.mu.Lock()
 	delete(s.seenOverview, nodeKey)
+	delete(s.seenActivated, nodeKey)
 	delete(s.lastExternalSig, nodeKey)
 	if canon != "" && canon != nodeKey {
 		delete(s.seenOverview, canon)
+		delete(s.seenActivated, canon)
 		delete(s.lastExternalSig, canon)
 	}
 	s.mu.Unlock()
@@ -721,7 +725,10 @@ func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 
 		cdInfo, hasCD := s.activeNodeLicenseCooldown(nodeKey, now)
 		for _, rt := range ov.Tasks {
-			if rt.LocalOnly || strings.TrimSpace(rt.JasnaStartedAt) == "" {
+			if rt.LocalOnly || isRemoteTaskActive(rt) || strings.TrimSpace(rt.JasnaStartedAt) == "" {
+				continue
+			}
+			if rt.Stage != "failed" && rt.Stage != "cancelled" {
 				continue
 			}
 			if js, ok := parseTaskTimestamp(rt.JasnaStartedAt); ok {
@@ -732,7 +739,7 @@ func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 				}
 			}
 		}
-		inLicenseCooldown := hasCD && cdInfo.Until.After(now)
+		inLicenseCooldown := activeWorkerCount == 0 && hasCD && cdInfo.Until.After(now)
 		if inLicenseCooldown {
 			cand.LicenseCooldownUntil = cdInfo.Until.UTC().Format(time.RFC3339)
 			rem := cdInfo.Until.Sub(now)
@@ -2002,11 +2009,6 @@ func (s *Scheduler) reconcileSucceededRemoteTasksForNode(nodeKey string, ov *Dev
 		})
 		if updatedOK && adopted {
 			changed = true
-			if rt.JasnaStartedAt != "" {
-				if js, ok := parseTaskTimestamp(rt.JasnaStartedAt); ok {
-					s.recordNodeLicenseCooldown(nodeKey, js, "任务已完成")
-				}
-			}
 			s.notifyManagedTerminal(updated)
 		}
 	}
@@ -2158,6 +2160,12 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 	delete(s.nodeOfflineStreak, nodeKey)
 	firstOverview := !s.seenOverview[nodeKey]
 	s.seenOverview[nodeKey] = true
+	if s.seenActivated == nil {
+		s.seenActivated = make(map[string]bool)
+	}
+	prevAct, hasPrevAct := s.seenActivated[nodeKey]
+	activatedChanged := hasPrevAct && prevAct != ov.Env.Activated
+	s.seenActivated[nodeKey] = ov.Env.Activated
 	s.mu.Unlock()
 
 	deploying := (ov.Deploy != nil && ov.Deploy.Stage == "deploying") || ov.Env.InstallLocked
@@ -2177,7 +2185,7 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 		}
 	}
 
-	stateChanged := false
+	stateChanged := activatedChanged
 	progressChanged := deploying || (ov.Deploy != nil && (ov.Deploy.Stage == "failed" || ov.Deploy.Stage == "succeeded"))
 	freedSlot := false
 	now := time.Now()
@@ -2897,10 +2905,12 @@ func (s *Scheduler) handleNodeOffline(nodeKey string, confirmed bool, colabRecla
 
 	s.mu.Lock()
 	delete(s.seenOverview, nodeKey)
+	delete(s.seenActivated, nodeKey)
 	delete(s.lastExternalSig, nodeKey)
 	delete(s.nodeOfflineStreak, canonKey)
 	if canonKey != nodeKey {
 		delete(s.seenOverview, canonKey)
+		delete(s.seenActivated, canonKey)
 		delete(s.lastExternalSig, canonKey)
 	}
 	s.mu.Unlock()

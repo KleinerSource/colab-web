@@ -16,6 +16,21 @@
 
 ### 缺陷修复
 
+- **修复 iOS 任务卡片标签换行重叠与统一上传阶段文案（后端 + Web + iOS）**：
+  - 在 [`DesignSystem.swift`](ios/ColabManager/Components/DesignSystem.swift) 中统一 `FlowLayout.sizeThatFits` 与 `placeSubviews` 为共享布局计算并加入亚像素容差，解决标签胶囊实际换行后高度未计入导致 `LTX Top Quality` 与阶段进度条重叠的问题。
+  - 将后端（[`parser.go`](internal/jasna/parser.go)）、Web（[`TaskStageProgress.tsx`](web/src/components/TaskStageProgress.tsx)、[`jasna.ts`](web/src/constants/jasna.ts)、[`Settings.tsx`](web/src/pages/Settings.tsx)）及 iOS（[`JasnaTaskCenterComponents.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCenterComponents.swift)、[`SettingsView.swift`](ios/ColabManager/Features/More/Settings/SettingsView.swift)）中写死的「上传 GD / 上传 Google Drive」文案统一调整为「上传影片」（适配多云盘与本地目录等多种目标存储）。
+- **仅在任务失败后才显示节点 15 分钟激活码冷却倒计时（调度器）**：
+  - 在 [`scheduler.go`](internal/jasna/scheduler.go) 的 `EvaluateNodes` 与 `reconcileSucceededRemoteTasksForNode` 中跳过运行中（`isRemoteTaskActive`）与正常完成的任务，仅在任务异常失败/取消且距 `JasnaStartedAt` 不足 15 分钟时才计算并展示 `激活码冷却中` 与 `未就绪` 原因，避免任务正常运行时节点卡片误显示冷却倒计时造成误解。
+- **修复对账自动纳管与外部纳管 Colab 设备缺失「剩余使用时间」展示与 24 小时回收预警的问题（后端）**：
+  - 在 [`history.go`](internal/colab/history.go)、[`service.go`](internal/colab/service.go) 与 [`orphan.go`](internal/colab/orphan.go) 中新增幂等的 `AppendSessionCreatedEvent` 与 `recordSessionCreatedAt`，使设备创建异常/超时后触发 `ReconcileProvisionedSession` 自动纳管时同步写入 `session_created` 创建时间记录，不再因 `colab-cli` 未写出 `history/*.jsonl` 而导致前端与通知模块缺失 `created_at`。
+  - 在 [`collector.go`](internal/telemetry/collector.go)、[`events.go`](internal/server/events.go) 与 [`handlers_sessions.go`](internal/server/handlers_sessions.go) 中接入遥测 `uptime_sec` 观察钩子（`SetUptimeHook` → `BackfillSessionCreatedAtFromUptime`），当缺少 `session_created` 历史记录（包含既有的对账设备与手动纳管的孤立设备）时自动依据 VM 运行时长反推并持久化创建时间，同时保留已有权威创建时间不被覆盖，并在会话缓存叠加层中即时生效。
+- **修复 Jasna 在线激活成功后状态仍显示「待激活」的问题（Worker 2.6.3 + 后端 + Web + iOS）**：
+  - Worker（[`nvidia_jasna.go`](cmd/colab-worker/nvidia_jasna.go)、[`overview.go`](cmd/colab-worker/overview.go)）：`cmdActivate` 激活成功后立即写入含激活状态的探测缓存（`Activated: true`）；`--activation-status` 探测超时放宽至 25s 并通过 `isJasnaActivationPositive` 综合解析命令输出与退出码，且探测超时时不再覆盖已验证的环境缓存，同时补充兜底迁移 `~/.config/jasna` 凭证目录。
+  - 后端与客户端（[`manager.go`](internal/jasna/manager.go)、[`JasnaStudio.tsx`](web/src/pages/JasnaStudio.tsx)、[`JasnaStudioView.swift`](ios/ColabManager/Features/Jasna/JasnaStudioView.swift)）：`ActivateOnline` 激活成功后立即更新并推送 `Env.Activated = true`，Web 与 iOS 客户端同步乐观更新并强制绕过概览缓存实时刷新。
+- **多云盘配置完成后自动关闭管理弹窗（Web + iOS）**：
+  - 在 [`RcloneRemoteManagerModal.tsx`](web/src/components/RcloneRemoteManagerModal.tsx) 与 [`RcloneRemoteManagerSheet.swift`](ios/ColabManager/Features/More/Files/RcloneRemoteManagerSheet.swift) 中，OAuth 授权并验证通过、表单保存/保存并测试通过以及保存 `rclone.conf` 后自动关闭配置弹窗（若连通性验证未通过或清空配置则保留页面便于排查），避免配置完成后表单重置导致用户误以为未成功而重复配置。
+- **精简环境部署进度展示（Web + iOS）**：
+  - 在 Web（[`JasnaStudio.tsx`](web/src/pages/JasnaStudio.tsx)）与 iOS（[`JasnaEnvCardView.swift`](ios/ColabManager/Features/Jasna/JasnaEnvCardView.swift)）的环境部署横幅中移除大面积分阶段卡片与阶段标签徽章，改为紧凑的状态标题搭配 `x/y` 步骤计数胶囊、单行进度日志与细进度条，大幅压缩纵向空间占用，同时保留失败重试与交互确认按钮。
 - **优化硬件规格选择器消耗额度与详情展示（Web + iOS）**：
   - Web（[`HardwareSelector.tsx`](web/src/components/HardwareSelector.tsx)）：移除底部独立的「参考消耗」信息卡片，将「当前余额 ≈ 可运行时长」合并至上方已选硬件触发卡片右上角并保留参考美元估价；下拉列表通过 Portal 视口定位独立弹出以避免模态框裁剪与双重滚动条，选项卡片右上角展示 `CU/hr` 与预计可运行时长（`≈ ... 小时`）并移除多余勾选图标，详情与免责声明收纳至右上角 Portal 悬浮 Tooltip。
   - iOS（[`ColabDeviceCreateFormView.swift`](ios/ColabManager/Features/Devices/ColabDeviceCreateFormView.swift)）：重构表单内硬件规格选择模块，收敛为紧凑的已选触发卡片（含余额与可运行时长、参考美元估价）+ 独立规格选择弹窗；选项卡片采用橙色高亮边框标识选中状态（移除多余勾选图标），在右上角展示 `CU/hr` 与预计可运行时长，并将美元估价、场景说明、NVENC/等级受限提示与费率声明收纳至 `(i)` 详情弹窗中。

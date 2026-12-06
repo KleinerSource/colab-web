@@ -87,7 +87,7 @@ export const PreflightPanel: React.FC<PreflightPanelProps> = ({
       pushToast({
         type: 'success',
         title: '已启动 LTX 模型权重预下载',
-        detail: '正在后台断点续传拉取模型权重（不占用激活码）',
+        detail: '正在后台断点续传拉取模型权重',
       });
     } catch (e) {
       pushToast({

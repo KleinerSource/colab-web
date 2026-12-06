@@ -187,7 +187,7 @@ type DeployStatus struct {
 // (activating, scanning, encoding, denoising, processing, upscaling, exporting, uploading).
 type StageStep struct {
 	Key       string  `json:"key"`        // activating | scanning | encoding | denoising | processing | upscaling | exporting | uploading
-	Label     string  `json:"label"`      // 在线激活 | 检测扫描 | VAE 编码 | AI 修复 | 推理修复 | 超分增强 | 合成导出/编码导出 | 上传 GD
+	Label     string  `json:"label"`      // 在线激活 | 检测扫描 | VAE 编码 | AI 修复 | 推理修复 | 超分增强 | 合成导出/编码导出 | 上传影片
 	Status    string  `json:"status"`     // pending | active | done | failed
 	Progress  float64 `json:"progress"`   // 0 - 100
 	Detail    string  `json:"detail,omitempty"`

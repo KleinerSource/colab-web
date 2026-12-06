@@ -104,6 +104,51 @@ struct FlowLayout: Layout {
         (value.isFinite && value > 0) ? value : 0
     }
 
+    private func arrange(
+        maxWidth: CGFloat,
+        hasBoundedWidth: Bool,
+        subviews: Subviews
+    ) -> (size: CGSize, frames: [CGRect]) {
+        guard !subviews.isEmpty else { return (.zero, []) }
+
+        let itemProposal: ProposedViewSize = hasBoundedWidth
+            ? ProposedViewSize(width: maxWidth, height: nil)
+            : .unspecified
+        let wrapEpsilon: CGFloat = 0.5
+
+        var currentX: CGFloat = 0
+        var currentY: CGFloat = 0
+        var lineHeight: CGFloat = 0
+        var usedWidth: CGFloat = 0
+        var frames: [CGRect] = []
+        frames.reserveCapacity(subviews.count)
+
+        for subview in subviews {
+            let rawSize = subview.sizeThatFits(itemProposal)
+            let w = sanitized(rawSize.width)
+            let h = sanitized(rawSize.height)
+            let clampedW = hasBoundedWidth ? min(w, maxWidth) : w
+
+            if hasBoundedWidth && currentX > 0 && currentX + clampedW > maxWidth + wrapEpsilon {
+                usedWidth = max(usedWidth, currentX - horizontalSpacing)
+                currentX = 0
+                currentY += lineHeight + verticalSpacing
+                lineHeight = 0
+            }
+
+            frames.append(CGRect(x: currentX, y: currentY, width: clampedW, height: h))
+            currentX += clampedW + horizontalSpacing
+            lineHeight = max(lineHeight, h)
+        }
+
+        if currentX > 0 {
+            usedWidth = max(usedWidth, currentX - horizontalSpacing)
+        }
+        let totalHeight = sanitized(currentY + lineHeight)
+        let finalWidth = hasBoundedWidth ? maxWidth : ceil(sanitized(usedWidth))
+        return (CGSize(width: finalWidth, height: totalHeight), frames)
+    }
+
     func sizeThatFits(
         proposal: ProposedViewSize,
         subviews: Subviews,
@@ -114,49 +159,14 @@ struct FlowLayout: Layout {
         let hasBoundedWidth: Bool
         let maxWidth: CGFloat
         if let w = proposal.width, w.isFinite {
-            if w > 0 {
-                hasBoundedWidth = true
-                maxWidth = w
-            } else {
-                hasBoundedWidth = false
-                maxWidth = 0
-            }
+            hasBoundedWidth = true
+            maxWidth = max(0, w)
         } else {
             hasBoundedWidth = false
             maxWidth = .greatestFiniteMagnitude
         }
 
-        let itemProposal: ProposedViewSize = hasBoundedWidth
-            ? ProposedViewSize(width: maxWidth, height: nil)
-            : .unspecified
-
-        var currentX: CGFloat = 0
-        var currentY: CGFloat = 0
-        var lineHeight: CGFloat = 0
-        var usedWidth: CGFloat = 0
-
-        for subview in subviews {
-            let rawSize = subview.sizeThatFits(itemProposal)
-            let w = sanitized(rawSize.width)
-            let h = sanitized(rawSize.height)
-            let clampedW = hasBoundedWidth ? min(w, maxWidth) : w
-
-            if currentX > 0 && currentX + clampedW > maxWidth {
-                usedWidth = max(usedWidth, currentX - horizontalSpacing)
-                currentX = 0
-                currentY += lineHeight + verticalSpacing
-                lineHeight = 0
-            }
-            currentX += clampedW + horizontalSpacing
-            lineHeight = max(lineHeight, h)
-        }
-
-        if currentX > 0 {
-            usedWidth = max(usedWidth, currentX - horizontalSpacing)
-        }
-        let totalHeight = sanitized(currentY + lineHeight)
-        let finalWidth = hasBoundedWidth ? min(maxWidth, sanitized(usedWidth)) : sanitized(usedWidth)
-        return CGSize(width: finalWidth, height: totalHeight)
+        return arrange(maxWidth: maxWidth, hasBoundedWidth: hasBoundedWidth, subviews: subviews).size
     }
 
     func placeSubviews(
@@ -169,32 +179,15 @@ struct FlowLayout: Layout {
 
         let hasBoundedWidth = bounds.width.isFinite && bounds.width > 0
         let maxWidth = hasBoundedWidth ? bounds.width : .greatestFiniteMagnitude
-        let itemProposal: ProposedViewSize = hasBoundedWidth
-            ? ProposedViewSize(width: maxWidth, height: nil)
-            : .unspecified
+        let layout = arrange(maxWidth: maxWidth, hasBoundedWidth: hasBoundedWidth, subviews: subviews)
 
-        var currentX = bounds.minX
-        var currentY = bounds.minY
-        var lineHeight: CGFloat = 0
-
-        for subview in subviews {
-            let rawSize = subview.sizeThatFits(itemProposal)
-            let w = sanitized(rawSize.width)
-            let h = sanitized(rawSize.height)
-            let clampedW = hasBoundedWidth ? min(w, maxWidth) : w
-
-            if currentX > bounds.minX && currentX + clampedW > bounds.minX + maxWidth {
-                currentX = bounds.minX
-                currentY += lineHeight + verticalSpacing
-                lineHeight = 0
-            }
+        for (index, subview) in subviews.enumerated() where index < layout.frames.count {
+            let frame = layout.frames[index]
             subview.place(
-                at: CGPoint(x: currentX, y: currentY),
+                at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
                 anchor: .topLeading,
-                proposal: ProposedViewSize(width: clampedW, height: h)
+                proposal: ProposedViewSize(width: frame.width, height: frame.height)
             )
-            currentX += clampedW + horizontalSpacing
-            lineHeight = max(lineHeight, h)
         }
     }
 }

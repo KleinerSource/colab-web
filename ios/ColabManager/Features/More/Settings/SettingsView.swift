@@ -301,7 +301,7 @@ struct SettingsView: View {
                     Toggle("长时间运行超时提醒", isOn: cfg.telegram.notifyRuntimeAlert)
                     Toggle("Jasna 任务完成", isOn: cfg.telegram.notifyJasnaDone)
                     Toggle("Jasna 任务失败", isOn: cfg.telegram.notifyJasnaFailed)
-                    Toggle("Jasna 上传 GD 完成", isOn: cfg.telegram.notifyJasnaUploaded)
+                    Toggle("Jasna 上传影片完成", isOn: cfg.telegram.notifyJasnaUploaded)
                     Toggle("工作台执行完成", isOn: cfg.telegram.notifyExecDone)
                     Toggle("包安装完成", isOn: cfg.telegram.notifyInstallDone)
                 }

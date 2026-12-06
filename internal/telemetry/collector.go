@@ -338,6 +338,7 @@ type Collector struct {
 	inflight             map[string]*inflightCall
 	lastGPUBusy          map[string]bool
 	onGPUActivityChanged func(session string)
+	onUptimeObserved     func(session string, uptimeSec float64, collectedAt time.Time)
 	stopCh               chan struct{}
 	stopOnce             sync.Once
 }
@@ -409,6 +410,13 @@ func shellQuote(s string) string {
 func (c *Collector) SetGPUActivityHook(fn func(session string)) {
 	c.mu.Lock()
 	c.onGPUActivityChanged = fn
+	c.mu.Unlock()
+}
+
+// SetUptimeHook registers a callback invoked when a fresh telemetry probe reports VM uptime.
+func (c *Collector) SetUptimeHook(fn func(session string, uptimeSec float64, collectedAt time.Time)) {
+	c.mu.Lock()
+	c.onUptimeObserved = fn
 	c.mu.Unlock()
 }
 
@@ -678,7 +686,11 @@ func (c *Collector) refreshStaticAsync(session string) {
 		if ce, ok := c.cache[session]; ok && ce.data != nil {
 			c.applyStaticEnvLocked(session, ce.data, now)
 		}
+		uptimeHook := c.onUptimeObserved
 		c.mu.Unlock()
+		if res.UptimeSec > 0 && uptimeHook != nil {
+			uptimeHook(session, res.UptimeSec, res.CollectedAt)
+		}
 	}()
 }
 
@@ -815,6 +827,7 @@ func (c *Collector) executeAndStore(ctx context.Context, session string, call *i
 	}
 	gpuChanged := false
 	var hook func(string)
+	var uptimeHook func(string, float64, time.Time)
 	if err == nil && res != nil {
 		if includeTorch {
 			c.recordStaticEnvLocked(session, res, now)
@@ -826,11 +839,15 @@ func (c *Collector) executeAndStore(ctx context.Context, session string, call *i
 			expiresAt: now.Add(c.ttl),
 		}
 		gpuChanged, hook = c.updateGPUBusyLocked(session, res)
+		uptimeHook = c.onUptimeObserved
 	}
 	c.mu.Unlock()
 
 	if gpuChanged && hook != nil {
 		hook(session)
+	}
+	if err == nil && res != nil && res.UptimeSec > 0 && uptimeHook != nil {
+		uptimeHook(session, res.UptimeSec, res.CollectedAt)
 	}
 
 	call.res = res

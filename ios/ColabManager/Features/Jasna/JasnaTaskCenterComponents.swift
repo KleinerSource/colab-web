@@ -550,7 +550,8 @@ struct TaskCenterStageStrip: View {
                 let stepColor = color(for: step)
                 let stepDetail = step.detail ?? ((step.status == "active" || step.status == "failed") ? progressText : nil)
                 let ratio = step.key == "processing" ? JasnaHelpers.parseSubStage(stepDetail).ratio : ""
-                let title = ratio.isEmpty ? step.label : "\(step.label) \(ratio)"
+                let stepLabel = (step.key == "uploading" && step.label == "上传 GD") ? "上传影片" : step.label
+                let title = ratio.isEmpty ? stepLabel : "\(stepLabel) \(ratio)"
 
                 VStack(alignment: .leading, spacing: 4) {
                     StageSegmentBar(
@@ -680,6 +681,7 @@ struct RunningManagedTaskCard: View {
                 }
 
                 FlowLayout(horizontalSpacing: 6, verticalSpacing: 5) {
+                    StatusBadge(text: modelBadgeText, color: .indigo, compact: true)
                     if let eta = JasnaHelpers.parseTaskRemainingTime(
                         task.progressText,
                         stage: task.effectiveStage,
@@ -693,7 +695,6 @@ struct RunningManagedTaskCard: View {
                     if task.external {
                         StatusBadge(text: "节点独立", color: .orange, compact: true)
                     }
-                    StatusBadge(text: modelBadgeText, color: .indigo, compact: true)
                 }
 
                 if !task.stages.isEmpty {

@@ -27,7 +27,7 @@ export const STAGE_LABELS: Record<string, { label: string; cls: string }> = {
   processing: { label: '推理修复中', cls: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30' },
   upscaling: { label: '超分增强中', cls: 'bg-fuchsia-500/15 text-fuchsia-400 border-fuchsia-500/30' },
   exporting: { label: '合成导出中', cls: 'bg-cyan-500/15 text-cyan-400 border-cyan-500/30' },
-  uploading: { label: '上传 Google Drive', cls: 'bg-indigo-500/15 text-indigo-400 border-indigo-500/30' },
+  uploading: { label: '上传影片中', cls: 'bg-indigo-500/15 text-indigo-400 border-indigo-500/30' },
   retrying: { label: '冷却等待重试', cls: 'bg-amber-500/15 text-amber-400 border-amber-500/30' },
   succeeded: { label: '已完成', cls: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30' },
   failed: { label: '失败', cls: 'bg-rose-500/15 text-rose-400 border-rose-500/30' },

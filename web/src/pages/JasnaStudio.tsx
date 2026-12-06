@@ -1219,7 +1219,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
       switch (stage) {
         case 'weights':
           toastTitle = '已启动 LTX 模型权重预下载';
-          toastDetail = '仅执行模型权重断点续传下载（不占用激活码、不重装 Jasna）';
+          toastDetail = '仅执行模型权重断点续传下载（不重装 Jasna）';
           break;
         case 'rclone':
           toastTitle = '已启动 rclone 组件配置';
@@ -1289,12 +1289,23 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
       await api.jasnaActivate(session, code);
       setInlineLicenseCode('');
       setActivateModalOpen(false);
+      setOverview((prev) =>
+        prev
+          ? {
+              ...prev,
+              env: {
+                ...prev.env,
+                activated: true,
+              },
+            }
+          : prev
+      );
       pushToast({
         type: 'success',
         title: 'Jasna 在线激活成功',
         detail: '激活状态已保存在目标设备，本地已自动清除激活码',
       });
-      await fetchOverview(true);
+      await fetchOverview(true, true);
     } catch (err) {
       pushToast({
         type: 'error',
@@ -2900,211 +2911,175 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
             {overview?.deploy &&
               (overview.deploy.stage === 'deploying' ||
                 overview.deploy.stage === 'failed' ||
-                overview.deploy.needs_confirm) && (
-                <div
-                  className={`rounded-xl border p-2.5 space-y-2 ${
-                    overview.deploy.stage === 'failed'
-                      ? 'border-rose-500/35 bg-rose-500/10'
-                      : 'border-amber-500/25 bg-amber-500/5'
-                  }`}
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                    <div className="flex items-center gap-1.5 min-w-0 font-medium">
-                      {overview.deploy.stage === 'failed' ? (
-                        <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
-                      ) : (
-                        <Loader2 className="w-3.5 h-3.5 text-amber-400 animate-spin shrink-0" />
-                      )}
-                      <span
-                        className={`truncate ${
-                          overview.deploy.stage === 'failed' ? 'text-rose-300' : 'text-amber-300'
-                        }`}
-                      >
-                        {overview.deploy.step ||
-                          (overview.deploy.stage === 'failed' ? '部署阶段失败' : '正在部署...')}
-                      </span>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                      {overview.deploy.stage === 'deploying' && (
-                        <span className="font-mono font-semibold text-amber-400">
-                          {(overview.deploy.progress || 0) > 0
-                            ? `${Math.round(overview.deploy.progress)}%`
-                            : '进行中'}
+                overview.deploy.needs_confirm) &&
+              (() => {
+                const deploy = overview.deploy;
+                const deployStages = deploy.stages || [];
+                const deployDoneCount = deployStages.filter(
+                  (s) => s.status === 'done' || s.status === 'skipped'
+                ).length;
+                const deployActiveIdx = deployStages.findIndex((s) => s.status === 'active');
+                const deployFailedIdx = deployStages.findIndex((s) => s.status === 'failed');
+                const deployStepIndex =
+                  deployActiveIdx >= 0
+                    ? deployActiveIdx + 1
+                    : deployFailedIdx >= 0
+                    ? deployFailedIdx + 1
+                    : deployDoneCount;
+                const deployStepRatio =
+                  deployStages.length > 0 ? `${deployStepIndex}/${deployStages.length}` : null;
+
+                return (
+                  <div
+                    className={`rounded-xl border px-2.5 py-2 space-y-1.5 ${
+                      deploy.stage === 'failed'
+                        ? 'border-rose-500/35 bg-rose-500/10'
+                        : 'border-amber-500/25 bg-amber-500/5'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                      <div className="flex items-center gap-2 min-w-0 flex-1">
+                        {deploy.stage === 'failed' ? (
+                          <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                        ) : (
+                          <Loader2 className="w-3.5 h-3.5 text-amber-400 animate-spin shrink-0" />
+                        )}
+                        <span
+                          className={`shrink-0 font-medium ${
+                            deploy.stage === 'failed' ? 'text-rose-300' : 'text-amber-300'
+                          }`}
+                        >
+                          {deploy.stage === 'failed' ? '部署失败' : '正在部署'}
                         </span>
-                      )}
-                      {overview.deploy.stage === 'failed' && (
-                        <>
-                          <select
-                            aria-label="模型权重下载方式"
-                            value={weightDownloadMethod}
-                            disabled={deploying}
-                            onChange={(e) =>
-                              setWeightDownloadMethod(
-                                e.target.value as 'auto' | 'chunked' | 'aria2c' | 'hf_cli' | 'official'
-                              )
-                            }
-                            className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] text-slate-700 dark:text-slate-200 cursor-pointer disabled:opacity-50"
-                            title="切换模型权重预下载引擎（若官方单连接被限速或卡住，推荐使用自动加速或并发分段引擎）"
+                        {deployStepRatio && (
+                          <span
+                            className={`shrink-0 font-mono text-[10px] font-semibold px-1.5 py-0.5 rounded ${
+                              deploy.stage === 'failed'
+                                ? 'bg-rose-500/20 text-rose-300'
+                                : 'bg-amber-500/15 text-amber-300'
+                            }`}
                           >
-                            <option value="auto">自动加速 (并发分段)</option>
-                            <option value="chunked">并发分段 (防限速)</option>
-                            <option value="aria2c">aria2c 多线程</option>
-                            <option value="hf_cli">hf-cli (HuggingFace)</option>
-                            <option value="official">官方 Jasna 原生</option>
-                          </select>
-                          {overview.deploy.failed_stage === 'weights' ? (
-                            <button
-                              type="button"
+                            {deployStepRatio}
+                          </span>
+                        )}
+                        {deploy.stage === 'deploying' && deploy.progress_text && (
+                          <span className="text-[11px] text-slate-500 dark:text-slate-400 font-mono truncate min-w-0">
+                            {deploy.progress_text}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                        {deploy.stage === 'deploying' && (
+                          <span className="font-mono font-semibold text-amber-400">
+                            {(deploy.progress || 0) > 0
+                              ? `${Math.round(deploy.progress)}%`
+                              : '进行中'}
+                          </span>
+                        )}
+                        {deploy.stage === 'failed' && (
+                          <>
+                            <select
+                              aria-label="模型权重下载方式"
+                              value={weightDownloadMethod}
                               disabled={deploying}
-                              onClick={() => void handleDeploy({ stage: 'weights' })}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold cursor-pointer disabled:opacity-50"
+                              onChange={(e) =>
+                                setWeightDownloadMethod(
+                                  e.target.value as 'auto' | 'chunked' | 'aria2c' | 'hf_cli' | 'official'
+                                )
+                              }
+                              className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] text-slate-700 dark:text-slate-200 cursor-pointer disabled:opacity-50"
+                              title="切换模型权重预下载引擎（若官方单连接被限速或卡住，推荐使用自动加速或并发分段引擎）"
                             >
-                              <RotateCcw className="w-3 h-3" /> 仅重试权重下载
-                            </button>
-                          ) : (
-                            <>
+                              <option value="auto">自动加速 (并发分段)</option>
+                              <option value="chunked">并发分段 (防限速)</option>
+                              <option value="aria2c">aria2c 多线程</option>
+                              <option value="hf_cli">hf-cli (HuggingFace)</option>
+                              <option value="official">官方 Jasna 原生</option>
+                            </select>
+                            {deploy.failed_stage === 'weights' ? (
                               <button
                                 type="button"
                                 disabled={deploying}
-                                onClick={() => void handleDeploy({ stage: 'resume' })}
+                                onClick={() => void handleDeploy({ stage: 'weights' })}
                                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold cursor-pointer disabled:opacity-50"
                               >
-                                <RotateCcw className="w-3 h-3" /> 从失败阶段继续
+                                <RotateCcw className="w-3 h-3" /> 仅重试权重下载
                               </button>
-                              {overview.deploy.failed_stage && (
+                            ) : (
+                              <>
                                 <button
                                   type="button"
                                   disabled={deploying}
-                                  onClick={() =>
-                                    void handleDeploy({
-                                      stage: overview.deploy!.failed_stage as
-                                        | 'runtime'
-                                        | 'rclone'
-                                        | 'weights',
-                                    })
-                                  }
-                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-amber-500/40 bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 font-medium cursor-pointer disabled:opacity-50"
+                                  onClick={() => void handleDeploy({ stage: 'resume' })}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold cursor-pointer disabled:opacity-50"
                                 >
-                                  仅重试当前阶段
+                                  <RotateCcw className="w-3 h-3" /> 从失败阶段继续
                                 </button>
-                              )}
-                            </>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => openTaskLogs('deploy')}
-                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-300 cursor-pointer"
-                          >
-                            <FileText className="w-3 h-3" /> 日志
-                          </button>
-                        </>
-                      )}
+                                {deploy.failed_stage && (
+                                  <button
+                                    type="button"
+                                    disabled={deploying}
+                                    onClick={() =>
+                                      void handleDeploy({
+                                        stage: deploy.failed_stage as
+                                          | 'runtime'
+                                          | 'rclone'
+                                          | 'weights',
+                                      })
+                                    }
+                                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-amber-500/40 bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 font-medium cursor-pointer disabled:opacity-50"
+                                  >
+                                    仅重试当前阶段
+                                  </button>
+                                )}
+                              </>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => openTaskLogs('deploy')}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-300 cursor-pointer"
+                            >
+                              <FileText className="w-3 h-3" /> 日志
+                            </button>
+                          </>
+                        )}
+                      </div>
                     </div>
-                  </div>
 
-                  {overview.deploy.stage === 'deploying' && (
-                    <div className="space-y-1">
+                    {deploy.stage === 'deploying' && (
                       <div className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
-                        {(overview.deploy.progress || 0) <= 0 ? (
+                        {(deploy.progress || 0) <= 0 ? (
                           <div className="h-full w-1/3 rounded-full bg-amber-500" />
                         ) : (
                           <div
                             className="h-full rounded-full bg-amber-500 transition-all duration-500"
-                            style={{ width: `${Math.min(100, Math.round(overview.deploy.progress))}%` }}
+                            style={{ width: `${Math.min(100, Math.round(deploy.progress))}%` }}
                           />
                         )}
                       </div>
-                      {overview.deploy.progress_text && (
-                        <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono truncate">
-                          {overview.deploy.progress_text}
-                        </div>
-                      )}
-                    </div>
-                  )}
+                    )}
 
-                  {overview.deploy.stages && overview.deploy.stages.length > 0 && (
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
-                      {overview.deploy.stages.map((st) => {
-                        const isDone = st.status === 'done' || st.status === 'skipped';
-                        const isActive = st.status === 'active';
-                        const isFailed = st.status === 'failed';
-                        const stageTarget =
-                          st.key === 'runtime' || st.key === 'rclone' || st.key === 'weights'
-                            ? st.key
-                            : null;
-                        return (
-                          <div
-                            key={st.key}
-                            className={`rounded-lg border px-2 py-1.5 text-[11px] flex items-center justify-between gap-1.5 ${
-                              isDone
-                                ? 'border-emerald-500/25 bg-emerald-500/10 text-emerald-300'
-                                : isActive
-                                ? 'border-amber-500/35 bg-amber-500/15 text-amber-300'
-                                : isFailed
-                                ? 'border-rose-500/35 bg-rose-500/15 text-rose-300'
-                                : 'border-slate-300/60 dark:border-slate-800 bg-slate-100/50 dark:bg-slate-900/50 text-slate-400'
-                            }`}
-                            title={st.error || st.detail || st.label}
-                          >
-                            <div className="flex items-center gap-1.5 min-w-0">
-                              {isDone ? (
-                                <CheckCircle2 className="w-3 h-3 shrink-0 text-emerald-400" />
-                              ) : isActive ? (
-                                <Loader2 className="w-3 h-3 shrink-0 animate-spin text-amber-400" />
-                              ) : isFailed ? (
-                                <AlertTriangle className="w-3 h-3 shrink-0 text-rose-400" />
-                              ) : (
-                                <Clock className="w-3 h-3 shrink-0 text-slate-500" />
-                              )}
-                              <div className="min-w-0">
-                                <div className="font-medium truncate">{st.label}</div>
-                                {(st.detail || st.error) && (
-                                  <div className="text-[10px] opacity-80 truncate font-mono">
-                                    {st.error || st.detail}
-                                  </div>
-                                )}
-                              </div>
-                            </div>
-                            <div className="shrink-0 flex items-center gap-1 font-mono text-[10px]">
-                              {isActive && st.progress > 0 && <span>{Math.round(st.progress)}%</span>}
-                              {st.status === 'skipped' && <span>跳过</span>}
-                              {isFailed && stageTarget && overview.deploy?.stage !== 'deploying' && (
-                                <button
-                                  type="button"
-                                  disabled={deploying}
-                                  onClick={() => void handleDeploy({ stage: stageTarget })}
-                                  className="px-1.5 py-0.5 rounded bg-rose-500/25 hover:bg-rose-500/40 text-rose-200 cursor-pointer"
-                                >
-                                  重试
-                                </button>
-                              )}
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
+                    {deploy.stage === 'failed' && deploy.error && (
+                      <div className="text-[11px] text-rose-300/90 font-mono break-all">
+                        {deploy.error}
+                      </div>
+                    )}
 
-                  {overview.deploy.stage === 'failed' && overview.deploy.error && (
-                    <div className="text-[11px] text-rose-300/90 font-mono break-all">
-                      {overview.deploy.error}
-                    </div>
-                  )}
-
-                  {overview.deploy.needs_confirm && (
-                    <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-2 flex items-center justify-between gap-2 text-xs">
-                      <span className="text-amber-300 truncate">{overview.deploy.confirm_prompt}</span>
-                      <button
-                        type="button"
-                        onClick={() => void handleConfirmPrompt('deploy', 'y')}
-                        className="px-2.5 py-1 rounded-lg bg-amber-500 text-slate-950 font-semibold shrink-0 cursor-pointer"
-                      >
-                        发送 y 确认
-                      </button>
-                    </div>
-                  )}
-                </div>
-              )}
+                    {deploy.needs_confirm && (
+                      <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-2 flex items-center justify-between gap-2 text-xs">
+                        <span className="text-amber-300 truncate">{deploy.confirm_prompt}</span>
+                        <button
+                          type="button"
+                          onClick={() => void handleConfirmPrompt('deploy', 'y')}
+                          className="px-2.5 py-1 rounded-lg bg-amber-500 text-slate-950 font-semibold shrink-0 cursor-pointer"
+                        >
+                          发送 y 确认
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
           </div>
 
           {!initialProbing && !jasnaReady && overview?.deploy?.stage !== 'deploying' && (

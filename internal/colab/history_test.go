@@ -87,3 +87,36 @@ func TestFindSessionCreatedAt(t *testing.T) {
 		t.Fatalf("expected missing session to return false")
 	}
 }
+
+func TestAppendSessionCreatedEvent(t *testing.T) {
+	dir := t.TempDir()
+	ts := time.Date(2026, 12, 6, 8, 51, 9, 123456000, time.UTC)
+
+	if err := AppendSessionCreatedEvent(dir, "517f47", "gpu-l4-s-ep1", "GPU", "L4", "STANDARD", ts, "reconcile"); err != nil {
+		t.Fatalf("AppendSessionCreatedEvent failed: %v", err)
+	}
+	got, ok := FindSessionCreatedAt(dir, "517f47", "gpu-l4-s-ep1")
+	if !ok {
+		t.Fatalf("expected appended session_created to be readable")
+	}
+	if !got.Equal(ts) {
+		t.Fatalf("got %v, want %v", got, ts)
+	}
+
+	// Second call for the same endpoint must be idempotent and keep original timestamp.
+	later := ts.Add(10 * time.Minute)
+	if err := AppendSessionCreatedEvent(dir, "517f47", "gpu-l4-s-ep1", "GPU", "L4", "STANDARD", later, "telemetry_uptime"); err != nil {
+		t.Fatalf("second AppendSessionCreatedEvent failed: %v", err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "history", "517f47.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lines := strings.Count(strings.TrimSpace(string(raw)), "\n") + 1; lines != 1 {
+		t.Fatalf("expected idempotent 1 line in history file, got %d:\n%s", lines, string(raw))
+	}
+	got2, ok := FindSessionCreatedAt(dir, "517f47", "gpu-l4-s-ep1")
+	if !ok || !got2.Equal(ts) {
+		t.Fatalf("expected original timestamp %v preserved, got %v (ok=%v)", ts, got2, ok)
+	}
+}

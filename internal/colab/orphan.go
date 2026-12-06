@@ -648,6 +648,7 @@ func (s *Service) ReconcileProvisionedSession(
 	}
 	provisionReconcileMu.Unlock()
 
+	s.recordSessionCreatedAt(acc.ID, finalName, ep, normVariant, normAcc, normShape, time.Now().UTC(), "reconcile")
 	s.InvalidateSessionsForAccount(acc.ID)
 
 	baseURL, _ := s.resolveOrphanAPIBases()

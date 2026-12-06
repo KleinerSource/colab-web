@@ -1526,7 +1526,9 @@ func (m *Manager) ActivateOnline(ctx context.Context, session, overrideCode stri
 	m.mu.Lock()
 	delete(m.envCompatCache, session)
 	m.mu.Unlock()
-	m.markOverviewStaleAndRefresh(session, nil)
+	m.markOverviewEnvAndRefresh(session, func(env *EnvStatus) {
+		env.Activated = true
+	})
 	if m.scheduler != nil {
 		m.scheduler.Nudge()
 	}
@@ -4492,8 +4494,18 @@ else:
         _env.pop("LD_LIBRARY_PATH", None)
     _canonical_cfg = os.path.expanduser(os.environ.get("JASNA_ONLINE_CONFIG_DIR") or "~/.jasna-studio/config-online")
     _legacy_cfg = os.path.join(_root, "config-online")
+    _xdg_default = os.path.expanduser("~/.config")
     _has_canonical = os.path.isdir(_canonical_cfg) and any(True for _, _, _fs in os.walk(_canonical_cfg) if _fs)
-    _env["XDG_CONFIG_HOME"] = _canonical_cfg if _has_canonical else _legacy_cfg
+    _has_legacy = os.path.isdir(_legacy_cfg) and any(True for _, _, _fs in os.walk(_legacy_cfg) if _fs)
+    _has_xdg = os.path.isdir(os.path.join(_xdg_default, "jasna")) and any(True for _, _, _fs in os.walk(os.path.join(_xdg_default, "jasna")) if _fs)
+    if _has_canonical:
+        _env["XDG_CONFIG_HOME"] = _canonical_cfg
+    elif _has_legacy:
+        _env["XDG_CONFIG_HOME"] = _legacy_cfg
+    elif _has_xdg:
+        _env["XDG_CONFIG_HOME"] = _xdg_default
+    else:
+        _env["XDG_CONFIG_HOME"] = _canonical_cfg
     _ver = ""
     _act = False
     try:
@@ -4507,8 +4519,14 @@ else:
     except Exception:
         pass
     try:
-        _ap = subprocess.run([_bin, "--activation-status"], cwd=_cur, env=_env, capture_output=True, text=True, timeout=15)
-        _act = (_ap.returncode == 0)
+        _ap = subprocess.run([_bin, "--activation-status"], cwd=_cur, env=_env, capture_output=True, text=True, timeout=25)
+        _aout = ((_ap.stdout or "") + "\n" + (_ap.stderr or "")).lower()
+        if any(_neg in _aout for _neg in ("not activated", "unactivated", "no license", "invalid license", "license expired")):
+            _act = False
+        elif any(_pos in _aout for _pos in ("jasna activated", "it checks your license online", "devices in use:", "activated successfully")):
+            _act = True
+        else:
+            _act = (_ap.returncode == 0)
     except Exception:
         pass
     print(%q + json.dumps({"version": _ver, "activated": _act}, ensure_ascii=False))

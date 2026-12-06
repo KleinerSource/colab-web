@@ -1201,6 +1201,65 @@ func TestSessionsAPIAndStopIdleRespectTelemetryGPUActivity(t *testing.T) {
 	}
 }
 
+func TestSessionsAPIBackfillsMissingCreatedAtFromTelemetryUptime(t *testing.T) {
+	tmp := t.TempDir()
+	sessFile := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessFile, []byte(`{"dev1":{"name":"dev1","endpoint":"m-s-123","accelerator":"L4","variant":"GPU","machine_shape":"STANDARD"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := config.NewStore(filepath.Join(tmp, "webcfg.json"), config.AppOverrides{
+		SessionConfigPath: sessFile,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	runner := &idleStatusStopMockRunner{}
+	svc := colab.NewService(runner, store)
+	defer svc.Shutdown()
+	jm, err := jobs.NewManager(runner, filepath.Join(tmp, "jobs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer jm.Shutdown()
+
+	telRunner := &telemetryBusyMockRunner{}
+	telCollector := telemetry.NewCollector(telRunner, store)
+	defer telCollector.Shutdown()
+
+	srv := New(Options{
+		Store:     store,
+		ColabSvc:  svc,
+		Jobs:      jm,
+		Telemetry: telCollector,
+		Terminal:  terminal.NewBridge(runner, store, nil),
+		AuthToken: "secret-123",
+	})
+
+	if _, err := telCollector.Collect(context.Background(), "dev1", true); err != nil {
+		t.Fatalf("Collect failed: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/sessions?force=1", nil)
+	req.Header.Set("Authorization", "Bearer secret-123")
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on GET /api/sessions, got %d %s", rec.Code, rec.Body.String())
+	}
+	var listResp struct {
+		Sessions []colab.SessionInfo `json:"sessions"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &listResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(listResp.Sessions) != 1 || listResp.Sessions[0].CreatedAt == nil || listResp.Sessions[0].CreatedAt.IsZero() {
+		t.Fatalf("expected backfilled CreatedAt on GET /api/sessions, got %+v", listResp.Sessions)
+	}
+}
+
 type telemetryBusyMockRunner struct{}
 
 func (m *telemetryBusyMockRunner) BuildCommandArgs(args ...string) []string { return args }

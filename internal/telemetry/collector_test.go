@@ -390,3 +390,47 @@ func (s *driverCUDAOnlySSH) OpenReadStream(ctx context.Context, session, remoteP
 func (s *driverCUDAOnlySSH) OpenWriteStream(ctx context.Context, session, remotePath string, r io.Reader) error {
 	return nil
 }
+
+func TestCollectorSetUptimeHook(t *testing.T) {
+	tmp := t.TempDir()
+	sessFile := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessFile, []byte(`{"active1":{"name":"active1","endpoint":"m-s-1"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := config.NewStore(filepath.Join(tmp, "webcfg.json"), config.AppOverrides{
+		SessionConfigPath: sessFile,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	collector := NewCollector(&spyRunner{}, store)
+	defer collector.Shutdown()
+
+	var (
+		mu          sync.Mutex
+		gotSession  string
+		gotUptime   float64
+		gotObserved time.Time
+		calls       int
+	)
+	collector.SetUptimeHook(func(session string, uptimeSec float64, collectedAt time.Time) {
+		mu.Lock()
+		gotSession = session
+		gotUptime = uptimeSec
+		gotObserved = collectedAt
+		calls++
+		mu.Unlock()
+	})
+
+	if _, err := collector.Collect(context.Background(), "active1", true); err != nil {
+		t.Fatalf("Collect failed: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if calls != 1 || gotSession != "active1" || gotUptime != 300 || gotObserved.IsZero() {
+		t.Fatalf("unexpected uptime hook invocation: calls=%d session=%q uptime=%v observed=%v", calls, gotSession, gotUptime, gotObserved)
+	}
+}

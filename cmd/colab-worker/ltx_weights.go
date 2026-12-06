@@ -913,7 +913,7 @@ func ensureLTXModelWeightsOfficial(
 	var dlErr error
 	if method == weightDownloadMethodOfficial {
 		if logBoth != nil {
-			logBoth(fmt.Sprintf("[jasna-studio] 正在通过官方 Jasna 程序预下载 LTX 模型权重（模型: %s, 分支: %s, 隔离激活配置，不占用激活码）...", model, branch))
+			logBoth(fmt.Sprintf("[jasna-studio] 正在通过官方 Jasna 程序预下载 LTX 模型权重（模型: %s, 分支: %s）...", model, branch))
 		}
 		if onProgress != nil {
 			onProgress(0, "正在启动官方 Jasna 校验并准备下载模型权重...")

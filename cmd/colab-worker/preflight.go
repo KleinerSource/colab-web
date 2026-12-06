@@ -355,7 +355,7 @@ func buildWeightsPreflightCheck(res LTXWeightInspectResult, jasnaInstalled bool)
 		chk.Summary = fmt.Sprintf("尚未下载 LTX 模型权重（缺 %d/%d 个，模型 %s · 分支 %s，将在一键部署时自动预下载）", missing, total, res.Model, res.Branch)
 	}
 	if len(res.MissingFiles) > 0 {
-		chk.Detail = "缺失文件: " + strings.Join(res.MissingFiles, ", ") + "（预下载不占用激活码，支持断点续传）"
+		chk.Detail = "缺失文件: " + strings.Join(res.MissingFiles, ", ") + "（支持断点续传）"
 	}
 	return chk
 }

@@ -584,7 +584,7 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
                 onChange={(e) => setDownloadWeights(e.target.checked)}
                 className="accent-amber-500"
               />
-              部署阶段同步预下载 LTX 模型权重（不占用激活码，支持断点续传与单阶段重试）
+              部署阶段同步预下载 LTX 模型权重（支持断点续传与单阶段重试）
             </label>
             {downloadWeights && (
               <div className="pl-5 flex flex-wrap items-center gap-2">

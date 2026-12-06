@@ -359,7 +359,7 @@ func TestParseLTXProgressHandlesTrailingCRAndConcatenatedBarsAndClampTail(t *tes
 
 func TestBuildTaskStages(t *testing.T) {
 	// 1. Steady-state already-activated LTX VM: even legacy InputSource="url" must NOT show downloading badge;
-	//    LTX run + auto_upload -> 5 stages: scanning, encoding, denoising, exporting (合成导出), uploading (上传 GD).
+	//    LTX run + auto_upload -> 5 stages: scanning, encoding, denoising, exporting (合成导出), uploading (上传影片).
 	ltxTask := &TaskStatus{
 		ID:           "jasna_12345678",
 		Mode:         "run",
@@ -389,7 +389,7 @@ func TestBuildTaskStages(t *testing.T) {
 	if stages[3].Key != "exporting" || stages[3].Label != "合成导出" || stages[3].Status != "pending" {
 		t.Fatalf("unexpected exporting stage: %+v", stages[3])
 	}
-	if stages[4].Key != "uploading" || stages[4].Status != "pending" {
+	if stages[4].Key != "uploading" || stages[4].Label != "上传影片" || stages[4].Status != "pending" {
 		t.Fatalf("unexpected uploading stage: %+v", stages[4])
 	}
 

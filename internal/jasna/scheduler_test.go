@@ -3880,3 +3880,131 @@ func TestSchedulerOnlyRequeuesUnfinishedTasksWhenDeviceDeletedNotTempOffline(t *
 		t.Fatalf("expected deleted device to return unfinished retrying task to StatePending, got state=%s node=%q", afterDelete.State, afterDelete.AssignedNode)
 	}
 }
+
+func TestSchedulerDoesNotShowLicenseCooldownWhileTaskRunning(t *testing.T) {
+	tmp := t.TempDir()
+	sessFile := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessFile, []byte(`{"n_run":{"name":"n_run","endpoint":"m-s-n_run"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "config.json"), config.AppOverrides{
+		SessionConfigPath: sessFile,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	runner := &mockReclaimColabRunner{}
+	runner.setSessions(
+		"[n_run] m-s-n_run | Hardware: L4 | Shape: Standard | Variant: GPU\n",
+		"[n_run] m-s-n_run | Hardware: L4 | Shape: Standard | Variant: GPU | Status: IDLE\n",
+	)
+	colabSvc := colab.NewService(runner, store)
+	defer colabSvc.Shutdown()
+	if _, err := colabSvc.ListSessionsWithOptions(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+
+	reg := nodes.NewRegistry(store, colabSvc)
+	mgr := NewManager(&spyRunner{}, store, nil, nil)
+	mgr.SetRegistry(reg)
+	defer mgr.Shutdown()
+
+	started1mAgo := time.Now().UTC().Add(-1 * time.Minute).Format(time.RFC3339)
+
+	// 1. Active running task: must NOT show license cooldown or mark EligibleForRun=false.
+	mgr.mu.Lock()
+	mgr.overviewCache["n_run"] = overviewCacheEntry{
+		fetchedAt: time.Now(),
+		data: &DeviceOverview{
+			Session:       "n_run",
+			MaxConcurrent: 1,
+			GPUs:          []GPUStatus{{Index: 0, Name: "NVIDIA L4", MemTotalMB: 22528}},
+			Env:           EnvStatus{JasnaInstalled: true, Activated: true, WorkerVersion: minWorkerVersionForStaging, DiskFreeGB: 100, ActiveSlots: 1},
+			Tasks: []TaskStatus{{
+				ID:             "jasna_active1",
+				Mode:           "run",
+				Stage:          "processing",
+				TmuxAlive:      true,
+				JasnaStartedAt: started1mAgo,
+			}},
+		},
+	}
+	mgr.mu.Unlock()
+
+	candsRunning := mgr.scheduler.EvaluateNodes(context.Background())
+	if len(candsRunning) != 1 {
+		t.Fatalf("expected 1 candidate, got %d", len(candsRunning))
+	}
+	cRunning := candsRunning[0]
+	if !cRunning.EligibleForRun || cRunning.LicenseCooldownUntil != "" || cRunning.FreeSlots != 0 {
+		t.Fatalf("expected active running node EligibleForRun=true, no LicenseCooldownUntil, FreeSlots=0; got eligible=%v cd=%q free=%d reasons=%v",
+			cRunning.EligibleForRun, cRunning.LicenseCooldownUntil, cRunning.FreeSlots, cRunning.IneligibleReasons)
+	}
+	for _, r := range cRunning.IneligibleReasons {
+		if strings.Contains(r, "激活码冷却中") {
+			t.Fatalf("unexpected cooldown reason while task running: %v", cRunning.IneligibleReasons)
+		}
+	}
+
+	// 2. Cleanly succeeded task within 15m: must NOT show failure cooldown either.
+	mgr.mu.Lock()
+	mgr.overviewCache["n_run"] = overviewCacheEntry{
+		fetchedAt: time.Now(),
+		data: &DeviceOverview{
+			Session:       "n_run",
+			MaxConcurrent: 1,
+			GPUs:          []GPUStatus{{Index: 0, Name: "NVIDIA L4", MemTotalMB: 22528}},
+			Env:           EnvStatus{JasnaInstalled: true, Activated: true, WorkerVersion: minWorkerVersionForStaging, DiskFreeGB: 100},
+			Tasks: []TaskStatus{{
+				ID:             "jasna_done1",
+				Mode:           "run",
+				Stage:          "succeeded",
+				TmuxAlive:      false,
+				JasnaStartedAt: started1mAgo,
+			}},
+		},
+	}
+	mgr.mu.Unlock()
+
+	candsDone := mgr.scheduler.EvaluateNodes(context.Background())
+	if len(candsDone) != 1 || candsDone[0].LicenseCooldownUntil != "" || !candsDone[0].EligibleForRun {
+		t.Fatalf("expected succeeded task NOT to show cooldown, got %+v", candsDone)
+	}
+
+	// 3. Failed task within 15m of JasnaStartedAt: MUST enforce & show license cooldown countdown.
+	mgr.mu.Lock()
+	mgr.overviewCache["n_run"] = overviewCacheEntry{
+		fetchedAt: time.Now(),
+		data: &DeviceOverview{
+			Session:       "n_run",
+			MaxConcurrent: 1,
+			GPUs:          []GPUStatus{{Index: 0, Name: "NVIDIA L4", MemTotalMB: 22528}},
+			Env:           EnvStatus{JasnaInstalled: true, Activated: true, WorkerVersion: minWorkerVersionForStaging, DiskFreeGB: 100},
+			Tasks: []TaskStatus{{
+				ID:             "jasna_fail1",
+				Mode:           "run",
+				Stage:          "failed",
+				LastStage:      "processing",
+				TmuxAlive:      false,
+				JasnaStartedAt: started1mAgo,
+			}},
+		},
+	}
+	mgr.mu.Unlock()
+
+	candsFailed := mgr.scheduler.EvaluateNodes(context.Background())
+	if len(candsFailed) != 1 || candsFailed[0].LicenseCooldownUntil == "" || candsFailed[0].EligibleForRun {
+		t.Fatalf("expected failed task within 15m to enforce cooldown countdown, got %+v", candsFailed)
+	}
+	foundCD := false
+	for _, r := range candsFailed[0].IneligibleReasons {
+		if strings.Contains(r, "激活码冷却中") {
+			foundCD = true
+		}
+	}
+	if !foundCD {
+		t.Fatalf("expected failed task IneligibleReasons to contain cooldown countdown, got %v", candsFailed[0].IneligibleReasons)
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path"
 	"path/filepath"
@@ -558,6 +559,79 @@ func (s *Service) SetTierFetcher(fn func(ctx context.Context, acc config.Account
 	s.hookMu.Unlock()
 }
 
+func (s *Service) cacheSessionCreatedAt(endpoint string, ts time.Time) {
+	ep := strings.TrimSpace(endpoint)
+	if ep == "" || ts.IsZero() {
+		return
+	}
+	utc := ts.UTC()
+	s.createdMu.Lock()
+	if s.sessionCreatedCache == nil {
+		s.sessionCreatedCache = make(map[string]time.Time)
+	}
+	if len(s.sessionCreatedCache) >= 512 {
+		s.sessionCreatedCache = make(map[string]time.Time)
+	}
+	s.sessionCreatedCache[ep] = utc
+	s.createdMu.Unlock()
+}
+
+func (s *Service) recordSessionCreatedAt(accountID, sessionName, endpoint, variant, accelerator, machineShape string, createdAt time.Time, source string) bool {
+	if s == nil || s.store == nil {
+		return false
+	}
+	ep := strings.TrimSpace(endpoint)
+	if ep == "" || createdAt.IsZero() {
+		return false
+	}
+	if s.resolveSessionCreatedAt(accountID, sessionName, ep) != nil {
+		return false
+	}
+	ts := createdAt.UTC()
+	s.cacheSessionCreatedAt(ep, ts)
+	if sessPath := s.resolveSessionFilePath(accountID); strings.TrimSpace(sessPath) != "" {
+		_ = AppendSessionCreatedEvent(filepath.Dir(sessPath), sessionName, ep, variant, accelerator, machineShape, ts, source)
+	}
+	return true
+}
+
+// BackfillSessionCreatedAtFromUptime estimates and persists a missing session_created timestamp
+// using observed VM uptime (e.g. from /proc/uptime) when no authoritative creation record exists.
+func (s *Service) BackfillSessionCreatedAtFromUptime(rawSession string, uptimeSec float64, observedAt time.Time) bool {
+	if s == nil || s.store == nil || !s.store.IsColabEnabled() {
+		return false
+	}
+	if math.IsNaN(uptimeSec) || math.IsInf(uptimeSec, 0) || uptimeSec <= 0 || uptimeSec > 30*3600 {
+		return false
+	}
+	trimmed := strings.TrimSpace(rawSession)
+	if trimmed == "" || trimmed == config.LocalNodeKey || strings.HasPrefix(strings.ToLower(trimmed), "ssh::") {
+		return false
+	}
+	ref, err := s.parseRef(trimmed)
+	if err != nil {
+		return false
+	}
+	acc := s.resolveAccount(ref.AccountID)
+	sessPath := s.resolveSessionFilePath(acc.ID)
+	if strings.TrimSpace(sessPath) == "" {
+		return false
+	}
+	localMap, err := loadLocalSessions(sessPath)
+	if err != nil {
+		return false
+	}
+	loc, ok := localMap[ref.SessionName]
+	if !ok || strings.TrimSpace(loc.Endpoint) == "" {
+		return false
+	}
+	if observedAt.IsZero() {
+		observedAt = time.Now().UTC()
+	}
+	estimated := observedAt.UTC().Add(-time.Duration(uptimeSec * float64(time.Second)))
+	return s.recordSessionCreatedAt(acc.ID, ref.SessionName, loc.Endpoint, loc.Variant, loc.Accelerator, loc.MachineShape, estimated, "telemetry_uptime")
+}
+
 func (s *Service) resolveSessionCreatedAt(accountID, sessionName, endpoint string) *time.Time {
 	ep := strings.TrimSpace(endpoint)
 	if ep != "" {
@@ -596,15 +670,7 @@ func (s *Service) resolveSessionCreatedAt(accountID, sessionName, endpoint strin
 	for _, dir := range dirs {
 		if ts, ok := FindSessionCreatedAt(dir, sessionName, ep); ok && !ts.IsZero() {
 			if ep != "" {
-				s.createdMu.Lock()
-				if s.sessionCreatedCache == nil {
-					s.sessionCreatedCache = make(map[string]time.Time)
-				}
-				if len(s.sessionCreatedCache) >= 512 {
-					s.sessionCreatedCache = make(map[string]time.Time)
-				}
-				s.sessionCreatedCache[ep] = ts
-				s.createdMu.Unlock()
+				s.cacheSessionCreatedAt(ep, ts)
 			}
 			t := ts
 			return &t
@@ -1097,6 +1163,17 @@ func (s *Service) enrichSessionWithActivity(sess *SessionInfo) {
 	}
 	if sess.WorkDir == "" {
 		sess.WorkDir = "/content"
+	}
+	if sess.CreatedAt == nil {
+		if ep := strings.TrimSpace(sess.Endpoint); ep != "" {
+			s.createdMu.RLock()
+			cached, ok := s.sessionCreatedCache[ep]
+			s.createdMu.RUnlock()
+			if ok && !cached.IsZero() {
+				t := cached
+				sess.CreatedAt = &t
+			}
+		}
 	}
 	if sess.IsOrphan {
 		return

@@ -226,7 +226,18 @@ func resolveJasnaOnlineConfigDir(jasnaRoot string) string {
 			if dirHasRegularFiles(cand) {
 				_ = os.MkdirAll(canonical, 0o700)
 				if err := copyDirContents(cand, canonical); err == nil && dirHasRegularFiles(canonical) {
-					break
+					return canonical
+				}
+			}
+		}
+		if strings.TrimSpace(jasnaOnlineConfigDirOverride) == "" && strings.TrimSpace(os.Getenv("JASNA_ONLINE_CONFIG_DIR")) == "" {
+			if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+				xdgDefaultJasna := filepath.Join(home, ".config", "jasna")
+				if dirHasRegularFiles(xdgDefaultJasna) {
+					targetJasna := filepath.Join(canonical, "jasna")
+					if err := copyDirContents(xdgDefaultJasna, targetJasna); err == nil {
+						_ = os.Chmod(canonical, 0o700)
+					}
 				}
 			}
 		}
@@ -425,11 +436,39 @@ func parseJasnaVersionOutput(stdout, stderr string) string {
 	return pickFrom(stderr)
 }
 
-func checkActivationStatus(jasnaRoot string) bool {
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	_, _, err := runJasnaBinarySplit(ctx, jasnaRoot, "", true, "--activation-status")
+func isJasnaActivationPositive(stdout, stderr string, err error) bool {
+	combined := strings.ToLower(stdout + "\n" + stderr)
+	for _, neg := range []string{
+		"not activated",
+		"unactivated",
+		"no license",
+		"invalid license",
+		"license expired",
+		"activation required",
+		"未激活",
+	} {
+		if strings.Contains(combined, neg) {
+			return false
+		}
+	}
+	for _, pos := range []string{
+		"jasna activated",
+		"it checks your license online",
+		"devices in use:",
+		"activated successfully",
+	} {
+		if strings.Contains(combined, pos) {
+			return true
+		}
+	}
 	return err == nil
+}
+
+func checkActivationStatus(jasnaRoot string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	stdout, stderr, err := runJasnaBinarySplit(ctx, jasnaRoot, "", true, "--activation-status")
+	return isJasnaActivationPositive(stdout, stderr, err)
 }
 
 func ffprobeHasVideo(filePath string) bool {
@@ -1377,7 +1416,7 @@ func cmdDeployRun() error {
 			if ver == "" {
 				ver = strings.TrimSpace(m.Version)
 			}
-			logBoth(fmt.Sprintf("[jasna-studio] 准备通过「%s」预下载 LTX 模型权重（模型: %s，隔离激活配置，不占用激活码）",
+			logBoth(fmt.Sprintf("[jasna-studio] 准备通过「%s」预下载 LTX 模型权重（模型: %s）",
 				weightDownloadMethodLabel(m.WeightDownloadMethod), modelOrReason))
 			fileCount, branch, err := ensureLTXModelWeightsOfficial(
 				context.Background(),
@@ -1836,9 +1875,9 @@ func cmdActivate() error {
 	ctx, cancel := context.WithTimeout(context.Background(), activateExecTimeout)
 	defer cancel()
 	out, actErr := activateRunJasnaFn(ctx, jasnaRoot, "", true, "--online", "--license-code", code)
-	_ = os.Remove(envProbeCachePath())
 	trimmed := strings.TrimSpace(out)
 	if actErr != nil {
+		_ = os.Remove(envProbeCachePath())
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			if trimmed != "" {
 				return fmt.Errorf("Jasna 在线激活超时（超过 %d 秒未完成）：\n%s", int(activateExecTimeout/time.Second), trimmed)
@@ -1850,6 +1889,11 @@ func cmdActivate() error {
 			return errors.New(trimmed)
 		}
 		return fmt.Errorf("在线激活失败: %w", actErr)
+	}
+	if ver := extractVersionFromCurrentLink(jasnaRoot); ver != "" {
+		seedEnvProbeCache(jasnaRoot, ver, true)
+	} else {
+		_ = os.Remove(envProbeCachePath())
 	}
 	if trimmed != "" {
 		fmt.Println(trimmed)

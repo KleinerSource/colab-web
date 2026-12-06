@@ -236,10 +236,17 @@ func (s *Server) handleAdoptOrphanSession(w http.ResponseWriter, r *http.Request
 		fmt.Sprintf("Endpoint: %s -> Key: %s", ep, sess.Key),
 		accID, sess.Key, "devices")
 
+	sessKey := sess.Key
+	missingCreatedAt := sess.CreatedAt == nil
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		_, _ = s.colabSvc.ListSessionsWithOptions(ctx, true)
+		if missingCreatedAt && s.telemetry != nil {
+			telCtx, telCancel := context.WithTimeout(context.Background(), 20*time.Second)
+			_, _ = s.telemetry.Collect(telCtx, sessKey, false)
+			telCancel()
+		}
 		if s.nodeReg != nil {
 			s.nodeReg.EmitSnapshot()
 		}

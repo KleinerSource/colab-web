@@ -1069,10 +1069,10 @@ func runJasnaWithInPlaceRetry(
 				}
 				waitDur := backoffSteps[idx]
 				errSummary := truncateStr(wErr.Error(), 240)
-				logBoth(fmt.Sprintf("[jasna-studio] LTX 模型权重预下载失败（未启动 Jasna，不占用激活码）: %s；将在 %s 后自动断点续传重试（第 %d 次）...", errSummary, formatShortDurationCN(waitDur), weightFailCount))
+				logBoth(fmt.Sprintf("[jasna-studio] LTX 模型权重预下载失败: %s；将在 %s 后自动断点续传重试（第 %d 次）...", errSummary, formatShortDurationCN(waitDur), weightFailCount))
 				setStage("downloading_weights", 0, errSummary, "", "")
 				ok := workerRetrySleepFn(ctx, waitDur, func(rem time.Duration) {
-					updateProgressText("downloading_weights", fmt.Sprintf("LTX 权重下载失败（未占用激活码），%s 后断点续传重试（第 %d 次）", formatShortDurationCN(rem), weightFailCount))
+					updateProgressText("downloading_weights", fmt.Sprintf("LTX 权重下载失败，%s 后断点续传重试（第 %d 次）", formatShortDurationCN(rem), weightFailCount))
 				})
 				if !ok {
 					return nil, 130, errors.New("用户手动取消")

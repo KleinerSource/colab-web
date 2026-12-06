@@ -892,9 +892,9 @@ func ParseTaskStageAndProgressForModel(stage, mode, model, upscale, rawText stri
 			return stage, 99, "传输完成，正在校验文件哈希...", needsConfirm, confirmPrompt
 		}
 		if m := reRenamedSuffix.FindStringSubmatch(stageSlice); len(m) == 2 {
-			return stage, 2, fmt.Sprintf("已重命名为 %s，正在连接 Google Drive...", m[1]), needsConfirm, confirmPrompt
+			return stage, 2, fmt.Sprintf("已重命名为 %s，正在连接远程存储...", m[1]), needsConfirm, confirmPrompt
 		}
-		return stage, 0, "正在准备上传至 Google Drive...", needsConfirm, confirmPrompt
+		return stage, 0, "正在准备上传影片...", needsConfirm, confirmPrompt
 	}
 	return stage, 0, "", needsConfirm, confirmPrompt
 }
@@ -1669,7 +1669,7 @@ func BuildTaskStages(t *TaskStatus, rawTail string) []StageStep {
 		}
 	}
 	if (t.AutoUpload && t.Mode == "run") || curKey == "uploading" {
-		steps = append(steps, StageStep{Key: "uploading", Label: "上传 GD"})
+		steps = append(steps, StageStep{Key: "uploading", Label: "上传影片"})
 	}
 
 	if t.Stage == "succeeded" {

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"jasna-studio/internal/config"
 )
@@ -398,6 +399,12 @@ func TestReconcileProvisionedSessionAdoptsOnlyNewMatchingOrphan(t *testing.T) {
 	if info.Endpoint != epNewG4 || info.Name != "e14207" || info.Key != "acc_ultra::e14207" || info.IsOrphan {
 		t.Fatalf("unexpected adopted SessionInfo: %+v", info)
 	}
+	if info.CreatedAt == nil || info.CreatedAt.IsZero() {
+		t.Fatalf("expected reconciled session to record non-zero CreatedAt")
+	}
+	if histTS, ok := FindSessionCreatedAt(filepath.Dir(accSessionsPath), "e14207", epNewG4); !ok || histTS.IsZero() {
+		t.Fatalf("expected session_created history record for reconciled session, ok=%v ts=%v", ok, histTS)
+	}
 	if !HasLocalSession(accSessionsPath, "e14207") {
 		t.Fatalf("expected e14207 to be written to %s", accSessionsPath)
 	}
@@ -416,5 +423,68 @@ func TestReconcileProvisionedSessionAdoptsOnlyNewMatchingOrphan(t *testing.T) {
 	}
 	if adopted2 || info2 != nil {
 		t.Fatalf("expected no second adoption, got adopted=%v info=%+v", adopted2, info2)
+	}
+}
+
+func TestBackfillSessionCreatedAtFromUptime(t *testing.T) {
+	runner := &orphanAdoptMockRunner{}
+	svc, _, accSessionsPath := setupOrphanTestService(t, httptest.NewServer(http.NotFoundHandler()), runner)
+	const ep = "gpu-l4-s-backfill-517"
+	if err := upsertLocalSession(accSessionsPath, localSessionState{
+		Name:         "517f47",
+		Endpoint:     ep,
+		Variant:      "GPU",
+		Accelerator:  "L4",
+		MachineShape: "STANDARD",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reject non-Colab keys and out-of-range uptimes.
+	if svc.BackfillSessionCreatedAtFromUptime("local", 120, time.Now()) {
+		t.Fatalf("expected local node key to be rejected")
+	}
+	if svc.BackfillSessionCreatedAtFromUptime("ssh::srv_1", 120, time.Now()) {
+		t.Fatalf("expected ssh node key to be rejected")
+	}
+	if svc.BackfillSessionCreatedAtFromUptime("acc_ultra::517f47", 0, time.Now()) {
+		t.Fatalf("expected non-positive uptime to be rejected")
+	}
+	if svc.BackfillSessionCreatedAtFromUptime("acc_ultra::517f47", float64(31*3600), time.Now()) {
+		t.Fatalf("expected excessive uptime (>30h) to be rejected")
+	}
+
+	observed := time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC)
+	if !svc.BackfillSessionCreatedAtFromUptime("acc_ultra::517f47", 600, observed) {
+		t.Fatalf("expected uptime backfill to succeed")
+	}
+	want := observed.Add(-600 * time.Second)
+	resolved := svc.resolveSessionCreatedAt("acc_ultra", "517f47", ep)
+	if resolved == nil || !resolved.Equal(want) {
+		t.Fatalf("expected resolved CreatedAt=%v, got %v", want, resolved)
+	}
+	histTS, ok := FindSessionCreatedAt(filepath.Dir(accSessionsPath), "517f47", ep)
+	if !ok || !histTS.Equal(want) {
+		t.Fatalf("expected persisted history CreatedAt=%v, got %v (ok=%v)", want, histTS, ok)
+	}
+
+	// Enriching cached SessionInfo without CreatedAt should populate it from cache immediately.
+	sess := SessionInfo{
+		Key:       "acc_ultra::517f47",
+		AccountID: "acc_ultra",
+		Name:      "517f47",
+		Endpoint:  ep,
+	}
+	svc.enrichSessionWithActivity(&sess)
+	if sess.CreatedAt == nil || !sess.CreatedAt.Equal(want) {
+		t.Fatalf("expected enrichSessionWithActivity to populate CreatedAt=%v, got %v", want, sess.CreatedAt)
+	}
+
+	// Subsequent backfill calls must NOT overwrite existing authoritative record.
+	if svc.BackfillSessionCreatedAtFromUptime("acc_ultra::517f47", 120, observed.Add(time.Hour)) {
+		t.Fatalf("expected duplicate backfill to return false and preserve existing record")
+	}
+	if still := svc.resolveSessionCreatedAt("acc_ultra", "517f47", ep); still == nil || !still.Equal(want) {
+		t.Fatalf("expected original CreatedAt=%v to remain unchanged, got %v", want, still)
 	}
 }

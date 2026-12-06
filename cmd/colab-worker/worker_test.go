@@ -1032,6 +1032,50 @@ func TestCmdActivateAlwaysPassesOnlineAndLicenseCodeFlag(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "Jasna 在线激活超时") {
 		t.Fatalf("expected localized timeout error, got %v", err)
 	}
+
+	// 4. Symlinked release seeds env_probe_cache with Activated=true immediately on cmdActivate success.
+	activateExecTimeout = 5 * time.Second
+	activateRunJasnaFn = func(ctx context.Context, root, licenseCode string, clearLicense bool, args ...string) (string, error) {
+		return "Jasna activated.", nil
+	}
+	relRoot := filepath.Join(tmp, "jasna-sym")
+	relDir := filepath.Join(relRoot, "releases", "v0.13.0-1796547299-1277")
+	if err := os.MkdirAll(relDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(relDir, "jasna"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(relDir, filepath.Join(relRoot, "current")); err == nil {
+		if err := runWithStdin(map[string]string{
+			"jasna_root":   relRoot,
+			"license_code": "TEST-CODE-SYMLINK",
+		}); err != nil {
+			t.Fatalf("expected symlinked cmdActivate success, got %v", err)
+		}
+		var seeded envProbeCache
+		if err := loadJSON(envProbeCachePath(), &seeded); err != nil {
+			t.Fatalf("expected seeded env probe cache, got %v", err)
+		}
+		if !seeded.Activated || seeded.JasnaVersion != "0.13.0" {
+			t.Fatalf("expected seeded cache activated=true version=0.13.0, got %+v", seeded)
+		}
+	}
+}
+
+func TestIsJasnaActivationPositive(t *testing.T) {
+	if !isJasnaActivationPositive("Jasna: installation verified.\nJasna activated. It checks your license online while it uses supporter models.\nDevices in use: 0 of 3", "", errors.New("exit status 1")) {
+		t.Fatalf("expected positive activation output to return true even with non-zero exit")
+	}
+	if isJasnaActivationPositive("Jasna is not activated.", "", nil) {
+		t.Fatalf("expected explicit unactivated output to return false even with exit 0")
+	}
+	if !isJasnaActivationPositive("", "", nil) {
+		t.Fatalf("expected clean exit 0 fallback to return true")
+	}
+	if isJasnaActivationPositive("", "unknown error", errors.New("exit status 1")) {
+		t.Fatalf("expected non-zero exit without positive text to return false")
+	}
 }
 
 func TestResolveJasnaOnlineConfigDirMigratesLegacyAndSurvivesRootDrift(t *testing.T) {

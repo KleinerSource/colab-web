@@ -214,6 +214,11 @@ func (s *Server) bindEventHooks() {
 		s.telemetry.SetGPUActivityHook(func(_ string) {
 			s.emitSessionsUpdate()
 		})
+		s.telemetry.SetUptimeHook(func(session string, uptimeSec float64, collectedAt time.Time) {
+			if s.colabSvc != nil && s.colabSvc.BackfillSessionCreatedAtFromUptime(session, uptimeSec, collectedAt) {
+				s.emitSessionsUpdate()
+			}
+		})
 	}
 	if s.jobs != nil {
 		s.syncJobActivityChange()

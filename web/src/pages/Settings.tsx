@@ -115,8 +115,8 @@ const NOTIFY_TYPES: NotifyToggleItem[] = [
   },
   {
     key: 'notify_jasna_uploaded',
-    label: 'Jasna Drive 上传完成',
-    desc: 'Jasna 成品自动上传 Google Drive 并完成哈希校验后推送',
+    label: 'Jasna 影片上传完成',
+    desc: 'Jasna 成品自动上传远程存储并完成哈希校验后推送',
   },
   {
     key: 'notify_jasna_failed',

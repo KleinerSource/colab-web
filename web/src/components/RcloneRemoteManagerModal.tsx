@@ -362,6 +362,7 @@ export const RcloneRemoteManagerModal: React.FC<RcloneRemoteManagerModalProps> =
       });
       setCfg(res.config);
       setRawText(res.config.content || '');
+      oauthFlowRef.current = null;
       setOauthFlow(null);
       setOauthCallbackUrl('');
       setEditingOriginalName('');
@@ -383,6 +384,9 @@ export const RcloneRemoteManagerModal: React.FC<RcloneRemoteManagerModalProps> =
         title: res.test_ok ? `${res.remote} 授权完成并验证可用` : `${res.remote} 已保存，连通性待确认`,
         detail: res.test_message,
       });
+      if (res.test_ok) {
+        onClose();
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       setAddTestResult({ ok: false, msg });
@@ -464,17 +468,13 @@ export const RcloneRemoteManagerModal: React.FC<RcloneRemoteManagerModalProps> =
         provider: preset.provider,
         fields: mergedFields,
       });
+      const wasEditing = Boolean(editingOriginalName);
       setCfg(res.config);
       setRawText(res.config.content || '');
       setEditingOriginalName('');
       setExistingObscuredPass('');
       setExtraFields({});
       onUpdated?.(res.config, res.remote);
-      pushToast({
-        type: 'success',
-        title: editingOriginalName ? `已更新云盘 ${res.remote}` : `已保存云盘 ${res.remote}`,
-        detail: preset.label,
-      });
 
       if (andTest) {
         const testRes = await api.jasnaTestRcloneRemote(session, res.remote);
@@ -483,8 +483,23 @@ export const RcloneRemoteManagerModal: React.FC<RcloneRemoteManagerModalProps> =
           ...prev,
           [res.remote]: { ok: testRes.ok, msg: testRes.message },
         }));
+        pushToast({
+          type: testRes.ok ? 'success' : 'warning',
+          title: testRes.ok
+            ? `${wasEditing ? '已更新' : '已保存'}云盘 ${res.remote} 并验证可用`
+            : `${res.remote} 已保存，连通性待确认`,
+          detail: testRes.message || preset.label,
+        });
+        if (testRes.ok) {
+          onClose();
+        }
       } else {
-        setTab('list');
+        pushToast({
+          type: 'success',
+          title: wasEditing ? `已更新云盘 ${res.remote}` : `已保存云盘 ${res.remote}`,
+          detail: preset.label,
+        });
+        onClose();
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -496,18 +511,23 @@ export const RcloneRemoteManagerModal: React.FC<RcloneRemoteManagerModalProps> =
   };
 
   const handleSaveRaw = async () => {
+    const wasClearAll = clearAll;
     setSaving(true);
     try {
       const res = await api.jasnaSaveRcloneConfig(session, {
-        content: clearAll ? '' : rawText,
-        clear: clearAll,
+        content: wasClearAll ? '' : rawText,
+        clear: wasClearAll,
       });
       setCfg(res);
       setRawText(res.content || '');
       setClearAll(false);
       onUpdated?.(res, res.remotes?.[0]);
-      pushToast({ type: 'success', title: clearAll ? '已清空节点 rclone.conf' : '已保存 rclone.conf 至节点' });
-      setTab('list');
+      pushToast({ type: 'success', title: wasClearAll ? '已清空节点 rclone.conf' : '已保存 rclone.conf 至节点' });
+      if (!wasClearAll) {
+        onClose();
+      } else {
+        setTab('list');
+      }
     } catch (err) {
       pushToast({
         type: 'error',

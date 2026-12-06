@@ -562,13 +562,28 @@ struct JasnaEnvCardView: View {
     private func deployBanner(_ deploy: JasnaDeployStatus) -> some View {
         let isFailed = deploy.stage == "failed"
         let accent: Color = isFailed ? .red : .accentColor
+        let stages = deploy.stages ?? []
+        let doneCount = stages.filter { $0.status == "done" || $0.status == "skipped" }.count
+        let activeIdx = stages.firstIndex(where: { $0.status == "active" })
+        let failedIdx = stages.firstIndex(where: { $0.status == "failed" })
+        let stepIndex = activeIdx.map { $0 + 1 } ?? failedIdx.map { $0 + 1 } ?? doneCount
+        let stepSummary: String? = stages.isEmpty ? nil : "\(stepIndex)/\(stages.count)"
 
-        return VStack(alignment: .leading, spacing: 8) {
+        return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
-                Text("部署进度：\(deploy.step ?? deploy.stage)")
+                Text(isFailed ? "部署失败" : "正在部署")
                     .font(.caption.weight(.semibold))
                     .foregroundColor(.primary)
                     .lineLimit(1)
+                if let stepSummary {
+                    Text(stepSummary)
+                        .font(.caption2.monospacedDigit().weight(.semibold))
+                        .foregroundColor(AppTheme.readableTint(accent, for: colorScheme))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(accent.opacity(colorScheme == .dark ? 0.18 : 0.14))
+                        .clipShape(Capsule())
+                }
                 Spacer(minLength: 6)
                 Text(JasnaHelpers.formatPct(deploy.progress))
                     .font(.caption.monospacedDigit().weight(.bold))
@@ -581,14 +596,14 @@ struct JasnaEnvCardView: View {
             LinearProgressTrack(
                 progress: deploy.progress / 100.0,
                 tint: accent,
-                height: 6
+                height: 5
             )
 
             if let pText = deploy.progressText, !pText.isEmpty {
                 Text(pText)
                     .font(.caption2.monospaced())
                     .foregroundColor(.secondary)
-                    .lineLimit(2)
+                    .lineLimit(1)
             }
 
             if let err = deploy.error, !err.isEmpty {
@@ -596,33 +611,6 @@ struct JasnaEnvCardView: View {
                     .font(.caption2)
                     .foregroundColor(.red)
                     .lineLimit(2)
-            }
-
-            if let stages = deploy.stages, !stages.isEmpty {
-                FlowLayout(horizontalSpacing: 6, verticalSpacing: 6) {
-                    ForEach(stages) { st in
-                        let stColor: Color = {
-                            switch st.status {
-                            case "done", "skipped": return .green
-                            case "active": return .accentColor
-                            case "failed": return .red
-                            default: return .secondary
-                            }
-                        }()
-                        let stIcon: String = {
-                            switch st.status {
-                            case "done", "skipped": return "checkmark.circle.fill"
-                            case "active": return "arrow.triangle.2.circlepath"
-                            case "failed": return "exclamationmark.triangle.fill"
-                            default: return "clock"
-                            }
-                        }()
-                        let stText = st.status == "active" && st.progress > 0
-                            ? "\(st.label) \(Int(st.progress.rounded()))%"
-                            : st.label
-                        StatusBadge(text: stText, color: stColor, icon: stIcon, compact: true)
-                    }
-                }
             }
 
             if isFailed, let onRetryDeployStage {

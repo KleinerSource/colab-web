@@ -104,7 +104,7 @@ function buildFallbackStages(task: JasnaTaskStatus): JasnaStageStep[] {
     }
   }
   if ((task.auto_upload && task.mode === 'run') || curKey === 'uploading') {
-    steps.push({ key: 'uploading', label: '上传 GD', status: 'pending', progress: 0 });
+    steps.push({ key: 'uploading', label: '上传影片', status: 'pending', progress: 0 });
   }
 
   if (task.stage === 'succeeded') {
@@ -220,7 +220,9 @@ export const TaskStageStepper: React.FC<TaskStageStepperProps> = ({ task, compac
         const stepDetailSource =
           st.detail || (st.status === 'active' || st.status === 'failed' ? task.progress_text : '');
         const stepSubRatio = st.key === 'processing' ? parseSubStage(stepDetailSource).ratio : '';
-        const labelText = compact ? getCompactStepLabel(st, task) : st.label;
+        const normalizedLabel =
+          st.key === 'uploading' && st.label === '上传 GD' ? '上传影片' : st.label;
+        const labelText = compact ? getCompactStepLabel(st, task) : normalizedLabel;
         const rawStepPct =
           st.status === 'done'
             ? 100
@@ -248,7 +250,7 @@ export const TaskStageStepper: React.FC<TaskStageStepperProps> = ({ task, compac
               />
             )}
             <span
-              title={`${isSpeedTest ? '测速 · ' : ''}${st.label}${exactPctText ? ` · ${exactPctText}` : st.status === 'done' ? ' · 100%' : ''}`}
+              title={`${isSpeedTest ? '测速 · ' : ''}${normalizedLabel}${exactPctText ? ` · ${exactPctText}` : st.status === 'done' ? ' · 100%' : ''}`}
               className={`inline-flex items-center justify-center whitespace-nowrap rounded-lg border leading-normal shrink-0 ${
                 compact ? 'h-[22px] px-1.5 gap-1 text-[11px]' : 'h-6 px-2 gap-1 text-xs'
               } ${pillCls}`}

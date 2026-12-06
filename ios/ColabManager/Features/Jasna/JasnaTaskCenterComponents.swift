@@ -230,9 +230,9 @@ struct TaskCenterKPIStrip: View {
                 action: onSelectQueued
             )
             kpiCell(
-                title: "空闲槽位",
-                value: "\(summary.freeSlots)",
-                sublabel: "就绪 \(summary.readyNodes)/\(summary.totalNodes)",
+                title: "就绪节点",
+                value: "\(summary.readyNodes)/\(summary.totalNodes)",
+                sublabel: summary.freeSlots > 0 ? "可调度" : (summary.readyNodes > 0 ? "满负荷" : "未就绪"),
                 tint: summary.freeSlots > 0 ? .green : (summary.readyNodes > 0 ? .orange : .secondary),
                 action: onToggleNodes
             )
@@ -334,8 +334,6 @@ struct TaskCenterNodeCard: View {
     }
 
     var body: some View {
-        let slotLimit = max(1, node.autoDispatchLimit)
-        let slotRatio = Double(max(0, node.activeSlots)) / Double(slotLimit)
         let gpuText = TaskCenterHelpers.gpuSummary(node.gpus, fallbackCount: node.gpuCount)
         let cardTint: Color? = isDeploying ? .blue : ((deployFailed && !node.jasnaInstalled) ? .red : (isRunningTask ? .green : (isFullLoad ? .orange : nil)))
 
@@ -497,29 +495,25 @@ struct TaskCenterNodeCard: View {
                     )
                 }
             } else if node.eligibleForRun {
-                VStack(alignment: .leading, spacing: 4) {
-                    LinearProgressTrack(
-                        progress: slotRatio,
-                        tint: node.freeSlots > 0 ? .green : .orange,
-                        height: 5
-                    )
-                    HStack(spacing: 6) {
-                        Text("槽位 \(node.activeSlots)/\(slotLimit)")
-                            .font(.caption2.monospacedDigit())
-                            .foregroundColor(.secondary)
-                        Spacer()
-                        if let ver = node.jasnaVersion, !ver.isEmpty {
-                            Text(ver)
-                                .font(.caption2.monospaced())
-                                .foregroundColor(.secondary)
-                                .lineLimit(1)
+                let ver = node.jasnaVersion?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let showOverloadReason = isFullLoad && !isRunningTask && !node.ineligibleReasons.isEmpty
+                if showOverloadReason || !ver.isEmpty {
+                    VStack(alignment: .leading, spacing: 4) {
+                        if showOverloadReason {
+                            Text(node.ineligibleReasons[0])
+                                .font(.caption2)
+                                .foregroundColor(AppTheme.readableTint(.orange, for: colorScheme))
+                                .lineLimit(2)
                         }
-                    }
-                    if isFullLoad, !isRunningTask, !node.ineligibleReasons.isEmpty {
-                        Text(node.ineligibleReasons[0])
-                            .font(.caption2)
-                            .foregroundColor(AppTheme.readableTint(.orange, for: colorScheme))
-                            .lineLimit(2)
+                        if !ver.isEmpty {
+                            HStack {
+                                Spacer()
+                                Text(ver)
+                                    .font(.caption2.monospaced())
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
                     }
                 }
             } else if badge.label == "未就绪", !node.ineligibleReasons.isEmpty {
@@ -956,7 +950,7 @@ struct QueuedManagedTaskCard: View {
             return "暂无可用节点"
         }
         if reason.contains("槽位") || reason.contains("运行中") || reason.contains("并发") {
-            return "等待空闲槽位"
+            return "等待空闲算力"
         }
         return "等待原因"
     }

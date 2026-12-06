@@ -925,7 +925,7 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
                   : 'border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-400'
               }`}
             >
-              就绪节点 {readyCount}/{scopedCandidates.length} · 空闲槽位 {freeSlotsInScope}
+              就绪节点 {readyCount}/{scopedCandidates.length}
             </span>
           </div>
         }
@@ -1032,7 +1032,7 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
 
             {dispatchMode === 'auto' && (
               <div className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
-                系统自动筛选所有「配置完整」的在线节点，按空闲槽位、GPU 负载与显存余量综合打分派发；工作目录、暂存目录与成品输出路径由实际执行节点自身配置控制。
+                系统自动筛选所有「配置完整」的在线节点，按 GPU 负载与显存余量综合打分派发；工作目录、暂存目录与成品输出路径由实际执行节点自身配置控制。
               </div>
             )}
 
@@ -1081,7 +1081,7 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
                             : '未部署 Jasna (不可选)'
                           : n.eligible_for_run
                           ? (n.free_slots ?? 0) > 0
-                            ? `空闲 ${n.free_slots}/${n.auto_dispatch_limit || 1}`
+                            ? '已就绪'
                             : '满负荷'
                           : mode === 'trial' && n.eligible_for_trial && !n.activated
                           ? '未激活 (仅试用)'
@@ -1149,8 +1149,8 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
                               : '未部署 Jasna (不可选)'
                             : n.eligible_for_run
                             ? (n.free_slots ?? 0) > 0
-                              ? `已就绪 (${n.free_slots}/${n.auto_dispatch_limit || 1} 空闲)`
-                              : `满负荷 (${n.ineligible_reasons?.[0] || '暂无空闲槽位'})`
+                              ? '已就绪'
+                              : `满负荷 (${n.ineligible_reasons?.[0] || '暂无可用算力'})`
                             : mode === 'trial' && n.eligible_for_trial && !n.activated
                             ? '未激活 (仅试用)'
                             : n.ineligible_reasons?.[0] || '未就绪';

@@ -242,7 +242,7 @@ struct JasnaTaskCenterView: View {
                 .buttonStyle(ScalePillButtonStyle())
             } else if !pool.nodes.isEmpty {
                 HStack(spacing: 8) {
-                    Text("自动调度仅投递至「已就绪」且有空闲槽位的节点")
+                    Text("自动调度仅投递至「已就绪」且有可用算力的节点")
                         .font(.caption2)
                         .foregroundColor(.secondary)
                         .lineLimit(1)
@@ -326,7 +326,7 @@ struct JasnaTaskCenterView: View {
                 IconBadgeTile(icon: "tray.and.arrow.down", color: .accentColor, size: 42, cornerRadius: 12)
                 Text("当前没有运行或排队中的任务")
                     .font(.subheadline.weight(.semibold))
-                Text("提交视频、URL 或网盘路径后，系统将根据负载与空闲槽位自动择优执行。")
+                Text("提交视频、URL 或网盘路径后，系统将根据 GPU 负载与显存余量自动择优执行。")
                     .font(.caption)
                     .foregroundColor(.secondary)
                     .multilineTextAlignment(.center)

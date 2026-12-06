@@ -636,7 +636,7 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-sm font-bold">本地中央任务池 · 多节点自动调度</span>
             <span className="inline-flex items-center justify-center h-5 px-2 rounded-full border border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 text-[11px] leading-none font-mono whitespace-nowrap">
-              就绪节点 {summary.ready_nodes}/{summary.total_nodes} · 空闲槽位 {summary.free_slots}
+              就绪节点 {summary.ready_nodes}/{summary.total_nodes}
             </span>
           </div>
           <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
@@ -854,10 +854,8 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                     </div>
                   </div>
                   <div className="flex items-center justify-between gap-2 text-[11px] font-mono text-slate-400">
-                    <span className="truncate">
-                      {node.eligible_for_run || node.eligible_for_trial
-                        ? `槽位 ${node.active_slots}/${node.auto_dispatch_limit || node.max_concurrent || 1}`
-                        : gpuText || '待探测 GPU'}
+                    <span className="truncate" title={gpuText || undefined}>
+                      {gpuText || '待探测 GPU'}
                     </span>
                     <span
                       className={`shrink-0 ${isDiskLow ? 'text-amber-400' : ''}`}
@@ -866,9 +864,6 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                       {diskLabel}
                     </span>
                   </div>
-                  {node.eligible_for_run && gpuText && (
-                    <div className="text-[10px] text-slate-400 truncate">{gpuText}</div>
-                  )}
                   {node.online && gpuList.length > 0 && (
                     <div className="grid grid-cols-2 gap-2 pt-0.5">
                       <div className="space-y-0.5">

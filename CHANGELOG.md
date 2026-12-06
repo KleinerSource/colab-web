@@ -2,6 +2,25 @@
 
 本项目所有重要版本变更均记录在此文件中。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，版本号遵循语义化版本规范。
 
+## [0.9.3] - 2026-12-06
+
+### 界面与交互优化
+
+- **任务卡片顶部去胶囊化并统一进度指标内联展示（Web + iOS）**：
+  - 移除运行中任务卡片顶部的剩余时间与推理速率胶囊徽章，新增并复用 `TaskProgressMetricsLine`（[`TaskStageProgress.tsx`](web/src/components/TaskStageProgress.tsx)、[`JasnaTaskCenterPanel.tsx`](web/src/components/JasnaTaskCenterPanel.tsx)、[`JasnaStudio.tsx`](web/src/pages/JasnaStudio.tsx)）与 `TaskProgressMetricsLineView`（[`JasnaTaskCenterComponents.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCenterComponents.swift)、[`JasnaTaskCardView.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCardView.swift)），在进度条下方统一以轻量内联样式展示步数进度、速率、已用时长及本阶段/总剩余时间，消除冗余重复信息。
+- **优化算力节点就绪概览排序、区分「满负荷」状态并隐藏槽位显示（后端 + Web + iOS）**：
+  - 在 Go 后端（[`scheduler.go`](internal/jasna/scheduler.go)）、Web（[`jasna.ts`](web/src/constants/jasna.ts)、[`JasnaTaskCenterPanel.tsx`](web/src/components/JasnaTaskCenterPanel.tsx)）与 iOS（[`JasnaTaskCenterComponents.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCenterComponents.swift)、[`JasnaTaskCenterView.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCenterView.swift)）统一按「修复中 > 已就绪空闲 > 满负荷 > 未就绪 > 未激活 > 部署/探测中 > 未部署 > 离线」稳定排序。
+  - 环境已就绪但因 GPU 使用率过高/显存不足或容量占满导致无空闲容量（`free_slots <= 0`）的节点，统一显示琥珀色/橙色「满负荷」徽章并隐藏矛盾的「空闲」标签，在卡片底部展示具体过载原因，并同步适配任务创建与发布弹窗（[`JasnaCreateTaskModal.tsx`](web/src/components/JasnaCreateTaskModal.tsx)、[`JasnaPublishTaskSheet.swift`](ios/ColabManager/Features/Jasna/JasnaPublishTaskSheet.swift)）。
+  - 隐藏任务中心概览栏、节点卡片及发布弹窗中的「槽位 / 空闲槽位」数字与进度条显示，节点卡片首行直接统一展示 GPU 型号与磁盘余量，同时保留底层容量判断与「满负荷」提示。
+
+### 缺陷修复
+
+- **修复后台设备创建队列「立即重试」按钮在重试期间及点击后不消失的问题（后端 + Web + iOS）**：
+  - 在 [`manager.go`](internal/jobs/manager.go) 中，使 `RetryNow` 持锁同步切换状态为 `running`、递增尝试次数、清空 `NextRetryAt` 并广播状态与列表变更（拒绝并发重复触发）；将 `launchWithRetry` 中状态切为 `running` 与 `fireListChanged()` 提前至 `tryReconcile()` 对账之前，并在进入等待重试前清理遗留唤醒信号。
+  - Web（[`Devices.tsx`](web/src/pages/Devices.tsx)、[`TopbarStatusPopovers.tsx`](web/src/components/TopbarStatusPopovers.tsx)）与 iOS（[`JobLogSheet.swift`](ios/ColabManager/Components/JobLogSheet.swift)）同步优化点击即时隐藏与列表刷新，并在 [`manager_test.go`](internal/jobs/manager_test.go) 中补充回归单元测试。
+- **修正 `ltx-undistilled` 推荐显卡文案错误（Web + iOS）**：
+  - 将 [`jasna.ts`](web/src/constants/jasna.ts) 与 [`JasnaModels.swift`](ios/ColabManager/Core/Models/JasnaModels.swift) 中 `LTX Top Quality (ltx-undistilled)` 的说明由「推荐 G4 / H100」修正为「推荐 G4 / L4」（H100 无硬件 NVENC 编码器，不支持 Jasna 硬件编码）。
+
 ## [0.9.2] - 2026-12-06
 
 ### 新增与改进

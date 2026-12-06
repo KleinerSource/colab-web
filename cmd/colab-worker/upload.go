@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 )
@@ -708,4 +709,162 @@ func truncateStr(s string, maxLen int) string {
 		return s
 	}
 	return string(r[:maxLen])
+}
+
+type TaskUploadUpdateRequest struct {
+	TaskIDs        []string `json:"task_ids,omitempty"`
+	AutoUpload     bool     `json:"auto_upload"`
+	UploadMode     string   `json:"upload_mode"`
+	LocalCopyDir   string   `json:"local_copy_dir,omitempty"`
+	UploadSuffix   string   `json:"upload_suffix"`
+	DriveDest      string   `json:"drive_dest"`
+	DriveChunkSize string   `json:"drive_chunk_size,omitempty"`
+	DriveTransfers int      `json:"drive_transfers,omitempty"`
+}
+
+func formatUploadTargetSummary(autoUpload bool, uploadMode, driveDest, localCopyDir string) string {
+	mode := strings.ToLower(strings.TrimSpace(uploadMode))
+	if !autoUpload || mode == "" || mode == "none" {
+		return "关闭自动上传 (none)"
+	}
+	dest := strings.TrimSpace(effectiveUploadDest(mode, driveDest, localCopyDir))
+	if dest == "" {
+		return mode
+	}
+	return fmt.Sprintf("%s -> %s", mode, dest)
+}
+
+func applyUploadUpdateToTasks(req TaskUploadUpdateRequest) ([]string, error) {
+	mode := strings.ToLower(strings.TrimSpace(req.UploadMode))
+	if !req.AutoUpload || mode == "" || mode == "none" {
+		mode = "none"
+		req.AutoUpload = false
+	}
+	switch mode {
+	case "none", "rclone", "drive_mount", "local_dir":
+	default:
+		return nil, fmt.Errorf("不支持的上传通道: %s", req.UploadMode)
+	}
+
+	newAuto := req.AutoUpload && mode != "none"
+	newMode := mode
+	newDriveDest := strings.TrimSpace(req.DriveDest)
+	newLocalCopyDir := strings.TrimSpace(req.LocalCopyDir)
+	newSuffix := strings.TrimSpace(req.UploadSuffix)
+	reqChunk := strings.TrimSpace(req.DriveChunkSize)
+
+	updatedIDs := []string{}
+	err := withQueueLock(func() error {
+		var candIDs []string
+		explicitIDs := len(req.TaskIDs) > 0
+		if explicitIDs {
+			seen := make(map[string]struct{}, len(req.TaskIDs))
+			for _, rawID := range req.TaskIDs {
+				id := strings.TrimSpace(rawID)
+				if id == "" {
+					continue
+				}
+				if !reWorkerTaskID.MatchString(id) {
+					return fmt.Errorf("无效的任务 ID: %s", id)
+				}
+				if _, dup := seen[id]; dup {
+					continue
+				}
+				seen[id] = struct{}{}
+				candIDs = append(candIDs, id)
+			}
+		} else {
+			manifestPaths, _ := filepath.Glob(filepath.Join(stateBase, "jasna_*", "manifest.json"))
+			sort.Strings(manifestPaths)
+			for _, mp := range manifestPaths {
+				candIDs = append(candIDs, filepath.Base(filepath.Dir(mp)))
+			}
+		}
+
+		for _, tid := range candIDs {
+			tdir := filepath.Join(stateBase, tid)
+			manifestPath := filepath.Join(tdir, "manifest.json")
+			stPath := filepath.Join(tdir, "status.json")
+			logPath := filepath.Join(tdir, "task.log")
+
+			var m TaskManifest
+			if loadJSON(manifestPath, &m) != nil {
+				continue
+			}
+			if strings.EqualFold(strings.TrimSpace(m.Mode), "trial") {
+				continue
+			}
+
+			var st TaskStatus
+			stLoaded := loadJSON(stPath, &st) == nil
+			tmuxName := st.TmuxSession
+			if tmuxName == "" {
+				tmuxName = "cw_" + tid
+			}
+			alive := tmuxAlive(tmuxName)
+			if !explicitIDs {
+				if !alive && (!stLoaded || (st.Stage != "waiting" && !isWorkerTaskActiveStage(st.Stage))) {
+					continue
+				}
+			}
+
+			newChunk := m.DriveChunkSize
+			if reqChunk != "" {
+				newChunk = reqChunk
+			}
+			newTransfers := m.DriveTransfers
+			if req.DriveTransfers > 0 {
+				newTransfers = req.DriveTransfers
+			}
+
+			changed := m.AutoUpload != newAuto ||
+				strings.ToLower(strings.TrimSpace(m.UploadMode)) != newMode ||
+				strings.TrimSpace(m.DriveDest) != newDriveDest ||
+				strings.TrimSpace(m.LocalCopyDir) != newLocalCopyDir ||
+				strings.TrimSpace(m.UploadSuffix) != newSuffix ||
+				m.DriveChunkSize != newChunk ||
+				m.DriveTransfers != newTransfers
+			if !changed {
+				continue
+			}
+
+			m.AutoUpload = newAuto
+			m.UploadMode = newMode
+			m.DriveDest = newDriveDest
+			m.LocalCopyDir = newLocalCopyDir
+			m.UploadSuffix = newSuffix
+			m.DriveChunkSize = newChunk
+			m.DriveTransfers = newTransfers
+
+			if err := saveJSONAtomic(manifestPath, m); err != nil {
+				return err
+			}
+			if !alive && stLoaded {
+				syncStatusUploadFields(&st, &m)
+				st.UpdatedAt = utcNow()
+				_ = saveJSONAtomic(stPath, st)
+			}
+			appendLog(logPath, fmt.Sprintf("[jasna-studio] 检测到设备上传配置已更新，修复完成后将应用新目标: %s", formatUploadTargetSummary(m.AutoUpload, m.UploadMode, m.DriveDest, m.LocalCopyDir)))
+			updatedIDs = append(updatedIDs, tid)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return updatedIDs, nil
+}
+
+func cmdTaskUpdateUpload() error {
+	var req TaskUploadUpdateRequest
+	if err := json.NewDecoder(os.Stdin).Decode(&req); err != nil {
+		return fmt.Errorf("解析更新上传配置请求失败: %w", err)
+	}
+	updatedIDs, err := applyUploadUpdateToTasks(req)
+	if err != nil {
+		return err
+	}
+	raw, _ := json.Marshal(updatedIDs)
+	fmt.Println(uploadUpdateSentinel + string(raw))
+	return nil
 }

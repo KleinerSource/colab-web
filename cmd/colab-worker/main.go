@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	workerVersion = "2.6.3"
+	workerVersion = "2.6.4"
 
 	overviewSentinel             = "__COLAB_WEB_JASNA_OVERVIEW__"
 	logsSentinel                 = "__COLAB_WEB_JASNA_LOGS__"
@@ -21,6 +21,7 @@ const (
 	startSentinel                = "__COLAB_WEB_JASNA_START__"
 	resumeSentinel               = "__COLAB_WEB_JASNA_RESUME__"
 	reorderSentinel              = "__COLAB_WEB_JASNA_REORDER__"
+	uploadUpdateSentinel         = "__COLAB_WEB_JASNA_UPLOAD_UPDATED__"
 	upgradeSentinel              = "__COLAB_WEB_WORKER_UPGRADE__"
 	deployUpToDateSentinel       = "__DEPLOY_UP_TO_DATE__"
 	downloadSubmitSentinel       = "__COLAB_WEB_DOWNLOAD_SUBMIT__"
@@ -115,6 +116,8 @@ func main() {
 		err = cmdRcloneOAuthCancel()
 	case "task-submit":
 		err = cmdTaskSubmit()
+	case "task-update-upload":
+		err = cmdTaskUpdateUpload()
 	case "task-run":
 		err = cmdTaskRun(args)
 	case "post-export-hook":

@@ -277,6 +277,43 @@ func (s *TaskStore) UpdateWaitingOrders(session string, orderMap map[string]int)
 	}
 }
 
+// UpdateTasksUploadConfig updates persisted upload destination metadata for active/waiting tasks in a session.
+func (s *TaskStore) UpdateTasksUploadConfig(session string, taskIDs []string, autoUpload bool, uploadMode, driveDest, localCopyDir, uploadSuffix string) {
+	if session == "" || len(taskIDs) == 0 {
+		return
+	}
+	idSet := make(map[string]struct{}, len(taskIDs))
+	for _, id := range taskIDs {
+		if id != "" {
+			idSet[id] = struct{}{}
+		}
+	}
+	if len(idSet) == 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	changed := false
+	for id := range idSet {
+		key := taskStoreKey(session, id)
+		t, ok := s.tasks[key]
+		if !ok {
+			continue
+		}
+		t.AutoUpload = autoUpload
+		t.UploadMode = uploadMode
+		t.DriveDest = driveDest
+		t.LocalCopyDir = localCopyDir
+		t.UploadSuffix = uploadSuffix
+		s.tasks[key] = t
+		changed = true
+	}
+	if changed {
+		s.trimAndPersistLocked()
+	}
+}
+
 // Delete removes a single task record from persisted local history for a session.
 func (s *TaskStore) Delete(session, taskID string) bool {
 	if session == "" || taskID == "" {

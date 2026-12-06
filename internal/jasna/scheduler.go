@@ -3070,7 +3070,7 @@ func (s *Scheduler) notifyManagedTerminal(t ManagedTask) {
 		}
 		s.recordPoolEvent(eventlog.LevelSuccess, "jasna.done",
 			doneTitle, detail, t.AssignedNode, t.ID)
-		if !isTrial && t.Spec.AutoUpload && t.RemotePath != "" {
+		if !isTrial && t.RemotePath != "" {
 			s.recordPoolEvent(eventlog.LevelSuccess, "jasna.uploaded",
 				fmt.Sprintf("Jasna 成品已上传 · %s", t.Title), "目标路径: "+t.RemotePath, t.AssignedNode, t.ID)
 		}
@@ -3080,7 +3080,7 @@ func (s *Scheduler) notifyManagedTerminal(t ManagedTask) {
 				doneKind = "trial_done"
 			}
 			s.mgr.notifier.NotifyJasnaEvent(doneKind, t.AssignedNode, t.ID, label+" · "+t.Title, detail)
-			if !isTrial && t.Spec.AutoUpload && t.RemotePath != "" {
+			if !isTrial && t.RemotePath != "" {
 				s.mgr.notifier.NotifyJasnaEvent("uploaded", t.AssignedNode, t.ID, label+" · "+t.Title, t.RemotePath)
 			}
 		}

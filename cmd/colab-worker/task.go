@@ -1140,10 +1140,94 @@ func runJasnaWithInPlaceRetry(
 	}
 }
 
+func syncStatusUploadFields(st *TaskStatus, m *TaskManifest) {
+	if st == nil || m == nil {
+		return
+	}
+	st.AutoUpload = m.AutoUpload
+	st.UploadMode = m.UploadMode
+	st.LocalCopyDir = m.LocalCopyDir
+	st.UploadSuffix = m.UploadSuffix
+	st.DriveDest = m.DriveDest
+}
+
+func manifestBytesHash(manifestPath string) string {
+	if strings.TrimSpace(manifestPath) == "" {
+		return ""
+	}
+	raw, err := os.ReadFile(manifestPath)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+func reloadTaskUploadConfig(tdir string, m *TaskManifest, logBoth func(string)) bool {
+	if m == nil || strings.TrimSpace(tdir) == "" {
+		return false
+	}
+	var latest TaskManifest
+	if loadJSON(filepath.Join(tdir, "manifest.json"), &latest) != nil {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(m.Mode), "trial") {
+		m.AutoUpload = false
+		m.UploadMode = "none"
+		return false
+	}
+
+	latestMode := strings.ToLower(strings.TrimSpace(latest.UploadMode))
+	if latestMode == "" {
+		latestMode = "none"
+	}
+	latestAuto := latest.AutoUpload && latestMode != "none"
+	latestDest := strings.TrimSpace(latest.DriveDest)
+	latestLocal := strings.TrimSpace(latest.LocalCopyDir)
+	latestSuffix := strings.TrimSpace(latest.UploadSuffix)
+	latestChunk := strings.TrimSpace(latest.DriveChunkSize)
+	latestTransfers := latest.DriveTransfers
+
+	curMode := strings.ToLower(strings.TrimSpace(m.UploadMode))
+	if curMode == "" {
+		curMode = "none"
+	}
+
+	changed := m.AutoUpload != latestAuto ||
+		curMode != latestMode ||
+		strings.TrimSpace(m.DriveDest) != latestDest ||
+		strings.TrimSpace(m.LocalCopyDir) != latestLocal ||
+		strings.TrimSpace(m.UploadSuffix) != latestSuffix ||
+		(latestChunk != "" && m.DriveChunkSize != latestChunk) ||
+		(latestTransfers > 0 && m.DriveTransfers != latestTransfers)
+
+	if !changed {
+		return false
+	}
+
+	m.AutoUpload = latestAuto
+	m.UploadMode = latestMode
+	m.DriveDest = latestDest
+	m.LocalCopyDir = latestLocal
+	m.UploadSuffix = latestSuffix
+	if latestChunk != "" {
+		m.DriveChunkSize = latestChunk
+	}
+	if latestTransfers > 0 {
+		m.DriveTransfers = latestTransfers
+	}
+
+	if logBoth != nil {
+		logBoth("[jasna-studio] 即将按最新设备上传配置执行: " + formatUploadTargetSummary(m.AutoUpload, m.UploadMode, m.DriveDest, m.LocalCopyDir))
+	}
+	return true
+}
+
 func runUploadWithRetry(
 	ctx context.Context,
 	st *TaskStatus,
 	stPath string,
+	manifestPath string,
 	logBoth func(string),
 	uploadFn func() (string, error),
 ) (string, error) {
@@ -1170,7 +1254,28 @@ func runUploadWithRetry(
 		if logBoth != nil {
 			logBoth(fmt.Sprintf("[jasna-studio] 成品上传失败（%s），推理已完成且保留当前设备，%s 后自动重试上传（第 %d 次）...", errSummary, formatShortDurationCN(waitDur), attempt))
 		}
-		ok := workerRetrySleepFn(ctx, waitDur, func(rem time.Duration) {
+		beforeHash := manifestBytesHash(manifestPath)
+		sleepCtx, sleepCancel := context.WithCancel(ctx)
+		var wokeByConfig atomic.Bool
+		if manifestPath != "" && beforeHash != "" {
+			go func() {
+				ticker := time.NewTicker(time.Second)
+				defer ticker.Stop()
+				for {
+					select {
+					case <-sleepCtx.Done():
+						return
+					case <-ticker.C:
+						if h := manifestBytesHash(manifestPath); h != "" && h != beforeHash {
+							wokeByConfig.Store(true)
+							sleepCancel()
+							return
+						}
+					}
+				}
+			}()
+		}
+		ok := workerRetrySleepFn(sleepCtx, waitDur, func(rem time.Duration) {
 			if st == nil || stPath == "" {
 				return
 			}
@@ -1181,6 +1286,17 @@ func runUploadWithRetry(
 			st.UpdatedAt = utcNow()
 			_ = saveJSONAtomic(stPath, st)
 		})
+		sleepCancel()
+		if cancelRequested.Load() || ctx.Err() != nil {
+			return "", errors.New("用户手动取消")
+		}
+		if wokeByConfig.Load() {
+			if logBoth != nil {
+				logBoth("[jasna-studio] 检测到上传配置已更新，立即按新配置重试上传...")
+			}
+			attempt = 0
+			continue
+		}
 		if !ok {
 			return "", errors.New("用户手动取消")
 		}
@@ -1282,6 +1398,7 @@ func cmdTaskRun(args []string) error {
 
 	setStage := func(stage string, rc int, errMsg, rpath, outp string) {
 		_ = loadJSON(stPath, &st)
+		syncStatusUploadFields(&st, &m)
 		if stage == "downloading" || stage == "downloading_weights" || stage == "activating" || stage == "processing" || stage == "uploading" || stage == "retrying" {
 			logBoth(fmt.Sprintf("=== [COLAB_STAGE:%s] ===", stage))
 			if stage != "retrying" {
@@ -2299,13 +2416,29 @@ func runSingleMode(ctx context.Context, m *TaskManifest, st *TaskStatus, tdir, s
 		}
 	}
 
+	reloadTaskUploadConfig(tdir, m, logBoth)
+	if loadJSON(stPath, st) == nil {
+		syncStatusUploadFields(st, m)
+		st.UpdatedAt = utcNow()
+		_ = saveJSONAtomic(stPath, st)
+	}
+
 	remotePath := ""
 	if m.AutoUpload && m.Mode == "run" && strings.ToLower(strings.TrimSpace(m.UploadMode)) != "none" {
 		setStage("uploading", 0, "", "", outputFile)
 		var upErr error
-		destTarget := effectiveUploadDest(m.UploadMode, m.DriveDest, m.LocalCopyDir)
-		remotePath, upErr = runUploadWithRetry(ctx, st, stPath, logBoth, func() (string, error) {
+		remotePath, upErr = runUploadWithRetry(ctx, st, stPath, filepath.Join(tdir, "manifest.json"), logBoth, func() (string, error) {
+			reloadTaskUploadConfig(tdir, m, logBoth)
+			if !m.AutoUpload || strings.ToLower(strings.TrimSpace(m.UploadMode)) == "none" {
+				if loadJSON(stPath, st) == nil {
+					syncStatusUploadFields(st, m)
+					st.UpdatedAt = utcNow()
+					_ = saveJSONAtomic(stPath, st)
+				}
+				return "", nil
+			}
 			setStage("uploading", 0, "", "", outputFile)
+			destTarget := effectiveUploadDest(m.UploadMode, m.DriveDest, m.LocalCopyDir)
 			return uploadOneFile(
 				outputFile, m.UploadMode, m.UploadSuffix, destTarget, m.JasnaRoot,
 				m.DriveChunkSize, m.DriveTransfers, "", logBoth,
@@ -2361,7 +2494,6 @@ func runBatchMode(ctx context.Context, m *TaskManifest, st *TaskStatus, tdir, st
 	stageDir := resolveTaskStageDir(m)
 
 	total := len(st.Items)
-	autoUpload := m.AutoUpload && m.Mode == "run" && strings.ToLower(strings.TrimSpace(m.UploadMode)) != "none"
 	logBoth(fmt.Sprintf("[jasna-studio] 开始顺序队列处理: 共 %d 部视频 (模型: %s, 模式: %s)", total, m.Model, m.Mode))
 
 	for idx := 0; idx < total; idx++ {
@@ -2504,6 +2636,9 @@ func runBatchMode(ctx context.Context, m *TaskManifest, st *TaskStatus, tdir, st
 			}
 		}
 
+		reloadTaskUploadConfig(tdir, m, logBoth)
+		syncStatusUploadFields(st, m)
+		autoUpload := m.AutoUpload && m.Mode == "run" && strings.ToLower(strings.TrimSpace(m.UploadMode)) != "none"
 		if autoUpload {
 			it.Stage = "uploading"
 			it.Detail = "正在上传/归档输出..."
@@ -2599,6 +2734,7 @@ func runDirMode(m *TaskManifest, st *TaskStatus, tdir, stPath string, setStage f
 	}
 
 	finalizeDirItems(stPath)
+	reloadTaskUploadConfig(tdir, m, nil)
 	_ = loadJSON(stPath, st)
 	setStage("succeeded", 0, "", st.RemotePath, m.OutputDir)
 	logBoth("[jasna-studio] 目录批处理任务全部完成！输出目录: " + m.OutputDir)
@@ -2795,7 +2931,7 @@ func cmdPostExportHook(args []string) error {
 
 	idx := findDirItem(st.Items, inFile)
 	if idx >= 0 && st.Items[idx].Stage == "succeeded" {
-		if !st.AutoUpload || st.Mode != "run" || st.Items[idx].RemotePath != "" {
+		if !(m.AutoUpload && strings.ToLower(strings.TrimSpace(m.UploadMode)) != "none") || m.Mode != "run" || st.Items[idx].RemotePath != "" {
 			logBoth("[jasna-studio] 跳过已完成上传的视频: " + inFile)
 			return nil
 		}
@@ -2811,6 +2947,7 @@ func cmdPostExportHook(args []string) error {
 		idx = len(st.Items) - 1
 	}
 
+	syncStatusUploadFields(&st, &m)
 	var remotePath string
 	if m.AutoUpload && m.Mode == "run" && strings.ToLower(strings.TrimSpace(m.UploadMode)) != "none" {
 		st.Items[idx].OutputPath = outFile

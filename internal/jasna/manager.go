@@ -36,7 +36,8 @@ const (
 	submitSentinel    = "__COLAB_WEB_JASNA_SUBMIT__"
 	startSentinel     = "__COLAB_WEB_JASNA_START__"
 	resumeSentinel    = "__COLAB_WEB_JASNA_RESUME__"
-	reorderSentinel   = "__COLAB_WEB_JASNA_REORDER__"
+	reorderSentinel        = "__COLAB_WEB_JASNA_REORDER__"
+	uploadUpdateSentinel   = "__COLAB_WEB_JASNA_UPLOAD_UPDATED__"
 	upgradeSentinel        = "__COLAB_WEB_WORKER_UPGRADE__"
 	deployUpToDateSentinel = "__DEPLOY_UP_TO_DATE__"
 	envCompatSentinel      = "__COLAB_ENV_COMPAT__"
@@ -3709,7 +3710,7 @@ func (m *Manager) checkAndNotifyTransitions(session string, tasks []TaskStatus) 
 					TargetID:  t.ID,
 					TargetTab: "jasna",
 				})
-				if !isTrial && t.AutoUpload && t.RemotePath != "" {
+				if !isTrial && t.RemotePath != "" {
 					hook(eventlog.Entry{
 						Level:     eventlog.LevelSuccess,
 						Category:  eventlog.CategoryJasna,
@@ -3728,7 +3729,7 @@ func (m *Manager) checkAndNotifyTransitions(session string, tasks []TaskStatus) 
 					doneKind = "trial_done"
 				}
 				m.notifier.NotifyJasnaEvent(doneKind, session, t.ID, label, detail)
-				if !isTrial && t.AutoUpload && t.RemotePath != "" {
+				if !isTrial && t.RemotePath != "" {
 					m.notifier.NotifyJasnaEvent("uploaded", session, t.ID, label, t.RemotePath)
 				}
 			}
@@ -4206,6 +4207,197 @@ func (m *Manager) ReorderWaitingTasks(ctx context.Context, session string, taskI
 	return ordered, nil
 }
 
+type resolvedSessionUpload struct {
+	AutoUpload     bool
+	UploadMode     string
+	DriveDest      string
+	LocalCopyDir   string
+	UploadSuffix   string
+	DriveChunkSize string
+	DriveTransfers int
+}
+
+func resolveEffectiveSessionUpload(session string, cfg config.JasnaConfig) resolvedSessionUpload {
+	isNonColab := false
+	if nk, err := nodes.ParseNodeKey(session); err == nil && (nk.Provider == nodes.ProviderSSH || nk.Provider == nodes.ProviderLocal) {
+		isNonColab = true
+	}
+
+	mode := strings.ToLower(strings.TrimSpace(cfg.UploadMode))
+	autoUpload := cfg.AutoUpload
+	if !autoUpload || mode == "" || mode == "none" {
+		autoUpload = false
+		mode = "none"
+	}
+	if isNonColab && mode == "drive_mount" {
+		autoUpload = false
+		mode = "none"
+	}
+
+	var driveDest, localCopyDir string
+	switch mode {
+	case "drive_mount":
+		driveDest = strings.TrimSpace(cfg.DriveMountDir)
+	case "rclone":
+		driveDest = strings.TrimSpace(cfg.DriveDest)
+	case "local_dir":
+		localCopyDir = strings.TrimSpace(cfg.LocalCopyDir)
+		if localCopyDir == "" {
+			localCopyDir = "~/jasna-archive"
+		}
+	default:
+		autoUpload = false
+		mode = "none"
+	}
+
+	return resolvedSessionUpload{
+		AutoUpload:     autoUpload,
+		UploadMode:     mode,
+		DriveDest:      driveDest,
+		LocalCopyDir:   localCopyDir,
+		UploadSuffix:   strings.TrimSpace(cfg.UploadSuffix),
+		DriveChunkSize: strings.TrimSpace(cfg.DriveChunkSize),
+		DriveTransfers: cfg.DriveTransfers,
+	}
+}
+
+// SyncActiveTasksUploadConfig pushes the session's current effective upload target to active/waiting tasks on the node.
+func (m *Manager) SyncActiveTasksUploadConfig(ctx context.Context, session string) ([]string, error) {
+	if m == nil {
+		return nil, nil
+	}
+	if err := m.requireOnlineSession(session); err != nil {
+		return nil, nil
+	}
+	if nk, err := nodes.ParseNodeKey(session); err == nil && (nk.Provider == nodes.ProviderLocal || nk.Provider == nodes.ProviderSSH) {
+		if !m.isTransportReadyForSession(session) {
+			return nil, nil
+		}
+	}
+
+	eff := resolveEffectiveSessionUpload(session, m.sessionJasnaConfig(session))
+	payload := map[string]any{
+		"auto_upload":      eff.AutoUpload,
+		"upload_mode":      eff.UploadMode,
+		"drive_dest":       eff.DriveDest,
+		"local_copy_dir":   eff.LocalCopyDir,
+		"upload_suffix":    eff.UploadSuffix,
+		"drive_chunk_size": eff.DriveChunkSize,
+		"drive_transfers":  eff.DriveTransfers,
+	}
+
+	syncCtx := ctx
+	if syncCtx == nil {
+		syncCtx = context.Background()
+	}
+	var cancel context.CancelFunc
+	if dl, hasDL := syncCtx.Deadline(); !hasDL || time.Until(dl) > 8*time.Second {
+		syncCtx, cancel = context.WithTimeout(syncCtx, 8*time.Second)
+		defer cancel()
+	}
+
+	res, err := m.execWorker(syncCtx, session, []string{"task-update-upload"}, payload, 15)
+	if err != nil {
+		return nil, err
+	}
+
+	var updatedIDs []string
+	for _, line := range strings.Split(strings.ReplaceAll(res.Stdout, "\r\n", "\n"), "\n") {
+		if idx := strings.Index(line, uploadUpdateSentinel); idx >= 0 {
+			raw := strings.TrimSpace(line[idx+len(uploadUpdateSentinel):])
+			if raw != "" {
+				if uErr := json.Unmarshal([]byte(raw), &updatedIDs); uErr == nil {
+					break
+				}
+			}
+		}
+	}
+
+	if len(updatedIDs) > 0 {
+		idSet := make(map[string]struct{}, len(updatedIDs))
+		for _, id := range updatedIDs {
+			idSet[id] = struct{}{}
+		}
+		var broadcastOv *DeviceOverview
+		m.mu.Lock()
+		if ce, ok := m.overviewCache[session]; ok && ce.data != nil {
+			cloned := cloneOverview(ce.data)
+			changed := false
+			for i := range cloned.Tasks {
+				if _, hit := idSet[cloned.Tasks[i].ID]; hit {
+					cloned.Tasks[i].AutoUpload = eff.AutoUpload
+					cloned.Tasks[i].UploadMode = eff.UploadMode
+					cloned.Tasks[i].DriveDest = eff.DriveDest
+					cloned.Tasks[i].LocalCopyDir = eff.LocalCopyDir
+					cloned.Tasks[i].UploadSuffix = eff.UploadSuffix
+					changed = true
+				}
+			}
+			if changed {
+				ce.data = cloned
+				ce.fetchedAt = time.Time{}
+				m.overviewCache[session] = ce
+				broadcastOv = cloneOverview(cloned)
+			}
+		}
+		hub := m.streamHubs[session]
+		m.mu.Unlock()
+
+		if m.taskStore != nil {
+			m.taskStore.UpdateTasksUploadConfig(session, updatedIDs, eff.AutoUpload, eff.UploadMode, eff.DriveDest, eff.LocalCopyDir, eff.UploadSuffix)
+		}
+		if hub != nil {
+			if broadcastOv != nil {
+				hub.broadcast(SessionStreamEvent{Type: "overview", Overview: broadcastOv})
+			}
+			hub.nudge()
+		}
+		m.refreshOverviewAsync(session)
+	}
+	return updatedIDs, nil
+}
+
+// SyncActiveTasksUploadConfigAsync triggers SyncActiveTasksUploadConfig in the background for a single session.
+func (m *Manager) SyncActiveTasksUploadConfigAsync(session string) {
+	if m == nil || strings.TrimSpace(session) == "" {
+		return
+	}
+	m.GoBackground(func(ctx context.Context) {
+		syncCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		if _, err := m.SyncActiveTasksUploadConfig(syncCtx, session); err != nil && m.logger != nil {
+			m.logger.Warn("sync active tasks upload config failed", "session", session, "err", err)
+		}
+	})
+}
+
+// SyncAllOnlineActiveTasksUploadConfigAsync pushes updated global upload defaults to all online sessions.
+func (m *Manager) SyncAllOnlineActiveTasksUploadConfigAsync() {
+	if m == nil {
+		return
+	}
+	sessions := m.collectOnlineSessionKeys()
+	if len(sessions) == 0 {
+		return
+	}
+	m.GoBackground(func(ctx context.Context) {
+		var wg sync.WaitGroup
+		for _, sess := range sessions {
+			s := sess
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				syncCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+				defer cancel()
+				if _, err := m.SyncActiveTasksUploadConfig(syncCtx, s); err != nil && m.logger != nil {
+					m.logger.Warn("sync active tasks upload config failed", "session", s, "err", err)
+				}
+			}()
+		}
+		wg.Wait()
+	})
+}
+
 // RetryUpload re-runs Google Drive upload for an existing finished output file without re-running LTX inference.
 func (m *Manager) RetryUpload(ctx context.Context, session, taskID string) error {
 	if err := m.requireOnlineSession(session); err != nil {
@@ -4217,22 +4409,19 @@ func (m *Manager) RetryUpload(ctx context.Context, session, taskID string) error
 
 	cfg := m.sessionJasnaConfig(session)
 	maxConc := effectiveMaxConcurrent(cfg)
-	driveDest := cfg.DriveDest
-	if cfg.UploadMode == "drive_mount" {
-		driveDest = cfg.DriveMountDir
-	}
+	eff := resolveEffectiveSessionUpload(session, cfg)
 
 	payload := map[string]any{
 		"task_id":          taskID,
 		"jasna_root":       cfg.JasnaRoot,
 		"max_concurrent":   maxConc,
-		"upload_mode":      cfg.UploadMode,
-		"upload_suffix":    cfg.UploadSuffix,
-		"drive_dest":       driveDest,
-		"local_copy_dir":   cfg.LocalCopyDir,
+		"upload_mode":      eff.UploadMode,
+		"upload_suffix":    eff.UploadSuffix,
+		"drive_dest":       eff.DriveDest,
+		"local_copy_dir":   eff.LocalCopyDir,
 		"rclone_config":    cfg.RcloneConfig,
-		"drive_chunk_size": cfg.DriveChunkSize,
-		"drive_transfers":  cfg.DriveTransfers,
+		"drive_chunk_size": eff.DriveChunkSize,
+		"drive_transfers":  eff.DriveTransfers,
 	}
 
 	res, err := m.execWorker(ctx, session, []string{"retry-upload-start"}, payload, 25)

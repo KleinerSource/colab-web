@@ -554,6 +554,7 @@ func NewService(runner Runner, store *config.Store) *Service {
 		store:               store,
 		accountCaches:       make(map[string]*accountCache),
 		sessionCreatedCache: make(map[string]time.Time),
+		driveMounts:         make(map[string]*activeDriveMount),
 		stopCh:              make(chan struct{}),
 	}
 	_, isExec := runner.(*ExecRunner)
@@ -1280,7 +1281,7 @@ func (s *Service) activeDriveMountLabel(sessionKey string) string {
 	s.driveMu.Lock()
 	job := s.driveMounts[sessionKey]
 	s.driveMu.Unlock()
-	if job == nil {
+	if job == nil || job.isExpired() {
 		return ""
 	}
 	st := job.snapshot()

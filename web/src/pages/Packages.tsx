@@ -263,19 +263,19 @@ export const Packages: React.FC<PackagesProps> = ({
                 </span>
               )}
             </div>
+            {session && !driveGuide?.mounted && (
+              <DriveMountWidget
+                session={session}
+                mountPath={driveGuide?.mount_path || '/content/drive'}
+                mounted={Boolean(driveGuide?.mounted)}
+                onMounted={() => {
+                  void loadEnvInfo(session);
+                }}
+              />
+            )}
             {driveGuide && (
               <div className="space-y-2.5 text-xs">
                 <p className="text-slate-500 dark:text-slate-400">{driveGuide.note}</p>
-                {!driveGuide.mounted && session && (
-                  <DriveMountWidget
-                    session={session}
-                    mountPath={driveGuide.mount_path || '/content/drive'}
-                    mounted={driveGuide.mounted}
-                    onMounted={() => {
-                      void loadEnvInfo(session);
-                    }}
-                  />
-                )}
                 <div className="flex items-center justify-between bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 font-mono text-emerald-300">
                   <span className="truncate">{driveGuide.cli_command}</span>
                   <button

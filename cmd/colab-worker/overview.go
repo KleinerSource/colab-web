@@ -1082,6 +1082,12 @@ func collectOverviewWithWorkDir(jasnaRoot, workDir string, maxConc int, state *w
 		if isActiveTaskStage(t.Stage) || (alive && !isTerminalTaskStage(t.Stage)) {
 			runningCnt++
 		}
+		if t.Stage == "waiting" || isActiveTaskStage(t.Stage) || (alive && !isTerminalTaskStage(t.Stage)) {
+			var tm TaskManifest
+			if loadJSON(filepath.Join(tdir, "manifest.json"), &tm) == nil {
+				syncStatusUploadFields(&t, &tm)
+			}
+		}
 		if state != nil && (alive || isActiveTaskStage(t.Stage)) {
 			if cachedResume, ok := state.resumeCache[tid]; ok {
 				t.HasResumeCache = cachedResume

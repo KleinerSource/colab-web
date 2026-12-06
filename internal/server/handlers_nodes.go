@@ -245,6 +245,7 @@ func (s *Server) handleUpdateLocalNode(w http.ResponseWriter, r *http.Request) {
 		go s.ensureNodeConfiguredDirs(config.LocalNodeKey)
 		if s.jasna != nil {
 			s.jasna.EnsurePersistentWatch(config.LocalNodeKey)
+			s.jasna.SyncActiveTasksUploadConfigAsync(config.LocalNodeKey)
 		}
 	}
 	s.recordEvent(eventlog.LevelSuccess, eventlog.CategorySystem, "node.local_updated", "已更新本机 GPU 节点配置", updated.Name, config.LocalNodeKey, "", "devices")
@@ -394,6 +395,7 @@ func (s *Server) handleUpdateSSHNode(w http.ResponseWriter, r *http.Request) {
 		go s.ensureNodeConfiguredDirs(nodeKey)
 		if s.jasna != nil {
 			s.jasna.EnsurePersistentWatch(nodeKey)
+			s.jasna.SyncActiveTasksUploadConfigAsync(nodeKey)
 		}
 	}
 	s.recordEvent(eventlog.LevelSuccess, eventlog.CategoryDevice, "node.ssh_updated", "已更新私有 SSH 服务器", updated.Name, nodeKey, "", "devices")

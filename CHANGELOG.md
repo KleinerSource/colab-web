@@ -2,6 +2,15 @@
 
 本项目所有重要版本变更均记录在此文件中。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，版本号遵循语义化版本规范。
 
+## [0.9.5] - 2026-12-07
+
+### 新增与改进
+
+- **支持 Jasna 任务运行期间动态更新并应用设备最新上传路径（Worker + 后端）**：
+  - **Worker 热更新与动态重载（[`main.go`](cmd/colab-worker/main.go)、[`upload.go`](cmd/colab-worker/upload.go)、[`task.go`](cmd/colab-worker/task.go)、[`overview.go`](cmd/colab-worker/overview.go)）**：升级 `colab-worker` 至 `2.6.4` 并重建内嵌二进制 [`worker_linux_amd64.gz`](internal/workerbin/worker_linux_amd64.gz)；新增 `task-update-upload` 子命令同步改写节点上活跃与排队中的正式任务 `manifest.json`（保留 `trial` 任务与终态任务不变）。在单视频模式（`runSingleMode`）、批量队列（`runBatchMode`）、目录导出回调（`cmdPostExportHook`）及上传重试等待（`runUploadWithRetry`）前均重新读取 `manifest.json`，检测到上传配置变更后立即唤醒重试并按最新 `rclone` / `drive_mount` / `local_dir` / `none` 通道与目录执行上传。
+  - **服务端配置同步与事件通知（[`manager.go`](internal/jasna/manager.go)、[`task_store.go`](internal/jasna/task_store.go)、[`scheduler.go`](internal/jasna/scheduler.go)、[`handlers_jasna.go`](internal/server/handlers_jasna.go)、[`handlers_nodes.go`](internal/server/handlers_nodes.go)、[`handlers_task_pool.go`](internal/server/handlers_task_pool.go)）**：新增 `resolveEffectiveSessionUpload`（同步兜底 `RetryUpload` 的本地归档默认目录与非 Colab 限制）与 `SyncActiveTasksUploadConfig`；在修改节点/会话配置、本机/SSH 节点配置、全局默认配置及批量部署应用配置时，自动向在线节点运行中/排队任务同步新上传目标、刷新缓存并补充任务事件与通知触发；在 [`worker_test.go`](cmd/colab-worker/worker_test.go) 与 [`manager_test.go`](internal/jasna/manager_test.go) 中补充完整单元测试。
+  - 含前序提交：展示 Colab 内核状态与空闲回收风险、修复停用账号死锁并新增任务期间内核桥接保活。
+
 ## [0.9.4] - 2026-12-06
 
 ### 新增与改进

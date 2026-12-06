@@ -3750,3 +3750,154 @@ func TestWorkerShellAndPythonScriptsHaveValidSyntax(t *testing.T) {
 		}
 	}
 }
+
+func TestResolveEffectiveSessionUpload(t *testing.T) {
+	// Colab cases
+	cRclone := resolveEffectiveSessionUpload("acc::T4-1", config.JasnaConfig{
+		AutoUpload:     true,
+		UploadMode:     "rclone",
+		DriveDest:      "gdrive:Out",
+		UploadSuffix:   ".bin",
+		DriveChunkSize: "64M",
+		DriveTransfers: 2,
+	})
+	if !cRclone.AutoUpload || cRclone.UploadMode != "rclone" || cRclone.DriveDest != "gdrive:Out" || cRclone.LocalCopyDir != "" {
+		t.Fatalf("unexpected Colab rclone result: %+v", cRclone)
+	}
+
+	cMount := resolveEffectiveSessionUpload("acc::T4-1", config.JasnaConfig{
+		AutoUpload:    true,
+		UploadMode:    "drive_mount",
+		DriveMountDir: "/content/drive/MyDrive/Out",
+		DriveDest:     "gdrive:Ignored",
+	})
+	if !cMount.AutoUpload || cMount.UploadMode != "drive_mount" || cMount.DriveDest != "/content/drive/MyDrive/Out" || cMount.LocalCopyDir != "" {
+		t.Fatalf("unexpected Colab drive_mount result: %+v", cMount)
+	}
+
+	cLocalDefault := resolveEffectiveSessionUpload("acc::T4-1", config.JasnaConfig{
+		AutoUpload:   true,
+		UploadMode:   "local_dir",
+		LocalCopyDir: "",
+	})
+	if !cLocalDefault.AutoUpload || cLocalDefault.UploadMode != "local_dir" || cLocalDefault.LocalCopyDir != "~/jasna-archive" {
+		t.Fatalf("unexpected Colab local_dir default result: %+v", cLocalDefault)
+	}
+
+	cNone := resolveEffectiveSessionUpload("acc::T4-1", config.JasnaConfig{
+		AutoUpload: false,
+		UploadMode: "rclone",
+		DriveDest:  "gdrive:Out",
+	})
+	if cNone.AutoUpload || cNone.UploadMode != "none" || cNone.DriveDest != "" {
+		t.Fatalf("unexpected disabled upload result: %+v", cNone)
+	}
+
+	// SSH / Local cases
+	sshMount := resolveEffectiveSessionUpload("ssh::node1", config.JasnaConfig{
+		AutoUpload:    true,
+		UploadMode:    "drive_mount",
+		DriveMountDir: "/content/drive/MyDrive/Out",
+	})
+	if sshMount.AutoUpload || sshMount.UploadMode != "none" {
+		t.Fatalf("expected SSH drive_mount downgraded to none, got %+v", sshMount)
+	}
+
+	localArchive := resolveEffectiveSessionUpload(config.LocalNodeKey, config.JasnaConfig{
+		AutoUpload:   true,
+		UploadMode:   "local_dir",
+		LocalCopyDir: "/mnt/archive",
+	})
+	if !localArchive.AutoUpload || localArchive.UploadMode != "local_dir" || localArchive.LocalCopyDir != "/mnt/archive" {
+		t.Fatalf("unexpected local node archive result: %+v", localArchive)
+	}
+}
+
+func TestSyncActiveTasksUploadConfig(t *testing.T) {
+	tmp := t.TempDir()
+	sessionsPath := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessionsPath, []byte(`{"g_sync":{"name":"g_sync","endpoint":"m-s-sync"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "webcfg.json"), config.AppOverrides{
+		SessionConfigPath: sessionsPath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpdateColabSessionJasnaOverride("g_sync", func(ov *config.AccountJasnaOverride) {
+		ov.UploadMode = "local_dir"
+		ov.LocalCopyDir = "/content/new-archive"
+		suf := ".dat"
+		ov.UploadSuffix = &suf
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var capturedPayload string
+	runner := &spyRunner{
+		onRun: func(args []string, script string) (colab.RunResult, error) {
+			if strings.Contains(script, "task-update-upload") {
+				const b64Prefix = `_in = base64.b64decode("`
+				if idxStart := strings.Index(script, b64Prefix); idxStart >= 0 {
+					rest := script[idxStart+len(b64Prefix):]
+					if idxEnd := strings.Index(rest, `"`); idxEnd >= 0 {
+						rawJSON, decErr := base64.StdEncoding.DecodeString(rest[:idxEnd])
+						if decErr == nil {
+							capturedPayload = string(rawJSON)
+						}
+					}
+				}
+				return colab.RunResult{
+					Stdout: uploadUpdateSentinel + `["jasna_12345678"]` + "\n",
+				}, nil
+			}
+			return colab.RunResult{}, nil
+		},
+	}
+
+	mgr := NewManager(runner, store, nil, nil)
+	defer mgr.Shutdown()
+
+	mgr.mu.Lock()
+	mgr.workerReady["g_sync"] = workerbin.SHA256()
+	mgr.overviewCache["g_sync"] = overviewCacheEntry{
+		data: &DeviceOverview{
+			Session: "g_sync",
+			Tasks: []TaskStatus{
+				{
+					ID:         "jasna_12345678",
+					Stage:      "processing",
+					AutoUpload: false,
+					UploadMode: "none",
+				},
+			},
+		},
+		fetchedAt: time.Now(),
+	}
+	mgr.mu.Unlock()
+
+	updatedIDs, err := mgr.SyncActiveTasksUploadConfig(context.Background(), "g_sync")
+	if err != nil {
+		t.Fatalf("SyncActiveTasksUploadConfig failed: %v", err)
+	}
+	if len(updatedIDs) != 1 || updatedIDs[0] != "jasna_12345678" {
+		t.Fatalf("unexpected updatedIDs: %v", updatedIDs)
+	}
+
+	var sent map[string]any
+	if err := json.Unmarshal([]byte(capturedPayload), &sent); err != nil {
+		t.Fatalf("failed to decode captured payload %q: %v", capturedPayload, err)
+	}
+	if sent["auto_upload"] != true || sent["upload_mode"] != "local_dir" || sent["local_copy_dir"] != "/content/new-archive" || sent["upload_suffix"] != ".dat" {
+		t.Fatalf("unexpected task-update-upload payload: %+v", sent)
+	}
+
+	ov := mgr.CachedOverview("g_sync")
+	if ov == nil || len(ov.Tasks) != 1 {
+		t.Fatalf("expected cached overview with 1 task")
+	}
+	if !ov.Tasks[0].AutoUpload || ov.Tasks[0].UploadMode != "local_dir" || ov.Tasks[0].LocalCopyDir != "/content/new-archive" || ov.Tasks[0].UploadSuffix != ".dat" {
+		t.Fatalf("expected optimistic overview task update, got %+v", ov.Tasks[0])
+	}
+}

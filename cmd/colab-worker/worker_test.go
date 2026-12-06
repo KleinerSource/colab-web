@@ -2472,3 +2472,518 @@ func TestExecuteDeployPipelineResumeFromFailedRcloneStage(t *testing.T) {
 		t.Fatalf("unexpected final status: %+v", finalSt)
 	}
 }
+
+func TestApplyUploadUpdateToTasks(t *testing.T) {
+	prevState := stateBase
+	tmp := t.TempDir()
+	stateBase = filepath.Join(tmp, "state")
+	defer func() { stateBase = prevState }()
+
+	// 1. Waiting run task -> should update manifest.json AND status.json (tmux is not alive)
+	waitDir := filepath.Join(stateBase, "jasna_aa11bb22")
+	if err := saveJSONAtomic(filepath.Join(waitDir, "manifest.json"), TaskManifest{
+		ID:           "jasna_aa11bb22",
+		Mode:         "run",
+		AutoUpload:   false,
+		UploadMode:   "none",
+		UploadSuffix: ".bin",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveJSONAtomic(filepath.Join(waitDir, "status.json"), TaskStatus{
+		ID:         "jasna_aa11bb22",
+		Stage:      "waiting",
+		AutoUpload: false,
+		UploadMode: "none",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Active processing run task -> should update manifest.json (and status.json when not alive)
+	procDir := filepath.Join(stateBase, "jasna_cc33dd44")
+	if err := saveJSONAtomic(filepath.Join(procDir, "manifest.json"), TaskManifest{
+		ID:         "jasna_cc33dd44",
+		Mode:       "run",
+		AutoUpload: true,
+		UploadMode: "local_dir",
+		LocalCopyDir: "/old/dir",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveJSONAtomic(filepath.Join(procDir, "status.json"), TaskStatus{
+		ID:           "jasna_cc33dd44",
+		Stage:        "processing",
+		AutoUpload:   true,
+		UploadMode:   "local_dir",
+		LocalCopyDir: "/old/dir",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Trial task -> must be skipped
+	trialDir := filepath.Join(stateBase, "jasna_ee55ff66")
+	if err := saveJSONAtomic(filepath.Join(trialDir, "manifest.json"), TaskManifest{
+		ID:         "jasna_ee55ff66",
+		Mode:       "trial",
+		AutoUpload: false,
+		UploadMode: "none",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveJSONAtomic(filepath.Join(trialDir, "status.json"), TaskStatus{
+		ID:    "jasna_ee55ff66",
+		Stage: "processing",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 4. Terminal succeeded task -> must be skipped
+	doneDir := filepath.Join(stateBase, "jasna_77889900")
+	if err := saveJSONAtomic(filepath.Join(doneDir, "manifest.json"), TaskManifest{
+		ID:         "jasna_77889900",
+		Mode:       "run",
+		AutoUpload: true,
+		UploadMode: "local_dir",
+		LocalCopyDir: "/done/dir",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveJSONAtomic(filepath.Join(doneDir, "status.json"), TaskStatus{
+		ID:    "jasna_77889900",
+		Stage: "succeeded",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Update to rclone
+	updated, err := applyUploadUpdateToTasks(TaskUploadUpdateRequest{
+		AutoUpload:     true,
+		UploadMode:     "rclone",
+		DriveDest:      "gdrive:NewOut",
+		UploadSuffix:   "",
+		DriveChunkSize: "128M",
+		DriveTransfers: 4,
+	})
+	if err != nil {
+		t.Fatalf("applyUploadUpdateToTasks rclone failed: %v", err)
+	}
+	if strings.Join(updated, ",") != "jasna_aa11bb22,jasna_cc33dd44" {
+		t.Fatalf("unexpected updated IDs: %v", updated)
+	}
+	var mWait TaskManifest
+	if err := loadJSON(filepath.Join(waitDir, "manifest.json"), &mWait); err != nil {
+		t.Fatal(err)
+	}
+	if !mWait.AutoUpload || mWait.UploadMode != "rclone" || mWait.DriveDest != "gdrive:NewOut" || mWait.UploadSuffix != "" || mWait.DriveChunkSize != "128M" || mWait.DriveTransfers != 4 {
+		t.Fatalf("unexpected updated waiting manifest: %+v", mWait)
+	}
+	var stWait TaskStatus
+	if err := loadJSON(filepath.Join(waitDir, "status.json"), &stWait); err != nil {
+		t.Fatal(err)
+	}
+	if !stWait.AutoUpload || stWait.UploadMode != "rclone" || stWait.DriveDest != "gdrive:NewOut" {
+		t.Fatalf("unexpected synced waiting status: %+v", stWait)
+	}
+	var mTrial TaskManifest
+	_ = loadJSON(filepath.Join(trialDir, "manifest.json"), &mTrial)
+	if mTrial.AutoUpload || mTrial.UploadMode != "none" {
+		t.Fatalf("trial task must remain non-uploading, got %+v", mTrial)
+	}
+	var mDone TaskManifest
+	_ = loadJSON(filepath.Join(doneDir, "manifest.json"), &mDone)
+	if mDone.UploadMode != "local_dir" || mDone.LocalCopyDir != "/done/dir" {
+		t.Fatalf("terminal task must not be modified, got %+v", mDone)
+	}
+
+	// Update to drive_mount, then local_dir, then none
+	if _, err := applyUploadUpdateToTasks(TaskUploadUpdateRequest{
+		AutoUpload: true,
+		UploadMode: "drive_mount",
+		DriveDest:  "/content/drive/MyDrive/Custom",
+	}); err != nil {
+		t.Fatalf("drive_mount update failed: %v", err)
+	}
+	var mDrive TaskManifest
+	_ = loadJSON(filepath.Join(procDir, "manifest.json"), &mDrive)
+	if mDrive.UploadMode != "drive_mount" || mDrive.DriveDest != "/content/drive/MyDrive/Custom" || mDrive.LocalCopyDir != "" {
+		t.Fatalf("unexpected drive_mount manifest: %+v", mDrive)
+	}
+
+	if _, err := applyUploadUpdateToTasks(TaskUploadUpdateRequest{
+		AutoUpload:   true,
+		UploadMode:   "local_dir",
+		LocalCopyDir: "/new/archive",
+	}); err != nil {
+		t.Fatalf("local_dir update failed: %v", err)
+	}
+	var mLocal TaskManifest
+	_ = loadJSON(filepath.Join(procDir, "manifest.json"), &mLocal)
+	if mLocal.UploadMode != "local_dir" || mLocal.LocalCopyDir != "/new/archive" || mLocal.DriveDest != "" {
+		t.Fatalf("unexpected local_dir manifest: %+v", mLocal)
+	}
+
+	if _, err := applyUploadUpdateToTasks(TaskUploadUpdateRequest{
+		AutoUpload: false,
+		UploadMode: "none",
+	}); err != nil {
+		t.Fatalf("none update failed: %v", err)
+	}
+	var mNone TaskManifest
+	_ = loadJSON(filepath.Join(procDir, "manifest.json"), &mNone)
+	if mNone.AutoUpload || mNone.UploadMode != "none" {
+		t.Fatalf("unexpected none manifest: %+v", mNone)
+	}
+}
+
+func TestRunSingleModeAppliesUpdatedUploadDirAfterInference(t *testing.T) {
+	prevState := stateBase
+	prevEnsure := workerEnsureWeightsFn
+	prevRun := workerRunJasnaFn
+	defer func() {
+		stateBase = prevState
+		workerEnsureWeightsFn = prevEnsure
+		workerRunJasnaFn = prevRun
+		cancelRequested.Store(false)
+	}()
+
+	workerEnsureWeightsFn = func(ctx context.Context, m *TaskManifest, logBoth func(string)) error { return nil }
+
+	runCase := func(name string, initAuto bool, initMode, initDir string, updateReq TaskUploadUpdateRequest, wantUploaded bool, wantDir, wantSuffix string) {
+		t.Run(name, func(t *testing.T) {
+			cancelRequested.Store(false)
+			tmp := t.TempDir()
+			stateBase = filepath.Join(tmp, "state")
+			tid := "jasna_11223344"
+			tdir := filepath.Join(stateBase, tid)
+			inFile := filepath.Join(tmp, "in.mp4")
+			outFile := filepath.Join(tmp, "out-LTX.mp4")
+			if err := os.WriteFile(inFile, []byte("input-video"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			m := TaskManifest{
+				ID:           tid,
+				Mode:         "run",
+				Model:        "ltx-undistilled",
+				InputSource:  "remote",
+				InputPath:    inFile,
+				OutputPath:   outFile,
+				WorkDir:      filepath.Join(tmp, "work"),
+				JasnaRoot:    filepath.Join(tmp, "jasna"),
+				AutoUpload:   initAuto,
+				UploadMode:   initMode,
+				LocalCopyDir: initDir,
+				UploadSuffix: ".bin",
+			}
+			st := TaskStatus{
+				ID:           tid,
+				Stage:        "processing",
+				Mode:         "run",
+				AutoUpload:   initAuto,
+				UploadMode:   initMode,
+				LocalCopyDir: initDir,
+				UploadSuffix: ".bin",
+			}
+			stPath := filepath.Join(tdir, "status.json")
+			if err := saveJSONAtomic(filepath.Join(tdir, "manifest.json"), m); err != nil {
+				t.Fatal(err)
+			}
+			if err := saveJSONAtomic(stPath, st); err != nil {
+				t.Fatal(err)
+			}
+
+			workerRunJasnaFn = func(curM *TaskManifest, taskID, inputPath, outputPath string, isDir bool, logBoth func(string), logRaw func(string, byte), onLaunch func(time.Time)) ([]string, string, int, error) {
+				if err := os.WriteFile(outputPath, []byte("restored-video-bytes"), 0o600); err != nil {
+					return nil, "", 1, err
+				}
+				updateReq.TaskIDs = []string{tid}
+				if _, err := applyUploadUpdateToTasks(updateReq); err != nil {
+					return nil, "", 1, err
+				}
+				return nil, "", 0, nil
+			}
+
+			setStage := func(stage string, rc int, errMsg, rpath, outp string) {
+				_ = loadJSON(stPath, &st)
+				syncStatusUploadFields(&st, &m)
+				st.Stage = stage
+				st.ExitCode = rc
+				st.Error = errMsg
+				if rpath != "" {
+					st.RemotePath = rpath
+				}
+				if outp != "" {
+					st.OutputPath = outp
+				}
+				_ = saveJSONAtomic(stPath, st)
+			}
+
+			if err := runSingleMode(context.Background(), &m, &st, tdir, stPath, setStage, func(string) {}, nil); err != nil {
+				t.Fatalf("runSingleMode failed: %v", err)
+			}
+
+			var finalSt TaskStatus
+			if err := loadJSON(stPath, &finalSt); err != nil {
+				t.Fatal(err)
+			}
+			if finalSt.Stage != "succeeded" {
+				t.Fatalf("expected succeeded stage, got %+v", finalSt)
+			}
+			if !wantUploaded {
+				if finalSt.AutoUpload || finalSt.UploadMode != "none" || finalSt.RemotePath != "" {
+					t.Fatalf("expected upload skipped, got %+v", finalSt)
+				}
+				if initDir != "" {
+					if ents, err := os.ReadDir(initDir); err == nil && len(ents) > 0 {
+						t.Fatalf("expected initial archive dir %s to remain empty, found %v", initDir, ents)
+					}
+				}
+				return
+			}
+
+			wantName := "out-LTX" + wantSuffix
+			if wantSuffix == "" {
+				wantName = "out-LTX.mp4"
+			}
+			wantPath := filepath.Join(wantDir, wantName)
+			if !fileExists(wantPath) {
+				t.Fatalf("expected uploaded file at new dir %s", wantPath)
+			}
+			if finalSt.RemotePath != wantPath || finalSt.LocalCopyDir != wantDir || finalSt.UploadMode != "local_dir" || !finalSt.AutoUpload {
+				t.Fatalf("unexpected final status after dynamic upload dir change: %+v", finalSt)
+			}
+			if initDir != "" && initDir != wantDir {
+				if ents, err := os.ReadDir(initDir); err == nil && len(ents) > 0 {
+					t.Fatalf("expected old archive dir %s not to receive file, found %v", initDir, ents)
+				}
+			}
+		})
+	}
+
+	tmpBase := t.TempDir()
+	runCase("none_to_local_dir", false, "none", "", TaskUploadUpdateRequest{
+		AutoUpload:   true,
+		UploadMode:   "local_dir",
+		LocalCopyDir: filepath.Join(tmpBase, "new1"),
+		UploadSuffix: ".bin",
+	}, true, filepath.Join(tmpBase, "new1"), ".bin")
+
+	runCase("old_local_dir_to_new_local_dir", true, "local_dir", filepath.Join(tmpBase, "old2"), TaskUploadUpdateRequest{
+		AutoUpload:   true,
+		UploadMode:   "local_dir",
+		LocalCopyDir: filepath.Join(tmpBase, "new2"),
+		UploadSuffix: ".dat",
+	}, true, filepath.Join(tmpBase, "new2"), ".dat")
+
+	runCase("local_dir_to_none", true, "local_dir", filepath.Join(tmpBase, "old3"), TaskUploadUpdateRequest{
+		AutoUpload: false,
+		UploadMode: "none",
+	}, false, "", "")
+}
+
+func TestRunUploadWithRetryPicksUpUpdatedManifest(t *testing.T) {
+	prevSleep := workerRetrySleepFn
+	defer func() {
+		workerRetrySleepFn = prevSleep
+		cancelRequested.Store(false)
+	}()
+	cancelRequested.Store(false)
+	workerRetrySleepFn = sleepInterruptible
+
+	tmp := t.TempDir()
+	tdir := filepath.Join(tmp, "jasna_retry1")
+	manifestPath := filepath.Join(tdir, "manifest.json")
+	stPath := filepath.Join(tdir, "status.json")
+	outFile := filepath.Join(tmp, "clip-LTX.mp4")
+	validDir := filepath.Join(tmp, "new-archive")
+	if err := os.WriteFile(outFile, []byte("video-payload"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	m := TaskManifest{
+		ID:           "jasna_retry1",
+		Mode:         "run",
+		AutoUpload:   true,
+		UploadMode:   "local_dir",
+		LocalCopyDir: "", // invalid initially so attempt 1 fails
+		UploadSuffix: ".bin",
+	}
+	st := TaskStatus{ID: "jasna_retry1", Stage: "uploading"}
+	if err := saveJSONAtomic(manifestPath, m); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveJSONAtomic(stPath, st); err != nil {
+		t.Fatal(err)
+	}
+
+	// Mutate manifest.json after 150ms while runUploadWithRetry is sleeping in 30s backoff
+	go func() {
+		time.Sleep(150 * time.Millisecond)
+		updated := m
+		updated.LocalCopyDir = validDir
+		_ = saveJSONAtomic(manifestPath, updated)
+	}()
+
+	start := time.Now()
+	rpath, err := runUploadWithRetry(context.Background(), &st, stPath, manifestPath, func(string) {}, func() (string, error) {
+		reloadTaskUploadConfig(tdir, &m, nil)
+		dest := effectiveUploadDest(m.UploadMode, m.DriveDest, m.LocalCopyDir)
+		return uploadOneFile(outFile, m.UploadMode, m.UploadSuffix, dest, tmp, "", 1, "", nil, func(renamed string) {
+			outFile = renamed
+		})
+	})
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("expected runUploadWithRetry to succeed after manifest update, got %v", err)
+	}
+	if elapsed > 10*time.Second {
+		t.Fatalf("expected early wakeup before 30s backoff, took %v", elapsed)
+	}
+	wantPath := filepath.Join(validDir, "clip-LTX.bin")
+	if rpath != wantPath || !fileExists(wantPath) {
+		t.Fatalf("expected uploaded file at %s, got rpath=%q", wantPath, rpath)
+	}
+}
+
+func TestRunBatchModeReloadsUploadConfigMidBatch(t *testing.T) {
+	prevState := stateBase
+	prevEnsure := workerEnsureWeightsFn
+	prevRun := workerRunJasnaFn
+	defer func() {
+		stateBase = prevState
+		workerEnsureWeightsFn = prevEnsure
+		workerRunJasnaFn = prevRun
+		cancelRequested.Store(false)
+	}()
+	cancelRequested.Store(false)
+	workerEnsureWeightsFn = func(ctx context.Context, m *TaskManifest, logBoth func(string)) error { return nil }
+
+	tmp := t.TempDir()
+	stateBase = filepath.Join(tmp, "state")
+	tid := "jasna_ba7c1111"
+	tdir := filepath.Join(stateBase, tid)
+	dir1 := filepath.Join(tmp, "archive1")
+	dir2 := filepath.Join(tmp, "archive2")
+
+	in1 := filepath.Join(tmp, "v1.mp4")
+	in2 := filepath.Join(tmp, "v2.mp4")
+	out1 := filepath.Join(tmp, "out", "v1-LTX.mp4")
+	out2 := filepath.Join(tmp, "out", "v2-LTX.mp4")
+	_ = os.WriteFile(in1, []byte("v1"), 0o600)
+	_ = os.WriteFile(in2, []byte("v2"), 0o600)
+
+	m := TaskManifest{
+		ID:           tid,
+		Mode:         "run",
+		Model:        "ltx-undistilled",
+		InputSource:  "batch",
+		WorkDir:      filepath.Join(tmp, "work"),
+		OutputDir:    filepath.Join(tmp, "out"),
+		JasnaRoot:    filepath.Join(tmp, "jasna"),
+		AutoUpload:   true,
+		UploadMode:   "local_dir",
+		LocalCopyDir: dir1,
+		UploadSuffix: ".bin",
+	}
+	st := TaskStatus{
+		ID:           tid,
+		Mode:         "run",
+		Stage:        "processing",
+		AutoUpload:   true,
+		UploadMode:   "local_dir",
+		LocalCopyDir: dir1,
+		UploadSuffix: ".bin",
+		TotalItems:   2,
+		Items: []TaskItemStatus{
+			{Index: 0, InputPath: in1, OutputPath: out1, Stage: "pending"},
+			{Index: 1, InputPath: in2, OutputPath: out2, Stage: "pending"},
+		},
+	}
+	stPath := filepath.Join(tdir, "status.json")
+	_ = saveJSONAtomic(filepath.Join(tdir, "manifest.json"), m)
+	_ = saveJSONAtomic(stPath, st)
+
+	callCount := 0
+	workerRunJasnaFn = func(curM *TaskManifest, taskID, inputPath, outputPath string, isDir bool, logBoth func(string), logRaw func(string, byte), onLaunch func(time.Time)) ([]string, string, int, error) {
+		callCount++
+		if err := os.WriteFile(outputPath, []byte("video-"+filepath.Base(outputPath)), 0o600); err != nil {
+			return nil, "", 1, err
+		}
+		if callCount == 2 {
+			if _, err := applyUploadUpdateToTasks(TaskUploadUpdateRequest{
+				TaskIDs:      []string{tid},
+				AutoUpload:   true,
+				UploadMode:   "local_dir",
+				LocalCopyDir: dir2,
+				UploadSuffix: ".bin",
+			}); err != nil {
+				return nil, "", 1, err
+			}
+		}
+		return nil, "", 0, nil
+	}
+
+	setStage := func(stage string, rc int, errMsg, rpath, outp string) {
+		_ = loadJSON(stPath, &st)
+		syncStatusUploadFields(&st, &m)
+		st.Stage = stage
+		st.ExitCode = rc
+		st.Error = errMsg
+		if rpath != "" {
+			st.RemotePath = rpath
+		}
+		_ = saveJSONAtomic(stPath, st)
+	}
+
+	if err := runBatchMode(context.Background(), &m, &st, tdir, stPath, setStage, func(string) {}, nil); err != nil {
+		t.Fatalf("runBatchMode failed: %v", err)
+	}
+
+	if !fileExists(filepath.Join(dir1, "v1-LTX.bin")) {
+		t.Fatalf("expected item 1 uploaded to dir1")
+	}
+	if fileExists(filepath.Join(dir1, "v2-LTX.bin")) {
+		t.Fatalf("expected item 2 NOT uploaded to dir1")
+	}
+	if !fileExists(filepath.Join(dir2, "v2-LTX.bin")) {
+		t.Fatalf("expected item 2 uploaded to updated dir2")
+	}
+}
+
+func TestOverviewOverlaysManifestUploadFields(t *testing.T) {
+	prevState := stateBase
+	prevDlState := downloadStateBase
+	tmp := t.TempDir()
+	stateBase = filepath.Join(tmp, "jasna")
+	downloadStateBase = filepath.Join(tmp, "dl")
+	defer func() {
+		stateBase = prevState
+		downloadStateBase = prevDlState
+	}()
+
+	tid := "jasna_ov01aabb"
+	tdir := filepath.Join(stateBase, tid)
+	_ = saveJSONAtomic(filepath.Join(tdir, "status.json"), TaskStatus{
+		ID:         tid,
+		Stage:      "waiting",
+		AutoUpload: false,
+		UploadMode: "none",
+	})
+	_ = saveJSONAtomic(filepath.Join(tdir, "manifest.json"), TaskManifest{
+		ID:           tid,
+		Mode:         "run",
+		AutoUpload:   true,
+		UploadMode:   "local_dir",
+		LocalCopyDir: "/tmp/new-archive",
+		UploadSuffix: ".bin",
+	})
+
+	ov, _ := collectOverviewWithWorkDir(filepath.Join(tmp, "root"), filepath.Join(tmp, "work"), 3, newWatchState())
+	if len(ov.Tasks) != 1 {
+		t.Fatalf("expected 1 task in overview, got %d", len(ov.Tasks))
+	}
+	got := ov.Tasks[0]
+	if !got.AutoUpload || got.UploadMode != "local_dir" || got.LocalCopyDir != "/tmp/new-archive" || got.UploadSuffix != ".bin" {
+		t.Fatalf("expected overview to reflect manifest upload fields, got %+v", got)
+	}
+}

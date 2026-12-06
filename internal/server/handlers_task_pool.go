@@ -624,6 +624,11 @@ func (s *Server) handleBatchDeployNodes(w http.ResponseWriter, r *http.Request) 
 		if req.AutoUpgradeWorker != nil && s.jasna != nil {
 			s.jasna.OnAutoUpgradeWorkerChanged(*req.AutoUpgradeWorker)
 		}
+		if (uploadMode != "" || localCopyDir != "") && s.jasna != nil {
+			for _, key := range selectedKeys {
+				s.jasna.SyncActiveTasksUploadConfigAsync(key)
+			}
+		}
 	}
 
 	nameByKey := make(map[string]string, len(selectedKeys))

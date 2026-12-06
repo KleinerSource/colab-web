@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"jasna-studio/internal/config"
 )
@@ -182,6 +183,7 @@ func (r *ExecRunner) Run(ctx context.Context, opts RunOptions, args ...string) (
 
 	fullArgs := r.BuildCommandArgsForAccount(opts.AccountID, args...)
 	cmd := exec.CommandContext(ctx, bin, fullArgs...)
+	cmd.WaitDelay = 3 * time.Second
 	cmd.Env = mergeSubprocessEnv(r.store.BuildSubprocessEnvForAccount(opts.AccountID), opts.EnvOverrides)
 	if opts.WorkDir != "" {
 		cmd.Dir = opts.WorkDir
@@ -242,6 +244,7 @@ func (r *ExecRunner) RunStream(ctx context.Context, opts RunOptions, onLine Stre
 
 	fullArgs := r.BuildCommandArgsForAccount(opts.AccountID, args...)
 	cmd := exec.CommandContext(ctx, bin, fullArgs...)
+	cmd.WaitDelay = 3 * time.Second
 	cmd.Env = mergeSubprocessEnv(r.store.BuildSubprocessEnvForAccount(opts.AccountID), opts.EnvOverrides)
 	if opts.WorkDir != "" {
 		cmd.Dir = opts.WorkDir
@@ -250,16 +253,16 @@ func (r *ExecRunner) RunStream(ctx context.Context, opts RunOptions, onLine Stre
 		cmd.Stdin = opts.Stdin
 	}
 
-	stdoutPipe, err := cmd.StdoutPipe()
-	if err != nil {
-		return RunResult{ExitCode: -1}, err
-	}
-	stderrPipe, err := cmd.StderrPipe()
-	if err != nil {
-		return RunResult{ExitCode: -1}, err
-	}
+	outR, outW := io.Pipe()
+	errR, errW := io.Pipe()
+	cmd.Stdout = outW
+	cmd.Stderr = errW
 
 	if err := cmd.Start(); err != nil {
+		_ = outW.Close()
+		_ = errW.Close()
+		_ = outR.Close()
+		_ = errR.Close()
 		return RunResult{ExitCode: -1}, err
 	}
 
@@ -269,6 +272,7 @@ func (r *ExecRunner) RunStream(ctx context.Context, opts RunOptions, onLine Stre
 
 	readPipe := func(streamName string, rc io.ReadCloser, buf *bytes.Buffer) {
 		defer wg.Done()
+		defer rc.Close()
 		scanner := bufio.NewScanner(rc)
 		scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 		for scanner.Scan() {
@@ -281,11 +285,13 @@ func (r *ExecRunner) RunStream(ctx context.Context, opts RunOptions, onLine Stre
 		}
 	}
 
-	go readPipe("stdout", stdoutPipe, &outBuf)
-	go readPipe("stderr", stderrPipe, &errBuf)
+	go readPipe("stdout", outR, &outBuf)
+	go readPipe("stderr", errR, &errBuf)
 
-	wg.Wait()
 	waitErr := cmd.Wait()
+	_ = outW.Close()
+	_ = errW.Close()
+	wg.Wait()
 
 	res := RunResult{
 		Stdout: outBuf.String(),

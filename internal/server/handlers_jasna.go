@@ -127,6 +127,7 @@ func (s *Server) handleUpdateJasnaConfig(w http.ResponseWriter, r *http.Request)
 	if s.jasna != nil {
 		s.jasna.OnAutoUpgradeWorkerChanged(updated.Jasna.AutoUpgradeWorker)
 		s.jasna.InvalidateAllRcloneQuotaCache()
+		s.jasna.SyncAllOnlineActiveTasksUploadConfigAsync()
 		s.broadcastEnrichedSessions()
 		s.jasna.NotifyQuotaUpdated()
 	}
@@ -189,6 +190,7 @@ type sessionJasnaConfigResponse struct {
 	GlobalRcloneConfigSet bool                        `json:"global_rclone_config_set"`
 	RcloneConfigSet       bool                        `json:"rclone_config_set"`
 	RcloneRemotes         []string                    `json:"rclone_remotes,omitempty"`
+	SyncedTaskIDs         []string                    `json:"synced_task_ids,omitempty"`
 }
 
 type sessionJasnaConfigUpdateRequest struct {
@@ -744,6 +746,7 @@ func (s *Server) handleUpdateSessionJasnaConfig(w http.ResponseWriter, r *http.R
 		return
 	}
 
+	var syncedTaskIDs []string
 	if s.jasna != nil {
 		if clearOneShotRclone {
 			_ = s.jasna.ClearNodeRcloneConfig(r.Context(), targetNodeKey)
@@ -764,6 +767,15 @@ func (s *Server) handleUpdateSessionJasnaConfig(w http.ResponseWriter, r *http.R
 			s.jasna.InvalidateRcloneQuota(targetNodeKey)
 			s.jasna.RefreshOverview(targetNodeKey)
 		}
+		var syncErr error
+		syncedTaskIDs, syncErr = s.jasna.SyncActiveTasksUploadConfig(r.Context(), targetNodeKey)
+		if syncErr != nil {
+			s.recordEvent(eventlog.LevelWarning, eventlog.CategoryJasna, "jasna.upload_config_sync_failed", "同步运行中任务上传路径失败", syncErr.Error(), targetNodeKey, "", "jasna")
+		} else if len(syncedTaskIDs) > 0 {
+			s.recordEvent(eventlog.LevelSuccess, eventlog.CategoryJasna, "jasna.upload_config_synced",
+				fmt.Sprintf("已将新上传路径应用到 %d 个运行/等待中任务", len(syncedTaskIDs)),
+				strings.Join(syncedTaskIDs, ", "), targetNodeKey, "", "jasna")
+		}
 		s.broadcastEnrichedSessions()
 		s.jasna.NotifyQuotaUpdated()
 	}
@@ -772,6 +784,7 @@ func (s *Server) handleUpdateSessionJasnaConfig(w http.ResponseWriter, r *http.R
 		writeError(w, status, err.Error(), "")
 		return
 	}
+	resp.SyncedTaskIDs = syncedTaskIDs
 	writeJSON(w, http.StatusOK, resp)
 }
 

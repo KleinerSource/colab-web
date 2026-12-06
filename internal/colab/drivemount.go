@@ -33,6 +33,7 @@ type activeDriveMount struct {
 	stdinW        *io.PipeWriter
 	confirmed     bool
 	sawAuthPrompt bool
+	deadline      time.Time
 	done          chan struct{}
 }
 
@@ -48,6 +49,13 @@ func (m *activeDriveMount) snapshot() DriveMountState {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.state
+}
+
+func (m *activeDriveMount) isExpired() bool {
+	m.mu.Lock()
+	dl := m.deadline
+	m.mu.Unlock()
+	return !dl.IsZero() && time.Now().After(dl)
 }
 
 func (m *activeDriveMount) appendLine(line string) {
@@ -123,7 +131,7 @@ func (s *Service) StartDriveMount(session, mountPath string, onMounted func()) (
 	}
 	if existing, ok := s.driveMounts[key]; ok {
 		st := existing.snapshot()
-		if st.Stage == "starting" || st.Stage == "awaiting_auth" || st.Stage == "mounting" {
+		if (st.Stage == "starting" || st.Stage == "awaiting_auth" || st.Stage == "mounting") && !existing.isExpired() {
 			s.driveMu.Unlock()
 			return st, nil
 		}
@@ -139,9 +147,10 @@ func (s *Service) StartDriveMount(session, mountPath string, onMounted func()) (
 			Stage:     "starting",
 			UpdatedAt: time.Now().UTC().Format(time.RFC3339),
 		},
-		cancel: cancel,
-		stdinW: pw,
-		done:   make(chan struct{}),
+		cancel:   cancel,
+		stdinW:   pw,
+		deadline: time.Now().Add(10 * time.Minute),
+		done:     make(chan struct{}),
 	}
 	s.driveMounts[key] = job
 	s.driveMu.Unlock()
@@ -320,6 +329,10 @@ func (s *Service) CancelDriveMount(session string) DriveMountState {
 	if cancel != nil {
 		cancel()
 	}
+	if s.bridge != nil {
+		s.bridge.clearYield(key)
+	}
+	s.SyncKernelBridge(key)
 	s.EmitSessionsSnapshot()
 	return out
 }

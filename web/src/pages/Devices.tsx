@@ -83,7 +83,7 @@ interface DevicesProps {
   jobs: Job[];
   runtimeAlertIntervalHours?: number;
   onRefresh: () => void;
-  onJobsChanged: () => void;
+  onJobsChanged: () => void | Promise<void>;
   onOpenCreate: () => void;
   onOpenWizard: (source?: WizardSource) => void;
   onOpenRcloneFiles?: (session: string) => void;
@@ -136,6 +136,7 @@ export const Devices: React.FC<DevicesProps> = ({
   });
   const [expandedJobId, setExpandedJobId] = useState<string | null>(null);
   const [expandedLogs, setExpandedLogs] = useState<LogLine[]>([]);
+  const [retryingJobIds, setRetryingJobIds] = useState<string[]>([]);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const logUnsubRef = useRef<(() => void) | null>(null);
   const telemetryReqIdRef = useRef(0);
@@ -265,12 +266,16 @@ export const Devices: React.FC<DevicesProps> = ({
   };
 
   const handleRetryNow = async (jobId: string) => {
+    if (retryingJobIds.includes(jobId)) return;
+    setRetryingJobIds((prev) => (prev.includes(jobId) ? prev : [...prev, jobId]));
     try {
       await api.retryJobNow(jobId);
       pushToast({ type: 'info', title: '已触发立即重试' });
-      onJobsChanged();
+      await Promise.resolve(onJobsChanged());
     } catch (err) {
       pushToast({ type: 'error', title: '立即重试失败', detail: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setRetryingJobIds((prev) => prev.filter((id) => id !== jobId));
     }
   };
 
@@ -793,7 +798,7 @@ export const Devices: React.FC<DevicesProps> = ({
                               第 {j.attempt || 1} 次尝试中
                             </>
                           )}
-                          {j.status === 'retrying' && (
+                          {j.status === 'retrying' && !retryingJobIds.includes(j.id) && (
                             <>
                               <Clock className="w-3 h-3" />
                               等待重试 · {remainSec}s 后第 {(j.attempt || 1) + 1} 次
@@ -816,7 +821,7 @@ export const Devices: React.FC<DevicesProps> = ({
                           {expanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
                           日志
                         </button>
-                        {j.status === 'retrying' && (
+                        {j.status === 'retrying' && !retryingJobIds.includes(j.id) && (
                           <button
                             type="button"
                             onClick={() => handleRetryNow(j.id)}

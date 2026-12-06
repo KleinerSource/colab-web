@@ -275,6 +275,8 @@ struct JobLogSheet: View {
         do {
             try await store.api.retryJobNow(jobId)
             store.showToast(.info, title: "已触发立即重试")
+            await refreshJobSnapshot()
+            await store.refreshJobsOnly()
         } catch {
             store.showToast(.error, title: "触发失败", detail: error.localizedDescription)
         }

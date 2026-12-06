@@ -7,7 +7,7 @@ import type {
 } from '../types';
 
 export const JASNA_MODELS = [
-  { value: 'ltx-undistilled', label: 'LTX Top Quality (ltx-undistilled)', desc: '最高画质未蒸馏模型，约 5x 标准耗时，推荐 G4 / H100' },
+  { value: 'ltx-undistilled', label: 'LTX Top Quality (ltx-undistilled)', desc: '最高画质未蒸馏模型，约 5x 标准耗时，推荐 G4 / L4' },
   { value: 'ltx-8step', label: 'LTX High Quality (ltx-8step)', desc: '高画质 8 步推理，约 2.5x 标准耗时' },
   { value: 'ltx-4step', label: 'LTX Good Quality (ltx-4step)', desc: '良好画质 4 步推理，约 1.5x 标准耗时' },
   { value: 'ltx', label: 'LTX Standard Quality (ltx)', desc: '官方默认推荐平衡档位' },
@@ -718,6 +718,55 @@ export function getNodeReadinessBadge(node: NodeScheduleCandidate): {
     label: '未就绪',
     cls: 'border-rose-500/30 bg-rose-500/15 text-rose-600 dark:text-rose-400',
   };
+}
+
+export function getNodeOverviewSortRank(node: NodeScheduleCandidate, runningCount: number): number {
+  if (!node.online) return 6;
+  const isDeploying =
+    Boolean(node.deploy_busy) ||
+    node.deploy_stage === 'queued' ||
+    node.deploy_stage === 'deploying';
+  if (isDeploying || !node.overview_ready) return 4;
+  if (!node.jasna_installed) return 5;
+  if (!node.activated) return 3;
+  if (!node.eligible_for_run) return 2;
+  return runningCount > 0 ? 0 : 1;
+}
+
+export function sortNodeCandidatesForOverview(
+  nodes: NodeScheduleCandidate[],
+  runningTasks: ManagedTask[] = [],
+): NodeScheduleCandidate[] {
+  if (nodes.length <= 1) return nodes;
+  const runningByNode = new Map<string, number>();
+  for (const t of runningTasks) {
+    if ((t.state === 'running' || t.state === 'dispatching') && t.stage !== 'waiting' && t.assigned_node) {
+      runningByNode.set(t.assigned_node, (runningByNode.get(t.assigned_node) || 0) + 1);
+    }
+  }
+  const getRunningCount = (n: NodeScheduleCandidate) =>
+    Math.max(n.running_task_count ?? 0, n.active_slots ?? 0, runningByNode.get(n.node_key) || 0);
+
+  return [...nodes].sort((a, b) => {
+    const raCount = getRunningCount(a);
+    const rbCount = getRunningCount(b);
+    const ra = getNodeOverviewSortRank(a, raCount);
+    const rb = getNodeOverviewSortRank(b, rbCount);
+    if (ra !== rb) return ra - rb;
+    if ((ra === 0 || ra === 2) && raCount !== rbCount) return rbCount - raCount;
+    if (ra === 1 && (a.free_slots ?? 0) !== (b.free_slots ?? 0)) {
+      return (b.free_slots ?? 0) - (a.free_slots ?? 0);
+    }
+    if ((ra === 0 || ra === 1) && (a.score ?? 0) !== (b.score ?? 0)) {
+      return (b.score ?? 0) - (a.score ?? 0);
+    }
+    const nameCmp = (a.name || '').localeCompare(b.name || '', undefined, {
+      numeric: true,
+      sensitivity: 'base',
+    });
+    if (nameCmp !== 0) return nameCmp;
+    return (a.node_key || '').localeCompare(b.node_key || '');
+  });
 }
 
 export function formatCompactModelLabel(model?: string, modelLabel?: string): string {

@@ -41,6 +41,7 @@ import {
   getNodeReadinessBadge,
   isNodeLocalManagedTask,
   managedTaskToJasnaStatus,
+  sortNodeCandidatesForOverview,
 } from '../constants/jasna';
 import {
   formatStorageCompactGB,
@@ -127,6 +128,11 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
   const runningTasks = useMemo(
     () => tasks.filter((t) => t.state === 'running' || t.state === 'dispatching'),
     [tasks],
+  );
+
+  const sortedNodes = useMemo(
+    () => sortNodeCandidatesForOverview(nodes, runningTasks),
+    [nodes, runningTasks],
   );
 
   const rawQueuedTasks = useMemo(
@@ -696,7 +702,7 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
           </div>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5 gap-2.5">
-            {nodes.map((node) => {
+            {sortedNodes.map((node) => {
               const badge = getNodeReadinessBadge(node);
               const gpuText = formatGPUSummary(node.gpus);
               const gpuList = node.gpus || [];

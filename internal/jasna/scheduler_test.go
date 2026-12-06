@@ -4008,3 +4008,44 @@ func TestSchedulerDoesNotShowLicenseCooldownWhileTaskRunning(t *testing.T) {
 		t.Fatalf("expected failed task IneligibleReasons to contain cooldown countdown, got %v", candsFailed[0].IneligibleReasons)
 	}
 }
+
+func TestSortNodeCandidatesForOverviewOrder(t *testing.T) {
+	nodesList := []NodeScheduleCandidate{
+		{NodeKey: "n_offline", Name: "alpha-offline", Online: false},
+		{NodeKey: "n_undeployed", Name: "beta-undeployed", Online: true, OverviewReady: true, JasnaInstalled: false},
+		{NodeKey: "n_deploying", Name: "gamma-deploying", Online: true, OverviewReady: true, DeployBusy: true, DeployStage: "deploying"},
+		{NodeKey: "n_unactivated", Name: "delta-unactivated", Online: true, OverviewReady: true, JasnaInstalled: true, Activated: false},
+		{NodeKey: "n_not_ready", Name: "epsilon-not-ready", Online: true, OverviewReady: true, JasnaInstalled: true, Activated: true, EligibleForRun: false},
+		{NodeKey: "n_ready_idle_1slot", Name: "zeta-idle-1", Online: true, OverviewReady: true, JasnaInstalled: true, Activated: true, EligibleForRun: true, FreeSlots: 1, Score: 100},
+		{NodeKey: "n_ready_idle_2slot", Name: "eta-idle-2", Online: true, OverviewReady: true, JasnaInstalled: true, Activated: true, EligibleForRun: true, FreeSlots: 2, Score: 90},
+		{NodeKey: "n_ready_run_1", Name: "theta-run-1", Online: true, OverviewReady: true, JasnaInstalled: true, Activated: true, EligibleForRun: true, RunningTaskCount: 1, ActiveSlots: 1, FreeSlots: 0, Score: 80},
+		{NodeKey: "n_ready_run_2", Name: "iota-run-2", Online: true, OverviewReady: true, JasnaInstalled: true, Activated: true, EligibleForRun: true, RunningTaskCount: 0, ActiveSlots: 0, FreeSlots: 1, Score: 70},
+	}
+	tasks := []ManagedTask{
+		{ID: "t1", State: StateRunning, Stage: "processing", AssignedNode: "n_ready_run_2"},
+		{ID: "t2", State: StateDispatching, Stage: "queued", AssignedNode: "n_ready_run_2"},
+	}
+
+	sortNodeCandidatesForOverview(nodesList, tasks)
+
+	want := []string{
+		"n_ready_run_2",      // rank 0, 2 running tasks via task list
+		"n_ready_run_1",      // rank 0, 1 running task
+		"n_ready_idle_2slot", // rank 1, 2 free slots
+		"n_ready_idle_1slot", // rank 1, 1 free slot
+		"n_not_ready",        // rank 2
+		"n_unactivated",      // rank 3
+		"n_deploying",        // rank 4
+		"n_undeployed",       // rank 5
+		"n_offline",          // rank 6
+	}
+	for idx, w := range want {
+		if nodesList[idx].NodeKey != w {
+			got := make([]string, len(nodesList))
+			for i, n := range nodesList {
+				got[i] = n.NodeKey
+			}
+			t.Fatalf("unexpected overview order:\n got: %v\nwant: %v", got, want)
+		}
+	}
+}

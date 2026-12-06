@@ -10,23 +10,40 @@ enum TaskCenterHistoryFilter: String, CaseIterable, Identifiable {
 }
 
 enum TaskCenterHelpers {
-    static func nodeSortRank(_ node: NodeScheduleCandidate) -> Int {
-        if node.eligibleForRun { return 0 }
-        if node.deployBusy || node.deployStage == "queued" || node.deployStage == "deploying" { return 1 }
-        if node.online && !node.overviewReady { return 2 }
-        if node.online && node.jasnaInstalled && !node.activated { return 3 }
-        if node.online && !node.jasnaInstalled { return 4 }
-        if node.online { return 5 }
-        return 6
+    static func nodeSortRank(_ node: NodeScheduleCandidate, runningCount: Int? = nil) -> Int {
+        if !node.online { return 6 }
+        let isDeploying = node.deployBusy || node.deployStage == "queued" || node.deployStage == "deploying"
+        if isDeploying || !node.overviewReady { return 4 }
+        if !node.jasnaInstalled { return 5 }
+        if !node.activated { return 3 }
+        if !node.eligibleForRun { return 2 }
+        let count = runningCount ?? max(node.runningTaskCount, node.activeSlots)
+        return count > 0 ? 0 : 1
     }
 
-    static func sortedNodes(_ nodes: [NodeScheduleCandidate]) -> [NodeScheduleCandidate] {
-        nodes.sorted { lhs, rhs in
-            let rl = nodeSortRank(lhs)
-            let rr = nodeSortRank(rhs)
+    static func sortedNodes(
+        _ nodes: [NodeScheduleCandidate],
+        runningTasks: [ManagedTask] = []
+    ) -> [NodeScheduleCandidate] {
+        var runningByNode: [String: Int] = [:]
+        for task in runningTasks where (task.state == .running || task.state == .dispatching) && task.effectiveStage != "waiting" && !task.assignedNode.isEmpty {
+            runningByNode[task.assignedNode, default: 0] += 1
+        }
+        func runningCount(for node: NodeScheduleCandidate) -> Int {
+            max(node.runningTaskCount, max(node.activeSlots, runningByNode[node.nodeKey] ?? 0))
+        }
+        return nodes.sorted { lhs, rhs in
+            let lCount = runningCount(for: lhs)
+            let rCount = runningCount(for: rhs)
+            let rl = nodeSortRank(lhs, runningCount: lCount)
+            let rr = nodeSortRank(rhs, runningCount: rCount)
             if rl != rr { return rl < rr }
-            if lhs.freeSlots != rhs.freeSlots { return lhs.freeSlots > rhs.freeSlots }
-            return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+            if (rl == 0 || rl == 2) && lCount != rCount { return lCount > rCount }
+            if rl == 1 && lhs.freeSlots != rhs.freeSlots { return lhs.freeSlots > rhs.freeSlots }
+            if (rl == 0 || rl == 1) && lhs.score != rhs.score { return lhs.score > rhs.score }
+            let nameOrder = lhs.name.localizedStandardCompare(rhs.name)
+            if nameOrder != .orderedSame { return nameOrder == .orderedAscending }
+            return lhs.nodeKey < rhs.nodeKey
         }
     }
 

@@ -26,7 +26,7 @@ interface TopbarStatusPopoversProps {
   usage: UsageInfo | null;
   rawUsage?: UsageInfo | null;
   onSelectTab: (tab: NavTab) => void;
-  onJobsChanged?: () => void;
+  onJobsChanged?: () => void | Promise<void>;
 }
 
 type PopoverKind = 'provision' | 'balance' | null;
@@ -226,7 +226,7 @@ export const TopbarStatusPopovers: React.FC<TopbarStatusPopoversProps> = ({
     try {
       await api.retryJobNow(jobId);
       pushToast({ type: 'info', title: '已触发立即重试' });
-      onJobsChanged?.();
+      await Promise.resolve(onJobsChanged?.());
     } catch (e) {
       pushToast({ type: 'error', title: '触发重试失败', detail: (e as Error).message });
     } finally {
@@ -372,7 +372,7 @@ export const TopbarStatusPopovers: React.FC<TopbarStatusPopoversProps> = ({
                           第 {attempt} 次尝试中
                         </>
                       )}
-                      {job.status === 'retrying' && (
+                      {job.status === 'retrying' && !isBusy && (
                         <>
                           <Clock className="w-3 h-3 shrink-0" />
                           等待重试 · {remainSec}s 后第 {attempt + 1} 次
@@ -393,7 +393,7 @@ export const TopbarStatusPopovers: React.FC<TopbarStatusPopoversProps> = ({
                   )}
 
                   <div className="flex items-center justify-end gap-1.5 pt-0.5">
-                    {job.status === 'retrying' && (
+                    {job.status === 'retrying' && !isBusy && (
                       <button
                         type="button"
                         disabled={isBusy}

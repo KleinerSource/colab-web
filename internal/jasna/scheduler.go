@@ -3517,6 +3517,7 @@ func (s *Scheduler) BuildSnapshot(ctx context.Context) TaskPoolSnapshot {
 	tasks = append(tasks, poolTasks...)
 	tasks = append(tasks, extTasks...)
 	sortManagedTasksForList(tasks)
+	sortNodeCandidatesForOverview(nodesList, tasks)
 
 	var sum TaskPoolSummary
 	sum.Total = len(tasks)
@@ -3551,6 +3552,77 @@ func (s *Scheduler) BuildSnapshot(ctx context.Context) TaskPoolSnapshot {
 		Nodes:     nodesList,
 		UpdatedAt: time.Now().UTC().Format(time.RFC3339),
 	}
+}
+
+func nodeOverviewRunningCount(n NodeScheduleCandidate, runningByNode map[string]int) int {
+	cnt := n.RunningTaskCount
+	if n.ActiveSlots > cnt {
+		cnt = n.ActiveSlots
+	}
+	if n.NodeKey != "" && runningByNode[n.NodeKey] > cnt {
+		cnt = runningByNode[n.NodeKey]
+	}
+	return cnt
+}
+
+func nodeOverviewSortRank(n NodeScheduleCandidate, runningCount int) int {
+	if !n.Online {
+		return 6
+	}
+	isDeploying := n.DeployBusy || n.DeployStage == "queued" || n.DeployStage == "deploying"
+	if isDeploying || !n.OverviewReady {
+		return 4
+	}
+	if !n.JasnaInstalled {
+		return 5
+	}
+	if !n.Activated {
+		return 3
+	}
+	if !n.EligibleForRun {
+		return 2
+	}
+	if runningCount > 0 {
+		return 0
+	}
+	return 1
+}
+
+func sortNodeCandidatesForOverview(nodesList []NodeScheduleCandidate, tasks []ManagedTask) {
+	if len(nodesList) <= 1 {
+		return
+	}
+	runningByNode := make(map[string]int)
+	for _, t := range tasks {
+		if (t.State == StateRunning || t.State == StateDispatching) && t.Stage != "waiting" && t.AssignedNode != "" {
+			runningByNode[t.AssignedNode]++
+		}
+	}
+	sort.SliceStable(nodesList, func(i, j int) bool {
+		a, b := nodesList[i], nodesList[j]
+		raCount := nodeOverviewRunningCount(a, runningByNode)
+		rbCount := nodeOverviewRunningCount(b, runningByNode)
+		ra := nodeOverviewSortRank(a, raCount)
+		rb := nodeOverviewSortRank(b, rbCount)
+		if ra != rb {
+			return ra < rb
+		}
+		if (ra == 0 || ra == 2) && raCount != rbCount {
+			return raCount > rbCount
+		}
+		if ra == 1 && a.FreeSlots != b.FreeSlots {
+			return a.FreeSlots > b.FreeSlots
+		}
+		if (ra == 0 || ra == 1) && a.Score != b.Score {
+			return a.Score > b.Score
+		}
+		na := strings.ToLower(strings.TrimSpace(a.Name))
+		nb := strings.ToLower(strings.TrimSpace(b.Name))
+		if na != nb {
+			return na < nb
+		}
+		return a.NodeKey < b.NodeKey
+	})
 }
 
 func buildSubmitTaskRequestFromManaged(task ManagedTask) SubmitTaskRequest {

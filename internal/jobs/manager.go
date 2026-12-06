@@ -425,14 +425,21 @@ func (m *Manager) RetryNow(id string) error {
 	if !ok {
 		return errors.New("任务不存在")
 	}
-	rec.mu.RLock()
-	st := rec.meta.Status
-	wake := rec.wakeCh
-	rec.mu.RUnlock()
-
-	if st != StatusRetrying {
+	rec.mu.Lock()
+	if rec.meta.Status != StatusRetrying {
+		rec.mu.Unlock()
 		return errors.New("当前任务未处于等待重试状态")
 	}
+	rec.meta.Status = StatusRunning
+	rec.meta.Attempt++
+	rec.meta.NextRetryAt = nil
+	wake := rec.wakeCh
+	snap := rec.snapshotLocked()
+	rec.broadcastStatusLocked(snap)
+	rec.mu.Unlock()
+
+	m.fireListChanged()
+
 	select {
 	case wake <- struct{}{}:
 	default:
@@ -970,6 +977,20 @@ func (m *Manager) launchWithRetry(rec *jobRecord, opts colab.RunOptions, args []
 		}
 
 		for attempt := 1; ; attempt++ {
+			rec.mu.Lock()
+			changed := rec.meta.Status != StatusRunning || rec.meta.Attempt != attempt || rec.meta.NextRetryAt != nil
+			rec.meta.Status = StatusRunning
+			rec.meta.Attempt = attempt
+			rec.meta.NextRetryAt = nil
+			snap := rec.snapshotLocked()
+			if changed {
+				rec.broadcastStatusLocked(snap)
+			}
+			rec.mu.Unlock()
+			if changed {
+				m.fireListChanged()
+			}
+
 			if attempt > 1 {
 				if sess, adopted := tryReconcile(); adopted {
 					rec.appendLine(m.maxLines, "system", fmt.Sprintf("[调度器] 重试前对账发现服务端已成功分配设备 %s（%s），已自动纳管为本地会话 %s，停止重复申请！", sess.Endpoint, sess.Hardware, sess.Name))
@@ -977,14 +998,6 @@ func (m *Manager) launchWithRetry(rec *jobRecord, opts colab.RunOptions, args []
 					return
 				}
 			}
-
-			rec.mu.Lock()
-			rec.meta.Status = StatusRunning
-			rec.meta.Attempt = attempt
-			rec.meta.NextRetryAt = nil
-			snap := rec.snapshotLocked()
-			rec.broadcastStatusLocked(snap)
-			rec.mu.Unlock()
 
 			rec.appendLine(m.maxLines, "system", fmt.Sprintf("[调度器] 开始第 %d 次创建尝试: $ colab %s", attempt, strings.Join(args, " ")))
 
@@ -1071,6 +1084,10 @@ func (m *Manager) launchWithRetry(rec *jobRecord, opts colab.RunOptions, args []
 			nextAt := time.Now().Add(waitDur)
 
 			rec.mu.Lock()
+			select {
+			case <-rec.wakeCh:
+			default:
+			}
 			rec.meta.Status = StatusRetrying
 			rec.meta.LastError = errSummary
 			rec.meta.Hint = hint

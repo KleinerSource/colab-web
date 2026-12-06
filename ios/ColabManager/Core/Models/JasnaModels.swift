@@ -1218,7 +1218,7 @@ struct JasnaModelOption: Identifiable, Hashable {
     let desc: String
 
     static let all: [JasnaModelOption] = [
-        JasnaModelOption(value: "ltx-undistilled", label: "LTX Top Quality (ltx-undistilled)", desc: "最高画质未蒸馏模型，约 5x 标准耗时，推荐 G4 / H100"),
+        JasnaModelOption(value: "ltx-undistilled", label: "LTX Top Quality (ltx-undistilled)", desc: "最高画质未蒸馏模型，约 5x 标准耗时，推荐 G4 / L4"),
         JasnaModelOption(value: "ltx-8step", label: "LTX High Quality (ltx-8step)", desc: "高画质 8 步推理，约 2.5x 标准耗时"),
         JasnaModelOption(value: "ltx-4step", label: "LTX Good Quality (ltx-4step)", desc: "良好画质 4 步推理，约 1.5x 标准耗时"),
         JasnaModelOption(value: "ltx", label: "LTX Standard Quality (ltx)", desc: "官方默认推荐平衡档位"),

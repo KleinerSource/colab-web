@@ -40,7 +40,7 @@ struct JasnaTaskCenterView: View {
     }
 
     private var sortedNodes: [NodeScheduleCandidate] {
-        TaskCenterHelpers.sortedNodes(pool.nodes)
+        TaskCenterHelpers.sortedNodes(pool.nodes, runningTasks: runningTasks)
     }
 
     private var pendingDeployCount: Int {

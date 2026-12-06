@@ -525,3 +525,197 @@ func TestNewSessionAutoAdoptsOrphanBeforeNextRetry(t *testing.T) {
 		t.Fatalf("expected 1 runner call and 2 reconcile checks, got runner=%d rec=%d", runner.calls, rec.recCalls)
 	}
 }
+
+type blockingSecondAttemptRunner struct {
+	mu              sync.Mutex
+	calls           int
+	attempt2Hit     chan struct{}
+	releaseAttempt2 chan struct{}
+}
+
+func (m *blockingSecondAttemptRunner) BuildCommandArgs(args ...string) []string { return args }
+func (m *blockingSecondAttemptRunner) BuildCommandArgsForAccount(_ string, args ...string) []string {
+	return args
+}
+func (m *blockingSecondAttemptRunner) Run(ctx context.Context, opts colab.RunOptions, args ...string) (colab.RunResult, error) {
+	return m.RunStream(ctx, opts, nil, args...)
+}
+func (m *blockingSecondAttemptRunner) RunStream(ctx context.Context, opts colab.RunOptions, onLine colab.StreamCallback, args ...string) (colab.RunResult, error) {
+	m.mu.Lock()
+	m.calls++
+	call := m.calls
+	m.mu.Unlock()
+
+	if call == 1 {
+		stderr := "HTTP 503 Service Unavailable"
+		if onLine != nil {
+			onLine("stderr", stderr)
+		}
+		return colab.RunResult{Stderr: stderr, ExitCode: 1}, &colab.CLIError{
+			Command:  "colab new",
+			ExitCode: 1,
+			Stderr:   stderr,
+			Hint:     "503",
+			Err:      errors.New("503"),
+		}
+	}
+
+	if call == 2 && m.attempt2Hit != nil {
+		select {
+		case m.attempt2Hit <- struct{}{}:
+		default:
+		}
+	}
+	if m.releaseAttempt2 != nil {
+		select {
+		case <-m.releaseAttempt2:
+		case <-ctx.Done():
+			return colab.RunResult{ExitCode: 1}, ctx.Err()
+		}
+	}
+	if onLine != nil {
+		onLine("stdout", "[colab] Session READY.")
+	}
+	return colab.RunResult{Stdout: "[colab] Session READY.\n"}, nil
+}
+
+func TestNewSessionRetryNowTransitionsImmediatelyAndNotifiesList(t *testing.T) {
+	release := make(chan struct{})
+	attempt2Hit := make(chan struct{}, 1)
+	runner := &blockingSecondAttemptRunner{
+		attempt2Hit:     attempt2Hit,
+		releaseAttempt2: release,
+	}
+	mgr, err := NewManager(runner, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Shutdown()
+
+	var hookMu sync.Mutex
+	var events []Job
+	mgr.SetListChangeHook(func(list []Job) {
+		hookMu.Lock()
+		defer hookMu.Unlock()
+		events = append(events, list...)
+	})
+
+	job, err := mgr.StartNewSession(colab.CreateSessionRequest{
+		Name:          "instant-retry-ui",
+		AutoRetry:     true,
+		RetryInterval: 30,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		d, _ := mgr.Get(job.ID)
+		if d.Status == StatusRetrying {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	if err := mgr.RetryNow(job.ID); err != nil {
+		t.Fatalf("RetryNow failed: %v", err)
+	}
+
+	// Immediately after RetryNow returns, status must already be StatusRunning with Attempt=2 and nil NextRetryAt.
+	snap, ok := mgr.Get(job.ID)
+	if !ok {
+		t.Fatalf("expected job %s to exist", job.ID)
+	}
+	if snap.Status != StatusRunning || snap.Attempt != 2 || snap.NextRetryAt != nil {
+		t.Fatalf("expected StatusRunning attempt=2 nil NextRetryAt immediately after RetryNow, got status=%s attempt=%d nextRetryAt=%v", snap.Status, snap.Attempt, snap.NextRetryAt)
+	}
+
+	// Duplicate RetryNow while running must be rejected.
+	if err := mgr.RetryNow(job.ID); err == nil {
+		t.Fatalf("expected duplicate RetryNow to return an error while running")
+	}
+
+	hookMu.Lock()
+	foundRunningAttempt2 := false
+	for _, ev := range events {
+		if ev.ID == job.ID && ev.Status == StatusRunning && ev.Attempt == 2 && ev.NextRetryAt == nil {
+			foundRunningAttempt2 = true
+			break
+		}
+	}
+	hookMu.Unlock()
+	if !foundRunningAttempt2 {
+		t.Fatalf("expected SetListChangeHook to receive StatusRunning attempt=2 after RetryNow")
+	}
+
+	select {
+	case <-attempt2Hit:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("attempt 2 did not start promptly after RetryNow")
+	}
+	close(release)
+
+	done := waitJobTerminal(t, mgr, job.ID, 2*time.Second)
+	if done.Status != StatusSucceeded || done.Attempt != 2 {
+		t.Fatalf("expected StatusSucceeded attempt=2, got status=%s attempt=%d", done.Status, done.Attempt)
+	}
+}
+
+func TestNewSessionAutoRetryBroadcastsRunningOnListChange(t *testing.T) {
+	release := make(chan struct{})
+	attempt2Hit := make(chan struct{}, 1)
+	runner := &blockingSecondAttemptRunner{
+		attempt2Hit:     attempt2Hit,
+		releaseAttempt2: release,
+	}
+	mgr, err := NewManager(runner, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Shutdown()
+	mgr.retryScale = 20 * time.Millisecond
+
+	var hookMu sync.Mutex
+	var events []Job
+	mgr.SetListChangeHook(func(list []Job) {
+		hookMu.Lock()
+		defer hookMu.Unlock()
+		events = append(events, list...)
+	})
+
+	job, err := mgr.StartNewSession(colab.CreateSessionRequest{
+		Name:          "auto-retry-broadcast",
+		AutoRetry:     true,
+		RetryInterval: 2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case <-attempt2Hit:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("attempt 2 did not trigger automatically")
+	}
+
+	// While attempt 2 is still running (blocked on release), list hook must have already received StatusRunning attempt=2.
+	hookMu.Lock()
+	foundRunningAttempt2 := false
+	for _, ev := range events {
+		if ev.ID == job.ID && ev.Status == StatusRunning && ev.Attempt == 2 && ev.NextRetryAt == nil {
+			foundRunningAttempt2 = true
+			break
+		}
+	}
+	hookMu.Unlock()
+	if !foundRunningAttempt2 {
+		t.Fatalf("expected SetListChangeHook to receive StatusRunning attempt=2 when auto-retry started")
+	}
+
+	close(release)
+	done := waitJobTerminal(t, mgr, job.ID, 2*time.Second)
+	if done.Status != StatusSucceeded || done.Attempt != 2 {
+		t.Fatalf("expected StatusSucceeded attempt=2, got status=%s attempt=%d", done.Status, done.Attempt)
+	}
+}

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AlertTriangle, ChevronDown, Coins, Cpu, Flame, Info, Lock, Sparkles } from 'lucide-react';
 import {
@@ -41,11 +41,69 @@ export const HardwareSelector: React.FC<HardwareSelectorProps> = ({
   const [open, setOpen] = useState(false);
   const [filter, setFilter] = useState<'ALL' | 'CPU' | 'GPU' | 'TPU'>('ALL');
   const containerRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
+  const [popoverPos, setPopoverPos] = useState<{
+    left: number;
+    width: number;
+    top?: number;
+    bottom?: number;
+    maxListHeight: number;
+  } | null>(null);
   const [tooltipState, setTooltipState] = useState<{
     preset: HardwarePreset;
     restrictionReason: string | null;
     rect: DOMRect;
   } | null>(null);
+
+  const updatePopoverPosition = useCallback(() => {
+    const trigger = triggerRef.current;
+    if (!trigger) return;
+    const rect = trigger.getBoundingClientRect();
+    if (rect.bottom < 0 || rect.top > window.innerHeight) {
+      setOpen(false);
+      return;
+    }
+    const margin = 12;
+    const gap = 8;
+    const width = Math.min(rect.width, window.innerWidth - margin * 2);
+    const left = Math.max(margin, Math.min(rect.left, window.innerWidth - width - margin));
+    const availableBelow = window.innerHeight - rect.bottom - margin - gap;
+    const availableAbove = rect.top - margin - gap;
+    const openBelow = availableBelow >= 360 || availableBelow >= availableAbove;
+    const availableSpace = openBelow ? availableBelow : availableAbove;
+    const maxListHeight = Math.max(180, Math.min(540, availableSpace - 60));
+
+    setPopoverPos({
+      left,
+      width,
+      ...(openBelow
+        ? { top: rect.bottom + gap }
+        : { bottom: window.innerHeight - rect.top + gap }),
+      maxListHeight,
+    });
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!open) {
+      setPopoverPos(null);
+      return;
+    }
+    updatePopoverPosition();
+    const handleScroll = (e: Event) => {
+      if (popoverRef.current && e.target instanceof Node && popoverRef.current.contains(e.target)) {
+        return;
+      }
+      setTooltipState(null);
+      updatePopoverPosition();
+    };
+    window.addEventListener('resize', updatePopoverPosition);
+    window.addEventListener('scroll', handleScroll, true);
+    return () => {
+      window.removeEventListener('resize', updatePopoverPosition);
+      window.removeEventListener('scroll', handleScroll, true);
+    };
+  }, [open, updatePopoverPosition]);
 
   const showTooltip = (
     e: React.MouseEvent<HTMLElement> | React.FocusEvent<HTMLElement>,
@@ -101,20 +159,26 @@ export const HardwareSelector: React.FC<HardwareSelectorProps> = ({
   useEffect(() => {
     if (!open) return;
     const handlePointerDown = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (
+        containerRef.current &&
+        !containerRef.current.contains(target) &&
+        (!popoverRef.current || !popoverRef.current.contains(target))
+      ) {
         setOpen(false);
       }
     };
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        e.stopPropagation();
         setOpen(false);
       }
     };
     document.addEventListener('mousedown', handlePointerDown);
-    document.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('keydown', handleKeyDown, true);
     return () => {
       document.removeEventListener('mousedown', handlePointerDown);
-      document.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('keydown', handleKeyDown, true);
     };
   }, [open]);
 
@@ -136,6 +200,7 @@ export const HardwareSelector: React.FC<HardwareSelectorProps> = ({
       <div className="relative">
         {/* Dropdown Trigger (displays current selected card summary) */}
         <button
+          ref={triggerRef}
           type="button"
           disabled={disabled}
           onClick={() => setOpen((v) => !v)}
@@ -199,10 +264,30 @@ export const HardwareSelector: React.FC<HardwareSelectorProps> = ({
             }`}
           />
         </button>
+      </div>
 
-        {/* Dropdown Popover with full hardware cards */}
-        {open && (
-          <div className="absolute left-0 right-0 top-full mt-2 z-50 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl p-3 space-y-2.5">
+      {current.nvencWarning && (
+        <div className="rounded-xl border border-rose-500/35 bg-rose-500/10 px-3.5 py-2 text-[11px] text-rose-700 dark:text-rose-300 flex items-start gap-2">
+          <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-rose-500 dark:text-rose-400" />
+          <span>{current.nvencWarning}</span>
+        </div>
+      )}
+
+      {open &&
+        popoverPos &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            ref={popoverRef}
+            onMouseDown={(e) => e.stopPropagation()}
+            style={{
+              left: popoverPos.left,
+              width: popoverPos.width,
+              top: popoverPos.top,
+              bottom: popoverPos.bottom,
+            }}
+            className="fixed z-[100] rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl p-3 space-y-2.5"
+          >
             <div className="flex flex-wrap items-center justify-between gap-2 pb-1 border-b border-slate-200 dark:border-slate-800">
               <div className="flex items-center gap-1.5">
                 {(['ALL', 'GPU', 'TPU', 'CPU'] as const).map((cat) => (
@@ -227,7 +312,8 @@ export const HardwareSelector: React.FC<HardwareSelectorProps> = ({
 
             <div
               onScroll={() => setTooltipState(null)}
-              className={`grid gap-2.5 max-h-[340px] overflow-y-auto pr-1 ${
+              style={{ maxHeight: popoverPos.maxListHeight }}
+              className={`grid gap-2.5 overflow-y-auto pr-1 ${
                 compact ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'
               }`}
             >
@@ -345,16 +431,9 @@ export const HardwareSelector: React.FC<HardwareSelectorProps> = ({
                 );
               })}
             </div>
-          </div>
+          </div>,
+          document.body,
         )}
-      </div>
-
-      {current.nvencWarning && (
-        <div className="rounded-xl border border-rose-500/35 bg-rose-500/10 px-3.5 py-2 text-[11px] text-rose-700 dark:text-rose-300 flex items-start gap-2">
-          <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-rose-500 dark:text-rose-400" />
-          <span>{current.nvencWarning}</span>
-        </div>
-      )}
 
       {tooltipState &&
         typeof document !== 'undefined' &&

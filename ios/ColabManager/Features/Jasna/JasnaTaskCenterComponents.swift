@@ -618,6 +618,83 @@ struct TaskCenterStageStrip: View {
     }
 }
 
+struct TaskProgressMetricsLineView: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let metrics: TaskProgressMetrics
+    var etaInfo: TaskRemainingTimeInfo? = nil
+
+    private var hasDistinctRunRemaining: Bool {
+        metrics.runRemainingLabel != nil
+            && metrics.stageRemainingLabel != nil
+            && metrics.runRemainingLabel != metrics.stageRemainingLabel
+    }
+
+    var body: some View {
+        FlowLayout(horizontalSpacing: 8, verticalSpacing: 3) {
+            if let stepRatio = metrics.stepRatio {
+                Text("进度 \(stepRatio)")
+                    .font(.caption2.monospaced())
+                    .foregroundColor(.primary.opacity(0.85))
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            if let speed = metrics.speedLabel {
+                HStack(spacing: 2) {
+                    Image(systemName: "bolt.fill")
+                    Text(speed)
+                }
+                .font(.caption2.monospaced().weight(.semibold))
+                .foregroundColor(AppTheme.readableTint(.green, for: colorScheme))
+                .fixedSize(horizontal: true, vertical: false)
+            }
+            if let elapsed = metrics.stageElapsedLabel {
+                Text("已用 \(elapsed)")
+                    .font(.caption2.monospaced())
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            if hasDistinctRunRemaining,
+               let stageRem = metrics.stageRemainingLabel,
+               let runRem = metrics.runRemainingLabel {
+                Text("本阶段剩 \(stageRem)")
+                    .font(.caption2.monospaced())
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: true, vertical: false)
+                HStack(spacing: 2) {
+                    Image(systemName: "clock")
+                    Text("总剩 \(runRem)")
+                }
+                .font(.caption2.monospaced().weight(.medium))
+                .foregroundColor(AppTheme.readableTint(.cyan, for: colorScheme))
+                .fixedSize(horizontal: true, vertical: false)
+            } else if let runRem = metrics.runRemainingLabel {
+                HStack(spacing: 2) {
+                    Image(systemName: "clock")
+                    Text("剩余 \(runRem)")
+                }
+                .font(.caption2.monospaced().weight(.medium))
+                .foregroundColor(AppTheme.readableTint(.cyan, for: colorScheme))
+                .fixedSize(horizontal: true, vertical: false)
+            } else if let stageRem = metrics.stageRemainingLabel {
+                HStack(spacing: 2) {
+                    Image(systemName: "clock")
+                    Text(etaInfo?.primaryLabel ?? "本阶段剩 \(stageRem)")
+                }
+                .font(.caption2.monospaced().weight(.medium))
+                .foregroundColor(AppTheme.readableTint(.cyan, for: colorScheme))
+                .fixedSize(horizontal: true, vertical: false)
+            } else if let eta = etaInfo {
+                HStack(spacing: 2) {
+                    Image(systemName: "clock")
+                    Text(eta.primaryLabel)
+                }
+                .font(.caption2.monospaced().weight(.medium))
+                .foregroundColor(AppTheme.readableTint(.cyan, for: colorScheme))
+                .fixedSize(horizontal: true, vertical: false)
+            }
+        }
+    }
+}
+
 struct RunningManagedTaskCard: View {
     @Environment(\.colorScheme) private var colorScheme
 
@@ -636,7 +713,30 @@ struct RunningManagedTaskCard: View {
         TaskCenterHelpers.compactModelLabel(model: task.spec.model, label: task.spec.modelLabel)
     }
 
+    private var activeStepDetail: String? {
+        task.stages.first(where: { $0.status == "active" })?.detail
+    }
+
+    private var progressMetrics: TaskProgressMetrics? {
+        JasnaHelpers.parseTaskProgressMetrics(activeStepDetail)
+            ?? JasnaHelpers.parseTaskProgressMetrics(task.progressText)
+    }
+
+    private var remainingTimeInfo: TaskRemainingTimeInfo? {
+        JasnaHelpers.parseTaskRemainingTime(
+            activeStepDetail ?? task.progressText,
+            stage: task.effectiveStage,
+            model: task.spec.model
+        )
+    }
+
     private var detailText: String {
+        if let metrics = progressMetrics, metrics.isTqdmStyle {
+            let summary = metrics.compactSummary
+            if !summary.isEmpty {
+                return summary
+            }
+        }
         let cleaned = JasnaHelpers.cleanProgressDetail(
             task.progressText,
             currentItemName: task.currentItemName,
@@ -682,13 +782,6 @@ struct RunningManagedTaskCard: View {
 
                 FlowLayout(horizontalSpacing: 6, verticalSpacing: 5) {
                     StatusBadge(text: modelBadgeText, color: .indigo, compact: true)
-                    if let eta = JasnaHelpers.parseTaskRemainingTime(
-                        task.progressText,
-                        stage: task.effectiveStage,
-                        model: task.spec.model
-                    ) {
-                        StatusBadge(text: eta.primaryLabel, color: .cyan, icon: "clock", compact: true)
-                    }
                     if !task.assignedGPU.isEmpty {
                         StatusBadge(text: "GPU #\(task.assignedGPU)", color: .purple, compact: true)
                     }
@@ -707,16 +800,21 @@ struct RunningManagedTaskCard: View {
                     LinearProgressTrack(progress: task.progress / 100.0, tint: runningTint, height: 6)
                 }
 
-                HStack(spacing: 6) {
-                    Text(
-                        detailText.isEmpty
-                            ? stageLabel
-                            : (task.stages.isEmpty ? "\(stageLabel) | \(detailText)" : detailText)
-                    )
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                    .lineLimit(1)
-                    Spacer(minLength: 4)
+                HStack(alignment: .top, spacing: 6) {
+                    if let metrics = progressMetrics, metrics.isTqdmStyle {
+                        TaskProgressMetricsLineView(metrics: metrics, etaInfo: remainingTimeInfo)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
+                        Text(
+                            detailText.isEmpty
+                                ? stageLabel
+                                : (task.stages.isEmpty ? "\(stageLabel) | \(detailText)" : detailText)
+                        )
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                     if !durationText.isEmpty {
                         Text(durationText)
                             .font(.caption2.monospacedDigit())

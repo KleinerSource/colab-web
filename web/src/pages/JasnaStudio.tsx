@@ -94,7 +94,7 @@ import { JasnaCreateTaskModal } from '../components/JasnaCreateTaskModal';
 import { JasnaTaskCenterPanel } from '../components/JasnaTaskCenterPanel';
 import { JasnaBatchDeployModal } from '../components/JasnaBatchDeployModal';
 import { TerminalModal, TerminalModalTarget } from '../components/TerminalModal';
-import { TaskStageStepper } from '../components/TaskStageProgress';
+import { TaskProgressMetricsLine, TaskStageStepper } from '../components/TaskStageProgress';
 import {
   ACTIVE_TASK_STAGES,
   formatCompactModelLabel,
@@ -106,6 +106,7 @@ import {
   formatUploadModeLabel,
   getTaskStageMeta,
   isMultiGPUCapableNode,
+  parseTaskProgressMetrics,
   parseTaskRemainingTime,
   stripStagePrefix,
   summarizeTaskTarget,
@@ -3146,6 +3147,8 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                       stage: t.stage,
                       model: t.model,
                     });
+                    const progressMetrics = parseTaskProgressMetrics(activeStepDetail || t.progress_text);
+                    const fallbackProgressLine = stripStagePrefix(t.progress_text, fullSm.label);
                     return (
                       <div
                         key={t.id}
@@ -3197,15 +3200,6 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                                 {compactModel}
                               </span>
                             )}
-                            {etaInfo && (
-                              <span
-                                title={etaInfo.tooltip}
-                                className="inline-flex items-center justify-center gap-1 h-[22px] px-1.5 rounded border border-sky-500/30 bg-sky-500/10 text-sky-400 text-[10px] leading-normal font-medium whitespace-nowrap"
-                              >
-                                <Clock className="w-3 h-3 shrink-0" />
-                                <span className="tabular-nums">{etaInfo.primaryLabel}</span>
-                              </span>
-                            )}
                           </div>
                           {showTargetSummary && (
                             <div
@@ -3230,9 +3224,21 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                               />
                             )}
                           </div>
-                          <div className="text-[11px] font-mono text-slate-500 truncate">
-                            {stripStagePrefix(t.progress_text, fullSm.label) || '执行中...'}
-                          </div>
+                          {progressMetrics && progressMetrics.isTqdmStyle ? (
+                            <TaskProgressMetricsLine
+                              metrics={progressMetrics}
+                              etaInfo={etaInfo}
+                              rawTitle={t.progress_text || undefined}
+                              className="text-[11px] text-slate-500"
+                            />
+                          ) : (
+                            <div
+                              className="text-[11px] font-mono text-slate-500 truncate"
+                              title={t.progress_text || undefined}
+                            >
+                              {fallbackProgressLine || '执行中...'}
+                            </div>
+                          )}
                         </div>
 
                         <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-200/70 dark:border-slate-800/80 text-[11px]">

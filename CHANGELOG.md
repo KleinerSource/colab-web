@@ -16,6 +16,8 @@
 
 ### 缺陷修复
 
+- **增强任务进度信息与推理速率结构化识别（Web + iOS）**：
+  - 在 Web（[`jasna.ts`](web/src/constants/jasna.ts)、[`TaskStageProgress.tsx`](web/src/components/TaskStageProgress.tsx)、[`JasnaTaskCenterPanel.tsx`](web/src/components/JasnaTaskCenterPanel.tsx)、[`JasnaStudio.tsx`](web/src/pages/JasnaStudio.tsx)）与 iOS（[`JasnaModels.swift`](ios/ColabManager/Core/Models/JasnaModels.swift)、[`JasnaTaskCenterComponents.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCenterComponents.swift)、[`JasnaTaskCardView.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCardView.swift)）中新增 `parseTaskProgressMetrics`，自动从 `tqdm` 进度文本（如 `进度 2960/9675 | 1:00:22<1:45:41, 1.06step/s, run 7:30:28 left`）提取步数进度、推理/传输速率（`step/s`、`s/step`、`it/s`、`fps`、`MiB/s`）、阶段耗时/剩余与整任务剩余，并在任务标签栏高亮展示实时速率徽章，同时以防折行分段替代原始 `left` 孤立断行文本。
 - **修复 iOS 任务卡片标签换行重叠与统一上传阶段文案（后端 + Web + iOS）**：
   - 在 [`DesignSystem.swift`](ios/ColabManager/Components/DesignSystem.swift) 中统一 `FlowLayout.sizeThatFits` 与 `placeSubviews` 为共享布局计算并加入亚像素容差，解决标签胶囊实际换行后高度未计入导致 `LTX Top Quality` 与阶段进度条重叠的问题。
   - 将后端（[`parser.go`](internal/jasna/parser.go)）、Web（[`TaskStageProgress.tsx`](web/src/components/TaskStageProgress.tsx)、[`jasna.ts`](web/src/constants/jasna.ts)、[`Settings.tsx`](web/src/pages/Settings.tsx)）及 iOS（[`JasnaTaskCenterComponents.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCenterComponents.swift)、[`SettingsView.swift`](ios/ColabManager/Features/More/Settings/SettingsView.swift)）中写死的「上传 GD / 上传 Google Drive」文案统一调整为「上传影片」（适配多云盘与本地目录等多种目标存储）。

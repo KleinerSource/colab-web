@@ -1,7 +1,104 @@
 import React from 'react';
-import { CheckCircle2, ChevronRight, Clock, Loader2, XCircle } from 'lucide-react';
+import { CheckCircle2, ChevronRight, Clock, Loader2, XCircle, Zap } from 'lucide-react';
 import type { JasnaStageStep, JasnaTaskStatus } from '../types';
-import { stripStagePrefix } from '../constants/jasna';
+import {
+  parseTaskProgressMetrics,
+  parseTaskRemainingTime,
+  stripStagePrefix,
+  type TaskProgressMetrics,
+  type TaskRemainingTimeInfo,
+} from '../constants/jasna';
+
+export interface TaskProgressMetricsLineProps {
+  metrics: TaskProgressMetrics;
+  etaInfo?: TaskRemainingTimeInfo | null;
+  rawTitle?: string;
+  prefixLabel?: string;
+  className?: string;
+}
+
+export const TaskProgressMetricsLine: React.FC<TaskProgressMetricsLineProps> = ({
+  metrics,
+  etaInfo,
+  rawTitle,
+  prefixLabel,
+  className = '',
+}) => {
+  const hasDistinctRunRemaining =
+    Boolean(metrics.runRemainingLabel) &&
+    Boolean(metrics.stageRemainingLabel) &&
+    metrics.runRemainingLabel !== metrics.stageRemainingLabel;
+
+  return (
+    <div
+      title={rawTitle}
+      className={`flex flex-wrap items-center gap-x-2 gap-y-1 font-mono leading-relaxed min-w-0 flex-1 ${className}`.trim()}
+    >
+      {prefixLabel && (
+        <span className="text-slate-600 dark:text-slate-300 whitespace-nowrap">
+          [{prefixLabel}]
+        </span>
+      )}
+      {metrics.stepRatio && (
+        <span className="text-slate-600 dark:text-slate-300 tabular-nums whitespace-nowrap">
+          进度 {metrics.stepRatio}
+        </span>
+      )}
+      {metrics.speedLabel && (
+        <span
+          title={metrics.speedTooltip}
+          className="inline-flex items-center gap-0.5 font-semibold text-emerald-600 dark:text-emerald-400 tabular-nums whitespace-nowrap"
+        >
+          <Zap className="w-3 h-3 shrink-0" />
+          {metrics.speedLabel}
+        </span>
+      )}
+      {metrics.stageElapsedLabel && (
+        <span className="tabular-nums whitespace-nowrap">
+          已用 {metrics.stageElapsedLabel}
+        </span>
+      )}
+      {hasDistinctRunRemaining ? (
+        <>
+          <span className="tabular-nums whitespace-nowrap">
+            本阶段剩 {metrics.stageRemainingLabel}
+          </span>
+          <span
+            title={etaInfo?.tooltip}
+            className="inline-flex items-center gap-0.5 font-medium text-sky-600 dark:text-sky-400 tabular-nums whitespace-nowrap"
+          >
+            <Clock className="w-3 h-3 shrink-0" />
+            总剩 {metrics.runRemainingLabel}
+          </span>
+        </>
+      ) : metrics.runRemainingLabel ? (
+        <span
+          title={etaInfo?.tooltip}
+          className="inline-flex items-center gap-0.5 font-medium text-sky-600 dark:text-sky-400 tabular-nums whitespace-nowrap"
+        >
+          <Clock className="w-3 h-3 shrink-0" />
+          剩余 {metrics.runRemainingLabel}
+        </span>
+      ) : metrics.stageRemainingLabel ? (
+        <span
+          title={etaInfo?.tooltip}
+          className="inline-flex items-center gap-0.5 font-medium text-sky-600 dark:text-sky-400 tabular-nums whitespace-nowrap"
+        >
+          <Clock className="w-3 h-3 shrink-0" />
+          {etaInfo?.primaryLabel || `本阶段剩 ${metrics.stageRemainingLabel}`}
+        </span>
+      ) : etaInfo ? (
+        <span
+          title={etaInfo.tooltip}
+          className="inline-flex items-center gap-0.5 font-medium text-sky-600 dark:text-sky-400 tabular-nums whitespace-nowrap"
+        >
+          <Clock className="w-3 h-3 shrink-0" />
+          {etaInfo.primaryLabel}
+        </span>
+      ) : null}
+    </div>
+  );
+};
 
 export interface TaskStageProgressProps {
   task: JasnaTaskStatus;
@@ -338,6 +435,15 @@ export const TaskStageProgress: React.FC<TaskStageProgressProps> = ({
     !isProcessingStep &&
     !detailText.startsWith(`[${activeStep?.label ?? ''}]`) &&
     !detailText.startsWith(`${activeStep?.label ?? ''} (`);
+  const progressMetrics =
+    !isWaiting && !isTerminal ? parseTaskProgressMetrics(detailText) : null;
+  const etaInfo =
+    !isWaiting && !isTerminal
+      ? parseTaskRemainingTime(rawDetailText, {
+          stage: task.stage,
+          model: task.model,
+        })
+      : null;
 
   return (
     <div className={compact ? 'space-y-1.5' : 'space-y-2.5'}>
@@ -366,10 +472,19 @@ export const TaskStageProgress: React.FC<TaskStageProgressProps> = ({
           compact ? 'text-[11px]' : 'text-xs'
         } text-slate-500`}
       >
-        <span className="font-mono break-words whitespace-normal leading-relaxed min-w-0 flex-1">
-          {showStepPrefix && activeStep ? `[${activeStep.label}] ` : ''}
-          {detailText || (indeterminate ? '执行中...' : '')}
-        </span>
+        {progressMetrics && progressMetrics.isTqdmStyle ? (
+          <TaskProgressMetricsLine
+            metrics={progressMetrics}
+            etaInfo={etaInfo}
+            rawTitle={detailText}
+            prefixLabel={showStepPrefix && activeStep ? activeStep.label : undefined}
+          />
+        ) : (
+          <span className="font-mono break-words whitespace-normal leading-relaxed min-w-0 flex-1">
+            {showStepPrefix && activeStep ? `[${activeStep.label}] ` : ''}
+            {detailText || (indeterminate ? '执行中...' : '')}
+          </span>
+        )}
         {showPercent && !showStepper && (
           <span
             className={`font-mono font-semibold shrink-0 ${

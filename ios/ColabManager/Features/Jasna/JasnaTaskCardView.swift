@@ -57,8 +57,20 @@ struct JasnaTaskCardView: View {
         task.isBatch || !(task.items ?? []).isEmpty || !(effectiveCurrentItemName ?? "").isEmpty
     }
 
+    private var progressMetrics: TaskProgressMetrics? {
+        guard task.isActive else { return nil }
+        return JasnaHelpers.parseTaskProgressMetrics(parsedSub.cleaned)
+            ?? JasnaHelpers.parseTaskProgressMetrics(task.progressText)
+    }
+
     private var cleanedDetailText: String {
-        JasnaHelpers.cleanProgressDetail(
+        if let metrics = progressMetrics, metrics.isTqdmStyle {
+            let summary = metrics.compactSummary
+            if !summary.isEmpty {
+                return summary
+            }
+        }
+        return JasnaHelpers.cleanProgressDetail(
             parsedSub.cleaned,
             currentItemName: effectiveCurrentItemName,
             hasFileIndicator: hasFileIndicator
@@ -273,27 +285,19 @@ struct JasnaTaskCardView: View {
 
     private var activeProgressPanel: some View {
         VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 8) {
-                if let curName = effectiveCurrentItemName, !curName.isEmpty {
-                    let totalCount = max(task.totalItems, task.items?.count ?? 0)
-                    let curIndex = max(1, task.currentItemIndex + 1)
-                    Text("第 \(curIndex)/\(max(1, totalCount)) 个 · \(curName)")
-                        .font(.caption.weight(.medium))
-                        .foregroundColor(.primary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                } else {
-                    Text(activeStep?.label ?? JasnaHelpers.stageLabel(task.stage, model: task.model, mode: task.mode))
-                        .font(.caption.weight(.medium))
-                        .foregroundColor(.primary)
-                        .lineLimit(1)
-                }
-
-                Spacer(minLength: remainingTimeInfo == nil ? 0 : 6)
-
-                if let eta = remainingTimeInfo {
-                    StatusBadge(text: eta.primaryLabel, color: .cyan, icon: "clock", compact: true)
-                }
+            if let curName = effectiveCurrentItemName, !curName.isEmpty {
+                let totalCount = max(task.totalItems, task.items?.count ?? 0)
+                let curIndex = max(1, task.currentItemIndex + 1)
+                Text("第 \(curIndex)/\(max(1, totalCount)) 个 · \(curName)")
+                    .font(.caption.weight(.medium))
+                    .foregroundColor(.primary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            } else {
+                Text(activeStep?.label ?? JasnaHelpers.stageLabel(task.stage, model: task.model, mode: task.mode))
+                    .font(.caption.weight(.medium))
+                    .foregroundColor(.primary)
+                    .lineLimit(1)
             }
 
             if visibleStages.isEmpty {
@@ -304,7 +308,10 @@ struct JasnaTaskCardView: View {
                 )
             }
 
-            if !cleanedDetailText.isEmpty {
+            if let metrics = progressMetrics, metrics.isTqdmStyle {
+                TaskProgressMetricsLineView(metrics: metrics, etaInfo: remainingTimeInfo)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else if !cleanedDetailText.isEmpty {
                 Text(cleanedDetailText)
                     .font(.caption2.monospaced())
                     .foregroundColor(.secondary)

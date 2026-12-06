@@ -41,7 +41,6 @@ import {
   getNodeReadinessBadge,
   isNodeLocalManagedTask,
   managedTaskToJasnaStatus,
-  parseTaskRemainingTime,
 } from '../constants/jasna';
 import {
   formatStorageCompactGB,
@@ -1006,12 +1005,6 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
           <div className="grid gap-2.5 [grid-template-columns:repeat(auto-fill,minmax(min(100%,380px),1fr))]">
             {runningTasks.map((mt) => {
               const adapted = managedTaskToJasnaStatus(mt);
-              const activeStepDetail =
-                (adapted.stages || []).find((s) => s.status === 'active')?.detail || adapted.progress_text;
-              const etaInfo = parseTaskRemainingTime(activeStepDetail, {
-                stage: adapted.stage,
-                model: adapted.model,
-              });
               return (
                 <div
                   key={mt.id}
@@ -1033,15 +1026,6 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                         <span className="inline-flex items-center justify-center h-[22px] px-1.5 rounded border border-indigo-500/30 bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 text-[10px] leading-normal whitespace-nowrap">
                           {formatCompactModelLabel(mt.spec.model, mt.spec.model_label)}
                         </span>
-                        {etaInfo && (
-                          <span
-                            title={etaInfo.tooltip}
-                            className="inline-flex items-center justify-center gap-1 h-[22px] px-1.5 rounded border border-sky-500/30 bg-sky-500/10 text-sky-600 dark:text-sky-300 text-[10px] leading-normal font-medium whitespace-nowrap"
-                          >
-                            <Clock className="w-3 h-3 shrink-0" />
-                            <span className="tabular-nums">{etaInfo.primaryLabel}</span>
-                          </span>
-                        )}
                         {mt.assigned_gpu && (
                           <span className="inline-flex items-center justify-center h-5 px-1.5 rounded bg-violet-500/15 text-violet-600 dark:text-violet-400 border border-violet-500/30 text-[10px] leading-none font-mono whitespace-nowrap">
                             GPU #{mt.assigned_gpu}

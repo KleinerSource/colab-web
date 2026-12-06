@@ -319,6 +319,122 @@ export function parseTaskRemainingTime(
   return null;
 }
 
+export interface TaskProgressMetrics {
+  stepRatio?: string;
+  speedLabel?: string;
+  speedTooltip?: string;
+  stageElapsedLabel?: string;
+  stageRemainingLabel?: string;
+  runRemainingLabel?: string;
+  isInferenceRate: boolean;
+  isTqdmStyle: boolean;
+}
+
+export function parseTaskProgressMetrics(progressText?: string): TaskProgressMetrics | null {
+  const text = (progressText || '').trim();
+  if (!text) return null;
+
+  let stepRatio: string | undefined;
+  const stepMatch = text.match(/(?:^|[|\s])(?:进度|步数|帧)?\s*(\d[\d,]*\s*\/\s*\d[\d,]*)(?=$|[\s|,\]:\]])/);
+  if (stepMatch && stepMatch[1]) {
+    stepRatio = stepMatch[1].replace(/\s+/g, '');
+  }
+
+  let speedLabel: string | undefined;
+  let speedTooltip: string | undefined;
+  let isInferenceRate = false;
+  const rateMatch = text.match(
+    /(\d+(?:\.\d+)?)\s*(steps?\/s|s\/steps?|it\/s|s\/it|frames?\/s|fps|f\/s)\b/i,
+  );
+  if (rateMatch) {
+    const numStr = rateMatch[1];
+    const unitRaw = rateMatch[2].toLowerCase();
+    isInferenceRate = true;
+    if (unitRaw === 'step/s' || unitRaw === 'steps/s') {
+      speedLabel = `${numStr} step/s`;
+      speedTooltip = `当前推理速度 ${numStr} step/s`;
+    } else if (unitRaw === 's/step' || unitRaw === 's/steps') {
+      speedLabel = `${numStr} s/step`;
+      const val = Number(numStr);
+      speedTooltip =
+        Number.isFinite(val) && val > 0
+          ? `每步耗时 ${numStr} 秒（约 ${(1 / val).toFixed(2)} step/s）`
+          : `每步耗时 ${numStr} 秒`;
+    } else if (unitRaw === 'it/s') {
+      speedLabel = `${numStr} it/s`;
+      speedTooltip = `当前处理速度 ${numStr} it/s`;
+    } else if (unitRaw === 's/it') {
+      speedLabel = `${numStr} s/it`;
+      speedTooltip = `每次迭代耗时 ${numStr} 秒`;
+    } else {
+      speedLabel = `${numStr} fps`;
+      speedTooltip = `当前处理帧率 ${numStr} fps`;
+    }
+  } else {
+    const xferMatch = text.match(/(\d+(?:\.\d+)?)\s*([KMGTP]i?B\/s)\b/i);
+    if (xferMatch) {
+      speedLabel = `${xferMatch[1]} ${xferMatch[2]}`;
+      speedTooltip = `当前传输速率 ${speedLabel}`;
+    }
+  }
+
+  let stageElapsedLabel: string | undefined;
+  let stageRemainingLabel: string | undefined;
+  const tqdmTimeMatch = text.match(
+    /((?:\d+d\s+)?\d+:\d{2}(?::\d{2})?)\s*<\s*((?:\d+d\s+)?\d+:\d{2}(?::\d{2})?)(?=[,\s\]:|]|$)/i,
+  );
+  if (tqdmTimeMatch) {
+    const elapsedSec = parseDurationTokenToSec(tqdmTimeMatch[1]);
+    const remSec = parseDurationTokenToSec(tqdmTimeMatch[2]);
+    const eFmt = formatRemainingDuration(elapsedSec);
+    const rFmt = formatRemainingDuration(remSec);
+    if (eFmt) stageElapsedLabel = eFmt;
+    if (rFmt) stageRemainingLabel = rFmt;
+  }
+
+  let runRemainingLabel: string | undefined;
+  const runMatch = text.match(/\brun\s+((?:\d+d\s+)?\d+:\d{2}(?::\d{2})?)\s+left\b/i);
+  if (runMatch && runMatch[1]) {
+    const runSec = parseDurationTokenToSec(runMatch[1]);
+    const rFmt = formatRemainingDuration(runSec);
+    if (rFmt) runRemainingLabel = rFmt;
+  }
+
+  if (!stepRatio && !speedLabel && !stageRemainingLabel && !runRemainingLabel) {
+    return null;
+  }
+
+  const hitCount =
+    (stepRatio ? 1 : 0) +
+    (speedLabel ? 1 : 0) +
+    (stageRemainingLabel ? 1 : 0) +
+    (runRemainingLabel ? 1 : 0);
+  const isTqdmStyle = hitCount >= 2 || isInferenceRate;
+
+  return {
+    stepRatio,
+    speedLabel,
+    speedTooltip,
+    stageElapsedLabel,
+    stageRemainingLabel,
+    runRemainingLabel,
+    isInferenceRate,
+    isTqdmStyle,
+  };
+}
+
+export function formatCompactProgressSummary(metrics: TaskProgressMetrics): string {
+  const parts: string[] = [];
+  if (metrics.stepRatio) parts.push(`进度 ${metrics.stepRatio}`);
+  if (metrics.speedLabel) parts.push(metrics.speedLabel);
+  if (metrics.stageElapsedLabel) parts.push(`已用 ${metrics.stageElapsedLabel}`);
+  if (metrics.stageRemainingLabel) parts.push(`本阶段剩 ${metrics.stageRemainingLabel}`);
+  if (metrics.runRemainingLabel && metrics.runRemainingLabel !== metrics.stageRemainingLabel) {
+    parts.push(`总剩 ${metrics.runRemainingLabel}`);
+  }
+  return parts.join(' · ');
+}
+
 export function deriveStemFromPath(inputPath: string): string {
   const parts = inputPath.trim().replace(/\\/g, '/').split('/').filter(Boolean);
   const rawBase = parts.length > 0 ? parts[parts.length - 1] : '';

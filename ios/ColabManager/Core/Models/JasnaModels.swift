@@ -1545,6 +1545,83 @@ enum JasnaHelpers {
 
         return nil
     }
+
+    static func parseTaskProgressMetrics(_ progressText: String?) -> TaskProgressMetrics? {
+        let text = (progressText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return nil }
+
+        var stepRatio: String?
+        if let regex = try? NSRegularExpression(pattern: #"(?:^|[|\s])(?:进度|步数|帧)?\s*(\d[\d,]*\s*/\s*\d[\d,]*)(?=$|[\s|,\]:\]])"#),
+           let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+           let r = Range(match.range(at: 1), in: text) {
+            stepRatio = String(text[r]).replacingOccurrences(of: " ", with: "")
+        }
+
+        var speedLabel: String?
+        var isInferenceRate = false
+        if let regex = try? NSRegularExpression(pattern: #"(\d+(?:\.\d+)?)\s*(steps?/s|s/steps?|it/s|s/it|frames?/s|fps|f/s)\b"#, options: [.caseInsensitive]),
+           let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+           let rNum = Range(match.range(at: 1), in: text),
+           let rUnit = Range(match.range(at: 2), in: text) {
+            let numStr = String(text[rNum])
+            let unitRaw = String(text[rUnit]).lowercased()
+            isInferenceRate = true
+            switch unitRaw {
+            case "step/s", "steps/s": speedLabel = "\(numStr) step/s"
+            case "s/step", "s/steps": speedLabel = "\(numStr) s/step"
+            case "it/s": speedLabel = "\(numStr) it/s"
+            case "s/it": speedLabel = "\(numStr) s/it"
+            default: speedLabel = "\(numStr) fps"
+            }
+        } else if let regex = try? NSRegularExpression(pattern: #"(\d+(?:\.\d+)?)\s*([KMGTP]i?B/s)\b"#, options: [.caseInsensitive]),
+                  let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+                  let rNum = Range(match.range(at: 1), in: text),
+                  let rUnit = Range(match.range(at: 2), in: text) {
+            speedLabel = "\(text[rNum]) \(text[rUnit])"
+        }
+
+        var stageElapsedLabel: String?
+        var stageRemainingLabel: String?
+        if let regex = try? NSRegularExpression(pattern: #"((?:\d+d\s+)?\d+:\d{2}(?::\d{2})?)\s*<\s*((?:\d+d\s+)?\d+:\d{2}(?::\d{2})?)(?=[,\s\]:|]|$)"#, options: [.caseInsensitive]),
+           let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+           let rElapsed = Range(match.range(at: 1), in: text),
+           let rRem = Range(match.range(at: 2), in: text) {
+            if let elapsedSec = parseDurationTokenToSec(String(text[rElapsed])) {
+                let fmt = formatRemainingDuration(elapsedSec)
+                if !fmt.isEmpty { stageElapsedLabel = fmt }
+            }
+            if let remSec = parseDurationTokenToSec(String(text[rRem])) {
+                let fmt = formatRemainingDuration(remSec)
+                if !fmt.isEmpty { stageRemainingLabel = fmt }
+            }
+        }
+
+        var runRemainingLabel: String?
+        if let regex = try? NSRegularExpression(pattern: #"\brun\s+((?:\d+d\s+)?\d+:\d{2}(?::\d{2})?)\s+left\b"#, options: [.caseInsensitive]),
+           let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+           let r = Range(match.range(at: 1), in: text),
+           let runSec = parseDurationTokenToSec(String(text[r])) {
+            let fmt = formatRemainingDuration(runSec)
+            if !fmt.isEmpty { runRemainingLabel = fmt }
+        }
+
+        if stepRatio == nil, speedLabel == nil, stageRemainingLabel == nil, runRemainingLabel == nil {
+            return nil
+        }
+
+        let hitCount = (stepRatio != nil ? 1 : 0) + (speedLabel != nil ? 1 : 0) + (stageRemainingLabel != nil ? 1 : 0) + (runRemainingLabel != nil ? 1 : 0)
+        let isTqdmStyle = hitCount >= 2 || isInferenceRate
+
+        return TaskProgressMetrics(
+            stepRatio: stepRatio,
+            speedLabel: speedLabel,
+            stageElapsedLabel: stageElapsedLabel,
+            stageRemainingLabel: stageRemainingLabel,
+            runRemainingLabel: runRemainingLabel,
+            isInferenceRate: isInferenceRate,
+            isTqdmStyle: isTqdmStyle
+        )
+    }
 }
 
 struct TaskRemainingTimeInfo {
@@ -1555,6 +1632,28 @@ struct TaskRemainingTimeInfo {
     let primaryDuration: String
     let primaryLabel: String
     let stageLabel: String?
+}
+
+struct TaskProgressMetrics {
+    let stepRatio: String?
+    let speedLabel: String?
+    let stageElapsedLabel: String?
+    let stageRemainingLabel: String?
+    let runRemainingLabel: String?
+    let isInferenceRate: Bool
+    let isTqdmStyle: Bool
+
+    var compactSummary: String {
+        var parts: [String] = []
+        if let stepRatio { parts.append("进度 \(stepRatio)") }
+        if let speedLabel { parts.append(speedLabel) }
+        if let stageElapsedLabel { parts.append("已用 \(stageElapsedLabel)") }
+        if let stageRemainingLabel { parts.append("本阶段剩 \(stageRemainingLabel)") }
+        if let runRemainingLabel, runRemainingLabel != stageRemainingLabel {
+            parts.append("总剩 \(runRemainingLabel)")
+        }
+        return parts.joined(separator: " · ")
+    }
 }
 
 // MARK: - Independent Batch Downloads

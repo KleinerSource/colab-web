@@ -77,19 +77,21 @@ export const SSHConfigModal: React.FC<SSHConfigModalProps> = ({ session, onClose
           )}
 
           {isColabTarget && (
-            <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-800 dark:text-amber-200 flex flex-wrap items-center justify-between gap-2">
-              <span>
-                Colab 限制单设备并发 1 条 SSH 管道：从本机 VS Code / 终端直连前，可先点右侧按钮释放网页端共享管道（远端 tmux 后台任务不会停止）。
-              </span>
-              <button
-                type="button"
-                onClick={handleReleasePool}
-                disabled={releasing}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500 text-slate-950 font-semibold hover:bg-amber-400 shrink-0 cursor-pointer"
-              >
-                <Unplug className="w-3.5 h-3.5" />
-                {releasing ? '释放中...' : '释放共享 SSH 管道'}
-              </button>
+            <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-800 dark:text-amber-200 space-y-2.5">
+              <div>
+                Colab 限制单设备并发 1 条 SSH 管道：从本机 VS Code / 终端直连前，可先点下方按钮释放网页端共享管道（远端 tmux 后台任务不会停止）。
+              </div>
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={handleReleasePool}
+                  disabled={releasing}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500 text-slate-950 font-semibold hover:bg-amber-400 shrink-0 cursor-pointer"
+                >
+                  <Unplug className="w-3.5 h-3.5" />
+                  {releasing ? '释放中...' : '释放共享 SSH 管道'}
+                </button>
+              </div>
             </div>
           )}
 

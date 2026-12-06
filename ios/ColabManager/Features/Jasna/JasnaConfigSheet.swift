@@ -563,6 +563,24 @@ struct JasnaConfigSheet: View {
                     driveMountWizardSheet
                 }
             }
+            .sheet(isPresented: $showRemoteManagerSheet) {
+                RcloneRemoteManagerSheet(
+                    session: trimmedSession,
+                    initialTab: rcloneConfiguredNow ? .list : .add,
+                    onUpdated: { updatedCfg, focusRemote in
+                        suppressNextRcloneOnChange = true
+                        rcloneConfigText = updatedCfg.content
+                        rcloneConfigDirty = false
+                        rcloneConfigLoaded = true
+                        clearRclone = false
+                        if let focus = focusRemote?.trimmingCharacters(in: CharacterSet(charactersIn: ":")), !focus.isEmpty {
+                            driveDest = Self.joinRcloneDest(remote: focus, subpath: activeRcloneSubpathPlaceholder)
+                        }
+                        onOverviewUpdated?()
+                    }
+                )
+                .environmentObject(store)
+            }
         }
     }
 
@@ -574,7 +592,11 @@ struct JasnaConfigSheet: View {
                     .font(.caption)
                     .foregroundColor(.orange)
                 Button {
-                    activeWizard = .rclone
+                    if hasActiveSession {
+                        showRemoteManagerSheet = true
+                    } else {
+                        activeWizard = .rclone
+                    }
                 } label: {
                     Label("打开 rclone 配置向导", systemImage: "wand.and.stars")
                         .fontWeight(.semibold)
@@ -595,9 +617,13 @@ struct JasnaConfigSheet: View {
                         .foregroundStyle(.secondary)
                 }
                 Button {
-                    activeWizard = .rclone
+                    if hasActiveSession {
+                        showRemoteManagerSheet = true
+                    } else {
+                        activeWizard = .rclone
+                    }
                 } label: {
-                    Label("查看 / 编辑 rclone 配置", systemImage: "doc.text.magnifyingglass")
+                    Label("查看 / 管理多云盘配置", systemImage: "doc.text.magnifyingglass")
                 }
                 if hasActiveSession, let onOpenCloudFiles {
                     Button {

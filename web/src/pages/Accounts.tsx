@@ -253,7 +253,7 @@ export const AccountsPage: React.FC<AccountsPageProps> = ({
       </div>
 
       {readyAccounts.length > 0 && colabSessions.length === 0 && (
-        <div className="rounded-2xl border border-emerald-500/35 bg-emerald-500/10 p-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="rounded-2xl border border-emerald-500/35 bg-emerald-500/10 p-4 space-y-3">
           <div className="space-y-0.5">
             <div className="text-sm font-semibold text-emerald-600 dark:text-emerald-300 flex items-center gap-1.5">
               <CheckCircle2 className="w-4 h-4" /> Google 账号已就绪 — 下一步请创建 Colab 设备
@@ -262,7 +262,7 @@ export const AccountsPage: React.FC<AccountsPageProps> = ({
               账号授权完成后还不是算力节点；创建一台 Colab GPU/TPU 设备后即可在「算力节点」和「Jasna 工作室」中使用。
             </div>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center justify-end gap-2">
             <button
               type="button"
               onClick={() => onOpenCreateForAccount(readyAccounts[0]?.id)}

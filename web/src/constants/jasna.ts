@@ -22,7 +22,7 @@ export const STAGE_LABELS: Record<string, { label: string; cls: string }> = {
   activating: { label: '在线激活校验', cls: 'bg-amber-500/15 text-amber-400 border-amber-500/30' },
   scanning: { label: '检测扫描中', cls: 'bg-sky-500/15 text-sky-400 border-sky-500/30' },
   encoding: { label: 'VAE 编码中', cls: 'bg-violet-500/15 text-violet-400 border-violet-500/30' },
-  denoising: { label: 'AI 推理修复中', cls: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30' },
+  denoising: { label: 'AI 修复中', cls: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30' },
   processing: { label: '推理修复中', cls: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30' },
   upscaling: { label: '超分增强中', cls: 'bg-fuchsia-500/15 text-fuchsia-400 border-fuchsia-500/30' },
   exporting: { label: '合成导出中', cls: 'bg-cyan-500/15 text-cyan-400 border-cyan-500/30' },
@@ -64,26 +64,50 @@ export const ACTIVE_TASK_STAGES = new Set([
 
 export function getTaskStageMeta(task: JasnaTaskStatus, compact = false): { label: string; cls: string } {
   const base = STAGE_LABELS[task.stage] || STAGE_LABELS.queued;
+  const isLTX = task.model?.toLowerCase().startsWith('ltx');
+  const isSpeedTestActive = Boolean(task.stages?.some((s) => s.status === 'active' && s.speed_test));
+  const testCls = 'bg-orange-500/15 text-orange-400 border-orange-500/35';
+
   if (compact) {
-    if (task.stage === 'denoising' && task.mode === 'trial') {
-      return { ...base, label: '试用中' };
-    }
     if (task.stage === 'processing' && task.mode === 'trial') {
       return { ...base, label: '测速中' };
     }
-    return { ...base, label: COMPACT_STAGE_LABELS[task.stage] || base.label };
+    let label = COMPACT_STAGE_LABELS[task.stage] || base.label;
+    if (task.stage === 'exporting' && isLTX) {
+      label = '合成中';
+    }
+    return isSpeedTestActive ? { cls: testCls, label } : { ...base, label };
   }
-  const isLTX = task.model?.toLowerCase().startsWith('ltx');
+
+  let label = base.label;
   if (task.stage === 'exporting' && !isLTX) {
-    return { ...base, label: '编码导出中' };
+    label = '编码导出中';
+  } else if (task.stage === 'processing' && task.mode === 'trial') {
+    label = '试用测速中';
   }
-  if (task.stage === 'denoising' && task.mode === 'trial') {
-    return { ...base, label: '试用推理中' };
+
+  if (isSpeedTestActive) {
+    switch (task.stage) {
+      case 'scanning':
+        label = '测速检测中';
+        break;
+      case 'encoding':
+        label = '测速编码中';
+        break;
+      case 'denoising':
+        label = '测速修复中';
+        break;
+      case 'exporting':
+        label = '测速合成中';
+        break;
+      case 'upscaling':
+        label = '测速超分中';
+        break;
+    }
+    return { cls: testCls, label };
   }
-  if (task.stage === 'processing' && task.mode === 'trial') {
-    return { ...base, label: '试用测速中' };
-  }
-  return base;
+
+  return { ...base, label };
 }
 
 export function getTaskItemStageBadge(stage: string, model?: string): { text: string; cls: string } {
@@ -96,7 +120,7 @@ export function getTaskItemStageBadge(stage: string, model?: string): { text: st
     case 'encoding':
       return { text: 'VAE 编码', cls: 'text-violet-400 bg-violet-500/15 border-violet-500/30' };
     case 'denoising':
-      return { text: 'AI 推理', cls: 'text-emerald-400 bg-emerald-500/15 border-emerald-500/30' };
+      return { text: 'AI 修复', cls: 'text-emerald-400 bg-emerald-500/15 border-emerald-500/30' };
     case 'processing':
       return { text: '推理中', cls: 'text-emerald-400 bg-emerald-500/15 border-emerald-500/30' };
     case 'upscaling':
@@ -604,7 +628,7 @@ export function formatCompactModelLabel(model?: string, modelLabel?: string): st
 }
 
 const KNOWN_STAGE_PREFIX_RE =
-  /^\[(?:拉取影片|在线激活|检测扫描|VAE\s*编码|试用推理|AI\s*推理|推理修复|试用测速|超分增强|合成导出|编码导出|上传\s*GD)\]\s*(?:[:：|·•]\s*)?/;
+  /^\[(?:拉取影片|在线激活|检测扫描|VAE\s*编码|试用推理|AI\s*推理|AI\s*修复|推理修复|试用测速|超分增强|合成导出|编码导出|上传\s*GD)\]\s*(?:[:：|·•]\s*)?/;
 
 export function stripStagePrefix(text?: string, stageLabel?: string): string {
   let out = (text || '').trim();

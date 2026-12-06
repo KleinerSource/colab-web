@@ -19,12 +19,28 @@ export interface TerminalPaneProps {
   active: boolean;
   connectSeq: number;
   resizeNonce: number;
+  wsParams?: Record<string, string>;
+  disableAutoReconnect?: boolean;
   onStatusChange: (status: TerminalStatus) => void;
   onClose?: () => void;
 }
 
 export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
-  ({ tabId, session, sessionExists, active, connectSeq, resizeNonce, onStatusChange, onClose }, ref) => {
+  (
+    {
+      tabId,
+      session,
+      sessionExists,
+      active,
+      connectSeq,
+      resizeNonce,
+      wsParams,
+      disableAutoReconnect = false,
+      onStatusChange,
+      onClose,
+    },
+    ref
+  ) => {
     const { pushToast } = useToast();
     const containerRef = useRef<HTMLDivElement>(null);
     const termRef = useRef<XTerm | null>(null);
@@ -39,6 +55,7 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
     const [autoReconnectTick, setAutoReconnectTick] = useState(0);
 
     statusCbRef.current = onStatusChange;
+    const wsParamsKey = wsParams ? JSON.stringify(wsParams) : '';
 
     useEffect(() => {
       autoAttemptsRef.current = 0;
@@ -121,7 +138,8 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
       fitAddonRef.current = fitAddon;
       statusCbRef.current('connecting');
 
-      const ws = new WebSocket(api.terminalWsUrl(session, term.cols, term.rows, true, tabId));
+      const parsedWsParams = wsParamsKey ? (JSON.parse(wsParamsKey) as Record<string, string>) : undefined;
+      const ws = new WebSocket(api.terminalWsUrl(session, term.cols, term.rows, true, tabId, parsedWsParams));
       ws.binaryType = 'arraybuffer';
       wsRef.current = ws;
 
@@ -151,7 +169,7 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
       ws.onclose = (ev) => {
         if (disposed) return;
         statusCbRef.current('disconnected');
-        if (ev.code !== 1000 && sessionExists && autoAttemptsRef.current < 3) {
+        if (!disableAutoReconnect && ev.code !== 1000 && sessionExists && autoAttemptsRef.current < 3) {
           autoAttemptsRef.current += 1;
           term.writeln(
             `\r\n\x1b[33m[网络波动已断开 (code: ${ev.code})，远端任务仍在后台运行；3 秒后自动重连恢复 (${autoAttemptsRef.current}/3)...]\x1b[0m`
@@ -163,7 +181,9 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
         }
         const detail = ev.reason ? ` (${ev.code}: ${ev.reason})` : ` (code: ${ev.code})`;
         term.writeln(
-          `\r\n\x1b[33m[连接已断开${detail}（远端后台任务不受影响，可点击右上角“重新连接”恢复）]\x1b[0m`
+          disableAutoReconnect
+            ? `\r\n\x1b[36m[交互式会话已结束${detail}]\x1b[0m`
+            : `\r\n\x1b[33m[连接已断开${detail}（远端后台任务不受影响，可点击右上角“重新连接”恢复）]\x1b[0m`
         );
       };
 
@@ -232,7 +252,7 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
         termRef.current = null;
         wsRef.current = null;
       };
-    }, [session, sessionExists, tabId, connectSeq, autoReconnectTick]);
+    }, [session, sessionExists, tabId, connectSeq, autoReconnectTick, wsParamsKey, disableAutoReconnect]);
 
     if (!session) {
       return (

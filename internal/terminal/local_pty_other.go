@@ -18,6 +18,7 @@ func (b *Bridge) handleLocalWS(
 	_ string,
 	_ int,
 	_ int,
+	_ terminalLaunchSpec,
 	_ func(string),
 	_ func([]byte),
 	_ func(string),

@@ -2,6 +2,26 @@
 
 本项目所有重要版本变更均记录在此文件中。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，版本号遵循语义化版本规范。
 
+## [0.9.1] - 2026-12-06
+
+### 界面与交互优化
+
+- **优化 LTX 试用模式（8 阶段双轮迭代）与正式模式（4 阶段）任务进度识别与阶段徽章反馈（后端 + Web + iOS）**：
+  - **识别 `LTX speed test 1/4..4/4` 与 `LTX speed 4/4 compose` 双轮阶段（[`models.go`](internal/jasna/models.go)、[`parser.go`](internal/jasna/parser.go)、[`manager_test.go`](internal/jasna/manager_test.go)）**：扩展 `reLTXStage` 与 `StageStep.speed_test` 字段，准确识别 LTX 试用模式第 1 轮 `LTX speed test 1/4 scan / 2/4 encode / 3/4 denoise / 4/4 compose` 与第 2 轮 `LTX 1/4 scan / 2/4 encode / 3/4 denoise / LTX speed 4/4 compose`（及正式模式 4 阶段）；修复试用模式下 `compose` 被强制回退为 `denoising` 且 `denoising` 被误显示为「试用」的问题，新增 `TestLTXTrialEightStageTwoRoundLifecycle` 单元测试覆盖双轮切换不回退。
+  - **固定 4 组阶段徽章数量并用橙色区分测速轮次（[`TaskStageProgress.tsx`](web/src/components/TaskStageProgress.tsx)、[`jasna.ts`](web/src/constants/jasna.ts)、[`JasnaModels.swift`](ios/ColabManager/Core/Models/JasnaModels.swift)、[`JasnaTaskCenterComponents.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCenterComponents.swift)）**：卡片进度条保持 `[拉取 >] 检测 > 编码 > 修复 > 合成 [> 上传]` 徽章数量不变；第 1 轮 `test` 测速阶段采用橙色徽章与橙色进度条，进入第 2 轮（及正式模式）后按 4 阶段从头迭代并恢复默认阶段配色。
+
+- **统一重构 Web 端提示卡片与向导面板中的“文字 + 操作按钮”布局（Web）**：
+  - 调整 [`RcloneRemoteManagerModal.tsx`](web/src/components/RcloneRemoteManagerModal.tsx)、[`JasnaStudio.tsx`](web/src/pages/JasnaStudio.tsx)、[`Dashboard.tsx`](web/src/pages/Dashboard.tsx)、[`Accounts.tsx`](web/src/pages/Accounts.tsx)、[`Settings.tsx`](web/src/pages/Settings.tsx)、[`SetupWizardModal.tsx`](web/src/components/SetupWizardModal.tsx)、[`SSHConfigModal.tsx`](web/src/components/SSHConfigModal.tsx) 与 [`JasnaCreateTaskModal.tsx`](web/src/components/JasnaCreateTaskModal.tsx) 中的提示横幅、rclone 凭证/挂载状态卡片及交互式 OAuth 授权步骤区：将说明文字独立成块置顶展示，操作按钮独立成行并统一靠右对齐（`justify-end`），避免不同网盘名称或提示文案长度差异导致按钮被挤压换行并左右飘移。
+
+- **为主流 OAuth 网盘新增网页与移动端交互式登录授权，并升级多云盘图形化编辑（Worker + 后端 + Web + iOS）**：
+  - **Worker 与后端节点端交互式 OAuth 桥接（[`rclone_oauth.go`](cmd/colab-worker/rclone_oauth.go)、[`sys_linux.go`](cmd/colab-worker/sys_linux.go)、[`main.go`](cmd/colab-worker/main.go)、[`rclone_transfers.go`](internal/jasna/rclone_transfers.go)、[`handlers_jasna.go`](internal/server/handlers_jasna.go)）**：升级 `colab-worker` 至 `2.5.4`，新增 `rclone-oauth-start / daemon / complete / cancel` 子命令与 `/api/sessions/{name}/jasna/rclone/oauth/*` 接口，并通过独立 `tmux` 会话（`cw_rclone_oauth`）、`SIGHUP` 忽略与保活 `stdin` 管道避免 `rclone authorize` 在短命令退出后被回收导致回调出现 `127.0.0.1:53682 connection refused`，同时增强提前退出状态与日志诊断；直接在节点侧生成官方登录授权链接、接收浏览器回调网址并自动换取写入 OAuth Token（Google Drive 支持自定义 `client_id` / `client_secret`，OneDrive 自动查询补全 `drive_id` / `drive_type`），完成后即时验证连通性。
+  - **主流网盘交互式向导与现有远端图形化编辑（[`RcloneRemoteManagerModal.tsx`](web/src/components/RcloneRemoteManagerModal.tsx)、[`RcloneRemoteManagerSheet.swift`](ios/ColabManager/Features/More/Files/RcloneRemoteManagerSheet.swift)、[`JasnaConfigSheet.swift`](ios/ColabManager/Features/Jasna/JasnaConfigSheet.swift)）**：Web 与 iOS 端「主流网盘 (OAuth)」（Google Drive、OneDrive、Dropbox、Box、pCloud、Yandex）均改为 3 步交互式浏览器登录授权，用户无需自行寻找命令或提取 JSON Token；「对象存储 (S3 / B2)」与「协议与网盘 (账号/密码)」保持原有简洁表单并新增已有远端图形化编辑（保留加密密码）、重命名及一键重连授权，同步新增 `rclone_oauth_test.go` 等回归测试。
+
+- **优化日志通知中心与全局日志中心卡片展示与默认折叠行为（Web + iOS）**：
+  - **默认收起日志详情**：Web 端 [`LogCenterDrawer.tsx`](web/src/components/LogCenterDrawer.tsx)、[`Logs.tsx`](web/src/pages/Logs.tsx) 与 iOS 端 [`LogCenterView.swift`](ios/ColabManager/Features/More/Logs/LogCenterView.swift) 统一改为默认收起所有日志详情（含未读失败日志），关闭抽屉后自动重置展开状态，并修复 iOS 端未读失败日志无法手动收起的问题。
+  - **移除冗余级别文字徽章**：[`LogEntryCard.tsx`](web/src/components/LogEntryCard.tsx) 与 [`LogCenterView.swift`](ios/ColabManager/Features/More/Logs/LogCenterView.swift) 移除标签行内重复的「成功 / 失败 / 警告 / 信息」文字徽章，由左侧状态图标（补充 `title` / 无障碍标签）与未读圆点承担状态指示，让分类、账号与设备标签更清爽。
+  - **优化通知抽屉筛选与长详情交互**：[`LogCenterDrawer.tsx`](web/src/components/LogCenterDrawer.tsx) 补充「信息」快捷筛选页签并按日志级别着色，有展开项时提供「收起全部」快捷按钮并精简副标题避免挤压；[`LogEntryCard.tsx`](web/src/components/LogEntryCard.tsx) 与 [`LogCenterView.swift`](ios/ColabManager/Features/More/Logs/LogCenterView.swift) 支持直接点击折叠摘要展开详情、超短单行摘要自动隐藏无意义的「详情」按钮，并展示多行详情行数提示。
+
 ## [0.9.0] - 2026-12-06
 
 ### 新增与改进

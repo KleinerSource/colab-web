@@ -95,6 +95,31 @@ func TestBuildRcloneRemoteSectionAndINIMerge(t *testing.T) {
 	if details[1].Label != "Cloudflare R2" || details[2].Label != "WebDAV" {
 		t.Fatalf("unexpected labels: %+v", details)
 	}
+	if details[1].Fields["endpoint"] != "https://account.r2.cloudflarestorage.com" || details[2].Fields["url"] != "https://alist.example.com/dav" {
+		t.Fatalf("expected parsed detail fields, got r2=%+v webdav=%+v", details[1].Fields, details[2].Fields)
+	}
+
+	// Verify extra parameters & OAuth client credentials preserved cleanly on BuildRcloneRemoteSection
+	secCustom, pairsCustom, err := BuildRcloneRemoteSection(UpsertRcloneRemoteRequest{
+		Name: "gdrive",
+		Type: "drive",
+		Fields: map[string]string{
+			"token":         `{"access_token":"tok"}`,
+			"client_id":     "cid-custom",
+			"client_secret": "sec-custom",
+			"chunk_size":    "128M",
+		},
+	})
+	if err != nil || secCustom != "gdrive" {
+		t.Fatalf("BuildRcloneRemoteSection drive with client_id failed: sec=%q err=%v", secCustom, err)
+	}
+	kvMap := make(map[string]string, len(pairsCustom))
+	for _, p := range pairsCustom {
+		kvMap[p[0]] = p[1]
+	}
+	if kvMap["client_id"] != "cid-custom" || kvMap["client_secret"] != "sec-custom" || kvMap["chunk_size"] != "128M" {
+		t.Fatalf("expected custom client_id/client_secret/chunk_size preserved, got %+v", kvMap)
+	}
 
 	afterRemove := RemoveRcloneINISection(ini2, "r2:")
 	if strings.Contains(afterRemove, "[r2]") {

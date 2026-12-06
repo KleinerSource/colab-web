@@ -549,7 +549,7 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
                     </div>
 
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      部署所选节点时将自动检测并安装 <code className="font-mono">rclone</code> 环境（若已安装则跳过）。
+                      一键部署所选节点时会自动安装 <code className="font-mono">rclone</code> 组件；勾选此项可从本机导入已有 <code className="font-mono">rclone.conf</code> 统一下发，未填写时可稍后在各节点通过交互式授权配置。
                     </p>
 
                     {syncRcloneConfig && (

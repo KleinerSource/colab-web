@@ -2187,10 +2187,30 @@ func (m *Manager) ReadNodeRcloneConfig(ctx context.Context, session string) (*No
 	if out.Remotes == nil {
 		out.Remotes = []string{}
 	}
-	if len(out.RemoteDetails) == 0 && strings.TrimSpace(out.Content) != "" {
+	if strings.TrimSpace(out.Content) != "" {
 		out.RemoteDetails = ParseRcloneRemoteDetailsFromINI(out.Content)
 	}
 	return &out, nil
+}
+
+// SyncOverviewFromRcloneConfig invalidates stale rclone caches and updates live overview state
+// from the latest node rclone.conf (e.g., right after an interactive `rclone config` session).
+func (m *Manager) SyncOverviewFromRcloneConfig(session string, cfg *NodeRcloneConfig) {
+	if m == nil || cfg == nil {
+		return
+	}
+	m.invalidateRcloneQuotaCacheLockedSafe(session)
+	m.mu.Lock()
+	delete(m.preflightCache, session)
+	m.mu.Unlock()
+	m.markOverviewEnvAndRefresh(session, func(env *EnvStatus) {
+		env.RcloneInstalled = env.RcloneInstalled || cfg.Exists
+		env.RcloneConfigured = cfg.Exists
+		env.RcloneRemotes = append([]string(nil), cfg.Remotes...)
+		if !cfg.Exists || len(cfg.Remotes) == 0 {
+			env.RcloneQuota = nil
+		}
+	})
 }
 
 // GetRcloneAbout returns remote quota details for session via `rclone about --json` (cached 60s unless force).

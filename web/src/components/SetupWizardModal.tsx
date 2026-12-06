@@ -551,21 +551,23 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
           {/* STEP 2A: Local Linux GPU */}
           {step === 'local_config' && (
             <div className="space-y-4 text-xs">
-              <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-3.5 flex flex-wrap items-center justify-between gap-2 text-emerald-700 dark:text-emerald-300">
-                <span>本机 Linux GPU 节点启用后将直接出现在算力节点列表中，可直接部署与运行 Jasna LTX。</span>
+              <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-3.5 space-y-2.5 text-emerald-700 dark:text-emerald-300">
+                <div>本机 Linux GPU 节点启用后将直接出现在算力节点列表中，可直接部署与运行 Jasna LTX。</div>
                 {localEnabled && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setReadyProvider('local');
-                      setReadyNodeKey('local::host');
-                      setReadyNodeLabel('本机 GPU 服务器');
-                      setStep('ready');
-                    }}
-                    className="px-2.5 py-1 rounded-lg bg-emerald-500 text-slate-950 font-semibold cursor-pointer"
-                  >
-                    跳过配置，直接进入就绪
-                  </button>
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setReadyProvider('local');
+                        setReadyNodeKey('local::host');
+                        setReadyNodeLabel('本机 GPU 服务器');
+                        setStep('ready');
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-emerald-500 text-slate-950 font-semibold cursor-pointer"
+                    >
+                      跳过配置，直接进入就绪
+                    </button>
+                  </div>
                 )}
               </div>
 
@@ -838,7 +840,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
             <div className="space-y-4">
               {activeJob ? (
                 <div className="space-y-3 text-xs">
-                  <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 flex flex-wrap items-center justify-between gap-3">
+                  <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 space-y-3">
                     <div className="flex items-center gap-2.5">
                       {activeJob.status === 'failed' || activeJob.status === 'cancelled' ? (
                         <ShieldAlert className="w-5 h-5 text-rose-400 shrink-0" />
@@ -855,13 +857,15 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                       </div>
                     </div>
                     {activeJob.status === 'retrying' && (
-                      <button
-                        type="button"
-                        onClick={() => void api.retryJobNow(activeJob.id)}
-                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-amber-500 text-slate-950 font-semibold cursor-pointer"
-                      >
-                        <RefreshCw className="w-3 h-3" /> 立即重试
-                      </button>
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() => void api.retryJobNow(activeJob.id)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-amber-500 text-slate-950 font-semibold cursor-pointer"
+                        >
+                          <RefreshCw className="w-3 h-3" /> 立即重试
+                        </button>
+                      </div>
                     )}
                   </div>
 

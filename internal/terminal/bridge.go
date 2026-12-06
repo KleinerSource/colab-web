@@ -47,7 +47,17 @@ type wsControlMsg struct {
 	Data string `json:"data,omitempty"`
 }
 
-var tabIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,32}$`)
+var (
+	tabIDRe            = regexp.MustCompile(`^[A-Za-z0-9_-]{1,32}$`)
+	safeRcloneRemoteRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+)
+
+type terminalLaunchSpec struct {
+	Mode      string // "" | "rclone_config"
+	Action    string // "" | "config" | "reconnect"
+	Remote    string
+	JasnaRoot string
+}
 
 func sanitizeTabID(raw string) string {
 	if tabIDRe.MatchString(raw) {
@@ -140,6 +150,66 @@ func buildPersistentShellCommandForDir(rawTabID, workDir string, cols, rows int,
 	return persistName, cmd
 }
 
+func buildRcloneInteractiveCommand(jasnaRoot, action, remote string) (string, string) {
+	trimmedRoot := strings.TrimSpace(jasnaRoot)
+	var rootInit string
+	switch {
+	case trimmedRoot == "" || trimmedRoot == "~":
+		rootInit = `JASNA_ROOT="$HOME/jasna-pipeline"; `
+	case strings.HasPrefix(trimmedRoot, "~/"):
+		sub := strings.TrimSuffix(strings.TrimPrefix(trimmedRoot, "~/"), "/")
+		if sub == "" {
+			rootInit = `JASNA_ROOT="$HOME"; `
+		} else {
+			rootInit = fmt.Sprintf(`JASNA_ROOT="$HOME/"%s; `, shellSingleQuote(sub))
+		}
+	default:
+		cleanRoot := strings.TrimRight(trimmedRoot, "/")
+		if cleanRoot == "" {
+			cleanRoot = "/"
+		}
+		rootInit = fmt.Sprintf(`JASNA_ROOT=%s; `, shellSingleQuote(cleanRoot))
+	}
+
+	cleanRemote := strings.TrimSuffix(strings.TrimSpace(remote), ":")
+	if !safeRcloneRemoteRe.MatchString(cleanRemote) {
+		cleanRemote = ""
+	}
+	label := "rclone-config"
+	rcloneCmd := "rclone config"
+	if strings.EqualFold(strings.TrimSpace(action), "reconnect") && cleanRemote != "" {
+		label = "rclone-reconnect:" + cleanRemote
+		rcloneCmd = "rclone config reconnect " + shellSingleQuote(cleanRemote+":")
+	}
+
+	cmd := fmt.Sprintf(
+		`%s`+
+			`export PATH="$JASNA_ROOT/bin:$HOME/.local/bin:/usr/local/bin:$PATH"; `+
+			`export RCLONE_CONFIG="$JASNA_ROOT/config/rclone/rclone.conf"; `+
+			`mkdir -p "$JASNA_ROOT/config/rclone" 2>/dev/null || true; `+
+			`chmod 700 "$JASNA_ROOT/config/rclone" 2>/dev/null || true; `+
+			`if [ ! -s "$RCLONE_CONFIG" ] && [ -s "$HOME/.config/rclone/rclone.conf" ]; then cp "$HOME/.config/rclone/rclone.conf" "$RCLONE_CONFIG" 2>/dev/null && chmod 600 "$RCLONE_CONFIG" 2>/dev/null || true; fi; `+
+			`if ! command -v rclone >/dev/null 2>&1; then printf '\r\n\033[31m[jasna-studio] 未检测到 rclone 可执行文件，请先点击「一键部署」或重新打开交互式配置安装 rclone。\033[0m\r\n'; exit 1; fi; `+
+			`printf '\r\n\033[36m[jasna-studio] 正在启动交互式 rclone 配置向导\033[0m\r\n'; `+
+			`printf '\033[90m配置文件: %%s\033[0m\r\n' "$RCLONE_CONFIG"; `+
+			`printf '\033[33m提示: 无桌面环境配置 OAuth 网盘时，遇到 "Use web browser..." 请选 n，在本机执行 rclone authorize 后粘贴 Token。\033[0m\r\n\r\n'; `+
+			`%s; `+
+			`__rc=$?; `+
+			`printf '\r\n\033[32m[jasna-studio] rclone 配置向导已退出 (code=%%d)，系统正在自动同步远端列表。\033[0m\r\n' "$__rc"; `+
+			`exit "$__rc"`,
+		rootInit,
+		rcloneCmd,
+	)
+	return label, cmd
+}
+
+func buildTerminalStartCommand(tabID, workDir string, cols, rows int, autoInstallTmux bool, spec terminalLaunchSpec) (string, string) {
+	if strings.EqualFold(strings.TrimSpace(spec.Mode), "rclone_config") {
+		return buildRcloneInteractiveCommand(spec.JasnaRoot, spec.Action, spec.Remote)
+	}
+	return buildPersistentShellCommandForDir(tabID, workDir, cols, rows, autoInstallTmux)
+}
+
 // HandleWS upgrades to WebSocket and bridges xterm.js <-> local PTY or SSH multiplexed channel.
 func (b *Bridge) HandleWS(w http.ResponseWriter, r *http.Request, sessionName string) {
 	nk, nkErr := nodes.ParseNodeKey(sessionName)
@@ -189,8 +259,12 @@ func (b *Bridge) HandleWS(w http.ResponseWriter, r *http.Request, sessionName st
 	}
 	autoKey := r.URL.Query().Get("autoKey") == "1"
 	tabID := r.URL.Query().Get("tab")
+	launchMode := strings.TrimSpace(r.URL.Query().Get("mode"))
+	launchAction := strings.TrimSpace(r.URL.Query().Get("action"))
+	launchRemote := strings.TrimSuffix(strings.TrimSpace(r.URL.Query().Get("remote")), ":")
 
 	workDir := "/content"
+	jasnaRoot := ""
 	bannerLabel := fmt.Sprintf("Colab VM (%s)", sessionName)
 	sshSudoActive := false
 
@@ -206,7 +280,16 @@ func (b *Bridge) HandleWS(w http.ResponseWriter, r *http.Request, sessionName st
 		if localWorkDir == "" {
 			localWorkDir = "~/jasna-workspace"
 		}
-		b.handleLocalWS(ctx, cancel, ws, ln.Name, localWorkDir, tabID, cols, rows, writeWSText, writeWSBinary, sendStatus, sendErr)
+		if b.store != nil {
+			jasnaRoot = b.store.ResolveLocalNodeJasnaConfig().JasnaRoot
+		}
+		spec := terminalLaunchSpec{
+			Mode:      launchMode,
+			Action:    launchAction,
+			Remote:    launchRemote,
+			JasnaRoot: jasnaRoot,
+		}
+		b.handleLocalWS(ctx, cancel, ws, ln.Name, localWorkDir, tabID, cols, rows, spec, writeWSText, writeWSBinary, sendStatus, sendErr)
 		return
 
 	case nodes.ProviderSSH:
@@ -219,6 +302,9 @@ func (b *Bridge) HandleWS(w http.ResponseWriter, r *http.Request, sessionName st
 		workDir = node.WorkDir
 		if workDir == "" {
 			workDir = "~/jasna-workspace"
+		}
+		if b.store != nil {
+			jasnaRoot = b.store.ResolveSSHNodeJasnaConfig(nk.ID).JasnaRoot
 		}
 		if node.EffectiveSudoEnabled() {
 			sshSudoActive = true
@@ -233,6 +319,16 @@ func (b *Bridge) HandleWS(w http.ResponseWriter, r *http.Request, sessionName st
 			_ = ws.Close(websocket.StatusNormalClosure, "session not found")
 			return
 		}
+		if b.store != nil {
+			jasnaRoot = b.store.ResolveColabSessionJasnaConfig(nk.AccountID, sessionKey).JasnaRoot
+		}
+	}
+
+	spec := terminalLaunchSpec{
+		Mode:      launchMode,
+		Action:    launchAction,
+		Remote:    launchRemote,
+		JasnaRoot: jasnaRoot,
 	}
 
 	var (
@@ -264,7 +360,7 @@ func (b *Bridge) HandleWS(w http.ResponseWriter, r *http.Request, sessionName st
 		}
 		if nk.Provider != nodes.ProviderSSH && nk.Provider != nodes.ProviderLocal &&
 			sshpool.IsColabSSHUnavailableError(err) && b.runner != nil {
-			b.handleColabSSHFallback(ctx, cancel, ws, nk, tabID, workDir, cols, rows, writeWSText, writeWSBinary, sendStatus, sendErr)
+			b.handleColabSSHFallbackWithSpec(ctx, cancel, ws, nk, tabID, workDir, cols, rows, spec, writeWSText, writeWSBinary, sendStatus, sendErr)
 			return
 		}
 		sendErr(err.Error())
@@ -300,8 +396,7 @@ func (b *Bridge) HandleWS(w http.ResponseWriter, r *http.Request, sessionName st
 		return
 	}
 
-	// Start or re-attach persistent per-tab tmux session landed in workDir so tasks survive disconnects.
-	persistName, startCmd := buildPersistentShellCommandForDir(tabID, workDir, cols, rows, true)
+	persistName, startCmd := buildTerminalStartCommand(tabID, workDir, cols, rows, true, spec)
 	if sshSudoActive {
 		startCmd = b.pool.WrapTerminalCommand(sessionKey, startCmd)
 	}
@@ -312,8 +407,12 @@ func (b *Bridge) HandleWS(w http.ResponseWriter, r *http.Request, sessionName st
 		}
 	}
 
-	// Send clear welcome banner noting disconnect-safe persistent session.
-	writeWSText(fmt.Sprintf("\x1b[32m已连接 %s [断线保活会话: %s，断开连接不会停止正在运行的任务]\x1b[0m\r\n", bannerLabel, persistName))
+	if strings.EqualFold(spec.Mode, "rclone_config") {
+		writeWSText(fmt.Sprintf("\x1b[32m已连接 %s [%s]\x1b[0m\r\n", bannerLabel, persistName))
+	} else {
+		// Send clear welcome banner noting disconnect-safe persistent session.
+		writeWSText(fmt.Sprintf("\x1b[32m已连接 %s [断线保活会话: %s，断开连接不会停止正在运行的任务]\x1b[0m\r\n", bannerLabel, persistName))
+	}
 
 	var wg sync.WaitGroup
 	pumpOutput := func(r io.Reader) {

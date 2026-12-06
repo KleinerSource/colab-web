@@ -29,6 +29,7 @@ const QUICK_FILTERS: { id: 'all' | LogLevel; label: string }[] = [
   { id: 'error', label: '失败' },
   { id: 'success', label: '成功' },
   { id: 'warning', label: '警告' },
+  { id: 'info', label: '信息' },
 ];
 
 export const LogCenterDrawer: React.FC<LogCenterDrawerProps> = ({
@@ -49,7 +50,10 @@ export const LogCenterDrawer: React.FC<LogCenterDrawerProps> = ({
   const [copiedId, setCopiedId] = useState<string>('');
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setExpandedIds({});
+      return;
+    }
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
@@ -68,12 +72,14 @@ export const LogCenterDrawer: React.FC<LogCenterDrawerProps> = ({
     let err = 0;
     let suc = 0;
     let warn = 0;
+    let info = 0;
     for (const item of unreadEntries) {
       if (item.level === 'error') err++;
       else if (item.level === 'success') suc++;
       else if (item.level === 'warning') warn++;
+      else info++;
     }
-    return { all: unreadEntries.length, error: err, success: suc, warning: warn };
+    return { all: unreadEntries.length, error: err, success: suc, warning: warn, info };
   }, [unreadEntries]);
 
   const filtered = useMemo(() => {
@@ -81,10 +87,15 @@ export const LogCenterDrawer: React.FC<LogCenterDrawerProps> = ({
     return unreadEntries.filter((e) => e.level === filter);
   }, [unreadEntries, filter]);
 
-  const toggleExpand = (id: string, defaultOpen: boolean) => {
+  const hasAnyExpanded = useMemo(
+    () => filtered.some((e) => Boolean(expandedIds[e.id])),
+    [filtered, expandedIds]
+  );
+
+  const toggleExpand = (id: string) => {
     setExpandedIds((prev) => ({
       ...prev,
-      [id]: !(prev[id] ?? defaultOpen),
+      [id]: !prev[id],
     }));
   };
 
@@ -131,7 +142,7 @@ export const LogCenterDrawer: React.FC<LogCenterDrawerProps> = ({
                 )}
               </div>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                仅记录设备创建/回收、任务成败、在线激活与异常告警
+                设备变更、任务成败、在线激活与异常告警
               </p>
             </div>
           </div>
@@ -160,7 +171,7 @@ export const LogCenterDrawer: React.FC<LogCenterDrawerProps> = ({
         </div>
 
         {/* Quick Level Filter Tabs */}
-        <div className="px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 flex items-center gap-1.5 bg-slate-50/70 dark:bg-slate-950/40">
+        <div className="px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center gap-1.5 bg-slate-50/70 dark:bg-slate-950/40">
           {QUICK_FILTERS.map((item) => {
             const active = filter === item.id;
             const count =
@@ -170,17 +181,25 @@ export const LogCenterDrawer: React.FC<LogCenterDrawerProps> = ({
                 ? counts.error
                 : item.id === 'success'
                 ? counts.success
-                : counts.warning;
+                : item.id === 'warning'
+                ? counts.warning
+                : counts.info;
+            const activeClass =
+              item.id === 'error'
+                ? 'bg-rose-500/20 text-rose-500 dark:text-rose-300 border border-rose-500/40'
+                : item.id === 'success'
+                ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/35'
+                : item.id === 'info'
+                ? 'bg-sky-500/15 text-sky-600 dark:text-sky-400 border border-sky-500/35'
+                : 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/35';
             return (
               <button
                 key={item.id}
                 type="button"
                 onClick={() => setFilter(item.id)}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
                   active
-                    ? item.id === 'error'
-                      ? 'bg-rose-500/20 text-rose-500 dark:text-rose-300 border border-rose-500/40'
-                      : 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/35'
+                    ? activeClass
                     : 'text-slate-600 dark:text-slate-400 hover:bg-slate-200/60 dark:hover:bg-slate-800 border border-transparent'
                 }`}
               >
@@ -189,6 +208,16 @@ export const LogCenterDrawer: React.FC<LogCenterDrawerProps> = ({
               </button>
             );
           })}
+
+          {hasAnyExpanded && (
+            <button
+              type="button"
+              onClick={() => setExpandedIds({})}
+              className="ml-auto text-[11px] text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 cursor-pointer"
+            >
+              收起全部
+            </button>
+          )}
         </div>
 
         {/* Entries List */}
@@ -213,8 +242,7 @@ export const LogCenterDrawer: React.FC<LogCenterDrawerProps> = ({
           ) : (
             filtered.map((entry) => {
               const isUnread = entry.seq > lastReadSeq && !readSeqSet.has(entry.seq);
-              const defaultExpanded = entry.level === 'error';
-              const isExpanded = expandedIds[entry.id] ?? defaultExpanded;
+              const isExpanded = Boolean(expandedIds[entry.id]);
 
               return (
                 <LogEntryCard
@@ -224,7 +252,7 @@ export const LogCenterDrawer: React.FC<LogCenterDrawerProps> = ({
                   expanded={isExpanded}
                   copied={copiedId === entry.id}
                   compact
-                  onToggleExpand={() => toggleExpand(entry.id, defaultExpanded)}
+                  onToggleExpand={() => toggleExpand(entry.id)}
                   onCopy={() => void copyEntry(entry)}
                   onMarkRead={isUnread ? () => onMarkSingleRead(entry.seq) : undefined}
                   onNavigate={(tab, sess) => {

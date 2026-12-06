@@ -58,6 +58,13 @@ const STAGE_THEME: Record<string, { bar: string; activePill: string; text: strin
   },
 };
 
+const SPEED_TEST_THEME = {
+  bar: 'bg-orange-500',
+  donePill: 'border-orange-500/35 bg-orange-500/10 text-orange-400',
+  activePill: 'border-orange-500/45 bg-orange-500/15 text-orange-400',
+  text: 'text-orange-400',
+};
+
 function buildFallbackStages(task: JasnaTaskStatus): JasnaStageStep[] {
   const steps: JasnaStageStep[] = [];
   const isLTX = task.model?.toLowerCase().startsWith('ltx');
@@ -76,7 +83,7 @@ function buildFallbackStages(task: JasnaTaskStatus): JasnaStageStep[] {
     steps.push(
       { key: 'scanning', label: '检测扫描', status: 'pending', progress: 0 },
       { key: 'encoding', label: 'VAE 编码', status: 'pending', progress: 0 },
-      { key: 'denoising', label: isTrial ? '试用推理' : 'AI 推理', status: 'pending', progress: 0 }
+      { key: 'denoising', label: 'AI 修复', status: 'pending', progress: 0 }
     );
     if (curKey === 'upscaling' || task.stage === 'upscaling' || task.last_stage === 'upscaling') {
       steps.push({ key: 'upscaling', label: '超分增强', status: 'pending', progress: 0 });
@@ -169,13 +176,13 @@ function getCompactStepLabel(st: JasnaStageStep, task: JasnaTaskStatus): string 
     case 'encoding':
       return '编码';
     case 'denoising':
-      return task.mode === 'trial' ? '试用' : '推理';
+      return '修复';
     case 'processing':
       return task.mode === 'trial' ? '测速' : '修复';
     case 'upscaling':
       return '超分';
     case 'exporting':
-      return '导出';
+      return task.model?.toLowerCase().startsWith('ltx') ? '合成' : '导出';
     case 'uploading':
       return '上传';
     default:
@@ -197,12 +204,15 @@ export const TaskStageStepper: React.FC<TaskStageStepperProps> = ({ task, compac
     >
       {stages.map((st, idx) => {
         const stepTheme = STAGE_THEME[st.key] || STAGE_THEME.processing;
+        const isSpeedTest = Boolean(st.speed_test);
         let pillCls =
           'border-slate-200 dark:border-slate-800 bg-slate-100/80 dark:bg-slate-900/80 text-slate-400';
         if (st.status === 'done') {
-          pillCls = 'border-emerald-500/30 bg-emerald-500/10 text-emerald-500';
+          pillCls = isSpeedTest
+            ? SPEED_TEST_THEME.donePill
+            : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-500';
         } else if (st.status === 'active') {
-          pillCls = `${stepTheme.activePill} font-semibold`;
+          pillCls = `${isSpeedTest ? SPEED_TEST_THEME.activePill : stepTheme.activePill} font-semibold`;
         } else if (st.status === 'failed') {
           pillCls = 'border-rose-500/40 bg-rose-500/15 text-rose-400 font-semibold';
         }
@@ -238,7 +248,7 @@ export const TaskStageStepper: React.FC<TaskStageStepperProps> = ({ task, compac
               />
             )}
             <span
-              title={`${st.label}${exactPctText ? ` · ${exactPctText}` : st.status === 'done' ? ' · 100%' : ''}`}
+              title={`${isSpeedTest ? '测速 · ' : ''}${st.label}${exactPctText ? ` · ${exactPctText}` : st.status === 'done' ? ' · 100%' : ''}`}
               className={`inline-flex items-center justify-center whitespace-nowrap rounded-lg border leading-normal shrink-0 ${
                 compact ? 'h-[22px] px-1.5 gap-1 text-[11px]' : 'h-6 px-2 gap-1 text-xs'
               } ${pillCls}`}
@@ -287,7 +297,11 @@ export const TaskStageProgress: React.FC<TaskStageProgressProps> = ({
   const indeterminate = !isTerminal && !isWaiting && clampedPct <= 0;
 
   const themeKey = activeStep?.key || (task.stage in STAGE_THEME ? task.stage : 'processing');
-  const theme = STAGE_THEME[themeKey] || STAGE_THEME.processing;
+  const baseTheme = STAGE_THEME[themeKey] || STAGE_THEME.processing;
+  const isSpeedTestActive = Boolean(activeStep?.speed_test) && !isTerminal && !isWaiting;
+  const theme = isSpeedTestActive
+    ? { bar: SPEED_TEST_THEME.bar, text: SPEED_TEST_THEME.text }
+    : baseTheme;
 
   const barClass =
     task.stage === 'failed'

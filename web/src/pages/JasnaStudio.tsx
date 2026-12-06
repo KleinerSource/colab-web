@@ -2915,7 +2915,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
           </div>
 
           {!initialProbing && !jasnaReady && overview?.deploy?.stage !== 'deploying' && (
-            <div className="rounded-2xl border border-amber-500/35 bg-amber-500/10 p-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="rounded-2xl border border-amber-500/35 bg-amber-500/10 p-4 space-y-3">
               <div className="space-y-1 min-w-0">
                 <div className="text-sm font-semibold text-amber-600 dark:text-amber-300 flex items-center gap-2">
                   <Rocket className="w-4 h-4 shrink-0" /> 前置步骤：部署 Jasna LTX 环境
@@ -2924,7 +2924,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                   ① 算力节点已连接 ✓ → ② 环境预检（可选） → ③ 一键部署 Jasna LTX → ④ 在线激活后节点即就绪，可新建推理任务（「批量下载」可提前使用）。
                 </div>
               </div>
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <div className="flex flex-wrap items-center justify-end gap-2">
                 <button
                   type="button"
                   onClick={() => setPreflightOpen(true)}
@@ -4163,6 +4163,15 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
   const [mountedInModal, setMountedInModal] = useState(false);
   const [activeWizard, setActiveWizard] = useState<'rclone' | 'drive_mount' | null>(null);
   const [remoteManagerOpen, setRemoteManagerOpen] = useState(false);
+  const [remoteManagerInitialTab, setRemoteManagerInitialTab] = useState<'list' | 'add' | 'raw'>('add');
+  const openRcloneConfigUI = (preferredTab: 'list' | 'add' | 'raw' = 'add') => {
+    if (sessionExists) {
+      setRemoteManagerInitialTab(preferredTab);
+      setRemoteManagerOpen(true);
+    } else {
+      setActiveWizard('rclone');
+    }
+  };
   const [oauthAuthProvider, setOauthAuthProvider] = useState('drive');
   const rcloneFileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -4778,10 +4787,10 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
                         ) : (
                           <button
                             type="button"
-                            onClick={() => setActiveWizard('rclone')}
+                            onClick={() => openRcloneConfigUI('add')}
                             className="text-[11px] font-medium text-amber-500 dark:text-amber-400 hover:underline cursor-pointer"
                           >
-                            未配置 · 打开配置向导
+                            未配置 · 添加云盘配置
                           </button>
                         ))}
                     </div>
@@ -4793,7 +4802,7 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
                         setTestResult(null);
                         const nextEff = (nextVal || nodeCfg?.effective.upload_mode || 'none').toLowerCase();
                         if (nextEff === 'rclone' && !rcloneConfiguredNow) {
-                          setActiveWizard('rclone');
+                          openRcloneConfigUI('add');
                         } else if (nextEff === 'drive_mount' && effectiveSupportsDriveMount && !driveMounted) {
                           setActiveWizard('drive_mount');
                         }
@@ -4902,26 +4911,28 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
                   </div>
 
                   {!rcloneConfiguredNow ? (
-                    <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3.5 flex flex-wrap items-center justify-between gap-3">
+                    <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3.5 space-y-3">
                       <div className="space-y-1 min-w-0">
                         <div className="font-semibold text-amber-700 dark:text-amber-300">
                           需先配置 <code className="font-mono">rclone.conf</code> 凭证
                         </div>
                         <p className="text-[11px] text-amber-700/90 dark:text-amber-200/80">
-                          完成向导导入或粘贴 <code className="font-mono">[gdrive]</code> 配置后，系统将自动识别远端并解锁目标路径配置。
+                          Google Drive / OneDrive 等主流网盘支持在弹窗内交互式登录授权；对象存储 / WebDAV 支持图形化填写参数。
                         </p>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => setActiveWizard('rclone')}
-                        className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer shrink-0"
-                      >
-                        打开 rclone 配置向导
-                      </button>
+                      <div className="flex flex-wrap items-center justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => openRcloneConfigUI('add')}
+                          className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer shrink-0"
+                        >
+                          打开 rclone 配置向导
+                        </button>
+                      </div>
                     </div>
                   ) : (
                     <>
-                      <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 px-3 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                      <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 px-3 py-2.5 space-y-2.5">
                         <div className="flex flex-wrap items-center gap-2 text-[11px]">
                           <span className="font-semibold text-emerald-600 dark:text-emerald-400">
                             {rcloneConfigDirty && rcloneConfigText.trim()
@@ -4932,7 +4943,7 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
                             已识别远端：{availableRcloneRemotes.map((r) => `${r}:`).join(', ') || 'gdrive:'}
                           </span>
                         </div>
-                        <div className="flex items-center gap-2 shrink-0">
+                        <div className="flex flex-wrap items-center justify-end gap-2">
                           {sessionExists && onOpenRcloneFiles && (
                             <button
                               type="button"
@@ -4944,10 +4955,10 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
                           )}
                           <button
                             type="button"
-                            onClick={() => setActiveWizard('rclone')}
+                            onClick={() => openRcloneConfigUI('list')}
                             className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-medium cursor-pointer shrink-0"
                           >
-                            查看 / 编辑配置
+                            管理多云盘配置
                           </button>
                         </div>
                       </div>
@@ -5060,7 +5071,7 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
                   </div>
 
                   {!driveMounted ? (
-                    <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3.5 flex flex-wrap items-center justify-between gap-3">
+                    <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3.5 space-y-3">
                       <div className="space-y-1 min-w-0">
                         <div className="font-semibold text-amber-700 dark:text-amber-300">
                           需先完成 <code className="font-mono">/content/drive</code> 挂载盘直连挂载
@@ -5069,27 +5080,31 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
                           通过直连挂载向导完成授权后，即可配置 <code className="font-mono">/content/drive</code> 后的扩展输出目录。
                         </p>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => setActiveWizard('drive_mount')}
-                        className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer shrink-0"
-                      >
-                        打开直连挂载向导
-                      </button>
-                    </div>
-                  ) : (
-                    <>
-                      <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 px-3 py-2.5 flex flex-wrap items-center justify-between gap-2">
-                        <div className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
-                          /content/drive 挂载盘直连挂载已就绪
-                        </div>
+                      <div className="flex flex-wrap items-center justify-end gap-2">
                         <button
                           type="button"
                           onClick={() => setActiveWizard('drive_mount')}
-                          className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-medium cursor-pointer shrink-0"
+                          className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer shrink-0"
                         >
-                          查看 / 重新挂载
+                          打开直连挂载向导
                         </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 px-3 py-2.5 space-y-2">
+                        <div className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+                          /content/drive 挂载盘直连挂载已就绪
+                        </div>
+                        <div className="flex flex-wrap items-center justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setActiveWizard('drive_mount')}
+                            className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-medium cursor-pointer shrink-0"
+                          >
+                            查看 / 重新挂载
+                          </button>
+                        </div>
                       </div>
 
                       <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3 space-y-2">
@@ -5204,10 +5219,10 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
               {sessionExists && (
                 <button
                   type="button"
-                  onClick={() => setRemoteManagerOpen(true)}
+                  onClick={() => openRcloneConfigUI('add')}
                   className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold cursor-pointer"
                 >
-                  <Cloud className="w-3 h-3" /> 可视化添加云盘 (OneDrive / R2 / S3 / WebDAV / SFTP 等)
+                  <Cloud className="w-3 h-3" /> 添加云盘 (交互式 OAuth / 图形化)
                 </button>
               )}
               <button
@@ -5470,7 +5485,7 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
     <RcloneRemoteManagerModal
       open={remoteManagerOpen}
       session={session}
-      initialTab="add"
+      initialTab={remoteManagerInitialTab}
       onClose={() => setRemoteManagerOpen(false)}
       onUpdated={(updatedCfg, focusRemote) => {
         setRcloneConfigText(updatedCfg.content || '');

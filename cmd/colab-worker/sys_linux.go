@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -381,4 +382,8 @@ func killProcessTree(pid int, sig syscall.Signal) error {
 		return err
 	}
 	return nil
+}
+
+func ignoreSIGHUP() {
+	signal.Ignore(syscall.SIGHUP)
 }

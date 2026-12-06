@@ -1503,37 +1503,39 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
 
                 {/* Multi-video Split vs Merge selector */}
                 {parsedMultiItems.length > 1 && (
-                  <div className="rounded-xl border border-sky-500/30 bg-sky-500/10 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <span className="text-sky-300 font-medium">
+                  <div className="rounded-xl border border-sky-500/30 bg-sky-500/10 px-3 py-2 space-y-2 text-xs">
+                    <div className="text-sky-300 font-medium">
                       {mode === 'trial'
                         ? `检测到 ${parsedMultiItems.length} 部影片，试用测速将拆分为独立任务并行分发：`
                         : `检测到 ${parsedMultiItems.length} 部影片，请选择多节点调度方式：`}
-                    </span>
-                    <div className="flex items-center gap-1 rounded-lg bg-slate-900/80 p-0.5">
-                      <button
-                        type="button"
-                        onClick={() => setSplitMode('split')}
-                        className={`px-2.5 py-1 rounded-md text-[11px] cursor-pointer ${
-                          (mode === 'trial' ? 'split' : splitMode) === 'split'
-                            ? 'bg-sky-500 text-slate-950 font-semibold'
-                            : 'text-slate-400'
-                        }`}
-                      >
-                        拆分为独立任务（多节点并行）
-                      </button>
-                      <button
-                        type="button"
-                        disabled={mode === 'trial'}
-                        title={mode === 'trial' ? '试用测速模式不支持合并批处理，仅支持拆分为独立任务' : undefined}
-                        onClick={() => setSplitMode('single_batch')}
-                        className={`px-2.5 py-1 rounded-md text-[11px] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-                          (mode === 'trial' ? 'split' : splitMode) === 'single_batch'
-                            ? 'bg-sky-500 text-slate-950 font-semibold'
-                            : 'text-slate-400'
-                        }`}
-                      >
-                        合并为单节点批处理
-                      </button>
+                    </div>
+                    <div className="flex flex-wrap justify-end">
+                      <div className="flex items-center gap-1 rounded-lg bg-slate-900/80 p-0.5">
+                        <button
+                          type="button"
+                          onClick={() => setSplitMode('split')}
+                          className={`px-2.5 py-1 rounded-md text-[11px] cursor-pointer ${
+                            (mode === 'trial' ? 'split' : splitMode) === 'split'
+                              ? 'bg-sky-500 text-slate-950 font-semibold'
+                              : 'text-slate-400'
+                          }`}
+                        >
+                          拆分为独立任务（多节点并行）
+                        </button>
+                        <button
+                          type="button"
+                          disabled={mode === 'trial'}
+                          title={mode === 'trial' ? '试用测速模式不支持合并批处理，仅支持拆分为独立任务' : undefined}
+                          onClick={() => setSplitMode('single_batch')}
+                          className={`px-2.5 py-1 rounded-md text-[11px] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                            (mode === 'trial' ? 'split' : splitMode) === 'single_batch'
+                              ? 'bg-sky-500 text-slate-950 font-semibold'
+                              : 'text-slate-400'
+                          }`}
+                        >
+                          合并为单节点批处理
+                        </button>
+                      </div>
                     </div>
                   </div>
                 )}

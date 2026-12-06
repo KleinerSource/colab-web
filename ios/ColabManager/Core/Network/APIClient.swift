@@ -1299,6 +1299,44 @@ final class APIClient {
         )
     }
 
+    func jasnaStartRcloneOAuth(
+        session: String,
+        payload: StartRcloneOAuthRequest
+    ) async throws -> StartRcloneOAuthResponse {
+        let seg = Self.encodePathSegment(session)
+        return try await request(
+            "/api/sessions/\(seg)/jasna/rclone/oauth/start",
+            method: "POST",
+            body: payload,
+            timeout: 120
+        )
+    }
+
+    func jasnaCompleteRcloneOAuth(
+        session: String,
+        payload: CompleteRcloneOAuthRequest
+    ) async throws -> CompleteRcloneOAuthResponse {
+        let seg = Self.encodePathSegment(session)
+        return try await request(
+            "/api/sessions/\(seg)/jasna/rclone/oauth/complete",
+            method: "POST",
+            body: payload,
+            timeout: 90
+        )
+    }
+
+    func jasnaCancelRcloneOAuth(session: String, flowId: String) async {
+        struct ReqBody: Encodable { let flow_id: String }
+        struct EmptyResp: Decodable {}
+        let seg = Self.encodePathSegment(session)
+        let _: EmptyResp? = try? await request(
+            "/api/sessions/\(seg)/jasna/rclone/oauth/cancel",
+            method: "POST",
+            body: ReqBody(flow_id: flowId),
+            timeout: 15
+        )
+    }
+
     func jasnaRcloneAbout(session: String, remote: String? = nil, force: Bool = false) async throws -> RcloneQuota {
         let seg = Self.encodePathSegment(session)
         var query: [URLQueryItem] = []

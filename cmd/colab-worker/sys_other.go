@@ -108,3 +108,5 @@ func isProcessAlive(_ int) bool {
 func killProcessTree(_ int, _ syscall.Signal) error {
 	return nil
 }
+
+func ignoreSIGHUP() {}

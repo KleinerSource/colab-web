@@ -401,7 +401,7 @@ func TestBuildTaskStages(t *testing.T) {
 	if stages[0].Key != "scanning" || stages[0].Status != "done" || stages[1].Key != "encoding" || stages[1].Status != "done" {
 		t.Fatalf("unexpected prior LTX stages: %+v", stages[:2])
 	}
-	if stages[2].Key != "denoising" || stages[2].Label != "AI 推理" || stages[2].Status != "active" || stages[2].Progress != 55 {
+	if stages[2].Key != "denoising" || stages[2].Label != "AI 修复" || stages[2].Status != "active" || stages[2].Progress != 55 {
 		t.Fatalf("unexpected denoising stage: %+v", stages[2])
 	}
 	if stages[3].Key != "exporting" || stages[3].Label != "合成导出" || stages[3].Status != "pending" {
@@ -496,7 +496,7 @@ func TestBuildTaskStages(t *testing.T) {
 		t.Fatalf("unexpected failed LTX export stages: %+v", failedExportStages)
 	}
 
-	// 7. LTX trial skips activating and uploading, uses 4 steps with 试用推理
+	// 7. LTX trial skips activating and uploading, uses 4 steps with AI 修复
 	ltxTrialTask := &TaskStatus{
 		Mode:        "trial",
 		Model:       "ltx",
@@ -505,7 +505,7 @@ func TestBuildTaskStages(t *testing.T) {
 		Stage:       "succeeded",
 	}
 	ltxTrialStages := BuildTaskStages(ltxTrialTask, "")
-	if len(ltxTrialStages) != 4 || ltxTrialStages[2].Key != "denoising" || ltxTrialStages[2].Label != "试用推理" || ltxTrialStages[3].Key != "exporting" || ltxTrialStages[0].Status != "done" {
+	if len(ltxTrialStages) != 4 || ltxTrialStages[2].Key != "denoising" || ltxTrialStages[2].Label != "AI 修复" || ltxTrialStages[3].Key != "exporting" || ltxTrialStages[0].Status != "done" {
 		t.Fatalf("unexpected LTX trial succeeded stages: %+v", ltxTrialStages)
 	}
 
@@ -1743,6 +1743,136 @@ func TestLTXScreenshotRegressionAndStageLifecycle(t *testing.T) {
 	effStage, pct, _, _, _ = ParseTaskStageAndProgressForModel("processing", "run", "ltx-undistilled", "none", noiseLog)
 	if effStage != "processing" || pct != 0 {
 		t.Fatalf("expected noise-only startup log to remain in processing 0%%, got stage=%q pct=%v", effStage, pct)
+	}
+}
+
+func TestLTXTrialEightStageTwoRoundLifecycle(t *testing.T) {
+	baseTrial := func(stage string, pct float64, text string) *TaskStatus {
+		return &TaskStatus{
+			ID:              "jasna_trial8",
+			Mode:            "trial",
+			Model:           "ltx-undistilled",
+			InputSource:     "rclone",
+			InputRclonePath: "gdrive:/in/sample.mp4",
+			Stage:           stage,
+			LastStage:       stage,
+			Progress:        pct,
+			ProgressText:    text,
+		}
+	}
+
+	// Round 1: LTX speed test 1/4..4/4 -> SpeedTest=true for active/done LTX steps, downloading stays non-test, badge count fixed at 5
+	r1ScanLog := "=== [COLAB_STAGE:downloading] ===\nTransferred: 1 GiB / 1 GiB, 100%\n=== [COLAB_STAGE:processing] ===\n" +
+		"LTX speed test 1/4 scan: 40%|████      | 400/1000 [00:02<00:03, 200.00frame/s]\n"
+	effStage, pct, _, _, _ := ParseTaskStageAndProgressForModel("processing", "trial", "ltx-undistilled", "none", r1ScanLog)
+	if effStage != "scanning" || pct != 40 {
+		t.Fatalf("Round 1 scan expected scanning 40%%, got %q %v", effStage, pct)
+	}
+	stages := BuildTaskStages(baseTrial(effStage, pct, ""), r1ScanLog)
+	if len(stages) != 5 || stages[0].Key != "downloading" || stages[0].SpeedTest ||
+		stages[1].Key != "scanning" || stages[1].Status != "active" || !stages[1].SpeedTest ||
+		stages[2].SpeedTest || stages[3].SpeedTest || stages[4].SpeedTest {
+		t.Fatalf("unexpected Round 1 scan stages: %+v", stages)
+	}
+
+	r1EncodeLog := r1ScanLog +
+		"LTX speed test 1/4 scan: 100%|██████████| 1000/1000\n" +
+		"LTX speed test 2/4 encode: 55%|█████▌    | 550/1000 [00:05<00:04, 110.00frame/s]\n"
+	effStage, pct, _, _, _ = ParseTaskStageAndProgressForModel("processing", "trial", "ltx-undistilled", "none", r1EncodeLog)
+	if effStage != "encoding" || pct != 55 {
+		t.Fatalf("Round 1 encode expected encoding 55%%, got %q %v", effStage, pct)
+	}
+	stages = BuildTaskStages(baseTrial(effStage, pct, ""), r1EncodeLog)
+	if !stages[1].SpeedTest || stages[1].Status != "done" ||
+		!stages[2].SpeedTest || stages[2].Status != "active" ||
+		stages[3].SpeedTest || stages[4].SpeedTest {
+		t.Fatalf("unexpected Round 1 encode stages: %+v", stages)
+	}
+
+	r1DenoiseLog := r1EncodeLog +
+		"LTX speed test 2/4 encode: 100%|██████████| 1000/1000\n" +
+		"LTX speed test 3/4 denoise: 70%|███████   | 70/100 [00:10<00:04, 7.00step/s]\n"
+	effStage, pct, _, _, _ = ParseTaskStageAndProgressForModel("processing", "trial", "ltx-undistilled", "none", r1DenoiseLog)
+	if effStage != "denoising" || pct != 70 {
+		t.Fatalf("Round 1 denoise expected denoising 70%%, got %q %v", effStage, pct)
+	}
+	stages = BuildTaskStages(baseTrial(effStage, pct, ""), r1DenoiseLog)
+	if !stages[1].SpeedTest || !stages[2].SpeedTest || !stages[3].SpeedTest || stages[3].Label != "AI 修复" || stages[4].SpeedTest {
+		t.Fatalf("unexpected Round 1 denoise stages: %+v", stages)
+	}
+
+	r1ComposeLog := r1DenoiseLog +
+		"LTX speed test 3/4 denoise: 100%|██████████| 100/100\n" +
+		"LTX speed test 4/4 compose: 60%|██████    | 600/1000 [00:03<00:02, 200.00frame/s]\n"
+	effStage, pct, _, _, _ = ParseTaskStageAndProgressForModel("processing", "trial", "ltx-undistilled", "none", r1ComposeLog)
+	if effStage != "exporting" || pct != 60 {
+		t.Fatalf("Round 1 compose expected exporting 60%%, got %q %v", effStage, pct)
+	}
+	stages = BuildTaskStages(baseTrial(effStage, pct, ""), r1ComposeLog)
+	if len(stages) != 5 || !stages[4].SpeedTest || stages[4].Status != "active" || stages[4].Label != "合成导出" {
+		t.Fatalf("unexpected Round 1 compose stages: %+v", stages)
+	}
+
+	// Transition Round 1 -> Round 2 (including repeated tmux processing banner replay must NOT regress back to Round 1 compose)
+	r2ScanLog := r1ComposeLog +
+		"LTX speed test 4/4 compose: 100%|██████████| 1000/1000\n" +
+		"=== [COLAB_STAGE:processing] ===\n" +
+		"LTX 1/4 scan: 20%|██        | 200/1000 [00:01<00:04, 200.00frame/s]\n"
+	effStage, pct, _, _, _ = ParseTaskStageAndProgressForModel("processing", "trial", "ltx-undistilled", "none", r2ScanLog)
+	if effStage != "scanning" || pct != 20 {
+		t.Fatalf("Round 2 scan transition expected scanning 20%%, got %q %v", effStage, pct)
+	}
+	stages = BuildTaskStages(baseTrial(effStage, pct, ""), r2ScanLog)
+	if len(stages) != 5 ||
+		stages[1].Status != "active" || stages[1].SpeedTest ||
+		stages[2].Status != "pending" || stages[2].SpeedTest ||
+		stages[3].Status != "pending" || stages[4].Status != "pending" {
+		t.Fatalf("expected Round 2 reset to scanning active (non-test) and downstream pending, got %+v", stages)
+	}
+
+	// Exact user screenshot scenario: Round 2 LTX 3/4 denoise at 88%
+	r2DenoiseLog := r2ScanLog +
+		"LTX 1/4 scan: 100%|██████████| 1000/1000\n" +
+		"LTX 2/4 encode: 100%|██████████| 1000/1000\n" +
+		"LTX 3/4 denoise: 88%|████████▊ | 8517/9675 [53:07<12:35, 1.53step/s, run 15:52 left]\n"
+	effStage, pct, _, _, _ = ParseTaskStageAndProgressForModel("processing", "trial", "ltx-undistilled", "none", r2DenoiseLog)
+	if effStage != "denoising" || pct != 88 {
+		t.Fatalf("Round 2 denoise expected denoising 88%%, got %q %v", effStage, pct)
+	}
+	stages = BuildTaskStages(baseTrial(effStage, pct, ""), r2DenoiseLog)
+	if stages[3].Key != "denoising" || stages[3].Label != "AI 修复" || stages[3].Status != "active" || stages[3].SpeedTest ||
+		stages[4].Key != "exporting" || stages[4].Status != "pending" {
+		t.Fatalf("unexpected Round 2 denoise stages: %+v", stages)
+	}
+
+	// Round 2 & formal mode LTX speed 4/4 compose: qualifier "speed" without "test" is NOT speed_test
+	r2ComposeLog := r2DenoiseLog +
+		"LTX 3/4 denoise: 100%|██████████| 9675/9675\n" +
+		"LTX speed 4/4 compose: 65%|██████▌   | 650/1000 [00:04<00:02, 160.00frame/s]\n"
+	effStage, pct, _, _, _ = ParseTaskStageAndProgressForModel("processing", "trial", "ltx-undistilled", "none", r2ComposeLog)
+	if effStage != "exporting" || pct != 65 {
+		t.Fatalf("Round 2 compose expected exporting 65%%, got %q %v", effStage, pct)
+	}
+	stages = BuildTaskStages(baseTrial(effStage, pct, ""), r2ComposeLog)
+	if stages[4].Key != "exporting" || stages[4].Status != "active" || stages[4].SpeedTest {
+		t.Fatalf("expected LTX speed 4/4 compose to be non-test exporting active, got %+v", stages[4])
+	}
+
+	formalComposeLog := "=== [COLAB_STAGE:processing] ===\nLTX 3/4 denoise: 100%|██| 100/100\nLTX speed 4/4 compose: 42%|████▏     | 420/1000 [00:03<00:04]\n"
+	effStage, pct, _, _, _ = ParseTaskStageAndProgressForModel("processing", "run", "ltx-undistilled", "none", formalComposeLog)
+	if effStage != "exporting" || pct != 42 {
+		t.Fatalf("Formal LTX speed 4/4 compose expected exporting 42%%, got %q %v", effStage, pct)
+	}
+	formalStages := BuildTaskStages(&TaskStatus{
+		ID:        "jasna_formal4",
+		Mode:      "run",
+		Model:     "ltx-undistilled",
+		Stage:     effStage,
+		LastStage: effStage,
+		Progress:  pct,
+	}, formalComposeLog)
+	if len(formalStages) != 4 || formalStages[3].Key != "exporting" || formalStages[3].Status != "active" || formalStages[3].SpeedTest {
+		t.Fatalf("unexpected formal LTX speed 4/4 compose stages: %+v", formalStages)
 	}
 }
 

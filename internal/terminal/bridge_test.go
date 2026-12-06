@@ -357,3 +357,27 @@ func TestColabExecFallbackTerminal(t *testing.T) {
 	}
 	t.Fatalf("expected colab exec fallback output and updated cwd prompt, got %q", combined.String())
 }
+
+func TestBuildRcloneInteractiveCommand(t *testing.T) {
+	label, cmd := buildRcloneInteractiveCommand("~/jasna-pipeline", "config", "")
+	if label != "rclone-config" {
+		t.Fatalf("unexpected label: %q", label)
+	}
+	if !strings.Contains(cmd, `JASNA_ROOT="$HOME/"'jasna-pipeline'`) || !strings.Contains(cmd, "rclone config") {
+		t.Fatalf("unexpected rclone interactive command: %s", cmd)
+	}
+
+	labelReconn, cmdReconn := buildRcloneInteractiveCommand("/opt/jasna", "reconnect", "gdrive:")
+	if labelReconn != "rclone-reconnect:gdrive" {
+		t.Fatalf("unexpected reconnect label: %q", labelReconn)
+	}
+	if !strings.Contains(cmdReconn, "rclone config reconnect 'gdrive:'") {
+		t.Fatalf("unexpected reconnect command: %s", cmdReconn)
+	}
+
+	// Unsafe remote name must fall back safely without injection
+	_, cmdSafe := buildRcloneInteractiveCommand("/opt/jasna", "reconnect", "bad;rm -rf /")
+	if strings.Contains(cmdSafe, "rm -rf") || strings.Contains(cmdSafe, "reconnect") {
+		t.Fatalf("unsafe remote leaked into command: %s", cmdSafe)
+	}
+}

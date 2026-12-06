@@ -600,8 +600,9 @@ struct TaskCenterStageStrip: View {
 
     private func color(for step: JasnaStageStep) -> Color {
         switch step.status {
-        case "done": return .green
+        case "done": return step.speedTest ? .orange : .green
         case "active":
+            if step.speedTest { return .orange }
             switch step.key {
             case "downloading", "scanning": return .blue
             case "encoding": return .purple

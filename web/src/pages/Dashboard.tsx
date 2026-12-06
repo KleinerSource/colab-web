@@ -278,7 +278,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
   return (
     <div className="w-full space-y-6">
       {totalActiveNodeCount === 0 && (
-        <div className="rounded-2xl border border-amber-500/35 bg-gradient-to-r from-amber-500/10 via-amber-500/5 to-transparent p-5 flex flex-wrap items-center justify-between gap-4">
+        <div className="rounded-2xl border border-amber-500/35 bg-gradient-to-r from-amber-500/10 via-amber-500/5 to-transparent p-5 space-y-3.5">
           <div className="space-y-1.5 min-w-0">
             <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-500">
               <Sparkles className="w-4 h-4" /> 快速开始 · 3 步开启视频修复与远端算力
@@ -290,7 +290,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
               本机 Linux GPU 与私有 SSH 服务器可直接成为算力节点；Google Colab 需先登录账号再创建设备。
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center justify-end gap-2">
             <button
               type="button"
               onClick={() => onOpenWizard()}
@@ -309,7 +309,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
         </div>
       )}
       {colabEnabled && usage?.low_balance_alert && (
-        <div className="rounded-2xl border border-rose-500/40 bg-rose-500/10 p-4 flex items-center justify-between gap-4">
+        <div className="rounded-2xl border border-rose-500/40 bg-rose-500/10 p-4 space-y-3">
           <div className="flex items-center gap-3 text-rose-300">
             <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0" />
             <div>
@@ -319,20 +319,22 @@ export const Dashboard: React.FC<DashboardProps> = ({
               </div>
             </div>
           </div>
-          <a
-            href="https://colab.research.google.com/signup"
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-500 text-white text-xs font-semibold shrink-0"
-          >
-            管理配额 <ExternalLink className="w-3.5 h-3.5" />
-          </a>
+          <div className="flex justify-end">
+            <a
+              href="https://colab.research.google.com/signup"
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-500 text-white text-xs font-semibold shrink-0"
+            >
+              管理配额 <ExternalLink className="w-3.5 h-3.5" />
+            </a>
+          </div>
         </div>
       )}
 
       {runtimeAlertItems.length > 0 && (
         <div
-          className={`rounded-2xl border p-4 flex flex-wrap items-center justify-between gap-4 ${
+          className={`rounded-2xl border p-4 space-y-3 ${
             hasFinalCountdown || hasCriticalRuntime
               ? 'border-rose-500/40 bg-rose-500/10 text-rose-800 dark:text-rose-200'
               : hasWarningRuntime
@@ -370,19 +372,21 @@ export const Dashboard: React.FC<DashboardProps> = ({
               </div>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => onNavigate('devices')}
-            className={`px-3 py-1.5 rounded-xl text-xs font-semibold shrink-0 cursor-pointer ${
-              hasFinalCountdown || hasCriticalRuntime
-                ? 'bg-rose-500 text-white hover:bg-rose-400'
-                : hasWarningRuntime
-                ? 'bg-amber-500 text-slate-950 hover:bg-amber-400'
-                : 'bg-sky-500 text-slate-950 hover:bg-sky-400'
-            }`}
-          >
-            管理设备
-          </button>
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={() => onNavigate('devices')}
+              className={`px-3 py-1.5 rounded-xl text-xs font-semibold shrink-0 cursor-pointer ${
+                hasFinalCountdown || hasCriticalRuntime
+                  ? 'bg-rose-500 text-white hover:bg-rose-400'
+                  : hasWarningRuntime
+                  ? 'bg-amber-500 text-slate-950 hover:bg-amber-400'
+                  : 'bg-sky-500 text-slate-950 hover:bg-sky-400'
+              }`}
+            >
+              管理设备
+            </button>
+          </div>
         </div>
       )}
 

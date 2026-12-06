@@ -71,6 +71,7 @@ func (b *Bridge) handleLocalWS(
 	ws *websocket.Conn,
 	nodeName, workDir, tabID string,
 	cols, rows int,
+	spec terminalLaunchSpec,
 	writeWSText func(string),
 	writeWSBinary func([]byte),
 	sendStatus func(string),
@@ -85,7 +86,7 @@ func (b *Bridge) handleLocalWS(
 		return
 	}
 
-	persistName, startCmd := buildPersistentShellCommandForDir(tabID, workDir, cols, rows, false)
+	persistName, startCmd := buildTerminalStartCommand(tabID, workDir, cols, rows, false, spec)
 	cmd := exec.Command("bash", "-lc", startCmd)
 	cmd.Stdin = pts
 	cmd.Stdout = pts
@@ -104,7 +105,11 @@ func (b *Bridge) handleLocalWS(
 	}
 	_ = pts.Close()
 
-	writeWSText(fmt.Sprintf("\x1b[32m已连接本机终端 (%s) [断线保活会话: %s]\x1b[0m\r\n", nodeName, persistName))
+	if spec.Mode == "rclone_config" {
+		writeWSText(fmt.Sprintf("\x1b[32m已连接本机终端 (%s) [%s]\x1b[0m\r\n", nodeName, persistName))
+	} else {
+		writeWSText(fmt.Sprintf("\x1b[32m已连接本机终端 (%s) [断线保活会话: %s]\x1b[0m\r\n", nodeName, persistName))
+	}
 
 	var wg sync.WaitGroup
 	wg.Add(1)

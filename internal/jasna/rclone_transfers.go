@@ -660,6 +660,9 @@ func (m *Manager) UpsertNodeRcloneRemote(ctx context.Context, session string, re
 	if cur, readErr := m.ReadNodeRcloneConfig(ctx, session); readErr == nil && cur != nil && cur.Exists {
 		existingINI = cur.Content
 	}
+	if orig := strings.TrimSuffix(strings.TrimSpace(req.OriginalName), ":"); orig != "" && orig != secName {
+		existingINI = RemoveRcloneINISection(existingINI, orig)
+	}
 	merged := UpsertRcloneINISection(existingINI, secName, kvPairs)
 	saved, err := m.SaveNodeRcloneConfig(ctx, session, merged, false)
 	if err != nil {
@@ -709,4 +712,153 @@ func (m *Manager) TestRcloneRemote(ctx context.Context, session, target string) 
 		UploadMode: "rclone",
 		DriveDest:  trimmed,
 	})
+}
+
+func isSupportedRcloneOAuthType(rtype string) bool {
+	switch strings.ToLower(strings.TrimSpace(rtype)) {
+	case "drive", "onedrive", "dropbox", "box", "pcloud", "yandex":
+		return true
+	default:
+		return false
+	}
+}
+
+// StartNodeRcloneOAuth initiates a node-side rclone OAuth authorization session and returns the official login URL.
+func (m *Manager) StartNodeRcloneOAuth(ctx context.Context, session string, req StartRcloneOAuthRequest) (*StartRcloneOAuthResponse, error) {
+	if err := m.requireOnlineSession(session); err != nil {
+		return nil, err
+	}
+	rtype := strings.ToLower(strings.TrimSpace(req.Type))
+	if !isSupportedRcloneOAuthType(rtype) {
+		return nil, fmt.Errorf("云盘类型 %q 不支持交互式 OAuth 授权", req.Type)
+	}
+	cfg := m.sessionJasnaConfig(session)
+	payload := m.buildRcloneBasePayload(session, cfg)
+	payload["type"] = rtype
+	if v := strings.TrimSpace(req.ClientID); v != "" {
+		payload["client_id"] = v
+	}
+	if v := strings.TrimSpace(req.ClientSecret); v != "" {
+		payload["client_secret"] = v
+	}
+	if v := strings.TrimSpace(req.Scope); v != "" {
+		payload["scope"] = v
+	}
+	if v := strings.TrimSpace(req.Hostname); v != "" {
+		payload["hostname"] = v
+	}
+
+	res, err := m.execWorker(ctx, session, []string{"rclone-oauth-start"}, payload, 120)
+	if err != nil {
+		if strings.Contains(err.Error(), "unknown subcommand") || strings.Contains(res.Stderr, "unknown subcommand") {
+			return nil, errors.New("当前节点 Worker 版本较旧，请先点击「升级 Worker」更新至 2.5.3+ 后再试")
+		}
+		return nil, formatRcloneWorkerErr(res, err)
+	}
+
+	lines := strings.Split(strings.ReplaceAll(res.Stdout, "\r\n", "\n"), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		s := strings.TrimSpace(lines[i])
+		if strings.HasPrefix(s, "{") {
+			var out StartRcloneOAuthResponse
+			if jErr := json.Unmarshal([]byte(s), &out); jErr == nil && out.FlowID != "" && out.AuthURL != "" {
+				return &out, nil
+			}
+		}
+	}
+	return nil, errors.New("未能从节点获取有效的官方 OAuth 授权链接")
+}
+
+// CompleteNodeRcloneOAuth exchanges the callback URL via node-side rclone, persists the remote to rclone.conf, and optionally tests connectivity.
+func (m *Manager) CompleteNodeRcloneOAuth(ctx context.Context, session string, req CompleteRcloneOAuthRequest) (*CompleteRcloneOAuthResponse, error) {
+	if err := m.requireOnlineSession(session); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(req.FlowID) == "" {
+		return nil, errors.New("缺少 OAuth 授权会话 ID (flow_id)")
+	}
+	cfg := m.sessionJasnaConfig(session)
+	payload := m.buildRcloneBasePayload(session, cfg)
+	payload["flow_id"] = strings.TrimSpace(req.FlowID)
+	payload["callback_url"] = strings.TrimSpace(req.CallbackURL)
+
+	res, err := m.execWorker(ctx, session, []string{"rclone-oauth-complete"}, payload, 45)
+	if err != nil {
+		return nil, formatRcloneWorkerErr(res, err)
+	}
+
+	var workerOut struct {
+		OK             bool              `json:"ok"`
+		Token          string            `json:"token"`
+		DetectedFields map[string]string `json:"detected_fields"`
+	}
+	parsed := false
+	lines := strings.Split(strings.ReplaceAll(res.Stdout, "\r\n", "\n"), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		s := strings.TrimSpace(lines[i])
+		if strings.HasPrefix(s, "{") {
+			if jErr := json.Unmarshal([]byte(s), &workerOut); jErr == nil && strings.TrimSpace(workerOut.Token) != "" {
+				parsed = true
+				break
+			}
+		}
+	}
+	if !parsed {
+		return nil, errors.New("未能从节点获取到有效的 OAuth Token")
+	}
+
+	mergedFields := make(map[string]string, len(req.Fields)+len(workerOut.DetectedFields)+1)
+	for k, v := range req.Fields {
+		if strings.TrimSpace(v) != "" {
+			mergedFields[k] = v
+		}
+	}
+	mergedFields["token"] = workerOut.Token
+	for k, v := range workerOut.DetectedFields {
+		if strings.TrimSpace(mergedFields[k]) == "" && strings.TrimSpace(v) != "" {
+			mergedFields[k] = v
+		}
+	}
+
+	savedCfg, remoteName, err := m.UpsertNodeRcloneRemote(ctx, session, UpsertRcloneRemoteRequest{
+		OriginalName: req.OriginalName,
+		Name:         req.Name,
+		Type:         req.Type,
+		Provider:     req.Provider,
+		Fields:       mergedFields,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	out := &CompleteRcloneOAuthResponse{
+		OK:     true,
+		Remote: remoteName,
+		Config: savedCfg,
+	}
+	if req.Test {
+		ok, msg, testErr := m.TestRcloneRemote(ctx, session, remoteName)
+		if testErr != nil {
+			out.TestOK = false
+			out.TestMessage = testErr.Error()
+		} else {
+			out.TestOK = ok
+			out.TestMessage = msg
+		}
+	}
+	return out, nil
+}
+
+// CancelNodeRcloneOAuth terminates any active node-side OAuth authorization daemon.
+func (m *Manager) CancelNodeRcloneOAuth(ctx context.Context, session, flowID string) error {
+	if err := m.requireOnlineSession(session); err != nil {
+		return nil
+	}
+	cfg := m.sessionJasnaConfig(session)
+	payload := map[string]any{
+		"jasna_root": cfg.JasnaRoot,
+		"flow_id":    strings.TrimSpace(flowID),
+	}
+	_, _ = m.execWorker(ctx, session, []string{"rclone-oauth-cancel"}, payload, 15)
+	return nil
 }

@@ -47,6 +47,23 @@ export function formatLogCopyText(entry: ActivityLogEntry): string {
     .join('\n');
 }
 
+function isDetailExpandable(detail: string, compact: boolean): boolean {
+  const trimmed = detail.trim();
+  if (!trimmed) return false;
+  if (trimmed.includes('\n')) return true;
+  let weightedLen = 0;
+  for (const ch of trimmed) {
+    weightedLen += ch.charCodeAt(0) > 255 ? 2 : 1;
+  }
+  return weightedLen > (compact ? 44 : 96);
+}
+
+function getDetailLineCount(detail: string): number {
+  const trimmed = detail.trim();
+  if (!trimmed) return 0;
+  return trimmed.split(/\r?\n/).length;
+}
+
 export interface LogEntryCardProps {
   entry: ActivityLogEntry;
   isUnread: boolean;
@@ -75,6 +92,9 @@ export const LogEntryCard: React.FC<LogEntryCardProps> = ({
   const targetLabel = targetTab
     ? LOG_TARGET_TAB_LABELS[targetTab] || (compact ? '查看详情' : '查看关联页')
     : '';
+  const detailText = entry.detail?.trim() || '';
+  const canExpand = isDetailExpandable(detailText, compact);
+  const lineCount = getDetailLineCount(detailText);
 
   if (compact) {
     return (
@@ -86,7 +106,7 @@ export const LogEntryCard: React.FC<LogEntryCardProps> = ({
         }`}
       >
         <div className="flex items-start gap-2.5">
-          <div className={`mt-0.5 shrink-0 ${meta.iconClass}`}>
+          <div className={`mt-0.5 shrink-0 ${meta.iconClass}`} title={meta.label} aria-label={meta.label}>
             <LevelIcon level={entry.level} className="w-4 h-4" />
           </div>
           <div className="flex-1 min-w-0 space-y-1">
@@ -109,9 +129,6 @@ export const LogEntryCard: React.FC<LogEntryCardProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className={`text-[10px] px-1.5 py-0.5 rounded border font-medium ${meta.pillClass}`}>
-                {meta.label}
-              </span>
               <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-200/70 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
                 {getLogCategoryLabel(entry.category)}
               </span>
@@ -125,15 +142,29 @@ export const LogEntryCard: React.FC<LogEntryCardProps> = ({
               )}
             </div>
 
-            {entry.detail && (
+            {detailText && (
               <div className="pt-0.5">
-                {expanded ? (
-                  <div className="rounded-lg bg-slate-100 dark:bg-slate-950/90 border border-slate-200 dark:border-slate-800 p-2 text-[11px] font-mono text-slate-700 dark:text-slate-300 whitespace-pre-wrap break-words max-h-36 overflow-y-auto">
-                    {entry.detail}
+                {expanded && canExpand ? (
+                  <div className="rounded-lg bg-slate-100 dark:bg-slate-950/90 border border-slate-200 dark:border-slate-800 p-2 text-[11px] font-mono text-slate-700 dark:text-slate-300 whitespace-pre-wrap [overflow-wrap:anywhere] max-h-52 overflow-y-auto select-text">
+                    {detailText}
                   </div>
+                ) : canExpand ? (
+                  <button
+                    type="button"
+                    onClick={onToggleExpand}
+                    title="点击展开详情"
+                    className="w-full text-left flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 transition-colors cursor-pointer group"
+                  >
+                    <span className="truncate">{detailText}</span>
+                    {lineCount > 1 && (
+                      <span className="shrink-0 text-[10px] font-mono text-slate-400 dark:text-slate-500 group-hover:text-slate-600 dark:group-hover:text-slate-300">
+                        {lineCount} 行
+                      </span>
+                    )}
+                  </button>
                 ) : (
                   <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                    {entry.detail}
+                    {detailText}
                   </div>
                 )}
               </div>
@@ -141,7 +172,7 @@ export const LogEntryCard: React.FC<LogEntryCardProps> = ({
 
             <div className="flex items-center justify-between gap-2 pt-0.5">
               <div className="flex items-center gap-2">
-                {entry.detail && (
+                {canExpand && (
                   <button
                     type="button"
                     onClick={onToggleExpand}
@@ -211,7 +242,7 @@ export const LogEntryCard: React.FC<LogEntryCardProps> = ({
       <div className="p-3.5 pl-4 space-y-2">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div className="flex items-start gap-2.5 min-w-0 flex-1">
-            <div className={`mt-0.5 shrink-0 ${meta.iconClass}`}>
+            <div className={`mt-0.5 shrink-0 ${meta.iconClass}`} title={meta.label} aria-label={meta.label}>
               <LevelIcon level={entry.level} className="w-4 h-4" />
             </div>
             <div className="min-w-0 flex-1 space-y-1">
@@ -236,9 +267,6 @@ export const LogEntryCard: React.FC<LogEntryCardProps> = ({
               </div>
 
               <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                <span className={`px-1.5 py-0.5 rounded border font-medium ${meta.pillClass}`}>
-                  {meta.label}
-                </span>
                 <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
                   {getLogCategoryLabel(entry.category)}
                 </span>
@@ -269,15 +297,29 @@ export const LogEntryCard: React.FC<LogEntryCardProps> = ({
           </div>
         </div>
 
-        {entry.detail && (
+        {detailText && (
           <div className="pl-7">
-            {expanded ? (
-              <pre className="rounded-xl bg-slate-50 dark:bg-slate-950/90 border border-slate-200 dark:border-slate-800 p-3 text-xs font-mono text-slate-700 dark:text-slate-300 whitespace-pre-wrap break-words max-h-60 overflow-y-auto">
-                {entry.detail}
+            {expanded && canExpand ? (
+              <pre className="rounded-xl bg-slate-50 dark:bg-slate-950/90 border border-slate-200 dark:border-slate-800 p-3 text-xs font-mono text-slate-700 dark:text-slate-300 whitespace-pre-wrap [overflow-wrap:anywhere] max-h-60 overflow-y-auto select-text">
+                {detailText}
               </pre>
+            ) : canExpand ? (
+              <button
+                type="button"
+                onClick={onToggleExpand}
+                title="点击展开详情"
+                className="w-full text-left flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 transition-colors cursor-pointer group"
+              >
+                <span className="truncate">{detailText}</span>
+                {lineCount > 1 && (
+                  <span className="shrink-0 text-[11px] font-mono text-slate-400 dark:text-slate-500 group-hover:text-slate-600 dark:group-hover:text-slate-300">
+                    {lineCount} 行
+                  </span>
+                )}
+              </button>
             ) : (
               <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                {entry.detail}
+                {detailText}
               </div>
             )}
           </div>
@@ -285,7 +327,7 @@ export const LogEntryCard: React.FC<LogEntryCardProps> = ({
 
         <div className="pl-7 flex flex-wrap items-center justify-between gap-2 text-xs">
           <div className="flex items-center gap-3">
-            {entry.detail && (
+            {canExpand && (
               <button
                 type="button"
                 onClick={onToggleExpand}

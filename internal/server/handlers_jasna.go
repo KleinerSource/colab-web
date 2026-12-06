@@ -943,7 +943,72 @@ func (s *Server) handleJasnaRcloneConfig(w http.ResponseWriter, r *http.Request)
 		writeCLIError(w, http.StatusBadRequest, err)
 		return
 	}
+	if r.URL.Query().Get("sync") == "1" {
+		s.jasna.SyncOverviewFromRcloneConfig(session, cfg)
+	}
 	writeJSON(w, http.StatusOK, cfg)
+}
+
+func (s *Server) handleEnsureJasnaRclone(w http.ResponseWriter, r *http.Request) {
+	if !s.requireJasna(w) {
+		return
+	}
+	session := r.PathValue("name")
+	installedNow, err := s.jasna.EnsureNodeRcloneInstalled(r.Context(), session)
+	if err != nil {
+		writeCLIError(w, http.StatusBadRequest, err)
+		return
+	}
+	if installedNow {
+		s.recordEvent(eventlog.LevelInfo, eventlog.CategoryJasna, "rclone.installed", "已自动安装 rclone 组件", "", session, "", "jasna")
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":            true,
+		"installed_now": installedNow,
+	})
+}
+
+func (s *Server) handleRenderJasnaRcloneSection(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ExistingContent string            `json:"existing_content"`
+		OriginalName    string            `json:"original_name,omitempty"`
+		Name            string            `json:"name"`
+		Type            string            `json:"type"`
+		Provider        string            `json:"provider,omitempty"`
+		Fields          map[string]string `json:"fields"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "无效的 rclone 图形化渲染参数", "")
+		return
+	}
+	secName, kvPairs, err := jasna.BuildRcloneRemoteSection(jasna.UpsertRcloneRemoteRequest{
+		OriginalName: req.OriginalName,
+		Name:         req.Name,
+		Type:         req.Type,
+		Provider:     req.Provider,
+		Fields:       req.Fields,
+	})
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error(), "")
+		return
+	}
+	existing := req.ExistingContent
+	if orig := strings.TrimSuffix(strings.TrimSpace(req.OriginalName), ":"); orig != "" && orig != secName {
+		existing = jasna.RemoveRcloneINISection(existing, orig)
+	}
+	merged := jasna.UpsertRcloneINISection(existing, secName, kvPairs)
+	details := jasna.ParseRcloneRemoteDetailsFromINI(merged)
+	remotes := make([]string, 0, len(details))
+	for _, d := range details {
+		remotes = append(remotes, strings.TrimSuffix(d.Name, ":"))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":             true,
+		"remote":         secName + ":",
+		"content":        merged,
+		"remotes":        remotes,
+		"remote_details": details,
+	})
 }
 
 func (s *Server) handleSaveJasnaRcloneConfig(w http.ResponseWriter, r *http.Request) {
@@ -1032,6 +1097,58 @@ func (s *Server) handleTestJasnaRcloneRemote(w http.ResponseWriter, r *http.Requ
 		"ok":      ok,
 		"message": msg,
 	})
+}
+
+func (s *Server) handleStartJasnaRcloneOAuth(w http.ResponseWriter, r *http.Request) {
+	if !s.requireJasna(w) {
+		return
+	}
+	session := r.PathValue("name")
+	var req jasna.StartRcloneOAuthRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "无效的 OAuth 授权请求参数", "")
+		return
+	}
+	res, err := s.jasna.StartNodeRcloneOAuth(r.Context(), session, req)
+	if err != nil {
+		writeCLIError(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleCompleteJasnaRcloneOAuth(w http.ResponseWriter, r *http.Request) {
+	if !s.requireJasna(w) {
+		return
+	}
+	session := r.PathValue("name")
+	var req jasna.CompleteRcloneOAuthRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "无效的 OAuth 完成参数", "")
+		return
+	}
+	res, err := s.jasna.CompleteNodeRcloneOAuth(r.Context(), session, req)
+	if err != nil {
+		writeCLIError(w, http.StatusBadRequest, err)
+		return
+	}
+	s.recordEvent(eventlog.LevelSuccess, eventlog.CategoryJasna, "rclone.oauth_configured", "已完成交互式 OAuth 云盘授权", res.Remote+" ("+req.Type+")", session, "", "files")
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleCancelJasnaRcloneOAuth(w http.ResponseWriter, r *http.Request) {
+	if !s.requireJasna(w) {
+		return
+	}
+	session := r.PathValue("name")
+	var req struct {
+		FlowID string `json:"flow_id"`
+	}
+	if r.Body != nil && r.ContentLength != 0 {
+		_ = decodeJSON(r, &req)
+	}
+	_ = s.jasna.CancelNodeRcloneOAuth(r.Context(), session, req.FlowID)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *Server) handleJasnaRcloneAbout(w http.ResponseWriter, r *http.Request) {

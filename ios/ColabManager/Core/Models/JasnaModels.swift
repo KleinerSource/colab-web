@@ -796,6 +796,26 @@ struct JasnaStageStep: Codable, Identifiable, Hashable {
     let status: String
     let progress: Double
     let detail: String?
+    let speedTest: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case key
+        case label
+        case status
+        case progress
+        case detail
+        case speedTest = "speed_test"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        key = try c.decode(String.self, forKey: .key)
+        label = try c.decode(String.self, forKey: .label)
+        status = try c.decode(String.self, forKey: .status)
+        progress = try c.decodeIfPresent(Double.self, forKey: .progress) ?? 0
+        detail = try c.decodeIfPresent(String.self, forKey: .detail)
+        speedTest = try c.decodeIfPresent(Bool.self, forKey: .speedTest) ?? false
+    }
 }
 
 struct JasnaTaskItemStatus: Codable, Identifiable, Hashable {
@@ -1200,7 +1220,7 @@ enum JasnaHelpers {
         case "activating": return "在线激活校验"
         case "scanning": return "检测扫描中"
         case "encoding": return "VAE 编码中"
-        case "denoising": return mode == "trial" ? "试用推理中" : "AI 推理修复中"
+        case "denoising": return "AI 修复中"
         case "processing": return mode == "trial" ? "试用测速中" : "推理修复中"
         case "upscaling": return "超分增强中"
         case "exporting": return model.lowercased().hasPrefix("ltx") ? "合成导出中" : "编码导出中"
@@ -1250,7 +1270,7 @@ enum JasnaHelpers {
         var remaining = (text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !remaining.isEmpty else { return "" }
 
-        let stagePrefixPattern = #"^\[(?:拉取影片|在线激活|检测扫描|VAE\s*编码|试用推理|AI\s*推理|推理修复|试用测速|超分增强|合成导出|编码导出|上传\s*GD)\]\s*(?:[:：|·•]\s*)?"#
+        let stagePrefixPattern = #"^\[(?:拉取影片|在线激活|检测扫描|VAE\s*编码|试用推理|AI\s*推理|AI\s*修复|推理修复|试用测速|超分增强|合成导出|编码导出|上传\s*GD)\]\s*(?:[:：|·•]\s*)?"#
         if let stageRegex = try? NSRegularExpression(pattern: stagePrefixPattern),
            let match = stageRegex.firstMatch(in: remaining, range: NSRange(remaining.startIndex..., in: remaining)),
            let range = Range(match.range(at: 0), in: remaining) {
@@ -1316,7 +1336,7 @@ enum JasnaHelpers {
         case "succeeded": return "完成"
         case "scanning": return "检测扫描"
         case "encoding": return "VAE 编码"
-        case "denoising": return "AI 推理"
+        case "denoising": return "AI 修复"
         case "processing": return "推理中"
         case "upscaling": return "超分增强"
         case "exporting": return isLTX ? "合成导出" : "编码导出"
@@ -2001,13 +2021,111 @@ struct RcloneRemoteDetail: Codable, Identifiable, Equatable {
     let type: String
     let provider: String?
     let label: String
+    let fields: [String: String]?
 }
 
 struct UpsertRcloneRemoteRequest: Encodable {
+    let originalName: String?
     let name: String
     let type: String
     let provider: String?
     let fields: [String: String]
+
+    enum CodingKeys: String, CodingKey {
+        case originalName = "original_name"
+        case name
+        case type
+        case provider
+        case fields
+    }
+
+    init(
+        originalName: String? = nil,
+        name: String,
+        type: String,
+        provider: String?,
+        fields: [String: String]
+    ) {
+        self.originalName = originalName
+        self.name = name
+        self.type = type
+        self.provider = provider
+        self.fields = fields
+    }
+}
+
+struct StartRcloneOAuthRequest: Encodable {
+    let type: String
+    let clientId: String?
+    let clientSecret: String?
+    let scope: String?
+    let hostname: String?
+
+    enum CodingKeys: String, CodingKey {
+        case type
+        case clientId = "client_id"
+        case clientSecret = "client_secret"
+        case scope
+        case hostname
+    }
+}
+
+struct StartRcloneOAuthResponse: Decodable {
+    let ok: Bool
+    let flowId: String
+    let type: String
+    let authUrl: String
+    let localAuthUrl: String?
+    let state: String?
+    let expiresInSec: Int
+
+    enum CodingKeys: String, CodingKey {
+        case ok
+        case flowId = "flow_id"
+        case type
+        case authUrl = "auth_url"
+        case localAuthUrl = "local_auth_url"
+        case state
+        case expiresInSec = "expires_in_sec"
+    }
+}
+
+struct CompleteRcloneOAuthRequest: Encodable {
+    let flowId: String
+    let callbackUrl: String?
+    let originalName: String?
+    let name: String
+    let type: String
+    let provider: String?
+    let fields: [String: String]?
+    let test: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case flowId = "flow_id"
+        case callbackUrl = "callback_url"
+        case originalName = "original_name"
+        case name
+        case type
+        case provider
+        case fields
+        case test
+    }
+}
+
+struct CompleteRcloneOAuthResponse: Decodable {
+    let ok: Bool
+    let remote: String
+    let config: NodeRcloneConfigResponse
+    let testOk: Bool
+    let testMessage: String?
+
+    enum CodingKeys: String, CodingKey {
+        case ok
+        case remote
+        case config
+        case testOk = "test_ok"
+        case testMessage = "test_message"
+    }
 }
 
 struct RcloneTestResponse: Codable {

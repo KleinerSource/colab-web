@@ -9,6 +9,7 @@ export interface RcloneFieldSpec {
   defaultValue?: string;
   options?: { value: string; label: string }[];
   hint?: string;
+  advanced?: boolean;
 }
 
 export interface RcloneProviderPreset {
@@ -63,6 +64,8 @@ export const RCLONE_PROVIDER_PRESETS: RcloneProviderPreset[] = [
       },
       { key: 'root_folder_id', label: '根目录 ID (可选)', placeholder: '留空默认 My Drive 根目录' },
       { key: 'team_drive', label: '团队盘 ID (可选)', placeholder: '共享云端硬盘 ID（如有）' },
+      { key: 'client_id', label: '自定义 Client ID (可选 · 防共享 ID 限流)', placeholder: '留空使用默认，或填写 Google Cloud OAuth Client ID', advanced: true },
+      { key: 'client_secret', label: '自定义 Client Secret (可选)', placeholder: '填写对应 OAuth Client Secret', inputType: 'password', advanced: true },
     ],
   },
   {
@@ -94,7 +97,9 @@ export const RCLONE_PROVIDER_PRESETS: RcloneProviderPreset[] = [
           { value: 'documentLibrary', label: 'documentLibrary (SharePoint 文档库)' },
         ],
       },
-      { key: 'drive_id', label: 'Drive ID (可选)', placeholder: '商业版/个人版通常可留空自动或按 rclone config 填写' },
+      { key: 'drive_id', label: 'Drive ID (可选)', placeholder: '商业版/个人版通常可留空（授权后自动识别）' },
+      { key: 'client_id', label: '自定义 Client ID (可选)', placeholder: 'Azure App Client ID', advanced: true },
+      { key: 'client_secret', label: '自定义 Client Secret (可选)', placeholder: 'Azure App Client Secret', inputType: 'password', advanced: true },
     ],
   },
   {
@@ -114,6 +119,8 @@ export const RCLONE_PROVIDER_PRESETS: RcloneProviderPreset[] = [
         inputType: 'textarea',
         required: true,
       },
+      { key: 'client_id', label: 'App Key (可选)', placeholder: '自定义 Dropbox App Key', advanced: true },
+      { key: 'client_secret', label: 'App Secret (可选)', placeholder: '自定义 Dropbox App Secret', inputType: 'password', advanced: true },
     ],
   },
   {
@@ -133,6 +140,8 @@ export const RCLONE_PROVIDER_PRESETS: RcloneProviderPreset[] = [
         inputType: 'textarea',
         required: true,
       },
+      { key: 'client_id', label: 'Client ID (可选)', placeholder: 'Box OAuth Client ID', advanced: true },
+      { key: 'client_secret', label: 'Client Secret (可选)', placeholder: 'Box OAuth Client Secret', inputType: 'password', advanced: true },
     ],
   },
   {
@@ -163,6 +172,8 @@ export const RCLONE_PROVIDER_PRESETS: RcloneProviderPreset[] = [
           { value: 'eapi.pcloud.com', label: '欧洲区 (eapi.pcloud.com)' },
         ],
       },
+      { key: 'client_id', label: 'Client ID (可选)', placeholder: 'pCloud Client ID', advanced: true },
+      { key: 'client_secret', label: 'Client Secret (可选)', placeholder: 'pCloud Client Secret', inputType: 'password', advanced: true },
     ],
   },
   {
@@ -182,6 +193,8 @@ export const RCLONE_PROVIDER_PRESETS: RcloneProviderPreset[] = [
         inputType: 'textarea',
         required: true,
       },
+      { key: 'client_id', label: 'Client ID (可选)', placeholder: 'Yandex OAuth Client ID', advanced: true },
+      { key: 'client_secret', label: 'Client Secret (可选)', placeholder: 'Yandex OAuth Client Secret', inputType: 'password', advanced: true },
     ],
   },
 
@@ -389,6 +402,36 @@ export const RCLONE_PROVIDER_PRESETS: RcloneProviderPreset[] = [
     ],
   },
 ];
+
+const OAUTH_REMOTE_TYPES = new Set(['drive', 'onedrive', 'dropbox', 'box', 'pcloud', 'yandex']);
+
+export function isOAuthRemoteType(type?: string): boolean {
+  return OAUTH_REMOTE_TYPES.has((type || '').trim().toLowerCase());
+}
+
+export function matchRcloneProviderPreset(
+  type?: string,
+  provider?: string
+): RcloneProviderPreset | null {
+  const t = (type || '').trim().toLowerCase();
+  const pv = (provider || '').trim().toLowerCase();
+  if (t === 's3') {
+    if (pv === 'cloudflare') {
+      return RCLONE_PROVIDER_PRESETS.find((p) => p.id === 's3_r2') || null;
+    }
+    if (pv === 'alibaba') {
+      return RCLONE_PROVIDER_PRESETS.find((p) => p.id === 's3_oss') || null;
+    }
+    if (pv === 'tencentcos') {
+      return RCLONE_PROVIDER_PRESETS.find((p) => p.id === 's3_cos') || null;
+    }
+    if (pv === 'minio') {
+      return RCLONE_PROVIDER_PRESETS.find((p) => p.id === 's3_minio') || null;
+    }
+    return RCLONE_PROVIDER_PRESETS.find((p) => p.id === 's3_aws') || null;
+  }
+  return RCLONE_PROVIDER_PRESETS.find((p) => p.type.toLowerCase() === t) || null;
+}
 
 export const RCLONE_OAUTH_AUTH_SNIPPETS: { id: string; label: string; cmd: string }[] = [
   { id: 'drive', label: 'Google Drive', cmd: 'rclone authorize "drive"' },

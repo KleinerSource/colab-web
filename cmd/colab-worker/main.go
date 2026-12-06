@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	workerVersion = "2.5.2"
+	workerVersion = "2.5.4"
 
 	overviewSentinel             = "__COLAB_WEB_JASNA_OVERVIEW__"
 	logsSentinel                 = "__COLAB_WEB_JASNA_LOGS__"
@@ -105,6 +105,14 @@ func main() {
 		err = cmdRcloneTransferDelete()
 	case "rclone-transfer-logs":
 		err = cmdRcloneTransferLogs()
+	case "rclone-oauth-start":
+		err = cmdRcloneOAuthStart()
+	case "rclone-oauth-daemon":
+		err = cmdRcloneOAuthDaemon(args)
+	case "rclone-oauth-complete":
+		err = cmdRcloneOAuthComplete()
+	case "rclone-oauth-cancel":
+		err = cmdRcloneOAuthCancel()
 	case "task-submit":
 		err = cmdTaskSubmit()
 	case "task-run":

@@ -328,10 +328,7 @@ struct LogCenterView: View {
     }
 
     private func isEntryExpanded(_ entry: ActivityLogEntry) -> Bool {
-        if expandedIds.contains(entry.id) {
-            return true
-        }
-        return store.isLogUnread(entry) && entry.level == "error"
+        expandedIds.contains(entry.id)
     }
 
     private func toggleExpand(_ entry: ActivityLogEntry) {
@@ -606,6 +603,7 @@ private struct LogEntryCardView: View {
                     .foregroundColor(lvl.color)
                     .font(.subheadline.weight(.semibold))
                     .padding(.top, 1)
+                    .accessibilityLabel(lvl.label)
 
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 5) {
@@ -627,7 +625,6 @@ private struct LogEntryCardView: View {
             }
 
             FlowLayout(horizontalSpacing: 6, verticalSpacing: 6) {
-                StatusBadge(text: lvl.label, color: lvl.color, compact: true)
                 StatusBadge(text: entry.categoryLabel, color: .secondary, compact: true)
                 if let acctName = entry.accountName, !acctName.isEmpty {
                     AccountBadgeView(name: acctName, colorKey: entry.accountColor, compact: true)
@@ -648,10 +645,14 @@ private struct LogEntryCardView: View {
                         .background(AppTheme.insetBackground)
                         .clipShape(RoundedRectangle(cornerRadius: AppTheme.innerRadius, style: .continuous))
                 } else {
-                    Text(detail)
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                        .lineLimit(1)
+                    Button(action: onToggleExpand) {
+                        Text(detail)
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .buttonStyle(.plain)
                 }
             }
 

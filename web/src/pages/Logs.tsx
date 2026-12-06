@@ -297,10 +297,10 @@ export const LogsPage: React.FC<LogsPageProps> = ({
     }
   };
 
-  const toggleExpand = (id: string, defaultOpen: boolean) => {
+  const toggleExpand = (id: string) => {
     setExpandedIds((prev) => ({
       ...prev,
-      [id]: !(prev[id] ?? defaultOpen),
+      [id]: !prev[id],
     }));
   };
 
@@ -537,8 +537,7 @@ export const LogsPage: React.FC<LogsPageProps> = ({
             ) : (
               displayedEntries.map((entry) => {
                 const isUnread = entry.seq > lastReadSeq && !readSeqSet.has(entry.seq);
-                const defaultOpen = isUnread && entry.level === 'error';
-                const expanded = expandedIds[entry.id] ?? defaultOpen;
+                const expanded = Boolean(expandedIds[entry.id]);
 
                 return (
                   <LogEntryCard
@@ -547,7 +546,7 @@ export const LogsPage: React.FC<LogsPageProps> = ({
                     isUnread={isUnread}
                     expanded={expanded}
                     copied={copiedId === entry.id}
-                    onToggleExpand={() => toggleExpand(entry.id, defaultOpen)}
+                    onToggleExpand={() => toggleExpand(entry.id)}
                     onCopy={() => void copyDetail(entry)}
                     onMarkRead={isUnread ? () => onMarkSingleRead(entry.seq) : undefined}
                     onNavigate={onNavigate}

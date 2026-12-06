@@ -40,10 +40,16 @@ import type {
   PublishTasksRequest,
   PublishTasksResponse,
   RcloneListResult,
+  CompleteRcloneOAuthRequest,
+  CompleteRcloneOAuthResponse,
   RcloneQuota,
   RcloneTransferJob,
   RcloneTransferLogs,
+  RenderRcloneSectionRequest,
+  RenderRcloneSectionResponse,
   RuntimeAlertEvent,
+  StartRcloneOAuthRequest,
+  StartRcloneOAuthResponse,
   SessionInfo,
   SessionJasnaConfigResponse,
   SessionJasnaConfigUpdate,
@@ -671,7 +677,14 @@ export const api = {
     return suffix ? `${url}?${suffix}` : url;
   },
 
-  terminalWsUrl: (session: string, cols: number, rows: number, autoKey = true, tabId = 'main') => {
+  terminalWsUrl: (
+    session: string,
+    cols: number,
+    rows: number,
+    autoKey = true,
+    tabId = 'main',
+    extraParams?: Record<string, string>
+  ) => {
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const qs = new URLSearchParams({
       cols: String(cols),
@@ -679,6 +692,13 @@ export const api = {
       autoKey: autoKey ? '1' : '0',
       tab: tabId || 'main',
     });
+    if (extraParams) {
+      for (const [k, v] of Object.entries(extraParams)) {
+        if (v !== undefined && v !== '') {
+          qs.set(k, v);
+        }
+      }
+    }
     const token = getSavedToken();
     if (token) qs.set('token', token);
     return `${proto}//${window.location.host}/ws/terminal/${encodeURIComponent(session)}?${qs.toString()}`;
@@ -743,8 +763,48 @@ export const api = {
           }
         : {}),
     }),
-  jasnaRcloneConfig: (session: string) =>
-    request<NodeRcloneConfigResponse>(`/api/sessions/${encodeURIComponent(session)}/jasna/rclone/config`),
+  jasnaRcloneConfig: (session: string, sync = false) =>
+    request<NodeRcloneConfigResponse>(
+      `/api/sessions/${encodeURIComponent(session)}/jasna/rclone/config${sync ? '?sync=1' : ''}`
+    ),
+  jasnaEnsureRclone: (session: string) =>
+    request<{ ok: boolean; installed_now: boolean }>(
+      `/api/sessions/${encodeURIComponent(session)}/jasna/rclone/ensure`,
+      { method: 'POST' }
+    ),
+  jasnaRenderRcloneSection: (payload: RenderRcloneSectionRequest) =>
+    request<RenderRcloneSectionResponse>('/api/jasna/rclone/render-section', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  jasnaStartRcloneOAuth: (session: string, payload: StartRcloneOAuthRequest) =>
+    request<StartRcloneOAuthResponse>(
+      `/api/sessions/${encodeURIComponent(session)}/jasna/rclone/oauth/start`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      }
+    ),
+  jasnaCompleteRcloneOAuth: (session: string, payload: CompleteRcloneOAuthRequest) =>
+    request<CompleteRcloneOAuthResponse>(
+      `/api/sessions/${encodeURIComponent(session)}/jasna/rclone/oauth/complete`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      }
+    ),
+  jasnaCancelRcloneOAuth: (session: string, flowId?: string) =>
+    request<{ ok: boolean }>(
+      `/api/sessions/${encodeURIComponent(session)}/jasna/rclone/oauth/cancel`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ flow_id: flowId || '' }),
+      }
+    ),
   jasnaSaveRcloneConfig: (session: string, payload: { content?: string; clear?: boolean }) =>
     request<NodeRcloneConfigResponse>(`/api/sessions/${encodeURIComponent(session)}/jasna/rclone/config`, {
       method: 'PUT',

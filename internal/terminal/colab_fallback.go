@@ -37,7 +37,28 @@ func (b *Bridge) handleColabSSHFallback(
 	sendStatus func(string),
 	sendErr func(string),
 ) {
-	if b.tryColabJupyterTerminal(ctx, cancel, ws, nk, tabID, workDir, cols, rows, writeWSText, writeWSBinary, sendStatus) {
+	b.handleColabSSHFallbackWithSpec(ctx, cancel, ws, nk, tabID, workDir, cols, rows, terminalLaunchSpec{}, writeWSText, writeWSBinary, sendStatus, sendErr)
+}
+
+func (b *Bridge) handleColabSSHFallbackWithSpec(
+	ctx context.Context,
+	cancel context.CancelFunc,
+	ws *websocket.Conn,
+	nk nodes.NodeKey,
+	tabID, workDir string,
+	cols, rows int,
+	spec terminalLaunchSpec,
+	writeWSText func(string),
+	writeWSBinary func([]byte),
+	sendStatus func(string),
+	sendErr func(string),
+) {
+	if b.tryColabJupyterTerminalWithSpec(ctx, cancel, ws, nk, tabID, workDir, cols, rows, spec, writeWSText, writeWSBinary, sendStatus) {
+		return
+	}
+	if strings.EqualFold(strings.TrimSpace(spec.Mode), "rclone_config") {
+		sendErr("当前 Colab 实例无法开启原生 PTY 终端，无法运行交互式 rclone config；请改用「图形化配置」或「高级 INI」完成配置。")
+		_ = ws.Close(websocket.StatusNormalClosure, "interactive pty unavailable")
 		return
 	}
 	b.runColabExecFallbackTerminal(ctx, cancel, ws, nk, tabID, workDir, cols, rows, writeWSText, writeWSBinary, sendStatus, sendErr)
@@ -86,13 +107,14 @@ func buildJupyterTerminalWSURL(proxyURL, termName, token string) (string, error)
 
 // tryColabJupyterTerminal attempts Layer-1 fallback via Jupyter Server's native /api/terminals PTY WebSocket.
 // Returns true if the Jupyter PTY session connected and ran to completion (caller should return).
-func (b *Bridge) tryColabJupyterTerminal(
+func (b *Bridge) tryColabJupyterTerminalWithSpec(
 	ctx context.Context,
 	cancel context.CancelFunc,
 	ws *websocket.Conn,
 	nk nodes.NodeKey,
 	tabID, workDir string,
 	cols, rows int,
+	spec terminalLaunchSpec,
 	writeWSText func(string),
 	writeWSBinary func([]byte),
 	sendStatus func(string),
@@ -104,7 +126,7 @@ func (b *Bridge) tryColabJupyterTerminal(
 	if !ok {
 		return false
 	}
-	return b.tryColabJupyterTerminalWithProxy(ctx, cancel, ws, nk, proxyURL, token, tabID, workDir, cols, rows, writeWSText, writeWSBinary, sendStatus)
+	return b.tryColabJupyterTerminalWithProxySpec(ctx, cancel, ws, nk, proxyURL, token, tabID, workDir, cols, rows, spec, writeWSText, writeWSBinary, sendStatus)
 }
 
 func (b *Bridge) tryColabJupyterTerminalWithProxy(
@@ -114,6 +136,21 @@ func (b *Bridge) tryColabJupyterTerminalWithProxy(
 	nk nodes.NodeKey,
 	proxyURL, token, tabID, workDir string,
 	cols, rows int,
+	writeWSText func(string),
+	writeWSBinary func([]byte),
+	sendStatus func(string),
+) bool {
+	return b.tryColabJupyterTerminalWithProxySpec(ctx, cancel, ws, nk, proxyURL, token, tabID, workDir, cols, rows, terminalLaunchSpec{}, writeWSText, writeWSBinary, sendStatus)
+}
+
+func (b *Bridge) tryColabJupyterTerminalWithProxySpec(
+	ctx context.Context,
+	cancel context.CancelFunc,
+	ws *websocket.Conn,
+	nk nodes.NodeKey,
+	proxyURL, token, tabID, workDir string,
+	cols, rows int,
+	spec terminalLaunchSpec,
 	writeWSText func(string),
 	writeWSBinary func([]byte),
 	sendStatus func(string),
@@ -178,7 +215,7 @@ func (b *Bridge) tryColabJupyterTerminalWithProxy(
 		return termWS.Write(wCtx, websocket.MessageText, payload)
 	}
 
-	persistName, startCmd := buildPersistentShellCommandForDir(tabID, workDir, cols, rows, true)
+	persistName, startCmd := buildTerminalStartCommand(tabID, workDir, cols, rows, true, spec)
 	writeWSText(fmt.Sprintf(
 		"\r\n\x1b[36m[jasna-studio]\x1b[0m 该 Colab 实例未授权 /colab/ssh (HTTP 403)，已自动切换至 Jupyter 原生 PTY 终端 [会话: %s]\r\n",
 		persistName,

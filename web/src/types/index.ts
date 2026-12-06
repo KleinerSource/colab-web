@@ -775,6 +775,7 @@ export interface JasnaStageStep {
   status: 'pending' | 'active' | 'done' | 'failed';
   progress: number;
   detail?: string;
+  speed_test?: boolean;
 }
 
 export interface JasnaTaskItemStatus {
@@ -1439,13 +1440,69 @@ export interface RcloneRemoteDetail {
   type: string;
   provider?: string;
   label: string;
+  fields?: Record<string, string>;
 }
 
 export interface UpsertRcloneRemoteRequest {
+  original_name?: string;
   name: string;
   type: string;
   provider?: string;
   fields: Record<string, string>;
+}
+
+export interface RenderRcloneSectionRequest {
+  existing_content?: string;
+  original_name?: string;
+  name: string;
+  type: string;
+  provider?: string;
+  fields: Record<string, string>;
+}
+
+export interface RenderRcloneSectionResponse {
+  ok: boolean;
+  remote: string;
+  content: string;
+  remotes: string[];
+  remote_details: RcloneRemoteDetail[];
+}
+
+export interface StartRcloneOAuthRequest {
+  type: string;
+  client_id?: string;
+  client_secret?: string;
+  scope?: string;
+  hostname?: string;
+}
+
+export interface StartRcloneOAuthResponse {
+  ok: boolean;
+  flow_id: string;
+  type: string;
+  auth_url: string;
+  local_auth_url?: string;
+  state?: string;
+  expires_in_sec: number;
+}
+
+export interface CompleteRcloneOAuthRequest {
+  flow_id: string;
+  callback_url?: string;
+  original_name?: string;
+  name: string;
+  type: string;
+  provider?: string;
+  fields?: Record<string, string>;
+  test?: boolean;
+}
+
+export interface CompleteRcloneOAuthResponse {
+  ok: boolean;
+  remote: string;
+  config: NodeRcloneConfigResponse;
+  test_ok: boolean;
+  test_message?: string;
 }
 
 export interface RcloneListResult {

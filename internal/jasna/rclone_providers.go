@@ -171,8 +171,9 @@ func ParseRcloneRemoteDetailsFromINI(raw string) []RcloneRemoteDetail {
 			idxByName[fullName] = len(out)
 			curIdx = len(out)
 			out = append(out, RcloneRemoteDetail{
-				Name:  fullName,
-				Label: "rclone 云盘",
+				Name:   fullName,
+				Label:  "rclone 云盘",
+				Fields: make(map[string]string),
 			})
 			continue
 		}
@@ -185,6 +186,12 @@ func ParseRcloneRemoteDetailsFromINI(raw string) []RcloneRemoteDetail {
 		}
 		k := strings.ToLower(strings.TrimSpace(s[:eq]))
 		v := strings.TrimSpace(s[eq+1:])
+		if out[curIdx].Fields == nil {
+			out[curIdx].Fields = make(map[string]string)
+		}
+		if k != "" && k != "type" {
+			out[curIdx].Fields[k] = v
+		}
 		switch k {
 		case "type":
 			out[curIdx].Type = strings.ToLower(v)
@@ -234,8 +241,13 @@ func BuildRcloneRemoteSection(req UpsertRcloneRemoteRequest) (string, [][2]strin
 		}
 	}
 
+	emitted := map[string]bool{
+		"type":              true,
+		"_pass_is_obscured": true,
+	}
 	pairs := [][2]string{{"type", rtype}}
 	appendKV := func(k, v string) {
+		emitted[k] = true
 		if v != "" {
 			pairs = append(pairs, [2]string{k, v})
 		}
@@ -427,25 +439,27 @@ func BuildRcloneRemoteSection(req UpsertRcloneRemoteRequest) (string, [][2]strin
 		if strings.TrimSpace(req.Provider) != "" && fields["provider"] == "" {
 			appendKV("provider", strings.TrimSpace(req.Provider))
 		}
-		keys := make([]string, 0, len(fields))
-		for k := range fields {
-			if k == "type" || k == "_pass_is_obscured" {
-				continue
-			}
-			keys = append(keys, k)
+	}
+
+	// Preserve and emit any additional/custom rclone key=value options not handled above.
+	var extraKeys []string
+	for k := range fields {
+		if emitted[k] {
+			continue
 		}
-		sort.Strings(keys)
-		for _, k := range keys {
-			val := fields[k]
-			if k == "pass" {
-				obs, err := obscureIfNeeded(val)
-				if err != nil {
-					return "", nil, err
-				}
-				val = obs
+		extraKeys = append(extraKeys, k)
+	}
+	sort.Strings(extraKeys)
+	for _, k := range extraKeys {
+		val := fields[k]
+		if k == "pass" {
+			obs, err := obscureIfNeeded(val)
+			if err != nil {
+				return "", nil, err
 			}
-			appendKV(k, val)
+			val = obs
 		}
+		appendKV(k, val)
 	}
 
 	return secName, pairs, nil

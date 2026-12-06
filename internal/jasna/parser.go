@@ -27,7 +27,7 @@ var (
 	reFFmpegStat        = regexp.MustCompile(`frame=\s*(\d+)\s+fps=\s*([0-9.]+).*?time=\s*([0-9:.]+)(?:.*?speed=\s*([0-9.]+x))?`)
 	reExplicitStage     = regexp.MustCompile(`(?i)\b(?:stage|phase|step)\s*[:#]?\s*(\d+)\s*/\s*(\d+)(?:\s*[:-]?\s*(.+))?`)
 	reBracketStage      = regexp.MustCompile(`^\s*\[(\d+)\s*/\s*(\d+)\]\s*(.+)$`)
-	reLTXStage          = regexp.MustCompile(`(?i)\bLTX(?:\s+trial)?\s+(\d+)\s*/\s*(\d+)\s+([a-zA-Z0-9_-]+)`)
+	reLTXStage          = regexp.MustCompile(`(?i)\bLTX(?:\s+(speed[\s-]+test|speed|test|trial))?\s+(\d+)\s*/\s*(\d+)\s+([a-zA-Z0-9_-]+)`)
 	reStepRate          = regexp.MustCompile(`(?i)(?:step/s|s/step)`)
 	reVersionTag        = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+$`)
 	reVideoExt          = regexp.MustCompile(`^[A-Za-z0-9]{1,8}$`)
@@ -465,6 +465,33 @@ func isProcessingFamilyStage(stage string) bool {
 	return stage == "processing" || isProcessingSubStage(stage)
 }
 
+func isLTXSpeedTestQualifier(q string) bool {
+	return strings.Contains(strings.ToLower(strings.TrimSpace(q)), "test")
+}
+
+func isLTXPipelineStepKey(key string) bool {
+	switch key {
+	case "scanning", "encoding", "denoising", "upscaling", "exporting":
+		return true
+	default:
+		return false
+	}
+}
+
+func processingProgressRank(stage string, isLTX, isSpeedTest bool) int {
+	if isLTX && stage == "processing" {
+		return 0
+	}
+	base := processingStageRank(stage)
+	if base == 0 {
+		return 0
+	}
+	if isSpeedTest {
+		return base
+	}
+	return 10 + base
+}
+
 func mapLTXPhaseToStage(phase string) string {
 	switch strings.ToLower(strings.TrimSpace(phase)) {
 	case "scan", "scanning", "detect", "detecting":
@@ -620,6 +647,11 @@ func hasRunBoundaryBetween(segment string) bool {
 }
 
 func parseBestProcessingPipelineSlice(stage, mode, model, upscale, rawText string) (string, float64, string) {
+	effStage, pct, detail, _ := parseBestProcessingPipelineSliceWithMeta(stage, mode, model, upscale, rawText)
+	return effStage, pct, detail
+}
+
+func parseBestProcessingPipelineSliceWithMeta(stage, mode, model, upscale, rawText string) (string, float64, string, bool) {
 	marker := stageMarkerPrefix + stage + "] ==="
 	lastIdx := strings.LastIndex(rawText, marker)
 	if lastIdx < 0 && isProcessingSubStage(stage) {
@@ -627,27 +659,29 @@ func parseBestProcessingPipelineSlice(stage, mode, model, upscale, rawText strin
 		lastIdx = strings.LastIndex(rawText, marker)
 	}
 	primarySlice := extractStageSlice(stage, rawText)
-	effStage, pct, detail := parseProcessingPipelineProgress(mode, model, upscale, primarySlice)
+	effStage, pct, detail, isSpeedTest := parseProcessingPipelineProgressWithMeta(mode, model, upscale, primarySlice)
 
 	if lastIdx <= 0 {
-		return effStage, pct, detail
+		return effStage, pct, detail, isSpeedTest
 	}
 	// If tmux pane echoed an earlier stage banner after task.log tailBytes without any intervening terminal/resume boundary,
 	// evaluate the preceding processing slice from the same active run and keep the farther progress.
 	prevIdx := strings.LastIndex(rawText[:lastIdx], marker)
 	if prevIdx < 0 {
-		return effStage, pct, detail
+		return effStage, pct, detail, isSpeedTest
 	}
 	between := rawText[prevIdx+len(marker) : lastIdx]
 	if hasRunBoundaryBetween(between) {
-		return effStage, pct, detail
+		return effStage, pct, detail, isSpeedTest
 	}
-	prevStage, prevPct, prevDetail := parseProcessingPipelineProgress(mode, model, upscale, between)
-	if processingStageRank(prevStage) > processingStageRank(effStage) ||
-		(processingStageRank(prevStage) == processingStageRank(effStage) && prevPct > pct) {
-		return prevStage, prevPct, prevDetail
+	prevStage, prevPct, prevDetail, prevSpeedTest := parseProcessingPipelineProgressWithMeta(mode, model, upscale, between)
+	isLTX := isLTXModel(model) || reLTXStage.MatchString(rawText)
+	prevRank := processingProgressRank(prevStage, isLTX, prevSpeedTest)
+	effRank := processingProgressRank(effStage, isLTX, isSpeedTest)
+	if prevRank > effRank || (prevRank == effRank && prevPct > pct) {
+		return prevStage, prevPct, prevDetail, prevSpeedTest
 	}
-	return effStage, pct, detail
+	return effStage, pct, detail, isSpeedTest
 }
 
 // ParseProgressFromLog extracts percentage progress, human-readable details, and [y/N] confirmation prompts
@@ -899,8 +933,8 @@ func isExportKeyword(low string) bool {
 		strings.Contains(low, "--codec") {
 		return false
 	}
-	if m := reLTXStage.FindStringSubmatch(low); len(m) == 4 {
-		return mapLTXPhaseToStage(m[3]) == "exporting"
+	if m := reLTXStage.FindStringSubmatch(low); len(m) == 5 {
+		return mapLTXPhaseToStage(m[4]) == "exporting"
 	}
 	return strings.Contains(low, "exporting") ||
 		strings.Contains(low, "export video") ||
@@ -920,8 +954,8 @@ func detectSubStageKey(line string, hasUpscale bool) string {
 	if isNoiseConfigLine(low) {
 		return ""
 	}
-	if m := reLTXStage.FindStringSubmatch(low); len(m) == 4 {
-		switch mapLTXPhaseToStage(m[3]) {
+	if m := reLTXStage.FindStringSubmatch(low); len(m) == 5 {
+		switch mapLTXPhaseToStage(m[4]) {
 		case "scanning":
 			return "detect"
 		case "encoding":
@@ -1022,33 +1056,44 @@ func formatSubPctLabel(v float64) string {
 }
 
 func parseProcessingPipelineProgress(mode, model, upscale, stageSlice string) (string, float64, string) {
+	effStage, pct, detail, _ := parseProcessingPipelineProgressWithMeta(mode, model, upscale, stageSlice)
+	return effStage, pct, detail
+}
+
+func parseProcessingPipelineProgressWithMeta(mode, model, upscale, stageSlice string) (string, float64, string, bool) {
 	if isLTXModel(model) || reLTXStage.MatchString(stageSlice) {
-		return parseLTXPipelineProgress(mode, upscale, stageSlice)
+		return parseLTXPipelineProgressWithMeta(mode, upscale, stageSlice)
 	}
 	isExporting, p, d := parseGenericProcessingProgress(mode, upscale, stageSlice)
 	if isExporting {
-		return "exporting", p, d
+		return "exporting", p, d, false
 	}
-	return "processing", p, d
+	return "processing", p, d, false
 }
 
 func parseLTXPipelineProgress(mode, upscale, stageSlice string) (string, float64, string) {
-	allowExport := !strings.EqualFold(strings.TrimSpace(mode), "trial")
+	effStage, pct, detail, _ := parseLTXPipelineProgressWithMeta(mode, upscale, stageSlice)
+	return effStage, pct, detail
+}
+
+func parseLTXPipelineProgressWithMeta(mode, upscale, stageSlice string) (string, float64, string, bool) {
 	hasUpscale := strings.TrimSpace(upscale) != "" && !strings.EqualFold(strings.TrimSpace(upscale), "none")
 	lines := splitCleanedLines(stageSlice)
 
 	activeStage := ""
+	activeSpeedTest := false
 	hasBar := false
 	isFFmpeg := false
 	curPct := 0.0
 	curInfo := ""
 	atEnd := false
 
-	setStage := func(st string) {
-		if st == "" || st == activeStage {
+	setStage := func(st string, speedTest bool) {
+		if st == "" || (st == activeStage && speedTest == activeSpeedTest) {
 			return
 		}
 		activeStage = st
+		activeSpeedTest = speedTest
 		hasBar = false
 		isFFmpeg = false
 		curPct = 0
@@ -1060,6 +1105,7 @@ func parseLTXPipelineProgress(mode, upscale, stageSlice string) (string, float64
 		low := strings.ToLower(line)
 		if strings.Contains(low, "[jasna-batch]") && strings.Contains(low, "视频导出完成") {
 			activeStage = "scanning"
+			activeSpeedTest = false
 			hasBar = false
 			isFFmpeg = false
 			curPct = 0
@@ -1071,12 +1117,10 @@ func parseLTXPipelineProgress(mode, upscale, stageSlice string) (string, float64
 			continue
 		}
 
-		if m := lastSubmatch(reLTXStage, line); len(m) == 4 {
-			if mapped := mapLTXPhaseToStage(m[3]); mapped != "" {
-				if mapped == "exporting" && !allowExport {
-					mapped = "denoising"
-				}
-				setStage(mapped)
+		if m := lastSubmatch(reLTXStage, line); len(m) == 5 {
+			if mapped := mapLTXPhaseToStage(m[4]); mapped != "" {
+				isTest := isLTXSpeedTestQualifier(m[1])
+				setStage(mapped, isTest)
 				if pct, _, info, isFF, ok := extractProcessingLineProgress(line); ok {
 					hasBar = true
 					isFFmpeg = isFF
@@ -1090,42 +1134,36 @@ func parseLTXPipelineProgress(mode, upscale, stageSlice string) (string, float64
 
 		if pct, _, info, isFF, ok := extractProcessingLineProgress(line); ok {
 			if isFF {
-				if allowExport {
-					setStage("exporting")
-					hasBar = true
-					isFFmpeg = true
-					curPct = 0
-					curInfo = info
-					atEnd = false
-				} else {
-					hasBar = true
-					isFFmpeg = false
-					curInfo = info
-				}
+				setStage("exporting", activeSpeedTest)
+				hasBar = true
+				isFFmpeg = true
+				curPct = 0
+				curInfo = info
+				atEnd = false
 				continue
 			}
 
 			if reStepRate.MatchString(line) {
-				setStage("denoising")
+				setStage("denoising", activeSpeedTest)
 			} else {
 				prefix := low
 				if idx := strings.Index(prefix, "%"); idx >= 0 {
 					prefix = prefix[:idx]
 				}
 				switch {
-				case allowExport && (isExportKeyword(prefix) || strings.Contains(prefix, "compose")):
-					setStage("exporting")
+				case isExportKeyword(prefix) || strings.Contains(prefix, "compose"):
+					setStage("exporting", activeSpeedTest)
 				case (hasUpscale || strings.Contains(prefix, "upscal")) &&
 					(strings.Contains(prefix, "upscal") || strings.Contains(prefix, "super-res") || strings.Contains(prefix, "超分")):
-					setStage("upscaling")
+					setStage("upscaling", activeSpeedTest)
 				case strings.Contains(prefix, "vae") && strings.Contains(prefix, "encod"):
-					setStage("encoding")
+					setStage("encoding", activeSpeedTest)
 				case strings.Contains(prefix, "denois") || strings.Contains(prefix, "restor") || strings.Contains(prefix, "inpaint"):
-					setStage("denoising")
+					setStage("denoising", activeSpeedTest)
 				case strings.Contains(prefix, "detect") || strings.Contains(prefix, "scan"):
-					setStage("scanning")
+					setStage("scanning", activeSpeedTest)
 				case activeStage == "":
-					setStage("scanning")
+					setStage("scanning", activeSpeedTest)
 				}
 			}
 
@@ -1137,43 +1175,58 @@ func parseLTXPipelineProgress(mode, upscale, stageSlice string) (string, float64
 			continue
 		}
 
-		if allowExport && isExportKeyword(low) {
-			setStage("exporting")
+		if isExportKeyword(low) {
+			setStage("exporting", activeSpeedTest)
 		} else if hasUpscale && (strings.Contains(low, "upscaling") || strings.Contains(low, "超分")) {
-			setStage("upscaling")
+			setStage("upscaling", activeSpeedTest)
 		}
 	}
 
 	if activeStage == "" {
-		return "processing", 0, "正在加载模型与初始化推理..."
+		return "processing", 0, "正在加载模型与初始化推理...", false
 	}
 	if !hasBar {
 		if curInfo != "" {
-			return activeStage, 0, curInfo
+			return activeStage, 0, curInfo, activeSpeedTest
 		}
-		return activeStage, 0, defaultPreparingDetail(activeStage)
+		return activeStage, 0, defaultPreparingDetail(activeStage), activeSpeedTest
 	}
 	if isFFmpeg {
-		return "exporting", 0, curInfo
+		return "exporting", 0, curInfo, activeSpeedTest
 	}
 	if atEnd {
-		switch activeStage {
-		case "scanning":
-			return "scanning", 99, "检测扫描已完成，准备进入 VAE 编码..."
-		case "encoding":
-			return "encoding", 99, "VAE 编码已完成，准备进入 AI 推理..."
-		case "denoising":
-			return "denoising", 99, "AI 推理已完成，准备进入合成导出..."
-		case "upscaling":
-			return "upscaling", 99, "超分增强已完成，准备进入合成导出..."
-		case "exporting":
-			return "exporting", 99, "合成导出已完成，正在封装输出..."
+		if activeSpeedTest {
+			switch activeStage {
+			case "scanning":
+				return "scanning", 99, "测速检测扫描已完成，准备进入 VAE 编码...", true
+			case "encoding":
+				return "encoding", 99, "测速 VAE 编码已完成，准备进入 AI 修复...", true
+			case "denoising":
+				return "denoising", 99, "测速 AI 修复已完成，准备进入合成...", true
+			case "upscaling":
+				return "upscaling", 99, "测速超分增强已完成，准备进入合成...", true
+			case "exporting":
+				return "exporting", 99, "测速合成已完成，准备进入正式检测扫描...", true
+			}
+		} else {
+			switch activeStage {
+			case "scanning":
+				return "scanning", 99, "检测扫描已完成，准备进入 VAE 编码...", false
+			case "encoding":
+				return "encoding", 99, "VAE 编码已完成，准备进入 AI 修复...", false
+			case "denoising":
+				return "denoising", 99, "AI 修复已完成，准备进入合成导出...", false
+			case "upscaling":
+				return "upscaling", 99, "超分增强已完成，准备进入合成导出...", false
+			case "exporting":
+				return "exporting", 99, "合成导出已完成，正在封装输出...", false
+			}
 		}
 	}
 	if curInfo != "" {
-		return activeStage, clampProcessingPct(curPct), curInfo
+		return activeStage, clampProcessingPct(curPct), curInfo, activeSpeedTest
 	}
-	return activeStage, clampProcessingPct(curPct), "正在处理..."
+	return activeStage, clampProcessingPct(curPct), "正在处理...", activeSpeedTest
 }
 
 func parseGenericProcessingProgress(mode, upscale, stageSlice string) (bool, float64, string) {
@@ -1539,10 +1592,22 @@ func BuildTaskStages(t *TaskStatus, rawTail string) []StageStep {
 	promotedFromLog := false
 	promotedPct := 0.0
 	promotedDetail := ""
-	if rawTail != "" && (curKey == "processing" || (isFailed && isProcessingFamilyStage(curKey))) {
-		effStage, effPct, effDetail, _, _ := ParseTaskStageAndProgressForModel("processing", t.Mode, t.Model, t.Upscale, rawTail)
-		if isProcessingSubStage(effStage) || (effStage == "processing" && curKey == "processing") {
-			if effStage != "processing" {
+	activeSpeedTest := false
+	if rawTail != "" && isProcessingFamilyStage(curKey) {
+		if isLTX {
+			effStage, effPct, effDetail, effSpeedTest := parseBestProcessingPipelineSliceWithMeta(curKey, t.Mode, t.Model, t.Upscale, rawTail)
+			if t.Stage != "succeeded" && isProcessingSubStage(effStage) {
+				activeSpeedTest = effSpeedTest
+			}
+			if (curKey == "processing" || isFailed) && isProcessingSubStage(effStage) {
+				curKey = effStage
+				promotedFromLog = true
+				promotedPct = effPct
+				promotedDetail = effDetail
+			}
+		} else if curKey == "processing" || isFailed {
+			effStage, effPct, effDetail, _, _ := ParseTaskStageAndProgressForModel("processing", t.Mode, t.Model, t.Upscale, rawTail)
+			if isProcessingSubStage(effStage) && effStage != "processing" {
 				curKey = effStage
 				promotedFromLog = true
 				promotedPct = effPct
@@ -1559,14 +1624,10 @@ func BuildTaskStages(t *TaskStatus, rawTail string) []StageStep {
 		steps = append(steps, StageStep{Key: "activating", Label: "在线激活"})
 	}
 	if isLTX {
-		denoiseLabel := "AI 推理"
-		if isTrial {
-			denoiseLabel = "试用推理"
-		}
 		steps = append(steps,
 			StageStep{Key: "scanning", Label: "检测扫描"},
 			StageStep{Key: "encoding", Label: "VAE 编码"},
-			StageStep{Key: "denoising", Label: denoiseLabel},
+			StageStep{Key: "denoising", Label: "AI 修复"},
 		)
 		if curKey == "upscaling" || t.Stage == "upscaling" || t.LastStage == "upscaling" {
 			steps = append(steps, StageStep{Key: "upscaling", Label: "超分增强"})
@@ -1633,7 +1694,13 @@ func BuildTaskStages(t *TaskStatus, rawTail string) []StageStep {
 		if i < curIdx {
 			steps[i].Status = "done"
 			steps[i].Progress = 100
+			if activeSpeedTest && isLTXPipelineStepKey(steps[i].Key) {
+				steps[i].SpeedTest = true
+			}
 		} else if i == curIdx {
+			if activeSpeedTest && isLTXPipelineStepKey(steps[i].Key) {
+				steps[i].SpeedTest = true
+			}
 			if isFailed {
 				steps[i].Status = "failed"
 				if rawTail != "" {
@@ -2264,9 +2331,6 @@ func StageDisplayNameCN(stage, mode string) string {
 	case "encoding":
 		return "VAE 编码阶段"
 	case "denoising":
-		if isTrial {
-			return "试用推理阶段"
-		}
 		return "AI 推理阶段"
 	case "processing":
 		if isTrial {

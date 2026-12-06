@@ -4016,6 +4016,7 @@ func TestSortNodeCandidatesForOverviewOrder(t *testing.T) {
 		{NodeKey: "n_deploying", Name: "gamma-deploying", Online: true, OverviewReady: true, DeployBusy: true, DeployStage: "deploying"},
 		{NodeKey: "n_unactivated", Name: "delta-unactivated", Online: true, OverviewReady: true, JasnaInstalled: true, Activated: false},
 		{NodeKey: "n_not_ready", Name: "epsilon-not-ready", Online: true, OverviewReady: true, JasnaInstalled: true, Activated: true, EligibleForRun: false},
+		{NodeKey: "n_full_load", Name: "kappa-full-load", Online: true, OverviewReady: true, JasnaInstalled: true, Activated: true, EligibleForRun: true, FreeSlots: 0, RunningTaskCount: 0, ActiveSlots: 0, Score: 120},
 		{NodeKey: "n_ready_idle_1slot", Name: "zeta-idle-1", Online: true, OverviewReady: true, JasnaInstalled: true, Activated: true, EligibleForRun: true, FreeSlots: 1, Score: 100},
 		{NodeKey: "n_ready_idle_2slot", Name: "eta-idle-2", Online: true, OverviewReady: true, JasnaInstalled: true, Activated: true, EligibleForRun: true, FreeSlots: 2, Score: 90},
 		{NodeKey: "n_ready_run_1", Name: "theta-run-1", Online: true, OverviewReady: true, JasnaInstalled: true, Activated: true, EligibleForRun: true, RunningTaskCount: 1, ActiveSlots: 1, FreeSlots: 0, Score: 80},
@@ -4033,11 +4034,12 @@ func TestSortNodeCandidatesForOverviewOrder(t *testing.T) {
 		"n_ready_run_1",      // rank 0, 1 running task
 		"n_ready_idle_2slot", // rank 1, 2 free slots
 		"n_ready_idle_1slot", // rank 1, 1 free slot
-		"n_not_ready",        // rank 2
-		"n_unactivated",      // rank 3
-		"n_deploying",        // rank 4
-		"n_undeployed",       // rank 5
-		"n_offline",          // rank 6
+		"n_full_load",        // rank 2, eligible but 0 free slots (not running Jasna)
+		"n_not_ready",        // rank 3
+		"n_unactivated",      // rank 4
+		"n_deploying",        // rank 5
+		"n_undeployed",       // rank 6
+		"n_offline",          // rank 7
 	}
 	for idx, w := range want {
 		if nodesList[idx].NodeKey != w {

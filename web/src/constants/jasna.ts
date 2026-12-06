@@ -709,6 +709,12 @@ export function getNodeReadinessBadge(node: NodeScheduleCandidate): {
     };
   }
   if (node.eligible_for_run) {
+    if ((node.free_slots ?? 0) <= 0) {
+      return {
+        label: '满负荷',
+        cls: 'border-amber-500/35 bg-amber-500/15 text-amber-600 dark:text-amber-400',
+      };
+    }
     return {
       label: '已就绪',
       cls: 'border-emerald-500/30 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400',
@@ -721,16 +727,17 @@ export function getNodeReadinessBadge(node: NodeScheduleCandidate): {
 }
 
 export function getNodeOverviewSortRank(node: NodeScheduleCandidate, runningCount: number): number {
-  if (!node.online) return 6;
+  if (!node.online) return 7;
   const isDeploying =
     Boolean(node.deploy_busy) ||
     node.deploy_stage === 'queued' ||
     node.deploy_stage === 'deploying';
-  if (isDeploying || !node.overview_ready) return 4;
-  if (!node.jasna_installed) return 5;
-  if (!node.activated) return 3;
-  if (!node.eligible_for_run) return 2;
-  return runningCount > 0 ? 0 : 1;
+  if (isDeploying || !node.overview_ready) return 5;
+  if (!node.jasna_installed) return 6;
+  if (!node.activated) return 4;
+  if (!node.eligible_for_run) return 3;
+  if (runningCount > 0) return 0;
+  return (node.free_slots ?? 0) > 0 ? 1 : 2;
 }
 
 export function sortNodeCandidatesForOverview(
@@ -753,11 +760,11 @@ export function sortNodeCandidatesForOverview(
     const ra = getNodeOverviewSortRank(a, raCount);
     const rb = getNodeOverviewSortRank(b, rbCount);
     if (ra !== rb) return ra - rb;
-    if ((ra === 0 || ra === 2) && raCount !== rbCount) return rbCount - raCount;
+    if ((ra === 0 || ra === 3) && raCount !== rbCount) return rbCount - raCount;
     if (ra === 1 && (a.free_slots ?? 0) !== (b.free_slots ?? 0)) {
       return (b.free_slots ?? 0) - (a.free_slots ?? 0);
     }
-    if ((ra === 0 || ra === 1) && (a.score ?? 0) !== (b.score ?? 0)) {
+    if ((ra === 0 || ra === 1 || ra === 2) && (a.score ?? 0) !== (b.score ?? 0)) {
       return (b.score ?? 0) - (a.score ?? 0);
     }
     const nameCmp = (a.name || '').localeCompare(b.name || '', undefined, {

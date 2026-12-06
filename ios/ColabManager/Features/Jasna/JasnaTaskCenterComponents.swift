@@ -11,14 +11,15 @@ enum TaskCenterHistoryFilter: String, CaseIterable, Identifiable {
 
 enum TaskCenterHelpers {
     static func nodeSortRank(_ node: NodeScheduleCandidate, runningCount: Int? = nil) -> Int {
-        if !node.online { return 6 }
+        if !node.online { return 7 }
         let isDeploying = node.deployBusy || node.deployStage == "queued" || node.deployStage == "deploying"
-        if isDeploying || !node.overviewReady { return 4 }
-        if !node.jasnaInstalled { return 5 }
-        if !node.activated { return 3 }
-        if !node.eligibleForRun { return 2 }
+        if isDeploying || !node.overviewReady { return 5 }
+        if !node.jasnaInstalled { return 6 }
+        if !node.activated { return 4 }
+        if !node.eligibleForRun { return 3 }
         let count = runningCount ?? max(node.runningTaskCount, node.activeSlots)
-        return count > 0 ? 0 : 1
+        if count > 0 { return 0 }
+        return node.freeSlots > 0 ? 1 : 2
     }
 
     static func sortedNodes(
@@ -38,9 +39,9 @@ enum TaskCenterHelpers {
             let rl = nodeSortRank(lhs, runningCount: lCount)
             let rr = nodeSortRank(rhs, runningCount: rCount)
             if rl != rr { return rl < rr }
-            if (rl == 0 || rl == 2) && lCount != rCount { return lCount > rCount }
+            if (rl == 0 || rl == 3) && lCount != rCount { return lCount > rCount }
             if rl == 1 && lhs.freeSlots != rhs.freeSlots { return lhs.freeSlots > rhs.freeSlots }
-            if (rl == 0 || rl == 1) && lhs.score != rhs.score { return lhs.score > rhs.score }
+            if (rl == 0 || rl == 1 || rl == 2) && lhs.score != rhs.score { return lhs.score > rhs.score }
             let nameOrder = lhs.name.localizedStandardCompare(rhs.name)
             if nameOrder != .orderedSame { return nameOrder == .orderedAscending }
             return lhs.nodeKey < rhs.nodeKey
@@ -119,7 +120,7 @@ enum TaskCenterHelpers {
         if !node.overviewReady { return ("探测中", .blue) }
         if !node.jasnaInstalled { return ("未部署 Jasna", .red) }
         if !node.activated { return ("未激活", .orange) }
-        if node.eligibleForRun { return ("已就绪", .green) }
+        if node.eligibleForRun { return node.freeSlots > 0 ? ("已就绪", .green) : ("满负荷", .orange) }
         return ("未就绪", .red)
     }
 
@@ -322,6 +323,10 @@ struct TaskCenterNodeCard: View {
         node.online && node.overviewReady && node.jasnaInstalled && !isDeploying && runningCount > 0
     }
 
+    private var isFullLoad: Bool {
+        node.eligibleForRun && node.freeSlots <= 0
+    }
+
     private var runningTaskBadgeLabel: String {
         let trimmed = node.runningTaskLabel.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty { return trimmed }
@@ -332,7 +337,7 @@ struct TaskCenterNodeCard: View {
         let slotLimit = max(1, node.autoDispatchLimit)
         let slotRatio = Double(max(0, node.activeSlots)) / Double(slotLimit)
         let gpuText = TaskCenterHelpers.gpuSummary(node.gpus, fallbackCount: node.gpuCount)
-        let cardTint: Color? = isDeploying ? .blue : ((deployFailed && !node.jasnaInstalled) ? .red : (isRunningTask ? .green : nil))
+        let cardTint: Color? = isDeploying ? .blue : ((deployFailed && !node.jasnaInstalled) ? .red : (isRunningTask ? .green : (isFullLoad ? .orange : nil)))
 
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 6) {
@@ -345,18 +350,27 @@ struct TaskCenterNodeCard: View {
                     .lineLimit(1)
                 Spacer(minLength: 4)
                 if node.online && node.overviewReady && node.jasnaInstalled && !isDeploying {
-                    StatusBadge(
-                        text: isRunningTask ? runningTaskBadgeLabel : "空闲",
-                        color: isRunningTask ? .green : .secondary,
-                        compact: true,
-                        dot: isRunningTask
-                    )
+                    if isRunningTask {
+                        StatusBadge(
+                            text: runningTaskBadgeLabel,
+                            color: .green,
+                            compact: true,
+                            dot: true
+                        )
+                    } else if !isFullLoad {
+                        StatusBadge(
+                            text: "空闲",
+                            color: .secondary,
+                            compact: true,
+                            dot: false
+                        )
+                    }
                 }
                 StatusBadge(
                     text: badge.label,
                     color: badge.color,
                     compact: true,
-                    dot: node.eligibleForRun
+                    dot: node.eligibleForRun && node.freeSlots > 0
                 )
             }
 
@@ -500,6 +514,12 @@ struct TaskCenterNodeCard: View {
                                 .foregroundColor(.secondary)
                                 .lineLimit(1)
                         }
+                    }
+                    if isFullLoad, !isRunningTask, !node.ineligibleReasons.isEmpty {
+                        Text(node.ineligibleReasons[0])
+                            .font(.caption2)
+                            .foregroundColor(AppTheme.readableTint(.orange, for: colorScheme))
+                            .lineLimit(2)
                     }
                 }
             } else if badge.label == "未就绪", !node.ineligibleReasons.isEmpty {

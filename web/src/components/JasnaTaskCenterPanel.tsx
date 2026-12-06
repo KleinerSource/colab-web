@@ -735,14 +735,15 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
               );
               const isRunningRepair =
                 node.online && node.overview_ready && node.jasna_installed && !isDeploying && nodeRunningCount > 0;
+              const isFullLoad = node.eligible_for_run && (node.free_slots ?? 0) <= 0;
               const runningLabel =
                 node.running_task_label ||
                 (nodeRunningCount > 1 ? `修复中 (${nodeRunningCount})` : '修复中');
               const showExtraReason =
                 !isDeploying &&
                 !deployFailed &&
-                !node.eligible_for_run &&
-                badge.label === '未就绪' &&
+                ((!node.eligible_for_run && badge.label === '未就绪') ||
+                  (badge.label === '满负荷' && !isRunningRepair)) &&
                 Boolean(node.ineligible_reasons && node.ineligible_reasons.length > 0);
               const diskSummary = summarizeDisks(
                 node.disks,
@@ -815,6 +816,8 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                       ? 'border-rose-500/40'
                       : isRunningRepair
                       ? 'border-emerald-500/45'
+                      : isFullLoad
+                      ? 'border-amber-500/35'
                       : 'border-slate-200 dark:border-slate-800'
                   }`}
                 >
@@ -839,11 +842,11 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                             <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0" />
                             {runningLabel}
                           </span>
-                        ) : (
+                        ) : !isFullLoad ? (
                           <span className="inline-flex items-center justify-center h-5 px-2 rounded-full border border-slate-300/80 dark:border-slate-700 bg-slate-100 dark:bg-slate-800/80 text-slate-500 dark:text-slate-400 text-[10px] leading-none font-sans whitespace-nowrap shrink-0">
                             空闲
                           </span>
-                        )
+                        ) : null
                       )}
                       <span className={`inline-flex items-center justify-center h-5 px-2 rounded-full border text-[10px] leading-none whitespace-nowrap shrink-0 ${badge.cls}`}>
                         {badge.label}

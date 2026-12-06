@@ -147,7 +147,7 @@ struct JasnaPublishTaskSheet: View {
                 } else if !c.activated {
                     badge = "未激活"
                 } else if c.eligibleForRun {
-                    badge = "已就绪"
+                    badge = c.freeSlots > 0 ? "已就绪" : "满负荷"
                 } else {
                     badge = "未就绪"
                 }
@@ -560,7 +560,7 @@ struct JasnaPublishTaskSheet: View {
                         let isDisabled = !c.jasnaInstalled
                         let badgeLabel = isDisabled
                             ? (c.deployBusy ? "部署中 (不可选)" : (!c.overviewReady && c.online ? "探测中 (不可选)" : "未部署 Jasna (不可选)"))
-                            : (!c.online ? "离线" : (!c.activated ? "未激活" : (c.eligibleForRun ? "已就绪" : "未就绪")))
+                            : (!c.online ? "离线" : (!c.activated ? "未激活" : (c.eligibleForRun ? (c.freeSlots > 0 ? "已就绪" : "满负荷") : "未就绪")))
                         Toggle(isOn: Binding(
                             get: { !isDisabled && candidateNodes.contains(c.nodeKey) },
                             set: { checked in
@@ -575,7 +575,7 @@ struct JasnaPublishTaskSheet: View {
                                 Spacer()
                                 Text(badgeLabel)
                                     .font(.caption2)
-                                    .foregroundColor(c.eligibleForRun ? .green : .secondary)
+                                    .foregroundColor(c.eligibleForRun ? (c.freeSlots > 0 ? .green : .orange) : .secondary)
                             }
                         }
                         .disabled(isDisabled)

@@ -3567,25 +3567,28 @@ func nodeOverviewRunningCount(n NodeScheduleCandidate, runningByNode map[string]
 
 func nodeOverviewSortRank(n NodeScheduleCandidate, runningCount int) int {
 	if !n.Online {
-		return 6
+		return 7
 	}
 	isDeploying := n.DeployBusy || n.DeployStage == "queued" || n.DeployStage == "deploying"
 	if isDeploying || !n.OverviewReady {
-		return 4
-	}
-	if !n.JasnaInstalled {
 		return 5
 	}
+	if !n.JasnaInstalled {
+		return 6
+	}
 	if !n.Activated {
-		return 3
+		return 4
 	}
 	if !n.EligibleForRun {
-		return 2
+		return 3
 	}
 	if runningCount > 0 {
 		return 0
 	}
-	return 1
+	if n.FreeSlots > 0 {
+		return 1
+	}
+	return 2
 }
 
 func sortNodeCandidatesForOverview(nodesList []NodeScheduleCandidate, tasks []ManagedTask) {
@@ -3607,13 +3610,13 @@ func sortNodeCandidatesForOverview(nodesList []NodeScheduleCandidate, tasks []Ma
 		if ra != rb {
 			return ra < rb
 		}
-		if (ra == 0 || ra == 2) && raCount != rbCount {
+		if (ra == 0 || ra == 3) && raCount != rbCount {
 			return raCount > rbCount
 		}
 		if ra == 1 && a.FreeSlots != b.FreeSlots {
 			return a.FreeSlots > b.FreeSlots
 		}
-		if (ra == 0 || ra == 1) && a.Score != b.Score {
+		if (ra == 0 || ra == 1 || ra == 2) && a.Score != b.Score {
 			return a.Score > b.Score
 		}
 		na := strings.ToLower(strings.TrimSpace(a.Name))

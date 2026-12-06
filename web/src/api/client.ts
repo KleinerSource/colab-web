@@ -41,6 +41,8 @@ import type {
   PublishTasksResponse,
   RcloneListResult,
   RcloneQuota,
+  RcloneTransferJob,
+  RcloneTransferLogs,
   RuntimeAlertEvent,
   SessionInfo,
   SessionJasnaConfigResponse,
@@ -52,10 +54,12 @@ import type {
   SSHTestResult,
   SSHTunnelStatus,
   StreamConnectionState,
+  SubmitRcloneTransferRequest,
   TaskPoolSnapshot,
   TaskSpec,
   TelegramConfig,
   UploadMode,
+  UpsertRcloneRemoteRequest,
   UsageInfo,
   WhoAmIInfo,
 } from '../types';
@@ -741,6 +745,35 @@ export const api = {
     }),
   jasnaRcloneConfig: (session: string) =>
     request<NodeRcloneConfigResponse>(`/api/sessions/${encodeURIComponent(session)}/jasna/rclone/config`),
+  jasnaSaveRcloneConfig: (session: string, payload: { content?: string; clear?: boolean }) =>
+    request<NodeRcloneConfigResponse>(`/api/sessions/${encodeURIComponent(session)}/jasna/rclone/config`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  jasnaUpsertRcloneRemote: (session: string, payload: UpsertRcloneRemoteRequest) =>
+    request<{ ok: boolean; remote: string; config: NodeRcloneConfigResponse }>(
+      `/api/sessions/${encodeURIComponent(session)}/jasna/rclone/remotes`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      }
+    ),
+  jasnaDeleteRcloneRemote: (session: string, remote: string) =>
+    request<{ ok: boolean; config: NodeRcloneConfigResponse }>(
+      `/api/sessions/${encodeURIComponent(session)}/jasna/rclone/remotes/${encodeURIComponent(remote.replace(/:+$/, ''))}`,
+      { method: 'DELETE' }
+    ),
+  jasnaTestRcloneRemote: (session: string, target: string) =>
+    request<{ ok: boolean; message: string }>(
+      `/api/sessions/${encodeURIComponent(session)}/jasna/rclone/test`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target }),
+      }
+    ),
   jasnaRcloneAbout: (session: string, remote?: string, force = false) => {
     const qs = new URLSearchParams();
     if (remote) qs.set('remote', remote);
@@ -766,6 +799,61 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ path, is_dir: isDir }),
     }),
+  jasnaRcloneMkdir: (session: string, path: string) =>
+    request<{ ok: boolean; path: string }>(`/api/sessions/${encodeURIComponent(session)}/jasna/rclone/mkdir`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path }),
+    }),
+  jasnaRcloneRename: (session: string, payload: { source: string; dest?: string; new_name?: string }) =>
+    request<{ ok: boolean; source: string; dest: string }>(
+      `/api/sessions/${encodeURIComponent(session)}/jasna/rclone/rename`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      }
+    ),
+  jasnaRcloneBatchDelete: (session: string, items: { path: string; is_dir: boolean }[]) =>
+    request<{ ok: boolean; deleted: string[] }>(
+      `/api/sessions/${encodeURIComponent(session)}/jasna/rclone/delete`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ items }),
+      }
+    ),
+  jasnaRcloneTransfers: (session: string) =>
+    request<{ transfers: RcloneTransferJob[] }>(
+      `/api/sessions/${encodeURIComponent(session)}/jasna/rclone/transfers`
+    ),
+  jasnaSubmitRcloneTransfer: (session: string, payload: SubmitRcloneTransferRequest) =>
+    request<{ transfer: RcloneTransferJob }>(
+      `/api/sessions/${encodeURIComponent(session)}/jasna/rclone/transfers`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      }
+    ),
+  jasnaCancelRcloneTransfer: (session: string, transferId: string) =>
+    request<{ ok: boolean; id: string }>(
+      `/api/sessions/${encodeURIComponent(session)}/jasna/rclone/transfers/${encodeURIComponent(transferId)}/cancel`,
+      { method: 'POST' }
+    ),
+  jasnaDeleteRcloneTransfer: (session: string, transferId: string) =>
+    request<{ ok: boolean; id: string }>(
+      `/api/sessions/${encodeURIComponent(session)}/jasna/rclone/transfers/${encodeURIComponent(transferId)}`,
+      { method: 'DELETE' }
+    ),
+  jasnaClearRcloneTransfers: (session: string) =>
+    request<{ ok: boolean }>(`/api/sessions/${encodeURIComponent(session)}/jasna/rclone/transfers`, {
+      method: 'DELETE',
+    }),
+  jasnaRcloneTransferLogs: (session: string, transferId: string, tail = 200) =>
+    request<RcloneTransferLogs>(
+      `/api/sessions/${encodeURIComponent(session)}/jasna/rclone/transfers/${encodeURIComponent(transferId)}/logs?tail=${tail}`
+    ),
   jasnaTaskLogs: (session: string, taskId: string, tail = 200) =>
     request<JasnaTaskLogs>(
       `/api/sessions/${encodeURIComponent(session)}/jasna/tasks/${encodeURIComponent(taskId)}/logs?tail=${tail}`

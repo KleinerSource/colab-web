@@ -13,19 +13,22 @@ import (
 )
 
 const (
-	workerVersion = "2.3.8"
+	workerVersion = "2.5.1"
 
-	overviewSentinel       = "__COLAB_WEB_JASNA_OVERVIEW__"
-	logsSentinel           = "__COLAB_WEB_JASNA_LOGS__"
-	submitSentinel         = "__COLAB_WEB_JASNA_SUBMIT__"
-	startSentinel          = "__COLAB_WEB_JASNA_START__"
-	resumeSentinel         = "__COLAB_WEB_JASNA_RESUME__"
-	reorderSentinel        = "__COLAB_WEB_JASNA_REORDER__"
-	upgradeSentinel        = "__COLAB_WEB_WORKER_UPGRADE__"
-	deployUpToDateSentinel = "__DEPLOY_UP_TO_DATE__"
-	downloadSubmitSentinel = "__COLAB_WEB_DOWNLOAD_SUBMIT__"
-	downloadsListSentinel  = "__COLAB_WEB_DOWNLOADS_LIST__"
-	downloadLogsSentinel   = "__COLAB_WEB_DOWNLOAD_LOGS__"
+	overviewSentinel             = "__COLAB_WEB_JASNA_OVERVIEW__"
+	logsSentinel                 = "__COLAB_WEB_JASNA_LOGS__"
+	submitSentinel               = "__COLAB_WEB_JASNA_SUBMIT__"
+	startSentinel                = "__COLAB_WEB_JASNA_START__"
+	resumeSentinel               = "__COLAB_WEB_JASNA_RESUME__"
+	reorderSentinel              = "__COLAB_WEB_JASNA_REORDER__"
+	upgradeSentinel              = "__COLAB_WEB_WORKER_UPGRADE__"
+	deployUpToDateSentinel       = "__DEPLOY_UP_TO_DATE__"
+	downloadSubmitSentinel       = "__COLAB_WEB_DOWNLOAD_SUBMIT__"
+	downloadsListSentinel        = "__COLAB_WEB_DOWNLOADS_LIST__"
+	downloadLogsSentinel         = "__COLAB_WEB_DOWNLOAD_LOGS__"
+	rcloneTransferSubmitSentinel = "__COLAB_WEB_RCLONE_TRANSFER_SUBMIT__"
+	rcloneTransferListSentinel   = "__COLAB_WEB_RCLONE_TRANSFER_LIST__"
+	rcloneTransferLogsSentinel   = "__COLAB_WEB_RCLONE_TRANSFER_LOGS__"
 
 	deployTmuxName = "cw_jasna_deploy"
 	deployTabID    = "jasna_deploy"
@@ -34,12 +37,14 @@ const (
 var (
 	stateBase         = "/tmp/colab-web-jasna"
 	downloadStateBase = "/tmp/colab-web-downloads"
+	transferStateBase = "/tmp/colab-web-transfers"
 )
 
 func init() {
 	if uid := os.Geteuid(); uid > 0 {
 		stateBase = fmt.Sprintf("/tmp/jasna-worker-%d/jasna", uid)
 		downloadStateBase = fmt.Sprintf("/tmp/jasna-worker-%d/downloads", uid)
+		transferStateBase = fmt.Sprintf("/tmp/jasna-worker-%d/transfers", uid)
 	}
 }
 
@@ -84,6 +89,22 @@ func main() {
 		err = cmdRcloneList()
 	case "rclone-delete":
 		err = cmdRcloneDelete()
+	case "rclone-mkdir":
+		err = cmdRcloneMkdir()
+	case "rclone-rename":
+		err = cmdRcloneRename()
+	case "rclone-transfer-submit":
+		err = cmdRcloneTransferSubmit()
+	case "rclone-transfer-run":
+		err = cmdRcloneTransferRun(args)
+	case "rclone-transfer-list":
+		err = cmdRcloneTransferList()
+	case "rclone-transfer-cancel":
+		err = cmdRcloneTransferCancel()
+	case "rclone-transfer-delete":
+		err = cmdRcloneTransferDelete()
+	case "rclone-transfer-logs":
+		err = cmdRcloneTransferLogs()
 	case "task-submit":
 		err = cmdTaskSubmit()
 	case "task-run":

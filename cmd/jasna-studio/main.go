@@ -350,6 +350,30 @@ func enrichLogEntry(store *config.Store, entry eventlog.Entry) eventlog.Entry {
 		return entry
 	}
 	if entry.Session != "" {
+		if nk, err := nodes.ParseNodeKey(entry.Session); err == nil {
+			switch nk.Provider {
+			case nodes.ProviderLocal:
+				if entry.SessionName == "" {
+					name := strings.TrimSpace(store.GetLocalNode().Name)
+					if name == "" {
+						name = "本机节点"
+					}
+					entry.SessionName = name
+				}
+				return entry
+			case nodes.ProviderSSH:
+				if entry.SessionName == "" {
+					name := nk.ID
+					if cfg, ok := store.GetSSHNode(nk.ID); ok {
+						if custom := strings.TrimSpace(cfg.Name); custom != "" {
+							name = custom
+						}
+					}
+					entry.SessionName = name
+				}
+				return entry
+			}
+		}
 		if ref, err := colab.ParseSessionRef(entry.Session, config.DefaultSystemAccountID); err == nil {
 			if entry.SessionName == "" {
 				entry.SessionName = ref.SessionName

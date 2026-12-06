@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/md5"
+	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -128,18 +129,67 @@ func copyToDriveMount(src, dst string, logFn func(string)) error {
 	return nil
 }
 
-func computeFileMD5AndSize(p string) (string, int64, error) {
+func computeFileHashesAndSize(p string) (md5Hex, sha1Hex, sha256Hex string, size int64, err error) {
 	f, err := os.Open(p)
 	if err != nil {
-		return "", 0, err
+		return "", "", "", 0, err
 	}
 	defer f.Close()
-	h := md5.New()
-	n, err := io.CopyBuffer(h, f, make([]byte, 4*1024*1024))
+	hMD5 := md5.New()
+	hSHA1 := sha1.New()
+	hSHA256 := sha256.New()
+	mw := io.MultiWriter(hMD5, hSHA1, hSHA256)
+	n, err := io.CopyBuffer(mw, f, make([]byte, 4*1024*1024))
 	if err != nil {
-		return "", 0, err
+		return "", "", "", 0, err
 	}
-	return hex.EncodeToString(h.Sum(nil)), n, nil
+	return hex.EncodeToString(hMD5.Sum(nil)), hex.EncodeToString(hSHA1.Sum(nil)), hex.EncodeToString(hSHA256.Sum(nil)), n, nil
+}
+
+func isStrictHex(s string, wantLen int) bool {
+	if len(s) != wantLen {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
+func verifyRemoteFileHashes(hashes map[string]string, localMD5, localSHA1, localSHA256 string) (matchedAlg string, err error) {
+	if len(hashes) == 0 {
+		return "", nil
+	}
+	norm := make(map[string]string, len(hashes))
+	for k, v := range hashes {
+		norm[strings.ToLower(strings.TrimSpace(k))] = strings.ToLower(strings.TrimSpace(v))
+	}
+	if v := norm["md5"]; isStrictHex(v, 32) {
+		if v != strings.ToLower(localMD5) {
+			return "", errors.New("远端文件 MD5 校验失败。")
+		}
+		return "MD5", nil
+	}
+	for _, k := range []string{"sha-1", "sha1"} {
+		if v := norm[k]; isStrictHex(v, 40) {
+			if v != strings.ToLower(localSHA1) {
+				return "", errors.New("远端文件 SHA1 校验失败。")
+			}
+			return "SHA1", nil
+		}
+	}
+	for _, k := range []string{"sha-256", "sha256"} {
+		if v := norm[k]; isStrictHex(v, 64) {
+			if v != strings.ToLower(localSHA256) {
+				return "", errors.New("远端文件 SHA256 校验失败。")
+			}
+			return "SHA256", nil
+		}
+	}
+	return "", nil
 }
 
 func findRcloneConfigPath(jasnaRoot string) string {
@@ -170,9 +220,14 @@ func rcloneUpload(filePath, driveDest, jasnaRoot, chunkSize string, transfers in
 	if err == nil {
 		filePath = absFile
 	}
+	rcPath := findRcloneConfigPath(jasnaRoot)
 	dest := strings.TrimSpace(driveDest)
 	if dest == "" {
-		dest = "gdrive:Jasna/output"
+		defaultRemote := "gdrive"
+		if remotes := parseRcloneRemotesFromFile(rcPath); len(remotes) > 0 {
+			defaultRemote = remotes[0]
+		}
+		dest = defaultRemote + ":Jasna/output"
 	}
 	if chunkSize == "" {
 		chunkSize = "64M"
@@ -187,28 +242,36 @@ func rcloneUpload(filePath, driveDest, jasnaRoot, chunkSize string, transfers in
 	}
 	remote += filepath.Base(filePath)
 
-	localMD5, localSize, err := computeFileMD5AndSize(filePath)
+	localMD5, localSHA1, localSHA256, localSize, err := computeFileHashesAndSize(filePath)
 	if err != nil {
 		return "", err
 	}
 
 	var env []string
-	if rcPath := findRcloneConfigPath(jasnaRoot); rcPath != "" {
+	if rcPath != "" {
 		_ = os.Chmod(rcPath, 0o600)
 		env = append(os.Environ(), "RCLONE_CONFIG="+rcPath)
 	}
+
+	remotePrefix := remote
+	if idx := strings.IndexByte(remotePrefix, ':'); idx >= 0 {
+		remotePrefix = remotePrefix[:idx+1]
+	}
+	remoteType, _ := lookupRcloneRemoteType(rcPath, remotePrefix)
 
 	if logFn != nil {
 		logFn("正在上传至 " + remote)
 	}
 
-	cmd := exec.Command(rcloneBin, "copyto", filePath, remote,
-		"--checksum", "--immutable",
+	copyArgs := []string{
+		"copyto", filePath, remote,
 		"--retries", "5", "--low-level-retries", "10",
-		"--drive-chunk-size", chunkSize,
 		"--transfers", fmt.Sprintf("%d", transfers),
 		"--stats", "2s", "--stats-one-line", "--stats-log-level", "NOTICE",
-	)
+	}
+	copyArgs = append(copyArgs, rcloneChunkFlags(remoteType, chunkSize)...)
+
+	cmd := exec.Command(rcloneBin, copyArgs...)
 	if env != nil {
 		cmd.Env = env
 	}
@@ -236,15 +299,19 @@ func rcloneUpload(filePath, driveDest, jasnaRoot, chunkSize string, transfers in
 	if err := json.Unmarshal(statOut, &statMeta); err != nil {
 		return "", fmt.Errorf("解析远端校验结果失败: %w", err)
 	}
-	remoteMD5 := strings.ToLower(strings.TrimSpace(statMeta.Hashes["MD5"]))
-	if remoteMD5 == "" {
-		remoteMD5 = strings.ToLower(strings.TrimSpace(statMeta.Hashes["md5"]))
+	if statMeta.Size != localSize {
+		return "", errors.New("远端文件大小校验失败。")
 	}
-	if statMeta.Size != localSize || remoteMD5 != strings.ToLower(localMD5) {
-		return "", errors.New("远端文件大小或 MD5 校验失败。")
+	matchedAlg, hashErr := verifyRemoteFileHashes(statMeta.Hashes, localMD5, localSHA1, localSHA256)
+	if hashErr != nil {
+		return "", hashErr
 	}
 	if logFn != nil {
-		logFn("上传成功，远端大小及 MD5 一致。")
+		if matchedAlg != "" {
+			logFn("上传成功，远端大小及 " + matchedAlg + " 一致。")
+		} else {
+			logFn("上传成功，远端文件大小一致（已完成字节数校验）。")
+		}
 	}
 	return remote, nil
 }

@@ -206,6 +206,27 @@ func (s *Server) handleDownloadFile(w http.ResponseWriter, r *http.Request) {
 	}
 	defer closeFn()
 
+	// Peek the first chunk before committing HTTP 200 so permission errors,
+	// vanished files, or remote stream startup failures return a proper JSON error.
+	buf := make([]byte, 64*1024)
+	var (
+		firstN   int
+		firstErr error
+	)
+	for range 8 {
+		firstN, firstErr = rc.Read(buf)
+		if firstN > 0 || firstErr != nil {
+			break
+		}
+	}
+	if firstErr != nil && firstErr != io.EOF {
+		if r.Context().Err() != nil {
+			return
+		}
+		writeCLIError(w, http.StatusBadGateway, firstErr)
+		return
+	}
+
 	asciiFallback := strings.Map(func(r rune) rune {
 		if r >= 0x20 && r <= 0x7e && r != '"' && r != '\\' {
 			return r
@@ -217,20 +238,53 @@ func (s *Server) handleDownloadFile(w http.ResponseWriter, r *http.Request) {
 	}
 	escaped := url.PathEscape(filename)
 
+	// Stream via chunked transfer (omitting Content-Length) so actively appended
+	// or rotated files (e.g. live logs) never fail with ErrContentLength /
+	// ERR_CONTENT_LENGTH_MISMATCH when size changes after stat.
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`, asciiFallback, escaped))
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Accel-Buffering", "no")
 	if size >= 0 {
-		w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
+		w.Header().Set("X-File-Size", strconv.FormatInt(size, 10))
 	}
 	w.WriteHeader(http.StatusOK)
-	if flusher, ok := w.(http.Flusher); ok {
-		flusher.Flush()
+
+	flusher, _ := w.(http.Flusher)
+	if firstN > 0 {
+		if _, wErr := w.Write(buf[:firstN]); wErr != nil {
+			return
+		}
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}
+	if firstErr == io.EOF {
+		return
 	}
 
-	buf := make([]byte, 64*1024)
-	_, _ = io.CopyBuffer(w, rc, buf)
+	for {
+		n, rErr := rc.Read(buf)
+		if n > 0 {
+			if _, wErr := w.Write(buf[:n]); wErr != nil {
+				return
+			}
+		}
+		if rErr == io.EOF {
+			return
+		}
+		if rErr != nil {
+			if r.Context().Err() != nil {
+				return
+			}
+			s.logger.Warn("file download stream aborted mid-transfer",
+				"session", session,
+				"path", remotePath,
+				"err", rErr,
+			)
+			panic(http.ErrAbortHandler)
+		}
+	}
 }
 
 func (s *Server) handleSSHPoolStatus(w http.ResponseWriter, r *http.Request) {

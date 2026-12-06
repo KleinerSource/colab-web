@@ -1986,3 +1986,53 @@ func TestCmdReadRclone(t *testing.T) {
 		t.Fatalf("unexpected remotes from read-rclone: %+v", remsRaw)
 	}
 }
+
+func TestCollectOverviewPreservesSucceededTaskAndTerminalHelper(t *testing.T) {
+	if !isTerminalTaskStage("succeeded") || !isTerminalTaskStage("failed") || !isTerminalTaskStage("cancelled") {
+		t.Fatalf("expected succeeded/failed/cancelled to be terminal")
+	}
+	if isTerminalTaskStage("scanning") || isTerminalTaskStage("waiting") {
+		t.Fatalf("unexpected non-terminal stage reported terminal")
+	}
+
+	tmp := t.TempDir()
+	prevState := stateBase
+	prevDlState := downloadStateBase
+	stateBase = filepath.Join(tmp, "jasna")
+	downloadStateBase = filepath.Join(tmp, "downloads")
+	defer func() {
+		stateBase = prevState
+		downloadStateBase = prevDlState
+	}()
+
+	jasnaRoot := filepath.Join(tmp, "jasna-root")
+	workDir := filepath.Join(tmp, "work")
+	tdir := filepath.Join(stateBase, "jasna_trialdone1")
+	if err := os.MkdirAll(tdir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_ = saveJSONAtomic(filepath.Join(tdir, "manifest.json"), TaskManifest{
+		ID:          "jasna_trialdone1",
+		Runner:      "colab-worker",
+		Mode:        "trial",
+		Model:       "ltx-undistilled",
+		InputSource: "url",
+	})
+	_ = saveJSONAtomic(filepath.Join(tdir, "status.json"), TaskStatus{
+		ID:         "jasna_trialdone1",
+		PoolTaskID: "mt_trial_1",
+		Mode:       "trial",
+		Model:      "ltx-undistilled",
+		Stage:      "succeeded",
+		Progress:   100,
+		FinishedAt: "2026-12-06T01:00:00Z",
+	})
+
+	payload, hasActive := collectOverviewWithWorkDir(jasnaRoot, workDir, 1, nil)
+	if hasActive {
+		t.Fatalf("expected hasActive=false when only task is succeeded")
+	}
+	if len(payload.Tasks) != 1 || payload.Tasks[0].Stage != "succeeded" || payload.Tasks[0].Error != "" {
+		t.Fatalf("expected succeeded trial task preserved without overwriting, got %+v", payload.Tasks)
+	}
+}

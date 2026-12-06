@@ -164,7 +164,6 @@ export const RemoteVideoPickerModal: React.FC<RemoteVideoPickerModalProps> = ({
         setCwd(resolved);
         setPathDraft(resolved);
         setEntries(res.entries || []);
-        setDirHistory(recordDirHistory(session, resolved));
       } catch (err) {
         if (seq !== reqSeqRef.current) return;
         const msg = err instanceof Error ? err.message : String(err);
@@ -177,7 +176,6 @@ export const RemoteVideoPickerModal: React.FC<RemoteVideoPickerModalProps> = ({
             setCwd(resolved);
             setPathDraft(resolved);
             setEntries(fallbackRes.entries || []);
-            setDirHistory(recordDirHistory(session, resolved));
             return;
           } catch (fallbackErr) {
             if (seq !== reqSeqRef.current) return;
@@ -289,14 +287,18 @@ export const RemoteVideoPickerModal: React.FC<RemoteVideoPickerModalProps> = ({
   };
 
   const handleConfirm = () => {
+    const excludePaths = [
+      ...builtinQuickDirs.map((d) => d.path),
+      ...customQuickDirs.map((d) => d.path),
+    ];
     if (mode === 'dir') {
-      setDirHistory(recordDirHistory(session, cwd));
+      setDirHistory(recordDirHistory(session, cwd, excludePaths));
       onSelect(cwd);
       return;
     }
     if (mode === 'multi-file') {
       if (selectedPaths.length === 0) return;
-      setDirHistory(recordDirHistory(session, cwd));
+      setDirHistory(recordDirHistory(session, cwd, excludePaths));
       if (onSelectMultiple) {
         onSelectMultiple(selectedPaths);
       } else {
@@ -305,7 +307,7 @@ export const RemoteVideoPickerModal: React.FC<RemoteVideoPickerModalProps> = ({
       return;
     }
     if (!selectedPath) return;
-    setDirHistory(recordDirHistory(session, cwd));
+    setDirHistory(recordDirHistory(session, cwd, excludePaths));
     onSelect(selectedPath);
   };
 

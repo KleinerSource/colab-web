@@ -47,6 +47,9 @@ func recoveryMiddleware(logger *slog.Logger, eventLog *eventlog.Store, next http
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
 			if rec := recover(); rec != nil {
+				if rec == http.ErrAbortHandler {
+					panic(rec)
+				}
 				logger.Error("http panic recovered", "panic", rec, "stack", string(debug.Stack()))
 				if eventLog != nil {
 					eventLog.Add(eventlog.Entry{

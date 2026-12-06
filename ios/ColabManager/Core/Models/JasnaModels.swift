@@ -1995,11 +1995,32 @@ struct RcloneEntry: Codable, Identifiable, Equatable {
     }
 }
 
+struct RcloneRemoteDetail: Codable, Identifiable, Equatable {
+    var id: String { name }
+    let name: String
+    let type: String
+    let provider: String?
+    let label: String
+}
+
+struct UpsertRcloneRemoteRequest: Encodable {
+    let name: String
+    let type: String
+    let provider: String?
+    let fields: [String: String]
+}
+
+struct RcloneTestResponse: Codable {
+    let ok: Bool
+    let message: String
+}
+
 struct RcloneListResult: Codable, Equatable {
     let remote: String
     let path: String
     let defaultPath: String?
     let remotes: [String]?
+    let remoteDetails: [RcloneRemoteDetail]?
     let exists: Bool
     let entries: [RcloneEntry]
     let quota: RcloneQuota?
@@ -2009,6 +2030,7 @@ struct RcloneListResult: Codable, Equatable {
         case path
         case defaultPath = "default_path"
         case remotes
+        case remoteDetails = "remote_details"
         case exists
         case entries
         case quota
@@ -2019,6 +2041,7 @@ struct RcloneListResult: Codable, Equatable {
         path: String,
         defaultPath: String? = nil,
         remotes: [String]? = nil,
+        remoteDetails: [RcloneRemoteDetail]? = nil,
         exists: Bool,
         entries: [RcloneEntry],
         quota: RcloneQuota? = nil
@@ -2027,6 +2050,7 @@ struct RcloneListResult: Codable, Equatable {
         self.path = path
         self.defaultPath = defaultPath
         self.remotes = remotes
+        self.remoteDetails = remoteDetails
         self.exists = exists
         self.entries = entries
         self.quota = quota
@@ -2038,6 +2062,7 @@ struct RcloneListResult: Codable, Equatable {
         path = try c.decodeIfPresent(String.self, forKey: .path) ?? remote
         defaultPath = try c.decodeIfPresent(String.self, forKey: .defaultPath)
         remotes = try c.decodeIfPresent([String].self, forKey: .remotes)
+        remoteDetails = try c.decodeIfPresent([RcloneRemoteDetail].self, forKey: .remoteDetails)
         exists = try c.decodeIfPresent(Bool.self, forKey: .exists) ?? false
         entries = try c.decodeIfPresent([RcloneEntry].self, forKey: .entries) ?? []
         quota = try c.decodeIfPresent(RcloneQuota.self, forKey: .quota)
@@ -2049,12 +2074,22 @@ struct NodeRcloneConfigResponse: Codable, Equatable {
     let path: String?
     let content: String
     let remotes: [String]?
+    let remoteDetails: [RcloneRemoteDetail]?
 
-    init(exists: Bool, path: String? = nil, content: String, remotes: [String]? = nil) {
+    enum CodingKeys: String, CodingKey {
+        case exists
+        case path
+        case content
+        case remotes
+        case remoteDetails = "remote_details"
+    }
+
+    init(exists: Bool, path: String? = nil, content: String, remotes: [String]? = nil, remoteDetails: [RcloneRemoteDetail]? = nil) {
         self.exists = exists
         self.path = path
         self.content = content
         self.remotes = remotes
+        self.remoteDetails = remoteDetails
     }
 
     init(from decoder: Decoder) throws {
@@ -2063,5 +2098,191 @@ struct NodeRcloneConfigResponse: Codable, Equatable {
         path = try c.decodeIfPresent(String.self, forKey: .path)
         content = try c.decodeIfPresent(String.self, forKey: .content) ?? ""
         remotes = try c.decodeIfPresent([String].self, forKey: .remotes)
+        remoteDetails = try c.decodeIfPresent([RcloneRemoteDetail].self, forKey: .remoteDetails)
     }
+}
+
+struct RcloneDeleteItem: Codable, Equatable {
+    let path: String
+    let isDir: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case path
+        case isDir = "is_dir"
+    }
+}
+
+struct RcloneTransferSourceInput: Codable, Equatable, Hashable, Identifiable {
+    var id: String { path }
+    let path: String
+    let isDir: Bool
+    let name: String?
+
+    enum CodingKeys: String, CodingKey {
+        case path
+        case isDir = "is_dir"
+        case name
+    }
+
+    init(path: String, isDir: Bool, name: String? = nil) {
+        self.path = path
+        self.isDir = isDir
+        self.name = name
+    }
+}
+
+struct RcloneTransferItem: Codable, Identifiable, Equatable {
+    var id: Int { index }
+
+    let index: Int
+    let name: String
+    let sourcePath: String
+    let destPath: String
+    let isDir: Bool
+    let sizeBytes: Int64?
+    let stage: String
+    let progress: Double
+    let transferredText: String?
+    let speedText: String?
+    let etaText: String?
+    let detail: String?
+    let error: String?
+
+    enum CodingKeys: String, CodingKey {
+        case index
+        case name
+        case sourcePath = "source_path"
+        case destPath = "dest_path"
+        case isDir = "is_dir"
+        case sizeBytes = "size_bytes"
+        case stage
+        case progress
+        case transferredText = "transferred_text"
+        case speedText = "speed_text"
+        case etaText = "eta_text"
+        case detail
+        case error
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        index = try c.decodeIfPresent(Int.self, forKey: .index) ?? 0
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        sourcePath = try c.decodeIfPresent(String.self, forKey: .sourcePath) ?? ""
+        destPath = try c.decodeIfPresent(String.self, forKey: .destPath) ?? ""
+        isDir = try c.decodeIfPresent(Bool.self, forKey: .isDir) ?? false
+        sizeBytes = try c.decodeIfPresent(Int64.self, forKey: .sizeBytes)
+        stage = try c.decodeIfPresent(String.self, forKey: .stage) ?? "pending"
+        progress = try c.decodeIfPresent(Double.self, forKey: .progress) ?? 0
+        transferredText = try c.decodeIfPresent(String.self, forKey: .transferredText)
+        speedText = try c.decodeIfPresent(String.self, forKey: .speedText)
+        etaText = try c.decodeIfPresent(String.self, forKey: .etaText)
+        detail = try c.decodeIfPresent(String.self, forKey: .detail)
+        error = try c.decodeIfPresent(String.self, forKey: .error)
+    }
+}
+
+struct RcloneTransferJob: Codable, Identifiable, Equatable {
+    let id: String
+    let session: String
+    let direction: String
+    let op: String
+    let overwrite: Bool
+    let sourceDir: String?
+    let destDir: String
+    let stage: String
+    let total: Int
+    let completed: Int
+    let failed: Int
+    let progress: Double
+    let speedText: String?
+    let etaText: String?
+    let currentItem: String?
+    let createdAt: String?
+    let startedAt: String?
+    let updatedAt: String?
+    let finishedAt: String?
+    let durationSec: Int64
+    let error: String?
+    let items: [RcloneTransferItem]
+
+    var isActive: Bool {
+        stage == "queued" || stage == "running"
+    }
+
+    var canRetry: Bool {
+        stage == "failed" || stage == "partial" || stage == "cancelled"
+    }
+
+    var directionLabel: String {
+        switch direction {
+        case "local_to_rclone": return "本地 → 云盘"
+        case "rclone_to_local": return "云盘 → 本地"
+        default: return "云盘 → 云盘"
+        }
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case session
+        case direction
+        case op
+        case overwrite
+        case sourceDir = "source_dir"
+        case destDir = "dest_dir"
+        case stage
+        case total
+        case completed
+        case failed
+        case progress
+        case speedText = "speed_text"
+        case etaText = "eta_text"
+        case currentItem = "current_item"
+        case createdAt = "created_at"
+        case startedAt = "started_at"
+        case updatedAt = "updated_at"
+        case finishedAt = "finished_at"
+        case durationSec = "duration_sec"
+        case error
+        case items
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
+        session = try c.decodeIfPresent(String.self, forKey: .session) ?? ""
+        direction = try c.decodeIfPresent(String.self, forKey: .direction) ?? "local_to_rclone"
+        op = try c.decodeIfPresent(String.self, forKey: .op) ?? "copy"
+        overwrite = try c.decodeIfPresent(Bool.self, forKey: .overwrite) ?? false
+        sourceDir = try c.decodeIfPresent(String.self, forKey: .sourceDir)
+        destDir = try c.decodeIfPresent(String.self, forKey: .destDir) ?? ""
+        stage = try c.decodeIfPresent(String.self, forKey: .stage) ?? "queued"
+        total = try c.decodeIfPresent(Int.self, forKey: .total) ?? 0
+        completed = try c.decodeIfPresent(Int.self, forKey: .completed) ?? 0
+        failed = try c.decodeIfPresent(Int.self, forKey: .failed) ?? 0
+        progress = try c.decodeIfPresent(Double.self, forKey: .progress) ?? 0
+        speedText = try c.decodeIfPresent(String.self, forKey: .speedText)
+        etaText = try c.decodeIfPresent(String.self, forKey: .etaText)
+        currentItem = try c.decodeIfPresent(String.self, forKey: .currentItem)
+        createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt)
+        startedAt = try c.decodeIfPresent(String.self, forKey: .startedAt)
+        updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt)
+        finishedAt = try c.decodeIfPresent(String.self, forKey: .finishedAt)
+        durationSec = try c.decodeIfPresent(Int64.self, forKey: .durationSec) ?? 0
+        error = try c.decodeIfPresent(String.self, forKey: .error)
+        items = try c.decodeIfPresent([RcloneTransferItem].self, forKey: .items) ?? []
+    }
+}
+
+struct RcloneTransferListResponse: Codable {
+    let transfers: [RcloneTransferJob]
+}
+
+struct RcloneTransferSubmitResponse: Codable {
+    let transfer: RcloneTransferJob
+}
+
+struct RcloneTransferLogsResponse: Codable {
+    let id: String
+    let lines: [String]
 }

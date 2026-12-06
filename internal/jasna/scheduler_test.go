@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,6 +20,7 @@ import (
 	"jasna-studio/internal/config"
 	"jasna-studio/internal/eventlog"
 	"jasna-studio/internal/nodes"
+	"jasna-studio/internal/notify"
 )
 
 func TestValidatePublishRequest(t *testing.T) {
@@ -3366,5 +3370,443 @@ func TestEvaluateNodesSupportsStagingDuringNativeTasksVsLegacyTasks(t *testing.T
 	}
 	if byKey["ssh::n2"].SupportsStaging {
 		t.Fatalf("expected SupportsStaging=false when WorkerVersion < 2.2.0 and legacy tasks are running, got %+v", byKey["ssh::n2"])
+	}
+}
+
+func TestSyncNodeOverviewReconcilesSucceededTrialTaskAfterRequeue(t *testing.T) {
+	tmp := t.TempDir()
+	store, err := config.NewStore(filepath.Join(tmp, "config.json"), config.AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	_, _ = store.AddSSHNode(config.SSHNodeConfig{ID: "n1", Name: "Node-1", Host: "10.0.8.1", User: "root", Enabled: true})
+	reg := nodes.NewRegistry(store, nil)
+	defer reg.Shutdown()
+	reg.UpdateProbeCache("ssh::n1", nodes.ProbeSummary{Online: true, GPUCount: 1, ProbedAtSec: time.Now().Unix()})
+
+	var submitCount atomic.Int32
+	runner := &spyRunner{
+		onRun: func(args []string, script string) (colab.RunResult, error) {
+			if strings.Contains(strings.Join(args, " "), "task-submit") || strings.Contains(script, "task-submit") {
+				submitCount.Add(1)
+			}
+			return colab.RunResult{}, nil
+		},
+	}
+	mgr := NewManager(runner, store, nil, nil)
+	mgr.SetRegistry(reg)
+	defer mgr.Shutdown()
+
+	now := time.Now().UTC()
+	createdISO := now.Add(-10 * time.Minute).Format(time.RFC3339)
+	failAtISO := now.Add(-5 * time.Second).Format(time.RFC3339)
+	finAtISO := now.Add(-2 * time.Second).Format(time.RFC3339)
+	retryQueuedISO := now.Add(-1 * time.Second).Format(time.RFC3339)
+
+	mgr.poolStore.AddBatch([]ManagedTask{
+		{
+			ID:          "mt_trial_ok",
+			Title:       "trial-done.mp4",
+			InputSource: "url",
+			InputItem:   &TaskInputItem{Source: "url", URL: "https://cdn.example.com/trial-done.mp4"},
+			Spec:        TaskSpec{Mode: "trial", Model: "ltx-undistilled", UploadMode: "none"},
+			Dispatch:    DispatchPolicy{Mode: DispatchModeAuto, AllowAutoReassign: true, MaxRetries: 3},
+			State:       StatePending,
+			WaitReason:  "原 Colab 设备已被回收，已自动回到队列等待新设备",
+			RetryCount:  1,
+			QueueOrder:  1,
+			CreatedAt:   createdISO,
+			QueuedAt:    failAtISO,
+			UpdatedAt:   failAtISO,
+			Attempts: []TaskAttempt{
+				{
+					Attempt:      1,
+					NodeKey:      "ssh::n1",
+					NodeName:     "Node-1",
+					Provider:     "ssh",
+					RemoteTaskID: "jasna_trial_1",
+					StartedAt:    createdISO,
+					FinishedAt:   failAtISO,
+					Status:       "failed",
+					Error:        "Colab 设备已被回收或离线",
+				},
+			},
+		},
+		{
+			ID:          "mt_trial_retried",
+			Title:       "trial-retried.mp4",
+			InputSource: "url",
+			InputItem:   &TaskInputItem{Source: "url", URL: "https://cdn.example.com/trial-retried.mp4"},
+			Spec:        TaskSpec{Mode: "trial", Model: "ltx-undistilled", UploadMode: "none"},
+			Dispatch:    DispatchPolicy{Mode: DispatchModePinned, TargetNode: "ssh::n1"},
+			State:       StatePending,
+			WaitReason:  "已重新排队，等待调度器分配节点...",
+			QueueOrder:  2,
+			CreatedAt:   createdISO,
+			QueuedAt:    retryQueuedISO,
+			UpdatedAt:   retryQueuedISO,
+			Attempts: []TaskAttempt{
+				{
+					Attempt:      1,
+					NodeKey:      "ssh::n1",
+					NodeName:     "Node-1",
+					Provider:     "ssh",
+					RemoteTaskID: "jasna_old_ok",
+					StartedAt:    createdISO,
+					FinishedAt:   finAtISO,
+					Status:       "succeeded",
+				},
+			},
+		},
+	})
+
+	ov := &DeviceOverview{
+		Session: "ssh::n1",
+		Env:     EnvStatus{JasnaInstalled: true, Activated: false, WorkerVersion: minWorkerVersionForStaging, DiskFreeGB: 200},
+		Tasks: []TaskStatus{
+			{
+				ID:           "jasna_trial_1",
+				PoolTaskID:   "mt_trial_ok",
+				Mode:         "trial",
+				Model:        "ltx-undistilled",
+				Stage:        "succeeded",
+				TmuxAlive:    true, // Simulates terminal status while tmux session is tearing down.
+				Progress:     100,
+				ProgressText: "已完成",
+				OutputPath:   "/root/jasna-work/outputs/trial-done-LTX-trial.mp4",
+				CreatedAt:    createdISO,
+				StartedAt:    createdISO,
+				FinishedAt:   finAtISO,
+				UpdatedAt:    finAtISO,
+			},
+			{
+				ID:         "jasna_old_ok",
+				PoolTaskID: "mt_trial_retried",
+				Mode:       "trial",
+				Model:      "ltx-undistilled",
+				Stage:      "succeeded",
+				Progress:   100,
+				CreatedAt:  createdISO,
+				StartedAt:  createdISO,
+				FinishedAt: finAtISO,
+				UpdatedAt:  finAtISO,
+			},
+		},
+	}
+
+	mgr.mu.Lock()
+	mgr.overviewCache["ssh::n1"] = overviewCacheEntry{fetchedAt: time.Now(), data: cloneOverview(ov)}
+	mgr.mu.Unlock()
+
+	// SyncNodeOverview must adopt mt_trial_ok to StateSucceeded even with TmuxAlive=true,
+	// while NOT prematurely closing mt_trial_retried whose previous attempt already succeeded before retry.
+	mgr.scheduler.SyncNodeOverview("ssh::n1", ov)
+	if isRemoteTaskActive(ov.Tasks[0]) {
+		t.Fatalf("expected terminal succeeded task with TmuxAlive=true NOT to be considered active")
+	}
+
+	gotOK, _ := mgr.GetManagedTask("mt_trial_ok")
+	if gotOK.State != StateSucceeded || gotOK.Progress != 100 || gotOK.Error != "" || gotOK.WaitReason != "" {
+		t.Fatalf("expected mt_trial_ok reconciled to StateSucceeded, got %+v", gotOK)
+	}
+	if len(gotOK.Attempts) != 1 || gotOK.Attempts[0].Status != "succeeded" || gotOK.Attempts[0].Error != "" {
+		t.Fatalf("expected mt_trial_ok attempt updated to succeeded without error, got %+v", gotOK.Attempts)
+	}
+
+	// Ensure scheduler never re-dispatches mt_trial_ok on subsequent cycles.
+	if _, err := mgr.PauseManagedTask("mt_trial_retried"); err != nil {
+		t.Fatalf("PauseManagedTask failed: %v", err)
+	}
+	mgr.scheduler.runDispatchCycle()
+	mgr.scheduler.wg.Wait()
+	if submitCount.Load() != 0 {
+		t.Fatalf("expected 0 new submits for reconciled succeeded trial task, got %d", submitCount.Load())
+	}
+
+	gotRetried, _ := mgr.GetManagedTask("mt_trial_retried")
+	if gotRetried.State != StatePaused {
+		t.Fatalf("expected manually retried mt_trial_retried NOT to be auto-closed by prior succeeded attempt, got %s", gotRetried.State)
+	}
+}
+
+func TestPollOnlineSessionsCanonicalKeyDoesNotFalselyRequeueLiveColabTask(t *testing.T) {
+	tmp := t.TempDir()
+	sessFile := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessFile, []byte(`{"259bf0":{"name":"259bf0","endpoint":"m-s-259bf0"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "config.json"), config.AppOverrides{
+		SessionConfigPath: sessFile,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	mgr := NewManager(&spyRunner{}, store, nil, nil)
+	defer mgr.Shutdown()
+
+	nowISO := time.Now().UTC().Format(time.RFC3339)
+	mgr.poolStore.AddBatch([]ManagedTask{{
+		ID:               "mt_canon_live",
+		Title:            "sdam-8303.mp4",
+		InputSource:      "url",
+		InputItem:        &TaskInputItem{Source: "url", URL: "https://cdn.example.com/sdam-8303.mp4"},
+		Spec:             TaskSpec{Mode: "trial", Model: "ltx-undistilled", UploadMode: "none"},
+		Dispatch:         DispatchPolicy{Mode: DispatchModeAuto, AllowAutoReassign: true, MaxRetries: 3},
+		State:            StateRunning,
+		AssignedNode:     "259bf0",
+		AssignedNodeName: "259bf0",
+		AssignedProvider: "colab",
+		RemoteTaskID:     "jasna_canon1",
+		Stage:            "scanning",
+		StartedAt:        nowISO,
+		CreatedAt:        nowISO,
+		UpdatedAt:        nowISO,
+	}})
+
+	mgr.mu.Lock()
+	mgr.overviewCache["259bf0"] = overviewCacheEntry{
+		fetchedAt: time.Now(),
+		data:      &DeviceOverview{Session: "259bf0"},
+	}
+	mgr.overviewCache["default::259bf0"] = overviewCacheEntry{
+		fetchedAt: time.Now(),
+		data:      &DeviceOverview{Session: "default::259bf0"},
+	}
+	mgr.mu.Unlock()
+
+	mgr.pollOnlineSessions()
+
+	got, _ := mgr.GetManagedTask("mt_canon_live")
+	if got.State != StateRunning || got.RetryCount != 0 || got.AssignedNode != "259bf0" {
+		t.Fatalf("expected live Colab task under canonical key default::259bf0 NOT to be falsely requeued, got %+v", got)
+	}
+}
+
+func TestNotifyManagedTerminalRunAndTrialLogsAndTelegram(t *testing.T) {
+	tmp := t.TempDir()
+	var tgMu sync.Mutex
+	var tgTexts []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var body map[string]any
+		_ = json.Unmarshal(raw, &body)
+		if txt, _ := body["text"].(string); txt != "" {
+			tgMu.Lock()
+			tgTexts = append(tgTexts, txt)
+			tgMu.Unlock()
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true,"result":{"message_id":1}}`))
+	}))
+	defer srv.Close()
+
+	store, err := config.NewStore(filepath.Join(tmp, "config.json"), config.AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	_, err = store.Update(func(c *config.AppConfig) {
+		c.SSHNodes = []config.SSHNodeConfig{{
+			ID:      "n1",
+			Name:    "4090服务器",
+			Enabled: true,
+			Host:    "10.0.0.10",
+			Port:    22,
+			User:    "root",
+		}}
+		c.Telegram.Enabled = true
+		c.Telegram.BotToken = "123:TEST"
+		c.Telegram.ChatID = "888"
+		c.Telegram.APIBaseURL = srv.URL
+		c.Telegram.NotifyJasnaDone = true
+		c.Telegram.NotifyJasnaUploaded = true
+		c.Telegram.NotifyJasnaFailed = true
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	notifier := notify.NewTelegramNotifier(store, nil)
+	mgr := NewManager(&spyRunner{}, store, notifier, nil)
+	defer mgr.Shutdown()
+
+	var evMu sync.Mutex
+	var events []eventlog.Entry
+	mgr.SetEventHook(func(e eventlog.Entry) {
+		evMu.Lock()
+		events = append(events, e)
+		evMu.Unlock()
+	})
+
+	waitTG := func(want int) {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			tgMu.Lock()
+			got := len(tgTexts)
+			tgMu.Unlock()
+			if got >= want {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		tgMu.Lock()
+		got := len(tgTexts)
+		tgMu.Unlock()
+		t.Fatalf("expected %d Telegram pushes, got %d: %+v", want, got, tgTexts)
+	}
+
+	startedAt := time.Now().Add(-2 * time.Minute).UTC().Format(time.RFC3339)
+	finishedAt := time.Now().UTC().Format(time.RFC3339)
+	nowISO := finishedAt
+
+	mgr.poolStore.AddBatch([]ManagedTask{
+		{
+			ID:               "mt_formal_run",
+			Title:            "movie-a.mp4",
+			InputSource:      "url",
+			InputItem:        &TaskInputItem{Source: "url", URL: "https://cdn.example.com/movie-a.mp4"},
+			Spec:             TaskSpec{Mode: "run", Model: "ltx-undistilled", ModelLabel: "LTX Top Quality", AutoUpload: true, UploadMode: "rclone"},
+			Dispatch:         DispatchPolicy{Mode: DispatchModePinned, TargetNode: "ssh::n1"},
+			State:            StateRunning,
+			AssignedNode:     "ssh::n1",
+			AssignedNodeName: "4090服务器",
+			AssignedProvider: "ssh",
+			RemoteTaskID:     "jasna_run00001",
+			Stage:            "uploading",
+			StartedAt:        startedAt,
+			CreatedAt:        nowISO,
+			UpdatedAt:        nowISO,
+		},
+		{
+			ID:               "mt_trial_ok",
+			Title:            "trial-b.mp4",
+			InputSource:      "url",
+			InputItem:        &TaskInputItem{Source: "url", URL: "https://cdn.example.com/trial-b.mp4"},
+			Spec:             TaskSpec{Mode: "trial", Model: "ltx-undistilled", ModelLabel: "LTX Top Quality", AutoUpload: true, UploadMode: "rclone"},
+			Dispatch:         DispatchPolicy{Mode: DispatchModeAuto},
+			State:            StateRunning,
+			AssignedNode:     "default::259bf0",
+			AssignedNodeName: "259bf0",
+			AssignedProvider: "colab",
+			RemoteTaskID:     "jasna_tri00001",
+			Stage:            "processing",
+			StartedAt:        startedAt,
+			CreatedAt:        nowISO,
+			UpdatedAt:        nowISO,
+		},
+		{
+			ID:               "mt_trial_fail",
+			Title:            "trial-c.mp4",
+			InputSource:      "url",
+			InputItem:        &TaskInputItem{Source: "url", URL: "https://cdn.example.com/trial-c.mp4"},
+			Spec:             TaskSpec{Mode: "trial", Model: "ltx-8step", ModelLabel: "LTX 8-Step"},
+			Dispatch:         DispatchPolicy{Mode: DispatchModePinned, TargetNode: "ssh::n1", MaxRetries: 0},
+			State:            StateRunning,
+			AssignedNode:     "ssh::n1",
+			AssignedNodeName: "4090服务器",
+			AssignedProvider: "ssh",
+			RemoteTaskID:     "jasna_tri00002",
+			Stage:            "processing",
+			StartedAt:        startedAt,
+			CreatedAt:        nowISO,
+			UpdatedAt:        nowISO,
+		},
+	})
+
+	// (a) Pooled formal run succeeds + auto-uploaded + (c) trial fails on SSH node
+	sshOv := &DeviceOverview{
+		Session: "ssh::n1",
+		Env:     EnvStatus{JasnaInstalled: true, Activated: true},
+		Tasks: []TaskStatus{
+			{
+				ID:         "jasna_run00001",
+				PoolTaskID: "mt_formal_run",
+				Mode:       "run",
+				Stage:      "succeeded",
+				Progress:   100,
+				OutputPath: "/root/outputs/movie-a.mp4",
+				RemotePath: "r2:bucket/movie-a.bin",
+				StartedAt:  startedAt,
+				FinishedAt: finishedAt,
+				UpdatedAt:  finishedAt,
+			},
+			{
+				ID:         "jasna_tri00002",
+				PoolTaskID: "mt_trial_fail",
+				Mode:       "trial",
+				Stage:      "failed",
+				LastStage:  "processing",
+				Error:      "CUDA OOM",
+				ExitCode:   1,
+				StartedAt:  startedAt,
+				FinishedAt: finishedAt,
+				UpdatedAt:  finishedAt,
+			},
+		},
+	}
+	mgr.scheduler.SyncNodeOverview("ssh::n1", sshOv)
+	// Repeat SyncNodeOverview must deduplicate events & Telegram pushes
+	mgr.scheduler.SyncNodeOverview("ssh::n1", sshOv)
+
+	// (b) Pooled trial succeeds on Colab (even with AutoUpload:true, must NOT record or push uploaded)
+	colabOv := &DeviceOverview{
+		Session: "default::259bf0",
+		Env:     EnvStatus{JasnaInstalled: true, Activated: true},
+		Tasks: []TaskStatus{
+			{
+				ID:         "jasna_tri00001",
+				PoolTaskID: "mt_trial_ok",
+				Mode:       "trial",
+				Stage:      "succeeded",
+				Progress:   100,
+				OutputPath: "/content/outputs/trial-b.mp4",
+				RemotePath: "gdrive:should-not-upload",
+				StartedAt:  startedAt,
+				FinishedAt: finishedAt,
+				UpdatedAt:  finishedAt,
+			},
+		},
+	}
+	mgr.scheduler.SyncNodeOverview("default::259bf0", colabOv)
+	mgr.scheduler.SyncNodeOverview("default::259bf0", colabOv)
+
+	waitTG(4)
+	time.Sleep(50 * time.Millisecond)
+
+	evMu.Lock()
+	gotEvents := append([]eventlog.Entry(nil), events...)
+	evMu.Unlock()
+	if len(gotEvents) != 4 {
+		t.Fatalf("expected 4 event logs (run done, run uploaded, trial failed, trial done), got %d: %+v", len(gotEvents), gotEvents)
+	}
+	if gotEvents[0].Action != "jasna.done" || !strings.Contains(gotEvents[0].Title, "Jasna 视频修复完成") ||
+		gotEvents[1].Action != "jasna.uploaded" || !strings.Contains(gotEvents[1].Title, "Jasna 成品已上传") ||
+		gotEvents[2].Action != "jasna.failed" || !strings.Contains(gotEvents[2].Title, "Jasna 试用测速失败") ||
+		gotEvents[3].Action != "jasna.done" || !strings.Contains(gotEvents[3].Title, "Jasna 试用测速完成") ||
+		!strings.Contains(gotEvents[3].Detail, "试用测速") {
+		t.Fatalf("unexpected pooled event log sequence: %+v", gotEvents)
+	}
+
+	tgMu.Lock()
+	gotTG := append([]string(nil), tgTexts...)
+	tgMu.Unlock()
+	if len(gotTG) != 4 {
+		t.Fatalf("expected exactly 4 Telegram messages after dedup, got %d: %+v", len(gotTG), gotTG)
+	}
+	joinedTG := strings.Join(gotTG, "\n---\n")
+	if !strings.Contains(joinedTG, "Jasna LTX 视频修复完成") ||
+		!strings.Contains(joinedTG, "Jasna 成品已自动上传/归档") ||
+		!strings.Contains(joinedTG, "Jasna LTX 试用测速完成") ||
+		!strings.Contains(joinedTG, "Jasna LTX 试用测速失败") {
+		t.Fatalf("missing expected Telegram message headers in %q", joinedTG)
+	}
+	if strings.Contains(joinedTG, "gdrive:should-not-upload") {
+		t.Fatalf("trial task must not emit upload notification: %q", joinedTG)
 	}
 }

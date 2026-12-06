@@ -3,6 +3,7 @@ import { History, Plus, Star, Trash2, X } from 'lucide-react';
 import {
   addCustomQuickDir,
   clearDirHistory,
+  formatCompactDirPath,
   normalizeQuickDirPath,
   removeCustomQuickDir,
   removeDirHistoryItem,
@@ -42,6 +43,20 @@ export const QuickDirBar: React.FC<QuickDirBarProps> = ({
 
   const normalizedCwd = normalizeQuickDirPath(currentPath);
   const isCurrentPinned = Boolean(normalizedCwd && customDirs.some((q) => q.path === normalizedCwd));
+
+  const excludedHistoryPaths = new Set<string>(['/', '~']);
+  for (const d of builtinDirs) {
+    const n = normalizeQuickDirPath(d.path);
+    if (n) excludedHistoryPaths.add(n);
+  }
+  for (const d of customDirs) {
+    const n = normalizeQuickDirPath(d.path);
+    if (n) excludedHistoryPaths.add(n);
+  }
+  const visibleHistory = dirHistory.filter((hp) => {
+    const n = normalizeQuickDirPath(hp);
+    return Boolean(n && !excludedHistoryPaths.has(n));
+  });
 
   const handleTogglePinCurrent = () => {
     if (!normalizedCwd) return;
@@ -179,12 +194,12 @@ export const QuickDirBar: React.FC<QuickDirBarProps> = ({
         </form>
       )}
 
-      {dirHistory.length > 0 && (
+      {visibleHistory.length > 0 && (
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="inline-flex items-center gap-1 text-slate-500 dark:text-slate-400 mr-0.5">
             <History className="w-3 h-3" /> 最近历史:
           </span>
-          {dirHistory.map((hp) => {
+          {visibleHistory.map((hp) => {
             const pinned = customDirs.some((q) => q.path === hp);
             return (
               <div
@@ -200,15 +215,18 @@ export const QuickDirBar: React.FC<QuickDirBarProps> = ({
                   disabled={disabled}
                   title={hp}
                   onClick={() => onSelectDir(hp)}
-                  className="pl-2 pr-1 py-0.5 max-w-[180px] truncate hover:text-slate-900 dark:hover:text-slate-200 cursor-pointer disabled:opacity-40"
+                  className="pl-2 pr-1 py-0.5 max-w-[200px] truncate hover:text-slate-900 dark:hover:text-slate-200 cursor-pointer disabled:opacity-40"
                 >
-                  {hp}
+                  {formatCompactDirPath(hp)}
                 </button>
                 {!pinned && (
                   <button
                     type="button"
                     title={`收藏 ${hp} 到快捷目录`}
-                    onClick={() => onCustomDirsChange(addCustomQuickDir(session, hp))}
+                    onClick={() => {
+                      onCustomDirsChange(addCustomQuickDir(session, hp));
+                      onDirHistoryChange(removeDirHistoryItem(session, hp));
+                    }}
                     className="px-0.5 py-0.5 text-slate-400 hover:text-amber-500 cursor-pointer"
                   >
                     <Star className="w-2.5 h-2.5" />

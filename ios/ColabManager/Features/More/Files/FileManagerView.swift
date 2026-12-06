@@ -54,6 +54,16 @@ struct FileManagerView: View {
     @State private var downloadingPath: String?
     @State private var shareItem: ShareSheetItem?
 
+    @State private var rcloneCurrentPath = ""
+    @State private var rcloneDefaultPath = ""
+    @State private var rcloneRemotes: [String] = []
+    @State private var rcloneConfigured = false
+    @State private var showRcloneSetupSheet = false
+    @State private var transfers: [RcloneTransferJob] = []
+    @State private var prevTransferStages: [String: String] = [:]
+    @State private var pendingTransferDraft: PendingRcloneTransferDraft?
+    @State private var showTransferQueueSheet = false
+
     private var activeSessions: [SessionInfo] {
         store.filteredActiveSessions
     }
@@ -90,6 +100,9 @@ struct FileManagerView: View {
             }
             .onChange(of: store.sessions) { _ in
                 syncSession()
+                if selectedSessionObj?.rcloneConfigured == true {
+                    rcloneConfigured = true
+                }
             }
             .onChange(of: store.selectedAccountFilter) { _ in
                 syncSession()
@@ -151,6 +164,73 @@ struct FileManagerView: View {
             .sheet(item: $shareItem) { item in
                 ActivityViewController(activityItems: [item.url])
             }
+            .sheet(item: $pendingTransferDraft) { draft in
+                RcloneTransferConfirmSheet(draft: draft) { op, overwrite, destDir in
+                    await submitTransferDraft(draft: draft, op: op, overwrite: overwrite, destDir: destDir)
+                }
+            }
+            .sheet(isPresented: $showTransferQueueSheet) {
+                RcloneTransferQueueSheet(
+                    session: selectedSession,
+                    transfers: $transfers,
+                    onRefresh: { await refreshTransfers(silent: false) },
+                    onRetry: { job in await retryTransferJob(job) }
+                )
+                .environmentObject(store)
+            }
+            .sheet(isPresented: $showRcloneSetupSheet) {
+                RcloneRemoteManagerSheet(
+                    session: selectedSession,
+                    initialTab: .add,
+                    onUpdated: { updatedCfg, _ in
+                        let remotes = updatedCfg.remotes ?? []
+                        let configured = updatedCfg.exists && !remotes.isEmpty
+                        rcloneRemotes = remotes
+                        rcloneConfigured = configured
+                        if configured {
+                            source = .rclone
+                            rcloneRefreshToken += 1
+                            showRcloneSetupSheet = false
+                        }
+                    }
+                )
+                .environmentObject(store)
+            }
+            .task(id: selectedSession) {
+                transfers = []
+                prevTransferStages = [:]
+                rcloneCurrentPath = ""
+                rcloneDefaultPath = ""
+                rcloneRemotes = []
+                let initConfigured = selectedSessionObj?.rcloneConfigured == true
+                rcloneConfigured = initConfigured
+                if !initConfigured && source == .rclone {
+                    source = .local
+                }
+                guard !selectedSession.isEmpty else { return }
+                let targetSession = selectedSession
+                if let cfg = try? await store.api.jasnaRcloneConfig(session: targetSession),
+                   selectedSession == targetSession {
+                    let remotes = cfg.remotes ?? []
+                    let configured = cfg.exists && !remotes.isEmpty
+                    rcloneRemotes = remotes
+                    rcloneConfigured = configured
+                    if !configured && source == .rclone {
+                        source = .local
+                    }
+                }
+                if selectedSession == targetSession && rcloneConfigured {
+                    await refreshTransfers(silent: true)
+                }
+            }
+            .task(id: transferPollingKey) {
+                guard !selectedSession.isEmpty, transfers.contains(where: { $0.isActive }) else { return }
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                    if Task.isCancelled { break }
+                    await refreshTransfers(silent: true)
+                }
+            }
     }
 
     @ViewBuilder
@@ -167,19 +247,42 @@ struct FileManagerView: View {
                 .background(AppTheme.canvasBackground)
             } else {
                 VStack(spacing: 0) {
-                    if embedded {
-                        embeddedToolbar
-                    } else {
+                    if !embedded {
                         deviceSelectorBar
-                        Divider()
-                        sourcePickerBar
+                        if rcloneConfigured {
+                            Divider()
+                            sourcePickerBar
+                        }
+                        if !transfers.isEmpty {
+                            transferStatusBanner
+                        }
                     }
                     Divider()
-                    if !embedded && source == .rclone {
+                    if !embedded && rcloneConfigured && source == .rclone {
                         RcloneFilesPanelView(
                             session: selectedSession,
                             searchQuery: searchText,
-                            refreshToken: rcloneRefreshToken
+                            refreshToken: rcloneRefreshToken,
+                            localCurrentPath: currentPath,
+                            onPathChanged: { path, defPath, remotes in
+                                rcloneCurrentPath = path
+                                if let defPath, !defPath.isEmpty {
+                                    rcloneDefaultPath = defPath
+                                }
+                                if let remotes {
+                                    rcloneRemotes = remotes
+                                }
+                            },
+                            onConfigChanged: { configured, remotes in
+                                rcloneRemotes = remotes
+                                rcloneConfigured = configured
+                                if !configured && source == .rclone {
+                                    source = .local
+                                }
+                            },
+                            onRequestTransferToLocal: { sources, op, sourceDir in
+                                openTransferToLocalDraft(sources: sources, op: op, sourceDir: sourceDir)
+                            }
                         )
                     } else {
                         breadcrumbBar
@@ -253,7 +356,23 @@ struct FileManagerView: View {
                     ToolbarItem(placement: .navigationBarTrailing) {
                         HStack(spacing: 12) {
                             if !activeSessions.isEmpty {
-                                if source == .rclone {
+                                if rcloneConfigured || !transfers.isEmpty {
+                                    Button {
+                                        showTransferQueueSheet = true
+                                    } label: {
+                                        ZStack(alignment: .topTrailing) {
+                                            Image(systemName: "arrow.left.arrow.right.circle")
+                                            if activeTransferCount > 0 {
+                                                Circle()
+                                                    .fill(Color.orange)
+                                                    .frame(width: 7, height: 7)
+                                                    .offset(x: 3, y: -2)
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if rcloneConfigured && source == .rclone {
                                     Button {
                                         rcloneRefreshToken += 1
                                     } label: {
@@ -282,6 +401,14 @@ struct FileManagerView: View {
                                             showNewFileAlert = true
                                         } label: {
                                             Label("新建文本文件", systemImage: "doc.badge.plus")
+                                        }
+                                        if !embedded && !rcloneConfigured {
+                                            Divider()
+                                            Button {
+                                                showRcloneSetupSheet = true
+                                            } label: {
+                                                Label("关联 rclone 云盘", systemImage: "icloud.and.arrow.up")
+                                            }
                                         }
                                     } label: {
                                         Image(systemName: "plus.circle.fill")
@@ -552,6 +679,25 @@ struct FileManagerView: View {
         }
 
         Group {
+            if !embedded && rcloneConfigured {
+                Button {
+                    openTransferToRcloneDraft(
+                        entries: [entry],
+                        op: "copy"
+                    )
+                } label: {
+                    Label("复制到 rclone 云盘...", systemImage: "icloud.and.arrow.up")
+                }
+                Button {
+                    openTransferToRcloneDraft(
+                        entries: [entry],
+                        op: "move"
+                    )
+                } label: {
+                    Label("移动到 rclone 云盘...", systemImage: "arrow.up.right.square")
+                }
+                Divider()
+            }
             Button {
                 batchTargetPaths = [entry.path]
                 batchDestInput = currentPath
@@ -621,6 +767,12 @@ struct FileManagerView: View {
 
     private var batchActionToolbar: some View {
         HStack(spacing: 14) {
+            if !embedded && rcloneConfigured {
+                Button("传云盘") {
+                    let picked = entries.filter { selection.contains($0.path) }
+                    openTransferToRcloneDraft(entries: picked, op: "copy")
+                }
+            }
             Button("移动") {
                 batchTargetPaths = Array(selection)
                 batchDestInput = currentPath
@@ -873,6 +1025,191 @@ struct FileManagerView: View {
             await loadDir(currentPath)
         } catch {
             store.showToast(.error, title: "删除失败", detail: error.localizedDescription)
+        }
+    }
+
+    private var activeTransferCount: Int {
+        transfers.filter { $0.isActive }.count
+    }
+
+    private var transferPollingKey: String {
+        "\(selectedSession)#\(activeTransferCount)"
+    }
+
+    private var transferStatusBanner: some View {
+        let activeJobs = transfers.filter { $0.isActive }
+        return Button {
+            showTransferQueueSheet = true
+        } label: {
+            HStack(spacing: 8) {
+                if let first = activeJobs.first {
+                    ProgressView()
+                        .controlSize(.mini)
+                    Text("\(first.directionLabel) · \(first.currentItem ?? first.destDir) (\(Int(first.progress.rounded()))%)")
+                        .font(.caption.monospaced())
+                        .lineLimit(1)
+                    Spacer()
+                    if activeJobs.count > 1 {
+                        Text("共 \(activeJobs.count) 项运行中")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                } else {
+                    Image(systemName: "arrow.left.arrow.right.circle")
+                        .font(.caption)
+                        .foregroundColor(.accentColor)
+                    Text("双向传输队列（共 \(transfers.count) 条记录）")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                }
+                Image(systemName: "chevron.right")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(activeJobs.isEmpty ? Color.secondary.opacity(0.08) : Color.accentColor.opacity(0.1))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func openTransferToRcloneDraft(entries picked: [FileEntry], op: String) {
+        guard !picked.isEmpty else { return }
+        let targetRclone = !rcloneCurrentPath.isEmpty
+            ? rcloneCurrentPath
+            : (!rcloneDefaultPath.isEmpty ? rcloneDefaultPath : (rcloneRemotes.first ?? "gdrive:"))
+        var presets: [String] = []
+        for p in ([rcloneCurrentPath, rcloneDefaultPath] + rcloneRemotes) where !p.isEmpty && !presets.contains(p) {
+            presets.append(p)
+        }
+        if presets.isEmpty {
+            presets.append("gdrive:")
+        }
+        pendingTransferDraft = PendingRcloneTransferDraft(
+            direction: "local_to_rclone",
+            op: op,
+            sourceDir: currentPath,
+            destDir: targetRclone,
+            items: picked.map { RcloneTransferSourceInput(path: $0.path, isDir: $0.isDir, name: $0.name) },
+            presets: presets
+        )
+    }
+
+    private func openTransferToLocalDraft(sources: [RcloneTransferSourceInput], op: String, sourceDir: String) {
+        guard !sources.isEmpty else { return }
+        var presets: [String] = []
+        let workDir = selectedSessionObj?.effectiveWorkDir ?? ""
+        let dlDir = selectedSessionObj?.downloadDir ?? ""
+        for p in [currentPath, workDir, dlDir, "/content"] where !p.isEmpty && !presets.contains(p) {
+            presets.append(p)
+        }
+        pendingTransferDraft = PendingRcloneTransferDraft(
+            direction: "rclone_to_local",
+            op: op,
+            sourceDir: sourceDir,
+            destDir: currentPath,
+            items: sources,
+            presets: presets
+        )
+    }
+
+    private func submitTransferDraft(
+        draft: PendingRcloneTransferDraft,
+        op: String,
+        overwrite: Bool,
+        destDir: String
+    ) async -> Bool {
+        do {
+            let job = try await store.api.jasnaSubmitRcloneTransfer(
+                session: selectedSession,
+                direction: draft.direction,
+                op: op,
+                overwrite: overwrite,
+                sourceDir: draft.sourceDir,
+                destDir: destDir,
+                sources: draft.items
+            )
+            prevTransferStages[job.id] = job.stage
+            transfers.removeAll { $0.id == job.id }
+            transfers.insert(job, at: 0)
+            if editMode == .active {
+                selection.removeAll()
+                editMode = .inactive
+            }
+            store.showToast(.success, title: "已提交后台传输 (\(job.total) 项)", detail: destDir)
+            return true
+        } catch {
+            store.showToast(.error, title: "提交传输失败", detail: error.localizedDescription)
+            return false
+        }
+    }
+
+    private func retryTransferJob(_ job: RcloneTransferJob) async {
+        let failed = job.items.filter { $0.stage != "succeeded" }
+        let sources = (failed.isEmpty ? job.items : failed).map {
+            RcloneTransferSourceInput(path: $0.sourcePath, isDir: $0.isDir, name: $0.name)
+        }
+        do {
+            let newJob = try await store.api.jasnaSubmitRcloneTransfer(
+                session: selectedSession,
+                direction: job.direction,
+                op: job.op,
+                overwrite: job.overwrite,
+                sourceDir: job.sourceDir ?? "",
+                destDir: job.destDir,
+                sources: sources
+            )
+            prevTransferStages[newJob.id] = newJob.stage
+            transfers.insert(newJob, at: 0)
+            store.showToast(.success, title: "已重新提交传输任务")
+        } catch {
+            store.showToast(.error, title: "重试失败", detail: error.localizedDescription)
+        }
+    }
+
+    private func refreshTransfers(silent: Bool) async {
+        guard !selectedSession.isEmpty else { return }
+        do {
+            let list = try await store.api.jasnaRcloneTransfers(session: selectedSession)
+            var needLocalRefresh = false
+            var needRcloneRefresh = false
+            var nextStages: [String: String] = [:]
+            for job in list {
+                nextStages[job.id] = job.stage
+                if let prev = prevTransferStages[job.id],
+                   (prev == "queued" || prev == "running"),
+                   !job.isActive {
+                    if job.stage == "succeeded" || job.stage == "partial" {
+                        if job.direction == "local_to_rclone" {
+                            needRcloneRefresh = true
+                            if job.op == "move" { needLocalRefresh = true }
+                        } else if job.direction == "rclone_to_local" {
+                            needLocalRefresh = true
+                            if job.op == "move" { needRcloneRefresh = true }
+                        } else {
+                            needRcloneRefresh = true
+                        }
+                    }
+                    if job.stage == "succeeded" {
+                        store.showToast(.success, title: "传输完成 (\(job.completed)/\(job.total))", detail: job.destDir)
+                    } else if job.stage == "failed" {
+                        store.showToast(.error, title: "传输失败", detail: job.error ?? job.destDir)
+                    }
+                }
+            }
+            prevTransferStages = nextStages
+            transfers = list
+            if needLocalRefresh {
+                await loadDir(currentPath)
+            }
+            if needRcloneRefresh {
+                rcloneRefreshToken += 1
+            }
+        } catch {
+            if !silent {
+                store.showToast(.error, title: "刷新传输队列失败", detail: error.localizedDescription)
+            }
         }
     }
 }

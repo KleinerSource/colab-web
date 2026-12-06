@@ -73,6 +73,8 @@ import {
   summarizeStorageTargets,
 } from '../utils/storage';
 import { getSessionKey, isAccountReadyForColab, ProviderBadge } from '../components/AccountBadge';
+import { RcloneRemoteManagerModal } from '../components/RcloneRemoteManagerModal';
+import { RCLONE_OAUTH_AUTH_SNIPPETS } from '../constants/rcloneProviders';
 import { DriveMountWidget } from '../components/DriveMountWidget';
 import { NodeSelect } from '../components/NodeSelect';
 import { NodeRequiredEmptyState } from '../components/NodeRequiredEmptyState';
@@ -4160,6 +4162,8 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [mountedInModal, setMountedInModal] = useState(false);
   const [activeWizard, setActiveWizard] = useState<'rclone' | 'drive_mount' | null>(null);
+  const [remoteManagerOpen, setRemoteManagerOpen] = useState(false);
+  const [oauthAuthProvider, setOauthAuthProvider] = useState('drive');
   const rcloneFileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -5187,13 +5191,25 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
       }
     >
       <div className="space-y-4 text-xs">
-        <div className="rounded-xl border border-sky-500/25 bg-sky-500/5 p-3 space-y-2">
+        <div className="rounded-xl border border-sky-500/25 bg-sky-500/5 p-3 space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="font-semibold text-sky-400">第 1 步：获取 rclone 授权凭证</div>
+            <div className="font-semibold text-sky-400">第 1 步：可视化添加多云盘或获取 OAuth 授权</div>
             <div className="flex flex-wrap items-center gap-1.5">
+              {sessionExists && (
+                <button
+                  type="button"
+                  onClick={() => setRemoteManagerOpen(true)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold cursor-pointer"
+                >
+                  <Cloud className="w-3 h-3" /> 可视化添加云盘 (OneDrive / R2 / S3 / WebDAV / SFTP 等)
+                </button>
+              )}
               <button
                 type="button"
-                onClick={() => void copySnippet('rclone authorize "drive"', 'rclone authorize 命令')}
+                onClick={() => {
+                  const found = RCLONE_OAUTH_AUTH_SNIPPETS.find((s) => s.id === oauthAuthProvider);
+                  void copySnippet(found?.cmd || 'rclone authorize "drive"', 'rclone authorize 命令');
+                }}
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-sky-500/30 text-sky-400 hover:bg-sky-500/15 cursor-pointer"
               >
                 <Copy className="w-3 h-3" /> 复制授权命令
@@ -5212,12 +5228,29 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
               )}
             </div>
           </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] text-slate-500">OAuth 授权指令快捷选择：</span>
+            {RCLONE_OAUTH_AUTH_SNIPPETS.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setOauthAuthProvider(item.id)}
+                className={`px-2 py-0.5 rounded-md text-[11px] cursor-pointer ${
+                  oauthAuthProvider === item.id
+                    ? 'bg-sky-500/20 text-sky-400 font-semibold border border-sky-500/40'
+                    : 'bg-slate-200/60 dark:bg-slate-800 text-slate-500 hover:text-slate-300'
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
           <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
-            在有浏览器的本机执行{' '}
+            推荐点击「可视化添加云盘」直接填写 OneDrive、Cloudflare R2、阿里云 OSS、腾讯云 COS、WebDAV / AList、B2、SFTP、MEGA、PikPak 等配置；或执行{' '}
             <code className="px-1 py-0.5 rounded bg-slate-900 text-sky-300 font-mono">
-              rclone authorize "drive"
+              {RCLONE_OAUTH_AUTH_SNIPPETS.find((s) => s.id === oauthAuthProvider)?.cmd || 'rclone authorize "drive"'}
             </code>
-            ，或粘贴完整的 <code className="font-mono">[gdrive]</code> INI 配置区块。
+            ，再粘贴完整的 <code className="font-mono">[remote]</code> INI 配置区块。
           </p>
         </div>
 
@@ -5300,7 +5333,7 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
             placeholder={
               (rcloneReady || nodeCfg?.node_rclone_config_set)
                 ? '正在加载节点 rclone.conf；也可以直接粘贴或修改完整配置内容'
-                : '[gdrive]\ntype = drive\nscope = drive\ntoken = {"access_token":"...","token_type":"Bearer","refresh_token":"...","expiry":"..."}'
+                : '[onedrive]\ntype = onedrive\ndrive_type = personal\ntoken = {...}\n\n# 或 [gdrive] / [r2] / [alist] / [sftp] 等任意 rclone 远端配置'
             }
             spellCheck={false}
             className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-950 text-slate-100 p-3 font-mono text-[11px]"
@@ -5427,6 +5460,37 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
         )}
       </div>
     </Modal>
+
+    <RcloneRemoteManagerModal
+      open={remoteManagerOpen}
+      session={session}
+      initialTab="add"
+      onClose={() => setRemoteManagerOpen(false)}
+      onUpdated={(updatedCfg, focusRemote) => {
+        setRcloneConfigText(updatedCfg.content || '');
+        setRcloneConfigDirty(false);
+        setRcloneConfigLoaded(true);
+        setClearRclone(false);
+        const nextRemotes = (updatedCfg.remotes || []).map((r) => r.replace(/:+$/, ''));
+        setNodeCfg((prev) =>
+          prev
+            ? {
+                ...prev,
+                node_rclone_config_set: nextRemotes.length > 0,
+                rclone_config_set: nextRemotes.length > 0,
+                rclone_remotes: nextRemotes,
+              }
+            : prev
+        );
+        if (focusRemote) {
+          const clean = focusRemote.replace(/:+$/, '');
+          setDriveDest(joinRcloneDest(clean, activeRcloneSubpathPlaceholder));
+        } else if (!driveDest.trim() && nextRemotes[0]) {
+          setDriveDest(joinRcloneDest(nextRemotes[0], activeRcloneSubpathPlaceholder));
+        }
+        onOverviewRefresh?.();
+      }}
+    />
     </>
   );
 };

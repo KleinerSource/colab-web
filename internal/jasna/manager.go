@@ -1018,8 +1018,22 @@ func (m *Manager) pollOnlineSessions() {
 	}
 	online := m.collectOnlineSessionKeys()
 	onlineSet := make(map[string]struct{}, len(online))
+	onlineCanonSet := make(map[string]struct{}, len(online))
 	for _, s := range online {
 		onlineSet[s] = struct{}{}
+		if c := canonicalSessionKey(s); c != "" {
+			onlineCanonSet[c] = struct{}{}
+		}
+	}
+	isOnlineKey := func(k string) bool {
+		if _, ok := onlineSet[k]; ok {
+			return true
+		}
+		if c := canonicalSessionKey(k); c != "" {
+			_, ok := onlineCanonSet[c]
+			return ok
+		}
+		return false
 	}
 
 	now := time.Now()
@@ -1036,7 +1050,7 @@ func (m *Manager) pollOnlineSessions() {
 
 	m.mu.Lock()
 	for s, hub := range m.streamHubs {
-		if _, ok := onlineSet[s]; !ok {
+		if !isOnlineKey(s) {
 			if hub != nil {
 				staleHubs = append(staleHubs, hub)
 			}
@@ -1045,79 +1059,79 @@ func (m *Manager) pollOnlineSessions() {
 		}
 	}
 	for s := range m.watchedSessions {
-		if _, ok := onlineSet[s]; !ok {
+		if !isOnlineKey(s) {
 			delete(m.watchedSessions, s)
 			markVanished(s)
 		}
 	}
 	for s := range m.workerReady {
-		if _, ok := onlineSet[s]; !ok {
+		if !isOnlineKey(s) {
 			delete(m.workerReady, s)
 			markVanished(s)
 		}
 	}
 	for s := range m.workerPath {
-		if _, ok := onlineSet[s]; !ok {
+		if !isOnlineKey(s) {
 			delete(m.workerPath, s)
 			markVanished(s)
 		}
 	}
 	for s := range m.workerUpgradePending {
-		if _, ok := onlineSet[s]; !ok {
+		if !isOnlineKey(s) {
 			delete(m.workerUpgradePending, s)
 			markVanished(s)
 		}
 	}
 	for s := range m.workerUpgradeMandatory {
-		if _, ok := onlineSet[s]; !ok {
+		if !isOnlineKey(s) {
 			delete(m.workerUpgradeMandatory, s)
 			markVanished(s)
 		}
 	}
 	for s := range m.workerManualHeld {
-		if _, ok := onlineSet[s]; !ok {
+		if !isOnlineKey(s) {
 			delete(m.workerManualHeld, s)
 			markVanished(s)
 		}
 	}
 	for s := range m.envCompatCache {
-		if _, ok := onlineSet[s]; !ok {
+		if !isOnlineKey(s) {
 			delete(m.envCompatCache, s)
 			markVanished(s)
 		}
 	}
 	for s := range m.sysMetricsCompatCache {
-		if _, ok := onlineSet[s]; !ok {
+		if !isOnlineKey(s) {
 			delete(m.sysMetricsCompatCache, s)
 			markVanished(s)
 		}
 	}
 	for s := range m.preflightCache {
-		if _, ok := onlineSet[s]; !ok {
+		if !isOnlineKey(s) {
 			delete(m.preflightCache, s)
 			markVanished(s)
 		}
 	}
 	for s := range m.overviewCache {
-		if _, ok := onlineSet[s]; !ok {
+		if !isOnlineKey(s) {
 			delete(m.overviewCache, s)
 			markVanished(s)
 		}
 	}
 	for s := range m.downloadsCache {
-		if _, ok := onlineSet[s]; !ok {
+		if !isOnlineKey(s) {
 			delete(m.downloadsCache, s)
 			markVanished(s)
 		}
 	}
 	for s := range m.pendingDeploys {
-		if _, ok := onlineSet[s]; !ok {
+		if !isOnlineKey(s) {
 			delete(m.pendingDeploys, s)
 			markVanished(s)
 		}
 	}
 	for s := range m.lastActivity {
-		if _, ok := onlineSet[s]; !ok {
+		if !isOnlineKey(s) {
 			delete(m.lastActivity, s)
 			markVanished(s)
 		}
@@ -1650,11 +1664,39 @@ func extractRcloneRemotesFromINI(raw string) []string {
 	return out
 }
 
+func remoteInList(remote string, remotes []string) bool {
+	if remote == "" || len(remotes) == 0 {
+		return false
+	}
+	for _, r := range remotes {
+		if strings.EqualFold(r, remote) {
+			return true
+		}
+	}
+	return false
+}
+
+func resolveEffectiveRcloneDest(fallbackDest string, remotes []string) string {
+	fb := strings.TrimSpace(fallbackDest)
+	if len(remotes) == 0 {
+		return fb
+	}
+	if idx := strings.IndexByte(fb, ':'); idx > 0 {
+		fbRemote := fb[:idx+1]
+		if remoteInList(fbRemote, remotes) {
+			return fb
+		}
+		return remotes[0]
+	}
+	return remotes[0]
+}
+
 func normalizeRcloneRemoteSpec(rawRemote, fallbackDest string, remotes []string) (string, error) {
 	r := strings.TrimSpace(rawRemote)
 	if r == "" {
-		if idx := strings.IndexByte(strings.TrimSpace(fallbackDest), ':'); idx > 0 {
-			r = strings.TrimSpace(fallbackDest)[:idx+1]
+		eff := resolveEffectiveRcloneDest(fallbackDest, remotes)
+		if idx := strings.IndexByte(eff, ':'); idx > 0 {
+			r = eff[:idx+1]
 		}
 	}
 	if r == "" && len(remotes) > 0 {
@@ -2076,6 +2118,9 @@ func (m *Manager) ReadNodeRcloneConfig(ctx context.Context, session string) (*No
 	if out.Remotes == nil {
 		out.Remotes = []string{}
 	}
+	if len(out.RemoteDetails) == 0 && strings.TrimSpace(out.Content) != "" {
+		out.RemoteDetails = ParseRcloneRemoteDetailsFromINI(out.Content)
+	}
 	return &out, nil
 }
 
@@ -2151,11 +2196,12 @@ func (m *Manager) ListRcloneFiles(ctx context.Context, session, targetPath strin
 	}
 	cfg := m.sessionJasnaConfig(session)
 	remotes := m.sessionRcloneRemotes(session, cfg, nil)
-	_, defaultClean, defErr := normalizeRcloneBrowsePath("", cfg.DriveDest, remotes)
+	effectiveFallback := resolveEffectiveRcloneDest(cfg.DriveDest, remotes)
+	_, defaultClean, defErr := normalizeRcloneBrowsePath("", effectiveFallback, remotes)
 	if defErr != nil {
 		defaultClean = ""
 	}
-	remote, cleanPath, err := normalizeRcloneBrowsePath(targetPath, cfg.DriveDest, remotes)
+	remote, cleanPath, err := normalizeRcloneBrowsePath(targetPath, effectiveFallback, remotes)
 	if err != nil {
 		return nil, err
 	}
@@ -2203,6 +2249,17 @@ func (m *Manager) ListRcloneFiles(ctx context.Context, session, targetPath strin
 		remotes = append([]string{remote}, remotes...)
 	}
 	parsed.Remotes = remotes
+	if len(parsed.RemoteDetails) == 0 && len(remotes) > 0 {
+		details := make([]RcloneRemoteDetail, 0, len(remotes))
+		for _, r := range remotes {
+			details = append(details, RcloneRemoteDetail{
+				Name:  r,
+				Type:  "",
+				Label: rcloneProviderDisplayLabel("", ""),
+			})
+		}
+		parsed.RemoteDetails = details
+	}
 
 	if includeAbout {
 		q, qErr := m.GetRcloneAbout(ctx, session, remote, forceAbout)
@@ -3445,7 +3502,7 @@ func (m *Manager) checkAndNotifyTransitions(session string, tasks []TaskStatus) 
 		if t.Stage != "succeeded" && t.Stage != "failed" {
 			continue
 		}
-		key := session + ":" + t.ID
+		key := canonicalSessionKey(session) + ":" + t.ID
 		m.mu.Lock()
 		prev, seen := m.notified[key]
 		if seen && prev == t.Stage {
@@ -3459,32 +3516,46 @@ func (m *Manager) checkAndNotifyTransitions(session string, tasks []TaskStatus) 
 		if label == "" {
 			label = ModelDisplayName(t.Model)
 		}
+		isTrial := strings.EqualFold(strings.TrimSpace(t.Mode), "trial")
 		if t.Stage == "succeeded" {
-			detail := "输出文件: " + t.OutputPath
-			if t.TotalItems > 0 {
-				detail = fmt.Sprintf("完成部数: %d/%d\n输出目录: %s", t.CompletedItems, t.TotalItems, t.OutputPath)
+			var detail string
+			if isTrial {
+				if t.TotalItems > 0 {
+					detail = fmt.Sprintf("模式: 试用测速（不生成成品文件）\n完成部数: %d/%d", t.CompletedItems, t.TotalItems)
+				} else {
+					detail = "模式: 试用测速（不生成成品文件）"
+				}
+			} else {
+				detail = "输出文件: " + t.OutputPath
+				if t.TotalItems > 0 {
+					detail = fmt.Sprintf("完成部数: %d/%d\n输出目录: %s", t.CompletedItems, t.TotalItems, t.OutputPath)
+				}
 			}
 			if t.DurationSec > 0 {
 				detail += "\n总耗时: " + FormatDurationCN(t.DurationSec)
+			}
+			doneTitle := fmt.Sprintf("Jasna 视频修复完成 · %s", label)
+			if isTrial {
+				doneTitle = fmt.Sprintf("Jasna 试用测速完成 · %s", label)
 			}
 			if hook != nil {
 				hook(eventlog.Entry{
 					Level:     eventlog.LevelSuccess,
 					Category:  eventlog.CategoryJasna,
 					Action:    "jasna.done",
-					Title:     fmt.Sprintf("Jasna 视频修复完成 · %s", label),
+					Title:     doneTitle,
 					Detail:    detail,
 					Session:   session,
 					TargetID:  t.ID,
 					TargetTab: "jasna",
 				})
-				if t.AutoUpload && t.RemotePath != "" {
+				if !isTrial && t.AutoUpload && t.RemotePath != "" {
 					hook(eventlog.Entry{
 						Level:     eventlog.LevelSuccess,
 						Category:  eventlog.CategoryJasna,
 						Action:    "jasna.uploaded",
-						Title:     fmt.Sprintf("Jasna 成品已上传 Drive · %s", label),
-						Detail:    "Google Drive: " + t.RemotePath,
+						Title:     fmt.Sprintf("Jasna 成品已上传 · %s", label),
+						Detail:    "目标路径: " + t.RemotePath,
 						Session:   session,
 						TargetID:  t.ID,
 						TargetTab: "jasna",
@@ -3492,9 +3563,13 @@ func (m *Manager) checkAndNotifyTransitions(session string, tasks []TaskStatus) 
 				}
 			}
 			if m.notifier != nil {
-				m.notifier.NotifyJasnaEvent("done", session, t.ID, label, detail)
-				if t.AutoUpload && t.RemotePath != "" {
-					m.notifier.NotifyJasnaEvent("uploaded", session, t.ID, label, "Google Drive: "+t.RemotePath)
+				doneKind := "done"
+				if isTrial {
+					doneKind = "trial_done"
+				}
+				m.notifier.NotifyJasnaEvent(doneKind, session, t.ID, label, detail)
+				if !isTrial && t.AutoUpload && t.RemotePath != "" {
+					m.notifier.NotifyJasnaEvent("uploaded", session, t.ID, label, t.RemotePath)
 				}
 			}
 		} else {
@@ -3505,12 +3580,16 @@ func (m *Manager) checkAndNotifyTransitions(session string, tasks []TaskStatus) 
 			if t.DurationSec > 0 {
 				errDetail += " (耗时 " + FormatDurationCN(t.DurationSec) + ")"
 			}
+			failTitle := fmt.Sprintf("Jasna 任务失败 · %s", label)
+			if isTrial {
+				failTitle = fmt.Sprintf("Jasna 试用测速失败 · %s", label)
+			}
 			if hook != nil {
 				hook(eventlog.Entry{
 					Level:     eventlog.LevelError,
 					Category:  eventlog.CategoryJasna,
 					Action:    "jasna.failed",
-					Title:     fmt.Sprintf("Jasna 任务失败 · %s", label),
+					Title:     failTitle,
 					Detail:    errDetail,
 					Session:   session,
 					TargetID:  t.ID,
@@ -3518,7 +3597,11 @@ func (m *Manager) checkAndNotifyTransitions(session string, tasks []TaskStatus) 
 				})
 			}
 			if m.notifier != nil {
-				m.notifier.NotifyJasnaEvent("failed", session, t.ID, label, errDetail)
+				failKind := "failed"
+				if isTrial {
+					failKind = "trial_failed"
+				}
+				m.notifier.NotifyJasnaEvent(failKind, session, t.ID, label, errDetail)
 			}
 		}
 	}

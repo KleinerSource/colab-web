@@ -28,20 +28,40 @@ struct RcloneFilesPanelView: View {
     var searchQuery: String = ""
     var refreshToken: Int = 0
     var initialPath: String = ""
+    var localCurrentPath: String = "/content"
     var onQuotaUpdated: ((RcloneQuota) -> Void)? = nil
+    var onPathChanged: ((String, String?, [String]?) -> Void)? = nil
+    var onConfigChanged: ((Bool, [String]) -> Void)? = nil
+    var onRequestTransferToLocal: (([RcloneTransferSourceInput], String, String) -> Void)? = nil
     var onOpenJasnaConfig: (() -> Void)? = nil
 
     @State private var loadedSession = ""
     @State private var currentPath = ""
     @State private var result: RcloneListResult?
     @State private var loading = false
+    @State private var busyOp = false
     @State private var refreshingQuota = false
     @State private var errorMsg = ""
     @State private var deletingPath = ""
-    @State private var pendingDeleteEntry: RcloneEntry?
+    @State private var pendingDeleteItems: [RcloneDeleteItem] = []
+    @State private var showBatchDeleteConfirm = false
+
+    @State private var selectionMode = false
+    @State private var selectedPaths = Set<String>()
+
+    @State private var showNewFolderAlert = false
+    @State private var newFolderName = ""
+    @State private var renameTarget: RcloneEntry?
+    @State private var renameText = ""
+    @State private var showRemoteManager = false
+    @State private var remoteManagerInitialTab: RcloneRemoteManagerSheet.Tab = .list
 
     private var breadcrumbs: (remote: String, segments: [(label: String, path: String)]) {
         Self.splitBreadcrumbs(result?.path ?? (currentPath.isEmpty ? initialPath : currentPath))
+    }
+
+    private var activeDirPath: String {
+        result?.path ?? (currentPath.isEmpty ? breadcrumbs.remote : currentPath)
     }
 
     private var parentPath: String? {
@@ -58,20 +78,30 @@ struct RcloneFilesPanelView: View {
         return list.filter { $0.name.lowercased().contains(q) }
     }
 
+    private var selectedEntries: [RcloneEntry] {
+        (result?.entries ?? []).filter { selectedPaths.contains($0.path) }
+    }
+
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                quotaCard
-                navigationControls
-                breadcrumbStrip
-                directoryContentCard
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    quotaCard
+                    navigationControls
+                    breadcrumbStrip
+                    directoryContentCard
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-        }
-        .background(AppTheme.canvasBackground)
-        .reliableRefreshable {
-            await loadDirectory(path: currentPath.isEmpty ? initialPath : currentPath, forceAbout: true)
+            .background(AppTheme.canvasBackground)
+            .reliableRefreshable {
+                await loadDirectory(path: currentPath.isEmpty ? initialPath : currentPath, forceAbout: true)
+            }
+
+            if selectionMode && !selectedEntries.isEmpty {
+                batchActionBar
+            }
         }
         .task(id: "\(session)#\(refreshToken)") {
             let sessionChanged = loadedSession != session
@@ -80,25 +110,69 @@ struct RcloneFilesPanelView: View {
                 result = nil
                 errorMsg = ""
                 currentPath = initialPath
+                selectedPaths.removeAll()
+                selectionMode = false
             }
             let target = sessionChanged ? initialPath : (currentPath.isEmpty ? initialPath : currentPath)
             await loadDirectory(path: target, forceAbout: false)
         }
-        .alert(item: $pendingDeleteEntry) { entry in
-            Alert(
-                title: Text(entry.isDir ? "确认删除云盘文件夹？" : "确认删除云盘文件？"),
-                message: Text("将永久删除 \(entry.path)\(entry.isDir ? " 及其内部所有文件" : "")（删除后无法恢复）。"),
-                primaryButton: .destructive(Text("确认删除")) {
-                    Task { await deleteEntry(entry) }
+        .alert("新建云盘文件夹", isPresented: $showNewFolderAlert) {
+            TextField("文件夹名称", text: $newFolderName)
+                .textInputAutocapitalization(.never)
+            Button("创建") { Task { await createFolder() } }
+            Button("取消", role: .cancel) {}
+        }
+        .alert("重命名云盘条目", isPresented: Binding(get: { renameTarget != nil }, set: { if !$0 { renameTarget = nil } })) {
+            TextField("新名称", text: $renameText)
+                .textInputAutocapitalization(.never)
+            Button("确定") { Task { await performRename() } }
+            Button("取消", role: .cancel) {}
+        }
+        .confirmationDialog("确认删除所选云盘条目？", isPresented: $showBatchDeleteConfirm, titleVisibility: .visible) {
+            Button("永久删除 (\(pendingDeleteItems.count) 项)", role: .destructive) {
+                Task { await performDelete(items: pendingDeleteItems) }
+            }
+            Button("取消", role: .cancel) {
+                pendingDeleteItems = []
+            }
+        } message: {
+            if pendingDeleteItems.count == 1, let first = pendingDeleteItems.first {
+                Text("将永久删除 \(first.path)\(first.isDir ? " 及其内部所有文件" : "")（删除后无法恢复）。")
+            } else {
+                Text("将永久删除选中的 \(pendingDeleteItems.count) 个云盘文件/目录，删除后无法恢复。")
+            }
+        }
+        .sheet(isPresented: $showRemoteManager) {
+            RcloneRemoteManagerSheet(
+                session: session,
+                initialTab: remoteManagerInitialTab,
+                onSelectRemote: { rem in
+                    Task { await loadDirectory(path: rem, forceAbout: true) }
                 },
-                secondaryButton: .cancel(Text("取消"))
+                onUpdated: { updatedCfg, focusRemote in
+                    let remotes = updatedCfg.remotes ?? []
+                    let configured = updatedCfg.exists && !remotes.isEmpty
+                    onConfigChanged?(configured, remotes)
+                    guard configured else {
+                        result = nil
+                        currentPath = ""
+                        errorMsg = ""
+                        return
+                    }
+                    let nextPath = focusRemote ?? remotes.first ?? activeDirPath
+                    if !nextPath.isEmpty {
+                        Task { await loadDirectory(path: nextPath, forceAbout: true) }
+                    }
+                }
             )
+            .environmentObject(store)
         }
     }
 
     private var quotaCard: some View {
         let quota = result?.quota
         let activeRemote = quota?.remote ?? breadcrumbs.remote
+        let activeDetail = result?.remoteDetails?.first(where: { $0.name == activeRemote })
         let total = max(0, quota?.totalBytes ?? 0)
         let used = max(0, quota?.usedBytes ?? 0)
         let ratio = (quota?.hasQuota == true && total > 0) ? min(1.0, max(0.0, Double(used) / Double(total))) : 0.0
@@ -111,6 +185,9 @@ struct RcloneFilesPanelView: View {
                 Text("远端存储空间")
                     .font(.subheadline.weight(.semibold))
                 StatusBadge(text: activeRemote, color: .secondary, compact: true)
+                if let label = activeDetail?.label, !label.isEmpty, label != "rclone 云盘" {
+                    StatusBadge(text: label, color: .blue, compact: true)
+                }
                 Spacer()
                 Button {
                     Task { await refreshQuotaOnly() }
@@ -195,6 +272,50 @@ struct RcloneFilesPanelView: View {
                 }
 
                 Button {
+                    remoteManagerInitialTab = .list
+                    showRemoteManager = true
+                } label: {
+                    Label("管理云盘", systemImage: "externaldrive.badge.icloud")
+                        .font(.caption.weight(.medium))
+                        .foregroundColor(.green)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Color.green.opacity(0.14), in: Capsule())
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    newFolderName = ""
+                    showNewFolderAlert = true
+                } label: {
+                    Label("新建目录", systemImage: "folder.badge.plus")
+                        .font(.caption.weight(.medium))
+                        .foregroundColor(.green)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Color.green.opacity(0.14), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(loading || busyOp)
+
+                Button {
+                    withAnimation {
+                        selectionMode.toggle()
+                        if !selectionMode {
+                            selectedPaths.removeAll()
+                        }
+                    }
+                } label: {
+                    Label(selectionMode ? "完成多选" : "多选", systemImage: selectionMode ? "checkmark.circle.fill" : "checklist")
+                        .font(.caption.weight(.medium))
+                        .foregroundColor(selectionMode ? .white : .primary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(selectionMode ? Color.accentColor : Color.secondary.opacity(0.12), in: Capsule())
+                }
+                .buttonStyle(.plain)
+
+                Button {
                     if let p = parentPath {
                         Task { await loadDirectory(path: p, forceAbout: false) }
                     }
@@ -237,7 +358,7 @@ struct RcloneFilesPanelView: View {
                 }
 
                 Button {
-                    copyPath(result?.path ?? (currentPath.isEmpty ? breadcrumbs.remote : currentPath))
+                    copyPath(activeDirPath)
                 } label: {
                     Label("复制路径", systemImage: "doc.on.doc")
                         .font(.caption.weight(.medium))
@@ -301,17 +422,16 @@ struct RcloneFilesPanelView: View {
                         .foregroundColor(.red)
                         .multilineTextAlignment(.center)
                     HStack(spacing: 10) {
+                        Button("添加 / 管理云盘") {
+                            remoteManagerInitialTab = .add
+                            showRemoteManager = true
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.green)
                         Button("重新加载") {
                             Task { await loadDirectory(path: currentPath.isEmpty ? breadcrumbs.remote : currentPath, forceAbout: true) }
                         }
                         .buttonStyle(.bordered)
-                        if !store.filteredActiveSessions.isEmpty {
-                            Button("前往 Jasna 配置 rclone") {
-                                store.openJasna(session: session)
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .tint(.green)
-                        }
                     }
                 }
                 .frame(maxWidth: .infinity)
@@ -323,15 +443,24 @@ struct RcloneFilesPanelView: View {
                         .foregroundStyle(.secondary)
                     Text("目录 \(res.path) 尚未创建")
                         .font(.caption.weight(.semibold))
-                    Text("首次自动上传修复视频时 rclone 会自动创建该目录；您也可以先返回远端根目录查看已有文件。")
+                    Text("可直接创建此目录以便将本地文件复制到此处，或先返回远端根目录查看已有文件。")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
-                    Button("前往 \(breadcrumbs.remote) 根目录") {
-                        Task { await loadDirectory(path: breadcrumbs.remote, forceAbout: false) }
+                    HStack(spacing: 10) {
+                        if res.path != breadcrumbs.remote {
+                            Button("立即创建此目录") {
+                                Task { await createCurrentMissingDir(res.path) }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(.green)
+                            .disabled(busyOp)
+                        }
+                        Button("前往 \(breadcrumbs.remote) 根目录") {
+                            Task { await loadDirectory(path: breadcrumbs.remote, forceAbout: false) }
+                        }
+                        .buttonStyle(.bordered)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.green)
                 }
                 .frame(maxWidth: .infinity)
                 .padding(24)
@@ -355,9 +484,31 @@ struct RcloneFilesPanelView: View {
 
     private func entryRow(_ entry: RcloneEntry) -> some View {
         let isBusyDelete = deletingPath == entry.path
+        let isSelected = selectedPaths.contains(entry.path)
         return HStack(spacing: 10) {
+            if selectionMode {
+                Button {
+                    if isSelected {
+                        selectedPaths.remove(entry.path)
+                    } else {
+                        selectedPaths.insert(entry.path)
+                    }
+                } label: {
+                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                        .foregroundColor(isSelected ? .accentColor : .secondary)
+                        .font(.body)
+                }
+                .buttonStyle(.plain)
+            }
+
             Button {
-                if entry.isDir {
+                if selectionMode {
+                    if isSelected {
+                        selectedPaths.remove(entry.path)
+                    } else {
+                        selectedPaths.insert(entry.path)
+                    }
+                } else if entry.isDir {
                     Task { await loadDirectory(path: entry.path, forceAbout: false) }
                 } else {
                     copyPath(entry.path)
@@ -389,35 +540,114 @@ struct RcloneFilesPanelView: View {
             }
             .buttonStyle(.plain)
 
-            Button {
-                copyPath(entry.path)
-            } label: {
-                Image(systemName: "doc.on.doc")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(6)
-            }
-            .buttonStyle(.plain)
-
-            Button {
-                pendingDeleteEntry = entry
-            } label: {
-                if isBusyDelete {
-                    ProgressView()
-                        .controlSize(.mini)
-                        .padding(6)
-                } else {
-                    Image(systemName: "trash")
-                        .font(.caption)
-                        .foregroundColor(.red)
-                        .padding(6)
+            if !selectionMode {
+                if let onRequestTransferToLocal {
+                    Button {
+                        onRequestTransferToLocal(
+                            [RcloneTransferSourceInput(path: entry.path, isDir: entry.isDir, name: entry.name)],
+                            "copy",
+                            activeDirPath
+                        )
+                    } label: {
+                        Image(systemName: "arrow.down.doc")
+                            .font(.caption)
+                            .foregroundColor(.blue)
+                            .padding(6)
+                    }
+                    .buttonStyle(.plain)
                 }
+
+                Button {
+                    pendingDeleteItems = [RcloneDeleteItem(path: entry.path, isDir: entry.isDir)]
+                    showBatchDeleteConfirm = true
+                } label: {
+                    if isBusyDelete {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .padding(6)
+                    } else {
+                        Image(systemName: "trash")
+                            .font(.caption)
+                            .foregroundColor(.red)
+                            .padding(6)
+                    }
+                }
+                .buttonStyle(.plain)
+                .disabled(isBusyDelete)
             }
-            .buttonStyle(.plain)
-            .disabled(isBusyDelete)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
+        .background(isSelected && selectionMode ? Color.accentColor.opacity(0.08) : Color.clear)
+        .contextMenu {
+            if let onRequestTransferToLocal {
+                Button {
+                    onRequestTransferToLocal(
+                        [RcloneTransferSourceInput(path: entry.path, isDir: entry.isDir, name: entry.name)],
+                        "copy",
+                        activeDirPath
+                    )
+                } label: {
+                    Label("复制到本地 (\(localCurrentPath))...", systemImage: "arrow.down.doc")
+                }
+                Button {
+                    onRequestTransferToLocal(
+                        [RcloneTransferSourceInput(path: entry.path, isDir: entry.isDir, name: entry.name)],
+                        "move",
+                        activeDirPath
+                    )
+                } label: {
+                    Label("移动到本地...", systemImage: "folder.badge.minus")
+                }
+                Divider()
+            }
+            Button {
+                renameTarget = entry
+                renameText = entry.name
+            } label: {
+                Label("重命名", systemImage: "pencil")
+            }
+            Button {
+                copyPath(entry.path)
+            } label: {
+                Label("复制 rclone 路径", systemImage: "doc.on.doc")
+            }
+            Divider()
+            Button(role: .destructive) {
+                pendingDeleteItems = [RcloneDeleteItem(path: entry.path, isDir: entry.isDir)]
+                showBatchDeleteConfirm = true
+            } label: {
+                Label("删除", systemImage: "trash")
+            }
+        }
+    }
+
+    private var batchActionBar: some View {
+        HStack(spacing: 12) {
+            if let onRequestTransferToLocal {
+                Button("复制到本地") {
+                    let sources = selectedEntries.map {
+                        RcloneTransferSourceInput(path: $0.path, isDir: $0.isDir, name: $0.name)
+                    }
+                    onRequestTransferToLocal(sources, "copy", activeDirPath)
+                }
+                Button("移动到本地") {
+                    let sources = selectedEntries.map {
+                        RcloneTransferSourceInput(path: $0.path, isDir: $0.isDir, name: $0.name)
+                    }
+                    onRequestTransferToLocal(sources, "move", activeDirPath)
+                }
+            }
+            Spacer()
+            Button("删除 (\(selectedEntries.count))", role: .destructive) {
+                pendingDeleteItems = selectedEntries.map { RcloneDeleteItem(path: $0.path, isDir: $0.isDir) }
+                showBatchDeleteConfirm = true
+            }
+        }
+        .font(.subheadline.weight(.medium))
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(.ultraThinMaterial)
     }
 
     @ViewBuilder
@@ -445,6 +675,7 @@ struct RcloneFilesPanelView: View {
         guard !session.isEmpty else { return }
         loading = true
         errorMsg = ""
+        selectedPaths.removeAll()
         defer { loading = false }
         do {
             let res = try await store.api.jasnaRcloneFiles(
@@ -455,6 +686,7 @@ struct RcloneFilesPanelView: View {
             )
             result = res
             currentPath = res.path
+            onPathChanged?(res.path, res.defaultPath, res.remotes)
             if let q = res.quota, q.hasQuota {
                 onQuotaUpdated?(q)
             }
@@ -490,13 +722,73 @@ struct RcloneFilesPanelView: View {
         }
     }
 
-    private func deleteEntry(_ entry: RcloneEntry) async {
-        deletingPath = entry.path
-        defer { deletingPath = "" }
+    private func createFolder() async {
+        let trimmed = newFolderName.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        newFolderName = ""
+        guard !trimmed.isEmpty else { return }
+        let base = activeDirPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let target = base.hasSuffix(":") ? "\(base)\(trimmed)" : "\(base)/\(trimmed)"
+        busyOp = true
+        defer { busyOp = false }
         do {
-            try await store.api.jasnaRcloneDelete(session: session, path: entry.path, isDir: entry.isDir)
-            store.showToast(.success, title: "已删除远端条目", detail: entry.name)
-            await loadDirectory(path: currentPath, forceAbout: true)
+            let created = try await store.api.jasnaRcloneMkdir(session: session, path: target)
+            store.showToast(.success, title: "已创建云盘目录", detail: created)
+            await loadDirectory(path: activeDirPath, forceAbout: false)
+        } catch {
+            store.showToast(.error, title: "创建目录失败", detail: error.localizedDescription)
+        }
+    }
+
+    private func createCurrentMissingDir(_ targetPath: String) async {
+        busyOp = true
+        defer { busyOp = false }
+        do {
+            let created = try await store.api.jasnaRcloneMkdir(session: session, path: targetPath)
+            store.showToast(.success, title: "已创建云盘目录", detail: created)
+            await loadDirectory(path: created, forceAbout: false)
+        } catch {
+            store.showToast(.error, title: "创建目录失败", detail: error.localizedDescription)
+        }
+    }
+
+    private func performRename() async {
+        guard let target = renameTarget else { return }
+        let newName = renameText.trimmingCharacters(in: .whitespacesAndNewlines)
+        renameTarget = nil
+        guard !newName.isEmpty else { return }
+        busyOp = true
+        defer { busyOp = false }
+        do {
+            let dest = try await store.api.jasnaRcloneRename(session: session, source: target.path, newName: newName)
+            store.showToast(.success, title: "重命名成功", detail: dest)
+            await loadDirectory(path: activeDirPath, forceAbout: false)
+        } catch {
+            store.showToast(.error, title: "重命名失败", detail: error.localizedDescription)
+        }
+    }
+
+    private func performDelete(items: [RcloneDeleteItem]) async {
+        guard !items.isEmpty else { return }
+        pendingDeleteItems = []
+        if items.count == 1 {
+            deletingPath = items[0].path
+        } else {
+            busyOp = true
+        }
+        defer {
+            deletingPath = ""
+            busyOp = false
+        }
+        do {
+            if items.count == 1 {
+                try await store.api.jasnaRcloneDelete(session: session, path: items[0].path, isDir: items[0].isDir)
+            } else {
+                _ = try await store.api.jasnaRcloneBatchDelete(session: session, items: items)
+            }
+            selectionMode = false
+            selectedPaths.removeAll()
+            store.showToast(.success, title: "已删除 \(items.count) 项云盘条目")
+            await loadDirectory(path: activeDirPath, forceAbout: true)
         } catch {
             store.showToast(.error, title: "删除失败", detail: error.localizedDescription)
         }

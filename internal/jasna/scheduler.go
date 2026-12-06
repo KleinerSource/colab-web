@@ -1534,7 +1534,7 @@ func (s *Scheduler) resolveNodeDisplayMeta(nodeKey string) (name, provider strin
 	return name, provider
 }
 
-func canAdoptActiveRemoteAttempt(mt ManagedTask, nodeKey string, rt TaskStatus, now time.Time) bool {
+func canAdoptActiveRemoteAttempt(mt ManagedTask, nodeKey string, rt TaskStatus, ovCollectedAt, now time.Time) bool {
 	switch mt.State {
 	case StatePending, StatePaused, StateFailed, StateCancelled:
 	default:
@@ -1574,6 +1574,11 @@ func canAdoptActiveRemoteAttempt(mt ManagedTask, nodeKey string, rt TaskStatus, 
 	}
 	if (mt.State == StatePending || mt.State == StatePaused) && rt.TmuxAlive {
 		if isOfflineDisconnectAttemptError(latestAttempt.Error) {
+			if !ovCollectedAt.IsZero() {
+				if fin, okFin := parseTaskTimestamp(latestAttempt.FinishedAt); okFin && !ovCollectedAt.After(fin) {
+					return false
+				}
+			}
 			return true
 		}
 		if fin, okFin := parseTaskTimestamp(latestAttempt.FinishedAt); okFin {
@@ -1640,6 +1645,232 @@ func reconcileAdoptedTaskAttempt(t *ManagedTask, nodeKey, nodeName, provider, gp
 	})
 }
 
+func canAdoptSucceededRemoteAttempt(mt ManagedTask, nodeKey string, rt TaskStatus) bool {
+	if rt.LocalOnly || !strings.EqualFold(strings.TrimSpace(rt.Stage), "succeeded") {
+		return false
+	}
+	switch mt.State {
+	case StatePending, StatePaused, StateFailed, StateRunning, StateDispatching:
+	default:
+		return false
+	}
+	if mt.RemoteTaskID != "" && mt.RemoteTaskID == rt.ID {
+		return true
+	}
+
+	canonNode := canonicalSessionKey(nodeKey)
+	matchIdx := -1
+	for i := len(mt.Attempts) - 1; i >= 0; i-- {
+		att := mt.Attempts[i]
+		if att.RemoteTaskID != rt.ID {
+			continue
+		}
+		if att.NodeKey == "" || att.NodeKey == nodeKey || (canonNode != "" && canonicalSessionKey(att.NodeKey) == canonNode) {
+			matchIdx = i
+			break
+		}
+	}
+	if matchIdx >= 0 {
+		att := mt.Attempts[matchIdx]
+		if att.Status == "succeeded" || att.Status == "cancelled" {
+			return false
+		}
+		if matchIdx < len(mt.Attempts)-1 {
+			return false
+		}
+		if att.Status == "running" {
+			return true
+		}
+		if att.Status == "failed" {
+			if isOfflineDisconnectAttemptError(att.Error) {
+				return true
+			}
+			fin := strings.TrimSpace(rt.FinishedAt)
+			if fin == "" {
+				return true
+			}
+			if att.FinishedAt == "" || !isLaterTimestamp(att.FinishedAt, fin) {
+				return true
+			}
+			return mt.State != StatePending || !isLaterTimestamp(mt.QueuedAt, fin)
+		}
+		return false
+	}
+
+	if len(mt.Attempts) == 0 {
+		return true
+	}
+	if mt.QueuedAt == "" || rt.CreatedAt == "" {
+		return true
+	}
+	return !isLaterTimestamp(mt.QueuedAt, rt.CreatedAt)
+}
+
+func reconcileSucceededTaskAttempt(t *ManagedTask, nodeKey, nodeName, provider, gpuIndex, remoteID, startedAt, finishedAt string) {
+	canonNode := canonicalSessionKey(nodeKey)
+	matchesAtt := func(att TaskAttempt) bool {
+		if att.RemoteTaskID != remoteID {
+			return false
+		}
+		if att.NodeKey == "" || att.NodeKey == nodeKey {
+			return true
+		}
+		return canonNode != "" && canonicalSessionKey(att.NodeKey) == canonNode
+	}
+
+	for i := len(t.Attempts) - 1; i >= 0; i-- {
+		if !matchesAtt(t.Attempts[i]) {
+			continue
+		}
+		t.Attempts[i].Status = "succeeded"
+		t.Attempts[i].Error = ""
+		t.Attempts[i].FinishedAt = finishedAt
+		if nodeName != "" {
+			t.Attempts[i].NodeName = nodeName
+		}
+		if provider != "" {
+			t.Attempts[i].Provider = provider
+		}
+		if gpuIndex != "" {
+			t.Attempts[i].GPUIndex = gpuIndex
+		}
+		if t.Attempts[i].StartedAt == "" && startedAt != "" {
+			t.Attempts[i].StartedAt = startedAt
+		}
+		if st, ok1 := parseTaskTimestamp(t.Attempts[i].StartedAt); ok1 {
+			if fin, ok2 := parseTaskTimestamp(finishedAt); ok2 && !fin.Before(st) {
+				t.Attempts[i].DurationSec = int64(fin.Sub(st).Seconds())
+			}
+		}
+		return
+	}
+
+	att := TaskAttempt{
+		Attempt:      len(t.Attempts) + 1,
+		NodeKey:      nodeKey,
+		NodeName:     nodeName,
+		Provider:     provider,
+		GPUIndex:     gpuIndex,
+		RemoteTaskID: remoteID,
+		StartedAt:    startedAt,
+		FinishedAt:   finishedAt,
+		Status:       "succeeded",
+	}
+	if st, ok1 := parseTaskTimestamp(startedAt); ok1 {
+		if fin, ok2 := parseTaskTimestamp(finishedAt); ok2 && !fin.Before(st) {
+			att.DurationSec = int64(fin.Sub(st).Seconds())
+		}
+	}
+	t.Attempts = append(t.Attempts, att)
+}
+
+func (s *Scheduler) reconcileSucceededRemoteTasksForNode(nodeKey string, ov *DeviceOverview, now time.Time) bool {
+	if s.poolStore == nil || ov == nil {
+		return false
+	}
+	nowISO := now.UTC().Format(time.RFC3339)
+	canonNode := canonicalSessionKey(nodeKey)
+	changed := false
+	metaResolved := false
+	var nodeName, nodeProvider string
+
+	for _, rt := range ov.Tasks {
+		if rt.LocalOnly || !strings.EqualFold(strings.TrimSpace(rt.Stage), "succeeded") {
+			continue
+		}
+		var mt ManagedTask
+		var found bool
+		if rt.PoolTaskID != "" {
+			mt, found = s.poolStore.Get(rt.PoolTaskID)
+		}
+		if !found {
+			mt, found = s.poolStore.FindByRemote(nodeKey, rt.ID)
+		}
+		if !found {
+			continue
+		}
+		switch mt.State {
+		case StatePending, StatePaused, StateFailed, StateRunning, StateDispatching:
+		default:
+			continue
+		}
+		if !metaResolved {
+			nodeName, nodeProvider = s.resolveNodeDisplayMeta(nodeKey)
+			metaResolved = true
+		}
+
+		adopted := false
+		updated, updatedOK := s.poolStore.UpdateIfExists(mt.ID, func(t *ManagedTask) bool {
+			if !canAdoptSucceededRemoteAttempt(*t, nodeKey, rt) {
+				return false
+			}
+			adopted = true
+			prevNode := t.AssignedNode
+
+			t.State = StateSucceeded
+			t.Stage = "succeeded"
+			if rt.LastStage != "" {
+				t.LastStage = rt.LastStage
+			}
+			t.Stages = append([]StageStep(nil), rt.Stages...)
+			t.Progress = 100
+			t.ProgressText = rt.ProgressText
+			t.NeedsConfirm = false
+			t.ConfirmPrompt = ""
+			t.TmuxAlive = false
+			t.WaitReason = ""
+			t.RetryAfter = ""
+			t.Error = ""
+			t.ExitCode = 0
+			t.AssignedNode = nodeKey
+			if nodeName != "" && (t.AssignedNodeName == "" || t.AssignedNodeName == prevNode || t.AssignedNodeName == nodeKey || canonicalSessionKey(prevNode) != canonNode) {
+				t.AssignedNodeName = nodeName
+			} else if t.AssignedNodeName == "" {
+				t.AssignedNodeName = nodeKey
+			}
+			if nodeProvider != "" {
+				t.AssignedProvider = nodeProvider
+			}
+			if g := normalizeGPUIndexKey(rt.GPUIndex); g != "" {
+				t.AssignedGPU = g
+			}
+			t.RemoteTaskID = rt.ID
+			if rt.OutputPath != "" {
+				t.OutputPath = rt.OutputPath
+			}
+			if rt.RemotePath != "" {
+				t.RemotePath = rt.RemotePath
+			}
+			if rt.TotalItems > 0 {
+				t.TotalItems = rt.TotalItems
+				t.CompletedItems = rt.CompletedItems
+				t.FailedItems = rt.FailedItems
+			}
+			if len(rt.Items) > 0 {
+				t.Items = append([]TaskItemStatus(nil), rt.Items...)
+			}
+			if rt.StartedAt != "" {
+				t.StartedAt = rt.StartedAt
+			} else if t.StartedAt == "" {
+				t.StartedAt = nowISO
+			}
+			finAt := strings.TrimSpace(rt.FinishedAt)
+			if finAt == "" {
+				finAt = nowISO
+			}
+			t.FinishedAt = finAt
+			t.UpdatedAt = nowISO
+			reconcileSucceededTaskAttempt(t, nodeKey, t.AssignedNodeName, t.AssignedProvider, t.AssignedGPU, rt.ID, t.StartedAt, finAt)
+			return true
+		})
+		if updatedOK && adopted {
+			changed = true
+			s.notifyManagedTerminal(updated)
+		}
+	}
+	return changed
+}
+
 func (s *Scheduler) reconcileActiveRemoteTasksForNode(nodeKey string, ov *DeviceOverview, now time.Time) bool {
 	if s.poolStore == nil || ov == nil {
 		return false
@@ -1678,7 +1909,7 @@ func (s *Scheduler) reconcileActiveRemoteTasksForNode(nodeKey string, ov *Device
 		adopted := false
 		updatedOK := false
 		_, updatedOK = s.poolStore.UpdateIfExists(mt.ID, func(t *ManagedTask) bool {
-			if !canAdoptActiveRemoteAttempt(*t, nodeKey, rt, now) {
+			if !canAdoptActiveRemoteAttempt(*t, nodeKey, rt, ov.CollectedAt, now) {
 				return false
 			}
 			adopted = true
@@ -1763,6 +1994,9 @@ func (s *Scheduler) reconcileCachedActiveRemoteTasks(nodesList []NodeScheduleCan
 		if ov == nil {
 			continue
 		}
+		if s.reconcileSucceededRemoteTasksForNode(nd.NodeKey, ov, now) {
+			changed = true
+		}
 		if s.reconcileActiveRemoteTasksForNode(nd.NodeKey, ov, now) {
 			changed = true
 		}
@@ -1804,6 +2038,12 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 	now := time.Now()
 	nowISO := now.UTC().Format(time.RFC3339)
 	canonNode := canonicalSessionKey(nodeKey)
+
+	// Reconcile completed remote tasks (even if previously transiently requeued) before active reconciliation.
+	if s.reconcileSucceededRemoteTasksForNode(nodeKey, ov, now) {
+		stateChanged = true
+		freedSlot = true
+	}
 
 	// Reconcile locally pending/paused/failed/cancelled pool tasks whose remote task is actively running on this node.
 	if s.reconcileActiveRemoteTasksForNode(nodeKey, ov, now) {
@@ -2448,6 +2688,9 @@ func (s *Scheduler) handleNodeOffline(nodeKey string, confirmed bool, colabRecla
 		delete(s.nodeOfflineStreak, canonKey)
 		s.mu.Unlock()
 	}
+	if s.mgr != nil {
+		s.mgr.purgeSessionCaches(nodeKey)
+	}
 
 	nowISO := time.Now().UTC().Format(time.RFC3339)
 	changed := false
@@ -2585,24 +2828,42 @@ func (s *Scheduler) notifyManagedTerminal(t ManagedTask) {
 	if label == "" {
 		label = ModelDisplayName(t.Spec.Model)
 	}
+	isTrial := strings.EqualFold(strings.TrimSpace(t.Spec.Mode), "trial")
 	switch t.State {
 	case StateSucceeded:
-		detail := "节点: " + t.AssignedNodeName + "\n输出文件: " + t.OutputPath
-		if t.TotalItems > 0 {
-			detail = fmt.Sprintf("节点: %s\n完成部数: %d/%d\n输出目录: %s", t.AssignedNodeName, t.CompletedItems, t.TotalItems, t.OutputPath)
+		var detail string
+		if isTrial {
+			if t.TotalItems > 0 {
+				detail = fmt.Sprintf("节点: %s\n模式: 试用测速（不生成成品文件）\n完成部数: %d/%d", t.AssignedNodeName, t.CompletedItems, t.TotalItems)
+			} else {
+				detail = fmt.Sprintf("节点: %s\n模式: 试用测速（不生成成品文件）", t.AssignedNodeName)
+			}
+		} else {
+			detail = "节点: " + t.AssignedNodeName + "\n输出文件: " + t.OutputPath
+			if t.TotalItems > 0 {
+				detail = fmt.Sprintf("节点: %s\n完成部数: %d/%d\n输出目录: %s", t.AssignedNodeName, t.CompletedItems, t.TotalItems, t.OutputPath)
+			}
 		}
 		if t.DurationSec > 0 {
 			detail += "\n总耗时: " + FormatDurationCN(t.DurationSec)
 		}
+		doneTitle := fmt.Sprintf("Jasna 视频修复完成 · %s (%s)", t.Title, label)
+		if isTrial {
+			doneTitle = fmt.Sprintf("Jasna 试用测速完成 · %s (%s)", t.Title, label)
+		}
 		s.recordPoolEvent(eventlog.LevelSuccess, "jasna.done",
-			fmt.Sprintf("Jasna 视频修复完成 · %s (%s)", t.Title, label), detail, t.AssignedNode, t.ID)
-		if t.Spec.AutoUpload && t.RemotePath != "" {
+			doneTitle, detail, t.AssignedNode, t.ID)
+		if !isTrial && t.Spec.AutoUpload && t.RemotePath != "" {
 			s.recordPoolEvent(eventlog.LevelSuccess, "jasna.uploaded",
 				fmt.Sprintf("Jasna 成品已上传 · %s", t.Title), "目标路径: "+t.RemotePath, t.AssignedNode, t.ID)
 		}
 		if s.mgr.notifier != nil {
-			s.mgr.notifier.NotifyJasnaEvent("done", t.AssignedNode, t.ID, label+" · "+t.Title, detail)
-			if t.Spec.AutoUpload && t.RemotePath != "" {
+			doneKind := "done"
+			if isTrial {
+				doneKind = "trial_done"
+			}
+			s.mgr.notifier.NotifyJasnaEvent(doneKind, t.AssignedNode, t.ID, label+" · "+t.Title, detail)
+			if !isTrial && t.Spec.AutoUpload && t.RemotePath != "" {
 				s.mgr.notifier.NotifyJasnaEvent("uploaded", t.AssignedNode, t.ID, label+" · "+t.Title, t.RemotePath)
 			}
 		}
@@ -2624,17 +2885,25 @@ func (s *Scheduler) notifyManagedTerminal(t ManagedTask) {
 		if t.DurationSec > 0 {
 			errDetail += " (耗时 " + FormatDurationCN(t.DurationSec) + ")"
 		}
-		eventTitle := fmt.Sprintf("Jasna 任务失败 · %s (%s)", t.Title, label)
+		taskKind := "任务"
+		if isTrial {
+			taskKind = "试用测速"
+		}
+		eventTitle := fmt.Sprintf("Jasna %s失败 · %s (%s)", taskKind, t.Title, label)
 		if isErrorPaused {
 			if t.RetryCount == 0 {
-				eventTitle = fmt.Sprintf("Jasna 任务遇到不可重试错误已暂停 · %s (%s)", t.Title, label)
+				eventTitle = fmt.Sprintf("Jasna %s遇到不可重试错误已暂停 · %s (%s)", taskKind, t.Title, label)
 			} else {
-				eventTitle = fmt.Sprintf("Jasna 任务重试失败已暂停 · %s (%s)", t.Title, label)
+				eventTitle = fmt.Sprintf("Jasna %s重试失败已暂停 · %s (%s)", taskKind, t.Title, label)
 			}
 		}
 		s.recordPoolEvent(eventlog.LevelError, "jasna.failed", eventTitle, errDetail, t.AssignedNode, t.ID)
 		if s.mgr.notifier != nil {
-			s.mgr.notifier.NotifyJasnaEvent("failed", t.AssignedNode, t.ID, label+" · "+t.Title, errDetail)
+			failKind := "failed"
+			if isTrial {
+				failKind = "trial_failed"
+			}
+			s.mgr.notifier.NotifyJasnaEvent(failKind, t.AssignedNode, t.ID, label+" · "+t.Title, errDetail)
 		}
 	}
 }
@@ -2690,14 +2959,13 @@ func stripExtProgressSig(sig string) string {
 }
 
 func isRemoteTaskActive(rt TaskStatus) bool {
-	if rt.TmuxAlive {
-		return true
-	}
 	switch strings.ToLower(strings.TrimSpace(rt.Stage)) {
+	case "succeeded", "failed", "cancelled":
+		return false
 	case "queued", "downloading", "activating", "scanning", "encoding", "denoising", "processing", "upscaling", "exporting", "uploading":
 		return true
 	default:
-		return false
+		return rt.TmuxAlive
 	}
 }
 

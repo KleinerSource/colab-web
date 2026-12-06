@@ -325,3 +325,60 @@ func detectRunningJasnaProcesses(jasnaRoot string) []string {
 	_ = jasnaRoot
 	return detectRunningJasnaFromSnapshots(procs, os.Getpid(), os.Getppid())
 }
+
+func launchDetachedWorker(logPath string, args ...string) (int, error) {
+	if len(args) == 0 {
+		return 0, fmt.Errorf("launchDetachedWorker: empty args")
+	}
+	if err := os.MkdirAll(filepath.Dir(logPath), 0o700); err != nil {
+		return 0, err
+	}
+	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return 0, err
+	}
+	cmd := exec.Command(selfExePath(), args...)
+	cmd.Stdin = nil
+	cmd.Stdout = logFile
+	cmd.Stderr = logFile
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if startErr := cmd.Start(); startErr != nil {
+		_ = logFile.Close()
+		return 0, startErr
+	}
+	_ = logFile.Close()
+	pid := 0
+	if cmd.Process != nil {
+		pid = cmd.Process.Pid
+		_ = cmd.Process.Release()
+	}
+	return pid, nil
+}
+
+func isProcessAlive(pid int) bool {
+	if pid <= 1 {
+		return false
+	}
+	if err := syscall.Kill(pid, 0); err != nil {
+		return false
+	}
+	if statRaw, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid)); err == nil {
+		if st, _, ok := parseProcStatMeta(string(statRaw)); ok && st == 'Z' {
+			return false
+		}
+	}
+	return true
+}
+
+func killProcessTree(pid int, sig syscall.Signal) error {
+	if pid <= 1 {
+		return nil
+	}
+	if err := syscall.Kill(-pid, sig); err == nil || err == syscall.ESRCH {
+		return nil
+	}
+	if err := syscall.Kill(pid, sig); err != nil && err != syscall.ESRCH {
+		return err
+	}
+	return nil
+}

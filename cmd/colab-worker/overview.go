@@ -787,6 +787,10 @@ func isActiveTaskStage(stage string) bool {
 	return false
 }
 
+func isTerminalTaskStage(stage string) bool {
+	return stage == "succeeded" || stage == "failed" || stage == "cancelled"
+}
+
 func cmdOverview(args []string) error {
 	var jasnaRoot, workDir string
 	maxConc := 3
@@ -1051,20 +1055,37 @@ func collectOverviewWithWorkDir(jasnaRoot, workDir string, maxConc int, state *w
 				hasWaiting = true
 			}
 		} else if !alive && isActiveTaskStage(t.Stage) {
-			if t.Stage != "" {
-				t.LastStage = t.Stage
+			if tmuxAlive(tname) {
+				alive = true
+				t.TmuxAlive = true
+			} else {
+				var fresh TaskStatus
+				if loadJSON(stPath, &fresh) == nil && fresh.Stage != "" {
+					if fresh.ID == "" {
+						fresh.ID = tid
+					}
+					if !isActiveTaskStage(fresh.Stage) {
+						t = fresh
+						t.TmuxAlive = false
+					}
+				}
+				if isActiveTaskStage(t.Stage) {
+					if t.Stage != "" {
+						t.LastStage = t.Stage
+					}
+					t.Stage = "failed"
+					if t.FinishedAt == "" {
+						t.FinishedAt = utcNow()
+					}
+					if t.Error == "" {
+						t.Error = "后台 tmux 进程意外退出，请检查处理日志"
+					}
+					_ = saveJSONAtomic(stPath, t)
+				}
 			}
-			t.Stage = "failed"
-			if t.FinishedAt == "" {
-				t.FinishedAt = utcNow()
-			}
-			if t.Error == "" {
-				t.Error = "后台 tmux 进程意外退出，请检查处理日志"
-			}
-			_ = saveJSONAtomic(stPath, t)
 		}
 
-		if alive || isActiveTaskStage(t.Stage) {
+		if isActiveTaskStage(t.Stage) || (alive && !isTerminalTaskStage(t.Stage)) {
 			runningCnt++
 		}
 		if state != nil && (alive || isActiveTaskStage(t.Stage)) {

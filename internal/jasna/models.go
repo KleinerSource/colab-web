@@ -286,10 +286,27 @@ type DeployRequest struct {
 
 // NodeRcloneConfig holds the live rclone.conf contents read from a node's disk.
 type NodeRcloneConfig struct {
-	Exists  bool     `json:"exists"`
-	Path    string   `json:"path,omitempty"`
-	Content string   `json:"content"`
-	Remotes []string `json:"remotes,omitempty"`
+	Exists        bool                 `json:"exists"`
+	Path          string               `json:"path,omitempty"`
+	Content       string               `json:"content"`
+	Remotes       []string             `json:"remotes,omitempty"`
+	RemoteDetails []RcloneRemoteDetail `json:"remote_details,omitempty"`
+}
+
+// RcloneRemoteDetail describes one configured remote section inside rclone.conf.
+type RcloneRemoteDetail struct {
+	Name     string `json:"name"`
+	Type     string `json:"type"`
+	Provider string `json:"provider,omitempty"`
+	Label    string `json:"label"`
+}
+
+// UpsertRcloneRemoteRequest creates or updates a named remote section in a node's rclone.conf.
+type UpsertRcloneRemoteRequest struct {
+	Name     string            `json:"name"`
+	Type     string            `json:"type"`
+	Provider string            `json:"provider,omitempty"`
+	Fields   map[string]string `json:"fields"`
 }
 
 // TaskInputManifestItem describes a single input source item passed to colab-worker.
@@ -445,11 +462,85 @@ type RcloneEntry struct {
 
 // RcloneListResult summarizes remote files in an rclone directory alongside available remotes and quota.
 type RcloneListResult struct {
-	Remote      string        `json:"remote"`
-	Path        string        `json:"path"`
-	DefaultPath string        `json:"default_path,omitempty"`
-	Remotes     []string      `json:"remotes,omitempty"`
-	Exists      bool          `json:"exists"`
-	Entries     []RcloneEntry `json:"entries"`
-	Quota       *RcloneQuota  `json:"quota,omitempty"`
+	Remote        string               `json:"remote"`
+	Path          string               `json:"path"`
+	DefaultPath   string               `json:"default_path,omitempty"`
+	Remotes       []string             `json:"remotes,omitempty"`
+	RemoteDetails []RcloneRemoteDetail `json:"remote_details,omitempty"`
+	Exists        bool                 `json:"exists"`
+	Entries       []RcloneEntry        `json:"entries"`
+	Quota         *RcloneQuota         `json:"quota,omitempty"`
+}
+
+// RcloneDeleteItem identifies a single rclone file or directory for batch deletion.
+type RcloneDeleteItem struct {
+	Path  string `json:"path"`
+	IsDir bool   `json:"is_dir"`
+}
+
+// RcloneTransferSourceInput describes one source item for a cross-pane transfer job.
+type RcloneTransferSourceInput struct {
+	Path  string `json:"path"`
+	IsDir bool   `json:"is_dir"`
+	Name  string `json:"name,omitempty"`
+}
+
+// SubmitRcloneTransferRequest launches an asynchronous transfer between node local filesystem and rclone remotes.
+type SubmitRcloneTransferRequest struct {
+	Direction string                      `json:"direction"` // local_to_rclone | rclone_to_local | rclone_to_rclone
+	Op        string                      `json:"op,omitempty"`
+	Overwrite bool                        `json:"overwrite,omitempty"`
+	SourceDir string                      `json:"source_dir,omitempty"`
+	DestDir   string                      `json:"dest_dir"`
+	Sources   []RcloneTransferSourceInput `json:"sources"`
+}
+
+// RcloneTransferItem tracks per-entry progress inside an RcloneTransferJob.
+type RcloneTransferItem struct {
+	Index           int     `json:"index"`
+	Name            string  `json:"name"`
+	SourcePath      string  `json:"source_path"`
+	DestPath        string  `json:"dest_path"`
+	IsDir           bool    `json:"is_dir"`
+	SizeBytes       int64   `json:"size_bytes,omitempty"`
+	Stage           string  `json:"stage"` // pending | running | succeeded | failed | cancelled
+	Progress        float64 `json:"progress"`
+	TransferredText string  `json:"transferred_text,omitempty"`
+	SpeedText       string  `json:"speed_text,omitempty"`
+	ETAText         string  `json:"eta_text,omitempty"`
+	Detail          string  `json:"detail,omitempty"`
+	Error           string  `json:"error,omitempty"`
+}
+
+// RcloneTransferJob describes a detached node-side rclone transfer job.
+type RcloneTransferJob struct {
+	ID          string               `json:"id"`
+	Session     string               `json:"session"`
+	Direction   string               `json:"direction"`
+	Op          string               `json:"op"`
+	Overwrite   bool                 `json:"overwrite"`
+	SourceDir   string               `json:"source_dir,omitempty"`
+	DestDir     string               `json:"dest_dir"`
+	Stage       string               `json:"stage"` // queued | running | succeeded | partial | failed | cancelled
+	Total       int                  `json:"total"`
+	Completed   int                  `json:"completed"`
+	Failed      int                  `json:"failed"`
+	Progress    float64              `json:"progress"`
+	SpeedText   string               `json:"speed_text,omitempty"`
+	ETAText     string               `json:"eta_text,omitempty"`
+	CurrentItem string               `json:"current_item,omitempty"`
+	PID         int                  `json:"pid,omitempty"`
+	CreatedAt   string               `json:"created_at,omitempty"`
+	StartedAt   string               `json:"started_at,omitempty"`
+	UpdatedAt   string               `json:"updated_at,omitempty"`
+	FinishedAt  string               `json:"finished_at,omitempty"`
+	DurationSec int64                `json:"duration_sec"`
+	Error       string               `json:"error,omitempty"`
+	Items       []RcloneTransferItem `json:"items"`
+}
+
+// RcloneTransferLogsResult holds the tail log lines for a transfer job.
+type RcloneTransferLogsResult struct {
+	ID    string   `json:"id"`
+	Lines []string `json:"lines"`
 }

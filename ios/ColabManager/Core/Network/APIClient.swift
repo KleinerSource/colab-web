@@ -1239,6 +1239,66 @@ final class APIClient {
         return try await request("/api/sessions/\(seg)/jasna/rclone/config", timeout: 30)
     }
 
+    func jasnaSaveRcloneConfig(session: String, content: String, clear: Bool = false) async throws -> NodeRcloneConfigResponse {
+        struct ReqBody: Encodable {
+            let content: String
+            let clear: Bool
+        }
+        let seg = Self.encodePathSegment(session)
+        return try await request(
+            "/api/sessions/\(seg)/jasna/rclone/config",
+            method: "PUT",
+            body: ReqBody(content: content, clear: clear),
+            timeout: 45
+        )
+    }
+
+    func jasnaUpsertRcloneRemote(
+        session: String,
+        payload: UpsertRcloneRemoteRequest
+    ) async throws -> (remote: String, config: NodeRcloneConfigResponse) {
+        struct Resp: Decodable {
+            let ok: Bool
+            let remote: String
+            let config: NodeRcloneConfigResponse
+        }
+        let seg = Self.encodePathSegment(session)
+        let resp: Resp = try await request(
+            "/api/sessions/\(seg)/jasna/rclone/remotes",
+            method: "POST",
+            body: payload,
+            timeout: 45
+        )
+        return (resp.remote, resp.config)
+    }
+
+    func jasnaDeleteRcloneRemote(session: String, remote: String) async throws -> NodeRcloneConfigResponse {
+        struct Resp: Decodable {
+            let ok: Bool
+            let config: NodeRcloneConfigResponse
+        }
+        let sSeg = Self.encodePathSegment(session)
+        let cleanRemote = remote.trimmingCharacters(in: CharacterSet(charactersIn: ":"))
+        let rSeg = Self.encodePathSegment(cleanRemote)
+        let resp: Resp = try await request(
+            "/api/sessions/\(sSeg)/jasna/rclone/remotes/\(rSeg)",
+            method: "DELETE",
+            timeout: 45
+        )
+        return resp.config
+    }
+
+    func jasnaTestRcloneRemote(session: String, target: String) async throws -> RcloneTestResponse {
+        struct ReqBody: Encodable { let target: String }
+        let seg = Self.encodePathSegment(session)
+        return try await request(
+            "/api/sessions/\(seg)/jasna/rclone/test",
+            method: "POST",
+            body: ReqBody(target: target),
+            timeout: 65
+        )
+    }
+
     func jasnaRcloneAbout(session: String, remote: String? = nil, force: Bool = false) async throws -> RcloneQuota {
         let seg = Self.encodePathSegment(session)
         var query: [URLQueryItem] = []
@@ -1282,6 +1342,131 @@ final class APIClient {
             method: "DELETE",
             body: ReqBody(path: path, is_dir: isDir),
             timeout: 65
+        )
+    }
+
+    func jasnaRcloneMkdir(session: String, path: String) async throws -> String {
+        struct ReqBody: Encodable { let path: String }
+        struct Resp: Decodable { let path: String }
+        let seg = Self.encodePathSegment(session)
+        let resp: Resp = try await request(
+            "/api/sessions/\(seg)/jasna/rclone/mkdir",
+            method: "POST",
+            body: ReqBody(path: path),
+            timeout: 50
+        )
+        return resp.path
+    }
+
+    func jasnaRcloneRename(session: String, source: String, dest: String? = nil, newName: String? = nil) async throws -> String {
+        struct ReqBody: Encodable {
+            let source: String
+            let dest: String?
+            let new_name: String?
+        }
+        struct Resp: Decodable { let dest: String }
+        let seg = Self.encodePathSegment(session)
+        let resp: Resp = try await request(
+            "/api/sessions/\(seg)/jasna/rclone/rename",
+            method: "POST",
+            body: ReqBody(source: source, dest: dest, new_name: newName),
+            timeout: 95
+        )
+        return resp.dest
+    }
+
+    func jasnaRcloneBatchDelete(session: String, items: [RcloneDeleteItem]) async throws -> [String] {
+        struct ReqBody: Encodable { let items: [RcloneDeleteItem] }
+        struct Resp: Decodable { let deleted: [String] }
+        let seg = Self.encodePathSegment(session)
+        let resp: Resp = try await request(
+            "/api/sessions/\(seg)/jasna/rclone/delete",
+            method: "POST",
+            body: ReqBody(items: items),
+            timeout: 120
+        )
+        return resp.deleted
+    }
+
+    func jasnaRcloneTransfers(session: String) async throws -> [RcloneTransferJob] {
+        let seg = Self.encodePathSegment(session)
+        let resp: RcloneTransferListResponse = try await request(
+            "/api/sessions/\(seg)/jasna/rclone/transfers",
+            timeout: 30
+        )
+        return resp.transfers
+    }
+
+    func jasnaSubmitRcloneTransfer(
+        session: String,
+        direction: String,
+        op: String,
+        overwrite: Bool,
+        sourceDir: String,
+        destDir: String,
+        sources: [RcloneTransferSourceInput]
+    ) async throws -> RcloneTransferJob {
+        struct ReqBody: Encodable {
+            let direction: String
+            let op: String
+            let overwrite: Bool
+            let source_dir: String
+            let dest_dir: String
+            let sources: [RcloneTransferSourceInput]
+        }
+        let seg = Self.encodePathSegment(session)
+        let resp: RcloneTransferSubmitResponse = try await request(
+            "/api/sessions/\(seg)/jasna/rclone/transfers",
+            method: "POST",
+            body: ReqBody(
+                direction: direction,
+                op: op,
+                overwrite: overwrite,
+                source_dir: sourceDir,
+                dest_dir: destDir,
+                sources: sources
+            ),
+            timeout: 40
+        )
+        return resp.transfer
+    }
+
+    func jasnaCancelRcloneTransfer(session: String, transferId: String) async throws {
+        let sSeg = Self.encodePathSegment(session)
+        let tSeg = Self.encodePathSegment(transferId)
+        let _: GenericOKResponse = try await request(
+            "/api/sessions/\(sSeg)/jasna/rclone/transfers/\(tSeg)/cancel",
+            method: "POST",
+            timeout: 30
+        )
+    }
+
+    func jasnaDeleteRcloneTransfer(session: String, transferId: String) async throws {
+        let sSeg = Self.encodePathSegment(session)
+        let tSeg = Self.encodePathSegment(transferId)
+        let _: GenericOKResponse = try await request(
+            "/api/sessions/\(sSeg)/jasna/rclone/transfers/\(tSeg)",
+            method: "DELETE",
+            timeout: 30
+        )
+    }
+
+    func jasnaClearRcloneTransfers(session: String) async throws {
+        let sSeg = Self.encodePathSegment(session)
+        let _: GenericOKResponse = try await request(
+            "/api/sessions/\(sSeg)/jasna/rclone/transfers",
+            method: "DELETE",
+            timeout: 30
+        )
+    }
+
+    func jasnaRcloneTransferLogs(session: String, transferId: String, tail: Int = 200) async throws -> RcloneTransferLogsResponse {
+        let sSeg = Self.encodePathSegment(session)
+        let tSeg = Self.encodePathSegment(transferId)
+        return try await request(
+            "/api/sessions/\(sSeg)/jasna/rclone/transfers/\(tSeg)/logs",
+            query: [URLQueryItem(name: "tail", value: String(tail))],
+            timeout: 30
         )
     }
 

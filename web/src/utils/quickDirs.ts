@@ -6,7 +6,7 @@ export interface QuickDirItem {
 const CUSTOM_QUICK_DIRS_PREFIX = 'jasna_custom_quick_dirs::';
 const DIR_HISTORY_PREFIX = 'jasna_dir_history::';
 const MAX_CUSTOM_QUICK_DIRS = 20;
-const MAX_DIR_HISTORY = 12;
+const MAX_DIR_HISTORY = 6;
 
 export function normalizeQuickDirPath(raw: string): string {
   const trimmed = (raw || '').trim().replace(/\/+/g, '/');
@@ -24,6 +24,21 @@ export function defaultQuickDirLabel(dirPath: string): string {
   if (norm === '/content/drive/MyDrive') return 'Google Drive';
   const last = norm.split('/').filter(Boolean).pop();
   return last || norm;
+}
+
+export function formatCompactDirPath(rawPath: string, maxLen = 28): string {
+  const norm = normalizeQuickDirPath(rawPath);
+  if (!norm) return (rawPath || '').trim();
+  if (norm.length <= maxLen) return norm;
+  const parts = norm.split('/').filter(Boolean);
+  if (parts.length >= 2) {
+    const tail2 = `…/${parts[parts.length - 2]}/${parts[parts.length - 1]}`;
+    if (tail2.length <= maxLen) return tail2;
+  }
+  if (parts.length >= 1) {
+    return `…/${parts[parts.length - 1]}`;
+  }
+  return norm;
 }
 
 function getStorageKey(prefix: string, session: string): string {
@@ -108,9 +123,15 @@ function saveDirHistory(session: string, list: string[]): string[] {
   return next;
 }
 
-export function recordDirHistory(session: string, rawPath: string): string[] {
+export function recordDirHistory(session: string, rawPath: string, excludePaths?: string[]): string[] {
   const norm = normalizeQuickDirPath(rawPath);
-  if (!norm) return loadDirHistory(session);
+  if (!norm || norm === '/' || norm === '~') return loadDirHistory(session);
+  if (excludePaths && excludePaths.length > 0) {
+    const excluded = new Set(
+      excludePaths.map((p) => normalizeQuickDirPath(p)).filter(Boolean)
+    );
+    if (excluded.has(norm)) return loadDirHistory(session);
+  }
   const prev = loadDirHistory(session).filter((p) => p !== norm);
   return saveDirHistory(session, [norm, ...prev]);
 }

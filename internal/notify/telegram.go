@@ -23,6 +23,7 @@ import (
 	"jasna-studio/internal/colab"
 	"jasna-studio/internal/config"
 	"jasna-studio/internal/jobs"
+	"jasna-studio/internal/nodes"
 )
 
 const (
@@ -145,6 +146,28 @@ func (n *TelegramNotifier) accountDisplayLabel(accountID string) string {
 }
 
 func (n *TelegramNotifier) sessionAccountLabel(rawSession string) (accountLabel, displaySession string) {
+	if nk, err := nodes.ParseNodeKey(rawSession); err == nil {
+		switch nk.Provider {
+		case nodes.ProviderLocal:
+			name := "本机节点"
+			if n.store != nil {
+				if custom := strings.TrimSpace(n.store.GetLocalNode().Name); custom != "" {
+					name = custom
+				}
+			}
+			return "", name
+		case nodes.ProviderSSH:
+			name := nk.ID
+			if n.store != nil {
+				if cfg, ok := n.store.GetSSHNode(nk.ID); ok {
+					if custom := strings.TrimSpace(cfg.Name); custom != "" {
+						name = custom
+					}
+				}
+			}
+			return "", name
+		}
+	}
 	ref, err := colab.ParseSessionRef(rawSession, config.DefaultSystemAccountID)
 	if err != nil {
 		return "", rawSession
@@ -855,14 +878,22 @@ func (n *TelegramNotifier) NotifyJasnaEvent(eventKind, session, taskID, modelLab
 		allowed = tg.NotifyJasnaDone
 		eventType = "jasna_done"
 		header = "🎬 <b>Jasna LTX 视频修复完成</b>"
+	case "trial_done":
+		allowed = tg.NotifyJasnaDone
+		eventType = "jasna_trial_done"
+		header = "⚡ <b>Jasna LTX 试用测速完成</b>"
 	case "uploaded":
 		allowed = tg.NotifyJasnaUploaded
 		eventType = "jasna_uploaded"
-		header = "☁️ <b>Jasna 成品已自动上传至 Google Drive</b>"
+		header = "☁️ <b>Jasna 成品已自动上传/归档</b>"
 	case "failed":
 		allowed = tg.NotifyJasnaFailed
 		eventType = "jasna_failed"
 		header = "❌ <b>Jasna LTX 任务失败</b>"
+	case "trial_failed":
+		allowed = tg.NotifyJasnaFailed
+		eventType = "jasna_trial_failed"
+		header = "❌ <b>Jasna LTX 试用测速失败</b>"
 	default:
 		return
 	}

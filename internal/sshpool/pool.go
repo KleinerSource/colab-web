@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"jasna-studio/internal/colab"
@@ -1113,14 +1114,83 @@ func (p *Pool) Exec(ctx context.Context, session, command string, stdin io.Reade
 	}
 }
 
-// OpenReadStream stats a remote file and returns a zero-buffering binary stream with exact byte size.
+func parseReadStreamStatOutput(raw string) (isDir bool, isRegular bool, size int64, readable bool, err error) {
+	parts := strings.Split(strings.TrimSpace(raw), "|")
+	if len(parts) < 2 {
+		return false, false, 0, false, errors.New("无法解析远端文件大小信息")
+	}
+	fileType := strings.ToLower(strings.TrimSpace(parts[0]))
+	isDir = strings.Contains(fileType, "directory")
+	isRegular = strings.Contains(fileType, "regular")
+	size, err = strconv.ParseInt(strings.TrimSpace(parts[1]), 10, 64)
+	if err != nil {
+		return false, false, 0, false, fmt.Errorf("解析文件大小失败: %w", err)
+	}
+	readable = true
+	if len(parts) >= 3 {
+		readable = strings.TrimSpace(parts[2]) != "N"
+	}
+	return isDir, isRegular, size, readable, nil
+}
+
+func buildReadStreamCommand(remotePath string, isRegular bool, size int64) string {
+	quoted := shellQuote(remotePath)
+	if isRegular && size > 0 {
+		// Cap rapidly growing regular files (such as active logs) at the stat-time
+		// snapshot size so the download always reaches a clean EOF.
+		return fmt.Sprintf("head -c %d < %s", size, quoted)
+	}
+	return fmt.Sprintf("cat < %s", quoted)
+}
+
+type sshStreamReadCloser struct {
+	stdout     io.Reader
+	sess       *ssh.Session
+	errBuf     *bytes.Buffer
+	remotePath string
+	ctx        context.Context
+	waitOnce   sync.Once
+	waitErr    error
+	closed     atomic.Bool
+	releaseFn  func()
+}
+
+func (r *sshStreamReadCloser) wait() error {
+	r.waitOnce.Do(func() {
+		r.waitErr = r.sess.Wait()
+	})
+	return r.waitErr
+}
+
+func (r *sshStreamReadCloser) Read(p []byte) (int, error) {
+	n, err := r.stdout.Read(p)
+	if err == io.EOF && !r.closed.Load() && r.ctx.Err() == nil {
+		if wErr := r.wait(); wErr != nil {
+			msg := strings.TrimSpace(r.errBuf.String())
+			if msg == "" {
+				msg = wErr.Error()
+			}
+			return n, fmt.Errorf("读取远端文件 %s 失败: %s", r.remotePath, msg)
+		}
+	}
+	return n, err
+}
+
+func (r *sshStreamReadCloser) Close() error {
+	if r.releaseFn != nil {
+		r.releaseFn()
+	}
+	return nil
+}
+
+// OpenReadStream stats a remote file and returns a zero-buffering binary stream bounded to a snapshot for growing regular files.
 func (p *Pool) OpenReadStream(ctx context.Context, session, remotePath string) (int64, io.ReadCloser, func(), error) {
 	lease, err := p.AcquireForData(ctx, session, false)
 	if err != nil {
 		return 0, nil, nil, err
 	}
 
-	// Step 1: exact stat over data/shared channel
+	// Step 1: stat + readability check over data/shared channel
 	var statSess *ssh.Session
 	lease, statSess, err = p.openSessionWithScaleOut(ctx, session, laneData, lease)
 	if err != nil {
@@ -1130,34 +1200,46 @@ func (p *Pool) OpenReadStream(ctx context.Context, session, remotePath string) (
 	var statOut, statErr bytes.Buffer
 	statSess.Stdout = &statOut
 	statSess.Stderr = &statErr
-	statCmd := p.wrapNodeCommand(session, fmt.Sprintf("stat -L -c '%%F|%%s' -- %s", shellQuote(remotePath)))
-	if runErr := statSess.Run(statCmd); runErr != nil {
+	statCmd := p.wrapNodeCommand(
+		session,
+		fmt.Sprintf(
+			"p=%s; out=$(stat -L -c '%%F|%%s' -- \"$p\") || exit $?; if [ -r \"$p\" ]; then printf '%%s|R\\n' \"$out\"; else printf '%%s|N\\n' \"$out\"; fi",
+			shellQuote(remotePath),
+		),
+	)
+	stopStatWatch := context.AfterFunc(ctx, func() {
 		_ = statSess.Close()
+	})
+	runErr := statSess.Run(statCmd)
+	stopStatWatch()
+	_ = statSess.Close()
+	if runErr != nil {
 		lease.Release()
+		if ctx.Err() != nil {
+			return 0, nil, nil, ctx.Err()
+		}
 		msg := strings.TrimSpace(statErr.String())
 		if msg == "" {
 			msg = runErr.Error()
 		}
 		return 0, nil, nil, fmt.Errorf("无法读取远端文件 %s: %s", remotePath, msg)
 	}
-	_ = statSess.Close()
 
-	parts := strings.SplitN(strings.TrimSpace(statOut.String()), "|", 2)
-	if len(parts) != 2 {
+	isDir, isRegular, size, readable, parseErr := parseReadStreamStatOutput(statOut.String())
+	if parseErr != nil {
 		lease.Release()
-		return 0, nil, nil, errors.New("无法解析远端文件大小信息")
+		return 0, nil, nil, parseErr
 	}
-	if strings.Contains(strings.ToLower(parts[0]), "directory") {
+	if isDir {
 		lease.Release()
 		return 0, nil, nil, errors.New("暂不支持直接下载整个目录，请先使用「打包 ZIP」后下载")
 	}
-	size, err := strconv.ParseInt(strings.TrimSpace(parts[1]), 10, 64)
-	if err != nil {
+	if !readable {
 		lease.Release()
-		return 0, nil, nil, fmt.Errorf("解析文件大小失败: %w", err)
+		return 0, nil, nil, fmt.Errorf("无法读取远端文件 %s: 权限不足 (Permission denied)", remotePath)
 	}
 
-	// Step 2: open streaming binary `cat` channel
+	// Step 2: open streaming binary channel
 	var streamSess *ssh.Session
 	lease, streamSess, err = p.openSessionWithScaleOut(ctx, session, laneData, lease)
 	if err != nil {
@@ -1173,22 +1255,44 @@ func (p *Pool) OpenReadStream(ctx context.Context, session, remotePath string) (
 	var errBuf bytes.Buffer
 	streamSess.Stderr = &errBuf
 
-	catCmd := p.wrapNodeCommand(session, "cat -- "+shellQuote(remotePath))
-	if err := streamSess.Start(catCmd); err != nil {
+	readCmd := p.wrapNodeCommand(session, buildReadStreamCommand(remotePath, isRegular, size))
+	if err := streamSess.Start(readCmd); err != nil {
 		_ = streamSess.Close()
 		lease.Release()
 		return 0, nil, nil, err
 	}
 
+	stopStreamWatch := context.AfterFunc(ctx, func() {
+		_ = streamSess.Close()
+	})
+	rc := &sshStreamReadCloser{
+		stdout:     stdout,
+		sess:       streamSess,
+		errBuf:     &errBuf,
+		remotePath: remotePath,
+		ctx:        ctx,
+	}
+
 	var closeOnce sync.Once
 	releaseFn := func() {
 		closeOnce.Do(func() {
+			rc.closed.Store(true)
+			stopStreamWatch()
 			_ = streamSess.Close()
-			_ = streamSess.Wait()
+			waitDone := make(chan struct{})
+			go func() {
+				_ = rc.wait()
+				close(waitDone)
+			}()
+			select {
+			case <-waitDone:
+			case <-time.After(3 * time.Second):
+			}
 			lease.Release()
 		})
 	}
-	return size, io.NopCloser(stdout), releaseFn, nil
+	rc.releaseFn = releaseFn
+	return size, rc, releaseFn, nil
 }
 
 // OpenWriteStream streams data directly into a remote file atomically over the shared SSH tunnel.

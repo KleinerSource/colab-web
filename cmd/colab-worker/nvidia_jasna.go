@@ -1197,27 +1197,49 @@ func cmdTestUpload() error {
 		if installedNow {
 			prefix = "已自动下载并部署 rclone。\n"
 		}
-		return respond(false, prefix+"尚未配置 rclone.conf。请点击「凭证与配置」粘贴或导入 rclone.conf（支持本机 rclone authorize \"drive\" 或远端终端 rclone config），保存并测试同步后即可自动上传。")
+		return respond(false, prefix+"尚未配置 rclone.conf。请点击「凭证与配置」添加云盘或导入 rclone.conf（支持 Google Drive、OneDrive、S3/R2/OSS、WebDAV/AList、SFTP、B2、PikPak 等），保存并测试连接后即可使用。")
 	}
 	driveDest := strings.TrimSpace(req.DriveDest)
 	if driveDest == "" {
-		driveDest = "gdrive:Jasna/output"
+		defaultRemote := "gdrive"
+		if remotes := parseRcloneRemotesFromFile(rcPath); len(remotes) > 0 {
+			defaultRemote = remotes[0]
+		}
+		driveDest = defaultRemote + ":Jasna/output"
 	}
 	remote := strings.SplitN(driveDest, ":", 2)[0] + ":"
 	if !reRcloneRemote.MatchString(remote) {
-		return respond(false, "远程名应形如 gdrive:")
+		return respond(false, "远程名应形如 gdrive: 或 onedrive:")
 	}
 
+	remoteType, provider := lookupRcloneRemoteType(rcPath, remote)
+	providerLabel := rcloneProviderDisplayLabel(remoteType, provider)
+	env := append(buildProxyEnv(req.HTTPProxy, req.HTTPSProxy, req.NoProxy), "RCLONE_CONFIG="+rcPath)
+
 	cmd := exec.Command(rcloneBin, "lsd", remote)
-	cmd.Env = append(buildProxyEnv(req.HTTPProxy, req.HTTPSProxy, req.NoProxy), "RCLONE_CONFIG="+rcPath)
+	cmd.Env = env
 	out, runErr := cmd.CombinedOutput()
+	if runErr != nil {
+		// Some bucket-scoped S3/WebDAV configs fail on bare `remote:` lsd; try listing first bucket/subpath.
+		sub := strings.Trim(strings.TrimPrefix(driveDest, remote), "/ ")
+		if sub != "" {
+			firstSeg := strings.SplitN(sub, "/", 2)[0]
+			fallbackTarget := remote + firstSeg
+			fbCmd := exec.Command(rcloneBin, "lsf", "--max-depth", "1", fallbackTarget)
+			fbCmd.Env = env
+			if fbOut, fbErr := fbCmd.CombinedOutput(); fbErr == nil {
+				out = fbOut
+				runErr = nil
+			}
+		}
+	}
 	if runErr != nil {
 		msg := strings.TrimSpace(string(out))
 		if msg == "" {
 			msg = "rclone 连接测试失败: " + runErr.Error()
 		}
 		if strings.Contains(msg, "didn't find section in config file") {
-			msg += "\n提示：请检查「Drive 目标目录」冒号前的远程名（如 gdrive:）是否与 rclone.conf 中的 [section] 名称一致。"
+			msg += "\n提示：请检查「rclone 目标目录」冒号前的远程名是否与 rclone.conf 中的 [section] 名称一致。"
 		}
 		if installedNow {
 			msg += "\n（提示：已自动完成 rclone 下载与部署，请检查 rclone.conf 凭证或远程目录配置）"
@@ -1225,10 +1247,11 @@ func cmdTestUpload() error {
 		return respond(false, msg)
 	}
 	msg := strings.TrimSpace(string(out))
+	okLine := fmt.Sprintf("%s (%s) 连接正常。", providerLabel, remote)
 	if msg == "" {
-		msg = "Google Drive 连接正常。"
+		msg = okLine
 	} else {
-		msg = msg + "\nGoogle Drive 连接正常。"
+		msg = msg + "\n" + okLine
 	}
 	if installedNow {
 		msg = "已自动下载并部署 rclone。\n" + msg

@@ -2,6 +2,38 @@
 
 本项目所有重要版本变更均记录在此文件中。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，版本号遵循语义化版本规范。
 
+## [0.9.0] - 2026-12-06
+
+### 新增与改进
+
+- **重构本地文件管理与 rclone 云盘管理为统一双栏互通工作台（Worker + 后端 + Web + iOS）**：
+  - **Worker 双向异步传输引擎与完整云盘操作（[`cmd/colab-worker`](cmd/colab-worker/rclone_transfer.go)）**：升级 `colab-worker` 至 `2.4.0`，新增 `rclone-mkdir`、`rclone-rename`、批量 `rclone-delete` 以及独立后台传输进程管理（`rclone-transfer-submit` / `run` / `list` / `cancel` / `delete` / `logs`），支持节点本地与 rclone 云盘之间（`local_to_rclone`、`rclone_to_local`、`rclone_to_rclone`）文件与文件夹的复制/移动、同名覆盖或跳过、实时进度/速度/ETA 解析与取消/重试。
+  - **后端 REST API 扩展（[`internal/jasna`](internal/jasna/rclone_transfers.go)、[`internal/server`](internal/server/handlers_jasna.go)）**：新增云盘建目录、重命名、批量删除以及异步传输任务的提交、列表查询、取消、记录清理与日志读取接口，并补充参数安全校验单元测试。
+  - **Web 端双栏对照工作台（[`UnifiedFileWorkspace.tsx`](web/src/components/UnifiedFileWorkspace.tsx)、[`TransferQueuePanel.tsx`](web/src/components/TransferQueuePanel.tsx)）**：将原先割裂的「文件管理」与「rclone 云盘」整合进 [`Files.tsx`](web/src/pages/Files.tsx)「文件与云盘」统一视图（支持 `仅节点本地` / `双栏对照` / `仅 rclone 云盘` 一键切换），打通 [`FileManagerPanel.tsx`](web/src/components/FileManagerPanel.tsx) 与 [`RcloneFilesPanel.tsx`](web/src/components/RcloneFilesPanel.tsx) 的跨栏一键复制/移动、跨栏剪贴板粘贴、跨栏拖拽复制与云盘多选/新建目录/重命名/批量删除，并在底部提供实时传输队列与完成后自动刷新目标目录/配额。
+  - **iOS 端本地 ↔ 云盘双向传输与目录管理（[`FileManagerView.swift`](ios/ColabManager/Features/More/Files/FileManagerView.swift)、[`RcloneFilesPanelView.swift`](ios/ColabManager/Features/More/Files/RcloneFilesPanelView.swift)、[`RcloneTransferSheet.swift`](ios/ColabManager/Features/More/Files/RcloneTransferSheet.swift)）**：打通节点文件与 rclone 云盘当前路径感知，补齐云盘多选、新建目录、重命名与批量删除，支持单选/多选双向复制或移动及实时传输进度条与队列管理抽屉。
+- **全面扩展 rclone 多云盘支持（Worker + 后端 + Web + iOS）**：
+  - **Worker 通用化改造（[`rclone.go`](cmd/colab-worker/rclone.go)、[`upload.go`](cmd/colab-worker/upload.go)、[`nvidia_jasna.go`](cmd/colab-worker/nvidia_jasna.go)）**：升级 `colab-worker` 至 `2.5.0`，解析各远端类型与服务商标签（`remote_details`），按云盘类型动态匹配分块参数（不再对非 GD 云盘强传 `--drive-chunk-size`）；上传校验兼容 MD5 / SHA1 / SHA256 及无标准哈希网盘（S3 分片 ETag、WebDAV、SFTP、FTP、SMB、Dropbox、MEGA、PikPak 等）的字节数校验；`rclone about` 不支持配额查询时优雅降级；连接测试兼容多云盘与存储桶路径回退探测。
+  - **后端多云盘配置管理与密码混淆（[`rclone_providers.go`](internal/jasna/rclone_providers.go)、[`handlers_jasna.go`](internal/server/handlers_jasna.go)）**：内置标准 rclone AES-256-CTR `obscure` 加密，新增单远端增删、整份配置读写与远端连通测试接口（支持 Google Drive、OneDrive、Dropbox、Box、pCloud、Yandex、Cloudflare R2、阿里云 OSS、腾讯云 COS、AWS S3、MinIO、Backblaze B2、WebDAV/AList/坚果云、SFTP、FTP、SMB、MEGA、PikPak 及任意自定义 INI）；当节点仅配置其他云盘时自动以其首个远端作为默认浏览目录。
+  - **Web 与 iOS 可视化多云盘管理（[`RcloneRemoteManagerModal.tsx`](web/src/components/RcloneRemoteManagerModal.tsx)、[`rcloneProviders.ts`](web/src/constants/rcloneProviders.ts)、[`RcloneRemoteManagerSheet.swift`](ios/ColabManager/Features/More/Files/RcloneRemoteManagerSheet.swift)）**：在「文件与云盘」面板与 Jasna 配置向导内新增多云盘管理弹窗，支持按分类可视化添加、OAuth 授权命令快捷切换复制、明文密码自动加密写入、单远端连接测试与移除。
+
+### 缺陷修复
+
+- **修复文件浏览「最近历史」每次进入目录即自动记录导致刷屏的问题（Web + iOS）**：
+  - 移除 [`FileManagerPanel.tsx`](web/src/components/FileManagerPanel.tsx)、[`RemoteVideoPickerModal.tsx`](web/src/components/RemoteVideoPickerModal.tsx) 与 iOS [`RemoteVideoPickerSheet.swift`](ios/ColabManager/Features/Jasna/RemoteVideoPickerSheet.swift) 在被动浏览目录、进入默认目录、面包屑或返回上级时的自动历史写入；改为仅在发生实质文件操作（编辑、下载、上传、粘贴、新建、移动、解压、跨栏传输、复制路径、终端 `cd` 或选择器确认选定）时记录当前工作目录。
+  - 在 [`quickDirs.ts`](web/src/utils/quickDirs.ts)、[`QuickDirBar.tsx`](web/src/components/QuickDirBar.tsx) 与 [`RemoteVideoPickerSheet.swift`](ios/ColabManager/Features/Jasna/RemoteVideoPickerSheet.swift) 中将最近历史保留上限收紧至 6 条，自动排除根目录 `/`、`~` 及已存在于「快捷目录」/已收藏列表中的路径（收藏历史项时同步移出历史），并将长路径紧凑展示为尾部目录（`…/父目录/当前目录`），悬停保留完整路径提示。
+- **修复未配置 rclone 的设备仍常驻显示 rclone 云盘控件的问题（Web + iOS）**：
+  - Web [`UnifiedFileWorkspace.tsx`](web/src/components/UnifiedFileWorkspace.tsx)、[`Files.tsx`](web/src/pages/Files.tsx) 与 iOS [`FileManagerView.swift`](ios/ColabManager/Features/More/Files/FileManagerView.swift) 结合节点 `rclone_configured` 状态及静默实时配置探测判断节点是否已配置云盘：未配置节点自动默认单栏本地文件模式，隐藏布局切换桥接栏、`rclone 云盘目录` 面板、传输队列与本地文件行内云盘传输操作，仅保留轻量的「关联云盘」按需配置入口；节点配置远端后即时解锁双栏与云盘功能，清空全部远端后即时收回。
+- **修复活跃写入文件（如实时日志）流式下载失败的缺陷（后端）**：
+  - [`handleDownloadFile`](internal/server/handlers_files.go) 移除固定 `Content-Length` 头改为分块流式传输（参考字节数迁移至 `X-File-Size`），并在发送 `200 OK` 前预读首块以返回真实权限/IO 错误；中途中止流时通过 `http.ErrAbortHandler` 通知浏览器中断（并在 [`recoveryMiddleware`](internal/server/middleware.go) 透传该异常），避免截断文件被误判为下载成功。
+  - [`OpenReadStream`](internal/sshpool/pool.go) 与 [`openLocalReadStream`](internal/transport/local_linux.go) 对非空常规文件分别通过 `head -c <size>` 与 `io.LimitReader` 锁定打开时刻快照上限，兼顾高吞吐持续写入日志与 `/proc` 等虚拟文件，并补齐 SSH 读权限检查、上下文取消联动与退出码校验，同时在 [`handlers_files_test.go`](internal/server/handlers_files_test.go) 和 [`pool_read_stream_test.go`](internal/sshpool/pool_read_stream_test.go) 新增多场景回归测试。
+- **修复试用测速任务跑完或节点配置更新后被误判重排/重新派发的问题（Worker + Go 调度器）**：
+  - 修复默认 Colab 账号会话键名（`default::<name>` 与 `<name>`）在 [`pollOnlineSessions`](internal/jasna/manager.go) 与 [`handleUpdateSessionJasnaConfig`](internal/server/handlers_jasna.go) 不一致导致存活节点被误判离线并触发误回队重派的问题，并在确认节点离线 [`handleNodeOffline`](internal/jasna/scheduler.go) 时清理陈旧缓存、防止陈旧快照在 [`canAdoptActiveRemoteAttempt`](internal/jasna/scheduler.go) 引发震荡。
+  - 新增 [`reconcileSucceededRemoteTasksForNode`](internal/jasna/scheduler.go) / `canAdoptSucceededRemoteAttempt` 在 [`SyncNodeOverview`](internal/jasna/scheduler.go) 与调度循环前同步认领远端已 `succeeded` 的任务为已完成终态；修正 [`isRemoteTaskActive`](internal/jasna/scheduler.go) 禁止终态任务在 tmux 退出瞬间仍被视作活跃，并细分「Jasna 试用测速完成」通知文案。
+  - 修复 Worker [`overview.go`](cmd/colab-worker/overview.go) 状态扫描与任务结束落盘竞态，防止刚完成的任务被误写为 `failed` 触发自动重派；修复 [`task.go`](cmd/colab-worker/task.go) 对 `~/...` 输出目录创建时的波浪线展开；同步升级 `colab-worker` 至 `2.5.1` 并重建嵌入式 `linux/amd64` 二进制与回归单元测试。
+- **修复正式/试用任务日志记录与 Telegram 推送中的文案、节点归属及去重问题**：
+  - 在 [`telegram.go`](internal/notify/telegram.go)、[`scheduler.go`](internal/jasna/scheduler.go) 与 [`manager.go`](internal/jasna/manager.go) 中为试用测速任务新增独立的 `trial_done` / `trial_failed` 推送事件、试用完成/失败事件日志与不生成成品文件说明（复用 `NotifyJasnaDone` / `NotifyJasnaFailed` 开关，并阻止 `trial` 任务误触发上传日志或推送），同步将上传推送标题通用化为「Jasna 成品已自动上传/归档」。
+  - 修复 [`sessionAccountLabel`](internal/notify/telegram.go)、[`enrichLogEntry`](cmd/jasna-studio/main.go) 与 [`recordSessionEvent`](internal/server/handlers_logs.go) 将 `ssh::*` / `local::host` 节点误关联为默认 Colab 账号的问题，统一事件去重键 [`canonicalSessionKey`](internal/jasna/task_store.go) 并修正 [`task.go`](cmd/colab-worker/task.go) 试用模式结尾日志文案与单元测试。
+
 ## [0.8.7] - 2026-12-05
 
 ### 新增与改进

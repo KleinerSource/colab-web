@@ -2,15 +2,21 @@ package jasna
 
 import (
 	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"jasna-studio/internal/colab"
 	"jasna-studio/internal/config"
 	"jasna-studio/internal/eventlog"
+	"jasna-studio/internal/notify"
 	"jasna-studio/internal/workerbin"
 )
 
@@ -307,5 +313,124 @@ func TestJasnaAndDownloadEventHookTransitions(t *testing.T) {
 	}
 	if events[0].Level != eventlog.LevelWarning || events[1].Level != eventlog.LevelError {
 		t.Fatalf("unexpected download event levels: %+v", events)
+	}
+}
+
+func TestCheckAndNotifyTransitionsTrialAndCanonicalDedup(t *testing.T) {
+	tmp := t.TempDir()
+	var tgMu sync.Mutex
+	var tgTexts []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var body map[string]any
+		_ = json.Unmarshal(raw, &body)
+		if txt, _ := body["text"].(string); txt != "" {
+			tgMu.Lock()
+			tgTexts = append(tgTexts, txt)
+			tgMu.Unlock()
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true,"result":{"message_id":1}}`))
+	}))
+	defer srv.Close()
+
+	cfgPath := filepath.Join(tmp, "webcfg.json")
+	store, err := config.NewStore(cfgPath, config.AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	if _, err := store.Update(func(c *config.AppConfig) {
+		c.Telegram.Enabled = true
+		c.Telegram.BotToken = "123:TEST"
+		c.Telegram.ChatID = "888"
+		c.Telegram.APIBaseURL = srv.URL
+		c.Telegram.NotifyJasnaDone = true
+		c.Telegram.NotifyJasnaUploaded = true
+		c.Telegram.NotifyJasnaFailed = true
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	notifier := notify.NewTelegramNotifier(store, nil)
+	mgr := NewManager(&spyRunner{}, store, notifier, nil)
+	defer mgr.Shutdown()
+
+	var evMu sync.Mutex
+	var events []eventlog.Entry
+	mgr.SetEventHook(func(e eventlog.Entry) {
+		evMu.Lock()
+		events = append(events, e)
+		evMu.Unlock()
+	})
+
+	// 1. Standalone trial done + trial failed under bare and default::-prefixed session keys
+	mgr.checkAndNotifyTransitions("g4", []TaskStatus{
+		{ID: "jasna_tri_ok", Session: "g4", Stage: "succeeded", Mode: "trial", Model: "ltx-undistilled", OutputPath: "/tmp/ignored.mp4", AutoUpload: true, RemotePath: "gdrive:nope", DurationSec: 45},
+		{ID: "jasna_tri_bad", Session: "g4", Stage: "failed", Mode: "trial", Model: "ltx-8step", Error: "OOM"},
+	})
+	// Repeat under default::g4 must be deduplicated cleanly
+	mgr.checkAndNotifyTransitions("default::g4", []TaskStatus{
+		{ID: "jasna_tri_ok", Session: "default::g4", Stage: "succeeded", Mode: "trial", Model: "ltx-undistilled", OutputPath: "/tmp/ignored.mp4", AutoUpload: true, RemotePath: "gdrive:nope"},
+		{ID: "jasna_tri_bad", Session: "default::g4", Stage: "failed", Mode: "trial", Model: "ltx-8step", Error: "OOM"},
+	})
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		tgMu.Lock()
+		n := len(tgTexts)
+		tgMu.Unlock()
+		if n >= 2 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(60 * time.Millisecond)
+
+	evMu.Lock()
+	gotEvents := append([]eventlog.Entry(nil), events...)
+	evMu.Unlock()
+	if len(gotEvents) != 2 {
+		t.Fatalf("expected 2 deduplicated standalone trial events (done + failed, no uploaded), got %d: %+v", len(gotEvents), gotEvents)
+	}
+	if !strings.Contains(gotEvents[0].Title, "Jasna 试用测速完成") || !strings.Contains(gotEvents[0].Detail, "试用测速") {
+		t.Fatalf("unexpected standalone trial done event: %+v", gotEvents[0])
+	}
+	if !strings.Contains(gotEvents[1].Title, "Jasna 试用测速失败") {
+		t.Fatalf("unexpected standalone trial fail event: %+v", gotEvents[1])
+	}
+
+	tgMu.Lock()
+	gotTG := append([]string(nil), tgTexts...)
+	tgMu.Unlock()
+	if len(gotTG) != 2 {
+		t.Fatalf("expected 2 deduplicated Telegram pushes, got %d: %+v", len(gotTG), gotTG)
+	}
+	joinedTG := strings.Join(gotTG, "\n---\n")
+	if !strings.Contains(joinedTG, "Jasna LTX 试用测速完成") || !strings.Contains(joinedTG, "Jasna LTX 试用测速失败") {
+		t.Fatalf("unexpected Telegram trial headers: %+v", gotTG)
+	}
+
+	// 2. Startup seeding via TaskStore must suppress duplicates even if persisted session key differs ("g4" vs "default::g4").
+	mgr.taskStore.Upsert(TaskStatus{ID: "jasna_seed1", Session: "g4", Stage: "succeeded", Mode: "run", Model: "ltx-undistilled"})
+	mgr2 := NewManager(&spyRunner{}, store, notifier, nil)
+	defer mgr2.Shutdown()
+	var seededEvents []eventlog.Entry
+	mgr2.SetEventHook(func(e eventlog.Entry) {
+		seededEvents = append(seededEvents, e)
+	})
+	mgr2.checkAndNotifyTransitions("default::g4", []TaskStatus{
+		{ID: "jasna_seed1", Session: "default::g4", Stage: "succeeded", Mode: "run", Model: "ltx-undistilled"},
+	})
+	time.Sleep(60 * time.Millisecond)
+	if len(seededEvents) != 0 {
+		t.Fatalf("expected 0 events after restart for canonical pre-seeded terminal task, got %+v", seededEvents)
+	}
+	tgMu.Lock()
+	afterSeedTG := len(tgTexts)
+	tgMu.Unlock()
+	if afterSeedTG != 2 {
+		t.Fatalf("expected 0 extra Telegram pushes for pre-seeded task, got %d", afterSeedTG)
 	}
 }

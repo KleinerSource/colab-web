@@ -182,25 +182,45 @@ func openLocalExecStream(ctx context.Context, name string, args []string) (*sshp
 	}, nil
 }
 
+type limitedLocalReadCloser struct {
+	io.Reader
+	f *os.File
+}
+
+func (l *limitedLocalReadCloser) Close() error {
+	return l.f.Close()
+}
+
 func openLocalReadStream(remotePath string) (int64, io.ReadCloser, func(), error) {
-	st, err := os.Stat(remotePath)
+	f, err := os.Open(remotePath)
 	if err != nil {
 		return 0, nil, nil, fmt.Errorf("无法读取本地文件 %s: %w", remotePath, err)
 	}
+	st, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return 0, nil, nil, fmt.Errorf("无法读取本地文件 %s: %w", remotePath, err)
+	}
 	if st.IsDir() {
+		_ = f.Close()
 		return 0, nil, nil, errors.New("暂不支持直接下载整个目录，请先使用「打包 ZIP」后下载")
 	}
-	f, err := os.Open(remotePath)
-	if err != nil {
-		return 0, nil, nil, err
+
+	size := st.Size()
+	var rc io.ReadCloser = f
+	if st.Mode().IsRegular() && size > 0 {
+		rc = &limitedLocalReadCloser{
+			Reader: io.LimitReader(f, size),
+			f:      f,
+		}
 	}
 	var closeOnce sync.Once
 	releaseFn := func() {
 		closeOnce.Do(func() {
-			_ = f.Close()
+			_ = rc.Close()
 		})
 	}
-	return st.Size(), f, releaseFn, nil
+	return size, rc, releaseFn, nil
 }
 
 func openLocalWriteStream(ctx context.Context, remotePath string, r io.Reader) error {

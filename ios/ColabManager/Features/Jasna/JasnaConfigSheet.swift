@@ -58,6 +58,8 @@ struct JasnaConfigSheet: View {
     @State private var testResultMessage: String = ""
     @State private var localDriveMounted = false
     @State private var activeWizard: ChannelWizardKind? = nil
+    @State private var showRemoteManagerSheet = false
+    @State private var selectedOAuthProvider = "drive"
 
     private var trimmedSession: String {
         (session ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -651,15 +653,33 @@ struct JasnaConfigSheet: View {
         let hasTypedText = !rcloneConfigText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         return NavigationStack {
             Form {
-                Section("第 1 步：获取 rclone 授权凭证") {
-                    Text("在有浏览器的电脑运行 rclone authorize \"drive\"，或粘贴完整 [gdrive] INI 配置区块。")
+                Section("第 1 步：添加多云盘或获取 OAuth 授权") {
+                    if hasActiveSession {
+                        Button {
+                            showRemoteManagerSheet = true
+                        } label: {
+                            Label("可视化添加云盘 (OneDrive / R2 / OSS / WebDAV / SFTP 等)", systemImage: "externaldrive.badge.plus")
+                                .fontWeight(.semibold)
+                        }
+                    }
+                    Text("或为 OAuth 网盘运行授权命令后，将生成的 [remote] INI 区块粘贴到下方：")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                    Picker("OAuth 网盘类型", selection: $selectedOAuthProvider) {
+                        Text("Google Drive").tag("drive")
+                        Text("OneDrive").tag("onedrive")
+                        Text("Dropbox").tag("dropbox")
+                        Text("Box").tag("box")
+                        Text("pCloud").tag("pcloud")
+                        Text("Yandex").tag("yandex")
+                    }
                     Button {
-                        UIPasteboard.general.string = "rclone authorize \"drive\""
-                        store.showToast(.success, title: "已复制授权命令")
+                        let cmd = "rclone authorize \"\(selectedOAuthProvider)\""
+                        UIPasteboard.general.string = cmd
+                        store.showToast(.success, title: "已复制 \(cmd)")
                     } label: {
-                        Label("复制 rclone authorize 命令", systemImage: "doc.on.doc")
+                        Label("复制 rclone authorize \"\(selectedOAuthProvider)\"", systemImage: "doc.on.doc")
+                            .font(.caption.monospaced())
                     }
                 }
 
@@ -736,7 +756,7 @@ struct JasnaConfigSheet: View {
                                 .font(.caption2.monospaced())
                                 .foregroundColor(.green)
                         } else {
-                            Text("未识别到标准 [remote] 区块头，请确认粘贴了完整 rclone.conf（包含 [gdrive]）。")
+                            Text("未识别到标准 [remote] 区块头，请确认粘贴了完整 rclone.conf（包含如 [onedrive] / [gdrive]）。")
                                 .font(.caption2)
                                 .foregroundColor(.orange)
                         }
@@ -756,6 +776,24 @@ struct JasnaConfigSheet: View {
                 if hasActiveSession && (rcloneConfigured || nodeCfg?.nodeRcloneConfigSet == true) && !rcloneConfigLoaded {
                     await loadNodeRcloneConfig(force: false)
                 }
+            }
+            .sheet(isPresented: $showRemoteManagerSheet) {
+                RcloneRemoteManagerSheet(
+                    session: trimmedSession,
+                    initialTab: .add,
+                    onUpdated: { updatedCfg, focusRemote in
+                        suppressNextRcloneOnChange = true
+                        rcloneConfigText = updatedCfg.content
+                        rcloneConfigDirty = false
+                        rcloneConfigLoaded = true
+                        clearRclone = false
+                        if let focus = focusRemote?.trimmingCharacters(in: CharacterSet(charactersIn: ":")), !focus.isEmpty {
+                            driveDest = Self.joinRcloneDest(remote: focus, subpath: activeRcloneSubpathPlaceholder)
+                        }
+                        onOverviewUpdated?()
+                    }
+                )
+                .environmentObject(store)
             }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

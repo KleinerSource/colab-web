@@ -1798,8 +1798,8 @@ func runSingleMode(ctx context.Context, m *TaskManifest, st *TaskStatus, tdir, s
 	outputFile := m.OutputPath
 	inferDoneFile := filepath.Join(tdir, "infer.done")
 	stageDir := resolveTaskStageDir(m)
-	if outputFile != "" {
-		outParent := filepath.Dir(outputFile)
+	if expandedOut := expandHomeTilde(outputFile); expandedOut != "" {
+		outParent := filepath.Dir(expandedOut)
 		if err := os.MkdirAll(outParent, 0o755); err != nil {
 			errMsg := fmt.Sprintf("创建输出目录失败 (%s): %v", outParent, err)
 			logBoth("[jasna-studio] " + errMsg)
@@ -1904,7 +1904,11 @@ func runSingleMode(ctx context.Context, m *TaskManifest, st *TaskStatus, tdir, s
 	}
 
 	setStage("succeeded", 0, "", remotePath, outputFile)
-	logBoth("[jasna-studio] Jasna 任务完成！输出文件: " + outputFile)
+	if m.Mode == "trial" {
+		logBoth("[jasna-studio] Jasna 试用测速任务完成！（仅测速模式，未生成正式成品文件）")
+	} else {
+		logBoth("[jasna-studio] Jasna 任务完成！输出文件: " + outputFile)
+	}
 	return nil
 }
 

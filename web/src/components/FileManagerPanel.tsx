@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   ChevronRight,
   ClipboardPaste,
+  CloudUpload,
   Copy,
   Download,
   Eye,
@@ -16,6 +17,7 @@ import {
   Folder,
   FolderInput,
   FolderPlus,
+  HardDrive,
   Loader2,
   MoreHorizontal,
   Pencil,
@@ -32,7 +34,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api/client';
 import { formatBytes } from '../constants/jasna';
-import type { FileEntry } from '../types';
+import type { FileEntry, SharedFileClipboard } from '../types';
 import { QuickDirBar } from './QuickDirBar';
 import { useToast } from './Toast';
 import { useConfirm } from './ui/ConfirmDialog';
@@ -51,9 +53,21 @@ export interface FileManagerPanelProps {
   sessionExists: boolean;
   defaultPath?: string;
   compact?: boolean;
+  splitMode?: boolean;
   modalZIndexClass?: string;
   onSendToTerminal?: (text: string) => void;
   onUploadCountChange?: (activeCount: number) => void;
+  externalRefreshToken?: number;
+  onCwdChange?: (cwd: string) => void;
+  rcloneTargetDir?: string;
+  onRequestTransferToRclone?: (
+    items: { path: string; name: string; is_dir: boolean }[],
+    mode: 'quick_copy' | 'dialog'
+  ) => void;
+  sharedClipboard?: SharedFileClipboard | null;
+  onSetSharedClipboard?: (clip: SharedFileClipboard | null) => void;
+  onPasteFromRclone?: (destLocalDir: string) => void;
+  onDropFromRclone?: (items: { path: string; name: string; is_dir: boolean }[], destLocalDir: string) => void;
 }
 
 interface UploadTask {
@@ -111,9 +125,18 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
   sessionExists,
   defaultPath,
   compact = false,
+  splitMode = false,
   modalZIndexClass = 'z-50',
   onSendToTerminal,
   onUploadCountChange,
+  externalRefreshToken = 0,
+  onCwdChange,
+  rcloneTargetDir,
+  onRequestTransferToRclone,
+  sharedClipboard,
+  onSetSharedClipboard,
+  onPasteFromRclone,
+  onDropFromRclone,
 }) => {
   const { pushToast } = useToast();
   const confirm = useConfirm();
@@ -137,6 +160,7 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
   const [savingFile, setSavingFile] = useState(false);
   const [downloadingPath, setDownloadingPath] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
+  const [draggingFromRclone, setDraggingFromRclone] = useState(false);
   const [uploads, setUploads] = useState<UploadTask[]>([]);
   const [customQuickDirs, setCustomQuickDirs] = useState<QuickDirItem[]>(() => loadCustomQuickDirs(session));
   const [dirHistory, setDirHistory] = useState<string[]>(() => loadDirHistory(session));
@@ -147,6 +171,9 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
 
   const uploadChangeRef = useRef(onUploadCountChange);
   uploadChangeRef.current = onUploadCountChange;
+  const onCwdChangeRef = useRef(onCwdChange);
+  onCwdChangeRef.current = onCwdChange;
+  const lastRefreshTokenRef = useRef(externalRefreshToken);
 
   useEffect(() => {
     setCustomQuickDirs(loadCustomQuickDirs(session));
@@ -165,6 +192,15 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
     return () => window.removeEventListener('click', onDocClick);
   }, [rowMenuPath]);
 
+  const rememberWorkingDir = (dirPath: string) => {
+    if (!session || !dirPath) return;
+    const excluded = [
+      ...builtinQuickDirs.map((d) => d.path),
+      ...customQuickDirs.map((d) => d.path),
+    ];
+    setDirHistory(recordDirHistory(session, dirPath, excluded));
+  };
+
   const loadDir = async (targetSession = session, targetPath = cwd) => {
     if (!targetSession || !sessionExists) return;
     setLoading(true);
@@ -173,8 +209,8 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
     try {
       const res = await api.listFiles(targetSession, targetPath, true);
       setCwd(res.path);
+      onCwdChangeRef.current?.(res.path);
       setEntries(res.entries || []);
-      setDirHistory(recordDirHistory(targetSession, res.path));
     } catch (err) {
       pushToast({ type: 'error', title: '读取目录失败', detail: err instanceof Error ? err.message : String(err) });
     } finally {
@@ -194,6 +230,15 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
     }
   }, [session, sessionExists, defaultPath]);
 
+  useEffect(() => {
+    if (externalRefreshToken !== lastRefreshTokenRef.current) {
+      lastRefreshTokenRef.current = externalRefreshToken;
+      if (session && sessionExists) {
+        void loadDir(session, cwd);
+      }
+    }
+  }, [externalRefreshToken, session, sessionExists, cwd]);
+
   const openFileEditor = async (remotePath: string) => {
     if (!session || !sessionExists) return;
     setLoadingFile(true);
@@ -201,6 +246,7 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
     try {
       const res = await api.readFile(session, remotePath);
       setEditorContent(res.content);
+      rememberWorkingDir(parentDirOf(remotePath));
     } catch (err) {
       setEditingPath(null);
       pushToast({ type: 'error', title: '打开文件失败', detail: err instanceof Error ? err.message : String(err) });
@@ -254,6 +300,7 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
         prev.map((u) => (u.id === taskId ? { ...u, percent: 100, phase: 'done' } : u))
       );
       pushToast({ type: 'success', title: `已上传 ${res.uploaded.length} 个文件到 ${targetDir}` });
+      rememberWorkingDir(targetDir);
       loadDir(session, targetDir);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -276,6 +323,7 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
         const res = await api.copyFiles(session, { sources: clipboard.paths, dest_dir: cwd });
         pushToast({ type: 'success', title: `已复制 ${res.paths.length} 项到 ${cwd}` });
       }
+      rememberWorkingDir(cwd);
       await loadDir(session, cwd);
     } catch (err) {
       pushToast({ type: 'error', title: '粘贴失败', detail: err instanceof Error ? err.message : String(err) });
@@ -319,6 +367,7 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
     try {
       const res = await api.extractArchive(session, entry.path, cwd);
       pushToast({ type: 'success', title: `已解压 ${entry.name}`, detail: `解压目录: ${res.dest_dir}` });
+      rememberWorkingDir(cwd);
       await loadDir(session, cwd);
     } catch (err) {
       pushToast({ type: 'error', title: '解压失败', detail: err instanceof Error ? err.message : String(err) });
@@ -343,6 +392,7 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
   const handleCopyPath = async (p: string) => {
     try {
       await navigator.clipboard.writeText(p);
+      rememberWorkingDir(cwd);
       pushToast({ type: 'success', title: '已复制远端路径', detail: p });
     } catch {
       pushToast({ type: 'error', title: '复制失败' });
@@ -362,6 +412,7 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
         pushToast({ type: 'error', title: '暂不支持直接下载文件夹', detail: '请先点 ... -> 打包为 ZIP 后下载' });
         return;
       }
+      rememberWorkingDir(cwd);
       pushToast({
         type: 'success',
         title: `开始${st.stream_via_ssh ? '流式直连' : ''}下载 ${item.name} (${formatSize(st.size)})`,
@@ -401,6 +452,7 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
         if (editingPath === modal.entry.path && res.paths?.[0]) {
           setEditingPath(res.paths[0]);
         }
+        rememberWorkingDir(cwd);
         pushToast({ type: 'success', title: `已重命名为 ${modal.draft.trim()}` });
       } else if (modal.type === 'move') {
         const res = await api.moveFiles(session, {
@@ -408,17 +460,21 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
           dest_dir: modal.destDir.trim(),
           overwrite: modal.overwrite,
         });
+        rememberWorkingDir(modal.destDir.trim());
         pushToast({ type: 'success', title: `已移动 ${res.paths.length} 项到 ${modal.destDir.trim()}` });
       } else if (modal.type === 'compress') {
         const out = await api.compressFiles(session, modal.paths, modal.outputZip.trim());
+        rememberWorkingDir(cwd);
         pushToast({ type: 'success', title: '打包完成', detail: out.output_path });
       } else if (modal.type === 'mkdir') {
         const target = `${cwd.replace(/\/$/, '')}/${modal.name.trim()}`;
         await api.makeDir(session, target);
+        rememberWorkingDir(cwd);
         pushToast({ type: 'success', title: `已创建目录 ${modal.name.trim()}` });
       } else if (modal.type === 'newfile') {
         const target = `${cwd.replace(/\/$/, '')}/${modal.name.trim()}`;
         await api.writeFile(session, target, '');
+        rememberWorkingDir(cwd);
         pushToast({ type: 'success', title: `已创建文件 ${modal.name.trim()}` });
         setModal(null);
         await loadDir(session, cwd);
@@ -481,25 +537,104 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
     });
   };
 
+  const selectedItemsForTransfer = useMemo(
+    () =>
+      entries
+        .filter((e) => selectedPaths.includes(e.path))
+        .map((e) => ({ path: e.path, name: e.name, is_dir: e.is_dir })),
+    [entries, selectedPaths]
+  );
+
+  const setLocalClipboardItems = (op: 'copy' | 'cut', items: FileEntry[]) => {
+    const paths = items.map((e) => e.path);
+    setClipboard({ op, paths });
+    onSetSharedClipboard?.({
+      source: 'local',
+      op,
+      sourceDir: cwd,
+      items: items.map((e) => ({ path: e.path, name: e.name, is_dir: e.is_dir })),
+    });
+  };
+
   const browserCard = (
     <div
       onDragOver={(e) => {
         if (actionsDisabled) return;
+        const hasCrossPane = e.dataTransfer.types.includes('application/x-jasna-transfer');
+        if (hasCrossPane && onDropFromRclone) {
+          e.preventDefault();
+          e.dataTransfer.dropEffect = 'copy';
+          setDraggingFromRclone(true);
+          setDragging(false);
+          return;
+        }
         e.preventDefault();
         setDragging(true);
+        setDraggingFromRclone(false);
       }}
-      onDragLeave={() => setDragging(false)}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+          setDragging(false);
+          setDraggingFromRclone(false);
+        }
+      }}
       onDrop={(e) => {
         e.preventDefault();
         setDragging(false);
-        if (!actionsDisabled && e.dataTransfer.files.length) {
+        setDraggingFromRclone(false);
+        if (actionsDisabled) return;
+        const rawTransfer = e.dataTransfer.getData('application/x-jasna-transfer');
+        if (rawTransfer && onDropFromRclone) {
+          try {
+            const parsed = JSON.parse(rawTransfer) as {
+              source?: string;
+              items?: { path: string; name: string; is_dir: boolean }[];
+            };
+            if (parsed.source === 'rclone' && Array.isArray(parsed.items) && parsed.items.length > 0) {
+              rememberWorkingDir(cwd);
+              onDropFromRclone(parsed.items, cwd);
+              return;
+            }
+          } catch {
+            // ignore invalid payload
+          }
+        }
+        if (e.dataTransfer.files.length) {
           handleUpload(e.dataTransfer.files);
         }
       }}
       className={`rounded-2xl border bg-white dark:bg-slate-900/70 flex flex-col min-h-0 transition-colors ${
-        compact ? 'h-full p-3 space-y-2' : 'p-4 space-y-3'
-      } ${dragging ? 'border-amber-500 bg-amber-500/5' : 'border-slate-200 dark:border-slate-800'}`}
+        compact ? 'h-full p-3 space-y-2' : splitMode ? 'p-3.5 space-y-2.5 h-full' : 'p-4 space-y-3'
+      } ${
+        draggingFromRclone
+          ? 'border-sky-500 ring-2 ring-sky-500/25 bg-sky-500/5'
+          : dragging
+          ? 'border-amber-500 bg-amber-500/5'
+          : 'border-slate-200 dark:border-slate-800'
+      }`}
     >
+      {!compact && onRequestTransferToRclone && (
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200/80 dark:border-slate-800/80 shrink-0">
+          <div className="flex items-center gap-2 text-xs font-semibold">
+            <HardDrive className="w-4 h-4 text-amber-500" />
+            <span>节点本地文件</span>
+            <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-600 dark:text-amber-300 truncate max-w-[200px]">
+              {cwd}
+            </span>
+          </div>
+          {rcloneTargetDir && (
+            <span className="text-[11px] text-slate-400 font-mono truncate max-w-[220px]" title={`对侧云盘目录: ${rcloneTargetDir}`}>
+              对侧云盘: {rcloneTargetDir}
+            </span>
+          )}
+        </div>
+      )}
+
+      {draggingFromRclone && (
+        <div className="rounded-xl border border-dashed border-sky-500 bg-sky-500/10 px-3 py-2 text-xs text-sky-600 dark:text-sky-300 font-medium text-center shrink-0">
+          释放以从云盘复制到本地目录 <span className="font-mono">{cwd}</span>
+        </div>
+      )}
       {/* Top Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-1.5 shrink-0">
         <div className="flex flex-wrap items-center gap-1.5">
@@ -542,7 +677,10 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
           </button>
           {onSendToTerminal && (
             <button
-              onClick={() => onSendToTerminal(`cd ${shellQuote(cwd)}\n`)}
+              onClick={() => {
+                rememberWorkingDir(cwd);
+                onSendToTerminal(`cd ${shellQuote(cwd)}\n`);
+              }}
               disabled={actionsDisabled}
               title={`在终端执行 cd ${cwd}`}
               className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 hover:bg-emerald-500/25 disabled:opacity-40 cursor-pointer"
@@ -660,7 +798,35 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
         </div>
       )}
 
-      {/* Clipboard Bar */}
+      {/* Clipboard Bar (local or cross-pane from rclone) */}
+      {sharedClipboard && sharedClipboard.source === 'rclone' && onPasteFromRclone && (
+        <div className="rounded-xl border border-sky-500/35 bg-sky-500/10 px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
+          <span className="text-sky-700 dark:text-sky-300">
+            已从云盘{sharedClipboard.op === 'cut' ? '剪切' : '复制'} {sharedClipboard.items.length} 项 → 可直接粘贴到此本地目录
+          </span>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                rememberWorkingDir(cwd);
+                onPasteFromRclone(cwd);
+              }}
+              disabled={busyOp || actionsDisabled}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold cursor-pointer"
+            >
+              <ClipboardPaste className="w-3.5 h-3.5" /> 粘贴到此处
+            </button>
+            <button
+              type="button"
+              onClick={() => onSetSharedClipboard?.(null)}
+              className="px-2 py-1 rounded-lg text-slate-400 hover:text-slate-200 cursor-pointer"
+            >
+              取消
+            </button>
+          </div>
+        </div>
+      )}
+
       {clipboard && (
         <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
           <span className="text-amber-700 dark:text-amber-300">
@@ -675,7 +841,12 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
               <ClipboardPaste className="w-3.5 h-3.5" /> 粘贴到此处
             </button>
             <button
-              onClick={() => setClipboard(null)}
+              onClick={() => {
+                setClipboard(null);
+                if (sharedClipboard?.source === 'local') {
+                  onSetSharedClipboard?.(null);
+                }
+              }}
               className="px-2 py-1 rounded-lg text-slate-400 hover:text-slate-200 cursor-pointer"
             >
               取消
@@ -687,11 +858,39 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
       {/* Batch Selection Toolbar */}
       {selectedPaths.length > 0 && (
         <div className="rounded-xl border border-sky-500/35 bg-sky-500/10 px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
-          <span className="text-sky-300 font-medium">已选 {selectedPaths.length} 项</span>
+          <span className="text-sky-600 dark:text-sky-300 font-medium">已选 {selectedPaths.length} 项</span>
           <div className="flex flex-wrap items-center gap-1.5">
+            {onRequestTransferToRclone && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    rememberWorkingDir(cwd);
+                    onRequestTransferToRclone(
+                      selectedItemsForTransfer,
+                      rcloneTargetDir ? 'quick_copy' : 'dialog'
+                    );
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold cursor-pointer"
+                >
+                  <CloudUpload className="w-3 h-3" /> 复制到云盘
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    rememberWorkingDir(cwd);
+                    onRequestTransferToRclone(selectedItemsForTransfer, 'dialog');
+                  }}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/25 cursor-pointer"
+                >
+                  传云盘选项...
+                </button>
+              </>
+            )}
             <button
               onClick={() => {
-                setClipboard({ op: 'copy', paths: selectedPaths });
+                const picked = entries.filter((e) => selectedPaths.includes(e.path));
+                setLocalClipboardItems('copy', picked);
                 pushToast({ type: 'info', title: `已复制 ${selectedPaths.length} 项到剪贴板` });
               }}
               className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-800 text-slate-200 hover:bg-slate-700 cursor-pointer"
@@ -700,7 +899,8 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
             </button>
             <button
               onClick={() => {
-                setClipboard({ op: 'cut', paths: selectedPaths });
+                const picked = entries.filter((e) => selectedPaths.includes(e.path));
+                setLocalClipboardItems('cut', picked);
                 pushToast({ type: 'info', title: `已剪切 ${selectedPaths.length} 项，请切换目标目录后粘贴` });
               }}
               className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-800 text-slate-200 hover:bg-slate-700 cursor-pointer"
@@ -802,7 +1002,7 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
       )}
 
       {/* Entries List */}
-      <div className="flex-1 min-h-0 overflow-y-auto">
+      <div className={`flex-1 min-h-0 overflow-y-auto ${splitMode ? 'max-h-[56vh]' : ''}`}>
         {actionsDisabled ? (
           <div className="text-xs text-slate-500 py-10 text-center">请先选择在线设备后再浏览远程文件</div>
         ) : loading ? (
@@ -824,6 +1024,18 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
               return (
                 <div
                   key={item.path}
+                  draggable={!actionsDisabled && Boolean(onRequestTransferToRclone)}
+                  onDragStart={(e) => {
+                    const dragItems =
+                      checked && selectedItemsForTransfer.length > 0
+                        ? selectedItemsForTransfer
+                        : [{ path: item.path, name: item.name, is_dir: item.is_dir }];
+                    e.dataTransfer.setData(
+                      'application/x-jasna-transfer',
+                      JSON.stringify({ source: 'local', items: dragItems })
+                    );
+                    e.dataTransfer.effectAllowed = 'copy';
+                  }}
                   className={`py-2 px-1.5 flex items-center justify-between gap-2 rounded-lg text-xs ${
                     checked ? 'bg-amber-500/10' : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
                   }`}
@@ -863,6 +1075,22 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
                     )}
 
                     <div className="flex items-center gap-0.5 relative">
+                      {onRequestTransferToRclone && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            rememberWorkingDir(cwd);
+                            onRequestTransferToRclone(
+                              [{ path: item.path, name: item.name, is_dir: item.is_dir }],
+                              rcloneTargetDir ? 'quick_copy' : 'dialog'
+                            );
+                          }}
+                          title={rcloneTargetDir ? `复制到云盘 (${rcloneTargetDir})` : '复制到 rclone 云盘...'}
+                          className="p-1 rounded-lg hover:bg-emerald-500/15 text-emerald-500 cursor-pointer"
+                        >
+                          <CloudUpload className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                       {onSendToTerminal && (
                         <button
                           type="button"
@@ -874,7 +1102,7 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
                         </button>
                       )}
 
-                      {!compact && (
+                      {!compact && !splitMode && (
                         <div className="hidden md:flex items-center gap-0.5">
                           <button
                             type="button"
@@ -895,7 +1123,7 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
                           <button
                             type="button"
                             onClick={() => {
-                              setClipboard({ op: 'copy', paths: [item.path] });
+                              setLocalClipboardItems('copy', [item]);
                               pushToast({ type: 'info', title: `已复制 ${item.name}` });
                             }}
                             title="复制"
@@ -906,7 +1134,7 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
                           <button
                             type="button"
                             onClick={() => {
-                              setClipboard({ op: 'cut', paths: [item.path] });
+                              setLocalClipboardItems('cut', [item]);
                               pushToast({ type: 'info', title: `已剪切 ${item.name}` });
                             }}
                             title="剪切"
@@ -980,6 +1208,22 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
                           onClick={(e) => e.stopPropagation()}
                           className="absolute right-0 top-7 z-30 w-44 rounded-xl border border-slate-700 bg-slate-900 shadow-xl py-1 text-xs text-slate-200"
                         >
+                          {onRequestTransferToRclone && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRowMenuPath(null);
+                                rememberWorkingDir(cwd);
+                                onRequestTransferToRclone(
+                                  [{ path: item.path, name: item.name, is_dir: item.is_dir }],
+                                  'dialog'
+                                );
+                              }}
+                              className="w-full text-left px-3 py-1.5 hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+                            >
+                              <CloudUpload className="w-3.5 h-3.5 text-emerald-400" /> 复制 / 移动到云盘...
+                            </button>
+                          )}
                           {!item.is_dir && (
                             <button
                               type="button"
@@ -1034,7 +1278,7 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
                             type="button"
                             onClick={() => {
                               setRowMenuPath(null);
-                              setClipboard({ op: 'copy', paths: [item.path] });
+                              setLocalClipboardItems('copy', [item]);
                               pushToast({ type: 'info', title: `已复制 ${item.name}` });
                             }}
                             className="w-full text-left px-3 py-1.5 hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
@@ -1045,7 +1289,7 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
                             type="button"
                             onClick={() => {
                               setRowMenuPath(null);
-                              setClipboard({ op: 'cut', paths: [item.path] });
+                              setLocalClipboardItems('cut', [item]);
                               pushToast({ type: 'info', title: `已剪切 ${item.name}` });
                             }}
                             className="w-full text-left px-3 py-1.5 hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
@@ -1145,7 +1389,7 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
   );
 
   const editorPanel = editingPath && (
-    compact ? (
+    compact || splitMode ? (
       <Modal
         open={Boolean(editingPath)}
         onClose={() => setEditingPath(null)}
@@ -1336,7 +1580,7 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
     </Modal>
   );
 
-  if (compact) {
+  if (compact || splitMode) {
     return (
       <>
         {browserCard}

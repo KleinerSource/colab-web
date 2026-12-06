@@ -443,3 +443,70 @@ func TestCheckSessionRuntimesMilestonesAndFinalCountdown(t *testing.T) {
 		t.Fatalf("expected stale runtime alert state cleaned up after retention, got milestones=%d final=%d seen=%d", mLen, fLen, sLen)
 	}
 }
+
+func TestNotifyJasnaRunAndTrialEventsAndNodeLabels(t *testing.T) {
+	n, msgs, mu := setupMockTelegram(t, nil)
+	_, err := n.store.Update(func(c *config.AppConfig) {
+		c.Telegram.NotifyJasnaDone = true
+		c.Telegram.NotifyJasnaUploaded = true
+		c.Telegram.NotifyJasnaFailed = true
+		c.LocalNode.Enabled = true
+		c.LocalNode.Name = "本机工作站"
+		c.SSHNodes = []config.SSHNodeConfig{{
+			ID:      "gpu_box",
+			Name:    "4090服务器",
+			Enabled: true,
+			Host:    "10.0.0.2",
+			Port:    22,
+			User:    "root",
+		}}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Formal run done & uploaded on SSH node -> displays SSH node name without Colab account line
+	n.NotifyJasnaEvent("done", "ssh::gpu_box", "mt_run1", "LTX Top Quality · clip.mp4", "输出文件: /out/clip.mp4")
+	waitForMsgCount(t, msgs, mu, 1)
+	n.NotifyJasnaEvent("uploaded", "ssh::gpu_box", "mt_run1", "LTX Top Quality · clip.mp4", "r2:bucket/clip.bin")
+	waitForMsgCount(t, msgs, mu, 2)
+
+	// 2. Trial done & failed on Local / Colab nodes
+	n.NotifyJasnaEvent("trial_done", "local::host", "mt_trial1", "LTX Top Quality · test.mp4", "模式: 试用测速")
+	waitForMsgCount(t, msgs, mu, 3)
+	n.NotifyJasnaEvent("trial_failed", "default::259bf0", "mt_trial2", "LTX Top Quality · bad.mp4", "CUDA OOM")
+	waitForMsgCount(t, msgs, mu, 4)
+
+	// 3. Toggle gating: NotifyJasnaDone=false blocks both done and trial_done; NotifyJasnaFailed=false blocks trial_failed
+	if _, err := n.store.Update(func(c *config.AppConfig) {
+		c.Telegram.NotifyJasnaDone = false
+		c.Telegram.NotifyJasnaFailed = false
+	}); err != nil {
+		t.Fatal(err)
+	}
+	n.NotifyJasnaEvent("trial_done", "local::host", "mt_trial3", "LTX", "ok")
+	n.NotifyJasnaEvent("trial_failed", "ssh::gpu_box", "mt_trial4", "LTX", "err")
+	time.Sleep(80 * time.Millisecond)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(*msgs) != 4 {
+		t.Fatalf("expected 4 messages after toggle gating, got %d", len(*msgs))
+	}
+	t0, _ := (*msgs)[0].Body["text"].(string)
+	if !strings.Contains(t0, "Jasna LTX 视频修复完成") || !strings.Contains(t0, "4090服务器") || strings.Contains(t0, "账号：") {
+		t.Fatalf("unexpected SSH run done text: %q", t0)
+	}
+	t1, _ := (*msgs)[1].Body["text"].(string)
+	if !strings.Contains(t1, "Jasna 成品已自动上传/归档") || strings.Contains(t1, "Google Drive") {
+		t.Fatalf("unexpected multi-cloud uploaded text: %q", t1)
+	}
+	t2, _ := (*msgs)[2].Body["text"].(string)
+	if !strings.Contains(t2, "Jasna LTX 试用测速完成") || !strings.Contains(t2, "本机工作站") || strings.Contains(t2, "账号：") {
+		t.Fatalf("unexpected local trial_done text: %q", t2)
+	}
+	t3, _ := (*msgs)[3].Body["text"].(string)
+	if !strings.Contains(t3, "Jasna LTX 试用测速失败") || !strings.Contains(t3, "259bf0") || !strings.Contains(t3, "账号：") {
+		t.Fatalf("unexpected colab trial_failed text: %q", t3)
+	}
+}

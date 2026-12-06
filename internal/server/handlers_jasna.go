@@ -692,7 +692,7 @@ func (s *Server) handleUpdateSessionJasnaConfig(w http.ResponseWriter, r *http.R
 			return
 		}
 		sessionKey := ref.StorageKey()
-		targetNodeKey = sessionKey
+		targetNodeKey = colab.FormatSessionRef(ref.AccountID, ref.SessionName)
 		if err := s.store.UpdateColabSessionJasnaOverride(sessionKey, func(ov *config.AccountJasnaOverride) {
 			if hasJasnaRoot {
 				ov.JasnaRoot = jasnaRoot
@@ -923,6 +923,94 @@ func (s *Server) handleJasnaRcloneConfig(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, cfg)
 }
 
+func (s *Server) handleSaveJasnaRcloneConfig(w http.ResponseWriter, r *http.Request) {
+	if !s.requireJasna(w) {
+		return
+	}
+	session := r.PathValue("name")
+	var req struct {
+		Content string `json:"content"`
+		Clear   bool   `json:"clear"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "无效的 rclone 配置保存参数", "")
+		return
+	}
+	cfg, err := s.jasna.SaveNodeRcloneConfig(r.Context(), session, req.Content, req.Clear)
+	if err != nil {
+		writeCLIError(w, http.StatusBadRequest, err)
+		return
+	}
+	s.recordEvent(eventlog.LevelInfo, eventlog.CategoryJasna, "rclone.config_saved", "已更新节点 rclone.conf", strings.Join(cfg.Remotes, ", "), session, "", "files")
+	writeJSON(w, http.StatusOK, cfg)
+}
+
+func (s *Server) handleUpsertJasnaRcloneRemote(w http.ResponseWriter, r *http.Request) {
+	if !s.requireJasna(w) {
+		return
+	}
+	session := r.PathValue("name")
+	var req jasna.UpsertRcloneRemoteRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "无效的云盘远端配置参数", "")
+		return
+	}
+	cfg, remoteName, err := s.jasna.UpsertNodeRcloneRemote(r.Context(), session, req)
+	if err != nil {
+		writeCLIError(w, http.StatusBadRequest, err)
+		return
+	}
+	s.recordEvent(eventlog.LevelSuccess, eventlog.CategoryJasna, "rclone.remote_upserted", "已添加/更新 rclone 云盘远端", remoteName+" ("+req.Type+")", session, "", "files")
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":     true,
+		"remote": remoteName,
+		"config": cfg,
+	})
+}
+
+func (s *Server) handleDeleteJasnaRcloneRemote(w http.ResponseWriter, r *http.Request) {
+	if !s.requireJasna(w) {
+		return
+	}
+	session := r.PathValue("name")
+	remote := r.PathValue("remote")
+	cfg, err := s.jasna.DeleteNodeRcloneRemote(r.Context(), session, remote)
+	if err != nil {
+		writeCLIError(w, http.StatusBadRequest, err)
+		return
+	}
+	s.recordEvent(eventlog.LevelInfo, eventlog.CategoryJasna, "rclone.remote_deleted", "已移除 rclone 云盘远端", remote, session, "", "files")
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":     true,
+		"config": cfg,
+	})
+}
+
+func (s *Server) handleTestJasnaRcloneRemote(w http.ResponseWriter, r *http.Request) {
+	if !s.requireJasna(w) {
+		return
+	}
+	session := r.PathValue("name")
+	var req struct {
+		Target string `json:"target"`
+	}
+	if r.Body != nil && r.ContentLength != 0 {
+		if err := decodeJSON(r, &req); err != nil && !errors.Is(err, io.EOF) {
+			writeError(w, http.StatusBadRequest, "无效的云盘测试参数", "")
+			return
+		}
+	}
+	ok, msg, err := s.jasna.TestRcloneRemote(r.Context(), session, req.Target)
+	if err != nil {
+		writeCLIError(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      ok,
+		"message": msg,
+	})
+}
+
 func (s *Server) handleJasnaRcloneAbout(w http.ResponseWriter, r *http.Request) {
 	if !s.requireJasna(w) {
 		return
@@ -979,8 +1067,171 @@ func (s *Server) handleJasnaRcloneDelete(w http.ResponseWriter, r *http.Request)
 		writeCLIError(w, http.StatusBadRequest, err)
 		return
 	}
-	s.recordEvent(eventlog.LevelInfo, eventlog.CategoryJasna, "jasna.rclone_deleted", "已删除 rclone 云盘文件", req.Path, session, "", "jasna")
+	s.recordEvent(eventlog.LevelInfo, eventlog.CategoryJasna, "jasna.rclone_deleted", "已删除 rclone 云盘文件", req.Path, session, "", "files")
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": req.Path})
+}
+
+func (s *Server) handleJasnaRcloneMkdir(w http.ResponseWriter, r *http.Request) {
+	if !s.requireJasna(w) {
+		return
+	}
+	session := r.PathValue("name")
+	var req struct {
+		Path string `json:"path"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "无效的目录创建请求参数", "")
+		return
+	}
+	created, err := s.jasna.MakeRcloneDir(r.Context(), session, req.Path)
+	if err != nil {
+		writeCLIError(w, http.StatusBadRequest, err)
+		return
+	}
+	s.recordEvent(eventlog.LevelInfo, eventlog.CategoryFile, "rclone.mkdir", "已创建 rclone 云盘目录", created, session, "", "files")
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": created})
+}
+
+func (s *Server) handleJasnaRcloneRename(w http.ResponseWriter, r *http.Request) {
+	if !s.requireJasna(w) {
+		return
+	}
+	session := r.PathValue("name")
+	var req struct {
+		Source  string `json:"source"`
+		Dest    string `json:"dest"`
+		NewName string `json:"new_name"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "无效的重命名请求参数", "")
+		return
+	}
+	dest, err := s.jasna.RenameRcloneEntry(r.Context(), session, req.Source, req.Dest, req.NewName)
+	if err != nil {
+		writeCLIError(w, http.StatusBadRequest, err)
+		return
+	}
+	s.recordEvent(eventlog.LevelInfo, eventlog.CategoryFile, "rclone.renamed", "已重命名/移动 rclone 云盘条目", req.Source+" -> "+dest, session, "", "files")
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "source": req.Source, "dest": dest})
+}
+
+func (s *Server) handleJasnaRcloneBatchDelete(w http.ResponseWriter, r *http.Request) {
+	if !s.requireJasna(w) {
+		return
+	}
+	session := r.PathValue("name")
+	var req struct {
+		Items []jasna.RcloneDeleteItem `json:"items"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "无效的批量删除请求参数", "")
+		return
+	}
+	deleted, err := s.jasna.BatchDeleteRcloneEntries(r.Context(), session, req.Items)
+	if err != nil {
+		writeCLIError(w, http.StatusBadRequest, err)
+		return
+	}
+	s.recordEvent(eventlog.LevelInfo, eventlog.CategoryFile, "rclone.batch_deleted", fmt.Sprintf("已批量删除 %d 项 rclone 云盘条目", len(deleted)), strings.Join(deleted, "\n"), session, "", "files")
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": deleted})
+}
+
+func (s *Server) handleListRcloneTransfers(w http.ResponseWriter, r *http.Request) {
+	if !s.requireJasna(w) {
+		return
+	}
+	session := r.PathValue("name")
+	jobs, err := s.jasna.ListRcloneTransfers(r.Context(), session)
+	if err != nil {
+		writeCLIError(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"transfers": jobs})
+}
+
+func (s *Server) handleSubmitRcloneTransfer(w http.ResponseWriter, r *http.Request) {
+	if !s.requireJasna(w) {
+		return
+	}
+	session := r.PathValue("name")
+	var req jasna.SubmitRcloneTransferRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "无效的传输任务请求参数", "")
+		return
+	}
+	job, err := s.jasna.SubmitRcloneTransfer(r.Context(), session, req)
+	if err != nil {
+		writeCLIError(w, http.StatusBadRequest, err)
+		return
+	}
+	dirLabel := "云盘双向传输"
+	switch job.Direction {
+	case "local_to_rclone":
+		dirLabel = "本地 → 云盘"
+	case "rclone_to_local":
+		dirLabel = "云盘 → 本地"
+	case "rclone_to_rclone":
+		dirLabel = "云盘 → 云盘"
+	}
+	opLabel := "复制"
+	if job.Op == "move" {
+		opLabel = "移动"
+	}
+	s.recordEvent(eventlog.LevelInfo, eventlog.CategoryFile, "rclone.transfer_submitted", fmt.Sprintf("已发起%s%s (%d 项)", dirLabel, opLabel, job.Total), job.SourceDir+" -> "+job.DestDir, session, "", "files")
+	writeJSON(w, http.StatusOK, map[string]any{"transfer": job})
+}
+
+func (s *Server) handleCancelRcloneTransfer(w http.ResponseWriter, r *http.Request) {
+	if !s.requireJasna(w) {
+		return
+	}
+	session := r.PathValue("name")
+	transferID := r.PathValue("transferId")
+	if err := s.jasna.CancelRcloneTransfer(r.Context(), session, transferID); err != nil {
+		writeCLIError(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": transferID})
+}
+
+func (s *Server) handleDeleteRcloneTransfer(w http.ResponseWriter, r *http.Request) {
+	if !s.requireJasna(w) {
+		return
+	}
+	session := r.PathValue("name")
+	transferID := r.PathValue("transferId")
+	if err := s.jasna.DeleteRcloneTransfer(r.Context(), session, transferID, false); err != nil {
+		writeCLIError(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": transferID})
+}
+
+func (s *Server) handleClearRcloneTransfers(w http.ResponseWriter, r *http.Request) {
+	if !s.requireJasna(w) {
+		return
+	}
+	session := r.PathValue("name")
+	if err := s.jasna.DeleteRcloneTransfer(r.Context(), session, "", true); err != nil {
+		writeCLIError(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleRcloneTransferLogs(w http.ResponseWriter, r *http.Request) {
+	if !s.requireJasna(w) {
+		return
+	}
+	session := r.PathValue("name")
+	transferID := r.PathValue("transferId")
+	tail, _ := strconv.Atoi(r.URL.Query().Get("tail"))
+	res, err := s.jasna.GetRcloneTransferLogs(r.Context(), session, transferID, tail)
+	if err != nil {
+		writeCLIError(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleJasnaTaskLogs(w http.ResponseWriter, r *http.Request) {

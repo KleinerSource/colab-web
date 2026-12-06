@@ -1429,11 +1429,26 @@ export interface RcloneEntry {
   mime_type?: string;
 }
 
+export interface RcloneRemoteDetail {
+  name: string;
+  type: string;
+  provider?: string;
+  label: string;
+}
+
+export interface UpsertRcloneRemoteRequest {
+  name: string;
+  type: string;
+  provider?: string;
+  fields: Record<string, string>;
+}
+
 export interface RcloneListResult {
   remote: string;
   path: string;
   default_path?: string;
   remotes?: string[];
+  remote_details?: RcloneRemoteDetail[];
   exists: boolean;
   entries: RcloneEntry[];
   quota?: RcloneQuota;
@@ -1444,4 +1459,78 @@ export interface NodeRcloneConfigResponse {
   path?: string;
   content: string;
   remotes?: string[];
+  remote_details?: RcloneRemoteDetail[];
+}
+
+export type RcloneTransferDirection = 'local_to_rclone' | 'rclone_to_local' | 'rclone_to_rclone';
+export type RcloneTransferOp = 'copy' | 'move';
+export type RcloneTransferStage = 'queued' | 'running' | 'succeeded' | 'partial' | 'failed' | 'cancelled';
+
+export interface RcloneTransferSourceInput {
+  path: string;
+  is_dir: boolean;
+  name?: string;
+}
+
+export interface SubmitRcloneTransferRequest {
+  direction: RcloneTransferDirection;
+  op?: RcloneTransferOp;
+  overwrite?: boolean;
+  source_dir?: string;
+  dest_dir: string;
+  sources: RcloneTransferSourceInput[];
+}
+
+export interface RcloneTransferItem {
+  index: number;
+  name: string;
+  source_path: string;
+  dest_path: string;
+  is_dir: boolean;
+  size_bytes?: number;
+  stage: 'pending' | 'running' | 'succeeded' | 'failed' | 'cancelled';
+  progress: number;
+  transferred_text?: string;
+  speed_text?: string;
+  eta_text?: string;
+  detail?: string;
+  error?: string;
+}
+
+export interface RcloneTransferJob {
+  id: string;
+  session: string;
+  direction: RcloneTransferDirection;
+  op: RcloneTransferOp;
+  overwrite: boolean;
+  source_dir?: string;
+  dest_dir: string;
+  stage: RcloneTransferStage;
+  total: number;
+  completed: number;
+  failed: number;
+  progress: number;
+  speed_text?: string;
+  eta_text?: string;
+  current_item?: string;
+  pid?: number;
+  created_at?: string;
+  started_at?: string;
+  updated_at?: string;
+  finished_at?: string;
+  duration_sec: number;
+  error?: string;
+  items: RcloneTransferItem[];
+}
+
+export interface RcloneTransferLogs {
+  id: string;
+  lines: string[];
+}
+
+export interface SharedFileClipboard {
+  source: 'local' | 'rclone';
+  op: 'copy' | 'cut';
+  sourceDir: string;
+  items: { path: string; name: string; is_dir: boolean }[];
 }

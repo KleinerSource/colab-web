@@ -96,3 +96,15 @@ func configureProcessGroupKill(_ *exec.Cmd) {}
 func detectRunningJasnaProcesses(_ string) []string {
 	return nil
 }
+
+func launchDetachedWorker(_ string, _ ...string) (int, error) {
+	return 0, fmt.Errorf("detached worker unsupported on non-linux")
+}
+
+func isProcessAlive(_ int) bool {
+	return false
+}
+
+func killProcessTree(_ int, _ syscall.Signal) error {
+	return nil
+}

@@ -14,6 +14,7 @@ import (
 	"jasna-studio/internal/colab"
 	"jasna-studio/internal/config"
 	"jasna-studio/internal/eventlog"
+	"jasna-studio/internal/nodes"
 )
 
 func parseLogFilterFromRequest(r *http.Request) eventlog.QueryFilter {
@@ -160,6 +161,32 @@ func (s *Server) recordEvent(
 		TargetTab: targetTab,
 	}
 	if entry.Session != "" {
+		if nk, err := nodes.ParseNodeKey(entry.Session); err == nil {
+			switch nk.Provider {
+			case nodes.ProviderLocal:
+				name := "本机节点"
+				if s.store != nil {
+					if custom := strings.TrimSpace(s.store.GetLocalNode().Name); custom != "" {
+						name = custom
+					}
+				}
+				entry.SessionName = name
+				s.eventLog.Add(entry)
+				return
+			case nodes.ProviderSSH:
+				name := nk.ID
+				if s.store != nil {
+					if cfg, ok := s.store.GetSSHNode(nk.ID); ok {
+						if custom := strings.TrimSpace(cfg.Name); custom != "" {
+							name = custom
+						}
+					}
+				}
+				entry.SessionName = name
+				s.eventLog.Add(entry)
+				return
+			}
+		}
 		if ref, err := colab.ParseSessionRef(entry.Session, config.DefaultSystemAccountID); err == nil {
 			entry.SessionName = ref.SessionName
 			entry.AccountID = ref.AccountID

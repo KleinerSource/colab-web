@@ -8,7 +8,7 @@ private struct QuickDirEntry: Codable, Hashable, Identifiable {
 
 private enum RemoteQuickDirStore {
     private static let maxCustomDirs = 20
-    private static let maxHistory = 12
+    private static let maxHistory = 6
 
     static func normalizePath(_ raw: String) -> String {
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -101,9 +101,28 @@ private enum RemoteQuickDirStore {
         }
     }
 
-    static func recordHistory(session: String, path: String) -> [String] {
+    static func compactPath(_ raw: String, maxLength: Int = 28) -> String {
+        let norm = normalizePath(raw)
+        guard !norm.isEmpty else { return raw.trimmingCharacters(in: .whitespacesAndNewlines) }
+        guard norm.count > maxLength else { return norm }
+        let parts = norm.split(separator: "/").map(String.init).filter { !$0.isEmpty }
+        if parts.count >= 2 {
+            let tail2 = "…/\(parts[parts.count - 2])/\(parts[parts.count - 1])"
+            if tail2.count <= maxLength {
+                return tail2
+            }
+        }
+        if let last = parts.last {
+            return "…/\(last)"
+        }
+        return norm
+    }
+
+    static func recordHistory(session: String, path: String, excludePaths: Set<String> = []) -> [String] {
         let p = normalizePath(path)
-        guard !p.isEmpty else { return loadHistory(session: session) }
+        guard !p.isEmpty, p != "/", p != "~", !excludePaths.contains(p) else {
+            return loadHistory(session: session)
+        }
         var next = [p] + loadHistory(session: session).filter { $0 != p }
         if next.count > maxHistory {
             next = Array(next.prefix(maxHistory))
@@ -176,6 +195,27 @@ struct RemoteVideoPickerSheet: View {
     private var isCurrentPinned: Bool {
         let norm = RemoteQuickDirStore.normalizePath(currentPath)
         return !norm.isEmpty && customQuickDirs.contains(where: { $0.path == norm })
+    }
+
+    private var excludedHistoryPaths: Set<String> {
+        var set: Set<String> = ["/", "~"]
+        for d in RemoteQuickDirStore.builtinDirs(for: session) {
+            let p = RemoteQuickDirStore.normalizePath(d.path)
+            if !p.isEmpty { set.insert(p) }
+        }
+        for d in customQuickDirs {
+            let p = RemoteQuickDirStore.normalizePath(d.path)
+            if !p.isEmpty { set.insert(p) }
+        }
+        return set
+    }
+
+    private var visibleDirHistory: [String] {
+        let excluded = excludedHistoryPaths
+        return dirHistory.filter { hp in
+            let norm = RemoteQuickDirStore.normalizePath(hp)
+            return !norm.isEmpty && !excluded.contains(norm)
+        }
     }
 
     private var navigationTitleText: String {
@@ -299,17 +339,17 @@ struct RemoteVideoPickerSheet: View {
                         }
                     }
 
-                    if !dirHistory.isEmpty {
+                    if !visibleDirHistory.isEmpty {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 6) {
                                 Label("历史", systemImage: "clock.arrow.circlepath")
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
-                                ForEach(dirHistory, id: \.self) { hp in
+                                ForEach(visibleDirHistory, id: \.self) { hp in
                                     Button {
                                         loadDirectory(hp)
                                     } label: {
-                                        Text(hp)
+                                        Text(RemoteQuickDirStore.compactPath(hp))
                                             .font(.caption2.monospaced())
                                             .lineLimit(1)
                                             .padding(.horizontal, 7)
@@ -322,6 +362,7 @@ struct RemoteVideoPickerSheet: View {
                                     .contextMenu {
                                         Button("添加到快捷目录") {
                                             customQuickDirs = RemoteQuickDirStore.addCustom(session: session, path: hp)
+                                            dirHistory = RemoteQuickDirStore.removeHistory(session: session, path: hp)
                                         }
                                         Button("删除此历史记录", role: .destructive) {
                                             dirHistory = RemoteQuickDirStore.removeHistory(session: session, path: hp)
@@ -452,14 +493,14 @@ struct RemoteVideoPickerSheet: View {
                         switch mode {
                         case .multiFile:
                             Button("加入队列 (\(selectedPaths.count))") {
-                                dirHistory = RemoteQuickDirStore.recordHistory(session: session, path: currentPath)
+                                dirHistory = RemoteQuickDirStore.recordHistory(session: session, path: currentPath, excludePaths: excludedHistoryPaths)
                                 onSelectMultiple?(selectedPaths)
                                 dismiss()
                             }
                             .disabled(selectedPaths.isEmpty)
                         case .directory:
                             Button("选当前目录") {
-                                dirHistory = RemoteQuickDirStore.recordHistory(session: session, path: currentPath)
+                                dirHistory = RemoteQuickDirStore.recordHistory(session: session, path: currentPath, excludePaths: excludedHistoryPaths)
                                 onSelect(currentPath)
                                 dismiss()
                             }
@@ -509,7 +550,7 @@ struct RemoteVideoPickerSheet: View {
     private func handleVideoTap(_ entry: FileEntry) {
         switch mode {
         case .singleFile:
-            dirHistory = RemoteQuickDirStore.recordHistory(session: session, path: currentPath)
+            dirHistory = RemoteQuickDirStore.recordHistory(session: session, path: currentPath, excludePaths: excludedHistoryPaths)
             onSelect(entry.path)
             dismiss()
         case .multiFile:
@@ -552,7 +593,6 @@ struct RemoteVideoPickerSheet: View {
             let res = try await store.api.listFiles(session: session, path: path, detail: true)
             currentPath = res.path
             entries = res.entries
-            dirHistory = RemoteQuickDirStore.recordHistory(session: session, path: res.path)
             loading = false
         } catch {
             if !error.isRequestCancellation {

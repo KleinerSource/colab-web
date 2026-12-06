@@ -180,7 +180,8 @@ func parseOAuthCallbackInput(rawInput, expectedState string) (string, error) {
 func extractOAuthTokenFromAuthorizeOutput(raw string) string {
 	normalized := strings.ReplaceAll(raw, "\r\n", "\n")
 
-	compactValidTokenJSON := func(candidate string) string {
+	var compactValidTokenJSON func(candidate string) string
+	compactValidTokenJSON = func(candidate string) string {
 		trimmed := strings.TrimSpace(candidate)
 		if !strings.HasPrefix(trimmed, "{") {
 			return ""
@@ -191,6 +192,16 @@ func extractOAuthTokenFromAuthorizeOutput(raw string) string {
 		}
 		if _, hasAccess := obj["access_token"]; !hasAccess {
 			if _, hasRefresh := obj["refresh_token"]; !hasRefresh {
+				if rawTok, hasTok := obj["token"]; hasTok {
+					switch tv := rawTok.(type) {
+					case string:
+						return compactValidTokenJSON(tv)
+					case map[string]any:
+						if b, err := json.Marshal(tv); err == nil {
+							return compactValidTokenJSON(string(b))
+						}
+					}
+				}
 				return ""
 			}
 		}
@@ -201,19 +212,61 @@ func extractOAuthTokenFromAuthorizeOutput(raw string) string {
 		return string(b)
 	}
 
+	b64Encodings := []*base64.Encoding{
+		base64.StdEncoding,
+		base64.RawStdEncoding,
+		base64.URLEncoding,
+		base64.RawURLEncoding,
+	}
+
+	extractCandidateToken := func(candidate string) string {
+		if tok := compactValidTokenJSON(candidate); tok != "" {
+			return tok
+		}
+		stripped := strings.Map(func(r rune) rune {
+			switch r {
+			case ' ', '\t', '\r', '\n':
+				return -1
+			default:
+				return r
+			}
+		}, candidate)
+		if len(stripped) < 16 {
+			return ""
+		}
+		for _, enc := range b64Encodings {
+			decoded, err := enc.DecodeString(stripped)
+			if err != nil || len(decoded) == 0 {
+				continue
+			}
+			if tok := compactValidTokenJSON(string(decoded)); tok != "" {
+				return tok
+			}
+		}
+		return ""
+	}
+
 	const startMarker = "Paste the following into your remote machine --->"
 	const endMarker = "<---End paste"
 	if sIdx := strings.Index(normalized, startMarker); sIdx >= 0 {
 		after := normalized[sIdx+len(startMarker):]
 		if eIdx := strings.Index(after, endMarker); eIdx >= 0 {
-			if tok := compactValidTokenJSON(after[:eIdx]); tok != "" {
+			if tok := extractCandidateToken(after[:eIdx]); tok != "" {
+				return tok
+			}
+		}
+		if tok := extractCandidateToken(after); tok != "" {
+			return tok
+		}
+		for _, line := range strings.Split(after, "\n") {
+			if tok := extractCandidateToken(line); tok != "" {
 				return tok
 			}
 		}
 	}
 
 	for _, line := range strings.Split(normalized, "\n") {
-		if tok := compactValidTokenJSON(line); tok != "" {
+		if tok := extractCandidateToken(line); tok != "" {
 			return tok
 		}
 	}

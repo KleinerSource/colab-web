@@ -91,6 +91,40 @@ Paste the following into your remote machine --->
 	if !strings.Contains(tokLine, `"access_token":"abc"`) {
 		t.Fatalf("unexpected line-extracted token: %q", tokLine)
 	}
+
+	// Base64-encoded rclone authorize config envelope (with scope passed as base64 config)
+	innerToken := `{"access_token":"ya29.b64","token_type":"Bearer","refresh_token":"1//b64","expiry":"2026-12-06T12:00:00Z"}`
+	envelopeBytes, _ := json.Marshal(map[string]string{
+		"client_id":     "",
+		"client_secret": "",
+		"token":         innerToken,
+	})
+	stdB64 := base64.StdEncoding.EncodeToString(envelopeBytes)
+	rawB64 := base64.RawStdEncoding.EncodeToString(envelopeBytes)
+
+	for _, enc := range []string{stdB64, rawB64} {
+		outWithMarkers := "2026/12/06 03:29:44 NOTICE: Got code\nPaste the following into your remote machine --->\n" + enc + "\n<---End paste\n"
+		got := extractOAuthTokenFromAuthorizeOutput(outWithMarkers)
+		if !strings.Contains(got, `"access_token":"ya29.b64"`) || !strings.Contains(got, `"refresh_token":"1//b64"`) {
+			t.Fatalf("failed to extract token from base64 envelope (%s): got %q", enc, got)
+		}
+	}
+
+	// Base64 envelope without <---End paste (trailing newline only) and wrapped across lines
+	wrapped := stdB64[:24] + "\n" + stdB64[24:]
+	noEndMarker := "Paste the following into your remote machine --->\n" + wrapped + "\n"
+	if got := extractOAuthTokenFromAuthorizeOutput(noEndMarker); !strings.Contains(got, `"access_token":"ya29.b64"`) {
+		t.Fatalf("failed to extract wrapped base64 envelope without end marker: got %q", got)
+	}
+
+	// Direct base64-encoded token JSON and plain JSON envelope
+	directB64 := base64.StdEncoding.EncodeToString([]byte(innerToken))
+	if got := extractOAuthTokenFromAuthorizeOutput("Paste the following into your remote machine --->\n" + directB64 + "\n<---End paste"); !strings.Contains(got, `"access_token":"ya29.b64"`) {
+		t.Fatalf("failed to extract direct base64 token: got %q", got)
+	}
+	if got := extractOAuthTokenFromAuthorizeOutput(string(envelopeBytes)); !strings.Contains(got, `"access_token":"ya29.b64"`) {
+		t.Fatalf("failed to extract plain JSON envelope token: got %q", got)
+	}
 }
 
 func TestFetchLocalAuthRedirectURL(t *testing.T) {

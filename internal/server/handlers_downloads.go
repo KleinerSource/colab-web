@@ -3,7 +3,6 @@ package server
 import (
 	"fmt"
 	"net/http"
-	"strconv"
 	"time"
 
 	"jasna-studio/internal/eventlog"
@@ -54,7 +53,7 @@ func (s *Server) handleDownloadLogs(w http.ResponseWriter, r *http.Request) {
 	}
 	session := r.PathValue("name")
 	batchID := r.PathValue("batchId")
-	tail, _ := strconv.Atoi(r.URL.Query().Get("tail"))
+	tail := parseLogTailQuery(r.URL.Query().Get("tail"))
 	logs, err := s.jasna.GetDownloadLogs(r.Context(), session, batchID, tail)
 	if err != nil {
 		writeCLIError(w, http.StatusBadRequest, err)
@@ -69,7 +68,7 @@ func (s *Server) handleDownloadLogsStream(w http.ResponseWriter, r *http.Request
 	}
 	session := r.PathValue("name")
 	batchID := r.PathValue("batchId")
-	tail, _ := strconv.Atoi(r.URL.Query().Get("tail"))
+	tail := parseLogTailQuery(r.URL.Query().Get("tail"))
 	ch, err := s.jasna.SubscribeDownloadLogs(r.Context(), session, batchID, tail)
 	if err != nil {
 		writeCLIError(w, http.StatusBadRequest, err)

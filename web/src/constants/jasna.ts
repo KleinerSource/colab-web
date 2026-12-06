@@ -6,6 +6,10 @@ import type {
   SessionInfo,
 } from '../types';
 
+export type LogTailOption = 200 | 500 | 1000 | -1;
+
+export const LOG_TAIL_OPTIONS: readonly LogTailOption[] = [200, 500, 1000, -1];
+
 export const JASNA_MODELS = [
   { value: 'ltx-undistilled', label: 'LTX Top Quality (ltx-undistilled)', desc: '最高画质未蒸馏模型，约 5x 标准耗时，推荐 G4 / L4' },
   { value: 'ltx-8step', label: 'LTX High Quality (ltx-8step)', desc: '高画质 8 步推理，约 2.5x 标准耗时' },

@@ -791,12 +791,38 @@ func cmdTaskDelete(args []string) error {
 	return nil
 }
 
-func collectTaskLogs(taskID string, tailLines int) (map[string]any, bool, string) {
-	if tailLines <= 0 {
-		tailLines = 200
-	} else if tailLines > 2000 {
-		tailLines = 2000
+const (
+	logTailAll         = -1
+	logAllReadCapBytes = 8 * 1024 * 1024
+	logAllMaxOutBytes  = 4 * 1024 * 1024
+)
+
+func parseTailArg(raw string, fallback int) int {
+	s := strings.TrimSpace(raw)
+	if strings.EqualFold(s, "all") {
+		return logTailAll
 	}
+	if n, err := strconv.Atoi(s); err == nil && (n == logTailAll || n > 0) {
+		return n
+	}
+	return fallback
+}
+
+func normalizeTailLines(n int) int {
+	if n == logTailAll {
+		return logTailAll
+	}
+	if n <= 0 {
+		return 200
+	}
+	if n > 2000 {
+		return 2000
+	}
+	return n
+}
+
+func collectTaskLogs(taskID string, tailLines int) (map[string]any, bool, string) {
+	tailLines = normalizeTailLines(tailLines)
 	dirName := taskID
 	logFile := "task.log"
 	tdir := filepath.Join(stateBase, dirName)
@@ -846,9 +872,7 @@ func cmdTaskLogs(args []string) error {
 			}
 		case "--tail":
 			if i+1 < len(args) {
-				if n, err := strconv.Atoi(args[i+1]); err == nil && n > 0 {
-					tailLines = n
-				}
+				tailLines = parseTailArg(args[i+1], tailLines)
 				i++
 			}
 		}
@@ -860,16 +884,17 @@ func cmdTaskLogs(args []string) error {
 }
 
 func readTailLines(p string, n int) string {
-	if n <= 0 {
-		n = 200
-	} else if n > 2000 {
-		n = 2000
-	}
-	readCap := int64(n * 512)
-	if readCap < 128*1024 {
-		readCap = 128 * 1024
-	} else if readCap > 512*1024 {
-		readCap = 512 * 1024
+	n = normalizeTailLines(n)
+	var readCap int64
+	if n == logTailAll {
+		readCap = logAllReadCapBytes
+	} else {
+		readCap = int64(n * 512)
+		if readCap < 128*1024 {
+			readCap = 128 * 1024
+		} else if readCap > 512*1024 {
+			readCap = 512 * 1024
+		}
 	}
 
 	f, err := os.Open(p)
@@ -919,10 +944,17 @@ func readTailLines(p string, n int) string {
 		}
 		lines = append(lines, trimmed)
 	}
-	if len(lines) > n {
+	if n != logTailAll && len(lines) > n {
 		lines = lines[len(lines)-n:]
 	}
-	return strings.Join(lines, "\n")
+	out := strings.Join(lines, "\n")
+	if n == logTailAll && len(out) > logAllMaxOutBytes {
+		out = out[len(out)-logAllMaxOutBytes:]
+		if idx := strings.IndexByte(out, '\n'); idx >= 0 {
+			out = out[idx+1:]
+		}
+	}
+	return out
 }
 
 func cmdConfirm(args []string) error {

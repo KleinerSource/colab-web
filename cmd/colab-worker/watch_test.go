@@ -221,6 +221,7 @@ func TestReadTailLinesNormalizesCRAndLimitsCount(t *testing.T) {
 		{200, 200},
 		{500, 500},
 		{1000, 1000},
+		{logTailAll, 1500},
 	} {
 		out := readTailLines(logPath, tc.arg)
 		lines := strings.Split(out, "\n")
@@ -234,5 +235,12 @@ func TestReadTailLinesNormalizesCRAndLimitsCount(t *testing.T) {
 		if !strings.Contains(lines[0], firstExpected) {
 			t.Fatalf("expected first line of %d tail to contain %s, got %q", tc.want, firstExpected, lines[0])
 		}
+	}
+
+	if got := parseTailArg("all", 200); got != logTailAll {
+		t.Fatalf("parseTailArg(all) = %d, want %d", got, logTailAll)
+	}
+	if got := parseTailArg("-1", 200); got != logTailAll {
+		t.Fatalf("parseTailArg(-1) = %d, want %d", got, logTailAll)
 	}
 }

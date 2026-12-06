@@ -16,7 +16,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { api, subscribeJasnaLogsStream, subscribeJasnaStream } from '../api/client';
-import { formatBytes, formatTaskDuration } from '../constants/jasna';
+import { LOG_TAIL_OPTIONS, type LogTailOption, formatBytes, formatTaskDuration } from '../constants/jasna';
 import type { DownloadBatchStatus, DownloadLogsResponse } from '../types';
 import { parseUrlLines } from '../utils/urlList';
 import { useToast } from './Toast';
@@ -272,8 +272,8 @@ export interface DownloadLogsModalProps {
       }
     | null;
   loading: boolean;
-  tailLines?: 200 | 500 | 1000;
-  onTailLinesChange?: (lines: 200 | 500 | 1000) => void;
+  tailLines?: LogTailOption;
+  onTailLinesChange?: (lines: LogTailOption) => void;
   onRefresh: () => void;
   onClose: () => void;
 }
@@ -358,7 +358,7 @@ export const DownloadLogsModal: React.FC<DownloadLogsModalProps> = ({
           )}
           {onTailLinesChange && (
             <div className="inline-flex items-center rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-100/80 dark:bg-slate-900 p-0.5 text-[11px]">
-              {([200, 500, 1000] as const).map((cnt) => (
+              {LOG_TAIL_OPTIONS.map((cnt) => (
                 <button
                   key={cnt}
                   type="button"
@@ -369,7 +369,7 @@ export const DownloadLogsModal: React.FC<DownloadLogsModalProps> = ({
                       : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                   }`}
                 >
-                  {cnt}行
+                  {cnt === -1 ? '全部' : `${cnt}行`}
                 </button>
               ))}
             </div>
@@ -408,7 +408,9 @@ export const DownloadLogsModal: React.FC<DownloadLogsModalProps> = ({
         </div>
       )}
       <div>
-        <div className="text-[11px] text-sky-400 mb-1">批次日志尾部（最近 {tailLines} 行）：</div>
+        <div className="text-[11px] text-sky-400 mb-1">
+          {tailLines === -1 ? '批次日志（全部）：' : `批次日志尾部（最近 ${tailLines} 行）：`}
+        </div>
         <pre className="whitespace-pre-wrap break-words text-slate-200">
           {logsData?.log_text || (loading ? '正在读取下载日志...' : '暂无日志输出')}
         </pre>
@@ -456,7 +458,7 @@ export const VideoDownloadPanel: React.FC<VideoDownloadPanelProps> = ({
   const [logsOpen, setLogsOpen] = useState(false);
   const [logsData, setLogsData] = useState<DownloadLogsResponse | null>(null);
   const [loadingLogs, setLoadingLogs] = useState(false);
-  const [logTailLines, setLogTailLines] = useState<200 | 500 | 1000>(200);
+  const [logTailLines, setLogTailLines] = useState<LogTailOption>(200);
 
   useEffect(() => {
     if (defaultDir && defaultDir.trim()) {

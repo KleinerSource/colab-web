@@ -2,6 +2,14 @@
 
 本项目所有重要版本变更均记录在此文件中。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，版本号遵循语义化版本规范。
 
+## [0.9.6] - 2026-12-07
+
+### 新增与改进
+
+- **处理日志与下载日志新增「全部」行数查看选项（Worker 2.6.5 + 后端 + Web + iOS）**：
+  - 在 Web（[`JasnaStudio.tsx`](web/src/pages/JasnaStudio.tsx)、[`VideoDownloadPanel.tsx`](web/src/components/VideoDownloadPanel.tsx)、[`jasna.ts`](web/src/constants/jasna.ts)）与 iOS（[`JasnaTaskLogsSheet.swift`](ios/ColabManager/Features/Jasna/JasnaTaskLogsSheet.swift)）的日志行数切换器中于 `1000行` 之后新增「全部」选项，透传 `-1` / `?tail=all`。
+  - 升级 `colab-worker` 至 `2.6.5`（[`queue.go`](cmd/colab-worker/queue.go)、[`download.go`](cmd/colab-worker/download.go)、[`watch.go`](cmd/colab-worker/watch.go)）并同步更新后端（[`parser.go`](internal/jasna/parser.go)、[`manager.go`](internal/jasna/manager.go)、[`downloads.go`](internal/jasna/downloads.go)、[`stream.go`](internal/jasna/stream.go) 与 HTTP 路由），支持返回全部历史日志并限制单次安全字节上限（4 MiB）以避免超长日志阻塞传输。
+
 ## [0.9.5] - 2026-12-07
 
 ### 新增与改进

@@ -342,16 +342,20 @@ func TestParseLTXProgressHandlesTrailingCRAndConcatenatedBarsAndClampTail(t *tes
 	for i := 1; i <= 1200; i++ {
 		rawSB.WriteString(fmt.Sprintf("\x1b[32mLTX 1/4 scan:\x1b[0m line-%d\r", i))
 	}
-	for _, want := range []int{200, 500, 1000} {
+	for _, want := range []int{200, 500, 1000, LogTailAll} {
 		clamped := ClampTailLogText(rawSB.String(), want)
 		if strings.Contains(clamped, "\x1b[") {
 			t.Fatalf("expected ANSI escape sequences stripped from clamped tail")
 		}
 		lines := strings.Split(clamped, "\n")
-		if len(lines) != want {
-			t.Fatalf("ClampTailLogText(%d) returned %d lines, want %d", want, len(lines), want)
+		expectedCount := want
+		if want == LogTailAll {
+			expectedCount = 1200
 		}
-		if lines[0] != fmt.Sprintf("LTX 1/4 scan: line-%d", 1200-want+1) || lines[len(lines)-1] != "LTX 1/4 scan: line-1200" {
+		if len(lines) != expectedCount {
+			t.Fatalf("ClampTailLogText(%d) returned %d lines, want %d", want, len(lines), expectedCount)
+		}
+		if lines[0] != fmt.Sprintf("LTX 1/4 scan: line-%d", 1200-expectedCount+1) || lines[len(lines)-1] != "LTX 1/4 scan: line-1200" {
 			t.Fatalf("ClampTailLogText(%d) bounds mismatch: first=%q last=%q", want, lines[0], lines[len(lines)-1])
 		}
 	}

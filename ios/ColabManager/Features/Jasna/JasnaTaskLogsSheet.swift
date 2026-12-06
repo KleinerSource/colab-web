@@ -296,19 +296,20 @@ struct JasnaTaskLogsSheet: View {
                     .disabled((viewMode == 0 ? logs?.logText : logs?.paneText)?.isEmpty != false)
 
                     Menu {
-                        ForEach([200, 500, 1000], id: \.self) { count in
+                        ForEach([200, 500, 1000, -1], id: \.self) { count in
                             Button {
                                 tailLines = count
                             } label: {
+                                let itemLabel = count == -1 ? "全部日志" : "最近 \(count) 行"
                                 if tailLines == count {
-                                    Label("最近 \(count) 行", systemImage: "checkmark")
+                                    Label(itemLabel, systemImage: "checkmark")
                                 } else {
-                                    Text("最近 \(count) 行")
+                                    Text(itemLabel)
                                 }
                             }
                         }
                     } label: {
-                        Text("\(tailLines)行")
+                        Text(tailLines == -1 ? "全部" : "\(tailLines)行")
                             .font(.caption.monospacedDigit())
                     }
                 }

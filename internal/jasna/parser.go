@@ -574,24 +574,45 @@ func splitCleanedLines(rawText string) []string {
 	return lines
 }
 
-// ClampTailLogText normalizes `\r` carriage-return bursts and ANSI sequences into readable lines
-// and retains only the trailing maxLines lines (default 200, max 2000) within a safe byte budget.
-func ClampTailLogText(raw string, maxLines int) string {
-	if maxLines <= 0 {
-		maxLines = 200
-	} else if maxLines > 2000 {
-		maxLines = 2000
+// LogTailAll requests all available log lines (capped by logAllMaxBytes).
+const (
+	LogTailAll     = -1
+	logAllMaxBytes = 4 * 1024 * 1024
+)
+
+// NormalizeLogTailLines validates a tail-line count while preserving LogTailAll (-1).
+func NormalizeLogTailLines(tailLines int) int {
+	if tailLines == LogTailAll {
+		return LogTailAll
 	}
-	maxBytes := maxLines * 512
-	if maxBytes < 128*1024 {
-		maxBytes = 128 * 1024
-	} else if maxBytes > 1024*1024 {
-		maxBytes = 1024 * 1024
+	if tailLines <= 0 || tailLines > 2000 {
+		return 200
+	}
+	return tailLines
+}
+
+// ClampTailLogText normalizes `\r` carriage-return bursts and ANSI sequences into readable lines
+// and retains only the trailing maxLines lines (default 200, max 2000, or LogTailAll for all lines) within a safe byte budget.
+func ClampTailLogText(raw string, maxLines int) string {
+	maxLines = NormalizeLogTailLines(maxLines)
+	var maxBytes int
+	var preTrimLimit int
+	if maxLines == LogTailAll {
+		maxBytes = logAllMaxBytes
+		preTrimLimit = maxBytes * 4
+	} else {
+		maxBytes = maxLines * 512
+		if maxBytes < 128*1024 {
+			maxBytes = 128 * 1024
+		} else if maxBytes > 1024*1024 {
+			maxBytes = 1024 * 1024
+		}
+		preTrimLimit = maxBytes * 2
 	}
 
 	cleaned := reANSIEscape.ReplaceAllString(raw, "")
-	if len(cleaned) > maxBytes*2 {
-		cleaned = cleaned[len(cleaned)-maxBytes*2:]
+	if len(cleaned) > preTrimLimit {
+		cleaned = cleaned[len(cleaned)-preTrimLimit:]
 		if idx := strings.IndexAny(cleaned, "\n\r"); idx >= 0 {
 			cleaned = cleaned[idx+1:]
 		}
@@ -608,7 +629,7 @@ func ClampTailLogText(raw string, maxLines int) string {
 		}
 		lines = append(lines, trimmed)
 	}
-	if len(lines) > maxLines {
+	if maxLines != LogTailAll && len(lines) > maxLines {
 		lines = lines[len(lines)-maxLines:]
 	}
 	out := strings.Join(lines, "\n")

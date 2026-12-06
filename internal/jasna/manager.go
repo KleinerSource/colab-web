@@ -3776,9 +3776,7 @@ func (m *Manager) GetTaskLogs(ctx context.Context, session, taskID string, tailL
 	if !reTaskID.MatchString(taskID) {
 		return nil, errors.New("无效的任务 ID")
 	}
-	if tailLines <= 0 || tailLines > 2000 {
-		tailLines = 200
-	}
+	tailLines = NormalizeLogTailLines(tailLines)
 
 	res, err := m.execWorker(ctx, session, []string{
 		"task-logs",

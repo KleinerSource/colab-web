@@ -198,9 +198,7 @@ func cmdLogsWatch(args []string) error {
 			}
 		case "--tail":
 			if i+1 < len(args) {
-				if n, err := strconv.Atoi(args[i+1]); err == nil && n > 0 {
-					tailLines = n
-				}
+				tailLines = parseTailArg(args[i+1], tailLines)
 				i++
 			}
 		case "--interval-ms":
@@ -221,9 +219,7 @@ func cmdLogsWatch(args []string) error {
 		return errors.New("无效的下载批次 ID")
 	}
 	intervalMs = clampInt(intervalMs, 300, 5000, 500)
-	if tailLines <= 0 || tailLines > 2000 {
-		tailLines = 200
-	}
+	tailLines = normalizeTailLines(tailLines)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

@@ -1372,6 +1372,15 @@ func (s *Server) handleClearRcloneTransfers(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+func parseLogTailQuery(raw string) int {
+	s := strings.TrimSpace(raw)
+	if strings.EqualFold(s, "all") {
+		return jasna.LogTailAll
+	}
+	v, _ := strconv.Atoi(s)
+	return v
+}
+
 func (s *Server) handleRcloneTransferLogs(w http.ResponseWriter, r *http.Request) {
 	if !s.requireJasna(w) {
 		return
@@ -1393,7 +1402,7 @@ func (s *Server) handleJasnaTaskLogs(w http.ResponseWriter, r *http.Request) {
 	}
 	session := r.PathValue("name")
 	taskID := r.PathValue("taskId")
-	tail, _ := strconv.Atoi(r.URL.Query().Get("tail"))
+	tail := parseLogTailQuery(r.URL.Query().Get("tail"))
 	res, err := s.jasna.GetTaskLogs(r.Context(), session, taskID, tail)
 	if err != nil {
 		writeCLIError(w, http.StatusBadRequest, err)
@@ -1408,7 +1417,7 @@ func (s *Server) handleJasnaTaskLogsStream(w http.ResponseWriter, r *http.Reques
 	}
 	session := r.PathValue("name")
 	taskID := r.PathValue("taskId")
-	tail, _ := strconv.Atoi(r.URL.Query().Get("tail"))
+	tail := parseLogTailQuery(r.URL.Query().Get("tail"))
 	ch, err := s.jasna.SubscribeTaskLogs(r.Context(), session, taskID, tail)
 	if err != nil {
 		writeCLIError(w, http.StatusBadRequest, err)

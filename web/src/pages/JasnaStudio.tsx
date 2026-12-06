@@ -97,6 +97,8 @@ import { TerminalModal, TerminalModalTarget } from '../components/TerminalModal'
 import { TaskProgressMetricsLine, TaskStageStepper } from '../components/TaskStageProgress';
 import {
   ACTIVE_TASK_STAGES,
+  LOG_TAIL_OPTIONS,
+  type LogTailOption,
   formatCompactModelLabel,
   formatGPUSummary,
   formatInputSourceLabel,
@@ -412,7 +414,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   const [logsOpen, setLogsOpen] = useState(false);
   const [logsData, setLogsData] = useState<JasnaTaskLogs | null>(null);
   const [loadingLogs, setLoadingLogs] = useState(false);
-  const [logTailLines, setLogTailLines] = useState<200 | 500 | 1000>(200);
+  const [logTailLines, setLogTailLines] = useState<LogTailOption>(200);
   const logsBodyRef = useRef<HTMLDivElement | null>(null);
   const logsFollowBottomRef = useRef(true);
   const logsProgrammaticScrollRef = useRef(false);
@@ -3955,7 +3957,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                 </button>
               )}
             <div className="inline-flex items-center rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-100/80 dark:bg-slate-900 p-0.5 text-[11px]">
-              {([200, 500, 1000] as const).map((cnt) => (
+              {LOG_TAIL_OPTIONS.map((cnt) => (
                 <button
                   key={cnt}
                   type="button"
@@ -3966,7 +3968,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                       : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                   }`}
                 >
-                  {cnt}行
+                  {cnt === -1 ? '全部' : `${cnt}行`}
                 </button>
               ))}
             </div>
@@ -4002,7 +4004,9 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
           </div>
         )}
         <div>
-          <div className="text-[11px] text-sky-400 mb-1">完整日志尾部（最近 {logTailLines} 行）：</div>
+          <div className="text-[11px] text-sky-400 mb-1">
+            {logTailLines === -1 ? '完整日志（全部）：' : `完整日志尾部（最近 ${logTailLines} 行）：`}
+          </div>
           <pre className="whitespace-pre-wrap break-words text-slate-200">
             {logsData?.log_text || (loadingLogs ? '正在读取远端日志...' : '暂无日志输出')}
           </pre>

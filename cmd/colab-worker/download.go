@@ -14,7 +14,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -1104,11 +1103,7 @@ func cmdDownloadList() error {
 }
 
 func collectDownloadLogs(batchID string, tailLines int) (map[string]any, bool, string) {
-	if tailLines <= 0 {
-		tailLines = 200
-	} else if tailLines > 2000 {
-		tailLines = 2000
-	}
+	tailLines = normalizeTailLines(tailLines)
 	dir := filepath.Join(downloadStateBase, batchID)
 	var b DownloadBatchStatus
 	_ = loadJSON(filepath.Join(dir, "status.json"), &b)
@@ -1144,9 +1139,7 @@ func cmdDownloadLogs(args []string) error {
 			}
 		case "--tail":
 			if i+1 < len(args) {
-				if n, err := strconv.Atoi(args[i+1]); err == nil && n > 0 {
-					tailLines = n
-				}
+				tailLines = parseTailArg(args[i+1], tailLines)
 				i++
 			}
 		}

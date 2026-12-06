@@ -575,9 +575,7 @@ func (m *Manager) GetDownloadLogs(ctx context.Context, session, batchID string, 
 	if !reBatchID.MatchString(batchID) {
 		return nil, errors.New("无效的下载批次 ID")
 	}
-	if tailLines <= 0 || tailLines > 2000 {
-		tailLines = 200
-	}
+	tailLines = NormalizeLogTailLines(tailLines)
 
 	res, err := m.execWorker(ctx, session, []string{
 		"download-logs",

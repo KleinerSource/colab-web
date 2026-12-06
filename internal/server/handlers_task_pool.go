@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -237,7 +236,7 @@ func (s *Server) handleManagedTaskLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := strings.TrimSpace(r.PathValue("id"))
-	tail, _ := strconv.Atoi(r.URL.Query().Get("tail"))
+	tail := parseLogTailQuery(r.URL.Query().Get("tail"))
 	res, err := s.jasna.GetManagedTaskLogs(r.Context(), id, tail)
 	if err != nil {
 		writeCLIError(w, http.StatusBadRequest, err)
@@ -251,7 +250,7 @@ func (s *Server) handleManagedTaskLogsStream(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	id := strings.TrimSpace(r.PathValue("id"))
-	tail, _ := strconv.Atoi(r.URL.Query().Get("tail"))
+	tail := parseLogTailQuery(r.URL.Query().Get("tail"))
 	ch, err := s.jasna.SubscribeManagedTaskLogs(r.Context(), id, tail)
 	if err != nil {
 		writeCLIError(w, http.StatusBadRequest, err)

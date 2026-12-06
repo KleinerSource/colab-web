@@ -892,9 +892,7 @@ func (m *Manager) SubscribeTaskLogs(ctx context.Context, session, taskID string,
 	if !reTaskID.MatchString(taskID) {
 		return nil, errors.New("无效的任务 ID")
 	}
-	if tailLines <= 0 || tailLines > 2000 {
-		tailLines = 200
-	}
+	tailLines = NormalizeLogTailLines(tailLines)
 	return m.subscribeLogsCommon(ctx, session, "task", taskID, tailLines), nil
 }
 
@@ -906,9 +904,7 @@ func (m *Manager) SubscribeDownloadLogs(ctx context.Context, session, batchID st
 	if !reBatchID.MatchString(batchID) {
 		return nil, errors.New("无效的下载批次 ID")
 	}
-	if tailLines <= 0 || tailLines > 2000 {
-		tailLines = 200
-	}
+	tailLines = NormalizeLogTailLines(tailLines)
 	return m.subscribeLogsCommon(ctx, session, "download", batchID, tailLines), nil
 }
 

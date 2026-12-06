@@ -342,6 +342,9 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
 
   // Task actions & confirmations
   const [deploying, setDeploying] = useState(false);
+  const [weightDownloadMethod, setWeightDownloadMethod] = useState<
+    'auto' | 'chunked' | 'aria2c' | 'hf_cli' | 'official'
+  >('auto');
   const [upgradingWorker, setUpgradingWorker] = useState(false);
   const [cancellingTaskId, setCancellingTaskId] = useState<string>('');
   const [cancellingDownloadId, setCancellingDownloadId] = useState<string>('');
@@ -1176,6 +1179,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
           update?: boolean;
           stage?: 'all' | 'resume' | 'runtime' | 'rclone' | 'weights';
           download_weights?: boolean;
+          weight_download_method?: 'auto' | 'chunked' | 'aria2c' | 'hf_cli' | 'official';
         } = false
   ) => {
     if (!session || !sessionExists) return;
@@ -1197,6 +1201,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
         update,
         stage,
         download_weights: normalized.download_weights,
+        weight_download_method: normalized.weight_download_method ?? weightDownloadMethod,
       });
       if (res.deploy?.stage === 'succeeded') {
         pushToast({
@@ -2929,6 +2934,24 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                       )}
                       {overview.deploy.stage === 'failed' && (
                         <>
+                          <select
+                            aria-label="模型权重下载方式"
+                            value={weightDownloadMethod}
+                            disabled={deploying}
+                            onChange={(e) =>
+                              setWeightDownloadMethod(
+                                e.target.value as 'auto' | 'chunked' | 'aria2c' | 'hf_cli' | 'official'
+                              )
+                            }
+                            className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] text-slate-700 dark:text-slate-200 cursor-pointer disabled:opacity-50"
+                            title="切换模型权重预下载引擎（若官方单连接被限速或卡住，推荐使用自动加速或并发分段引擎）"
+                          >
+                            <option value="auto">自动加速 (并发分段)</option>
+                            <option value="chunked">并发分段 (防限速)</option>
+                            <option value="aria2c">aria2c 多线程</option>
+                            <option value="hf_cli">hf-cli (HuggingFace)</option>
+                            <option value="official">官方 Jasna 原生</option>
+                          </select>
                           {overview.deploy.failed_stage === 'weights' ? (
                             <button
                               type="button"

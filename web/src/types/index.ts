@@ -745,6 +745,8 @@ export interface JasnaWorkerUpgradeResult {
 
 export type DeployStageKey = 'runtime' | 'rclone' | 'weights';
 
+export type WeightDownloadMethod = 'auto' | 'chunked' | 'aria2c' | 'hf_cli' | 'official';
+
 export interface JasnaDeployStageStep {
   key: DeployStageKey | string;
   label: string;
@@ -1398,6 +1400,7 @@ export interface BatchDeployRequest {
   max_concurrent?: number;
   auto_upgrade_worker?: boolean;
   download_weights?: boolean;
+  weight_download_method?: WeightDownloadMethod;
   sync_rclone_config?: boolean;
   rclone_config?: string;
 }

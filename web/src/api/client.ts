@@ -734,6 +734,7 @@ export const api = {
       update?: boolean;
       stage?: 'all' | 'resume' | 'runtime' | 'rclone' | 'weights';
       download_weights?: boolean;
+      weight_download_method?: 'auto' | 'chunked' | 'aria2c' | 'hf_cli' | 'official';
       model?: string;
     }
   ) =>

@@ -1172,19 +1172,22 @@ final class APIClient {
         version: String? = nil,
         update: Bool = false,
         stage: String? = nil,
-        downloadWeights: Bool? = nil
+        downloadWeights: Bool? = nil,
+        weightDownloadMethod: String? = nil
     ) async throws -> JasnaDeployStatus {
         struct Body: Encodable {
             let version: String?
             let update: Bool
             let stage: String?
             let downloadWeights: Bool?
+            let weightDownloadMethod: String?
 
             enum CodingKeys: String, CodingKey {
                 case version
                 case update
                 case stage
                 case downloadWeights = "download_weights"
+                case weightDownloadMethod = "weight_download_method"
             }
         }
         struct Resp: Codable { let deploy: JasnaDeployStatus }
@@ -1192,7 +1195,13 @@ final class APIClient {
         let res: Resp = try await request(
             "/api/sessions/\(seg)/jasna/deploy",
             method: "POST",
-            body: Body(version: version, update: update, stage: stage, downloadWeights: downloadWeights),
+            body: Body(
+                version: version,
+                update: update,
+                stage: stage,
+                downloadWeights: downloadWeights,
+                weightDownloadMethod: weightDownloadMethod
+            ),
             timeout: 60
         )
         return res.deploy

@@ -293,13 +293,29 @@ func shouldAutoConfirmModelDownload(line string) bool {
 		strings.Contains(low, "confirm")
 }
 
+var (
+	errPTYUnavailable = errors.New("pty unavailable")
+	startProcessPTYFn = startProcessPTY
+)
+
 func streamProcessWithPTY(cmd *exec.Cmd, autoConfirm bool, onLine func(line string, sep byte), logBoth func(string)) ([]string, string, int, error) {
-	ptmx, err := startProcessPTY(cmd, 40, 160)
+	reply := ""
+	if autoConfirm {
+		reply = "y\n"
+	}
+	return streamProcessWithPTYReply(cmd, reply, onLine, logBoth)
+}
+
+func streamProcessWithPTYReply(cmd *exec.Cmd, autoReply string, onLine func(line string, sep byte), logBoth func(string)) ([]string, string, int, error) {
+	ptmx, err := startProcessPTYFn(cmd, 40, 160)
 	if err != nil {
-		if cmd.Stdin == nil {
-			cmd.Stdin = os.Stdin
+		if errors.Is(err, errPTYUnavailable) {
+			if cmd.Stdin == nil {
+				cmd.Stdin = os.Stdin
+			}
+			return streamProcess(cmd, onLine)
 		}
-		return streamProcess(cmd, onLine)
+		return nil, "", 1, err
 	}
 	ensurePTYStdinRelay()
 	setActiveChildWithPTY(cmd, ptmx)
@@ -363,12 +379,12 @@ func streamProcessWithPTY(cmd *exec.Cmd, autoConfirm bool, onLine func(line stri
 				}
 				lineBuf = append(lineBuf, b)
 			}
-			if autoConfirm && len(lineBuf) > 0 && shouldAutoConfirmModelDownload(string(lineBuf)) {
+			if autoReply != "" && len(lineBuf) > 0 && shouldAutoConfirmModelDownload(string(lineBuf)) {
 				if lastAutoConfirm.IsZero() || time.Since(lastAutoConfirm) >= 5*time.Second {
 					lastAutoConfirm = time.Now()
-					_, _ = ptmx.Write([]byte("y\n"))
+					_, _ = ptmx.Write([]byte(autoReply))
 					flush('\n')
-					if logBoth != nil {
+					if logBoth != nil && strings.HasPrefix(strings.ToLower(strings.TrimSpace(autoReply)), "y") {
 						logBoth("[jasna-studio] 检测到模型权重下载确认提示，已自动确认开始下载...")
 					}
 				}

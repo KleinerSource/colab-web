@@ -437,7 +437,7 @@ func resizeLinuxPTY(ptmx *os.File, rows, cols int) error {
 func startProcessPTY(cmd *exec.Cmd, rows, cols int) (*os.File, error) {
 	ptmx, pts, err := openLinuxPTY(rows, cols)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %v", errPTYUnavailable, err)
 	}
 	cmd.Stdin = pts
 	cmd.Stdout = pts
@@ -445,8 +445,13 @@ func startProcessPTY(cmd *exec.Cmd, rows, cols int) (*os.File, error) {
 	if cmd.SysProcAttr == nil {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}
 	}
+	// Setsid creates a new session and process group (pgid == pid), which already satisfies
+	// process-group kill (-pid). Combining Setpgid=true with Setsid=true fails with EPERM on Linux.
+	cmd.SysProcAttr.Setpgid = false
+	cmd.SysProcAttr.Pgid = 0
 	cmd.SysProcAttr.Setsid = true
 	cmd.SysProcAttr.Setctty = true
+	cmd.SysProcAttr.Ctty = 0
 
 	hasTerm := false
 	for _, kv := range cmd.Env {

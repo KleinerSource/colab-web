@@ -73,6 +73,9 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
     initialConfig?.auto_upgrade_worker ?? true
   );
   const [downloadWeights, setDownloadWeights] = useState(true);
+  const [weightDownloadMethod, setWeightDownloadMethod] = useState<
+    'auto' | 'chunked' | 'aria2c' | 'hf_cli' | 'official'
+  >('auto');
   const [updateExisting, setUpdateExisting] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
@@ -215,6 +218,7 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
         max_concurrent: applyConfig ? maxConcurrent : undefined,
         auto_upgrade_worker: applyConfig ? autoUpgradeWorker : undefined,
         download_weights: downloadWeights,
+        weight_download_method: downloadWeights ? weightDownloadMethod : undefined,
         sync_rclone_config: effectiveSyncRclone,
         rclone_config: effectiveSyncRclone ? rcloneConfig.trim() : undefined,
       });
@@ -582,6 +586,26 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
               />
               部署阶段同步预下载 LTX 模型权重（不占用激活码，支持断点续传与单阶段重试）
             </label>
+            {downloadWeights && (
+              <div className="pl-5 flex flex-wrap items-center gap-2">
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">权重下载方式:</span>
+                <select
+                  value={weightDownloadMethod}
+                  onChange={(e) =>
+                    setWeightDownloadMethod(
+                      e.target.value as 'auto' | 'chunked' | 'aria2c' | 'hf_cli' | 'official'
+                    )
+                  }
+                  className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-[11px] text-slate-700 dark:text-slate-200 cursor-pointer"
+                >
+                  <option value="auto">自动加速（并发分段优先 + 官方校验）</option>
+                  <option value="chunked">并发分段直连引擎 (防单连接限速)</option>
+                  <option value="aria2c">aria2c 多线程 (需节点已安装)</option>
+                  <option value="hf_cli">hf-cli / huggingface-cli</option>
+                  <option value="official">官方 Jasna 原生下载</option>
+                </select>
+              </div>
+            )}
             <label className="flex items-center gap-2 text-slate-700 dark:text-slate-300 cursor-pointer">
               <input
                 type="checkbox"

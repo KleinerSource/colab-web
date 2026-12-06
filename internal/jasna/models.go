@@ -305,9 +305,10 @@ type DeployRequest struct {
 	Model           string `json:"model,omitempty"`
 	LTXFast         *bool  `json:"ltx_fast,omitempty"`
 	LTXVAEEncoder   string `json:"ltx_vae_encoder,omitempty"`
-	LTXVAEDecoder   string `json:"ltx_vae_decoder,omitempty"`
-	DownloadWeights *bool  `json:"download_weights,omitempty"`
-	RcloneConfig    string `json:"rclone_config,omitempty"`
+	LTXVAEDecoder        string `json:"ltx_vae_decoder,omitempty"`
+	DownloadWeights      *bool  `json:"download_weights,omitempty"`
+	WeightDownloadMethod string `json:"weight_download_method,omitempty"`
+	RcloneConfig         string `json:"rclone_config,omitempty"`
 }
 
 // NodeRcloneConfig holds the live rclone.conf contents read from a node's disk.

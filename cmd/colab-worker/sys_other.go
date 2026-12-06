@@ -112,7 +112,7 @@ func isTerminalFile(_ *os.File) bool {
 }
 
 func startProcessPTY(_ *exec.Cmd, _, _ int) (*os.File, error) {
-	return nil, fmt.Errorf("pty unsupported on non-linux")
+	return nil, fmt.Errorf("%w: non-linux", errPTYUnavailable)
 }
 
 func interruptProcessGroup(_ int) {}

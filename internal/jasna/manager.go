@@ -1409,6 +1409,9 @@ func (m *Manager) Deploy(ctx context.Context, session string, req DeployRequest)
 	if req.DownloadWeights != nil {
 		payload["download_weights"] = *req.DownloadWeights
 	}
+	if wm := strings.TrimSpace(req.WeightDownloadMethod); wm != "" {
+		payload["weight_download_method"] = wm
+	}
 
 	res, err := m.execWorker(ctx, session, []string{"deploy-start"}, payload, 45)
 	if err != nil {

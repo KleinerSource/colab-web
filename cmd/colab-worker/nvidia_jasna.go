@@ -50,9 +50,10 @@ type DeployManifest struct {
 	Model           string `json:"model,omitempty"`
 	LTXFast         bool   `json:"ltx_fast,omitempty"`
 	LTXVAEEncoder   string `json:"ltx_vae_encoder,omitempty"`
-	LTXVAEDecoder   string `json:"ltx_vae_decoder,omitempty"`
-	DownloadWeights *bool  `json:"download_weights,omitempty"`
-	UploadMode      string `json:"upload_mode,omitempty"`
+	LTXVAEDecoder        string `json:"ltx_vae_decoder,omitempty"`
+	DownloadWeights      *bool  `json:"download_weights,omitempty"`
+	WeightDownloadMethod string `json:"weight_download_method,omitempty"`
+	UploadMode           string `json:"upload_mode,omitempty"`
 	DriveDest       string `json:"drive_dest,omitempty"`
 	RcloneConfig    string `json:"rclone_config,omitempty"`
 	DriveChunkSize  string `json:"drive_chunk_size,omitempty"`
@@ -1376,19 +1377,21 @@ func cmdDeployRun() error {
 			if ver == "" {
 				ver = strings.TrimSpace(m.Version)
 			}
-			logBoth(fmt.Sprintf("[jasna-studio] 准备通过官方 Jasna 程序预下载 LTX 模型权重（模型: %s，隔离激活配置，不占用激活码）", modelOrReason))
+			logBoth(fmt.Sprintf("[jasna-studio] 准备通过「%s」预下载 LTX 模型权重（模型: %s，隔离激活配置，不占用激活码）",
+				weightDownloadMethodLabel(m.WeightDownloadMethod), modelOrReason))
 			fileCount, branch, err := ensureLTXModelWeightsOfficial(
 				context.Background(),
 				OfficialWeightDownloadOptions{
-					JasnaRoot:     jasnaRoot,
-					JasnaVersion:  ver,
-					Model:         modelOrReason,
-					LTXFast:       m.LTXFast,
-					LTXVAEEncoder: m.LTXVAEEncoder,
-					LTXVAEDecoder: m.LTXVAEDecoder,
-					HTTPProxy:     m.HTTPProxy,
-					HTTPSProxy:    m.HTTPSProxy,
-					NoProxy:       m.NoProxy,
+					JasnaRoot:            jasnaRoot,
+					JasnaVersion:         ver,
+					Model:                modelOrReason,
+					LTXFast:              m.LTXFast,
+					LTXVAEEncoder:        m.LTXVAEEncoder,
+					LTXVAEDecoder:        m.LTXVAEDecoder,
+					WeightDownloadMethod: m.WeightDownloadMethod,
+					HTTPProxy:            m.HTTPProxy,
+					HTTPSProxy:           m.HTTPSProxy,
+					NoProxy:              m.NoProxy,
 				},
 				logBoth,
 				onProgress,

@@ -2,7 +2,10 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -170,14 +173,15 @@ func TestEnsureLTXModelWeightsOfficialSuccessAtNoActivationBoundary(t *testing.T
 
 	var pctUpdates []float64
 	count, branch, err := ensureLTXModelWeightsOfficial(context.Background(), OfficialWeightDownloadOptions{
-		JasnaRoot:     jasnaRoot,
-		JasnaVersion:  "v0.13.0",
-		Model:         "ltx",
-		LTXVAEEncoder: "auto",
-		LTXVAEDecoder: "auto",
-		HTTPProxy:     "http://127.0.0.1:7890",
-		HTTPSProxy:    "http://127.0.0.1:7891",
-		NoProxy:       "localhost,127.0.0.1",
+		JasnaRoot:            jasnaRoot,
+		JasnaVersion:         "v0.13.0",
+		Model:                "ltx",
+		LTXVAEEncoder:        "auto",
+		LTXVAEDecoder:        "auto",
+		WeightDownloadMethod: "official",
+		HTTPProxy:            "http://127.0.0.1:7890",
+		HTTPSProxy:           "http://127.0.0.1:7891",
+		NoProxy:              "localhost,127.0.0.1",
 	}, func(string) {}, func(pct float64, _ string) {
 		pctUpdates = append(pctUpdates, pct)
 	})
@@ -259,9 +263,10 @@ func TestEnsureLTXModelWeightsOfficialFailsOnDownloadErrorOrLeftoverPart(t *test
 		return nil, "Could not download vae.safetensors.enc (timed out).", 1, os.ErrInvalid
 	}
 	if _, _, err := ensureLTXModelWeightsOfficial(context.Background(), OfficialWeightDownloadOptions{
-		JasnaRoot:    jasnaRoot,
-		JasnaVersion: "0.13.0",
-		Model:        "ltx-undistilled",
+		JasnaRoot:            jasnaRoot,
+		JasnaVersion:         "0.13.0",
+		Model:                "ltx-undistilled",
+		WeightDownloadMethod: "official",
 	}, nil, nil); err == nil || !strings.Contains(err.Error(), "Could not download") {
 		t.Fatalf("expected official download error, got %v", err)
 	}
@@ -276,9 +281,10 @@ func TestEnsureLTXModelWeightsOfficialFailsOnDownloadErrorOrLeftoverPart(t *test
 		return nil, "No activation found.", 1, os.ErrInvalid
 	}
 	if _, _, err := ensureLTXModelWeightsOfficial(context.Background(), OfficialWeightDownloadOptions{
-		JasnaRoot:    jasnaRoot,
-		JasnaVersion: "0.13.0",
-		Model:        "ltx-undistilled",
+		JasnaRoot:            jasnaRoot,
+		JasnaVersion:         "0.13.0",
+		Model:                "ltx-undistilled",
+		WeightDownloadMethod: "official",
 	}, nil, nil); err == nil || !strings.Contains(err.Error(), ".part") {
 		t.Fatalf("expected leftover .part error, got %v", err)
 	}
@@ -339,5 +345,65 @@ func TestInspectLTXWeightsPresentMissingPartialAndNonLTX(t *testing.T) {
 	}
 	if readyRes.TotalBytes != int64(len(reqFiles)*len(bigPayload)) {
 		t.Fatalf("unexpected total bytes: got %d, want %d", readyRes.TotalBytes, len(reqFiles)*len(bigPayload))
+	}
+}
+
+func TestStreamProcessWithPTYHelperProcess(t *testing.T) {
+	if os.Getenv("GO_WANT_PTY_FALLBACK_HELPER") != "1" {
+		return
+	}
+	fmt.Println("helper fallback ok")
+	os.Exit(0)
+}
+
+func TestStreamProcessWithPTYDoesNotMaskStartError(t *testing.T) {
+	origPTY := startProcessPTYFn
+	t.Cleanup(func() { startProcessPTYFn = origPTY })
+
+	cmd := exec.Command("")
+	startErr := errors.New("operation not permitted")
+	startProcessPTYFn = func(c *exec.Cmd, _, _ int) (*os.File, error) {
+		// Simulate cmd.Start() having been invoked inside startProcessPTY before failing.
+		_ = c.Start()
+		return nil, startErr
+	}
+
+	_, _, rc, err := streamProcessWithPTY(cmd, true, nil, nil)
+	if !errors.Is(err, startErr) {
+		t.Fatalf("expected original start error %v, got %v", startErr, err)
+	}
+	if strings.Contains(err.Error(), "already started") {
+		t.Fatalf("expected error not to be masked by exec: already started, got %v", err)
+	}
+	if rc != 1 {
+		t.Fatalf("expected exit code 1, got %d", rc)
+	}
+}
+
+func TestStreamProcessWithPTYFallsBackOnPTYUnavailable(t *testing.T) {
+	origPTY := startProcessPTYFn
+	t.Cleanup(func() { startProcessPTYFn = origPTY })
+
+	startProcessPTYFn = func(_ *exec.Cmd, _, _ int) (*os.File, error) {
+		return nil, fmt.Errorf("%w: mock unavailable", errPTYUnavailable)
+	}
+
+	cmd := exec.Command(os.Args[0], "-test.run=^TestStreamProcessWithPTYHelperProcess$")
+	cmd.Env = append(os.Environ(), "GO_WANT_PTY_FALLBACK_HELPER=1")
+
+	var lines []string
+	_, combined, rc, err := streamProcessWithPTY(cmd, true, func(line string, sep byte) {
+		if sep == '\n' && strings.TrimSpace(line) != "" {
+			lines = append(lines, strings.TrimSpace(line))
+		}
+	}, nil)
+	if err != nil {
+		t.Fatalf("expected clean fallback to streamProcess, got err=%v", err)
+	}
+	if rc != 0 {
+		t.Fatalf("expected exit code 0, got %d", rc)
+	}
+	if !strings.Contains(combined, "helper fallback ok") {
+		t.Fatalf("expected fallback output to contain helper marker, got %q (lines=%v)", combined, lines)
 	}
 }

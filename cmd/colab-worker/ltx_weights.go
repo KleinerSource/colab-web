@@ -18,7 +18,7 @@ import (
 const officialVerifiedWeightsFilename = ".official-verified.json"
 
 var (
-	reMissingLTXHeader = regexp.MustCompile(`(?i)LTX model files missing in [^:]+:\s*([^\r\n]+)`)
+	reMissingLTXHeader = regexp.MustCompile(`(?i)LTX model files (?:missing|need updating) in [^:]+:\s*([^\r\n]+)`)
 	reEncWeightToken   = regexp.MustCompile(`[A-Za-z0-9._-]+\.safetensors\.enc`)
 	reOfficialTqdmPct  = regexp.MustCompile(`(\d{1,3}(?:\.\d+)?)\s*%\|[^|\r\n]*\|(.*)$`)
 
@@ -27,15 +27,16 @@ var (
 )
 
 type OfficialWeightDownloadOptions struct {
-	JasnaRoot     string
-	JasnaVersion  string
-	Model         string
-	LTXFast       bool
-	LTXVAEEncoder string
-	LTXVAEDecoder string
-	HTTPProxy     string
-	HTTPSProxy    string
-	NoProxy       string
+	JasnaRoot            string
+	JasnaVersion         string
+	Model                string
+	LTXFast              bool
+	LTXVAEEncoder        string
+	LTXVAEDecoder        string
+	WeightDownloadMethod string
+	HTTPProxy            string
+	HTTPSProxy           string
+	NoProxy              string
 }
 
 type officialVerifiedWeightFile struct {
@@ -903,23 +904,32 @@ func ensureLTXModelWeightsOfficial(
 	}
 
 	env := buildJasnaEnvForPreDownload(jasnaRoot, tmpCfgDir, opts.HTTPProxy, opts.HTTPSProxy, opts.NoProxy)
-	if logBoth != nil {
-		logBoth(fmt.Sprintf("[jasna-studio] 正在通过官方 Jasna 程序预下载 LTX 模型权重（模型: %s, 分支: %s, 隔离激活配置，不占用激活码）...", model, branch))
-	}
-	if onProgress != nil {
-		onProgress(0, "正在启动官方 Jasna 校验并准备下载模型权重...")
-	}
+	method := normalizeWeightDownloadMethod(opts.WeightDownloadMethod)
+	optsCopy := opts
+	optsCopy.Model = model
+	optsCopy.WeightDownloadMethod = method
 
-	_, combined, rc, runErr := ltxRunOfficialPreDownloadFn(ctx, curDir, jasnaBin, args, env, logBoth, onProgress)
-	if cancelRequested.Load() || ctx.Err() != nil {
-		return 0, "", errors.New("用户手动取消")
-	}
-	files, clsErr := classifyOfficialPreDownloadOutcome(combined, rc, sharedWeightDir)
-	if clsErr != nil {
-		if runErr != nil && !strings.Contains(clsErr.Error(), runErr.Error()) && !strings.Contains(combined, "\n") && strings.TrimSpace(combined) == "" {
-			return 0, "", fmt.Errorf("%s (%v)", clsErr.Error(), runErr)
+	var files []officialVerifiedWeightFile
+	var dlErr error
+	if method == weightDownloadMethodOfficial {
+		if logBoth != nil {
+			logBoth(fmt.Sprintf("[jasna-studio] 正在通过官方 Jasna 程序预下载 LTX 模型权重（模型: %s, 分支: %s, 隔离激活配置，不占用激活码）...", model, branch))
 		}
-		return 0, "", clsErr
+		if onProgress != nil {
+			onProgress(0, "正在启动官方 Jasna 校验并准备下载模型权重...")
+		}
+		_, combined, rc, runErr := ltxRunOfficialPreDownloadFn(ctx, curDir, jasnaBin, args, env, logBoth, onProgress)
+		if cancelRequested.Load() || ctx.Err() != nil {
+			return 0, "", errors.New("用户手动取消")
+		}
+		files, dlErr = finishOfficialPTYDownload(combined, rc, runErr, sharedWeightDir)
+	} else {
+		files, dlErr = runAcceleratedLTXPreDownload(
+			ctx, method, curDir, jasnaBin, args, env, sharedWeightDir, ver, branch, optsCopy, logBoth, onProgress,
+		)
+	}
+	if dlErr != nil {
+		return 0, "", dlErr
 	}
 
 	for _, wf := range files {

@@ -16,6 +16,9 @@
 
 ### 缺陷修复
 
+- **优化硬件规格选择器消耗额度与详情展示（Web）**：
+  - 在 [`HardwareSelector.tsx`](web/src/components/HardwareSelector.tsx) 中移除底部独立的「参考消耗」信息卡片，将「当前余额 ≈ 可运行时长」合并至上方已选硬件触发卡片中，并完整保留已选状态下的硬件型号、显存/内存、`CU/hr` 与参考美元估价。
+  - 下拉选项卡片精简为核心规格，在每个规格右上角展示 `CU/hr` 与预计可运行时长（`≈ ... 小时`）并移除多余勾选图标，同时将参考美元估价（`≈ $.../hr`）、场景说明、NVENC/等级限制提示、预计可用时长及动态费率免责声明收纳至右上角的 Portal 悬浮 Tooltip 中。
 - **重构任务失败/原地重试/设备移除回队策略与启动前 LTX 模型权重预下载机制（Worker + 后端 + Web + iOS）**：
   - **严格区分失败边界与设备归属（[`scheduler.go`](internal/jasna/scheduler.go)、[`parser.go`](internal/jasna/parser.go)、[`task.go`](cmd/colab-worker/task.go)）**：仅视频拉取（`downloading`）阶段失败才直接将任务抛弃为终态 `failed` 移入本地持久化历史（不进入等待队列）并立即释放设备派发下一个任务；Jasna 运行及上传过程中出现任何异常均保留任务绑定当前设备并原地自动重试（严格遵守自 `jasna` 进程实际启动起算的 15 分钟激活码冷却限制），既不抛弃也不回队；仅当算力设备被删除、过期或回收移除时才将未完成任务退回等待队列等待新设备调度，临时掉线保持原设备归属。
   - **LTX 权重启动前断点续传预下载与跨版本复用（[`ltx_weights.go`](cmd/colab-worker/ltx_weights.go)、[`nvidia_jasna.go`](cmd/colab-worker/nvidia_jasna.go)、[`main.go`](cmd/colab-worker/main.go)、[`jasna.ts`](web/src/constants/jasna.ts)、[`JasnaModels.swift`](ios/ColabManager/Core/Models/JasnaModels.swift)）**：升级 `colab-worker` 至 `2.5.8`，在启动 `jasna` 与记录 `jasna_started_at` 之前自动校验并从 `huggingface.co` / `hf-mirror.com` 分片断点续传下载所需 `.safetensors.enc` 权重至共享缓存（`<jasna_root>/model_weights/ltx-restore/<branch>`）及 `.size` 校验并链接到当前发行目录，权重下载失败时退避续传重试、绝不启动 `jasna` 或占用 15 分钟激活码；同步新增 `downloading_weights` 与 `retrying` 活动阶段展示。

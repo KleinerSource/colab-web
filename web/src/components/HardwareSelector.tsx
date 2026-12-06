@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AlertTriangle, Check, ChevronDown, Coins, Cpu, Flame, Info, Lock, Sparkles } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { AlertTriangle, ChevronDown, Coins, Cpu, Flame, Info, Lock, Sparkles } from 'lucide-react';
 import {
   getHardwarePreset,
   getHardwareRestrictionReason,
@@ -40,6 +41,35 @@ export const HardwareSelector: React.FC<HardwareSelectorProps> = ({
   const [open, setOpen] = useState(false);
   const [filter, setFilter] = useState<'ALL' | 'CPU' | 'GPU' | 'TPU'>('ALL');
   const containerRef = useRef<HTMLDivElement>(null);
+  const [tooltipState, setTooltipState] = useState<{
+    preset: HardwarePreset;
+    restrictionReason: string | null;
+    rect: DOMRect;
+  } | null>(null);
+
+  const showTooltip = (
+    e: React.MouseEvent<HTMLElement> | React.FocusEvent<HTMLElement>,
+    preset: HardwarePreset,
+    restrictionReason: string | null,
+  ) => {
+    setTooltipState({
+      preset,
+      restrictionReason,
+      rect: e.currentTarget.getBoundingClientRect(),
+    });
+  };
+
+  const hideTooltip = (presetId?: string) => {
+    setTooltipState((prev) => {
+      if (!prev) return null;
+      if (presetId && prev.preset.id !== presetId) return prev;
+      return null;
+    });
+  };
+
+  useEffect(() => {
+    if (!open) setTooltipState(null);
+  }, [open]);
 
   const current: HardwarePreset = getHardwarePreset(selected);
   const visiblePresets =
@@ -121,29 +151,36 @@ export const HardwareSelector: React.FC<HardwareSelectorProps> = ({
               {renderCategoryIcon(current.category)}
             </div>
             <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-xs font-mono font-bold px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-slate-900 dark:text-slate-100">
-                  {current.label}
-                </span>
-                <span className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
-                  {current.realModel}
-                </span>
-                {current.badge && (
-                  <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-amber-500/20 text-amber-600 dark:text-amber-300 font-medium">
-                    {current.badge}
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                  <span className="text-xs font-mono font-bold px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-slate-900 dark:text-slate-100">
+                    {current.label}
                   </span>
-                )}
-                {current.nvencBadge && (
-                  <span
-                    title={current.nvencWarning}
-                    className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded-full bg-rose-500/15 text-rose-600 dark:text-rose-400 border border-rose-500/30 font-medium"
-                  >
-                    <AlertTriangle className="w-2.5 h-2.5" /> {current.nvencBadge}
+                  <span className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                    {current.realModel}
                   </span>
-                )}
-                {currentRestriction && (
-                  <span className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded-full bg-rose-500/15 text-rose-500 dark:text-rose-400 font-medium">
-                    <Lock className="w-2.5 h-2.5" /> 等级受限
+                  {current.badge && (
+                    <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-amber-500/20 text-amber-600 dark:text-amber-300 font-medium">
+                      {current.badge}
+                    </span>
+                  )}
+                  {current.nvencBadge && (
+                    <span
+                      title={current.nvencWarning}
+                      className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded-full bg-rose-500/15 text-rose-600 dark:text-rose-400 border border-rose-500/30 font-medium"
+                    >
+                      <AlertTriangle className="w-2.5 h-2.5" /> {current.nvencBadge}
+                    </span>
+                  )}
+                  {currentRestriction && (
+                    <span className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded-full bg-rose-500/15 text-rose-500 dark:text-rose-400 font-medium">
+                      <Lock className="w-2.5 h-2.5" /> 等级受限
+                    </span>
+                  )}
+                </div>
+                {estHours !== null && (
+                  <span className="text-[11px] font-mono text-emerald-600 dark:text-emerald-400 shrink-0 whitespace-nowrap">
+                    当前余额 {balance?.toFixed(2)} CU ≈ 可运行 {estHours >= 100 ? estHours.toFixed(0) : estHours.toFixed(1)} 小时
                   </span>
                 )}
               </div>
@@ -189,6 +226,7 @@ export const HardwareSelector: React.FC<HardwareSelectorProps> = ({
             </div>
 
             <div
+              onScroll={() => setTooltipState(null)}
               className={`grid gap-2.5 max-h-[340px] overflow-y-auto pr-1 ${
                 compact ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'
               }`}
@@ -198,17 +236,26 @@ export const HardwareSelector: React.FC<HardwareSelectorProps> = ({
                 const avail = getPresetAvailability(p);
                 const restrictionReason = getHardwareRestrictionReason(p, elig);
                 const isRestricted = Boolean(restrictionReason);
+                const cardEstHours = balance !== undefined && p.avgCU > 0 ? balance / p.avgCU : null;
                 return (
-                  <button
+                  <div
                     key={p.id}
-                    type="button"
-                    disabled={disabled || isRestricted}
+                    role="button"
+                    tabIndex={disabled || isRestricted ? -1 : 0}
+                    aria-disabled={disabled || isRestricted}
                     onClick={() => {
-                      if (isRestricted) return;
+                      if (disabled || isRestricted) return;
                       onSelect(p.id);
                       setOpen(false);
                     }}
-                    title={restrictionReason || undefined}
+                    onKeyDown={(e) => {
+                      if (disabled || isRestricted) return;
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        onSelect(p.id);
+                        setOpen(false);
+                      }
+                    }}
                     className={`text-left p-3 rounded-xl border transition-all flex items-start gap-3 ${
                       isRestricted
                         ? 'opacity-55 cursor-not-allowed border-slate-200/70 dark:border-slate-800/70 bg-slate-100/60 dark:bg-slate-950/40'
@@ -222,21 +269,55 @@ export const HardwareSelector: React.FC<HardwareSelectorProps> = ({
                     </div>
 
                     <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex flex-wrap items-center justify-between gap-1.5">
-                        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                          <span className="text-xs font-mono font-bold px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-slate-800 dark:text-slate-100">
-                            {p.label}
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-mono font-bold px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-slate-800 dark:text-slate-100 shrink-0">
+                          {p.label}
+                        </span>
+                        <div className="flex flex-wrap items-center justify-end gap-x-2 gap-y-0.5 shrink-0">
+                          <span className="inline-flex items-center gap-1 text-[11px] font-mono font-semibold text-amber-500 whitespace-nowrap">
+                            <Coins className="w-3 h-3" />
+                            {p.rateLabel}
                           </span>
+                          {cardEstHours !== null && (
+                            <span className="text-[11px] font-mono text-emerald-600 dark:text-emerald-400 whitespace-nowrap">
+                              ≈ {cardEstHours >= 100 ? cardEstHours.toFixed(0) : cardEstHours.toFixed(1)} 小时
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            aria-label={`查看 ${p.label} 详细估价与说明`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setTooltipState((prev) =>
+                                prev?.preset.id === p.id
+                                  ? null
+                                  : {
+                                      preset: p,
+                                      restrictionReason,
+                                      rect: e.currentTarget.getBoundingClientRect(),
+                                    },
+                              );
+                            }}
+                            onMouseEnter={(e) => showTooltip(e, p, restrictionReason)}
+                            onMouseLeave={() => hideTooltip(p.id)}
+                            onFocus={(e) => showTooltip(e, p, restrictionReason)}
+                            onBlur={() => hideTooltip(p.id)}
+                            className="p-0.5 rounded-full text-slate-400 hover:text-amber-500 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors cursor-help"
+                          >
+                            <Info className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+
+                      {(p.badge || p.nvencBadge || isRestricted || avail === 'eligible') && (
+                        <div className="flex flex-wrap items-center gap-1.5">
                           {p.badge && (
                             <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-amber-500/20 text-amber-600 dark:text-amber-300 font-medium">
                               {p.badge}
                             </span>
                           )}
                           {p.nvencBadge && (
-                            <span
-                              title={p.nvencWarning}
-                              className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded-full bg-rose-500/15 text-rose-600 dark:text-rose-400 border border-rose-500/30 font-medium"
-                            >
+                            <span className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded-full bg-rose-500/15 text-rose-600 dark:text-rose-400 border border-rose-500/30 font-medium">
                               <AlertTriangle className="w-2.5 h-2.5" /> {p.nvencBadge}
                             </span>
                           )}
@@ -250,38 +331,17 @@ export const HardwareSelector: React.FC<HardwareSelectorProps> = ({
                             </span>
                           ) : null}
                         </div>
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <span className="inline-flex items-center gap-1 text-[11px] font-mono font-semibold text-amber-500">
-                            <Coins className="w-3 h-3" />
-                            {p.rateLabel}
-                          </span>
-                          {active && !isRestricted && <Check className="w-3.5 h-3.5 text-amber-500" />}
-                        </div>
-                      </div>
+                      )}
 
                       <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
                         {p.realModel}
                       </div>
 
-                      <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-slate-500 dark:text-slate-400">
-                        <span className="font-mono">{p.vramOrMem}</span>
-                        <span className="font-mono text-slate-400">{p.priceHint}</span>
+                      <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                        {p.vramOrMem}
                       </div>
-
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">{p.desc}</p>
-                      {p.nvencWarning && (
-                        <p className="text-[11px] text-rose-600 dark:text-rose-400 leading-snug font-medium flex items-start gap-1">
-                          <AlertTriangle className="w-3 h-3 shrink-0 mt-0.5" />
-                          <span>{p.nvencWarning}</span>
-                        </p>
-                      )}
-                      {restrictionReason && (
-                        <p className="text-[11px] text-rose-500 dark:text-rose-400 leading-snug font-medium">
-                          {restrictionReason}
-                        </p>
-                      )}
                     </div>
-                  </button>
+                  </div>
                 );
               })}
             </div>
@@ -296,23 +356,68 @@ export const HardwareSelector: React.FC<HardwareSelectorProps> = ({
         </div>
       )}
 
-      {/* Selected Hardware Cost & Estimate Footer */}
-      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 px-3.5 py-2 text-[11px] space-y-1">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="text-slate-600 dark:text-slate-300">
-            参考消耗 <strong className="font-mono text-amber-400">{current.rateLabel}</strong> ({current.priceHint})
-          </span>
-          {estHours !== null && (
-            <span className="font-mono text-emerald-400">
-              当前余额 {balance?.toFixed(2)} CU ≈ 可运行 {estHours >= 100 ? estHours.toFixed(0) : estHours.toFixed(1)} 小时
-            </span>
-          )}
-        </div>
-        <div className="flex items-center gap-1.5 text-slate-400">
-          <Info className="w-3.5 h-3.5 shrink-0" />
-          <span>{PRICING_DISCLAIMER}</span>
-        </div>
-      </div>
+      {tooltipState &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            role="tooltip"
+            style={{
+              right: Math.max(12, window.innerWidth - tooltipState.rect.right),
+              ...(tooltipState.rect.top >= 220
+                ? { bottom: window.innerHeight - tooltipState.rect.top + 8 }
+                : { top: tooltipState.rect.bottom + 8 }),
+            }}
+            className="fixed z-[120] pointer-events-none w-72 max-w-[calc(100vw-24px)] rounded-xl border border-slate-200 dark:border-slate-700 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md shadow-2xl p-3 text-[11px] space-y-2 text-slate-700 dark:text-slate-200"
+          >
+            <div className="font-semibold text-xs text-slate-900 dark:text-slate-100">
+              {tooltipState.preset.realModel}
+            </div>
+            <div className="space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-500 dark:text-slate-400">计算单元</span>
+                <span className="font-mono font-semibold text-amber-500">
+                  {tooltipState.preset.rateLabel}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-500 dark:text-slate-400">参考估价</span>
+                <span className="font-mono text-slate-800 dark:text-slate-100">
+                  {tooltipState.preset.priceHint} <span className="text-slate-400">(1 CU ≈ $0.10)</span>
+                </span>
+              </div>
+              {balance !== undefined && tooltipState.preset.avgCU > 0 && (() => {
+                const tooltipEstHours = balance / tooltipState.preset.avgCU;
+                return (
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-slate-500 dark:text-slate-400">预计可用</span>
+                    <span className="font-mono text-emerald-600 dark:text-emerald-400">
+                      {tooltipEstHours >= 100 ? tooltipEstHours.toFixed(0) : tooltipEstHours.toFixed(1)} 小时
+                    </span>
+                  </div>
+                );
+              })()}
+            </div>
+            <p className="text-slate-600 dark:text-slate-300 leading-snug">
+              {tooltipState.preset.desc}
+            </p>
+            {tooltipState.preset.nvencWarning && (
+              <p className="text-rose-600 dark:text-rose-400 leading-snug font-medium flex items-start gap-1">
+                <AlertTriangle className="w-3 h-3 shrink-0 mt-0.5" />
+                <span>{tooltipState.preset.nvencWarning}</span>
+              </p>
+            )}
+            {tooltipState.restrictionReason && (
+              <p className="text-rose-500 dark:text-rose-400 leading-snug font-medium flex items-start gap-1">
+                <Lock className="w-3 h-3 shrink-0 mt-0.5" />
+                <span>{tooltipState.restrictionReason}</span>
+              </p>
+            )}
+            <div className="pt-1.5 border-t border-slate-200 dark:border-slate-800 text-[10px] text-slate-400 leading-snug">
+              {PRICING_DISCLAIMER}
+            </div>
+          </div>,
+          document.body,
+        )}
     </div>
   );
 };

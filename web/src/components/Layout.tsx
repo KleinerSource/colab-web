@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
 import {
-  Activity,
   Bell,
   Code2,
   Film,
@@ -25,6 +24,7 @@ import {
 import type { AccountSummary, HealthInfo, Job, NavTab, SessionInfo, UsageInfo, WizardSource } from '../types';
 import { TAB_TO_PATH } from '../utils/router';
 import { AccountSwitcher } from './AccountSwitcher';
+import { TopbarStatusPopovers } from './TopbarStatusPopovers';
 import { OVERLAY_BACKDROP_CLASS } from './ui/Modal';
 
 export type { NavTab };
@@ -39,8 +39,10 @@ interface LayoutProps {
   accountScope: string;
   onChangeAccountScope: (scope: string) => void;
   usage: UsageInfo | null;
+  rawUsage?: UsageInfo | null;
   health: HealthInfo | null;
   jobs: Job[];
+  onJobsChanged?: () => void;
   dark: boolean;
   onToggleTheme: () => void;
   onRefresh: () => void;
@@ -112,8 +114,10 @@ export const Layout: React.FC<LayoutProps> = ({
   accountScope,
   onChangeAccountScope,
   usage,
+  rawUsage,
   health,
   jobs,
+  onJobsChanged,
   dark,
   onToggleTheme,
   onRefresh,
@@ -402,39 +406,19 @@ export const Layout: React.FC<LayoutProps> = ({
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
-            {activeProvisionJobs.length > 0 && (
-              <button
-                type="button"
-                onClick={() => onSelectTab('devices')}
-                title="点击查看后台设备创建队列"
-                className="inline-flex items-center gap-1.5 sm:gap-2 px-2 sm:px-3 py-1.5 rounded-full text-[11px] sm:text-xs font-medium border border-amber-500/40 bg-amber-500/15 text-amber-400 hover:bg-amber-500/25 cursor-pointer"
-              >
-                <RefreshCw className="w-3 h-3 sm:w-3.5 sm:h-3.5 animate-spin" />
-                <span>
-                  <span className="hidden sm:inline">后台创建中 </span>({activeProvisionJobs.length})
-                  {activeProvisionJobs[0]?.attempt ? (
-                    <span className="hidden sm:inline"> / 第{activeProvisionJobs[0].attempt}次</span>
-                  ) : null}
-                </span>
-              </button>
-            )}
-
-            {colabEnabled && usage && (
-              <div
-                title={`消耗速率: ${usage.usage_rate_hourly.toFixed(2)}/hr | 活跃分配: ${usage.active_assignments}`}
-                className={`hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-full text-xs font-medium border ${
-                  usage.low_balance_alert
-                    ? 'bg-rose-500/15 border-rose-500/40 text-rose-400'
-                    : 'bg-slate-100 dark:bg-slate-800/80 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
-                }`}
-              >
-                <Activity className="w-3.5 h-3.5 text-amber-500" />
-                <span>余额: {usage.balance.toFixed(2)} 单元</span>
-                {usage.usage_rate_hourly > 0 && (
-                  <span className="text-amber-500 font-mono">({usage.usage_rate_hourly.toFixed(2)}/hr)</span>
-                )}
-              </div>
-            )}
+            <TopbarStatusPopovers
+              activeProvisionJobs={activeProvisionJobs}
+              accounts={accounts}
+              sessions={sessions}
+              allSessions={allSessions}
+              accountScope={accountScope}
+              onChangeAccountScope={onChangeAccountScope}
+              colabEnabled={colabEnabled}
+              usage={usage}
+              rawUsage={rawUsage}
+              onSelectTab={onSelectTab}
+              onJobsChanged={onJobsChanged}
+            />
 
             <button
               type="button"

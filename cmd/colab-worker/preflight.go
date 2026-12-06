@@ -77,6 +77,11 @@ type PreflightReport struct {
 	JasnaInstalled    bool             `json:"jasna_installed"`
 	JasnaVersion      string           `json:"jasna_version,omitempty"`
 	Activated         bool             `json:"activated"`
+	RcloneInstalled   bool             `json:"rclone_installed"`
+	RcloneVersion     string           `json:"rclone_version,omitempty"`
+	RcloneBinPath     string           `json:"rclone_bin_path,omitempty"`
+	RcloneConfigured  bool             `json:"rclone_configured"`
+	RcloneRemotes     []string         `json:"rclone_remotes,omitempty"`
 	ReadyToDeploy     bool             `json:"ready_to_deploy"`
 	ReadyToRun        bool             `json:"ready_to_run"`
 	Checks            []PreflightCheck `json:"checks"`
@@ -230,6 +235,78 @@ func readLdconfigCache() string {
 	return ""
 }
 
+func hasCACertBundle() bool {
+	for _, p := range []string{
+		"/etc/ssl/certs/ca-certificates.crt",
+		"/etc/pki/tls/certs/ca-bundle.crt",
+		"/etc/ssl/ca-bundle.pem",
+		"/etc/ssl/cert.pem",
+	} {
+		if fileExists(p) {
+			return true
+		}
+	}
+	return false
+}
+
+func probeRcloneVersion(binPath string) string {
+	if strings.TrimSpace(binPath) == "" {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, binPath, "version").Output()
+	if err != nil {
+		return ""
+	}
+	for _, ln := range strings.Split(strings.ReplaceAll(string(out), "\r\n", "\n"), "\n") {
+		if s := strings.TrimSpace(ln); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+func buildRclonePreflightCheck(rcloneBin, rcloneVer, rcloneCfgPath string, remotes []string, uploadMode, pm string, isRoot bool) PreflightCheck {
+	chk := PreflightCheck{
+		Key:   "rclone",
+		Label: "远程上传组件 (rclone)",
+	}
+	if rcloneBin != "" {
+		verLabel := strings.TrimSpace(rcloneVer)
+		if verLabel == "" {
+			verLabel = "rclone"
+		}
+		detail := "路径: " + rcloneBin
+		if rcloneCfgPath != "" {
+			detail += " · 配置: " + rcloneCfgPath
+		}
+		chk.Detail = detail
+		if rcloneCfgPath != "" && len(remotes) > 0 {
+			chk.Status = "pass"
+			chk.Summary = fmt.Sprintf("已安装 %s，已配置远程 (%s)", verLabel, strings.Join(remotes, ", "))
+		} else if rcloneCfgPath != "" {
+			chk.Status = "warn"
+			chk.Summary = fmt.Sprintf("已安装 %s，检测到 rclone.conf 但未解析到有效 remote", verLabel)
+		} else if strings.EqualFold(strings.TrimSpace(uploadMode), "rclone") {
+			chk.Status = "warn"
+			chk.Summary = fmt.Sprintf("已安装 %s，当前上传通道为 rclone 但尚未下发 rclone.conf", verLabel)
+		} else {
+			chk.Status = "pass"
+			chk.Summary = fmt.Sprintf("已安装 %s（启用 rclone 上传通道并下发 rclone.conf 后即可使用）", verLabel)
+		}
+		return chk
+	}
+
+	chk.Status = "warn"
+	chk.Summary = "尚未安装 rclone（一键部署 Jasna 时将自动下载安装）"
+	chk.Detail = "一键部署将自动从官方源下载最新静态二进制并校验 CA 证书；若直连受限会自动回退系统包管理器。"
+	if pm != "" && pm != "none" {
+		chk.RemediationCmd = buildPkgInstallCommand(pm, []string{"rclone"}, !isRoot)
+	}
+	return chk
+}
+
 func detectMissingPackages(pm string, includeRclone bool) (missingNames []string, installPkgs []string) {
 	ldCache := readLdconfigCache()
 	pkgSeen := make(map[string]bool)
@@ -258,6 +335,10 @@ func detectMissingPackages(pm string, includeRclone bool) (missingNames []string
 			missingNames = append(missingNames, d.Name)
 			addPkg(d.AptPkg, d.DnfPkg, d.PacmanPkg)
 		}
+	}
+	if !hasCACertBundle() {
+		missingNames = append(missingNames, "ca-certificates")
+		addPkg("ca-certificates", "ca-certificates", "ca-certificates")
 	}
 	if includeRclone && !hasCmd("rclone") {
 		missingNames = append(missingNames, "rclone")
@@ -456,8 +537,20 @@ func cmdPreflight() error {
 	libcudaOK := hasStdLibcuda()
 	nvencCodecs := probeNVENCCodecs(jasnaRoot)
 
-	includeRclone := strings.EqualFold(strings.TrimSpace(req.UploadMode), "rclone")
-	missingDeps, installPkgs := detectMissingPackages(pm, includeRclone)
+	missingDeps, installPkgs := detectMissingPackages(pm, false)
+
+	rcloneBin := resolveRcloneBin(jasnaRoot)
+	rcloneInstalled := rcloneBin != ""
+	rcloneVer := ""
+	if rcloneInstalled {
+		rcloneVer = probeRcloneVersion(rcloneBin)
+	}
+	rcloneCfgPath := findRcloneConfigPath(jasnaRoot)
+	rcloneConfigured := rcloneCfgPath != ""
+	var rcloneRemotes []string
+	if rcloneConfigured {
+		rcloneRemotes = parseRcloneRemotesFromFile(rcloneCfgPath)
+	}
 
 	anchor := existingWritableAnchor(jasnaRoot)
 	var diskFreeGB, diskTotalGB float64
@@ -712,6 +805,9 @@ func cmdPreflight() error {
 		Summary: jasnaSummary,
 	})
 
+	// 11. Rclone & Remote Upload Component
+	checks = append(checks, buildRclonePreflightCheck(rcloneBin, rcloneVer, rcloneCfgPath, rcloneRemotes, req.UploadMode, pm, isRoot))
+
 	readyToDeploy := archOK && len(gpus) > 0 && drvMajor >= 580 && jasnaWritable && workWritable &&
 		(jasnaInstalled || diskFreeGB == 0 || diskFreeGB >= 80) &&
 		(len(missingDeps) == 0 || canAuto)
@@ -746,6 +842,11 @@ func cmdPreflight() error {
 		JasnaInstalled:    jasnaInstalled,
 		JasnaVersion:      jasnaVer,
 		Activated:         activated,
+		RcloneInstalled:   rcloneInstalled,
+		RcloneVersion:     rcloneVer,
+		RcloneBinPath:     rcloneBin,
+		RcloneConfigured:  rcloneConfigured,
+		RcloneRemotes:     rcloneRemotes,
 		ReadyToDeploy:     readyToDeploy,
 		ReadyToRun:        readyToRun,
 		Checks:            checks,

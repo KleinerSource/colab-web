@@ -577,6 +577,10 @@ func (s *Server) handleUpdateSessionJasnaConfig(w http.ResponseWriter, r *http.R
 		oneShotRclone = strings.ReplaceAll(strings.TrimSpace(*req.RcloneConfig), "\r\n", "\n")
 	}
 	clearOneShotRclone := req.ClearRcloneConfig
+	if !clearOneShotRclone && oneShotRclone != "" && hasUploadMode && normUploadMode != "" && normUploadMode != "rclone" {
+		writeError(w, http.StatusBadRequest, "仅在上传通道配置为 rclone 时才允许同步 rclone.conf", "")
+		return
+	}
 	// Never persist rclone_config into server-side node/session config so it cannot leak or be inherited.
 	req.RcloneConfig = nil
 	req.ClearRcloneConfig = true
@@ -729,6 +733,17 @@ func (s *Server) handleUpdateSessionJasnaConfig(w http.ResponseWriter, r *http.R
 		s.recordAccountEvent(eventlog.LevelSuccess, eventlog.CategoryJasna, "jasna.node_config_updated", "已更新 Colab 节点 Jasna 与通道配置", ref.SessionName, acc.ID, sessionKey, "jasna")
 	}
 
+	effResp, status, err := s.buildSessionJasnaConfigResponse(session)
+	if err != nil {
+		writeError(w, status, err.Error(), "")
+		return
+	}
+	effUploadMode := strings.ToLower(strings.TrimSpace(effResp.Effective.UploadMode))
+	if !clearOneShotRclone && oneShotRclone != "" && effUploadMode != "rclone" {
+		writeError(w, http.StatusBadRequest, "仅在上传通道配置为 rclone 时才允许同步 rclone.conf", "")
+		return
+	}
+
 	if s.jasna != nil {
 		if clearOneShotRclone {
 			_ = s.jasna.ClearNodeRcloneConfig(r.Context(), targetNodeKey)
@@ -737,6 +752,14 @@ func (s *Server) handleUpdateSessionJasnaConfig(w http.ResponseWriter, r *http.R
 				writeError(w, http.StatusBadRequest, "同步 rclone.conf 到节点失败: "+pushErr.Error(), "")
 				return
 			}
+		} else if effUploadMode == "rclone" {
+			if installedNow, ensErr := s.jasna.EnsureNodeRcloneInstalled(r.Context(), targetNodeKey); ensErr != nil {
+				s.recordEvent(eventlog.LevelWarning, eventlog.CategoryJasna, "rclone.ensure_failed", "自动检测并部署 rclone 环境失败", ensErr.Error(), targetNodeKey, "", "jasna")
+			} else if installedNow {
+				s.recordEvent(eventlog.LevelSuccess, eventlog.CategoryJasna, "rclone.installed", "已自动在节点部署 rclone 环境", targetNodeKey, targetNodeKey, "", "jasna")
+			}
+			s.jasna.InvalidateRcloneQuota(targetNodeKey)
+			s.jasna.RefreshOverview(targetNodeKey)
 		} else {
 			s.jasna.InvalidateRcloneQuota(targetNodeKey)
 			s.jasna.RefreshOverview(targetNodeKey)

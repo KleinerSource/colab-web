@@ -54,3 +54,48 @@ func TestExecRunnerValidateSafeArgs(t *testing.T) {
 		t.Fatalf("expected ssh for existing local session to pass validateSafeArgs, got %v", err)
 	}
 }
+
+func TestExecRunnerDefaultTimeoutAndEnvOverrides(t *testing.T) {
+	tmp := t.TempDir()
+	store, err := config.NewStore(filepath.Join(tmp, "webcfg.json"), config.AppOverrides{
+		SessionConfigPath: filepath.Join(tmp, "sessions.json"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+
+	t.Setenv("COLAB_CLI_REQUEST_TIMEOUT", "")
+	env := store.BuildSubprocessEnvForAccount("")
+	hasDefaultTimeout := false
+	for _, entry := range env {
+		if entry == "COLAB_CLI_REQUEST_TIMEOUT=300" {
+			hasDefaultTimeout = true
+			break
+		}
+	}
+	if !hasDefaultTimeout {
+		t.Fatalf("expected COLAB_CLI_REQUEST_TIMEOUT=300 in subprocess env when unset")
+	}
+
+	merged := mergeSubprocessEnv(env, map[string]string{
+		"COLAB_CLI_ASSIGN_RETRIES":  "0",
+		"colab_cli_request_timeout": "450",
+	})
+	var timeoutCount int
+	var gotAssignRetries, gotTimeout string
+	for _, entry := range merged {
+		if k, v, ok := strings.Cut(entry, "="); ok {
+			switch strings.ToUpper(k) {
+			case "COLAB_CLI_REQUEST_TIMEOUT":
+				timeoutCount++
+				gotTimeout = v
+			case "COLAB_CLI_ASSIGN_RETRIES":
+				gotAssignRetries = v
+			}
+		}
+	}
+	if timeoutCount != 1 || gotTimeout != "450" || gotAssignRetries != "0" {
+		t.Fatalf("unexpected merged env values: timeoutCount=%d timeout=%q assignRetries=%q", timeoutCount, gotTimeout, gotAssignRetries)
+	}
+}

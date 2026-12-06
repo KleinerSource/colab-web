@@ -188,7 +188,8 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
       pushToast({ type: 'error', title: '请至少选择一个算力节点' });
       return;
     }
-    if (syncRcloneConfig && !rcloneConfig.trim()) {
+    const effectiveSyncRclone = applyConfig && uploadMode === 'rclone' && syncRcloneConfig;
+    if (effectiveSyncRclone && !rcloneConfig.trim()) {
       pushToast({
         type: 'error',
         title: '请先提供 rclone.conf 内容',
@@ -212,8 +213,8 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
         release_version: applyConfig ? releaseVersion.trim() : undefined,
         max_concurrent: applyConfig ? maxConcurrent : undefined,
         auto_upgrade_worker: applyConfig ? autoUpgradeWorker : undefined,
-        sync_rclone_config: syncRcloneConfig,
-        rclone_config: syncRcloneConfig ? rcloneConfig.trim() : undefined,
+        sync_rclone_config: effectiveSyncRclone,
+        rclone_config: effectiveSyncRclone ? rcloneConfig.trim() : undefined,
       });
       if (res.queued) {
         pushToast({
@@ -382,7 +383,13 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
               <input
                 type="checkbox"
                 checked={applyConfig}
-                onChange={(e) => setApplyConfig(e.target.checked)}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  setApplyConfig(checked);
+                  if (!checked) {
+                    setSyncRcloneConfig(false);
+                  }
+                }}
                 className="accent-amber-500"
               />
               同步下发公共部署参数到所选节点
@@ -441,7 +448,13 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
                     <label className="block font-semibold mb-1">默认上传 / 归档通道</label>
                     <select
                       value={uploadMode}
-                      onChange={(e) => setUploadMode(e.target.value as AllowedBatchUploadMode)}
+                      onChange={(e) => {
+                        const next = e.target.value as AllowedBatchUploadMode;
+                        setUploadMode(next);
+                        if (next !== 'rclone') {
+                          setSyncRcloneConfig(false);
+                        }
+                      }}
                       className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2"
                     >
                       <option value="none">不自动上传（仅保留到节点输出目录）</option>
@@ -503,51 +516,57 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
                     </p>
                   </div>
                 </label>
-              </div>
-            )}
-          </div>
 
-          {/* One-shot rclone.conf uniform push */}
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3.5 space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <label className="flex items-center gap-2 font-semibold text-slate-800 dark:text-slate-200 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={syncRcloneConfig}
-                  onChange={(e) => setSyncRcloneConfig(e.target.checked)}
-                  className="accent-amber-500"
-                />
-                同步 <code className="font-mono">rclone.conf</code> 到所选节点
-              </label>
-              <div className="flex items-center gap-2">
-                <input
-                  ref={rcloneFileInputRef}
-                  type="file"
-                  accept=".conf,.txt,text/plain"
-                  className="hidden"
-                  onChange={handleRcloneFileChange}
-                />
-                <button
-                  type="button"
-                  onClick={() => rcloneFileInputRef.current?.click()}
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                >
-                  <Upload className="w-3 h-3" /> 导入 .conf
-                </button>
-              </div>
-            </div>
+                {/* One-shot rclone.conf uniform push (only available when upload_mode === 'rclone') */}
+                {uploadMode === 'rclone' && (
+                  <div className="rounded-xl border border-sky-500/30 bg-sky-500/5 p-3.5 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="flex items-center gap-2 font-semibold text-slate-800 dark:text-slate-200 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={syncRcloneConfig}
+                          onChange={(e) => setSyncRcloneConfig(e.target.checked)}
+                          className="accent-amber-500"
+                        />
+                        同步 <code className="font-mono">rclone.conf</code> 到所选节点
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <input
+                          ref={rcloneFileInputRef}
+                          type="file"
+                          accept=".conf,.txt,text/plain"
+                          className="hidden"
+                          onChange={handleRcloneFileChange}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => rcloneFileInputRef.current?.click()}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                        >
+                          <Upload className="w-3 h-3" /> 导入 .conf
+                        </button>
+                      </div>
+                    </div>
 
-            {syncRcloneConfig && (
-              <textarea
-                rows={3}
-                value={rcloneConfig}
-                onChange={(e) => {
-                  setRcloneConfig(e.target.value);
-                }}
-                placeholder={'[gdrive]\ntype = drive\nscope = drive\ntoken = {"access_token":"..."}'}
-                spellCheck={false}
-                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-950 text-slate-100 p-2.5 font-mono text-[11px]"
-              />
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      部署所选节点时将自动检测并安装 <code className="font-mono">rclone</code> 环境（若已安装则跳过）。
+                    </p>
+
+                    {syncRcloneConfig && (
+                      <textarea
+                        rows={3}
+                        value={rcloneConfig}
+                        onChange={(e) => {
+                          setRcloneConfig(e.target.value);
+                        }}
+                        placeholder={'[gdrive]\ntype = drive\nscope = drive\ntoken = {"access_token":"..."}'}
+                        spellCheck={false}
+                        className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-950 text-slate-100 p-2.5 font-mono text-[11px]"
+                      />
+                    )}
+                  </div>
+                )}
+              </div>
             )}
           </div>
 

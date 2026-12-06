@@ -313,3 +313,108 @@ func TestStopOrphanSessionHTTPAndStopSessionCompat(t *testing.T) {
 		t.Fatalf("expected 2 GET + 2 POST unassign calls, got get=%d post=%d", getCount.Load(), postCount.Load())
 	}
 }
+
+func TestReconcileProvisionedSessionAdoptsOnlyNewMatchingOrphan(t *testing.T) {
+	const (
+		epPreExisting = "gpu-g4-s-existing-orphan-111"
+		epManaged     = "gpu-g4-s-managed-local-222"
+		epMismatch    = "gpu-t4-s-new-mismatch-333"
+		epNewG4       = "gpu-g4-s-new-orphan-444"
+	)
+
+	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/token":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token": "tok-reconcile-1",
+				"expires_in":   3600,
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/tun/m/assignments":
+			_, _ = w.Write([]byte(")]}'\n" + `{
+  "assignments": [
+    {
+      "endpoint": "` + epPreExisting + `",
+      "accelerator": "G4",
+      "variant": 1,
+      "machineShape": 0,
+      "runtimeProxyInfo": {"token": "t1", "tokenExpiresInSeconds": 3600, "url": "https://ep1.prod.colab.dev"}
+    },
+    {
+      "endpoint": "` + epManaged + `",
+      "accelerator": "G4",
+      "variant": 1,
+      "machineShape": 0,
+      "runtimeProxyInfo": {"token": "t2", "tokenExpiresInSeconds": 3600, "url": "https://ep2.prod.colab.dev"}
+    },
+    {
+      "endpoint": "` + epMismatch + `",
+      "accelerator": "T4",
+      "variant": 1,
+      "machineShape": 0,
+      "runtimeProxyInfo": {"token": "t3", "tokenExpiresInSeconds": 3600, "url": "https://ep3.prod.colab.dev"}
+    },
+    {
+      "endpoint": "` + epNewG4 + `",
+      "accelerator": "G4",
+      "variant": 1,
+      "machineShape": 0,
+      "runtimeProxyInfo": {"token": "rt-new-g4", "tokenExpiresInSeconds": 3600, "url": "https://ep4.prod.colab.dev"}
+    }
+  ]
+}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer apiSrv.Close()
+
+	runner := &orphanAdoptMockRunner{}
+	svc, _, accSessionsPath := setupOrphanTestService(t, apiSrv, runner)
+	runner.sessionsPath = accSessionsPath
+
+	if err := upsertLocalSession(accSessionsPath, localSessionState{
+		Name:        "existing-g4",
+		Endpoint:    epManaged,
+		Accelerator: "G4",
+		Variant:     "GPU",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	baseline := map[string]struct{}{
+		epPreExisting: {},
+	}
+	ctx := context.Background()
+	info, adopted, err := svc.ReconcileProvisionedSession(ctx, CreateSessionRequest{
+		AccountID: "acc_ultra",
+		GPU:       "G4",
+	}, baseline, "e14207")
+	if err != nil {
+		t.Fatalf("ReconcileProvisionedSession failed: %v", err)
+	}
+	if !adopted || info == nil {
+		t.Fatalf("expected new matching G4 orphan to be adopted")
+	}
+	if info.Endpoint != epNewG4 || info.Name != "e14207" || info.Key != "acc_ultra::e14207" || info.IsOrphan {
+		t.Fatalf("unexpected adopted SessionInfo: %+v", info)
+	}
+	if !HasLocalSession(accSessionsPath, "e14207") {
+		t.Fatalf("expected e14207 to be written to %s", accSessionsPath)
+	}
+	url, tok, ok := GetLocalSessionProxy(accSessionsPath, "e14207")
+	if !ok || url != "https://ep4.prod.colab.dev" || tok != "rt-new-g4" {
+		t.Fatalf("unexpected saved local proxy info: ok=%v url=%q tok=%q", ok, url, tok)
+	}
+
+	// Second call must NOT re-adopt or touch pre-existing/mismatched endpoints.
+	info2, adopted2, err := svc.ReconcileProvisionedSession(ctx, CreateSessionRequest{
+		AccountID: "acc_ultra",
+		GPU:       "G4",
+	}, baseline, "e99999")
+	if err != nil {
+		t.Fatalf("second ReconcileProvisionedSession failed: %v", err)
+	}
+	if adopted2 || info2 != nil {
+		t.Fatalf("expected no second adoption, got adopted=%v info=%+v", adopted2, info2)
+	}
+}

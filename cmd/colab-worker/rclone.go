@@ -217,7 +217,7 @@ func downloadAndInstallRcloneBinary(jasnaRoot, httpProxy, httpsProxy, noProxy st
 	if logFn != nil {
 		logFn("正在从官方源下载 rclone (" + arch + ")...")
 	}
-	client := newRcloneHTTPClient(httpProxy, httpsProxy, noProxy, 45*time.Second)
+	client := newRcloneHTTPClient(httpProxy, httpsProxy, noProxy, 90*time.Second)
 	req, err := http.NewRequest(http.MethodGet, dlURL, nil)
 	if err != nil {
 		return "", fmt.Errorf("构造 rclone 下载请求失败: %w", err)
@@ -1041,6 +1041,7 @@ func cmdSyncRclone() error {
 		JasnaRoot    string `json:"jasna_root"`
 		RcloneConfig string `json:"rclone_config"`
 		Clear        bool   `json:"clear"`
+		EnsureOnly   bool   `json:"ensure_only"`
 		HTTPProxy    string `json:"http_proxy"`
 		HTTPSProxy   string `json:"https_proxy"`
 		NoProxy      string `json:"no_proxy"`
@@ -1073,10 +1074,29 @@ func cmdSyncRclone() error {
 		return nil
 	}
 
+	if req.EnsureOnly {
+		binPath, installedNow, err := ensureRcloneInstalled(resolvedRoot, "", req.HTTPProxy, req.HTTPSProxy, req.NoProxy, nil)
+		if err != nil {
+			return err
+		}
+		rcPath := findRcloneConfigPath(resolvedRoot)
+		b, _ := json.Marshal(map[string]any{
+			"ok":                true,
+			"rclone_installed":  binPath != "",
+			"installed_now":     installedNow,
+			"rclone_configured": rcPath != "",
+			"rclone_remotes":    parseRcloneRemotesFromFile(rcPath),
+			"remote_details":    parseRcloneRemoteDetailsFromFile(rcPath),
+		})
+		fmt.Println(string(b))
+		return nil
+	}
+
 	if strings.TrimSpace(req.RcloneConfig) == "" {
 		return errors.New("未提供需要写入的 rclone.conf 内容")
 	}
-	if _, _, err := ensureRcloneInstalled(resolvedRoot, "", req.HTTPProxy, req.HTTPSProxy, req.NoProxy, nil); err != nil {
+	binPath, installedNow, err := ensureRcloneInstalled(resolvedRoot, "", req.HTTPProxy, req.HTTPSProxy, req.NoProxy, nil)
+	if err != nil {
 		return err
 	}
 	rcPath, err := syncRcloneConfig(resolvedRoot, req.RcloneConfig)
@@ -1086,6 +1106,8 @@ func cmdSyncRclone() error {
 	remotes := parseRcloneRemotesFromFile(rcPath)
 	b, _ := json.Marshal(map[string]any{
 		"ok":                true,
+		"rclone_installed":  binPath != "",
+		"installed_now":     installedNow,
 		"rclone_configured": rcPath != "",
 		"rclone_remotes":    remotes,
 		"remote_details":    parseRcloneRemoteDetailsFromFile(rcPath),

@@ -244,8 +244,19 @@ func TestSessionJasnaConfigEndpoints(t *testing.T) {
 
 	// 3. Colab session-scoped node GET/PUT (allows drive_mount + Jasna/path overrides isolated per Colab device)
 	{
+		// Pushing rclone_config when upload_mode is not "rclone" must fail 400.
+		badModeRcloneReq, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/sessions/acc_work::T4-1/jasna/config", strings.NewReader(`{"upload_mode":"local_dir","rclone_config":"[gdrive]\ntype = drive\ntoken = {\"access_token\":\"LOCAL_SECRET\"}"}`))
+		badModeRcloneResp, err := client.Do(badModeRcloneReq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = badModeRcloneResp.Body.Close()
+		if badModeRcloneResp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("expected 400 when pushing rclone_config with upload_mode=local_dir, got %d", badModeRcloneResp.StatusCode)
+		}
+
 		// Pushing rclone_config while node is offline must return 400 instead of persisting it in config.json.
-		offlineRcloneReq, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/sessions/acc_work::T4-1/jasna/config", strings.NewReader(`{"rclone_config":"[gdrive]\ntype = drive\ntoken = {\"access_token\":\"OFFLINE_SECRET\"}"}`))
+		offlineRcloneReq, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/sessions/acc_work::T4-1/jasna/config", strings.NewReader(`{"upload_mode":"rclone","rclone_config":"[gdrive]\ntype = drive\ntoken = {\"access_token\":\"OFFLINE_SECRET\"}"}`))
 		offlineRcloneResp, err := client.Do(offlineRcloneReq)
 		if err != nil {
 			t.Fatal(err)

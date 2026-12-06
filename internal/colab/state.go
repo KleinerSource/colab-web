@@ -186,6 +186,21 @@ func ListLocalSessionNames(sessionsPath string) []string {
 	return names
 }
 
+// ListLocalSessionEndpoints returns the set of non-empty Endpoint strings currently recorded in local sessions.json.
+func ListLocalSessionEndpoints(sessionsPath string) map[string]struct{} {
+	out := make(map[string]struct{})
+	m, err := loadLocalSessions(sessionsPath)
+	if err != nil || len(m) == 0 {
+		return out
+	}
+	for _, st := range m {
+		if ep := strings.TrimSpace(st.Endpoint); ep != "" {
+			out[ep] = struct{}{}
+		}
+	}
+	return out
+}
+
 // GetLocalSessionProxy returns the internal Colab runtime proxy URL and token for name from sessions.json.
 // The token must NEVER be exposed over any external API response.
 func GetLocalSessionProxy(sessionsPath, name string) (proxyURL, token string, ok bool) {

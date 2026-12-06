@@ -72,7 +72,7 @@ export const PreflightPanel: React.FC<PreflightPanelProps> = ({ session, autoLoa
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <ShieldCheck className="w-4 h-4 text-sky-500" />
-          <h4 className="text-sm font-semibold">节点环境预检（OS / GPU 驱动 / CUDA / NVENC / 权限与依赖）</h4>
+          <h4 className="text-sm font-semibold">节点环境预检（OS / GPU 驱动 / CUDA / NVENC / 依赖与 rclone）</h4>
         </div>
         <button
           type="button"

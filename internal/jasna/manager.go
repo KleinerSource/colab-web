@@ -1405,6 +1405,7 @@ func (m *Manager) Deploy(ctx context.Context, session string, req DeployRequest)
 				m.mu.Lock()
 				delete(m.envCompatCache, session)
 				delete(m.pendingDeploys, session)
+				delete(m.preflightCache, session)
 				m.mu.Unlock()
 				m.markOverviewStaleAndRefresh(session, nil)
 				return &upToDateStatus, nil
@@ -1426,6 +1427,7 @@ func (m *Manager) Deploy(ctx context.Context, session string, req DeployRequest)
 	m.mu.Lock()
 	delete(m.envCompatCache, session)
 	delete(m.pendingDeploys, session)
+	delete(m.preflightCache, session)
 	if ce, ok := m.overviewCache[session]; ok && ce.data != nil {
 		cloned := cloneOverview(ce.data)
 		deployCopy := initialStatus
@@ -2021,7 +2023,7 @@ func (m *Manager) SyncNodeRcloneConfig(ctx context.Context, session, rawConfig s
 	if v := strings.TrimSpace(noProxy); v != "" {
 		payload["no_proxy"] = v
 	}
-	res, err := m.execWorker(ctx, session, []string{"sync-rclone"}, payload, 60)
+	res, err := m.execWorker(ctx, session, []string{"sync-rclone"}, payload, 120)
 	if err != nil {
 		return nil, formatRcloneWorkerErr(res, err)
 	}
@@ -2043,12 +2045,76 @@ func (m *Manager) SyncNodeRcloneConfig(ctx context.Context, session, rawConfig s
 		remotes = extractRcloneRemotesFromINI(trimmed)
 	}
 	m.invalidateRcloneQuotaCacheLockedSafe(session)
+	m.mu.Lock()
+	delete(m.preflightCache, session)
+	m.mu.Unlock()
 	m.markOverviewEnvAndRefresh(session, func(env *EnvStatus) {
 		env.RcloneInstalled = true
 		env.RcloneConfigured = resp.RcloneConfigured || true
 		env.RcloneRemotes = append([]string(nil), remotes...)
 	})
 	return remotes, nil
+}
+
+// EnsureNodeRcloneInstalled checks and installs the rclone binary on an online node when rclone channel is enabled.
+func (m *Manager) EnsureNodeRcloneInstalled(ctx context.Context, session string) (bool, error) {
+	if err := m.requireOnlineSession(session); err != nil {
+		return false, nil
+	}
+	cfg := m.sessionJasnaConfig(session)
+	httpProxy, httpsProxy, noProxy := m.sessionNodeProxyEnv(session)
+	payload := map[string]any{
+		"jasna_root":  cfg.JasnaRoot,
+		"ensure_only": true,
+	}
+	if v := strings.TrimSpace(httpProxy); v != "" {
+		payload["http_proxy"] = v
+	}
+	if v := strings.TrimSpace(httpsProxy); v != "" {
+		payload["https_proxy"] = v
+	}
+	if v := strings.TrimSpace(noProxy); v != "" {
+		payload["no_proxy"] = v
+	}
+	res, err := m.execWorker(ctx, session, []string{"sync-rclone"}, payload, 120)
+	if err != nil {
+		if strings.Contains(err.Error(), "未提供需要写入的 rclone.conf 内容") ||
+			strings.Contains(res.Stderr, "未提供需要写入的 rclone.conf 内容") {
+			if _, _, testErr := m.TestUpload(ctx, session, &TestUploadRequest{UploadMode: "rclone"}); testErr != nil {
+				return false, testErr
+			}
+			return false, nil
+		}
+		return false, formatRcloneWorkerErr(res, err)
+	}
+	var resp struct {
+		OK               bool     `json:"ok"`
+		RcloneInstalled  bool     `json:"rclone_installed"`
+		InstalledNow     bool     `json:"installed_now"`
+		RcloneConfigured bool     `json:"rclone_configured"`
+		RcloneRemotes    []string `json:"rclone_remotes"`
+	}
+	for _, line := range strings.Split(strings.ReplaceAll(res.Stdout, "\r\n", "\n"), "\n") {
+		s := strings.TrimSpace(line)
+		if strings.HasPrefix(s, "{") {
+			if jErr := json.Unmarshal([]byte(s), &resp); jErr == nil {
+				break
+			}
+		}
+	}
+	m.mu.Lock()
+	delete(m.preflightCache, session)
+	m.mu.Unlock()
+	m.markOverviewEnvAndRefresh(session, func(env *EnvStatus) {
+		env.RcloneInstalled = true
+		if resp.RcloneConfigured {
+			env.RcloneConfigured = true
+		}
+		if len(resp.RcloneRemotes) > 0 {
+			env.RcloneRemotes = append([]string(nil), resp.RcloneRemotes...)
+		}
+	})
+	return resp.InstalledNow, nil
 }
 
 // ClearNodeRcloneConfig deletes rclone.conf on the remote node's disk and updates live overview state.
@@ -2077,6 +2143,9 @@ func (m *Manager) ClearNodeRcloneConfig(ctx context.Context, session string) err
 		}
 	}
 	m.invalidateRcloneQuotaCacheLockedSafe(session)
+	m.mu.Lock()
+	delete(m.preflightCache, session)
+	m.mu.Unlock()
 	m.markOverviewEnvAndRefresh(session, func(env *EnvStatus) {
 		env.RcloneConfigured = resp.RcloneConfigured
 		env.RcloneRemotes = append([]string(nil), resp.RcloneRemotes...)
@@ -4102,6 +4171,9 @@ func (m *Manager) Preflight(ctx context.Context, session string, force bool) (*P
 			cp := *ce.data
 			if ce.data.GPUs != nil {
 				cp.GPUs = append([]GPUDeviceInfo(nil), ce.data.GPUs...)
+			}
+			if ce.data.RcloneRemotes != nil {
+				cp.RcloneRemotes = append([]string(nil), ce.data.RcloneRemotes...)
 			}
 			if ce.data.Checks != nil {
 				cp.Checks = append([]PreflightCheck(nil), ce.data.Checks...)

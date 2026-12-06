@@ -178,6 +178,7 @@ func main() {
 	jobMgr.SetSessionExistsChecker(func(accountID, name string) bool {
 		return colab.HasLocalSession(store.ResolveAccountSessionFilePath(accountID), name)
 	})
+	jobMgr.SetProvisionReconciler(svc)
 
 	telCollector := telemetry.NewCollector(runner, store)
 	telCollector.SetSSHExecutor(sshPool)

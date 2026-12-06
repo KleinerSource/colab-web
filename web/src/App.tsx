@@ -685,8 +685,10 @@ const AppInner: React.FC = () => {
         accountScope={accountScope}
         onChangeAccountScope={setAccountScope}
         usage={scopedUsage}
+        rawUsage={usage}
         health={health}
         jobs={scopedJobs}
+        onJobsChanged={refreshJobsOnly}
         dark={dark}
         onToggleTheme={() => setDark((d) => !d)}
         onRefresh={() => void refreshAll(true)}

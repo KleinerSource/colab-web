@@ -295,6 +295,26 @@ func TestHandleBatchDeployNodesValidationAndApplyConfig(t *testing.T) {
 		t.Fatalf("expected 400 when sync_rclone_config=true without inline rclone_config, got %d", respNoInlineRclone.StatusCode)
 	}
 
+	// 2e. sync_rclone_config without apply_config=true + upload_mode=rclone must fail 400
+	respWithoutApply, err := http.Post(ts.URL+"/api/jasna/nodes/batch-deploy", "application/json", strings.NewReader(`{"nodes":["ssh::gpu1"],"apply_config":false,"sync_rclone_config":true,"rclone_config":"[gdrive]\ntype = drive\ntoken = X"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = respWithoutApply.Body.Close()
+	if respWithoutApply.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 when sync_rclone_config=true with apply_config=false, got %d", respWithoutApply.StatusCode)
+	}
+
+	// 2f. sync_rclone_config with apply_config=true and upload_mode=none must fail 400
+	respNonRcloneMode, err := http.Post(ts.URL+"/api/jasna/nodes/batch-deploy", "application/json", strings.NewReader(`{"nodes":["ssh::gpu1"],"apply_config":true,"upload_mode":"none","sync_rclone_config":true,"rclone_config":"[gdrive]\ntype = drive\ntoken = X"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = respNonRcloneMode.Body.Close()
+	if respNonRcloneMode.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 when sync_rclone_config=true with upload_mode=none, got %d", respNonRcloneMode.StatusCode)
+	}
+
 	// 3. Valid apply_config + one-shot sync_rclone_config updates allowed fields on selected nodes ONLY,
 	// without overwriting per-node GPU/DriveDest/DriveMountDir, and without persisting rclone_config or global upload_mode=rclone.
 	body := `{

@@ -77,3 +77,29 @@ func TestParseDriverMajor(t *testing.T) {
 		t.Fatalf("expected 0, got %d", got)
 	}
 }
+
+func TestBuildRclonePreflightCheck(t *testing.T) {
+	// 1. Installed and configured with remotes
+	chkOK := buildRclonePreflightCheck("/opt/jasna/bin/rclone", "rclone v1.69.1", "/opt/jasna/config/rclone/rclone.conf", []string{"gdrive", "r2"}, "rclone", "apt-get", true)
+	if chkOK.Key != "rclone" || chkOK.Status != "pass" || !strings.Contains(chkOK.Summary, "gdrive, r2") || !strings.Contains(chkOK.Detail, "/opt/jasna/bin/rclone") {
+		t.Fatalf("unexpected pass rclone check: %+v", chkOK)
+	}
+
+	// 2. Installed + upload_mode=rclone + no rclone.conf -> warn
+	chkNeedCfg := buildRclonePreflightCheck("/usr/bin/rclone", "rclone v1.68.0", "", nil, "rclone", "apt-get", true)
+	if chkNeedCfg.Status != "warn" || !strings.Contains(chkNeedCfg.Summary, "尚未下发 rclone.conf") {
+		t.Fatalf("unexpected warn unconfigured check: %+v", chkNeedCfg)
+	}
+
+	// 3. Installed + upload_mode=none + no rclone.conf -> pass (ready on demand)
+	chkReady := buildRclonePreflightCheck("/opt/jasna/bin/rclone", "rclone v1.69.1", "", nil, "none", "apt-get", true)
+	if chkReady.Status != "pass" {
+		t.Fatalf("expected pass when rclone is installed even in local mode, got %+v", chkReady)
+	}
+
+	// 4. Not installed -> warn with remediation command
+	chkMissing := buildRclonePreflightCheck("", "", "", nil, "none", "apt-get", false)
+	if chkMissing.Status != "warn" || !strings.Contains(chkMissing.Summary, "一键部署 Jasna 时将自动下载安装") || !strings.Contains(chkMissing.RemediationCmd, "sudo DEBIAN_FRONTEND=noninteractive apt-get install -y rclone ca-certificates") {
+		t.Fatalf("unexpected missing rclone check: %+v", chkMissing)
+	}
+}

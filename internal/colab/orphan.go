@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
 
 	"jasna-studio/internal/config"
@@ -496,6 +497,183 @@ func sanitizeNameToken(raw string) string {
 		}
 	}
 	return b.String()
+}
+
+var provisionReconcileMu sync.Mutex
+
+// SnapshotAccountAssignmentEndpoints captures the account's currently active server-side assignment endpoints.
+func (s *Service) SnapshotAccountAssignmentEndpoints(ctx context.Context, accountID string) (map[string]struct{}, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	acc := s.resolveAccount(accountID)
+	assignments, err := s.fetchAccountAssignments(ctx, acc)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]struct{}, len(assignments))
+	for _, a := range assignments {
+		if ep := strings.TrimSpace(a.Endpoint); ep != "" {
+			out[ep] = struct{}{}
+		}
+	}
+	return out, nil
+}
+
+// ReconcileProvisionedSession checks whether a provisioning request actually succeeded on Google Colab
+// (producing a server-side assignment not in baselineEndpoints and absent from local sessions.json),
+// and automatically adopts it into the account's local sessions.json so callers do not keep retrying into HTTP 412.
+func (s *Service) ReconcileProvisionedSession(
+	ctx context.Context,
+	req CreateSessionRequest,
+	baselineEndpoints map[string]struct{},
+	preferredName string,
+) (*SessionInfo, bool, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if s == nil || s.store == nil || !s.store.IsColabEnabled() {
+		return nil, false, nil
+	}
+
+	acc := s.resolveAccount(req.AccountID)
+	sessionsPath := s.resolveSessionFilePath(acc.ID)
+	if strings.TrimSpace(sessionsPath) == "" {
+		return nil, false, errors.New("未配置账号本地 sessions.json 路径")
+	}
+
+	wantVariant := "DEFAULT"
+	wantAcc := "NONE"
+	if tpu := strings.TrimSpace(req.TPU); tpu != "" {
+		wantVariant = "TPU"
+		wantAcc = normalizeAssignmentAccelerator(tpu)
+	} else if gpu := strings.TrimSpace(req.GPU); gpu != "" {
+		wantVariant = "GPU"
+		wantAcc = normalizeAssignmentAccelerator(gpu)
+	}
+	wantShape := "STANDARD"
+	if req.HighMem && wantAcc != "L4" && wantAcc != "V5E1" && wantAcc != "V6E1" {
+		wantShape = "HIGH_RAM"
+	}
+
+	provisionReconcileMu.Lock()
+	assignments, err := s.fetchAccountAssignments(ctx, acc)
+	if err != nil {
+		provisionReconcileMu.Unlock()
+		return nil, false, err
+	}
+
+	localMap, _ := loadLocalSessions(sessionsPath)
+	localEndpoints := make(map[string]struct{}, len(localMap))
+	for name, st := range localMap {
+		if ep := strings.TrimSpace(st.Endpoint); ep != "" && name != "" && name != "?" {
+			localEndpoints[ep] = struct{}{}
+		}
+	}
+
+	var chosen *colabAssignment
+	for i := range assignments {
+		a := &assignments[i]
+		ep := strings.TrimSpace(a.Endpoint)
+		if !IsValidEndpoint(ep) {
+			continue
+		}
+		if _, inBaseline := baselineEndpoints[ep]; inBaseline {
+			continue
+		}
+		if _, alreadyManaged := localEndpoints[ep]; alreadyManaged {
+			continue
+		}
+		if normalizeAssignmentVariant(a.Variant) != wantVariant || normalizeAssignmentAccelerator(a.Accelerator) != wantAcc {
+			continue
+		}
+		if normalizeAssignmentMachineShape(a.MachineShape) == wantShape {
+			chosen = a
+			break
+		}
+		if chosen == nil {
+			chosen = a
+		}
+	}
+	if chosen == nil {
+		provisionReconcileMu.Unlock()
+		return nil, false, nil
+	}
+
+	ep := strings.TrimSpace(chosen.Endpoint)
+	finalName := ""
+	for _, cand := range []string{strings.TrimSpace(req.Name), strings.TrimSpace(preferredName)} {
+		if cand == "" || cand == "?" || !IsValidSessionName(cand) {
+			continue
+		}
+		if existing, used := localMap[cand]; !used || strings.TrimSpace(existing.Endpoint) == ep {
+			finalName = cand
+			break
+		}
+	}
+	if finalName == "" {
+		finalName = generateAdoptedSessionName(*chosen, localMap)
+	}
+
+	proxyToken := ""
+	proxyURL := ""
+	var expiresAt *time.Time
+	if chosen.RuntimeProxyInfo != nil {
+		proxyToken = strings.TrimSpace(chosen.RuntimeProxyInfo.Token)
+		proxyURL = strings.TrimSpace(chosen.RuntimeProxyInfo.URL)
+		if chosen.RuntimeProxyInfo.TokenExpiresInSeconds > 0 {
+			t := time.Now().UTC().Add(time.Duration(chosen.RuntimeProxyInfo.TokenExpiresInSeconds) * time.Second)
+			expiresAt = &t
+		}
+	}
+
+	normAcc := normalizeAssignmentAccelerator(chosen.Accelerator)
+	normVariant := normalizeAssignmentVariant(chosen.Variant)
+	normShape := normalizeAssignmentMachineShape(chosen.MachineShape)
+
+	state := localSessionState{
+		Name:           finalName,
+		Token:          proxyToken,
+		URL:            proxyURL,
+		Endpoint:       ep,
+		TokenExpiresAt: expiresAt,
+		Variant:        normVariant,
+		Accelerator:    normAcc,
+		MachineShape:   normShape,
+	}
+
+	if err := upsertLocalSession(sessionsPath, state); err != nil {
+		provisionReconcileMu.Unlock()
+		return nil, false, fmt.Errorf("写入本地 sessions.json 失败: %w", err)
+	}
+	provisionReconcileMu.Unlock()
+
+	s.InvalidateSessionsForAccount(acc.ID)
+
+	baseURL, _ := s.resolveOrphanAPIBases()
+	key := FormatSessionRef(acc.ID, finalName)
+	info := &SessionInfo{
+		Key:            key,
+		Provider:       "colab",
+		WorkDir:        "/content",
+		Capabilities:   DefaultCapabilitiesForProvider("colab"),
+		AccountID:      acc.ID,
+		AccountName:    acc.Name,
+		AccountEmail:   acc.Email,
+		AccountColor:   acc.Color,
+		Name:           finalName,
+		Endpoint:       ep,
+		Hardware:       hardwareLabel(normAcc),
+		Accelerator:    normAcc,
+		Shape:          shapeDisplayLabel(normShape),
+		Variant:        normVariant,
+		Status:         "IDLE",
+		TokenExpiresAt: expiresAt,
+		CreatedAt:      s.resolveSessionCreatedAt(acc.ID, finalName, ep),
+		IsOrphan:       false,
+		ConnectURL:     BuildConnectURL(baseURL, ep),
+	}
+	return info, true, nil
 }
 
 // AdoptOrphanSession writes an existing server-side orphan Colab runtime into the account's local sessions.json

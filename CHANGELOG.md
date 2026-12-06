@@ -6,6 +6,14 @@
 
 ### 新增与改进
 
+- **顶栏「余额」与「后台创建中」胶囊支持点击展开明细面板（Web）**：
+  - 新增 [`TopbarStatusPopovers.tsx`](web/src/components/TopbarStatusPopovers.tsx) 并接入 [`Layout.tsx`](web/src/components/Layout.tsx) 与 [`App.tsx`](web/src/App.tsx)：点击「余额」胶囊可展开多账号余额与每小时扣款速率、计费实例数、运行显卡规格及预计可用时长明细（支持点击切换账号范围或快捷跳转管理/充值）；点击「后台创建中」胶囊可展开查看每个创建任务所属账号、设备创建标题、各自已重试/尝试次数、重试倒计时与错误信息，并支持就地触发「立即重试」或「取消」。
+
+- **优化一键部署 Jasna 与环境预检中的 rclone 组件检查与自动安装（Worker + 后端 + Web + iOS）**：
+  - **一键部署全面内置 `rclone` 组件安装（[`nvidia_jasna.go`](cmd/colab-worker/nvidia_jasna.go)）**：升级 `colab-worker` 至 `2.5.2`；无论当前节点上传通道配置为何（含本地保存等非 `rclone` 模式），一键部署 Jasna 时均自动检查并一并安装 `rclone` 与 CA 证书等所需组件；若 Jasna 已是最新版本但缺失 `rclone` 也会自动补装，方便随时启用云盘上传。
+  - **环境预检新增 `rclone` 专项与 CA 证书检查（[`preflight.go`](cmd/colab-worker/preflight.go)、[`models.go`](internal/jasna/models.go)、[`PreflightPanel.tsx`](web/src/components/PreflightPanel.tsx)）**：环境预检新增 `远程上传组件 (rclone)` 检查项，汇报 `rclone` 安装状态、版本号、可执行路径及 `rclone.conf` 远端解析情况，并同步检查系统 CA 证书包（`ca-certificates`）；在部署或变更 `rclone` 配置后自动失效预检缓存。
+  - **统一单机与批量配置的 `rclone` 通道门控、按需安装与错误提示（[`rclone.go`](cmd/colab-worker/rclone.go)、[`manager.go`](internal/jasna/manager.go)、[`handlers_jasna.go`](internal/server/handlers_jasna.go)、[`handlers_task_pool.go`](internal/server/handlers_task_pool.go)、[`JasnaStudio.tsx`](web/src/pages/JasnaStudio.tsx)、[`JasnaBatchDeployModal.tsx`](web/src/components/JasnaBatchDeployModal.tsx)、[`JasnaBatchDeploySheet.swift`](ios/ColabManager/Features/Jasna/JasnaBatchDeploySheet.swift)、[`JasnaConfigSheet.swift`](ios/ColabManager/Features/Jasna/JasnaConfigSheet.swift)）**：修复节点保存为 `rclone` 上传通道时未自动检查/部署 `rclone` 的问题，严格限制仅当启用 `rclone` 上传通道时才允许下发/同步 `rclone.conf`，并在单机连通测试遇到 Google Drive `invalid_grant` / token 过期时输出清晰的中文重新授权提示。
+
 - **重构本地文件管理与 rclone 云盘管理为统一双栏互通工作台（Worker + 后端 + Web + iOS）**：
   - **Worker 双向异步传输引擎与完整云盘操作（[`cmd/colab-worker`](cmd/colab-worker/rclone_transfer.go)）**：升级 `colab-worker` 至 `2.4.0`，新增 `rclone-mkdir`、`rclone-rename`、批量 `rclone-delete` 以及独立后台传输进程管理（`rclone-transfer-submit` / `run` / `list` / `cancel` / `delete` / `logs`），支持节点本地与 rclone 云盘之间（`local_to_rclone`、`rclone_to_local`、`rclone_to_rclone`）文件与文件夹的复制/移动、同名覆盖或跳过、实时进度/速度/ETA 解析与取消/重试。
   - **后端 REST API 扩展（[`internal/jasna`](internal/jasna/rclone_transfers.go)、[`internal/server`](internal/server/handlers_jasna.go)）**：新增云盘建目录、重命名、批量删除以及异步传输任务的提交、列表查询、取消、记录清理与日志读取接口，并补充参数安全校验单元测试。
@@ -17,6 +25,11 @@
   - **Web 与 iOS 可视化多云盘管理（[`RcloneRemoteManagerModal.tsx`](web/src/components/RcloneRemoteManagerModal.tsx)、[`rcloneProviders.ts`](web/src/constants/rcloneProviders.ts)、[`RcloneRemoteManagerSheet.swift`](ios/ColabManager/Features/More/Files/RcloneRemoteManagerSheet.swift)）**：在「文件与云盘」面板与 Jasna 配置向导内新增多云盘管理弹窗，支持按分类可视化添加、OAuth 授权命令快捷切换复制、明文密码自动加密写入、单远端连接测试与移除。
 
 ### 缺陷修复
+
+- **修复 OAuth2 独立托管账号（及并发创建时）设备已分配却沦为孤立会话并反复重试 `412` 的问题（后端 + CLI 调度器）**：
+  - 排查确认当 `POST /tun/m/assign` 因慢速 GPU（如 `G4`）分配超过 `120s` 触发读超时但服务端实际已完成实例创建时，`colab-cli` 内部二次重试直接遭遇 `HTTP 412` 并跳过本地 `sessions.json` 写入，进而被后台调度器视为失败并无限循环重试。
+  - 在 [`accounts.go`](internal/config/accounts.go) 默认为 `colab` 子进程注入 `COLAB_CLI_REQUEST_TIMEOUT=300`（若外部未显式设置），避免过早读超时；并在 [`runner.go`](internal/colab/runner.go) 新增 `RunOptions.EnvOverrides`，由 [`jobs.Manager`](internal/jobs/manager.go) 在启用自动重试时下发 `COLAB_CLI_ASSIGN_RETRIES=0`，统一由后台调度器接管重试周期。
+  - 在 [`orphan.go`](internal/colab/orphan.go) 与 [`state.go`](internal/colab/state.go) 新增 `SnapshotAccountAssignmentEndpoints` / `ReconcileProvisionedSession`：任务发起前先记录账号服务端活跃端点基线，在每次创建失败后、下一轮重试发起前以及 CLI 正常返回但本地文件缺失时自动与服务端对账；发现本次新建且规格匹配的新增孤立实例后自动以目标/CLI 生成名写入该账号的 `sessions.json`、标记任务成功并立即终止后续重复申请，同时通过任务取消放行与基线隔离防止误纳管既有孤立设备。
 
 - **修复文件浏览「最近历史」每次进入目录即自动记录导致刷屏的问题（Web + iOS）**：
   - 移除 [`FileManagerPanel.tsx`](web/src/components/FileManagerPanel.tsx)、[`RemoteVideoPickerModal.tsx`](web/src/components/RemoteVideoPickerModal.tsx) 与 iOS [`RemoteVideoPickerSheet.swift`](ios/ColabManager/Features/Jasna/RemoteVideoPickerSheet.swift) 在被动浏览目录、进入默认目录、面包屑或返回上级时的自动历史写入；改为仅在发生实质文件操作（编辑、下载、上传、粘贴、新建、移动、解压、跨栏传输、复制路径、终端 `cd` 或选择器确认选定）时记录当前工作目录。

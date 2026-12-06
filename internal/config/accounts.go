@@ -837,6 +837,9 @@ func (s *Store) BuildSubprocessEnvForAccount(accountID string) []string {
 		"NO_COLOR":         "1",
 		"TERM":             "dumb",
 	}
+	if lookupEnvCaseInsensitive(env, "COLAB_CLI_REQUEST_TIMEOUT") == "" {
+		overrides["COLAB_CLI_REQUEST_TIMEOUT"] = "300"
+	}
 
 	if acc.AuthType != AuthTypeSystemDefault {
 		if credPath := s.ResolveAccountCredentialsPath(acc.ID); credPath != "" {

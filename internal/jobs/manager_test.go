@@ -337,3 +337,191 @@ func TestActiveSessionActivity(t *testing.T) {
 		t.Fatalf("expected activity to clear after exec completes, got busy=%v label=%q", busy, label)
 	}
 }
+
+type mockReconcileRunner struct {
+	mu       sync.Mutex
+	calls    int
+	lastOpts []colab.RunOptions
+	stdout   string
+	stderr   string
+	exitCode int
+	err      error
+}
+
+func (m *mockReconcileRunner) BuildCommandArgs(args ...string) []string { return args }
+func (m *mockReconcileRunner) BuildCommandArgsForAccount(_ string, args ...string) []string {
+	return args
+}
+func (m *mockReconcileRunner) Run(ctx context.Context, opts colab.RunOptions, args ...string) (colab.RunResult, error) {
+	return m.RunStream(ctx, opts, nil, args...)
+}
+func (m *mockReconcileRunner) RunStream(_ context.Context, opts colab.RunOptions, onLine colab.StreamCallback, _ ...string) (colab.RunResult, error) {
+	m.mu.Lock()
+	m.calls++
+	m.lastOpts = append(m.lastOpts, opts)
+	out := m.stdout
+	errLine := m.stderr
+	code := m.exitCode
+	retErr := m.err
+	m.mu.Unlock()
+
+	if onLine != nil && out != "" {
+		for _, l := range strings.Split(out, "\n") {
+			if l != "" {
+				onLine("stdout", l)
+			}
+		}
+	}
+	if onLine != nil && errLine != "" {
+		for _, l := range strings.Split(errLine, "\n") {
+			if l != "" {
+				onLine("stderr", l)
+			}
+		}
+	}
+	return colab.RunResult{Stdout: out, Stderr: errLine, ExitCode: code}, retErr
+}
+
+type mockProvisionReconciler struct {
+	mu          sync.Mutex
+	snapCalls   int
+	recCalls    int
+	adoptAtCall int
+	adoptedInfo *colab.SessionInfo
+	lastPref    string
+}
+
+func (r *mockProvisionReconciler) SnapshotAccountAssignmentEndpoints(_ context.Context, _ string) (map[string]struct{}, error) {
+	r.mu.Lock()
+	r.snapCalls++
+	r.mu.Unlock()
+	return map[string]struct{}{"gpu-g4-existing": {}}, nil
+}
+
+func (r *mockProvisionReconciler) ReconcileProvisionedSession(
+	_ context.Context,
+	_ colab.CreateSessionRequest,
+	_ map[string]struct{},
+	preferredName string,
+) (*colab.SessionInfo, bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.recCalls++
+	r.lastPref = preferredName
+	if r.adoptAtCall > 0 && r.recCalls >= r.adoptAtCall && r.adoptedInfo != nil {
+		return r.adoptedInfo, true, nil
+	}
+	return nil, false, nil
+}
+
+func TestNewSessionAutoAdoptsOrphanAfter412AndStopsRetrying(t *testing.T) {
+	runner := &mockReconcileRunner{
+		stdout:   "[colab] Creating session 'e14207'...",
+		stderr:   "[colab] Allocation refused (precondition failed).",
+		exitCode: 1,
+		err: &colab.CLIError{
+			Command:  "colab new",
+			ExitCode: 1,
+			Stderr:   "[colab] Allocation refused (precondition failed). 412",
+			Hint:     "分配被拒绝 (HTTP 412)",
+			Err:      errors.New("412"),
+		},
+	}
+	mgr, err := NewManager(runner, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Shutdown()
+	mgr.retryScale = 5 * time.Millisecond
+
+	rec := &mockProvisionReconciler{
+		adoptAtCall: 1,
+		adoptedInfo: &colab.SessionInfo{
+			Key:      "acc_4b2dc971::e14207",
+			Name:     "e14207",
+			Endpoint: "gpu-g4-s-ft-use5c0-2c90iyyu3s28u",
+			Hardware: "G4",
+		},
+	}
+	mgr.SetProvisionReconciler(rec)
+
+	job, err := mgr.StartNewSession(colab.CreateSessionRequest{
+		AccountID:     "acc_4b2dc971",
+		GPU:           "G4",
+		AutoRetry:     true,
+		RetryInterval: 2,
+		MaxRetries:    0,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	done := waitJobTerminal(t, mgr, job.ID, 2*time.Second)
+	if done.Status != StatusSucceeded {
+		t.Fatalf("expected StatusSucceeded after auto-adoption, got status=%s err=%q", done.Status, done.Error)
+	}
+	if done.Session != "acc_4b2dc971::e14207" {
+		t.Fatalf("expected job session 'acc_4b2dc971::e14207', got %q", done.Session)
+	}
+	if runner.calls != 1 {
+		t.Fatalf("expected runner to stop after 1 call, got %d calls", runner.calls)
+	}
+	if runner.lastOpts[0].EnvOverrides["COLAB_CLI_ASSIGN_RETRIES"] != "0" {
+		t.Fatalf("expected COLAB_CLI_ASSIGN_RETRIES=0 when AutoRetry=true, got %+v", runner.lastOpts[0].EnvOverrides)
+	}
+	if rec.lastPref != "e14207" {
+		t.Fatalf("expected preferredName 'e14207' from stdout, got %q", rec.lastPref)
+	}
+}
+
+func TestNewSessionAutoAdoptsOrphanBeforeNextRetry(t *testing.T) {
+	runner := &mockReconcileRunner{
+		stdout:   "[colab] Creating session 'a91f02'...",
+		stderr:   "503 Service Unavailable",
+		exitCode: 1,
+		err: &colab.CLIError{
+			Command:  "colab new",
+			ExitCode: 1,
+			Stderr:   "503 Service Unavailable",
+			Hint:     "503",
+			Err:      errors.New("503"),
+		},
+	}
+	mgr, err := NewManager(runner, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Shutdown()
+	mgr.retryScale = 5 * time.Millisecond
+
+	rec := &mockProvisionReconciler{
+		// Fail post-attempt-1 check, succeed on pre-attempt-2 check.
+		adoptAtCall: 2,
+		adoptedInfo: &colab.SessionInfo{
+			Key:      "acc_4b2dc971::a91f02",
+			Name:     "a91f02",
+			Endpoint: "gpu-g4-delayed-alloc-999",
+			Hardware: "G4",
+		},
+	}
+	mgr.SetProvisionReconciler(rec)
+
+	job, err := mgr.StartNewSession(colab.CreateSessionRequest{
+		AccountID:     "acc_4b2dc971",
+		GPU:           "G4",
+		AutoRetry:     true,
+		RetryInterval: 2,
+		MaxRetries:    5,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	done := waitJobTerminal(t, mgr, job.ID, 2*time.Second)
+	if done.Status != StatusSucceeded {
+		t.Fatalf("expected StatusSucceeded before 2nd attempt, got status=%s err=%q", done.Status, done.Error)
+	}
+	if runner.calls != 1 || rec.recCalls != 2 {
+		t.Fatalf("expected 1 runner call and 2 reconcile checks, got runner=%d rec=%d", runner.calls, rec.recCalls)
+	}
+}

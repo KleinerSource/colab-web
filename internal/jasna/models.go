@@ -131,6 +131,11 @@ type PreflightReport struct {
 	JasnaInstalled    bool             `json:"jasna_installed"`
 	JasnaVersion      string           `json:"jasna_version,omitempty"`
 	Activated         bool             `json:"activated"`
+	RcloneInstalled   bool             `json:"rclone_installed"`
+	RcloneVersion     string           `json:"rclone_version,omitempty"`
+	RcloneBinPath     string           `json:"rclone_bin_path,omitempty"`
+	RcloneConfigured  bool             `json:"rclone_configured"`
+	RcloneRemotes     []string         `json:"rclone_remotes,omitempty"`
 	ReadyToDeploy     bool             `json:"ready_to_deploy"`
 	ReadyToRun        bool             `json:"ready_to_run"`
 	Checks            []PreflightCheck `json:"checks"`

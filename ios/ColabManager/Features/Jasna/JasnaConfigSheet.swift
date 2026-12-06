@@ -1102,7 +1102,7 @@ struct JasnaConfigSheet: View {
             driveMountDir: resolvedMountDir,
             driveChunkSize: driveChunkSize.trimmingCharacters(in: .whitespacesAndNewlines),
             driveTransfers: driveTransfers,
-            rcloneConfig: rcloneConfigDirty ? rcloneConfigText : "",
+            rcloneConfig: (effModeAfterSave == "rclone" && rcloneConfigDirty) ? rcloneConfigText : "",
             clearRcloneConfig: clearRclone
         )
         if !cur.supportsDriveMount {
@@ -1139,8 +1139,7 @@ struct JasnaConfigSheet: View {
             let res = try await persistConfig()
             onConfigPersisted?(res)
             let effMode = res.effective.uploadMode.lowercased()
-            if hasActiveSession, effMode == "rclone", !didClearRclone,
-               (!trimmedRclone.isEmpty || (res.rcloneConfigSet && !rcloneConfigured)) {
+            if hasActiveSession, effMode == "rclone", !didClearRclone {
                 if let testRes = try? await store.api.jasnaTestUpload(
                     session: trimmedSession,
                     uploadMode: "rclone",
@@ -1153,7 +1152,7 @@ struct JasnaConfigSheet: View {
                         onUploadSynced?("rclone", true)
                     }
                     onOverviewUpdated?()
-                    store.showToast(testRes.ok ? .success : .warning, title: testRes.ok ? "节点配置已保存并同步凭证" : "节点配置已保存（检测提示）", detail: testRes.message)
+                    store.showToast(testRes.ok ? .success : .warning, title: testRes.ok ? "节点配置已保存并部署检测 rclone 就绪" : "节点配置已保存（检测提示）", detail: testRes.message)
                     dismiss()
                     return
                 }

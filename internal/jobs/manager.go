@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -113,21 +114,31 @@ type jobRecord struct {
 	doneCh     chan struct{}
 }
 
+// ProvisionReconciler inspects server-side assignments for an account to adopt newly created
+// instances when `colab new` times out or loses track of a successful allocation.
+type ProvisionReconciler interface {
+	SnapshotAccountAssignmentEndpoints(ctx context.Context, accountID string) (map[string]struct{}, error)
+	ReconcileProvisionedSession(ctx context.Context, req colab.CreateSessionRequest, baselineEndpoints map[string]struct{}, preferredName string) (*colab.SessionInfo, bool, error)
+}
+
+var reCreatingSessionName = regexp.MustCompile(`^\[colab\]\s+Creating session '([^']+)'`)
+
 // Manager orchestrates async colab CLI jobs with SSE log streaming and artifact retention.
 type Manager struct {
-	runner        colab.Runner
-	store         *config.Store
-	baseDir       string
-	mu            sync.RWMutex
-	jobs          map[string]*jobRecord
-	order         []string
-	maxJobs       int
-	maxLines      int
-	retryScale    time.Duration
-	onFinish      func(Job)
-	onRetry       func(Job)
-	onListChanged func([]Job)
-	sessionExists func(accountID, name string) bool
+	runner              colab.Runner
+	store               *config.Store
+	baseDir             string
+	mu                  sync.RWMutex
+	jobs                map[string]*jobRecord
+	order               []string
+	maxJobs             int
+	maxLines            int
+	retryScale          time.Duration
+	onFinish            func(Job)
+	onRetry             func(Job)
+	onListChanged       func([]Job)
+	sessionExists       func(accountID, name string) bool
+	provisionReconciler ProvisionReconciler
 }
 
 // SetStore attaches an optional config.Store to resolve account metadata and defaults.
@@ -183,6 +194,13 @@ func (m *Manager) fireListChanged() {
 func (m *Manager) SetSessionExistsChecker(fn func(accountID, name string) bool) {
 	m.mu.Lock()
 	m.sessionExists = fn
+	m.mu.Unlock()
+}
+
+// SetProvisionReconciler registers a server-side provision reconciler to adopt newly allocated orphan runtimes.
+func (m *Manager) SetProvisionReconciler(r ProvisionReconciler) {
+	m.mu.Lock()
+	m.provisionReconciler = r
 	m.mu.Unlock()
 }
 
@@ -693,7 +711,16 @@ func (m *Manager) StartNewSession(req colab.CreateSessionRequest) (Job, error) {
 		args = append(args, "--high-mem")
 	}
 
-	m.launchWithRetry(rec, colab.RunOptions{AccountID: accID}, args, req.AutoRetry, retryInterval, maxRetries)
+	runOpts := colab.RunOptions{AccountID: accID}
+	if req.AutoRetry {
+		runOpts.EnvOverrides = map[string]string{
+			"COLAB_CLI_ASSIGN_RETRIES": "0",
+		}
+	}
+	reqCopy := req
+	reqCopy.AccountID = accID
+
+	m.launchWithRetry(rec, runOpts, args, reqCopy, req.AutoRetry, retryInterval, maxRetries)
 	return rec.snapshot(), nil
 }
 
@@ -855,7 +882,7 @@ func (m *Manager) launch(rec *jobRecord, opts colab.RunOptions, args []string, a
 	}()
 }
 
-func (m *Manager) launchWithRetry(rec *jobRecord, opts colab.RunOptions, args []string, autoRetry bool, retryIntervalSec, maxRetries int) {
+func (m *Manager) launchWithRetry(rec *jobRecord, opts colab.RunOptions, args []string, req colab.CreateSessionRequest, autoRetry bool, retryIntervalSec, maxRetries int) {
 	ctx, cancel := context.WithCancel(context.Background())
 	now := time.Now()
 	rec.mu.Lock()
@@ -894,7 +921,63 @@ func (m *Manager) launchWithRetry(rec *jobRecord, opts colab.RunOptions, args []
 			m.fireFinish(finalSnap)
 		}
 
+		m.mu.RLock()
+		reconciler := m.provisionReconciler
+		store := m.store
+		m.mu.RUnlock()
+
+		var (
+			baselineEndpoints      map[string]struct{}
+			baselineKnown          bool
+			baselineLocalEndpoints map[string]struct{}
+			lastGeneratedName      string
+			sessionsFilePath       string
+		)
+		if store != nil {
+			sessionsFilePath = store.ResolveAccountSessionFilePath(opts.AccountID)
+			if sessionsFilePath != "" {
+				baselineLocalEndpoints = colab.ListLocalSessionEndpoints(sessionsFilePath)
+			}
+		}
+		if reconciler != nil {
+			snapCtx, snapCancel := context.WithTimeout(ctx, 12*time.Second)
+			snap, snapErr := reconciler.SnapshotAccountAssignmentEndpoints(snapCtx, opts.AccountID)
+			snapCancel()
+			if snapErr == nil {
+				baselineEndpoints = snap
+				baselineKnown = true
+			}
+		}
+
+		tryReconcile := func() (*colab.SessionInfo, bool) {
+			if reconciler == nil || !baselineKnown || ctx.Err() != nil {
+				return nil, false
+			}
+			recCtx, recCancel := context.WithTimeout(ctx, 12*time.Second)
+			defer recCancel()
+			sess, adopted, recErr := reconciler.ReconcileProvisionedSession(recCtx, req, baselineEndpoints, lastGeneratedName)
+			if recErr != nil {
+				rec.appendLine(m.maxLines, "system", fmt.Sprintf("[调度器] 对账服务端活跃实例失败: %v", recErr))
+				return nil, false
+			}
+			if adopted && sess != nil {
+				rec.mu.Lock()
+				rec.meta.Session = sess.Key
+				rec.mu.Unlock()
+				return sess, true
+			}
+			return nil, false
+		}
+
 		for attempt := 1; ; attempt++ {
+			if attempt > 1 {
+				if sess, adopted := tryReconcile(); adopted {
+					rec.appendLine(m.maxLines, "system", fmt.Sprintf("[调度器] 重试前对账发现服务端已成功分配设备 %s（%s），已自动纳管为本地会话 %s，停止重复申请！", sess.Endpoint, sess.Hardware, sess.Name))
+					finishTerminal(StatusSucceeded, 0, "", "", "")
+					return
+				}
+			}
+
 			rec.mu.Lock()
 			rec.meta.Status = StatusRunning
 			rec.meta.Attempt = attempt
@@ -905,11 +988,47 @@ func (m *Manager) launchWithRetry(rec *jobRecord, opts colab.RunOptions, args []
 
 			rec.appendLine(m.maxLines, "system", fmt.Sprintf("[调度器] 开始第 %d 次创建尝试: $ colab %s", attempt, strings.Join(args, " ")))
 
+			var lineMu sync.Mutex
 			res, err := m.runner.RunStream(ctx, opts, func(stream, line string) {
+				if stream == "stdout" {
+					if m := reCreatingSessionName.FindStringSubmatch(strings.TrimSpace(line)); len(m) == 2 {
+						lineMu.Lock()
+						lastGeneratedName = m[1]
+						lineMu.Unlock()
+					}
+				}
 				rec.appendLine(m.maxLines, stream, line)
 			}, args...)
 
 			if err == nil {
+				if reconciler != nil && baselineKnown && sessionsFilePath != "" {
+					lineMu.Lock()
+					genName := lastGeneratedName
+					lineMu.Unlock()
+					hasLocal := false
+					if strings.TrimSpace(req.Name) != "" && colab.HasLocalSession(sessionsFilePath, req.Name) {
+						hasLocal = true
+					} else if genName != "" && colab.HasLocalSession(sessionsFilePath, genName) {
+						hasLocal = true
+					} else {
+						for ep := range colab.ListLocalSessionEndpoints(sessionsFilePath) {
+							if _, existed := baselineLocalEndpoints[ep]; !existed {
+								hasLocal = true
+								break
+							}
+						}
+					}
+					if !hasLocal {
+						if sess, adopted := tryReconcile(); adopted {
+							rec.appendLine(m.maxLines, "system", fmt.Sprintf("[调度器] 检测到本地会话文件未写入，已自动从服务端对账纳管设备 %s（%s）为 %s。", sess.Endpoint, sess.Hardware, sess.Name))
+						}
+					}
+				}
+				rec.mu.Lock()
+				if rec.meta.Session == "" && lastGeneratedName != "" {
+					rec.meta.Session = colab.FormatSessionRef(opts.AccountID, lastGeneratedName)
+				}
+				rec.mu.Unlock()
 				rec.appendLine(m.maxLines, "system", fmt.Sprintf("[调度器] 第 %d 次尝试成功，设备已就绪！", attempt))
 				finishTerminal(StatusSucceeded, 0, "", "", "")
 				return
@@ -918,6 +1037,12 @@ func (m *Manager) launchWithRetry(rec *jobRecord, opts colab.RunOptions, args []
 			if ctx.Err() != nil {
 				rec.appendLine(m.maxLines, "system", "[调度器] 任务已手动取消。")
 				finishTerminal(StatusCancelled, res.ExitCode, "任务已手动取消", "", "")
+				return
+			}
+
+			if sess, adopted := tryReconcile(); adopted {
+				rec.appendLine(m.maxLines, "system", fmt.Sprintf("[调度器] 检测到服务端已成功分配设备 %s（%s），已自动纳管写入本地会话 %s，停止重复申请！", sess.Endpoint, sess.Hardware, sess.Name))
+				finishTerminal(StatusSucceeded, 0, "", "", "")
 				return
 			}
 

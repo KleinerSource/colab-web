@@ -1869,6 +1869,100 @@ func TestCmdSyncRcloneWriteParseAndClear(t *testing.T) {
 	}
 }
 
+func TestCmdSyncRcloneEnsureOnly(t *testing.T) {
+	tmp := t.TempDir()
+	jasnaRoot := filepath.Join(tmp, "jasna")
+	homeDir := filepath.Join(tmp, "home")
+	emptyPathDir := filepath.Join(tmp, "empty-path")
+	for _, d := range []string{jasnaRoot, homeDir, emptyPathDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("HOME", homeDir)
+	t.Setenv("USERPROFILE", homeDir)
+	t.Setenv("PATH", emptyPathDir)
+
+	var zipBuf bytes.Buffer
+	zw := zip.NewWriter(&zipBuf)
+	zf, err := zw.Create("rclone-v1.69.1-linux-amd64/rclone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := zf.Write([]byte("#!/bin/sh\necho rclone v1.69.1\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/zip")
+		_, _ = w.Write(zipBuf.Bytes())
+	}))
+	defer srv.Close()
+
+	origURLFunc := rcloneDownloadURLFunc
+	origVerifyFunc := rcloneVerifyBinFunc
+	rcloneDownloadURLFunc = func(arch string) string { return srv.URL + "/rclone-" + arch + ".zip" }
+	rcloneVerifyBinFunc = func(binPath string) error { return nil }
+	defer func() {
+		rcloneDownloadURLFunc = origURLFunc
+		rcloneVerifyBinFunc = origVerifyFunc
+	}()
+
+	payload, _ := json.Marshal(map[string]any{
+		"jasna_root":  jasnaRoot,
+		"ensure_only": true,
+	})
+	inR, inW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := inW.Write(payload); err != nil {
+		t.Fatal(err)
+	}
+	_ = inW.Close()
+
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	origStdin := os.Stdin
+	origStdout := os.Stdout
+	os.Stdin = inR
+	os.Stdout = outW
+	callErr := cmdSyncRclone()
+	_ = outW.Close()
+	os.Stdin = origStdin
+	os.Stdout = origStdout
+	_ = inR.Close()
+
+	var outBuf bytes.Buffer
+	_, _ = outBuf.ReadFrom(outR)
+	_ = outR.Close()
+
+	if callErr != nil {
+		t.Fatalf("cmdSyncRclone(ensure_only) failed: %v", callErr)
+	}
+	var resp map[string]any
+	if err := json.Unmarshal(bytes.TrimSpace(outBuf.Bytes()), &resp); err != nil {
+		t.Fatalf("invalid json from cmdSyncRclone: %v (%s)", err, outBuf.String())
+	}
+	if installed, _ := resp["rclone_installed"].(bool); !installed {
+		t.Fatalf("expected rclone_installed=true, got %+v", resp)
+	}
+	if installedNow, _ := resp["installed_now"].(bool); !installedNow {
+		t.Fatalf("expected installed_now=true, got %+v", resp)
+	}
+	if configured, _ := resp["rclone_configured"].(bool); configured {
+		t.Fatalf("expected rclone_configured=false, got %+v", resp)
+	}
+	if !fileExists(filepath.Join(jasnaRoot, "bin", "rclone")) {
+		t.Fatalf("expected rclone binary extracted under jasnaRoot/bin/rclone")
+	}
+}
+
 func TestCmdReadRclone(t *testing.T) {
 	tmp := t.TempDir()
 	jasnaRoot := filepath.Join(tmp, "jasna")

@@ -2715,7 +2715,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                     const nodeDriveMounted = Boolean(supportsDriveMount && overview?.env.drive_mounted);
                     const badge = resolveUploadBadgeMeta(
                       effectiveNodeUploadMode,
-                      Boolean(overview?.env.rclone_configured),
+                      Boolean(overview?.env.rclone_installed && overview?.env.rclone_configured),
                       nodeDriveMounted,
                       true
                     );
@@ -4216,6 +4216,7 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
   const effectiveSupportsDriveMount = nodeCfg ? nodeCfg.supports_drive_mount : supportsDriveMount;
   const effectiveSupportsGPUIndex = nodeCfg ? nodeCfg.supports_gpu_index : false;
   const effectiveSupportsWorkDir = nodeCfg ? nodeCfg.supports_work_dir : false;
+  const rcloneInstalled = Boolean(env?.rclone_installed);
   const rcloneReady = Boolean(env?.rclone_configured);
   const rcloneConfiguredNow = Boolean(
     ((rcloneReady || nodeCfg?.node_rclone_config_set) && !clearRclone) ||
@@ -4337,7 +4338,7 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
       drive_dest: driveDest.trim(),
       drive_chunk_size: driveChunkSize.trim(),
       drive_transfers: driveTransfers,
-      rclone_config: rcloneConfigDirty ? rcloneConfigText : '',
+      rclone_config: effModeAfterSave === 'rclone' && rcloneConfigDirty ? rcloneConfigText : '',
       clear_rclone_config: clearRclone,
     };
     if (effectiveSupportsWorkDir) {
@@ -4398,7 +4399,7 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
         sessionExists &&
         effMode === 'rclone' &&
         !clearRclone &&
-        (pastedRclone !== '' || (updated.rclone_config_set && !rcloneReady));
+        (pastedRclone !== '' || !rcloneInstalled || (updated.rclone_config_set && !rcloneReady));
       if (shouldTestRclone) {
         try {
           const res = await api.jasnaTestUpload(session, {
@@ -4408,12 +4409,14 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
           if (res.ok) {
             onUploadSynced?.('rclone', true);
           }
+          onOverviewRefresh?.();
           pushToast({
             type: res.ok ? 'success' : 'info',
-            title: res.ok ? '节点配置已保存并同步 rclone 凭证' : '节点配置已保存（通道检测提示）',
+            title: res.ok ? '节点配置已保存并部署检测 rclone 就绪' : '节点配置已保存（通道检测提示）',
             detail: res.message,
           });
         } catch (syncErr) {
+          onOverviewRefresh?.();
           pushToast({
             type: 'info',
             title: '节点配置已保存，但同步 rclone 检测失败',
@@ -4421,6 +4424,9 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
           });
         }
       } else {
+        if (effMode === 'rclone') {
+          onOverviewRefresh?.();
+        }
         pushToast({
           type: 'success',
           title: '节点 Jasna 与通道配置已保存',

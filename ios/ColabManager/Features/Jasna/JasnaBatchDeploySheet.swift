@@ -52,11 +52,23 @@ struct JasnaBatchDeploySheet: View {
             Form {
                 selectionSection
                 commonConfigSection
-                rcloneSection
+                if applyConfig && uploadMode == "rclone" {
+                    rcloneSection
+                }
                 optionsAndDefaultsSection
 
                 if let response {
                     resultsSection(response)
+                }
+            }
+            .onChange(of: applyConfig) { enabled in
+                if !enabled {
+                    syncRcloneConfig = false
+                }
+            }
+            .onChange(of: uploadMode) { mode in
+                if mode != "rclone" {
+                    syncRcloneConfig = false
                 }
             }
             .navigationTitle("批量部署与公共配置")
@@ -314,6 +326,8 @@ struct JasnaBatchDeploySheet: View {
             }
         } header: {
             Text("rclone.conf 凭证")
+        } footer: {
+            Text("部署所选节点时将自动检测并安装 rclone 环境（若已安装则跳过）。")
         }
     }
 
@@ -441,7 +455,8 @@ struct JasnaBatchDeploySheet: View {
 
     private func submit() async {
         let trimmedRclone = rcloneConfig.trimmingCharacters(in: .whitespacesAndNewlines)
-        if syncRcloneConfig && trimmedRclone.isEmpty {
+        let effectiveSyncRclone = applyConfig && uploadMode == "rclone" && syncRcloneConfig
+        if effectiveSyncRclone && trimmedRclone.isEmpty {
             store.showToast(.error, title: "请填写 rclone.conf 内容", detail: "请先粘贴要同步到所选节点的 rclone.conf。")
             return
         }
@@ -461,8 +476,8 @@ struct JasnaBatchDeploySheet: View {
             releaseVersion: applyConfig ? releaseVersion.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
             maxConcurrent: applyConfig ? maxConcurrent : nil,
             autoUpgradeWorker: applyConfig ? autoUpgradeWorker : nil,
-            syncRcloneConfig: syncRcloneConfig,
-            rcloneConfig: syncRcloneConfig ? trimmedRclone : nil
+            syncRcloneConfig: effectiveSyncRclone,
+            rcloneConfig: effectiveSyncRclone ? trimmedRclone : nil
         )
         do {
             let res = try await store.api.batchDeployJasnaNodes(payload)

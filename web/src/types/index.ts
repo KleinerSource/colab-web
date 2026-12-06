@@ -160,6 +160,11 @@ export interface PreflightReport {
   jasna_installed: boolean;
   jasna_version?: string;
   activated: boolean;
+  rclone_installed?: boolean;
+  rclone_version?: string;
+  rclone_bin_path?: string;
+  rclone_configured?: boolean;
+  rclone_remotes?: string[];
   ready_to_deploy: boolean;
   ready_to_run: boolean;
   checks: PreflightCheck[];

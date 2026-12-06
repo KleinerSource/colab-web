@@ -501,10 +501,12 @@ func cmdDeployStart() error {
 			}
 			if skip, reason := shouldSkipJasnaInstall(installedTag, targetTag, m.Version); skip {
 				needOneShotRclone := strings.TrimSpace(m.RcloneConfig) != ""
-				rcloneOK := (m.UploadMode != "rclone" && !needOneShotRclone) || resolveRcloneBin(m.JasnaRoot) != ""
+				rcloneOK := resolveRcloneBin(m.JasnaRoot) != ""
 				if rcloneOK && testNVENC(m.JasnaRoot, "hevc", "0") == nil {
 					if needOneShotRclone {
-						_, _ = syncRcloneConfig(m.JasnaRoot, m.RcloneConfig)
+						if _, err := syncRcloneConfig(m.JasnaRoot, m.RcloneConfig); err != nil {
+							return fmt.Errorf("写入 rclone.conf 失败: %w", err)
+						}
 					}
 					logPath := filepath.Join(deployDir, "deploy.log")
 					_ = writeFileAtomic(logPath, []byte{}, 0o600)
@@ -628,13 +630,19 @@ func cmdDeployRun() error {
 	}
 
 	needOneShotRclone := strings.TrimSpace(m.RcloneConfig) != ""
-	if m.UploadMode == "rclone" || needOneShotRclone {
-		setDeploy("deploying", "检查远程上传工具 (rclone)", 0, "", 0, "")
-		rcloneBin, _, rcErr := ensureRcloneInstalled(jasnaRoot, logPath, m.HTTPProxy, m.HTTPSProxy, m.NoProxy, logBoth)
-		if rcErr != nil {
+	setDeploy("deploying", "检查并安装远程上传组件 (rclone)", 0, "", 0, "")
+	rcloneBin, installedRcloneNow, rcErr := ensureRcloneInstalled(jasnaRoot, logPath, m.HTTPProxy, m.HTTPSProxy, m.NoProxy, logBoth)
+	if rcErr != nil {
+		if m.UploadMode == "rclone" || needOneShotRclone {
 			return fail("安装 rclone 失败", rcErr)
 		}
-		logBoth("rclone 已就绪：" + rcloneBin)
+		logBoth("提示：自动安装 rclone 失败（当前未启用 rclone 上传模式，已继续完成 Jasna 部署；可稍后检查网络或代理后重试）：" + rcErr.Error())
+	} else {
+		if installedRcloneNow {
+			logBoth("rclone 组件安装完成：" + rcloneBin)
+		} else {
+			logBoth("rclone 已就绪：" + rcloneBin)
+		}
 		if needOneShotRclone {
 			setDeploy("deploying", "写入一次性 rclone.conf 凭证", 0, "", 0, "")
 			rcPath, err := syncRcloneConfig(jasnaRoot, m.RcloneConfig)
@@ -655,15 +663,19 @@ func cmdDeployRun() error {
 				}
 			}
 		}
-	} else if resolveRcloneBin(jasnaRoot) == "" {
-		logBoth("当前输出模式为本地保存，跳过 rclone 安装（后续启用 rclone 时将按需自动下载部署）。")
 	}
 
 	preserveOrSeedEnvProbeCache(jasnaRoot, resolvedTag)
 	if skipped && resolvedTag != "" && (m.Update || m.Version != "") {
 		step := fmt.Sprintf("已是最新版本 (%s)，无需更新", resolvedTag)
+		if installedRcloneNow {
+			step = fmt.Sprintf("Jasna 已是最新版本 (%s)，已补充安装 rclone 组件", resolvedTag)
+		}
 		if m.Version != "" {
 			step = fmt.Sprintf("已安装目标版本 (%s)，无需重复安装", resolvedTag)
+			if installedRcloneNow {
+				step = fmt.Sprintf("已安装目标版本 (%s)，已补充安装 rclone 组件", resolvedTag)
+			}
 		}
 		setDeploy("succeeded", step, 100, skipReason, 0, "")
 		logBoth("[jasna-studio] " + step)
@@ -841,7 +853,7 @@ func installOrCheckJasna(m *DeployManifest, jasnaRoot string, logBoth func(strin
 	}
 
 	pm := detectPackageManager()
-	missingNames, installPkgs := detectMissingPackages(pm, m.UploadMode == "rclone")
+	missingNames, installPkgs := detectMissingPackages(pm, false)
 	if len(installPkgs) == 0 {
 		logBoth("系统运行依赖检查通过（无需额外安装软件包）。")
 	} else {
@@ -1238,8 +1250,14 @@ func cmdTestUpload() error {
 		if msg == "" {
 			msg = "rclone 连接测试失败: " + runErr.Error()
 		}
+		lowerMsg := strings.ToLower(msg)
 		if strings.Contains(msg, "didn't find section in config file") {
 			msg += "\n提示：请检查「rclone 目标目录」冒号前的远程名是否与 rclone.conf 中的 [section] 名称一致。"
+		}
+		if strings.Contains(lowerMsg, "invalid_grant") ||
+			strings.Contains(lowerMsg, "token expired") ||
+			strings.Contains(lowerMsg, "couldn't fetch token") {
+			msg += fmt.Sprintf("\n提示：远端 %s 的 OAuth 授权令牌已过期或被撤销（invalid_grant），请在本地重新执行 rclone authorize 获取新 token 并更新 rclone.conf，或在节点终端运行 rclone config reconnect %s 重新授权。", remote, remote)
 		}
 		if installedNow {
 			msg += "\n（提示：已自动完成 rclone 下载与部署，请检查 rclone.conf 凭证或远程目录配置）"

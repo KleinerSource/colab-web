@@ -454,9 +454,15 @@ func (s *Server) handleBatchDeployNodes(w http.ResponseWriter, r *http.Request) 
 	}
 
 	inlineRclone := strings.ReplaceAll(strings.TrimSpace(req.RcloneConfig), "\r\n", "\n")
-	if req.SyncRcloneConfig && inlineRclone == "" {
-		writeError(w, http.StatusBadRequest, "请粘贴或导入 rclone.conf 内容", "")
-		return
+	if req.SyncRcloneConfig || inlineRclone != "" {
+		if !req.ApplyConfig || uploadMode != "rclone" {
+			writeError(w, http.StatusBadRequest, "仅在同步下发公共配置并将上传通道设为 rclone 时，才允许同步 rclone.conf", "")
+			return
+		}
+		if req.SyncRcloneConfig && inlineRclone == "" {
+			writeError(w, http.StatusBadRequest, "请粘贴或导入 rclone.conf 内容", "")
+			return
+		}
 	}
 	oneShotRclone := ""
 	if req.SyncRcloneConfig {

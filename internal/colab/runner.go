@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"sort"
 	"strings"
 	"sync"
 
@@ -17,11 +18,48 @@ import (
 
 // RunOptions configures a single colab CLI invocation.
 type RunOptions struct {
-	AccountID   string
-	Stdin       io.Reader
-	WorkDir     string
-	ExtraArgs   []string
-	IgnoreState bool
+	AccountID    string
+	Stdin        io.Reader
+	WorkDir      string
+	ExtraArgs    []string
+	IgnoreState  bool
+	EnvOverrides map[string]string
+}
+
+func mergeSubprocessEnv(base []string, overrides map[string]string) []string {
+	if len(overrides) == 0 {
+		return base
+	}
+	stripUpper := make(map[string]struct{}, len(overrides))
+	keys := make([]string, 0, len(overrides))
+	for k := range overrides {
+		clean := strings.TrimSpace(k)
+		if clean == "" {
+			continue
+		}
+		stripUpper[strings.ToUpper(clean)] = struct{}{}
+		keys = append(keys, clean)
+	}
+	if len(keys) == 0 {
+		return base
+	}
+	sort.Strings(keys)
+
+	out := make([]string, 0, len(base)+len(keys))
+	for _, entry := range base {
+		k, _, ok := strings.Cut(entry, "=")
+		if !ok {
+			continue
+		}
+		if _, stripped := stripUpper[strings.ToUpper(k)]; stripped {
+			continue
+		}
+		out = append(out, entry)
+	}
+	for _, k := range keys {
+		out = append(out, k+"="+overrides[k])
+	}
+	return out
 }
 
 // StreamCallback receives each line produced on stdout or stderr.
@@ -144,7 +182,7 @@ func (r *ExecRunner) Run(ctx context.Context, opts RunOptions, args ...string) (
 
 	fullArgs := r.BuildCommandArgsForAccount(opts.AccountID, args...)
 	cmd := exec.CommandContext(ctx, bin, fullArgs...)
-	cmd.Env = r.store.BuildSubprocessEnvForAccount(opts.AccountID)
+	cmd.Env = mergeSubprocessEnv(r.store.BuildSubprocessEnvForAccount(opts.AccountID), opts.EnvOverrides)
 	if opts.WorkDir != "" {
 		cmd.Dir = opts.WorkDir
 	}
@@ -204,7 +242,7 @@ func (r *ExecRunner) RunStream(ctx context.Context, opts RunOptions, onLine Stre
 
 	fullArgs := r.BuildCommandArgsForAccount(opts.AccountID, args...)
 	cmd := exec.CommandContext(ctx, bin, fullArgs...)
-	cmd.Env = r.store.BuildSubprocessEnvForAccount(opts.AccountID)
+	cmd.Env = mergeSubprocessEnv(r.store.BuildSubprocessEnvForAccount(opts.AccountID), opts.EnvOverrides)
 	if opts.WorkDir != "" {
 		cmd.Dir = opts.WorkDir
 	}

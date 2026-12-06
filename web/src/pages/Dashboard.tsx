@@ -38,7 +38,7 @@ import type { NavTab } from '../components/Layout';
 import { NodeRequiredEmptyState } from '../components/NodeRequiredEmptyState';
 import { useToast } from '../components/Toast';
 import { useConfirm } from '../components/ui/ConfirmDialog';
-import { getSessionRuntimeStats } from '../utils/runtime';
+import { getSessionRuntimeStats, resolveSessionMaxRuntimeHours } from '../utils/runtime';
 import { CREATE_COLAB_BTN_TINTED_CLASS, CREATE_COLAB_DEVICE_LABEL } from '../constants/hardware';
 
 interface DashboardProps {
@@ -205,7 +205,12 @@ export const Dashboard: React.FC<DashboardProps> = ({
     .filter((s) => !s.provider || s.provider === 'colab')
     .map((s) => ({
       session: s,
-      stats: getSessionRuntimeStats(s.created_at, nowMs, runtimeAlertIntervalHours),
+      stats: getSessionRuntimeStats(
+        s.created_at,
+        nowMs,
+        runtimeAlertIntervalHours,
+        resolveSessionMaxRuntimeHours(s, accounts)
+      ),
     }))
     .filter(
       (item): item is { session: SessionInfo; stats: NonNullable<ReturnType<typeof getSessionRuntimeStats>> } =>
@@ -355,8 +360,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
             <div className="space-y-1 min-w-0">
               <div className="text-sm font-semibold">
                 {hasFinalCountdown
-                  ? '设备即将到达 24h 强制回收上限（剩余使用时间不足 30 分钟）'
-                  : '设备剩余使用时间预警（Colab 单次运行时上限约 24 小时）'}
+                  ? '设备即将到达强制回收上限（剩余使用时间不足 30 分钟）'
+                  : '设备剩余使用时间预警（Pro+ / Ultra 上限 24h，Pro 及其他上限 12h）'}
               </div>
               <div className="text-xs opacity-90 flex flex-wrap gap-x-3 gap-y-1">
                 {runtimeAlertItems.map(({ session: s, stats }) => {
@@ -364,7 +369,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                   return (
                     <span key={`${getSessionKey(s)}-${s.endpoint}`} className="font-mono">
                       {s.account_name ? `[${s.account_name}] ` : ''}
-                      {name}: 剩余使用时间 {stats.remainingText}（预计 {stats.expiresAtText} 回收）
+                      {name}: 剩余使用时间 {stats.remainingText}（预计 {stats.expiresAtText} 回收 · {stats.maxRuntimeHours}h 上限）
                       {stats.inFinalCountdown ? ' (最后30m!)' : ''}
                     </span>
                   );
@@ -530,7 +535,14 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 s.capabilities?.has_runtime_limit !== undefined
                   ? s.capabilities.has_runtime_limit
                   : !s.provider || s.provider === 'colab';
-              const runtimeStats = hasLimit ? getSessionRuntimeStats(s.created_at, nowMs, runtimeAlertIntervalHours) : null;
+              const runtimeStats = hasLimit
+                ? getSessionRuntimeStats(
+                    s.created_at,
+                    nowMs,
+                    runtimeAlertIntervalHours,
+                    resolveSessionMaxRuntimeHours(s, accounts)
+                  )
+                : null;
               const hwSummary = [s.hardware, s.os_info || s.shape].filter(Boolean).join(' · ') || '-';
               return (
                 <div
@@ -622,8 +634,11 @@ export const Dashboard: React.FC<DashboardProps> = ({
                             {runtimeStats.remainingText}
                           </strong>
                         </span>
-                        <span className="font-mono text-slate-400">
-                          预计 {runtimeStats.expiresAtText} 回收
+                        <span
+                          className="font-mono text-slate-400"
+                          title={`单次运行时上限 ${runtimeStats.maxRuntimeHours}h`}
+                        >
+                          预计 {runtimeStats.expiresAtText} 回收 · {runtimeStats.maxRuntimeHours}h
                         </span>
                       </div>
                       <div className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">

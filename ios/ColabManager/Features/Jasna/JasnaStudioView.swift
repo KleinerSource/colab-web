@@ -102,6 +102,21 @@ struct JasnaStudioView: View {
         activeSessions.first(where: { $0.apiKey == selectedSession })
     }
 
+    private var resolvedSessionMaxRuntimeHours: Int? {
+        guard let sess = selectedSessionObj, sess.hasRuntimeLimit else { return nil }
+        if let maxHours = sess.maxRuntimeHours, maxHours > 0 {
+            return maxHours
+        }
+        if let tier = sess.accountSubscriptionTier, !tier.isEmpty {
+            return SessionRuntimeStats.maxRuntimeHours(for: tier)
+        }
+        if let accountId = sess.accountId,
+           let acc = store.accounts.first(where: { $0.id == accountId }) {
+            return SessionRuntimeStats.maxRuntimeHours(for: acc.subscriptionTier)
+        }
+        return SessionRuntimeStats.standardColabRuntimeHours
+    }
+
     private var sessionExists: Bool {
         selectedSessionObj != nil
     }
@@ -826,6 +841,7 @@ struct JasnaStudioView: View {
                 effectiveOutputDir: (sessionCfgMeta?.session == selectedSession ? sessionCfgMeta?.effective.outputDir : nil) ?? selectedSessionObj?.outputDir,
                 hasRuntimeLimit: selectedSessionObj?.hasRuntimeLimit ?? false,
                 sessionCreatedAt: (selectedSessionObj?.hasRuntimeLimit ?? false) ? selectedSessionObj?.createdAt : nil,
+                sessionMaxRuntimeHours: resolvedSessionMaxRuntimeHours,
                 rcloneQuota: (rcloneQuota?.hasQuota == true ? rcloneQuota : nil) ?? overview?.env.rcloneQuota,
                 onOpenCloudFiles: { store.openFileManager(session: selectedSession, source: .rclone) },
                 onRetryDeployStage: { stage in

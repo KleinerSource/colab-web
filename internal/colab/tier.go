@@ -100,7 +100,7 @@ func stripXSSIPrefix(body []byte) []byte {
 // NormalizeSubscriptionTier normalizes Colab API SubscriptionTier enum or numeric strings.
 func NormalizeSubscriptionTier(raw string) string {
 	switch strings.ToUpper(strings.TrimSpace(raw)) {
-	case "SUBSCRIPTION_TIER_PRO_PLUS", "PRO_PLUS", "2":
+	case "SUBSCRIPTION_TIER_PRO_PLUS", "PRO_PLUS", "SUBSCRIPTION_TIER_ULTRA", "ULTRA", "2":
 		return SubscriptionTierProPlus
 	case "SUBSCRIPTION_TIER_PRO", "PRO", "1":
 		return SubscriptionTierPro

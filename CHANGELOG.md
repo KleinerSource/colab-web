@@ -2,6 +2,15 @@
 
 本项目所有重要版本变更均记录在此文件中。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，版本号遵循语义化版本规范。
 
+## [0.9.4] - 2026-12-06
+
+### 新增与改进
+
+- **按 Colab 账号订阅等级动态区分单次运行时长上限与剩余使用时间（后端 + 通知 + Web + iOS）**：
+  - **后端模型与会话注入（[`models.go`](internal/colab/models.go)、[`tier.go`](internal/colab/tier.go)、[`service.go`](internal/colab/service.go)、[`orphan.go`](internal/colab/orphan.go)）**：新增 `MaxRuntimeHoursForTier` 与 `SessionInfo.account_subscription_tier` / `max_runtime_hours` 字段，统一约定 **Pro+ / Ultra（含 `SUBSCRIPTION_TIER_ULTRA`）为 24 小时**、**Pro 及其他账号（含未探测兜底）为 12 小时**；在拉取会话列表时并发预热等级缓存并在 `enrichSessionWithActivity`、状态查询及对账/纳管路径中自动注入，等级变更时即时推送快照。
+  - **运行时长与回收预警（[`telegram.go`](internal/notify/telegram.go)、[`events.go`](internal/server/events.go)）**：`CheckSessionRuntimes` 与事件日志按设备对应的 `12h / 24h` 上限计算预计回收时间、按比例缩放 `warning`（1/2 上限）与 `critical`（1/4 上限）阈值，并在通知标题与建议文案中准确展示当前上限小时数。
+  - **Web 与 iOS 剩余时间展示（[`runtime.ts`](web/src/utils/runtime.ts)、[`Dashboard.tsx`](web/src/pages/Dashboard.tsx)、[`Devices.tsx`](web/src/pages/Devices.tsx)、[`JasnaStudio.tsx`](web/src/pages/JasnaStudio.tsx)、[`App.tsx`](web/src/App.tsx)、[`Settings.tsx`](web/src/pages/Settings.tsx)、[`SessionModels.swift`](ios/ColabManager/Core/Models/SessionModels.swift)、[`JasnaEnvCardView.swift`](ios/ColabManager/Features/Jasna/JasnaEnvCardView.swift)、[`JasnaStudioView.swift`](ios/ColabManager/Features/Jasna/JasnaStudioView.swift)）**：按会话等级（回退关联账号等级）动态计算剩余时长、进度条百分比、预警状态及上限提示（标注 `12h` / `24h` 上限），并补充 Go 与 iOS 单元测试。
+
 ## [0.9.3] - 2026-12-06
 
 ### 界面与交互优化

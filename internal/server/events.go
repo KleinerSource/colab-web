@@ -256,7 +256,11 @@ func (s *Server) recordRuntimeAlert(alert notify.RuntimeAlertEvent) {
 	if s.eventLog == nil {
 		return
 	}
-	remainText := "已达 24h 上限"
+	maxHours := alert.MaxRuntimeHours
+	if maxHours <= 0 {
+		maxHours = colab.ColabRuntimeHoursStandard
+	}
+	remainText := fmt.Sprintf("已达 %dh 上限", maxHours)
 	if alert.RemainingSec > 0 {
 		remainText = fmt.Sprintf("%dm", max(1, int(alert.RemainingSec/60)))
 		if alert.RemainingSec >= 3600 {
@@ -273,7 +277,7 @@ func (s *Server) recordRuntimeAlert(alert notify.RuntimeAlertEvent) {
 		lvl = eventlog.LevelError
 		action = "alert.runtime_final"
 		title = fmt.Sprintf("设备 %s 即将强制回收（剩余不足 %d 分钟）", alert.SessionName, max(1, alert.FinalLeadMinutes))
-		detail = fmt.Sprintf("剩余使用时间约 %s，请立即保存数据或迁移任务。", remainText)
+		detail = fmt.Sprintf("剩余使用时间约 %s（%dh 上限），请立即保存数据或迁移任务。", remainText, maxHours)
 	} else {
 		action = "alert.runtime_milestone"
 		switch alert.Severity {
@@ -289,7 +293,7 @@ func (s *Server) recordRuntimeAlert(alert notify.RuntimeAlertEvent) {
 		} else {
 			title = fmt.Sprintf("设备 %s 剩余使用时间已耗尽", alert.SessionName)
 		}
-		detail = fmt.Sprintf("预计 %s 达到 24h 强制回收上限，请注意安排长耗时任务。", alert.ExpiresAt.Local().Format("01-02 15:04"))
+		detail = fmt.Sprintf("预计 %s 达到 %dh 强制回收上限，请注意安排长耗时任务。", alert.ExpiresAt.Local().Format("01-02 15:04"), maxHours)
 	}
 
 	var accColor string

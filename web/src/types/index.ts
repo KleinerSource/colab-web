@@ -305,6 +305,8 @@ export interface SessionInfo {
   session_id?: string;
   token_expires_at?: string;
   created_at?: string;
+  account_subscription_tier?: SubscriptionTier;
+  max_runtime_hours?: number;
   is_orphan: boolean;
   connect_url: string;
 }
@@ -1006,6 +1008,7 @@ export interface RuntimeAlertEvent {
   elapsed_sec: number;
   remaining_sec: number;
   interval_hours: number;
+  max_runtime_hours?: number;
   created_at: string;
   expires_at: string;
   severity: 'info' | 'warning' | 'critical';

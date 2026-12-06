@@ -104,7 +104,7 @@ const NOTIFY_TYPES: NotifyToggleItem[] = [
   {
     key: 'notify_runtime_alert',
     label: '设备运行时长预警',
-    desc: '设备每持续运行满设定间隔（默认 6h / 12h / 18h）及最后剩余 30 分钟时推送 24h 回收倒计时预警',
+    desc: '设备每持续运行满设定间隔及最后剩余 30 分钟时推送回收倒计时预警（Pro+ / Ultra 上限 24h，Pro 及其他上限 12h）',
     core: true,
   },
   {
@@ -1122,7 +1122,7 @@ export const SettingsPage: React.FC<{
                               className={`${INPUT_CLASS} font-mono`}
                             />
                             <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-                              Colab 单次运行时上限约 24 小时，默认每过 6 小时及最后剩余 30 分钟各预警一次
+                              Pro+ / Ultra 单次运行时上限约 24 小时，Pro 及其他套餐约 12 小时；默认每过 6 小时及最后剩余 30 分钟各预警一次
                             </div>
                           </div>
                         </div>

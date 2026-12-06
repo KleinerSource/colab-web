@@ -23,6 +23,7 @@ struct JasnaEnvCardView: View {
     var effectiveOutputDir: String? = nil
     var hasRuntimeLimit: Bool = false
     var sessionCreatedAt: String? = nil
+    var sessionMaxRuntimeHours: Int? = nil
     var rcloneQuota: RcloneQuota? = nil
     var onOpenCloudFiles: (() -> Void)? = nil
     var onRetryDeployStage: ((String) -> Void)? = nil
@@ -263,7 +264,7 @@ struct JasnaEnvCardView: View {
                         progress: disk.progress,
                         tint: disk.isLow ? .orange : .cyan
                     )
-                    JasnaRuntimeProgressRow(createdAt: createdAt)
+                    JasnaRuntimeProgressRow(createdAt: createdAt, maxRuntimeHours: sessionMaxRuntimeHours)
                 }
             }
 
@@ -823,10 +824,11 @@ struct JasnaEnvCardView: View {
 
 private struct JasnaRuntimeProgressRow: View {
     let createdAt: String
+    var maxRuntimeHours: Int? = nil
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
-            if let stats = SessionRuntimeStats.compute(createdAt: createdAt, now: context.date) {
+            if let stats = SessionRuntimeStats.compute(createdAt: createdAt, maxRuntimeHours: maxRuntimeHours, now: context.date) {
                 runtimeRowContent(stats)
             }
         }

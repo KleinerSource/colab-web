@@ -308,4 +308,66 @@ final class ModelDecodingTests: XCTestCase {
             XCTAssertNil(preset.nvencWarning)
         }
     }
+
+    func testSessionRuntimeStatsBySubscriptionTier() throws {
+        let decoder = JSONDecoder()
+        let proSession = try decoder.decode(SessionInfo.self, from: """
+        {
+          "key": "acc_pro::l4-pro",
+          "name": "l4-pro",
+          "endpoint": "gpu-l4-pro",
+          "hardware": "L4",
+          "accelerator": "L4",
+          "shape": "Standard",
+          "variant": "GPU",
+          "status": "IDLE",
+          "created_at": "2026-12-06T00:00:00Z",
+          "account_subscription_tier": "pro",
+          "max_runtime_hours": 12,
+          "is_orphan": false,
+          "connect_url": ""
+        }
+        """.data(using: .utf8)!)
+        XCTAssertEqual(proSession.accountSubscriptionTier, "pro")
+        XCTAssertEqual(proSession.maxRuntimeHours, 12)
+        XCTAssertEqual(proSession.effectiveMaxRuntimeHours, 12)
+
+        let proPlusSession = try decoder.decode(SessionInfo.self, from: """
+        {
+          "key": "l4-ultra",
+          "name": "l4-ultra",
+          "endpoint": "gpu-l4-ultra",
+          "hardware": "L4",
+          "accelerator": "L4",
+          "shape": "Standard",
+          "variant": "GPU",
+          "status": "IDLE",
+          "created_at": "2026-12-06T00:00:00Z",
+          "account_subscription_tier": "pro_plus",
+          "max_runtime_hours": 24,
+          "is_orphan": false,
+          "connect_url": ""
+        }
+        """.data(using: .utf8)!)
+        XCTAssertEqual(proPlusSession.effectiveMaxRuntimeHours, 24)
+
+        let now = DateFormatters.parseISO8601("2026-12-06T06:00:00Z")!
+        let proStats = SessionRuntimeStats.compute(
+            createdAt: proSession.createdAt,
+            maxRuntimeHours: proSession.effectiveMaxRuntimeHours,
+            now: now
+        )
+        XCTAssertEqual(proStats?.maxRuntimeHours, 12)
+        XCTAssertEqual(proStats?.remainingText, "6h 0m")
+        XCTAssertEqual(proStats?.level, .warning)
+
+        let proPlusStats = SessionRuntimeStats.compute(
+            createdAt: proPlusSession.createdAt,
+            maxRuntimeHours: proPlusSession.effectiveMaxRuntimeHours,
+            now: now
+        )
+        XCTAssertEqual(proPlusStats?.maxRuntimeHours, 24)
+        XCTAssertEqual(proPlusStats?.remainingText, "18h 0m")
+        XCTAssertEqual(proPlusStats?.level, .normal)
+    }
 }

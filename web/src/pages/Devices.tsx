@@ -63,7 +63,7 @@ import { useToast } from '../components/Toast';
 import { useConfirm } from '../components/ui/ConfirmDialog';
 import { Modal } from '../components/ui/Modal';
 import { CREATE_COLAB_BTN_TINTED_CLASS, CREATE_COLAB_DEVICE_LABEL } from '../constants/hardware';
-import { getSessionRuntimeStats } from '../utils/runtime';
+import { getSessionRuntimeStats, resolveSessionMaxRuntimeHours } from '../utils/runtime';
 import {
   formatStorageGB,
   isDiskStorageTarget,
@@ -1005,7 +1005,14 @@ export const Devices: React.FC<DevicesProps> = ({
                   s.capabilities?.has_runtime_limit !== undefined
                     ? s.capabilities.has_runtime_limit
                     : !s.provider || s.provider === 'colab';
-                const runtimeStats = hasLimit ? getSessionRuntimeStats(s.created_at, nowMs, runtimeAlertIntervalHours) : null;
+                const runtimeStats = hasLimit
+                  ? getSessionRuntimeStats(
+                      s.created_at,
+                      nowMs,
+                      runtimeAlertIntervalHours,
+                      resolveSessionMaxRuntimeHours(s, accounts)
+                    )
+                  : null;
                 return (
                   <div
                     key={`${sessionKey}-${s.endpoint}`}
@@ -1079,7 +1086,7 @@ export const Devices: React.FC<DevicesProps> = ({
                                 </strong>
                               </span>
                               <span className="font-mono text-slate-400">
-                                （预计 {runtimeStats.expiresAtText} 回收）
+                                （预计 {runtimeStats.expiresAtText} 回收 · 上限 {runtimeStats.maxRuntimeHours}h）
                               </span>
                               {runtimeStats.nextAlertLabel && (
                                 <span className="text-slate-500">· {runtimeStats.nextAlertLabel}</span>

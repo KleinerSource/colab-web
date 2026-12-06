@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"jasna-studio/internal/config"
 )
@@ -18,6 +20,8 @@ func TestNormalizeSubscriptionTierAndXSSIPrefix(t *testing.T) {
 	cases := map[string]string{
 		"SUBSCRIPTION_TIER_PRO_PLUS":    SubscriptionTierProPlus,
 		"pro_plus":                      SubscriptionTierProPlus,
+		"SUBSCRIPTION_TIER_ULTRA":       SubscriptionTierProPlus,
+		"ultra":                         SubscriptionTierProPlus,
 		"2":                             SubscriptionTierProPlus,
 		"SUBSCRIPTION_TIER_PRO":         SubscriptionTierPro,
 		"pro":                           SubscriptionTierPro,
@@ -382,6 +386,112 @@ func TestValidateCreateSessionForTier(t *testing.T) {
 		if err := ValidateCreateSessionForTier(CreateSessionRequest{Name: "g", GPU: gpu}, proCCU); err != nil {
 			t.Fatalf("expected %s allowed on inferred proCCU tier, got %v", gpu, err)
 		}
+	}
+}
+
+func TestMaxRuntimeHoursForTier(t *testing.T) {
+	cases := map[string]int{
+		SubscriptionTierProPlus: 24,
+		"ultra":                 24,
+		"PRO_PLUS":              24,
+		SubscriptionTierPro:     12,
+		SubscriptionTierPaid:    12,
+		SubscriptionTierFree:    12,
+		"":                      0,
+		"unknown":               0,
+	}
+	for tier, want := range cases {
+		if got := MaxRuntimeHoursForTier(tier); got != want {
+			t.Fatalf("MaxRuntimeHoursForTier(%q) = %d, want %d", tier, got, want)
+		}
+	}
+}
+
+type tierSessionMockRunner struct{}
+
+func (r *tierSessionMockRunner) BuildCommandArgs(args ...string) []string { return args }
+func (r *tierSessionMockRunner) BuildCommandArgsForAccount(_ string, args ...string) []string {
+	return args
+}
+func (r *tierSessionMockRunner) Run(_ context.Context, _ RunOptions, args ...string) (RunResult, error) {
+	if len(args) > 0 && args[0] == "sessions" {
+		return RunResult{Stdout: "[dev1] m-s-ep1 | Hardware: L4 | Shape: Standard | Variant: GPU | Status: ACTIVE\n"}, nil
+	}
+	if len(args) > 0 && args[0] == "status" {
+		return RunResult{Stdout: "[dev1] m-s-ep1 | Hardware: L4 | Shape: Standard | Variant: GPU | Status: IDLE\n"}, nil
+	}
+	return RunResult{}, nil
+}
+func (r *tierSessionMockRunner) RunStream(ctx context.Context, opts RunOptions, _ StreamCallback, args ...string) (RunResult, error) {
+	return r.Run(ctx, opts, args...)
+}
+
+func TestServiceAttachesAccountTierAndMaxRuntimeHoursToSessions(t *testing.T) {
+	tmp := t.TempDir()
+	sessDefault := filepath.Join(tmp, "default-sessions.json")
+	if err := os.WriteFile(sessDefault, []byte(`{"dev1":{"name":"dev1","endpoint":"m-s-ep1"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "webcfg.json"), config.AppOverrides{
+		SessionConfigPath: sessDefault,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	accPro, err := store.AddAccount(config.AccountProfile{
+		ID:              "acc_pro",
+		Name:            "Pro账号",
+		Enabled:         true,
+		AuthType:        config.AuthTypeADCFile,
+		CredentialsPath: filepath.Join(tmp, "pro-creds.json"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	accProSess := store.ResolveAccountSessionFilePath(accPro.ID)
+	if err := os.MkdirAll(filepath.Dir(accProSess), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(accProSess, []byte(`{"dev1":{"name":"dev1","endpoint":"m-s-ep1"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	svc := NewService(&tierSessionMockRunner{}, store)
+	defer svc.Shutdown()
+	svc.SetTierFetcher(func(_ context.Context, acc config.AccountProfile, _ bool) (AccountTierInfo, bool, error) {
+		if acc.ID == accPro.ID {
+			return AccountTierInfo{SubscriptionTier: SubscriptionTierPro}, false, nil
+		}
+		return AccountTierInfo{SubscriptionTier: SubscriptionTierProPlus}, false, nil
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	list, err := svc.ListSessionsWithOptions(ctx, true)
+	if err != nil {
+		t.Fatalf("ListSessionsWithOptions failed: %v", err)
+	}
+	if len(list) != 2 {
+		t.Fatalf("expected 2 sessions, got %d: %+v", len(list), list)
+	}
+	byAcc := make(map[string]SessionInfo, len(list))
+	for _, s := range list {
+		byAcc[s.AccountID] = s
+	}
+	if byAcc[config.DefaultSystemAccountID].AccountSubscriptionTier != SubscriptionTierProPlus || byAcc[config.DefaultSystemAccountID].MaxRuntimeHours != 24 {
+		t.Fatalf("expected default Pro+ session to have max_runtime_hours=24, got %+v", byAcc[config.DefaultSystemAccountID])
+	}
+	if byAcc[accPro.ID].AccountSubscriptionTier != SubscriptionTierPro || byAcc[accPro.ID].MaxRuntimeHours != 12 {
+		t.Fatalf("expected Pro account session to have max_runtime_hours=12, got %+v", byAcc[accPro.ID])
+	}
+
+	// enrichSessionWithActivity overlays cached tier and max_runtime_hours onto stale cached SessionInfo.
+	stale := SessionInfo{AccountID: accPro.ID, Name: "dev1", Provider: "colab"}
+	svc.enrichSessionWithActivity(&stale)
+	if stale.AccountSubscriptionTier != SubscriptionTierPro || stale.MaxRuntimeHours != 12 {
+		t.Fatalf("expected enrichSessionWithActivity to overlay pro/12h, got %+v", stale)
 	}
 }
 

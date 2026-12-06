@@ -62,7 +62,7 @@ import type {
   WizardSource,
 } from '../types';
 import { pushRoute } from '../utils/router';
-import { getSessionRuntimeStats } from '../utils/runtime';
+import { getSessionRuntimeStats, resolveSessionMaxRuntimeHours } from '../utils/runtime';
 import {
   formatStorageCompactGB,
   formatStorageGB,
@@ -335,8 +335,25 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
     : !selectedSessInfo?.provider || selectedSessInfo.provider === 'colab';
   const supportsMultiGPU = isMultiGPUCapableNode(selectedSessInfo);
   const runtimeStats = useMemo(
-    () => (hasRuntimeLimit ? getSessionRuntimeStats(selectedSessInfo?.created_at, nowMs, runtimeAlertIntervalHours) : null),
-    [hasRuntimeLimit, selectedSessInfo?.created_at, nowMs, runtimeAlertIntervalHours]
+    () =>
+      hasRuntimeLimit
+        ? getSessionRuntimeStats(
+            selectedSessInfo?.created_at,
+            nowMs,
+            runtimeAlertIntervalHours,
+            resolveSessionMaxRuntimeHours(selectedSessInfo, accounts)
+          )
+        : null,
+    [
+      hasRuntimeLimit,
+      selectedSessInfo?.created_at,
+      selectedSessInfo?.max_runtime_hours,
+      selectedSessInfo?.account_subscription_tier,
+      selectedSessInfo?.account_id,
+      accounts,
+      nowMs,
+      runtimeAlertIntervalHours,
+    ]
   );
   const [preflightOpen, setPreflightOpen] = useState(false);
   const lastInitialRef = useRef<string | undefined>(undefined);
@@ -2465,7 +2482,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                 {runtimeStats && (
                   <div
                     className="min-w-0 space-y-1"
-                    title={`剩余可用 ${runtimeStats.remainingText}（预计 ${runtimeStats.expiresAtText} 回收）`}
+                    title={`剩余可用 ${runtimeStats.remainingText}（预计 ${runtimeStats.expiresAtText} 回收 · 上限 ${runtimeStats.maxRuntimeHours}h）`}
                   >
                     <div className="flex items-center justify-between gap-1 text-[11px]">
                       <span className="text-slate-500 shrink-0">剩余时长</span>

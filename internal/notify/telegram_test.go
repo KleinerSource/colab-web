@@ -258,13 +258,15 @@ func TestCheckSessionRuntimesMilestonesAndFinalCountdown(t *testing.T) {
 	n.nowFn = func() time.Time { return now }
 
 	sess := colab.SessionInfo{
-		Key:         "g4-666",
-		AccountID:   "default",
-		AccountName: "默认账号",
-		Name:        "g4-666",
-		Endpoint:    "gpu-g4-ep1",
-		Hardware:    "G4",
-		CreatedAt:   &baseCreated,
+		Key:                     "g4-666",
+		AccountID:               "default",
+		AccountName:             "默认账号",
+		AccountSubscriptionTier: colab.SubscriptionTierProPlus,
+		MaxRuntimeHours:         colab.ColabRuntimeHoursProPlus,
+		Name:                    "g4-666",
+		Endpoint:                "gpu-g4-ep1",
+		Hardware:                "G4",
+		CreatedAt:               &baseCreated,
 	}
 
 	// 5h59m: no alert
@@ -353,11 +355,13 @@ func TestCheckSessionRuntimesMilestonesAndFinalCountdown(t *testing.T) {
 	// Fresh session first observed inside final 30m window emits only 1 final_countdown alert (no double alert).
 	freshCreated := now.Add(-23*time.Hour - 35*time.Minute)
 	freshSess := colab.SessionInfo{
-		Key:       "g4-fresh",
-		Name:      "g4-fresh",
-		Endpoint:  "gpu-g4-fresh",
-		Hardware:  "G4",
-		CreatedAt: &freshCreated,
+		Key:                     "g4-fresh",
+		Name:                    "g4-fresh",
+		AccountSubscriptionTier: colab.SubscriptionTierProPlus,
+		MaxRuntimeHours:         colab.ColabRuntimeHoursProPlus,
+		Endpoint:                "gpu-g4-fresh",
+		Hardware:                "G4",
+		CreatedAt:               &freshCreated,
 	}
 	evs = nRestarted2.CheckSessionRuntimes([]colab.SessionInfo{sess, freshSess})
 	if len(evs) != 1 || evs[0].AlertKind != "final_countdown" || evs[0].SessionName != "g4-fresh" {
@@ -373,11 +377,13 @@ func TestCheckSessionRuntimesMilestonesAndFinalCountdown(t *testing.T) {
 	}
 	lateCreated := now.Add(-6*time.Hour - 10*time.Minute)
 	lateSess := colab.SessionInfo{
-		Key:       "t4-quiet",
-		Name:      "t4-quiet",
-		Endpoint:  "gpu-t4-quiet",
-		Hardware:  "T4",
-		CreatedAt: &lateCreated,
+		Key:                     "t4-quiet",
+		Name:                    "t4-quiet",
+		AccountSubscriptionTier: colab.SubscriptionTierProPlus,
+		MaxRuntimeHours:         colab.ColabRuntimeHoursProPlus,
+		Endpoint:                "gpu-t4-quiet",
+		Hardware:                "T4",
+		CreatedAt:               &lateCreated,
 	}
 	evs = nRestarted2.CheckSessionRuntimes([]colab.SessionInfo{sess, freshSess, lateSess})
 	if len(evs) != 1 || evs[0].SessionName != "t4-quiet" {
@@ -399,11 +405,13 @@ func TestCheckSessionRuntimesMilestonesAndFinalCountdown(t *testing.T) {
 	}
 	veryOld := now.Add(-23*time.Hour - 40*time.Minute)
 	disabledSess := colab.SessionInfo{
-		Key:       "t4-disabled",
-		Name:      "t4-disabled",
-		Endpoint:  "gpu-t4-disabled",
-		Hardware:  "T4",
-		CreatedAt: &veryOld,
+		Key:                     "t4-disabled",
+		Name:                    "t4-disabled",
+		AccountSubscriptionTier: colab.SubscriptionTierProPlus,
+		MaxRuntimeHours:         colab.ColabRuntimeHoursProPlus,
+		Endpoint:                "gpu-t4-disabled",
+		Hardware:                "T4",
+		CreatedAt:               &veryOld,
 	}
 	if evs := nRestarted2.CheckSessionRuntimes([]colab.SessionInfo{disabledSess}); len(evs) != 0 {
 		t.Fatalf("expected 0 alerts when RuntimeAlertIntervalHours=0, got %+v", evs)
@@ -442,6 +450,92 @@ func TestCheckSessionRuntimesMilestonesAndFinalCountdown(t *testing.T) {
 	if mLen != 0 || fLen != 0 || sLen != 0 {
 		t.Fatalf("expected stale runtime alert state cleaned up after retention, got milestones=%d final=%d seen=%d", mLen, fLen, sLen)
 	}
+}
+
+func TestCheckSessionRuntimesPro12HourLimit(t *testing.T) {
+	n, msgs, mu := setupMockTelegram(t, nil)
+	if _, err := n.store.Update(func(c *config.AppConfig) {
+		c.Telegram.NotifyRuntimeAlert = true
+		c.RuntimeAlertIntervalHours = 6
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	baseCreated := time.Date(2026, 12, 6, 0, 0, 0, 0, time.UTC)
+	now := baseCreated.Add(6*time.Hour + time.Minute)
+	n.nowFn = func() time.Time { return now }
+
+	proSess := colab.SessionInfo{
+		Key:                     "acc_pro::l4-pro",
+		AccountID:               "acc_pro",
+		AccountName:             "Pro账号",
+		AccountSubscriptionTier: colab.SubscriptionTierPro,
+		Name:                    "l4-pro",
+		Endpoint:                "gpu-l4-pro-1",
+		Hardware:                "L4",
+		CreatedAt:               &baseCreated,
+	}
+
+	// 1. At 6h01m on a 12h Pro session -> 5h 59m remaining, warning severity (<= 6h = half of 12h).
+	evs := n.CheckSessionRuntimes([]colab.SessionInfo{proSess})
+	if len(evs) != 1 || evs[0].AlertKind != "milestone" || evs[0].MaxRuntimeHours != 12 || evs[0].Severity != "warning" {
+		t.Fatalf("expected 12h warning alert at 6h01m, got %+v", evs)
+	}
+	waitForMsgCount(t, msgs, mu, 1)
+	mu.Lock()
+	firstText, _ := (*msgs)[0].Body["text"].(string)
+	mu.Unlock()
+	if !strings.Contains(firstText, "5h 59m") || !strings.Contains(firstText, "12 小时") || strings.Contains(firstText, "24") {
+		t.Fatalf("expected Pro 6h01m message to show 5h 59m and 12h cap without 24h, got: %s", firstText)
+	}
+
+	// 2. With 3h interval at 9h01m -> 2h 59m remaining, critical severity (<= 3h = quarter of 12h).
+	if _, err := n.store.Update(func(c *config.AppConfig) {
+		c.RuntimeAlertIntervalHours = 3
+	}); err != nil {
+		t.Fatal(err)
+	}
+	now = baseCreated.Add(9*time.Hour + time.Minute)
+	evs = n.CheckSessionRuntimes([]colab.SessionInfo{proSess})
+	if len(evs) != 1 || evs[0].MilestoneHours != 9 || evs[0].Severity != "critical" || evs[0].MaxRuntimeHours != 12 {
+		t.Fatalf("expected 9h critical alert for 12h Pro session, got %+v", evs)
+	}
+	waitForMsgCount(t, msgs, mu, 2)
+
+	// 3. At 11h30m -> final 30m countdown alert citing 12h cap.
+	now = baseCreated.Add(11*time.Hour + 30*time.Minute)
+	evs = n.CheckSessionRuntimes([]colab.SessionInfo{proSess})
+	if len(evs) != 1 || evs[0].AlertKind != "final_countdown" || evs[0].MaxRuntimeHours != 12 {
+		t.Fatalf("expected final_countdown at 11h30m for 12h Pro session, got %+v", evs)
+	}
+	waitForMsgCount(t, msgs, mu, 3)
+	mu.Lock()
+	finalText, _ := (*msgs)[2].Body["text"].(string)
+	mu.Unlock()
+	if !strings.Contains(finalText, "12 小时") || strings.Contains(finalText, "24") {
+		t.Fatalf("expected Pro final_countdown message to cite 12 小时 without 24, got: %s", finalText)
+	}
+
+	// 4. At 12h01m -> no duplicate milestone.
+	now = baseCreated.Add(12*time.Hour + time.Minute)
+	if evs := n.CheckSessionRuntimes([]colab.SessionInfo{proSess}); len(evs) != 0 {
+		t.Fatalf("expected no duplicate alert at 12h01m, got %+v", evs)
+	}
+
+	// 5. Unknown tier defaults to 12h cap as well.
+	unknownCreated := now.Add(-11*time.Hour - 40*time.Minute)
+	unknownSess := colab.SessionInfo{
+		Key:       "unknown-1",
+		Name:      "unknown-1",
+		Endpoint:  "gpu-unknown-1",
+		Hardware:  "T4",
+		CreatedAt: &unknownCreated,
+	}
+	evs = n.CheckSessionRuntimes([]colab.SessionInfo{proSess, unknownSess})
+	if len(evs) != 1 || evs[0].AlertKind != "final_countdown" || evs[0].MaxRuntimeHours != 12 {
+		t.Fatalf("expected unknown-tier session to default to 12h final_countdown, got %+v", evs)
+	}
+	waitForMsgCount(t, msgs, mu, 4)
 }
 
 func TestNotifyJasnaRunAndTrialEventsAndNodeLabels(t *testing.T) {

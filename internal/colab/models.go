@@ -1,6 +1,9 @@
 package colab
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // NodeCapabilities describes supported operations for a compute node (local / ssh / colab).
 type NodeCapabilities struct {
@@ -101,9 +104,11 @@ type SessionInfo struct {
 	KernelID        string            `json:"kernel_id,omitempty"`
 	SessionID       string            `json:"session_id,omitempty"`
 	TokenExpiresAt  *time.Time        `json:"token_expires_at,omitempty"`
-	CreatedAt       *time.Time        `json:"created_at,omitempty"`
-	IsOrphan        bool              `json:"is_orphan"`
-	ConnectURL      string            `json:"connect_url"`
+	CreatedAt               *time.Time `json:"created_at,omitempty"`
+	AccountSubscriptionTier string     `json:"account_subscription_tier,omitempty"`
+	MaxRuntimeHours         int        `json:"max_runtime_hours,omitempty"`
+	IsOrphan                bool       `json:"is_orphan"`
+	ConnectURL              string     `json:"connect_url"`
 }
 
 // LastExecution describes the most recent code execution recorded in sessions.json / status.
@@ -150,7 +155,24 @@ const (
 	TierSourcePublicAPI = "public_api"
 	TierSourceGAPI      = "gapi"
 	TierSourceCCUInfo   = "ccu_info"
+
+	ColabRuntimeHoursStandard = 12
+	ColabRuntimeHoursProPlus  = 24
 )
+
+// MaxRuntimeHoursForTier returns the per-session Colab runtime limit in hours for a subscription tier.
+// Pro+ / Ultra accounts allow 24h; Pro, Pay-As-You-Go, and Free accounts allow 12h.
+// Unknown/empty tiers return 0 so callers can distinguish unprobed tiers from probed ones.
+func MaxRuntimeHoursForTier(tier string) int {
+	switch strings.ToLower(strings.TrimSpace(tier)) {
+	case SubscriptionTierProPlus, "ultra":
+		return ColabRuntimeHoursProPlus
+	case SubscriptionTierPro, SubscriptionTierPaid, SubscriptionTierFree:
+		return ColabRuntimeHoursStandard
+	default:
+		return 0
+	}
+}
 
 // AccountTierInfo represents a Colab account's subscription tier and eligible hardware accelerators.
 type AccountTierInfo struct {

@@ -652,17 +652,20 @@ func (s *Service) ReconcileProvisionedSession(
 	s.InvalidateSessionsForAccount(acc.ID)
 
 	baseURL, _ := s.resolveOrphanAPIBases()
+	accTier, accMaxHours := s.resolveAccountTierAndRuntimeHours(acc.ID)
 	key := FormatSessionRef(acc.ID, finalName)
 	info := &SessionInfo{
-		Key:            key,
-		Provider:       "colab",
-		WorkDir:        "/content",
-		Capabilities:   DefaultCapabilitiesForProvider("colab"),
-		AccountID:      acc.ID,
-		AccountName:    acc.Name,
-		AccountEmail:   acc.Email,
-		AccountColor:   acc.Color,
-		Name:           finalName,
+		Key:                     key,
+		Provider:                "colab",
+		WorkDir:                 "/content",
+		Capabilities:            DefaultCapabilitiesForProvider("colab"),
+		AccountID:               acc.ID,
+		AccountName:             acc.Name,
+		AccountEmail:            acc.Email,
+		AccountColor:            acc.Color,
+		AccountSubscriptionTier: accTier,
+		MaxRuntimeHours:         accMaxHours,
+		Name:                    finalName,
 		Endpoint:       ep,
 		Hardware:       hardwareLabel(normAcc),
 		Accelerator:    normAcc,
@@ -797,17 +800,20 @@ func (s *Service) AdoptOrphanSession(ctx context.Context, accountID, endpoint, d
 	}
 
 	baseURL, _ := s.resolveOrphanAPIBases()
+	accTier, accMaxHours := s.resolveAccountTierAndRuntimeHours(acc.ID)
 	key := FormatSessionRef(acc.ID, finalName)
 	fallback := &SessionInfo{
-		Key:            key,
-		Provider:       "colab",
-		WorkDir:        "/content",
-		Capabilities:   DefaultCapabilitiesForProvider("colab"),
-		AccountID:      acc.ID,
-		AccountName:    acc.Name,
-		AccountEmail:   acc.Email,
-		AccountColor:   acc.Color,
-		Name:           finalName,
+		Key:                     key,
+		Provider:                "colab",
+		WorkDir:                 "/content",
+		Capabilities:            DefaultCapabilitiesForProvider("colab"),
+		AccountID:               acc.ID,
+		AccountName:             acc.Name,
+		AccountEmail:            acc.Email,
+		AccountColor:            acc.Color,
+		AccountSubscriptionTier: accTier,
+		MaxRuntimeHours:         accMaxHours,
+		Name:                    finalName,
 		Endpoint:       ep,
 		Hardware:       hardwareLabel(normAcc),
 		Accelerator:    normAcc,

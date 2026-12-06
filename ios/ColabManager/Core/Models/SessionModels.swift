@@ -60,6 +60,8 @@ struct SessionInfo: Codable, Identifiable, Hashable {
     let sessionId: String?
     let tokenExpiresAt: String?
     let createdAt: String?
+    let accountSubscriptionTier: String?
+    let maxRuntimeHours: Int?
     let isOrphan: Bool
     let connectUrl: String
 
@@ -99,6 +101,8 @@ struct SessionInfo: Codable, Identifiable, Hashable {
         case sessionId = "session_id"
         case tokenExpiresAt = "token_expires_at"
         case createdAt = "created_at"
+        case accountSubscriptionTier = "account_subscription_tier"
+        case maxRuntimeHours = "max_runtime_hours"
         case isOrphan = "is_orphan"
         case connectUrl = "connect_url"
     }
@@ -140,6 +144,8 @@ struct SessionInfo: Codable, Identifiable, Hashable {
         sessionId = try c.decodeIfPresent(String.self, forKey: .sessionId)
         tokenExpiresAt = try c.decodeIfPresent(String.self, forKey: .tokenExpiresAt)
         createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt)
+        accountSubscriptionTier = try c.decodeIfPresent(String.self, forKey: .accountSubscriptionTier)
+        maxRuntimeHours = try c.decodeIfPresent(Int.self, forKey: .maxRuntimeHours)
         isOrphan = try c.decodeIfPresent(Bool.self, forKey: .isOrphan) ?? false
         connectUrl = try c.decodeIfPresent(String.self, forKey: .connectUrl) ?? ""
     }
@@ -194,6 +200,8 @@ struct SessionInfo: Codable, Identifiable, Hashable {
         self.sessionId = nil
         self.tokenExpiresAt = nil
         self.createdAt = nil
+        self.accountSubscriptionTier = nil
+        self.maxRuntimeHours = nil
         self.isOrphan = false
         self.connectUrl = ""
     }
@@ -241,6 +249,12 @@ struct SessionInfo: Codable, Identifiable, Hashable {
 
     var hasRuntimeLimit: Bool { effectiveCapabilities.hasRuntimeLimit }
     var supportsDriveMount: Bool { effectiveCapabilities.supportsDriveMount }
+    var effectiveMaxRuntimeHours: Int {
+        if let maxRuntimeHours, maxRuntimeHours > 0 {
+            return maxRuntimeHours
+        }
+        return SessionRuntimeStats.maxRuntimeHours(for: accountSubscriptionTier)
+    }
 
     var providerDisplayName: String {
         switch effectiveProvider {
@@ -282,9 +296,12 @@ struct SessionRuntimeStats: Equatable {
         case critical
     }
 
+    static let standardColabRuntimeHours: Int = 12
+    static let proPlusColabRuntimeHours: Int = 24
     static let maxColabRuntimeSec: TimeInterval = 24 * 60 * 60
     static let finalAlertLeadSec: TimeInterval = 30 * 60
 
+    let maxRuntimeHours: Int
     let elapsedSec: TimeInterval
     let remainingSec: TimeInterval
     let remainingProgress: Double
@@ -293,6 +310,16 @@ struct SessionRuntimeStats: Equatable {
     let expiresAtText: String
     let inFinalCountdown: Bool
     let level: Level
+
+    static func maxRuntimeHours(for subscriptionTier: String?) -> Int {
+        let normalized = (subscriptionTier ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        if normalized == "pro_plus" || normalized == "ultra" {
+            return proPlusColabRuntimeHours
+        }
+        return standardColabRuntimeHours
+    }
 
     static func formatDurationShort(_ sec: TimeInterval) -> String {
         if sec <= 0 { return "0m" }
@@ -304,24 +331,37 @@ struct SessionRuntimeStats: Equatable {
         return "\(hours)h \(minutes)m"
     }
 
-    static func compute(createdAt: String?, now: Date = Date()) -> SessionRuntimeStats? {
+    static func compute(
+        createdAt: String?,
+        maxRuntimeHours: Int? = nil,
+        subscriptionTier: String? = nil,
+        now: Date = Date()
+    ) -> SessionRuntimeStats? {
         guard let createdDate = DateFormatters.parseISO8601(createdAt) else { return nil }
+        let resolvedHours: Int = {
+            if let maxRuntimeHours, maxRuntimeHours > 0 {
+                return maxRuntimeHours
+            }
+            return self.maxRuntimeHours(for: subscriptionTier)
+        }()
+        let maxRuntimeSec = TimeInterval(resolvedHours * 3600)
         let elapsedSec = max(0, now.timeIntervalSince(createdDate))
-        let expiresAt = createdDate.addingTimeInterval(maxColabRuntimeSec)
+        let expiresAt = createdDate.addingTimeInterval(maxRuntimeSec)
         let remainingSec = max(0, expiresAt.timeIntervalSince(now))
-        let remainingProgress = max(0, min(1, remainingSec / maxColabRuntimeSec))
+        let remainingProgress = max(0, min(1, remainingSec / maxRuntimeSec))
         let inFinalCountdown = remainingSec <= finalAlertLeadSec
 
         let level: Level
-        if remainingSec <= 6 * 3600 {
+        if remainingSec <= maxRuntimeSec * 0.25 {
             level = .critical
-        } else if remainingSec <= 12 * 3600 {
+        } else if remainingSec <= maxRuntimeSec * 0.5 {
             level = .warning
         } else {
             level = .normal
         }
 
         return SessionRuntimeStats(
+            maxRuntimeHours: resolvedHours,
             elapsedSec: elapsedSec,
             remainingSec: remainingSec,
             remainingProgress: remainingProgress,

@@ -1014,7 +1014,36 @@ func (s *Service) ListSessionsWithOptions(ctx context.Context, force bool) ([]Se
 	return enriched, nil
 }
 
+func (s *Service) resolveAccountTierAndRuntimeHours(accountID string) (string, int) {
+	if s == nil {
+		return "", 0
+	}
+	acc := s.resolveAccount(accountID)
+	c := s.getAccountCache(acc.ID)
+	if t, ok := c.tierCache.peek(cloneAccountTierInfo); ok && strings.TrimSpace(t.SubscriptionTier) != "" {
+		tier := strings.TrimSpace(t.SubscriptionTier)
+		return tier, MaxRuntimeHoursForTier(tier)
+	}
+	return "", 0
+}
+
 func (s *Service) fetchSessionsForAccount(ctx context.Context, acc config.AccountProfile, cache *accountCache) ([]SessionInfo, error) {
+	tierDone := make(chan struct{})
+	s.hookMu.RLock()
+	hasTierFetcher := s.tierFetcher != nil
+	s.hookMu.RUnlock()
+	_, hasCachedTier := cache.tierCache.peek(cloneAccountTierInfo)
+	if hasTierFetcher && !hasCachedTier {
+		go func() {
+			defer close(tierDone)
+			tCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+			defer cancel()
+			_, _ = s.GetAccountTierForAccount(tCtx, acc.ID, false)
+		}()
+	} else {
+		close(tierDone)
+	}
+
 	res, err := s.runner.Run(ctx, RunOptions{AccountID: acc.ID}, "sessions")
 	if err != nil {
 		cache.setSessionError(err.Error())
@@ -1041,12 +1070,17 @@ func (s *Service) fetchSessionsForAccount(ctx context.Context, acc config.Accoun
 		}
 	}
 
+	<-tierDone
+	accTier, accMaxHours := s.resolveAccountTierAndRuntimeHours(acc.ID)
+
 	merged := make([]SessionInfo, 0, len(serverSessions))
 	for _, srv := range serverSessions {
 		srv.AccountID = acc.ID
 		srv.AccountName = acc.Name
 		srv.AccountEmail = acc.Email
 		srv.AccountColor = acc.Color
+		srv.AccountSubscriptionTier = accTier
+		srv.MaxRuntimeHours = accMaxHours
 		if (srv.IsOrphan || srv.Name == "?") && strings.TrimSpace(srv.Endpoint) != "" {
 			if localName, ok := endpointToLocal[strings.TrimSpace(srv.Endpoint)]; ok {
 				srv.Name = localName
@@ -1117,6 +1151,7 @@ func (s *Service) GetSessionStatus(ctx context.Context, rawSession string) (*Ses
 	info.AccountName = acc.Name
 	info.AccountEmail = acc.Email
 	info.AccountColor = acc.Color
+	info.AccountSubscriptionTier, info.MaxRuntimeHours = s.resolveAccountTierAndRuntimeHours(acc.ID)
 	localMap, _ := loadLocalSessions(s.resolveSessionFilePath(acc.ID))
 	if loc, ok := localMap[ref.SessionName]; ok {
 		info.KernelID = loc.KernelID
@@ -1163,6 +1198,14 @@ func (s *Service) enrichSessionWithActivity(sess *SessionInfo) {
 	}
 	if sess.WorkDir == "" {
 		sess.WorkDir = "/content"
+	}
+	if sess.Provider == "colab" {
+		if tier, maxHours := s.resolveAccountTierAndRuntimeHours(sess.AccountID); tier != "" {
+			sess.AccountSubscriptionTier = tier
+			sess.MaxRuntimeHours = maxHours
+		} else if sess.MaxRuntimeHours <= 0 && sess.AccountSubscriptionTier != "" {
+			sess.MaxRuntimeHours = MaxRuntimeHoursForTier(sess.AccountSubscriptionTier)
+		}
 	}
 	if sess.CreatedAt == nil {
 		if ep := strings.TrimSpace(sess.Endpoint); ep != "" {
@@ -1530,7 +1573,11 @@ func (s *Service) GetAccountTierForAccount(ctx context.Context, accountID string
 
 	acc := s.resolveAccount(accountID)
 	c := s.getAccountCache(acc.ID)
-	return c.tierCache.get(
+	prevTier := ""
+	if prev, ok := c.tierCache.peek(cloneAccountTierInfo); ok {
+		prevTier = prev.SubscriptionTier
+	}
+	info, err := c.tierCache.get(
 		ctx,
 		force,
 		func(v AccountTierInfo) time.Duration {
@@ -1551,6 +1598,10 @@ func (s *Service) GetAccountTierForAccount(ctx context.Context, accountID string
 		},
 		cloneAccountTierInfo,
 	)
+	if err == nil && info.SubscriptionTier != "" && info.SubscriptionTier != prevTier {
+		s.EmitSessionsSnapshot()
+	}
+	return info, err
 }
 
 func (s *Service) fetchUsageForAccount(ctx context.Context, acc config.AccountProfile, cache *accountCache) (UsageInfo, error) {

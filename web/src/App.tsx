@@ -20,7 +20,7 @@ import { SettingsPage } from './pages/Settings';
 import { TerminalPage, type TerminalAttachRequest } from './pages/Terminal';
 import { Workbench } from './pages/Workbench';
 import type { AccountSummary, ActivityLogEntry, HealthInfo, Job, RuntimeAlertEvent, SessionInfo, TaskPoolSnapshot, UsageInfo, WizardSource } from './types';
-import { formatDurationShort } from './utils/runtime';
+import { COLAB_RUNTIME_HOURS_STANDARD, formatDurationShort } from './utils/runtime';
 import { isRootPath, parseRouteFromLocation, pushRoute, TAB_TITLES } from './utils/router';
 
 const AppInner: React.FC = () => {
@@ -412,12 +412,13 @@ const AppInner: React.FC = () => {
       onRuntimeAlert: (alert: RuntimeAlertEvent) => {
         const remainText =
           alert.remaining_sec > 0 ? formatDurationShort(alert.remaining_sec * 1000) : '已达上限';
+        const maxHours = alert.max_runtime_hours || COLAB_RUNTIME_HOURS_STANDARD;
         const accPrefix = alert.account_name ? `[${alert.account_name}] ` : '';
         if (alert.alert_kind === 'final_countdown') {
           pushToast({
             type: 'error',
             title: `设备 ${accPrefix}${alert.session_name} 剩余使用时间不足 ${alert.final_lead_minutes || 30} 分钟`,
-            detail: `当前剩余 ${remainText}，即将到达 24h 强制回收上限，请立即保存数据或迁移任务至新设备。`,
+            detail: `当前剩余 ${remainText}，即将到达 ${maxHours}h 强制回收上限，请立即保存数据或迁移任务至新设备。`,
             actionLabel: '查看日志',
             onAction: () => setLogDrawerOpen(true),
           });
@@ -426,7 +427,7 @@ const AppInner: React.FC = () => {
         pushToast({
           type: alert.severity === 'critical' ? 'error' : 'info',
           title: `设备 ${accPrefix}${alert.session_name} 剩余使用时间约 ${remainText}`,
-          detail: `距离 24h 强制回收上限约剩 ${remainText}，请合理安排长耗时任务。`,
+          detail: `距离 ${maxHours}h 强制回收上限约剩 ${remainText}，请合理安排长耗时任务。`,
           actionLabel: '查看日志',
           onAction: () => setLogDrawerOpen(true),
         });

@@ -163,6 +163,22 @@ func (s *Server) bindEventHooks() {
 	if s.colabSvc != nil {
 		s.colabSvc.SetActivityProvider(s.resolveSessionActivity)
 		s.colabSvc.SetPreStopBusyChecker(s.preStopCheckSessionBusy)
+		s.colabSvc.SetKernelBridgeCallbacks(
+			func(sessionKey string) bool {
+				if s.jasna == nil {
+					return false
+				}
+				busy, _ := s.jasna.SessionActivity(sessionKey)
+				return busy
+			},
+			func(sessionKey string) bool {
+				if s.jobs == nil {
+					return false
+				}
+				busy, _ := s.jobs.ActiveSessionActivity(sessionKey)
+				return busy
+			},
+		)
 		s.colabSvc.SetChangeHooks(
 			func(list []colab.SessionInfo) {
 				if s.nodeReg != nil {
@@ -200,8 +216,11 @@ func (s *Server) bindEventHooks() {
 		})
 	}
 	if s.jasna != nil {
-		s.jasna.SetActivityHook(func(_ string) {
+		s.jasna.SetActivityHook(func(sessionKey string) {
 			s.emitSessionsUpdate()
+			if s.colabSvc != nil {
+				s.colabSvc.SyncKernelBridge(sessionKey)
+			}
 		})
 		s.jasna.SetRcloneQuotaHook(func(_ string) {
 			s.broadcastEnrichedSessions()
@@ -226,6 +245,9 @@ func (s *Server) bindEventHooks() {
 			s.eventsHub.publish("jobs", map[string]any{"jobs": list})
 			if s.syncJobActivityChange() {
 				s.emitSessionsUpdate()
+				if s.colabSvc != nil {
+					s.colabSvc.SyncAllKernelBridges()
+				}
 			}
 		})
 	}

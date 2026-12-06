@@ -653,3 +653,52 @@ func TestColabSessionOverridesIsolationSanitizationAndDelete(t *testing.T) {
 		t.Fatal("expected deleted session override to be nil")
 	}
 }
+
+func TestUpdateAccountDisablePreventsLastEnabledAndReassignsDefault(t *testing.T) {
+	store, err := NewStore(filepath.Join(t.TempDir(), "config.json"), AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	// Disabling the sole enabled account must fail without hanging or mutating other fields.
+	if _, err := store.UpdateAccount(DefaultSystemAccountID, func(a *AccountProfile) {
+		a.Name = "changed-name"
+		a.Enabled = false
+	}); err == nil {
+		t.Fatalf("expected error when disabling the only enabled account")
+	}
+	defAcc, ok := store.GetAccount(DefaultSystemAccountID)
+	if !ok || !defAcc.Enabled || defAcc.Name == "changed-name" {
+		t.Fatalf("expected default account to remain enabled with original name, got %+v (ok=%v)", defAcc, ok)
+	}
+
+	// Add second enabled account, then disabling default succeeds and moves DefaultAccountID to acc_b.
+	if _, err := store.AddAccount(AccountProfile{
+		ID:       "acc_b",
+		Name:     "Account B",
+		Enabled:  true,
+		AuthType: AuthTypeOAuthManaged,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	updatedDef, err := store.UpdateAccount(DefaultSystemAccountID, func(a *AccountProfile) {
+		a.Enabled = false
+	})
+	if err != nil {
+		t.Fatalf("expected disabling default when acc_b is enabled to succeed, got %v", err)
+	}
+	if updatedDef.Enabled {
+		t.Fatalf("expected default account to be disabled, got %+v", updatedDef)
+	}
+	if gotDef := store.Get().DefaultAccountID; gotDef != "acc_b" {
+		t.Fatalf("expected DefaultAccountID reassigned to acc_b, got %q", gotDef)
+	}
+
+	// Now acc_b is the last enabled account; disabling it must fail cleanly.
+	if _, err := store.UpdateAccount("acc_b", func(a *AccountProfile) {
+		a.Enabled = false
+	}); err == nil {
+		t.Fatalf("expected error when disabling the last remaining enabled account acc_b")
+	}
+}

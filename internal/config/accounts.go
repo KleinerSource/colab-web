@@ -483,6 +483,19 @@ func (s *Store) UpdateAccount(id string, fn func(*AccountProfile)) (AccountProfi
 		}
 		candidate := cloneAccount(c.Accounts[idx])
 		fn(&candidate)
+		if !candidate.Enabled {
+			otherEnabled := false
+			for i := range c.Accounts {
+				if i != idx && c.Accounts[i].Enabled {
+					otherEnabled = true
+					break
+				}
+			}
+			if !otherEnabled {
+				updateErr = errors.New("至少保留一个处于启用状态的 Colab 账号")
+				return
+			}
+		}
 		if err := ValidateProxyURL(candidate.HTTPProxy); err != nil {
 			updateErr = fmt.Errorf("HTTP 代理无效: %w", err)
 			return

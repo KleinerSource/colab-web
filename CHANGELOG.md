@@ -11,6 +11,12 @@
   - **运行时长与回收预警（[`telegram.go`](internal/notify/telegram.go)、[`events.go`](internal/server/events.go)）**：`CheckSessionRuntimes` 与事件日志按设备对应的 `12h / 24h` 上限计算预计回收时间、按比例缩放 `warning`（1/2 上限）与 `critical`（1/4 上限）阈值，并在通知标题与建议文案中准确展示当前上限小时数。
   - **Web 与 iOS 剩余时间展示（[`runtime.ts`](web/src/utils/runtime.ts)、[`Dashboard.tsx`](web/src/pages/Dashboard.tsx)、[`Devices.tsx`](web/src/pages/Devices.tsx)、[`JasnaStudio.tsx`](web/src/pages/JasnaStudio.tsx)、[`App.tsx`](web/src/App.tsx)、[`Settings.tsx`](web/src/pages/Settings.tsx)、[`SessionModels.swift`](ios/ColabManager/Core/Models/SessionModels.swift)、[`JasnaEnvCardView.swift`](ios/ColabManager/Features/Jasna/JasnaEnvCardView.swift)、[`JasnaStudioView.swift`](ios/ColabManager/Features/Jasna/JasnaStudioView.swift)）**：按会话等级（回退关联账号等级）动态计算剩余时长、进度条百分比、预警状态及上限提示（标注 `12h` / `24h` 上限），并补充 Go 与 iOS 单元测试。
 
+### 缺陷修复
+
+- **修复 iOS 创建 Colab 设备后自动弹出日志界面的问题（iOS）**：[`CreateDeviceSheet.swift`](ios/ColabManager/Features/Devices/CreateDeviceSheet.swift) 在提交创建任务并刷新后台任务列表后直接关闭弹窗返回上一层，不再强制弹出 `JobLogSheet`（需要查看日志时仍可在设备页/总览的后台任务卡片点击进入）。
+- **修复停用 Colab 账号导致整个服务端卡死的重入锁死锁问题（后端）**：
+  - 移除 [`handleUpdateAccount`](internal/server/handlers_accounts.go) 在持有 `config.Store` 写锁的回调内重入调用 `EnabledAccounts()`（获取读锁导致 `sync.RWMutex` 永久卡死）的问题，改在 [`Store.UpdateAccount`](internal/config/accounts.go) 写锁内原子校验「至少保留一个启用账号」，并在 [`InvalidateAccount`](internal/colab/service.go) 与处理器中同步过滤已停用账号的缓存会话并推送快照；补充配置与服务端防回归测试。
+
 ## [0.9.3] - 2026-12-06
 
 ### 界面与交互优化

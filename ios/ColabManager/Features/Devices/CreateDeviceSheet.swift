@@ -8,7 +8,6 @@ struct CreateDeviceSheet: View {
 
     @State private var draft = ColabDeviceCreateDraft()
     @State private var submitting = false
-    @State private var createdJob: Job?
 
     private var selectedAccount: AccountSummary? {
         store.enabledAccounts.first(where: { $0.id == draft.accountId })
@@ -50,12 +49,6 @@ struct CreateDeviceSheet: View {
             .onAppear {
                 draft.syncDefaultAccount(from: store, explicitAccountId: initialAccountId)
             }
-            .sheet(item: $createdJob, onDismiss: {
-                dismiss()
-            }) { job in
-                JobLogSheet(jobId: job.id)
-                    .environmentObject(store)
-            }
         }
     }
 
@@ -66,9 +59,10 @@ struct CreateDeviceSheet: View {
         let req = draft.toRequest(accountsEmpty: store.accounts.isEmpty)
         do {
             let job = try await store.api.createSession(req)
-            store.showToast(.info, title: "已提交创建任务", detail: req.name)
+            let detail = req.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? job.title : req.name
+            store.showToast(.info, title: "已提交创建任务", detail: detail)
             await store.refreshJobsOnly()
-            createdJob = job
+            dismiss()
         } catch {
             store.showToast(.error, title: "创建失败", detail: error.localizedDescription)
         }

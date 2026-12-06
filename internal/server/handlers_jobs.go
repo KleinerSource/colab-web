@@ -8,6 +8,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"jasna-studio/internal/eventlog"
 	"jasna-studio/internal/jobs"
@@ -57,6 +58,9 @@ func (s *Server) handleExecJob(w http.ResponseWriter, r *http.Request) {
 		params.Session = session
 	}
 
+	if s.colabSvc != nil {
+		s.colabSvc.YieldKernelBridge(r.Context(), params.Session, 20*time.Second)
+	}
 	job, err := s.jobs.StartExec(params)
 	if err != nil {
 		s.recordEvent(eventlog.LevelError, eventlog.CategoryJob, "job.exec_submit_failed", "提交代码执行失败", err.Error(), session, "", "workbench")

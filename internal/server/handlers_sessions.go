@@ -420,6 +420,9 @@ func (s *Server) handleInstallPackages(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "无效的安装参数", "")
 		return
 	}
+	if s.colabSvc != nil {
+		s.colabSvc.YieldKernelBridge(r.Context(), name, 20*time.Second)
+	}
 	job, err := s.jobs.StartInstall(jobs.InstallParams{
 		Session:         name,
 		Packages:        req.Packages,

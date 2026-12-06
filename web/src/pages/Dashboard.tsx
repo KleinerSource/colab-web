@@ -38,7 +38,7 @@ import type { NavTab } from '../components/Layout';
 import { NodeRequiredEmptyState } from '../components/NodeRequiredEmptyState';
 import { useToast } from '../components/Toast';
 import { useConfirm } from '../components/ui/ConfirmDialog';
-import { getSessionRuntimeStats, resolveSessionMaxRuntimeHours } from '../utils/runtime';
+import { getColabKernelBadgeMeta, getSessionRuntimeStats, resolveSessionMaxRuntimeHours } from '../utils/runtime';
 import { CREATE_COLAB_BTN_TINTED_CLASS, CREATE_COLAB_DEVICE_LABEL } from '../constants/hardware';
 
 interface DashboardProps {
@@ -544,6 +544,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                   )
                 : null;
               const hwSummary = [s.hardware, s.os_info || s.shape].filter(Boolean).join(' · ') || '-';
+              const kernelMeta = getColabKernelBadgeMeta(s, nowMs);
               return (
                 <div
                   key={`${sessionKey}-${s.endpoint}`}
@@ -589,6 +590,17 @@ export const Dashboard: React.FC<DashboardProps> = ({
                       >
                         {s.status}
                       </span>
+                      {kernelMeta &&
+                        (kernelMeta.mismatch ||
+                          (s.colab_status_source === 'runtime_api' &&
+                            (s.colab_kernel_status === 'BUSY' || s.colab_kernel_status === 'STARTING'))) && (
+                          <span
+                            title={kernelMeta.tooltip}
+                            className={`text-[10px] px-1.5 py-0.5 rounded-full font-medium whitespace-nowrap shrink-0 ${kernelMeta.badgeClass}`}
+                          >
+                            {kernelMeta.compactText}
+                          </span>
+                        )}
                     </div>
                   </div>
 

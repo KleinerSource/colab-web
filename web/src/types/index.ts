@@ -304,6 +304,10 @@ export interface SessionInfo {
   kernel_id?: string;
   session_id?: string;
   token_expires_at?: string;
+  colab_kernel_status?: 'BUSY' | 'STARTING' | 'IDLE' | 'NO_KERNEL' | 'UNKNOWN' | string;
+  colab_kernel_last_activity?: string;
+  colab_kernel_connections?: number;
+  colab_status_source?: 'runtime_api' | 'cli_local' | string;
   created_at?: string;
   account_subscription_tier?: SubscriptionTier;
   max_runtime_hours?: number;

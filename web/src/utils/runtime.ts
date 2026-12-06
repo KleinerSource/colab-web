@@ -130,3 +130,123 @@ export function getSessionRuntimeStats(
     level,
   };
 }
+
+export function formatColabKernelIdleText(lastActivityIso?: string, nowMs = Date.now()): string {
+  if (!lastActivityIso) return '';
+  const actMs = Date.parse(lastActivityIso);
+  if (!Number.isFinite(actMs) || actMs <= 0) return '';
+  const diffMs = Math.max(0, nowMs - actMs);
+  if (diffMs < 60_000) return '已空闲 <1m';
+  return `已空闲 ${formatDurationShort(diffMs)}`;
+}
+
+export function isColabKernelIdleMismatch(
+  session?: {
+    provider?: string;
+    is_orphan?: boolean;
+    status?: string;
+    colab_kernel_status?: string;
+  } | null
+): boolean {
+  if (!session) return false;
+  if (session.provider && session.provider !== 'colab') return false;
+  if (session.is_orphan) return false;
+  return (
+    session.status === 'BUSY' &&
+    (session.colab_kernel_status === 'IDLE' || session.colab_kernel_status === 'NO_KERNEL')
+  );
+}
+
+export interface ColabKernelBadgeMeta {
+  badgeText: string;
+  compactText: string;
+  badgeClass: string;
+  tooltip: string;
+  lastActivityLocal?: string;
+  idleText?: string;
+  connections?: number;
+  mismatch: boolean;
+}
+
+export function getColabKernelBadgeMeta(
+  session: {
+    provider?: string;
+    is_orphan?: boolean;
+    status?: string;
+    colab_kernel_status?: string;
+    colab_kernel_last_activity?: string;
+    colab_kernel_connections?: number;
+    colab_status_source?: string;
+  },
+  nowMs = Date.now()
+): ColabKernelBadgeMeta | null {
+  if (session.provider && session.provider !== 'colab') return null;
+  if (session.is_orphan) return null;
+  const kernelStatus = (session.colab_kernel_status || '').trim();
+  if (!kernelStatus) return null;
+
+  const source = session.colab_status_source || 'cli_local';
+  const mismatch = isColabKernelIdleMismatch(session);
+  const idleText = formatColabKernelIdleText(session.colab_kernel_last_activity, nowMs);
+  const actMs = session.colab_kernel_last_activity ? Date.parse(session.colab_kernel_last_activity) : NaN;
+  const lastActivityLocal = Number.isFinite(actMs) && actMs > 0 ? formatLocalShortTime(actMs) : '';
+  const conn = typeof session.colab_kernel_connections === 'number' ? session.colab_kernel_connections : 0;
+
+  const tooltipParts = [
+    `Colab 内核状态: ${kernelStatus}`,
+    `探测来源: ${source === 'runtime_api' ? 'Jupyter Runtime API (/api/kernels)' : '本地 CLI 状态回退'}`,
+  ];
+  if (lastActivityLocal) {
+    tooltipParts.push(`最近活跃: ${lastActivityLocal}${idleText ? ` (${idleText})` : ''}`);
+  }
+  if (source === 'runtime_api') {
+    tooltipParts.push(`内核连接数: ${conn}`);
+  }
+  if (mismatch) {
+    tooltipParts.push('警告: 当前仅 SSH/tmux 在后台运行，Colab 内核处于闲置状态，Pro 账号存在被空闲回收风险。');
+  }
+
+  if (kernelStatus === 'BUSY' || kernelStatus === 'STARTING') {
+    const connSuffix = source === 'runtime_api' && conn > 0 ? ` · ${conn} 连接` : '';
+    return {
+      badgeText: `Colab 内核: ${kernelStatus}${connSuffix}`,
+      compactText: `内核 ${kernelStatus}`,
+      badgeClass: 'bg-sky-500/15 text-sky-400 border border-sky-500/30',
+      tooltip: tooltipParts.join('\n'),
+      lastActivityLocal,
+      idleText,
+      connections: conn,
+      mismatch: false,
+    };
+  }
+
+  if (mismatch) {
+    const text =
+      kernelStatus === 'NO_KERNEL'
+        ? 'Colab 内核: 未启动（回收风险）'
+        : 'Colab 内核: IDLE（仅 SSH/tmux · 回收风险）';
+    return {
+      badgeText: text,
+      compactText: kernelStatus === 'NO_KERNEL' ? '内核未启动' : '内核 IDLE',
+      badgeClass: 'bg-rose-500/15 text-rose-400 border border-rose-500/35',
+      tooltip: tooltipParts.join('\n'),
+      lastActivityLocal,
+      idleText,
+      connections: conn,
+      mismatch: true,
+    };
+  }
+
+  const idleSuffix = source === 'runtime_api' && idleText ? ` · ${idleText.replace(/^已/, '')}` : '';
+  const label = kernelStatus === 'NO_KERNEL' ? '未启动' : kernelStatus;
+  return {
+    badgeText: `Colab 内核: ${label}${idleSuffix}`,
+    compactText: `内核 ${label}`,
+    badgeClass: 'bg-slate-500/15 text-slate-400 border border-slate-500/25',
+    tooltip: tooltipParts.join('\n'),
+    lastActivityLocal,
+    idleText,
+    connections: conn,
+    mismatch: false,
+  };
+}

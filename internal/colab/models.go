@@ -101,15 +101,31 @@ type SessionInfo struct {
 	Status          string            `json:"status"` // IDLE, BUSY, ACTIVE, ONLINE, OFFLINE, UNKNOWN
 	Running         string            `json:"running,omitempty"`
 	LastExecution   *LastExecution    `json:"last_execution,omitempty"`
-	KernelID        string            `json:"kernel_id,omitempty"`
-	SessionID       string            `json:"session_id,omitempty"`
-	TokenExpiresAt  *time.Time        `json:"token_expires_at,omitempty"`
+	KernelID                string     `json:"kernel_id,omitempty"`
+	SessionID               string     `json:"session_id,omitempty"`
+	TokenExpiresAt          *time.Time `json:"token_expires_at,omitempty"`
+	ColabKernelStatus       string     `json:"colab_kernel_status,omitempty"`
+	ColabKernelLastActivity *time.Time `json:"colab_kernel_last_activity,omitempty"`
+	ColabKernelConnections  int        `json:"colab_kernel_connections,omitempty"`
+	ColabStatusSource       string     `json:"colab_status_source,omitempty"`
 	CreatedAt               *time.Time `json:"created_at,omitempty"`
 	AccountSubscriptionTier string     `json:"account_subscription_tier,omitempty"`
 	MaxRuntimeHours         int        `json:"max_runtime_hours,omitempty"`
 	IsOrphan                bool       `json:"is_orphan"`
 	ConnectURL              string     `json:"connect_url"`
 }
+
+// Colab kernel execution state constants and status probe source markers.
+const (
+	ColabKernelStatusBusy     = "BUSY"
+	ColabKernelStatusStarting = "STARTING"
+	ColabKernelStatusIdle     = "IDLE"
+	ColabKernelStatusNoKernel = "NO_KERNEL"
+	ColabKernelStatusUnknown  = "UNKNOWN"
+
+	ColabStatusSourceRuntimeAPI = "runtime_api"
+	ColabStatusSourceCLILocal   = "cli_local"
+)
 
 // LastExecution describes the most recent code execution recorded in sessions.json / status.
 type LastExecution struct {

@@ -63,7 +63,7 @@ import { useToast } from '../components/Toast';
 import { useConfirm } from '../components/ui/ConfirmDialog';
 import { Modal } from '../components/ui/Modal';
 import { CREATE_COLAB_BTN_TINTED_CLASS, CREATE_COLAB_DEVICE_LABEL } from '../constants/hardware';
-import { getSessionRuntimeStats, resolveSessionMaxRuntimeHours } from '../utils/runtime';
+import { getColabKernelBadgeMeta, getSessionRuntimeStats, resolveSessionMaxRuntimeHours } from '../utils/runtime';
 import {
   formatStorageGB,
   isDiskStorageTarget,
@@ -1013,6 +1013,7 @@ export const Devices: React.FC<DevicesProps> = ({
                       resolveSessionMaxRuntimeHours(s, accounts)
                     )
                   : null;
+                const kernelMeta = getColabKernelBadgeMeta(s, nowMs);
                 return (
                   <div
                     key={`${sessionKey}-${s.endpoint}`}
@@ -1051,6 +1052,14 @@ export const Devices: React.FC<DevicesProps> = ({
                             {s.status}
                             {s.running ? ` (${s.running})` : ''}
                           </span>
+                          {kernelMeta && (
+                            <span
+                              title={kernelMeta.tooltip}
+                              className={`text-[11px] px-2 py-0.5 rounded-full font-medium ${kernelMeta.badgeClass}`}
+                            >
+                              {kernelMeta.badgeText}
+                            </span>
+                          )}
                           {(s.hardware || s.os_info) && (
                             <span className="text-[11px] px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 font-semibold">
                               {[s.hardware, s.os_info || s.shape].filter(Boolean).join(' · ')}
@@ -1062,6 +1071,13 @@ export const Devices: React.FC<DevicesProps> = ({
                           {s.work_dir ? ` · WorkDir: ${s.work_dir}` : ''}
                           {s.kernel_id ? ` · Kernel: ${s.kernel_id.slice(0, 8)}...` : ''}
                         </div>
+                        {s.colab_status_source === 'runtime_api' && kernelMeta?.lastActivityLocal && (
+                          <div className="text-[11px] text-slate-400">
+                            Colab 内核最近活跃: <span className="font-mono">{kernelMeta.lastActivityLocal}</span>
+                            {kernelMeta.idleText ? `（${kernelMeta.idleText}）` : ''} · 连接数:{' '}
+                            <span className="font-mono">{kernelMeta.connections ?? 0}</span>
+                          </div>
+                        )}
                         {s.connection_error && (
                           <div className="text-xs text-rose-400">
                             连接异常: {s.connection_error}

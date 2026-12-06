@@ -1260,6 +1260,103 @@ func TestSessionsAPIBackfillsMissingCreatedAtFromTelemetryUptime(t *testing.T) {
 	}
 }
 
+func TestDisableColabAccountDoesNotDeadlock(t *testing.T) {
+	tmp := t.TempDir()
+	sessFile := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessFile, []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "webcfg.json"), config.AppOverrides{
+		SessionConfigPath: sessFile,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	runner := &idleStatusStopMockRunner{}
+	svc := colab.NewService(runner, store)
+	defer svc.Shutdown()
+	jm, err := jobs.NewManager(runner, filepath.Join(tmp, "jobs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer jm.Shutdown()
+
+	srv := New(Options{
+		Store:     store,
+		ColabSvc:  svc,
+		Jobs:      jm,
+		Terminal:  terminal.NewBridge(runner, store, nil),
+		AuthToken: "secret-123",
+	})
+	h := srv.Handler()
+
+	// 1. Disabling the only enabled account must return 400 promptly (not deadlock).
+	req := httptest.NewRequest(http.MethodPut, "/api/accounts/default", strings.NewReader(`{"enabled":false}`))
+	req.Header.Set("Authorization", "Bearer secret-123")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when disabling last enabled account, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	reqList1 := httptest.NewRequest(http.MethodGet, "/api/accounts", nil)
+	reqList1.Header.Set("Authorization", "Bearer secret-123")
+	recList1 := httptest.NewRecorder()
+	h.ServeHTTP(recList1, reqList1)
+	if recList1.Code != http.StatusOK {
+		t.Fatalf("expected 200 on GET /api/accounts after 400, got %d %s", recList1.Code, recList1.Body.String())
+	}
+
+	// 2. Add a second enabled account and disable it -> must return 200 without deadlocking subsequent reads.
+	if _, err := store.AddAccount(config.AccountProfile{
+		ID:              "acc_second",
+		Name:            "Second Account",
+		Enabled:         true,
+		AuthType:        config.AuthTypeADCFile,
+		CredentialsPath: filepath.Join(tmp, "second-creds.json"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	reqDisable := httptest.NewRequest(http.MethodPut, "/api/accounts/acc_second", strings.NewReader(`{"enabled":false}`))
+	reqDisable.Header.Set("Authorization", "Bearer secret-123")
+	recDisable := httptest.NewRecorder()
+	h.ServeHTTP(recDisable, reqDisable)
+	if recDisable.Code != http.StatusOK {
+		t.Fatalf("expected 200 when disabling acc_second, got %d %s", recDisable.Code, recDisable.Body.String())
+	}
+	var updResp struct {
+		Account struct {
+			ID      string `json:"id"`
+			Enabled bool   `json:"enabled"`
+		} `json:"account"`
+	}
+	if err := json.Unmarshal(recDisable.Body.Bytes(), &updResp); err != nil {
+		t.Fatal(err)
+	}
+	if updResp.Account.ID != "acc_second" || updResp.Account.Enabled {
+		t.Fatalf("expected acc_second disabled in response, got %+v", updResp.Account)
+	}
+
+	reqList2 := httptest.NewRequest(http.MethodGet, "/api/accounts", nil)
+	reqList2.Header.Set("Authorization", "Bearer secret-123")
+	recList2 := httptest.NewRecorder()
+	h.ServeHTTP(recList2, reqList2)
+	if recList2.Code != http.StatusOK {
+		t.Fatalf("expected 200 on GET /api/accounts, got %d %s", recList2.Code, recList2.Body.String())
+	}
+
+	reqSess := httptest.NewRequest(http.MethodGet, "/api/sessions", nil)
+	reqSess.Header.Set("Authorization", "Bearer secret-123")
+	recSess := httptest.NewRecorder()
+	h.ServeHTTP(recSess, reqSess)
+	if recSess.Code != http.StatusOK {
+		t.Fatalf("expected 200 on GET /api/sessions, got %d %s", recSess.Code, recSess.Body.String())
+	}
+}
+
 type telemetryBusyMockRunner struct{}
 
 func (m *telemetryBusyMockRunner) BuildCommandArgs(args ...string) []string { return args }

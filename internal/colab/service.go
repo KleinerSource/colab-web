@@ -186,6 +186,14 @@ func cloneSessions(src []SessionInfo) []SessionInfo {
 	out := make([]SessionInfo, len(src))
 	copy(out, src)
 	for i := range out {
+		if src[i].TokenExpiresAt != nil {
+			t := *src[i].TokenExpiresAt
+			out[i].TokenExpiresAt = &t
+		}
+		if src[i].ColabKernelLastActivity != nil {
+			t := *src[i].ColabKernelLastActivity
+			out[i].ColabKernelLastActivity = &t
+		}
 		if src[i].CreatedAt != nil {
 			t := *src[i].CreatedAt
 			out[i].CreatedAt = &t
@@ -285,6 +293,7 @@ type Service struct {
 	colabAPIBase  string
 	oauthTokenURL string
 	tierFetcher   func(ctx context.Context, acc config.AccountProfile, skipOfficial bool) (AccountTierInfo, bool, error)
+	kernelProber  func(ctx context.Context, acc config.AccountProfile, proxyURL, token string) RuntimeKernelProbe
 
 	acctMu        sync.Mutex
 	accountCaches map[string]*accountCache
@@ -317,6 +326,7 @@ type Service struct {
 
 	stopCh   chan struct{}
 	stopOnce sync.Once
+	bridge   *kernelTaskBridge
 }
 
 // SetChangeHooks registers optional callbacks invoked when sessions or usage snapshots update.
@@ -546,7 +556,10 @@ func NewService(runner Runner, store *config.Store) *Service {
 		sessionCreatedCache: make(map[string]time.Time),
 		stopCh:              make(chan struct{}),
 	}
-	if _, isExec := runner.(*ExecRunner); isExec {
+	_, isExec := runner.(*ExecRunner)
+	svc.bridge = newKernelTaskBridge(svc, isExec)
+	svc.kernelProber = svc.probeRuntimeKernel
+	if isExec {
 		svc.tierFetcher = svc.probeAccountTierDefault
 	}
 	return svc
@@ -714,8 +727,10 @@ func (s *Service) StartBackground() {
 
 		sessTicker := time.NewTicker(25 * time.Second)
 		usageTicker := time.NewTicker(90 * time.Second)
+		bridgeTicker := time.NewTicker(10 * time.Second)
 		defer sessTicker.Stop()
 		defer usageTicker.Stop()
+		defer bridgeTicker.Stop()
 
 		for {
 			select {
@@ -729,6 +744,8 @@ func (s *Service) StartBackground() {
 				ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 				_, _ = s.GetUsageWithOptions(ctx, true)
 				cancel()
+			case <-bridgeTicker.C:
+				s.SyncAllKernelBridges()
 			}
 		}
 	}()
@@ -739,6 +756,9 @@ func (s *Service) Shutdown() {
 	s.stopOnce.Do(func() {
 		close(s.stopCh)
 		s.cancelAllDriveMounts()
+		if s.bridge != nil {
+			s.bridge.shutdown()
+		}
 	})
 }
 
@@ -772,6 +792,25 @@ func (s *Service) InvalidateSessionsForAccount(accountID string) {
 	s.aggMu.Unlock()
 }
 
+func (s *Service) dropAggSessionsForAccountLocked(accountID string) {
+	id := strings.ToLower(strings.TrimSpace(accountID))
+	if id == "" || len(s.aggSessions) == 0 {
+		return
+	}
+	filtered := make([]SessionInfo, 0, len(s.aggSessions))
+	for _, sess := range s.aggSessions {
+		accID := strings.ToLower(strings.TrimSpace(sess.AccountID))
+		if accID == "" {
+			accID = config.DefaultSystemAccountID
+		}
+		if accID == id {
+			continue
+		}
+		filtered = append(filtered, sess)
+	}
+	s.aggSessions = filtered
+}
+
 // InvalidateAccount clears/stales cached CLI responses for a specific account.
 func (s *Service) InvalidateAccount(accountID string) {
 	acc := s.resolveAccount(accountID)
@@ -790,6 +829,9 @@ func (s *Service) InvalidateAccount(accountID string) {
 	s.aggSessionsFlight = nil
 	s.aggInflightMu.Unlock()
 	s.aggMu.Lock()
+	if !acc.Enabled {
+		s.dropAggSessionsForAccountLocked(acc.ID)
+	}
 	s.aggSessionsStale = true
 	s.hasAggUsage = false
 	s.aggMu.Unlock()
@@ -808,20 +850,7 @@ func (s *Service) RemoveAccountState(accountID string) {
 	s.aggSessionsFlight = nil
 	s.aggInflightMu.Unlock()
 	s.aggMu.Lock()
-	if id != "" && len(s.aggSessions) > 0 {
-		filtered := make([]SessionInfo, 0, len(s.aggSessions))
-		for _, sess := range s.aggSessions {
-			accID := strings.ToLower(strings.TrimSpace(sess.AccountID))
-			if accID == "" {
-				accID = config.DefaultSystemAccountID
-			}
-			if accID == id {
-				continue
-			}
-			filtered = append(filtered, sess)
-		}
-		s.aggSessions = filtered
-	}
+	s.dropAggSessionsForAccountLocked(id)
 	s.aggSessionsStale = true
 	s.hasAggUsage = false
 	s.aggMu.Unlock()
@@ -1127,7 +1156,82 @@ func (s *Service) fetchSessionsForAccount(ctx context.Context, acc config.Accoun
 		srv.CreatedAt = s.resolveSessionCreatedAt(acc.ID, srv.Name, srv.Endpoint)
 		merged = append(merged, srv)
 	}
+
+	if len(merged) > 0 {
+		probes := make([]RuntimeKernelProbe, len(merged))
+		probeCtx, probeCancel := context.WithTimeout(ctx, 5*time.Second)
+		sem := make(chan struct{}, 4)
+		var wg sync.WaitGroup
+		for i := range merged {
+			if merged[i].IsOrphan {
+				continue
+			}
+			loc, ok := localMap[merged[i].Name]
+			if !ok || strings.TrimSpace(loc.URL) == "" || strings.TrimSpace(loc.Token) == "" {
+				continue
+			}
+			wg.Add(1)
+			go func(idx int, proxyURL, token string) {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				probes[idx] = s.probeKernelForAccount(probeCtx, acc, proxyURL, token)
+			}(i, loc.URL, loc.Token)
+		}
+		wg.Wait()
+		probeCancel()
+		for i := range merged {
+			localRunning := ""
+			if loc, ok := localMap[merged[i].Name]; ok {
+				localRunning = loc.Running
+			}
+			applyKernelProbeToSession(&merged[i], probes[i], localRunning)
+		}
+	}
 	return merged, nil
+}
+
+func (s *Service) probeKernelForAccount(ctx context.Context, acc config.AccountProfile, proxyURL, token string) RuntimeKernelProbe {
+	s.hookMu.RLock()
+	prober := s.kernelProber
+	s.hookMu.RUnlock()
+	if prober == nil {
+		prober = s.probeRuntimeKernel
+	}
+	return prober(ctx, acc, proxyURL, token)
+}
+
+func applyKernelProbeToSession(sess *SessionInfo, probe RuntimeKernelProbe, localRunning string) {
+	if sess == nil {
+		return
+	}
+	if probe.OK {
+		sess.ColabStatusSource = ColabStatusSourceRuntimeAPI
+		sess.ColabKernelStatus = probe.Status
+		if probe.LastActivity != nil {
+			t := *probe.LastActivity
+			sess.ColabKernelLastActivity = &t
+		} else {
+			sess.ColabKernelLastActivity = nil
+		}
+		sess.ColabKernelConnections = probe.Connections
+		if strings.TrimSpace(sess.KernelID) == "" && strings.TrimSpace(probe.KernelID) != "" {
+			sess.KernelID = probe.KernelID
+		}
+		if probe.Status == ColabKernelStatusBusy || probe.Status == ColabKernelStatusStarting {
+			sess.Status = "BUSY"
+		} else if strings.TrimSpace(localRunning) == "" && sess.Status != "BUSY" {
+			sess.Status = "IDLE"
+		}
+		return
+	}
+	sess.ColabStatusSource = ColabStatusSourceCLILocal
+	switch sess.Status {
+	case "BUSY":
+		sess.ColabKernelStatus = ColabKernelStatusBusy
+	case "IDLE":
+		sess.ColabKernelStatus = ColabKernelStatusIdle
+	}
 }
 
 // GetSessionStatus queries `colab status -s <name>`.
@@ -1152,12 +1256,21 @@ func (s *Service) GetSessionStatus(ctx context.Context, rawSession string) (*Ses
 	info.AccountEmail = acc.Email
 	info.AccountColor = acc.Color
 	info.AccountSubscriptionTier, info.MaxRuntimeHours = s.resolveAccountTierAndRuntimeHours(acc.ID)
+	var probe RuntimeKernelProbe
+	localRunning := ""
 	localMap, _ := loadLocalSessions(s.resolveSessionFilePath(acc.ID))
 	if loc, ok := localMap[ref.SessionName]; ok {
 		info.KernelID = loc.KernelID
 		info.SessionID = loc.SessionID
 		info.TokenExpiresAt = loc.TokenExpiresAt
+		localRunning = loc.Running
+		if strings.TrimSpace(loc.URL) != "" && strings.TrimSpace(loc.Token) != "" {
+			probeCtx, probeCancel := context.WithTimeout(ctx, 5*time.Second)
+			probe = s.probeKernelForAccount(probeCtx, acc, loc.URL, loc.Token)
+			probeCancel()
+		}
 	}
+	applyKernelProbeToSession(&info, probe, localRunning)
 	info.CreatedAt = s.resolveSessionCreatedAt(acc.ID, info.Name, info.Endpoint)
 	s.enrichSessionWithActivity(&info)
 	return &info, nil
@@ -1241,13 +1354,18 @@ func (s *Service) enrichSessionWithActivity(sess *SessionInfo) {
 	}
 
 	rawRunning := strings.TrimSpace(sess.Running)
+	hasBridgeRaw := isBridgeRunnerScriptLabel(rawRunning)
 	hasCLIExec := strings.HasPrefix(rawRunning, "exec(")
 	hasCLIInstall := strings.Contains(rawRunning, "automation(install)")
 	hasCLIDriveMount := strings.Contains(rawRunning, "automation(drivemount)")
 
 	busy := sess.Status == "BUSY"
-	if busy && rawRunning != "" {
+	if busy && rawRunning != "" && !hasBridgeRaw {
 		addLabel(rawRunning)
+	}
+	if sess.ColabStatusSource == ColabStatusSourceRuntimeAPI &&
+		(sess.ColabKernelStatus == ColabKernelStatusBusy || sess.ColabKernelStatus == ColabKernelStatusStarting) {
+		busy = true
 	}
 
 	if dmLabel := s.activeDriveMountLabel(key); dmLabel != "" {
@@ -1282,6 +1400,14 @@ func (s *Service) enrichSessionWithActivity(sess *SessionInfo) {
 
 	if busy {
 		sess.Status = "BUSY"
+		if len(labels) == 0 {
+			if hasBridgeRaw {
+				addLabel("Jasna 内核桥接")
+			} else if sess.ColabStatusSource == ColabStatusSourceRuntimeAPI &&
+				(sess.ColabKernelStatus == ColabKernelStatusBusy || sess.ColabKernelStatus == ColabKernelStatusStarting) {
+				addLabel("Colab Kernel")
+			}
+		}
 		if len(labels) > 0 {
 			sess.Running = strings.Join(labels, " + ")
 		}
@@ -1298,6 +1424,7 @@ func (s *Service) StopSession(ctx context.Context, rawSession string) (string, e
 	if err != nil {
 		return "", err
 	}
+	s.yieldKernelBridgeNoInterrupt(ctx, ref.StorageKey(), 30*time.Second)
 	res, err := s.runner.Run(ctx, RunOptions{AccountID: ref.AccountID}, "stop", "-s", ref.SessionName)
 	s.InvalidateSessionsForAccount(ref.AccountID)
 	if err != nil {
@@ -1367,6 +1494,7 @@ func (s *Service) RestartKernel(ctx context.Context, rawSession string) (string,
 	if err != nil {
 		return "", err
 	}
+	s.YieldKernelBridge(ctx, ref.StorageKey(), 20*time.Second)
 	res, err := s.runner.Run(ctx, RunOptions{AccountID: ref.AccountID}, "restart-kernel", "-s", ref.SessionName)
 	s.InvalidateSessionsForAccount(ref.AccountID)
 	if err != nil {
@@ -2584,6 +2712,7 @@ func (s *Service) MakeDir(ctx context.Context, session, remotePath string) error
 	if err != nil {
 		return err
 	}
+	s.YieldKernelBridge(ctx, ref.StorageKey(), 15*time.Second)
 	target := NormalizeRemotePath(remotePath)
 	code := fmt.Sprintf("import os; os.makedirs(%q, exist_ok=True); print('OK')\n", target)
 	_, err = s.runner.Run(ctx, RunOptions{AccountID: ref.AccountID, Stdin: strings.NewReader(code)}, "exec", "-s", ref.SessionName, "--timeout", "15")
@@ -2596,6 +2725,7 @@ func (s *Service) ListInstalledPackages(ctx context.Context, session string) ([]
 	if err != nil {
 		return nil, err
 	}
+	s.YieldKernelBridge(ctx, ref.StorageKey(), 15*time.Second)
 	const sentinel = "__COLAB_WEB_PIP__"
 	code := fmt.Sprintf(`import subprocess, sys, json
 _p = subprocess.run([sys.executable, "-m", "pip", "list", "--format=json"], capture_output=True, text=True)
@@ -2663,6 +2793,7 @@ func (s *Service) CheckDriveStatus(ctx context.Context, session, mountPath strin
 	if err != nil {
 		return false, "", err
 	}
+	s.YieldKernelBridge(ctx, ref.StorageKey(), 15*time.Second)
 	p := NormalizeRemotePath(mountPath)
 	if p == "/content" {
 		p = "/content/drive"

@@ -451,7 +451,6 @@ func (s *Server) handleUpdateAccount(w http.ResponseWriter, r *http.Request) {
 		newCredPath = strings.TrimSpace(*body.CredentialsPath)
 	}
 
-	var updateErr error
 	updated, err := s.store.UpdateAccount(id, func(acc *config.AccountProfile) {
 		if body.Name != nil {
 			acc.Name = strings.TrimSpace(*body.Name)
@@ -460,19 +459,6 @@ func (s *Server) handleUpdateAccount(w http.ResponseWriter, r *http.Request) {
 			acc.Color = *body.Color
 		}
 		if body.Enabled != nil {
-			if !*body.Enabled {
-				// Prevent disabling the last enabled account.
-				enabledCount := 0
-				for _, other := range s.store.EnabledAccounts() {
-					if other.ID != id {
-						enabledCount++
-					}
-				}
-				if enabledCount == 0 {
-					updateErr = errors.New("至少保留一个处于启用状态的 Colab 账号")
-					return
-				}
-			}
 			acc.Enabled = *body.Enabled
 		}
 		if body.Email != nil {
@@ -501,11 +487,6 @@ func (s *Server) handleUpdateAccount(w http.ResponseWriter, r *http.Request) {
 			acc.CredentialsPath = newCredPath
 		}
 	})
-	if updateErr != nil {
-		s.recordAccountEvent(eventlog.LevelError, eventlog.CategoryAccount, "account.update_failed", "更新账号配置失败", updateErr.Error(), id, id, "accounts")
-		writeError(w, http.StatusBadRequest, updateErr.Error(), "")
-		return
-	}
 	if err != nil {
 		s.recordAccountEvent(eventlog.LevelError, eventlog.CategoryAccount, "account.update_failed", "更新账号配置失败", err.Error(), id, id, "accounts")
 		writeError(w, http.StatusBadRequest, err.Error(), "")
@@ -525,6 +506,9 @@ func (s *Server) handleUpdateAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.colabSvc != nil {
 		s.colabSvc.InvalidateAccount(updated.ID)
+		if !updated.Enabled {
+			s.emitSessionsUpdate()
+		}
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()

@@ -149,11 +149,18 @@ func (s *Service) StartDriveMount(session, mountPath string, onMounted func()) (
 
 	go func() {
 		defer close(job.done)
+		defer func() {
+			if s.bridge != nil {
+				s.bridge.clearYield(key)
+			}
+			s.SyncKernelBridge(key)
+		}()
 		defer s.EmitSessionsSnapshot()
 		defer cancel()
 		defer func() { _ = pw.Close() }()
 		defer func() { _ = pr.Close() }()
 
+		s.YieldKernelBridge(ctx, key, 60*time.Second)
 		res, runErr := s.runner.RunStream(
 			ctx,
 			RunOptions{AccountID: ref.AccountID, Stdin: pr},

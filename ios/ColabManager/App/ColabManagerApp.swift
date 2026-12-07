@@ -1,9 +1,19 @@
 import SwiftUI
+import UIKit
 
 @main
 struct ColabManagerApp: App {
     @StateObject private var store = AppStore()
     @Environment(\.scenePhase) private var scenePhase
+
+    init() {
+        let appearance = UITabBarAppearance()
+        appearance.configureWithOpaqueBackground()
+        appearance.backgroundColor = UIColor.secondarySystemGroupedBackground
+        UITabBar.appearance().standardAppearance = appearance
+        UITabBar.appearance().scrollEdgeAppearance = appearance
+        UITabBar.appearance().compactAppearance = appearance
+    }
 
     var body: some Scene {
         WindowGroup {

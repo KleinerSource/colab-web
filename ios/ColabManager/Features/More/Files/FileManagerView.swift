@@ -399,7 +399,7 @@ struct FileManagerView: View {
         if embedded {
             content
         } else {
-            content
+            let navStyled = content
                 .navigationTitle(modalTitle ?? "远程文件")
                 .navigationBarTitleDisplayMode(.inline)
                 .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: "筛选文件名")
@@ -474,6 +474,13 @@ struct FileManagerView: View {
                         }
                     }
                 }
+            if onCloseModal == nil {
+                navStyled
+                    .toolbarBackground(AppTheme.cardBackground, for: .tabBar)
+                    .toolbarBackground(.visible, for: .tabBar)
+            } else {
+                navStyled
+            }
         }
     }
 

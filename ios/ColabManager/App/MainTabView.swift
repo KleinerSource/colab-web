@@ -60,6 +60,8 @@ struct MainTabView: View {
             TabView(selection: $store.selectedTab) {
                 ForEach(store.pinnedBottomTabs) { tab in
                     tabRootView(for: tab)
+                        .toolbarBackground(AppTheme.cardBackground, for: .tabBar)
+                        .toolbarBackground(.visible, for: .tabBar)
                         .tabItem {
                             Label(tab.tabTitle, systemImage: tab.systemImage)
                         }
@@ -68,6 +70,8 @@ struct MainTabView: View {
                 }
 
                 MoreHubView()
+                    .toolbarBackground(AppTheme.cardBackground, for: .tabBar)
+                    .toolbarBackground(.visible, for: .tabBar)
                     .tabItem {
                         Label(AppTab.more.tabTitle, systemImage: AppTab.more.systemImage)
                     }
@@ -103,6 +107,14 @@ struct MainTabView: View {
         }
     }
 
+    private func wrappedTabNavigationStack<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        NavigationStack {
+            content()
+                .toolbarBackground(AppTheme.cardBackground, for: .tabBar)
+                .toolbarBackground(.visible, for: .tabBar)
+        }
+    }
+
     @ViewBuilder
     private func tabRootView(for tab: AppTab) -> some View {
         switch tab {
@@ -114,38 +126,36 @@ struct MainTabView: View {
             JasnaStudioView()
         case .terminal:
             TerminalContainerView()
-                .toolbarBackground(AppTheme.cardBackground, for: .tabBar)
-                .toolbarBackground(.visible, for: .tabBar)
         case .files:
-            NavigationStack {
+            wrappedTabNavigationStack {
                 FileManagerView()
             }
         case .logs:
-            NavigationStack {
+            wrappedTabNavigationStack {
                 LogCenterView(isSheet: false)
             }
         case .accounts:
-            NavigationStack {
+            wrappedTabNavigationStack {
                 AccountsView()
             }
         case .workbench:
-            NavigationStack {
+            wrappedTabNavigationStack {
                 WorkbenchView()
             }
         case .packages:
-            NavigationStack {
+            wrappedTabNavigationStack {
                 PackagesView()
             }
         case .history:
-            NavigationStack {
+            wrappedTabNavigationStack {
                 HistoryView()
             }
         case .servers:
-            NavigationStack {
+            wrappedTabNavigationStack {
                 ServerProfilesView()
             }
         case .settings:
-            NavigationStack {
+            wrappedTabNavigationStack {
                 SettingsView()
             }
         case .more:

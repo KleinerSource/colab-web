@@ -150,6 +150,9 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
   const gpuActiveTaskCounts = useMemo(() => {
     const counts: Record<string, number> = {};
     for (const t of activeTasks) {
+      if (t.stage === 'uploading' || (t.stage === 'retrying' && t.last_stage === 'uploading')) {
+        continue;
+      }
       const idx = (t.gpu_index || '0').trim() || '0';
       counts[idx] = (counts[idx] || 0) + 1;
     }

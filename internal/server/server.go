@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"sync"
+	"time"
 
 	"jasna-studio/internal/colab"
 	"jasna-studio/internal/config"
@@ -39,9 +40,12 @@ type Server struct {
 	oauth     *colab.OAuthFlowManager
 	eventLog        *eventlog.Store
 	eventsHub       *globalEventHub
-	jobActivityMu   sync.Mutex
-	lastJobActivity map[string]string
-	authToken       string
+	jobActivityMu       sync.Mutex
+	lastJobActivity     map[string]string
+	autoReleaseMu       sync.Mutex
+	autoReleasing       map[string]struct{}
+	autoReleaseCooldown map[string]time.Time
+	authToken           string
 	mux             *http.ServeMux
 }
 
@@ -99,9 +103,11 @@ func New(opts Options) *Server {
 		sshPool:         opts.SSHPool,
 		oauth:           oauthMgr,
 		eventLog:        evtLog,
-		eventsHub:       newGlobalEventHub(),
-		lastJobActivity: make(map[string]string),
-		authToken:       opts.AuthToken,
+		eventsHub:           newGlobalEventHub(),
+		lastJobActivity:     make(map[string]string),
+		autoReleasing:       make(map[string]struct{}),
+		autoReleaseCooldown: make(map[string]time.Time),
+		authToken:           opts.AuthToken,
 		mux:             http.NewServeMux(),
 	}
 	s.bindEventHooks()

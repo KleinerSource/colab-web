@@ -1,0 +1,272 @@
+package server
+
+import (
+	"context"
+	"fmt"
+	"math"
+	"strconv"
+	"strings"
+	"time"
+
+	"jasna-studio/internal/colab"
+	"jasna-studio/internal/config"
+	"jasna-studio/internal/eventlog"
+)
+
+const (
+	autoReleaseBusyCooldown  = 45 * time.Second
+	autoReleaseErrorCooldown = 2 * time.Minute
+	autoReleaseStopTimeout   = 30 * time.Second
+)
+
+type autoReleaseCandidate struct {
+	TargetKey      string
+	AccountID      string
+	DeviceType     string
+	RemainingHours float64
+	ThresholdHours float64
+}
+
+func selectIdleColabSessionsForAutoRelease(sessions []colab.SessionInfo, cfg config.AppConfig, now time.Time) []autoReleaseCandidate {
+	if !cfg.ColabAutoReleaseIdleEnabled || cfg.ColabAutoReleaseIdleHours <= 0 {
+		return nil
+	}
+	threshold := cfg.ColabAutoReleaseIdleHours
+	var out []autoReleaseCandidate
+	seen := make(map[string]struct{}, len(sessions))
+
+	for _, sess := range sessions {
+		if sess.IsOrphan {
+			continue
+		}
+		provider := strings.ToLower(strings.TrimSpace(sess.Provider))
+		if provider != "" && provider != "colab" {
+			continue
+		}
+		statusUpper := strings.ToUpper(strings.TrimSpace(sess.Status))
+		if statusUpper == "OFFLINE" || statusUpper == "ERROR" || statusUpper == "STOPPED" || statusUpper == "BUSY" {
+			continue
+		}
+		if strings.TrimSpace(sess.Running) != "" {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(sess.ColabKernelStatus), colab.ColabKernelStatusBusy) {
+			continue
+		}
+		if sess.CreatedAt == nil || sess.CreatedAt.IsZero() {
+			continue
+		}
+		maxHours := sess.MaxRuntimeHours
+		if maxHours <= 0 {
+			maxHours = colab.MaxRuntimeHoursForTierWithLimits(
+				sess.AccountSubscriptionTier,
+				cfg.ColabRuntimeHoursPro,
+				cfg.ColabRuntimeHoursProPlus,
+			)
+		}
+		if maxHours <= 0 {
+			continue
+		}
+		remHours := maxHours - now.Sub(*sess.CreatedAt).Hours()
+		if remHours >= threshold {
+			continue
+		}
+
+		targetKey := strings.TrimSpace(sess.Key)
+		if targetKey == "" {
+			targetKey = colab.FormatSessionRef(sess.AccountID, sess.Name)
+		}
+		if targetKey == "" {
+			continue
+		}
+		if _, dup := seen[targetKey]; dup {
+			continue
+		}
+		seen[targetKey] = struct{}{}
+
+		out = append(out, autoReleaseCandidate{
+			TargetKey:      targetKey,
+			AccountID:      strings.TrimSpace(sess.AccountID),
+			DeviceType:     config.ResolveColabDeviceType(sess.Accelerator, sess.Hardware, sess.Variant),
+			RemainingHours: remHours,
+			ThresholdHours: threshold,
+		})
+	}
+	return out
+}
+
+func formatAutoReleaseHours(hours float64) string {
+	if hours <= 0 {
+		return "0 分钟"
+	}
+	mins := int(math.Round(hours * 60))
+	if mins < 60 {
+		if mins < 1 {
+			mins = 1
+		}
+		return fmt.Sprintf("%d 分钟", mins)
+	}
+	h := mins / 60
+	m := mins % 60
+	if m == 0 {
+		return fmt.Sprintf("%d 小时", h)
+	}
+	return fmt.Sprintf("%d 小时 %d 分钟", h, m)
+}
+
+func formatThresholdHours(hours float64) string {
+	s := strconv.FormatFloat(hours, 'f', 2, 64)
+	s = strings.TrimRight(s, "0")
+	return strings.TrimRight(s, ".")
+}
+
+func (s *Server) maybeAutoReleaseIdleColabSessions(sessions []colab.SessionInfo) {
+	if s == nil || s.store == nil || s.colabSvc == nil {
+		return
+	}
+	cfg := s.store.Get()
+	if !cfg.ColabAutoReleaseIdleEnabled || cfg.ColabAutoReleaseIdleHours <= 0 {
+		return
+	}
+	now := time.Now()
+	candidates := selectIdleColabSessionsForAutoRelease(sessions, cfg, now)
+	if len(candidates) == 0 {
+		return
+	}
+
+	var toProcess []autoReleaseCandidate
+	for _, cand := range candidates {
+		if busy, _ := s.resolveSessionActivity(cand.TargetKey); busy {
+			continue
+		}
+		if s.jasna != nil && s.jasna.HasPendingOrActivePoolWork(cand.TargetKey) {
+			continue
+		}
+		toProcess = append(toProcess, cand)
+	}
+	if len(toProcess) == 0 {
+		return
+	}
+
+	s.autoReleaseMu.Lock()
+	if s.autoReleasing == nil {
+		s.autoReleasing = make(map[string]struct{})
+	}
+	if s.autoReleaseCooldown == nil {
+		s.autoReleaseCooldown = make(map[string]time.Time)
+	}
+	for k, until := range s.autoReleaseCooldown {
+		if now.After(until) {
+			delete(s.autoReleaseCooldown, k)
+		}
+	}
+	var launch []autoReleaseCandidate
+	for _, cand := range toProcess {
+		if _, active := s.autoReleasing[cand.TargetKey]; active {
+			continue
+		}
+		if until, cooling := s.autoReleaseCooldown[cand.TargetKey]; cooling && now.Before(until) {
+			continue
+		}
+		s.autoReleasing[cand.TargetKey] = struct{}{}
+		launch = append(launch, cand)
+	}
+	s.autoReleaseMu.Unlock()
+
+	for _, cand := range launch {
+		go s.runAutoReleaseCandidate(cand)
+	}
+}
+
+func (s *Server) finishAutoReleaseCandidate(targetKey string, cooldown time.Duration) {
+	s.autoReleaseMu.Lock()
+	delete(s.autoReleasing, targetKey)
+	if cooldown > 0 {
+		if s.autoReleaseCooldown == nil {
+			s.autoReleaseCooldown = make(map[string]time.Time)
+		}
+		s.autoReleaseCooldown[targetKey] = time.Now().Add(cooldown)
+	}
+	s.autoReleaseMu.Unlock()
+}
+
+func (s *Server) runAutoReleaseCandidate(cand autoReleaseCandidate) {
+	var nextCooldown time.Duration
+	defer func() {
+		s.finishAutoReleaseCandidate(cand.TargetKey, nextCooldown)
+	}()
+
+	latestCfg := s.store.Get()
+	if !latestCfg.ColabAutoReleaseIdleEnabled || latestCfg.ColabAutoReleaseIdleHours <= 0 {
+		return
+	}
+	if s.jasna != nil && s.jasna.HasPendingOrActivePoolWork(cand.TargetKey) {
+		nextCooldown = autoReleaseBusyCooldown
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), autoReleaseStopTimeout)
+	defer cancel()
+
+	if busy, _ := s.preStopCheckSessionBusy(ctx, cand.TargetKey); busy {
+		nextCooldown = autoReleaseBusyCooldown
+		return
+	}
+	if s.jasna != nil && s.jasna.HasPendingOrActivePoolWork(cand.TargetKey) {
+		nextCooldown = autoReleaseBusyCooldown
+		return
+	}
+
+	msg, err := s.colabSvc.StopSession(ctx, cand.TargetKey)
+	if err != nil {
+		nextCooldown = autoReleaseErrorCooldown
+		s.recordAccountEvent(
+			eventlog.LevelWarning,
+			eventlog.CategoryDevice,
+			"device.auto_release_failed",
+			"空闲设备自动释放失败",
+			fmt.Sprintf("%s (%s) 剩余 %s · %v", cand.TargetKey, cand.DeviceType, formatAutoReleaseHours(cand.RemainingHours), err),
+			cand.AccountID,
+			cand.TargetKey,
+			"devices",
+		)
+		return
+	}
+
+	nextCooldown = autoReleaseBusyCooldown
+	detail := fmt.Sprintf("机型 %s · 剩余 %s < 阈值 %sh（设备空闲，已自动释放）",
+		cand.DeviceType,
+		formatAutoReleaseHours(cand.RemainingHours),
+		formatThresholdHours(cand.ThresholdHours),
+	)
+	if strings.TrimSpace(msg) != "" {
+		detail += " · " + strings.TrimSpace(msg)
+	}
+	s.recordAccountEvent(
+		eventlog.LevelInfo,
+		eventlog.CategoryDevice,
+		"device.auto_released",
+		"已自动释放临近回收闲置设备",
+		detail,
+		cand.AccountID,
+		cand.TargetKey,
+		"devices",
+	)
+	if ref, parseErr := colab.ParseSessionRef(cand.TargetKey, config.DefaultSystemAccountID); parseErr == nil {
+		_ = s.store.DeleteColabSessionJasnaOverride(ref.StorageKey())
+	}
+	if s.telemetry != nil {
+		s.telemetry.Invalidate(cand.TargetKey)
+	}
+	if s.jasna != nil {
+		s.jasna.InvalidateSession(cand.TargetKey)
+	}
+	if s.notifier != nil {
+		s.notifier.NotifyDeviceStopped([]string{cand.TargetKey}, true)
+	}
+	go func() {
+		refreshCtx, refreshCancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer refreshCancel()
+		_, _ = s.colabSvc.ListSessionsWithOptions(refreshCtx, true)
+	}()
+}

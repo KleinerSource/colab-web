@@ -5048,3 +5048,281 @@ func TestHandleNodeOfflineRequeuesTasksToEndOfQueue(t *testing.T) {
 		t.Fatalf("expected requeued tasks at tail with Priority=0 and QueueOrder 5,6; got %+v", ordered)
 	}
 }
+
+func TestEvaluateNodesBlocksColabBelowDeviceDispatchRemainingHours(t *testing.T) {
+	tmp := t.TempDir()
+	sessFile := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessFile, []byte(`{
+		"g4-low":{"name":"g4-low","endpoint":"m-s-g4low"},
+		"l4-ok":{"name":"l4-ok","endpoint":"m-s-l4ok"},
+		"l4-low":{"name":"l4-low","endpoint":"m-s-l4low"}
+	}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "config.json"), config.AppOverrides{
+		SessionConfigPath: sessFile,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	now := time.Now()
+	if err := colab.AppendSessionCreatedEvent(tmp, "g4-low", "m-s-g4low", "GPU", "G4", "Standard", now.Add(-20*time.Hour-30*time.Minute), "test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := colab.AppendSessionCreatedEvent(tmp, "l4-ok", "m-s-l4ok", "GPU", "L4", "Standard", now.Add(-22*time.Hour-30*time.Minute), "test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := colab.AppendSessionCreatedEvent(tmp, "l4-low", "m-s-l4low", "GPU", "L4", "Standard", now.Add(-23*time.Hour-12*time.Minute), "test"); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := store.Update(func(c *config.AppConfig) {
+		c.ColabRuntimeHoursPro = 4
+		c.ColabRuntimeHoursProPlus = 24
+		c.ColabDispatchMinRemainingHours = map[string]float64{
+			"G4": 4.0,
+			"L4": 1.0,
+		}
+		c.SSHNodes = []config.SSHNodeConfig{
+			{
+				ID:      "ssh-g4",
+				Name:    "SSH-Server",
+				Host:    "10.0.0.8",
+				User:    "root",
+				Enabled: true,
+			},
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	colabRunner := &mockReclaimColabRunner{}
+	colabRunner.setSessions(
+		"[g4-low] m-s-g4low | Hardware: G4 | Shape: Standard | Variant: GPU\n"+
+			"[l4-ok] m-s-l4ok | Hardware: L4 | Shape: Standard | Variant: GPU\n"+
+			"[l4-low] m-s-l4low | Hardware: L4 | Shape: Standard | Variant: GPU\n",
+		"[g4-low] m-s-g4low | Hardware: G4 | Shape: Standard | Variant: GPU | Status: IDLE\n"+
+			"[l4-ok] m-s-l4ok | Hardware: L4 | Shape: Standard | Variant: GPU | Status: IDLE\n"+
+			"[l4-low] m-s-l4low | Hardware: L4 | Shape: Standard | Variant: GPU | Status: IDLE\n",
+	)
+	colabSvc := colab.NewService(colabRunner, store)
+	defer colabSvc.Shutdown()
+	colabSvc.SetTierFetcher(func(_ context.Context, _ config.AccountProfile, _ bool) (colab.AccountTierInfo, bool, error) {
+		return colab.AccountTierInfo{
+			SubscriptionTier:       colab.SubscriptionTierProPlus,
+			SubscriptionTierSource: colab.TierSourcePublicAPI,
+			EligibleGPUs:           []string{"G4", "L4", "T4"},
+		}, false, nil
+	})
+	if _, err := colabSvc.ListSessionsWithOptions(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+
+	reg := nodes.NewRegistry(store, colabSvc)
+	defer reg.Shutdown()
+
+	mgr := NewManager(&spyRunner{}, store, nil, nil)
+	mgr.SetRegistry(reg)
+	defer mgr.Shutdown()
+
+	mgr.mu.Lock()
+	for _, key := range []string{"g4-low", "l4-ok", "l4-low", "ssh::ssh-g4"} {
+		mgr.overviewCache[key] = overviewCacheEntry{
+			data: &DeviceOverview{
+				Session: key,
+				Env: EnvStatus{
+					JasnaInstalled:   true,
+					Activated:        true,
+					RcloneInstalled:  true,
+					RcloneConfigured: true,
+					DiskFreeGB:       80,
+				},
+			},
+			fetchedAt: now,
+		}
+	}
+	mgr.mu.Unlock()
+
+	cands := mgr.scheduler.EvaluateNodes(context.Background())
+	byKey := make(map[string]NodeScheduleCandidate, len(cands))
+	for _, c := range cands {
+		byKey[c.NodeKey] = c
+	}
+
+	g4Cand := byKey["g4-low"]
+	if !g4Cand.ColabDispatchBlocked || g4Cand.EligibleForRun || g4Cand.FreeSlots != 0 {
+		t.Fatalf("expected g4-low (<4h) blocked from dispatch, got %+v", g4Cand)
+	}
+	if ok, _ := checkNodeEligibleForTask(g4Cand, ManagedTask{Spec: TaskSpec{Mode: "run", UploadMode: "none"}}, config.JasnaConfig{}); ok {
+		t.Fatal("expected checkNodeEligibleForTask to reject blocked G4 candidate")
+	}
+
+	l4OK := byKey["l4-ok"]
+	if l4OK.ColabDispatchBlocked || !l4OK.EligibleForRun || l4OK.FreeSlots == 0 {
+		t.Fatalf("expected l4-ok (1.5h >= 1h) eligible for dispatch, got %+v", l4OK)
+	}
+
+	l4Low := byKey["l4-low"]
+	if !l4Low.ColabDispatchBlocked || l4Low.EligibleForRun || l4Low.FreeSlots != 0 {
+		t.Fatalf("expected l4-low (0.8h < 1h) blocked from dispatch, got %+v", l4Low)
+	}
+
+	sshCand := byKey["ssh::ssh-g4"]
+	if sshCand.ColabDispatchBlocked || !sshCand.EligibleForRun {
+		t.Fatalf("expected SSH node unaffected by Colab dispatch thresholds, got %+v", sshCand)
+	}
+}
+
+func TestSchedulerFreesComputeSlotDuringUploadAndDispatchesNextTask(t *testing.T) {
+	tmp := t.TempDir()
+	sessionsPath := filepath.Join(tmp, "sessions.json")
+	_ = os.WriteFile(sessionsPath, []byte(`{"g4-up":{"name":"g4-up","endpoint":"ep-up"}}`), 0o600)
+	store, err := config.NewStore(filepath.Join(tmp, "cfg.json"), config.AppOverrides{SessionConfigPath: sessionsPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if _, err := store.Update(func(c *config.AppConfig) {
+		c.Jasna.MaxConcurrent = 1
+		c.Jasna.AutoUpload = false
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var dispatchedTitles []string
+	var mu sync.Mutex
+	spy := &spyRunner{
+		onRun: func(args []string, script string) (colab.RunResult, error) {
+			if strings.Contains(script, workerReadySentinel) {
+				return colab.RunResult{Stdout: workerReadySentinel + "\n"}, nil
+			}
+			if strings.Contains(script, "task-submit") {
+				mu.Lock()
+				dispatchedTitles = append(dispatchedTitles, script)
+				mu.Unlock()
+				return colab.RunResult{
+					Stdout: submitSentinel + `{"id":"jasna_next001","stage":"queued","model":"ltx-undistilled"}` + "\n",
+				}, nil
+			}
+			return colab.RunResult{}, nil
+		},
+	}
+
+	mgr := NewManager(spy, store, nil, nil)
+	mgr.mu.Lock()
+	mgr.workerReady["g4-up"] = workerbin.SHA256()
+	mgr.mu.Unlock()
+	defer mgr.Shutdown()
+
+	nowISO := time.Now().UTC().Format(time.RFC3339)
+	mgr.poolStore.AddBatch([]ManagedTask{
+		{
+			ID:               "mt_up_a",
+			Title:            "video-a.mp4",
+			InputSource:      "url",
+			InputItem:        &TaskInputItem{Source: "url", URL: "https://cdn.example.com/a.mp4"},
+			Spec:             TaskSpec{Mode: "run", Model: "ltx-undistilled", AutoUpload: true, UploadMode: "local_dir"},
+			Dispatch:         DispatchPolicy{Mode: DispatchModeAuto},
+			State:            StateRunning,
+			AssignedNode:     "g4-up",
+			AssignedNodeName: "g4-up",
+			RemoteTaskID:     "jasna_up0001",
+			Stage:            "uploading",
+			TmuxAlive:        true,
+			StartedAt:        nowISO,
+			CreatedAt:        nowISO,
+			UpdatedAt:        nowISO,
+		},
+		{
+			ID:          "mt_next_b",
+			Title:       "video-b.mp4",
+			InputSource: "url",
+			InputItem:   &TaskInputItem{Source: "url", URL: "https://cdn.example.com/b.mp4"},
+			Spec:        TaskSpec{Mode: "run", Model: "ltx-undistilled", AutoUpload: false, UploadMode: "none"},
+			Dispatch:    DispatchPolicy{Mode: DispatchModeAuto},
+			State:       StatePending,
+			CreatedAt:   nowISO,
+			UpdatedAt:   nowISO,
+		},
+	})
+
+	uploadOv := &DeviceOverview{
+		Session:       "g4-up",
+		MaxConcurrent: 1,
+		GPUs:          []GPUStatus{{Index: 0, Name: "NVIDIA RTX PRO 6000", MemTotalMB: 24576}},
+		Env: EnvStatus{
+			JasnaInstalled: true,
+			Activated:      true,
+			WorkerReady:    true,
+			WorkerVersion:  "2.6.9",
+			DiskFreeGB:     100,
+			ActiveSlots:    0,
+		},
+		Tasks: []TaskStatus{{
+			ID:         "jasna_up0001",
+			PoolTaskID: "mt_up_a",
+			Mode:       "run",
+			Stage:      "uploading",
+			TmuxAlive:  true,
+			StartedAt:  nowISO,
+			UpdatedAt:  nowISO,
+		}},
+	}
+	recomputeOverviewTaskStats(uploadOv, 1)
+
+	mgr.mu.Lock()
+	mgr.overviewCache["g4-up"] = overviewCacheEntry{fetchedAt: time.Now(), data: uploadOv}
+	mgr.mu.Unlock()
+
+	cands := mgr.scheduler.EvaluateNodes(context.Background())
+	if len(cands) != 1 {
+		t.Fatalf("expected 1 candidate, got %d", len(cands))
+	}
+	c := cands[0]
+	if c.ActiveSlots != 0 || c.FreeSlots != 1 || c.RunningTaskCount != 0 || len(c.BusyGPUs) != 0 || !c.EligibleForRun {
+		t.Fatalf("expected upload-only task to free compute slot, got %+v", c)
+	}
+
+	mgr.scheduler.runDispatchCycle()
+	var nextTask ManagedTask
+	var ok bool
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		nextTask, ok = mgr.GetManagedTask("mt_next_b")
+		if ok && nextTask.State == StateRunning && nextTask.RemoteTaskID == "jasna_next001" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !ok {
+		t.Fatal("missing mt_next_b")
+	}
+	if nextTask.State != StateRunning || nextTask.AssignedNode != "g4-up" || nextTask.RemoteTaskID != "jasna_next001" {
+		t.Fatalf("expected mt_next_b dispatched to g4-up while mt_up_a uploads, got state=%s node=%q remote=%q",
+			nextTask.State, nextTask.AssignedNode, nextTask.RemoteTaskID)
+	}
+	mu.Lock()
+	dispatchCnt := len(dispatchedTitles)
+	mu.Unlock()
+	if dispatchCnt != 1 {
+		t.Fatalf("expected 1 task-submit call, got %d", dispatchCnt)
+	}
+
+	// Backward compatibility: an old worker still holding slot-1.lock (Env.ActiveSlots == 1) must still block auto-dispatch.
+	_, _ = mgr.poolStore.Update("mt_next_b", func(mt *ManagedTask) error {
+		mt.State = StateSucceeded
+		return nil
+	})
+	oldOv := *uploadOv
+	oldOv.Env.WorkerVersion = "2.6.8"
+	oldOv.Env.ActiveSlots = 1
+	mgr.mu.Lock()
+	mgr.overviewCache["g4-up"] = overviewCacheEntry{fetchedAt: time.Now(), data: &oldOv}
+	mgr.mu.Unlock()
+	oldCands := mgr.scheduler.EvaluateNodes(context.Background())
+	if len(oldCands) != 1 || oldCands[0].ActiveSlots != 1 || oldCands[0].FreeSlots != 0 {
+		t.Fatalf("expected Env.ActiveSlots=1 from older worker to keep slot occupied, got %+v", oldCands)
+	}
+}

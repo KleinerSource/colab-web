@@ -5,6 +5,7 @@ struct JasnaTaskCenterView: View {
     @EnvironmentObject private var store: AppStore
     @Environment(\.colorScheme) private var colorScheme
 
+    var embeddedInScrollView: Bool = false
     var onOpenPublish: () -> Void
     var onOpenBatchDeploy: () -> Void
     var onSelectNodeManage: (String) -> Void
@@ -96,27 +97,40 @@ struct JasnaTaskCenterView: View {
         )
     }
 
-    var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 14) {
-                overviewDashboardCard
-                nodeReadinessSection
-                workspaceTabBar
-                if workspaceTab == .activeQueue {
-                    activeWorkspaceContent
-                } else {
-                    historyWorkspaceContent
-                }
+    private var taskCenterStack: some View {
+        LazyVStack(alignment: .leading, spacing: 14) {
+            overviewDashboardCard
+            nodeReadinessSection
+            workspaceTabBar
+            if workspaceTab == .activeQueue {
+                activeWorkspaceContent
+            } else {
+                historyWorkspaceContent
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-            .background(AlwaysBounceVerticalAnchor())
         }
-        .background(AppTheme.canvasBackground)
-        .alwaysBounceVertically()
-        .reliableRefreshable {
-            await store.refreshTaskPool(refresh: true)
+    }
+
+    @ViewBuilder
+    private var scrollOrEmbeddedContent: some View {
+        if embeddedInScrollView {
+            taskCenterStack
+        } else {
+            ScrollView {
+                taskCenterStack
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                    .background(AlwaysBounceVerticalAnchor())
+            }
+            .background(AppTheme.canvasBackground)
+            .alwaysBounceVertically()
+            .reliableRefreshable {
+                await store.refreshTaskPool(refresh: true)
+            }
         }
+    }
+
+    var body: some View {
+        scrollOrEmbeddedContent
         .confirmationDialog(
             "确认停止正在运行的任务？",
             isPresented: Binding(

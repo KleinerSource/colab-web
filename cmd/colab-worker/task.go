@@ -639,7 +639,7 @@ func collectActiveTaskGPUCounts(excludeTaskID string) map[string]int {
 		if tid == "" {
 			tid = filepath.Base(filepath.Dir(p))
 		}
-		if tid == excludeTaskID || !isActiveTaskStage(t.Stage) {
+		if tid == excludeTaskID || !isTaskOccupyingComputeSlot(t) {
 			continue
 		}
 		tname := t.TmuxSession
@@ -1255,7 +1255,7 @@ func reloadTaskUploadConfig(tdir string, m *TaskManifest, logBoth func(string)) 
 	}
 	latestAuto := latest.AutoUpload && latestMode != "none"
 	latestDest := strings.TrimSpace(latest.DriveDest)
-	latestLocal := strings.TrimSpace(latest.LocalCopyDir)
+	latestLocal := expandHomeTilde(strings.TrimSpace(latest.LocalCopyDir))
 	latestSuffix := strings.TrimSpace(latest.UploadSuffix)
 	latestChunk := strings.TrimSpace(latest.DriveChunkSize)
 	latestTransfers := latest.DriveTransfers
@@ -1264,11 +1264,12 @@ func reloadTaskUploadConfig(tdir string, m *TaskManifest, logBoth func(string)) 
 	if curMode == "" {
 		curMode = "none"
 	}
+	curLocal := expandHomeTilde(strings.TrimSpace(m.LocalCopyDir))
 
 	changed := m.AutoUpload != latestAuto ||
 		curMode != latestMode ||
 		strings.TrimSpace(m.DriveDest) != latestDest ||
-		strings.TrimSpace(m.LocalCopyDir) != latestLocal ||
+		curLocal != latestLocal ||
 		strings.TrimSpace(m.UploadSuffix) != latestSuffix ||
 		(latestChunk != "" && m.DriveChunkSize != latestChunk) ||
 		(latestTransfers > 0 && m.DriveTransfers != latestTransfers)
@@ -1516,7 +1517,19 @@ func cmdTaskRun(args []string) error {
 		setStage("failed", 1, slotErr.Error(), "", "")
 		return slotErr
 	}
-	defer slotFile.Close()
+	var slotReleaseOnce sync.Once
+	releaseComputeSlot := func(dispatchWaiting bool) {
+		slotReleaseOnce.Do(func() {
+			if slotFile != nil {
+				_ = slotFile.Close()
+				slotFile = nil
+			}
+			if dispatchWaiting {
+				_ = dispatchNextWaiting(tmuxName, maxConc, m.JasnaRoot)
+			}
+		})
+	}
+	defer releaseComputeSlot(false)
 
 	rawRequestedGPU := strings.TrimSpace(m.GPUIndex)
 	wasExplicitGPU := rawRequestedGPU != "" && !strings.EqualFold(rawRequestedGPU, "auto")
@@ -1559,11 +1572,11 @@ func cmdTaskRun(args []string) error {
 
 	switch m.InputSource {
 	case "batch":
-		return runBatchMode(taskCtx, &m, &st, tdir, stPath, setStage, logBoth, logRaw)
+		return runBatchMode(taskCtx, &m, &st, tdir, stPath, setStage, logBoth, logRaw, releaseComputeSlot)
 	case "dir":
 		return runDirMode(&m, &st, tdir, stPath, setStage, logBoth, logRaw)
 	default:
-		return runSingleMode(taskCtx, &m, &st, tdir, stPath, setStage, logBoth, logRaw)
+		return runSingleMode(taskCtx, &m, &st, tdir, stPath, setStage, logBoth, logRaw, releaseComputeSlot)
 	}
 }
 
@@ -2408,7 +2421,7 @@ func resolveTaskStageDir(m *TaskManifest) string {
 	return filepath.Join(stateBase, "inputs")
 }
 
-func runSingleMode(ctx context.Context, m *TaskManifest, st *TaskStatus, tdir, stPath string, setStage func(string, int, string, string, string), logBoth func(string), logRaw func(string, byte)) error {
+func runSingleMode(ctx context.Context, m *TaskManifest, st *TaskStatus, tdir, stPath string, setStage func(string, int, string, string, string), logBoth func(string), logRaw func(string, byte), releaseComputeSlot func(bool)) error {
 	outputFile := expandHomeTilde(m.OutputPath)
 	m.OutputPath = outputFile
 	inferDoneFile := filepath.Join(tdir, "infer.done")
@@ -2504,9 +2517,20 @@ func runSingleMode(ctx context.Context, m *TaskManifest, st *TaskStatus, tdir, s
 
 	remotePath := ""
 	if m.AutoUpload && m.Mode == "run" && strings.ToLower(strings.TrimSpace(m.UploadMode)) != "none" {
+		outputFile = expandHomeTilde(outputFile)
+		if !fileExists(outputFile) {
+			if loc := resolveLocalOutput(outputFile, m.UploadSuffix, ""); loc != "" {
+				outputFile = loc
+			}
+		}
 		setStage("uploading", 0, "", "", outputFile)
+		if releaseComputeSlot != nil {
+			releaseComputeSlot(true)
+		}
+		uploadAttempt := 0
 		var upErr error
 		remotePath, upErr = runUploadWithRetry(ctx, st, stPath, filepath.Join(tdir, "manifest.json"), logBoth, func() (string, error) {
+			uploadAttempt++
 			reloadTaskUploadConfig(tdir, m, logBoth)
 			if !m.AutoUpload || strings.ToLower(strings.TrimSpace(m.UploadMode)) == "none" {
 				if loadJSON(stPath, st) == nil {
@@ -2516,7 +2540,15 @@ func runSingleMode(ctx context.Context, m *TaskManifest, st *TaskStatus, tdir, s
 				}
 				return "", nil
 			}
-			setStage("uploading", 0, "", "", outputFile)
+			outputFile = expandHomeTilde(outputFile)
+			if !fileExists(outputFile) {
+				if loc := resolveLocalOutput(outputFile, m.UploadSuffix, ""); loc != "" {
+					outputFile = loc
+				}
+			}
+			if uploadAttempt > 1 {
+				setStage("uploading", 0, "", "", outputFile)
+			}
 			destTarget := effectiveUploadDest(m.UploadMode, m.DriveDest, m.LocalCopyDir)
 			return uploadOneFile(
 				outputFile, m.UploadMode, m.UploadSuffix, destTarget, m.JasnaRoot,
@@ -2539,6 +2571,8 @@ func runSingleMode(ctx context.Context, m *TaskManifest, st *TaskStatus, tdir, s
 			setStage("failed", 1, upErr.Error(), "", outputFile)
 			return upErr
 		}
+	} else if releaseComputeSlot != nil {
+		releaseComputeSlot(false)
 	}
 
 	releaseLease()
@@ -2555,7 +2589,7 @@ func runSingleMode(ctx context.Context, m *TaskManifest, st *TaskStatus, tdir, s
 	return nil
 }
 
-func runBatchMode(ctx context.Context, m *TaskManifest, st *TaskStatus, tdir, stPath string, setStage func(string, int, string, string, string), logBoth func(string), logRaw func(string, byte)) error {
+func runBatchMode(ctx context.Context, m *TaskManifest, st *TaskStatus, tdir, stPath string, setStage func(string, int, string, string, string), logBoth func(string), logRaw func(string, byte), releaseComputeSlot func(bool)) error {
 	m.OutputDir = expandHomeTilde(m.OutputDir)
 	m.WorkDir = expandHomeTilde(m.WorkDir)
 	if m.OutputDir != "" {
@@ -2723,9 +2757,25 @@ func runBatchMode(ctx context.Context, m *TaskManifest, st *TaskStatus, tdir, st
 		syncStatusUploadFields(st, m)
 		autoUpload := m.AutoUpload && m.Mode == "run" && strings.ToLower(strings.TrimSpace(m.UploadMode)) != "none"
 		if autoUpload {
+			hasMoreInferenceItems := false
+			for j := idx + 1; j < total; j++ {
+				if st.Items[j].Stage != "succeeded" {
+					hasMoreInferenceItems = true
+					break
+				}
+			}
+			outPath = expandHomeTilde(outPath)
+			if !fileExists(outPath) {
+				if loc := resolveLocalOutput(outPath, m.UploadSuffix, ""); loc != "" {
+					outPath = loc
+				}
+			}
 			it.Stage = "uploading"
 			it.Detail = "正在上传/归档输出..."
 			setStage("uploading", 0, "", st.RemotePath, outRef)
+			if !hasMoreInferenceItems && releaseComputeSlot != nil {
+				releaseComputeSlot(true)
+			}
 			destTarget := effectiveUploadDest(m.UploadMode, m.DriveDest, m.LocalCopyDir)
 			rpath, upErr := uploadOneFile(
 				outPath, m.UploadMode, m.UploadSuffix, destTarget, m.JasnaRoot,
@@ -3010,6 +3060,7 @@ func cmdPostExportHook(args []string) error {
 	if err := loadJSON(stPath, &st); err != nil {
 		return err
 	}
+	normalizeTaskPaths(&m, &st)
 
 	logBoth := func(msg string) {
 		fmt.Println(msg)

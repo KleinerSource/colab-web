@@ -2,6 +2,19 @@
 
 本项目所有重要版本变更均记录在此文件中。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，版本号遵循语义化版本规范。
 
+## [0.9.15] - 2026-12-07
+
+### 缺陷修复
+
+- **解耦文件上传/复制阶段与 GPU 算力槽位占用（后端 + Worker `2.6.9` + Web + iOS）**：
+  - **Worker `2.6.9` 上传前释放算力锁（[`main.go`](cmd/colab-worker/main.go)、[`task.go`](cmd/colab-worker/task.go)、[`queue.go`](cmd/colab-worker/queue.go)、[`overview.go`](cmd/colab-worker/overview.go)、[`worker_linux_amd64.gz`](internal/workerbin/worker_linux_amd64.gz)）**：推理结束进入纯上传/拷贝阶段时先写入 `uploading` 状态并立即释放 `slot-N.lock`、触发节点等待队列自动派发；`listComputeJasnaSessions`、`activeJasnaCount`、`collectActiveTaskGPUCounts` 与概览自动派发均排除纯上传任务（保留多视频 `batch`/`dir` 仍有待推理项的槽位占位，且保持快速日志监听）。
+  - **服务端概览与调度器释放算力槽位（[`manager.go`](internal/jasna/manager.go)、[`scheduler.go`](internal/jasna/scheduler.go)）**：`recomputeOverviewTaskStats` 与 `buildNodeCandidates` 不再将纯上传任务计入 `ActiveTaskCount`、`ActiveSlots`、`BusyGPUs` 与并发上限，`FreeSlots` 即时恢复并可立即接收下一任务（同时对旧版 Worker 仍持有的 `Env.ActiveSlots` 保持兼容，并在 `computeSessionActivityLocked` 中以「Jasna 上传中」保护节点不被自动回收）；`SyncNodeOverview` 在任务转入纯上传时立即触发快照刷新与调度唤醒。
+  - **Web 与 iOS 槽位显示同步（[`JasnaTaskCenterPanel.tsx`](web/src/components/JasnaTaskCenterPanel.tsx)、[`JasnaStudio.tsx`](web/src/pages/JasnaStudio.tsx)、[`JasnaCreateTaskModal.tsx`](web/src/components/JasnaCreateTaskModal.tsx)、[`JasnaTaskCenterComponents.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCenterComponents.swift)）**：节点卡片运行数与 GPU 并发计数不再计入纯上传任务，确保上传期间即可直观看到空闲算力槽位并支持继续派发。
+- **彻底修复任务输出目录使用 `~/` 导致上传重命名报 `no such file or directory` 无限重试的问题（后端 + Worker `2.6.8` + Web + iOS）**：
+  - **服务端路径展开（[`registry.go`](internal/nodes/registry.go)、[`manager.go`](internal/jasna/manager.go)）**：新增 `ResolveNodeHome` 与 `sessionNodeHome`，修复 Colab 会话及无 `nodeReg` 回退分支下 `ResolveNodePathsFull` / `SubmitTask` / `RetryUpload` 未对 `output_dir`、`download_dir`、`jasna_root` 与 `local_copy_dir` 展开 `~/` 的问题，避免任务清单携带未展开的 `~/...` 路径。
+  - **Worker `2.6.8` 加固与接管恢复（[`main.go`](cmd/colab-worker/main.go)、[`task.go`](cmd/colab-worker/task.go)、[`upload.go`](cmd/colab-worker/upload.go)、[`worker_linux_amd64.gz`](internal/workerbin/worker_linux_amd64.gz)）**：使 `renameFileWithSuffix` 在目标后缀文件已存在时保持幂等、消除 `runSingleMode` 首轮上传重复阶段日志并补全 `resolveLocalOutput` 兜底及 `reloadTaskUploadConfig` / `applyUploadUpdateToTasks` / `cmdPostExportHook` 的路径展开；同时支持 `cmdRetryUploadStart` 接管卡在 `stage=retrying && last_stage=uploading` 的旧会话并重编内嵌 Worker 二进制。
+  - **Web 与 iOS 立即重传入口（[`JasnaTaskDetailModal.tsx`](web/src/components/JasnaTaskDetailModal.tsx)、[`types/index.ts`](web/src/types/index.ts)、[`JasnaTaskDetailSheet.swift`](ios/ColabManager/Features/Jasna/JasnaTaskDetailSheet.swift)、[`JasnaManagedTaskDetailSheet.swift`](ios/ColabManager/Features/Jasna/JasnaManagedTaskDetailSheet.swift)）**：任务处于上传重试循环（`retrying` + `uploading`）时开放「重试上传」按钮，可直接切换新 Worker 立即完成上传。
+
 ## [0.9.14] - 2026-12-07
 
 ### 界面与体验优化
@@ -13,6 +26,11 @@
 - **节点环境管理支持点击每个磁盘直接弹出文件管理器模态框（Web + iOS）**：
   - **Web（[`JasnaStudio.tsx`](web/src/pages/JasnaStudio.tsx)、[`Modal.tsx`](web/src/components/ui/Modal.tsx)、[`FileManagerPanel.tsx`](web/src/components/FileManagerPanel.tsx)、[`RcloneFilesPanel.tsx`](web/src/components/RcloneFilesPanel.tsx)）**：节点环境管理面板中的每个本地挂载盘（如 `/`、`/kaggle/input` 等）与每个上传盘（`GD 直连` / `local_dir` / `rclone`）均可直接点击，以模态框弹出对应路径的文件管理器；内部操作弹窗提升为 `z-[60]` 保证层级正确，挂载单文件非目录路径时自动回退并定位至上级目录。
   - **iOS（[`JasnaEnvCardView.swift`](ios/ColabManager/Features/Jasna/JasnaEnvCardView.swift)、[`JasnaStudioView.swift`](ios/ColabManager/Features/Jasna/JasnaStudioView.swift)、[`FileManagerView.swift`](ios/ColabManager/Features/More/Files/FileManagerView.swift)）**：为每个本地磁盘与上传盘行接入 `.sheet` 模态文件管理器入口并自动定位目标路径，同步支持非目录挂载文件上级回退与模态关闭按钮。
+- **修复 iOS 端 `Jasna LTX` 页面向上滚动时大标题无法缩小居中并持续占用顶部空间的问题（[`JasnaStudioView.swift`](ios/ColabManager/Features/Jasna/JasnaStudioView.swift)、[`JasnaTaskCenterView.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCenterView.swift)）**：将顶层固定 `VStack` 分段栏重构为单一根 `ScrollView` 内联布局（与 `总览` 页一致），使 `NavigationStack` 原生大标题在向上滚动时可平滑折叠居中。
+- **新增 Colab 按机型剩余时长派发下限与空闲设备自动释放配置（后端 + Web + iOS）**：
+  - **配置与校验（[`config.go`](internal/config/config.go)、[`handlers_settings.go`](internal/server/handlers_settings.go)、[`config_test.go`](internal/config/config_test.go)、[`server_test.go`](internal/server/server_test.go)）**：新增 `colab_dispatch_min_remaining_hours`（支持为 `G4`、`L4`、`T4`、`A100`、`H100`、`V100` 等设备分别配置剩余时长下限）、`colab_auto_release_idle_enabled` 开关与 `colab_auto_release_idle_hours` 阈值（`0.1–72` 小时）。
+  - **调度拦截与空闲自动释放（[`pool_models.go`](internal/jasna/pool_models.go)、[`scheduler.go`](internal/jasna/scheduler.go)、[`manager.go`](internal/jasna/manager.go)、[`auto_release.go`](internal/server/auto_release.go)、[`events.go`](internal/server/events.go)）**：当 Colab 设备剩余回收时长低于对应机型下限时，调度器暂停向其派发新任务并给出原因说明；开启空闲自动释放且设备完全空闲（无运行中/派发中任务、无下载、无活跃终端或部署且 GPU 空闲）并低于阈值时自动释放设备并记录日志。
+  - **Web 与 iOS 设置页面（[`Settings.tsx`](web/src/pages/Settings.tsx)、[`types/index.ts`](web/src/types/index.ts)、[`SettingsModels.swift`](ios/ColabManager/Core/Models/SettingsModels.swift)、[`SettingsView.swift`](ios/ColabManager/Features/More/Settings/SettingsView.swift)、[`ModelDecodingTests.swift`](ios/ColabManagerTests/ModelDecodingTests.swift)）**：在「Colab 设置」新增 6 机型剩余时长派发下限配置及「空闲设备临近回收自动释放」开关与小时数调节。
 
 ## [0.9.13] - 2026-12-07
 

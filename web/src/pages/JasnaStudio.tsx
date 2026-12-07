@@ -929,6 +929,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   const jasnaReady = Boolean(overview?.env.jasna_installed);
   const anyActiveWork =
     hasRunningTasks ||
+    activeTasks.length > 0 ||
     (overview?.env.active_slots || 0) > 0 ||
     overview?.env.install_locked ||
     overview?.deploy?.stage === 'deploying' ||

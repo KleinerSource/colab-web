@@ -143,6 +143,9 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
       managedTask.state === 'succeeded' ||
       managedTask.state === 'failed' ||
       managedTask.state === 'cancelled';
+    const isStuckUploadRetry =
+      (liveDisplayTask.stage === 'retrying' && liveDisplayTask.last_stage === 'uploading') ||
+      (managedTask.stage === 'retrying' && managedTask.last_stage === 'uploading');
     const displayDurationSec = Math.max(task?.duration_sec || 0, managedTask.duration_sec || 0);
     const readyCandidates = nodeCandidates.filter((n) =>
       managedTask.spec.mode === 'trial' ? n.eligible_for_trial : n.eligible_for_run,
@@ -414,9 +417,9 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
                 </>
               )}
 
-              {isTerminal &&
+              {(isTerminal || isStuckUploadRetry) &&
                 managedTask.assigned_node &&
-                managedTask.output_path &&
+                Boolean(resolvedOutputPath || managedTask.output_path) &&
                 spec.mode === 'run' &&
                 onRetryUploadManaged && (
                   <button
@@ -896,7 +899,10 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
                 </button>
               )}
 
-            {!task.local_only && !task.tmux_alive && task.output_path && task.mode === 'run' && (
+            {!task.local_only &&
+              (!task.tmux_alive || (task.stage === 'retrying' && task.last_stage === 'uploading')) &&
+              task.output_path &&
+              task.mode === 'run' && (
               <button
                 type="button"
                 onClick={() => onRetryUpload(task.id)}

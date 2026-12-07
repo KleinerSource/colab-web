@@ -430,6 +430,10 @@ func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 		ctx = context.Background()
 	}
 	now := time.Now()
+	appCfg := config.DefaultConfig()
+	if s.mgr.store != nil {
+		appCfg = s.mgr.store.Get()
+	}
 
 	var sessions []colab.SessionInfo
 	if s.mgr.nodeReg != nil {
@@ -621,6 +625,7 @@ func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 		cand.AutoDispatchLimit = autoLimit
 
 		activeWorkerCount := 0
+		uploadOnlyWorkerCount := 0
 		activeWorkerRun := 0
 		activeWorkerTrial := 0
 		activeRemoteIDs := make(map[string]struct{}, len(ov.Tasks))
@@ -634,11 +639,17 @@ func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 			if rt.LocalOnly || !isRemoteTaskActive(rt) {
 				continue
 			}
-			activeWorkerCount++
 			activeRemoteIDs[rt.ID] = struct{}{}
 			if rt.PoolTaskID != "" {
 				activePoolIDs[rt.PoolTaskID] = struct{}{}
 			}
+			if !isRemoteTaskOccupyingComputeSlot(rt) {
+				if isTaskUploadOnly(rt) {
+					uploadOnlyWorkerCount++
+				}
+				continue
+			}
+			activeWorkerCount++
 			if strings.EqualFold(strings.TrimSpace(rt.Mode), "trial") {
 				activeWorkerTrial++
 			} else {
@@ -663,7 +674,7 @@ func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 			_, seenPool := activePoolIDs[mt.ID]
 			reflected := (mt.RemoteTaskID != "" && seenRemote) || seenPool
 			if reflected {
-				if len(gpus) > 1 {
+				if len(gpus) > 1 && !isManagedTaskUploadOnly(mt) {
 					remGPU := remoteGPUByID[mt.RemoteTaskID]
 					if remGPU == "" {
 						remGPU = remoteGPUByPoolID[mt.ID]
@@ -677,6 +688,9 @@ func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 						}
 					}
 				}
+				continue
+			}
+			if isManagedTaskUploadOnly(mt) {
 				continue
 			}
 			if mt.State == StateDispatching {
@@ -696,9 +710,10 @@ func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 			}
 		}
 
-		remoteActive := ov.ActiveTaskCount
-		if activeWorkerCount > remoteActive {
-			remoteActive = activeWorkerCount
+		remoteActive := activeWorkerCount
+		adjustedOvActive := ov.ActiveTaskCount - uploadOnlyWorkerCount
+		if adjustedOvActive > remoteActive {
+			remoteActive = adjustedOvActive
 		}
 		if ov.Env.ActiveSlots > remoteActive {
 			remoteActive = ov.Env.ActiveSlots
@@ -732,6 +747,32 @@ func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 				cand.RunningTaskLabel = fmt.Sprintf("%s (%d)", baseLabel, cand.RunningTaskCount)
 			} else {
 				cand.RunningTaskLabel = baseLabel
+			}
+		}
+
+		cand.LicenseCooldownUntil = ""
+		if strings.EqualFold(provider, "colab") {
+			gpuNames := make([]string, 0, len(cand.GPUs))
+			for _, g := range cand.GPUs {
+				if strings.TrimSpace(g.Name) != "" {
+					gpuNames = append(gpuNames, g.Name)
+				}
+			}
+			deviceType := config.ResolveColabDeviceType(sess.Accelerator, sess.Hardware, sess.Variant, gpuNames...)
+			cand.ColabDeviceType = deviceType
+			if remHours, _, ok := resolveColabRemainingHours(sess, appCfg, now); ok {
+				remRounded := math.Round(remHours*100) / 100
+				cand.ColabRemainingHours = &remRounded
+				if minHours := appCfg.ColabDispatchMinRemainingHours[deviceType]; minHours > 0 && remHours < minHours {
+					cand.ColabDispatchMinHours = minHours
+					cand.ColabDispatchBlocked = true
+					cand.ColabDispatchBlockReason = fmt.Sprintf(
+						"%s 剩余时间不足（剩 %s < 派发下限 %sh），暂停派发新任务",
+						deviceType,
+						formatRemainingHoursCN(remHours),
+						formatCompactFloat(minHours),
+					)
+				}
 			}
 		}
 
@@ -770,16 +811,20 @@ func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 			trialReasons = append(trialReasons, cdReason)
 		}
 
-		cand.EligibleForTrial = cand.Online && cand.OverviewReady && cand.JasnaInstalled && !cand.DeployBusy && !inLicenseCooldown && len(trialReasons) == 0
+		if cand.ColabDispatchBlocked && cand.ColabDispatchBlockReason != "" {
+			trialReasons = append(trialReasons, cand.ColabDispatchBlockReason)
+		}
+
+		cand.EligibleForTrial = cand.Online && cand.OverviewReady && cand.JasnaInstalled && !cand.DeployBusy && !inLicenseCooldown && !cand.ColabDispatchBlocked && len(trialReasons) == 0
 
 		runReasons := append([]string(nil), trialReasons...)
 		if cand.JasnaInstalled && !cand.Activated {
 			runReasons = append(runReasons, "未在线激活")
 		}
 		cand.IneligibleReasons = runReasons
-		cand.EligibleForRun = cand.Online && cand.OverviewReady && cand.JasnaInstalled && cand.Activated && !cand.DeployBusy && !inLicenseCooldown && len(runReasons) == 0
+		cand.EligibleForRun = cand.Online && cand.OverviewReady && cand.JasnaInstalled && cand.Activated && !cand.DeployBusy && !inLicenseCooldown && !cand.ColabDispatchBlocked && len(runReasons) == 0
 
-		if !cand.JasnaInstalled || cand.DeployBusy || inLicenseCooldown {
+		if !cand.JasnaInstalled || cand.DeployBusy || inLicenseCooldown || cand.ColabDispatchBlocked {
 			cand.FreeSlots = 0
 		} else {
 			cand.FreeSlots = max(0, autoLimit-cand.ActiveSlots)
@@ -904,6 +949,42 @@ func taskRequiresRcloneInput(task ManagedTask) bool {
 	return false
 }
 
+func resolveColabRemainingHours(sess colab.SessionInfo, appCfg config.AppConfig, now time.Time) (remainingHours float64, maxHours float64, ok bool) {
+	if sess.CreatedAt == nil || sess.CreatedAt.IsZero() {
+		return 0, 0, false
+	}
+	maxHours = sess.MaxRuntimeHours
+	if maxHours <= 0 {
+		maxHours = colab.MaxRuntimeHoursForTierWithLimits(
+			sess.AccountSubscriptionTier,
+			appCfg.ColabRuntimeHoursPro,
+			appCfg.ColabRuntimeHoursProPlus,
+		)
+	}
+	if maxHours <= 0 {
+		return 0, 0, false
+	}
+	remainingHours = maxHours - now.Sub(*sess.CreatedAt).Hours()
+	return remainingHours, maxHours, true
+}
+
+func formatRemainingHoursCN(hours float64) string {
+	if hours <= 0 {
+		return "0分钟"
+	}
+	secs := int64(math.Round(hours * 3600))
+	if secs < 60 {
+		secs = 60
+	}
+	return FormatDurationCN(secs)
+}
+
+func formatCompactFloat(v float64) string {
+	s := strconv.FormatFloat(v, 'f', 2, 64)
+	s = strings.TrimRight(s, "0")
+	return strings.TrimRight(s, ".")
+}
+
 func checkNodeEligibleForTask(cand NodeScheduleCandidate, task ManagedTask, nodeCfg config.JasnaConfig) (bool, string) {
 	return checkNodeEligibleForTaskWithForce(cand, task, nodeCfg, false)
 }
@@ -931,6 +1012,13 @@ func checkNodeEligibleForTaskWithForce(cand NodeScheduleCandidate, task ManagedT
 					FormatDurationCN(int64(math.Ceil(rem.Seconds()))))
 			}
 		}
+	}
+	if cand.ColabDispatchBlocked {
+		reason := strings.TrimSpace(cand.ColabDispatchBlockReason)
+		if reason == "" {
+			reason = "Colab 剩余时间低于派发下限，暂停派发新任务"
+		}
+		return false, reason
 	}
 	if task.Spec.Mode != "trial" && !cand.Activated {
 		return false, "未在线激活"
@@ -2559,7 +2647,12 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 			}
 			if t.Stage != prevStage || math.Abs(t.Progress-prevProgress) >= 0.1 || t.ProgressText != prevText ||
 				t.EffectiveUploadMode != prevUploadMode || t.EffectiveUploadDest != prevUploadDest {
-				if t.EffectiveUploadMode != prevUploadMode || t.EffectiveUploadDest != prevUploadDest {
+				prevWasUploadOnly := strings.EqualFold(prevStage, "uploading") ||
+					(strings.EqualFold(prevStage, "retrying") && strings.EqualFold(prevLastStage, "uploading"))
+				if t.State == StateRunning && prevStage != "" && t.Stage != prevStage && !prevWasUploadOnly && isManagedTaskUploadOnly(*t) {
+					stateChanged = true
+					freedSlot = true
+				} else if t.EffectiveUploadMode != prevUploadMode || t.EffectiveUploadDest != prevUploadDest {
 					stateChanged = true
 				} else {
 					progressChanged = true
@@ -3353,6 +3446,43 @@ func isRemoteTaskActive(rt TaskStatus) bool {
 	}
 }
 
+func isRemoteTaskOccupyingComputeSlot(rt TaskStatus) bool {
+	if !isRemoteTaskActive(rt) {
+		return false
+	}
+	return !isTaskUploadOnly(rt)
+}
+
+func isManagedTaskUploadOnly(mt ManagedTask) bool {
+	if mt.State != StateRunning {
+		return false
+	}
+	stage := strings.ToLower(strings.TrimSpace(mt.Stage))
+	if stage != "uploading" && !(stage == "retrying" && strings.EqualFold(strings.TrimSpace(mt.LastStage), "uploading")) {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(mt.InputSource), "dir") && len(mt.Items) > 0 {
+		for _, it := range mt.Items {
+			switch strings.ToLower(strings.TrimSpace(it.Stage)) {
+			case "pending", "downloading", "processing", "scanning", "encoding", "denoising", "upscaling", "exporting":
+				return false
+			}
+		}
+	}
+	if strings.EqualFold(strings.TrimSpace(mt.InputSource), "batch") && len(mt.Items) > 1 {
+		for i, it := range mt.Items {
+			if i == mt.CurrentItemIndex {
+				continue
+			}
+			switch strings.ToLower(strings.TrimSpace(it.Stage)) {
+			case "pending", "downloading", "processing", "scanning", "encoding", "denoising", "upscaling", "exporting":
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func externalNodeTaskID(nodeKey, remoteID string) string {
 	sum := sha256.Sum256([]byte(canonicalSessionKey(nodeKey) + "\x00" + remoteID))
 	return "node_" + hex.EncodeToString(sum[:])[:12]
@@ -3770,7 +3900,7 @@ func sortNodeCandidatesForOverview(nodesList []NodeScheduleCandidate, tasks []Ma
 	}
 	runningByNode := make(map[string]int)
 	for _, t := range tasks {
-		if (t.State == StateRunning || t.State == StateDispatching) && t.Stage != "waiting" && t.AssignedNode != "" {
+		if (t.State == StateRunning || t.State == StateDispatching) && t.Stage != "waiting" && t.AssignedNode != "" && !isManagedTaskUploadOnly(t) {
 			runningByNode[t.AssignedNode]++
 		}
 	}

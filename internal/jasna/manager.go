@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"os"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -347,6 +348,22 @@ func (m *Manager) computeSessionActivityLocked(session string) SessionActivitySu
 		if (ov.Deploy != nil && ov.Deploy.Stage == "deploying") || ov.Env.InstallLocked {
 			addLabel("Jasna 部署")
 			hasDeployLabel = true
+		}
+
+		if !hasJasnaLabel {
+			uploadingCount := 0
+			for _, t := range ov.Tasks {
+				if !t.LocalOnly && isTaskUploadOnly(t) {
+					uploadingCount++
+				}
+			}
+			if uploadingCount == 1 {
+				addLabel("Jasna 上传中")
+				hasJasnaLabel = true
+			} else if uploadingCount > 1 {
+				addLabel(fmt.Sprintf("Jasna %d个上传中", uploadingCount))
+				hasJasnaLabel = true
+			}
 		}
 	}
 
@@ -700,6 +717,45 @@ func (m *Manager) GetPendingDeploy(session string) *DeployStatus {
 	return cloneDeployStatus(pd)
 }
 
+// HasPendingOrActivePoolWork reports whether session has queued/active deployment or task-pool work in flight.
+func (m *Manager) HasPendingOrActivePoolWork(session string) bool {
+	session = strings.TrimSpace(session)
+	if session == "" {
+		return false
+	}
+	canon := canonicalSessionKey(session)
+	if pd := m.GetPendingDeploy(session); pd != nil && (pd.Stage == "queued" || pd.Stage == "deploying") {
+		return true
+	}
+	if canon != "" && canon != session {
+		if pd := m.GetPendingDeploy(canon); pd != nil && (pd.Stage == "queued" || pd.Stage == "deploying") {
+			return true
+		}
+	}
+	sched := m.scheduler
+	if sched == nil {
+		return false
+	}
+	targetInFlight := inFlightKey(session)
+	sched.mu.Lock()
+	for k, cnt := range sched.inFlight {
+		if cnt > 0 && inFlightKey(k) == targetInFlight {
+			sched.mu.Unlock()
+			return true
+		}
+	}
+	sched.mu.Unlock()
+
+	if sched.poolStore != nil {
+		for _, mt := range sched.poolStore.ActiveTasks() {
+			if inFlightKey(mt.AssignedNode) == targetInFlight {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func isColabNodeKey(session string) bool {
 	nk, err := nodes.ParseNodeKey(session)
 	return err == nil && nk.Provider == nodes.ProviderColab
@@ -727,6 +783,36 @@ func (m *Manager) sessionJasnaConfig(rawSession string) config.JasnaConfig {
 	return m.store.Get().Jasna
 }
 
+func (m *Manager) sessionNodeHome(rawSession string) string {
+	if m.nodeReg != nil {
+		return m.nodeReg.ResolveNodeHome(rawSession)
+	}
+	nk, err := nodes.ParseNodeKey(rawSession)
+	if err != nil {
+		return "/root"
+	}
+	switch nk.Provider {
+	case nodes.ProviderLocal:
+		home, _ := os.UserHomeDir()
+		if strings.TrimSpace(home) == "" {
+			return "/root"
+		}
+		return strings.TrimRight(strings.TrimSpace(home), "/")
+	case nodes.ProviderSSH:
+		if m.store != nil {
+			if n, ok := m.store.GetSSHNode(nk.ID); ok {
+				if n.User == "" || n.User == "root" || n.EffectiveSudoEnabled() {
+					return "/root"
+				}
+				return "/home/" + n.User
+			}
+		}
+		return "/root"
+	default:
+		return "/root"
+	}
+}
+
 func (m *Manager) sessionWorkDir(rawSession string) string {
 	wd, _, _, _ := m.sessionNodePaths(rawSession)
 	return wd
@@ -742,28 +828,35 @@ func (m *Manager) sessionNodePaths(rawSession string) (workDir, jasnaRoot, downl
 				strings.TrimRight(strings.TrimSpace(od), "/")
 		}
 	}
+	home := m.sessionNodeHome(rawSession)
+	expand := func(p string) string {
+		trimmed := strings.TrimRight(strings.TrimSpace(p), "/")
+		if trimmed == "" || home == "" {
+			return trimmed
+		}
+		return strings.TrimRight(config.ExpandUnixTilde(trimmed, home), "/")
+	}
 	if nk, err := nodes.ParseNodeKey(rawSession); err == nil && m.store != nil {
 		switch nk.Provider {
 		case nodes.ProviderLocal:
 			ln := m.store.GetLocalNode()
-			wd := strings.TrimRight(strings.TrimSpace(ln.WorkDir), "/")
+			wd := expand(ln.WorkDir)
 			if wd == "" {
-				wd = "~/jasna-work"
+				wd = expand("~/jasna-work")
 			}
-			return wd, strings.TrimRight(strings.TrimSpace(ln.JasnaRoot), "/"),
-				strings.TrimRight(strings.TrimSpace(ln.DownloadDir), "/"),
-				strings.TrimRight(strings.TrimSpace(ln.OutputDir), "/")
+			return wd, expand(ln.JasnaRoot), expand(ln.DownloadDir), expand(ln.OutputDir)
 		case nodes.ProviderSSH:
 			if n, ok := m.store.GetSSHNode(nk.ID); ok {
-				wd := strings.TrimRight(strings.TrimSpace(n.WorkDir), "/")
+				wd := expand(n.WorkDir)
 				if wd == "" {
-					wd = "~/jasna-work"
+					wd = expand("~/jasna-work")
 				}
-				return wd, strings.TrimRight(strings.TrimSpace(n.JasnaRoot), "/"),
-					strings.TrimRight(strings.TrimSpace(n.DownloadDir), "/"),
-					strings.TrimRight(strings.TrimSpace(n.OutputDir), "/")
+				return wd, expand(n.JasnaRoot), expand(n.DownloadDir), expand(n.OutputDir)
 			}
-			return "~/jasna-work", "", "", ""
+			return expand("~/jasna-work"), "", "", ""
+		default:
+			cfg := m.sessionJasnaConfig(rawSession)
+			return "/content", expand(cfg.JasnaRoot), expand(cfg.DownloadDir), expand(cfg.OutputDir)
 		}
 	}
 	return "/content", "", "", ""
@@ -2606,8 +2699,17 @@ func (m *Manager) submitTaskToNode(ctx context.Context, session string, req Subm
 	if req.UploadSuffix != nil {
 		uploadSuffix = *req.UploadSuffix
 	}
-	nodeWorkDir, _, nodeDownloadDir, nodeOutputDir := m.sessionNodePaths(session)
-	nodeWorkDir = strings.TrimRight(nodeWorkDir, "/")
+	nodeWorkDir, nodeJasnaRoot, nodeDownloadDir, nodeOutputDir := m.sessionNodePaths(session)
+	nodeHome := m.sessionNodeHome(session)
+	expandNodePath := func(p string) string {
+		p = strings.TrimSpace(p)
+		if p == "" || nodeHome == "" {
+			return p
+		}
+		return config.ExpandUnixTilde(p, nodeHome)
+	}
+	nodeWorkDir = strings.TrimRight(expandNodePath(nodeWorkDir), "/")
+	nodeOutputDir = strings.TrimRight(expandNodePath(nodeOutputDir), "/")
 	if nodeWorkDir == "" {
 		nodeWorkDir = "/content"
 	}
@@ -2644,6 +2746,7 @@ func (m *Manager) submitTaskToNode(ctx context.Context, session string, req Subm
 		if localCopyDir == "" {
 			localCopyDir = "~/jasna-archive"
 		}
+		localCopyDir = expandNodePath(localCopyDir)
 	}
 	gpuIndex := strings.TrimSpace(req.GPUIndex)
 	if gpuIndex == "" {
@@ -2687,9 +2790,13 @@ func (m *Manager) submitTaskToNode(ctx context.Context, session string, req Subm
 	tmuxName := "cw_" + taskID
 	jobWorkBase := nodeWorkDir + "/jasna-jobs/" + taskID
 	workDir := jobWorkBase + "/.jasna-work"
-	trimmedDownloadDir := strings.TrimRight(strings.TrimSpace(nodeDownloadDir), "/")
+	trimmedDownloadDir := strings.TrimRight(expandNodePath(nodeDownloadDir), "/")
 	if trimmedDownloadDir == "" {
-		trimmedDownloadDir = strings.TrimRight(strings.TrimSpace(cfg.DownloadDir), "/")
+		trimmedDownloadDir = strings.TrimRight(expandNodePath(cfg.DownloadDir), "/")
+	}
+	effectiveJasnaRoot := strings.TrimRight(expandNodePath(nodeJasnaRoot), "/")
+	if effectiveJasnaRoot == "" {
+		effectiveJasnaRoot = strings.TrimRight(expandNodePath(cfg.JasnaRoot), "/")
 	}
 	stageDir := ""
 	hasStagedInputs := req.PoolTaskID != "" || req.InputSource == "url" || req.InputSource == "rclone"
@@ -2790,7 +2897,7 @@ func (m *Manager) submitTaskToNode(ctx context.Context, session string, req Subm
 		"work_dir":             workDir,
 		"stage_dir":            stageDir,
 		"download_dir":         trimmedDownloadDir,
-		"jasna_root":           cfg.JasnaRoot,
+		"jasna_root":           effectiveJasnaRoot,
 		"max_concurrent":       maxConc,
 		"cleanup_staged_input": cleanupStaged,
 		"force_start":          req.ForceStart,
@@ -2816,7 +2923,7 @@ func (m *Manager) submitTaskToNode(ctx context.Context, session string, req Subm
 
 	switch req.InputSource {
 	case "batch":
-		outDir := strings.TrimSpace(req.OutputDir)
+		outDir := expandNodePath(req.OutputDir)
 		if req.PoolTaskID != "" {
 			outDir = resolvePoolOutputDir()
 		} else if outDir == "" {
@@ -2863,7 +2970,7 @@ func (m *Manager) submitTaskToNode(ctx context.Context, session string, req Subm
 		manifestObj["output_format"] = outputFormat
 
 	case "dir":
-		outDir := strings.TrimSpace(req.OutputDir)
+		outDir := expandNodePath(req.OutputDir)
 		if req.PoolTaskID != "" {
 			outDir = resolvePoolOutputDir()
 			if outDir == req.InputDir {
@@ -2893,7 +3000,7 @@ func (m *Manager) submitTaskToNode(ctx context.Context, session string, req Subm
 			FileName:   req.InputFileName,
 			RclonePath: req.InputRclonePath,
 		})
-		outputPath := req.OutputPath
+		outputPath := expandNodePath(req.OutputPath)
 		if req.PoolTaskID != "" {
 			outputPath = resolvePoolOutputFile(videoStem)
 		} else if outputPath == "" {
@@ -2914,8 +3021,8 @@ func (m *Manager) submitTaskToNode(ctx context.Context, session string, req Subm
 
 	default:
 		_, videoStem := DeriveVideoNames(req.InputSource, "", req.InputPath)
-		inputPath := req.InputPath
-		outputPath := req.OutputPath
+		inputPath := expandNodePath(req.InputPath)
+		outputPath := expandNodePath(req.OutputPath)
 		if req.PoolTaskID != "" {
 			outputPath = resolvePoolOutputFile(videoStem)
 		} else if outputPath == "" {
@@ -3614,6 +3721,7 @@ func recomputeOverviewTaskStats(ov *DeviceOverview, maxConc int) {
 	}
 	var waiting []waitEntry
 	var activeTask *TaskStatus
+	var fallbackUploadTask *TaskStatus
 	activeCount := 0
 
 	for i := range ov.Tasks {
@@ -3628,13 +3736,19 @@ func recomputeOverviewTaskStats(ov *DeviceOverview, maxConc int) {
 				ts = t.CreatedAt
 			}
 			waiting = append(waiting, waitEntry{idx: i, order: t.QueueOrder, ts: ts, id: t.ID})
-		} else if isTaskActive(t.Stage) {
+		} else if isTaskOccupyingComputeSlot(*t) {
 			activeCount++
 			if activeTask == nil {
 				copyT := *t
 				activeTask = &copyT
 			}
+		} else if isTaskUploadOnly(*t) && fallbackUploadTask == nil {
+			copyT := *t
+			fallbackUploadTask = &copyT
 		}
+	}
+	if activeTask == nil {
+		activeTask = fallbackUploadTask
 	}
 
 	sort.SliceStable(waiting, func(a, b int) bool {
@@ -3675,9 +3789,43 @@ func effectiveMaxConcurrent(cfg config.JasnaConfig) int {
 	return cfg.MaxConcurrent
 }
 
+func isTaskUploadOnly(t TaskStatus) bool {
+	stage := strings.ToLower(strings.TrimSpace(t.Stage))
+	if stage != "uploading" && !(stage == "retrying" && strings.EqualFold(strings.TrimSpace(t.LastStage), "uploading")) {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(t.InputSource), "dir") && len(t.Items) > 0 {
+		for _, it := range t.Items {
+			switch strings.ToLower(strings.TrimSpace(it.Stage)) {
+			case "pending", "downloading", "processing", "scanning", "encoding", "denoising", "upscaling", "exporting":
+				return false
+			}
+		}
+	}
+	if strings.EqualFold(strings.TrimSpace(t.InputSource), "batch") && len(t.Items) > 1 {
+		for i, it := range t.Items {
+			if i == t.CurrentItemIndex {
+				continue
+			}
+			switch strings.ToLower(strings.TrimSpace(it.Stage)) {
+			case "pending", "downloading", "processing", "scanning", "encoding", "denoising", "upscaling", "exporting":
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func isTaskOccupyingComputeSlot(t TaskStatus) bool {
+	if isTaskActive(t.Stage) || (strings.EqualFold(strings.TrimSpace(t.Stage), "retrying") && !strings.EqualFold(strings.TrimSpace(t.LastStage), "uploading")) {
+		return !isTaskUploadOnly(t)
+	}
+	return false
+}
+
 func isTaskActive(stage string) bool {
 	switch stage {
-	case "queued", "downloading", "activating", "scanning", "encoding", "denoising", "processing", "upscaling", "exporting", "uploading":
+	case "queued", "downloading", "downloading_weights", "activating", "scanning", "encoding", "denoising", "processing", "upscaling", "exporting", "uploading":
 		return true
 	default:
 		return false
@@ -4446,15 +4594,18 @@ func (m *Manager) RetryUpload(ctx context.Context, session, taskID string) error
 	cfg := m.sessionJasnaConfig(session)
 	maxConc := effectiveMaxConcurrent(cfg)
 	eff := resolveEffectiveSessionUpload(session, cfg)
+	nodeHome := m.sessionNodeHome(session)
+	jasnaRoot := strings.TrimRight(config.ExpandUnixTilde(strings.TrimSpace(cfg.JasnaRoot), nodeHome), "/")
+	localCopyDir := config.ExpandUnixTilde(strings.TrimSpace(eff.LocalCopyDir), nodeHome)
 
 	payload := map[string]any{
 		"task_id":          taskID,
-		"jasna_root":       cfg.JasnaRoot,
+		"jasna_root":       jasnaRoot,
 		"max_concurrent":   maxConc,
 		"upload_mode":      eff.UploadMode,
 		"upload_suffix":    eff.UploadSuffix,
 		"drive_dest":       eff.DriveDest,
-		"local_copy_dir":   eff.LocalCopyDir,
+		"local_copy_dir":   localCopyDir,
 		"rclone_config":    cfg.RcloneConfig,
 		"drive_chunk_size": eff.DriveChunkSize,
 		"drive_transfers":  eff.DriveTransfers,

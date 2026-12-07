@@ -1340,14 +1340,33 @@ func TestOverviewRecomputeStatsAndQueuePosition(t *testing.T) {
 		t.Fatalf("expected explicit QueueOrder to place jasna_w2 first and jasna_w1 second, got %+v", posByID)
 	}
 
-	// Verify ProcessLocked turns true only when running count reaches maxConc.
+	// Verify uploading does NOT increment ActiveTaskCount or trigger ProcessLocked, while a 3rd compute task does.
 	ov.Tasks = append(ov.Tasks,
+		TaskStatus{ID: "jasna_up1", Stage: "uploading"},
 		TaskStatus{ID: "jasna_run2", Stage: "queued"},
-		TaskStatus{ID: "jasna_run3", Stage: "uploading"},
+		TaskStatus{ID: "jasna_run3", Stage: "exporting"},
 	)
 	recomputeOverviewTaskStats(ov, 3)
 	if ov.ActiveTaskCount != 3 || !ov.Env.ProcessLocked {
-		t.Fatalf("expected ActiveTaskCount=3 and ProcessLocked=true, got count=%d locked=%v", ov.ActiveTaskCount, ov.Env.ProcessLocked)
+		t.Fatalf("expected ActiveTaskCount=3 and ProcessLocked=true (excluding uploading), got count=%d locked=%v", ov.ActiveTaskCount, ov.Env.ProcessLocked)
+	}
+
+	// Verify upload-only overview keeps ActiveTask non-nil and session activity busy while ActiveTaskCount==0.
+	uploadOnlyOv := &DeviceOverview{
+		Tasks: []TaskStatus{{ID: "jasna_up_only", Stage: "uploading"}},
+	}
+	recomputeOverviewTaskStats(uploadOnlyOv, 1)
+	if uploadOnlyOv.ActiveTaskCount != 0 || uploadOnlyOv.Env.ProcessLocked || uploadOnlyOv.ActiveTask == nil || uploadOnlyOv.ActiveTask.ID != "jasna_up_only" {
+		t.Fatalf("expected upload-only overview ActiveTaskCount=0, ProcessLocked=false, ActiveTask=jasna_up_only, got %+v", uploadOnlyOv)
+	}
+	mgr := NewManager(&spyRunner{}, nil, nil, nil)
+	defer mgr.Shutdown()
+	mgr.mu.Lock()
+	mgr.overviewCache["sess_upload_only"] = overviewCacheEntry{fetchedAt: time.Now(), data: uploadOnlyOv}
+	summary := mgr.computeSessionActivityLocked("sess_upload_only")
+	mgr.mu.Unlock()
+	if !summary.Busy || summary.Label != "Jasna 上传中" {
+		t.Fatalf("expected Busy=true with label 'Jasna 上传中' during upload, got %+v", summary)
 	}
 }
 
@@ -3997,5 +4016,92 @@ func TestHydrateOverviewPreservesRetryingProgressText(t *testing.T) {
 	tk2 := byID["jasna_retry_txt2"]
 	if tk2.ProgressText != "fallback error text" {
 		t.Fatalf("expected fallback to Error when ProgressText is empty, got %q", tk2.ProgressText)
+	}
+}
+
+func TestSubmitTaskExpandsTildePathsForColabOutputDir(t *testing.T) {
+	tmp := t.TempDir()
+	sessionsPath := filepath.Join(tmp, "sessions.json")
+	_ = os.WriteFile(sessionsPath, []byte(`{"sess_tilde":{"name":"sess_tilde","endpoint":"ep_tilde"}}`), 0o600)
+	store, err := config.NewStore(filepath.Join(tmp, "cfg.json"), config.AppOverrides{SessionConfigPath: sessionsPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if _, err := store.Update(func(c *config.AppConfig) {
+		c.Jasna.JasnaRoot = "~/jasna-pipeline"
+		c.Jasna.DownloadDir = "~/jasna-inputs"
+		c.Jasna.OutputDir = "~/jasna-work/outputs"
+		c.Jasna.AutoUpload = true
+		c.Jasna.UploadMode = "local_dir"
+		c.Jasna.LocalCopyDir = "~/jasna-archive"
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var capturedManifest map[string]any
+	var capturedStatus map[string]any
+	spy := &spyRunner{
+		onRun: func(args []string, script string) (colab.RunResult, error) {
+			if strings.Contains(script, workerReadySentinel) {
+				return colab.RunResult{Stdout: workerReadySentinel + "\n"}, nil
+			}
+			if strings.Contains(script, "task-submit") {
+				const b64Prefix = `_in = base64.b64decode("`
+				if idx := strings.Index(script, b64Prefix); idx >= 0 {
+					rest := script[idx+len(b64Prefix):]
+					if end := strings.Index(rest, `"`); end > 0 {
+						if raw, dErr := base64.StdEncoding.DecodeString(rest[:end]); dErr == nil {
+							var body map[string]any
+							if json.Unmarshal(raw, &body) == nil {
+								capturedManifest, _ = body["manifest"].(map[string]any)
+								capturedStatus, _ = body["status"].(map[string]any)
+							}
+						}
+					}
+				}
+				return colab.RunResult{
+					Stdout: submitSentinel + `{"id":"jasna_deadbeef","stage":"queued","model":"ltx-undistilled"}` + "\n",
+				}, nil
+			}
+			return colab.RunResult{}, nil
+		},
+	}
+
+	nodeReg := nodes.NewRegistry(store, nil)
+	mgr := NewManager(spy, store, nil, nil)
+	mgr.SetRegistry(nodeReg)
+	mgr.mu.Lock()
+	mgr.workerReady["sess_tilde"] = workerbin.SHA256()
+	mgr.mu.Unlock()
+	defer mgr.Shutdown()
+
+	req := SubmitTaskRequest{
+		PoolTaskID:  "mt_tilde_out",
+		Mode:        "run",
+		InputSource: "url",
+		VideoURL:    "https://cdn.example.com/sdam-8303.mp4",
+		Model:       "ltx-undistilled",
+	}
+	if _, err := mgr.submitTaskToNode(context.Background(), "sess_tilde", req); err != nil {
+		t.Fatalf("submitTaskToNode failed: %v", err)
+	}
+	if capturedManifest == nil || capturedStatus == nil {
+		t.Fatalf("expected captured task-submit payload")
+	}
+
+	manifestOut, _ := capturedManifest["output_path"].(string)
+	statusOut, _ := capturedStatus["output_path"].(string)
+	if !strings.HasPrefix(manifestOut, "/root/jasna-work/outputs/sdam-8303-LTX-") || manifestOut != statusOut {
+		t.Fatalf("expected expanded /root/jasna-work/outputs path, got manifest=%q status=%q", manifestOut, statusOut)
+	}
+	if localDir, _ := capturedManifest["local_copy_dir"].(string); localDir != "/root/jasna-archive" {
+		t.Fatalf("expected expanded local_copy_dir /root/jasna-archive, got %q", localDir)
+	}
+	if jr, _ := capturedManifest["jasna_root"].(string); jr != "/root/jasna-pipeline" {
+		t.Fatalf("expected expanded jasna_root /root/jasna-pipeline, got %q", jr)
+	}
+	if dl, _ := capturedManifest["download_dir"].(string); dl != "/root/jasna-inputs" {
+		t.Fatalf("expected expanded download_dir /root/jasna-inputs, got %q", dl)
 	}
 }

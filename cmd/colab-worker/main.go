@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	workerVersion = "2.6.7"
+	workerVersion = "2.6.9"
 
 	overviewSentinel             = "__COLAB_WEB_JASNA_OVERVIEW__"
 	logsSentinel                 = "__COLAB_WEB_JASNA_LOGS__"
@@ -417,6 +417,23 @@ func listRunningJasna(excludeSession string) []string {
 	return res
 }
 
+func listComputeJasnaSessions(excludeSession string) []string {
+	sessions := listRunningJasna(excludeSession)
+	if len(sessions) == 0 {
+		return nil
+	}
+	var res []string
+	for _, s := range sessions {
+		tid := strings.TrimPrefix(s, "cw_")
+		var st TaskStatus
+		if loadJSON(filepath.Join(stateBase, tid, "status.json"), &st) == nil && !isTaskOccupyingComputeSlot(st) {
+			continue
+		}
+		res = append(res, s)
+	}
+	return res
+}
+
 func isDeployRunning() bool {
 	return isTmuxSessionBusy(deployTmuxName)
 }
@@ -500,7 +517,23 @@ func renameFileWithSuffix(filePath, uploadSuffix string, logFn func(string)) (st
 	}
 	renamedFile := filepath.Join(dir, renamedBase)
 	if filePath != renamedFile {
+		hasNonEmptyTarget := func() bool {
+			st, statErr := os.Stat(renamedFile)
+			return statErr == nil && !st.IsDir() && st.Size() > 0
+		}
+		if !fileExists(filePath) && hasNonEmptyTarget() {
+			if logFn != nil {
+				logFn("[jasna-studio] 检测到目标后缀文件已存在，跳过重复重命名: " + renamedFile)
+			}
+			return renamedFile, nil
+		}
 		if err := os.Rename(filePath, renamedFile); err != nil {
+			if os.IsNotExist(err) && hasNonEmptyTarget() {
+				if logFn != nil {
+					logFn("[jasna-studio] 检测到目标后缀文件已存在，跳过重复重命名: " + renamedFile)
+				}
+				return renamedFile, nil
+			}
 			return filePath, err
 		}
 		if logFn != nil {

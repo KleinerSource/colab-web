@@ -1391,3 +1391,82 @@ func (m *telemetryBusyMockRunner) Run(ctx context.Context, opts colab.RunOptions
 func (m *telemetryBusyMockRunner) RunStream(ctx context.Context, opts colab.RunOptions, onLine colab.StreamCallback, args ...string) (colab.RunResult, error) {
 	return m.Run(ctx, opts, args...)
 }
+
+func TestUpdateSettingsColabDispatchLimitsAndAutoRelease(t *testing.T) {
+	tmp := t.TempDir()
+	store, err := config.NewStore(filepath.Join(tmp, "webcfg.json"), config.AppOverrides{
+		ColabBin:          "nonexistent-colab-binary-for-test",
+		SessionConfigPath: filepath.Join(tmp, "sessions.json"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	runner := &idleStatusStopMockRunner{}
+	svc := colab.NewService(runner, store)
+	defer svc.Shutdown()
+	srv := New(Options{
+		Store:     store,
+		ColabSvc:  svc,
+		Terminal:  terminal.NewBridge(runner, store, nil),
+		AuthToken: "secret-123",
+	})
+	h := srv.Handler()
+
+	// 1. Valid save with per-device dispatch minimums and idle auto-release enabled.
+	req := httptest.NewRequest(http.MethodPut, "/api/settings", strings.NewReader(`{
+		"auth_mode":"oauth2",
+		"colab_dispatch_min_remaining_hours":{"g4":4,"l4":1},
+		"colab_auto_release_idle_enabled":true,
+		"colab_auto_release_idle_hours":1.5
+	}`))
+	req.Header.Set("Authorization", "Bearer secret-123")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 saving valid settings, got %d %s", rec.Code, rec.Body.String())
+	}
+	got := store.Get()
+	if got.ColabDispatchMinRemainingHours["G4"] != 4 || got.ColabDispatchMinRemainingHours["L4"] != 1 {
+		t.Fatalf("expected G4=4, L4=1 dispatch limits, got %+v", got.ColabDispatchMinRemainingHours)
+	}
+	if !got.ColabAutoReleaseIdleEnabled || got.ColabAutoReleaseIdleHours != 1.5 {
+		t.Fatalf("expected auto-release enabled at 1.5h, got enabled=%v hours=%.2f", got.ColabAutoReleaseIdleEnabled, got.ColabAutoReleaseIdleHours)
+	}
+
+	// 2. Partial PUT omitting new fields preserves existing values.
+	reqKeep := httptest.NewRequest(http.MethodPut, "/api/settings", strings.NewReader(`{"auth_mode":"oauth2"}`))
+	reqKeep.Header.Set("Authorization", "Bearer secret-123")
+	recKeep := httptest.NewRecorder()
+	h.ServeHTTP(recKeep, reqKeep)
+	if recKeep.Code != http.StatusOK {
+		t.Fatalf("expected 200 on partial settings save, got %d %s", recKeep.Code, recKeep.Body.String())
+	}
+	kept := store.Get()
+	if kept.ColabDispatchMinRemainingHours["G4"] != 4 || !kept.ColabAutoReleaseIdleEnabled {
+		t.Fatalf("expected omitted fields preserved, got %+v", kept)
+	}
+
+	// 3. Invalid threshold returns 400.
+	reqBad := httptest.NewRequest(http.MethodPut, "/api/settings", strings.NewReader(`{"auth_mode":"oauth2","colab_auto_release_idle_hours":0.05}`))
+	reqBad.Header.Set("Authorization", "Bearer secret-123")
+	recBad := httptest.NewRecorder()
+	h.ServeHTTP(recBad, reqBad)
+	if recBad.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for out-of-range auto-release hours, got %d %s", recBad.Code, recBad.Body.String())
+	}
+
+	// 4. Explicit empty map clears dispatch limits.
+	reqClear := httptest.NewRequest(http.MethodPut, "/api/settings", strings.NewReader(`{"auth_mode":"oauth2","colab_dispatch_min_remaining_hours":{},"colab_auto_release_idle_enabled":false}`))
+	reqClear.Header.Set("Authorization", "Bearer secret-123")
+	recClear := httptest.NewRecorder()
+	h.ServeHTTP(recClear, reqClear)
+	if recClear.Code != http.StatusOK {
+		t.Fatalf("expected 200 clearing dispatch limits, got %d %s", recClear.Code, recClear.Body.String())
+	}
+	cleared := store.Get()
+	if len(cleared.ColabDispatchMinRemainingHours) != 0 || cleared.ColabAutoReleaseIdleEnabled {
+		t.Fatalf("expected cleared dispatch limits and disabled auto-release, got %+v", cleared)
+	}
+}

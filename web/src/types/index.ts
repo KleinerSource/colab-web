@@ -817,6 +817,7 @@ export interface JasnaTaskItemStatus {
     | 'upscaling'
     | 'exporting'
     | 'uploading'
+    | 'retrying'
     | 'succeeded'
     | 'failed'
     | 'cancelled'
@@ -866,6 +867,7 @@ export interface JasnaTaskStatus {
     | 'upscaling'
     | 'exporting'
     | 'uploading'
+    | 'retrying'
     | 'succeeded'
     | 'failed'
     | 'cancelled';
@@ -1033,6 +1035,9 @@ export interface AppConfig {
   runtime_alert_interval_hours: number;
   colab_runtime_hours_pro: number;
   colab_runtime_hours_pro_plus: number;
+  colab_dispatch_min_remaining_hours?: Record<string, number>;
+  colab_auto_release_idle_enabled?: boolean;
+  colab_auto_release_idle_hours?: number;
   auto_refresh_sec: number;
   language: string;
   telegram: TelegramConfig;
@@ -1333,6 +1338,11 @@ export interface NodeScheduleCandidate {
   eligible_for_trial: boolean;
   ineligible_reasons?: string[];
   license_cooldown_until?: string;
+  colab_device_type?: string;
+  colab_remaining_hours?: number;
+  colab_dispatch_min_hours?: number;
+  colab_dispatch_blocked?: boolean;
+  colab_dispatch_block_reason?: string;
   score: number;
 }
 

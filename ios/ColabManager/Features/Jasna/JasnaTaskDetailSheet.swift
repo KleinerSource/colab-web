@@ -101,6 +101,14 @@ struct JasnaTaskDetailSheet: View {
         (task.stage == "succeeded" ? 100.0 : task.progress) / 100.0
     }
 
+    private var isStuckUploadRetry: Bool {
+        task.localOnly != true &&
+        task.stage == "retrying" &&
+        task.lastStage == "uploading" &&
+        task.mode == "run" &&
+        !(task.outputPath ?? "").isEmpty
+    }
+
     private var canTriggerUploadRetry: Bool {
         guard task.localOnly != true, !task.tmuxAlive else { return false }
         if task.stage == "failed" && task.lastStage == "uploading" { return true }
@@ -700,6 +708,17 @@ struct JasnaTaskDetailSheet: View {
                         }
                         .disabled(isCancelling)
                     } else if task.isActive || task.tmuxAlive {
+                        if isStuckUploadRetry {
+                            ActionPillButton(
+                                title: "重试上传",
+                                icon: "icloud.and.arrow.up",
+                                tint: .indigo,
+                                variant: .tinted,
+                                size: .regular
+                            ) {
+                                Task { await onRetryUpload() }
+                            }
+                        }
                         ActionPillButton(
                             title: isCancelling ? "停止中..." : "停止任务",
                             icon: "stop.fill",

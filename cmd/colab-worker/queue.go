@@ -98,7 +98,7 @@ func resolveTaskTmuxName(tdir, taskID string) string {
 }
 
 func activeJasnaCount(excludeSession, jasnaRoot string) int {
-	tmuxCnt := len(listRunningJasna(excludeSession))
+	tmuxCnt := len(listComputeJasnaSessions(excludeSession))
 	slotCnt := countHeldProcessSlots(jasnaRoot)
 	if slotCnt > tmuxCnt {
 		return slotCnt

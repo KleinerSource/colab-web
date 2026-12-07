@@ -152,6 +152,7 @@ func (s *Server) bindEventHooks() {
 					s.recordRuntimeAlert(alert)
 				}
 			}
+			s.maybeAutoReleaseIdleColabSessions(list)
 			if s.store != nil {
 				s.broadcastAccountsChanged()
 			}
@@ -192,6 +193,7 @@ func (s *Server) bindEventHooks() {
 						s.recordRuntimeAlert(alert)
 					}
 				}
+				s.maybeAutoReleaseIdleColabSessions(list)
 				if s.store != nil {
 					s.broadcastAccountsChanged()
 				}

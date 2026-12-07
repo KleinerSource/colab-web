@@ -2718,7 +2718,7 @@ func TestRunSingleModeAppliesUpdatedUploadDirAfterInference(t *testing.T) {
 				_ = saveJSONAtomic(stPath, st)
 			}
 
-			if err := runSingleMode(context.Background(), &m, &st, tdir, stPath, setStage, func(string) {}, nil); err != nil {
+			if err := runSingleMode(context.Background(), &m, &st, tdir, stPath, setStage, func(string) {}, nil, nil); err != nil {
 				t.Fatalf("runSingleMode failed: %v", err)
 			}
 
@@ -2935,7 +2935,7 @@ func TestRunBatchModeReloadsUploadConfigMidBatch(t *testing.T) {
 		_ = saveJSONAtomic(stPath, st)
 	}
 
-	if err := runBatchMode(context.Background(), &m, &st, tdir, stPath, setStage, func(string) {}, nil); err != nil {
+	if err := runBatchMode(context.Background(), &m, &st, tdir, stPath, setStage, func(string) {}, nil, nil); err != nil {
 		t.Fatalf("runBatchMode failed: %v", err)
 	}
 
@@ -3154,5 +3154,233 @@ func TestFindActiveRemoteTaskForPoolLocked(t *testing.T) {
 	dupWaitID, dupWait := findActiveRemoteTaskForPoolLocked("mt_8578db4c", "jasna_new0007", isAlive)
 	if !dupWait || dupWaitID != "jasna_wait0006" {
 		t.Fatalf("expected duplicate waiting task jasna_wait0006, got dup=%v id=%q", dupWait, dupWaitID)
+	}
+}
+
+func TestRenameFileWithSuffixIdempotentWhenTargetAlreadyExists(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("USERPROFILE", tmpHome)
+
+	outDir := filepath.Join(tmpHome, "jasna-work", "outputs")
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	zipPath := filepath.Join(outDir, "sdam-8303-LTX-e9f46fe7.zip")
+	if err := os.WriteFile(zipPath, []byte("renamed-video-bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := renameFileWithSuffix("~/jasna-work/outputs/sdam-8303-LTX-e9f46fe7.mp4", ".zip", nil)
+	if err != nil {
+		t.Fatalf("expected idempotent renameFileWithSuffix to succeed when .zip already exists, got %v", err)
+	}
+	if got != zipPath {
+		t.Fatalf("expected %q, got %q", zipPath, got)
+	}
+}
+
+func TestReloadTaskUploadConfigExpandsTildeLocalCopyDir(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("USERPROFILE", tmpHome)
+
+	tdir := t.TempDir()
+	manifest := TaskManifest{
+		ID:           "jasna_reload1",
+		Mode:         "run",
+		AutoUpload:   true,
+		UploadMode:   "local_dir",
+		LocalCopyDir: "~/jasna-archive",
+	}
+	if err := saveJSONAtomic(filepath.Join(tdir, "manifest.json"), manifest); err != nil {
+		t.Fatal(err)
+	}
+
+	m := TaskManifest{
+		ID:           "jasna_reload1",
+		Mode:         "run",
+		AutoUpload:   true,
+		UploadMode:   "local_dir",
+		LocalCopyDir: filepath.Join(tmpHome, "jasna-archive"),
+	}
+	if changed := reloadTaskUploadConfig(tdir, &m, nil); changed {
+		t.Fatalf("expected no spurious reload when tilde and expanded LocalCopyDir match")
+	}
+
+	manifest.LocalCopyDir = "~/jasna-archive-new"
+	if err := saveJSONAtomic(filepath.Join(tdir, "manifest.json"), manifest); err != nil {
+		t.Fatal(err)
+	}
+	if changed := reloadTaskUploadConfig(tdir, &m, nil); !changed {
+		t.Fatalf("expected reload when LocalCopyDir changed")
+	}
+	wantNew := filepath.Join(tmpHome, "jasna-archive-new")
+	if m.LocalCopyDir != wantNew {
+		t.Fatalf("expected expanded LocalCopyDir %q, got %q", wantNew, m.LocalCopyDir)
+	}
+}
+
+func TestCanTakeOverUploadRetry(t *testing.T) {
+	if !canTakeOverUploadRetry(TaskStatus{Stage: "retrying", LastStage: "uploading"}) {
+		t.Fatalf("expected retrying+uploading to allow takeover")
+	}
+	if canTakeOverUploadRetry(TaskStatus{Stage: "uploading", LastStage: "uploading"}) {
+		t.Fatalf("expected active uploading not to trigger takeover")
+	}
+	if canTakeOverUploadRetry(TaskStatus{Stage: "retrying", LastStage: "processing"}) {
+		t.Fatalf("expected retrying+processing not to trigger upload takeover")
+	}
+}
+
+func TestRunSingleModeUploadEmitsUploadingStageOnceAndHandlesTilde(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("USERPROFILE", tmpHome)
+
+	prevState := stateBase
+	stateBase = filepath.Join(t.TempDir(), "state")
+	defer func() { stateBase = prevState }()
+
+	taskID := "jasna_single_up"
+	tdir := filepath.Join(stateBase, taskID)
+	stPath := filepath.Join(tdir, "status.json")
+	outFile := filepath.Join(tmpHome, "jasna-work", "outputs", "clip-LTX.mp4")
+	if err := os.MkdirAll(filepath.Dir(outFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(outFile, []byte("video-payload"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFileAtomic(filepath.Join(tdir, "infer.done"), []byte("ok\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	m := TaskManifest{
+		ID:           taskID,
+		Mode:         "run",
+		InputSource:  "remote",
+		InputPath:    filepath.Join(tmpHome, "clip.mp4"),
+		OutputPath:   "~/jasna-work/outputs/clip-LTX.mp4",
+		AutoUpload:   true,
+		UploadMode:   "local_dir",
+		UploadSuffix: ".zip",
+		LocalCopyDir: "~/jasna-archive",
+	}
+	st := TaskStatus{
+		ID:         taskID,
+		Mode:       "run",
+		OutputPath: m.OutputPath,
+	}
+	if err := saveJSONAtomic(filepath.Join(tdir, "manifest.json"), m); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveJSONAtomic(stPath, st); err != nil {
+		t.Fatal(err)
+	}
+
+	var stageTransitions []string
+	var releasedAtStage string
+	var releasedDispatchWaiting bool
+	releasedCalled := false
+	setStage := func(stage string, rc int, errMsg, rpath, outp string) {
+		stageTransitions = append(stageTransitions, stage)
+		st.Stage = stage
+		st.ExitCode = rc
+		st.Error = errMsg
+		if rpath != "" {
+			st.RemotePath = rpath
+		}
+		if outp != "" {
+			st.OutputPath = outp
+		}
+	}
+
+	if err := runSingleMode(context.Background(), &m, &st, tdir, stPath, setStage, func(string) {}, func(string, byte) {}, func(dispatchWaiting bool) {
+		releasedCalled = true
+		releasedDispatchWaiting = dispatchWaiting
+		releasedAtStage = st.Stage
+	}); err != nil {
+		t.Fatalf("runSingleMode failed: %v", err)
+	}
+
+	if !releasedCalled || !releasedDispatchWaiting || releasedAtStage != "uploading" {
+		t.Fatalf("expected releaseComputeSlot(true) at uploading stage before upload, got called=%v dispatch=%v stage=%q",
+			releasedCalled, releasedDispatchWaiting, releasedAtStage)
+	}
+
+	uploadingCount := 0
+	for _, s := range stageTransitions {
+		if s == "uploading" {
+			uploadingCount++
+		}
+	}
+	if uploadingCount != 1 {
+		t.Fatalf("expected exactly 1 uploading stage emission on first attempt, got %d (%v)", uploadingCount, stageTransitions)
+	}
+	wantDst := filepath.Join(tmpHome, "jasna-archive", "clip-LTX.zip")
+	if st.Stage != "succeeded" || st.RemotePath != wantDst || !fileExists(wantDst) {
+		t.Fatalf("expected succeeded upload to %q, got stage=%q remote=%q", wantDst, st.Stage, st.RemotePath)
+	}
+}
+
+func TestIsTaskOccupyingComputeSlot(t *testing.T) {
+	if isTaskOccupyingComputeSlot(TaskStatus{Stage: "uploading"}) {
+		t.Fatalf("expected single uploading task not to occupy compute slot")
+	}
+	if isTaskOccupyingComputeSlot(TaskStatus{Stage: "retrying", LastStage: "uploading"}) {
+		t.Fatalf("expected retrying+uploading task not to occupy compute slot")
+	}
+	if !isTaskOccupyingComputeSlot(TaskStatus{Stage: "processing"}) {
+		t.Fatalf("expected processing task to occupy compute slot")
+	}
+	if !isTaskOccupyingComputeSlot(TaskStatus{Stage: "retrying", LastStage: "processing"}) {
+		t.Fatalf("expected retrying+processing task to occupy compute slot")
+	}
+	midBatch := TaskStatus{
+		InputSource:      "batch",
+		Stage:            "uploading",
+		CurrentItemIndex: 0,
+		Items: []TaskItemStatus{
+			{Index: 0, Stage: "uploading"},
+			{Index: 1, Stage: "pending"},
+		},
+	}
+	if !isTaskOccupyingComputeSlot(midBatch) {
+		t.Fatalf("expected mid-batch task with pending items to still occupy compute slot")
+	}
+	lastBatch := TaskStatus{
+		InputSource:      "batch",
+		Stage:            "uploading",
+		CurrentItemIndex: 1,
+		Items: []TaskItemStatus{
+			{Index: 0, Stage: "succeeded"},
+			{Index: 1, Stage: "uploading"},
+		},
+	}
+	if isTaskOccupyingComputeSlot(lastBatch) {
+		t.Fatalf("expected final-item uploading batch task not to occupy compute slot")
+	}
+	dirPending := TaskStatus{
+		InputSource: "dir",
+		Stage:       "uploading",
+		Items: []TaskItemStatus{
+			{Index: 0, Stage: "uploading"},
+			{Index: 1, Stage: "processing"},
+		},
+	}
+	if !isTaskOccupyingComputeSlot(dirPending) {
+		t.Fatalf("expected dir task with active inference item to occupy compute slot")
+	}
+	dirDone := TaskStatus{
+		InputSource: "dir",
+		Stage:       "uploading",
+		Items: []TaskItemStatus{
+			{Index: 0, Stage: "succeeded"},
+			{Index: 1, Stage: "uploading"},
+		},
+	}
+	if isTaskOccupyingComputeSlot(dirDone) {
+		t.Fatalf("expected dir task with no remaining inference items not to occupy compute slot")
 	}
 }

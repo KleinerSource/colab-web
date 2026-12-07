@@ -246,3 +246,45 @@ func TestNormalizeColabSessionsBackfillsConnectURL(t *testing.T) {
 		t.Fatalf("expected empty ConnectURL when endpoint is empty, got %q", got[2].ConnectURL)
 	}
 }
+
+func TestResolveNodePathsAndHomeExpandsTildeForColab(t *testing.T) {
+	tmp := t.TempDir()
+	store, err := config.NewStore(filepath.Join(tmp, "config.json"), config.AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	if _, err := store.Update(func(c *config.AppConfig) {
+		c.Jasna.JasnaRoot = "~/jasna-pipeline"
+		c.Jasna.DownloadDir = "~/jasna-inputs"
+		c.Jasna.OutputDir = "~/jasna-work/outputs"
+	}); err != nil {
+		t.Fatal(err)
+	}
+	addedNode, err := store.AddSSHNode(config.SSHNodeConfig{
+		Name: "GPU Node",
+		Host: "10.0.0.2",
+		User: "ubuntu",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	reg := NewRegistry(store, nil)
+
+	if home := reg.ResolveNodeHome("acc_a::T4-1"); home != "/root" {
+		t.Fatalf("expected Colab home /root, got %q", home)
+	}
+	if home := reg.ResolveNodeHome(FormatSSHNodeKey(addedNode.ID)); home != "/home/ubuntu" {
+		t.Fatalf("expected SSH non-root home /home/ubuntu, got %q", home)
+	}
+	if home := reg.ResolveNodeHome("local::host"); home == "" {
+		t.Fatalf("expected non-empty local node home")
+	}
+
+	wd, jr, dl, od := reg.ResolveNodePathsFull("acc_a::T4-1")
+	if wd != "/content" || jr != "/root/jasna-pipeline" || dl != "/root/jasna-inputs" || od != "/root/jasna-work/outputs" {
+		t.Fatalf("expected Colab tilde paths expanded under /root, got wd=%q jr=%q dl=%q od=%q", wd, jr, dl, od)
+	}
+}

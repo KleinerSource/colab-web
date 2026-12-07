@@ -802,7 +802,12 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
               const nodeRunningCount = Math.max(
                 node.running_task_count ?? 0,
                 node.active_slots ?? 0,
-                runningTasks.filter((t) => t.assigned_node === node.node_key && t.stage !== 'waiting').length,
+                runningTasks.filter(
+                  (t) =>
+                    t.assigned_node === node.node_key &&
+                    t.stage !== 'waiting' &&
+                    !(t.stage === 'uploading' || (t.stage === 'retrying' && t.last_stage === 'uploading')),
+                ).length,
               );
               const isRunningRepair =
                 node.online && node.overview_ready && node.jasna_installed && !isDeploying && nodeRunningCount > 0;

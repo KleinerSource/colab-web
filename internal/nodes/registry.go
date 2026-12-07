@@ -427,6 +427,40 @@ func (r *Registry) refreshLocalAndSSHNodesWithSkip(ctx context.Context, forcePro
 	return out
 }
 
+// ResolveNodeHome returns the canonical home directory on the target node for ~ expansion.
+func (r *Registry) ResolveNodeHome(rawKey string) string {
+	nk, err := ParseNodeKey(rawKey)
+	if err != nil {
+		return "/root"
+	}
+	switch nk.Provider {
+	case ProviderLocal:
+		home, _ := os.UserHomeDir()
+		if strings.TrimSpace(home) == "" {
+			return "/root"
+		}
+		return strings.TrimRight(strings.TrimSpace(home), "/")
+	case ProviderSSH:
+		r.mu.RLock()
+		probe := r.probeCache[nk.Raw]
+		r.mu.RUnlock()
+		if home := strings.TrimSpace(probe.HomeDir); home != "" {
+			return strings.TrimRight(home, "/")
+		}
+		if r.store != nil {
+			if node, ok := r.store.GetSSHNode(nk.ID); ok {
+				if node.User == "" || node.User == "root" || node.EffectiveSudoEnabled() {
+					return "/root"
+				}
+				return "/home/" + node.User
+			}
+		}
+		return "/root"
+	default:
+		return "/root"
+	}
+}
+
 // ResolveNodePaths returns effective (workDir, jasnaRoot, downloadDir) for any node key.
 func (r *Registry) ResolveNodePaths(rawKey string) (workDir, jasnaRoot, downloadDir string) {
 	workDir, jasnaRoot, downloadDir, _ = r.ResolveNodePathsFull(rawKey)
@@ -502,7 +536,10 @@ func (r *Registry) ResolveNodePathsFull(rawKey string) (workDir, jasnaRoot, down
 
 	default:
 		jCfg := r.store.ResolveColabSessionJasnaConfig(nk.AccountID, nk.Raw)
-		return "/content", jCfg.JasnaRoot, jCfg.DownloadDir, strings.TrimSpace(jCfg.OutputDir)
+		return "/content",
+			config.ExpandUnixTilde(jCfg.JasnaRoot, "/root"),
+			config.ExpandUnixTilde(jCfg.DownloadDir, "/root"),
+			config.ExpandUnixTilde(strings.TrimSpace(jCfg.OutputDir), "/root")
 	}
 }
 

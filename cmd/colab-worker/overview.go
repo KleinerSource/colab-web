@@ -779,6 +779,40 @@ func hasResumeCache(t *TaskStatus, tdir string) bool {
 	return false
 }
 
+func isTaskUploadOnly(t TaskStatus) bool {
+	stage := strings.ToLower(strings.TrimSpace(t.Stage))
+	if stage != "uploading" && !(stage == "retrying" && strings.EqualFold(strings.TrimSpace(t.LastStage), "uploading")) {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(t.InputSource), "dir") && len(t.Items) > 0 {
+		for _, it := range t.Items {
+			switch strings.ToLower(strings.TrimSpace(it.Stage)) {
+			case "pending", "downloading", "processing", "scanning", "encoding", "denoising", "upscaling", "exporting":
+				return false
+			}
+		}
+	}
+	if strings.EqualFold(strings.TrimSpace(t.InputSource), "batch") && len(t.Items) > 1 {
+		for i, it := range t.Items {
+			if i == t.CurrentItemIndex {
+				continue
+			}
+			switch strings.ToLower(strings.TrimSpace(it.Stage)) {
+			case "pending", "downloading", "processing", "scanning", "encoding", "denoising", "upscaling", "exporting":
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func isTaskOccupyingComputeSlot(t TaskStatus) bool {
+	if !isActiveTaskStage(t.Stage) {
+		return false
+	}
+	return !isTaskUploadOnly(t)
+}
+
 func isActiveTaskStage(stage string) bool {
 	switch stage {
 	case "queued", "downloading", "downloading_weights", "activating", "scanning", "encoding", "denoising", "processing", "upscaling", "exporting", "uploading", "retrying":
@@ -1012,7 +1046,8 @@ func collectOverviewWithWorkDir(jasnaRoot, workDir string, maxConc int, state *w
 
 	tasks := []TaskStatus{}
 	taskTails := map[string]string{}
-	runningCnt := 0
+	runningAnyCnt := 0
+	runningComputeCnt := 0
 	hasWaiting := false
 
 	stPaths, _ := filepath.Glob(filepath.Join(stateBase, "jasna_*", "status.json"))
@@ -1080,7 +1115,10 @@ func collectOverviewWithWorkDir(jasnaRoot, workDir string, maxConc int, state *w
 		}
 
 		if isActiveTaskStage(t.Stage) || (alive && !isTerminalTaskStage(t.Stage)) {
-			runningCnt++
+			runningAnyCnt++
+		}
+		if isTaskOccupyingComputeSlot(t) || (alive && !isTerminalTaskStage(t.Stage) && !isTaskUploadOnly(t)) {
+			runningComputeCnt++
 		}
 		if t.Stage == "waiting" || isActiveTaskStage(t.Stage) || (alive && !isTerminalTaskStage(t.Stage)) {
 			var tm TaskManifest
@@ -1112,7 +1150,7 @@ func collectOverviewWithWorkDir(jasnaRoot, workDir string, maxConc int, state *w
 		taskTails[tid] = buildSmartTailCached(filepath.Join(tdir, "task.log"), livePaneName, state)
 	}
 
-	if runningCnt == 0 && hasWaiting && env.ActiveSlots == 0 && !env.InstallLocked {
+	if runningComputeCnt == 0 && hasWaiting && env.ActiveSlots == 0 && !env.InstallLocked {
 		var dispatchedTID string
 		_ = withQueueLock(func() error {
 			dtid, _ := dispatchNextWaitingLocked("", maxConc, jasnaRoot)
@@ -1206,6 +1244,6 @@ func collectOverviewWithWorkDir(jasnaRoot, workDir string, maxConc int, state *w
 		TaskTails:    taskTails,
 		TmuxSessions: tmuxSessions,
 	}
-	hasActive := runningCnt > 0 || (deploy != nil && deploy.Stage == "deploying") || env.ActiveSlots > 0 || env.InstallLocked
+	hasActive := runningAnyCnt > 0 || (deploy != nil && deploy.Stage == "deploying") || env.ActiveSlots > 0 || env.InstallLocked
 	return payload, hasActive
 }

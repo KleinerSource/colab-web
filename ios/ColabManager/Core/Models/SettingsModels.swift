@@ -113,6 +113,9 @@ struct AppConfig: Codable, Equatable {
     var runtimeAlertIntervalHours: Int
     var colabRuntimeHoursPro: Double
     var colabRuntimeHoursProPlus: Double
+    var colabDispatchMinRemainingHours: [String: Double]
+    var colabAutoReleaseIdleEnabled: Bool
+    var colabAutoReleaseIdleHours: Double
     var autoRefreshSec: Int
     var language: String
     var telegram: TelegramConfig
@@ -131,6 +134,9 @@ struct AppConfig: Codable, Equatable {
         case runtimeAlertIntervalHours = "runtime_alert_interval_hours"
         case colabRuntimeHoursPro = "colab_runtime_hours_pro"
         case colabRuntimeHoursProPlus = "colab_runtime_hours_pro_plus"
+        case colabDispatchMinRemainingHours = "colab_dispatch_min_remaining_hours"
+        case colabAutoReleaseIdleEnabled = "colab_auto_release_idle_enabled"
+        case colabAutoReleaseIdleHours = "colab_auto_release_idle_hours"
         case autoRefreshSec = "auto_refresh_sec"
         case language
         case telegram
@@ -150,6 +156,9 @@ struct AppConfig: Codable, Equatable {
         runtimeAlertIntervalHours: Int = 6,
         colabRuntimeHoursPro: Double = SessionRuntimeStats.standardColabRuntimeHours,
         colabRuntimeHoursProPlus: Double = SessionRuntimeStats.proPlusColabRuntimeHours,
+        colabDispatchMinRemainingHours: [String: Double] = [:],
+        colabAutoReleaseIdleEnabled: Bool = false,
+        colabAutoReleaseIdleHours: Double = 1.0,
         autoRefreshSec: Int = 15,
         language: String = "zh",
         telegram: TelegramConfig = TelegramConfig()
@@ -167,6 +176,9 @@ struct AppConfig: Codable, Equatable {
         self.runtimeAlertIntervalHours = runtimeAlertIntervalHours
         self.colabRuntimeHoursPro = colabRuntimeHoursPro
         self.colabRuntimeHoursProPlus = colabRuntimeHoursProPlus
+        self.colabDispatchMinRemainingHours = colabDispatchMinRemainingHours
+        self.colabAutoReleaseIdleEnabled = colabAutoReleaseIdleEnabled
+        self.colabAutoReleaseIdleHours = colabAutoReleaseIdleHours
         self.autoRefreshSec = autoRefreshSec
         self.language = language
         self.telegram = telegram
@@ -189,6 +201,10 @@ struct AppConfig: Codable, Equatable {
         colabRuntimeHoursPro = decodedPro > 0 ? decodedPro : SessionRuntimeStats.standardColabRuntimeHours
         let decodedProPlus = try c.decodeIfPresent(Double.self, forKey: .colabRuntimeHoursProPlus) ?? SessionRuntimeStats.proPlusColabRuntimeHours
         colabRuntimeHoursProPlus = decodedProPlus > 0 ? decodedProPlus : SessionRuntimeStats.proPlusColabRuntimeHours
+        colabDispatchMinRemainingHours = try c.decodeIfPresent([String: Double].self, forKey: .colabDispatchMinRemainingHours) ?? [:]
+        colabAutoReleaseIdleEnabled = try c.decodeIfPresent(Bool.self, forKey: .colabAutoReleaseIdleEnabled) ?? false
+        let decodedAutoRel = try c.decodeIfPresent(Double.self, forKey: .colabAutoReleaseIdleHours) ?? 1.0
+        colabAutoReleaseIdleHours = decodedAutoRel > 0 ? decodedAutoRel : 1.0
         autoRefreshSec = try c.decodeIfPresent(Int.self, forKey: .autoRefreshSec) ?? 15
         language = try c.decodeIfPresent(String.self, forKey: .language) ?? "zh"
         telegram = try c.decodeIfPresent(TelegramConfig.self, forKey: .telegram) ?? TelegramConfig()
@@ -209,6 +225,9 @@ struct AppConfigUpdateBody: Encodable {
     let runtimeAlertIntervalHours: Int
     let colabRuntimeHoursPro: Double
     let colabRuntimeHoursProPlus: Double
+    let colabDispatchMinRemainingHours: [String: Double]
+    let colabAutoReleaseIdleEnabled: Bool
+    let colabAutoReleaseIdleHours: Double
     let autoRefreshSec: Int
     let language: String
     let telegram: TelegramConfig
@@ -228,6 +247,9 @@ struct AppConfigUpdateBody: Encodable {
         self.runtimeAlertIntervalHours = config.runtimeAlertIntervalHours
         self.colabRuntimeHoursPro = config.colabRuntimeHoursPro
         self.colabRuntimeHoursProPlus = config.colabRuntimeHoursProPlus
+        self.colabDispatchMinRemainingHours = config.colabDispatchMinRemainingHours
+        self.colabAutoReleaseIdleEnabled = config.colabAutoReleaseIdleEnabled
+        self.colabAutoReleaseIdleHours = config.colabAutoReleaseIdleHours
         self.autoRefreshSec = config.autoRefreshSec
         self.language = config.language
         self.telegram = config.telegram
@@ -248,6 +270,9 @@ struct AppConfigUpdateBody: Encodable {
         case runtimeAlertIntervalHours = "runtime_alert_interval_hours"
         case colabRuntimeHoursPro = "colab_runtime_hours_pro"
         case colabRuntimeHoursProPlus = "colab_runtime_hours_pro_plus"
+        case colabDispatchMinRemainingHours = "colab_dispatch_min_remaining_hours"
+        case colabAutoReleaseIdleEnabled = "colab_auto_release_idle_enabled"
+        case colabAutoReleaseIdleHours = "colab_auto_release_idle_hours"
         case autoRefreshSec = "auto_refresh_sec"
         case language
         case telegram

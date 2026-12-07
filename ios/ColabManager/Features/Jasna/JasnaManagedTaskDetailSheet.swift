@@ -425,6 +425,20 @@ struct JasnaManagedTaskDetailSheet: View {
                 confirmCancel = true
             })
         } else if liveTask.state.isActive {
+            if !liveTask.assignedNode.isEmpty &&
+                !(liveTask.outputPath ?? "").isEmpty &&
+                liveTask.spec.mode == "run" &&
+                liveTask.stage == "retrying" &&
+                liveTask.lastStage == "uploading" {
+                items.append(ManagedActionItem(id: "upload", title: "重试上传", icon: "icloud.and.arrow.up", tint: .indigo, isLoading: busy) {
+                    Task {
+                        await perform {
+                            try await store.api.retryUploadManagedTask(id: liveTask.id)
+                            store.showToast(.success, title: "已重新触发上传")
+                        }
+                    }
+                })
+            }
             if !liveTask.external || !liveTask.remoteTaskId.isEmpty {
                 items.append(ManagedActionItem(id: "stop", title: "停止任务", icon: "stop.fill", variant: .destructive, isLoading: busy) {
                     confirmStop = true

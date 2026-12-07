@@ -27,7 +27,10 @@ enum TaskCenterHelpers {
         runningTasks: [ManagedTask] = []
     ) -> [NodeScheduleCandidate] {
         var runningByNode: [String: Int] = [:]
-        for task in runningTasks where (task.state == .running || task.state == .dispatching) && task.effectiveStage != "waiting" && !task.assignedNode.isEmpty {
+        for task in runningTasks where (task.state == .running || task.state == .dispatching) &&
+            task.effectiveStage != "waiting" &&
+            !(task.effectiveStage == "uploading" || (task.effectiveStage == "retrying" && task.lastStage == "uploading")) &&
+            !task.assignedNode.isEmpty {
             runningByNode[task.assignedNode, default: 0] += 1
         }
         func runningCount(for node: NodeScheduleCandidate) -> Int {

@@ -63,6 +63,7 @@ struct SettingsView: View {
                     colabToggleSection
                     if isColabEnabled || showDisabledColabDetails {
                         colabConfigSection
+                        colabDispatchAndReleaseSection
                         colabDiagnosticsSection
                     }
                 }
@@ -492,6 +493,76 @@ struct SettingsView: View {
                 Text("Colab CLI 与认证")
             } footer: {
                 Text("回收时长用于计算各套餐设备剩余可用时间、回收倒计时与临近回收预警（支持 0.5 小时步进，如 3.5 小时）；默认 Pro+ / Ultra 为 24 小时，Pro 及其他为 4 小时。")
+            }
+        }
+    }
+
+    private static let colabDispatchLimitDeviceTypes: [(id: String, subtitle: String)] = [
+        ("G4", "RTX PRO 6000"),
+        ("L4", "24GB"),
+        ("T4", "16GB"),
+        ("A100", "40/80GB"),
+        ("H100", "80GB"),
+        ("V100", "16GB"),
+    ]
+
+    private func dispatchMinHoursBinding(for deviceType: String, cfg: Binding<AppConfig>) -> Binding<Double> {
+        Binding(
+            get: {
+                max(0, cfg.wrappedValue.colabDispatchMinRemainingHours[deviceType] ?? 0)
+            },
+            set: { next in
+                let rounded = (max(0, min(SessionRuntimeStats.maxColabRuntimeHours, next)) * 100).rounded() / 100
+                if rounded <= 0 {
+                    cfg.wrappedValue.colabDispatchMinRemainingHours.removeValue(forKey: deviceType)
+                } else {
+                    cfg.wrappedValue.colabDispatchMinRemainingHours[deviceType] = rounded
+                }
+            }
+        )
+    }
+
+    private func dispatchLimitRow(id: String, subtitle: String, cfg: Binding<AppConfig>) -> some View {
+        let binding = dispatchMinHoursBinding(for: id, cfg: cfg)
+        let val = binding.wrappedValue
+        return Stepper(value: binding, in: 0...SessionRuntimeStats.maxColabRuntimeHours, step: 0.5) {
+            HStack {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(id)
+                        .font(.subheadline.weight(.semibold).monospaced())
+                    Text(subtitle)
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                }
+                Spacer()
+                Text(val > 0 ? "< \(SessionRuntimeStats.formatRuntimeHours(val)) 小时停发" : "不限制")
+                    .font(.caption.monospacedDigit())
+                    .foregroundColor(val > 0 ? .orange : .secondary)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var colabDispatchAndReleaseSection: some View {
+        if let cfg = Binding($draftConfig) {
+            Section {
+                ForEach(Self.colabDispatchLimitDeviceTypes, id: \.id) { item in
+                    dispatchLimitRow(id: item.id, subtitle: item.subtitle, cfg: cfg)
+                }
+
+                Toggle("空闲设备临近回收自动释放", isOn: cfg.colabAutoReleaseIdleEnabled)
+                Stepper(
+                    "空闲低于：\(SessionRuntimeStats.formatRuntimeHours(cfg.colabAutoReleaseIdleHours.wrappedValue)) 小时自动释放",
+                    value: cfg.colabAutoReleaseIdleHours,
+                    in: 0.5...SessionRuntimeStats.maxColabRuntimeHours,
+                    step: 0.5
+                )
+                .disabled(!cfg.colabAutoReleaseIdleEnabled.wrappedValue)
+                .opacity(cfg.colabAutoReleaseIdleEnabled.wrappedValue ? 1.0 : 0.55)
+            } header: {
+                Text("派发保护与空闲自动释放")
+            } footer: {
+                Text("当对应机型的 Colab 设备剩余时间低于设定下限（0 表示不限）时，调度器暂停向其派发新任务；开启空闲自动释放后，设备在无任务、无下载、无终端命令、GPU 空闲且剩余时间低于阈值时自动释放（右上角点「保存配置」生效）。")
             }
         }
     }

@@ -483,12 +483,18 @@ type RetryUploadManifest struct {
 	DriveTransfers int    `json:"drive_transfers,omitempty"`
 }
 
+func canTakeOverUploadRetry(st TaskStatus) bool {
+	return strings.EqualFold(strings.TrimSpace(st.Stage), "retrying") &&
+		strings.EqualFold(strings.TrimSpace(st.LastStage), "uploading")
+}
+
 func cmdRetryUploadStart() error {
 	var rm RetryUploadManifest
 	if err := json.NewDecoder(os.Stdin).Decode(&rm); err != nil {
 		return fmt.Errorf("解析重试上传请求失败: %w", err)
 	}
 	rm.JasnaRoot = resolveJasnaRoot(rm.JasnaRoot)
+	rm.LocalCopyDir = expandHomeTilde(rm.LocalCopyDir)
 	rm.MaxConcurrent = clampMaxConc(rm.MaxConcurrent)
 	tdir := filepath.Join(stateBase, rm.TaskID)
 	stPath := filepath.Join(tdir, "status.json")
@@ -504,7 +510,9 @@ func cmdRetryUploadStart() error {
 	if tmuxName == "" {
 		tmuxName = "cw_" + rm.TaskID
 	}
-	if tmuxAlive(tmuxName) {
+	alive := tmuxAlive(tmuxName)
+	takeOver := alive && canTakeOverUploadRetry(st)
+	if alive && !takeOver {
 		return errors.New("当前任务仍在运行中")
 	}
 
@@ -534,6 +542,17 @@ func cmdRetryUploadStart() error {
 	}
 	if err := ensureTmux(); err != nil {
 		return err
+	}
+	if takeOver {
+		_ = exec.Command("tmux", "kill-session", "-t", "="+tmuxName).Run()
+		deadline := time.Now().Add(2 * time.Second)
+		for tmuxAlive(tmuxName) && time.Now().Before(deadline) {
+			time.Sleep(100 * time.Millisecond)
+		}
+		if tmuxAlive(tmuxName) {
+			return errors.New("无法终止旧上传重试会话，请稍后重试")
+		}
+		appendLog(filepath.Join(tdir, "task.log"), "[jasna-studio] 检测到旧上传重试会话，已切换为当前 Worker 立即重新上传...")
 	}
 	if err := launchTmux(tmuxName, 50000, []string{fmt.Sprintf("JASNA_MAX_CONCURRENT=%d", rm.MaxConcurrent)},
 		selfExePath(), "retry-upload-run", "--task-id", rm.TaskID); err != nil {
@@ -757,7 +776,7 @@ func applyUploadUpdateToTasks(req TaskUploadUpdateRequest) ([]string, error) {
 	newAuto := req.AutoUpload && mode != "none"
 	newMode := mode
 	newDriveDest := strings.TrimSpace(req.DriveDest)
-	newLocalCopyDir := strings.TrimSpace(req.LocalCopyDir)
+	newLocalCopyDir := expandHomeTilde(strings.TrimSpace(req.LocalCopyDir))
 	newSuffix := strings.TrimSpace(req.UploadSuffix)
 	reqChunk := strings.TrimSpace(req.DriveChunkSize)
 
@@ -828,7 +847,7 @@ func applyUploadUpdateToTasks(req TaskUploadUpdateRequest) ([]string, error) {
 			changed := m.AutoUpload != newAuto ||
 				strings.ToLower(strings.TrimSpace(m.UploadMode)) != newMode ||
 				strings.TrimSpace(m.DriveDest) != newDriveDest ||
-				strings.TrimSpace(m.LocalCopyDir) != newLocalCopyDir ||
+				expandHomeTilde(strings.TrimSpace(m.LocalCopyDir)) != newLocalCopyDir ||
 				strings.TrimSpace(m.UploadSuffix) != newSuffix ||
 				m.DriveChunkSize != newChunk ||
 				m.DriveTransfers != newTransfers

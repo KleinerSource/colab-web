@@ -73,8 +73,6 @@ struct JasnaTaskLogsSheet: View {
     @State private var loading = false
     @State private var streamTask: Task<Void, Never>?
     @State private var streamDone = false
-    @State private var confirmCancel = false
-    @State private var cancelling = false
     @State private var resuming = false
 
     var body: some View {
@@ -121,25 +119,13 @@ struct JasnaTaskLogsSheet: View {
                             )
                         }
 
-                        let hasStop = target.kind != .deploy && logs.tmuxAlive
                         let hasResume = target.kind == .task && !logs.tmuxAlive && !target.localOnly && (currentStage == "failed" || currentStage == "cancelled")
                         let hasAttach = logs.tmuxAlive && (target.kind == .managed ? onAttachTerminal != nil : (!session.isEmpty && !target.tabId.isEmpty))
 
-                        if hasStop || hasResume || hasAttach {
+                        if hasResume || hasAttach {
                             ScrollView(.horizontal, showsIndicators: false) {
                                 HStack(spacing: 8) {
-                                    if hasStop {
-                                        ActionPillButton(
-                                            title: cancelling ? "停止中..." : (target.kind == .download ? "停止下载" : "停止任务"),
-                                            icon: "stop.fill",
-                                            variant: .destructive,
-                                            size: .compact,
-                                            isLoading: cancelling
-                                        ) {
-                                            confirmCancel = true
-                                        }
-                                        .disabled(cancelling)
-                                    } else if hasResume {
+                                    if hasResume {
                                         ActionPillButton(
                                             title: resuming ? "恢复中..." : "断点续传",
                                             icon: "arrow.clockwise",
@@ -317,22 +303,6 @@ struct JasnaTaskLogsSheet: View {
             .onAppear { startPolling() }
             .onChange(of: tailLines) { _ in startPolling() }
             .onDisappear { streamTask?.cancel() }
-            .confirmationDialog(
-                target.kind == .download ? "确认停止该批量下载？" : "确认停止该视频任务？",
-                isPresented: $confirmCancel,
-                titleVisibility: .visible
-            ) {
-                Button(target.kind == .download ? "确认停止下载" : "确认停止任务", role: .destructive) {
-                    Task { await cancelCurrentTask() }
-                }
-                Button("取消", role: .cancel) {}
-            } message: {
-                if target.kind == .download {
-                    Text("停止后已完成的视频和未下完的 .part 临时文件会保留，后续可点击「重试失败」继续断点下载。")
-                } else {
-                    Text("将优雅中断 \(target.title) (\(target.taskId))，工作目录与 .jasna-resume 断点缓存会保留，停止后可随时点击「断点续传」原地恢复。")
-                }
-            }
         }
     }
 
@@ -438,28 +408,6 @@ struct JasnaTaskLogsSheet: View {
             await loadLogs()
         } catch {
             store.showToast(.error, title: "确认失败", detail: error.localizedDescription)
-        }
-    }
-
-    private func cancelCurrentTask() async {
-        cancelling = true
-        defer { cancelling = false }
-        do {
-            if target.kind == .download {
-                try await store.api.cancelDownload(session: session, batchId: target.taskId)
-                store.showToast(.info, title: "已停止批量下载", detail: "已完成的视频与 .part 临时文件已保留")
-            } else if target.kind == .managed {
-                _ = try await store.api.cancelManagedTask(id: target.taskId)
-                store.showToast(.info, title: "已停止任务", detail: "已发送终止指令")
-                await store.refreshTaskPool()
-            } else {
-                try await store.api.jasnaCancelTask(session: session, taskId: target.taskId)
-                store.showToast(.info, title: "已停止任务", detail: "工作目录与断点缓存已保留，可随时点击「断点续传」恢复")
-            }
-            await loadLogs()
-            onTaskStateChanged?()
-        } catch {
-            store.showToast(.error, title: target.kind == .download ? "停止下载失败" : "停止任务失败", detail: error.localizedDescription)
         }
     }
 

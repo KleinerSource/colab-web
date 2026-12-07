@@ -3935,3 +3935,67 @@ func TestWorkerCommandLogIgnoredByStageParser(t *testing.T) {
 		t.Fatalf("expected trial init processing 0%% before LTX lines, got stage=%q pct=%v", effStage, pct)
 	}
 }
+
+func TestHydrateOverviewPreservesRetryingProgressText(t *testing.T) {
+	mgr := NewManager(&spyRunner{}, nil, nil, nil)
+	defer mgr.Shutdown()
+
+	raw := rawOverviewPayload{
+		Env: EnvStatus{WorkerReady: true, JasnaInstalled: true, Activated: true},
+		Tasks: []TaskStatus{
+			{
+				ID:           "jasna_retry_txt1",
+				Mode:         "run",
+				Model:        "ltx-undistilled",
+				AutoUpload:   true,
+				UploadMode:   "rclone",
+				Stage:        "retrying",
+				LastStage:    "uploading",
+				TmuxAlive:    true,
+				ProgressText: "上传出错，2 分 后原地自动重试上传（第 13 次）",
+				Error:        "rename failed",
+			},
+			{
+				ID:         "jasna_retry_txt2",
+				Mode:       "run",
+				Model:      "ltx-undistilled",
+				AutoUpload: true,
+				UploadMode: "rclone",
+				Stage:      "retrying",
+				LastStage:  "uploading",
+				TmuxAlive:  true,
+				Error:      "fallback error text",
+			},
+		},
+		TaskTails: map[string]string{
+			"jasna_retry_txt1": "=== [COLAB_STAGE:uploading] ===\n[jasna-studio] 成品上传失败",
+			"jasna_retry_txt2": "=== [COLAB_STAGE:uploading] ===\n[jasna-studio] 成品上传失败",
+		},
+	}
+
+	ov := mgr.hydrateRawOverview(context.Background(), "ssh:n1", raw)
+	if len(ov.Tasks) != 2 {
+		t.Fatalf("expected 2 tasks, got %d", len(ov.Tasks))
+	}
+	byID := make(map[string]TaskStatus, len(ov.Tasks))
+	for _, tk := range ov.Tasks {
+		byID[tk.ID] = tk
+	}
+	tk1 := byID["jasna_retry_txt1"]
+	if tk1.ProgressText != "上传出错，2 分 后原地自动重试上传（第 13 次）" {
+		t.Fatalf("expected worker retrying ProgressText preserved, got %q", tk1.ProgressText)
+	}
+	var upDetail0 string
+	for _, st := range tk1.Stages {
+		if st.Key == "uploading" {
+			upDetail0 = st.Detail
+		}
+	}
+	if upDetail0 != "上传出错，2 分 后原地自动重试上传（第 13 次）" {
+		t.Fatalf("expected uploading stage detail to match retrying ProgressText, got %q", upDetail0)
+	}
+	tk2 := byID["jasna_retry_txt2"]
+	if tk2.ProgressText != "fallback error text" {
+		t.Fatalf("expected fallback to Error when ProgressText is empty, got %q", tk2.ProgressText)
+	}
+}

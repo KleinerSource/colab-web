@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -87,7 +88,15 @@ func expandHomeTilde(p string) string {
 		return ""
 	}
 	if s == "~" || strings.HasPrefix(s, "~/") {
-		if home, err := os.UserHomeDir(); err == nil && home != "" {
+		home, err := os.UserHomeDir()
+		if err != nil || strings.TrimSpace(home) == "" {
+			if u, uErr := user.Current(); uErr == nil && strings.TrimSpace(u.HomeDir) != "" {
+				home = u.HomeDir
+			} else if isRootUser() {
+				home = "/root"
+			}
+		}
+		if strings.TrimSpace(home) != "" {
 			if s == "~" {
 				return home
 			}

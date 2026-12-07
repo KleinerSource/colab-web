@@ -3421,7 +3421,14 @@ func (m *Manager) hydrateRawOverview(ctx context.Context, session string, raw ra
 			subPct = p
 			subDetail = d
 			t.Progress = p
-			t.ProgressText = d
+			if t.Stage == "retrying" && d == "" {
+				if strings.TrimSpace(t.ProgressText) == "" && strings.TrimSpace(t.Error) != "" {
+					t.ProgressText = t.Error
+				}
+				subDetail = t.ProgressText
+			} else {
+				t.ProgressText = d
+			}
 			t.NeedsConfirm = nc
 			t.ConfirmPrompt = cp
 		} else if t.Stage == "succeeded" {

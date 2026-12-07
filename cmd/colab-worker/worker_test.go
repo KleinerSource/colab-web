@@ -3035,3 +3035,124 @@ func TestFormatJasnaCommandForLog(t *testing.T) {
 		t.Fatalf("expected empty arg quoted as '': %s", emptyArg)
 	}
 }
+
+func TestUploadAndTaskPathsExpandHomeTilde(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("USERPROFILE", tmpHome)
+
+	m := TaskManifest{
+		ID:           "jasna_tilde1",
+		WorkDir:      "~/jasna-work/jasna-jobs/jasna_tilde1/.jasna-work",
+		OutputPath:   "~/jasna-work/outputs/dvaj-434-LTX-328a3072.mp4",
+		LocalCopyDir: "~/jasna-archive",
+		InputURL:     "https://cdn.example.com/dvaj-434.mp4",
+	}
+	st := TaskStatus{
+		ID:           "jasna_tilde1",
+		WorkDir:      "~/jasna-work/jasna-jobs/jasna_tilde1/.jasna-work",
+		OutputPath:   "~/jasna-work/outputs/dvaj-434-LTX-328a3072.mp4",
+		LocalCopyDir: "~/jasna-archive",
+	}
+	normalizeTaskPaths(&m, &st)
+
+	wantOut := filepath.Join(tmpHome, "jasna-work", "outputs", "dvaj-434-LTX-328a3072.mp4")
+	wantArchive := filepath.Join(tmpHome, "jasna-archive")
+	if m.OutputPath != wantOut || st.OutputPath != wantOut {
+		t.Fatalf("expected expanded OutputPath %q, got manifest=%q status=%q", wantOut, m.OutputPath, st.OutputPath)
+	}
+	if m.LocalCopyDir != wantArchive || st.LocalCopyDir != wantArchive {
+		t.Fatalf("expected expanded LocalCopyDir %q, got manifest=%q status=%q", wantArchive, m.LocalCopyDir, st.LocalCopyDir)
+	}
+
+	if err := os.MkdirAll(filepath.Dir(wantOut), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(wantOut, []byte("fake-mp4-data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	tildeOut := "~/jasna-work/outputs/dvaj-434-LTX-328a3072.mp4"
+	resolved := resolveLocalOutput(tildeOut, ".zip", "")
+	if resolved != wantOut {
+		t.Fatalf("resolveLocalOutput(%q) = %q, want %q", tildeOut, resolved, wantOut)
+	}
+
+	var renamedTo string
+	rpath, err := uploadOneFile(
+		tildeOut,
+		"local_dir",
+		".zip",
+		"~/jasna-archive",
+		filepath.Join(tmpHome, "jasna-root"),
+		"",
+		1,
+		"",
+		nil,
+		func(renamed string) { renamedTo = renamed },
+	)
+	if err != nil {
+		t.Fatalf("uploadOneFile with tilde paths failed: %v", err)
+	}
+	wantRenamed := filepath.Join(tmpHome, "jasna-work", "outputs", "dvaj-434-LTX-328a3072.zip")
+	wantDst := filepath.Join(wantArchive, "dvaj-434-LTX-328a3072.zip")
+	if renamedTo != wantRenamed {
+		t.Fatalf("expected renamed path %q, got %q", wantRenamed, renamedTo)
+	}
+	if rpath != wantDst || !fileExists(wantDst) {
+		t.Fatalf("expected uploaded target %q to exist, got rpath=%q", wantDst, rpath)
+	}
+}
+
+func TestFindActiveRemoteTaskForPoolLocked(t *testing.T) {
+	prevState := stateBase
+	tmp := t.TempDir()
+	stateBase = filepath.Join(tmp, "state")
+	defer func() { stateBase = prevState }()
+
+	_ = saveJSONAtomic(filepath.Join(stateBase, "jasna_done0001", "status.json"), TaskStatus{
+		ID:         "jasna_done0001",
+		PoolTaskID: "mt_8578db4c",
+		Stage:      "succeeded",
+	})
+	_ = saveJSONAtomic(filepath.Join(stateBase, "jasna_dead0002", "status.json"), TaskStatus{
+		ID:         "jasna_dead0002",
+		PoolTaskID: "mt_8578db4c",
+		Stage:      "uploading",
+	})
+
+	aliveMap := map[string]bool{}
+	isAlive := func(name string) bool { return aliveMap[name] }
+
+	if dupID, dup := findActiveRemoteTaskForPoolLocked("mt_8578db4c", "jasna_new0003", isAlive); dup {
+		t.Fatalf("expected no duplicate when prior tasks are terminal/dead, got %q", dupID)
+	}
+
+	_ = saveJSONAtomic(filepath.Join(stateBase, "jasna_live0004", "status.json"), TaskStatus{
+		ID:          "jasna_live0004",
+		PoolTaskID:  "mt_8578db4c",
+		TmuxSession: "cw_jasna_live0004",
+		Stage:       "retrying",
+	})
+	aliveMap["cw_jasna_live0004"] = true
+
+	dupID, dup := findActiveRemoteTaskForPoolLocked("mt_8578db4c", "jasna_new0005", isAlive)
+	if !dup || dupID != "jasna_live0004" {
+		t.Fatalf("expected duplicate active task jasna_live0004, got dup=%v id=%q", dup, dupID)
+	}
+
+	if _, dupSelf := findActiveRemoteTaskForPoolLocked("mt_8578db4c", "jasna_live0004", isAlive); dupSelf {
+		t.Fatalf("expected excludeTaskID to skip itself")
+	}
+
+	aliveMap["cw_jasna_live0004"] = false
+	_ = saveJSONAtomic(filepath.Join(stateBase, "jasna_wait0006", "status.json"), TaskStatus{
+		ID:         "jasna_wait0006",
+		PoolTaskID: "mt_8578db4c",
+		Stage:      "waiting",
+	})
+	dupWaitID, dupWait := findActiveRemoteTaskForPoolLocked("mt_8578db4c", "jasna_new0007", isAlive)
+	if !dupWait || dupWaitID != "jasna_wait0006" {
+		t.Fatalf("expected duplicate waiting task jasna_wait0006, got dup=%v id=%q", dupWait, dupWaitID)
+	}
+}

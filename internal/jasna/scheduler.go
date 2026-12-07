@@ -1119,6 +1119,11 @@ func (s *Scheduler) runDispatchCycle() {
 			if task.State != StateRunning || !strings.EqualFold(strings.TrimSpace(task.Stage), "retrying") {
 				continue
 			}
+			// Worker-side in-place retries (upload retry / Jasna cooldown sleep inside tmux) keep
+			// RemoteTaskID populated and TmuxAlive == true; only re-dispatch scheduler-parked retries.
+			if strings.TrimSpace(task.RemoteTaskID) != "" || task.TmuxAlive {
+				continue
+			}
 			assignedKey := strings.TrimSpace(task.AssignedNode)
 			if assignedKey == "" {
 				continue
@@ -1143,6 +1148,18 @@ func (s *Scheduler) runDispatchCycle() {
 			if !nd.Online || !nd.OverviewReady || !nd.JasnaInstalled || nd.DeployBusy {
 				continue
 			}
+			if ov := s.mgr.cachedOverviewClone(nd.NodeKey); ov != nil {
+				hasLiveRemote := false
+				for _, rt := range ov.Tasks {
+					if !rt.LocalOnly && isRemoteTaskActive(rt) && rt.PoolTaskID == task.ID && !isSupersededPriorAttempt(task, nd.NodeKey, rt.ID) {
+						hasLiveRemote = true
+						break
+					}
+				}
+				if hasLiveRemote {
+					continue
+				}
+			}
 			if nd.LicenseCooldownUntil != "" {
 				if until, ok := parseTaskTimestamp(nd.LicenseCooldownUntil); ok && now.Before(until) {
 					continue
@@ -1165,7 +1182,7 @@ func (s *Scheduler) runDispatchCycle() {
 
 			nowISO := now.UTC().Format(time.RFC3339)
 			_, updErr := s.poolStore.Update(task.ID, func(t *ManagedTask) error {
-				if t.State != StateRunning || !strings.EqualFold(strings.TrimSpace(t.Stage), "retrying") {
+				if t.State != StateRunning || !strings.EqualFold(strings.TrimSpace(t.Stage), "retrying") || strings.TrimSpace(t.RemoteTaskID) != "" || t.TmuxAlive {
 					return errors.New("task is no longer retrying")
 				}
 				t.State = StateDispatching

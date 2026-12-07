@@ -146,6 +146,46 @@ func isJasnaActivatedFast(jasnaRoot string) bool {
 	return false
 }
 
+func findActiveRemoteTaskForPoolLocked(poolTaskID, excludeTaskID string, isAlive func(string) bool) (string, bool) {
+	pid := strings.TrimSpace(poolTaskID)
+	if pid == "" {
+		return "", false
+	}
+	if isAlive == nil {
+		isAlive = tmuxAlive
+	}
+	paths, _ := filepath.Glob(filepath.Join(stateBase, "jasna_*", "status.json"))
+	for _, p := range paths {
+		var other TaskStatus
+		if loadJSON(p, &other) != nil {
+			continue
+		}
+		otherID := strings.TrimSpace(other.ID)
+		if otherID == "" {
+			otherID = filepath.Base(filepath.Dir(p))
+		}
+		if otherID == "" || otherID == excludeTaskID {
+			continue
+		}
+		if strings.TrimSpace(other.PoolTaskID) != pid {
+			continue
+		}
+		if other.Stage == "waiting" {
+			return otherID, true
+		}
+		if isActiveTaskStage(other.Stage) {
+			tmuxName := strings.TrimSpace(other.TmuxSession)
+			if tmuxName == "" {
+				tmuxName = "cw_" + otherID
+			}
+			if isAlive(tmuxName) {
+				return otherID, true
+			}
+		}
+	}
+	return "", false
+}
+
 func cmdTaskSubmit() error {
 	var req struct {
 		Manifest TaskManifest `json:"manifest"`
@@ -165,6 +205,7 @@ func cmdTaskSubmit() error {
 	}
 	m.Runner = "colab-worker"
 	m.JasnaRoot = resolveJasnaRoot(m.JasnaRoot)
+	normalizeTaskPaths(m, st)
 	maxConc := clampMaxConc(m.MaxConcurrent)
 
 	if err := checkJasnaBinary(m.JasnaRoot); err != nil {
@@ -217,6 +258,12 @@ func cmdTaskSubmit() error {
 	return withQueueLock(func() error {
 		if err := checkJasnaBinary(m.JasnaRoot); err != nil {
 			return err
+		}
+		if strings.TrimSpace(m.PoolTaskID) != "" {
+			if existingID, dup := findActiveRemoteTaskForPoolLocked(m.PoolTaskID, taskID, tmuxAlive); dup {
+				_ = os.RemoveAll(tdir)
+				return fmt.Errorf("任务 %s 已在当前节点运行中（远端任务 %s），拒绝重复派发", m.PoolTaskID, existingID)
+			}
 		}
 		stPath := filepath.Join(tdir, "status.json")
 		tmuxName := st.TmuxSession
@@ -395,7 +442,7 @@ func cmdQueueResume(args []string) error {
 			return errors.New("已完成的任务无需续传")
 		}
 		switch st.Stage {
-		case "failed", "cancelled", "queued", "downloading", "activating", "scanning", "encoding", "denoising", "processing", "upscaling", "exporting", "uploading":
+		case "failed", "cancelled", "queued", "downloading", "downloading_weights", "activating", "scanning", "encoding", "denoising", "processing", "upscaling", "exporting", "uploading", "retrying":
 		default:
 			return errors.New("当前任务状态不支持断点续传")
 		}

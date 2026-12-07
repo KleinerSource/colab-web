@@ -770,7 +770,7 @@ func runJasnaProcessWithHook(m *TaskManifest, taskID, inputPath, outputPath stri
 		}
 	}
 
-	workDir := m.WorkDir
+	workDir := expandHomeTilde(m.WorkDir)
 	if workDir == "" {
 		if isDir {
 			workDir = filepath.Join(outputPath, ".jasna-work")
@@ -1178,6 +1178,40 @@ func runJasnaWithInPlaceRetry(
 	}
 }
 
+func normalizeTaskPaths(m *TaskManifest, st *TaskStatus) {
+	if m != nil {
+		m.WorkDir = expandHomeTilde(m.WorkDir)
+		m.StageDir = expandHomeTilde(m.StageDir)
+		m.DownloadDir = expandHomeTilde(m.DownloadDir)
+		m.OutputPath = expandHomeTilde(m.OutputPath)
+		m.OutputDir = expandHomeTilde(m.OutputDir)
+		m.InputDir = expandHomeTilde(m.InputDir)
+		m.InputPath = expandHomeTilde(m.InputPath)
+		m.LocalCopyDir = expandHomeTilde(m.LocalCopyDir)
+		for i := range m.InputPaths {
+			m.InputPaths[i] = expandHomeTilde(m.InputPaths[i])
+		}
+		for i := range m.InputItems {
+			m.InputItems[i].Path = expandHomeTilde(m.InputItems[i].Path)
+		}
+	}
+	if st != nil {
+		st.WorkDir = expandHomeTilde(st.WorkDir)
+		st.OutputPath = expandHomeTilde(st.OutputPath)
+		st.OutputDir = expandHomeTilde(st.OutputDir)
+		st.InputDir = expandHomeTilde(st.InputDir)
+		st.InputPath = expandHomeTilde(st.InputPath)
+		st.LocalCopyDir = expandHomeTilde(st.LocalCopyDir)
+		for i := range st.InputPaths {
+			st.InputPaths[i] = expandHomeTilde(st.InputPaths[i])
+		}
+		for i := range st.Items {
+			st.Items[i].InputPath = expandHomeTilde(st.Items[i].InputPath)
+			st.Items[i].OutputPath = expandHomeTilde(st.Items[i].OutputPath)
+		}
+	}
+}
+
 func syncStatusUploadFields(st *TaskStatus, m *TaskManifest) {
 	if st == nil || m == nil {
 		return
@@ -1399,6 +1433,8 @@ func cmdTaskRun(args []string) error {
 	if err := loadJSON(stPath, &st); err != nil {
 		return fmt.Errorf("读取任务状态失败: %w", err)
 	}
+	normalizeTaskPaths(&m, &st)
+	_ = saveJSONAtomic(stPath, st)
 	tmuxName := st.TmuxSession
 	if tmuxName == "" {
 		tmuxName = "cw_" + taskID
@@ -2373,11 +2409,12 @@ func resolveTaskStageDir(m *TaskManifest) string {
 }
 
 func runSingleMode(ctx context.Context, m *TaskManifest, st *TaskStatus, tdir, stPath string, setStage func(string, int, string, string, string), logBoth func(string), logRaw func(string, byte)) error {
-	outputFile := m.OutputPath
+	outputFile := expandHomeTilde(m.OutputPath)
+	m.OutputPath = outputFile
 	inferDoneFile := filepath.Join(tdir, "infer.done")
 	stageDir := resolveTaskStageDir(m)
-	if expandedOut := expandHomeTilde(outputFile); expandedOut != "" {
-		outParent := filepath.Dir(expandedOut)
+	if outputFile != "" {
+		outParent := filepath.Dir(outputFile)
 		if err := os.MkdirAll(outParent, 0o755); err != nil {
 			errMsg := fmt.Sprintf("创建输出目录失败 (%s): %v", outParent, err)
 			logBoth("[jasna-studio] " + errMsg)
@@ -2519,6 +2556,8 @@ func runSingleMode(ctx context.Context, m *TaskManifest, st *TaskStatus, tdir, s
 }
 
 func runBatchMode(ctx context.Context, m *TaskManifest, st *TaskStatus, tdir, stPath string, setStage func(string, int, string, string, string), logBoth func(string), logRaw func(string, byte)) error {
+	m.OutputDir = expandHomeTilde(m.OutputDir)
+	m.WorkDir = expandHomeTilde(m.WorkDir)
 	if m.OutputDir != "" {
 		if err := os.MkdirAll(m.OutputDir, 0o755); err != nil {
 			errMsg := fmt.Sprintf("创建批量输出目录失败 (%s): %v", m.OutputDir, err)
@@ -2552,8 +2591,10 @@ func runBatchMode(ctx context.Context, m *TaskManifest, st *TaskStatus, tdir, st
 			continue
 		}
 
-		inPath := it.InputPath
-		outPath := it.OutputPath
+		inPath := expandHomeTilde(it.InputPath)
+		outPath := expandHomeTilde(it.OutputPath)
+		it.InputPath = inPath
+		it.OutputPath = outPath
 		stemName := filepath.Base(inPath)
 		if stemName == "" || stemName == "." {
 			stemName = fmt.Sprintf("item_%d", idx+1)
@@ -2753,6 +2794,8 @@ func runBatchMode(ctx context.Context, m *TaskManifest, st *TaskStatus, tdir, st
 }
 
 func runDirMode(m *TaskManifest, st *TaskStatus, tdir, stPath string, setStage func(string, int, string, string, string), logBoth func(string), logRaw func(string, byte)) error {
+	m.OutputDir = expandHomeTilde(m.OutputDir)
+	m.InputDir = expandHomeTilde(m.InputDir)
 	if m.OutputDir != "" {
 		if err := os.MkdirAll(m.OutputDir, 0o755); err != nil {
 			errMsg := fmt.Sprintf("创建批量输出目录失败 (%s): %v", m.OutputDir, err)
@@ -2933,6 +2976,8 @@ func cmdPostExportHook(args []string) error {
 		}
 	}
 
+	inFile = expandHomeTilde(inFile)
+	outFile = expandHomeTilde(outFile)
 	if tsvPath != "" && inFile != "" && outFile != "" {
 		_ = os.MkdirAll(filepath.Dir(tsvPath), 0o700)
 		if f, err := os.OpenFile(tsvPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {

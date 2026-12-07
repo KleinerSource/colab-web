@@ -344,7 +344,7 @@ export const DownloadLogsModal: React.FC<DownloadLogsModalProps> = ({
       bodyRef={bodyRef}
       onBodyScroll={handleBodyScroll}
       headerExtra={
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center justify-end gap-2">
           {!atBottom && (
             <button
               type="button"
@@ -363,7 +363,7 @@ export const DownloadLogsModal: React.FC<DownloadLogsModalProps> = ({
                   key={cnt}
                   type="button"
                   onClick={() => onTailLinesChange(cnt)}
-                  className={`px-2 py-0.5 rounded-md font-medium transition-colors cursor-pointer ${
+                  className={`px-2 py-0.5 rounded-md font-medium whitespace-nowrap transition-colors cursor-pointer ${
                     tailLines === cnt
                       ? 'bg-sky-500 text-white shadow-xs'
                       : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'

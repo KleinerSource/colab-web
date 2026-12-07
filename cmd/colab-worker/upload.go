@@ -18,6 +18,8 @@ import (
 )
 
 func copyToDriveMount(src, dst string, logFn func(string)) error {
+	src = expandHomeTilde(src)
+	dst = expandHomeTilde(dst)
 	info, err := os.Stat(src)
 	if err != nil {
 		return err
@@ -209,6 +211,7 @@ func findRcloneConfigPath(jasnaRoot string) string {
 }
 
 func rcloneUpload(filePath, driveDest, jasnaRoot, chunkSize string, transfers int, logFn func(string)) (string, error) {
+	filePath = expandHomeTilde(filePath)
 	rcloneBin, _, rcErr := ensureRcloneInstalled(jasnaRoot, "", "", "", "", logFn)
 	if rcErr != nil {
 		return "", rcErr
@@ -318,6 +321,7 @@ func rcloneUpload(filePath, driveDest, jasnaRoot, chunkSize string, transfers in
 }
 
 func resolveLocalOutput(expectedPath, uploadSuffix, fallbackSuffix string) string {
+	expectedPath = expandHomeTilde(expectedPath)
 	if expectedPath != "" && fileExists(expectedPath) {
 		if st, err := os.Stat(expectedPath); err == nil && st.Size() > 0 {
 			return expectedPath
@@ -355,6 +359,8 @@ func uploadOneFile(
 	filePath, uploadMode, uploadSuffix, driveDest, jasnaRoot, chunkSize string,
 	transfers int, stageInDir string, logFn func(string), onRenamed func(string),
 ) (string, error) {
+	filePath = expandHomeTilde(filePath)
+	stageInDir = expandHomeTilde(stageInDir)
 	mode := strings.ToLower(strings.TrimSpace(uploadMode))
 	if mode == "none" {
 		return "", nil
@@ -493,6 +499,7 @@ func cmdRetryUploadStart() error {
 	if err := loadJSON(stPath, &st); err != nil {
 		return fmt.Errorf("读取任务状态失败: %w", err)
 	}
+	normalizeTaskPaths(nil, &st)
 	tmuxName := st.TmuxSession
 	if tmuxName == "" {
 		tmuxName = "cw_" + rm.TaskID
@@ -560,6 +567,7 @@ func cmdRetryUploadRun(args []string) error {
 	if err := loadJSON(stPath, &st); err != nil {
 		return err
 	}
+	normalizeTaskPaths(nil, &st)
 	tmuxName := st.TmuxSession
 	if tmuxName == "" {
 		tmuxName = "cw_" + taskID

@@ -81,7 +81,7 @@ export const Modal: React.FC<ModalProps> = ({
       <div
         className={`w-full ${MAX_WIDTH_CLASSES[maxWidth]} max-h-[90dvh] flex flex-col rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden text-slate-900 dark:text-slate-100 ${panelClassName}`}
       >
-        <div className="flex items-start justify-between gap-3 px-5 py-4 border-b border-slate-200 dark:border-slate-800 shrink-0">
+        <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-2 px-5 py-4 border-b border-slate-200 dark:border-slate-800 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
             {icon && <div className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800/80 shrink-0">{icon}</div>}
             <div className="min-w-0">
@@ -89,7 +89,7 @@ export const Modal: React.FC<ModalProps> = ({
               {subtitle && <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">{subtitle}</div>}
             </div>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center justify-end gap-2 ml-auto shrink-0 max-w-full">
             {headerExtra}
             <button
               type="button"

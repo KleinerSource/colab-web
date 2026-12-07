@@ -2,6 +2,21 @@
 
 本项目所有重要版本变更均记录在此文件中。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，版本号遵循语义化版本规范。
 
+## [0.9.9] - 2026-12-07
+
+### 缺陷修复
+
+- **修复任务进入上传阶段后持续卡在 0% 并导致同任务被重放的问题（Worker `2.6.7` + 调度器）**：
+  - [`cmd/colab-worker/nvidia_jasna.go`](cmd/colab-worker/nvidia_jasna.go)、[`cmd/colab-worker/main.go`](cmd/colab-worker/main.go)、[`cmd/colab-worker/task.go`](cmd/colab-worker/task.go)、[`cmd/colab-worker/upload.go`](cmd/colab-worker/upload.go)、[`cmd/colab-worker/queue.go`](cmd/colab-worker/queue.go)、[`cmd/colab-worker/overview.go`](cmd/colab-worker/overview.go)：为 `expandHomeTilde` 增加 `os/user.Current()` 与 root 兜底，并在任务提交、运行、重命名后缀（`renameFileWithSuffix`）、上传（`uploadOneFile` / `resolveLocalOutput` / `rcloneUpload` / `copyToDriveMount`）及断点缓存扫描中统一展开 `~/` 路径，解决节点工作目录配置为 `~/...` 时上传前重命名报 `no such file or directory` 并在 0% 反复重试的问题；同时在 `cmdTaskSubmit` 补充同节点活跃 `pool_task_id` 去重防呆校验并重建内嵌 [`internal/workerbin/worker_linux_amd64.gz`](internal/workerbin/worker_linux_amd64.gz)。
+  - [`internal/jasna/scheduler.go`](internal/jasna/scheduler.go)：修复 `runDispatchCycle` 对 Worker 侧原地重试中（`RemoteTaskID` 非空或 `TmuxAlive == true` 且阶段为 `retrying`）的任务误判为调度器停泊重试并重复下发第二份并发任务的问题。
+  - [`internal/jasna/manager.go`](internal/jasna/manager.go)：概览水合在 `retrying` 阶段无日志进度覆盖时保留 Worker 上报的 `ProgressText`（包含上传失败原因与倒计时），避免界面仅显示「执行中...」。
+
+### 体验优化与改进
+
+- **精简日志弹窗操作并优化日志行数切换栏响应式显示（Web + iOS）**：
+  - [`JasnaTaskLogsSheet.swift`](ios/ColabManager/Features/Jasna/JasnaTaskLogsSheet.swift)、[`JasnaStudio.tsx`](web/src/pages/JasnaStudio.tsx)：移除 App 与网页任务日志弹窗顶部的「停止任务」按钮，避免查看日志时误触中断任务（停止入口仍保留在任务卡片与详情操作栏中）。
+  - [`Modal.tsx`](web/src/components/ui/Modal.tsx)、[`JasnaStudio.tsx`](web/src/pages/JasnaStudio.tsx)、[`VideoDownloadPanel.tsx`](web/src/components/VideoDownloadPanel.tsx)：为弹窗标题区与右侧操作区增加自适应换行（`flex-wrap`）及 `whitespace-nowrap`，确保窄屏下 `200行 / 500行 / 1000行 / 全部` 切换栏不会被标题或多余按钮挤出可视范围。
+
 ## [0.9.8] - 2026-12-07
 
 ### 缺陷修复与改进

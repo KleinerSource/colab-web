@@ -3896,7 +3896,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
         bodyRef={logsBodyRef}
         onBodyScroll={handleLogsBodyScroll}
         headerExtra={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center justify-end gap-2">
             {!logsAtBottom && (
               <button
                 type="button"
@@ -3923,21 +3923,6 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                 发送 y 确认
               </button>
             )}
-            {logsTask?.tmux_alive && (
-              <button
-                type="button"
-                disabled={cancellingTaskId === logsTask.id}
-                onClick={() => void handleCancelTask(logsTask)}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-500/15 text-rose-600 dark:text-rose-400 hover:bg-rose-500/25 disabled:opacity-40 text-xs font-medium cursor-pointer"
-              >
-                {cancellingTaskId === logsTask.id ? (
-                  <Loader2 className="w-3 h-3 animate-spin" />
-                ) : (
-                  <Square className="w-3 h-3 fill-current" />
-                )}
-                {cancellingTaskId === logsTask.id ? '停止中...' : '停止任务'}
-              </button>
-            )}
             {logsTask &&
               !logsTask.local_only &&
               !logsTask.tmux_alive &&
@@ -3962,7 +3947,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                   key={cnt}
                   type="button"
                   onClick={() => setLogTailLines(cnt)}
-                  className={`px-2 py-0.5 rounded-md font-medium transition-colors cursor-pointer ${
+                  className={`px-2 py-0.5 rounded-md font-medium whitespace-nowrap transition-colors cursor-pointer ${
                     logTailLines === cnt
                       ? 'bg-sky-500 text-white shadow-xs'
                       : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'

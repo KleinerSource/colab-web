@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	workerVersion = "2.6.6"
+	workerVersion = "2.6.7"
 
 	overviewSentinel             = "__COLAB_WEB_JASNA_OVERVIEW__"
 	logsSentinel                 = "__COLAB_WEB_JASNA_LOGS__"
@@ -481,6 +481,7 @@ func normalizeSuffix(raw string) string {
 }
 
 func renameFileWithSuffix(filePath, uploadSuffix string, logFn func(string)) (string, error) {
+	filePath = expandHomeTilde(filePath)
 	suf := normalizeSuffix(uploadSuffix)
 	if suf == "" {
 		return filePath, nil

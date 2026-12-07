@@ -758,7 +758,7 @@ func hasResumeCache(t *TaskStatus, tdir string) bool {
 			}
 		}
 	}
-	wdir := t.WorkDir
+	wdir := expandHomeTilde(t.WorkDir)
 	if wdir == "" {
 		wdir = filepath.Join(resolveDefaultWorkDir(""), "jasna-jobs", t.ID, ".jasna-work")
 	}

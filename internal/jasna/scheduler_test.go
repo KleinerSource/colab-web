@@ -4320,3 +4320,169 @@ func TestUpdateManagedTaskTrialToRunDispatchesRunAndClearsStaleRemote(t *testing
 		t.Fatalf("expected canAdoptSucceededRemoteAttempt to reject trial remote task for run ManagedTask")
 	}
 }
+
+func TestSchedulerDoesNotReplayActiveWorkerInPlaceRetryingTask(t *testing.T) {
+	tmp := t.TempDir()
+	sessFile := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessFile, []byte(`{"n_replay":{"name":"n_replay","endpoint":"m-s-n_replay"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "config.json"), config.AppOverrides{
+		SessionConfigPath: sessFile,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	colabRunner := &mockReclaimColabRunner{}
+	colabRunner.setSessions(
+		"[n_replay] m-s-n_replay | Hardware: T4 | Shape: Standard | Variant: GPU\n",
+		"[n_replay] m-s-n_replay | Hardware: T4 | Shape: Standard | Variant: GPU | Status: IDLE\n",
+	)
+	colabSvc := colab.NewService(colabRunner, store)
+	defer colabSvc.Shutdown()
+	if _, err := colabSvc.ListSessionsWithOptions(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	reg := nodes.NewRegistry(store, colabSvc)
+	defer reg.Shutdown()
+
+	var submitCount atomic.Int32
+	runner := &spyRunner{
+		onRun: func(args []string, script string) (colab.RunResult, error) {
+			if strings.Contains(script, "task-submit") {
+				submitCount.Add(1)
+				return colab.RunResult{Stdout: workerReadySentinel + "\n" + submitSentinel + `{"id":"jasna_replay99","stage":"queued","tmux_alive":true}` + "\n"}, nil
+			}
+			return colab.RunResult{Stdout: workerReadySentinel + "\n"}, nil
+		},
+	}
+
+	mgr := NewManager(runner, store, nil, nil)
+	mgr.SetRegistry(reg)
+	defer mgr.Shutdown()
+
+	nodeKey := "n_replay"
+	nowISO := time.Now().UTC().Format(time.RFC3339)
+	mgr.poolStore.AddBatch([]ManagedTask{{
+		ID:               "mt_8578db4c",
+		Title:            "dvaj-434.mp4",
+		InputSource:      "url",
+		InputItem:        &TaskInputItem{Source: "url", URL: "https://cdn.example.com/dvaj-434.mp4"},
+		Spec:             TaskSpec{Mode: "run", Model: "ltx-undistilled", AutoUpload: true, UploadMode: "rclone"},
+		Dispatch:         DispatchPolicy{Mode: DispatchModeAuto, AllowAutoReassign: true, MaxRetries: 3},
+		State:            StateRunning,
+		AssignedNode:     nodeKey,
+		AssignedNodeName: "n_replay",
+		AssignedProvider: "colab",
+		RemoteTaskID:     "jasna_orig0001",
+		Stage:            "uploading",
+		TmuxAlive:        true,
+		StartedAt:        nowISO,
+		CreatedAt:        nowISO,
+		UpdatedAt:        nowISO,
+		Attempts: []TaskAttempt{{
+			Attempt:      1,
+			NodeKey:      nodeKey,
+			NodeName:     "n_replay",
+			Provider:     "colab",
+			RemoteTaskID: "jasna_orig0001",
+			StartedAt:    nowISO,
+			Status:       "running",
+		}},
+	}})
+
+	// 1. Worker enters in-place upload retry: remote stage becomes "retrying" while tmux is still alive.
+	workerOverview := &DeviceOverview{
+		Session:       nodeKey,
+		MaxConcurrent: 1,
+		GPUs:          []GPUStatus{{Index: 0, Name: "Tesla T4", MemTotalMB: 15360}},
+		Env: EnvStatus{
+			JasnaInstalled: true,
+			Activated:      true,
+			WorkerReady:    true,
+			WorkerVersion:  minWorkerVersionForStaging,
+			DiskFreeGB:     100,
+			ActiveSlots:    1,
+		},
+		Tasks: []TaskStatus{{
+			ID:           "jasna_orig0001",
+			PoolTaskID:   "mt_8578db4c",
+			Mode:         "run",
+			Stage:        "retrying",
+			LastStage:    "uploading",
+			TmuxAlive:    true,
+			ProgressText: "上传出错，2 分 后原地自动重试上传（第 13 次）",
+			Error:        "rename ~/jasna-work/outputs/dvaj-434-LTX-328a3072.mp4: no such file or directory",
+			StartedAt:    nowISO,
+			UpdatedAt:    nowISO,
+		}},
+	}
+	mgr.mu.Lock()
+	mgr.overviewCache[nodeKey] = overviewCacheEntry{fetchedAt: time.Now(), data: workerOverview}
+	mgr.mu.Unlock()
+	mgr.scheduler.SyncNodeOverview(nodeKey, workerOverview)
+
+	for i := 0; i < 3; i++ {
+		mgr.scheduler.runDispatchCycle()
+	}
+
+	if submitCount.Load() != 0 {
+		t.Fatalf("expected 0 duplicate dispatches for active worker in-place retrying task, got %d", submitCount.Load())
+	}
+	got, ok := mgr.GetManagedTask("mt_8578db4c")
+	if !ok {
+		t.Fatal("missing managed task mt_8578db4c")
+	}
+	if got.State != StateRunning || got.RemoteTaskID != "jasna_orig0001" || !got.TmuxAlive || len(got.Attempts) != 1 {
+		t.Fatalf("expected original attempt preserved without replay, got state=%s remote=%q alive=%v attempts=%d",
+			got.State, got.RemoteTaskID, got.TmuxAlive, len(got.Attempts))
+	}
+
+	// 2. If remote task actually finishes as "failed" (TmuxAlive=false) and scheduler parks it with RemoteTaskID=="" and expired RetryAfter,
+	// runDispatchCycle MUST re-dispatch as expected.
+	failedOverview := &DeviceOverview{
+		Session:       nodeKey,
+		MaxConcurrent: 1,
+		GPUs:          []GPUStatus{{Index: 0, Name: "Tesla T4", MemTotalMB: 15360}},
+		Env: EnvStatus{
+			JasnaInstalled: true,
+			Activated:      true,
+			WorkerReady:    true,
+			WorkerVersion:  minWorkerVersionForStaging,
+			DiskFreeGB:     100,
+			ActiveSlots:    0,
+		},
+		Tasks: []TaskStatus{{
+			ID:         "jasna_orig0001",
+			PoolTaskID: "mt_8578db4c",
+			Mode:       "run",
+			Stage:      "failed",
+			LastStage:  "uploading",
+			TmuxAlive:  false,
+			Error:      "upload failed",
+			StartedAt:  nowISO,
+			FinishedAt: nowISO,
+			UpdatedAt:  nowISO,
+		}},
+	}
+	mgr.mu.Lock()
+	mgr.overviewCache[nodeKey] = overviewCacheEntry{fetchedAt: time.Now(), data: failedOverview}
+	mgr.mu.Unlock()
+	mgr.scheduler.SyncNodeOverview(nodeKey, failedOverview)
+
+	_, _ = mgr.poolStore.Update("mt_8578db4c", func(mt *ManagedTask) error {
+		mt.RetryAfter = time.Now().UTC().Add(-1 * time.Second).Format(time.RFC3339)
+		return nil
+	})
+	mgr.scheduler.runDispatchCycle()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for submitCount.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(15 * time.Millisecond)
+	}
+	if submitCount.Load() != 1 {
+		t.Fatalf("expected 1 re-dispatch after scheduler-parked retry cooldown expired, got %d", submitCount.Load())
+	}
+}

@@ -587,3 +587,124 @@ func TestListSessionsPartialAccountFailurePreservesFailedAccountCache(t *testing
 		t.Fatalf("expected fallback session acc_two::g_acc2 to be preserved, got %+v", partial)
 	}
 }
+
+func TestListSessionsColdPartialAccountFailureMarksStaleAndError(t *testing.T) {
+	tmp := t.TempDir()
+	store, err := config.NewStore(filepath.Join(tmp, "webcfg.json"), config.AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	_, err = store.AddAccount(config.AccountProfile{
+		ID:              "acc_two",
+		Name:            "Account Two",
+		Enabled:         true,
+		AuthType:        config.AuthTypeADCFile,
+		CredentialsPath: "/tmp/creds.json",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	runner := &partialAccountFailRunner{}
+	runner.failAcc2.Store(true)
+	svc := NewService(runner, store)
+	defer svc.Shutdown()
+
+	first, err := svc.ListSessionsWithOptions(context.Background(), true)
+	if err != nil {
+		t.Fatalf("expected cold partial refresh to succeed for acc1, got err=%v", err)
+	}
+	if len(first) != 1 || first[0].Name != "g_def" {
+		t.Fatalf("expected only g_def when acc_two cold fails, got %+v", first)
+	}
+
+	snap := svc.CachedAccountSnapshot("acc_two")
+	if snap.HasSessions {
+		t.Fatalf("expected failed cold acc_two NOT to mark HasSessions=true, got %+v", snap)
+	}
+	if snap.SessionError == "" {
+		t.Fatalf("expected failed cold acc_two to record SessionError, got %+v", snap)
+	}
+
+	// Once acc_two recovers, non-forced ListSessionsWithOptions must retry because aggSessionsStale was set true.
+	runner.failAcc2.Store(false)
+	recovered, err := svc.ListSessionsWithOptions(context.Background(), false)
+	if err != nil {
+		t.Fatalf("expected non-forced recovery refresh to succeed, got err=%v", err)
+	}
+	if len(recovered) != 2 {
+		t.Fatalf("expected both accounts' sessions after recovery, got len=%d (%+v)", len(recovered), recovered)
+	}
+	snapAfter := svc.CachedAccountSnapshot("acc_two")
+	if !snapAfter.HasSessions || snapAfter.SessionError != "" {
+		t.Fatalf("expected recovered acc_two snapshot to have HasSessions=true and empty SessionError, got %+v", snapAfter)
+	}
+}
+
+type emptySessionsStatusErrorRunner struct {
+	returnEmptyWithErr atomic.Bool
+}
+
+func (r *emptySessionsStatusErrorRunner) BuildCommandArgs(args ...string) []string { return args }
+func (r *emptySessionsStatusErrorRunner) BuildCommandArgsForAccount(_ string, args ...string) []string {
+	return args
+}
+func (r *emptySessionsStatusErrorRunner) Run(_ context.Context, _ RunOptions, args ...string) (RunResult, error) {
+	if len(args) > 0 && args[0] == "sessions" {
+		if r.returnEmptyWithErr.Load() {
+			return RunResult{Stdout: ""}, nil
+		}
+		return RunResult{Stdout: "[g_live] m-s-live | Hardware: L4 | Shape: Standard | Variant: GPU\n"}, nil
+	}
+	if len(args) > 0 && args[0] == "status" {
+		if r.returnEmptyWithErr.Load() {
+			return RunResult{}, errors.New("status rpc timeout")
+		}
+		return RunResult{Stdout: "[g_live] m-s-live | Hardware: L4 | Shape: Standard | Variant: GPU | Status: IDLE\n"}, nil
+	}
+	return RunResult{}, nil
+}
+func (r *emptySessionsStatusErrorRunner) RunStream(ctx context.Context, opts RunOptions, _ StreamCallback, args ...string) (RunResult, error) {
+	return r.Run(ctx, opts, args...)
+}
+
+func TestFetchSessionsEmptyOutputWithStatusErrorPreservesCache(t *testing.T) {
+	tmp := t.TempDir()
+	sessFile := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessFile, []byte(`{"g_live":{"name":"g_live","endpoint":"m-s-live"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "webcfg.json"), config.AppOverrides{
+		SessionConfigPath: sessFile,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	runner := &emptySessionsStatusErrorRunner{}
+	svc := NewService(runner, store)
+	defer svc.Shutdown()
+
+	warm, err := svc.ListSessionsWithOptions(context.Background(), true)
+	if err != nil || len(warm) != 1 {
+		t.Fatalf("expected warm g_live session, got len=%d err=%v", len(warm), err)
+	}
+
+	// Simulate transient flake: `sessions` exits 0 with empty stdout while `status` errors and sessions.json still exists.
+	runner.returnEmptyWithErr.Store(true)
+	if _, err := svc.ListSessionsWithOptions(context.Background(), true); err == nil {
+		t.Fatal("expected error when sessions is empty, status fails, and local sessions.json is non-empty")
+	}
+
+	cached, ok := svc.CachedSessions()
+	if !ok || len(cached) != 1 || cached[0].Name != "g_live" {
+		t.Fatalf("expected cached g_live to remain intact instead of overwritten with [], got ok=%v cached=%+v", ok, cached)
+	}
+	snap := svc.CachedAccountSnapshot(config.DefaultSystemAccountID)
+	if snap.SessionError == "" {
+		t.Fatalf("expected SessionError recorded on empty-output status-error flake, got %+v", snap)
+	}
+}

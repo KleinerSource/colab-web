@@ -7,6 +7,7 @@ import {
   Cloud,
   Copy,
   Cpu,
+  HelpCircle,
   KeyRound,
   Loader2,
   RefreshCw,
@@ -47,6 +48,35 @@ import {
 } from '../utils/runtime';
 
 type SettingsGroup = 'app' | 'ssh' | 'colab';
+
+const HelpTooltip: React.FC<{ content: string; align?: 'left' | 'center' | 'right' }> = ({
+  content,
+  align = 'center',
+}) => {
+  const alignClass =
+    align === 'left'
+      ? 'left-0'
+      : align === 'right'
+      ? 'right-0'
+      : 'left-1/2 -translate-x-1/2';
+  return (
+    <span className="relative inline-flex items-center group">
+      <button
+        type="button"
+        aria-label={content}
+        className="inline-flex items-center justify-center text-slate-400 hover:text-amber-500 focus:text-amber-500 focus:outline-none cursor-help transition-colors"
+      >
+        <HelpCircle className="w-3.5 h-3.5" />
+      </button>
+      <span
+        role="tooltip"
+        className={`absolute bottom-full mb-1.5 ${alignClass} z-30 pointer-events-none opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity duration-150 w-60 max-w-[75vw] rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-900 text-slate-100 dark:bg-slate-800 px-2.5 py-1.5 text-[11px] font-normal leading-relaxed shadow-lg whitespace-normal`}
+      >
+        {content}
+      </span>
+    </span>
+  );
+};
 
 type NotifyToggleItem = {
   key: keyof Pick<
@@ -1114,89 +1144,126 @@ export const SettingsPage: React.FC<{
                         </div>
                       </div>
 
-                      <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-3">
-                        <div className="font-semibold text-slate-700 dark:text-slate-200">Colab 回收时长与告警阈值</div>
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                          <div>
-                            <label className="block text-slate-500 dark:text-slate-400 mb-1">
-                              Pro+ / Ultra 回收时长 (小时)
-                            </label>
-                            <input
-                              type="number"
-                              min={MIN_COLAB_RUNTIME_HOURS}
-                              max={MAX_COLAB_RUNTIME_HOURS}
-                              step="0.5"
-                              value={form.colab_runtime_hours_pro_plus ?? COLAB_RUNTIME_HOURS_PRO_PLUS}
-                              onChange={(e) =>
-                                setForm({
-                                  ...form,
-                                  colab_runtime_hours_pro_plus: Number(e.target.value),
-                                })
-                              }
-                              className={`${INPUT_CLASS} font-mono`}
-                            />
-                          </div>
-
-                          <div>
-                            <label className="block text-slate-500 dark:text-slate-400 mb-1">
-                              Pro 及其他套餐回收时长 (小时)
-                            </label>
-                            <input
-                              type="number"
-                              min={MIN_COLAB_RUNTIME_HOURS}
-                              max={MAX_COLAB_RUNTIME_HOURS}
-                              step="0.5"
-                              value={form.colab_runtime_hours_pro ?? COLAB_RUNTIME_HOURS_STANDARD}
-                              onChange={(e) =>
-                                setForm({
-                                  ...form,
-                                  colab_runtime_hours_pro: Number(e.target.value),
-                                })
-                              }
-                              className={`${INPUT_CLASS} font-mono`}
-                            />
-                          </div>
-                        </div>
-                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                          用于计算各套餐 Colab 设备剩余可用时长、回收倒计时与临近回收预警（支持小数，如 3.5 小时）；默认 Pro+ / Ultra 为 {COLAB_RUNTIME_HOURS_PRO_PLUS} 小时，Pro 及其他为 {COLAB_RUNTIME_HOURS_STANDARD} 小时。
+                      <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
+                        <div className="flex items-center gap-1.5 font-semibold text-slate-700 dark:text-slate-200">
+                          <span>Colab 回收时长与告警阈值</span>
+                          <HelpTooltip
+                            align="left"
+                            content={`回收时长用于计算各套餐 Colab 设备剩余可用时间、回收倒计时与临近回收预警（支持小数，如 3.5 小时）；默认 Pro+ / Ultra 为 ${COLAB_RUNTIME_HOURS_PRO_PLUS} 小时，Pro 及其他为 ${COLAB_RUNTIME_HOURS_STANDARD} 小时。`}
+                          />
                         </div>
 
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
                           <div>
-                            <label className="block text-slate-500 dark:text-slate-400 mb-1">算力低余额告警阈值 (CU)</label>
-                            <input
-                              type="number"
-                              min={0}
-                              step="0.5"
-                              value={form.alert_low_balance}
-                              onChange={(e) => setForm({ ...form, alert_low_balance: Number(e.target.value) })}
-                              className={`${INPUT_CLASS} font-mono`}
-                            />
+                            <label className="flex items-center gap-1 text-slate-500 dark:text-slate-400 mb-1">
+                              <span>Pro+ / Ultra 回收时长</span>
+                              <HelpTooltip
+                                align="left"
+                                content="Pro+ / Google AI Ultra 套餐单次运行时回收上限（默认 24 小时，支持 0.5h 小数，范围 0.5–72 小时）。"
+                              />
+                            </label>
+                            <div className="relative">
+                              <input
+                                type="number"
+                                min={MIN_COLAB_RUNTIME_HOURS}
+                                max={MAX_COLAB_RUNTIME_HOURS}
+                                step="0.5"
+                                value={form.colab_runtime_hours_pro_plus ?? COLAB_RUNTIME_HOURS_PRO_PLUS}
+                                onChange={(e) =>
+                                  setForm({
+                                    ...form,
+                                    colab_runtime_hours_pro_plus: Number(e.target.value),
+                                  })
+                                }
+                                className={`${INPUT_SM_CLASS} font-mono pr-11`}
+                              />
+                              <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] text-slate-400">
+                                小时
+                              </span>
+                            </div>
                           </div>
 
                           <div>
-                            <label className="block text-slate-500 dark:text-slate-400 mb-1">
-                              设备运行时长预警间隔 (小时, 0=关闭, 最大 24)
+                            <label className="flex items-center gap-1 text-slate-500 dark:text-slate-400 mb-1">
+                              <span>Pro 及其他回收时长</span>
+                              <HelpTooltip
+                                align="center"
+                                content="Pro、Pay-As-You-Go 及免费套餐单次运行时回收上限（默认 4 小时，支持小数如 3.5 小时，范围 0.5–72 小时）。"
+                              />
                             </label>
-                            <input
-                              type="number"
-                              min={0}
-                              max={24}
-                              step={1}
-                              value={form.runtime_alert_interval_hours ?? 6}
-                              onChange={(e) =>
-                                setForm({
-                                  ...form,
-                                  runtime_alert_interval_hours: Math.max(
-                                    0,
-                                    Math.min(24, Math.floor(Number(e.target.value) || 0))
-                                  ),
-                                })
-                              }
-                              className={`${INPUT_CLASS} font-mono`}
-                            />
-                            <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-                              当前上限：Pro+ / Ultra {formatRuntimeHours(form.colab_runtime_hours_pro_plus ?? COLAB_RUNTIME_HOURS_PRO_PLUS)} 小时，Pro 及其他 {formatRuntimeHours(form.colab_runtime_hours_pro ?? COLAB_RUNTIME_HOURS_STANDARD)} 小时；默认每过 6 小时及最后剩余 30 分钟各预警一次
+                            <div className="relative">
+                              <input
+                                type="number"
+                                min={MIN_COLAB_RUNTIME_HOURS}
+                                max={MAX_COLAB_RUNTIME_HOURS}
+                                step="0.5"
+                                value={form.colab_runtime_hours_pro ?? COLAB_RUNTIME_HOURS_STANDARD}
+                                onChange={(e) =>
+                                  setForm({
+                                    ...form,
+                                    colab_runtime_hours_pro: Number(e.target.value),
+                                  })
+                                }
+                                className={`${INPUT_SM_CLASS} font-mono pr-11`}
+                              />
+                              <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] text-slate-400">
+                                小时
+                              </span>
+                            </div>
+                          </div>
+
+                          <div>
+                            <label className="flex items-center gap-1 text-slate-500 dark:text-slate-400 mb-1">
+                              <span>低余额告警阈值</span>
+                              <HelpTooltip
+                                align="center"
+                                content="账号剩余计算单元低于该值时触发低余额告警（0 表示关闭，单位 CU）。"
+                              />
+                            </label>
+                            <div className="relative">
+                              <input
+                                type="number"
+                                min={0}
+                                step="0.5"
+                                value={form.alert_low_balance}
+                                onChange={(e) => setForm({ ...form, alert_low_balance: Number(e.target.value) })}
+                                className={`${INPUT_SM_CLASS} font-mono pr-10`}
+                              />
+                              <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] text-slate-400">
+                                CU
+                              </span>
+                            </div>
+                          </div>
+
+                          <div>
+                            <label className="flex items-center gap-1 text-slate-500 dark:text-slate-400 mb-1">
+                              <span>运行时长预警间隔</span>
+                              <HelpTooltip
+                                align="right"
+                                content={`每运行满设定间隔及最后剩余 30 分钟各预警一次（0 = 关闭，最大 24 小时；当前上限：Pro+ / Ultra ${formatRuntimeHours(form.colab_runtime_hours_pro_plus ?? COLAB_RUNTIME_HOURS_PRO_PLUS)}h，Pro 及其他 ${formatRuntimeHours(form.colab_runtime_hours_pro ?? COLAB_RUNTIME_HOURS_STANDARD)}h）。`}
+                              />
+                            </label>
+                            <div className="relative">
+                              <input
+                                type="number"
+                                min={0}
+                                max={24}
+                                step={1}
+                                value={form.runtime_alert_interval_hours ?? 6}
+                                onChange={(e) =>
+                                  setForm({
+                                    ...form,
+                                    runtime_alert_interval_hours: Math.max(
+                                      0,
+                                      Math.min(24, Math.floor(Number(e.target.value) || 0))
+                                    ),
+                                  })
+                                }
+                                className={`${INPUT_SM_CLASS} font-mono pr-11`}
+                              />
+                              <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] text-slate-400">
+                                小时
+                              </span>
                             </div>
                           </div>
                         </div>

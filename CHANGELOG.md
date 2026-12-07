@@ -4,11 +4,17 @@
 
 ## [0.9.13] - 2026-12-07
 
+### 缺陷修复
+
+- **修复 Colab 设备因网络抖动暂未刷新出来被误判为「设备已移除」并优化回队排序（后端）**：
+  - **防网络抖动误判（[`state.go`](internal/colab/state.go)、[`service.go`](internal/colab/service.go)、[`registry.go`](internal/nodes/registry.go)、[`manager.go`](internal/jasna/manager.go)、[`scheduler.go`](internal/jasna/scheduler.go)）**：多账号部分失败时强制将聚合缓存标为 stale 并保留每账号 `SessionError` 状态，且对 `sessions` 返回空而 `status` 报错且本地仍有 `sessions.json` 的异常场景判定为瞬时失败；新增 `CanTrustColabRemovalForNode` 与 `ListLocalSessionNamesStrict` 保护 `pollOnlineSessions` 与调度器；若本地 `sessions.json` 仍存在对应会话，调度器需连续缺失至少 3 个周期且持续超过 90 秒才确认移除，避免因单次网络抖动触发任务回队或被其他账号的空闲设备抢占。
+  - **回队任务排在队尾（[`scheduler.go`](internal/jasna/scheduler.go)）**：在 `resetManagedTaskForRequeue` 重置 `Priority` 并在 `handleNodeOffline` 与 GPU 过载回退时分配 `NextQueueOrder()`（同一节点回退的多任务按原顺序依次追加至等待队列末尾），不再插队到队首；并在 [`service_cache_test.go`](internal/colab/service_cache_test.go) 与 [`scheduler_test.go`](internal/jasna/scheduler_test.go) 补充完整回归单测。
+
 ### 新增与改进
 
 - **支持在「设置 -> Colab 设置」手动配置各套餐 Colab 设备回收时长（后端 + Web + iOS）**：
   - **后端配置与告警（[`config.go`](internal/config/config.go)、[`handlers_settings.go`](internal/server/handlers_settings.go)、[`models.go`](internal/colab/models.go)、[`service.go`](internal/colab/service.go)、[`orphan.go`](internal/colab/orphan.go)、[`telegram.go`](internal/notify/telegram.go)、[`events.go`](internal/server/events.go)）**：新增 `colab_runtime_hours_pro_plus`（Pro+ / Ultra，默认 `24` 小时）与 `colab_runtime_hours_pro`（Pro 及其他套餐，默认 `4` 小时）配置项，支持 `0.5`～`72` 小时小数输入（如 `3.5` 小时）；`SessionInfo.MaxRuntimeHours`、`RuntimeAlertEvent.MaxRuntimeHours` 升级为 `float64` 并基于当前配置动态计算剩余时长与临近回收预警文案。
-  - **Web（[`Settings.tsx`](web/src/pages/Settings.tsx)、[`runtime.ts`](web/src/utils/runtime.ts)、[`App.tsx`](web/src/App.tsx)、[`Dashboard.tsx`](web/src/pages/Dashboard.tsx)、[`Devices.tsx`](web/src/pages/Devices.tsx)、[`JasnaStudio.tsx`](web/src/pages/JasnaStudio.tsx)、[`JasnaTaskCenterPanel.tsx`](web/src/components/JasnaTaskCenterPanel.tsx)）**：在「设置 -> Colab 设置」新增「Pro+ / Ultra 回收时长」与「Pro 及其他套餐回收时长」输入框（支持小数步进，保存后即时生效），移除整数截断，全端同步展示小数时长与预计回收时间提示。
+  - **Web（[`Settings.tsx`](web/src/pages/Settings.tsx)、[`runtime.ts`](web/src/utils/runtime.ts)、[`App.tsx`](web/src/App.tsx)、[`Dashboard.tsx`](web/src/pages/Dashboard.tsx)、[`Devices.tsx`](web/src/pages/Devices.tsx)、[`JasnaStudio.tsx`](web/src/pages/JasnaStudio.tsx)、[`JasnaTaskCenterPanel.tsx`](web/src/components/JasnaTaskCenterPanel.tsx)）**：在「设置 -> Colab 设置」新增「Pro+ / Ultra 回收时长」与「Pro 及其他回收时长」配置，并将 4 个阈值输入框整合为单行紧凑 4 列布局（内嵌 `小时` / `CU` 单位，将说明文字收敛为 `HelpTooltip` 悬浮提示）；移除整数截断，全端同步展示小数时长与预计回收时间；同时将「算力节点就绪概览」与「运行中的任务」回收徽章精简为满 1 小时仅显示小时（如 `20h`）、不足 1 小时显示分钟（如 `45m`），完整精确时长保留在悬停提示中。
   - **iOS（[`SessionModels.swift`](ios/ColabManager/Core/Models/SessionModels.swift)、[`SettingsModels.swift`](ios/ColabManager/Core/Models/SettingsModels.swift)、[`AppStore.swift`](ios/ColabManager/Core/State/AppStore.swift)、[`SettingsView.swift`](ios/ColabManager/Features/More/Settings/SettingsView.swift)、[`JasnaStudioView.swift`](ios/ColabManager/Features/Jasna/JasnaStudioView.swift)、[`JasnaTaskCenterView.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCenterView.swift)、[`JasnaEnvCardView.swift`](ios/ColabManager/Features/Jasna/JasnaEnvCardView.swift)、[`JasnaTaskCardView.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCardView.swift)、[`JasnaTaskCenterComponents.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCenterComponents.swift)）**：同步支持 `Double` 精度配置与 0.5h 步进调节，并在 [`config_test.go`](internal/config/config_test.go)、[`tier_test.go`](internal/colab/tier_test.go)、[`telegram_test.go`](internal/notify/telegram_test.go)、[`server_test.go`](internal/server/server_test.go) 与 [`ModelDecodingTests.swift`](ios/ColabManagerTests/ModelDecodingTests.swift) 中补充默认 24h/4h 及小数（3.5h）场景单测。
 
 ## [0.9.12] - 2026-12-07

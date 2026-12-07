@@ -189,13 +189,13 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
         : 'border-slate-300/80 dark:border-slate-700 bg-slate-100/80 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300';
     return (
       <span
-        title={`预计 ${stats.expiresAtText} 回收（上限 ${formatRuntimeHours(stats.maxRuntimeHours)}h）`}
+        title={`剩余 ${stats.remainingText} · 预计 ${stats.expiresAtText} 回收（上限 ${formatRuntimeHours(stats.maxRuntimeHours)}h）`}
         className={`inline-flex items-center justify-center gap-1 ${
           compactHeight ? 'h-5 px-1.5 rounded' : 'h-[22px] px-1.5 rounded'
         } border text-[10px] leading-none font-mono tabular-nums whitespace-nowrap shrink-0 ${toneCls}`}
       >
         <Trash2 className="w-2.5 h-2.5 shrink-0" />
-        <span>{stats.remainingText}</span>
+        <span>{stats.remainingCompactText}</span>
       </span>
     );
   };
@@ -943,10 +943,10 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                         return (
                           <span
                             className={`inline-flex items-center gap-1 font-mono tabular-nums ${textCls}`}
-                            title={`预计 ${nodeReclaim.expiresAtText} 回收（上限 ${nodeReclaim.maxRuntimeHours}h）`}
+                            title={`剩余 ${nodeReclaim.remainingText} · 预计 ${nodeReclaim.expiresAtText} 回收（上限 ${formatRuntimeHours(nodeReclaim.maxRuntimeHours)}h）`}
                           >
                             <Trash2 className="w-3 h-3 shrink-0" />
-                            <span>{nodeReclaim.remainingText}</span>
+                            <span>{nodeReclaim.remainingCompactText}</span>
                           </span>
                         );
                       })()}

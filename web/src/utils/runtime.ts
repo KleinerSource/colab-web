@@ -29,6 +29,7 @@ export interface SessionRuntimeStats {
   remainingPercent: number;
   elapsedText: string;
   remainingText: string;
+  remainingCompactText: string;
   expiresAtText: string;
   milestoneHours: number;
   inFinalCountdown: boolean;
@@ -83,6 +84,13 @@ export function formatDurationShort(ms: number): string {
   const minutes = totalMinutes % 60;
   if (hours === 0) return `${minutes}m`;
   return `${hours}h ${minutes}m`;
+}
+
+export function formatDurationCompact(ms: number): string {
+  if (ms <= 0) return '0m';
+  if (ms >= 3_600_000) return `${Math.floor(ms / 3_600_000)}h`;
+  if (ms < 60_000) return '< 1m';
+  return `${Math.floor(ms / 60_000)}m`;
 }
 
 export function formatLocalShortTime(ms: number): string {
@@ -151,6 +159,7 @@ export function getSessionRuntimeStats(
     remainingPercent,
     elapsedText: formatDurationShort(elapsedMs),
     remainingText: remainingMs > 0 ? formatDurationShort(remainingMs) : '已达上限',
+    remainingCompactText: remainingMs > 0 ? formatDurationCompact(remainingMs) : '已达上限',
     expiresAtText: formatLocalShortTime(expiresAtMs),
     milestoneHours,
     inFinalCountdown,

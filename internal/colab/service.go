@@ -1001,9 +1001,9 @@ func (s *Service) ListSessionsWithOptions(ctx context.Context, force bool) ([]Se
 			if firstErr == nil {
 				firstErr = res.err
 			}
+			usedFallback = true
 			if cachedAcc, ok := s.getAccountCache(accounts[i].ID).sessionsCache.peek(cloneSessions); ok {
 				merged = append(merged, cachedAcc...)
-				usedFallback = true
 			}
 			continue
 		}
@@ -1095,12 +1095,12 @@ func (s *Service) fetchSessionsForAccount(ctx context.Context, acc config.Accoun
 		cache.setSessionError(err.Error())
 		return nil, err
 	}
-	cache.setSessionError("")
 	serverSessions := ParseSessionsOutput(res.Stdout)
 
 	// Query status for IDLE/BUSY & last execution (also reconciles local state).
 	statusMap := make(map[string]SessionInfo)
-	if stRes, stErr := s.runner.Run(ctx, RunOptions{AccountID: acc.ID}, "status"); stErr == nil {
+	stRes, stErr := s.runner.Run(ctx, RunOptions{AccountID: acc.ID}, "status")
+	if stErr == nil {
 		for _, item := range ParseStatusOutput(stRes.Stdout) {
 			statusMap[item.Name] = item
 		}
@@ -1108,6 +1108,11 @@ func (s *Service) fetchSessionsForAccount(ctx context.Context, acc config.Accoun
 
 	// Read local sessions.json strictly read-only and strip sensitive token.
 	localMap, _ := loadLocalSessions(s.resolveSessionFilePath(acc.ID))
+	if len(serverSessions) == 0 && stErr != nil && len(localMap) > 0 {
+		cache.setSessionError(stErr.Error())
+		return nil, stErr
+	}
+	cache.setSessionError("")
 	endpointToLocal := make(map[string]string, len(localMap))
 	for name, loc := range localMap {
 		ep := strings.TrimSpace(loc.Endpoint)

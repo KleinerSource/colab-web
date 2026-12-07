@@ -4626,3 +4626,425 @@ func TestManagedTaskEffectiveUploadPathEnrichmentAndSync(t *testing.T) {
 		t.Fatalf("expected live upload path synced to ManagedTask, got mode=%q dest=%q", liveGot.EffectiveUploadMode, liveGot.EffectiveUploadDest)
 	}
 }
+
+type multiAcctColabRunner struct {
+	mu          sync.Mutex
+	failAccB    bool
+	hideAccBSess bool
+}
+
+func (r *multiAcctColabRunner) BuildCommandArgs(args ...string) []string { return args }
+func (r *multiAcctColabRunner) BuildCommandArgsForAccount(_ string, args ...string) []string {
+	return args
+}
+func (r *multiAcctColabRunner) Run(_ context.Context, opts colab.RunOptions, args ...string) (colab.RunResult, error) {
+	if len(args) == 0 {
+		return colab.RunResult{}, nil
+	}
+	r.mu.Lock()
+	failB := r.failAccB
+	hideB := r.hideAccBSess
+	r.mu.Unlock()
+
+	if args[0] == "sessions" {
+		if opts.AccountID == "acc_b" {
+			if failB {
+				return colab.RunResult{}, errors.New("network timeout fetching colab sessions")
+			}
+			if hideB {
+				return colab.RunResult{Stdout: ""}, nil
+			}
+			return colab.RunResult{Stdout: "[gpu-568] m-s-568 | Hardware: L4 | Shape: Standard | Variant: GPU\n"}, nil
+		}
+		return colab.RunResult{Stdout: "[idle-a] m-s-idlea | Hardware: L4 | Shape: Standard | Variant: GPU\n"}, nil
+	}
+	if args[0] == "status" {
+		if opts.AccountID == "acc_b" {
+			if failB {
+				return colab.RunResult{}, errors.New("network timeout fetching colab status")
+			}
+			if hideB {
+				return colab.RunResult{Stdout: ""}, nil
+			}
+			return colab.RunResult{Stdout: "[gpu-568] m-s-568 | Hardware: L4 | Shape: Standard | Variant: GPU | Status: IDLE\n"}, nil
+		}
+		return colab.RunResult{Stdout: "[idle-a] m-s-idlea | Hardware: L4 | Shape: Standard | Variant: GPU | Status: IDLE\n"}, nil
+	}
+	return colab.RunResult{}, nil
+}
+func (r *multiAcctColabRunner) RunStream(ctx context.Context, opts colab.RunOptions, _ colab.StreamCallback, args ...string) (colab.RunResult, error) {
+	return r.Run(ctx, opts, args...)
+}
+
+func TestSchedulerDoesNotRequeueColabTasksOnTransientAccountNetworkError(t *testing.T) {
+	tmp := t.TempDir()
+	sessDef := filepath.Join(tmp, "def-sessions.json")
+	if err := os.WriteFile(sessDef, []byte(`{"idle-a":{"name":"idle-a","endpoint":"m-s-idlea"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "config.json"), config.AppOverrides{
+		SessionConfigPath: sessDef,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	accB, err := store.AddAccount(config.AccountProfile{
+		ID:              "acc_b",
+		Name:            "王总",
+		Enabled:         true,
+		AuthType:        config.AuthTypeADCFile,
+		CredentialsPath: filepath.Join(tmp, "acc_b_creds.json"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessB := store.ResolveAccountSessionFilePath(accB.ID)
+	if err := os.MkdirAll(filepath.Dir(sessB), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sessB, []byte(`{"gpu-568":{"name":"gpu-568","endpoint":"m-s-568"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	runner := &multiAcctColabRunner{failAccB: true}
+	colabSvc := colab.NewService(runner, store)
+	defer colabSvc.Shutdown()
+	reg := nodes.NewRegistry(store, colabSvc)
+	defer reg.Shutdown()
+
+	mgr := NewManager(&spyRunner{}, store, nil, nil)
+	mgr.SetRegistry(reg)
+	defer mgr.Shutdown()
+
+	// Pre-ready idle node idle-a on default account so any false requeue would immediately get reassigned there.
+	mgr.mu.Lock()
+	mgr.overviewCache["idle-a"] = overviewCacheEntry{
+		fetchedAt: time.Now(),
+		data: &DeviceOverview{
+			Session:       "idle-a",
+			MaxConcurrent: 1,
+			GPUs:          []GPUStatus{{Index: 0, Name: "NVIDIA L4", MemTotalMB: 23034}},
+			Env:           EnvStatus{JasnaInstalled: true, Activated: true, WorkerVersion: minWorkerVersionForStaging, DiskFreeGB: 120},
+		},
+	}
+	mgr.mu.Unlock()
+
+	nowISO := time.Now().UTC().Format(time.RFC3339)
+	mgr.poolStore.AddBatch([]ManagedTask{{
+		ID:               "mt_acc_b_run",
+		Title:            "sdam-8303.mp4",
+		InputSource:      "url",
+		InputItem:        &TaskInputItem{Source: "url", URL: "https://cdn.example.com/sdam-8303.mp4"},
+		Spec:             TaskSpec{Mode: "run", Model: "ltx-undistilled", UploadMode: "none"},
+		Dispatch:         DispatchPolicy{Mode: DispatchModeAuto, AllowAutoReassign: true, MaxRetries: 2},
+		State:            StateRunning,
+		QueueOrder:       1,
+		AssignedNode:     "acc_b::gpu-568",
+		AssignedNodeName: "gpu-568",
+		AssignedProvider: "colab",
+		RemoteTaskID:     "jasna_b1",
+		Stage:            "encoding",
+		TmuxAlive:        true,
+		StartedAt:        nowISO,
+		Attempts: []TaskAttempt{{
+			Attempt:      1,
+			NodeKey:      "acc_b::gpu-568",
+			NodeName:     "gpu-568",
+			Provider:     "colab",
+			RemoteTaskID: "jasna_g1",
+			StartedAt:    nowISO,
+			Status:       "running",
+		}},
+		CreatedAt: nowISO,
+		UpdatedAt: nowISO,
+	}})
+
+	// 1. Cold partial failure: default account succeeds while acc_b fails -> acc_b::gpu-568 MUST stay running!
+	if _, err := colabSvc.ListSessionsWithOptions(context.Background(), true); err != nil {
+		t.Fatalf("partial refresh failed: %v", err)
+	}
+	for i := 0; i < 4; i++ {
+		mgr.scheduler.runDispatchCycle()
+	}
+	got, _ := mgr.GetManagedTask("mt_acc_b_run")
+	if got.State != StateRunning || got.AssignedNode != "acc_b::gpu-568" {
+		t.Fatalf("expected mt_acc_b_run to remain bound to acc_b::gpu-568 on cold account network error, got state=%s node=%q wait=%q", got.State, got.AssignedNode, got.WaitReason)
+	}
+
+	// 2. Warm account, then transient failure sets SessionError -> pollOnlineSessions & scheduler must both keep task bound.
+	runner.mu.Lock()
+	runner.failAccB = false
+	runner.mu.Unlock()
+	if _, err := colabSvc.ListSessionsWithOptions(context.Background(), true); err != nil {
+		t.Fatalf("warm acc_b refresh failed: %v", err)
+	}
+
+	runner.mu.Lock()
+	runner.failAccB = true
+	runner.mu.Unlock()
+	if _, err := colabSvc.ListSessionsWithOptions(context.Background(), true); err != nil {
+		t.Fatalf("warm partial failure refresh failed: %v", err)
+	}
+	mgr.pollOnlineSessions()
+	for i := 0; i < 4; i++ {
+		mgr.scheduler.runDispatchCycle()
+	}
+	got2, _ := mgr.GetManagedTask("mt_acc_b_run")
+	if got2.State != StateRunning || got2.AssignedNode != "acc_b::gpu-568" {
+		t.Fatalf("expected mt_acc_b_run to remain bound when acc_b has SessionError, got state=%s node=%q", got2.State, got2.AssignedNode)
+	}
+}
+
+func TestSchedulerColabTransientMissingWithLocalSessionRespectsGraceWindow(t *testing.T) {
+	tmp := t.TempDir()
+	sessDef := filepath.Join(tmp, "def-sessions.json")
+	if err := os.WriteFile(sessDef, []byte(`{"idle-a":{"name":"idle-a","endpoint":"m-s-idlea"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "config.json"), config.AppOverrides{
+		SessionConfigPath: sessDef,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	accB, err := store.AddAccount(config.AccountProfile{
+		ID:              "acc_b",
+		Name:            "王总",
+		Enabled:         true,
+		AuthType:        config.AuthTypeADCFile,
+		CredentialsPath: filepath.Join(tmp, "acc_b_creds.json"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessB := store.ResolveAccountSessionFilePath(accB.ID)
+	if err := os.MkdirAll(filepath.Dir(sessB), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sessB, []byte(`{"gpu-568":{"name":"gpu-568","endpoint":"m-s-568"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	runner := &multiAcctColabRunner{}
+	colabSvc := colab.NewService(runner, store)
+	defer colabSvc.Shutdown()
+	if _, err := colabSvc.ListSessionsWithOptions(context.Background(), true); err != nil {
+		t.Fatalf("initial warm failed: %v", err)
+	}
+	reg := nodes.NewRegistry(store, colabSvc)
+	defer reg.Shutdown()
+
+	mgr := NewManager(&spyRunner{}, store, nil, nil)
+	mgr.SetRegistry(reg)
+	defer mgr.Shutdown()
+
+	now := time.Now()
+	mgr.scheduler.nowFn = func() time.Time { return now }
+
+	mgr.mu.Lock()
+	mgr.overviewCache["idle-a"] = overviewCacheEntry{
+		fetchedAt: now,
+		data: &DeviceOverview{
+			Session:       "idle-a",
+			MaxConcurrent: 1,
+			GPUs:          []GPUStatus{{Index: 0, Name: "NVIDIA L4", MemTotalMB: 23034}},
+			Env:           EnvStatus{JasnaInstalled: true, Activated: true, WorkerVersion: minWorkerVersionForStaging, DiskFreeGB: 120},
+		},
+	}
+	mgr.mu.Unlock()
+
+	nowISO := now.UTC().Format(time.RFC3339)
+	mgr.poolStore.AddBatch([]ManagedTask{{
+		ID:               "mt_grace_run",
+		Title:            "AP-315.mp4",
+		InputSource:      "url",
+		InputItem:        &TaskInputItem{Source: "url", URL: "https://cdn.example.com/AP-315.mp4"},
+		Spec:             TaskSpec{Mode: "run", Model: "ltx-undistilled", UploadMode: "none"},
+		Dispatch:         DispatchPolicy{Mode: DispatchModeAuto, AllowAutoReassign: true, MaxRetries: 2},
+		State:            StateRunning,
+		QueueOrder:       1,
+		AssignedNode:     "acc_b::gpu-568",
+		AssignedNodeName: "gpu-568",
+		AssignedProvider: "colab",
+		RemoteTaskID:     "jasna_g1",
+		Stage:            "encoding",
+		TmuxAlive:        true,
+		StartedAt:        nowISO,
+		Attempts: []TaskAttempt{{
+			Attempt:      1,
+			NodeKey:      "acc_b::gpu-568",
+			NodeName:     "gpu-568",
+			Provider:     "colab",
+			RemoteTaskID: "jasna_g1",
+			StartedAt:    nowISO,
+			Status:       "running",
+		}},
+		CreatedAt: nowISO,
+		UpdatedAt: nowISO,
+	}})
+
+	// Simulate Colab server temporarily omitting gpu-568 while sessions.json still has it.
+	runner.mu.Lock()
+	runner.hideAccBSess = true
+	runner.mu.Unlock()
+	if _, err := colabSvc.ListSessionsWithOptions(context.Background(), true); err != nil {
+		t.Fatalf("refresh hiding gpu-568 failed: %v", err)
+	}
+
+	// Within grace window (even after 3 cycles within 30s), task MUST stay bound.
+	for i := 0; i < 3; i++ {
+		now = now.Add(10 * time.Second)
+		mgr.scheduler.runDispatchCycle()
+	}
+	mid, _ := mgr.GetManagedTask("mt_grace_run")
+	if mid.State != StateRunning || mid.AssignedNode != "acc_b::gpu-568" {
+		t.Fatalf("expected task to stay bound during transient missing grace window, got state=%s node=%q", mid.State, mid.AssignedNode)
+	}
+
+	// If gpu-568 reappears before grace expires, streak resets cleanly.
+	runner.mu.Lock()
+	runner.hideAccBSess = false
+	runner.mu.Unlock()
+	if _, err := colabSvc.ListSessionsWithOptions(context.Background(), true); err != nil {
+		t.Fatalf("refresh restoring gpu-568 failed: %v", err)
+	}
+	now = now.Add(10 * time.Second)
+	mgr.scheduler.runDispatchCycle()
+	mgr.scheduler.mu.Lock()
+	streakAfterRecover := mgr.scheduler.nodeOfflineStreak[canonicalSessionKey("acc_b::gpu-568")]
+	mgr.scheduler.mu.Unlock()
+	if streakAfterRecover != 0 {
+		t.Fatalf("expected missing streak to reset when node reappeared, got %d", streakAfterRecover)
+	}
+
+	// Sustained disappearance past both streak (>=3) and grace (>=90s) confirms removal and requeues.
+	runner.mu.Lock()
+	runner.hideAccBSess = true
+	runner.mu.Unlock()
+	if _, err := colabSvc.ListSessionsWithOptions(context.Background(), true); err != nil {
+		t.Fatalf("refresh hiding gpu-568 again failed: %v", err)
+	}
+	mgr.scheduler.runDispatchCycle() // streak=1
+	now = now.Add(50 * time.Second)
+	mgr.scheduler.runDispatchCycle() // streak=2, elapsed=50s
+	stillBound, _ := mgr.GetManagedTask("mt_grace_run")
+	if stillBound.State != StateRunning {
+		t.Fatalf("expected task still bound before grace window expires, got %s", stillBound.State)
+	}
+	now = now.Add(50 * time.Second)
+	mgr.scheduler.runDispatchCycle() // streak=3, elapsed=100s >= 90s -> confirmed, requeued, and re-dispatched to idle-a!
+	mgr.scheduler.wg.Wait()
+	afterConfirmed, _ := mgr.GetManagedTask("mt_grace_run")
+	if len(afterConfirmed.Attempts) == 0 || afterConfirmed.Attempts[0].NodeKey != "acc_b::gpu-568" || afterConfirmed.Attempts[0].Status != "failed" {
+		t.Fatalf("expected original acc_b::gpu-568 attempt marked failed after sustained disappearance, got %+v", afterConfirmed.Attempts)
+	}
+	if afterConfirmed.AssignedNode != "idle-a" {
+		t.Fatalf("expected task to be reassigned to idle-a only after sustained streak>=3 and grace>=90s, got state=%s node=%q", afterConfirmed.State, afterConfirmed.AssignedNode)
+	}
+}
+
+func TestHandleNodeOfflineRequeuesTasksToEndOfQueue(t *testing.T) {
+	tmp := t.TempDir()
+	store, err := config.NewStore(filepath.Join(tmp, "config.json"), config.AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	mgr := NewManager(&spyRunner{}, store, nil, nil)
+	defer mgr.Shutdown()
+
+	now := time.Now().UTC()
+	t1ISO := now.Add(-4 * time.Minute).Format(time.RFC3339)
+	t2ISO := now.Add(-3 * time.Minute).Format(time.RFC3339)
+	t3ISO := now.Add(-2 * time.Minute).Format(time.RFC3339)
+	t4ISO := now.Add(-1 * time.Minute).Format(time.RFC3339)
+
+	mgr.poolStore.AddBatch([]ManagedTask{
+		{
+			ID:               "mt_req_first",
+			Title:            "first-running.mp4",
+			InputSource:      "url",
+			InputItem:        &TaskInputItem{Source: "url", URL: "https://cdn.example.com/1.mp4"},
+			Spec:             TaskSpec{Mode: "run", Model: "ltx-undistilled", UploadMode: "none"},
+			Dispatch:         DispatchPolicy{Mode: DispatchModeAuto, AllowAutoReassign: true, MaxRetries: 2},
+			State:            StateRunning,
+			Priority:         10, // previously elevated by DispatchNow -> must reset to 0 on requeue
+			QueueOrder:       1,
+			AssignedNode:     "gpu-removed",
+			AssignedNodeName: "gpu-removed",
+			AssignedProvider: "colab",
+			RemoteTaskID:     "jasna_r1",
+			Stage:            "encoding",
+			StartedAt:        t1ISO,
+			CreatedAt:        t1ISO,
+			UpdatedAt:        t1ISO,
+		},
+		{
+			ID:               "mt_req_second",
+			Title:            "second-running.mp4",
+			InputSource:      "url",
+			InputItem:        &TaskInputItem{Source: "url", URL: "https://cdn.example.com/2.mp4"},
+			Spec:             TaskSpec{Mode: "run", Model: "ltx-undistilled", UploadMode: "none"},
+			Dispatch:         DispatchPolicy{Mode: DispatchModeAuto, AllowAutoReassign: true, MaxRetries: 2},
+			State:            StateRunning,
+			QueueOrder:       2,
+			AssignedNode:     "gpu-removed",
+			AssignedNodeName: "gpu-removed",
+			AssignedProvider: "colab",
+			RemoteTaskID:     "jasna_r2",
+			Stage:            "scanning",
+			StartedAt:        t2ISO,
+			CreatedAt:        t2ISO,
+			UpdatedAt:        t2ISO,
+		},
+		{
+			ID:          "mt_wait_3",
+			Title:       "wait-3.mp4",
+			InputSource: "url",
+			InputItem:   &TaskInputItem{Source: "url", URL: "https://cdn.example.com/3.mp4"},
+			Spec:        TaskSpec{Mode: "run", Model: "ltx-undistilled", UploadMode: "none"},
+			Dispatch:    DispatchPolicy{Mode: DispatchModeAuto, AllowAutoReassign: true, MaxRetries: 2},
+			State:       StatePending,
+			QueueOrder:  3,
+			QueuedAt:    t3ISO,
+			CreatedAt:   t3ISO,
+			UpdatedAt:   t3ISO,
+		},
+		{
+			ID:          "mt_wait_4",
+			Title:       "wait-4.mp4",
+			InputSource: "url",
+			InputItem:   &TaskInputItem{Source: "url", URL: "https://cdn.example.com/4.mp4"},
+			Spec:        TaskSpec{Mode: "run", Model: "ltx-undistilled", UploadMode: "none"},
+			Dispatch:    DispatchPolicy{Mode: DispatchModeAuto, AllowAutoReassign: true, MaxRetries: 2},
+			State:       StatePending,
+			QueueOrder:  4,
+			QueuedAt:    t4ISO,
+			CreatedAt:   t4ISO,
+			UpdatedAt:   t4ISO,
+		},
+	})
+
+	if !mgr.scheduler.handleNodeOffline("gpu-removed", true, true) {
+		t.Fatal("expected handleNodeOffline to requeue tasks from gpu-removed")
+	}
+
+	ordered := mgr.poolStore.PendingTasksOrdered()
+	if len(ordered) != 4 {
+		t.Fatalf("expected 4 pending tasks, got %d", len(ordered))
+	}
+	wantOrder := []string{"mt_wait_3", "mt_wait_4", "mt_req_first", "mt_req_second"}
+	for i, wantID := range wantOrder {
+		if ordered[i].ID != wantID {
+			t.Fatalf("expected pending queue position %d to be %s, got %+v", i, wantID, ordered)
+		}
+	}
+	if ordered[2].Priority != 0 || ordered[2].QueueOrder != 5 || ordered[3].QueueOrder != 6 {
+		t.Fatalf("expected requeued tasks at tail with Priority=0 and QueueOrder 5,6; got %+v", ordered)
+	}
+}

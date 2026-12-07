@@ -335,6 +335,27 @@ func (r *Registry) HasWarmColabSnapshot() bool {
 	return ok
 }
 
+// CanTrustColabRemovalForNode reports whether the Colab account owning nodeKey
+// has completed at least one clean (error-free) session refresh.
+func (r *Registry) CanTrustColabRemovalForNode(nodeKey string) bool {
+	if r == nil || r.colabSvc == nil {
+		return true
+	}
+	if r.store != nil && !r.store.IsColabEnabled() {
+		return true
+	}
+	if !r.HasWarmColabSnapshot() {
+		return false
+	}
+	if ref, err := colab.ParseSessionRef(nodeKey, config.DefaultSystemAccountID); err == nil {
+		snap := r.colabSvc.CachedAccountSnapshot(ref.AccountID)
+		if !snap.HasSessions || strings.TrimSpace(snap.SessionError) != "" {
+			return false
+		}
+	}
+	return true
+}
+
 // CachedNodes returns the current unified node snapshot strictly from cached probes and cached Colab sessions (non-blocking).
 func (r *Registry) CachedNodes() []colab.SessionInfo {
 	if r == nil {

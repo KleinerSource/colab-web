@@ -991,11 +991,10 @@ func (m *Manager) markOverviewMutateAndRefresh(session string, notifyActivity bo
 	}
 }
 
-func (m *Manager) collectOnlineSessionKeys() []string {
+func (m *Manager) collectOnlineSessionKeysWithHealth() (online []string, unreadableColabAccounts map[string]bool) {
 	if m.store == nil {
-		return nil
+		return nil, nil
 	}
-	var online []string
 	if m.store.GetLocalNode().Enabled && runtime.GOOS == "linux" {
 		online = append(online, config.LocalNodeKey)
 	}
@@ -1005,11 +1004,24 @@ func (m *Manager) collectOnlineSessionKeys() []string {
 	if m.store.IsColabEnabled() {
 		for _, acc := range m.store.EnabledAccounts() {
 			sessPath := m.store.ResolveAccountSessionFilePath(acc.ID)
-			for _, rawName := range colab.ListLocalSessionNames(sessPath) {
+			names, err := colab.ListLocalSessionNamesStrict(sessPath)
+			if err != nil {
+				if unreadableColabAccounts == nil {
+					unreadableColabAccounts = make(map[string]bool)
+				}
+				unreadableColabAccounts[strings.ToLower(strings.TrimSpace(acc.ID))] = true
+				continue
+			}
+			for _, rawName := range names {
 				online = append(online, colab.FormatSessionRef(acc.ID, rawName))
 			}
 		}
 	}
+	return online, unreadableColabAccounts
+}
+
+func (m *Manager) collectOnlineSessionKeys() []string {
+	online, _ := m.collectOnlineSessionKeysWithHealth()
 	return online
 }
 
@@ -1017,7 +1029,7 @@ func (m *Manager) pollOnlineSessions() {
 	if m.store == nil {
 		return
 	}
-	online := m.collectOnlineSessionKeys()
+	online, unreadableColabAccounts := m.collectOnlineSessionKeysWithHealth()
 	onlineSet := make(map[string]struct{}, len(online))
 	onlineCanonSet := make(map[string]struct{}, len(online))
 	for _, s := range online {
@@ -1036,6 +1048,22 @@ func (m *Manager) pollOnlineSessions() {
 		}
 		return false
 	}
+	shouldSkipVanishedColab := func(sessionKey string) bool {
+		if !isColabNodeKey(sessionKey) {
+			return false
+		}
+		if len(unreadableColabAccounts) > 0 {
+			if ref, err := m.parseSessionRef(sessionKey); err == nil {
+				if unreadableColabAccounts[strings.ToLower(strings.TrimSpace(ref.AccountID))] {
+					return true
+				}
+			}
+		}
+		if m.nodeReg != nil && !m.nodeReg.CanTrustColabRemovalForNode(sessionKey) {
+			return true
+		}
+		return false
+	}
 
 	now := time.Now()
 	var refreshOverviews []string
@@ -1051,7 +1079,7 @@ func (m *Manager) pollOnlineSessions() {
 
 	m.mu.Lock()
 	for s, hub := range m.streamHubs {
-		if !isOnlineKey(s) {
+		if !isOnlineKey(s) && !shouldSkipVanishedColab(s) {
 			if hub != nil {
 				staleHubs = append(staleHubs, hub)
 			}
@@ -1060,79 +1088,79 @@ func (m *Manager) pollOnlineSessions() {
 		}
 	}
 	for s := range m.watchedSessions {
-		if !isOnlineKey(s) {
+		if !isOnlineKey(s) && !shouldSkipVanishedColab(s) {
 			delete(m.watchedSessions, s)
 			markVanished(s)
 		}
 	}
 	for s := range m.workerReady {
-		if !isOnlineKey(s) {
+		if !isOnlineKey(s) && !shouldSkipVanishedColab(s) {
 			delete(m.workerReady, s)
 			markVanished(s)
 		}
 	}
 	for s := range m.workerPath {
-		if !isOnlineKey(s) {
+		if !isOnlineKey(s) && !shouldSkipVanishedColab(s) {
 			delete(m.workerPath, s)
 			markVanished(s)
 		}
 	}
 	for s := range m.workerUpgradePending {
-		if !isOnlineKey(s) {
+		if !isOnlineKey(s) && !shouldSkipVanishedColab(s) {
 			delete(m.workerUpgradePending, s)
 			markVanished(s)
 		}
 	}
 	for s := range m.workerUpgradeMandatory {
-		if !isOnlineKey(s) {
+		if !isOnlineKey(s) && !shouldSkipVanishedColab(s) {
 			delete(m.workerUpgradeMandatory, s)
 			markVanished(s)
 		}
 	}
 	for s := range m.workerManualHeld {
-		if !isOnlineKey(s) {
+		if !isOnlineKey(s) && !shouldSkipVanishedColab(s) {
 			delete(m.workerManualHeld, s)
 			markVanished(s)
 		}
 	}
 	for s := range m.envCompatCache {
-		if !isOnlineKey(s) {
+		if !isOnlineKey(s) && !shouldSkipVanishedColab(s) {
 			delete(m.envCompatCache, s)
 			markVanished(s)
 		}
 	}
 	for s := range m.sysMetricsCompatCache {
-		if !isOnlineKey(s) {
+		if !isOnlineKey(s) && !shouldSkipVanishedColab(s) {
 			delete(m.sysMetricsCompatCache, s)
 			markVanished(s)
 		}
 	}
 	for s := range m.preflightCache {
-		if !isOnlineKey(s) {
+		if !isOnlineKey(s) && !shouldSkipVanishedColab(s) {
 			delete(m.preflightCache, s)
 			markVanished(s)
 		}
 	}
 	for s := range m.overviewCache {
-		if !isOnlineKey(s) {
+		if !isOnlineKey(s) && !shouldSkipVanishedColab(s) {
 			delete(m.overviewCache, s)
 			markVanished(s)
 		}
 	}
 	for s := range m.downloadsCache {
-		if !isOnlineKey(s) {
+		if !isOnlineKey(s) && !shouldSkipVanishedColab(s) {
 			delete(m.downloadsCache, s)
 			markVanished(s)
 		}
 	}
 	for s := range m.pendingDeploys {
-		if !isOnlineKey(s) {
+		if !isOnlineKey(s) && !shouldSkipVanishedColab(s) {
 			delete(m.pendingDeploys, s)
 			markVanished(s)
 		}
 	}
 	for s := range m.lastActivity {
-		if !isOnlineKey(s) {
+		if !isOnlineKey(s) && !shouldSkipVanishedColab(s) {
 			delete(m.lastActivity, s)
 			markVanished(s)
 		}

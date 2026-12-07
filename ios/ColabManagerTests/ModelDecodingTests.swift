@@ -384,6 +384,7 @@ final class ModelDecodingTests: XCTestCase {
         )
         XCTAssertEqual(proStats?.maxRuntimeHours ?? 0, 4.0, accuracy: 0.001)
         XCTAssertEqual(proStats?.remainingText, "2h 0m")
+        XCTAssertEqual(proStats?.remainingCompactText, "2h")
         XCTAssertEqual(proStats?.level, .warning)
 
         let customWarnStats = SessionRuntimeStats.compute(
@@ -393,6 +394,7 @@ final class ModelDecodingTests: XCTestCase {
         )
         XCTAssertEqual(customWarnStats?.maxRuntimeHours ?? 0, 3.5, accuracy: 0.001)
         XCTAssertEqual(customWarnStats?.remainingText, "1h 30m")
+        XCTAssertEqual(customWarnStats?.remainingCompactText, "1h")
         XCTAssertEqual(customWarnStats?.level, .warning)
         XCTAssertEqual(customWarnStats?.inFinalCountdown, false)
 
@@ -403,6 +405,7 @@ final class ModelDecodingTests: XCTestCase {
             now: now3h10m
         )
         XCTAssertEqual(customFinalStats?.remainingText, "20m")
+        XCTAssertEqual(customFinalStats?.remainingCompactText, "20m")
         XCTAssertEqual(customFinalStats?.level, .critical)
         XCTAssertEqual(customFinalStats?.inFinalCountdown, true)
 
@@ -414,6 +417,7 @@ final class ModelDecodingTests: XCTestCase {
         )
         XCTAssertEqual(proPlusStats?.maxRuntimeHours ?? 0, 24.0, accuracy: 0.001)
         XCTAssertEqual(proPlusStats?.remainingText, "18h 0m")
+        XCTAssertEqual(proPlusStats?.remainingCompactText, "18h")
         XCTAssertEqual(proPlusStats?.level, .normal)
         XCTAssertEqual(SessionRuntimeStats.formatRuntimeHours(4.0), "4")
         XCTAssertEqual(SessionRuntimeStats.formatRuntimeHours(3.5), "3.5")

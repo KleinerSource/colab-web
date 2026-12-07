@@ -299,7 +299,7 @@ struct ColabReclaimTimeBadge: View {
                     ? .red
                     : (stats.level == .warning ? .orange : .secondary)
                 StatusBadge(
-                    text: stats.remainingText,
+                    text: stats.remainingCompactText,
                     color: tint,
                     icon: "trash",
                     compact: true

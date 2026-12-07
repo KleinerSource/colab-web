@@ -2272,7 +2272,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                 </span>
                 {isColabNode && runtimeStats && (
                   <span
-                    title={`预计 ${runtimeStats.expiresAtText} 回收（上限 ${formatRuntimeHours(runtimeStats.maxRuntimeHours)}h）`}
+                    title={`剩余 ${runtimeStats.remainingText} · 预计 ${runtimeStats.expiresAtText} 回收（上限 ${formatRuntimeHours(runtimeStats.maxRuntimeHours)}h）`}
                     className={`inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full border font-mono tabular-nums shrink-0 ${
                       runtimeStats.inFinalCountdown || runtimeStats.level === 'critical'
                         ? 'border-rose-500/35 bg-rose-500/15 text-rose-400'
@@ -2282,7 +2282,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                     }`}
                   >
                     <Trash2 className="w-2.5 h-2.5 shrink-0" />
-                    <span>{runtimeStats.remainingText}</span>
+                    <span>{runtimeStats.remainingCompactText}</span>
                   </span>
                 )}
                 <span
@@ -3295,7 +3295,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                             </span>
                             {isColabNode && runtimeStats && (
                               <span
-                                title={`预计 ${runtimeStats.expiresAtText} 回收（上限 ${formatRuntimeHours(runtimeStats.maxRuntimeHours)}h）`}
+                                title={`剩余 ${runtimeStats.remainingText} · 预计 ${runtimeStats.expiresAtText} 回收（上限 ${formatRuntimeHours(runtimeStats.maxRuntimeHours)}h）`}
                                 className={`inline-flex items-center gap-1 font-mono tabular-nums whitespace-nowrap shrink-0 ${
                                   runtimeStats.inFinalCountdown || runtimeStats.level === 'critical'
                                     ? 'text-rose-400'
@@ -3305,7 +3305,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                                 }`}
                               >
                                 <Trash2 className="w-3 h-3 shrink-0" />
-                                <span>{runtimeStats.remainingText}</span>
+                                <span>{runtimeStats.remainingCompactText}</span>
                               </span>
                             )}
                           </div>

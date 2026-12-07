@@ -170,11 +170,15 @@ func HasLocalSession(sessionsPath, name string) bool {
 	return ok
 }
 
-// ListLocalSessionNames returns sorted non-empty session names stored in local sessions.json.
-func ListLocalSessionNames(sessionsPath string) []string {
+// ListLocalSessionNamesStrict returns sorted non-empty session names stored in local sessions.json,
+// returning an error if reading or parsing an existing sessions.json fails.
+func ListLocalSessionNamesStrict(sessionsPath string) ([]string, error) {
 	m, err := loadLocalSessions(sessionsPath)
-	if err != nil || len(m) == 0 {
-		return nil
+	if err != nil {
+		return nil, err
+	}
+	if len(m) == 0 {
+		return nil, nil
 	}
 	names := make([]string, 0, len(m))
 	for k := range m {
@@ -183,6 +187,12 @@ func ListLocalSessionNames(sessionsPath string) []string {
 		}
 	}
 	sort.Strings(names)
+	return names, nil
+}
+
+// ListLocalSessionNames returns sorted non-empty session names stored in local sessions.json.
+func ListLocalSessionNames(sessionsPath string) []string {
+	names, _ := ListLocalSessionNamesStrict(sessionsPath)
 	return names
 }
 

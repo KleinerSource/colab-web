@@ -443,6 +443,7 @@ struct SessionRuntimeStats: Equatable {
     let remainingProgress: Double
     let elapsedText: String
     let remainingText: String
+    let remainingCompactText: String
     let expiresAtText: String
     let inFinalCountdown: Bool
     let level: Level
@@ -485,6 +486,13 @@ struct SessionRuntimeStats: Equatable {
         return "\(hours)h \(minutes)m"
     }
 
+    static func formatDurationCompact(_ sec: TimeInterval) -> String {
+        if sec <= 0 { return "0m" }
+        if sec >= 3600 { return "\(Int(floor(sec / 3600)))h" }
+        if sec < 60 { return "< 1m" }
+        return "\(Int(floor(sec / 60)))m"
+    }
+
     static func compute(
         createdAt: String?,
         maxRuntimeHours: Double? = nil,
@@ -523,6 +531,7 @@ struct SessionRuntimeStats: Equatable {
             remainingProgress: remainingProgress,
             elapsedText: formatDurationShort(elapsedSec),
             remainingText: remainingSec > 0 ? formatDurationShort(remainingSec) : "已达上限",
+            remainingCompactText: remainingSec > 0 ? formatDurationCompact(remainingSec) : "已达上限",
             expiresAtText: DateFormatters.formatMonthDayHourMinute(expiresAt),
             inFinalCountdown: inFinalCountdown,
             level: level

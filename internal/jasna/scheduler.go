@@ -29,6 +29,8 @@ const (
 	maxNodeHardConcurrent      = 3
 	gpuOverloadUtilThreshold   = 80.0
 	gpuMinFreeVRAMMB           = 8.0 * 1024.0
+	colabMissingConfirmStreak  = 3
+	colabMissingConfirmGrace   = 90 * time.Second
 )
 
 var errGPUOverloadedLowVRAM = errors.New("GPU 负载过高且剩余显存不足")
@@ -55,11 +57,15 @@ type Scheduler struct {
 	mgr       *Manager
 	poolStore *TaskPoolStore
 
-	mu                  sync.Mutex
-	dispatchMu          sync.Mutex
-	inFlight            map[string]int // nodeKey -> reserved dispatching slots
-	nodeOfflineStreak   map[string]int
-	nodeLicenseCooldown map[string]nodeCooldownInfo
+	mu                   sync.Mutex
+	dispatchMu           sync.Mutex
+	inFlight             map[string]int // nodeKey -> reserved dispatching slots
+	nodeOfflineStreak    map[string]int
+	nodeMissingSince     map[string]time.Time
+	missingConfirmStreak int
+	missingConfirmGrace  time.Duration
+	nowFn                func() time.Time
+	nodeLicenseCooldown  map[string]nodeCooldownInfo
 	seenOverview        map[string]bool
 	seenActivated       map[string]bool
 	externalTasks       map[string]ManagedTask
@@ -81,9 +87,13 @@ func NewScheduler(mgr *Manager, poolStore *TaskPoolStore) *Scheduler {
 	return &Scheduler{
 		mgr:                 mgr,
 		poolStore:           poolStore,
-		inFlight:            make(map[string]int),
-		nodeOfflineStreak:   make(map[string]int),
-		nodeLicenseCooldown: make(map[string]nodeCooldownInfo),
+		inFlight:             make(map[string]int),
+		nodeOfflineStreak:    make(map[string]int),
+		nodeMissingSince:     make(map[string]time.Time),
+		missingConfirmStreak: colabMissingConfirmStreak,
+		missingConfirmGrace:  colabMissingConfirmGrace,
+		nowFn:                time.Now,
+		nodeLicenseCooldown:  make(map[string]nodeCooldownInfo),
 		seenOverview:        make(map[string]bool),
 		seenActivated:       make(map[string]bool),
 		externalTasks:       make(map[string]ManagedTask),
@@ -165,10 +175,14 @@ func (s *Scheduler) ForgetNodeOverview(nodeKey string) {
 	delete(s.seenOverview, nodeKey)
 	delete(s.seenActivated, nodeKey)
 	delete(s.lastExternalSig, nodeKey)
+	delete(s.nodeOfflineStreak, nodeKey)
+	delete(s.nodeMissingSince, nodeKey)
 	if canon != "" && canon != nodeKey {
 		delete(s.seenOverview, canon)
 		delete(s.seenActivated, canon)
 		delete(s.lastExternalSig, canon)
+		delete(s.nodeOfflineStreak, canon)
+		delete(s.nodeMissingSince, canon)
 	}
 	s.mu.Unlock()
 }
@@ -1397,14 +1411,14 @@ func (s *Scheduler) executeDispatch(taskID, nodeKey, nodeName, provider string) 
 	if err != nil {
 		if errors.Is(err, errGPUOverloadedLowVRAM) {
 			waitReason := fmt.Sprintf("目标节点 %s %s，暂不派发，等待显存/负载释放", nodeName, strings.TrimSpace(err.Error()))
+			nextOrder := s.poolStore.NextQueueOrder()
 			_, _ = s.poolStore.UpdateIfExists(taskID, func(t *ManagedTask) bool {
 				canonKey := canonicalSessionKey(nodeKey)
 				if t.State != StateDispatching || (canonKey != "" && canonicalSessionKey(t.AssignedNode) != canonKey) {
 					return false
 				}
-				keepOrder := t.QueueOrder
 				resetManagedTaskForRequeue(t, nowISO, waitReason)
-				t.QueueOrder = keepOrder
+				t.QueueOrder = nextOrder
 				return true
 			})
 			s.emitSnapshot(true)
@@ -2218,6 +2232,11 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 	}
 	s.mu.Lock()
 	delete(s.nodeOfflineStreak, nodeKey)
+	delete(s.nodeMissingSince, nodeKey)
+	if canon := canonicalSessionKey(nodeKey); canon != "" && canon != nodeKey {
+		delete(s.nodeOfflineStreak, canon)
+		delete(s.nodeMissingSince, canon)
+	}
 	firstOverview := !s.seenOverview[nodeKey]
 	s.seenOverview[nodeKey] = true
 	if s.seenActivated == nil {
@@ -2829,6 +2848,7 @@ func pauseManagedTaskAfterRetries(t *ManagedTask, nowISO, detailedErr string, re
 
 func resetManagedTaskForRequeue(t *ManagedTask, nowISO, waitReason string) {
 	t.State = StatePending
+	t.Priority = 0
 	t.RetryAfter = ""
 	t.AssignedNode = ""
 	t.AssignedNodeName = ""
@@ -2907,12 +2927,23 @@ func (s *Scheduler) reconcileActiveTasksWithNodes(nodesSnapshot []NodeScheduleCa
 	}
 
 	s.mu.Lock()
-	for ck, cand := range liveNodes {
-		if cand.Online {
-			delete(s.nodeOfflineStreak, ck)
-		}
+	for ck := range liveNodes {
+		delete(s.nodeOfflineStreak, ck)
+		delete(s.nodeMissingSince, ck)
 	}
+	confirmStreak := s.missingConfirmStreak
+	if confirmStreak <= 0 {
+		confirmStreak = colabMissingConfirmStreak
+	}
+	confirmGrace := s.missingConfirmGrace
+	if confirmGrace <= 0 {
+		confirmGrace = colabMissingConfirmGrace
+	}
+	nowFn := s.nowFn
 	s.mu.Unlock()
+	if nowFn == nil {
+		nowFn = time.Now
+	}
 
 	type assignedNodeInfo struct {
 		rawKey   string
@@ -2952,8 +2983,39 @@ func (s *Scheduler) reconcileActiveTasksWithNodes(nodesSnapshot []NodeScheduleCa
 		}
 		isColab := isColabNodeKey(info.rawKey) || strings.EqualFold(strings.TrimSpace(info.provider), "colab")
 		if hasNodeReg {
-			if isColab && !colabWarm {
-				continue
+			if isColab {
+				if !colabWarm || !s.mgr.nodeReg.CanTrustColabRemovalForNode(info.rawKey) {
+					continue
+				}
+				if s.mgr != nil && s.mgr.IsStreamHealthy(info.rawKey) {
+					s.mu.Lock()
+					delete(s.nodeOfflineStreak, ck)
+					delete(s.nodeMissingSince, ck)
+					s.mu.Unlock()
+					continue
+				}
+				localExists := s.mgr != nil && s.mgr.store != nil && s.mgr.requireOnlineSession(info.rawKey) == nil
+				if localExists {
+					now := nowFn()
+					s.mu.Lock()
+					if s.nodeOfflineStreak == nil {
+						s.nodeOfflineStreak = make(map[string]int)
+					}
+					if s.nodeMissingSince == nil {
+						s.nodeMissingSince = make(map[string]time.Time)
+					}
+					s.nodeOfflineStreak[ck]++
+					streak := s.nodeOfflineStreak[ck]
+					firstSeen, seen := s.nodeMissingSince[ck]
+					if !seen || firstSeen.IsZero() {
+						firstSeen = now
+						s.nodeMissingSince[ck] = firstSeen
+					}
+					s.mu.Unlock()
+					if streak < confirmStreak || now.Sub(firstSeen) < confirmGrace {
+						continue
+					}
+				}
 			}
 			s.mgr.purgeSessionCaches(info.rawKey)
 			if s.handleNodeOffline(info.rawKey, true, isColab) {
@@ -2987,10 +3049,13 @@ func (s *Scheduler) handleNodeOffline(nodeKey string, confirmed bool, colabRecla
 	delete(s.seenActivated, nodeKey)
 	delete(s.lastExternalSig, nodeKey)
 	delete(s.nodeOfflineStreak, canonKey)
+	delete(s.nodeMissingSince, canonKey)
 	if canonKey != nodeKey {
 		delete(s.seenOverview, canonKey)
 		delete(s.seenActivated, canonKey)
 		delete(s.lastExternalSig, canonKey)
+		delete(s.nodeOfflineStreak, nodeKey)
+		delete(s.nodeMissingSince, nodeKey)
 	}
 	s.mu.Unlock()
 	s.clearNodeLicenseCooldown(nodeKey)
@@ -3006,6 +3071,24 @@ func (s *Scheduler) handleNodeOffline(nodeKey string, confirmed bool, colabRecla
 	if s.mgr != nil {
 		s.mgr.purgeSessionCaches(nodeKey)
 	}
+
+	sort.SliceStable(running, func(i, j int) bool {
+		oi := running[i].QueueOrder
+		if oi <= 0 {
+			oi = int(^uint(0) >> 1)
+		}
+		oj := running[j].QueueOrder
+		if oj <= 0 {
+			oj = int(^uint(0) >> 1)
+		}
+		if oi != oj {
+			return oi < oj
+		}
+		if running[i].CreatedAt != running[j].CreatedAt {
+			return running[i].CreatedAt < running[j].CreatedAt
+		}
+		return running[i].ID < running[j].ID
+	})
 
 	nowISO := time.Now().UTC().Format(time.RFC3339)
 	changed := false
@@ -3024,6 +3107,7 @@ func (s *Scheduler) handleNodeOffline(nodeKey string, confirmed bool, colabRecla
 			nodeLabel = nodeKey
 		}
 
+		nextOrder := s.poolStore.NextQueueOrder()
 		updated, ok := s.poolStore.UpdateIfExists(mt.ID, func(t *ManagedTask) bool {
 			if t.State != StateRunning && t.State != StateDispatching {
 				return false
@@ -3041,13 +3125,10 @@ func (s *Scheduler) handleNodeOffline(nodeKey string, confirmed bool, colabRecla
 
 			nodeLocal := taskUsesNodeLocalInput(*t)
 			if !nodeLocal {
-				keepOrder := t.QueueOrder
 				adjustDispatchPolicyForReclaimedColab(t, canonKey)
 				waitReason := fmt.Sprintf("原设备 %s 已被删除或到期移除，已自动回到等待队列等待新设备", nodeLabel)
 				resetManagedTaskForRequeue(t, nowISO, waitReason)
-				if keepOrder > 0 {
-					t.QueueOrder = keepOrder
-				}
+				t.QueueOrder = nextOrder
 				requeueEventTitle = fmt.Sprintf("设备已移除，未完成任务已回到队列 · %s", t.Title)
 				requeueEventDetail = fmt.Sprintf("原节点 %s 已被删除或到期移除，未完成任务已自动返回等待队列。", nodeLabel)
 				return true

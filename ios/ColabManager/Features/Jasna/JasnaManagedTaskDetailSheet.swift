@@ -242,7 +242,7 @@ struct JasnaManagedTaskDetailSheet: View {
         }
         let destText = effDest.isEmpty ? "未配置路径" : effDest
         let suffix = modeLabel.isEmpty ? "" : " (\(modeLabel))"
-        let pendingNote = (liveTask.assignedNode.isEmpty && liveTask.dispatch.mode == .auto) ? " · 派发后按执行节点生效" : ""
+        let pendingNote = (liveTask.assignedNode.isEmpty && liveTask.dispatch.mode == "auto") ? " · 派发后按执行节点生效" : ""
         return ("当前上传路径: \(destText)\(suffix)\(pendingNote)", true, false)
     }
 

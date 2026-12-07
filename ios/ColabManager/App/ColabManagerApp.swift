@@ -12,7 +12,6 @@ struct ColabManagerApp: App {
         appearance.backgroundColor = UIColor.secondarySystemGroupedBackground
         UITabBar.appearance().standardAppearance = appearance
         UITabBar.appearance().scrollEdgeAppearance = appearance
-        UITabBar.appearance().compactAppearance = appearance
     }
 
     var body: some Scene {

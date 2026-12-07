@@ -6,7 +6,7 @@
 
 ### 缺陷修复
 
-- **修复 iOS 底部导航栏透明穿透问题（[`ColabManagerApp.swift`](ios/ColabManager/App/ColabManagerApp.swift)、[`MainTabView.swift`](ios/ColabManager/App/MainTabView.swift)、[`FileManagerView.swift`](ios/ColabManager/Features/More/Files/FileManagerView.swift)）**：全局配置 `UITabBarAppearance` 不透明背景色与滚动边缘外观（`standardAppearance` / `scrollEdgeAppearance` / `compactAppearance`），并为全部 Tab 视图、`NavigationStack` 内层根视图以及独立文件管理页面统一启用 `.toolbarBackground(AppTheme.cardBackground, for: .tabBar)` 与 `.toolbarBackground(.visible, for: .tabBar)`，消除「远程文件」等页面滚动内容穿透底部导航栏的问题。
+- **修复 iOS 底部导航栏透明穿透问题（[`ColabManagerApp.swift`](ios/ColabManager/App/ColabManagerApp.swift)、[`MainTabView.swift`](ios/ColabManager/App/MainTabView.swift)、[`FileManagerView.swift`](ios/ColabManager/Features/More/Files/FileManagerView.swift)）**：全局配置 `UITabBarAppearance` 不透明背景色与滚动边缘外观（`standardAppearance` / `scrollEdgeAppearance`），并为全部 Tab 视图、`NavigationStack` 内层根视图以及独立文件管理页面统一启用 `.toolbarBackground(AppTheme.cardBackground, for: .tabBar)` 与 `.toolbarBackground(.visible, for: .tabBar)`，消除「远程文件」等页面滚动内容穿透底部导航栏的问题。
 
 ### 界面与体验优化
 

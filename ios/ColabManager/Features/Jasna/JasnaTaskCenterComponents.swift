@@ -794,21 +794,35 @@ struct TaskProgressMetricsLineView: View {
                 .foregroundColor(AppTheme.readableTint(.cyan, for: colorScheme))
                 .fixedSize(horizontal: true, vertical: false)
             } else if let stageRem = metrics.stageRemainingLabel {
-                HStack(spacing: 2) {
-                    Image(systemName: "clock")
-                    Text(etaInfo?.primaryLabel ?? "本阶段剩 \(stageRem)")
+                if let eta = etaInfo, eta.isWholeRun {
+                    HStack(spacing: 2) {
+                        Image(systemName: "clock")
+                        Text(eta.primaryLabel)
+                    }
+                    .font(.caption2.monospaced().weight(.medium))
+                    .foregroundColor(AppTheme.readableTint(.cyan, for: colorScheme))
+                    .fixedSize(horizontal: true, vertical: false)
+                } else {
+                    Text("本阶段剩 \(stageRem)")
+                        .font(.caption2.monospaced())
+                        .foregroundColor(.secondary)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
-                .font(.caption2.monospaced().weight(.medium))
-                .foregroundColor(AppTheme.readableTint(.cyan, for: colorScheme))
-                .fixedSize(horizontal: true, vertical: false)
             } else if let eta = etaInfo {
-                HStack(spacing: 2) {
-                    Image(systemName: "clock")
+                if eta.isWholeRun {
+                    HStack(spacing: 2) {
+                        Image(systemName: "clock")
+                        Text(eta.primaryLabel)
+                    }
+                    .font(.caption2.monospaced().weight(.medium))
+                    .foregroundColor(AppTheme.readableTint(.cyan, for: colorScheme))
+                    .fixedSize(horizontal: true, vertical: false)
+                } else {
                     Text(eta.primaryLabel)
+                        .font(.caption2.monospaced())
+                        .foregroundColor(.secondary)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
-                .font(.caption2.monospaced().weight(.medium))
-                .foregroundColor(AppTheme.readableTint(.cyan, for: colorScheme))
-                .fixedSize(horizontal: true, vertical: false)
             }
         }
     }

@@ -80,21 +80,33 @@ export const TaskProgressMetricsLine: React.FC<TaskProgressMetricsLineProps> = (
           剩余 {metrics.runRemainingLabel}
         </span>
       ) : metrics.stageRemainingLabel ? (
-        <span
-          title={etaInfo?.tooltip}
-          className="inline-flex items-center gap-0.5 font-medium text-sky-600 dark:text-sky-400 tabular-nums whitespace-nowrap"
-        >
-          <Clock className="w-3 h-3 shrink-0" />
-          {etaInfo?.primaryLabel || `本阶段剩 ${metrics.stageRemainingLabel}`}
-        </span>
+        etaInfo?.isWholeRun ? (
+          <span
+            title={etaInfo.tooltip}
+            className="inline-flex items-center gap-0.5 font-medium text-sky-600 dark:text-sky-400 tabular-nums whitespace-nowrap"
+          >
+            <Clock className="w-3 h-3 shrink-0" />
+            {etaInfo.primaryLabel}
+          </span>
+        ) : (
+          <span title={etaInfo?.tooltip} className="tabular-nums whitespace-nowrap">
+            本阶段剩 {metrics.stageRemainingLabel}
+          </span>
+        )
       ) : etaInfo ? (
-        <span
-          title={etaInfo.tooltip}
-          className="inline-flex items-center gap-0.5 font-medium text-sky-600 dark:text-sky-400 tabular-nums whitespace-nowrap"
-        >
-          <Clock className="w-3 h-3 shrink-0" />
-          {etaInfo.primaryLabel}
-        </span>
+        etaInfo.isWholeRun ? (
+          <span
+            title={etaInfo.tooltip}
+            className="inline-flex items-center gap-0.5 font-medium text-sky-600 dark:text-sky-400 tabular-nums whitespace-nowrap"
+          >
+            <Clock className="w-3 h-3 shrink-0" />
+            {etaInfo.primaryLabel}
+          </span>
+        ) : (
+          <span title={etaInfo.tooltip} className="tabular-nums whitespace-nowrap">
+            {etaInfo.primaryLabel}
+          </span>
+        )
       ) : null}
     </div>
   );

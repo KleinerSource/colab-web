@@ -935,6 +935,19 @@ func (s *Store) BuildSubprocessEnvForAccount(accountID string) []string {
 	return out
 }
 
+func proxyURLBypassingLoopback(parsed *url.URL) func(*http.Request) (*url.URL, error) {
+	base := http.ProxyURL(parsed)
+	return func(req *http.Request) (*url.URL, error) {
+		if req != nil && req.URL != nil {
+			host := strings.ToLower(req.URL.Hostname())
+			if host == "127.0.0.1" || host == "localhost" || host == "::1" {
+				return nil, nil
+			}
+		}
+		return base(req)
+	}
+}
+
 // BuildHTTPClientForProxy constructs an *http.Client honoring explicit HTTP/HTTPS/SOCKS5 proxies (or env fallback).
 func (s *Store) BuildHTTPClientForProxy(httpProxy, httpsProxy string, timeout time.Duration) (*http.Client, error) {
 	if timeout <= 0 {
@@ -960,10 +973,8 @@ func (s *Store) BuildHTTPClientForProxy(httpProxy, httpsProxy string, timeout ti
 			return nil, err
 		}
 		return &http.Client{
-			Transport: &http.Transport{
-				Proxy: http.ProxyURL(parsed),
-			},
-			Timeout: timeout,
+			Transport: s.getOrCreateHTTPTransport("url:"+proxyURLStr, http.ProxyURL(parsed)),
+			Timeout:   timeout,
 		}, nil
 	}
 
@@ -983,7 +994,7 @@ func (s *Store) BuildHTTPClientForProxy(httpProxy, httpsProxy string, timeout ti
 		if bridged, err := s.ensureSOCKSBridge(cand); err == nil {
 			if parsed, pErr := url.Parse(bridged); pErr == nil {
 				return &http.Client{
-					Transport: &http.Transport{Proxy: http.ProxyURL(parsed)},
+					Transport: s.getOrCreateHTTPTransport("env-socks:"+bridged, proxyURLBypassingLoopback(parsed)),
 					Timeout:   timeout,
 				}, nil
 			}
@@ -991,10 +1002,8 @@ func (s *Store) BuildHTTPClientForProxy(httpProxy, httpsProxy string, timeout ti
 	}
 
 	return &http.Client{
-		Transport: &http.Transport{
-			Proxy: http.ProxyFromEnvironment,
-		},
-		Timeout: timeout,
+		Transport: s.getOrCreateHTTPTransport("env", http.ProxyFromEnvironment),
+		Timeout:   timeout,
 	}, nil
 }
 

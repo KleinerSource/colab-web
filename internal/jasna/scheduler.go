@@ -1547,6 +1547,7 @@ func (s *Scheduler) executeDispatch(taskID, nodeKey, nodeName, provider string) 
 		if !strings.HasPrefix(detailedErr, "派发阶段") {
 			detailedErr = fmt.Sprintf("派发阶段报错（节点 %s）：%s", nodeName, errMsg)
 		}
+		nodeDeleted := s.mgr != nil && s.mgr.requireOnlineSession(nodeKey) != nil
 		nextOrder := s.poolStore.NextQueueOrder()
 		var terminalNotify bool
 		var colabRequeuedNode string
@@ -1568,7 +1569,6 @@ func (s *Scheduler) executeDispatch(taskID, nodeKey, nodeName, provider string) 
 				Error:      detailedErr,
 			})
 			isColabTask := isColabNodeKey(nodeKey) || strings.EqualFold(provider, "colab")
-			nodeDeleted := s.mgr != nil && s.mgr.requireOnlineSession(nodeKey) != nil
 			if nodeDeleted {
 				if taskUsesNodeLocalInput(*t) {
 					terminalNotify = true

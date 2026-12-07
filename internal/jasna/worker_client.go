@@ -326,16 +326,33 @@ func (m *Manager) ensureWorkerWithPolicy(ctx context.Context, session string, po
 		m.workerDeploying[session] = call
 		m.mu.Unlock()
 
-		err := m.checkAndDeployWorker(ctx, session, wantSHA, policy)
+		return func() error {
+			completed := false
+			defer func() {
+				if completed {
+					return
+				}
+				m.mu.Lock()
+				if cur, ok := m.workerDeploying[session]; ok && cur == call {
+					delete(m.workerDeploying, session)
+				}
+				m.mu.Unlock()
+				call.err = errors.New("worker deploy aborted")
+				close(call.done)
+			}()
 
-		m.mu.Lock()
-		if cur, ok := m.workerDeploying[session]; ok && cur == call {
-			delete(m.workerDeploying, session)
-		}
-		m.mu.Unlock()
-		call.err = err
-		close(call.done)
-		return err
+			err := m.checkAndDeployWorker(ctx, session, wantSHA, policy)
+
+			m.mu.Lock()
+			if cur, ok := m.workerDeploying[session]; ok && cur == call {
+				delete(m.workerDeploying, session)
+			}
+			m.mu.Unlock()
+			call.err = err
+			completed = true
+			close(call.done)
+			return err
+		}()
 	}
 }
 

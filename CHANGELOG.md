@@ -10,10 +10,17 @@
   - `pollOnlineSessions` 此前在持有 `m.mu` 时调用 `CanTrustColabRemovalForNode` → `HasWarmColabSnapshot` → `CachedSessions` → `resolveSessionActivity` → `SessionActivity`，导致同一协程重入 `m.mu` 引发服务端永久卡死；现新增纯只读无回调的 `HasCachedSessions()` 供预热检查使用，并在 `pollOnlineSessions` 中改为先锁外完成离线 Colab 会话可信度判定再持锁清理，同时补充防回归单测（[`scheduler_test.go`](internal/jasna/scheduler_test.go)、[`service_cache_test.go`](internal/colab/service_cache_test.go)）。
 - **消除 `kernelTaskBridge` 重试调度持锁回调外部钩子的隐患（[`kernel_bridge.go`](internal/colab/kernel_bridge.go)、[`kernel_bridge_test.go`](internal/colab/kernel_bridge_test.go)）**：在调用 `hasBackgroundTask` 前释放 `b.mu`，仅在确认需要调度重试时短暂重新加锁设置定时器。
 - **加固 Windows 下本地 `sessions.json` 并发写入的瞬时空读容错（[`state.go`](internal/colab/state.go)）**：`ListLocalSessionNamesStrict` 遇到短暂空内容或半写 JSON 时等待 `50ms` 重读一次，避免被误判为设备消失。
+- **全代码库防整体锁死专项加固（[`console_windows.go`](cmd/jasna-studio/console_windows.go)、[`service.go`](internal/colab/service.go)、[`manager.go`](internal/jasna/manager.go)、[`downloads.go`](internal/jasna/downloads.go)、[`worker_client.go`](internal/jasna/worker_client.go)、[`collector.go`](internal/telemetry/collector.go)、[`pool.go`](internal/sshpool/pool.go)、[`config.go`](internal/config/config.go)、[`orphan.go`](internal/colab/orphan.go)、[`scheduler.go`](internal/jasna/scheduler.go)、[`proc_windows.go`](internal/colab/proc_windows.go)）**：
+  - 启动时自动禁用 Windows 控制台 QuickEdit（快速编辑）模式，防止误点控制台文本选中导致 `os.Stdout` / `slog` 内部锁阻塞全部 HTTP 请求；
+  - 为全部 9 处单飞（singleflight / inflight）路径补充 `defer` 异常清理兜底，确保即便发生被中间件恢复的 panic 也不会永久卡住 `inflight` 映射或阻塞 `<-done` 等待协程（含 `config_test` / `transport_test` / `service_cache_test` / `pool_test` 回归单测）；
+  - 为 `config.Store.Update` 与 `orphan.ReconcileProvisionedSession` 全局锁补充作用域化 `defer Unlock()` 及无期限上下文 `20s` 兜底超时，并将 `scheduler.executeDispatch` 中的 `requireOnlineSession` 移出 `poolStore.UpdateIfExists` 锁外；
+  - 在 `config.Store` 中池化复用并限制 `*http.Transport` 空闲连接与 `IdleConnTimeout`（同步覆盖 SOCKS5 桥接、Telegram 通知与代理连通性测试），并在关闭或代理变更时释放空闲连接，防止长时间运行累积套接字与系统句柄；
+  - 修复 `sshpool.Pool.Exec` / `ProbeSSHClientWithSudo` 超时取消时对缓冲区的并发读写竞态及 `overflowLease` 计数泄漏，并补齐 Windows `taskkill /T /F` 整树终止溢出子进程（清理残余 `python.exe`）。
 
 ### 性能优化
 
 - **优化 `colab.log` 系统日志尾部读取为从文件末尾分块逆向扫描（[`history.go`](internal/colab/history.go)、[`history_test.go`](internal/colab/history_test.go)）**：`ReadColabLog` 不再每次从第 0 字节全量扫描数百 MB 日志文件，显著降低 `/api/system/logs` 延迟。
+- **对齐 `ListSessionsWithOptions` 缓存窗口与后台刷新周期（[`service.go`](internal/colab/service.go)）**：将后台刷新周期从 `25s` 缩短至 `20s` 并把单账号新鲜度判定放宽至 `30s`，消除原 `15s` TTL 与 `25s` 轮询之间的周期性同步卡顿。
 
 ## [0.9.20] - 2026-12-07
 

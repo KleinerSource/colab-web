@@ -556,97 +556,117 @@ func (s *Service) ReconcileProvisionedSession(
 		wantShape = "HIGH_RAM"
 	}
 
-	provisionReconcileMu.Lock()
-	assignments, err := s.fetchAccountAssignments(ctx, acc)
-	if err != nil {
-		provisionReconcileMu.Unlock()
-		return nil, false, err
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
 	}
 
-	localMap, _ := loadLocalSessions(sessionsPath)
-	localEndpoints := make(map[string]struct{}, len(localMap))
-	for name, st := range localMap {
-		if ep := strings.TrimSpace(st.Endpoint); ep != "" && name != "" && name != "?" {
-			localEndpoints[ep] = struct{}{}
-		}
-	}
+	var (
+		finalName   string
+		ep          string
+		normVariant string
+		normAcc     string
+		normShape   string
+		expiresAt   *time.Time
+		adopted     bool
+	)
+	if err := func() error {
+		provisionReconcileMu.Lock()
+		defer provisionReconcileMu.Unlock()
 
-	var chosen *colabAssignment
-	for i := range assignments {
-		a := &assignments[i]
-		ep := strings.TrimSpace(a.Endpoint)
-		if !IsValidEndpoint(ep) {
-			continue
+		assignments, err := s.fetchAccountAssignments(ctx, acc)
+		if err != nil {
+			return err
 		}
-		if _, inBaseline := baselineEndpoints[ep]; inBaseline {
-			continue
+
+		localMap, _ := loadLocalSessions(sessionsPath)
+		localEndpoints := make(map[string]struct{}, len(localMap))
+		for name, st := range localMap {
+			if e := strings.TrimSpace(st.Endpoint); e != "" && name != "" && name != "?" {
+				localEndpoints[e] = struct{}{}
+			}
 		}
-		if _, alreadyManaged := localEndpoints[ep]; alreadyManaged {
-			continue
-		}
-		if normalizeAssignmentVariant(a.Variant) != wantVariant || normalizeAssignmentAccelerator(a.Accelerator) != wantAcc {
-			continue
-		}
-		if normalizeAssignmentMachineShape(a.MachineShape) == wantShape {
-			chosen = a
-			break
+
+		var chosen *colabAssignment
+		for i := range assignments {
+			a := &assignments[i]
+			e := strings.TrimSpace(a.Endpoint)
+			if !IsValidEndpoint(e) {
+				continue
+			}
+			if _, inBaseline := baselineEndpoints[e]; inBaseline {
+				continue
+			}
+			if _, alreadyManaged := localEndpoints[e]; alreadyManaged {
+				continue
+			}
+			if normalizeAssignmentVariant(a.Variant) != wantVariant || normalizeAssignmentAccelerator(a.Accelerator) != wantAcc {
+				continue
+			}
+			if normalizeAssignmentMachineShape(a.MachineShape) == wantShape {
+				chosen = a
+				break
+			}
+			if chosen == nil {
+				chosen = a
+			}
 		}
 		if chosen == nil {
-			chosen = a
+			return nil
 		}
+
+		ep = strings.TrimSpace(chosen.Endpoint)
+		for _, cand := range []string{strings.TrimSpace(req.Name), strings.TrimSpace(preferredName)} {
+			if cand == "" || cand == "?" || !IsValidSessionName(cand) {
+				continue
+			}
+			if existing, used := localMap[cand]; !used || strings.TrimSpace(existing.Endpoint) == ep {
+				finalName = cand
+				break
+			}
+		}
+		if finalName == "" {
+			finalName = generateAdoptedSessionName(*chosen, localMap)
+		}
+
+		proxyToken := ""
+		proxyURL := ""
+		if chosen.RuntimeProxyInfo != nil {
+			proxyToken = strings.TrimSpace(chosen.RuntimeProxyInfo.Token)
+			proxyURL = strings.TrimSpace(chosen.RuntimeProxyInfo.URL)
+			if chosen.RuntimeProxyInfo.TokenExpiresInSeconds > 0 {
+				t := time.Now().UTC().Add(time.Duration(chosen.RuntimeProxyInfo.TokenExpiresInSeconds) * time.Second)
+				expiresAt = &t
+			}
+		}
+
+		normAcc = normalizeAssignmentAccelerator(chosen.Accelerator)
+		normVariant = normalizeAssignmentVariant(chosen.Variant)
+		normShape = normalizeAssignmentMachineShape(chosen.MachineShape)
+
+		state := localSessionState{
+			Name:           finalName,
+			Token:          proxyToken,
+			URL:            proxyURL,
+			Endpoint:       ep,
+			TokenExpiresAt: expiresAt,
+			Variant:        normVariant,
+			Accelerator:    normAcc,
+			MachineShape:   normShape,
+		}
+
+		if err := upsertLocalSession(sessionsPath, state); err != nil {
+			return fmt.Errorf("写入本地 sessions.json 失败: %w", err)
+		}
+		adopted = true
+		return nil
+	}(); err != nil {
+		return nil, false, err
 	}
-	if chosen == nil {
-		provisionReconcileMu.Unlock()
+	if !adopted {
 		return nil, false, nil
 	}
-
-	ep := strings.TrimSpace(chosen.Endpoint)
-	finalName := ""
-	for _, cand := range []string{strings.TrimSpace(req.Name), strings.TrimSpace(preferredName)} {
-		if cand == "" || cand == "?" || !IsValidSessionName(cand) {
-			continue
-		}
-		if existing, used := localMap[cand]; !used || strings.TrimSpace(existing.Endpoint) == ep {
-			finalName = cand
-			break
-		}
-	}
-	if finalName == "" {
-		finalName = generateAdoptedSessionName(*chosen, localMap)
-	}
-
-	proxyToken := ""
-	proxyURL := ""
-	var expiresAt *time.Time
-	if chosen.RuntimeProxyInfo != nil {
-		proxyToken = strings.TrimSpace(chosen.RuntimeProxyInfo.Token)
-		proxyURL = strings.TrimSpace(chosen.RuntimeProxyInfo.URL)
-		if chosen.RuntimeProxyInfo.TokenExpiresInSeconds > 0 {
-			t := time.Now().UTC().Add(time.Duration(chosen.RuntimeProxyInfo.TokenExpiresInSeconds) * time.Second)
-			expiresAt = &t
-		}
-	}
-
-	normAcc := normalizeAssignmentAccelerator(chosen.Accelerator)
-	normVariant := normalizeAssignmentVariant(chosen.Variant)
-	normShape := normalizeAssignmentMachineShape(chosen.MachineShape)
-
-	state := localSessionState{
-		Name:           finalName,
-		Token:          proxyToken,
-		URL:            proxyURL,
-		Endpoint:       ep,
-		TokenExpiresAt: expiresAt,
-		Variant:        normVariant,
-		Accelerator:    normAcc,
-		MachineShape:   normShape,
-	}
-
-	if err := upsertLocalSession(sessionsPath, state); err != nil {
-		provisionReconcileMu.Unlock()
-		return nil, false, fmt.Errorf("写入本地 sessions.json 失败: %w", err)
-	}
-	provisionReconcileMu.Unlock()
 
 	s.recordSessionCreatedAt(acc.ID, finalName, ep, normVariant, normAcc, normShape, time.Now().UTC(), "reconcile")
 	s.InvalidateSessionsForAccount(acc.ID)

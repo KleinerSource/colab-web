@@ -681,3 +681,44 @@ func TestDialColabSSHOverWebSocketMapsHTTP403And404(t *testing.T) {
 		})
 	}
 }
+
+func TestPoolAcquireSingleflightUnblocksOnDialPanic(t *testing.T) {
+	tmp := t.TempDir()
+	sessFile := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessFile, []byte(`{"g4":{"name":"g4","endpoint":"gpu-1"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "cfg.json"), config.AppOverrides{
+		SessionConfigPath: sessFile,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	pool := NewPool(&noopRunner{}, store)
+	defer pool.Shutdown()
+
+	var dialCalls atomic.Int32
+	pool.dialFn = func(ctx context.Context, session string, autoKey bool) (*ssh.Client, func(), error) {
+		if dialCalls.Add(1) == 1 {
+			panic("simulated dialFn panic")
+		}
+		return nil, func() {}, nil
+	}
+
+	func() {
+		defer func() {
+			_ = recover()
+		}()
+		_, _ = pool.Acquire(context.Background(), "g4", false)
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	lease, err := pool.Acquire(ctx, "g4", false)
+	if err != nil {
+		t.Fatalf("second Acquire after dial panic failed: %v", err)
+	}
+	lease.Release()
+}

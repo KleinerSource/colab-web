@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
@@ -14,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 var reUploadSuffixExt = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$`)
@@ -210,9 +213,10 @@ type Store struct {
 	cfg      AppConfig
 	override AppOverrides
 
-	bridgeMu     sync.Mutex
-	socksBridges map[string]*socksHTTPBridge
-	bridgeClosed bool
+	bridgeMu       sync.Mutex
+	socksBridges   map[string]*socksHTTPBridge
+	httpTransports map[string]*http.Transport
+	bridgeClosed   bool
 }
 
 // AppOverrides allows CLI flags to override persisted config values for the current process.
@@ -234,10 +238,11 @@ func NewStore(customPath string, overrides AppOverrides) (*Store, error) {
 	}
 
 	s := &Store{
-		path:         p,
-		cfg:          DefaultConfig(),
-		override:     overrides,
-		socksBridges: make(map[string]*socksHTTPBridge),
+		path:           p,
+		cfg:            DefaultConfig(),
+		override:       overrides,
+		socksBridges:   make(map[string]*socksHTTPBridge),
+		httpTransports: make(map[string]*http.Transport),
 	}
 
 	if err := s.load(); err != nil {
@@ -1036,21 +1041,33 @@ func writeConfigFile(path string, cfg AppConfig) error {
 
 // Update validates, updates, and persists the configuration with 0600 permissions.
 func (s *Store) Update(fn func(*AppConfig)) (AppConfig, error) {
-	s.mu.Lock()
-	prevProxies := s.collectActiveProxyURLsLocked(s.cfg)
+	var (
+		prevProxies []string
+		nextProxies []string
+		res         AppConfig
+		writeErr    error
+	)
+	func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
 
-	next := cloneAppConfig(s.cfg)
-	fn(&next)
-	normalizeConfig(&next)
+		prevProxies = s.collectActiveProxyURLsLocked(s.cfg)
 
-	if err := writeConfigFile(s.path, next); err != nil {
-		s.mu.Unlock()
-		return AppConfig{}, err
+		next := cloneAppConfig(s.cfg)
+		fn(&next)
+		normalizeConfig(&next)
+
+		if err := writeConfigFile(s.path, next); err != nil {
+			writeErr = err
+			return
+		}
+		s.cfg = next
+		nextProxies = s.collectActiveProxyURLsLocked(next)
+		res = s.GetLocked()
+	}()
+	if writeErr != nil {
+		return AppConfig{}, writeErr
 	}
-	s.cfg = next
-	nextProxies := s.collectActiveProxyURLsLocked(next)
-	res := s.GetLocked()
-	s.mu.Unlock()
 
 	if !stringSlicesEqual(prevProxies, nextProxies) {
 		s.pruneUnusedSOCKSBridges(nextProxies...)
@@ -1176,6 +1193,36 @@ func (s *Store) ensureSOCKSBridge(upstream string) (string, error) {
 	return b.URL(), nil
 }
 
+func newBoundedHTTPTransport(proxyFn func(*http.Request) (*url.URL, error)) *http.Transport {
+	return &http.Transport{
+		Proxy:                 proxyFn,
+		DialContext:           (&net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          32,
+		MaxIdleConnsPerHost:   8,
+		IdleConnTimeout:       60 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+	}
+}
+
+func (s *Store) getOrCreateHTTPTransport(key string, proxyFn func(*http.Request) (*url.URL, error)) *http.Transport {
+	s.bridgeMu.Lock()
+	defer s.bridgeMu.Unlock()
+	if s.bridgeClosed {
+		return newBoundedHTTPTransport(proxyFn)
+	}
+	if s.httpTransports == nil {
+		s.httpTransports = make(map[string]*http.Transport)
+	}
+	if tr, ok := s.httpTransports[key]; ok && tr != nil {
+		return tr
+	}
+	tr := newBoundedHTTPTransport(proxyFn)
+	s.httpTransports[key] = tr
+	return tr
+}
+
 func (s *Store) pruneUnusedSOCKSBridges(keep ...string) {
 	keepSet := make(map[string]struct{}, len(keep))
 	for _, raw := range keep {
@@ -1186,14 +1233,51 @@ func (s *Store) pruneUnusedSOCKSBridges(keep ...string) {
 
 	s.bridgeMu.Lock()
 	var toClose []*socksHTTPBridge
+	var removedBridgeURLs []string
 	for k, b := range s.socksBridges {
 		if _, ok := keepSet[k]; !ok {
 			toClose = append(toClose, b)
+			removedBridgeURLs = append(removedBridgeURLs, b.URL())
 			delete(s.socksBridges, k)
+		}
+	}
+	var transportsToClose []*http.Transport
+	for _, bu := range removedBridgeURLs {
+		for _, prefix := range []string{"url:", "env-socks:"} {
+			trKey := prefix + bu
+			if tr, ok := s.httpTransports[trKey]; ok && tr != nil {
+				transportsToClose = append(transportsToClose, tr)
+				delete(s.httpTransports, trKey)
+			}
+		}
+	}
+	for trKey, tr := range s.httpTransports {
+		if !strings.HasPrefix(trKey, "url:") {
+			continue
+		}
+		rawProxy := strings.TrimPrefix(trKey, "url:")
+		if isSOCKS5ProxyURL(rawProxy) {
+			continue
+		}
+		if _, ok := keepSet[rawProxy]; !ok {
+			isBridge := false
+			for _, b := range s.socksBridges {
+				if b.URL() == rawProxy {
+					isBridge = true
+					break
+				}
+			}
+			if !isBridge && tr != nil {
+				transportsToClose = append(transportsToClose, tr)
+				delete(s.httpTransports, trKey)
+			}
 		}
 	}
 	s.bridgeMu.Unlock()
 
+	for _, tr := range transportsToClose {
+		tr.CloseIdleConnections()
+	}
 	for _, b := range toClose {
 		_ = b.Close()
 	}
@@ -1208,8 +1292,18 @@ func (s *Store) Close() error {
 		toClose = append(toClose, b)
 		delete(s.socksBridges, k)
 	}
+	transportsToClose := make([]*http.Transport, 0, len(s.httpTransports))
+	for k, tr := range s.httpTransports {
+		if tr != nil {
+			transportsToClose = append(transportsToClose, tr)
+		}
+		delete(s.httpTransports, k)
+	}
 	s.bridgeMu.Unlock()
 
+	for _, tr := range transportsToClose {
+		tr.CloseIdleConnections()
+	}
 	var firstErr error
 	for _, b := range toClose {
 		if err := b.Close(); err != nil && firstErr == nil {

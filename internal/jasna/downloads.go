@@ -371,6 +371,20 @@ func (m *Manager) refreshDownloadsAsync(session string) {
 }
 
 func (m *Manager) executeAndStoreDownloads(ctx context.Context, session string, call *downloadsInflightCall) ([]DownloadBatchStatus, error) {
+	completed := false
+	defer func() {
+		if completed {
+			return
+		}
+		m.mu.Lock()
+		if cur, ok := m.downloadsInflight[session]; ok && cur == call {
+			delete(m.downloadsInflight, session)
+		}
+		m.mu.Unlock()
+		call.err = errors.New("downloads probe aborted")
+		close(call.done)
+	}()
+
 	res, err := m.probeDownloadBatches(ctx, session)
 
 	m.mu.Lock()
@@ -396,6 +410,7 @@ func (m *Manager) executeAndStoreDownloads(ctx context.Context, session string, 
 
 	call.res = res
 	call.err = err
+	completed = true
 	close(call.done)
 	if err != nil {
 		return nil, err

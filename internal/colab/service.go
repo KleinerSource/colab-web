@@ -101,6 +101,20 @@ func (s *cachedSlot[T]) startRefresh(fetch func(context.Context) (T, error)) *ca
 	call := &cachedInflight[T]{done: make(chan struct{})}
 	s.inflight = call
 	go func() {
+		completed := false
+		defer func() {
+			if completed {
+				return
+			}
+			s.mu.Lock()
+			if s.inflight == call {
+				s.inflight = nil
+			}
+			s.mu.Unlock()
+			call.err = errors.New("cache refresh aborted")
+			close(call.done)
+		}()
+
 		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 		defer cancel()
 		val, err := fetch(ctx)
@@ -119,6 +133,7 @@ func (s *cachedSlot[T]) startRefresh(fetch func(context.Context) (T, error)) *ca
 
 		call.val = val
 		call.err = err
+		completed = true
 		close(call.done)
 	}()
 	return call
@@ -735,7 +750,7 @@ func (s *Service) StartBackground() {
 		}()
 		wg.Wait()
 
-		sessTicker := time.NewTicker(25 * time.Second)
+		sessTicker := time.NewTicker(20 * time.Second)
 		usageTicker := time.NewTicker(90 * time.Second)
 		bridgeTicker := time.NewTicker(10 * time.Second)
 		defer sessTicker.Stop()
@@ -946,7 +961,7 @@ func (s *Service) ListSessionsWithOptions(ctx context.Context, force bool) ([]Se
 			for _, acc := range accounts {
 				c := s.getAccountCache(acc.ID)
 				c.sessionsCache.mu.Lock()
-				fresh := c.sessionsCache.has && !c.sessionsCache.stale && time.Since(c.sessionsCache.fetchedAt) < 15*time.Second
+				fresh := c.sessionsCache.has && !c.sessionsCache.stale && time.Since(c.sessionsCache.fetchedAt) < 30*time.Second
 				c.sessionsCache.mu.Unlock()
 				if !fresh {
 					allFresh = false
@@ -980,6 +995,20 @@ func (s *Service) ListSessionsWithOptions(ctx context.Context, force bool) ([]Se
 	flight := &cachedInflight[[]SessionInfo]{done: make(chan struct{})}
 	s.aggSessionsFlight = flight
 	s.aggInflightMu.Unlock()
+
+	sessionsFlightCompleted := false
+	defer func() {
+		if sessionsFlightCompleted {
+			return
+		}
+		s.aggInflightMu.Lock()
+		if s.aggSessionsFlight == flight {
+			s.aggSessionsFlight = nil
+		}
+		s.aggInflightMu.Unlock()
+		flight.err = errors.New("sessions refresh aborted")
+		close(flight.done)
+	}()
 
 	accounts := s.enabledAccounts()
 	type acctSessionsRes struct {
@@ -1045,6 +1074,7 @@ func (s *Service) ListSessionsWithOptions(ctx context.Context, force bool) ([]Se
 
 	flight.val = cloneSessions(merged)
 	flight.err = outErr
+	sessionsFlightCompleted = true
 	close(flight.done)
 
 	if outErr != nil {
@@ -1622,6 +1652,20 @@ func (s *Service) GetUsageWithOptions(ctx context.Context, force bool) (UsageInf
 	s.aggUsageFlight = flight
 	s.aggInflightMu.Unlock()
 
+	usageFlightCompleted := false
+	defer func() {
+		if usageFlightCompleted {
+			return
+		}
+		s.aggInflightMu.Lock()
+		if s.aggUsageFlight == flight {
+			s.aggUsageFlight = nil
+		}
+		s.aggInflightMu.Unlock()
+		flight.err = errors.New("usage refresh aborted")
+		close(flight.done)
+	}()
+
 	accounts := s.enabledAccounts()
 	type acctUsageRes struct {
 		acc   config.AccountProfile
@@ -1716,15 +1760,16 @@ func (s *Service) GetUsageWithOptions(ctx context.Context, force bool) (UsageInf
 		s.notifyUsageChanged(agg)
 	}
 
-	flight.val = cloneUsageInfo(agg)
-	flight.err = outErr
-	close(flight.done)
-
 	s.aggInflightMu.Lock()
 	if s.aggUsageFlight == flight {
 		s.aggUsageFlight = nil
 	}
 	s.aggInflightMu.Unlock()
+
+	flight.val = cloneUsageInfo(agg)
+	flight.err = outErr
+	usageFlightCompleted = true
+	close(flight.done)
 
 	if outErr != nil {
 		return UsageInfo{}, outErr

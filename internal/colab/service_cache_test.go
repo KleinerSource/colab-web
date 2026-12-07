@@ -772,3 +772,49 @@ func TestListLocalSessionNamesStrictReturnsValidNames(t *testing.T) {
 		t.Fatalf("expected nil, nil for empty file, got names=%v err=%v", emptyNames, err)
 	}
 }
+
+func TestListSessionsSingleflightRecoversAndUnblocksOnPanic(t *testing.T) {
+	tmp := t.TempDir()
+	sessFile := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessFile, []byte(`{"g4":{"name":"g4","endpoint":"m-s-abc123"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "webcfg.json"), config.AppOverrides{
+		SessionConfigPath: sessFile,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	runner := &stopTrackRunner{}
+	svc := NewService(runner, store)
+	defer svc.Shutdown()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	var panicOnce atomic.Bool
+	panicOnce.Store(true)
+	svc.SetActivityProvider(func(string) (bool, string) {
+		if panicOnce.CompareAndSwap(true, false) {
+			panic("simulated leader panic in activityProvider")
+		}
+		return false, ""
+	})
+
+	func() {
+		defer func() {
+			_ = recover()
+		}()
+		_, _ = svc.ListSessionsWithOptions(ctx, true)
+	}()
+
+	list, err := svc.ListSessionsWithOptions(ctx, false)
+	if err != nil {
+		t.Fatalf("second ListSessionsWithOptions after panic failed: %v", err)
+	}
+	if len(list) != 1 || list[0].Name != "g4" {
+		t.Fatalf("unexpected sessions after recovery: %+v", list)
+	}
+}

@@ -1185,8 +1185,17 @@ func (n *TelegramNotifier) buildHTTPClient(cfg config.AppConfig) *http.Client {
 	if n.httpClientOverride != nil {
 		return n.httpClientOverride
 	}
+	if n.store != nil {
+		if client, err := n.store.BuildHTTPClientForProxy(cfg.HTTPProxy, cfg.HTTPSProxy, 12*time.Second); err == nil && client != nil {
+			return client
+		}
+	}
 	transport := &http.Transport{
-		Proxy: http.ProxyFromEnvironment,
+		Proxy:               http.ProxyFromEnvironment,
+		MaxIdleConns:        16,
+		MaxIdleConnsPerHost: 8,
+		IdleConnTimeout:     60 * time.Second,
+		TLSHandshakeTimeout: 10 * time.Second,
 	}
 	proxyStr := cfg.HTTPSProxy
 	if proxyStr == "" {

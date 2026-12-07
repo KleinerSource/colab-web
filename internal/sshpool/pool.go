@@ -228,38 +228,58 @@ func (p *Pool) Acquire(ctx context.Context, rawSession string, autoKey bool) (*L
 		p.inflight[session] = call
 		p.mu.Unlock()
 
-		client, cleanup, err := p.dialFn(ctx, session, autoKey)
-
-		p.mu.Lock()
-		delete(p.inflight, session)
-		if err != nil {
-			if IsColabSSHUnavailableError(err) && p.unsupportedTTL > 0 {
-				p.unsupported[session] = unsupportedSSHEntry{
-					err:   err,
-					until: time.Now().Add(p.unsupportedTTL),
+		return func() (*Lease, error) {
+			completed := false
+			defer func() {
+				if completed {
+					return
 				}
+				p.mu.Lock()
+				if cur, ok := p.inflight[session]; ok && cur == call {
+					delete(p.inflight, session)
+				}
+				call.err = errors.New("ssh dial aborted")
+				close(call.done)
+				p.mu.Unlock()
+			}()
+
+			client, cleanup, err := p.dialFn(ctx, session, autoKey)
+
+			p.mu.Lock()
+			if cur, ok := p.inflight[session]; ok && cur == call {
+				delete(p.inflight, session)
 			}
-			call.err = err
+			if err != nil {
+				if IsColabSSHUnavailableError(err) && p.unsupportedTTL > 0 {
+					p.unsupported[session] = unsupportedSSHEntry{
+						err:   err,
+						until: time.Now().Add(p.unsupportedTTL),
+					}
+				}
+				call.err = err
+				completed = true
+				close(call.done)
+				p.mu.Unlock()
+				return nil, err
+			}
+			delete(p.unsupported, session)
+
+			ent := &poolEntry{
+				session:     session,
+				client:      client,
+				cleanup:     cleanup,
+				connectedAt: time.Now(),
+				refs:        1,
+			}
+			p.entries[session] = ent
+			call.res = &dialResult{client: client, cleanup: cleanup}
+			completed = true
 			close(call.done)
 			p.mu.Unlock()
-			return nil, err
-		}
-		delete(p.unsupported, session)
 
-		ent := &poolEntry{
-			session:     session,
-			client:      client,
-			cleanup:     cleanup,
-			connectedAt: time.Now(),
-			refs:        1,
-		}
-		p.entries[session] = ent
-		call.res = &dialResult{client: client, cleanup: cleanup}
-		close(call.done)
-		p.mu.Unlock()
-
-		go p.watchEntry(session, ent)
-		return p.newLease(session, ent), nil
+			go p.watchEntry(session, ent)
+			return p.newLease(session, ent), nil
+		}()
 	}
 }
 
@@ -353,39 +373,57 @@ func (p *Pool) acquireDirectSSH(ctx context.Context, session, lane string, autoK
 		}
 		p.mu.Unlock()
 
-		client, cleanup, err := p.dialFn(ctx, session, autoKey)
+		return func() (*Lease, error) {
+			completed := false
+			defer func() {
+				if completed || call == nil {
+					return
+				}
+				p.mu.Lock()
+				if cur, ok := p.inflight[laneKey]; ok && cur == call {
+					delete(p.inflight, laneKey)
+				}
+				call.err = errors.New("ssh dial aborted")
+				close(call.done)
+				p.mu.Unlock()
+			}()
 
-		p.mu.Lock()
-		if call != nil {
-			if cur, ok := p.inflight[laneKey]; ok && cur == call {
-				delete(p.inflight, laneKey)
-			}
-		}
-		if err != nil {
+			client, cleanup, err := p.dialFn(ctx, session, autoKey)
+
+			p.mu.Lock()
 			if call != nil {
-				call.err = err
+				if cur, ok := p.inflight[laneKey]; ok && cur == call {
+					delete(p.inflight, laneKey)
+				}
+			}
+			if err != nil {
+				if call != nil {
+					call.err = err
+					completed = true
+					close(call.done)
+				}
+				p.mu.Unlock()
+				return nil, err
+			}
+
+			ent := &poolEntry{
+				session:     session,
+				client:      client,
+				cleanup:     cleanup,
+				connectedAt: time.Now(),
+				refs:        1,
+			}
+			p.sshLanes[laneKey] = append(p.sshLanes[laneKey], ent)
+			if call != nil {
+				call.res = &dialResult{client: client, cleanup: cleanup}
+				completed = true
 				close(call.done)
 			}
 			p.mu.Unlock()
-			return nil, err
-		}
 
-		ent := &poolEntry{
-			session:     session,
-			client:      client,
-			cleanup:     cleanup,
-			connectedAt: time.Now(),
-			refs:        1,
-		}
-		p.sshLanes[laneKey] = append(p.sshLanes[laneKey], ent)
-		if call != nil {
-			call.res = &dialResult{client: client, cleanup: cleanup}
-			close(call.done)
-		}
-		p.mu.Unlock()
-
-		go p.watchDirectEntry(laneKey, ent)
-		return p.newDirectLease(laneKey, ent), nil
+			go p.watchDirectEntry(laneKey, ent)
+			return p.newDirectLease(laneKey, ent), nil
+		}()
 	}
 }
 
@@ -1059,11 +1097,12 @@ func (p *Pool) Exec(ctx context.Context, session, command string, stdin io.Reade
 		sess  *ssh.Session
 		err   error
 	}
+	origLease := lease
 	sessCh := make(chan newSessionResult, 1)
 	go func(curLease *Lease) {
 		nextLease, s, sErr := p.openSessionWithScaleOut(ctx, session, laneControl, curLease)
 		sessCh <- newSessionResult{lease: nextLease, sess: s, err: sErr}
-	}(lease)
+	}(origLease)
 
 	var sess *ssh.Session
 	select {
@@ -1077,21 +1116,26 @@ func (p *Pool) Exec(ctx context.Context, session, command string, stdin io.Reade
 		sess = res.sess
 	case <-ctx.Done():
 		go func() {
-			if res := <-sessCh; res.sess != nil {
+			res := <-sessCh
+			if res.sess != nil {
 				_ = res.sess.Close()
+			}
+			if res.lease != nil && res.lease != origLease {
+				res.lease.Release()
 			}
 		}()
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			go p.probeAndEvictIfHung(session, lease.Client())
+			go p.probeAndEvictIfHung(session, origLease.Client())
 		}
 		return "", "", ctx.Err()
 	}
 	defer sess.Close()
 	client := lease.Client()
 
-	var stdout, stderr bytes.Buffer
-	sess.Stdout = &stdout
-	sess.Stderr = &stderr
+	stdout := &boundedBuffer{max: 8 * 1024 * 1024}
+	stderr := &boundedBuffer{max: 4 * 1024 * 1024}
+	sess.Stdout = stdout
+	sess.Stderr = stderr
 	if stdin != nil {
 		sess.Stdin = stdin
 	}

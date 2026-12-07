@@ -3278,6 +3278,20 @@ func (m *Manager) refreshOverviewAsync(session string) {
 }
 
 func (m *Manager) executeAndStoreOverview(ctx context.Context, session string, call *overviewInflightCall) (*DeviceOverview, error) {
+	completed := false
+	defer func() {
+		if completed {
+			return
+		}
+		m.mu.Lock()
+		if cur, ok := m.overviewInflight[session]; ok && cur == call {
+			delete(m.overviewInflight, session)
+		}
+		m.mu.Unlock()
+		call.err = errors.New("overview probe aborted")
+		close(call.done)
+	}()
+
 	res, err := m.probeOverview(ctx, session)
 
 	m.mu.Lock()
@@ -3322,6 +3336,7 @@ func (m *Manager) executeAndStoreOverview(ctx context.Context, session string, c
 
 	call.res = res
 	call.err = err
+	completed = true
 	close(call.done)
 	if isStaleEpoch && !stopped && m.requireOnlineSession(session) == nil {
 		m.refreshOverviewAsync(session)

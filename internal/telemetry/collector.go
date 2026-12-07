@@ -854,6 +854,20 @@ func firstNonEmpty(a, b string) string {
 }
 
 func (c *Collector) executeAndStore(ctx context.Context, session string, call *inflightCall, includeTorch bool) (*DeviceTelemetry, error) {
+	completed := false
+	defer func() {
+		if completed {
+			return
+		}
+		c.mu.Lock()
+		if cur, ok := c.inflight[session]; ok && cur == call {
+			delete(c.inflight, session)
+		}
+		c.mu.Unlock()
+		call.err = errors.New("telemetry probe aborted")
+		close(call.done)
+	}()
+
 	res, err := c.probeWithOptions(ctx, session, includeTorch)
 
 	now := time.Now()
@@ -888,6 +902,7 @@ func (c *Collector) executeAndStore(ctx context.Context, session string, call *i
 
 	call.res = res
 	call.err = err
+	completed = true
 	close(call.done)
 	return res, err
 }

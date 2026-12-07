@@ -115,9 +115,14 @@ func newSOCKSHTTPBridge(rawURL string) (*socksHTTPBridge, error) {
 		localURL:    "http://" + ln.Addr().String(),
 	}
 	b.transport = &http.Transport{
-		Proxy:             nil,
-		DialContext:       b.dialSOCKS5,
-		ForceAttemptHTTP2: false,
+		Proxy:                 nil,
+		DialContext:           b.dialSOCKS5,
+		ForceAttemptHTTP2:     false,
+		MaxIdleConns:          32,
+		MaxIdleConnsPerHost:   8,
+		IdleConnTimeout:       60 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
 	}
 	b.server = &http.Server{
 		Handler:           b,

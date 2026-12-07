@@ -202,9 +202,10 @@ func ProbeSSHClientWithSudo(ctx context.Context, client *ssh.Client, sudoEnabled
 	}
 	defer sess.Close()
 
-	var stdout, stderr bytes.Buffer
-	sess.Stdout = &stdout
-	sess.Stderr = &stderr
+	stdout := &boundedBuffer{max: 1024 * 1024}
+	stderr := &boundedBuffer{max: 1024 * 1024}
+	sess.Stdout = stdout
+	sess.Stderr = stderr
 
 	probeCmd := quickProbeCmd
 	if sudoEnabled {
@@ -218,7 +219,7 @@ func ProbeSSHClientWithSudo(ctx context.Context, client *ssh.Client, sudoEnabled
 
 	select {
 	case runErr := <-done:
-		if runErr != nil && stdout.Len() == 0 {
+		if runErr != nil && strings.TrimSpace(stdout.String()) == "" {
 			if sudoEnabled {
 				return nodes.ProbeSummary{}, "", FriendlySudoError(stderr.String(), runErr)
 			}

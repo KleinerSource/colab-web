@@ -213,8 +213,11 @@ func (s *Server) handleTestProxy(w http.ResponseWriter, r *http.Request) {
 	}
 
 	transport := &http.Transport{
-		Proxy: http.ProxyFromEnvironment,
+		Proxy:               http.ProxyFromEnvironment,
+		IdleConnTimeout:     15 * time.Second,
+		TLSHandshakeTimeout: 10 * time.Second,
 	}
+	defer transport.CloseIdleConnections()
 	if proxyURLStr != "" {
 		parsed, err := url.Parse(proxyURLStr)
 		if err != nil {

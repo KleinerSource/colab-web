@@ -494,6 +494,11 @@ func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 		online := statusUpper != "OFFLINE" && statusUpper != "ERROR" && statusUpper != "STOPPED"
 
 		nodeCfg := s.mgr.sessionJasnaConfig(nodeKey)
+		effUploadMode := strings.ToLower(strings.TrimSpace(nodeCfg.UploadMode))
+		if effUploadMode == "" {
+			effUploadMode = "none"
+		}
+		effAutoUpload := nodeCfg.AutoUpload && effUploadMode != "none"
 		nodeWorkDir, _, nodeDownloadDir, nodeOutputDir := s.mgr.sessionNodePaths(nodeKey)
 		hardMaxConc := min(maxNodeHardConcurrent, max(1, effectiveMaxConcurrent(nodeCfg)))
 		ov := s.mgr.cachedOverviewClone(nodeKey)
@@ -507,6 +512,8 @@ func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 			AccountColor:  sess.AccountColor,
 			Status:        sess.Status,
 			Online:        online,
+			AutoUpload:    effAutoUpload,
+			UploadMode:    effUploadMode,
 			WorkDir:       nodeWorkDir,
 			DownloadDir:   nodeDownloadDir,
 			OutputDir:     nodeOutputDir,

@@ -52,6 +52,7 @@ struct JasnaStudioView: View {
 
     @State private var showCreateDownload = false
     @State private var showConfigSheet = false
+    @State private var diskFileModalTarget: JasnaDiskFileTarget?
     @State private var rcloneQuota: RcloneQuota? = nil
     @State private var showBatchDeploySheet = false
     @State private var showPreflightSheet = false
@@ -678,6 +679,19 @@ struct JasnaStudioView: View {
                 )
                 .environmentObject(store)
             }
+            .sheet(item: $diskFileModalTarget) { target in
+                NavigationStack {
+                    FileManagerView(
+                        initialSession: selectedSession,
+                        initialSource: target.source,
+                        defaultPath: target.source == .local ? target.path : nil,
+                        initialRclonePath: target.source == .rclone ? target.path : "",
+                        modalTitle: target.title,
+                        onCloseModal: { diskFileModalTarget = nil }
+                    )
+                    .environmentObject(store)
+                }
+            }
     }
 
     private var contentWithTaskDialogs: some View {
@@ -862,6 +876,9 @@ struct JasnaStudioView: View {
                 sessionMaxRuntimeHours: resolvedSessionMaxRuntimeHours,
                 rcloneQuota: (rcloneQuota?.hasQuota == true ? rcloneQuota : nil) ?? overview?.env.rcloneQuota,
                 onOpenCloudFiles: { store.openFileManager(session: selectedSession, source: .rclone) },
+                onOpenDiskFiles: { target in
+                    diskFileModalTarget = target
+                },
                 onRetryDeployStage: { stage in
                     Task { await deploy(update: false, stage: stage) }
                 }

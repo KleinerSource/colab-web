@@ -1,5 +1,12 @@
 import SwiftUI
 
+struct JasnaDiskFileTarget: Identifiable, Equatable {
+    let id: String
+    let source: FileManagerSource
+    let path: String
+    let title: String
+}
+
 struct JasnaEnvCardView: View {
     @Environment(\.colorScheme) private var colorScheme
 
@@ -26,7 +33,54 @@ struct JasnaEnvCardView: View {
     var sessionMaxRuntimeHours: Double? = nil
     var rcloneQuota: RcloneQuota? = nil
     var onOpenCloudFiles: (() -> Void)? = nil
+    var onOpenDiskFiles: ((JasnaDiskFileTarget) -> Void)? = nil
     var onRetryDeployStage: ((String) -> Void)? = nil
+
+    @ViewBuilder
+    private func diskActionContainer<Content: View>(
+        target: JasnaDiskFileTarget?,
+        fallbackAction: (() -> Void)? = nil,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        if let target, let onOpenDiskFiles {
+            Button {
+                onOpenDiskFiles(target)
+            } label: {
+                content()
+            }
+            .buttonStyle(.plain)
+        } else if let fallbackAction {
+            Button(action: fallbackAction) {
+                content()
+            }
+            .buttonStyle(.plain)
+        } else {
+            content()
+        }
+    }
+
+    private func storageTargetDiskTarget(_ st: StorageTargetCapacity) -> JasnaDiskFileTarget {
+        if st.kind == "rclone" {
+            return JasnaDiskFileTarget(
+                id: "rclone:\(st.target)",
+                source: .rclone,
+                path: st.target,
+                title: st.displayTarget
+            )
+        }
+        let targetPath: String
+        if st.kind == "drive_mount" {
+            targetPath = st.target.isEmpty ? "/content/drive/MyDrive" : st.target
+        } else {
+            targetPath = st.target.isEmpty ? (st.mountPoint ?? "/") : st.target
+        }
+        return JasnaDiskFileTarget(
+            id: "local:\(targetPath)",
+            source: .local,
+            path: targetPath,
+            title: st.displayTarget
+        )
+    }
 
     private var shouldShowDeployBanner: Bool {
         guard let deploy = overview.deploy else { return false }
@@ -262,7 +316,7 @@ struct JasnaEnvCardView: View {
                 )
                 if hasRuntime, let createdAt = sessionCreatedAt, !createdAt.isEmpty {
                     MetricProgressBar(
-                        label: disk.count > 1 ? "硬盘 (\(disk.count)块)" : "硬盘",
+                        label: "硬盘",
                         valueText: disk.valueText,
                         progress: disk.progress,
                         tint: disk.isLow ? .orange : .cyan
@@ -273,7 +327,7 @@ struct JasnaEnvCardView: View {
 
             if !hasRuntime {
                 MetricProgressBar(
-                    label: disk.count > 1 ? "硬盘 (\(disk.count)块)" : "硬盘",
+                    label: "硬盘",
                     valueText: disk.valueText,
                     progress: disk.progress,
                     tint: disk.isLow ? .orange : .cyan
@@ -303,113 +357,130 @@ struct JasnaEnvCardView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(
-                        overview.env.diskList.count > 1 && !extraTargets.isEmpty
-                            ? "存储空间 (\(overview.env.diskList.count) 块硬盘 + 上传盘)"
-                            : (overview.env.diskList.count > 1
-                               ? "多硬盘挂载状态 (\(overview.env.diskList.count) 块)"
-                               : "存储空间 (硬盘 + 上传盘)")
-                    )
-                    .font(.caption2.weight(.semibold))
-                    .foregroundColor(.secondary)
+                    Text("存储空间")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundColor(.secondary)
                     if overview.env.diskList.count <= 1 {
                         let matchedSingleStorage = StorageTargetCapacity.matchingDiskMount(singleDiskMount, in: storageTargets)
                         let isSingleOutputStorage = outputDiskMount != nil && StorageTargetCapacity.cleanMountPath(singleDiskMount) == outputDiskMount
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack(spacing: 6) {
-                                Text(singleDiskMount)
-                                    .font(.caption2.monospaced().weight(.semibold))
-                                    .lineLimit(1)
-                                StatusBadge(text: "工作盘", color: .orange, compact: true)
-                                if isSingleOutputStorage {
-                                    StatusBadge(text: "存储盘", color: .cyan, compact: true)
+                        let singleTarget = JasnaDiskFileTarget(
+                            id: "local:\(singleDiskMount)",
+                            source: .local,
+                            path: singleDiskMount,
+                            title: singleDiskMount
+                        )
+                        diskActionContainer(target: singleTarget) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 6) {
+                                    Text(singleDiskMount)
+                                        .font(.caption2.monospaced().weight(.semibold))
+                                        .lineLimit(1)
+                                    StatusBadge(text: "工作盘", color: .orange, compact: true)
+                                    if isSingleOutputStorage {
+                                        StatusBadge(text: "存储盘", color: .cyan, compact: true)
+                                    }
+                                    if matchedSingleStorage != nil {
+                                        StatusBadge(text: "上传盘", color: .green, compact: true)
+                                    }
+                                    Spacer(minLength: 4)
+                                    Text(disk.valueText)
+                                        .font(.caption2.monospacedDigit().weight(.medium))
+                                        .foregroundColor(disk.isLow ? .orange : .cyan)
+                                    if onOpenDiskFiles != nil {
+                                        Image(systemName: "chevron.right")
+                                            .font(.system(size: 9, weight: .semibold))
+                                            .foregroundColor(.secondary)
+                                    }
                                 }
-                                if matchedSingleStorage != nil {
-                                    StatusBadge(text: "上传盘", color: .green, compact: true)
-                                }
-                                Spacer(minLength: 4)
-                                Text(disk.valueText)
-                                    .font(.caption2.monospacedDigit().weight(.medium))
-                                    .foregroundColor(disk.isLow ? .orange : .cyan)
+                                LinearProgressTrack(progress: disk.progress, tint: disk.isLow ? .orange : .cyan, height: 4)
                             }
-                            LinearProgressTrack(progress: disk.progress, tint: disk.isLow ? .orange : .cyan, height: 4)
+                            .padding(7)
+                            .background(AppTheme.canvasBackground.opacity(0.45))
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                         }
-                        .padding(7)
-                        .background(AppTheme.canvasBackground.opacity(0.45))
-                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     } else {
                         ForEach(overview.env.diskList) { diskItem in
                             let pct = diskItem.totalGB > 0 ? min(1.0, max(0.0, diskItem.usedGB / diskItem.totalGB)) : 0
                             let isLow = (diskItem.freeGB > 0 && diskItem.freeGB < 10) || pct >= 0.85
                             let isOutputStorage = outputDiskMount != nil && StorageTargetCapacity.cleanMountPath(diskItem.mountPoint) == outputDiskMount
                             let matchedStorage = StorageTargetCapacity.matchingDiskMount(diskItem.mountPoint, in: storageTargets)
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack(spacing: 6) {
-                                    Text(diskItem.mountPoint)
-                                        .font(.caption2.monospaced().weight(.semibold))
-                                        .lineLimit(1)
-                                        .truncationMode(.middle)
-                                    if diskItem.isPrimary == true {
-                                        StatusBadge(text: "工作盘", color: .orange, compact: true)
-                                    } else if diskItem.mountPoint == "/" {
-                                        StatusBadge(text: "系统盘", color: .secondary, compact: true)
+                            let diskTarget = JasnaDiskFileTarget(
+                                id: "local:\(diskItem.mountPoint)",
+                                source: .local,
+                                path: diskItem.mountPoint,
+                                title: diskItem.mountPoint
+                            )
+                            diskActionContainer(target: diskTarget) {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack(spacing: 6) {
+                                        Text(diskItem.mountPoint)
+                                            .font(.caption2.monospaced().weight(.semibold))
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                        if diskItem.isPrimary == true {
+                                            StatusBadge(text: "工作盘", color: .orange, compact: true)
+                                        } else if diskItem.mountPoint == "/" {
+                                            StatusBadge(text: "系统盘", color: .secondary, compact: true)
+                                        }
+                                        if isOutputStorage {
+                                            StatusBadge(text: "存储盘", color: .cyan, compact: true)
+                                        }
+                                        if matchedStorage != nil {
+                                            StatusBadge(text: "上传盘", color: .green, compact: true)
+                                        }
+                                        Spacer(minLength: 4)
+                                        Text("\(formatCompactDiskGB(diskItem.usedGB))/\(formatCompactDiskGB(diskItem.totalGB)) (剩\(formatCompactDiskGB(diskItem.freeGB)))")
+                                            .font(.caption2.monospacedDigit().weight(.medium))
+                                            .foregroundColor(isLow ? .orange : .cyan)
+                                        if onOpenDiskFiles != nil {
+                                            Image(systemName: "chevron.right")
+                                                .font(.system(size: 9, weight: .semibold))
+                                                .foregroundColor(.secondary)
+                                        }
                                     }
-                                    if isOutputStorage {
-                                        StatusBadge(text: "存储盘", color: .cyan, compact: true)
-                                    }
-                                    if matchedStorage != nil {
-                                        StatusBadge(text: "上传盘", color: .green, compact: true)
-                                    }
-                                    Spacer(minLength: 4)
-                                    Text("\(formatCompactDiskGB(diskItem.usedGB))/\(formatCompactDiskGB(diskItem.totalGB)) (剩\(formatCompactDiskGB(diskItem.freeGB)))")
-                                        .font(.caption2.monospacedDigit().weight(.medium))
-                                        .foregroundColor(isLow ? .orange : .cyan)
+                                    LinearProgressTrack(progress: pct, tint: isLow ? .orange : .cyan, height: 4)
                                 }
-                                LinearProgressTrack(progress: pct, tint: isLow ? .orange : .cyan, height: 4)
+                                .padding(7)
+                                .background(AppTheme.canvasBackground.opacity(0.45))
+                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                             }
-                            .padding(7)
-                            .background(AppTheme.canvasBackground.opacity(0.45))
-                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                         }
                     }
 
                     ForEach(extraTargets) { st in
                         let baseTint: Color = st.kind == "drive_mount" ? .blue : (st.kind == "local_dir" ? .purple : .green)
                         let tint: Color = st.isCritical ? .red : (st.isLow ? .orange : baseTint)
-                        let isClickableRclone = st.kind == "rclone" && onOpenCloudFiles != nil
-                        let row = VStack(alignment: .leading, spacing: 4) {
-                            HStack(spacing: 6) {
-                                Image(systemName: st.isCloud ? "icloud.fill" : "externaldrive.fill")
-                                    .font(.caption2)
-                                    .foregroundColor(baseTint)
-                                Text(st.displayTarget)
-                                    .font(.caption2.monospaced().weight(.semibold))
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                                StatusBadge(text: st.displayBadge, color: .green, compact: true)
-                                Spacer(minLength: 4)
-                                Text(st.compactValueText)
-                                    .font(.caption2.monospacedDigit().weight(.medium))
-                                    .foregroundColor(tint)
-                                if isClickableRclone {
-                                    Image(systemName: "chevron.right")
-                                        .font(.system(size: 9, weight: .semibold))
-                                        .foregroundColor(.secondary)
+                        let diskTarget = storageTargetDiskTarget(st)
+                        let showChevron = onOpenDiskFiles != nil || (st.kind == "rclone" && onOpenCloudFiles != nil)
+                        diskActionContainer(
+                            target: diskTarget,
+                            fallbackAction: st.kind == "rclone" ? onOpenCloudFiles : nil
+                        ) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 6) {
+                                    Image(systemName: st.isCloud ? "icloud.fill" : "externaldrive.fill")
+                                        .font(.caption2)
+                                        .foregroundColor(baseTint)
+                                    Text(st.displayTarget)
+                                        .font(.caption2.monospaced().weight(.semibold))
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                    StatusBadge(text: st.displayBadge, color: .green, compact: true)
+                                    Spacer(minLength: 4)
+                                    Text(st.compactValueText)
+                                        .font(.caption2.monospacedDigit().weight(.medium))
+                                        .foregroundColor(tint)
+                                    if showChevron {
+                                        Image(systemName: "chevron.right")
+                                            .font(.system(size: 9, weight: .semibold))
+                                            .foregroundColor(.secondary)
+                                    }
                                 }
+                                LinearProgressTrack(progress: st.usageRatio, tint: tint, height: 4)
                             }
-                            LinearProgressTrack(progress: st.usageRatio, tint: tint, height: 4)
-                        }
-                        .padding(7)
-                        .background(AppTheme.canvasBackground.opacity(0.45))
-                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-
-                        if isClickableRclone, let onOpenCloudFiles {
-                            Button(action: onOpenCloudFiles) {
-                                row
-                            }
-                            .buttonStyle(.plain)
-                        } else {
-                            row
+                            .padding(7)
+                            .background(AppTheme.canvasBackground.opacity(0.45))
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                         }
                     }
                 }

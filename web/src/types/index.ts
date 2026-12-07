@@ -1310,6 +1310,8 @@ export interface NodeScheduleCandidate {
   rclone_quota?: RcloneQuota;
   storage_targets?: StorageTargetCapacity[];
   drive_mounted: boolean;
+  auto_upload?: boolean;
+  upload_mode?: string;
   disk_used_gb?: number;
   disk_total_gb?: number;
   disk_free_gb: number;

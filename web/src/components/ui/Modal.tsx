@@ -3,7 +3,7 @@ import { X } from 'lucide-react';
 
 export const OVERLAY_BACKDROP_CLASS = 'bg-black/65';
 
-export type ModalMaxWidth = 'md' | 'lg' | 'xl' | '2xl' | '3xl' | '4xl';
+export type ModalMaxWidth = 'md' | 'lg' | 'xl' | '2xl' | '3xl' | '4xl' | '5xl' | '6xl';
 
 const MAX_WIDTH_CLASSES: Record<ModalMaxWidth, string> = {
   md: 'max-w-md',
@@ -12,6 +12,8 @@ const MAX_WIDTH_CLASSES: Record<ModalMaxWidth, string> = {
   '2xl': 'max-w-2xl',
   '3xl': 'max-w-3xl',
   '4xl': 'max-w-4xl',
+  '5xl': 'max-w-5xl',
+  '6xl': 'max-w-6xl',
 };
 
 export interface ModalProps {

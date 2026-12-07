@@ -358,6 +358,62 @@ struct TaskCenterNodeCard: View {
         return runningCount > 1 ? "修复中 (\(runningCount))" : "修复中"
     }
 
+    private var uploadTargets: [StorageTargetCapacity] {
+        guard !node.isUploadDisabled else { return [] }
+        return StorageTargetCapacity.resolve(node.storageTargets, fallbackRclone: node.rcloneQuota)
+    }
+
+    private var fallbackStorageDisk: LocalStorageDiskSummary? {
+        guard uploadTargets.isEmpty else { return nil }
+        return node.resolvedStorageDisk
+    }
+
+    private func storageDiskTint(_ disk: LocalStorageDiskSummary) -> Color {
+        if disk.isCritical { return .red }
+        if disk.isLow { return .orange }
+        return .cyan
+    }
+
+    @ViewBuilder
+    private func storageBadge(text: String, tint: Color) -> some View {
+        let badgeFg = AppTheme.readableTint(tint, for: colorScheme)
+        Text(text)
+            .font(.system(size: 9, weight: .semibold))
+            .foregroundColor(badgeFg)
+            .padding(.horizontal, 4)
+            .padding(.vertical, 1)
+            .background(tint.opacity(colorScheme == .dark ? 0.14 : 0.15))
+            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .strokeBorder(colorScheme == .dark ? .clear : badgeFg.opacity(0.32), lineWidth: 0.6)
+            )
+    }
+
+    private func storageDiskRow(_ disk: LocalStorageDiskSummary) -> some View {
+        let tint = storageDiskTint(disk)
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 4) {
+                Image(systemName: "internaldrive.fill")
+                    .font(.system(size: 9.5))
+                    .foregroundColor(.cyan)
+                Text(disk.displayTarget)
+                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                storageBadge(text: "存储盘", tint: .cyan)
+                Spacer(minLength: 4)
+                Text(disk.compactValueText)
+                    .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                    .foregroundColor(AppTheme.readableTint(tint, for: colorScheme))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            LinearProgressTrack(progress: disk.usageRatio, tint: tint, height: 4)
+        }
+    }
+
     var body: some View {
         let gpuText = TaskCenterHelpers.gpuSummary(node.gpus, fallbackCount: node.gpuCount)
         let cardTint: Color? = isDeploying ? .blue : ((deployFailed && !node.jasnaInstalled) ? .red : (isRunningTask ? .green : (isFullLoad ? .orange : nil)))
@@ -406,6 +462,14 @@ struct TaskCenterNodeCard: View {
                 if let createdAt = colabCreatedAt, !createdAt.isEmpty {
                     ColabReclaimTimeBadge(createdAt: createdAt, maxRuntimeHours: colabMaxRuntimeHours)
                 }
+                HStack(spacing: 2.5) {
+                    Image(systemName: "internaldrive")
+                        .font(.system(size: 10))
+                    Text(node.compactDiskTotalText)
+                        .font(.caption2.monospacedDigit())
+                }
+                .foregroundColor(node.isDiskLow ? AppTheme.readableTint(.orange, for: colorScheme) : .secondary)
+                .lineLimit(1)
             }
 
             if node.online, let gpuMetrics = TaskCenterHelpers.gpuAggregateMetrics(node.gpus) {
@@ -443,10 +507,9 @@ struct TaskCenterNodeCard: View {
                 }
             }
 
-            let storageTargets = StorageTargetCapacity.resolve(node.storageTargets, fallbackRclone: node.rcloneQuota)
-            if !storageTargets.isEmpty {
+            if !uploadTargets.isEmpty {
                 VStack(alignment: .leading, spacing: 5) {
-                    ForEach(storageTargets) { st in
+                    ForEach(uploadTargets) { st in
                         let baseTint: Color = st.kind == "drive_mount" ? .blue : (st.kind == "local_dir" ? .purple : .green)
                         let valTint: Color = st.isCritical ? .red : (st.isLow ? .orange : baseTint)
                         VStack(alignment: .leading, spacing: 3) {
@@ -459,18 +522,7 @@ struct TaskCenterNodeCard: View {
                                     .foregroundColor(.secondary)
                                     .lineLimit(1)
                                     .truncationMode(.middle)
-                                let badgeFg = AppTheme.readableTint(.green, for: colorScheme)
-                                Text(st.displayBadge)
-                                    .font(.system(size: 9, weight: .semibold))
-                                    .foregroundColor(badgeFg)
-                                    .padding(.horizontal, 4)
-                                    .padding(.vertical, 1)
-                                    .background(Color.green.opacity(colorScheme == .dark ? 0.14 : 0.15))
-                                    .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                            .strokeBorder(colorScheme == .dark ? .clear : badgeFg.opacity(0.32), lineWidth: 0.6)
-                                    )
+                                storageBadge(text: st.displayBadge, tint: .green)
                                 Spacer(minLength: 4)
                                 Text(st.compactValueText)
                                     .font(.system(size: 10, weight: .semibold).monospacedDigit())
@@ -482,6 +534,8 @@ struct TaskCenterNodeCard: View {
                         }
                     }
                 }
+            } else if let disk = fallbackStorageDisk {
+                storageDiskRow(disk)
             }
 
             if isDeploying {

@@ -737,3 +737,54 @@ func TestUpdateAccountDisablePreventsLastEnabledAndReassignsDefault(t *testing.T
 		t.Fatalf("expected error when disabling the last remaining enabled account acc_b")
 	}
 }
+
+func TestColabDispatchLimitsAndAutoReleaseConfigNormalization(t *testing.T) {
+	if got := ResolveColabDeviceType("", "GPU", "", "NVIDIA RTX PRO 6000 Blackwell Server Edition"); got != "G4" {
+		t.Fatalf("expected RTX PRO 6000 Blackwell to resolve to G4, got %q", got)
+	}
+	if got := ResolveColabDeviceType("l4", "", ""); got != "L4" {
+		t.Fatalf("expected l4 accelerator to resolve to L4, got %q", got)
+	}
+	if _, err := ValidateColabDispatchMinRemainingHours(map[string]float64{"g4": -1}); err == nil {
+		t.Fatal("expected error for negative dispatch limit")
+	}
+	if _, err := ValidateColabDispatchMinRemainingHours(map[string]float64{"l4": 80}); err == nil {
+		t.Fatal("expected error for dispatch limit > 72h")
+	}
+
+	store, err := NewStore(filepath.Join(t.TempDir(), "config.json"), AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	def := store.Get()
+	if def.ColabAutoReleaseIdleEnabled {
+		t.Fatal("expected ColabAutoReleaseIdleEnabled default false")
+	}
+	if def.ColabAutoReleaseIdleHours != DefaultColabAutoReleaseIdleHours {
+		t.Fatalf("expected default auto-release hours %.1f, got %.2f", DefaultColabAutoReleaseIdleHours, def.ColabAutoReleaseIdleHours)
+	}
+
+	updated, err := store.Update(func(c *AppConfig) {
+		c.ColabDispatchMinRemainingHours = map[string]float64{
+			"g4": 4,
+			"l4": 1.256,
+			"t4": 0, // dropped
+		}
+		c.ColabAutoReleaseIdleEnabled = true
+		c.ColabAutoReleaseIdleHours = 0.01 // clamped to 0.1
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.ColabDispatchMinRemainingHours["G4"] != 4 || updated.ColabDispatchMinRemainingHours["L4"] != 1.26 {
+		t.Fatalf("unexpected normalized dispatch limits: %+v", updated.ColabDispatchMinRemainingHours)
+	}
+	if _, exists := updated.ColabDispatchMinRemainingHours["T4"]; exists {
+		t.Fatalf("expected zero threshold T4 to be dropped, got %+v", updated.ColabDispatchMinRemainingHours)
+	}
+	if !updated.ColabAutoReleaseIdleEnabled || updated.ColabAutoReleaseIdleHours != MinColabAutoReleaseIdleHours {
+		t.Fatalf("unexpected auto-release settings: enabled=%v hours=%.2f", updated.ColabAutoReleaseIdleEnabled, updated.ColabAutoReleaseIdleHours)
+	}
+}

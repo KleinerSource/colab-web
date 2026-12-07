@@ -182,6 +182,8 @@ type NodeScheduleCandidate struct {
 	RcloneQuota        *RcloneQuota            `json:"rclone_quota,omitempty"`
 	StorageTargets     []StorageTargetCapacity `json:"storage_targets,omitempty"`
 	DriveMounted       bool                    `json:"drive_mounted"`
+	AutoUpload         bool                    `json:"auto_upload"`
+	UploadMode         string                  `json:"upload_mode,omitempty"`
 	DiskUsedGB        float64         `json:"disk_used_gb,omitempty"`
 	DiskTotalGB       float64         `json:"disk_total_gb,omitempty"`
 	DiskFreeGB        float64         `json:"disk_free_gb"`
@@ -199,11 +201,16 @@ type NodeScheduleCandidate struct {
 	FreeSlots         int         `json:"free_slots"`
 	RunningTaskCount  int         `json:"running_task_count,omitempty"`
 	RunningTaskLabel  string      `json:"running_task_label,omitempty"`
-	EligibleForRun       bool        `json:"eligible_for_run"`
-	EligibleForTrial     bool        `json:"eligible_for_trial"`
-	IneligibleReasons    []string    `json:"ineligible_reasons,omitempty"`
-	LicenseCooldownUntil string      `json:"license_cooldown_until,omitempty"`
-	Score                float64     `json:"score"`
+	EligibleForRun           bool     `json:"eligible_for_run"`
+	EligibleForTrial         bool     `json:"eligible_for_trial"`
+	IneligibleReasons        []string `json:"ineligible_reasons,omitempty"`
+	LicenseCooldownUntil     string   `json:"license_cooldown_until,omitempty"`
+	ColabDeviceType          string   `json:"colab_device_type,omitempty"`
+	ColabRemainingHours      *float64 `json:"colab_remaining_hours,omitempty"`
+	ColabDispatchMinHours    float64  `json:"colab_dispatch_min_hours,omitempty"`
+	ColabDispatchBlocked     bool     `json:"colab_dispatch_blocked,omitempty"`
+	ColabDispatchBlockReason string   `json:"colab_dispatch_block_reason,omitempty"`
+	Score                    float64  `json:"score"`
 }
 
 // TaskPoolSummary aggregates counts across the local task pool and online compute nodes.

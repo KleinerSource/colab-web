@@ -57,6 +57,7 @@ import {
   isDiskStorageTarget,
   isSameMountPoint,
   resolveOutputDiskMount,
+  resolveStorageDiskSummary,
   summarizeDisks,
   summarizeStorageTargets,
 } from '../utils/storage';
@@ -857,16 +858,22 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                 : displayDiskFreeGB > 0
                 ? `剩余可用 ${formatStorageGB(displayDiskFreeGB)}`
                 : undefined;
-              const diskLabel =
-                displayDiskFreeGB > 0
-                  ? hasMultiDisk
-                    ? `磁盘 剩${formatStorageCompactGB(displayDiskFreeGB)} (${diskSummary.count}盘)`
-                    : `磁盘 剩${formatStorageCompactGB(displayDiskFreeGB)}`
-                  : displayDiskTotalGB > 0
-                  ? hasMultiDisk
-                    ? `磁盘 0G/${formatStorageCompactGB(displayDiskTotalGB)} (${diskSummary.count}盘)`
-                    : `磁盘 0G/${formatStorageCompactGB(displayDiskTotalGB)}`
-                  : '磁盘 --';
+              const diskTotalLabel =
+                displayDiskTotalGB > 0
+                  ? formatStorageCompactGB(displayDiskTotalGB)
+                  : displayDiskFreeGB > 0
+                  ? formatStorageCompactGB(displayDiskFreeGB)
+                  : '--';
+              const uploadMode = (node.upload_mode || '').trim().toLowerCase();
+              const uploadDisabled = node.auto_upload === false || uploadMode === 'none';
+              const showUploadTargets = !uploadDisabled && storageTargets.length > 0;
+              const fallbackStorageDisk = !showUploadTargets
+                ? resolveStorageDiskSummary(
+                    diskSummary,
+                    outputDiskMount,
+                    node.output_dir || matchedSession?.output_dir,
+                  )
+                : null;
               return (
                 <button
                   key={node.node_key}
@@ -951,10 +958,11 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                         );
                       })()}
                       <span
-                        className={`shrink-0 ${isDiskLow ? 'text-amber-400' : ''}`}
+                        className={`inline-flex items-center gap-1 shrink-0 tabular-nums ${isDiskLow ? 'text-amber-400' : ''}`}
                         title={diskTooltip}
                       >
-                        {diskLabel}
+                        <HardDrive className="w-3 h-3 shrink-0" />
+                        <span>{diskTotalLabel}</span>
                       </span>
                     </div>
                   </div>
@@ -988,60 +996,99 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                       </div>
                     </div>
                   )}
-                  {storageTargets.length > 0 && (
+                  {(showUploadTargets || fallbackStorageDisk) && (
                     <div className="space-y-1.5 pt-0.5">
-                      {storageTargets.map((st) => {
-                        const iconCls =
-                          st.kind === 'drive_mount'
+                      {showUploadTargets ? (
+                        storageTargets.map((st) => {
+                          const iconCls =
+                            st.kind === 'drive_mount'
+                              ? 'text-sky-400'
+                              : st.kind === 'local_dir'
+                              ? 'text-violet-400'
+                              : 'text-emerald-400';
+                          const valCls = st.isCritical
+                            ? 'text-rose-400'
+                            : st.isLow
+                            ? 'text-amber-400'
+                            : st.kind === 'drive_mount'
                             ? 'text-sky-400'
                             : st.kind === 'local_dir'
                             ? 'text-violet-400'
                             : 'text-emerald-400';
-                        const valCls = st.isCritical
-                          ? 'text-rose-400'
-                          : st.isLow
-                          ? 'text-amber-400'
-                          : st.kind === 'drive_mount'
-                          ? 'text-sky-400'
-                          : st.kind === 'local_dir'
-                          ? 'text-violet-400'
-                          : 'text-emerald-400';
-                        const barCls = st.isCritical
-                          ? 'bg-rose-500'
-                          : st.isLow
-                          ? 'bg-amber-500'
-                          : st.kind === 'drive_mount'
-                          ? 'bg-sky-500'
-                          : st.kind === 'local_dir'
-                          ? 'bg-violet-500'
-                          : 'bg-emerald-500';
-                        return (
-                          <div key={st.key} className="space-y-0.5" title={st.tooltipText}>
-                            <div className="flex items-center justify-between gap-2 text-[10px] font-mono">
-                              <span className="inline-flex items-center gap-1 min-w-0 text-slate-500">
-                                {st.isCloud ? (
-                                  <Cloud className={`w-3 h-3 shrink-0 ${iconCls}`} />
-                                ) : (
-                                  <HardDrive className={`w-3 h-3 shrink-0 ${iconCls}`} />
-                                )}
-                                <span className="truncate text-slate-400">{st.displayTarget}</span>
-                                <span className="px-1 rounded bg-emerald-500/15 text-emerald-500 dark:text-emerald-400 font-sans text-[9px] shrink-0">
-                                  {st.badgeLabel}
+                          const barCls = st.isCritical
+                            ? 'bg-rose-500'
+                            : st.isLow
+                            ? 'bg-amber-500'
+                            : st.kind === 'drive_mount'
+                            ? 'bg-sky-500'
+                            : st.kind === 'local_dir'
+                            ? 'bg-violet-500'
+                            : 'bg-emerald-500';
+                          return (
+                            <div key={st.key} className="space-y-0.5" title={st.tooltipText}>
+                              <div className="flex items-center justify-between gap-2 text-[10px] font-mono">
+                                <span className="inline-flex items-center gap-1 min-w-0 text-slate-500">
+                                  {st.isCloud ? (
+                                    <Cloud className={`w-3 h-3 shrink-0 ${iconCls}`} />
+                                  ) : (
+                                    <HardDrive className={`w-3 h-3 shrink-0 ${iconCls}`} />
+                                  )}
+                                  <span className="truncate text-slate-400">{st.displayTarget}</span>
+                                  <span className="px-1 rounded bg-emerald-500/15 text-emerald-500 dark:text-emerald-400 font-sans text-[9px] shrink-0">
+                                    {st.badgeLabel}
+                                  </span>
                                 </span>
-                              </span>
-                              <span className={`tabular-nums shrink-0 ${valCls}`}>
-                                {st.valueText}
-                              </span>
+                                <span className={`tabular-nums shrink-0 ${valCls}`}>
+                                  {st.valueText}
+                                </span>
+                              </div>
+                              <div className="h-1 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                                <div
+                                  className={`h-full rounded-full transition-all duration-300 ${barCls}`}
+                                  style={{ width: `${st.pct}%` }}
+                                />
+                              </div>
                             </div>
-                            <div className="h-1 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
-                              <div
-                                className={`h-full rounded-full transition-all duration-300 ${barCls}`}
-                                style={{ width: `${st.pct}%` }}
-                              />
-                            </div>
+                          );
+                        })
+                      ) : fallbackStorageDisk ? (
+                        <div className="space-y-0.5" title={fallbackStorageDisk.tooltipText}>
+                          <div className="flex items-center justify-between gap-2 text-[10px] font-mono">
+                            <span className="inline-flex items-center gap-1 min-w-0 text-slate-500">
+                              <HardDrive className="w-3 h-3 shrink-0 text-cyan-400" />
+                              <span className="truncate text-slate-400">
+                                {fallbackStorageDisk.displayTarget}
+                              </span>
+                              <span className="px-1 rounded bg-cyan-500/15 text-cyan-600 dark:text-cyan-400 font-sans text-[9px] shrink-0">
+                                存储盘
+                              </span>
+                            </span>
+                            <span
+                              className={`tabular-nums shrink-0 ${
+                                fallbackStorageDisk.isCritical
+                                  ? 'text-rose-400'
+                                  : fallbackStorageDisk.isLow
+                                  ? 'text-amber-400'
+                                  : 'text-cyan-400'
+                              }`}
+                            >
+                              {fallbackStorageDisk.valueText}
+                            </span>
                           </div>
-                        );
-                      })}
+                          <div className="h-1 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                            <div
+                              className={`h-full rounded-full transition-all duration-300 ${
+                                fallbackStorageDisk.isCritical
+                                  ? 'bg-rose-500'
+                                  : fallbackStorageDisk.isLow
+                                  ? 'bg-amber-500'
+                                  : 'bg-cyan-500'
+                              }`}
+                              style={{ width: `${fallbackStorageDisk.pct}%` }}
+                            />
+                          </div>
+                        </div>
+                      ) : null}
                     </div>
                   )}
                   {isDeploying ? (

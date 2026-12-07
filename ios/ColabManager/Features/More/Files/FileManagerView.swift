@@ -16,6 +16,9 @@ struct FileManagerView: View {
     var initialSource: FileManagerSource = .local
     var embedded: Bool = false
     var defaultPath: String? = nil
+    var initialRclonePath: String = ""
+    var modalTitle: String? = nil
+    var onCloseModal: (() -> Void)? = nil
     var onSendToTerminal: ((String) -> Void)? = nil
 
     @State private var source: FileManagerSource = .local
@@ -211,7 +214,7 @@ struct FileManagerView: View {
                 rcloneCurrentPath = ""
                 rcloneDefaultPath = ""
                 rcloneRemotes = []
-                let initConfigured = selectedSessionObj?.rcloneConfigured == true
+                let initConfigured = (initialSource == .rclone) || (selectedSessionObj?.rcloneConfigured == true)
                 rcloneConfigured = initConfigured
                 if !initConfigured && source == .rclone {
                     source = .local
@@ -256,7 +259,7 @@ struct FileManagerView: View {
                 .background(AppTheme.canvasBackground)
             } else {
                 VStack(spacing: 0) {
-                    if !embedded {
+                    if !embedded && onCloseModal == nil {
                         deviceSelectorBar
                         if rcloneConfigured {
                             Divider()
@@ -272,6 +275,7 @@ struct FileManagerView: View {
                             session: selectedSession,
                             searchQuery: searchText,
                             refreshToken: rcloneRefreshToken,
+                            initialPath: initialRclonePath,
                             localCurrentPath: currentPath,
                             onPathChanged: { path, defPath, remotes in
                                 rcloneCurrentPath = path
@@ -393,10 +397,15 @@ struct FileManagerView: View {
             content
         } else {
             content
-                .navigationTitle("远程文件")
+                .navigationTitle(modalTitle ?? "远程文件")
                 .navigationBarTitleDisplayMode(.inline)
                 .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: "筛选文件名")
                 .toolbar {
+                    if let onCloseModal {
+                        ToolbarItem(placement: .navigationBarLeading) {
+                            Button("关闭", action: onCloseModal)
+                        }
+                    }
                     ToolbarItem(placement: .navigationBarTrailing) {
                         HStack(spacing: 12) {
                             if !activeSessions.isEmpty {
@@ -969,7 +978,7 @@ struct FileManagerView: View {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
     }
 
-    private func loadDir(_ path: String, label: String? = nil) async {
+    private func loadDir(_ path: String, label: String? = nil, allowFileFallback: Bool = true) async {
         guard !selectedSession.isEmpty else { return }
         loadGeneration += 1
         let gen = loadGeneration
@@ -997,7 +1006,18 @@ struct FileManagerView: View {
         } catch {
             guard gen == loadGeneration else { return }
             if !error.isRequestCancellation {
-                store.showToast(.error, title: "读取目录失败", detail: error.localizedDescription)
+                let detail = error.localizedDescription
+                let low = detail.lowercased()
+                if allowFileFallback,
+                   path != "/",
+                   low.contains("not a directory") || detail.contains("不是目录") || low.contains("enotdir") {
+                    let parent = (path as NSString).deletingLastPathComponent
+                    let fallback = parent.isEmpty ? "/" : parent
+                    store.showToast(.info, title: "目标为挂载文件，已定位至上级目录", detail: "\(path) → \(fallback)")
+                    await loadDir(fallback, label: "返回上级目录", allowFileFallback: false)
+                    return
+                }
+                store.showToast(.error, title: "读取目录失败", detail: detail)
             }
         }
     }

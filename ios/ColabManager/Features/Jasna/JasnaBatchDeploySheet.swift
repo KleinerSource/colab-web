@@ -198,8 +198,11 @@ struct JasnaBatchDeploySheet: View {
                         Text(gpuText)
                             .lineLimit(1)
                         Text("|")
-                        Text(diskText)
-                            .foregroundColor(node.isDiskLow ? .orange : .secondary)
+                        HStack(spacing: 3) {
+                            Image(systemName: "internaldrive")
+                            Text(diskText)
+                        }
+                        .foregroundColor(node.isDiskLow ? .orange : .secondary)
                         if let ver = node.jasnaVersion, !ver.isEmpty, node.jasnaInstalled {
                             Text("|")
                             Text(ver)

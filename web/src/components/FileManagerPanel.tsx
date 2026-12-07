@@ -212,7 +212,30 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
       onCwdChangeRef.current?.(res.path);
       setEntries(res.entries || []);
     } catch (err) {
-      pushToast({ type: 'error', title: '读取目录失败', detail: err instanceof Error ? err.message : String(err) });
+      const detail = err instanceof Error ? err.message : String(err);
+      if (targetPath && targetPath !== '/' && /not a directory|不是目录|ENOTDIR/i.test(detail)) {
+        const parent = parentDirOf(targetPath);
+        try {
+          const fallbackRes = await api.listFiles(targetSession, parent, true);
+          setCwd(fallbackRes.path);
+          onCwdChangeRef.current?.(fallbackRes.path);
+          setEntries(fallbackRes.entries || []);
+          pushToast({
+            type: 'info',
+            title: '目标为挂载文件，已定位至上级目录',
+            detail: `${targetPath} → ${fallbackRes.path}`,
+          });
+          return;
+        } catch (fallbackErr) {
+          pushToast({
+            type: 'error',
+            title: '读取目录失败',
+            detail: fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr),
+          });
+          return;
+        }
+      }
+      pushToast({ type: 'error', title: '读取目录失败', detail });
     } finally {
       setLoading(false);
     }

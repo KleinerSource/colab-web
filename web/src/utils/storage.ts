@@ -267,3 +267,63 @@ export function isDiskStorageTarget(
   if (!mp) return undefined;
   return targets.find((t) => t.kind === 'local_dir' && cleanMountPath(t.mountPoint) === mp);
 }
+
+export interface LocalStorageDiskSummary {
+  displayTarget: string;
+  mountPoint?: string;
+  used: number;
+  total: number;
+  free: number;
+  pct: number;
+  isCritical: boolean;
+  isLow: boolean;
+  valueText: string;
+  tooltipText: string;
+}
+
+export function resolveStorageDiskSummary(
+  diskSummary: DiskSummary,
+  outputDiskMount?: string,
+  outputDir?: string,
+): LocalStorageDiskSummary | null {
+  const matchedDisk =
+    (outputDiskMount
+      ? diskSummary.disks.find((d) => isSameMountPoint(d.mount_point, outputDiskMount))
+      : undefined) || diskSummary.primaryDisk;
+
+  const used = matchedDisk ? Math.max(0, matchedDisk.used_gb || 0) : Math.max(0, diskSummary.totalUsedGB || 0);
+  const total = matchedDisk ? Math.max(0, matchedDisk.total_gb || 0) : Math.max(0, diskSummary.totalSizeGB || 0);
+  const free = matchedDisk ? Math.max(0, matchedDisk.free_gb || 0) : Math.max(0, diskSummary.totalFreeGB || 0);
+
+  if (total <= 0 && free <= 0) {
+    return null;
+  }
+
+  const mp = cleanMountPath(matchedDisk?.mount_point || outputDiskMount);
+  const trimmedOutput = (outputDir || '').trim();
+  const displayTarget = mp && mp !== '/' ? mp : trimmedOutput || mp || '/';
+  const pct = total > 0 ? Math.min(100, Math.round((used / total) * 100)) : 0;
+  const isCritical = pct >= 95;
+  const isLow = pct >= 85 || (free > 0 && free < 10);
+  const valueText =
+    total > 0
+      ? `${formatStorageCompactGB(used)}/${formatStorageCompactGB(total)} (剩${formatStorageCompactGB(free)})`
+      : `剩${formatStorageCompactGB(free)}`;
+  const mpSuffix = mp && mp !== displayTarget ? ` [${mp}]` : '';
+  const tooltipText = `存储盘 · ${displayTarget}${mpSuffix} · 已用 ${formatStorageGB(used)}${
+    total > 0 ? ` / 总计 ${formatStorageGB(total)}` : ''
+  } · 剩余可用 ${formatStorageGB(free)}`;
+
+  return {
+    displayTarget,
+    mountPoint: mp || undefined,
+    used,
+    total,
+    free,
+    pct,
+    isCritical,
+    isLow,
+    valueText,
+    tooltipText,
+  };
+}

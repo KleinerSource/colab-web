@@ -558,6 +558,8 @@ struct NodeScheduleCandidate: Codable, Identifiable, Equatable, Hashable {
     let rcloneQuota: RcloneQuota?
     let storageTargets: [StorageTargetCapacity]?
     let driveMounted: Bool
+    let autoUpload: Bool?
+    let uploadMode: String?
     let diskUsedGB: Double?
     let diskTotalGB: Double?
     let diskFreeGB: Double
@@ -606,6 +608,8 @@ struct NodeScheduleCandidate: Codable, Identifiable, Equatable, Hashable {
         case rcloneQuota = "rclone_quota"
         case storageTargets = "storage_targets"
         case driveMounted = "drive_mounted"
+        case autoUpload = "auto_upload"
+        case uploadMode = "upload_mode"
         case diskUsedGB = "disk_used_gb"
         case diskTotalGB = "disk_total_gb"
         case diskFreeGB = "disk_free_gb"
@@ -656,6 +660,8 @@ struct NodeScheduleCandidate: Codable, Identifiable, Equatable, Hashable {
         rcloneQuota = try c.decodeIfPresent(RcloneQuota.self, forKey: .rcloneQuota)
         storageTargets = try c.decodeIfPresent([StorageTargetCapacity].self, forKey: .storageTargets)
         driveMounted = try c.decodeIfPresent(Bool.self, forKey: .driveMounted) ?? false
+        autoUpload = try c.decodeIfPresent(Bool.self, forKey: .autoUpload)
+        uploadMode = try c.decodeIfPresent(String.self, forKey: .uploadMode)
         diskUsedGB = try c.decodeIfPresent(Double.self, forKey: .diskUsedGB)
         diskTotalGB = try c.decodeIfPresent(Double.self, forKey: .diskTotalGB)
         diskFreeGB = try c.decodeIfPresent(Double.self, forKey: .diskFreeGB) ?? 0
@@ -722,18 +728,80 @@ struct NodeScheduleCandidate: Codable, Identifiable, Equatable, Hashable {
         return total > 0 && (effectiveDiskUsedGB / total) >= 0.85
     }
 
-    var compactDiskSummaryText: String {
-        let free = effectiveDiskFreeGB
-        let total = effectiveDiskTotalGB
-        if free > 0 {
-            let freeStr = Self.formatCompactDiskGB(free)
-            return hasMultiDisk ? "剩 \(freeStr) (\(validDisks.count)盘)" : "剩 \(freeStr)"
+    var isUploadDisabled: Bool {
+        if autoUpload == false {
+            return true
         }
+        return (uploadMode ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "none"
+    }
+
+    var compactDiskTotalText: String {
+        let total = effectiveDiskTotalGB
         if total > 0 {
-            let totalStr = Self.formatCompactDiskGB(total)
-            return hasMultiDisk ? "0G/\(totalStr) (\(validDisks.count)盘)" : "0G/\(totalStr)"
+            return Self.formatCompactDiskGB(total)
+        }
+        let free = effectiveDiskFreeGB
+        if free > 0 {
+            return Self.formatCompactDiskGB(free)
         }
         return "--"
+    }
+
+    var compactDiskSummaryText: String {
+        compactDiskTotalText
+    }
+
+    var resolvedStorageDisk: LocalStorageDiskSummary? {
+        let outputMount = StorageTargetCapacity.resolveOutputDiskMount(
+            outputDir: outputDir,
+            username: nil,
+            disks: validDisks
+        )
+        let matchedDisk: DiskMountInfo? = {
+            if let mp = outputMount,
+               let found = validDisks.first(where: { StorageTargetCapacity.cleanMountPath($0.mountPoint) == mp }) {
+                return found
+            }
+            if let primary = validDisks.first(where: { $0.isPrimary == true }) {
+                return primary
+            }
+            return validDisks.first
+        }()
+
+        let used = matchedDisk.map { max(0, $0.usedGB) } ?? effectiveDiskUsedGB
+        let total = matchedDisk.map { max(0, $0.totalGB) } ?? effectiveDiskTotalGB
+        let free = matchedDisk.map { max(0, $0.freeGB) } ?? effectiveDiskFreeGB
+        guard total > 0 || free > 0 else { return nil }
+
+        let cleanedMount = StorageTargetCapacity.cleanMountPath(matchedDisk?.mountPoint ?? outputMount)
+        let trimmedOutput = (outputDir ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let displayTarget: String
+        if !cleanedMount.isEmpty && cleanedMount != "/" {
+            displayTarget = cleanedMount
+        } else if !trimmedOutput.isEmpty {
+            displayTarget = trimmedOutput
+        } else if !cleanedMount.isEmpty {
+            displayTarget = cleanedMount
+        } else {
+            displayTarget = "/"
+        }
+
+        let ratio = total > 0 ? min(1.0, max(0.0, used / total)) : 0
+        let isCritical = ratio >= 0.95
+        let isLow = ratio >= 0.85 || (free > 0 && free < 10)
+        let valueText: String
+        if total > 0 {
+            valueText = "\(Self.formatCompactDiskGB(used))/\(Self.formatCompactDiskGB(total)) (剩\(Self.formatCompactDiskGB(free)))"
+        } else {
+            valueText = "剩\(Self.formatCompactDiskGB(free))"
+        }
+        return LocalStorageDiskSummary(
+            displayTarget: displayTarget,
+            compactValueText: valueText,
+            usageRatio: ratio,
+            isCritical: isCritical,
+            isLow: isLow
+        )
     }
 
     static func formatCompactDiskGB(_ gb: Double) -> String {
@@ -744,6 +812,14 @@ struct NodeScheduleCandidate: Codable, Identifiable, Equatable, Hashable {
         }
         return "\(Int(safe.rounded()))G"
     }
+}
+
+struct LocalStorageDiskSummary: Equatable {
+    let displayTarget: String
+    let compactValueText: String
+    let usageRatio: Double
+    let isCritical: Bool
+    let isLow: Bool
 }
 
 struct TaskPoolSummary: Codable, Equatable {

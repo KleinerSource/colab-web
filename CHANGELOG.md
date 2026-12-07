@@ -2,6 +2,18 @@
 
 本项目所有重要版本变更均记录在此文件中。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，版本号遵循语义化版本规范。
 
+## [0.9.14] - 2026-12-07
+
+### 界面与体验优化
+
+- **优化算力节点卡片的磁盘信息与上传盘 / 存储盘容量展示（后端 + Web + iOS）**：
+  - **后端透传上传策略（[`pool_models.go`](internal/jasna/pool_models.go)、[`scheduler.go`](internal/jasna/scheduler.go)、[`rclone_quota_cache_test.go`](internal/jasna/rclone_quota_cache_test.go)）**：`NodeScheduleCandidate` 新增 `auto_upload` 与 `upload_mode` 字段，精确反映节点当前是否启用自动上传及目标上传通道。
+  - **磁盘图标与总空间展示（[`JasnaTaskCenterPanel.tsx`](web/src/components/JasnaTaskCenterPanel.tsx)、[`JasnaStudio.tsx`](web/src/pages/JasnaStudio.tsx)、[`JasnaTaskCenterComponents.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCenterComponents.swift)、[`JasnaEnvCardView.swift`](ios/ColabManager/Features/Jasna/JasnaEnvCardView.swift)、[`JasnaBatchDeploySheet.swift`](ios/ColabManager/Features/Jasna/JasnaBatchDeploySheet.swift)）**：将节点卡片上的「磁盘」文字替换为硬盘图标，移除 `(N盘)` / `(N块)` 硬盘数量文本，并将节点摘要容量调整为展示磁盘总空间（悬停提示仍保留分盘详情）。
+  - **按上传配置动态切换下方容量条（[`storage.ts`](web/src/utils/storage.ts)、[`JasnaTaskCenterPanel.tsx`](web/src/components/JasnaTaskCenterPanel.tsx)、[`JasnaTaskPoolModels.swift`](ios/ColabManager/Core/Models/JasnaTaskPoolModels.swift)、[`JasnaTaskCenterComponents.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCenterComponents.swift)）**：当节点启用上传且存在可用上传盘目标时继续展示 `上传盘` 容量条；当节点配置为不上传或无可用上传盘时，自动回退展示输出目录对应的 `存储盘` 容量与进度条。
+- **节点环境管理支持点击每个磁盘直接弹出文件管理器模态框（Web + iOS）**：
+  - **Web（[`JasnaStudio.tsx`](web/src/pages/JasnaStudio.tsx)、[`Modal.tsx`](web/src/components/ui/Modal.tsx)、[`FileManagerPanel.tsx`](web/src/components/FileManagerPanel.tsx)、[`RcloneFilesPanel.tsx`](web/src/components/RcloneFilesPanel.tsx)）**：节点环境管理面板中的每个本地挂载盘（如 `/`、`/kaggle/input` 等）与每个上传盘（`GD 直连` / `local_dir` / `rclone`）均可直接点击，以模态框弹出对应路径的文件管理器；内部操作弹窗提升为 `z-[60]` 保证层级正确，挂载单文件非目录路径时自动回退并定位至上级目录。
+  - **iOS（[`JasnaEnvCardView.swift`](ios/ColabManager/Features/Jasna/JasnaEnvCardView.swift)、[`JasnaStudioView.swift`](ios/ColabManager/Features/Jasna/JasnaStudioView.swift)、[`FileManagerView.swift`](ios/ColabManager/Features/More/Files/FileManagerView.swift)）**：为每个本地磁盘与上传盘行接入 `.sheet` 模态文件管理器入口并自动定位目标路径，同步支持非目录挂载文件上级回退与模态关闭按钮。
+
 ## [0.9.13] - 2026-12-07
 
 ### 缺陷修复

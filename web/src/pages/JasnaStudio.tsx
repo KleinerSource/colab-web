@@ -84,6 +84,8 @@ import { DriveMountWidget } from '../components/DriveMountWidget';
 import { NodeSelect } from '../components/NodeSelect';
 import { NodeRequiredEmptyState } from '../components/NodeRequiredEmptyState';
 import { PreflightPanel } from '../components/PreflightPanel';
+import { FileManagerPanel } from '../components/FileManagerPanel';
+import { RcloneFilesPanel } from '../components/RcloneFilesPanel';
 import { useToast } from '../components/Toast';
 import { CardActionButton } from '../components/ui/CardActionButton';
 import { useConfirm } from '../components/ui/ConfirmDialog';
@@ -229,6 +231,13 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   const [cfgModalOpen, setCfgModalOpen] = useState(false);
   const [batchDeployOpen, setBatchDeployOpen] = useState(false);
   const [rcloneQuota, setRcloneQuota] = useState<RcloneQuota | null>(null);
+  const [diskFileModal, setDiskFileModal] = useState<{
+    session: string;
+    kind: 'local' | 'rclone';
+    path: string;
+    title: string;
+    badge?: string;
+  } | null>(null);
 
   const effectiveTaskPool = taskPool ?? localTaskPool;
 
@@ -2444,68 +2453,99 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                 </div>
 
                 {/* Disk Storage */}
-                <div
-                  className={`min-w-0 space-y-1 ${runtimeStats ? '' : 'col-span-2 sm:col-span-1'}`}
-                  title={
-                    hasMultiDisk
-                      ? (() => {
-                          const stripTargets = summarizeStorageTargets(
-                            overview?.env.storage_targets,
-                            rcloneQuota ?? overview?.env.rclone_quota ?? null,
-                          );
-                          const effectiveOutputDir =
-                            (sessionCfgMeta?.session === session ? sessionCfgMeta.effective.output_dir : '') ||
-                            selectedSessInfo?.output_dir ||
-                            '';
-                          const outputDiskMount = resolveOutputDiskMount(
-                            effectiveOutputDir,
-                            diskSummary.disks,
-                            overview?.env.username || selectedSessInfo?.user,
-                          );
-                          return diskSummary.disks
-                            .map((d) => {
-                              const matchedUpload = isDiskStorageTarget(d.mount_point, stripTargets);
-                              const isOutputStorage = isSameMountPoint(d.mount_point, outputDiskMount);
-                              const tags: string[] = [];
-                              if (d.is_primary) tags.push('工作盘');
-                              else if (d.mount_point === '/') tags.push('系统盘');
-                              if (isOutputStorage) tags.push('存储盘');
-                              if (matchedUpload) tags.push('上传盘');
-                              const tagText = tags.length > 0 ? ` (${tags.join(' · ')})` : '';
-                              return `${d.mount_point}${tagText}: 已用 ${formatStorageGB(d.used_gb)} / ${formatStorageGB(d.total_gb)}, 剩 ${formatStorageGB(d.free_gb)}`;
-                            })
-                            .join('\n');
-                        })()
-                      : tileDiskTotalGB > 0
-                      ? `已用 ${formatStorageGB(tileDiskUsedGB)} / 总计 ${formatStorageGB(tileDiskTotalGB)} · 剩余可用 ${formatStorageGB(tileDiskFreeGB)}`
-                      : `剩余可用 ${formatStorageGB(tileDiskFreeGB)}`
+                {(() => {
+                  const canOpenDiskModal = Boolean(session && sessionExists);
+                  const singleDiskTargetPath =
+                    diskSummary.primaryDisk?.mount_point || selectedSessInfo?.work_dir || '/';
+                  const diskTileTooltip = hasMultiDisk
+                    ? (() => {
+                        const stripTargets = summarizeStorageTargets(
+                          overview?.env.storage_targets,
+                          rcloneQuota ?? overview?.env.rclone_quota ?? null,
+                        );
+                        const effectiveOutputDir =
+                          (sessionCfgMeta?.session === session ? sessionCfgMeta.effective.output_dir : '') ||
+                          selectedSessInfo?.output_dir ||
+                          '';
+                        const outputDiskMount = resolveOutputDiskMount(
+                          effectiveOutputDir,
+                          diskSummary.disks,
+                          overview?.env.username || selectedSessInfo?.user,
+                        );
+                        return diskSummary.disks
+                          .map((d) => {
+                            const matchedUpload = isDiskStorageTarget(d.mount_point, stripTargets);
+                            const isOutputStorage = isSameMountPoint(d.mount_point, outputDiskMount);
+                            const tags: string[] = [];
+                            if (d.is_primary) tags.push('工作盘');
+                            else if (d.mount_point === '/') tags.push('系统盘');
+                            if (isOutputStorage) tags.push('存储盘');
+                            if (matchedUpload) tags.push('上传盘');
+                            const tagText = tags.length > 0 ? ` (${tags.join(' · ')})` : '';
+                            return `${d.mount_point}${tagText}: 已用 ${formatStorageGB(d.used_gb)} / ${formatStorageGB(d.total_gb)}, 剩 ${formatStorageGB(d.free_gb)}`;
+                          })
+                          .join('\n');
+                      })()
+                    : tileDiskTotalGB > 0
+                    ? `已用 ${formatStorageGB(tileDiskUsedGB)} / 总计 ${formatStorageGB(tileDiskTotalGB)} · 剩余可用 ${formatStorageGB(tileDiskFreeGB)}`
+                    : `剩余可用 ${formatStorageGB(tileDiskFreeGB)}`;
+                  const diskTileContent = (
+                    <>
+                      <div className="flex items-center justify-between gap-1 text-[11px]">
+                        <span className="text-slate-500 shrink-0">硬盘</span>
+                        <span
+                          className={`font-mono font-semibold tabular-nums truncate ${
+                            isDiskLow ? 'text-amber-400' : 'text-cyan-400'
+                          }`}
+                        >
+                          {tileDiskTotalGB > 0
+                            ? `${formatStorageCompactGB(tileDiskUsedGB)}/${formatStorageCompactGB(tileDiskTotalGB)} (剩${formatStorageCompactGB(tileDiskFreeGB)})`
+                            : env
+                            ? `剩 ${formatStorageGB(tileDiskFreeGB)}`
+                            : '--'}
+                        </span>
+                      </div>
+                      <div className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                        <div
+                          className={`h-full rounded-full transition-all duration-500 ${
+                            isDiskLow ? 'bg-amber-500' : 'bg-cyan-500'
+                          }`}
+                          style={{ width: `${tileDiskPct}%` }}
+                        />
+                      </div>
+                    </>
+                  );
+                  if (canOpenDiskModal) {
+                    return (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setDiskFileModal({
+                            session,
+                            kind: 'local',
+                            path: singleDiskTargetPath,
+                            title: singleDiskTargetPath,
+                            badge: '磁盘',
+                          })
+                        }
+                        title={`${diskTileTooltip}\n（点击弹出文件管理器）`}
+                        className={`min-w-0 space-y-1 text-left rounded-md -mx-1 px-1 py-0.5 hover:bg-slate-200/40 dark:hover:bg-slate-800/40 transition-colors cursor-pointer ${
+                          runtimeStats ? '' : 'col-span-2 sm:col-span-1'
+                        }`}
+                      >
+                        {diskTileContent}
+                      </button>
+                    );
                   }
-                >
-                  <div className="flex items-center justify-between gap-1 text-[11px]">
-                    <span className="text-slate-500 shrink-0">
-                      {hasMultiDisk ? `硬盘 (${diskSummary.count}块)` : '硬盘'}
-                    </span>
-                    <span
-                      className={`font-mono font-semibold tabular-nums truncate ${
-                        isDiskLow ? 'text-amber-400' : 'text-cyan-400'
-                      }`}
-                    >
-                      {tileDiskTotalGB > 0
-                        ? `${formatStorageCompactGB(tileDiskUsedGB)}/${formatStorageCompactGB(tileDiskTotalGB)} (剩${formatStorageCompactGB(tileDiskFreeGB)})`
-                        : env
-                        ? `剩 ${formatStorageGB(tileDiskFreeGB)}`
-                        : '--'}
-                    </span>
-                  </div>
-                  <div className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                  return (
                     <div
-                      className={`h-full rounded-full transition-all duration-500 ${
-                        isDiskLow ? 'bg-amber-500' : 'bg-cyan-500'
-                      }`}
-                      style={{ width: `${tileDiskPct}%` }}
-                    />
-                  </div>
-                </div>
+                      className={`min-w-0 space-y-1 ${runtimeStats ? '' : 'col-span-2 sm:col-span-1'}`}
+                      title={diskTileTooltip}
+                    >
+                      {diskTileContent}
+                    </div>
+                  );
+                })()}
 
                 {/* Remaining Runtime */}
                 {runtimeStats && (
@@ -2579,6 +2619,8 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                 const storageTileCount = localDisks.length + extraTargets.length;
                 const gridColsClass = storageTileCount >= 4 ? 'lg:grid-cols-4' : 'lg:grid-cols-3';
 
+                const canOpenDiskModal = Boolean(session && sessionExists);
+
                 return (
                   <div className={`grid grid-cols-1 sm:grid-cols-2 ${gridColsClass} gap-2 pt-1.5 border-t border-slate-200/60 dark:border-slate-800/70`}>
                     {localDisks.map((d) => {
@@ -2586,24 +2628,30 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                       const low = pct >= 85 || (d.free_gb > 0 && d.free_gb < 10);
                       const isOutputStorage = isSameMountPoint(d.mount_point, outputDiskMount);
                       const matchedStorage = isDiskStorageTarget(d.mount_point, storageTargets);
-                      return (
-                        <div
-                          key={d.mount_point}
-                          className="min-w-0 space-y-1"
-                          title={[
-                            'device' in d ? d.device : '',
-                            'fs_type' in d ? d.fs_type : '',
-                            isOutputStorage && effectiveOutputDir ? `存储盘: ${effectiveOutputDir}` : '',
-                            matchedStorage ? `上传盘: ${matchedStorage.target}` : '',
-                            `已用 ${formatStorageGB(d.used_gb)} / 总计 ${formatStorageGB(d.total_gb)} · 剩 ${formatStorageGB(d.free_gb)}`,
-                          ]
-                            .filter(Boolean)
-                            .join(' · ')}
-                        >
+                      const baseTooltip = [
+                        'device' in d ? d.device : '',
+                        'fs_type' in d ? d.fs_type : '',
+                        isOutputStorage && effectiveOutputDir ? `存储盘: ${effectiveOutputDir}` : '',
+                        matchedStorage ? `上传盘: ${matchedStorage.target}` : '',
+                        `已用 ${formatStorageGB(d.used_gb)} / 总计 ${formatStorageGB(d.total_gb)} · 剩 ${formatStorageGB(d.free_gb)}`,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ');
+                      const diskBadge = matchedStorage
+                        ? '上传盘'
+                        : isOutputStorage
+                        ? '存储盘'
+                        : d.is_primary
+                        ? '工作盘'
+                        : d.mount_point === '/'
+                        ? '系统盘'
+                        : '磁盘';
+                      const inner = (
+                        <>
                           <div className="flex items-center justify-between gap-1.5 text-[11px]">
                             <span className="inline-flex items-center gap-1 min-w-0">
-                              <HardDrive className="w-3 h-3 text-slate-400 shrink-0" />
-                              <code className="font-mono text-slate-600 dark:text-slate-300 truncate">{d.mount_point}</code>
+                              <HardDrive className="w-3 h-3 text-slate-400 group-hover:text-cyan-400 transition-colors shrink-0" />
+                              <code className="font-mono text-slate-600 dark:text-slate-300 group-hover:text-slate-900 dark:group-hover:text-white transition-colors truncate">{d.mount_point}</code>
                               {d.is_primary ? (
                                 <span className="px-1 rounded bg-amber-500/15 text-amber-500 text-[10px] shrink-0">工作盘</span>
                               ) : d.mount_point === '/' ? (
@@ -2626,12 +2674,37 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                               style={{ width: `${pct}%` }}
                             />
                           </div>
+                        </>
+                      );
+                      if (canOpenDiskModal) {
+                        return (
+                          <button
+                            key={d.mount_point}
+                            type="button"
+                            onClick={() =>
+                              setDiskFileModal({
+                                session,
+                                kind: 'local',
+                                path: d.mount_point || '/',
+                                title: d.mount_point || '/',
+                                badge: diskBadge,
+                              })
+                            }
+                            title={`${baseTooltip}（点击弹出文件管理器）`}
+                            className="group w-full min-w-0 space-y-1 text-left rounded-md -mx-1 px-1.5 py-1 hover:bg-slate-200/60 dark:hover:bg-slate-800/60 transition-colors cursor-pointer"
+                          >
+                            {inner}
+                          </button>
+                        );
+                      }
+                      return (
+                        <div key={d.mount_point} className="min-w-0 space-y-1 py-1" title={baseTooltip}>
+                          {inner}
                         </div>
                       );
                     })}
 
                     {extraTargets.map((st) => {
-                      const isClickableRclone = st.kind === 'rclone' && Boolean(session && onOpenRcloneFiles);
                       const iconCls =
                         st.kind === 'drive_mount'
                           ? 'text-sky-400'
@@ -2665,7 +2738,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                               ) : (
                                 <HardDrive className={`w-3 h-3 shrink-0 ${iconCls}`} />
                               )}
-                              <code className="font-mono text-slate-600 dark:text-slate-300 truncate">
+                              <code className="font-mono text-slate-600 dark:text-slate-300 group-hover:text-slate-900 dark:group-hover:text-white transition-colors truncate">
                                 {st.displayTarget}
                               </code>
                               <span className="px-1 rounded bg-emerald-500/15 text-emerald-500 dark:text-emerald-400 text-[10px] shrink-0">
@@ -2684,21 +2757,36 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                           </div>
                         </>
                       );
-                      if (isClickableRclone) {
+                      if (canOpenDiskModal) {
+                        const targetKind: 'local' | 'rclone' = st.kind === 'rclone' ? 'rclone' : 'local';
+                        const targetPath =
+                          st.kind === 'rclone'
+                            ? st.target || ''
+                            : st.kind === 'drive_mount'
+                            ? st.target || '/content/drive/MyDrive'
+                            : st.target || st.mountPoint || '/';
                         return (
                           <button
                             key={st.key}
                             type="button"
-                            onClick={() => session && onOpenRcloneFiles?.(session)}
-                            title={`${st.tooltipText}（点击前往文件管理器查看）`}
-                            className="min-w-0 space-y-1 text-left rounded-md -mx-1 px-1 py-0.5 hover:bg-slate-200/50 dark:hover:bg-slate-800/50 transition-colors cursor-pointer"
+                            onClick={() =>
+                              setDiskFileModal({
+                                session,
+                                kind: targetKind,
+                                path: targetPath,
+                                title: st.displayTarget,
+                                badge: st.badgeLabel,
+                              })
+                            }
+                            title={`${st.tooltipText}（点击弹出文件管理器）`}
+                            className="group w-full min-w-0 space-y-1 text-left rounded-md -mx-1 px-1.5 py-1 hover:bg-slate-200/60 dark:hover:bg-slate-800/60 transition-colors cursor-pointer"
                           >
                             {inner}
                           </button>
                         );
                       }
                       return (
-                        <div key={st.key} title={st.tooltipText} className="min-w-0 space-y-1 text-left py-0.5">
+                        <div key={st.key} title={st.tooltipText} className="min-w-0 space-y-1 text-left py-1">
                           {inner}
                         </div>
                       );
@@ -4226,6 +4314,82 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
             </button>
           </div>
         </form>
+      </Modal>
+      {/* Node Disk File Manager Modal */}
+      <Modal
+        open={diskFileModal !== null}
+        onClose={() => setDiskFileModal(null)}
+        maxWidth="5xl"
+        zIndexClass="z-50"
+        bodyClassName="p-3 sm:p-4"
+        icon={
+          diskFileModal?.kind === 'rclone' ? (
+            <Cloud className="w-5 h-5 text-emerald-400" />
+          ) : (
+            <HardDrive className="w-5 h-5 text-cyan-400" />
+          )
+        }
+        title={
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="truncate">
+              文件管理器 · {selectedSessInfo?.name || diskFileModal?.session || session}
+            </span>
+          </div>
+        }
+        subtitle={
+          diskFileModal && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {diskFileModal.badge && (
+                <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[10px] font-medium">
+                  {diskFileModal.badge}
+                </span>
+              )}
+              <code className="font-mono text-[11px] text-slate-500 dark:text-slate-400 break-all">
+                {diskFileModal.title}
+              </code>
+            </div>
+          )
+        }
+        headerExtra={
+          diskFileModal?.kind === 'rclone' && onOpenRcloneFiles ? (
+            <button
+              type="button"
+              onClick={() => {
+                const targetSess = diskFileModal.session;
+                setDiskFileModal(null);
+                onOpenRcloneFiles(targetSess);
+              }}
+              className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs text-slate-600 dark:text-slate-300 cursor-pointer"
+            >
+              完整文件页
+            </button>
+          ) : undefined
+        }
+      >
+        {diskFileModal &&
+          (diskFileModal.kind === 'rclone' ? (
+            <RcloneFilesPanel
+              key={`${diskFileModal.session}:rclone:${diskFileModal.path}`}
+              session={diskFileModal.session}
+              sessionExists={Boolean(
+                manageableSessions.some((s) => getSessionKey(s) === diskFileModal.session)
+              )}
+              visible
+              initialPath={diskFileModal.path}
+              modalZIndexClass="z-[60]"
+            />
+          ) : (
+            <FileManagerPanel
+              key={`${diskFileModal.session}:local:${diskFileModal.path}`}
+              session={diskFileModal.session}
+              sessionExists={Boolean(
+                manageableSessions.some((s) => getSessionKey(s) === diskFileModal.session)
+              )}
+              defaultPath={diskFileModal.path}
+              compact
+              modalZIndexClass="z-[60]"
+            />
+          ))}
       </Modal>
     </div>
   );

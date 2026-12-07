@@ -336,3 +336,79 @@ func TestEvaluateNodesIncludesRcloneQuota(t *testing.T) {
 		t.Fatalf("expected rclone_quota to be omitted when nil, got %s", string(rawEmpty))
 	}
 }
+
+func TestEvaluateNodesPropagatesUploadConfig(t *testing.T) {
+	store, _, mgr := newRcloneTestEnv(t)
+	_, err := store.Update(func(c *config.AppConfig) {
+		c.Jasna.AutoUpload = true
+		c.Jasna.UploadMode = "rclone"
+		c.Jasna.RcloneConfig = "[gdrive]\ntype = drive\n"
+		c.SSHNodes = []config.SSHNodeConfig{
+			{
+				ID:      "ssh-upload",
+				Name:    "SSH-Upload",
+				Host:    "10.0.0.1",
+				User:    "root",
+				Enabled: true,
+				JasnaOverride: &config.AccountJasnaOverride{
+					UploadMode:   "rclone",
+					RcloneConfig: "[gdrive]\ntype = drive\n",
+				},
+			},
+			{
+				ID:      "ssh-no-upload",
+				Name:    "SSH-NoUpload",
+				Host:    "10.0.0.2",
+				User:    "root",
+				Enabled: true,
+				JasnaOverride: &config.AccountJasnaOverride{
+					UploadMode: "none",
+				},
+			},
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := nodes.NewRegistry(store, nil)
+	t.Cleanup(reg.Shutdown)
+	mgr.SetRegistry(reg)
+
+	cands := mgr.scheduler.EvaluateNodes(context.Background())
+	if len(cands) != 2 {
+		t.Fatalf("expected 2 candidates, got %d", len(cands))
+	}
+	byID := map[string]NodeScheduleCandidate{}
+	for _, c := range cands {
+		byID[c.NodeKey] = c
+	}
+
+	up, ok := byID["ssh::ssh-upload"]
+	if !ok {
+		t.Fatalf("missing ssh::ssh-upload in %+v", cands)
+	}
+	if !up.AutoUpload || up.UploadMode != "rclone" {
+		t.Fatalf("expected ssh::ssh-upload AutoUpload=true UploadMode=rclone, got AutoUpload=%v UploadMode=%q", up.AutoUpload, up.UploadMode)
+	}
+
+	noUp, ok := byID["ssh::ssh-no-upload"]
+	if !ok {
+		t.Fatalf("missing ssh::ssh-no-upload in %+v", cands)
+	}
+	if noUp.AutoUpload || noUp.UploadMode != "none" {
+		t.Fatalf("expected ssh::ssh-no-upload AutoUpload=false UploadMode=none, got AutoUpload=%v UploadMode=%q", noUp.AutoUpload, noUp.UploadMode)
+	}
+
+	raw, err := json.Marshal(noUp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	val, exists := decoded["auto_upload"]
+	if !exists || val != false {
+		t.Fatalf("expected explicit auto_upload=false in JSON, got %s", string(raw))
+	}
+}

@@ -63,7 +63,10 @@ final class JasnaTaskCenterTests: XCTestCase {
         XCTAssertTrue(multiDiskNode.hasMultiDisk)
         XCTAssertEqual(multiDiskNode.effectiveDiskFreeGB, 2841.8, accuracy: 0.01)
         XCTAssertEqual(multiDiskNode.effectiveDiskTotalGB, 3000.0, accuracy: 0.01)
-        XCTAssertEqual(multiDiskNode.compactDiskSummaryText, "剩 2.8T (2盘)")
+        XCTAssertEqual(multiDiskNode.compactDiskTotalText, "2.9T")
+        XCTAssertEqual(multiDiskNode.compactDiskSummaryText, "2.9T")
+        XCTAssertEqual(multiDiskNode.resolvedStorageDisk?.displayTarget, "/mnt/nvme2")
+        XCTAssertEqual(multiDiskNode.resolvedStorageDisk?.compactValueText, "120G/2.0T (剩1.8T)")
         XCTAssertFalse(multiDiskNode.isDiskLow)
 
         let legacySingleDiskNode = try decodeJSON(NodeScheduleCandidate.self, json: """
@@ -75,12 +78,16 @@ final class JasnaTaskCenterTests: XCTestCase {
           "overview_ready": true,
           "jasna_installed": true,
           "activated": true,
+          "auto_upload": false,
+          "upload_mode": "none",
           "disk_free_gb": 8.5
         }
         """)
         XCTAssertFalse(legacySingleDiskNode.hasMultiDisk)
+        XCTAssertTrue(legacySingleDiskNode.isUploadDisabled)
         XCTAssertEqual(legacySingleDiskNode.effectiveDiskFreeGB, 8.5, accuracy: 0.01)
-        XCTAssertEqual(legacySingleDiskNode.compactDiskSummaryText, "剩 9G")
+        XCTAssertEqual(legacySingleDiskNode.compactDiskSummaryText, "9G")
+        XCTAssertEqual(legacySingleDiskNode.resolvedStorageDisk?.compactValueText, "剩9G")
         XCTAssertTrue(legacySingleDiskNode.isDiskLow)
     }
 }

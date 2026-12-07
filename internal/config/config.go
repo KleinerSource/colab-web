@@ -19,11 +19,16 @@ import (
 var reUploadSuffixExt = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$`)
 
 const (
-	DefaultColabRuntimeHoursPro     = 4.0
-	DefaultColabRuntimeHoursProPlus = 24.0
-	MinColabRuntimeHours            = 0.5
-	MaxColabRuntimeHours            = 72.0
+	DefaultColabRuntimeHoursPro      = 4.0
+	DefaultColabRuntimeHoursProPlus  = 24.0
+	MinColabRuntimeHours             = 0.5
+	MaxColabRuntimeHours             = 72.0
+	DefaultColabAutoReleaseIdleHours = 1.0
+	MinColabAutoReleaseIdleHours     = 0.1
+	MaxColabAutoReleaseIdleHours     = 72.0
 )
+
+var reColabDeviceTypeKey = regexp.MustCompile(`^[A-Z0-9][A-Z0-9_-]{0,23}$`)
 
 // TelegramConfig stores Telegram Bot notification settings and per-event toggles.
 type TelegramConfig struct {
@@ -129,9 +134,12 @@ type AppConfig struct {
 	NoProxy                   string           `json:"no_proxy"`
 	AlertLowBalance           float64          `json:"alert_low_balance"`
 	RuntimeAlertIntervalHours int              `json:"runtime_alert_interval_hours"`
-	ColabRuntimeHoursPro      float64          `json:"colab_runtime_hours_pro"`
-	ColabRuntimeHoursProPlus  float64          `json:"colab_runtime_hours_pro_plus"`
-	AutoRefreshSec            int              `json:"auto_refresh_sec"`
+	ColabRuntimeHoursPro           float64            `json:"colab_runtime_hours_pro"`
+	ColabRuntimeHoursProPlus       float64            `json:"colab_runtime_hours_pro_plus"`
+	ColabDispatchMinRemainingHours map[string]float64 `json:"colab_dispatch_min_remaining_hours,omitempty"`
+	ColabAutoReleaseIdleEnabled    bool               `json:"colab_auto_release_idle_enabled"`
+	ColabAutoReleaseIdleHours      float64            `json:"colab_auto_release_idle_hours"`
+	AutoRefreshSec                 int                `json:"auto_refresh_sec"`
 	Language                  string           `json:"language"`
 	DefaultAccountID          string                           `json:"default_account_id,omitempty"`
 	Accounts                  []AccountProfile                 `json:"accounts,omitempty"`
@@ -148,9 +156,11 @@ func DefaultConfig() AppConfig {
 		AuthMode:                  "oauth2",
 		AlertLowBalance:           50.0,
 		RuntimeAlertIntervalHours: 6,
-		ColabRuntimeHoursPro:      DefaultColabRuntimeHoursPro,
-		ColabRuntimeHoursProPlus:  DefaultColabRuntimeHoursProPlus,
-		AutoRefreshSec:            30,
+		ColabRuntimeHoursPro:        DefaultColabRuntimeHoursPro,
+		ColabRuntimeHoursProPlus:    DefaultColabRuntimeHoursProPlus,
+		ColabAutoReleaseIdleEnabled: false,
+		ColabAutoReleaseIdleHours:   DefaultColabAutoReleaseIdleHours,
+		AutoRefreshSec:              30,
 		Language:                  "zh-CN",
 		DefaultAccountID:          DefaultSystemAccountID,
 		Accounts:                  []AccountProfile{defaultSystemAccount()},
@@ -425,6 +435,163 @@ func NormalizeColabRuntimeHours(v, fallback float64) float64 {
 	return math.Round(v*100) / 100
 }
 
+func matchKnownColabDeviceType(s string) string {
+	switch s {
+	case "G4", "PRO6000", "PRO_6000", "RTX_PRO_6000", "BLACKWELL":
+		return "G4"
+	case "H100":
+		return "H100"
+	case "A100":
+		return "A100"
+	case "L4":
+		return "L4"
+	case "T4":
+		return "T4"
+	case "V100":
+		return "V100"
+	case "V6E1", "V6E-1", "V6E":
+		return "V6E1"
+	case "V5E1", "V5E-1", "V5E":
+		return "V5E1"
+	case "CPU", "NONE":
+		return "CPU"
+	}
+	switch {
+	case strings.Contains(s, "PRO 6000") || strings.Contains(s, "BLACKWELL"):
+		return "G4"
+	case strings.Contains(s, "H100"):
+		return "H100"
+	case strings.Contains(s, "A100"):
+		return "A100"
+	case strings.Contains(s, "L4"):
+		return "L4"
+	case strings.Contains(s, "T4"):
+		return "T4"
+	case strings.Contains(s, "V100"):
+		return "V100"
+	case strings.Contains(s, "V6E"):
+		return "V6E1"
+	case strings.Contains(s, "V5E"):
+		return "V5E1"
+	}
+	return ""
+}
+
+// NormalizeColabDeviceTypeKey normalizes user-configured or API accelerator strings into canonical uppercase device keys.
+func NormalizeColabDeviceTypeKey(raw string) string {
+	s := strings.ToUpper(strings.TrimSpace(raw))
+	if s == "" {
+		return ""
+	}
+	if known := matchKnownColabDeviceType(s); known != "" {
+		return known
+	}
+	if reColabDeviceTypeKey.MatchString(s) {
+		return s
+	}
+	return ""
+}
+
+// ResolveColabDeviceType determines the canonical Colab device type key (such as G4, L4, T4, A100, H100, V100) from session and GPU telemetry metadata.
+func ResolveColabDeviceType(accelerator, hardware, variant string, gpuNames ...string) string {
+	for _, raw := range append([]string{accelerator, hardware}, append(gpuNames, variant)...) {
+		s := strings.ToUpper(strings.TrimSpace(raw))
+		if s == "" {
+			continue
+		}
+		if known := matchKnownColabDeviceType(s); known != "" && known != "CPU" {
+			return known
+		}
+	}
+	if acc := NormalizeColabDeviceTypeKey(accelerator); acc != "" && acc != "GPU" && acc != "TPU" && acc != "DEFAULT" && acc != "STANDARD" && acc != "HIGHMEM" {
+		return acc
+	}
+	for _, raw := range []string{accelerator, hardware, variant} {
+		if known := matchKnownColabDeviceType(strings.ToUpper(strings.TrimSpace(raw))); known != "" {
+			return known
+		}
+	}
+	if len(gpuNames) > 0 {
+		return "GPU"
+	}
+	return "CPU"
+}
+
+func cloneFloat64Map(src map[string]float64) map[string]float64 {
+	if len(src) == 0 {
+		return nil
+	}
+	dst := make(map[string]float64, len(src))
+	for k, v := range src {
+		dst[k] = v
+	}
+	return dst
+}
+
+// NormalizeColabDispatchMinRemainingHours sanitizes per-device-type minimum remaining hour thresholds.
+// Non-positive or non-finite entries are removed; positive entries are clamped to MaxColabRuntimeHours.
+func NormalizeColabDispatchMinRemainingHours(raw map[string]float64) map[string]float64 {
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make(map[string]float64, len(raw))
+	for rawKey, v := range raw {
+		key := NormalizeColabDeviceTypeKey(rawKey)
+		if key == "" || math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
+			continue
+		}
+		if v > MaxColabRuntimeHours {
+			v = MaxColabRuntimeHours
+		}
+		rounded := math.Round(v*100) / 100
+		if prev, ok := out[key]; !ok || rounded > prev {
+			out[key] = rounded
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// ValidateColabDispatchMinRemainingHours validates user-submitted per-device-type dispatch thresholds.
+func ValidateColabDispatchMinRemainingHours(raw map[string]float64) (map[string]float64, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	out := make(map[string]float64, len(raw))
+	for rawKey, v := range raw {
+		key := NormalizeColabDeviceTypeKey(rawKey)
+		if key == "" {
+			return nil, fmt.Errorf("无效的 Colab 设备类型 %q", rawKey)
+		}
+		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > MaxColabRuntimeHours {
+			return nil, fmt.Errorf("%s 停止派发剩余时长必须在 0 到 %.0f 小时之间", key, MaxColabRuntimeHours)
+		}
+		if v == 0 {
+			continue
+		}
+		out[key] = math.Round(v*100) / 100
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	return out, nil
+}
+
+// NormalizeColabAutoReleaseIdleHours clamps the idle auto-release threshold to [0.1, 72] hours.
+func NormalizeColabAutoReleaseIdleHours(v float64) float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
+		return DefaultColabAutoReleaseIdleHours
+	}
+	if v < MinColabAutoReleaseIdleHours {
+		v = MinColabAutoReleaseIdleHours
+	} else if v > MaxColabAutoReleaseIdleHours {
+		v = MaxColabAutoReleaseIdleHours
+	}
+	return math.Round(v*100) / 100
+}
+
 func normalizeConfig(cfg *AppConfig) {
 	if cfg.AuthMode != "adc" && cfg.AuthMode != "oauth2" {
 		cfg.AuthMode = "oauth2"
@@ -439,6 +606,8 @@ func normalizeConfig(cfg *AppConfig) {
 	}
 	cfg.ColabRuntimeHoursPro = NormalizeColabRuntimeHours(cfg.ColabRuntimeHoursPro, DefaultColabRuntimeHoursPro)
 	cfg.ColabRuntimeHoursProPlus = NormalizeColabRuntimeHours(cfg.ColabRuntimeHoursProPlus, DefaultColabRuntimeHoursProPlus)
+	cfg.ColabDispatchMinRemainingHours = NormalizeColabDispatchMinRemainingHours(cfg.ColabDispatchMinRemainingHours)
+	cfg.ColabAutoReleaseIdleHours = NormalizeColabAutoReleaseIdleHours(cfg.ColabAutoReleaseIdleHours)
 	if cfg.AutoRefreshSec < 0 {
 		cfg.AutoRefreshSec = 0
 	}
@@ -732,6 +901,7 @@ func Sanitized(cfg AppConfig) AppConfig {
 		}
 		cfg.SSHNodes = nodes
 	}
+	cfg.ColabDispatchMinRemainingHours = cloneFloat64Map(cfg.ColabDispatchMinRemainingHours)
 	return cfg
 }
 
@@ -757,6 +927,7 @@ func cloneAppConfig(cfg AppConfig) AppConfig {
 	cfg.ColabSessionOverrides = cloneColabSessionOverrides(cfg.ColabSessionOverrides)
 	cfg.LocalNode.JasnaOverride = cloneJasnaOverride(cfg.LocalNode.JasnaOverride)
 	cfg.SSHNodes = cloneSSHNodes(cfg.SSHNodes)
+	cfg.ColabDispatchMinRemainingHours = cloneFloat64Map(cfg.ColabDispatchMinRemainingHours)
 	return cfg
 }
 

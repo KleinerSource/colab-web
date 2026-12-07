@@ -83,6 +83,7 @@ export interface RcloneFilesPanelProps {
   visible?: boolean;
   initialPath?: string;
   splitMode?: boolean;
+  modalZIndexClass?: string;
   externalRefreshToken?: number;
   localTargetDir?: string;
   onCwdChange?: (path: string, remote: string, remotes: string[], defaultPath?: string) => void;
@@ -106,6 +107,7 @@ export const RcloneFilesPanel: React.FC<RcloneFilesPanelProps> = ({
   visible = true,
   initialPath,
   splitMode = false,
+  modalZIndexClass = 'z-50',
   externalRefreshToken = 0,
   localTargetDir,
   onCwdChange,
@@ -1117,6 +1119,7 @@ export const RcloneFilesPanel: React.FC<RcloneFilesPanelProps> = ({
         onClose={() => setModal(null)}
         busy={busyOp}
         maxWidth="md"
+        zIndexClass={modalZIndexClass}
         title={modal?.type === 'mkdir' ? '新建云盘文件夹' : `重命名云盘条目: ${modal?.entry.name || ''}`}
       >
         {modal && (

@@ -2,8 +2,10 @@ package colab
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -346,6 +348,7 @@ func AppendSessionCreatedEvent(configDir, sessionName, endpoint, variant, accele
 }
 
 // ReadColabLog returns the tail lines of ~/.config/colab-cli/colab.log.
+// It reads backwards from EOF in bounded chunks so large logs remain fast.
 func ReadColabLog(colabConfigDir string, maxLines int, search string) ([]string, error) {
 	if maxLines <= 0 {
 		maxLines = 200
@@ -360,21 +363,100 @@ func ReadColabLog(colabConfigDir string, maxLines int, search string) ([]string,
 	}
 	defer f.Close()
 
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	size := info.Size()
+	if size == 0 {
+		return []string{}, nil
+	}
+
 	q := strings.ToLower(strings.TrimSpace(search))
-	ring := make([]string, 0, maxLines)
-	scanner := bufio.NewScanner(f)
-	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-	for scanner.Scan() {
-		line := scanner.Text()
-		if q != "" && !strings.Contains(strings.ToLower(line), q) {
-			continue
+	const chunkSize int64 = 256 * 1024
+	collected := make([]string, 0, maxLines)
+	appendIfMatch := func(raw []byte) {
+		if len(raw) > 0 && raw[len(raw)-1] == '\r' {
+			raw = raw[:len(raw)-1]
 		}
-		if len(ring) < maxLines {
-			ring = append(ring, line)
+		line := string(raw)
+		if q != "" && !strings.Contains(strings.ToLower(line), q) {
+			return
+		}
+		collected = append(collected, line)
+	}
+
+	offset := size
+	var carry []byte
+	firstChunk := true
+
+	for offset > 0 && len(collected) < maxLines {
+		readStart := offset - chunkSize
+		if readStart < 0 {
+			readStart = 0
+		}
+		readLen := int(offset - readStart)
+		chunk := make([]byte, readLen)
+		n, readErr := f.ReadAt(chunk, readStart)
+		if readErr != nil && !errors.Is(readErr, io.EOF) {
+			return nil, readErr
+		}
+		chunk = chunk[:n]
+		offset = readStart
+
+		buf := chunk
+		if len(carry) > 0 {
+			buf = make([]byte, len(chunk)+len(carry))
+			copy(buf, chunk)
+			copy(buf[len(chunk):], carry)
+			carry = nil
+		}
+
+		end := len(buf)
+		if firstChunk {
+			firstChunk = false
+			if end > 0 && buf[end-1] == '\n' {
+				end--
+				if offset == 0 && end == 0 && size > 0 {
+					appendIfMatch(nil)
+					break
+				}
+			}
+		}
+
+		for len(collected) < maxLines {
+			idx := bytes.LastIndexByte(buf[:end], '\n')
+			if idx < 0 {
+				break
+			}
+			appendIfMatch(buf[idx+1 : end])
+			end = idx
+		}
+
+		if len(collected) >= maxLines {
+			break
+		}
+
+		if offset == 0 {
+			if end > 0 {
+				appendIfMatch(buf[:end])
+			} else if size > 0 && len(buf) > 0 && buf[0] == '\n' {
+				// Leading empty line when file starts with '\n'
+				appendIfMatch(nil)
+			}
+			break
+		}
+
+		if end > 0 {
+			carry = make([]byte, end)
+			copy(carry, buf[:end])
 		} else {
-			copy(ring, ring[1:])
-			ring[len(ring)-1] = line
+			carry = nil
 		}
 	}
-	return ring, scanner.Err()
+
+	for i, j := 0, len(collected)-1; i < j; i, j = i+1, j-1 {
+		collected[i], collected[j] = collected[j], collected[i]
+	}
+	return collected, nil
 }

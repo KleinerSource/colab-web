@@ -227,7 +227,7 @@ func (r *Registry) EnsureWarmAsync() {
 	r.mu.RUnlock()
 
 	if !needWarm && r.colabSvc != nil && (r.store == nil || r.store.IsColabEnabled()) {
-		if _, hasColab := r.colabSvc.CachedSessions(); !hasColab {
+		if !r.colabSvc.HasCachedSessions() {
 			needWarm = true
 		}
 	}
@@ -331,8 +331,7 @@ func (r *Registry) HasWarmColabSnapshot() bool {
 	if r.store != nil && !r.store.IsColabEnabled() {
 		return true
 	}
-	_, ok := r.colabSvc.CachedSessions()
-	return ok
+	return r.colabSvc.HasCachedSessions()
 }
 
 // CanTrustColabRemovalForNode reports whether the Colab account owning nodeKey

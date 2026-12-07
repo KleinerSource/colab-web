@@ -2,6 +2,19 @@
 
 本项目所有重要版本变更均记录在此文件中。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，版本号遵循语义化版本规范。
 
+## [0.9.21] - 2026-12-07
+
+### 缺陷修复
+
+- **修复 Jasna 巡检链路在持有 `Manager.mu` 时发生同协程重入死锁的问题（[`manager.go`](internal/jasna/manager.go)、[`service.go`](internal/colab/service.go)、[`registry.go`](internal/nodes/registry.go)、[`events.go`](internal/server/events.go)）**：
+  - `pollOnlineSessions` 此前在持有 `m.mu` 时调用 `CanTrustColabRemovalForNode` → `HasWarmColabSnapshot` → `CachedSessions` → `resolveSessionActivity` → `SessionActivity`，导致同一协程重入 `m.mu` 引发服务端永久卡死；现新增纯只读无回调的 `HasCachedSessions()` 供预热检查使用，并在 `pollOnlineSessions` 中改为先锁外完成离线 Colab 会话可信度判定再持锁清理，同时补充防回归单测（[`scheduler_test.go`](internal/jasna/scheduler_test.go)、[`service_cache_test.go`](internal/colab/service_cache_test.go)）。
+- **消除 `kernelTaskBridge` 重试调度持锁回调外部钩子的隐患（[`kernel_bridge.go`](internal/colab/kernel_bridge.go)、[`kernel_bridge_test.go`](internal/colab/kernel_bridge_test.go)）**：在调用 `hasBackgroundTask` 前释放 `b.mu`，仅在确认需要调度重试时短暂重新加锁设置定时器。
+- **加固 Windows 下本地 `sessions.json` 并发写入的瞬时空读容错（[`state.go`](internal/colab/state.go)）**：`ListLocalSessionNamesStrict` 遇到短暂空内容或半写 JSON 时等待 `50ms` 重读一次，避免被误判为设备消失。
+
+### 性能优化
+
+- **优化 `colab.log` 系统日志尾部读取为从文件末尾分块逆向扫描（[`history.go`](internal/colab/history.go)、[`history_test.go`](internal/colab/history_test.go)）**：`ReadColabLog` 不再每次从第 0 字节全量扫描数百 MB 日志文件，显著降低 `/api/system/logs` 延迟。
+
 ## [0.9.20] - 2026-12-07
 
 ### 缺陷修复

@@ -5437,3 +5437,67 @@ func TestSchedulerFreesComputeSlotDuringUploadAndDispatchesNextTask(t *testing.T
 		t.Fatalf("expected Env.ActiveSlots=1 from older worker to keep slot occupied, got %+v", oldCands)
 	}
 }
+
+func TestPollOnlineSessionsDoesNotDeadlockWithColabActivityProvider(t *testing.T) {
+	tmp := t.TempDir()
+	sessDef := filepath.Join(tmp, "def-sessions.json")
+	if err := os.WriteFile(sessDef, []byte(`{"idle-a":{"name":"idle-a","endpoint":"m-s-idlea"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "config.json"), config.AppOverrides{
+		SessionConfigPath: sessDef,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	runner := &multiAcctColabRunner{failAccB: false}
+	colabSvc := colab.NewService(runner, store)
+	defer colabSvc.Shutdown()
+	reg := nodes.NewRegistry(store, colabSvc)
+	defer reg.Shutdown()
+
+	mgr := NewManager(&spyRunner{}, store, nil, nil)
+	mgr.SetRegistry(reg)
+	defer mgr.Shutdown()
+
+	// Wire production-like bidirectional activity hook: colab.Service -> jasna.Manager.SessionActivity.
+	colabSvc.SetActivityProvider(func(sessionKey string) (bool, string) {
+		return mgr.SessionActivity(sessionKey)
+	})
+
+	if _, err := colabSvc.ListSessionsWithOptions(context.Background(), true); err != nil {
+		t.Fatalf("warm ListSessionsWithOptions failed: %v", err)
+	}
+
+	// Seed cached state for idle-a, then remove it from sessions.json so pollOnlineSessions
+	// enters shouldSkipVanishedColab -> nodeReg.CanTrustColabRemovalForNode -> colabSvc.
+	mgr.mu.Lock()
+	mgr.overviewCache["idle-a"] = overviewCacheEntry{
+		fetchedAt: time.Now(),
+		data:      &DeviceOverview{Session: "idle-a"},
+	}
+	mgr.lastActivity["idle-a"] = SessionActivitySummary{}
+	mgr.mu.Unlock()
+
+	if err := os.WriteFile(sessDef, []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		mgr.pollOnlineSessions()
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("pollOnlineSessions deadlocked when colabSvc activityProvider calls mgr.SessionActivity")
+	}
+
+	if cached := mgr.cachedOverviewClone("idle-a"); cached != nil {
+		t.Fatalf("expected vanished session overviewCache to be purged, got %+v", cached)
+	}
+}

@@ -1118,6 +1118,23 @@ func (m *Manager) collectOnlineSessionKeys() []string {
 	return online
 }
 
+func collectOfflineColabKeys[V any](src map[string]V, isOnlineKey func(string) bool, dst map[string]struct{}) {
+	for k := range src {
+		if !isOnlineKey(k) && isColabNodeKey(k) {
+			dst[k] = struct{}{}
+		}
+	}
+}
+
+func pruneOfflineKeys[V any](src map[string]V, canPrune func(string) bool, markVanished func(string)) {
+	for k := range src {
+		if canPrune(k) {
+			delete(src, k)
+			markVanished(k)
+		}
+	}
+}
+
 func (m *Manager) pollOnlineSessions() {
 	if m.store == nil {
 		return
@@ -1158,6 +1175,40 @@ func (m *Manager) pollOnlineSessions() {
 		return false
 	}
 
+	// Collect candidate offline Colab keys under m.mu, then evaluate trust checks
+	// outside m.mu so external callbacks (e.g. nodeReg -> colabSvc) never re-enter m.mu.
+	candidateVanishedColab := make(map[string]struct{})
+	m.mu.Lock()
+	collectOfflineColabKeys(m.streamHubs, isOnlineKey, candidateVanishedColab)
+	collectOfflineColabKeys(m.watchedSessions, isOnlineKey, candidateVanishedColab)
+	collectOfflineColabKeys(m.workerReady, isOnlineKey, candidateVanishedColab)
+	collectOfflineColabKeys(m.workerPath, isOnlineKey, candidateVanishedColab)
+	collectOfflineColabKeys(m.workerUpgradePending, isOnlineKey, candidateVanishedColab)
+	collectOfflineColabKeys(m.workerUpgradeMandatory, isOnlineKey, candidateVanishedColab)
+	collectOfflineColabKeys(m.workerManualHeld, isOnlineKey, candidateVanishedColab)
+	collectOfflineColabKeys(m.envCompatCache, isOnlineKey, candidateVanishedColab)
+	collectOfflineColabKeys(m.sysMetricsCompatCache, isOnlineKey, candidateVanishedColab)
+	collectOfflineColabKeys(m.preflightCache, isOnlineKey, candidateVanishedColab)
+	collectOfflineColabKeys(m.overviewCache, isOnlineKey, candidateVanishedColab)
+	collectOfflineColabKeys(m.downloadsCache, isOnlineKey, candidateVanishedColab)
+	collectOfflineColabKeys(m.pendingDeploys, isOnlineKey, candidateVanishedColab)
+	collectOfflineColabKeys(m.lastActivity, isOnlineKey, candidateVanishedColab)
+	m.mu.Unlock()
+
+	trustedColabRemoval := make(map[string]bool, len(candidateVanishedColab))
+	for s := range candidateVanishedColab {
+		trustedColabRemoval[s] = !shouldSkipVanishedColab(s)
+	}
+	canPruneKey := func(s string) bool {
+		if isOnlineKey(s) {
+			return false
+		}
+		if isColabNodeKey(s) {
+			return trustedColabRemoval[s]
+		}
+		return true
+	}
+
 	now := time.Now()
 	var refreshOverviews []string
 	var refreshDownloads []string
@@ -1172,7 +1223,7 @@ func (m *Manager) pollOnlineSessions() {
 
 	m.mu.Lock()
 	for s, hub := range m.streamHubs {
-		if !isOnlineKey(s) && !shouldSkipVanishedColab(s) {
+		if canPruneKey(s) {
 			if hub != nil {
 				staleHubs = append(staleHubs, hub)
 			}
@@ -1180,84 +1231,19 @@ func (m *Manager) pollOnlineSessions() {
 			markVanished(s)
 		}
 	}
-	for s := range m.watchedSessions {
-		if !isOnlineKey(s) && !shouldSkipVanishedColab(s) {
-			delete(m.watchedSessions, s)
-			markVanished(s)
-		}
-	}
-	for s := range m.workerReady {
-		if !isOnlineKey(s) && !shouldSkipVanishedColab(s) {
-			delete(m.workerReady, s)
-			markVanished(s)
-		}
-	}
-	for s := range m.workerPath {
-		if !isOnlineKey(s) && !shouldSkipVanishedColab(s) {
-			delete(m.workerPath, s)
-			markVanished(s)
-		}
-	}
-	for s := range m.workerUpgradePending {
-		if !isOnlineKey(s) && !shouldSkipVanishedColab(s) {
-			delete(m.workerUpgradePending, s)
-			markVanished(s)
-		}
-	}
-	for s := range m.workerUpgradeMandatory {
-		if !isOnlineKey(s) && !shouldSkipVanishedColab(s) {
-			delete(m.workerUpgradeMandatory, s)
-			markVanished(s)
-		}
-	}
-	for s := range m.workerManualHeld {
-		if !isOnlineKey(s) && !shouldSkipVanishedColab(s) {
-			delete(m.workerManualHeld, s)
-			markVanished(s)
-		}
-	}
-	for s := range m.envCompatCache {
-		if !isOnlineKey(s) && !shouldSkipVanishedColab(s) {
-			delete(m.envCompatCache, s)
-			markVanished(s)
-		}
-	}
-	for s := range m.sysMetricsCompatCache {
-		if !isOnlineKey(s) && !shouldSkipVanishedColab(s) {
-			delete(m.sysMetricsCompatCache, s)
-			markVanished(s)
-		}
-	}
-	for s := range m.preflightCache {
-		if !isOnlineKey(s) && !shouldSkipVanishedColab(s) {
-			delete(m.preflightCache, s)
-			markVanished(s)
-		}
-	}
-	for s := range m.overviewCache {
-		if !isOnlineKey(s) && !shouldSkipVanishedColab(s) {
-			delete(m.overviewCache, s)
-			markVanished(s)
-		}
-	}
-	for s := range m.downloadsCache {
-		if !isOnlineKey(s) && !shouldSkipVanishedColab(s) {
-			delete(m.downloadsCache, s)
-			markVanished(s)
-		}
-	}
-	for s := range m.pendingDeploys {
-		if !isOnlineKey(s) && !shouldSkipVanishedColab(s) {
-			delete(m.pendingDeploys, s)
-			markVanished(s)
-		}
-	}
-	for s := range m.lastActivity {
-		if !isOnlineKey(s) && !shouldSkipVanishedColab(s) {
-			delete(m.lastActivity, s)
-			markVanished(s)
-		}
-	}
+	pruneOfflineKeys(m.watchedSessions, canPruneKey, markVanished)
+	pruneOfflineKeys(m.workerReady, canPruneKey, markVanished)
+	pruneOfflineKeys(m.workerPath, canPruneKey, markVanished)
+	pruneOfflineKeys(m.workerUpgradePending, canPruneKey, markVanished)
+	pruneOfflineKeys(m.workerUpgradeMandatory, canPruneKey, markVanished)
+	pruneOfflineKeys(m.workerManualHeld, canPruneKey, markVanished)
+	pruneOfflineKeys(m.envCompatCache, canPruneKey, markVanished)
+	pruneOfflineKeys(m.sysMetricsCompatCache, canPruneKey, markVanished)
+	pruneOfflineKeys(m.preflightCache, canPruneKey, markVanished)
+	pruneOfflineKeys(m.overviewCache, canPruneKey, markVanished)
+	pruneOfflineKeys(m.downloadsCache, canPruneKey, markVanished)
+	pruneOfflineKeys(m.pendingDeploys, canPruneKey, markVanished)
+	pruneOfflineKeys(m.lastActivity, canPruneKey, markVanished)
 	for s := range vanishedSet {
 		delete(m.sshWatchPaused, s)
 		delete(m.downloadsSeeded, s)

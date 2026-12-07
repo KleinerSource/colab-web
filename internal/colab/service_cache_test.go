@@ -708,3 +708,67 @@ func TestFetchSessionsEmptyOutputWithStatusErrorPreservesCache(t *testing.T) {
 		t.Fatalf("expected SessionError recorded on empty-output status-error flake, got %+v", snap)
 	}
 }
+
+func TestHasCachedSessionsDoesNotInvokeActivityProvider(t *testing.T) {
+	tmp := t.TempDir()
+	sessFile := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessFile, []byte(`{"g4":{"name":"g4","endpoint":"m-s-g4"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "webcfg.json"), config.AppOverrides{
+		SessionConfigPath: sessFile,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	runner := &stopTrackRunner{}
+	svc := NewService(runner, store)
+	defer svc.Shutdown()
+
+	var activityCalls atomic.Int32
+	svc.SetActivityProvider(func(string) (bool, string) {
+		activityCalls.Add(1)
+		return true, "busy"
+	})
+
+	if svc.HasCachedSessions() {
+		t.Fatal("expected HasCachedSessions=false before initial fetch")
+	}
+	if _, err := svc.ListSessionsWithOptions(context.Background(), true); err != nil {
+		t.Fatalf("ListSessionsWithOptions failed: %v", err)
+	}
+	callsBefore := activityCalls.Load()
+	if !svc.HasCachedSessions() {
+		t.Fatal("expected HasCachedSessions=true after fetch")
+	}
+	if callsAfter := activityCalls.Load(); callsAfter != callsBefore {
+		t.Fatalf("expected HasCachedSessions not to invoke activityProvider (before=%d after=%d)", callsBefore, callsAfter)
+	}
+}
+
+func TestListLocalSessionNamesStrictReturnsValidNames(t *testing.T) {
+	tmp := t.TempDir()
+	sessFile := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessFile, []byte(`{"b":{"name":"b","endpoint":"ep2"},"a":{"name":"a","endpoint":"ep1"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	names, err := ListLocalSessionNamesStrict(sessFile)
+	if err != nil {
+		t.Fatalf("ListLocalSessionNamesStrict failed: %v", err)
+	}
+	if len(names) != 2 || names[0] != "a" || names[1] != "b" {
+		t.Fatalf("expected [a b], got %v", names)
+	}
+
+	// Empty file after retry returns nil, nil without error.
+	emptyFile := filepath.Join(tmp, "empty.json")
+	if err := os.WriteFile(emptyFile, []byte(""), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	emptyNames, err := ListLocalSessionNamesStrict(emptyFile)
+	if err != nil || len(emptyNames) != 0 {
+		t.Fatalf("expected nil, nil for empty file, got names=%v err=%v", emptyNames, err)
+	}
+}

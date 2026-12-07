@@ -172,8 +172,35 @@ func HasLocalSession(sessionsPath, name string) bool {
 
 // ListLocalSessionNamesStrict returns sorted non-empty session names stored in local sessions.json,
 // returning an error if reading or parsing an existing sessions.json fails.
+// It retries once after a short delay when encountering transient empty/partial reads during
+// concurrent writes (e.g. `colab status` updating sessions.json on Windows).
 func ListLocalSessionNamesStrict(sessionsPath string) ([]string, error) {
-	m, err := loadLocalSessions(sessionsPath)
+	readAndParse := func() ([]byte, map[string]localSessionState, error) {
+		data, err := os.ReadFile(sessionsPath)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil, map[string]localSessionState{}, nil
+			}
+			return nil, nil, err
+		}
+		if strings.TrimSpace(string(data)) == "" {
+			return data, map[string]localSessionState{}, nil
+		}
+		var out map[string]localSessionState
+		if err := json.Unmarshal(data, &out); err != nil {
+			return data, nil, err
+		}
+		if out == nil {
+			out = map[string]localSessionState{}
+		}
+		return data, out, nil
+	}
+
+	data, m, err := readAndParse()
+	if err != nil || (data != nil && strings.TrimSpace(string(data)) == "") {
+		time.Sleep(50 * time.Millisecond)
+		_, m, err = readAndParse()
+	}
 	if err != nil {
 		return nil, err
 	}

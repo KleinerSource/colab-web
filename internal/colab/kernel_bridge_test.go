@@ -363,3 +363,70 @@ func TestKernelBridgeCrossProcessYield(t *testing.T) {
 		}
 	})
 }
+
+type failingStreamBridgeRunner struct {
+	bridgeMockRunner
+	calls atomic.Int32
+}
+
+func (r *failingStreamBridgeRunner) RunStream(ctx context.Context, opts RunOptions, onLine StreamCallback, args ...string) (RunResult, error) {
+	r.calls.Add(1)
+	return RunResult{ExitCode: 1}, context.DeadlineExceeded
+}
+
+func TestKernelBridgeDoesNotHoldLockInHasBackgroundTask(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/kernels" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`[{"id":"kernel-123","name":"python3","execution_state":"idle","last_activity":"2026-12-06T14:39:19Z","connections":0}]`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	tmp := t.TempDir()
+	sessFile := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessFile, []byte(`{"g4":{"name":"g4","endpoint":"m-s-abc123","url":"`+srv.URL+`","token":"tok"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "webcfg.json"), config.AppOverrides{
+		SessionConfigPath: sessFile,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	runner := &failingStreamBridgeRunner{}
+	svc := NewService(runner, store)
+	svc.SetKernelBridgeEnabled(true)
+	defer svc.Shutdown()
+
+	checkedDone := make(chan struct{})
+	var checkedOnce sync.Once
+	var hasTaskCalls atomic.Int32
+
+	svc.SetKernelBridgeCallbacks(func(sessionKey string) bool {
+		if hasTaskCalls.Add(1) >= 2 {
+			// Second call comes from runBridgeExec retry scheduling; acquiring b.mu
+			// here must not deadlock now that b.mu is released before hasTaskFn(key).
+			svc.bridge.mu.Lock()
+			svc.bridge.mu.Unlock()
+			checkedOnce.Do(func() { close(checkedDone) })
+			return false
+		}
+		return true
+	}, func(string) bool { return false })
+
+	// Launch bridge once; RunStream fails immediately so runBridgeExec enters retry evaluation.
+	svc.SyncKernelBridge("g4")
+	select {
+	case <-checkedDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for non-deadlocking hasBackgroundTask check inside runBridgeExec")
+	}
+	if runner.calls.Load() != 1 {
+		t.Fatalf("expected 1 RunStream call, got %d", runner.calls.Load())
+	}
+}

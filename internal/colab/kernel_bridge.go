@@ -584,15 +584,20 @@ func (b *kernelTaskBridge) runBridgeExec(
 
 	stillEnabled := b.enabled && !b.stopped
 	hasTaskFn := b.hasBackgroundTask
-	if stillEnabled && scheduleRetryIn > 0 && hasTaskFn != nil && hasTaskFn(key) {
-		if ent.retryTimer != nil {
-			ent.retryTimer.Stop()
-		}
-		ent.retryTimer = time.AfterFunc(scheduleRetryIn, func() {
-			b.syncSession(key)
-		})
-	}
 	b.mu.Unlock()
+
+	if stillEnabled && scheduleRetryIn > 0 && hasTaskFn != nil && hasTaskFn(key) {
+		b.mu.Lock()
+		if b.enabled && !b.stopped && !ent.running {
+			if ent.retryTimer != nil {
+				ent.retryTimer.Stop()
+			}
+			ent.retryTimer = time.AfterFunc(scheduleRetryIn, func() {
+				b.syncSession(key)
+			})
+		}
+		b.mu.Unlock()
+	}
 
 	if stillEnabled {
 		go func() {

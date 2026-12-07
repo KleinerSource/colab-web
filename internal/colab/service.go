@@ -446,6 +446,15 @@ func (s *Service) CachedSessions() ([]SessionInfo, bool) {
 	return s.enrichSessionsWithActivity(out), true
 }
 
+// HasCachedSessions reports whether at least one aggregated session snapshot has been cached,
+// without cloning sessions or invoking external activity callbacks.
+func (s *Service) HasCachedSessions() bool {
+	s.aggMu.RLock()
+	has := s.hasAggSessions
+	s.aggMu.RUnlock()
+	return has
+}
+
 // CachedSessionsForAccount returns the latest cached session list for one account overlaid with live activity.
 func (s *Service) CachedSessionsForAccount(accountID string) ([]SessionInfo, bool) {
 	acc := s.resolveAccount(accountID)

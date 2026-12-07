@@ -120,3 +120,68 @@ func TestAppendSessionCreatedEvent(t *testing.T) {
 		t.Fatalf("expected original timestamp %v preserved, got %v (ok=%v)", ts, got2, ok)
 	}
 }
+
+func TestReadColabLogBackwardsTail(t *testing.T) {
+	t.Run("missing and empty file", func(t *testing.T) {
+		dir := t.TempDir()
+		lines, err := ReadColabLog(dir, 50, "")
+		if err != nil || len(lines) != 0 {
+			t.Fatalf("expected empty slice for missing log, got lines=%v err=%v", lines, err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "colab.log"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		lines, err = ReadColabLog(dir, 50, "")
+		if err != nil || len(lines) != 0 {
+			t.Fatalf("expected empty slice for 0-byte log, got lines=%v err=%v", lines, err)
+		}
+	})
+
+	t.Run("crlf and exact truncation", func(t *testing.T) {
+		dir := t.TempDir()
+		content := "line1\r\nline2\r\nline3\r\nline4\r\n"
+		if err := os.WriteFile(filepath.Join(dir, "colab.log"), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		lines, err := ReadColabLog(dir, 2, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(lines) != 2 || lines[0] != "line3" || lines[1] != "line4" {
+			t.Fatalf("expected [line3 line4], got %q", lines)
+		}
+	})
+
+	t.Run("multi-chunk backwards read and search filter", func(t *testing.T) {
+		dir := t.TempDir()
+		var b strings.Builder
+		for i := 0; i < 4000; i++ {
+			if i == 1500 {
+				b.WriteString("2026-12-07 MATCH_ONE padding " + strings.Repeat("a", 120) + "\n")
+			} else if i == 3995 {
+				b.WriteString("2026-12-07 match_two padding " + strings.Repeat("b", 120) + "\n")
+			} else {
+				b.WriteString("2026-12-07 DEBUG filler line " + strings.Repeat("x", 100) + "\n")
+			}
+		}
+		if err := os.WriteFile(filepath.Join(dir, "colab.log"), []byte(b.String()), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		tail, err := ReadColabLog(dir, 3, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(tail) != 3 || !strings.HasPrefix(tail[0], "2026-12-07 DEBUG filler") {
+			t.Fatalf("unexpected tail lines: %d", len(tail))
+		}
+
+		matched, err := ReadColabLog(dir, 10, "MATCH_")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(matched) != 2 || !strings.Contains(matched[0], "MATCH_ONE") || !strings.Contains(matched[1], "match_two") {
+			t.Fatalf("expected 2 matched lines across >256KB chunks, got %q", matched)
+		}
+	})
+}

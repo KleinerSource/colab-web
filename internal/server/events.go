@@ -395,7 +395,7 @@ func (s *Server) handleGlobalEventsStream(w http.ResponseWriter, r *http.Request
 			return
 		}
 		if s.colabSvc != nil && (s.store == nil || s.store.IsColabEnabled()) {
-			if _, has := s.colabSvc.CachedSessions(); !has {
+			if !s.colabSvc.HasCachedSessions() {
 				go func() {
 					ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 					defer cancel()

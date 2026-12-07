@@ -87,6 +87,8 @@ final class AppStore: ObservableObject {
     @Published var pendingTerminalAttach: TerminalAttachRequest?
     @Published var pendingFileManagerOpen: FileManagerOpenRequest?
     @Published private(set) var connectedTerminalTabIds: Set<String> = []
+    @Published var activatingJasnaSessions: Set<String> = []
+    @Published var jasnaActivationRevision: Int = 0
     @Published var selectedSessionForJasna: String?
     @Published var toast: ToastMessage?
     @Published var globalStreamConnected: Bool = false
@@ -1201,6 +1203,35 @@ final class AppStore: ObservableObject {
         guard isAuthenticated else { return }
         if let snap = try? await api.listManagedTasks(refresh: refresh), taskPool?.hasSameContent(as: snap) != true {
             taskPool = snap
+        }
+    }
+
+    func startJasnaOnlineActivation(session: String, sessionName: String, licenseCode: String) {
+        let trimmedSession = session.trimmingCharacters(in: .whitespacesAndNewlines)
+        let code = licenseCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedSession.isEmpty, !code.isEmpty else { return }
+        guard !activatingJasnaSessions.contains(trimmedSession) else { return }
+
+        let displayName = sessionName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? trimmedSession
+            : sessionName.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        activatingJasnaSessions.insert(trimmedSession)
+        showToast(.info, title: "已提交后台激活（\(displayName)）", detail: "正在远端校验激活码，完成后自动通知")
+
+        Task { [weak self] in
+            guard let self else { return }
+            defer {
+                self.activatingJasnaSessions.remove(trimmedSession)
+                self.jasnaActivationRevision &+= 1
+            }
+            do {
+                _ = try await self.api.jasnaActivate(session: trimmedSession, licenseCode: code)
+                self.showToast(.success, title: "Jasna 在线激活成功", detail: displayName)
+                await self.refreshTaskPool(refresh: true)
+            } catch {
+                self.showToast(.error, title: "在线激活失败（\(displayName)）", detail: error.localizedDescription)
+            }
         }
     }
 

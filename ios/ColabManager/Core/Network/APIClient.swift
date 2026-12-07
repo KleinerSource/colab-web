@@ -1213,7 +1213,7 @@ final class APIClient {
             let output: String
         }
         let seg = Self.encodePathSegment(session)
-        let res: Resp = try await request("/api/sessions/\(seg)/jasna/activate", method: "POST", body: ["license_code": licenseCode], timeout: 60)
+        let res: Resp = try await request("/api/sessions/\(seg)/jasna/activate", method: "POST", body: ["license_code": licenseCode], timeout: 130)
         return (res.ok, res.output)
     }
 

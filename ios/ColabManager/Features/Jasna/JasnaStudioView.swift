@@ -58,8 +58,11 @@ struct JasnaStudioView: View {
     @State private var showPreflightSheet = false
     @State private var showActivateSheet = false
     @State private var inlineLicenseCode = ""
-    @State private var activating = false
     @State private var deploying = false
+
+    private var isActivatingCurrentNode: Bool {
+        store.activatingJasnaSessions.contains(selectedSession)
+    }
     @State private var upgradingWorker = false
     @State private var confirmUpdate = false
     @State private var taskPendingCancel: JasnaTaskStatus?
@@ -446,6 +449,11 @@ struct JasnaStudioView: View {
             }
             .onChange(of: store.sessions) { _ in
                 syncSessionSelection()
+            }
+            .onChange(of: store.jasnaActivationRevision) { _ in
+                if workspaceMode == 1 && sessionExists {
+                    Task { await loadOverview(silent: true, isPullRefresh: true) }
+                }
             }
     }
 
@@ -873,6 +881,7 @@ struct JasnaStudioView: View {
                     Task { await confirmTask("deploy", answer: ans) }
                 },
                 isLoadingOverview: loading,
+                activating: isActivatingCurrentNode,
                 upgradingWorker: upgradingWorker,
                 onUpgradeWorker: { Task { await upgradeWorker() } },
                 onConfigureDrive: { showConfigSheet = true },
@@ -1244,7 +1253,7 @@ struct JasnaStudioView: View {
                 } header: {
                     Text("在线激活")
                 } footer: {
-                    Text("激活码仅用于本次远端 --online 校验，凭证保存在远端 config-online 目录，本 App 与后端均不保存激活码。")
+                    Text("激活码仅用于本次远端 --online 校验，提交后会立即关闭弹窗并在后台完成激活，本 App 与后端均不保存激活码。")
                 }
             }
             .navigationTitle("在线激活 Jasna")
@@ -1257,12 +1266,20 @@ struct JasnaStudioView: View {
                     }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button {
-                        Task { await activateOnline() }
-                    } label: {
-                        if activating { ProgressView() } else { Text("激活") }
+                    Button("激活") {
+                        let code = inlineLicenseCode.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let targetSession = selectedSession
+                        let targetName = selectedSessionObj?.name ?? selectedSession
+                        guard sessionExists, !code.isEmpty else { return }
+                        inlineLicenseCode = ""
+                        showActivateSheet = false
+                        store.startJasnaOnlineActivation(
+                            session: targetSession,
+                            sessionName: targetName,
+                            licenseCode: code
+                        )
                     }
-                    .disabled(activating || inlineLicenseCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(inlineLicenseCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isActivatingCurrentNode)
                 }
             }
         }
@@ -1442,22 +1459,6 @@ struct JasnaStudioView: View {
             await loadOverview()
         } catch {
             store.showToast(.error, title: "部署失败", detail: error.localizedDescription)
-        }
-    }
-
-    private func activateOnline() async {
-        guard sessionExists else { return }
-        activating = true
-        defer { activating = false }
-        let code = inlineLicenseCode.trimmingCharacters(in: .whitespacesAndNewlines)
-        do {
-            _ = try await store.api.jasnaActivate(session: selectedSession, licenseCode: code)
-            inlineLicenseCode = ""
-            showActivateSheet = false
-            store.showToast(.success, title: "Jasna 在线激活成功")
-            await loadOverview(silent: true, isPullRefresh: true)
-        } catch {
-            store.showToast(.error, title: "激活失败", detail: error.localizedDescription)
         }
     }
 

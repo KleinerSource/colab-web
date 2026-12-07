@@ -11,6 +11,7 @@ enum FileManagerSource: String, CaseIterable, Hashable {
 struct FileManagerView: View {
     @EnvironmentObject private var store: AppStore
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var initialSession: String? = nil
     var initialSource: FileManagerSource = .local
@@ -29,8 +30,9 @@ struct FileManagerView: View {
     @State private var entries: [FileEntry] = []
     @State private var searchText = ""
     @State private var loading = false
-    @State private var pendingNavPath: String?
-    @State private var pendingNavLabel: String?
+    @State private var isTransitionLoading = false
+    @State private var contentSlideOffset: CGFloat = 0
+    @State private var contentOpacity: Double = 1.0
     @State private var loadGeneration: Int = 0
     @State private var busyOperationLabel: String?
     @State private var uploading = false
@@ -324,29 +326,21 @@ struct FileManagerView: View {
                                 if currentPath != "/" {
                                     let parent = (currentPath as NSString).deletingLastPathComponent
                                     let parentTarget = parent.isEmpty ? "/" : parent
-                                    let isOpeningParent = loading && pendingNavPath == parentTarget
                                     Button {
                                         triggerNavHaptic()
-                                        Task { await loadDir(parentTarget, label: "返回上一级") }
+                                        Task { await loadDir(parentTarget, direction: .backward) }
                                     } label: {
                                         HStack(spacing: 10) {
                                             Image(systemName: "arrow.up.doc")
                                                 .foregroundColor(.accentColor)
                                                 .frame(width: 24)
-                                            Text(isOpeningParent ? ".. 正在返回上一级..." : ".. 返回上一级")
+                                            Text(".. 返回上一级")
                                                 .font(.subheadline)
-                                                .foregroundColor(isOpeningParent ? .accentColor : .primary)
+                                                .foregroundColor(.primary)
                                             Spacer()
-                                            if isOpeningParent {
-                                                ProgressView()
-                                                    .controlSize(.small)
-                                            }
                                         }
                                         .contentShape(Rectangle())
                                     }
-                                    .buttonStyle(FileRowPressStyle())
-                                    .disabled(isOpeningParent)
-                                    .listRowBackground(isOpeningParent ? Color.accentColor.opacity(0.10) : nil)
                                 }
 
                                 if uploading {
@@ -357,23 +351,28 @@ struct FileManagerView: View {
                                 }
 
                                 let visibleEntries = filteredEntries
-                                if loading && entries.isEmpty {
-                                    HStack {
-                                        ProgressView()
-                                        Text("正在加载目录...")
-                                            .foregroundColor(.secondary)
+                                if isTransitionLoading {
+                                    ForEach(0..<6, id: \.self) { idx in
+                                        FileSkeletonRow(index: idx)
+                                            .allowsHitTesting(false)
+                                            .offset(x: contentSlideOffset)
+                                            .opacity(contentOpacity)
                                     }
                                 } else if visibleEntries.isEmpty {
                                     Text("目录为空或无匹配项")
                                         .foregroundColor(.secondary)
+                                        .offset(x: contentSlideOffset)
+                                        .opacity(contentOpacity)
                                 } else {
                                     ForEach(visibleEntries) { entry in
                                         fileRow(entry)
                                             .tag(entry.path)
+                                            .offset(x: contentSlideOffset)
+                                            .opacity(contentOpacity)
                                     }
                                 }
                             } footer: {
-                                if !entries.isEmpty {
+                                if !isTransitionLoading && !entries.isEmpty {
                                     Text("点击文件夹进入目录，长按项目打开全部操作菜单")
                                         .font(.caption2)
                                         .foregroundColor(.secondary)
@@ -505,7 +504,7 @@ struct FileManagerView: View {
 
                 Button {
                     triggerNavHaptic()
-                    Task { await loadDir(currentPath, label: "刷新目录") }
+                    Task { await loadDir(currentPath) }
                 } label: {
                     if loading {
                         ProgressView()
@@ -645,54 +644,57 @@ struct FileManagerView: View {
     private var breadcrumbBar: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 4) {
-                        let rootOpening = loading && pendingNavPath == "/"
-                        Button("/") {
-                            triggerNavHaptic()
-                            Task { await loadDir("/", label: "/") }
-                        }
-                        .font(.caption.monospaced().weight(.semibold))
-                        .padding(.horizontal, rootOpening ? 6 : 2)
-                        .padding(.vertical, 2)
-                        .background(rootOpening ? Color.accentColor.opacity(0.14) : Color.clear, in: Capsule())
-
-                        let parts = currentPath.split(separator: "/").map(String.init)
-                        ForEach(Array(parts.enumerated()), id: \.offset) { idx, part in
-                            let target = "/" + parts[0...idx].joined(separator: "/")
-                            let segOpening = loading && pendingNavPath == target
-                            Image(systemName: "chevron.right")
-                                .font(.caption2)
-                                .foregroundColor(.secondary)
-                            Button(part) {
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 4) {
+                            Button("/") {
+                                guard currentPath != "/" else { return }
                                 triggerNavHaptic()
-                                Task { await loadDir(target, label: part) }
+                                Task { await loadDir("/", direction: .backward) }
                             }
-                            .font(.caption.monospaced().weight(idx == parts.count - 1 ? .bold : .regular))
-                            .padding(.horizontal, segOpening ? 6 : 2)
+                            .font(.caption.monospaced().weight(currentPath == "/" ? .bold : .semibold))
+                            .foregroundColor(currentPath == "/" ? .primary : .accentColor)
+                            .padding(.horizontal, 2)
                             .padding(.vertical, 2)
-                            .background(segOpening ? Color.accentColor.opacity(0.14) : Color.clear, in: Capsule())
+
+                            let parts = currentPath.split(separator: "/").map(String.init)
+                            ForEach(Array(parts.enumerated()), id: \.offset) { idx, part in
+                                let target = "/" + parts[0...idx].joined(separator: "/")
+                                let isCurrent = idx == parts.count - 1
+                                Image(systemName: "chevron.right")
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary)
+                                Button(part) {
+                                    guard !isCurrent else { return }
+                                    triggerNavHaptic()
+                                    Task { await loadDir(target, direction: .backward) }
+                                }
+                                .font(.caption.monospaced().weight(isCurrent ? .bold : .regular))
+                                .foregroundColor(isCurrent ? .primary : .accentColor)
+                                .padding(.horizontal, 2)
+                                .padding(.vertical, 2)
+                            }
+
+                            Color.clear
+                                .frame(width: 1, height: 1)
+                                .id("local_crumb_end")
+                        }
+                        .padding(.leading, 12)
+                        .padding(.trailing, loading ? 4 : 12)
+                        .padding(.vertical, 8)
+                    }
+                    .onChange(of: currentPath) { _ in
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            proxy.scrollTo("local_crumb_end", anchor: .trailing)
                         }
                     }
-                    .padding(.leading, 12)
-                    .padding(.trailing, loading ? 4 : 12)
-                    .padding(.vertical, 8)
                 }
 
                 if loading {
-                    HStack(spacing: 5) {
-                        ProgressView()
-                            .controlSize(.mini)
-                        Text(pendingNavLabel ?? "加载中...")
-                            .font(.caption2.weight(.medium))
-                            .foregroundColor(.accentColor)
-                            .lineLimit(1)
-                    }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(Color.accentColor.opacity(0.12), in: Capsule())
-                    .padding(.trailing, 10)
-                    .transition(.opacity.combined(with: .scale(scale: 0.92)))
+                    ProgressView()
+                        .controlSize(.mini)
+                        .padding(.trailing, 10)
+                        .transition(.opacity)
                 }
             }
 
@@ -706,30 +708,24 @@ struct FileManagerView: View {
     }
 
     private func fileRow(_ entry: FileEntry) -> some View {
-        let isOpening = entry.isDir && loading && pendingNavPath == entry.path
-        return Group {
-            if entry.isDir {
+        Group {
+            if entry.isDir && editMode != .active {
                 Button {
                     triggerNavHaptic()
-                    Task { await loadDir(entry.path, label: entry.name) }
+                    Task { await loadDir(entry.path, direction: .forward) }
                 } label: {
-                    fileRowContent(entry, isOpening: isOpening)
+                    fileRowContent(entry)
                 }
-                .buttonStyle(FileRowPressStyle())
-                .disabled(isOpening)
             } else {
-                fileRowContent(entry, isOpening: false)
+                fileRowContent(entry)
             }
         }
-        .listRowBackground(isOpening ? Color.accentColor.opacity(0.10) : nil)
-        .opacity(loading && !isOpening ? 0.55 : 1.0)
-        .animation(.easeInOut(duration: 0.18), value: loading)
         .contextMenu {
             fileContextMenu(entry)
         }
     }
 
-    private func fileRowContent(_ entry: FileEntry, isOpening: Bool) -> some View {
+    private func fileRowContent(_ entry: FileEntry) -> some View {
         HStack(spacing: 10) {
             Image(systemName: entry.isDir ? "folder.fill" : (entry.isVideo ? "film.fill" : (entry.isArchive ? "doc.zipper" : "doc.text")))
                 .foregroundColor(entry.isDir ? .accentColor : .secondary)
@@ -737,26 +733,21 @@ struct FileManagerView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(entry.name)
                     .font(.subheadline)
-                    .foregroundColor(isOpening ? .accentColor : .primary)
+                    .foregroundColor(.primary)
                     .lineLimit(1)
                 HStack(spacing: 8) {
-                    if isOpening {
-                        Text("正在打开...")
-                            .foregroundColor(.accentColor)
-                    } else {
-                        if !entry.isDir {
-                            Text(DateFormatters.formatBytes(entry.size))
-                        }
-                        if let mod = entry.modTime {
-                            Text(DateFormatters.formatShort(mod))
-                        }
+                    if !entry.isDir {
+                        Text(DateFormatters.formatBytes(entry.size))
+                    }
+                    if let mod = entry.modTime {
+                        Text(DateFormatters.formatShort(mod))
                     }
                 }
                 .font(.caption2)
                 .foregroundColor(.secondary)
             }
             Spacer()
-            if downloadingPath == entry.path || isOpening {
+            if downloadingPath == entry.path {
                 ProgressView()
                     .controlSize(.small)
             } else if entry.isDir {
@@ -982,30 +973,60 @@ struct FileManagerView: View {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
     }
 
-    private func loadDir(_ path: String, label: String? = nil, allowFileFallback: Bool = true) async {
+    private func animateDirectoryTransition(_ direction: FileNavDirection) {
+        if reduceMotion || direction == .neutral {
+            contentSlideOffset = 0
+            contentOpacity = 0.0
+            withAnimation(.easeOut(duration: 0.20)) {
+                contentOpacity = 1.0
+            }
+            return
+        }
+        contentSlideOffset = direction == .forward ? 22 : -22
+        contentOpacity = 0.0
+        withAnimation(.spring(response: 0.30, dampingFraction: 1.0)) {
+            contentSlideOffset = 0
+            contentOpacity = 1.0
+        }
+    }
+
+    private func loadDir(_ path: String, direction: FileNavDirection = .neutral, allowFileFallback: Bool = true) async {
         guard !selectedSession.isEmpty else { return }
         loadGeneration += 1
         let gen = loadGeneration
-        withAnimation(.easeInOut(duration: 0.16)) {
+        let prevPath = currentPath
+        let prevEntries = entries
+        let isDifferentDir = (path != currentPath) || entries.isEmpty
+
+        if isDifferentDir {
+            currentPath = path
+            selection.removeAll()
+            isTransitionLoading = true
             loading = true
-            pendingNavPath = path
-            pendingNavLabel = label
+            animateDirectoryTransition(direction)
+        } else {
+            withAnimation(.easeInOut(duration: 0.16)) {
+                loading = true
+            }
         }
+
         defer {
             if gen == loadGeneration {
-                withAnimation(.easeInOut(duration: 0.18)) {
+                withAnimation(.easeOut(duration: 0.18)) {
                     loading = false
-                    pendingNavPath = nil
-                    pendingNavLabel = nil
+                    isTransitionLoading = false
                 }
             }
         }
+
         do {
             let res = try await store.api.listFiles(session: selectedSession, path: path, detail: true)
             guard gen == loadGeneration else { return }
-            withAnimation(.easeInOut(duration: 0.16)) {
+            let sorted = Self.sortedEntries(res.entries)
+            withAnimation(.easeOut(duration: 0.20)) {
                 currentPath = res.path
-                entries = Self.sortedEntries(res.entries)
+                entries = sorted
+                isTransitionLoading = false
             }
         } catch {
             guard gen == loadGeneration else { return }
@@ -1018,8 +1039,15 @@ struct FileManagerView: View {
                     let parent = (path as NSString).deletingLastPathComponent
                     let fallback = parent.isEmpty ? "/" : parent
                     store.showToast(.info, title: "目标为挂载文件，已定位至上级目录", detail: "\(path) → \(fallback)")
-                    await loadDir(fallback, label: "返回上级目录", allowFileFallback: false)
+                    await loadDir(fallback, direction: .backward, allowFileFallback: false)
                     return
+                }
+                if isDifferentDir {
+                    withAnimation(.easeOut(duration: 0.18)) {
+                        currentPath = prevPath
+                        entries = prevEntries
+                        isTransitionLoading = false
+                    }
                 }
                 store.showToast(.error, title: "读取目录失败", detail: detail)
             }
@@ -1457,40 +1485,125 @@ struct FileManagerView: View {
     }
 }
 
-struct FileRowPressStyle: ButtonStyle {
+enum FileNavDirection {
+    case forward
+    case backward
+    case neutral
+}
+
+struct FileFlatRowButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(configuration.isPressed ? Color.accentColor.opacity(0.10) : Color.clear)
+                Color(UIColor.systemFill).opacity(configuration.isPressed ? 0.45 : 0.0)
             )
-            .scaleEffect(configuration.isPressed ? 0.985 : 1.0)
-            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+            .animation(
+                configuration.isPressed ? nil : .easeOut(duration: 0.18),
+                value: configuration.isPressed
+            )
     }
 }
 
 struct FileLoadingProgressStrip: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var travel = false
+    @State private var pulse = false
 
     var body: some View {
-        GeometryReader { geo in
-            let barWidth = max(44, geo.size.width * 0.32)
-            ZStack(alignment: .leading) {
-                Color.accentColor.opacity(0.14)
-                Capsule()
-                    .fill(Color.accentColor)
-                    .frame(width: barWidth, height: 2.5)
-                    .offset(x: travel ? geo.size.width : -barWidth)
-                    .animation(.linear(duration: 0.95).repeatForever(autoreverses: false), value: travel)
+        Group {
+            if reduceMotion {
+                Rectangle()
+                    .fill(Color.accentColor.opacity(pulse ? 0.55 : 0.18))
+                    .onAppear {
+                        withAnimation(.easeInOut(duration: 0.85).repeatForever(autoreverses: true)) {
+                            pulse = true
+                        }
+                    }
+                    .onDisappear { pulse = false }
+            } else {
+                GeometryReader { geo in
+                    let barWidth = max(56, geo.size.width * 0.36)
+                    ZStack(alignment: .leading) {
+                        Color.accentColor.opacity(0.12)
+                        Capsule()
+                            .fill(
+                                LinearGradient(
+                                    colors: [
+                                        Color.accentColor.opacity(0.0),
+                                        Color.accentColor,
+                                        Color.accentColor.opacity(0.0),
+                                    ],
+                                    startPoint: .leading,
+                                    endPoint: .trailing
+                                )
+                            )
+                            .frame(width: barWidth, height: 2)
+                            .offset(x: travel ? geo.size.width : -barWidth)
+                            .animation(.linear(duration: 0.9).repeatForever(autoreverses: false), value: travel)
+                    }
+                    .clipped()
+                }
+                .onAppear { travel = true }
+                .onDisappear { travel = false }
             }
-            .clipped()
         }
-        .frame(height: 2.5)
+        .frame(height: 2)
+    }
+}
+
+struct FileSkeletonRow: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let index: Int
+    @State private var shimmer = false
+
+    private static let titleWidths: [CGFloat] = [148, 186, 128, 168, 138, 174]
+    private static let subtitleWidths: [CGFloat] = [92, 114, 84, 108, 96, 120]
+
+    private var titleWidth: CGFloat {
+        Self.titleWidths[abs(index) % Self.titleWidths.count]
+    }
+
+    private var subtitleWidth: CGFloat {
+        Self.subtitleWidths[abs(index) % Self.subtitleWidths.count]
+    }
+
+    private var pulseOpacity: Double {
+        if reduceMotion { return 0.62 }
+        return shimmer ? 0.90 : 0.42
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .fill(Color(UIColor.tertiarySystemFill))
+                .frame(width: 24, height: 22)
+
+            VStack(alignment: .leading, spacing: 5) {
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .fill(Color(UIColor.tertiarySystemFill))
+                    .frame(width: titleWidth, height: 13)
+
+                RoundedRectangle(cornerRadius: 3, style: .continuous)
+                    .fill(Color(UIColor.quaternarySystemFill))
+                    .frame(width: subtitleWidth, height: 10)
+            }
+
+            Spacer(minLength: 8)
+
+            RoundedRectangle(cornerRadius: 3, style: .continuous)
+                .fill(Color(UIColor.quaternarySystemFill))
+                .frame(width: 10, height: 12)
+        }
+        .padding(.vertical, 4)
+        .opacity(pulseOpacity)
         .onAppear {
-            travel = true
+            guard !reduceMotion else { return }
+            withAnimation(.easeInOut(duration: 0.85).repeatForever(autoreverses: true)) {
+                shimmer = true
+            }
         }
         .onDisappear {
-            travel = false
+            shimmer = false
         }
     }
 }

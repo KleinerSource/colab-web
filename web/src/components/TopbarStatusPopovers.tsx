@@ -58,26 +58,6 @@ function summarizeAccountHardware(accSessions: SessionInfo[]): string {
     .join(' / ');
 }
 
-function formatRetrySummary(job: Job): string {
-  const attempt = job.attempt || 1;
-  const retries = Math.max(0, attempt - 1);
-  if (job.max_retries) {
-    if (job.status === 'retrying') {
-      return `已重试 ${attempt}/${job.max_retries} 次`;
-    }
-    return retries > 0
-      ? `第 ${attempt}/${job.max_retries} 次（已重试 ${retries} 次）`
-      : `第 ${attempt}/${job.max_retries} 次`;
-  }
-  if (job.status === 'retrying') {
-    return `已失败 ${attempt} 次 · 自动重试`;
-  }
-  if (attempt > 1) {
-    return `第 ${attempt} 次（已重试 ${retries} 次）`;
-  }
-  return '首次尝试（重试 0 次）';
-}
-
 export const TopbarStatusPopovers: React.FC<TopbarStatusPopoversProps> = ({
   activeProvisionJobs,
   accounts,
@@ -315,7 +295,7 @@ export const TopbarStatusPopovers: React.FC<TopbarStatusPopoversProps> = ({
       )}
 
       {openPopover === 'provision' && activeProvisionJobs.length > 0 && (
-        <div className="absolute right-0 top-full mt-2 z-40 w-[340px] sm:w-[420px] max-w-[calc(100vw-1.5rem)] rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden">
+        <div className="absolute right-0 top-full mt-2 z-40 w-[360px] sm:w-[440px] max-w-[calc(100vw-1.5rem)] rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden">
           <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
               <RefreshCw className="w-4 h-4 text-amber-500 animate-spin shrink-0" />
@@ -330,7 +310,7 @@ export const TopbarStatusPopovers: React.FC<TopbarStatusPopoversProps> = ({
             </div>
           </div>
 
-          <div className="max-h-80 overflow-y-auto p-2.5 space-y-2">
+          <div className="max-h-80 overflow-y-auto p-2 space-y-1.5">
             {activeProvisionJobs.map((job) => {
               const matchedAcc = accounts.find(
                 (a) => a.id === job.account_id || (job.account_name && a.name === job.account_name)
@@ -343,75 +323,94 @@ export const TopbarStatusPopovers: React.FC<TopbarStatusPopoversProps> = ({
                   ? Math.max(0, Math.ceil((new Date(job.next_retry_at).getTime() - nowMs) / 1000))
                   : 0;
               const isBusy = busyJobId === job.id;
+              const badgeTitle =
+                job.status === 'running'
+                  ? `第 ${attempt} 次尝试中`
+                  : job.status === 'retrying' && !isBusy
+                  ? `等待重试 · ${remainSec}s 后第 ${attempt + 1} 次`
+                  : job.status === 'retrying'
+                  ? '正在触发重试'
+                  : '排队等待分配';
 
               return (
                 <div
                   key={job.id}
-                  className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 p-3 space-y-2"
+                  className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 p-2.5 space-y-1.5"
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 min-w-0">
+                    <div className="flex items-center gap-1.5 min-w-0 flex-1">
                       <AccountBadge name={accountName} color={accountColor} compact />
-                      <span className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate">
+                      <span
+                        className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate"
+                        title={job.title}
+                      >
                         {job.title}
                       </span>
                     </div>
-                  </div>
 
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span
-                      className={`inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full font-medium ${
-                        job.status === 'retrying'
-                          ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
-                          : 'bg-sky-500/15 text-sky-600 dark:text-sky-400'
-                      }`}
-                    >
-                      {job.status === 'running' && (
-                        <>
-                          <Loader2 className="w-3 h-3 animate-spin shrink-0" />
-                          第 {attempt} 次尝试中
-                        </>
-                      )}
+                    <div className="flex items-center gap-1 shrink-0">
+                      <span
+                        title={badgeTitle}
+                        className={`h-6 px-2 rounded-full text-[11px] leading-none font-medium inline-flex items-center gap-1 whitespace-nowrap shrink-0 ${
+                          job.status === 'retrying'
+                            ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                            : 'bg-sky-500/15 text-sky-600 dark:text-sky-400'
+                        }`}
+                      >
+                        {job.status === 'running' && (
+                          <>
+                            <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+                            <span>第 {attempt} 次</span>
+                          </>
+                        )}
+                        {job.status === 'retrying' && !isBusy && (
+                          <>
+                            <Clock className="w-3 h-3 shrink-0" />
+                            <span>
+                              {remainSec}s · 第 {attempt + 1} 次
+                            </span>
+                          </>
+                        )}
+                        {job.status === 'retrying' && isBusy && (
+                          <>
+                            <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+                            <span>第 {attempt + 1} 次</span>
+                          </>
+                        )}
+                        {job.status === 'pending' && <span>排队中</span>}
+                      </span>
+
                       {job.status === 'retrying' && !isBusy && (
-                        <>
-                          <Clock className="w-3 h-3 shrink-0" />
-                          等待重试 · {remainSec}s 后第 {attempt + 1} 次
-                        </>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          title="立即重试"
+                          aria-label="立即重试"
+                          onClick={() => void handleRetryNow(job.id)}
+                          className="w-6 h-6 inline-flex items-center justify-center rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 disabled:opacity-50 cursor-pointer shrink-0 transition-colors"
+                        >
+                          <Play className="w-3 h-3 fill-current" />
+                        </button>
                       )}
-                      {job.status === 'pending' && '排队等待分配'}
-                    </span>
 
-                    <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
-                      {formatRetrySummary(job)}
-                    </span>
-                  </div>
-
-                  {(job.hint || job.last_error) && (
-                    <div className="text-[11px] text-amber-800 dark:text-amber-300/90 bg-amber-500/10 border border-amber-500/20 rounded-lg px-2.5 py-1.5 line-clamp-2 break-words">
-                      {job.hint || job.last_error}
-                    </div>
-                  )}
-
-                  <div className="flex items-center justify-end gap-1.5 pt-0.5">
-                    {job.status === 'retrying' && !isBusy && (
                       <button
                         type="button"
                         disabled={isBusy}
-                        onClick={() => void handleRetryNow(job.id)}
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 disabled:opacity-50 cursor-pointer"
+                        title="取消任务"
+                        aria-label="取消任务"
+                        onClick={() => void handleCancelJob(job.id)}
+                        className="w-6 h-6 inline-flex items-center justify-center rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-600 dark:text-rose-400 disabled:opacity-50 cursor-pointer shrink-0 transition-colors"
                       >
-                        <Play className="w-2.5 h-2.5 fill-current" /> 立即重试
+                        <Square className="w-2.5 h-2.5 fill-current" />
                       </button>
-                    )}
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => void handleCancelJob(job.id)}
-                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] bg-rose-500/15 hover:bg-rose-500/25 text-rose-600 dark:text-rose-400 disabled:opacity-50 cursor-pointer"
-                    >
-                      <Square className="w-2.5 h-2.5 fill-current" /> 取消
-                    </button>
+                    </div>
                   </div>
+
+                  {(job.hint || job.last_error) && (
+                    <div className="text-[11px] leading-snug text-amber-800 dark:text-amber-300/90 bg-amber-500/10 border border-amber-500/20 rounded-lg px-2 py-1 line-clamp-2 break-words">
+                      {job.hint || job.last_error}
+                    </div>
+                  )}
                 </div>
               );
             })}

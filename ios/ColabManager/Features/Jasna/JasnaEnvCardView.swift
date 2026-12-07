@@ -21,6 +21,7 @@ struct JasnaEnvCardView: View {
     let onOpenDeployLogs: (JasnaDeployStatus) -> Void
     let onConfirmDeploy: (String) -> Void
     var isLoadingOverview: Bool = false
+    var activating: Bool = false
     var upgradingWorker: Bool = false
     var onUpgradeWorker: (() -> Void)? = nil
     var onConfigureDrive: () -> Void = {}
@@ -102,6 +103,9 @@ struct JasnaEnvCardView: View {
         }
         if overview.env.activated {
             return ("\(base) · 已激活", .green, "checkmark.circle.fill")
+        }
+        if activating {
+            return ("\(base) · 激活中...", .blue, "arrow.triangle.2.circlepath")
         }
         return ("\(base) · 待激活", .orange, "key")
     }
@@ -196,15 +200,29 @@ struct JasnaEnvCardView: View {
                     }
                     let jasnaBadge = jasnaStatusBadge
                     if overview.env.jasnaInstalled && !overview.env.activated {
-                        Button(action: onActivate) {
-                            StatusBadge(
-                                text: jasnaBadge.text,
-                                color: jasnaBadge.color,
-                                icon: jasnaBadge.icon,
-                                compact: true
-                            )
+                        if activating {
+                            HStack(spacing: 4) {
+                                ProgressView()
+                                    .controlSize(.mini)
+                                Text(jasnaBadge.text)
+                                    .font(.caption2.weight(.semibold))
+                                    .lineLimit(1)
+                            }
+                            .foregroundColor(AppTheme.readableTint(.blue, for: colorScheme))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(Color.blue.opacity(colorScheme == .dark ? 0.16 : 0.13), in: Capsule())
+                        } else {
+                            Button(action: onActivate) {
+                                StatusBadge(
+                                    text: jasnaBadge.text,
+                                    color: jasnaBadge.color,
+                                    icon: jasnaBadge.icon,
+                                    compact: true
+                                )
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
                     } else {
                         StatusBadge(
                             text: jasnaBadge.text,

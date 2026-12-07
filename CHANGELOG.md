@@ -2,6 +2,16 @@
 
 本项目所有重要版本变更均记录在此文件中。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，版本号遵循语义化版本规范。
 
+## [0.9.19] - 2026-12-07
+
+### 界面与体验优化
+
+- **优化 Web 与 iOS Jasna 在线激活为后台非阻塞执行（[`JasnaStudio.tsx`](web/src/pages/JasnaStudio.tsx)、[`AppStore.swift`](ios/ColabManager/Core/State/AppStore.swift)、[`APIClient.swift`](ios/ColabManager/Core/Network/APIClient.swift)、[`JasnaStudioView.swift`](ios/ColabManager/Features/Jasna/JasnaStudioView.swift)、[`JasnaEnvCardView.swift`](ios/ColabManager/Features/Jasna/JasnaEnvCardView.swift)）**：提交激活码后立即关闭弹窗/Sheet 并转入后台异步校验，不再长时间锁定占用界面；对应节点状态徽标实时显示「激活中...」，校验完成后自动弹出结果 Toast 并刷新节点与任务池状态（同时将客户端 `jasnaActivate` 超时调整为 `130` 秒与后端对齐）。
+- **重新设计 iOS 文件管理目录切换动效与点击反馈（[`FileManagerView.swift`](ios/ColabManager/Features/More/Files/FileManagerView.swift)、[`RcloneFilesPanelView.swift`](ios/ColabManager/Features/More/Files/RcloneFilesPanelView.swift)）**：
+  - 移除本地 `List` 行叠加在原生按压态之上的 `FileRowPressStyle` 缩放与圆角蓝框，云盘列表行统一改为贴合整行、无缩放的 `FileFlatRowButtonStyle`。
+  - 移除目录切换时的「正在打开...」「.. 正在返回上一级...」「返回中...」及面包屑文字加载胶囊，改为带空间方向感（进子目录向右、返上级向左）的临界阻尼弹簧过渡动画与呼吸光效骨架屏 `FileSkeletonRow`，配合顶部 2pt 渐变流动进度条与面包屑自动滚动。
+- **精简顶栏「后台创建任务」浮层卡片布局（[`TopbarStatusPopovers.tsx`](web/src/components/TopbarStatusPopovers.tsx)）**：移除冗余的 `第 xx 次（已重试 xx 次）` 摘要行与底部按钮行，将精简版次数徽标（`第 N 次` / `{remainSec}s · 第 N 次`）以及纯图标「立即重试」「取消」按钮收拢到标题行右侧同排显示，并压缩卡片内边距提升列表紧凑度。
+
 ## [0.9.18] - 2026-12-07
 
 ### 界面与体验优化

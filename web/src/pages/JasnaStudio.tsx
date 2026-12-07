@@ -169,6 +169,13 @@ function getProgressBarColor(stage: string): string {
   }
 }
 
+const globalActivatingSessions = new Set<string>();
+const activatingListeners = new Set<() => void>();
+
+function notifyActivatingSessions() {
+  activatingListeners.forEach((fn) => fn());
+}
+
 export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   sessions,
   allSessions,
@@ -391,7 +398,20 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   const [deletingRecordKey, setDeletingRecordKey] = useState<string>('');
   const [resumingTaskId, setResumingTaskId] = useState<string>('');
   const [startingTaskId, setStartingTaskId] = useState<string>('');
-  const [activating, setActivating] = useState(false);
+  const [, setActivatingSessionsVersion] = useState(0);
+  const activating = Boolean(session && globalActivatingSessions.has(session));
+  const mountedRef = useRef(true);
+  const currentSessionRef = useRef(session);
+  currentSessionRef.current = session;
+  useEffect(() => {
+    mountedRef.current = true;
+    const onUpdate = () => setActivatingSessionsVersion((v) => v + 1);
+    activatingListeners.add(onUpdate);
+    return () => {
+      mountedRef.current = false;
+      activatingListeners.delete(onUpdate);
+    };
+  }, []);
   const [inlineLicenseCode, setInlineLicenseCode] = useState('');
   const [activateModalOpen, setActivateModalOpen] = useState(false);
 
@@ -1323,41 +1343,56 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
 
   const handleActivateNow = async () => {
     if (!session || !sessionExists) return;
+    const targetSession = session;
+    const targetLabel = selectedSessInfo?.name || targetSession;
+    if (globalActivatingSessions.has(targetSession)) return;
     const code = inlineLicenseCode.trim();
     if (!code) {
       pushToast({ type: 'error', title: '请输入 Jasna 激活码' });
       return;
     }
-    setActivating(true);
+
+    setInlineLicenseCode('');
+    setActivateModalOpen(false);
+    globalActivatingSessions.add(targetSession);
+    notifyActivatingSessions();
+    pushToast({
+      type: 'info',
+      title: `已提交后台激活（${targetLabel}）`,
+      detail: '正在远端校验激活码，完成后自动通知，可继续其他操作',
+    });
+
     try {
-      await api.jasnaActivate(session, code);
-      setInlineLicenseCode('');
-      setActivateModalOpen(false);
-      setOverview((prev) =>
-        prev
-          ? {
-              ...prev,
-              env: {
-                ...prev.env,
-                activated: true,
-              },
-            }
-          : prev
-      );
+      await api.jasnaActivate(targetSession, code);
+      globalActivatingSessions.delete(targetSession);
+      notifyActivatingSessions();
       pushToast({
         type: 'success',
-        title: 'Jasna 在线激活成功',
+        title: `Jasna 在线激活成功（${targetLabel}）`,
         detail: '激活状态已保存在目标设备，本地已自动清除激活码',
       });
-      await fetchOverview(true, true);
+      if (mountedRef.current && currentSessionRef.current === targetSession) {
+        setOverview((prev) =>
+          prev
+            ? {
+                ...prev,
+                env: {
+                  ...prev.env,
+                  activated: true,
+                },
+              }
+            : prev
+        );
+        void fetchOverview(true, true);
+      }
     } catch (err) {
+      globalActivatingSessions.delete(targetSession);
+      notifyActivatingSessions();
       pushToast({
         type: 'error',
-        title: '在线激活失败',
+        title: `在线激活失败（${targetLabel}）`,
         detail: err instanceof Error ? err.message : String(err),
       });
-    } finally {
-      setActivating(false);
     }
   };
 
@@ -2262,6 +2297,8 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                       ? 'bg-emerald-500/15 text-emerald-500'
                       : !overview?.env.jasna_installed
                       ? 'bg-rose-500/15 text-rose-400'
+                      : !overview?.env.activated && activating
+                      ? 'bg-sky-500/15 text-sky-400'
                       : !overview?.env.activated
                       ? 'bg-amber-500/15 text-amber-400'
                       : 'bg-emerald-500/15 text-emerald-500'
@@ -2278,6 +2315,11 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                     `运行中 ${activeTaskCount}/${maxConcurrent}`
                   ) : !overview?.env.jasna_installed ? (
                     '未部署 Jasna'
+                  ) : !overview?.env.activated && activating ? (
+                    <>
+                      <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                      激活中...
+                    </>
                   ) : !overview?.env.activated ? (
                     '未激活'
                   ) : (
@@ -2858,6 +2900,16 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                       return (
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full leading-4 font-medium bg-emerald-500/15 text-emerald-400">
                           <CheckCircle2 className="w-3 h-3" /> {baseLabel} · 已激活
+                        </span>
+                      );
+                    }
+                    if (activating) {
+                      return (
+                        <span
+                          title="正在后台校验激活码，完成后自动更新状态"
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full leading-4 font-medium bg-sky-500/15 text-sky-400 border border-sky-500/25"
+                        >
+                          <Loader2 className="w-3 h-3 animate-spin" /> {baseLabel} · 激活中...
                         </span>
                       );
                     }
@@ -4260,12 +4312,9 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
       <Modal
         open={activateModalOpen && sessionExists}
         onClose={() => {
-          if (!activating) {
-            setActivateModalOpen(false);
-            setInlineLicenseCode('');
-          }
+          setActivateModalOpen(false);
+          setInlineLicenseCode('');
         }}
-        busy={activating}
         maxWidth="md"
         icon={<KeyRound className="w-4 h-4 text-amber-500" />}
         title={
@@ -4293,29 +4342,29 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
               value={inlineLicenseCode}
               onChange={(e) => setInlineLicenseCode(e.target.value)}
               placeholder="输入 Jasna 激活码 (--online)"
-              disabled={activating}
               className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs font-mono"
             />
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              提交后将自动关闭弹窗并在后台完成激活校验，不影响继续操作。
+            </p>
           </div>
           <div className="flex justify-end gap-2 pt-1">
             <button
               type="button"
-              disabled={activating}
               onClick={() => {
                 setActivateModalOpen(false);
                 setInlineLicenseCode('');
               }}
-              className="px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-40"
+              className="px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
             >
               取消
             </button>
             <button
               type="submit"
-              disabled={activating || !inlineLicenseCode.trim()}
+              disabled={!inlineLicenseCode.trim()}
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold cursor-pointer disabled:opacity-40"
             >
-              {activating && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-              {activating ? '激活中...' : '在线激活'}
+              在线激活
             </button>
           </div>
         </form>

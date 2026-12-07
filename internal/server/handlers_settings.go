@@ -38,8 +38,7 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		ColabRuntimeHoursPro           *float64            `json:"colab_runtime_hours_pro"`
 		ColabRuntimeHoursProPlus       *float64            `json:"colab_runtime_hours_pro_plus"`
 		ColabDispatchMinRemainingHours *map[string]float64 `json:"colab_dispatch_min_remaining_hours"`
-		ColabAutoReleaseIdleEnabled    *bool               `json:"colab_auto_release_idle_enabled"`
-		ColabAutoReleaseIdleHours      *float64            `json:"colab_auto_release_idle_hours"`
+		ColabAutoReleaseIdleDevices    *map[string]bool    `json:"colab_auto_release_idle_devices"`
 		ClearTelegramToken             bool                `json:"clear_telegram_token"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
@@ -69,10 +68,12 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if body.ColabAutoReleaseIdleHours != nil {
-		v := *body.ColabAutoReleaseIdleHours
-		if math.IsNaN(v) || math.IsInf(v, 0) || v < config.MinColabAutoReleaseIdleHours || v > config.MaxColabAutoReleaseIdleHours {
-			writeError(w, http.StatusBadRequest, "空闲自动释放剩余时长阈值必须在 0.1 到 72 小时之间", "")
+	var validatedAutoReleaseDevices map[string]bool
+	if body.ColabAutoReleaseIdleDevices != nil {
+		var valErr error
+		validatedAutoReleaseDevices, valErr = config.ValidateColabAutoReleaseIdleDevices(*body.ColabAutoReleaseIdleDevices)
+		if valErr != nil {
+			writeError(w, http.StatusBadRequest, valErr.Error(), "")
 			return
 		}
 	}
@@ -108,11 +109,8 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		if body.ColabDispatchMinRemainingHours != nil {
 			c.ColabDispatchMinRemainingHours = validatedDispatchLimits
 		}
-		if body.ColabAutoReleaseIdleEnabled != nil {
-			c.ColabAutoReleaseIdleEnabled = *body.ColabAutoReleaseIdleEnabled
-		}
-		if body.ColabAutoReleaseIdleHours != nil {
-			c.ColabAutoReleaseIdleHours = *body.ColabAutoReleaseIdleHours
+		if body.ColabAutoReleaseIdleDevices != nil {
+			c.ColabAutoReleaseIdleDevices = validatedAutoReleaseDevices
 		}
 		c.AutoRefreshSec = body.AutoRefreshSec
 		c.Language = body.Language

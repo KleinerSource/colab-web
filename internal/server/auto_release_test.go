@@ -13,11 +13,35 @@ import (
 
 func TestSelectIdleColabSessionsForAutoRelease(t *testing.T) {
 	now := time.Now()
-	lowIdle := now.Add(-3*time.Hour - 15*time.Minute) // Pro 4h -> 0.75h remaining
-	plentyIdle := now.Add(-2 * time.Hour)             // Pro 4h -> 2.0h remaining
-	g4LowIdle := now.Add(-23*time.Hour - 20*time.Minute)
+	g4LowIdle := now.Add(-20*time.Hour - 45*time.Minute) // Pro+ 24h -> 3.25h remaining
+	lowIdle := now.Add(-3*time.Hour - 15*time.Minute)   // Pro 4h -> 0.75h remaining
+	plentyIdle := now.Add(-2 * time.Hour)               // Pro 4h -> 2.0h remaining
+	t4LowIdle := now.Add(-3*time.Hour - 45*time.Minute) // Pro 4h -> 0.25h remaining
+	g4KernelBusy := now.Add(-23*time.Hour - 20*time.Minute)
 
 	sessions := []colab.SessionInfo{
+		{
+			Key:                     "acc_a::g4-low",
+			Name:                    "g4-low",
+			Provider:                "colab",
+			AccountID:               "acc_a",
+			Status:                  "IDLE",
+			Accelerator:             "G4",
+			CreatedAt:               &g4LowIdle,
+			MaxRuntimeHours:         24,
+			AccountSubscriptionTier: colab.SubscriptionTierProPlus,
+		},
+		{
+			Key:                     "acc_a::g4-from-gpu-name",
+			Name:                    "g4-from-gpu-name",
+			Provider:                "colab",
+			AccountID:               "acc_a",
+			Status:                  "IDLE",
+			Hardware:                "GPU",
+			CreatedAt:               &g4LowIdle,
+			MaxRuntimeHours:         24,
+			AccountSubscriptionTier: colab.SubscriptionTierProPlus,
+		},
 		{
 			Key:                     "acc_a::l4-low",
 			Name:                    "l4-low",
@@ -41,6 +65,17 @@ func TestSelectIdleColabSessionsForAutoRelease(t *testing.T) {
 			AccountSubscriptionTier: colab.SubscriptionTierPro,
 		},
 		{
+			Key:                     "acc_a::t4-low-no-threshold",
+			Name:                    "t4-low-no-threshold",
+			Provider:                "colab",
+			AccountID:               "acc_a",
+			Status:                  "IDLE",
+			Accelerator:             "T4",
+			CreatedAt:               &t4LowIdle,
+			MaxRuntimeHours:         4,
+			AccountSubscriptionTier: colab.SubscriptionTierPro,
+		},
+		{
 			Key:                     "acc_a::l4-busy",
 			Name:                    "l4-busy",
 			Provider:                "colab",
@@ -59,7 +94,7 @@ func TestSelectIdleColabSessionsForAutoRelease(t *testing.T) {
 			Status:                  "IDLE",
 			ColabKernelStatus:       colab.ColabKernelStatusBusy,
 			Accelerator:             "G4",
-			CreatedAt:               &g4LowIdle,
+			CreatedAt:               &g4KernelBusy,
 			MaxRuntimeHours:         24,
 			AccountSubscriptionTier: colab.SubscriptionTierProPlus,
 		},
@@ -80,19 +115,35 @@ func TestSelectIdleColabSessionsForAutoRelease(t *testing.T) {
 		},
 	}
 
-	disabledCfg := config.DefaultConfig()
-	disabledCfg.ColabAutoReleaseIdleEnabled = false
-	disabledCfg.ColabAutoReleaseIdleHours = 1.0
-	if got := selectIdleColabSessionsForAutoRelease(sessions, disabledCfg, now); len(got) != 0 {
-		t.Fatalf("expected no candidates when disabled, got %+v", got)
+	gpuNamesByKey := map[string][]string{
+		"acc_a::g4-from-gpu-name": {"NVIDIA RTX PRO 6000 Blackwell Server Edition"},
 	}
 
-	enabledCfg := config.DefaultConfig()
-	enabledCfg.ColabAutoReleaseIdleEnabled = true
-	enabledCfg.ColabAutoReleaseIdleHours = 1.0
-	got := selectIdleColabSessionsForAutoRelease(sessions, enabledCfg, now)
-	if len(got) != 1 || got[0].TargetKey != "acc_a::l4-low" || got[0].DeviceType != "L4" {
-		t.Fatalf("expected only idle low-remaining Colab session acc_a::l4-low (L4), got %+v", got)
+	disabledCfg := config.DefaultConfig()
+	disabledCfg.ColabDispatchMinRemainingHours = map[string]float64{"G4": 4.0, "L4": 1.0}
+	if got := selectIdleColabSessionsForAutoRelease(sessions, disabledCfg, now, gpuNamesByKey); len(got) != 0 {
+		t.Fatalf("expected no candidates when no device auto-release is enabled, got %+v", got)
+	}
+
+	// G4 and T4 enabled, L4 off; T4 has no dispatch threshold so T4 must be skipped.
+	cfgG4Only := config.DefaultConfig()
+	cfgG4Only.ColabDispatchMinRemainingHours = map[string]float64{"G4": 4.0, "L4": 1.0}
+	cfgG4Only.ColabAutoReleaseIdleDevices = map[string]bool{"G4": true, "T4": true}
+	gotG4 := selectIdleColabSessionsForAutoRelease(sessions, cfgG4Only, now, gpuNamesByKey)
+	if len(gotG4) != 2 ||
+		gotG4[0].TargetKey != "acc_a::g4-low" || gotG4[0].DeviceType != "G4" || gotG4[0].ThresholdHours != 4.0 ||
+		gotG4[1].TargetKey != "acc_a::g4-from-gpu-name" || gotG4[1].DeviceType != "G4" || gotG4[1].ThresholdHours != 4.0 {
+		t.Fatalf("expected only idle G4 sessions with threshold 4.0, got %+v", gotG4)
+	}
+
+	// Now enable L4 too.
+	cfgG4AndL4 := config.DefaultConfig()
+	cfgG4AndL4.ColabDispatchMinRemainingHours = map[string]float64{"G4": 4.0, "L4": 1.0}
+	cfgG4AndL4.ColabAutoReleaseIdleDevices = map[string]bool{"G4": true, "L4": true, "T4": true}
+	gotBoth := selectIdleColabSessionsForAutoRelease(sessions, cfgG4AndL4, now, gpuNamesByKey)
+	if len(gotBoth) != 3 ||
+		gotBoth[2].TargetKey != "acc_a::l4-low" || gotBoth[2].DeviceType != "L4" || gotBoth[2].ThresholdHours != 1.0 {
+		t.Fatalf("expected G4 + L4 low-remaining idle sessions, got %+v", gotBoth)
 	}
 }
 
@@ -136,8 +187,8 @@ func TestMaybeAutoReleaseIdleColabSessionsStopsEligibleIdleDevice(t *testing.T) 
 	defer store.Close()
 
 	if _, err := store.Update(func(c *config.AppConfig) {
-		c.ColabAutoReleaseIdleEnabled = true
-		c.ColabAutoReleaseIdleHours = 1.0
+		c.ColabDispatchMinRemainingHours = map[string]float64{"T4": 1.0}
+		c.ColabAutoReleaseIdleDevices = map[string]bool{"T4": true}
 	}); err != nil {
 		t.Fatal(err)
 	}

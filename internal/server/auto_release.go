@@ -27,11 +27,10 @@ type autoReleaseCandidate struct {
 	ThresholdHours float64
 }
 
-func selectIdleColabSessionsForAutoRelease(sessions []colab.SessionInfo, cfg config.AppConfig, now time.Time) []autoReleaseCandidate {
-	if !cfg.ColabAutoReleaseIdleEnabled || cfg.ColabAutoReleaseIdleHours <= 0 {
+func selectIdleColabSessionsForAutoRelease(sessions []colab.SessionInfo, cfg config.AppConfig, now time.Time, gpuNamesByKey map[string][]string) []autoReleaseCandidate {
+	if !cfg.HasAnyColabAutoReleaseIdleEnabled() {
 		return nil
 	}
-	threshold := cfg.ColabAutoReleaseIdleHours
 	var out []autoReleaseCandidate
 	seen := make(map[string]struct{}, len(sessions))
 
@@ -67,10 +66,6 @@ func selectIdleColabSessionsForAutoRelease(sessions []colab.SessionInfo, cfg con
 		if maxHours <= 0 {
 			continue
 		}
-		remHours := maxHours - now.Sub(*sess.CreatedAt).Hours()
-		if remHours >= threshold {
-			continue
-		}
 
 		targetKey := strings.TrimSpace(sess.Key)
 		if targetKey == "" {
@@ -82,12 +77,27 @@ func selectIdleColabSessionsForAutoRelease(sessions []colab.SessionInfo, cfg con
 		if _, dup := seen[targetKey]; dup {
 			continue
 		}
-		seen[targetKey] = struct{}{}
 
+		var gpuNames []string
+		if len(gpuNamesByKey) > 0 {
+			gpuNames = gpuNamesByKey[targetKey]
+		}
+		deviceType := config.ResolveColabDeviceType(sess.Accelerator, sess.Hardware, sess.Variant, gpuNames...)
+		threshold, enabled := cfg.ColabAutoReleaseThresholdForDevice(deviceType)
+		if !enabled {
+			continue
+		}
+
+		remHours := maxHours - now.Sub(*sess.CreatedAt).Hours()
+		if remHours >= threshold {
+			continue
+		}
+
+		seen[targetKey] = struct{}{}
 		out = append(out, autoReleaseCandidate{
 			TargetKey:      targetKey,
 			AccountID:      strings.TrimSpace(sess.AccountID),
-			DeviceType:     config.ResolveColabDeviceType(sess.Accelerator, sess.Hardware, sess.Variant),
+			DeviceType:     deviceType,
 			RemainingHours: remHours,
 			ThresholdHours: threshold,
 		})
@@ -125,11 +135,27 @@ func (s *Server) maybeAutoReleaseIdleColabSessions(sessions []colab.SessionInfo)
 		return
 	}
 	cfg := s.store.Get()
-	if !cfg.ColabAutoReleaseIdleEnabled || cfg.ColabAutoReleaseIdleHours <= 0 {
+	if !cfg.HasAnyColabAutoReleaseIdleEnabled() {
 		return
 	}
+	var gpuNamesByKey map[string][]string
+	if s.telemetry != nil {
+		gpuNamesByKey = make(map[string][]string, len(sessions))
+		for _, sess := range sessions {
+			targetKey := strings.TrimSpace(sess.Key)
+			if targetKey == "" {
+				targetKey = colab.FormatSessionRef(sess.AccountID, sess.Name)
+			}
+			if targetKey == "" {
+				continue
+			}
+			if names := s.telemetry.CachedGPUNames(targetKey); len(names) > 0 {
+				gpuNamesByKey[targetKey] = names
+			}
+		}
+	}
 	now := time.Now()
-	candidates := selectIdleColabSessionsForAutoRelease(sessions, cfg, now)
+	candidates := selectIdleColabSessionsForAutoRelease(sessions, cfg, now, gpuNamesByKey)
 	if len(candidates) == 0 {
 		return
 	}
@@ -197,9 +223,11 @@ func (s *Server) runAutoReleaseCandidate(cand autoReleaseCandidate) {
 	}()
 
 	latestCfg := s.store.Get()
-	if !latestCfg.ColabAutoReleaseIdleEnabled || latestCfg.ColabAutoReleaseIdleHours <= 0 {
+	latestThreshold, enabled := latestCfg.ColabAutoReleaseThresholdForDevice(cand.DeviceType)
+	if !enabled || cand.RemainingHours >= latestThreshold {
 		return
 	}
+	cand.ThresholdHours = latestThreshold
 	if s.jasna != nil && s.jasna.HasPendingOrActivePoolWork(cand.TargetKey) {
 		nextCooldown = autoReleaseBusyCooldown
 		return

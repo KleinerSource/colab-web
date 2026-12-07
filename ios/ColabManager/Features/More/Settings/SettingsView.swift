@@ -515,8 +515,25 @@ struct SettingsView: View {
                 let rounded = (max(0, min(SessionRuntimeStats.maxColabRuntimeHours, next)) * 100).rounded() / 100
                 if rounded <= 0 {
                     cfg.wrappedValue.colabDispatchMinRemainingHours.removeValue(forKey: deviceType)
+                    cfg.wrappedValue.colabAutoReleaseIdleDevices.removeValue(forKey: deviceType)
                 } else {
                     cfg.wrappedValue.colabDispatchMinRemainingHours[deviceType] = rounded
+                }
+            }
+        )
+    }
+
+    private func autoReleaseIdleBinding(for deviceType: String, cfg: Binding<AppConfig>) -> Binding<Bool> {
+        Binding(
+            get: {
+                (cfg.wrappedValue.colabDispatchMinRemainingHours[deviceType] ?? 0) > 0
+                    && (cfg.wrappedValue.colabAutoReleaseIdleDevices[deviceType] ?? false)
+            },
+            set: { next in
+                if next && (cfg.wrappedValue.colabDispatchMinRemainingHours[deviceType] ?? 0) > 0 {
+                    cfg.wrappedValue.colabAutoReleaseIdleDevices[deviceType] = true
+                } else {
+                    cfg.wrappedValue.colabAutoReleaseIdleDevices.removeValue(forKey: deviceType)
                 }
             }
         )
@@ -525,20 +542,34 @@ struct SettingsView: View {
     private func dispatchLimitRow(id: String, subtitle: String, cfg: Binding<AppConfig>) -> some View {
         let binding = dispatchMinHoursBinding(for: id, cfg: cfg)
         let val = binding.wrappedValue
-        return Stepper(value: binding, in: 0...SessionRuntimeStats.maxColabRuntimeHours, step: 0.5) {
-            HStack {
+        return VStack(alignment: .leading, spacing: 8) {
+            Stepper(value: binding, in: 0...SessionRuntimeStats.maxColabRuntimeHours, step: 0.5) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(id)
+                            .font(.subheadline.weight(.semibold).monospaced())
+                        Text(subtitle)
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                    }
+                    Spacer()
+                    Text(val > 0 ? "< \(SessionRuntimeStats.formatRuntimeHours(val)) 小时停发" : "不限制")
+                        .font(.caption.monospacedDigit())
+                        .foregroundColor(val > 0 ? .orange : .secondary)
+                }
+            }
+
+            Toggle(isOn: autoReleaseIdleBinding(for: id, cfg: cfg)) {
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(id)
-                        .font(.subheadline.weight(.semibold).monospaced())
-                    Text(subtitle)
+                    Text("空闲自动释放")
+                        .font(.caption.weight(.medium))
+                    Text(val > 0 ? "剩余低于 \(SessionRuntimeStats.formatRuntimeHours(val)) 小时且空闲时释放" : "需先设置停发时长")
                         .font(.caption2)
                         .foregroundColor(.secondary)
                 }
-                Spacer()
-                Text(val > 0 ? "< \(SessionRuntimeStats.formatRuntimeHours(val)) 小时停发" : "不限制")
-                    .font(.caption.monospacedDigit())
-                    .foregroundColor(val > 0 ? .orange : .secondary)
             }
+            .disabled(val <= 0)
+            .opacity(val > 0 ? 1.0 : 0.5)
         }
     }
 
@@ -549,20 +580,10 @@ struct SettingsView: View {
                 ForEach(Self.colabDispatchLimitDeviceTypes, id: \.id) { item in
                     dispatchLimitRow(id: item.id, subtitle: item.subtitle, cfg: cfg)
                 }
-
-                Toggle("空闲设备临近回收自动释放", isOn: cfg.colabAutoReleaseIdleEnabled)
-                Stepper(
-                    "空闲低于：\(SessionRuntimeStats.formatRuntimeHours(cfg.colabAutoReleaseIdleHours.wrappedValue)) 小时自动释放",
-                    value: cfg.colabAutoReleaseIdleHours,
-                    in: 0.5...SessionRuntimeStats.maxColabRuntimeHours,
-                    step: 0.5
-                )
-                .disabled(!cfg.colabAutoReleaseIdleEnabled.wrappedValue)
-                .opacity(cfg.colabAutoReleaseIdleEnabled.wrappedValue ? 1.0 : 0.55)
             } header: {
                 Text("派发保护与空闲自动释放")
             } footer: {
-                Text("当对应机型的 Colab 设备剩余时间低于设定下限（0 表示不限）时，调度器暂停向其派发新任务；开启空闲自动释放后，设备在无任务、无下载、无终端命令、GPU 空闲且剩余时间低于阈值时自动释放（右上角点「保存配置」生效）。")
+                Text("按机型配置剩余可用时间低于设定下限（0 表示不限）时暂停派发新任务；对应机型开启「空闲自动释放」后，设备在无任务、无下载、无终端命令、GPU 空闲且剩余时间低于该停发下限时自动释放（右上角点「保存配置」生效）。")
             }
         }
     }

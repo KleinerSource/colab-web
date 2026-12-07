@@ -751,6 +751,16 @@ func TestColabDispatchLimitsAndAutoReleaseConfigNormalization(t *testing.T) {
 	if _, err := ValidateColabDispatchMinRemainingHours(map[string]float64{"l4": 80}); err == nil {
 		t.Fatal("expected error for dispatch limit > 72h")
 	}
+	if _, err := ValidateColabAutoReleaseIdleDevices(map[string]bool{"bad key!": true}); err == nil {
+		t.Fatal("expected error for invalid device type key")
+	}
+	validDevices, err := ValidateColabAutoReleaseIdleDevices(map[string]bool{"g4": true, "l4": false})
+	if err != nil {
+		t.Fatalf("unexpected validation error: %v", err)
+	}
+	if !validDevices["G4"] || len(validDevices) != 1 {
+		t.Fatalf("expected normalized map {G4: true}, got %+v", validDevices)
+	}
 
 	store, err := NewStore(filepath.Join(t.TempDir(), "config.json"), AppOverrides{})
 	if err != nil {
@@ -759,11 +769,11 @@ func TestColabDispatchLimitsAndAutoReleaseConfigNormalization(t *testing.T) {
 	defer store.Close()
 
 	def := store.Get()
-	if def.ColabAutoReleaseIdleEnabled {
-		t.Fatal("expected ColabAutoReleaseIdleEnabled default false")
+	if len(def.ColabAutoReleaseIdleDevices) != 0 {
+		t.Fatalf("expected ColabAutoReleaseIdleDevices default empty, got %+v", def.ColabAutoReleaseIdleDevices)
 	}
-	if def.ColabAutoReleaseIdleHours != DefaultColabAutoReleaseIdleHours {
-		t.Fatalf("expected default auto-release hours %.1f, got %.2f", DefaultColabAutoReleaseIdleHours, def.ColabAutoReleaseIdleHours)
+	if def.HasAnyColabAutoReleaseIdleEnabled() {
+		t.Fatal("expected HasAnyColabAutoReleaseIdleEnabled default false")
 	}
 
 	updated, err := store.Update(func(c *AppConfig) {
@@ -772,8 +782,11 @@ func TestColabDispatchLimitsAndAutoReleaseConfigNormalization(t *testing.T) {
 			"l4": 1.256,
 			"t4": 0, // dropped
 		}
-		c.ColabAutoReleaseIdleEnabled = true
-		c.ColabAutoReleaseIdleHours = 0.01 // clamped to 0.1
+		c.ColabAutoReleaseIdleDevices = map[string]bool{
+			"g4": true,
+			"l4": false, // dropped
+			"t4": true,
+		}
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -784,7 +797,22 @@ func TestColabDispatchLimitsAndAutoReleaseConfigNormalization(t *testing.T) {
 	if _, exists := updated.ColabDispatchMinRemainingHours["T4"]; exists {
 		t.Fatalf("expected zero threshold T4 to be dropped, got %+v", updated.ColabDispatchMinRemainingHours)
 	}
-	if !updated.ColabAutoReleaseIdleEnabled || updated.ColabAutoReleaseIdleHours != MinColabAutoReleaseIdleHours {
-		t.Fatalf("unexpected auto-release settings: enabled=%v hours=%.2f", updated.ColabAutoReleaseIdleEnabled, updated.ColabAutoReleaseIdleHours)
+	if !updated.ColabAutoReleaseIdleDevices["G4"] || !updated.ColabAutoReleaseIdleDevices["T4"] {
+		t.Fatalf("expected G4 and T4 enabled in ColabAutoReleaseIdleDevices, got %+v", updated.ColabAutoReleaseIdleDevices)
+	}
+	if _, exists := updated.ColabAutoReleaseIdleDevices["L4"]; exists {
+		t.Fatalf("expected false L4 to be dropped from ColabAutoReleaseIdleDevices, got %+v", updated.ColabAutoReleaseIdleDevices)
+	}
+	if !updated.HasAnyColabAutoReleaseIdleEnabled() {
+		t.Fatal("expected HasAnyColabAutoReleaseIdleEnabled true")
+	}
+	if th, ok := updated.ColabAutoReleaseThresholdForDevice("g4"); !ok || th != 4 {
+		t.Fatalf("expected G4 threshold 4 (ok=true), got %.2f (ok=%v)", th, ok)
+	}
+	if th, ok := updated.ColabAutoReleaseThresholdForDevice("L4"); ok || th != 0 {
+		t.Fatalf("expected L4 disabled (switch off), got %.2f (ok=%v)", th, ok)
+	}
+	if th, ok := updated.ColabAutoReleaseThresholdForDevice("T4"); ok || th != 0 {
+		t.Fatalf("expected T4 disabled (no dispatch threshold), got %.2f (ok=%v)", th, ok)
 	}
 }

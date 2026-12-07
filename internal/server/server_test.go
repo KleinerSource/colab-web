@@ -1414,12 +1414,11 @@ func TestUpdateSettingsColabDispatchLimitsAndAutoRelease(t *testing.T) {
 	})
 	h := srv.Handler()
 
-	// 1. Valid save with per-device dispatch minimums and idle auto-release enabled.
+	// 1. Valid save with per-device dispatch minimums and per-device idle auto-release enabled.
 	req := httptest.NewRequest(http.MethodPut, "/api/settings", strings.NewReader(`{
 		"auth_mode":"oauth2",
 		"colab_dispatch_min_remaining_hours":{"g4":4,"l4":1},
-		"colab_auto_release_idle_enabled":true,
-		"colab_auto_release_idle_hours":1.5
+		"colab_auto_release_idle_devices":{"g4":true,"l4":false}
 	}`))
 	req.Header.Set("Authorization", "Bearer secret-123")
 	rec := httptest.NewRecorder()
@@ -1431,8 +1430,11 @@ func TestUpdateSettingsColabDispatchLimitsAndAutoRelease(t *testing.T) {
 	if got.ColabDispatchMinRemainingHours["G4"] != 4 || got.ColabDispatchMinRemainingHours["L4"] != 1 {
 		t.Fatalf("expected G4=4, L4=1 dispatch limits, got %+v", got.ColabDispatchMinRemainingHours)
 	}
-	if !got.ColabAutoReleaseIdleEnabled || got.ColabAutoReleaseIdleHours != 1.5 {
-		t.Fatalf("expected auto-release enabled at 1.5h, got enabled=%v hours=%.2f", got.ColabAutoReleaseIdleEnabled, got.ColabAutoReleaseIdleHours)
+	if !got.ColabAutoReleaseIdleDevices["G4"] {
+		t.Fatalf("expected G4 auto-release enabled, got %+v", got.ColabAutoReleaseIdleDevices)
+	}
+	if _, exists := got.ColabAutoReleaseIdleDevices["L4"]; exists {
+		t.Fatalf("expected false L4 auto-release entry omitted, got %+v", got.ColabAutoReleaseIdleDevices)
 	}
 
 	// 2. Partial PUT omitting new fields preserves existing values.
@@ -1444,21 +1446,21 @@ func TestUpdateSettingsColabDispatchLimitsAndAutoRelease(t *testing.T) {
 		t.Fatalf("expected 200 on partial settings save, got %d %s", recKeep.Code, recKeep.Body.String())
 	}
 	kept := store.Get()
-	if kept.ColabDispatchMinRemainingHours["G4"] != 4 || !kept.ColabAutoReleaseIdleEnabled {
+	if kept.ColabDispatchMinRemainingHours["G4"] != 4 || !kept.ColabAutoReleaseIdleDevices["G4"] {
 		t.Fatalf("expected omitted fields preserved, got %+v", kept)
 	}
 
-	// 3. Invalid threshold returns 400.
-	reqBad := httptest.NewRequest(http.MethodPut, "/api/settings", strings.NewReader(`{"auth_mode":"oauth2","colab_auto_release_idle_hours":0.05}`))
+	// 3. Invalid device type key returns 400.
+	reqBad := httptest.NewRequest(http.MethodPut, "/api/settings", strings.NewReader(`{"auth_mode":"oauth2","colab_auto_release_idle_devices":{"bad key!":true}}`))
 	reqBad.Header.Set("Authorization", "Bearer secret-123")
 	recBad := httptest.NewRecorder()
 	h.ServeHTTP(recBad, reqBad)
 	if recBad.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 for out-of-range auto-release hours, got %d %s", recBad.Code, recBad.Body.String())
+		t.Fatalf("expected 400 for invalid auto-release device key, got %d %s", recBad.Code, recBad.Body.String())
 	}
 
-	// 4. Explicit empty map clears dispatch limits.
-	reqClear := httptest.NewRequest(http.MethodPut, "/api/settings", strings.NewReader(`{"auth_mode":"oauth2","colab_dispatch_min_remaining_hours":{},"colab_auto_release_idle_enabled":false}`))
+	// 4. Explicit empty maps clear dispatch limits and auto-release switches.
+	reqClear := httptest.NewRequest(http.MethodPut, "/api/settings", strings.NewReader(`{"auth_mode":"oauth2","colab_dispatch_min_remaining_hours":{},"colab_auto_release_idle_devices":{}}`))
 	reqClear.Header.Set("Authorization", "Bearer secret-123")
 	recClear := httptest.NewRecorder()
 	h.ServeHTTP(recClear, reqClear)
@@ -1466,7 +1468,7 @@ func TestUpdateSettingsColabDispatchLimitsAndAutoRelease(t *testing.T) {
 		t.Fatalf("expected 200 clearing dispatch limits, got %d %s", recClear.Code, recClear.Body.String())
 	}
 	cleared := store.Get()
-	if len(cleared.ColabDispatchMinRemainingHours) != 0 || cleared.ColabAutoReleaseIdleEnabled {
-		t.Fatalf("expected cleared dispatch limits and disabled auto-release, got %+v", cleared)
+	if len(cleared.ColabDispatchMinRemainingHours) != 0 || len(cleared.ColabAutoReleaseIdleDevices) != 0 {
+		t.Fatalf("expected cleared dispatch limits and auto-release devices, got %+v", cleared)
 	}
 }

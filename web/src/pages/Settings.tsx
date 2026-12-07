@@ -333,19 +333,12 @@ export const SettingsPage: React.FC<{
         cleanDispatchLimits[k] = Math.round(num * 100) / 100;
       }
     }
-    const autoReleaseEnabled = Boolean(form.colab_auto_release_idle_enabled);
-    const autoReleaseHours = Number(form.colab_auto_release_idle_hours ?? 1);
-    if (
-      autoReleaseEnabled &&
-      (!Number.isFinite(autoReleaseHours) ||
-        autoReleaseHours < 0.1 ||
-        autoReleaseHours > MAX_COLAB_RUNTIME_HOURS)
-    ) {
-      pushToast({
-        type: 'error',
-        title: `空闲自动释放剩余时长必须在 0.1 到 ${MAX_COLAB_RUNTIME_HOURS} 小时之间`,
-      });
-      return;
+    const rawAutoRelease = form.colab_auto_release_idle_devices || {};
+    const cleanAutoReleaseDevices: Record<string, boolean> = {};
+    for (const [k, enabled] of Object.entries(rawAutoRelease)) {
+      if (enabled && cleanDispatchLimits[k] > 0) {
+        cleanAutoReleaseDevices[k] = true;
+      }
     }
     await persistSection(
       {
@@ -358,11 +351,7 @@ export const SettingsPage: React.FC<{
         colab_runtime_hours_pro: Math.round(proHours * 100) / 100,
         colab_runtime_hours_pro_plus: Math.round(proPlusHours * 100) / 100,
         colab_dispatch_min_remaining_hours: cleanDispatchLimits,
-        colab_auto_release_idle_enabled: autoReleaseEnabled,
-        colab_auto_release_idle_hours:
-          Number.isFinite(autoReleaseHours) && autoReleaseHours >= 0.1
-            ? Math.round(Math.min(MAX_COLAB_RUNTIME_HOURS, autoReleaseHours) * 100) / 100
-            : 1,
+        colab_auto_release_idle_devices: cleanAutoReleaseDevices,
       },
       { successTitle: 'Colab 配置已保存' }
     );
@@ -1318,97 +1307,101 @@ export const SettingsPage: React.FC<{
                           <span>任务派发下限与空闲自动释放</span>
                           <HelpTooltip
                             align="left"
-                            content="按设备类型配置剩余回收时长低于多少小时后不再向其派发新任务（例如 G4 低于 4 小时、L4 低于 1 小时停发；0 或留空表示不限制）。开启空闲自动释放后，设备完全空闲且剩余时长低于设定阈值时将自动释放实例。"
+                            content="按设备类型设置「停止派发新任务」剩余时长下限（0 或留空表示不限制），并可单独开启该机型的「空闲自动释放」开关；开启后，当该机型完全空闲（无任务、无下载、无终端命令且 GPU 空闲）且剩余时长低于其停止派发下限时，将自动释放实例。"
                           />
                         </div>
 
                         <div className="space-y-1.5">
                           <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                            按设备类型停止派发新任务下限（剩余时长低于设定值时暂停派发；留空或 0 表示不限制）
+                            按设备类型设置停止派发剩余时长（留空或 0 表示不限制）；开启「空闲自动释放」后，设备完全空闲且低于该停发时长时将自动释放。
                           </div>
-                          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
                             {COLAB_DISPATCH_LIMIT_DEVICE_TYPES.map((dt) => {
                               const currentVal = form.colab_dispatch_min_remaining_hours?.[dt.id];
+                              const hasLimit = Boolean(currentVal && currentVal > 0);
+                              const autoReleaseOn = hasLimit && Boolean(form.colab_auto_release_idle_devices?.[dt.id]);
                               return (
-                                <div key={dt.id}>
-                                  <label className="flex items-center justify-between gap-1 text-slate-600 dark:text-slate-300 mb-1">
+                                <div
+                                  key={dt.id}
+                                  className={`rounded-xl border p-2.5 space-y-2 transition-colors ${
+                                    autoReleaseOn
+                                      ? 'border-amber-500/40 bg-amber-500/5 dark:bg-amber-500/10'
+                                      : 'border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40'
+                                  }`}
+                                >
+                                  <div className="flex items-center justify-between gap-1 text-slate-600 dark:text-slate-300">
                                     <span className="font-mono font-semibold text-[11px]">{dt.label}</span>
                                     <span className="text-[10px] text-slate-400 truncate">{dt.hint}</span>
-                                  </label>
-                                  <div className="relative">
-                                    <input
-                                      type="number"
-                                      min={0}
-                                      max={MAX_COLAB_RUNTIME_HOURS}
-                                      step="0.5"
-                                      placeholder={dt.placeholder}
-                                      value={currentVal && currentVal > 0 ? currentVal : ''}
-                                      onChange={(e) => {
-                                        const raw = e.target.value;
-                                        const nextMap = { ...(form.colab_dispatch_min_remaining_hours || {}) };
-                                        if (raw === '' || Number(raw) <= 0) {
-                                          delete nextMap[dt.id];
+                                  </div>
+                                  <div className="flex items-center gap-2">
+                                    <span className="text-[11px] text-slate-500 dark:text-slate-400 shrink-0">停止派发</span>
+                                    <div className="relative flex-1 min-w-0">
+                                      <input
+                                        type="number"
+                                        min={0}
+                                        max={MAX_COLAB_RUNTIME_HOURS}
+                                        step="0.5"
+                                        placeholder={dt.placeholder}
+                                        value={currentVal && currentVal > 0 ? currentVal : ''}
+                                        onChange={(e) => {
+                                          const raw = e.target.value;
+                                          const nextMap = { ...(form.colab_dispatch_min_remaining_hours || {}) };
+                                          if (raw === '' || Number(raw) <= 0) {
+                                            delete nextMap[dt.id];
+                                          } else {
+                                            nextMap[dt.id] = Number(raw);
+                                          }
+                                          setForm({
+                                            ...form,
+                                            colab_dispatch_min_remaining_hours: nextMap,
+                                          });
+                                        }}
+                                        className={`${INPUT_SM_CLASS} font-mono pr-10`}
+                                      />
+                                      <span className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[10px] text-slate-400">
+                                        小时
+                                      </span>
+                                    </div>
+                                  </div>
+                                  <div className="pt-2 border-t border-slate-200/70 dark:border-slate-800/70 flex items-center justify-between gap-2">
+                                    <div className="min-w-0">
+                                      <div className="text-[11px] font-medium text-slate-700 dark:text-slate-200">
+                                        空闲自动释放
+                                      </div>
+                                      <div
+                                        className={`text-[10px] truncate ${
+                                          autoReleaseOn
+                                            ? 'text-amber-600 dark:text-amber-400'
+                                            : 'text-slate-400'
+                                        }`}
+                                      >
+                                        {!hasLimit
+                                          ? '设时长后可开'
+                                          : autoReleaseOn
+                                            ? `低于 ${currentVal}h 释放`
+                                            : '仅停发不释放'}
+                                      </div>
+                                    </div>
+                                    <SwitchToggle
+                                      checked={autoReleaseOn}
+                                      disabled={!hasLimit}
+                                      onChange={(next) => {
+                                        const nextAuto = { ...(form.colab_auto_release_idle_devices || {}) };
+                                        if (next && hasLimit) {
+                                          nextAuto[dt.id] = true;
                                         } else {
-                                          nextMap[dt.id] = Number(raw);
+                                          delete nextAuto[dt.id];
                                         }
                                         setForm({
                                           ...form,
-                                          colab_dispatch_min_remaining_hours: nextMap,
+                                          colab_auto_release_idle_devices: nextAuto,
                                         });
                                       }}
-                                      className={`${INPUT_SM_CLASS} font-mono pr-10`}
                                     />
-                                    <span className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[10px] text-slate-400">
-                                      小时
-                                    </span>
                                   </div>
                                 </div>
                               );
                             })}
-                          </div>
-                        </div>
-
-                        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 px-3 py-2.5">
-                          <div className="flex items-center gap-2 min-w-0">
-                            <SwitchToggle
-                              checked={Boolean(form.colab_auto_release_idle_enabled)}
-                              onChange={(next) =>
-                                setForm({
-                                  ...form,
-                                  colab_auto_release_idle_enabled: next,
-                                })
-                              }
-                              label="空闲设备临近回收自动释放"
-                              description="仅在无任务、无下载、无终端命令且 GPU 空闲时自动释放实例"
-                            />
-                          </div>
-                          <div
-                            className={`flex items-center gap-2 shrink-0 ${
-                              form.colab_auto_release_idle_enabled ? '' : 'opacity-50'
-                            }`}
-                          >
-                            <span className="text-[11px] text-slate-500 dark:text-slate-400">剩余低于</span>
-                            <div className="relative w-28">
-                              <input
-                                type="number"
-                                min={0.1}
-                                max={MAX_COLAB_RUNTIME_HOURS}
-                                step="0.5"
-                                disabled={!form.colab_auto_release_idle_enabled}
-                                value={form.colab_auto_release_idle_hours ?? 1}
-                                onChange={(e) =>
-                                  setForm({
-                                    ...form,
-                                    colab_auto_release_idle_hours: Number(e.target.value),
-                                  })
-                                }
-                                className={`${INPUT_SM_CLASS} font-mono pr-10 disabled:cursor-not-allowed`}
-                              />
-                              <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] text-slate-400">
-                                小时
-                              </span>
-                            </div>
-                            <span className="text-[11px] text-slate-500 dark:text-slate-400">自动释放</span>
                           </div>
                         </div>
                       </div>

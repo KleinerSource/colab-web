@@ -135,8 +135,7 @@ final class ModelDecodingTests: XCTestCase {
           "colab_runtime_hours_pro": 3.5,
           "colab_runtime_hours_pro_plus": 20.0,
           "colab_dispatch_min_remaining_hours": {"G4": 4.0, "L4": 1.0},
-          "colab_auto_release_idle_enabled": true,
-          "colab_auto_release_idle_hours": 1.5,
+          "colab_auto_release_idle_devices": {"G4": true},
           "auto_refresh_sec": 20,
           "language": "zh",
           "telegram": {
@@ -152,8 +151,8 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertEqual(fullCfg.colabRuntimeHoursProPlus, 20.0, accuracy: 0.001)
         XCTAssertEqual(fullCfg.colabDispatchMinRemainingHours["G4"] ?? 0, 4.0, accuracy: 0.001)
         XCTAssertEqual(fullCfg.colabDispatchMinRemainingHours["L4"] ?? 0, 1.0, accuracy: 0.001)
-        XCTAssertTrue(fullCfg.colabAutoReleaseIdleEnabled)
-        XCTAssertEqual(fullCfg.colabAutoReleaseIdleHours, 1.5, accuracy: 0.001)
+        XCTAssertEqual(fullCfg.colabAutoReleaseIdleDevices["G4"], true)
+        XCTAssertNil(fullCfg.colabAutoReleaseIdleDevices["L4"])
         XCTAssertFalse(fullCfg.telegram.notifyRuntimeAlert)
         XCTAssertTrue(fullCfg.telegram.notifyJasnaDone)
         XCTAssertEqual(fullCfg.alertLowBalance, 15.5, accuracy: 0.001)
@@ -172,8 +171,7 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertEqual(compatCfg.colabRuntimeHoursPro, 4.0, accuracy: 0.001)
         XCTAssertEqual(compatCfg.colabRuntimeHoursProPlus, 24.0, accuracy: 0.001)
         XCTAssertTrue(compatCfg.colabDispatchMinRemainingHours.isEmpty)
-        XCTAssertFalse(compatCfg.colabAutoReleaseIdleEnabled)
-        XCTAssertEqual(compatCfg.colabAutoReleaseIdleHours, 1.0, accuracy: 0.001)
+        XCTAssertTrue(compatCfg.colabAutoReleaseIdleDevices.isEmpty)
         XCTAssertTrue(compatCfg.telegram.notifyRuntimeAlert)
         XCTAssertEqual(compatCfg.autoRefreshSec, 15)
     }

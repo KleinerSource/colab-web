@@ -2,6 +2,14 @@
 
 本项目所有重要版本变更均记录在此文件中。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，版本号遵循语义化版本规范。
 
+## [0.9.18] - 2026-12-07
+
+### 界面与体验优化
+
+- **空闲设备临近回收自动释放改为按设备类型独立开关并复用停发阈值（后端 + Web + iOS）**：
+  - **后端配置与自动释放逻辑（[`config.go`](internal/config/config.go)、[`handlers_settings.go`](internal/server/handlers_settings.go)、[`auto_release.go`](internal/server/auto_release.go)、[`collector.go`](internal/telemetry/collector.go)）**：移除全局开关 `colab_auto_release_idle_enabled` 与全局时间阈值 `colab_auto_release_idle_hours`，替换为按机型映射的 `colab_auto_release_idle_devices`；新增遥测缓存 GPU 型号辅助查询并仅对已设置正数「停止派发新任务」剩余时长且开启对应机型「空闲自动释放」开关的完全闲置设备触发释放。
+  - **Web 与 iOS 设置页面（[`Settings.tsx`](web/src/pages/Settings.tsx)、[`types/index.ts`](web/src/types/index.ts)、[`SettingsModels.swift`](ios/ColabManager/Core/Models/SettingsModels.swift)、[`SettingsView.swift`](ios/ColabManager/Features/More/Settings/SettingsView.swift)）**：移除底部全局开关与全局时长输入，在 `G4`、`L4`、`T4`、`A100`、`H100`、`V100` 各机型卡片/行内直接集成独立的「空闲自动释放」开关（需先配置停发时长方可开启，清空或设为 0 时自动关闭），并同步更新配置与服务端单元测试（[`config_test.go`](internal/config/config_test.go)、[`auto_release_test.go`](internal/server/auto_release_test.go)、[`server_test.go`](internal/server/server_test.go)、[`ModelDecodingTests.swift`](ios/ColabManagerTests/ModelDecodingTests.swift)）。
+
 ## [0.9.17] - 2026-12-07
 
 ### 性能优化

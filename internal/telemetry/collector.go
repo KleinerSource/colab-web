@@ -468,6 +468,42 @@ func (c *Collector) CachedBusyGPU(rawSession string, maxAge time.Duration) (floa
 	return maxGPUUtilPercent(ce.data)
 }
 
+// CachedGPUNames returns recently observed GPU model names for session without making network calls.
+func (c *Collector) CachedGPUNames(rawSession string) []string {
+	session := c.canonicalKey(rawSession)
+	if session == "" {
+		return nil
+	}
+	c.mu.Lock()
+	ce, ok := c.cache[session]
+	liveProvider := c.liveProvider
+	c.mu.Unlock()
+
+	collect := func(gpus []GPUInfo) []string {
+		if len(gpus) == 0 {
+			return nil
+		}
+		out := make([]string, 0, len(gpus))
+		for _, g := range gpus {
+			if name := strings.TrimSpace(g.Name); name != "" {
+				out = append(out, name)
+			}
+		}
+		return out
+	}
+	if liveProvider != nil {
+		if snap, snapOK := liveProvider(session, 10*time.Minute); snapOK && snap != nil {
+			if names := collect(snap.GPUs); len(names) > 0 {
+				return names
+			}
+		}
+	}
+	if ok && ce.data != nil {
+		return collect(ce.data.GPUs)
+	}
+	return nil
+}
+
 // Invalidate drops any cached telemetry snapshot for session.
 func (c *Collector) Invalidate(session string) {
 	session = c.canonicalKey(session)

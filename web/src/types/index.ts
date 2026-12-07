@@ -1036,8 +1036,7 @@ export interface AppConfig {
   colab_runtime_hours_pro: number;
   colab_runtime_hours_pro_plus: number;
   colab_dispatch_min_remaining_hours?: Record<string, number>;
-  colab_auto_release_idle_enabled?: boolean;
-  colab_auto_release_idle_hours?: number;
+  colab_auto_release_idle_devices?: Record<string, boolean>;
   auto_refresh_sec: number;
   language: string;
   telegram: TelegramConfig;

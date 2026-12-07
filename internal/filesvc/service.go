@@ -25,19 +25,29 @@ import (
 
 var chmodModeRe = regexp.MustCompile(`^[0-7]{3,4}$`)
 
+type remoteExecutor interface {
+	Exec(ctx context.Context, nodeKey, command string, stdin io.Reader) (string, string, error)
+	OpenReadStream(ctx context.Context, nodeKey, remotePath string) (int64, io.ReadCloser, func(), error)
+	OpenWriteStream(ctx context.Context, nodeKey, remotePath string, r io.Reader) error
+}
+
 // Service provides unified remote and local file operations across Colab, SSH, and local Linux nodes.
 type Service struct {
 	colabSvc *colab.Service
-	exec     *transport.Executor
+	exec     remoteExecutor
 	reg      *nodes.Registry
 	store    *config.Store
 }
 
 // NewService constructs a unified file service.
 func NewService(colabSvc *colab.Service, exec *transport.Executor, reg *nodes.Registry, store *config.Store) *Service {
+	var re remoteExecutor
+	if exec != nil {
+		re = exec
+	}
 	return &Service{
 		colabSvc: colabSvc,
-		exec:     exec,
+		exec:     re,
 		reg:      reg,
 		store:    store,
 	}
@@ -500,10 +510,10 @@ func (s *Service) MakeDir(ctx context.Context, session, remotePath string) error
 		return os.MkdirAll(target, 0o755)
 	}
 	_, stderr, err := s.exec.Exec(ctx, nk.Raw, "mkdir -p -- "+shellQuote(target), nil)
-	if err != nil && strings.TrimSpace(stderr) != "" {
-		return errors.New(strings.TrimSpace(stderr))
+	if err != nil {
+		return execErrMessage(stderr, err)
 	}
-	return err
+	return nil
 }
 
 // RemoveFile deletes a single file or directory.
@@ -523,10 +533,10 @@ func (s *Service) RemoveFile(ctx context.Context, session, remotePath string) er
 		return os.RemoveAll(target)
 	}
 	_, stderr, err := s.exec.Exec(ctx, nk.Raw, "rm -rf -- "+shellQuote(target), nil)
-	if err != nil && strings.TrimSpace(stderr) != "" {
-		return errors.New(strings.TrimSpace(stderr))
+	if err != nil {
+		return execErrMessage(stderr, err)
 	}
-	return err
+	return nil
 }
 
 // DeletePaths deletes multiple paths safely.
@@ -572,6 +582,192 @@ func (s *Service) DeletePaths(ctx context.Context, session string, paths []strin
 	return cleaned, nil
 }
 
+func execErrMessage(stderr string, err error) error {
+	if msg := strings.TrimSpace(stderr); msg != "" {
+		return errors.New(msg)
+	}
+	return err
+}
+
+func isSameOrSubpath(parent, target string) bool {
+	p := path.Clean(strings.ReplaceAll(strings.TrimSpace(parent), "\\", "/"))
+	t := path.Clean(strings.ReplaceAll(strings.TrimSpace(target), "\\", "/"))
+	if p == "" || t == "" {
+		return false
+	}
+	if t == p {
+		return true
+	}
+	return strings.HasPrefix(t, strings.TrimRight(p, "/")+"/")
+}
+
+func uniqueLocalCopyPath(dst string) string {
+	if _, err := os.Lstat(dst); err != nil {
+		return dst
+	}
+	dir := filepath.Dir(dst)
+	name := filepath.Base(dst)
+	stem := name
+	ext := ""
+	if info, err := os.Stat(dst); err != nil || !info.IsDir() {
+		ext = filepath.Ext(name)
+		stem = strings.TrimSuffix(name, ext)
+	}
+	for idx := 1; ; idx++ {
+		suffix := "_copy"
+		if idx > 1 {
+			suffix = fmt.Sprintf("_copy%d", idx)
+		}
+		cand := filepath.Join(dir, stem+suffix+ext)
+		if _, err := os.Lstat(cand); err != nil {
+			return cand
+		}
+	}
+}
+
+func moveLocalPath(src, dst string) error {
+	if err := os.Rename(src, dst); err == nil {
+		return nil
+	} else {
+		// Fall back to recursive copy + remove when moving across mount points (EXDEV).
+		if cpErr := copyLocalRecursive(src, dst); cpErr != nil {
+			return err
+		}
+		return os.RemoveAll(src)
+	}
+}
+
+func parseSSHFileOpOutput(stdout string) (map[string]any, error, bool) {
+	const sentinel = "__JASNA_FOP__"
+	for _, line := range strings.Split(strings.ReplaceAll(stdout, "\r\n", "\n"), "\n") {
+		if idx := strings.Index(line, sentinel); idx >= 0 {
+			raw := strings.TrimSpace(line[idx+len(sentinel):])
+			var out map[string]any
+			if jsonErr := json.Unmarshal([]byte(raw), &out); jsonErr == nil {
+				if okVal, _ := out["ok"].(bool); !okVal {
+					errMsg, _ := out["error"].(string)
+					if errMsg == "" {
+						errMsg = "远端文件操作失败"
+					}
+					return out, errors.New(errMsg), true
+				}
+				return out, nil, true
+			}
+		}
+	}
+	return nil, nil, false
+}
+
+func (s *Service) runSSHFileOpPython(ctx context.Context, nodeKey, pyScript string) (map[string]any, error, bool) {
+	if s.exec == nil {
+		return nil, errors.New("SSH 执行器未初始化"), false
+	}
+	stdout, _, _ := s.exec.Exec(ctx, nodeKey, "python3 -", strings.NewReader(pyScript))
+	return parseSSHFileOpOutput(stdout)
+}
+
+func toStringSlice(v any) []string {
+	arr, ok := v.([]any)
+	if !ok {
+		return []string{}
+	}
+	out := make([]string, 0, len(arr))
+	for _, item := range arr {
+		if str, ok := item.(string); ok {
+			out = append(out, str)
+		}
+	}
+	return out
+}
+
+func moveLocalPaths(cleanedSrc []string, targetDir, cleanNewName string, overwrite bool) ([]string, error) {
+	if cleanNewName != "" {
+		src := cleanedSrc[0]
+		if _, stErr := os.Lstat(src); stErr != nil {
+			return nil, stErr
+		}
+		dst := filepath.Join(filepath.Dir(src), cleanNewName)
+		if filepath.Clean(src) == filepath.Clean(dst) {
+			return []string{dst}, nil
+		}
+		if !overwrite {
+			if _, stErr := os.Lstat(dst); stErr == nil {
+				return nil, fmt.Errorf("目标已存在: %s", dst)
+			}
+		} else {
+			_ = os.RemoveAll(dst)
+		}
+		if err := moveLocalPath(src, dst); err != nil {
+			return nil, err
+		}
+		return []string{dst}, nil
+	}
+
+	if err := os.MkdirAll(targetDir, 0o755); err != nil {
+		return nil, err
+	}
+	results := make([]string, 0, len(cleanedSrc))
+	for _, src := range cleanedSrc {
+		info, stErr := os.Lstat(src)
+		if stErr != nil {
+			return nil, stErr
+		}
+		if info.IsDir() && isSameOrSubpath(src, targetDir) {
+			return nil, fmt.Errorf("不能将目录移动到其自身或子目录中: %s", src)
+		}
+		dst := filepath.Join(targetDir, filepath.Base(src))
+		if filepath.Clean(src) == filepath.Clean(dst) {
+			results = append(results, dst)
+			continue
+		}
+		if !overwrite {
+			if _, err := os.Lstat(dst); err == nil {
+				return nil, fmt.Errorf("目标已存在: %s", dst)
+			}
+		} else {
+			_ = os.RemoveAll(dst)
+		}
+		if err := moveLocalPath(src, dst); err != nil {
+			return nil, err
+		}
+		results = append(results, dst)
+	}
+	return results, nil
+}
+
+func copyLocalPaths(cleanedSrc []string, targetDir string, overwrite bool) ([]string, error) {
+	if err := os.MkdirAll(targetDir, 0o755); err != nil {
+		return nil, err
+	}
+	cleanDest := path.Clean(strings.ReplaceAll(targetDir, "\\", "/"))
+	results := make([]string, 0, len(cleanedSrc))
+	for _, src := range cleanedSrc {
+		info, stErr := os.Lstat(src)
+		if stErr != nil {
+			return nil, stErr
+		}
+		if info.IsDir() && isSameOrSubpath(src, targetDir) {
+			return nil, fmt.Errorf("不能将目录复制到其自身或子目录中: %s", src)
+		}
+		dst := filepath.Join(targetDir, filepath.Base(src))
+		if _, err := os.Lstat(dst); err == nil {
+			srcParent := path.Clean(strings.ReplaceAll(filepath.Dir(src), "\\", "/"))
+			if srcParent == cleanDest {
+				dst = uniqueLocalCopyPath(dst)
+			} else if !overwrite {
+				return nil, fmt.Errorf("目标已存在: %s", dst)
+			} else {
+				_ = os.RemoveAll(dst)
+			}
+		}
+		if err := copyLocalRecursive(src, dst); err != nil {
+			return nil, err
+		}
+		results = append(results, dst)
+	}
+	return results, nil
+}
+
 // MovePaths moves or renames files/directories.
 func (s *Service) MovePaths(ctx context.Context, session string, sources []string, destDir, newName string, overwrite bool) ([]string, error) {
 	nk, err := nodes.ParseNodeKey(session)
@@ -593,99 +789,140 @@ func (s *Service) MovePaths(ctx context.Context, session string, sources []strin
 		cleanedSrc = append(cleanedSrc, p)
 	}
 
-	var results []string
+	var cleanNewName string
 	if strings.TrimSpace(newName) != "" {
 		if len(cleanedSrc) != 1 {
 			return nil, errors.New("重命名操作仅支持单个文件或目录")
 		}
-		safeName, nameErr := sanitizeSingleName(newName)
+		var nameErr error
+		cleanNewName, nameErr = sanitizeSingleName(newName)
 		if nameErr != nil {
 			return nil, nameErr
 		}
-		dst := path.Join(path.Dir(cleanedSrc[0]), safeName)
-		if nk.Provider == nodes.ProviderLocal {
-			if !overwrite {
-				if _, stErr := os.Lstat(dst); stErr == nil {
-					return nil, fmt.Errorf("目标已存在: %s", dst)
-				}
-			} else {
-				_ = os.RemoveAll(dst)
-			}
-			if err := os.Rename(cleanedSrc[0], dst); err != nil {
-				return nil, err
-			}
+	}
+
+	var targetDir string
+	if cleanNewName == "" {
+		if strings.TrimSpace(destDir) == "" {
+			return nil, errors.New("缺少目标目录")
+		}
+		targetDir = s.resolvePath(ctx, nk, destDir)
+	}
+
+	if nk.Provider == nodes.ProviderLocal {
+		return moveLocalPaths(cleanedSrc, targetDir, cleanNewName, overwrite)
+	}
+
+	reqJSON, _ := json.Marshal(map[string]any{
+		"sources":   cleanedSrc,
+		"dest_dir":  targetDir,
+		"new_name":  cleanNewName,
+		"overwrite": overwrite,
+	})
+	py := fmt.Sprintf(`import json, os, shutil
+_req = json.loads(%q)
+_results = []
+try:
+    _sources = _req["sources"]
+    _dest_dir = _req["dest_dir"]
+    _new_name = _req["new_name"]
+    _overwrite = bool(_req["overwrite"])
+    if _new_name:
+        _src = _sources[0]
+        if not os.path.lexists(_src):
+            raise FileNotFoundError("源路径不存在: " + _src)
+        _dst = os.path.join(os.path.dirname(_src.rstrip("/")), _new_name).replace("\\", "/")
+        if os.path.abspath(_src) == os.path.abspath(_dst):
+            _results.append(_dst)
+        else:
+            if os.path.lexists(_dst):
+                if not _overwrite:
+                    raise FileExistsError("目标已存在: " + _dst)
+                if os.path.isdir(_dst) and not os.path.islink(_dst):
+                    shutil.rmtree(_dst)
+                else:
+                    os.remove(_dst)
+            shutil.move(_src, _dst)
+            _results.append(_dst)
+    else:
+        os.makedirs(_dest_dir, exist_ok=True)
+        for _src in _sources:
+            if not os.path.lexists(_src):
+                raise FileNotFoundError("源路径不存在: " + _src)
+            _base = os.path.basename(_src.rstrip("/"))
+            _dst = os.path.join(_dest_dir, _base).replace("\\", "/")
+            _abs_src = os.path.realpath(_src)
+            _abs_dst_dir = os.path.realpath(_dest_dir)
+            if _abs_src == os.path.realpath(_dst):
+                _results.append(_dst)
+                continue
+            if os.path.isdir(_src) and (_abs_dst_dir == _abs_src or _abs_dst_dir.startswith(_abs_src.rstrip("/") + "/")):
+                raise ValueError("不能将目录移动到其自身或子目录中: " + _src)
+            if os.path.lexists(_dst):
+                if not _overwrite:
+                    raise FileExistsError("目标目录已存在同名项: " + _dst)
+                if os.path.isdir(_dst) and not os.path.islink(_dst):
+                    shutil.rmtree(_dst)
+                else:
+                    os.remove(_dst)
+            shutil.move(_src, _dst)
+            _results.append(_dst)
+    print("__JASNA_FOP__" + json.dumps({"ok": True, "paths": _results}))
+except Exception as _e:
+    print("__JASNA_FOP__" + json.dumps({"ok": False, "error": str(_e)}))
+`, string(reqJSON))
+
+	if out, opErr, parsed := s.runSSHFileOpPython(ctx, nk.Raw, py); parsed {
+		if opErr != nil {
+			return nil, opErr
+		}
+		return toStringSlice(out["paths"]), nil
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+
+	// Shell fallback when python3 is not installed on the target host.
+	if cleanNewName != "" {
+		dst := path.Join(path.Dir(cleanedSrc[0]), cleanNewName)
+		if cleanedSrc[0] == dst {
 			return []string{dst}, nil
 		}
+		var cmd string
 		if !overwrite {
-			cmd := fmt.Sprintf("if [ -e %s ]; then echo '__EXISTS__'; exit 1; fi; mv -- %s %s", shellQuote(dst), shellQuote(cleanedSrc[0]), shellQuote(dst))
-			out, stderr, mvErr := s.exec.Exec(ctx, nk.Raw, cmd, nil)
-			if mvErr != nil {
-				if strings.Contains(out, "__EXISTS__") {
-					return nil, fmt.Errorf("目标已存在: %s", dst)
-				}
-				return nil, errors.New(strings.TrimSpace(stderr))
-			}
+			cmd = fmt.Sprintf("if [ -e %s ]; then printf '%%s\\n' %s >&2; exit 1; fi; mv -- %s %s", shellQuote(dst), shellQuote("目标已存在: "+dst), shellQuote(cleanedSrc[0]), shellQuote(dst))
 		} else {
-			_, stderr, mvErr := s.exec.Exec(ctx, nk.Raw, fmt.Sprintf("rm -rf -- %s && mv -- %s %s", shellQuote(dst), shellQuote(cleanedSrc[0]), shellQuote(dst)), nil)
-			if mvErr != nil {
-				return nil, errors.New(strings.TrimSpace(stderr))
-			}
+			cmd = fmt.Sprintf("rm -rf -- %s && mv -- %s %s", shellQuote(dst), shellQuote(cleanedSrc[0]), shellQuote(dst))
+		}
+		_, stderr, mvErr := s.exec.Exec(ctx, nk.Raw, cmd, nil)
+		if mvErr != nil {
+			return nil, execErrMessage(stderr, mvErr)
 		}
 		return []string{dst}, nil
 	}
 
-	targetDir := s.resolvePath(ctx, nk, destDir)
+	results := make([]string, 0, len(cleanedSrc))
+	cmds := []string{"set -e", "mkdir -p -- " + shellQuote(targetDir)}
 	for _, src := range cleanedSrc {
 		dst := path.Join(targetDir, path.Base(src))
 		results = append(results, dst)
-	}
-	if nk.Provider == nodes.ProviderLocal {
-		if err := os.MkdirAll(targetDir, 0o755); err != nil {
-			return nil, err
-		}
-		for i, src := range cleanedSrc {
-			dst := results[i]
-			if src == dst {
-				continue
-			}
-			if !overwrite {
-				if _, stErr := os.Lstat(dst); stErr == nil {
-					return nil, fmt.Errorf("目标已存在: %s", dst)
-				}
-			} else {
-				_ = os.RemoveAll(dst)
-			}
-			if err := os.Rename(src, dst); err != nil {
-				return nil, err
-			}
-		}
-		return results, nil
-	}
-	var cmds []string
-	cmds = append(cmds, "set -e", "mkdir -p -- "+shellQuote(targetDir))
-	for i, src := range cleanedSrc {
-		dst := results[i]
 		if src == dst {
 			continue
 		}
 		if overwrite {
 			cmds = append(cmds, fmt.Sprintf("rm -rf -- %s && mv -- %s %s", shellQuote(dst), shellQuote(src), shellQuote(dst)))
 		} else {
-			cmds = append(cmds, fmt.Sprintf("[ ! -e %s ] || { echo '目标已存在: %s' >&2; exit 1; }; mv -- %s %s", shellQuote(dst), dst, shellQuote(src), shellQuote(dst)))
+			cmds = append(cmds, fmt.Sprintf("[ ! -e %s ] || { printf '%%s\\n' %s >&2; exit 1; }; mv -- %s %s", shellQuote(dst), shellQuote("目标已存在: "+dst), shellQuote(src), shellQuote(dst)))
 		}
 	}
 	_, stderr, mvErr := s.exec.Exec(ctx, nk.Raw, strings.Join(cmds, "; "), nil)
 	if mvErr != nil {
-		msg := strings.TrimSpace(stderr)
-		if msg == "" {
-			msg = mvErr.Error()
-		}
-		return nil, errors.New(msg)
+		return nil, execErrMessage(stderr, mvErr)
 	}
 	return results, nil
 }
 
-// CopyPaths copies files/directories into destDir.
+// CopyPaths copies files/directories into destDir (auto-suffixing same-folder copies).
 func (s *Service) CopyPaths(ctx context.Context, session string, sources []string, destDir string, overwrite bool) ([]string, error) {
 	nk, err := nodes.ParseNodeKey(session)
 	if err != nil {
@@ -699,35 +936,92 @@ func (s *Service) CopyPaths(ctx context.Context, session string, sources []strin
 	}
 	targetDir := s.resolvePath(ctx, nk, destDir)
 	cleanedSrc := make([]string, 0, len(sources))
-	results := make([]string, 0, len(sources))
 	for _, raw := range sources {
-		src := s.resolvePath(ctx, nk, raw)
-		cleanedSrc = append(cleanedSrc, src)
-		results = append(results, path.Join(targetDir, path.Base(src)))
+		cleanedSrc = append(cleanedSrc, s.resolvePath(ctx, nk, raw))
 	}
 	if nk.Provider == nodes.ProviderLocal {
-		if err := os.MkdirAll(targetDir, 0o755); err != nil {
-			return nil, err
-		}
-		for i, src := range cleanedSrc {
-			dst := results[i]
-			if !overwrite {
-				if _, stErr := os.Lstat(dst); stErr == nil {
-					return nil, fmt.Errorf("目标已存在: %s", dst)
-				}
-			}
-			if err := copyLocalRecursive(src, dst); err != nil {
-				return nil, err
-			}
-		}
-		return results, nil
+		return copyLocalPaths(cleanedSrc, targetDir, overwrite)
 	}
-	var cmds []string
-	cmds = append(cmds, "set -e", "mkdir -p -- "+shellQuote(targetDir))
-	for i, src := range cleanedSrc {
-		dst := results[i]
+
+	reqJSON, _ := json.Marshal(map[string]any{
+		"sources":   cleanedSrc,
+		"dest_dir":  targetDir,
+		"overwrite": overwrite,
+	})
+	py := fmt.Sprintf(`import json, os, shutil
+_req = json.loads(%q)
+_results = []
+def _unique_copy_path(dst):
+    if not os.path.lexists(dst):
+        return dst
+    _dir = os.path.dirname(dst)
+    _name = os.path.basename(dst)
+    if os.path.isdir(dst):
+        _stem, _ext = _name, ""
+    else:
+        _stem, _ext = os.path.splitext(_name)
+    _idx = 1
+    while True:
+        _suffix = "_copy" if _idx == 1 else f"_copy{_idx}"
+        _cand = os.path.join(_dir, f"{_stem}{_suffix}{_ext}").replace("\\", "/")
+        if not os.path.lexists(_cand):
+            return _cand
+        _idx += 1
+
+try:
+    _dest_dir = _req["dest_dir"]
+    _overwrite = bool(_req["overwrite"])
+    os.makedirs(_dest_dir, exist_ok=True)
+    for _src in _req["sources"]:
+        if not os.path.lexists(_src):
+            raise FileNotFoundError("源路径不存在: " + _src)
+        _abs_src = os.path.realpath(_src)
+        _abs_dest_dir = os.path.realpath(_dest_dir)
+        if os.path.isdir(_src) and (_abs_dest_dir == _abs_src or _abs_dest_dir.startswith(_abs_src.rstrip("/") + "/")):
+            raise ValueError("不能将目录复制到其自身或子目录中: " + _src)
+        _base = os.path.basename(_src.rstrip("/"))
+        _dst = os.path.join(_dest_dir, _base).replace("\\", "/")
+        if os.path.lexists(_dst):
+            if os.path.realpath(os.path.dirname(_src.rstrip("/"))) == _abs_dest_dir:
+                _dst = _unique_copy_path(_dst)
+            elif not _overwrite:
+                raise FileExistsError("目标目录已存在同名项: " + _dst)
+            else:
+                if os.path.isdir(_dst) and not os.path.islink(_dst):
+                    shutil.rmtree(_dst)
+                else:
+                    os.remove(_dst)
+        if os.path.isdir(_src):
+            shutil.copytree(_src, _dst, symlinks=True)
+        else:
+            shutil.copy2(_src, _dst)
+        _results.append(_dst)
+    print("__JASNA_FOP__" + json.dumps({"ok": True, "paths": _results}))
+except Exception as _e:
+    print("__JASNA_FOP__" + json.dumps({"ok": False, "error": str(_e)}))
+`, string(reqJSON))
+
+	if out, opErr, parsed := s.runSSHFileOpPython(ctx, nk.Raw, py); parsed {
+		if opErr != nil {
+			return nil, opErr
+		}
+		return toStringSlice(out["paths"]), nil
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+
+	// Shell fallback when python3 is not installed on the target host.
+	results := make([]string, 0, len(cleanedSrc))
+	cmds := []string{"set -e", "mkdir -p -- " + shellQuote(targetDir)}
+	for _, src := range cleanedSrc {
+		dst := path.Join(targetDir, path.Base(src))
+		if path.Clean(path.Dir(src)) == path.Clean(targetDir) {
+			return nil, fmt.Errorf("同目录复制需要远端 python3 或请指定其他目标目录: %s", src)
+		}
+		results = append(results, dst)
 		if !overwrite {
-			cmds = append(cmds, fmt.Sprintf("[ ! -e %s ] || { echo '目标已存在: %s' >&2; exit 1; }", shellQuote(dst), dst))
+			cmds = append(cmds, fmt.Sprintf("[ ! -e %s ] || { printf '%%s\\n' %s >&2; exit 1; }", shellQuote(dst), shellQuote("目标已存在: "+dst)))
 		} else {
 			cmds = append(cmds, fmt.Sprintf("rm -rf -- %s", shellQuote(dst)))
 		}
@@ -735,11 +1029,7 @@ func (s *Service) CopyPaths(ctx context.Context, session string, sources []strin
 	}
 	_, stderr, cpErr := s.exec.Exec(ctx, nk.Raw, strings.Join(cmds, "; "), nil)
 	if cpErr != nil {
-		msg := strings.TrimSpace(stderr)
-		if msg == "" {
-			msg = cpErr.Error()
-		}
-		return nil, errors.New(msg)
+		return nil, execErrMessage(stderr, cpErr)
 	}
 	return results, nil
 }
@@ -1018,8 +1308,8 @@ func (s *Service) ChmodPath(ctx context.Context, session, remotePath, mode strin
 		return os.Chmod(target, os.FileMode(val))
 	}
 	_, stderr, chErr := s.exec.Exec(ctx, nk.Raw, fmt.Sprintf("chmod %s -- %s", m, shellQuote(target)), nil)
-	if chErr != nil && strings.TrimSpace(stderr) != "" {
-		return errors.New(strings.TrimSpace(stderr))
+	if chErr != nil {
+		return execErrMessage(stderr, chErr)
 	}
-	return chErr
+	return nil
 }

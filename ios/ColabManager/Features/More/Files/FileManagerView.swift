@@ -1,5 +1,6 @@
 import PhotosUI
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 enum FileManagerSource: String, CaseIterable, Hashable {
@@ -25,6 +26,10 @@ struct FileManagerView: View {
     @State private var entries: [FileEntry] = []
     @State private var searchText = ""
     @State private var loading = false
+    @State private var pendingNavPath: String?
+    @State private var pendingNavLabel: String?
+    @State private var loadGeneration: Int = 0
+    @State private var busyOperationLabel: String?
     @State private var uploading = false
     @State private var uploadProgress: Double = 0
     @State private var selection = Set<String>()
@@ -287,15 +292,50 @@ struct FileManagerView: View {
                     } else {
                         breadcrumbBar
                         Divider()
+                        if let opLabel = busyOperationLabel {
+                            HStack(spacing: 8) {
+                                ProgressView()
+                                    .controlSize(.small)
+                                Text(opLabel)
+                                    .font(.caption.weight(.medium))
+                                    .foregroundColor(.primary)
+                                    .lineLimit(1)
+                                Spacer()
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(Color.accentColor.opacity(0.10))
+                            .transition(.move(edge: .top).combined(with: .opacity))
+                            Divider()
+                        }
                         List(selection: $selection) {
                             Section {
                                 if currentPath != "/" {
+                                    let parent = (currentPath as NSString).deletingLastPathComponent
+                                    let parentTarget = parent.isEmpty ? "/" : parent
+                                    let isOpeningParent = loading && pendingNavPath == parentTarget
                                     Button {
-                                        let parent = (currentPath as NSString).deletingLastPathComponent
-                                        Task { await loadDir(parent.isEmpty ? "/" : parent) }
+                                        triggerNavHaptic()
+                                        Task { await loadDir(parentTarget, label: "返回上一级") }
                                     } label: {
-                                        Label(".. 返回上一级", systemImage: "arrow.up.doc")
+                                        HStack(spacing: 10) {
+                                            Image(systemName: "arrow.up.doc")
+                                                .foregroundColor(.accentColor)
+                                                .frame(width: 24)
+                                            Text(isOpeningParent ? ".. 正在返回上一级..." : ".. 返回上一级")
+                                                .font(.subheadline)
+                                                .foregroundColor(isOpeningParent ? .accentColor : .primary)
+                                            Spacer()
+                                            if isOpeningParent {
+                                                ProgressView()
+                                                    .controlSize(.small)
+                                            }
+                                        }
+                                        .contentShape(Rectangle())
                                     }
+                                    .buttonStyle(FileRowPressStyle())
+                                    .disabled(isOpeningParent)
+                                    .listRowBackground(isOpeningParent ? Color.accentColor.opacity(0.10) : nil)
                                 }
 
                                 if uploading {
@@ -447,14 +487,22 @@ struct FileManagerView: View {
                 }
 
                 Button {
-                    Task { await loadDir(currentPath) }
+                    triggerNavHaptic()
+                    Task { await loadDir(currentPath, label: "刷新目录") }
                 } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                        .padding(5)
+                    if loading {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .padding(5)
+                    } else {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                            .padding(5)
+                    }
                 }
                 .buttonStyle(.plain)
+                .disabled(loading)
 
                 Menu {
                     Button {
@@ -578,49 +626,93 @@ struct FileManagerView: View {
     }
 
     private var breadcrumbBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 4) {
-                Button("/") {
-                    Task { await loadDir("/") }
-                }
-                .font(.caption.monospaced().weight(.semibold))
-                let parts = currentPath.split(separator: "/").map(String.init)
-                ForEach(Array(parts.enumerated()), id: \.offset) { idx, part in
-                    Image(systemName: "chevron.right")
-                        .font(.caption2)
-                        .foregroundColor(.secondary)
-                    Button(part) {
-                        let target = "/" + parts[0...idx].joined(separator: "/")
-                        Task { await loadDir(target) }
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 4) {
+                        let rootOpening = loading && pendingNavPath == "/"
+                        Button("/") {
+                            triggerNavHaptic()
+                            Task { await loadDir("/", label: "/") }
+                        }
+                        .font(.caption.monospaced().weight(.semibold))
+                        .padding(.horizontal, rootOpening ? 6 : 2)
+                        .padding(.vertical, 2)
+                        .background(rootOpening ? Color.accentColor.opacity(0.14) : Color.clear, in: Capsule())
+
+                        let parts = currentPath.split(separator: "/").map(String.init)
+                        ForEach(Array(parts.enumerated()), id: \.offset) { idx, part in
+                            let target = "/" + parts[0...idx].joined(separator: "/")
+                            let segOpening = loading && pendingNavPath == target
+                            Image(systemName: "chevron.right")
+                                .font(.caption2)
+                                .foregroundColor(.secondary)
+                            Button(part) {
+                                triggerNavHaptic()
+                                Task { await loadDir(target, label: part) }
+                            }
+                            .font(.caption.monospaced().weight(idx == parts.count - 1 ? .bold : .regular))
+                            .padding(.horizontal, segOpening ? 6 : 2)
+                            .padding(.vertical, 2)
+                            .background(segOpening ? Color.accentColor.opacity(0.14) : Color.clear, in: Capsule())
+                        }
                     }
-                    .font(.caption.monospaced().weight(idx == parts.count - 1 ? .bold : .regular))
+                    .padding(.leading, 12)
+                    .padding(.trailing, loading ? 4 : 12)
+                    .padding(.vertical, 8)
+                }
+
+                if loading {
+                    HStack(spacing: 5) {
+                        ProgressView()
+                            .controlSize(.mini)
+                        Text(pendingNavLabel ?? "加载中...")
+                            .font(.caption2.weight(.medium))
+                            .foregroundColor(.accentColor)
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Color.accentColor.opacity(0.12), in: Capsule())
+                    .padding(.trailing, 10)
+                    .transition(.opacity.combined(with: .scale(scale: 0.92)))
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+
+            if loading || busyOperationLabel != nil {
+                FileLoadingProgressStrip()
+                    .transition(.opacity)
+            }
         }
         .background(Color(UIColor.secondarySystemBackground))
+        .animation(.easeInOut(duration: 0.16), value: loading || busyOperationLabel != nil)
     }
 
     private func fileRow(_ entry: FileEntry) -> some View {
-        Group {
+        let isOpening = entry.isDir && loading && pendingNavPath == entry.path
+        return Group {
             if entry.isDir {
                 Button {
-                    Task { await loadDir(entry.path) }
+                    triggerNavHaptic()
+                    Task { await loadDir(entry.path, label: entry.name) }
                 } label: {
-                    fileRowContent(entry)
+                    fileRowContent(entry, isOpening: isOpening)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(FileRowPressStyle())
+                .disabled(isOpening)
             } else {
-                fileRowContent(entry)
+                fileRowContent(entry, isOpening: false)
             }
         }
+        .listRowBackground(isOpening ? Color.accentColor.opacity(0.10) : nil)
+        .opacity(loading && !isOpening ? 0.55 : 1.0)
+        .animation(.easeInOut(duration: 0.18), value: loading)
         .contextMenu {
             fileContextMenu(entry)
         }
     }
 
-    private func fileRowContent(_ entry: FileEntry) -> some View {
+    private func fileRowContent(_ entry: FileEntry, isOpening: Bool) -> some View {
         HStack(spacing: 10) {
             Image(systemName: entry.isDir ? "folder.fill" : (entry.isVideo ? "film.fill" : (entry.isArchive ? "doc.zipper" : "doc.text")))
                 .foregroundColor(entry.isDir ? .accentColor : .secondary)
@@ -628,20 +720,26 @@ struct FileManagerView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(entry.name)
                     .font(.subheadline)
+                    .foregroundColor(isOpening ? .accentColor : .primary)
                     .lineLimit(1)
                 HStack(spacing: 8) {
-                    if !entry.isDir {
-                        Text(DateFormatters.formatBytes(entry.size))
-                    }
-                    if let mod = entry.modTime {
-                        Text(DateFormatters.formatShort(mod))
+                    if isOpening {
+                        Text("正在打开...")
+                            .foregroundColor(.accentColor)
+                    } else {
+                        if !entry.isDir {
+                            Text(DateFormatters.formatBytes(entry.size))
+                        }
+                        if let mod = entry.modTime {
+                            Text(DateFormatters.formatShort(mod))
+                        }
                     }
                 }
                 .font(.caption2)
                 .foregroundColor(.secondary)
             }
             Spacer()
-            if downloadingPath == entry.path {
+            if downloadingPath == entry.path || isOpening {
                 ProgressView()
                     .controlSize(.small)
             } else if entry.isDir {
@@ -840,15 +938,37 @@ struct FileManagerView: View {
         }
     }
 
-    private func loadDir(_ path: String) async {
+    private func triggerNavHaptic() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
+
+    private func loadDir(_ path: String, label: String? = nil) async {
         guard !selectedSession.isEmpty else { return }
-        loading = true
-        defer { loading = false }
+        loadGeneration += 1
+        let gen = loadGeneration
+        withAnimation(.easeInOut(duration: 0.16)) {
+            loading = true
+            pendingNavPath = path
+            pendingNavLabel = label
+        }
+        defer {
+            if gen == loadGeneration {
+                withAnimation(.easeInOut(duration: 0.18)) {
+                    loading = false
+                    pendingNavPath = nil
+                    pendingNavLabel = nil
+                }
+            }
+        }
         do {
             let res = try await store.api.listFiles(session: selectedSession, path: path, detail: true)
-            currentPath = res.path
-            entries = res.entries
+            guard gen == loadGeneration else { return }
+            withAnimation(.easeInOut(duration: 0.16)) {
+                currentPath = res.path
+                entries = res.entries
+            }
         } catch {
+            guard gen == loadGeneration else { return }
             if !error.isRequestCancellation {
                 store.showToast(.error, title: "读取目录失败", detail: error.localizedDescription)
             }
@@ -907,6 +1027,14 @@ struct FileManagerView: View {
         newFolderName = ""
         guard !trimmed.isEmpty else { return }
         let target = (currentPath as NSString).appendingPathComponent(trimmed)
+        withAnimation(.easeInOut(duration: 0.16)) {
+            busyOperationLabel = "正在创建文件夹 \(trimmed)..."
+        }
+        defer {
+            withAnimation(.easeInOut(duration: 0.16)) {
+                busyOperationLabel = nil
+            }
+        }
         do {
             try await store.api.makeDir(session: selectedSession, path: target)
             await loadDir(currentPath)
@@ -920,6 +1048,14 @@ struct FileManagerView: View {
         newFileName = ""
         guard !trimmed.isEmpty else { return }
         let target = (currentPath as NSString).appendingPathComponent(trimmed)
+        withAnimation(.easeInOut(duration: 0.16)) {
+            busyOperationLabel = "正在创建文件 \(trimmed)..."
+        }
+        defer {
+            withAnimation(.easeInOut(duration: 0.16)) {
+                busyOperationLabel = nil
+            }
+        }
         do {
             try await store.api.writeFile(session: selectedSession, path: target, content: "")
             await loadDir(currentPath)
@@ -935,6 +1071,14 @@ struct FileManagerView: View {
         let newName = renameText.trimmingCharacters(in: .whitespacesAndNewlines)
         renameTarget = nil
         guard !newName.isEmpty else { return }
+        withAnimation(.easeInOut(duration: 0.16)) {
+            busyOperationLabel = "正在重命名为 \(newName)..."
+        }
+        defer {
+            withAnimation(.easeInOut(duration: 0.16)) {
+                busyOperationLabel = nil
+            }
+        }
         do {
             try await store.api.moveFiles(session: selectedSession, sources: [target.path], newName: newName)
             await loadDir(currentPath)
@@ -946,6 +1090,14 @@ struct FileManagerView: View {
     private func performChmod() async {
         guard let target = chmodTarget else { return }
         chmodTarget = nil
+        withAnimation(.easeInOut(duration: 0.16)) {
+            busyOperationLabel = "正在修改权限..."
+        }
+        defer {
+            withAnimation(.easeInOut(duration: 0.16)) {
+                busyOperationLabel = nil
+            }
+        }
         do {
             try await store.api.chmodFile(session: selectedSession, path: target.path, mode: chmodText)
             store.showToast(.success, title: "权限已更新")
@@ -955,6 +1107,14 @@ struct FileManagerView: View {
     }
 
     private func inspectStat(_ entry: FileEntry) async {
+        withAnimation(.easeInOut(duration: 0.16)) {
+            busyOperationLabel = "正在读取属性..."
+        }
+        defer {
+            withAnimation(.easeInOut(duration: 0.16)) {
+                busyOperationLabel = nil
+            }
+        }
         do {
             statResult = try await store.api.statFile(session: selectedSession, path: entry.path)
         } catch {
@@ -963,6 +1123,14 @@ struct FileManagerView: View {
     }
 
     private func extractEntry(_ entry: FileEntry) async {
+        withAnimation(.easeInOut(duration: 0.16)) {
+            busyOperationLabel = "正在解压 \(entry.name)..."
+        }
+        defer {
+            withAnimation(.easeInOut(duration: 0.16)) {
+                busyOperationLabel = nil
+            }
+        }
         do {
             let dest = try await store.api.extractArchive(session: selectedSession, path: entry.path, destDir: currentPath)
             store.showToast(.success, title: "解压完成", detail: dest)
@@ -993,6 +1161,22 @@ struct FileManagerView: View {
         batchTargetPaths = []
         guard !paths.isEmpty, !dest.isEmpty else { return }
 
+        let label: String
+        switch mode {
+        case "move": label = "正在移动 (\(paths.count) 项)..."
+        case "copy": label = "正在复制 (\(paths.count) 项)..."
+        case "compress": label = "正在压缩打包..."
+        default: label = "正在处理..."
+        }
+        withAnimation(.easeInOut(duration: 0.16)) {
+            busyOperationLabel = label
+        }
+        defer {
+            withAnimation(.easeInOut(duration: 0.16)) {
+                busyOperationLabel = nil
+            }
+        }
+
         do {
             switch mode {
             case "move":
@@ -1017,6 +1201,14 @@ struct FileManagerView: View {
 
     private func deletePaths(_ paths: [String]) async {
         guard !paths.isEmpty else { return }
+        withAnimation(.easeInOut(duration: 0.16)) {
+            busyOperationLabel = "正在删除 (\(paths.count) 项)..."
+        }
+        defer {
+            withAnimation(.easeInOut(duration: 0.16)) {
+                busyOperationLabel = nil
+            }
+        }
         do {
             try await store.api.batchDeleteFiles(session: selectedSession, paths: paths)
             selection.removeAll()
@@ -1210,6 +1402,44 @@ struct FileManagerView: View {
             if !silent {
                 store.showToast(.error, title: "刷新传输队列失败", detail: error.localizedDescription)
             }
+        }
+    }
+}
+
+struct FileRowPressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(configuration.isPressed ? Color.accentColor.opacity(0.10) : Color.clear)
+            )
+            .scaleEffect(configuration.isPressed ? 0.985 : 1.0)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+    }
+}
+
+struct FileLoadingProgressStrip: View {
+    @State private var travel = false
+
+    var body: some View {
+        GeometryReader { geo in
+            let barWidth = max(44, geo.size.width * 0.32)
+            ZStack(alignment: .leading) {
+                Color.accentColor.opacity(0.14)
+                Capsule()
+                    .fill(Color.accentColor)
+                    .frame(width: barWidth, height: 2.5)
+                    .offset(x: travel ? geo.size.width : -barWidth)
+                    .animation(.linear(duration: 0.95).repeatForever(autoreverses: false), value: travel)
+            }
+            .clipped()
+        }
+        .frame(height: 2.5)
+        .onAppear {
+            travel = true
+        }
+        .onDisappear {
+            travel = false
         }
     }
 }

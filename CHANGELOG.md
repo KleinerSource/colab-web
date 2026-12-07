@@ -2,6 +2,16 @@
 
 本项目所有重要版本变更均记录在此文件中。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，版本号遵循语义化版本规范。
 
+## [0.9.8] - 2026-12-07
+
+### 缺陷修复与改进
+
+- **修复文件管理复制 / 移动 / 创建目录在高负载或远端操作时频繁失败的问题（后端）**：
+  - [`internal/colab/service.go`](internal/colab/service.go)：将 Colab `runFileOpPython`（覆盖 `MovePaths` / `CopyPaths` / `DeletePaths` / `ExtractArchive` / `CompressPaths` / `ChmodPath`）、`MakeDir` 与 `RemoveFile` 统一升级为**优先走 SSH 复用通道 (`python3 -`)**，仅在 SSH 传输未就绪时调用 `YieldKernelBridge` 退回 `colab exec`；对远端文件系统错误直接返回而不再无效重试，并将长耗时文件操作超时提升至 120s–600s。
+  - [`internal/filesvc/service.go`](internal/filesvc/service.go)：SSH 节点 `MovePaths` / `CopyPaths` 优先使用 `python3 -` 返回结构化结果并保持与 Colab 一致的同目录 `_copy` 自动重命名及自目录/子目录防呆校验，shell 降级路径修复未转义引号及空错误信息返回；本机节点同步修复同目录复制 `_copy`、同名重命名覆盖自身、自目录/子目录保护及跨挂载点移动（`EXDEV`）回退，并在 [`files_test.go`](internal/colab/files_test.go) 与 [`service_test.go`](internal/filesvc/service_test.go) 补充完整单元测试。
+- **优化 iOS App 文件管理交互与网络延迟等待反馈（iOS）**：
+  - [`FileManagerView.swift`](ios/ColabManager/Features/More/Files/FileManagerView.swift)、[`RcloneFilesPanelView.swift`](ios/ColabManager/Features/More/Files/RcloneFilesPanelView.swift)：为文件夹点击、`.. 返回上一级`、面包屑路径切换、工具栏刷新与云盘「上级/根目录」新增轻量触觉反馈、行按压高亮、目标行内嵌 `ProgressView` 与「正在打开...」提示、面包屑顶部流光进度条及加载胶囊提示，并通过 `loadGeneration` 防乱序覆盖；新建/重命名/移动/复制/删除/解压/改权限均展示顶部内联状态横幅。
+
 ## [0.9.7] - 2026-12-07
 
 ### 缺陷修复与改进

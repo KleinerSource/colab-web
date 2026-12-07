@@ -39,7 +39,11 @@ struct RcloneFilesPanelView: View {
     @State private var currentPath = ""
     @State private var result: RcloneListResult?
     @State private var loading = false
+    @State private var pendingNavPath: String?
+    @State private var pendingNavLabel: String?
+    @State private var loadGeneration: Int = 0
     @State private var busyOp = false
+    @State private var busyOpLabel: String?
     @State private var refreshingQuota = false
     @State private var errorMsg = ""
     @State private var deletingPath = ""
@@ -89,6 +93,21 @@ struct RcloneFilesPanelView: View {
                     quotaCard
                     navigationControls
                     breadcrumbStrip
+                    if let opLabel = busyOpLabel {
+                        HStack(spacing: 8) {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text(opLabel)
+                                .font(.caption.weight(.medium))
+                                .foregroundColor(.primary)
+                                .lineLimit(1)
+                            Spacer()
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(Color.accentColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                    }
                     directoryContentCard
                 }
                 .padding(.horizontal, 12)
@@ -317,34 +336,47 @@ struct RcloneFilesPanelView: View {
 
                 Button {
                     if let p = parentPath {
-                        Task { await loadDirectory(path: p, forceAbout: false) }
+                        triggerNavHaptic()
+                        Task { await loadDirectory(path: p, forceAbout: false, label: "返回上级") }
                     }
                 } label: {
-                    Label("上级", systemImage: "arrow.left")
-                        .font(.caption.weight(.medium))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(Color.secondary.opacity(0.12), in: Capsule())
+                    let isReturning = loading && parentPath != nil && pendingNavPath == parentPath
+                    HStack(spacing: 5) {
+                        if isReturning {
+                            ProgressView()
+                                .controlSize(.mini)
+                        } else {
+                            Image(systemName: "arrow.left")
+                        }
+                        Text(isReturning ? "返回中..." : "上级")
+                    }
+                    .font(.caption.weight(.medium))
+                    .foregroundColor(isReturning ? .accentColor : .primary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(isReturning ? Color.accentColor.opacity(0.14) : Color.secondary.opacity(0.12), in: Capsule())
                 }
                 .buttonStyle(.plain)
-                .disabled(parentPath == nil || loading)
+                .disabled(parentPath == nil || (loading && parentPath != nil && pendingNavPath == parentPath))
                 .opacity(parentPath == nil ? 0.45 : 1)
 
                 Button {
-                    Task { await loadDirectory(path: breadcrumbs.remote, forceAbout: false) }
+                    triggerNavHaptic()
+                    Task { await loadDirectory(path: breadcrumbs.remote, forceAbout: false, label: "根目录") }
                 } label: {
                     Text("根目录")
                         .font(.caption.weight(.medium))
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
-                        .background(Color.secondary.opacity(0.12), in: Capsule())
+                        .background(loading && pendingNavPath == breadcrumbs.remote ? Color.accentColor.opacity(0.14) : Color.secondary.opacity(0.12), in: Capsule())
                 }
                 .buttonStyle(.plain)
-                .disabled(loading)
+                .disabled(loading && pendingNavPath == breadcrumbs.remote)
 
                 if let defPath = result?.defaultPath, !defPath.isEmpty, defPath != breadcrumbs.remote {
                     Button {
-                        Task { await loadDirectory(path: defPath, forceAbout: false) }
+                        triggerNavHaptic()
+                        Task { await loadDirectory(path: defPath, forceAbout: false, label: "默认输出目录") }
                     } label: {
                         Text("默认输出目录")
                             .font(.caption.weight(.medium))
@@ -354,7 +386,7 @@ struct RcloneFilesPanelView: View {
                             .background(Color.green.opacity(0.12), in: Capsule())
                     }
                     .buttonStyle(.plain)
-                    .disabled(loading || defPath == (result?.path ?? currentPath))
+                    .disabled(defPath == (result?.path ?? currentPath) || (loading && pendingNavPath == defPath))
                 }
 
                 Button {
@@ -372,36 +404,74 @@ struct RcloneFilesPanelView: View {
     }
 
     private var breadcrumbStrip: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 4) {
-                Button {
-                    Task { await loadDirectory(path: breadcrumbs.remote, forceAbout: false) }
-                } label: {
-                    Text(breadcrumbs.remote)
-                        .font(.caption.monospaced().weight(.semibold))
-                        .foregroundColor(.accentColor)
-                }
-                .buttonStyle(.plain)
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 4) {
+                        let rootOpening = loading && pendingNavPath == breadcrumbs.remote
+                        Button {
+                            triggerNavHaptic()
+                            Task { await loadDirectory(path: breadcrumbs.remote, forceAbout: false, label: breadcrumbs.remote) }
+                        } label: {
+                            Text(breadcrumbs.remote)
+                                .font(.caption.monospaced().weight(.semibold))
+                                .foregroundColor(.accentColor)
+                                .padding(.horizontal, rootOpening ? 6 : 2)
+                                .padding(.vertical, 2)
+                                .background(rootOpening ? Color.accentColor.opacity(0.14) : Color.clear, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
 
-                ForEach(Array(breadcrumbs.segments.enumerated()), id: \.element.path) { idx, seg in
-                    Image(systemName: "chevron.right")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                    Button {
-                        Task { await loadDirectory(path: seg.path, forceAbout: false) }
-                    } label: {
-                        Text(seg.label)
-                            .font(.caption.monospaced().weight(idx == breadcrumbs.segments.count - 1 ? .semibold : .regular))
-                            .foregroundColor(idx == breadcrumbs.segments.count - 1 ? .primary : .accentColor)
+                        ForEach(Array(breadcrumbs.segments.enumerated()), id: \.element.path) { idx, seg in
+                            let segOpening = loading && pendingNavPath == seg.path
+                            Image(systemName: "chevron.right")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                            Button {
+                                triggerNavHaptic()
+                                Task { await loadDirectory(path: seg.path, forceAbout: false, label: seg.label) }
+                            } label: {
+                                Text(seg.label)
+                                    .font(.caption.monospaced().weight(idx == breadcrumbs.segments.count - 1 ? .semibold : .regular))
+                                    .foregroundColor(segOpening ? .accentColor : (idx == breadcrumbs.segments.count - 1 ? .primary : .accentColor))
+                                    .padding(.horizontal, segOpening ? 6 : 2)
+                                    .padding(.vertical, 2)
+                                    .background(segOpening ? Color.accentColor.opacity(0.14) : Color.clear, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
-                    .buttonStyle(.plain)
+                    .padding(.leading, 10)
+                    .padding(.trailing, loading ? 4 : 10)
+                    .padding(.vertical, 6)
+                }
+
+                if loading {
+                    HStack(spacing: 5) {
+                        ProgressView()
+                            .controlSize(.mini)
+                        Text(pendingNavLabel ?? "加载中...")
+                            .font(.caption2.weight(.medium))
+                            .foregroundColor(.accentColor)
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Color.accentColor.opacity(0.12), in: Capsule())
+                    .padding(.trailing, 8)
+                    .transition(.opacity.combined(with: .scale(scale: 0.92)))
                 }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+
+            if loading || busyOp {
+                FileLoadingProgressStrip()
+                    .transition(.opacity)
+            }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .animation(.easeInOut(duration: 0.16), value: loading || busyOp)
     }
 
     private var directoryContentCard: some View {
@@ -485,6 +555,7 @@ struct RcloneFilesPanelView: View {
     private func entryRow(_ entry: RcloneEntry) -> some View {
         let isBusyDelete = deletingPath == entry.path
         let isSelected = selectedPaths.contains(entry.path)
+        let isOpening = !selectionMode && entry.isDir && loading && pendingNavPath == entry.path
         return HStack(spacing: 10) {
             if selectionMode {
                 Button {
@@ -509,7 +580,8 @@ struct RcloneFilesPanelView: View {
                         selectedPaths.insert(entry.path)
                     }
                 } else if entry.isDir {
-                    Task { await loadDirectory(path: entry.path, forceAbout: false) }
+                    triggerNavHaptic()
+                    Task { await loadDirectory(path: entry.path, forceAbout: false, label: entry.name) }
                 } else {
                     copyPath(entry.path)
                 }
@@ -521,24 +593,39 @@ struct RcloneFilesPanelView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(entry.name)
                             .font(.subheadline.monospaced().weight(entry.isDir ? .semibold : .regular))
-                            .foregroundColor(.primary)
+                            .foregroundColor(isOpening ? .accentColor : .primary)
                             .lineLimit(2)
                         HStack(spacing: 8) {
-                            Text(entry.isDir ? "目录" : formatRcloneBytesHuman(entry.size))
-                                .font(.caption2.monospaced())
-                                .foregroundStyle(.secondary)
-                            if let mod = entry.modTime, !mod.isEmpty {
-                                Text(Self.formatModTime(mod))
+                            if isOpening {
+                                Text("正在打开...")
                                     .font(.caption2.monospaced())
-                                    .foregroundStyle(.tertiary)
+                                    .foregroundColor(.accentColor)
+                            } else {
+                                Text(entry.isDir ? "目录" : formatRcloneBytesHuman(entry.size))
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(.secondary)
+                                if let mod = entry.modTime, !mod.isEmpty {
+                                    Text(Self.formatModTime(mod))
+                                        .font(.caption2.monospaced())
+                                        .foregroundStyle(.tertiary)
+                                }
                             }
                         }
                     }
                     Spacer()
+                    if isOpening {
+                        ProgressView()
+                            .controlSize(.small)
+                    } else if entry.isDir && !selectionMode {
+                        Image(systemName: "chevron.right")
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                    }
                 }
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(FileRowPressStyle())
+            .disabled(isOpening)
 
             if !selectionMode {
                 if let onRequestTransferToLocal {
@@ -578,7 +665,9 @@ struct RcloneFilesPanelView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
-        .background(isSelected && selectionMode ? Color.accentColor.opacity(0.08) : Color.clear)
+        .background(isOpening ? Color.accentColor.opacity(0.10) : (isSelected && selectionMode ? Color.accentColor.opacity(0.08) : Color.clear))
+        .opacity(loading && !isOpening ? 0.55 : 1.0)
+        .animation(.easeInOut(duration: 0.18), value: loading)
         .contextMenu {
             if let onRequestTransferToLocal {
                 Button {
@@ -671,12 +760,30 @@ struct RcloneFilesPanelView: View {
         }
     }
 
-    private func loadDirectory(path: String, forceAbout: Bool) async {
+    private func triggerNavHaptic() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
+
+    private func loadDirectory(path: String, forceAbout: Bool, label: String? = nil) async {
         guard !session.isEmpty else { return }
-        loading = true
+        loadGeneration += 1
+        let gen = loadGeneration
+        withAnimation(.easeInOut(duration: 0.16)) {
+            loading = true
+            pendingNavPath = path
+            pendingNavLabel = label
+        }
         errorMsg = ""
         selectedPaths.removeAll()
-        defer { loading = false }
+        defer {
+            if gen == loadGeneration {
+                withAnimation(.easeInOut(duration: 0.18)) {
+                    loading = false
+                    pendingNavPath = nil
+                    pendingNavLabel = nil
+                }
+            }
+        }
         do {
             let res = try await store.api.jasnaRcloneFiles(
                 session: session,
@@ -684,13 +791,17 @@ struct RcloneFilesPanelView: View {
                 includeAbout: true,
                 forceAbout: forceAbout
             )
-            result = res
-            currentPath = res.path
+            guard gen == loadGeneration else { return }
+            withAnimation(.easeInOut(duration: 0.16)) {
+                result = res
+                currentPath = res.path
+            }
             onPathChanged?(res.path, res.defaultPath, res.remotes)
             if let q = res.quota, q.hasQuota {
                 onQuotaUpdated?(q)
             }
         } catch {
+            guard gen == loadGeneration else { return }
             errorMsg = error.localizedDescription
         }
     }
@@ -728,8 +839,16 @@ struct RcloneFilesPanelView: View {
         guard !trimmed.isEmpty else { return }
         let base = activeDirPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let target = base.hasSuffix(":") ? "\(base)\(trimmed)" : "\(base)/\(trimmed)"
-        busyOp = true
-        defer { busyOp = false }
+        withAnimation(.easeInOut(duration: 0.16)) {
+            busyOp = true
+            busyOpLabel = "正在创建云盘目录 \(trimmed)..."
+        }
+        defer {
+            withAnimation(.easeInOut(duration: 0.16)) {
+                busyOp = false
+                busyOpLabel = nil
+            }
+        }
         do {
             let created = try await store.api.jasnaRcloneMkdir(session: session, path: target)
             store.showToast(.success, title: "已创建云盘目录", detail: created)
@@ -740,8 +859,16 @@ struct RcloneFilesPanelView: View {
     }
 
     private func createCurrentMissingDir(_ targetPath: String) async {
-        busyOp = true
-        defer { busyOp = false }
+        withAnimation(.easeInOut(duration: 0.16)) {
+            busyOp = true
+            busyOpLabel = "正在创建云盘目录..."
+        }
+        defer {
+            withAnimation(.easeInOut(duration: 0.16)) {
+                busyOp = false
+                busyOpLabel = nil
+            }
+        }
         do {
             let created = try await store.api.jasnaRcloneMkdir(session: session, path: targetPath)
             store.showToast(.success, title: "已创建云盘目录", detail: created)
@@ -756,8 +883,16 @@ struct RcloneFilesPanelView: View {
         let newName = renameText.trimmingCharacters(in: .whitespacesAndNewlines)
         renameTarget = nil
         guard !newName.isEmpty else { return }
-        busyOp = true
-        defer { busyOp = false }
+        withAnimation(.easeInOut(duration: 0.16)) {
+            busyOp = true
+            busyOpLabel = "正在重命名为 \(newName)..."
+        }
+        defer {
+            withAnimation(.easeInOut(duration: 0.16)) {
+                busyOp = false
+                busyOpLabel = nil
+            }
+        }
         do {
             let dest = try await store.api.jasnaRcloneRename(session: session, source: target.path, newName: newName)
             store.showToast(.success, title: "重命名成功", detail: dest)
@@ -770,14 +905,20 @@ struct RcloneFilesPanelView: View {
     private func performDelete(items: [RcloneDeleteItem]) async {
         guard !items.isEmpty else { return }
         pendingDeleteItems = []
-        if items.count == 1 {
-            deletingPath = items[0].path
-        } else {
-            busyOp = true
+        withAnimation(.easeInOut(duration: 0.16)) {
+            if items.count == 1 {
+                deletingPath = items[0].path
+            } else {
+                busyOp = true
+            }
+            busyOpLabel = "正在删除 \(items.count) 项云盘条目..."
         }
         defer {
-            deletingPath = ""
-            busyOp = false
+            withAnimation(.easeInOut(duration: 0.16)) {
+                deletingPath = ""
+                busyOp = false
+                busyOpLabel = nil
+            }
         }
         do {
             if items.count == 1 {

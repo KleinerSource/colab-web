@@ -2240,7 +2240,7 @@ func (s *Service) WriteTextFile(ctx context.Context, session, remotePath, conten
 	return s.UploadFile(ctx, session, target, base, strings.NewReader(content))
 }
 
-// RemoveFile removes a remote file via `colab rm`, falling back to Python rmtree for non-empty directories.
+// RemoveFile removes a remote file or directory, preferring SSH-first deletion when available.
 func (s *Service) RemoveFile(ctx context.Context, session, remotePath string) error {
 	ref, err := s.requireLocalSessionRef(session)
 	if err != nil {
@@ -2249,6 +2249,10 @@ func (s *Service) RemoveFile(ctx context.Context, session, remotePath string) er
 	target := NormalizeRemotePath(remotePath)
 	if isProtectedPath(target) {
 		return fmt.Errorf("禁止删除受保护的系统目录或根目录 %q", target)
+	}
+	if s.sshExec != nil {
+		_, delErr := s.DeletePaths(ctx, session, []string{target})
+		return delErr
 	}
 	_, err = s.runner.Run(ctx, RunOptions{AccountID: ref.AccountID}, "rm", "-s", ref.SessionName, target)
 	if err == nil {
@@ -2290,21 +2294,9 @@ func sanitizeSingleName(name string) (string, error) {
 	return trimmed, nil
 }
 
-func (s *Service) runFileOpPython(ctx context.Context, session, pyScript string, timeoutSec int) (map[string]any, error) {
-	ref, err := s.requireLocalSessionRef(session)
-	if err != nil {
-		return nil, err
-	}
-	res, err := s.runner.Run(
-		ctx,
-		RunOptions{AccountID: ref.AccountID, Stdin: strings.NewReader(pyScript)},
-		"exec", "-s", ref.SessionName, "--timeout", fmt.Sprintf("%d", timeoutSec),
-	)
-	if err != nil {
-		return nil, err
-	}
+func parseFileOpPythonOutput(stdout string) (map[string]any, error, bool) {
 	const sentinel = "__COLAB_WEB_FOP__"
-	for _, line := range strings.Split(strings.ReplaceAll(res.Stdout, "\r\n", "\n"), "\n") {
+	for _, line := range strings.Split(strings.ReplaceAll(stdout, "\r\n", "\n"), "\n") {
 		if idx := strings.Index(line, sentinel); idx >= 0 {
 			raw := strings.TrimSpace(line[idx+len(sentinel):])
 			var out map[string]any
@@ -2314,11 +2306,49 @@ func (s *Service) runFileOpPython(ctx context.Context, session, pyScript string,
 					if errMsg == "" {
 						errMsg = "远端文件操作失败"
 					}
-					return out, errors.New(errMsg)
+					return out, errors.New(errMsg), true
 				}
-				return out, nil
+				return out, nil, true
 			}
 		}
+	}
+	return nil, nil, false
+}
+
+func (s *Service) runFileOpPython(ctx context.Context, session, pyScript string, timeoutSec int) (map[string]any, error) {
+	ref, err := s.requireLocalSessionRef(session)
+	if err != nil {
+		return nil, err
+	}
+	if timeoutSec <= 0 {
+		timeoutSec = 30
+	}
+	if s.sshExec != nil {
+		sshCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutSec)*time.Second)
+		stdout, _, _ := s.sshExec.Exec(sshCtx, ref.StorageKey(), "python3 -", strings.NewReader(pyScript))
+		cancel()
+		if out, opErr, parsed := parseFileOpPythonOutput(stdout); parsed {
+			return out, opErr
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+	}
+	hold := time.Duration(timeoutSec) * time.Second
+	if hold > 30*time.Second {
+		hold = 30 * time.Second
+	}
+	s.YieldKernelBridge(ctx, ref.StorageKey(), hold)
+	res, err := s.runner.Run(
+		ctx,
+		RunOptions{AccountID: ref.AccountID, Stdin: strings.NewReader(pyScript)},
+		"exec", "-s", ref.SessionName, "--timeout", fmt.Sprintf("%d", timeoutSec),
+	)
+	if err != nil {
+		return nil, err
+	}
+	if out, opErr, parsed := parseFileOpPythonOutput(res.Stdout); parsed {
+		return out, opErr
 	}
 	return nil, errors.New("未收到有效的远端文件操作结果")
 }
@@ -2418,7 +2448,7 @@ except Exception as _e:
     print("__COLAB_WEB_FOP__" + json.dumps({"ok": False, "error": str(_e)}))
 `, string(reqJSON))
 
-	out, err := s.runFileOpPython(ctx, session, py, 45)
+	out, err := s.runFileOpPython(ctx, session, py, 300)
 	if err != nil {
 		return nil, err
 	}
@@ -2498,7 +2528,7 @@ except Exception as _e:
     print("__COLAB_WEB_FOP__" + json.dumps({"ok": False, "error": str(_e)}))
 `, string(reqJSON))
 
-	out, err := s.runFileOpPython(ctx, session, py, 90)
+	out, err := s.runFileOpPython(ctx, session, py, 600)
 	if err != nil {
 		return nil, err
 	}
@@ -2536,7 +2566,7 @@ except Exception as _e:
     print("__COLAB_WEB_FOP__" + json.dumps({"ok": False, "error": str(_e)}))
 `, string(reqJSON))
 
-	out, err := s.runFileOpPython(ctx, session, py, 60)
+	out, err := s.runFileOpPython(ctx, session, py, 120)
 	if err != nil {
 		return nil, err
 	}
@@ -2592,7 +2622,7 @@ except Exception as _e:
     print("__COLAB_WEB_FOP__" + json.dumps({"ok": False, "error": str(_e)}))
 `, string(reqJSON))
 
-	out, err := s.runFileOpPython(ctx, session, py, 90)
+	out, err := s.runFileOpPython(ctx, session, py, 600)
 	if err != nil {
 		return "", err
 	}
@@ -2655,7 +2685,7 @@ except Exception as _e:
     print("__COLAB_WEB_FOP__" + json.dumps({"ok": False, "error": str(_e)}))
 `, string(reqJSON))
 
-	out, err := s.runFileOpPython(ctx, session, py, 90)
+	out, err := s.runFileOpPython(ctx, session, py, 600)
 	if err != nil {
 		return "", err
 	}
@@ -2689,7 +2719,7 @@ except Exception as _e:
     print("__COLAB_WEB_FOP__" + json.dumps({"ok": False, "error": str(_e)}))
 `, string(reqJSON))
 
-	_, err := s.runFileOpPython(ctx, session, py, 15)
+	_, err := s.runFileOpPython(ctx, session, py, 30)
 	return err
 }
 
@@ -2707,16 +2737,19 @@ func toStringSlice(v any) []string {
 	return out
 }
 
-// MakeDir creates a directory on the remote VM using Python os.makedirs.
+// MakeDir creates a directory on the remote VM using Python os.makedirs (SSH-first, exec fallback).
 func (s *Service) MakeDir(ctx context.Context, session, remotePath string) error {
-	ref, err := s.parseRef(session)
-	if err != nil {
-		return err
-	}
-	s.YieldKernelBridge(ctx, ref.StorageKey(), 15*time.Second)
 	target := NormalizeRemotePath(remotePath)
-	code := fmt.Sprintf("import os; os.makedirs(%q, exist_ok=True); print('OK')\n", target)
-	_, err = s.runner.Run(ctx, RunOptions{AccountID: ref.AccountID, Stdin: strings.NewReader(code)}, "exec", "-s", ref.SessionName, "--timeout", "15")
+	reqJSON, _ := json.Marshal(target)
+	py := fmt.Sprintf(`import json, os
+_target = json.loads(%q)
+try:
+    os.makedirs(_target, exist_ok=True)
+    print("__COLAB_WEB_FOP__" + json.dumps({"ok": True, "path": _target}))
+except Exception as _e:
+    print("__COLAB_WEB_FOP__" + json.dumps({"ok": False, "error": str(_e)}))
+`, string(reqJSON))
+	_, err := s.runFileOpPython(ctx, session, py, 30)
 	return err
 }
 

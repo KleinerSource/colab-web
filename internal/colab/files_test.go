@@ -2,6 +2,7 @@ package colab
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -186,5 +187,110 @@ func TestListFilesPrefersSSHExecutor(t *testing.T) {
 	}
 	if len(runner.calls) != 0 {
 		t.Fatalf("expected 0 CLI runner calls when SSH succeeds, got %d (%v)", len(runner.calls), runner.calls)
+	}
+}
+
+type recordingSSHExec struct {
+	calls   []string
+	stdins  []string
+	handler func(command string, stdin string) (string, string, error)
+}
+
+func (m *recordingSSHExec) Exec(ctx context.Context, session, command string, stdin io.Reader) (string, string, error) {
+	var stdinText string
+	if stdin != nil {
+		b, _ := io.ReadAll(stdin)
+		stdinText = string(b)
+	}
+	m.calls = append(m.calls, command)
+	m.stdins = append(m.stdins, stdinText)
+	if m.handler != nil {
+		return m.handler(command, stdinText)
+	}
+	return "", "", nil
+}
+
+func (m *recordingSSHExec) OpenReadStream(ctx context.Context, session, remotePath string) (int64, io.ReadCloser, func(), error) {
+	return 0, io.NopCloser(strings.NewReader("")), func() {}, nil
+}
+
+func (m *recordingSSHExec) OpenWriteStream(ctx context.Context, session, remotePath string, r io.Reader) error {
+	return nil
+}
+
+func TestFileOpsPreferSSHAndFallback(t *testing.T) {
+	tmp := t.TempDir()
+	sessFile := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessFile, []byte(`{"g4":{"name":"g4","endpoint":"gpu-1"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "cfg.json"), config.AppOverrides{
+		SessionConfigPath: sessFile,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	runner := &fileOpMockRunner{}
+	svc := NewService(runner, store)
+	sshMock := &recordingSSHExec{}
+	svc.SetSSHExecutor(sshMock)
+
+	// 1. MakeDir, MovePaths, CopyPaths, DeletePaths, RemoveFile all succeed via SSH with 0 CLI calls.
+	sshMock.handler = func(command, _ string) (string, string, error) {
+		if command != "python3 -" {
+			t.Fatalf("expected python3 - command, got %q", command)
+		}
+		return `__COLAB_WEB_FOP__{"ok":true,"paths":["/content/out"],"path":"/content/newdir"}`, "", nil
+	}
+	if err := svc.MakeDir(context.Background(), "g4", "/content/newdir"); err != nil {
+		t.Fatalf("MakeDir via SSH failed: %v", err)
+	}
+	if paths, err := svc.MovePaths(context.Background(), "g4", []string{"/content/a"}, "/content/out", "", false); err != nil || len(paths) != 1 {
+		t.Fatalf("MovePaths via SSH failed: paths=%v err=%v", paths, err)
+	}
+	if paths, err := svc.CopyPaths(context.Background(), "g4", []string{"/content/a"}, "/content/out", false); err != nil || len(paths) != 1 {
+		t.Fatalf("CopyPaths via SSH failed: paths=%v err=%v", paths, err)
+	}
+	if paths, err := svc.DeletePaths(context.Background(), "g4", []string{"/content/a"}); err != nil || len(paths) != 1 {
+		t.Fatalf("DeletePaths via SSH failed: paths=%v err=%v", paths, err)
+	}
+	if err := svc.RemoveFile(context.Background(), "g4", "/content/a"); err != nil {
+		t.Fatalf("RemoveFile via SSH failed: %v", err)
+	}
+	if len(sshMock.calls) != 5 {
+		t.Fatalf("expected 5 SSH calls, got %d", len(sshMock.calls))
+	}
+	if len(runner.calls) != 0 {
+		t.Fatalf("expected 0 CLI calls when SSH handles file ops, got %v", runner.calls)
+	}
+
+	// 2. Remote filesystem error returned by SSH must propagate immediately without fallback to CLI.
+	sshMock.handler = func(_, _ string) (string, string, error) {
+		return `__COLAB_WEB_FOP__{"ok":false,"error":"Permission denied"}`, "", nil
+	}
+	if err := svc.MakeDir(context.Background(), "g4", "/root/denied"); err == nil || !strings.Contains(err.Error(), "Permission denied") {
+		t.Fatalf("expected Permission denied error, got %v", err)
+	}
+	if _, err := svc.CopyPaths(context.Background(), "g4", []string{"/content/a"}, "/root/denied", false); err == nil || !strings.Contains(err.Error(), "Permission denied") {
+		t.Fatalf("expected Permission denied error from CopyPaths, got %v", err)
+	}
+	if len(runner.calls) != 0 {
+		t.Fatalf("expected 0 CLI fallback calls on remote filesystem errors, got %v", runner.calls)
+	}
+
+	// 3. SSH transport error (no sentinel) falls back cleanly to colab exec.
+	sshMock.handler = func(_, _ string) (string, string, error) {
+		return "", "dial error", errors.New("ssh dial timeout")
+	}
+	runner.reply = `__COLAB_WEB_FOP__{"ok":true,"path":"/content/fallback_dir","paths":["/content/moved"]}`
+	if err := svc.MakeDir(context.Background(), "g4", "/content/fallback_dir"); err != nil {
+		t.Fatalf("MakeDir fallback failed: %v", err)
+	}
+	if paths, err := svc.MovePaths(context.Background(), "g4", []string{"/content/a"}, "/content/dest", "", false); err != nil || len(paths) != 1 || paths[0] != "/content/moved" {
+		t.Fatalf("MovePaths fallback failed: paths=%v err=%v", paths, err)
+	}
+	if len(runner.calls) != 2 {
+		t.Fatalf("expected 2 CLI fallback calls after SSH transport failure, got %d", len(runner.calls))
 	}
 }

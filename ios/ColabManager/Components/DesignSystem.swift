@@ -764,7 +764,7 @@ struct LinearProgressTrack: View {
 
 // MARK: - Info Tooltip Badge
 
-private struct PopoverTooltipAdaptation: ViewModifier {
+struct PopoverTooltipAdaptation: ViewModifier {
     func body(content: Content) -> some View {
         if #available(iOS 16.4, *) {
             content.presentationCompactAdaptation(.popover)

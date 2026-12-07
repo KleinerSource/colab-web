@@ -102,19 +102,27 @@ struct JasnaStudioView: View {
         activeSessions.first(where: { $0.apiKey == selectedSession })
     }
 
-    private var resolvedSessionMaxRuntimeHours: Int? {
+    private var resolvedSessionMaxRuntimeHours: Double? {
         guard let sess = selectedSessionObj, sess.hasRuntimeLimit else { return nil }
         if let maxHours = sess.maxRuntimeHours, maxHours > 0 {
             return maxHours
         }
         if let tier = sess.accountSubscriptionTier, !tier.isEmpty {
-            return SessionRuntimeStats.maxRuntimeHours(for: tier)
+            return SessionRuntimeStats.maxRuntimeHours(
+                for: tier,
+                proHours: store.colabRuntimeHoursPro,
+                proPlusHours: store.colabRuntimeHoursProPlus
+            )
         }
         if let accountId = sess.accountId,
            let acc = store.accounts.first(where: { $0.id == accountId }) {
-            return SessionRuntimeStats.maxRuntimeHours(for: acc.subscriptionTier)
+            return SessionRuntimeStats.maxRuntimeHours(
+                for: acc.subscriptionTier,
+                proHours: store.colabRuntimeHoursPro,
+                proPlusHours: store.colabRuntimeHoursProPlus
+            )
         }
-        return SessionRuntimeStats.standardColabRuntimeHours
+        return store.colabRuntimeHoursPro
     }
 
     private var sessionExists: Bool {

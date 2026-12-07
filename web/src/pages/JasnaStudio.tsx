@@ -62,7 +62,12 @@ import type {
   WizardSource,
 } from '../types';
 import { pushRoute } from '../utils/router';
-import { getSessionRuntimeStats, resolveSessionMaxRuntimeHours } from '../utils/runtime';
+import {
+  formatRuntimeHours,
+  getSessionRuntimeStats,
+  resolveSessionMaxRuntimeHours,
+  type ColabRuntimeLimits,
+} from '../utils/runtime';
 import {
   formatStorageCompactGB,
   formatStorageGB,
@@ -124,6 +129,7 @@ interface JasnaStudioProps {
   visible?: boolean;
   health?: HealthInfo | null;
   runtimeAlertIntervalHours?: number;
+  colabRuntimeLimits?: ColabRuntimeLimits;
   taskPool?: TaskPoolSnapshot | null;
   globalStreamConnected?: boolean;
   onTaskPoolChange?: (snap: TaskPoolSnapshot) => void;
@@ -170,6 +176,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   visible = true,
   health,
   runtimeAlertIntervalHours = 6,
+  colabRuntimeLimits,
   taskPool,
   globalStreamConnected = true,
   onTaskPoolChange,
@@ -343,7 +350,9 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
             selectedSessInfo?.created_at,
             nowMs,
             runtimeAlertIntervalHours,
-            resolveSessionMaxRuntimeHours(selectedSessInfo, accounts)
+            resolveSessionMaxRuntimeHours(selectedSessInfo, accounts, colabRuntimeLimits),
+            undefined,
+            colabRuntimeLimits
           )
         : null,
     [
@@ -355,6 +364,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
       accounts,
       nowMs,
       runtimeAlertIntervalHours,
+      colabRuntimeLimits,
     ]
   );
   const [preflightOpen, setPreflightOpen] = useState(false);
@@ -2185,6 +2195,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
           taskPool={effectiveTaskPool}
           sessions={manageableSessions}
           accounts={accounts}
+          colabRuntimeLimits={colabRuntimeLimits}
           loading={loadingTaskPool}
           busyTaskId={busyPoolTaskId}
           onRefresh={() => void fetchTaskPool(false, true)}
@@ -2261,7 +2272,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                 </span>
                 {isColabNode && runtimeStats && (
                   <span
-                    title={`预计 ${runtimeStats.expiresAtText} 回收（上限 ${runtimeStats.maxRuntimeHours}h）`}
+                    title={`预计 ${runtimeStats.expiresAtText} 回收（上限 ${formatRuntimeHours(runtimeStats.maxRuntimeHours)}h）`}
                     className={`inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full border font-mono tabular-nums shrink-0 ${
                       runtimeStats.inFinalCountdown || runtimeStats.level === 'critical'
                         ? 'border-rose-500/35 bg-rose-500/15 text-rose-400'
@@ -2500,7 +2511,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                 {runtimeStats && (
                   <div
                     className="min-w-0 space-y-1"
-                    title={`剩余可用 ${runtimeStats.remainingText}（预计 ${runtimeStats.expiresAtText} 回收 · 上限 ${runtimeStats.maxRuntimeHours}h）`}
+                    title={`剩余可用 ${runtimeStats.remainingText}（预计 ${runtimeStats.expiresAtText} 回收 · 上限 ${formatRuntimeHours(runtimeStats.maxRuntimeHours)}h）`}
                   >
                     <div className="flex items-center justify-between gap-1 text-[11px]">
                       <span className="text-slate-500 shrink-0">剩余时长</span>
@@ -3284,7 +3295,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                             </span>
                             {isColabNode && runtimeStats && (
                               <span
-                                title={`预计 ${runtimeStats.expiresAtText} 回收（上限 ${runtimeStats.maxRuntimeHours}h）`}
+                                title={`预计 ${runtimeStats.expiresAtText} 回收（上限 ${formatRuntimeHours(runtimeStats.maxRuntimeHours)}h）`}
                                 className={`inline-flex items-center gap-1 font-mono tabular-nums whitespace-nowrap shrink-0 ${
                                   runtimeStats.inFinalCountdown || runtimeStats.level === 'critical'
                                     ? 'text-rose-400'

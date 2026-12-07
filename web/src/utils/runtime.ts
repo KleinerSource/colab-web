@@ -1,7 +1,25 @@
-export const COLAB_RUNTIME_HOURS_STANDARD = 12;
+export const COLAB_RUNTIME_HOURS_STANDARD = 4;
 export const COLAB_RUNTIME_HOURS_PRO_PLUS = 24;
+export const MIN_COLAB_RUNTIME_HOURS = 0.5;
+export const MAX_COLAB_RUNTIME_HOURS = 72;
 export const MAX_COLAB_RUNTIME_MS = COLAB_RUNTIME_HOURS_PRO_PLUS * 60 * 60 * 1000;
 export const FINAL_ALERT_LEAD_MS = 30 * 60 * 1000;
+
+export interface ColabRuntimeLimits {
+  proHours?: number;
+  proPlusHours?: number;
+}
+
+function normalizePositiveHours(v?: number): number | null {
+  if (typeof v !== 'number' || !Number.isFinite(v) || v <= 0) return null;
+  return Math.round(v * 100) / 100;
+}
+
+export function formatRuntimeHours(hours: number): string {
+  const norm = normalizePositiveHours(hours);
+  if (norm === null) return String(COLAB_RUNTIME_HOURS_STANDARD);
+  return String(norm);
+}
 
 export interface SessionRuntimeStats {
   maxRuntimeHours: number;
@@ -20,35 +38,41 @@ export interface SessionRuntimeStats {
 
 export function resolveMaxColabRuntimeHours(
   maxRuntimeHours?: number,
-  subscriptionTier?: string
+  subscriptionTier?: string,
+  limits?: ColabRuntimeLimits
 ): number {
-  if (typeof maxRuntimeHours === 'number' && Number.isFinite(maxRuntimeHours) && maxRuntimeHours > 0) {
-    return Math.floor(maxRuntimeHours);
+  const explicit = normalizePositiveHours(maxRuntimeHours);
+  if (explicit !== null) {
+    return explicit;
   }
+  const proPlus = normalizePositiveHours(limits?.proPlusHours) ?? COLAB_RUNTIME_HOURS_PRO_PLUS;
+  const pro = normalizePositiveHours(limits?.proHours) ?? COLAB_RUNTIME_HOURS_STANDARD;
   const normalized = (subscriptionTier || '').trim().toLowerCase();
   if (normalized === 'pro_plus' || normalized === 'ultra') {
-    return COLAB_RUNTIME_HOURS_PRO_PLUS;
+    return proPlus;
   }
-  return COLAB_RUNTIME_HOURS_STANDARD;
+  return pro;
 }
 
 export function resolveSessionMaxRuntimeHours(
   session?: { max_runtime_hours?: number; account_subscription_tier?: string; account_id?: string } | null,
-  accounts?: Array<{ id: string; subscription_tier?: string }>
+  accounts?: Array<{ id: string; subscription_tier?: string }>,
+  limits?: ColabRuntimeLimits
 ): number {
-  if (session?.max_runtime_hours && Number.isFinite(session.max_runtime_hours) && session.max_runtime_hours > 0) {
-    return Math.floor(session.max_runtime_hours);
+  const explicit = normalizePositiveHours(session?.max_runtime_hours);
+  if (explicit !== null) {
+    return explicit;
   }
   if (session?.account_subscription_tier) {
-    return resolveMaxColabRuntimeHours(undefined, session.account_subscription_tier);
+    return resolveMaxColabRuntimeHours(undefined, session.account_subscription_tier, limits);
   }
   if (session?.account_id && Array.isArray(accounts)) {
     const acc = accounts.find((a) => a.id === session.account_id);
     if (acc?.subscription_tier) {
-      return resolveMaxColabRuntimeHours(undefined, acc.subscription_tier);
+      return resolveMaxColabRuntimeHours(undefined, acc.subscription_tier, limits);
     }
   }
-  return COLAB_RUNTIME_HOURS_STANDARD;
+  return normalizePositiveHours(limits?.proHours) ?? COLAB_RUNTIME_HOURS_STANDARD;
 }
 
 export function formatDurationShort(ms: number): string {
@@ -72,13 +96,14 @@ export function getSessionRuntimeStats(
   nowMs = Date.now(),
   intervalHours = 6,
   maxRuntimeHours?: number,
-  subscriptionTier?: string
+  subscriptionTier?: string,
+  limits?: ColabRuntimeLimits
 ): SessionRuntimeStats | null {
   if (!createdAt) return null;
   const createdMs = Date.parse(createdAt);
   if (!Number.isFinite(createdMs) || createdMs <= 0) return null;
 
-  const resolvedMaxHours = resolveMaxColabRuntimeHours(maxRuntimeHours, subscriptionTier);
+  const resolvedMaxHours = resolveMaxColabRuntimeHours(maxRuntimeHours, subscriptionTier, limits);
   const maxRuntimeMs = resolvedMaxHours * 3_600_000;
 
   const elapsedMs = Math.max(0, nowMs - createdMs);
@@ -88,7 +113,7 @@ export function getSessionRuntimeStats(
   const remainingPercent = Math.max(0, Math.min(100, (remainingMs / maxRuntimeMs) * 100));
 
   const elapsedHours = elapsedMs / 3_600_000;
-  const safeInterval = intervalHours > 0 ? Math.min(resolvedMaxHours, Math.floor(intervalHours)) : 0;
+  const safeInterval = intervalHours > 0 ? Math.floor(intervalHours) : 0;
   const milestoneHours = safeInterval > 0 ? Math.floor(elapsedHours / safeInterval) * safeInterval : 0;
   const inFinalCountdown = remainingMs <= FINAL_ALERT_LEAD_MS;
 
@@ -102,8 +127,11 @@ export function getSessionRuntimeStats(
       if (nextMilestoneMs >= maxRuntimeMs - FINAL_ALERT_LEAD_MS) {
         nextAlertLabel = '下次预警 剩 30m';
       } else {
-        const nextRemainHours = Math.max(1, resolvedMaxHours - nextMilestoneHours);
-        nextAlertLabel = `下次预警 剩 ${nextRemainHours}h`;
+        const nextRemainMs = Math.max(60_000, maxRuntimeMs - nextMilestoneMs);
+        const exactWholeHours = nextRemainMs >= 3_600_000 && nextRemainMs % 3_600_000 === 0;
+        nextAlertLabel = exactWholeHours
+          ? `下次预警 剩 ${Math.round(nextRemainMs / 3_600_000)}h`
+          : `下次预警 剩 ${formatDurationShort(nextRemainMs)}`;
       }
     }
   }

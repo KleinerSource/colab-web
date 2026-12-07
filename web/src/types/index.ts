@@ -1031,6 +1031,8 @@ export interface AppConfig {
   no_proxy: string;
   alert_low_balance: number;
   runtime_alert_interval_hours: number;
+  colab_runtime_hours_pro: number;
+  colab_runtime_hours_pro_plus: number;
   auto_refresh_sec: number;
   language: string;
   telegram: TelegramConfig;

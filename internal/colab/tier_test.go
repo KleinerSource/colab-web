@@ -390,20 +390,29 @@ func TestValidateCreateSessionForTier(t *testing.T) {
 }
 
 func TestMaxRuntimeHoursForTier(t *testing.T) {
-	cases := map[string]int{
+	cases := map[string]float64{
 		SubscriptionTierProPlus: 24,
 		"ultra":                 24,
 		"PRO_PLUS":              24,
-		SubscriptionTierPro:     12,
-		SubscriptionTierPaid:    12,
-		SubscriptionTierFree:    12,
+		SubscriptionTierPro:     4,
+		SubscriptionTierPaid:    4,
+		SubscriptionTierFree:    4,
 		"":                      0,
 		"unknown":               0,
 	}
 	for tier, want := range cases {
 		if got := MaxRuntimeHoursForTier(tier); got != want {
-			t.Fatalf("MaxRuntimeHoursForTier(%q) = %d, want %d", tier, got, want)
+			t.Fatalf("MaxRuntimeHoursForTier(%q) = %v, want %v", tier, got, want)
 		}
+	}
+	if got := MaxRuntimeHoursForTierWithLimits(SubscriptionTierPro, 3.5, 20); got != 3.5 {
+		t.Fatalf("MaxRuntimeHoursForTierWithLimits(pro, 3.5, 20) = %v, want 3.5", got)
+	}
+	if got := MaxRuntimeHoursForTierWithLimits(SubscriptionTierProPlus, 3.5, 20); got != 20 {
+		t.Fatalf("MaxRuntimeHoursForTierWithLimits(pro_plus, 3.5, 20) = %v, want 20", got)
+	}
+	if FormatRuntimeHours(4) != "4" || FormatRuntimeHours(3.5) != "3.5" || FormatRuntimeHours(23.25) != "23.25" {
+		t.Fatalf("unexpected FormatRuntimeHours output: %q %q %q", FormatRuntimeHours(4), FormatRuntimeHours(3.5), FormatRuntimeHours(23.25))
 	}
 }
 
@@ -483,15 +492,39 @@ func TestServiceAttachesAccountTierAndMaxRuntimeHoursToSessions(t *testing.T) {
 	if byAcc[config.DefaultSystemAccountID].AccountSubscriptionTier != SubscriptionTierProPlus || byAcc[config.DefaultSystemAccountID].MaxRuntimeHours != 24 {
 		t.Fatalf("expected default Pro+ session to have max_runtime_hours=24, got %+v", byAcc[config.DefaultSystemAccountID])
 	}
-	if byAcc[accPro.ID].AccountSubscriptionTier != SubscriptionTierPro || byAcc[accPro.ID].MaxRuntimeHours != 12 {
-		t.Fatalf("expected Pro account session to have max_runtime_hours=12, got %+v", byAcc[accPro.ID])
+	if byAcc[accPro.ID].AccountSubscriptionTier != SubscriptionTierPro || byAcc[accPro.ID].MaxRuntimeHours != 4 {
+		t.Fatalf("expected Pro account session to have max_runtime_hours=4, got %+v", byAcc[accPro.ID])
 	}
 
 	// enrichSessionWithActivity overlays cached tier and max_runtime_hours onto stale cached SessionInfo.
 	stale := SessionInfo{AccountID: accPro.ID, Name: "dev1", Provider: "colab"}
 	svc.enrichSessionWithActivity(&stale)
-	if stale.AccountSubscriptionTier != SubscriptionTierPro || stale.MaxRuntimeHours != 12 {
-		t.Fatalf("expected enrichSessionWithActivity to overlay pro/12h, got %+v", stale)
+	if stale.AccountSubscriptionTier != SubscriptionTierPro || stale.MaxRuntimeHours != 4 {
+		t.Fatalf("expected enrichSessionWithActivity to overlay pro/4h, got %+v", stale)
+	}
+
+	// Custom configured limits in store override defaults on both enrichSessionWithActivity and ListSessionsWithOptions.
+	if _, err := store.Update(func(c *config.AppConfig) {
+		c.ColabRuntimeHoursPro = 3.5
+		c.ColabRuntimeHoursProPlus = 20
+	}); err != nil {
+		t.Fatal(err)
+	}
+	svc.enrichSessionWithActivity(&stale)
+	if stale.MaxRuntimeHours != 3.5 {
+		t.Fatalf("expected enrichSessionWithActivity to reflect configured 3.5h, got %+v", stale)
+	}
+	listUpdated, err := svc.ListSessionsWithOptions(ctx, true)
+	if err != nil {
+		t.Fatalf("ListSessionsWithOptions after config update failed: %v", err)
+	}
+	for _, s := range listUpdated {
+		if s.AccountID == config.DefaultSystemAccountID && s.MaxRuntimeHours != 20 {
+			t.Fatalf("expected Pro+ session max_runtime_hours=20, got %+v", s)
+		}
+		if s.AccountID == accPro.ID && s.MaxRuntimeHours != 3.5 {
+			t.Fatalf("expected Pro session max_runtime_hours=3.5, got %+v", s)
+		}
 	}
 }
 

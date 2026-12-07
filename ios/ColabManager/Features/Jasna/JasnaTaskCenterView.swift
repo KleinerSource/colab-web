@@ -663,7 +663,7 @@ struct JasnaTaskCenterView: View {
         optimisticQueueIds = nil
     }
 
-    private func colabRuntimeMeta(for nodeKey: String) -> (createdAt: String, maxRuntimeHours: Int?)? {
+    private func colabRuntimeMeta(for nodeKey: String) -> (createdAt: String, maxRuntimeHours: Double?)? {
         guard !nodeKey.isEmpty,
               let sess = store.sessions.first(where: {
                   $0.apiKey == nodeKey || (($0.accountId ?? "").isEmpty && $0.name == nodeKey)
@@ -673,16 +673,24 @@ struct JasnaTaskCenterView: View {
               !createdAt.isEmpty else {
             return nil
         }
-        let maxHours: Int? = {
+        let maxHours: Double? = {
             if let h = sess.maxRuntimeHours, h > 0 { return h }
             if let tier = sess.accountSubscriptionTier, !tier.isEmpty {
-                return SessionRuntimeStats.maxRuntimeHours(for: tier)
+                return SessionRuntimeStats.maxRuntimeHours(
+                    for: tier,
+                    proHours: store.colabRuntimeHoursPro,
+                    proPlusHours: store.colabRuntimeHoursProPlus
+                )
             }
             if let accId = sess.accountId,
                let acc = store.accounts.first(where: { $0.id == accId }) {
-                return SessionRuntimeStats.maxRuntimeHours(for: acc.subscriptionTier)
+                return SessionRuntimeStats.maxRuntimeHours(
+                    for: acc.subscriptionTier,
+                    proHours: store.colabRuntimeHoursPro,
+                    proPlusHours: store.colabRuntimeHoursProPlus
+                )
             }
-            return nil
+            return store.colabRuntimeHoursPro
         }()
         return (createdAt: createdAt, maxRuntimeHours: maxHours)
     }

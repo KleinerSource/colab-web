@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Lock } from 'lucide-react';
 import { api, saveToken, subscribeGlobalEvents } from './api/client';
 import { isAccountReadyForColab } from './components/AccountBadge';
@@ -20,7 +20,13 @@ import { SettingsPage } from './pages/Settings';
 import { TerminalPage, type TerminalAttachRequest } from './pages/Terminal';
 import { Workbench } from './pages/Workbench';
 import type { AccountSummary, ActivityLogEntry, HealthInfo, Job, RuntimeAlertEvent, SessionInfo, TaskPoolSnapshot, UsageInfo, WizardSource } from './types';
-import { COLAB_RUNTIME_HOURS_STANDARD, formatDurationShort } from './utils/runtime';
+import {
+  COLAB_RUNTIME_HOURS_PRO_PLUS,
+  COLAB_RUNTIME_HOURS_STANDARD,
+  formatDurationShort,
+  formatRuntimeHours,
+  type ColabRuntimeLimits,
+} from './utils/runtime';
 import { isRootPath, parseRouteFromLocation, pushRoute, TAB_TITLES } from './utils/router';
 
 const AppInner: React.FC = () => {
@@ -55,6 +61,12 @@ const AppInner: React.FC = () => {
   const initialLandingHandledRef = useRef(false);
   const [autoRefreshSec, setAutoRefreshSec] = useState(30);
   const [runtimeAlertIntervalHours, setRuntimeAlertIntervalHours] = useState(6);
+  const [colabRuntimeHoursPro, setColabRuntimeHoursPro] = useState(COLAB_RUNTIME_HOURS_STANDARD);
+  const [colabRuntimeHoursProPlus, setColabRuntimeHoursProPlus] = useState(COLAB_RUNTIME_HOURS_PRO_PLUS);
+  const colabRuntimeLimits = useMemo<ColabRuntimeLimits>(
+    () => ({ proHours: colabRuntimeHoursPro, proPlusHours: colabRuntimeHoursProPlus }),
+    [colabRuntimeHoursPro, colabRuntimeHoursProPlus]
+  );
   const [globalStreamConnected, setGlobalStreamConnected] = useState(false);
   const [terminalMounted, setTerminalMounted] = useState(() => initialRoute.tab === 'terminal');
   const [filesMounted, setFilesMounted] = useState(() => initialRoute.tab === 'files');
@@ -331,6 +343,8 @@ const AppInner: React.FC = () => {
           api.getSettings().then((cfg) => {
             setAutoRefreshSec(cfg.config.auto_refresh_sec);
             setRuntimeAlertIntervalHours(cfg.config.runtime_alert_interval_hours ?? 6);
+            setColabRuntimeHoursPro(cfg.config.colab_runtime_hours_pro || COLAB_RUNTIME_HOURS_STANDARD);
+            setColabRuntimeHoursProPlus(cfg.config.colab_runtime_hours_pro_plus || COLAB_RUNTIME_HOURS_PRO_PLUS);
           }),
           api.listSessions(force).then((s) => {
             setSessions(s.sessions || []);
@@ -412,13 +426,13 @@ const AppInner: React.FC = () => {
       onRuntimeAlert: (alert: RuntimeAlertEvent) => {
         const remainText =
           alert.remaining_sec > 0 ? formatDurationShort(alert.remaining_sec * 1000) : '已达上限';
-        const maxHours = alert.max_runtime_hours || COLAB_RUNTIME_HOURS_STANDARD;
+        const maxHoursText = formatRuntimeHours(alert.max_runtime_hours || colabRuntimeHoursPro);
         const accPrefix = alert.account_name ? `[${alert.account_name}] ` : '';
         if (alert.alert_kind === 'final_countdown') {
           pushToast({
             type: 'error',
             title: `设备 ${accPrefix}${alert.session_name} 剩余使用时间不足 ${alert.final_lead_minutes || 30} 分钟`,
-            detail: `当前剩余 ${remainText}，即将到达 ${maxHours}h 强制回收上限，请立即保存数据或迁移任务至新设备。`,
+            detail: `当前剩余 ${remainText}，即将到达 ${maxHoursText}h 强制回收上限，请立即保存数据或迁移任务至新设备。`,
             actionLabel: '查看日志',
             onAction: () => setLogDrawerOpen(true),
           });
@@ -427,7 +441,7 @@ const AppInner: React.FC = () => {
         pushToast({
           type: alert.severity === 'critical' ? 'error' : 'info',
           title: `设备 ${accPrefix}${alert.session_name} 剩余使用时间约 ${remainText}`,
-          detail: `距离 ${maxHours}h 强制回收上限约剩 ${remainText}，请合理安排长耗时任务。`,
+          detail: `距离 ${maxHoursText}h 强制回收上限约剩 ${remainText}，请合理安排长耗时任务。`,
           actionLabel: '查看日志',
           onAction: () => setLogDrawerOpen(true),
         });
@@ -716,6 +730,7 @@ const AppInner: React.FC = () => {
             health={health}
             jobs={scopedJobs}
             runtimeAlertIntervalHours={runtimeAlertIntervalHours}
+            colabRuntimeLimits={colabRuntimeLimits}
             onNavigate={navigate}
             onOpenCreate={() => openCreateColab()}
             onOpenWizard={openWizard}
@@ -733,6 +748,7 @@ const AppInner: React.FC = () => {
             health={health}
             jobs={scopedJobs}
             runtimeAlertIntervalHours={runtimeAlertIntervalHours}
+            colabRuntimeLimits={colabRuntimeLimits}
             onRefresh={() => void refreshAll(true)}
             onJobsChanged={refreshJobsOnly}
             onOpenCreate={() => openCreateColab()}
@@ -752,6 +768,7 @@ const AppInner: React.FC = () => {
             visible={tab === 'jasna'}
             health={health}
             runtimeAlertIntervalHours={runtimeAlertIntervalHours}
+            colabRuntimeLimits={colabRuntimeLimits}
             taskPool={taskPool}
             globalStreamConnected={globalStreamConnected}
             onTaskPoolChange={setTaskPool}

@@ -532,8 +532,43 @@ func TestRuntimeAlertConfigDefaultsAndNormalization(t *testing.T) {
 	if cfg.RuntimeAlertIntervalHours != 6 {
 		t.Fatalf("expected legacy config to default runtime_alert_interval_hours=6, got %d", cfg.RuntimeAlertIntervalHours)
 	}
+	if cfg.ColabRuntimeHoursPro != DefaultColabRuntimeHoursPro || cfg.ColabRuntimeHoursProPlus != DefaultColabRuntimeHoursProPlus {
+		t.Fatalf("expected legacy config to default colab runtime hours (4, 24), got (%v, %v)", cfg.ColabRuntimeHoursPro, cfg.ColabRuntimeHoursProPlus)
+	}
 	if !cfg.Telegram.NotifyRuntimeAlert {
 		t.Fatalf("expected legacy config to default notify_runtime_alert=true")
+	}
+
+	// Fractional and custom Colab runtime hours persist and reload cleanly.
+	updatedHours, err := store.Update(func(c *AppConfig) {
+		c.ColabRuntimeHoursPro = 3.5
+		c.ColabRuntimeHoursProPlus = 23.5
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updatedHours.ColabRuntimeHoursPro != 3.5 || updatedHours.ColabRuntimeHoursProPlus != 23.5 {
+		t.Fatalf("expected fractional runtime hours (3.5, 23.5) to persist, got (%v, %v)", updatedHours.ColabRuntimeHoursPro, updatedHours.ColabRuntimeHoursProPlus)
+	}
+
+	// Out-of-range Colab runtime hours clamp/fallback properly.
+	if _, err := store.Update(func(c *AppConfig) {
+		c.ColabRuntimeHoursPro = 0.1
+		c.ColabRuntimeHoursProPlus = 120
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := store.Get(); got.ColabRuntimeHoursPro != MinColabRuntimeHours || got.ColabRuntimeHoursProPlus != MaxColabRuntimeHours {
+		t.Fatalf("expected out-of-range runtime hours to clamp to (%v, %v), got (%v, %v)", MinColabRuntimeHours, MaxColabRuntimeHours, got.ColabRuntimeHoursPro, got.ColabRuntimeHoursProPlus)
+	}
+	if _, err := store.Update(func(c *AppConfig) {
+		c.ColabRuntimeHoursPro = 0
+		c.ColabRuntimeHoursProPlus = -2
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := store.Get(); got.ColabRuntimeHoursPro != DefaultColabRuntimeHoursPro || got.ColabRuntimeHoursProPlus != DefaultColabRuntimeHoursProPlus {
+		t.Fatalf("expected non-positive runtime hours to reset to defaults (%v, %v), got (%v, %v)", DefaultColabRuntimeHoursPro, DefaultColabRuntimeHoursProPlus, got.ColabRuntimeHoursPro, got.ColabRuntimeHoursProPlus)
 	}
 
 	// Explicit 0 disables runtime alerts and must persist as 0.

@@ -1,4 +1,4 @@
 package version
 
 // Version is the semantic version of jasna-studio.
-var Version = "0.9.11"
+var Version = "0.9.13"

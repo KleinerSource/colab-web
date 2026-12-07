@@ -110,6 +110,8 @@ final class AppStore: ObservableObject {
     @Published var isCheckingAppUpdate: Bool = false
     @Published var appUpdateError: String?
     @Published var showAppUpdateSheet: Bool = false
+    @Published var colabRuntimeHoursPro: Double = SessionRuntimeStats.standardColabRuntimeHours
+    @Published var colabRuntimeHoursProPlus: Double = SessionRuntimeStats.proPlusColabRuntimeHours
 
     private var autoRefreshTask: Task<Void, Never>?
     private var globalStreamTask: Task<Void, Never>?
@@ -251,12 +253,23 @@ final class AppStore: ObservableObject {
         }
     }
 
+    func applySettingsConfig(_ cfg: AppConfig) {
+        if cfg.colabRuntimeHoursPro > 0 {
+            colabRuntimeHoursPro = cfg.colabRuntimeHoursPro
+        }
+        if cfg.colabRuntimeHoursProPlus > 0 {
+            colabRuntimeHoursProPlus = cfg.colabRuntimeHoursProPlus
+        }
+    }
+
     func enableColabExtension() async -> Bool {
         do {
             let settings = try await api.getSettings()
+            applySettingsConfig(settings.config)
             var next = settings.persisted
             next.colabEnabled = true
-            _ = try await api.updateSettings(next)
+            let updated = try await api.updateSettings(next)
+            applySettingsConfig(updated.config)
             await refreshAll(forceWhoami: true)
             showToast(.success, title: "已开启 Google Colab 扩展")
             return true
@@ -572,6 +585,8 @@ final class AppStore: ObservableObject {
         pendingMarkReadSeq = 0
         pendingSingleReadSeqs = []
         showLogCenterSheet = false
+        colabRuntimeHoursPro = SessionRuntimeStats.standardColabRuntimeHours
+        colabRuntimeHoursProPlus = SessionRuntimeStats.proPlusColabRuntimeHours
         await checkAndConnectActiveProfile()
     }
 
@@ -661,6 +676,11 @@ final class AppStore: ObservableObject {
                 syncLastReadLogSeq(l.lastReadSeq, readSeqs: l.readSeqs)
             }
         }
+        let cfgTask = Task<Void, Never> {
+            if let res = try? await api.getSettings() {
+                applySettingsConfig(res.config)
+            }
+        }
 
         let h = await hTask.value
         if let h, localNodeConfig == nil {
@@ -723,7 +743,7 @@ final class AppStore: ObservableObject {
             if !accounts.isEmpty { accounts = [] }
         }
 
-        _ = await (localTask.value, sshTask.value, jTask.value, sTask.value, tpTask.value, lTask.value)
+        _ = await (localTask.value, sshTask.value, jTask.value, sTask.value, tpTask.value, lTask.value, cfgTask.value)
 
         if !hasCompletedInitialLoad {
             hasCompletedInitialLoad = true

@@ -2,6 +2,22 @@
 
 本项目所有重要版本变更均记录在此文件中。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，版本号遵循语义化版本规范。
 
+## [0.9.13] - 2026-12-07
+
+### 新增与改进
+
+- **支持在「设置 -> Colab 设置」手动配置各套餐 Colab 设备回收时长（后端 + Web + iOS）**：
+  - **后端配置与告警（[`config.go`](internal/config/config.go)、[`handlers_settings.go`](internal/server/handlers_settings.go)、[`models.go`](internal/colab/models.go)、[`service.go`](internal/colab/service.go)、[`orphan.go`](internal/colab/orphan.go)、[`telegram.go`](internal/notify/telegram.go)、[`events.go`](internal/server/events.go)）**：新增 `colab_runtime_hours_pro_plus`（Pro+ / Ultra，默认 `24` 小时）与 `colab_runtime_hours_pro`（Pro 及其他套餐，默认 `4` 小时）配置项，支持 `0.5`～`72` 小时小数输入（如 `3.5` 小时）；`SessionInfo.MaxRuntimeHours`、`RuntimeAlertEvent.MaxRuntimeHours` 升级为 `float64` 并基于当前配置动态计算剩余时长与临近回收预警文案。
+  - **Web（[`Settings.tsx`](web/src/pages/Settings.tsx)、[`runtime.ts`](web/src/utils/runtime.ts)、[`App.tsx`](web/src/App.tsx)、[`Dashboard.tsx`](web/src/pages/Dashboard.tsx)、[`Devices.tsx`](web/src/pages/Devices.tsx)、[`JasnaStudio.tsx`](web/src/pages/JasnaStudio.tsx)、[`JasnaTaskCenterPanel.tsx`](web/src/components/JasnaTaskCenterPanel.tsx)）**：在「设置 -> Colab 设置」新增「Pro+ / Ultra 回收时长」与「Pro 及其他套餐回收时长」输入框（支持小数步进，保存后即时生效），移除整数截断，全端同步展示小数时长与预计回收时间提示。
+  - **iOS（[`SessionModels.swift`](ios/ColabManager/Core/Models/SessionModels.swift)、[`SettingsModels.swift`](ios/ColabManager/Core/Models/SettingsModels.swift)、[`AppStore.swift`](ios/ColabManager/Core/State/AppStore.swift)、[`SettingsView.swift`](ios/ColabManager/Features/More/Settings/SettingsView.swift)、[`JasnaStudioView.swift`](ios/ColabManager/Features/Jasna/JasnaStudioView.swift)、[`JasnaTaskCenterView.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCenterView.swift)、[`JasnaEnvCardView.swift`](ios/ColabManager/Features/Jasna/JasnaEnvCardView.swift)、[`JasnaTaskCardView.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCardView.swift)、[`JasnaTaskCenterComponents.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCenterComponents.swift)）**：同步支持 `Double` 精度配置与 0.5h 步进调节，并在 [`config_test.go`](internal/config/config_test.go)、[`tier_test.go`](internal/colab/tier_test.go)、[`telegram_test.go`](internal/notify/telegram_test.go)、[`server_test.go`](internal/server/server_test.go) 与 [`ModelDecodingTests.swift`](ios/ColabManagerTests/ModelDecodingTests.swift) 中补充默认 24h/4h 及小数（3.5h）场景单测。
+
+## [0.9.12] - 2026-12-07
+
+### 缺陷修复
+
+- **修复 `JasnaManagedTaskDetailSheet` 编译报错（`liveTask.dispatch.mode == "auto"`）**：
+  - [`JasnaManagedTaskDetailSheet.swift`](ios/ColabManager/Features/Jasna/JasnaManagedTaskDetailSheet.swift)：`DispatchPolicy.mode` 字段类型为 `String`，将 `liveTask.dispatch.mode == .auto` 修正为 `liveTask.dispatch.mode == "auto"`。
+
 ## [0.9.11] - 2026-12-07
 
 ### 缺陷修复

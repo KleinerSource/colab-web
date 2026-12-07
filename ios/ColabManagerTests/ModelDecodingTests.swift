@@ -132,6 +132,8 @@ final class ModelDecodingTests: XCTestCase {
           "no_proxy": "localhost,127.0.0.1",
           "alert_low_balance": 15.5,
           "runtime_alert_interval_hours": 12,
+          "colab_runtime_hours_pro": 3.5,
+          "colab_runtime_hours_pro_plus": 20.0,
           "auto_refresh_sec": 20,
           "language": "zh",
           "telegram": {
@@ -143,6 +145,8 @@ final class ModelDecodingTests: XCTestCase {
         """.data(using: .utf8)!
         let fullCfg = try JSONDecoder().decode(AppConfig.self, from: fullJSON)
         XCTAssertEqual(fullCfg.runtimeAlertIntervalHours, 12)
+        XCTAssertEqual(fullCfg.colabRuntimeHoursPro, 3.5, accuracy: 0.001)
+        XCTAssertEqual(fullCfg.colabRuntimeHoursProPlus, 20.0, accuracy: 0.001)
         XCTAssertFalse(fullCfg.telegram.notifyRuntimeAlert)
         XCTAssertTrue(fullCfg.telegram.notifyJasnaDone)
         XCTAssertEqual(fullCfg.alertLowBalance, 15.5, accuracy: 0.001)
@@ -158,6 +162,8 @@ final class ModelDecodingTests: XCTestCase {
         """.data(using: .utf8)!
         let compatCfg = try JSONDecoder().decode(AppConfig.self, from: minimalJSON)
         XCTAssertEqual(compatCfg.runtimeAlertIntervalHours, 6)
+        XCTAssertEqual(compatCfg.colabRuntimeHoursPro, 4.0, accuracy: 0.001)
+        XCTAssertEqual(compatCfg.colabRuntimeHoursProPlus, 24.0, accuracy: 0.001)
         XCTAssertTrue(compatCfg.telegram.notifyRuntimeAlert)
         XCTAssertEqual(compatCfg.autoRefreshSec, 15)
     }
@@ -323,14 +329,33 @@ final class ModelDecodingTests: XCTestCase {
           "status": "IDLE",
           "created_at": "2026-12-06T00:00:00Z",
           "account_subscription_tier": "pro",
-          "max_runtime_hours": 12,
+          "max_runtime_hours": 4,
           "is_orphan": false,
           "connect_url": ""
         }
         """.data(using: .utf8)!)
         XCTAssertEqual(proSession.accountSubscriptionTier, "pro")
-        XCTAssertEqual(proSession.maxRuntimeHours, 12)
-        XCTAssertEqual(proSession.effectiveMaxRuntimeHours, 12)
+        XCTAssertEqual(proSession.maxRuntimeHours ?? 0, 4.0, accuracy: 0.001)
+        XCTAssertEqual(proSession.effectiveMaxRuntimeHours, 4.0, accuracy: 0.001)
+
+        let customProSession = try decoder.decode(SessionInfo.self, from: """
+        {
+          "key": "acc_pro::l4-pro-frac",
+          "name": "l4-pro-frac",
+          "endpoint": "gpu-l4-pro-frac",
+          "hardware": "L4",
+          "accelerator": "L4",
+          "shape": "Standard",
+          "variant": "GPU",
+          "status": "IDLE",
+          "created_at": "2026-12-06T00:00:00Z",
+          "account_subscription_tier": "pro",
+          "max_runtime_hours": 3.5,
+          "is_orphan": false,
+          "connect_url": ""
+        }
+        """.data(using: .utf8)!)
+        XCTAssertEqual(customProSession.effectiveMaxRuntimeHours, 3.5, accuracy: 0.001)
 
         let proPlusSession = try decoder.decode(SessionInfo.self, from: """
         {
@@ -349,26 +374,49 @@ final class ModelDecodingTests: XCTestCase {
           "connect_url": ""
         }
         """.data(using: .utf8)!)
-        XCTAssertEqual(proPlusSession.effectiveMaxRuntimeHours, 24)
+        XCTAssertEqual(proPlusSession.effectiveMaxRuntimeHours, 24.0, accuracy: 0.001)
 
-        let now = DateFormatters.parseISO8601("2026-12-06T06:00:00Z")!
+        let now2h = DateFormatters.parseISO8601("2026-12-06T02:00:00Z")!
         let proStats = SessionRuntimeStats.compute(
             createdAt: proSession.createdAt,
             maxRuntimeHours: proSession.effectiveMaxRuntimeHours,
-            now: now
+            now: now2h
         )
-        XCTAssertEqual(proStats?.maxRuntimeHours, 12)
-        XCTAssertEqual(proStats?.remainingText, "6h 0m")
+        XCTAssertEqual(proStats?.maxRuntimeHours ?? 0, 4.0, accuracy: 0.001)
+        XCTAssertEqual(proStats?.remainingText, "2h 0m")
         XCTAssertEqual(proStats?.level, .warning)
 
+        let customWarnStats = SessionRuntimeStats.compute(
+            createdAt: customProSession.createdAt,
+            maxRuntimeHours: customProSession.effectiveMaxRuntimeHours,
+            now: now2h
+        )
+        XCTAssertEqual(customWarnStats?.maxRuntimeHours ?? 0, 3.5, accuracy: 0.001)
+        XCTAssertEqual(customWarnStats?.remainingText, "1h 30m")
+        XCTAssertEqual(customWarnStats?.level, .warning)
+        XCTAssertEqual(customWarnStats?.inFinalCountdown, false)
+
+        let now3h10m = DateFormatters.parseISO8601("2026-12-06T03:10:00Z")!
+        let customFinalStats = SessionRuntimeStats.compute(
+            createdAt: customProSession.createdAt,
+            maxRuntimeHours: customProSession.effectiveMaxRuntimeHours,
+            now: now3h10m
+        )
+        XCTAssertEqual(customFinalStats?.remainingText, "20m")
+        XCTAssertEqual(customFinalStats?.level, .critical)
+        XCTAssertEqual(customFinalStats?.inFinalCountdown, true)
+
+        let now6h = DateFormatters.parseISO8601("2026-12-06T06:00:00Z")!
         let proPlusStats = SessionRuntimeStats.compute(
             createdAt: proPlusSession.createdAt,
             maxRuntimeHours: proPlusSession.effectiveMaxRuntimeHours,
-            now: now
+            now: now6h
         )
-        XCTAssertEqual(proPlusStats?.maxRuntimeHours, 24)
+        XCTAssertEqual(proPlusStats?.maxRuntimeHours ?? 0, 24.0, accuracy: 0.001)
         XCTAssertEqual(proPlusStats?.remainingText, "18h 0m")
         XCTAssertEqual(proPlusStats?.level, .normal)
+        XCTAssertEqual(SessionRuntimeStats.formatRuntimeHours(4.0), "4")
+        XCTAssertEqual(SessionRuntimeStats.formatRuntimeHours(3.5), "3.5")
     }
 
     func testSessionInfoColabKernelStatusDecodingAndMismatch() throws {

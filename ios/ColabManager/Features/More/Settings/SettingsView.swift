@@ -452,7 +452,7 @@ struct SettingsView: View {
     @ViewBuilder
     private var colabConfigSection: some View {
         if let cfg = Binding($draftConfig) {
-            Section("Colab CLI 与认证") {
+            Section {
                 Picker("Colab 认证模式 (--auth)", selection: cfg.authMode) {
                     Text("oauth2").tag("oauth2")
                     Text("adc").tag("adc")
@@ -468,14 +468,30 @@ struct SettingsView: View {
                 TextField("OAuth Client Config (-c，可选)", text: cfg.oauthConfigPath)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
+                Stepper(
+                    "Pro+ / Ultra 回收时长：\(SessionRuntimeStats.formatRuntimeHours(cfg.colabRuntimeHoursProPlus.wrappedValue)) 小时",
+                    value: cfg.colabRuntimeHoursProPlus,
+                    in: SessionRuntimeStats.minColabRuntimeHours...SessionRuntimeStats.maxColabRuntimeHours,
+                    step: 0.5
+                )
+                Stepper(
+                    "Pro 及其他回收时长：\(SessionRuntimeStats.formatRuntimeHours(cfg.colabRuntimeHoursPro.wrappedValue)) 小时",
+                    value: cfg.colabRuntimeHoursPro,
+                    in: SessionRuntimeStats.minColabRuntimeHours...SessionRuntimeStats.maxColabRuntimeHours,
+                    step: 0.5
+                )
                 Stepper("Colab 低余额预警：\(Int(cfg.alertLowBalance.wrappedValue)) CU", value: cfg.alertLowBalance, in: 0...500, step: 5)
-                Stepper("长时间运行提醒：每 \(cfg.runtimeAlertIntervalHours.wrappedValue) 小时", value: cfg.runtimeAlertIntervalHours, in: 1...72, step: 1)
+                Stepper("长时间运行提醒：每 \(cfg.runtimeAlertIntervalHours.wrappedValue) 小时", value: cfg.runtimeAlertIntervalHours, in: 1...24, step: 1)
 
                 Button {
                     Task { await checkCLIUpdate() }
                 } label: {
                     Label("检查 colab-cli 更新", systemImage: "arrow.down.app")
                 }
+            } header: {
+                Text("Colab CLI 与认证")
+            } footer: {
+                Text("回收时长用于计算各套餐设备剩余可用时间、回收倒计时与临近回收预警（支持 0.5 小时步进，如 3.5 小时）；默认 Pro+ / Ultra 为 24 小时，Pro 及其他为 4 小时。")
             }
         }
     }
@@ -498,6 +514,7 @@ struct SettingsView: View {
         if let res = try? await store.api.getSettings() {
             settingsMeta = res
             draftConfig = res.persisted
+            store.applySettingsConfig(res.config)
             proxyDraft.sync(
                 httpProxy: res.persisted.httpProxy,
                 httpsProxy: res.persisted.httpsProxy,
@@ -525,6 +542,7 @@ struct SettingsView: View {
             let updated = try await store.api.updateSettings(draft, clearTelegramToken: clearTelegramToken)
             settingsMeta = updated
             draftConfig = updated.persisted
+            store.applySettingsConfig(updated.config)
             proxyDraft.sync(
                 httpProxy: updated.persisted.httpProxy,
                 httpsProxy: updated.persisted.httpsProxy,

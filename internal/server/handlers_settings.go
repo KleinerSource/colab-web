@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"strings"
@@ -34,11 +35,27 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		config.AppConfig
-		ClearTelegramToken bool `json:"clear_telegram_token"`
+		ColabRuntimeHoursPro     *float64 `json:"colab_runtime_hours_pro"`
+		ColabRuntimeHoursProPlus *float64 `json:"colab_runtime_hours_pro_plus"`
+		ClearTelegramToken       bool     `json:"clear_telegram_token"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "无效的配置 JSON", "")
 		return
+	}
+	if body.ColabRuntimeHoursPro != nil {
+		v := *body.ColabRuntimeHoursPro
+		if math.IsNaN(v) || math.IsInf(v, 0) || v < config.MinColabRuntimeHours || v > config.MaxColabRuntimeHours {
+			writeError(w, http.StatusBadRequest, "Pro 回收时长必须在 0.5 到 72 小时之间", "")
+			return
+		}
+	}
+	if body.ColabRuntimeHoursProPlus != nil {
+		v := *body.ColabRuntimeHoursProPlus
+		if math.IsNaN(v) || math.IsInf(v, 0) || v < config.MinColabRuntimeHours || v > config.MaxColabRuntimeHours {
+			writeError(w, http.StatusBadRequest, "Pro+ / Ultra 回收时长必须在 0.5 到 72 小时之间", "")
+			return
+		}
 	}
 	if err := config.ValidateProxyURL(body.HTTPProxy); err != nil {
 		writeError(w, http.StatusBadRequest, "HTTP 代理配置无效: "+err.Error(), "")
@@ -63,6 +80,12 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		c.NoProxy = body.NoProxy
 		c.AlertLowBalance = body.AlertLowBalance
 		c.RuntimeAlertIntervalHours = body.RuntimeAlertIntervalHours
+		if body.ColabRuntimeHoursPro != nil {
+			c.ColabRuntimeHoursPro = *body.ColabRuntimeHoursPro
+		}
+		if body.ColabRuntimeHoursProPlus != nil {
+			c.ColabRuntimeHoursProPlus = *body.ColabRuntimeHoursProPlus
+		}
 		c.AutoRefreshSec = body.AutoRefreshSec
 		c.Language = body.Language
 

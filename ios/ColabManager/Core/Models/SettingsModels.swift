@@ -111,6 +111,8 @@ struct AppConfig: Codable, Equatable {
     var noProxy: String
     var alertLowBalance: Double
     var runtimeAlertIntervalHours: Int
+    var colabRuntimeHoursPro: Double
+    var colabRuntimeHoursProPlus: Double
     var autoRefreshSec: Int
     var language: String
     var telegram: TelegramConfig
@@ -127,6 +129,8 @@ struct AppConfig: Codable, Equatable {
         case noProxy = "no_proxy"
         case alertLowBalance = "alert_low_balance"
         case runtimeAlertIntervalHours = "runtime_alert_interval_hours"
+        case colabRuntimeHoursPro = "colab_runtime_hours_pro"
+        case colabRuntimeHoursProPlus = "colab_runtime_hours_pro_plus"
         case autoRefreshSec = "auto_refresh_sec"
         case language
         case telegram
@@ -144,6 +148,8 @@ struct AppConfig: Codable, Equatable {
         noProxy: String = "",
         alertLowBalance: Double = 10,
         runtimeAlertIntervalHours: Int = 6,
+        colabRuntimeHoursPro: Double = SessionRuntimeStats.standardColabRuntimeHours,
+        colabRuntimeHoursProPlus: Double = SessionRuntimeStats.proPlusColabRuntimeHours,
         autoRefreshSec: Int = 15,
         language: String = "zh",
         telegram: TelegramConfig = TelegramConfig()
@@ -159,6 +165,8 @@ struct AppConfig: Codable, Equatable {
         self.noProxy = noProxy
         self.alertLowBalance = alertLowBalance
         self.runtimeAlertIntervalHours = runtimeAlertIntervalHours
+        self.colabRuntimeHoursPro = colabRuntimeHoursPro
+        self.colabRuntimeHoursProPlus = colabRuntimeHoursProPlus
         self.autoRefreshSec = autoRefreshSec
         self.language = language
         self.telegram = telegram
@@ -177,6 +185,10 @@ struct AppConfig: Codable, Equatable {
         noProxy = try c.decodeIfPresent(String.self, forKey: .noProxy) ?? ""
         alertLowBalance = try c.decodeIfPresent(Double.self, forKey: .alertLowBalance) ?? 10
         runtimeAlertIntervalHours = try c.decodeIfPresent(Int.self, forKey: .runtimeAlertIntervalHours) ?? 6
+        let decodedPro = try c.decodeIfPresent(Double.self, forKey: .colabRuntimeHoursPro) ?? SessionRuntimeStats.standardColabRuntimeHours
+        colabRuntimeHoursPro = decodedPro > 0 ? decodedPro : SessionRuntimeStats.standardColabRuntimeHours
+        let decodedProPlus = try c.decodeIfPresent(Double.self, forKey: .colabRuntimeHoursProPlus) ?? SessionRuntimeStats.proPlusColabRuntimeHours
+        colabRuntimeHoursProPlus = decodedProPlus > 0 ? decodedProPlus : SessionRuntimeStats.proPlusColabRuntimeHours
         autoRefreshSec = try c.decodeIfPresent(Int.self, forKey: .autoRefreshSec) ?? 15
         language = try c.decodeIfPresent(String.self, forKey: .language) ?? "zh"
         telegram = try c.decodeIfPresent(TelegramConfig.self, forKey: .telegram) ?? TelegramConfig()
@@ -195,6 +207,8 @@ struct AppConfigUpdateBody: Encodable {
     let noProxy: String
     let alertLowBalance: Double
     let runtimeAlertIntervalHours: Int
+    let colabRuntimeHoursPro: Double
+    let colabRuntimeHoursProPlus: Double
     let autoRefreshSec: Int
     let language: String
     let telegram: TelegramConfig
@@ -212,6 +226,8 @@ struct AppConfigUpdateBody: Encodable {
         self.noProxy = config.noProxy
         self.alertLowBalance = config.alertLowBalance
         self.runtimeAlertIntervalHours = config.runtimeAlertIntervalHours
+        self.colabRuntimeHoursPro = config.colabRuntimeHoursPro
+        self.colabRuntimeHoursProPlus = config.colabRuntimeHoursProPlus
         self.autoRefreshSec = config.autoRefreshSec
         self.language = config.language
         self.telegram = config.telegram
@@ -230,6 +246,8 @@ struct AppConfigUpdateBody: Encodable {
         case noProxy = "no_proxy"
         case alertLowBalance = "alert_low_balance"
         case runtimeAlertIntervalHours = "runtime_alert_interval_hours"
+        case colabRuntimeHoursPro = "colab_runtime_hours_pro"
+        case colabRuntimeHoursProPlus = "colab_runtime_hours_pro_plus"
         case autoRefreshSec = "auto_refresh_sec"
         case language
         case telegram

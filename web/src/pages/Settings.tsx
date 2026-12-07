@@ -38,6 +38,13 @@ import {
   parseProxyConfig,
   type ProxyDraft,
 } from '../utils/proxy';
+import {
+  COLAB_RUNTIME_HOURS_PRO_PLUS,
+  COLAB_RUNTIME_HOURS_STANDARD,
+  MAX_COLAB_RUNTIME_HOURS,
+  MIN_COLAB_RUNTIME_HOURS,
+  formatRuntimeHours,
+} from '../utils/runtime';
 
 type SettingsGroup = 'app' | 'ssh' | 'colab';
 
@@ -104,7 +111,7 @@ const NOTIFY_TYPES: NotifyToggleItem[] = [
   {
     key: 'notify_runtime_alert',
     label: '设备运行时长预警',
-    desc: '设备每持续运行满设定间隔及最后剩余 30 分钟时推送回收倒计时预警（Pro+ / Ultra 上限 24h，Pro 及其他上限 12h）',
+    desc: '设备每持续运行满设定间隔及最后剩余 30 分钟时推送回收倒计时预警（按 Colab 设置中配置的各套餐回收时长计算）',
     core: true,
   },
   {
@@ -252,6 +259,26 @@ export const SettingsPage: React.FC<{
       pushToast({ type: 'error', title: '低余额告警阈值必须为不小于 0 的数字' });
       return;
     }
+    const proPlusHours = Number(form.colab_runtime_hours_pro_plus ?? COLAB_RUNTIME_HOURS_PRO_PLUS);
+    if (
+      !Number.isFinite(proPlusHours) ||
+      proPlusHours < MIN_COLAB_RUNTIME_HOURS ||
+      proPlusHours > MAX_COLAB_RUNTIME_HOURS
+    ) {
+      pushToast({
+        type: 'error',
+        title: `Pro+ / Ultra 回收时长必须在 ${MIN_COLAB_RUNTIME_HOURS} 到 ${MAX_COLAB_RUNTIME_HOURS} 小时之间`,
+      });
+      return;
+    }
+    const proHours = Number(form.colab_runtime_hours_pro ?? COLAB_RUNTIME_HOURS_STANDARD);
+    if (!Number.isFinite(proHours) || proHours < MIN_COLAB_RUNTIME_HOURS || proHours > MAX_COLAB_RUNTIME_HOURS) {
+      pushToast({
+        type: 'error',
+        title: `Pro 及其他套餐回收时长必须在 ${MIN_COLAB_RUNTIME_HOURS} 到 ${MAX_COLAB_RUNTIME_HOURS} 小时之间`,
+      });
+      return;
+    }
     await persistSection(
       {
         colab_bin: form.colab_bin,
@@ -260,6 +287,8 @@ export const SettingsPage: React.FC<{
         oauth_config_path: form.oauth_config_path,
         alert_low_balance: threshold,
         runtime_alert_interval_hours: Math.max(0, Math.min(24, Math.floor(Number(form.runtime_alert_interval_hours ?? 6)))),
+        colab_runtime_hours_pro: Math.round(proHours * 100) / 100,
+        colab_runtime_hours_pro_plus: Math.round(proPlusHours * 100) / 100,
       },
       { successTitle: 'Colab 配置已保存' }
     );
@@ -1086,7 +1115,52 @@ export const SettingsPage: React.FC<{
                       </div>
 
                       <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-3">
-                        <div className="font-semibold text-slate-700 dark:text-slate-200">Colab 告警阈值</div>
+                        <div className="font-semibold text-slate-700 dark:text-slate-200">Colab 回收时长与告警阈值</div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div>
+                            <label className="block text-slate-500 dark:text-slate-400 mb-1">
+                              Pro+ / Ultra 回收时长 (小时)
+                            </label>
+                            <input
+                              type="number"
+                              min={MIN_COLAB_RUNTIME_HOURS}
+                              max={MAX_COLAB_RUNTIME_HOURS}
+                              step="0.5"
+                              value={form.colab_runtime_hours_pro_plus ?? COLAB_RUNTIME_HOURS_PRO_PLUS}
+                              onChange={(e) =>
+                                setForm({
+                                  ...form,
+                                  colab_runtime_hours_pro_plus: Number(e.target.value),
+                                })
+                              }
+                              className={`${INPUT_CLASS} font-mono`}
+                            />
+                          </div>
+
+                          <div>
+                            <label className="block text-slate-500 dark:text-slate-400 mb-1">
+                              Pro 及其他套餐回收时长 (小时)
+                            </label>
+                            <input
+                              type="number"
+                              min={MIN_COLAB_RUNTIME_HOURS}
+                              max={MAX_COLAB_RUNTIME_HOURS}
+                              step="0.5"
+                              value={form.colab_runtime_hours_pro ?? COLAB_RUNTIME_HOURS_STANDARD}
+                              onChange={(e) =>
+                                setForm({
+                                  ...form,
+                                  colab_runtime_hours_pro: Number(e.target.value),
+                                })
+                              }
+                              className={`${INPUT_CLASS} font-mono`}
+                            />
+                          </div>
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                          用于计算各套餐 Colab 设备剩余可用时长、回收倒计时与临近回收预警（支持小数，如 3.5 小时）；默认 Pro+ / Ultra 为 {COLAB_RUNTIME_HOURS_PRO_PLUS} 小时，Pro 及其他为 {COLAB_RUNTIME_HOURS_STANDARD} 小时。
+                        </div>
+
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                           <div>
                             <label className="block text-slate-500 dark:text-slate-400 mb-1">算力低余额告警阈值 (CU)</label>
@@ -1122,7 +1196,7 @@ export const SettingsPage: React.FC<{
                               className={`${INPUT_CLASS} font-mono`}
                             />
                             <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-                              Pro+ / Ultra 单次运行时上限约 24 小时，Pro 及其他套餐约 12 小时；默认每过 6 小时及最后剩余 30 分钟各预警一次
+                              当前上限：Pro+ / Ultra {formatRuntimeHours(form.colab_runtime_hours_pro_plus ?? COLAB_RUNTIME_HOURS_PRO_PLUS)} 小时，Pro 及其他 {formatRuntimeHours(form.colab_runtime_hours_pro ?? COLAB_RUNTIME_HOURS_STANDARD)} 小时；默认每过 6 小时及最后剩余 30 分钟各预警一次
                             </div>
                           </div>
                         </div>

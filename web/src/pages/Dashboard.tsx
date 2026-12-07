@@ -40,7 +40,15 @@ import type { NavTab } from '../components/Layout';
 import { NodeRequiredEmptyState } from '../components/NodeRequiredEmptyState';
 import { useToast } from '../components/Toast';
 import { useConfirm } from '../components/ui/ConfirmDialog';
-import { getColabKernelBadgeMeta, getSessionRuntimeStats, resolveSessionMaxRuntimeHours } from '../utils/runtime';
+import {
+  COLAB_RUNTIME_HOURS_PRO_PLUS,
+  COLAB_RUNTIME_HOURS_STANDARD,
+  formatRuntimeHours,
+  getColabKernelBadgeMeta,
+  getSessionRuntimeStats,
+  resolveSessionMaxRuntimeHours,
+  type ColabRuntimeLimits,
+} from '../utils/runtime';
 import { CREATE_COLAB_BTN_TINTED_CLASS, CREATE_COLAB_DEVICE_LABEL } from '../constants/hardware';
 
 interface DashboardProps {
@@ -55,6 +63,7 @@ interface DashboardProps {
   health: HealthInfo | null;
   jobs: Job[];
   runtimeAlertIntervalHours?: number;
+  colabRuntimeLimits?: ColabRuntimeLimits;
   onNavigate: (tab: NavTab, session?: string) => void;
   onOpenCreate: () => void;
   onOpenWizard: (source?: WizardSource) => void;
@@ -81,6 +90,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
   health,
   jobs,
   runtimeAlertIntervalHours = 6,
+  colabRuntimeLimits,
   onNavigate,
   onOpenCreate,
   onOpenWizard,
@@ -211,7 +221,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
         s.created_at,
         nowMs,
         runtimeAlertIntervalHours,
-        resolveSessionMaxRuntimeHours(s, accounts)
+        resolveSessionMaxRuntimeHours(s, accounts, colabRuntimeLimits),
+        undefined,
+        colabRuntimeLimits
       ),
     }))
     .filter(
@@ -363,7 +375,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
               <div className="text-sm font-semibold">
                 {hasFinalCountdown
                   ? '设备即将到达强制回收上限（剩余使用时间不足 30 分钟）'
-                  : '设备剩余使用时间预警（Pro+ / Ultra 上限 24h，Pro 及其他上限 12h）'}
+                  : `设备剩余使用时间预警（Pro+ / Ultra 上限 ${formatRuntimeHours(colabRuntimeLimits?.proPlusHours ?? COLAB_RUNTIME_HOURS_PRO_PLUS)}h，Pro 及其他上限 ${formatRuntimeHours(colabRuntimeLimits?.proHours ?? COLAB_RUNTIME_HOURS_STANDARD)}h）`}
               </div>
               <div className="text-xs opacity-90 flex flex-wrap gap-x-3 gap-y-1">
                 {runtimeAlertItems.map(({ session: s, stats }) => {
@@ -371,7 +383,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                   return (
                     <span key={`${getSessionKey(s)}-${s.endpoint}`} className="font-mono">
                       {s.account_name ? `[${s.account_name}] ` : ''}
-                      {name}: 剩余使用时间 {stats.remainingText}（预计 {stats.expiresAtText} 回收 · {stats.maxRuntimeHours}h 上限）
+                      {name}: 剩余使用时间 {stats.remainingText}（预计 {stats.expiresAtText} 回收 · {formatRuntimeHours(stats.maxRuntimeHours)}h 上限）
                       {stats.inFinalCountdown ? ' (最后30m!)' : ''}
                     </span>
                   );
@@ -542,7 +554,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     s.created_at,
                     nowMs,
                     runtimeAlertIntervalHours,
-                    resolveSessionMaxRuntimeHours(s, accounts)
+                    resolveSessionMaxRuntimeHours(s, accounts, colabRuntimeLimits),
+        undefined,
+        colabRuntimeLimits
                   )
                 : null;
               const hwSummary = [s.hardware, s.os_info || s.shape].filter(Boolean).join(' · ') || '-';
@@ -651,9 +665,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
                         </span>
                         <span
                           className="font-mono text-slate-400"
-                          title={`单次运行时上限 ${runtimeStats.maxRuntimeHours}h`}
+                          title={`单次运行时上限 ${formatRuntimeHours(runtimeStats.maxRuntimeHours)}h`}
                         >
-                          预计 {runtimeStats.expiresAtText} 回收 · {runtimeStats.maxRuntimeHours}h
+                          预计 {runtimeStats.expiresAtText} 回收 · {formatRuntimeHours(runtimeStats.maxRuntimeHours)}h
                         </span>
                       </div>
                       <div className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">

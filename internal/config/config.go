@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
 	"os"
 	"os/exec"
@@ -16,6 +17,13 @@ import (
 )
 
 var reUploadSuffixExt = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$`)
+
+const (
+	DefaultColabRuntimeHoursPro     = 4.0
+	DefaultColabRuntimeHoursProPlus = 24.0
+	MinColabRuntimeHours            = 0.5
+	MaxColabRuntimeHours            = 72.0
+)
 
 // TelegramConfig stores Telegram Bot notification settings and per-event toggles.
 type TelegramConfig struct {
@@ -121,6 +129,8 @@ type AppConfig struct {
 	NoProxy                   string           `json:"no_proxy"`
 	AlertLowBalance           float64          `json:"alert_low_balance"`
 	RuntimeAlertIntervalHours int              `json:"runtime_alert_interval_hours"`
+	ColabRuntimeHoursPro      float64          `json:"colab_runtime_hours_pro"`
+	ColabRuntimeHoursProPlus  float64          `json:"colab_runtime_hours_pro_plus"`
 	AutoRefreshSec            int              `json:"auto_refresh_sec"`
 	Language                  string           `json:"language"`
 	DefaultAccountID          string                           `json:"default_account_id,omitempty"`
@@ -138,6 +148,8 @@ func DefaultConfig() AppConfig {
 		AuthMode:                  "oauth2",
 		AlertLowBalance:           50.0,
 		RuntimeAlertIntervalHours: 6,
+		ColabRuntimeHoursPro:      DefaultColabRuntimeHoursPro,
+		ColabRuntimeHoursProPlus:  DefaultColabRuntimeHoursProPlus,
 		AutoRefreshSec:            30,
 		Language:                  "zh-CN",
 		DefaultAccountID:          DefaultSystemAccountID,
@@ -399,6 +411,20 @@ func normalizeUploadMode(raw string, allowEmpty bool) string {
 	}
 }
 
+// NormalizeColabRuntimeHours validates and normalizes a Colab session runtime cap in hours.
+// Non-positive or non-finite values fall back to the provided default; valid values are clamped to [0.5, 72] and rounded to 2 decimal places.
+func NormalizeColabRuntimeHours(v, fallback float64) float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
+		return fallback
+	}
+	if v < MinColabRuntimeHours {
+		v = MinColabRuntimeHours
+	} else if v > MaxColabRuntimeHours {
+		v = MaxColabRuntimeHours
+	}
+	return math.Round(v*100) / 100
+}
+
 func normalizeConfig(cfg *AppConfig) {
 	if cfg.AuthMode != "adc" && cfg.AuthMode != "oauth2" {
 		cfg.AuthMode = "oauth2"
@@ -411,6 +437,8 @@ func normalizeConfig(cfg *AppConfig) {
 	} else if cfg.RuntimeAlertIntervalHours > 24 {
 		cfg.RuntimeAlertIntervalHours = 24
 	}
+	cfg.ColabRuntimeHoursPro = NormalizeColabRuntimeHours(cfg.ColabRuntimeHoursPro, DefaultColabRuntimeHoursPro)
+	cfg.ColabRuntimeHoursProPlus = NormalizeColabRuntimeHours(cfg.ColabRuntimeHoursProPlus, DefaultColabRuntimeHoursProPlus)
 	if cfg.AutoRefreshSec < 0 {
 		cfg.AutoRefreshSec = 0
 	}

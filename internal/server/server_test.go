@@ -155,7 +155,7 @@ func TestServerSecurityAndSessionsRedaction(t *testing.T) {
 	}
 
 	// 5. Telegram Bot Token must NEVER leak in GET /api/settings and must be preserved when omitted on PUT
-	putBody := `{"auth_mode":"oauth2","alert_low_balance":50,"auto_refresh_sec":30,"telegram":{"enabled":true,"bot_token":"123456:SECRET_BOT_TOKEN_XYZ","chat_id":"777","notify_device_ready":true}}`
+	putBody := `{"auth_mode":"oauth2","alert_low_balance":50,"colab_runtime_hours_pro":3.5,"colab_runtime_hours_pro_plus":22.5,"auto_refresh_sec":30,"telegram":{"enabled":true,"bot_token":"123456:SECRET_BOT_TOKEN_XYZ","chat_id":"777","notify_device_ready":true}}`
 	req = httptest.NewRequest(http.MethodPut, "/api/settings", strings.NewReader(putBody))
 	req.Header.Set("Authorization", "Bearer secret-123")
 	rec = httptest.NewRecorder()
@@ -166,8 +166,25 @@ func TestServerSecurityAndSessionsRedaction(t *testing.T) {
 	if strings.Contains(rec.Body.String(), "SECRET_BOT_TOKEN_XYZ") {
 		t.Fatalf("bot token leaked in PUT /api/settings response!")
 	}
+	if store.Get().ColabRuntimeHoursPro != 3.5 || store.Get().ColabRuntimeHoursProPlus != 22.5 {
+		t.Fatalf("expected configured colab runtime hours (3.5, 22.5), got (%v, %v)", store.Get().ColabRuntimeHoursPro, store.Get().ColabRuntimeHoursProPlus)
+	}
 
-	// Subsequent PUT without bot_token must preserve the stored token
+	// Invalid runtime hours must return 400.
+	for _, invalidBody := range []string{
+		`{"auth_mode":"oauth2","colab_runtime_hours_pro":0.1}`,
+		`{"auth_mode":"oauth2","colab_runtime_hours_pro_plus":100}`,
+	} {
+		req = httptest.NewRequest(http.MethodPut, "/api/settings", strings.NewReader(invalidBody))
+		req.Header.Set("Authorization", "Bearer secret-123")
+		rec = httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for invalid runtime hours %s, got %d %s", invalidBody, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Subsequent PUT without bot_token or runtime hours must preserve the stored values
 	putBody2 := `{"auth_mode":"oauth2","alert_low_balance":60,"auto_refresh_sec":30,"telegram":{"enabled":true,"bot_token":"","chat_id":"777","notify_device_ready":true}}`
 	req = httptest.NewRequest(http.MethodPut, "/api/settings", strings.NewReader(putBody2))
 	req.Header.Set("Authorization", "Bearer secret-123")
@@ -178,6 +195,9 @@ func TestServerSecurityAndSessionsRedaction(t *testing.T) {
 	}
 	if store.Get().Telegram.BotToken != "123456:SECRET_BOT_TOKEN_XYZ" {
 		t.Fatalf("expected stored bot token to be preserved, got %q", store.Get().Telegram.BotToken)
+	}
+	if store.Get().ColabRuntimeHoursPro != 3.5 || store.Get().ColabRuntimeHoursProPlus != 22.5 {
+		t.Fatalf("expected stored colab runtime hours to be preserved when omitted, got (%v, %v)", store.Get().ColabRuntimeHoursPro, store.Get().ColabRuntimeHoursProPlus)
 	}
 
 	req = httptest.NewRequest(http.MethodGet, "/api/settings", nil)

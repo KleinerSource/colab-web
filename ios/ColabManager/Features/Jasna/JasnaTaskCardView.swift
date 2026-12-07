@@ -12,7 +12,7 @@ struct JasnaTaskCardView: View {
     var showInferenceTag: Bool = false
     var isDeleting: Bool = false
     var colabCreatedAt: String? = nil
-    var colabMaxRuntimeHours: Int? = nil
+    var colabMaxRuntimeHours: Double? = nil
     let onOpenDetail: () -> Void
     let onOpenLogs: () -> Void
     let onCancel: () -> Void

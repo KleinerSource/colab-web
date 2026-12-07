@@ -290,7 +290,7 @@ struct ColabReclaimTimeBadge: View {
     @Environment(\.colorScheme) private var colorScheme
 
     let createdAt: String
-    var maxRuntimeHours: Int? = nil
+    var maxRuntimeHours: Double? = nil
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
@@ -313,7 +313,7 @@ struct TaskCenterNodeCard: View {
     @Environment(\.colorScheme) private var colorScheme
     let node: NodeScheduleCandidate
     var colabCreatedAt: String? = nil
-    var colabMaxRuntimeHours: Int? = nil
+    var colabMaxRuntimeHours: Double? = nil
     let onSelect: () -> Void
 
     private var badge: (label: String, color: Color) {
@@ -762,7 +762,7 @@ struct RunningManagedTaskCard: View {
 
     let task: ManagedTask
     var colabCreatedAt: String? = nil
-    var colabMaxRuntimeHours: Int? = nil
+    var colabMaxRuntimeHours: Double? = nil
     let isBusy: Bool
     let onOpenDetail: () -> Void
     let onOpenLogs: () -> Void
@@ -1188,7 +1188,7 @@ struct QueuedManagedTaskCard: View {
 struct HistoryManagedTaskCard: View {
     let task: ManagedTask
     var colabCreatedAt: String? = nil
-    var colabMaxRuntimeHours: Int? = nil
+    var colabMaxRuntimeHours: Double? = nil
     let isBusy: Bool
     let onOpenDetail: () -> Void
     let onResumeInPlace: () -> Void

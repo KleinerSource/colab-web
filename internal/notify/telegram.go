@@ -11,6 +11,7 @@ import (
 	"html"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -28,8 +29,8 @@ import (
 
 const (
 	defaultTelegramAPIBase       = "https://api.telegram.org"
-	StandardColabRuntimeDuration = time.Duration(colab.ColabRuntimeHoursStandard) * time.Hour
-	ProPlusColabRuntimeDuration  = time.Duration(colab.ColabRuntimeHoursProPlus) * time.Hour
+	StandardColabRuntimeDuration = time.Duration(colab.ColabRuntimeHoursStandard * float64(time.Hour))
+	ProPlusColabRuntimeDuration  = time.Duration(colab.ColabRuntimeHoursProPlus * float64(time.Hour))
 	MaxColabRuntimeDuration      = ProPlusColabRuntimeDuration
 	FinalRuntimeAlertLeadTime    = 30 * time.Minute
 	RuntimeAlertStateRetention   = 48 * time.Hour
@@ -50,7 +51,7 @@ type RuntimeAlertEvent struct {
 	ElapsedSec       int64     `json:"elapsed_sec"`
 	RemainingSec     int64     `json:"remaining_sec"`
 	IntervalHours    int       `json:"interval_hours"`
-	MaxRuntimeHours  int       `json:"max_runtime_hours,omitempty"`
+	MaxRuntimeHours  float64   `json:"max_runtime_hours,omitempty"`
 	CreatedAt        time.Time `json:"created_at"`
 	ExpiresAt        time.Time `json:"expires_at"`
 	Severity         string    `json:"severity"` // "info" | "warning" | "critical"
@@ -567,18 +568,35 @@ func hasRuntimeLimit(sess colab.SessionInfo) bool {
 	return p != "local" && p != "ssh"
 }
 
-func resolveSessionMaxRuntime(sess colab.SessionInfo) (time.Duration, int) {
+func runtimeHoursToDuration(hours float64) time.Duration {
+	return time.Duration(math.Round(hours * float64(time.Hour)))
+}
+
+func formatRuntimeThresholdText(d time.Duration) string {
+	if d >= time.Hour && d%time.Hour == 0 {
+		return fmt.Sprintf("%d 小时", int(d/time.Hour))
+	}
+	return formatHoursMinutes(d)
+}
+
+func resolveSessionMaxRuntime(sess colab.SessionInfo, proHours, proPlusHours float64) (time.Duration, float64) {
+	if proHours <= 0 {
+		proHours = colab.ColabRuntimeHoursStandard
+	}
+	if proPlusHours <= 0 {
+		proPlusHours = colab.ColabRuntimeHoursProPlus
+	}
 	if sess.MaxRuntimeHours > 0 {
-		return time.Duration(sess.MaxRuntimeHours) * time.Hour, sess.MaxRuntimeHours
+		return runtimeHoursToDuration(sess.MaxRuntimeHours), sess.MaxRuntimeHours
 	}
-	if h := colab.MaxRuntimeHoursForTier(sess.AccountSubscriptionTier); h > 0 {
-		return time.Duration(h) * time.Hour, h
+	if h := colab.MaxRuntimeHoursForTierWithLimits(sess.AccountSubscriptionTier, proHours, proPlusHours); h > 0 {
+		return runtimeHoursToDuration(h), h
 	}
-	return StandardColabRuntimeDuration, colab.ColabRuntimeHoursStandard
+	return runtimeHoursToDuration(proHours), proHours
 }
 
 // CheckSessionRuntimes checks active sessions against RuntimeAlertIntervalHours (e.g. every 6h)
-// and the final 30-minute countdown before Colab's tier runtime cap (24h for Pro+/Ultra, 12h for Pro/other), emitting deduplicated alerts.
+// and the final 30-minute countdown before Colab's configured tier runtime cap (default 24h for Pro+/Ultra, 4h for Pro/other), emitting deduplicated alerts.
 func (n *TelegramNotifier) CheckSessionRuntimes(sessions []colab.SessionInfo) []RuntimeAlertEvent {
 	if n.store == nil {
 		return nil
@@ -685,7 +703,7 @@ func (n *TelegramNotifier) CheckSessionRuntimes(sessions []colab.SessionInfo) []
 		if elapsed <= 0 {
 			continue
 		}
-		maxDur, maxHours := resolveSessionMaxRuntime(sess)
+		maxDur, maxHours := resolveSessionMaxRuntime(sess, cfg.ColabRuntimeHoursPro, cfg.ColabRuntimeHoursProPlus)
 		expiresAt := sess.CreatedAt.Add(maxDur)
 		remaining := expiresAt.Sub(now)
 		if remaining < 0 {
@@ -820,13 +838,27 @@ func (n *TelegramNotifier) CheckSessionRuntimes(sessions []colab.SessionInfo) []
 			}
 			maxHours := ev.MaxRuntimeHours
 			if maxHours <= 0 {
-				maxHours = colab.ColabRuntimeHoursStandard
+				if cfg.ColabRuntimeHoursPro > 0 {
+					maxHours = cfg.ColabRuntimeHoursPro
+				} else {
+					maxHours = colab.ColabRuntimeHoursStandard
+				}
 			}
-			critHours := max(1, maxHours/4)
-			warnHours := max(1, maxHours/2)
+			maxHoursLabel := colab.FormatRuntimeHours(maxHours)
+			maxDur := runtimeHoursToDuration(maxHours)
+			critDur := maxDur / 4
+			if critDur < time.Minute {
+				critDur = time.Minute
+			}
+			warnDur := maxDur / 2
+			if warnDur < time.Minute {
+				warnDur = time.Minute
+			}
+			critText := formatRuntimeThresholdText(critDur)
+			warnText := formatRuntimeThresholdText(warnDur)
 
 			remainingShort := "0m"
-			remainingText := fmt.Sprintf("已达 %dh 上限，随时可能被回收", maxHours)
+			remainingText := fmt.Sprintf("已达 %sh 上限，随时可能被回收", maxHoursLabel)
 			if ev.RemainingSec > 0 {
 				remainingShort = formatHoursMinutes(time.Duration(ev.RemainingSec) * time.Second)
 				remainingText = fmt.Sprintf("约 %s（预计 %s 回收）",
@@ -842,25 +874,25 @@ func (n *TelegramNotifier) CheckSessionRuntimes(sessions []colab.SessionInfo) []
 			)
 			if ev.AlertKind == "final_countdown" {
 				headerLine = fmt.Sprintf("🚨 <b>Colab 设备即将强制回收（剩余不足 %d 分钟）</b>", ev.FinalLeadMinutes)
-				advice = fmt.Sprintf("剩余使用时间不足 30 分钟，即将达到 Google Colab %d 小时强制回收上限并被直接销毁！请立即保存/导出数据、上传 Google Drive 或迁移任务至新设备", maxHours)
+				advice = fmt.Sprintf("剩余使用时间不足 30 分钟，即将达到 Google Colab %s 小时强制回收上限并被直接销毁！请立即保存/导出数据、上传 Google Drive 或迁移任务至新设备", maxHoursLabel)
 				title = fmt.Sprintf("%s 剩余不足 %d 分钟", ev.SessionName, ev.FinalLeadMinutes)
 			} else {
 				icon := "⏰"
-				advice = fmt.Sprintf("当前账号单次运行时上限约 %d 小时，请根据剩余使用时间合理安排任务", maxHours)
+				advice = fmt.Sprintf("当前账号单次运行时上限约 %s 小时，请根据剩余使用时间合理安排任务", maxHoursLabel)
 				switch ev.Severity {
 				case "critical":
 					icon = "🚨"
-					advice = fmt.Sprintf("剩余使用时间不足 %d 小时，已临近 %d 小时强制回收上限，请及时保存数据、导出成品并避免新提交长耗时任务", critHours, maxHours)
+					advice = fmt.Sprintf("剩余使用时间不足 %s，已临近 %s 小时强制回收上限，请及时保存数据、导出成品并避免新提交长耗时任务", critText, maxHoursLabel)
 				case "warning":
 					icon = "⚠️"
-					advice = fmt.Sprintf("剩余使用时间不足 %d 小时（当前账号单次上限 %d 小时），请注意规划后续长任务耗时", warnHours, maxHours)
+					advice = fmt.Sprintf("剩余使用时间不足 %s（当前账号单次上限 %s 小时），请注意规划后续长任务耗时", warnText, maxHoursLabel)
 				}
 				if ev.RemainingSec > 0 {
 					headerLine = fmt.Sprintf("%s <b>Colab 设备剩余使用时间预警（剩余约 %s）</b>", icon, remainingShort)
 					title = fmt.Sprintf("%s 剩余使用时间 %s", ev.SessionName, remainingShort)
 				} else {
-					headerLine = fmt.Sprintf("%s <b>Colab 设备剩余使用时间预警（已达 %dh 上限）</b>", icon, maxHours)
-					title = fmt.Sprintf("%s 已达 %dh 上限", ev.SessionName, maxHours)
+					headerLine = fmt.Sprintf("%s <b>Colab 设备剩余使用时间预警（已达 %sh 上限）</b>", icon, maxHoursLabel)
+					title = fmt.Sprintf("%s 已达 %sh 上限", ev.SessionName, maxHoursLabel)
 				}
 			}
 

@@ -1,8 +1,12 @@
 package colab
 
 import (
+	"math"
+	"strconv"
 	"strings"
 	"time"
+
+	"jasna-studio/internal/config"
 )
 
 // NodeCapabilities describes supported operations for a compute node (local / ssh / colab).
@@ -110,7 +114,7 @@ type SessionInfo struct {
 	ColabStatusSource       string     `json:"colab_status_source,omitempty"`
 	CreatedAt               *time.Time `json:"created_at,omitempty"`
 	AccountSubscriptionTier string     `json:"account_subscription_tier,omitempty"`
-	MaxRuntimeHours         int        `json:"max_runtime_hours,omitempty"`
+	MaxRuntimeHours         float64    `json:"max_runtime_hours,omitempty"`
 	IsOrphan                bool       `json:"is_orphan"`
 	ConnectURL              string     `json:"connect_url"`
 }
@@ -172,22 +176,40 @@ const (
 	TierSourceGAPI      = "gapi"
 	TierSourceCCUInfo   = "ccu_info"
 
-	ColabRuntimeHoursStandard = 12
-	ColabRuntimeHoursProPlus  = 24
+	ColabRuntimeHoursStandard = config.DefaultColabRuntimeHoursPro
+	ColabRuntimeHoursProPlus  = config.DefaultColabRuntimeHoursProPlus
 )
 
-// MaxRuntimeHoursForTier returns the per-session Colab runtime limit in hours for a subscription tier.
-// Pro+ / Ultra accounts allow 24h; Pro, Pay-As-You-Go, and Free accounts allow 12h.
+// MaxRuntimeHoursForTier returns the default per-session Colab runtime limit in hours for a subscription tier.
+// Pro+ / Ultra accounts allow 24h by default; Pro, Pay-As-You-Go, and Free accounts allow 4h by default.
 // Unknown/empty tiers return 0 so callers can distinguish unprobed tiers from probed ones.
-func MaxRuntimeHoursForTier(tier string) int {
+func MaxRuntimeHoursForTier(tier string) float64 {
+	return MaxRuntimeHoursForTierWithLimits(tier, ColabRuntimeHoursStandard, ColabRuntimeHoursProPlus)
+}
+
+// MaxRuntimeHoursForTierWithLimits returns the per-session Colab runtime limit in hours for a subscription tier
+// using the configured limits for Pro/other and Pro+/Ultra tiers.
+func MaxRuntimeHoursForTierWithLimits(tier string, proHours, proPlusHours float64) float64 {
+	if proHours <= 0 {
+		proHours = ColabRuntimeHoursStandard
+	}
+	if proPlusHours <= 0 {
+		proPlusHours = ColabRuntimeHoursProPlus
+	}
 	switch strings.ToLower(strings.TrimSpace(tier)) {
 	case SubscriptionTierProPlus, "ultra":
-		return ColabRuntimeHoursProPlus
+		return proPlusHours
 	case SubscriptionTierPro, SubscriptionTierPaid, SubscriptionTierFree:
-		return ColabRuntimeHoursStandard
+		return proHours
 	default:
 		return 0
 	}
+}
+
+// FormatRuntimeHours formats a runtime limit in hours cleanly (e.g. 4 -> "4", 3.5 -> "3.5").
+func FormatRuntimeHours(hours float64) string {
+	rounded := math.Round(hours*100) / 100
+	return strconv.FormatFloat(rounded, 'f', -1, 64)
 }
 
 // AccountTierInfo represents a Colab account's subscription tier and eligible hardware accelerators.

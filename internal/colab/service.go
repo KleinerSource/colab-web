@@ -1044,7 +1044,22 @@ func (s *Service) ListSessionsWithOptions(ctx context.Context, force bool) ([]Se
 	return enriched, nil
 }
 
-func (s *Service) resolveAccountTierAndRuntimeHours(accountID string) (string, int) {
+func (s *Service) configuredRuntimeHours() (float64, float64) {
+	proHours := ColabRuntimeHoursStandard
+	proPlusHours := ColabRuntimeHoursProPlus
+	if s != nil && s.store != nil {
+		cfg := s.store.Get()
+		if cfg.ColabRuntimeHoursPro > 0 {
+			proHours = cfg.ColabRuntimeHoursPro
+		}
+		if cfg.ColabRuntimeHoursProPlus > 0 {
+			proPlusHours = cfg.ColabRuntimeHoursProPlus
+		}
+	}
+	return proHours, proPlusHours
+}
+
+func (s *Service) resolveAccountTierAndRuntimeHours(accountID string) (string, float64) {
 	if s == nil {
 		return "", 0
 	}
@@ -1052,7 +1067,8 @@ func (s *Service) resolveAccountTierAndRuntimeHours(accountID string) (string, i
 	c := s.getAccountCache(acc.ID)
 	if t, ok := c.tierCache.peek(cloneAccountTierInfo); ok && strings.TrimSpace(t.SubscriptionTier) != "" {
 		tier := strings.TrimSpace(t.SubscriptionTier)
-		return tier, MaxRuntimeHoursForTier(tier)
+		proHours, proPlusHours := s.configuredRuntimeHours()
+		return tier, MaxRuntimeHoursForTierWithLimits(tier, proHours, proPlusHours)
 	}
 	return "", 0
 }
@@ -1101,7 +1117,11 @@ func (s *Service) fetchSessionsForAccount(ctx context.Context, acc config.Accoun
 	}
 
 	<-tierDone
+	proHours, _ := s.configuredRuntimeHours()
 	accTier, accMaxHours := s.resolveAccountTierAndRuntimeHours(acc.ID)
+	if accMaxHours <= 0 {
+		accMaxHours = proHours
+	}
 
 	merged := make([]SessionInfo, 0, len(serverSessions))
 	for _, srv := range serverSessions {
@@ -1256,7 +1276,11 @@ func (s *Service) GetSessionStatus(ctx context.Context, rawSession string) (*Ses
 	info.AccountName = acc.Name
 	info.AccountEmail = acc.Email
 	info.AccountColor = acc.Color
+	proHours, _ := s.configuredRuntimeHours()
 	info.AccountSubscriptionTier, info.MaxRuntimeHours = s.resolveAccountTierAndRuntimeHours(acc.ID)
+	if info.MaxRuntimeHours <= 0 {
+		info.MaxRuntimeHours = proHours
+	}
 	var probe RuntimeKernelProbe
 	localRunning := ""
 	localMap, _ := loadLocalSessions(s.resolveSessionFilePath(acc.ID))
@@ -1314,11 +1338,14 @@ func (s *Service) enrichSessionWithActivity(sess *SessionInfo) {
 		sess.WorkDir = "/content"
 	}
 	if sess.Provider == "colab" {
+		proHours, proPlusHours := s.configuredRuntimeHours()
 		if tier, maxHours := s.resolveAccountTierAndRuntimeHours(sess.AccountID); tier != "" {
 			sess.AccountSubscriptionTier = tier
 			sess.MaxRuntimeHours = maxHours
-		} else if sess.MaxRuntimeHours <= 0 && sess.AccountSubscriptionTier != "" {
-			sess.MaxRuntimeHours = MaxRuntimeHoursForTier(sess.AccountSubscriptionTier)
+		} else if sess.AccountSubscriptionTier != "" {
+			sess.MaxRuntimeHours = MaxRuntimeHoursForTierWithLimits(sess.AccountSubscriptionTier, proHours, proPlusHours)
+		} else {
+			sess.MaxRuntimeHours = proHours
 		}
 	}
 	if sess.CreatedAt == nil {

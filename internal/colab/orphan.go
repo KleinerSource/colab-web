@@ -652,7 +652,11 @@ func (s *Service) ReconcileProvisionedSession(
 	s.InvalidateSessionsForAccount(acc.ID)
 
 	baseURL, _ := s.resolveOrphanAPIBases()
+	proHours, _ := s.configuredRuntimeHours()
 	accTier, accMaxHours := s.resolveAccountTierAndRuntimeHours(acc.ID)
+	if accMaxHours <= 0 {
+		accMaxHours = proHours
+	}
 	key := FormatSessionRef(acc.ID, finalName)
 	info := &SessionInfo{
 		Key:                     key,
@@ -800,7 +804,11 @@ func (s *Service) AdoptOrphanSession(ctx context.Context, accountID, endpoint, d
 	}
 
 	baseURL, _ := s.resolveOrphanAPIBases()
+	proHours, _ := s.configuredRuntimeHours()
 	accTier, accMaxHours := s.resolveAccountTierAndRuntimeHours(acc.ID)
+	if accMaxHours <= 0 {
+		accMaxHours = proHours
+	}
 	key := FormatSessionRef(acc.ID, finalName)
 	fallback := &SessionInfo{
 		Key:                     key,

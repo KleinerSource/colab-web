@@ -65,7 +65,7 @@ struct SessionInfo: Codable, Identifiable, Hashable {
     let colabStatusSource: String?
     let createdAt: String?
     let accountSubscriptionTier: String?
-    let maxRuntimeHours: Int?
+    let maxRuntimeHours: Double?
     let isOrphan: Bool
     let connectUrl: String
 
@@ -157,7 +157,7 @@ struct SessionInfo: Codable, Identifiable, Hashable {
         colabStatusSource = try c.decodeIfPresent(String.self, forKey: .colabStatusSource)
         createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt)
         accountSubscriptionTier = try c.decodeIfPresent(String.self, forKey: .accountSubscriptionTier)
-        maxRuntimeHours = try c.decodeIfPresent(Int.self, forKey: .maxRuntimeHours)
+        maxRuntimeHours = try c.decodeIfPresent(Double.self, forKey: .maxRuntimeHours)
         isOrphan = try c.decodeIfPresent(Bool.self, forKey: .isOrphan) ?? false
         connectUrl = try c.decodeIfPresent(String.self, forKey: .connectUrl) ?? ""
     }
@@ -289,7 +289,7 @@ struct SessionInfo: Codable, Identifiable, Hashable {
         return URL(string: raw)
     }
 
-    var effectiveMaxRuntimeHours: Int {
+    var effectiveMaxRuntimeHours: Double {
         if let maxRuntimeHours, maxRuntimeHours > 0 {
             return maxRuntimeHours
         }
@@ -430,12 +430,14 @@ struct SessionRuntimeStats: Equatable {
         case critical
     }
 
-    static let standardColabRuntimeHours: Int = 12
-    static let proPlusColabRuntimeHours: Int = 24
+    static let standardColabRuntimeHours: Double = 4.0
+    static let proPlusColabRuntimeHours: Double = 24.0
+    static let minColabRuntimeHours: Double = 0.5
+    static let maxColabRuntimeHours: Double = 72.0
     static let maxColabRuntimeSec: TimeInterval = 24 * 60 * 60
     static let finalAlertLeadSec: TimeInterval = 30 * 60
 
-    let maxRuntimeHours: Int
+    let maxRuntimeHours: Double
     let elapsedSec: TimeInterval
     let remainingSec: TimeInterval
     let remainingProgress: Double
@@ -445,14 +447,32 @@ struct SessionRuntimeStats: Equatable {
     let inFinalCountdown: Bool
     let level: Level
 
-    static func maxRuntimeHours(for subscriptionTier: String?) -> Int {
+    static func formatRuntimeHours(_ hours: Double) -> String {
+        let safe = (hours.isFinite && hours > 0) ? (hours * 100).rounded() / 100 : standardColabRuntimeHours
+        if abs(safe.rounded() - safe) < 0.005 {
+            return String(Int(safe.rounded()))
+        }
+        var text = String(format: "%.2f", safe)
+        while text.contains(".") && (text.hasSuffix("0") || text.hasSuffix(".")) {
+            text.removeLast()
+        }
+        return text
+    }
+
+    static func maxRuntimeHours(
+        for subscriptionTier: String?,
+        proHours: Double = standardColabRuntimeHours,
+        proPlusHours: Double = proPlusColabRuntimeHours
+    ) -> Double {
+        let safePro = (proHours.isFinite && proHours > 0) ? proHours : standardColabRuntimeHours
+        let safeProPlus = (proPlusHours.isFinite && proPlusHours > 0) ? proPlusHours : proPlusColabRuntimeHours
         let normalized = (subscriptionTier ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
         if normalized == "pro_plus" || normalized == "ultra" {
-            return proPlusColabRuntimeHours
+            return safeProPlus
         }
-        return standardColabRuntimeHours
+        return safePro
     }
 
     static func formatDurationShort(_ sec: TimeInterval) -> String {
@@ -467,18 +487,20 @@ struct SessionRuntimeStats: Equatable {
 
     static func compute(
         createdAt: String?,
-        maxRuntimeHours: Int? = nil,
+        maxRuntimeHours: Double? = nil,
         subscriptionTier: String? = nil,
+        proHours: Double = standardColabRuntimeHours,
+        proPlusHours: Double = proPlusColabRuntimeHours,
         now: Date = Date()
     ) -> SessionRuntimeStats? {
         guard let createdDate = DateFormatters.parseISO8601(createdAt) else { return nil }
-        let resolvedHours: Int = {
-            if let maxRuntimeHours, maxRuntimeHours > 0 {
-                return maxRuntimeHours
+        let resolvedHours: Double = {
+            if let maxRuntimeHours, maxRuntimeHours.isFinite, maxRuntimeHours > 0 {
+                return (maxRuntimeHours * 100).rounded() / 100
             }
-            return self.maxRuntimeHours(for: subscriptionTier)
+            return self.maxRuntimeHours(for: subscriptionTier, proHours: proHours, proPlusHours: proPlusHours)
         }()
-        let maxRuntimeSec = TimeInterval(resolvedHours * 3600)
+        let maxRuntimeSec = resolvedHours * 3600.0
         let elapsedSec = max(0, now.timeIntervalSince(createdDate))
         let expiresAt = createdDate.addingTimeInterval(maxRuntimeSec)
         let remainingSec = max(0, expiresAt.timeIntervalSince(now))

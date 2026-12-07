@@ -67,7 +67,13 @@ import { useToast } from '../components/Toast';
 import { useConfirm } from '../components/ui/ConfirmDialog';
 import { Modal } from '../components/ui/Modal';
 import { CREATE_COLAB_BTN_TINTED_CLASS, CREATE_COLAB_DEVICE_LABEL } from '../constants/hardware';
-import { getColabKernelBadgeMeta, getSessionRuntimeStats, resolveSessionMaxRuntimeHours } from '../utils/runtime';
+import {
+  formatRuntimeHours,
+  getColabKernelBadgeMeta,
+  getSessionRuntimeStats,
+  resolveSessionMaxRuntimeHours,
+  type ColabRuntimeLimits,
+} from '../utils/runtime';
 import {
   formatStorageGB,
   isDiskStorageTarget,
@@ -86,6 +92,7 @@ interface DevicesProps {
   health?: HealthInfo | null;
   jobs: Job[];
   runtimeAlertIntervalHours?: number;
+  colabRuntimeLimits?: ColabRuntimeLimits;
   onRefresh: () => void;
   onJobsChanged: () => void | Promise<void>;
   onOpenCreate: () => void;
@@ -103,6 +110,7 @@ export const Devices: React.FC<DevicesProps> = ({
   health,
   jobs,
   runtimeAlertIntervalHours = 6,
+  colabRuntimeLimits,
   onRefresh,
   onJobsChanged,
   onOpenCreate,
@@ -1014,7 +1022,9 @@ export const Devices: React.FC<DevicesProps> = ({
                       s.created_at,
                       nowMs,
                       runtimeAlertIntervalHours,
-                      resolveSessionMaxRuntimeHours(s, accounts)
+                      resolveSessionMaxRuntimeHours(s, accounts, colabRuntimeLimits),
+                      undefined,
+                      colabRuntimeLimits
                     )
                   : null;
                 const kernelMeta = getColabKernelBadgeMeta(s, nowMs);
@@ -1107,7 +1117,7 @@ export const Devices: React.FC<DevicesProps> = ({
                                 </strong>
                               </span>
                               <span className="font-mono text-slate-400">
-                                （预计 {runtimeStats.expiresAtText} 回收 · 上限 {runtimeStats.maxRuntimeHours}h）
+                                （预计 {runtimeStats.expiresAtText} 回收 · 上限 {formatRuntimeHours(runtimeStats.maxRuntimeHours)}h）
                               </span>
                               {runtimeStats.nextAlertLabel && (
                                 <span className="text-slate-500">· {runtimeStats.nextAlertLabel}</span>

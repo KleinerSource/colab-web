@@ -32,8 +32,10 @@ import { getSessionKey } from './AccountBadge';
 import { TaskStageProgress } from './TaskStageProgress';
 import { CardActionButton } from './ui/CardActionButton';
 import {
+  formatRuntimeHours,
   getSessionRuntimeStats,
   resolveSessionMaxRuntimeHours,
+  type ColabRuntimeLimits,
   type SessionRuntimeStats,
 } from '../utils/runtime';
 import {
@@ -63,6 +65,7 @@ interface JasnaTaskCenterPanelProps {
   taskPool: TaskPoolSnapshot | null;
   sessions: SessionInfo[];
   accounts?: AccountSummary[];
+  colabRuntimeLimits?: ColabRuntimeLimits;
   loading?: boolean;
   busyTaskId?: string;
   onRefresh: () => void;
@@ -94,6 +97,7 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
   taskPool,
   sessions,
   accounts = [],
+  colabRuntimeLimits,
   loading = false,
   busyTaskId = '',
   onRefresh,
@@ -170,8 +174,9 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
       sess.created_at,
       nowMs,
       0,
-      resolveSessionMaxRuntimeHours(sess, accounts),
+      resolveSessionMaxRuntimeHours(sess, accounts, colabRuntimeLimits),
       sess.account_subscription_tier,
+      colabRuntimeLimits,
     );
   };
 
@@ -184,7 +189,7 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
         : 'border-slate-300/80 dark:border-slate-700 bg-slate-100/80 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300';
     return (
       <span
-        title={`预计 ${stats.expiresAtText} 回收（上限 ${stats.maxRuntimeHours}h）`}
+        title={`预计 ${stats.expiresAtText} 回收（上限 ${formatRuntimeHours(stats.maxRuntimeHours)}h）`}
         className={`inline-flex items-center justify-center gap-1 ${
           compactHeight ? 'h-5 px-1.5 rounded' : 'h-[22px] px-1.5 rounded'
         } border text-[10px] leading-none font-mono tabular-nums whitespace-nowrap shrink-0 ${toneCls}`}

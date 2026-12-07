@@ -569,7 +569,7 @@ struct SetupWizardSheet: View {
                         fullWidth: true
                     ) {
                         dismiss()
-                        store.selectedTab = .dashboard
+                        store.navigateTo(.dashboard)
                     }
                 }
                 .appCard(padding: 14)

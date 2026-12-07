@@ -175,7 +175,7 @@ struct NodeRequiredEmptyStateView: View {
                             variant: .neutral,
                             size: .regular
                         ) {
-                            store.selectedTab = .devices
+                            store.navigateTo(.devices)
                         }
                     }
                 }

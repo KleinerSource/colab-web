@@ -16,6 +16,8 @@ struct TerminalContainerView: View {
     @EnvironmentObject private var store: AppStore
     @Environment(\.openURL) private var openURL
 
+    var embeddedInNavigationStack: Bool = false
+
     @State private var selectedSession: String = ""
     @State private var tabs: [TerminalTabItem] = []
     @State private var activeTabKey: String = ""
@@ -47,9 +49,19 @@ struct TerminalContainerView: View {
         return controller(for: tab)
     }
 
+    @ViewBuilder
     var body: some View {
-        NavigationStack {
-            Group {
+        if embeddedInNavigationStack {
+            rootContent
+        } else {
+            NavigationStack {
+                rootContent
+            }
+        }
+    }
+
+    private var rootContent: some View {
+        Group {
                 if activeSessions.isEmpty {
                     RefreshableEmptyScrollView(onRefresh: { await store.refreshAll() }) {
                         NodeRequiredEmptyStateView(
@@ -97,12 +109,15 @@ struct TerminalContainerView: View {
             .toolbarBackground(AppTheme.cardBackground, for: .tabBar)
             .toolbarBackground(.visible, for: .tabBar)
             .toolbar {
-                ToolbarItem(placement: .navigationBarLeading) {
-                    if activeTab != nil {
+                if !embeddedInNavigationStack && activeTab != nil {
+                    ToolbarItem(placement: .navigationBarLeading) {
                         deviceMenu
                     }
                 }
                 ToolbarItemGroup(placement: .navigationBarTrailing) {
+                    if embeddedInNavigationStack && activeTab != nil {
+                        deviceMenu
+                    }
                     if let ctrl = activeController {
                         Button {
                             showQuickCommands = true
@@ -163,7 +178,6 @@ struct TerminalContainerView: View {
             .sheet(item: $safariItem) { item in
                 SafariView(url: item.url).ignoresSafeArea()
             }
-        }
     }
 
     private var deviceMenu: some View {

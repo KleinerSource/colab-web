@@ -354,7 +354,7 @@ struct AccountsView: View {
 
                     Button {
                         store.selectedAccountFilter = acc.id
-                        store.selectedTab = .devices
+                        store.navigateTo(.devices)
                     } label: {
                         Label("只看此账号设备", systemImage: "server.rack")
                     }

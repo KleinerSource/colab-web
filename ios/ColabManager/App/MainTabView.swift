@@ -6,6 +6,7 @@ struct MainTabView: View {
         case logCenter
         case createDevice
         case setupWizard
+        case tabOrderEditor
 
         var id: Int { rawValue }
     }
@@ -19,6 +20,7 @@ struct MainTabView: View {
                 if store.showLogCenterSheet { return .logCenter }
                 if store.showCreateDeviceSheet { return .createDevice }
                 if store.showSetupWizard { return .setupWizard }
+                if store.showTabOrderEditor { return .tabOrderEditor }
                 return nil
             },
             set: { newValue in
@@ -35,55 +37,48 @@ struct MainTabView: View {
                     store.showSetupWizard = false
                     store.setupWizardAutoOpened = false
                     store.setupWizardInitialSource = nil
+                } else if store.showTabOrderEditor {
+                    store.showTabOrderEditor = false
                 }
             }
         )
     }
 
     private var moreTabBadgeText: String? {
-        store.hasUnignoredUpdate ? "新" : nil
+        if store.hasUnignoredUpdate && !store.isPinnedInTabBar(.settings) {
+            return "新"
+        }
+        return nil
+    }
+
+    private var pinnedTabBarLayoutID: String {
+        store.pinnedBottomTabs.map(\.rawValue).joined(separator: ",")
     }
 
     var body: some View {
         Group {
             TabView(selection: $store.selectedTab) {
-                DashboardView()
-                    .tabItem {
-                        Label("总览", systemImage: "gauge.with.dots.needle.67percent")
-                    }
-                    .tag(AppTab.dashboard)
-
-                DevicesView()
-                    .tabItem {
-                        Label("节点", systemImage: "server.rack")
-                    }
-                    .badge(store.colabProvisioningCount)
-                    .tag(AppTab.devices)
-
-                JasnaStudioView()
-                    .tabItem {
-                        Label("Jasna", systemImage: "film.stack")
-                    }
-                    .badge(store.jasnaRunningTaskCount)
-                    .tag(AppTab.jasna)
-
-                TerminalContainerView()
-                    .toolbarBackground(AppTheme.cardBackground, for: .tabBar)
-                    .toolbarBackground(.visible, for: .tabBar)
-                    .tabItem {
-                        Label("终端", systemImage: "terminal")
-                    }
-                    .badge(store.connectedTerminalCount)
-                    .tag(AppTab.terminal)
+                ForEach(store.pinnedBottomTabs) { tab in
+                    tabRootView(for: tab)
+                        .tabItem {
+                            Label(tab.tabTitle, systemImage: tab.systemImage)
+                        }
+                        .badge(badgeText(for: tab))
+                        .tag(tab)
+                }
 
                 MoreHubView()
                     .tabItem {
-                        Label("更多", systemImage: "square.grid.2x2")
+                        Label(AppTab.more.tabTitle, systemImage: AppTab.more.systemImage)
                     }
                     .badge(moreTabBadgeText)
                     .tag(AppTab.more)
             }
+            .id(pinnedTabBarLayoutID)
             .tint(.accentColor)
+            .onChange(of: pinnedTabBarLayoutID) { _ in
+                store.ensureSelectedTabVisible()
+            }
         }
         .sheet(item: activeSheetBinding) { sheet in
             switch sheet {
@@ -101,7 +96,78 @@ struct MainTabView: View {
             case .appUpdate:
                 AppUpdateSheet()
                     .environmentObject(store)
+            case .tabOrderEditor:
+                TabOrderEditorView()
+                    .environmentObject(store)
             }
+        }
+    }
+
+    @ViewBuilder
+    private func tabRootView(for tab: AppTab) -> some View {
+        switch tab {
+        case .dashboard:
+            DashboardView()
+        case .devices:
+            DevicesView()
+        case .jasna:
+            JasnaStudioView()
+        case .terminal:
+            TerminalContainerView()
+                .toolbarBackground(AppTheme.cardBackground, for: .tabBar)
+                .toolbarBackground(.visible, for: .tabBar)
+        case .files:
+            NavigationStack {
+                FileManagerView()
+            }
+        case .logs:
+            NavigationStack {
+                LogCenterView(isSheet: false)
+            }
+        case .accounts:
+            NavigationStack {
+                AccountsView()
+            }
+        case .workbench:
+            NavigationStack {
+                WorkbenchView()
+            }
+        case .packages:
+            NavigationStack {
+                PackagesView()
+            }
+        case .history:
+            NavigationStack {
+                HistoryView()
+            }
+        case .servers:
+            NavigationStack {
+                ServerProfilesView()
+            }
+        case .settings:
+            NavigationStack {
+                SettingsView()
+            }
+        case .more:
+            MoreHubView()
+        }
+    }
+
+    private func badgeText(for tab: AppTab) -> String? {
+        switch tab {
+        case .devices:
+            return store.colabProvisioningCount > 0 ? "\(store.colabProvisioningCount)" : nil
+        case .jasna:
+            return store.jasnaRunningTaskCount > 0 ? "\(store.jasnaRunningTaskCount)" : nil
+        case .terminal:
+            return store.connectedTerminalCount > 0 ? "\(store.connectedTerminalCount)" : nil
+        case .logs:
+            guard store.unreadLogCount > 0 else { return nil }
+            return store.unreadLogCount > 99 ? "99+" : "\(store.unreadLogCount)"
+        case .settings:
+            return store.hasUnignoredUpdate ? "新" : nil
+        case .dashboard, .files, .accounts, .workbench, .packages, .history, .servers, .more:
+            return nil
         }
     }
 }

@@ -4,6 +4,8 @@ struct DashboardView: View {
     @EnvironmentObject private var store: AppStore
     @Environment(\.openURL) private var openURL
 
+    var embeddedInNavigationStack: Bool = false
+
     @State private var selectedJobForLog: Job?
     @State private var showServerProfiles = false
 
@@ -13,9 +15,19 @@ struct DashboardView: View {
             && store.selectedAccountFilter != "provider:local"
     }
 
+    @ViewBuilder
     var body: some View {
-        NavigationStack {
-            ScrollView {
+        if embeddedInNavigationStack {
+            rootContent
+        } else {
+            NavigationStack {
+                rootContent
+            }
+        }
+    }
+
+    private var rootContent: some View {
+        ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     if store.activeSessions.isEmpty {
                         zeroNodeGuideCard
@@ -41,10 +53,15 @@ struct DashboardView: View {
             .background(AppTheme.canvasBackground)
             .navigationTitle("总览")
             .toolbar {
-                ToolbarItem(placement: .navigationBarLeading) {
-                    serverSwitcherMenu
+                if !embeddedInNavigationStack {
+                    ToolbarItem(placement: .navigationBarLeading) {
+                        serverSwitcherMenu
+                    }
                 }
                 ToolbarItemGroup(placement: .navigationBarTrailing) {
+                    if embeddedInNavigationStack {
+                        serverSwitcherMenu
+                    }
                     Button {
                         store.openSetupWizard()
                     } label: {
@@ -78,7 +95,6 @@ struct DashboardView: View {
                     Task { await store.refreshWhoami(force: false) }
                 }
             }
-        }
     }
 
     private var serverSwitcherMenu: some View {
@@ -388,7 +404,7 @@ struct DashboardView: View {
                     variant: .neutral,
                     size: .compact
                 ) {
-                    store.selectedTab = .devices
+                    store.navigateTo(.devices)
                 }
             }
         }

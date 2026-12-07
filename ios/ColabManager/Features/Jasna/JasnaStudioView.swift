@@ -39,6 +39,8 @@ struct JasnaStudioView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
 
+    var embeddedInNavigationStack: Bool = false
+
     @State private var selectedSession: String = ""
     @State private var overview: JasnaOverview?
     @State private var downloads: [DownloadBatchStatus] = []
@@ -215,9 +217,14 @@ struct JasnaStudioView: View {
         )
     }
 
+    @ViewBuilder
     var body: some View {
-        NavigationStack {
+        if embeddedInNavigationStack {
             contentWithDownloadDialogs
+        } else {
+            NavigationStack {
+                contentWithDownloadDialogs
+            }
         }
     }
 
@@ -298,12 +305,15 @@ struct JasnaStudioView: View {
         }
         .navigationTitle("Jasna LTX")
         .toolbar {
-            ToolbarItem(placement: .navigationBarLeading) {
-                if workspaceMode == 1 {
+            if !embeddedInNavigationStack && workspaceMode == 1 {
+                ToolbarItem(placement: .navigationBarLeading) {
                     devicePickerMenu
                 }
             }
             ToolbarItemGroup(placement: .navigationBarTrailing) {
+                if embeddedInNavigationStack && workspaceMode == 1 {
+                    devicePickerMenu
+                }
                 if workspaceMode == 0 {
                     Button {
                         publishTarget = JasnaPublishSheetTarget(cloneTask: nil, editTask: nil)

@@ -5,6 +5,8 @@ struct DevicesView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openURL) private var openURL
 
+    var embeddedInNavigationStack: Bool = false
+
     @State private var selectedJob: Job?
     @State private var confirmStopSession: SessionInfo?
     @State private var confirmRestartSession: SessionInfo?
@@ -26,9 +28,19 @@ struct DevicesView: View {
         !store.sessions.isEmpty || (store.localNodeConfig?.enabled == true) || !store.sshNodes.isEmpty || store.accounts.count > 1
     }
 
+    @ViewBuilder
     var body: some View {
-        NavigationStack {
-            Group {
+        if embeddedInNavigationStack {
+            rootContent
+        } else {
+            NavigationStack {
+                rootContent
+            }
+        }
+    }
+
+    private var rootContent: some View {
+        Group {
                 let showFilteredEmptyOverlay = store.selectedAccountFilter != "all"
                     && store.filteredActiveSessions.isEmpty
                     && visibleOrphanSessions.isEmpty
@@ -442,7 +454,6 @@ struct DevicesView: View {
                 }
                 Button("取消", role: .cancel) {}
             }
-        }
     }
 
     private func orphanSessionRow(_ sess: SessionInfo) -> some View {

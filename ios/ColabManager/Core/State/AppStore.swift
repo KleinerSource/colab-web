@@ -1,14 +1,6 @@
 import Combine
 import SwiftUI
 
-enum AppTab: Int, Hashable {
-    case dashboard = 0
-    case devices = 1
-    case jasna = 2
-    case terminal = 3
-    case more = 4
-}
-
 enum SetupWizardSource: String, Identifiable {
     case local
     case ssh
@@ -84,6 +76,8 @@ final class AppStore: ObservableObject {
     @Published var isRefreshing: Bool = false
 
     @Published var selectedTab: AppTab = .dashboard
+    @Published var showTabOrderEditor: Bool = false
+    @Published var pendingMoreDestination: AppTab? = nil
     @Published var showCreateDeviceSheet: Bool = false
     @Published var createDeviceTargetAccountId: String? = nil
     @Published var showSetupWizard: Bool = false
@@ -134,9 +128,65 @@ final class AppStore: ObservableObject {
         self.profileStore.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
         }.store(in: &cancellables)
+        if let firstVisible = prefs.orderedTabs.first(where: { !$0.requiresColab }) {
+            self.selectedTab = firstVisible
+        }
     }
 
     private var cancellables: Set<AnyCancellable> = []
+
+    var visibleSortableTabs: [AppTab] {
+        preferences.orderedTabs.filter { !$0.requiresColab || colabEnabled }
+    }
+
+    var pinnedBottomTabs: [AppTab] {
+        Array(visibleSortableTabs.prefix(AppTab.pinnedBottomSlotCount))
+    }
+
+    var moreHubTabs: [AppTab] {
+        Array(visibleSortableTabs.dropFirst(AppTab.pinnedBottomSlotCount))
+    }
+
+    func isPinnedInTabBar(_ tab: AppTab) -> Bool {
+        tab == .more || pinnedBottomTabs.contains(tab)
+    }
+
+    func navigateTo(_ tab: AppTab) {
+        if tab == .more {
+            pendingMoreDestination = nil
+            selectedTab = .more
+            return
+        }
+        if tab.requiresColab && !colabEnabled {
+            pendingMoreDestination = nil
+            selectedTab = .more
+            return
+        }
+        if isPinnedInTabBar(tab) {
+            pendingMoreDestination = nil
+            selectedTab = tab
+        } else {
+            pendingMoreDestination = tab
+            selectedTab = .more
+        }
+    }
+
+    func updateTabOrder(visibleOrder: [AppTab]) {
+        let merged = AppTab.mergedOrder(visibleOrder: visibleOrder, existingOrder: preferences.orderedTabs)
+        preferences.setOrderedTabs(merged)
+        ensureSelectedTabVisible()
+    }
+
+    func resetTabOrder() {
+        preferences.resetTabOrder()
+        ensureSelectedTabVisible()
+    }
+
+    func ensureSelectedTabVisible() {
+        if !isPinnedInTabBar(selectedTab) {
+            selectedTab = .more
+        }
+    }
 
     var activeSessions: [SessionInfo] {
         sessions.filter { !$0.isOrphan }
@@ -748,7 +798,7 @@ final class AppStore: ObservableObject {
         if !hasCompletedInitialLoad {
             hasCompletedInitialLoad = true
             if activeSessions.isEmpty && activeProvisionJobs.isEmpty {
-                selectedTab = .devices
+                navigateTo(.devices)
                 if !preferences.setupWizardAutoDismissed {
                     setupWizardInitialSource = nil
                     setupWizardAutoOpened = true
@@ -1014,23 +1064,43 @@ final class AppStore: ObservableObject {
         let raw = targetTab?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
         switch raw {
         case "dashboard":
-            selectedTab = .dashboard
+            navigateTo(.dashboard)
         case "devices":
-            selectedTab = .devices
+            navigateTo(.devices)
         case "jasna":
             if let session = session, !session.isEmpty {
                 openJasna(session: session)
             } else {
-                selectedTab = .jasna
+                navigateTo(.jasna)
             }
         case "terminal":
             if let session = session, !session.isEmpty {
                 openTerminal(session: session)
             } else {
-                selectedTab = .terminal
+                navigateTo(.terminal)
             }
+        case "files":
+            if let session = session, !session.isEmpty {
+                openFileManager(session: session)
+            } else {
+                navigateTo(.files)
+            }
+        case "logs":
+            navigateTo(.logs)
+        case "accounts":
+            navigateTo(.accounts)
+        case "workbench":
+            navigateTo(.workbench)
+        case "packages":
+            navigateTo(.packages)
+        case "history":
+            navigateTo(.history)
+        case "servers":
+            navigateTo(.servers)
+        case "settings":
+            navigateTo(.settings)
         default:
-            selectedTab = .more
+            navigateTo(.more)
         }
     }
 
@@ -1040,17 +1110,22 @@ final class AppStore: ObservableObject {
             tabId: tabId,
             title: title ?? (tabId == "main" ? "主终端" : tabId)
         )
-        selectedTab = .terminal
+        navigateTo(.terminal)
     }
 
     func openJasna(session: String) {
         selectedSessionForJasna = session
-        selectedTab = .jasna
+        navigateTo(.jasna)
     }
 
     func openFileManager(session: String, source: FileManagerSource = .local) {
         pendingFileManagerOpen = FileManagerOpenRequest(session: session, source: source)
-        selectedTab = .more
+        pendingMoreDestination = nil
+        if isPinnedInTabBar(.files) {
+            selectedTab = .files
+        } else {
+            selectedTab = .more
+        }
     }
 
     func openLogCenter(mode: String = "events") {

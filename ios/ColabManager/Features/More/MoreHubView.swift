@@ -5,6 +5,13 @@ struct MoreHubView: View {
 
     @State private var requestedFileManager: FileManagerOpenRequest?
     @State private var showRequestedFileManager = false
+    @State private var requestedMoreTab: AppTab?
+    @State private var showRequestedMoreTab = false
+
+    private var pinnedSummaryText: String {
+        let names = store.pinnedBottomTabs.map(\.tabTitle) + [AppTab.more.tabTitle]
+        return names.joined(separator: " · ")
+    }
 
     var body: some View {
         NavigationStack {
@@ -35,171 +42,39 @@ struct MoreHubView: View {
                     }
                 }
 
-                Section("核心工作工具") {
-                    NavigationLink {
-                        FileManagerView()
+                Section("导航栏自定义") {
+                    Button {
+                        store.showTabOrderEditor = true
                     } label: {
                         HStack(spacing: 12) {
-                            IconBadgeTile(icon: "folder.fill", color: .blue, size: 32, cornerRadius: 8)
+                            IconBadgeTile(icon: "arrow.up.arrow.down.square.fill", color: .indigo, size: 32, cornerRadius: 8)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("远程文件管理")
+                                Text("底部导航栏排序")
                                     .font(.subheadline.weight(.medium))
                                     .foregroundColor(.primary)
                                     .lineLimit(1)
-                                Text("浏览、上传与管理节点及 rclone 云盘文件")
+                                Text("当前底栏：\(pinnedSummaryText)")
                                     .font(.caption2)
                                     .foregroundColor(.secondary)
                                     .lineLimit(1)
                             }
                             Spacer(minLength: 6)
-                            if store.activeSessions.isEmpty {
-                                StatusBadge(text: "待接入", color: .orange, compact: true)
-                            }
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(.secondary)
                         }
                         .padding(.vertical, 2)
                     }
-                    NavigationLink {
-                        LogCenterView(isSheet: false)
-                    } label: {
-                        HStack(spacing: 12) {
-                            IconBadgeTile(
-                                icon: "bell.badge.fill",
-                                color: store.unreadErrorCount > 0 ? .red : .orange,
-                                size: 32,
-                                cornerRadius: 8
-                            )
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("日志中心")
-                                    .font(.subheadline.weight(.medium))
-                                    .foregroundColor(.primary)
-                                    .lineLimit(1)
-                                Text("任务与节点事件追踪、系统运行日志")
-                                    .font(.caption2)
-                                    .foregroundColor(.secondary)
-                                    .lineLimit(1)
-                            }
-                            Spacer(minLength: 6)
-                            if store.unreadLogCount > 0 {
-                                StatusBadge(
-                                    text: store.unreadLogCount > 99 ? "99+" : "\(store.unreadLogCount)",
-                                    color: store.unreadErrorCount > 0 ? .red : .orange,
-                                    compact: true
-                                )
-                            }
-                        }
-                        .padding(.vertical, 2)
-                    }
+                    .buttonStyle(.plain)
                 }
 
-                if store.colabEnabled {
-                    Section("Colab 扩展") {
+                Section("全部功能") {
+                    ForEach(store.moreHubTabs) { tab in
                         NavigationLink {
-                            AccountsView()
+                            destinationView(for: tab)
                         } label: {
-                            HStack(spacing: 12) {
-                                IconBadgeTile(icon: "person.2.fill", color: .orange, size: 32, cornerRadius: 8)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("Colab 多账号与配额")
-                                        .font(.subheadline.weight(.medium))
-                                        .foregroundColor(.primary)
-                                        .lineLimit(1)
-                                    Text("独立 OAuth/ADC 凭据、代理与色标")
-                                        .font(.caption2)
-                                        .foregroundColor(.secondary)
-                                        .lineLimit(1)
-                                }
-                                Spacer(minLength: 6)
-                                if !store.accounts.isEmpty {
-                                    StatusBadge(
-                                        text: "\(store.enabledAccounts.count)/\(store.accounts.count)",
-                                        color: .orange,
-                                        compact: true
-                                    )
-                                }
-                            }
-                            .padding(.vertical, 2)
+                            rowView(for: tab)
                         }
-                        NavigationLink {
-                            WorkbenchView()
-                        } label: {
-                            menuRow(
-                                icon: "chevron.left.forwardslash.chevron.right",
-                                color: .indigo,
-                                title: "代码 & Notebook 工作台",
-                                subtitle: "执行 Python 片段与预览绘图产物"
-                            )
-                        }
-                        NavigationLink {
-                            PackagesView()
-                        } label: {
-                            menuRow(
-                                icon: "shippingbox.fill",
-                                color: .teal,
-                                title: "Python 包与 Google Drive",
-                                subtitle: "pip 依赖安装与 Drive 挂载指引"
-                            )
-                        }
-                        NavigationLink {
-                            HistoryView()
-                        } label: {
-                            menuRow(
-                                icon: "clock.arrow.circlepath",
-                                color: .purple,
-                                title: "Colab 会话历史与导出",
-                                subtitle: "审计记录与日志导出"
-                            )
-                        }
-                    }
-                }
-
-                Section("连接与系统设置") {
-                    NavigationLink {
-                        ServerProfilesView()
-                    } label: {
-                        HStack(spacing: 12) {
-                            IconBadgeTile(icon: "network", color: .green, size: 32, cornerRadius: 8)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("服务器连接管理")
-                                    .font(.subheadline.weight(.medium))
-                                    .foregroundColor(.primary)
-                                    .lineLimit(1)
-                                Text(store.profileStore.activeProfile?.baseURL ?? "管理多个 Jasna Studio 服务实例")
-                                    .font(.caption2.monospaced())
-                                    .foregroundColor(.secondary)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                            }
-                            Spacer(minLength: 6)
-                            if let name = store.profileStore.activeProfile?.name, !name.isEmpty {
-                                Text(name)
-                                    .font(.caption.weight(.medium))
-                                    .foregroundColor(.secondary)
-                                    .lineLimit(1)
-                            }
-                        }
-                        .padding(.vertical, 2)
-                    }
-                    NavigationLink {
-                        SettingsView()
-                    } label: {
-                        HStack(spacing: 12) {
-                            IconBadgeTile(icon: "gearshape.fill", color: .gray, size: 32, cornerRadius: 8)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("系统设置与偏好")
-                                    .font(.subheadline.weight(.medium))
-                                    .foregroundColor(.primary)
-                                    .lineLimit(1)
-                                Text("算力提供方、应用更新、代理与通知")
-                                    .font(.caption2)
-                                    .foregroundColor(.secondary)
-                                    .lineLimit(1)
-                            }
-                            Spacer(minLength: 6)
-                            if store.hasUnignoredUpdate {
-                                StatusBadge(text: "有更新", color: .orange, compact: true, dot: true)
-                            }
-                        }
-                        .padding(.vertical, 2)
                     }
                 }
             }
@@ -213,20 +88,262 @@ struct MoreHubView: View {
                     FileManagerView(initialSession: req.session, initialSource: req.source)
                 }
             }
+            .navigationDestination(isPresented: $showRequestedMoreTab) {
+                if let tab = requestedMoreTab {
+                    destinationView(for: tab)
+                }
+            }
             .onAppear {
-                consumePendingFileManagerOpen()
+                consumePendingNavigation()
             }
             .onChange(of: store.pendingFileManagerOpen) { _ in
-                consumePendingFileManagerOpen()
+                consumePendingNavigation()
+            }
+            .onChange(of: store.pendingMoreDestination) { _ in
+                consumePendingNavigation()
             }
         }
     }
 
-    private func consumePendingFileManagerOpen() {
-        guard let req = store.pendingFileManagerOpen else { return }
-        store.pendingFileManagerOpen = nil
-        requestedFileManager = req
-        showRequestedFileManager = true
+    private func consumePendingNavigation() {
+        if let req = store.pendingFileManagerOpen, !store.isPinnedInTabBar(.files) {
+            store.pendingFileManagerOpen = nil
+            requestedFileManager = req
+            showRequestedFileManager = true
+            return
+        }
+        if let dest = store.pendingMoreDestination {
+            store.pendingMoreDestination = nil
+            if !store.isPinnedInTabBar(dest) {
+                requestedMoreTab = dest
+                showRequestedMoreTab = true
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func destinationView(for tab: AppTab) -> some View {
+        switch tab {
+        case .dashboard:
+            DashboardView(embeddedInNavigationStack: true)
+        case .devices:
+            DevicesView(embeddedInNavigationStack: true)
+        case .jasna:
+            JasnaStudioView(embeddedInNavigationStack: true)
+        case .terminal:
+            TerminalContainerView(embeddedInNavigationStack: true)
+        case .files:
+            FileManagerView()
+        case .logs:
+            LogCenterView(isSheet: false)
+        case .accounts:
+            AccountsView()
+        case .workbench:
+            WorkbenchView()
+        case .packages:
+            PackagesView()
+        case .history:
+            HistoryView()
+        case .servers:
+            ServerProfilesView()
+        case .settings:
+            SettingsView()
+        case .more:
+            EmptyView()
+        }
+    }
+
+    @ViewBuilder
+    private func rowView(for tab: AppTab) -> some View {
+        switch tab {
+        case .dashboard:
+            menuRow(
+                icon: tab.menuIcon,
+                color: tab.accentColor,
+                title: tab.menuTitle,
+                subtitle: tab.subtitle
+            )
+        case .devices:
+            HStack(spacing: 12) {
+                IconBadgeTile(icon: tab.menuIcon, color: tab.accentColor, size: 32, cornerRadius: 8)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(tab.menuTitle)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundColor(.primary)
+                        .lineLimit(1)
+                    Text(tab.subtitle)
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 6)
+                if store.colabProvisioningCount > 0 {
+                    StatusBadge(text: "创建中 \(store.colabProvisioningCount)", color: .orange, compact: true)
+                } else if !store.activeSessions.isEmpty {
+                    StatusBadge(text: "\(store.activeSessions.count) 在线", color: .cyan, compact: true)
+                }
+            }
+            .padding(.vertical, 2)
+        case .jasna:
+            HStack(spacing: 12) {
+                IconBadgeTile(icon: tab.menuIcon, color: tab.accentColor, size: 32, cornerRadius: 8)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(tab.menuTitle)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundColor(.primary)
+                        .lineLimit(1)
+                    Text(tab.subtitle)
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 6)
+                if store.jasnaRunningTaskCount > 0 {
+                    StatusBadge(text: "\(store.jasnaRunningTaskCount) 运行中", color: .purple, compact: true)
+                }
+            }
+            .padding(.vertical, 2)
+        case .terminal:
+            HStack(spacing: 12) {
+                IconBadgeTile(icon: tab.menuIcon, color: tab.accentColor, size: 32, cornerRadius: 8)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(tab.menuTitle)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundColor(.primary)
+                        .lineLimit(1)
+                    Text(tab.subtitle)
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 6)
+                if store.connectedTerminalCount > 0 {
+                    StatusBadge(text: "\(store.connectedTerminalCount) 已连接", color: .green, compact: true)
+                }
+            }
+            .padding(.vertical, 2)
+        case .files:
+            HStack(spacing: 12) {
+                IconBadgeTile(icon: tab.menuIcon, color: tab.accentColor, size: 32, cornerRadius: 8)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(tab.menuTitle)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundColor(.primary)
+                        .lineLimit(1)
+                    Text(tab.subtitle)
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 6)
+                if store.activeSessions.isEmpty {
+                    StatusBadge(text: "待接入", color: .orange, compact: true)
+                }
+            }
+            .padding(.vertical, 2)
+        case .logs:
+            HStack(spacing: 12) {
+                IconBadgeTile(
+                    icon: tab.menuIcon,
+                    color: store.unreadErrorCount > 0 ? .red : .orange,
+                    size: 32,
+                    cornerRadius: 8
+                )
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(tab.menuTitle)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundColor(.primary)
+                        .lineLimit(1)
+                    Text(tab.subtitle)
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 6)
+                if store.unreadLogCount > 0 {
+                    StatusBadge(
+                        text: store.unreadLogCount > 99 ? "99+" : "\(store.unreadLogCount)",
+                        color: store.unreadErrorCount > 0 ? .red : .orange,
+                        compact: true
+                    )
+                }
+            }
+            .padding(.vertical, 2)
+        case .accounts:
+            HStack(spacing: 12) {
+                IconBadgeTile(icon: tab.menuIcon, color: tab.accentColor, size: 32, cornerRadius: 8)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(tab.menuTitle)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundColor(.primary)
+                        .lineLimit(1)
+                    Text(tab.subtitle)
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 6)
+                if !store.accounts.isEmpty {
+                    StatusBadge(
+                        text: "\(store.enabledAccounts.count)/\(store.accounts.count)",
+                        color: .orange,
+                        compact: true
+                    )
+                }
+            }
+            .padding(.vertical, 2)
+        case .workbench, .packages, .history:
+            menuRow(
+                icon: tab.menuIcon,
+                color: tab.accentColor,
+                title: tab.menuTitle,
+                subtitle: tab.subtitle
+            )
+        case .servers:
+            HStack(spacing: 12) {
+                IconBadgeTile(icon: tab.menuIcon, color: tab.accentColor, size: 32, cornerRadius: 8)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(tab.menuTitle)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundColor(.primary)
+                        .lineLimit(1)
+                    Text(store.profileStore.activeProfile?.baseURL ?? tab.subtitle)
+                        .font(.caption2.monospaced())
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                Spacer(minLength: 6)
+                if let name = store.profileStore.activeProfile?.name, !name.isEmpty {
+                    Text(name)
+                        .font(.caption.weight(.medium))
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            .padding(.vertical, 2)
+        case .settings:
+            HStack(spacing: 12) {
+                IconBadgeTile(icon: tab.menuIcon, color: tab.accentColor, size: 32, cornerRadius: 8)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(tab.menuTitle)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundColor(.primary)
+                        .lineLimit(1)
+                    Text(tab.subtitle)
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 6)
+                if store.hasUnignoredUpdate {
+                    StatusBadge(text: "有更新", color: .orange, compact: true, dot: true)
+                }
+            }
+            .padding(.vertical, 2)
+        case .more:
+            EmptyView()
+        }
     }
 
     private func menuRow(icon: String, color: Color, title: String, subtitle: String) -> some View {
@@ -242,6 +359,7 @@ struct MoreHubView: View {
                     .foregroundColor(.secondary)
                     .lineLimit(1)
             }
+            Spacer(minLength: 6)
         }
         .padding(.vertical, 2)
     }

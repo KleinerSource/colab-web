@@ -57,6 +57,9 @@ final class AppPreferences: ObservableObject {
     @Published var setupWizardAutoDismissed: Bool {
         didSet { defaults.set(setupWizardAutoDismissed, forKey: Keys.setupWizardAutoDismissed) }
     }
+    @Published var tabOrderRaw: [String] {
+        didSet { defaults.set(tabOrderRaw, forKey: Keys.tabOrder) }
+    }
 
     private enum Keys {
         static let appearance = "pref_appearance_mode"
@@ -69,6 +72,7 @@ final class AppPreferences: ObservableObject {
         static let updateMirrorPrefix = "pref_update_mirror_prefix"
         static let lastUpdateCheckTimestamp = "pref_last_update_check_ts"
         static let setupWizardAutoDismissed = "pref_setup_wizard_auto_dismissed"
+        static let tabOrder = "pref_tab_order"
     }
 
     init(defaults: UserDefaults = .standard) {
@@ -97,6 +101,8 @@ final class AppPreferences: ObservableObject {
         self.updateMirrorPrefix = defaults.string(forKey: Keys.updateMirrorPrefix) ?? ""
         self.lastUpdateCheckTimestamp = defaults.double(forKey: Keys.lastUpdateCheckTimestamp)
         self.setupWizardAutoDismissed = defaults.bool(forKey: Keys.setupWizardAutoDismissed)
+        let savedTabOrder = defaults.stringArray(forKey: Keys.tabOrder) ?? []
+        self.tabOrderRaw = AppTab.normalizedOrder(from: savedTabOrder).map(\.rawValue)
     }
 
     var appearanceMode: AppearanceMode {
@@ -106,5 +112,17 @@ final class AppPreferences: ObservableObject {
 
     var colorScheme: ColorScheme? {
         appearanceMode.colorScheme
+    }
+
+    var orderedTabs: [AppTab] {
+        AppTab.normalizedOrder(from: tabOrderRaw)
+    }
+
+    func setOrderedTabs(_ tabs: [AppTab]) {
+        tabOrderRaw = AppTab.normalizedOrder(from: tabs.map(\.rawValue)).map(\.rawValue)
+    }
+
+    func resetTabOrder() {
+        tabOrderRaw = AppTab.sortableDefaults.map(\.rawValue)
     }
 }

@@ -89,11 +89,15 @@ struct FileManagerView: View {
     var body: some View {
         applyStandaloneChrome(baseContent)
             .onAppear {
+                consumePendingFileManagerOpen()
                 if !initializedSource {
                     initializedSource = true
                     source = embedded ? .local : initialSource
                 }
                 syncSession()
+            }
+            .onChange(of: store.pendingFileManagerOpen) { _ in
+                consumePendingFileManagerOpen()
             }
             .onChange(of: source) { next in
                 if next == .rclone {
@@ -904,6 +908,29 @@ struct FileManagerView: View {
         case "copy": return "复制到目标目录"
         case "compress": return "压缩输出文件路径"
         default: return ""
+        }
+    }
+
+    private func consumePendingFileManagerOpen() {
+        guard !embedded, initialSession == nil else { return }
+        guard let req = store.pendingFileManagerOpen else { return }
+        store.pendingFileManagerOpen = nil
+        initializedSource = true
+        source = req.source
+        if let matched = activeSessions.first(where: { $0.apiKey == req.session }) {
+            let sessionChanged = (selectedSession != req.session)
+            selectedSession = req.session
+            let startPath = matched.effectiveWorkDir
+            if sessionChanged {
+                currentPath = startPath
+                batchDestInput = startPath
+            }
+            if req.source == .local {
+                Task { await loadDir(currentPath) }
+            } else {
+                entries = []
+                rcloneRefreshToken += 1
+            }
         }
     }
 

@@ -2,6 +2,13 @@
 
 本项目所有重要版本变更均记录在此文件中。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，版本号遵循语义化版本规范。
 
+## [0.9.11] - 2026-12-07
+
+### 缺陷修复
+
+- **修复 iOS Release 编译时 `JasnaManagedTaskDetailSheet` `Group` 泛型推断失败问题**：
+  - [`JasnaManagedTaskDetailSheet.swift`](ios/ColabManager/Features/Jasna/JasnaManagedTaskDetailSheet.swift)、[`JasnaTaskDetailSheet.swift`](ios/ColabManager/Features/Jasna/JasnaTaskDetailSheet.swift)：将任务详情卡片内上传路径文案与颜色逻辑抽离为纯计算属性 `uploadPathDisplay`，避免在 SwiftUI `@ViewBuilder` `Group` / `VStack` 内混合局部 `let` 绑定与立即执行闭包触发 Xcode 16.4 `Group.init`（`TableRowBuilder<R>`）重载推断报错。
+
 ## [0.9.10] - 2026-12-07
 
 ### 新增与改进

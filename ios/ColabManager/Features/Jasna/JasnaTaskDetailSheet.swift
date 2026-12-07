@@ -478,6 +478,30 @@ struct JasnaTaskDetailSheet: View {
         .padding(.vertical, 8)
     }
 
+    private var uploadPathDisplay: (label: String, value: String, color: Color)? {
+        if let remote = task.remotePath, !remote.isEmpty {
+            return ("已上传路径", remote, .indigo)
+        }
+        guard task.mode == "run" else {
+            return nil
+        }
+        let modeLow = task.uploadMode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard task.autoUpload && !modeLow.isEmpty && modeLow != "none" else {
+            return ("当前上传路径", "不自动上传", .primary)
+        }
+        let destRaw = (modeLow == "local_dir" ? (task.localCopyDir ?? "") : (task.driveDest ?? ""))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let modeLabel: String
+        switch modeLow {
+        case "rclone": modeLabel = "rclone"
+        case "drive_mount": modeLabel = "Drive 挂载"
+        case "local_dir": modeLabel = "本机归档"
+        default: modeLabel = modeLow
+        }
+        let destText = "\(destRaw.isEmpty ? "未配置路径" : destRaw) (\(modeLabel))"
+        return ("当前上传路径", destText, .blue)
+    }
+
     private var timingAndPathsCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("时间与路径信息")
@@ -523,26 +547,8 @@ struct JasnaTaskDetailSheet: View {
                 if let out = (task.outputPath?.isEmpty == false ? task.outputPath : task.outputDir), !out.isEmpty {
                     pathRow(label: "输出路径", value: out)
                 }
-                if let remote = task.remotePath, !remote.isEmpty {
-                    pathRow(label: "已上传路径", value: remote, valueColor: .indigo)
-                } else if task.mode == "run" {
-                    let modeLow = task.uploadMode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                    if task.autoUpload && !modeLow.isEmpty && modeLow != "none" {
-                        let destRaw = (modeLow == "local_dir" ? (task.localCopyDir ?? "") : (task.driveDest ?? ""))
-                            .trimmingCharacters(in: .whitespacesAndNewlines)
-                        let modeLabel: String = {
-                            switch modeLow {
-                            case "rclone": return "rclone"
-                            case "drive_mount": return "Drive 挂载"
-                            case "local_dir": return "本机归档"
-                            default: return modeLow
-                            }
-                        }()
-                        let destText = "\(destRaw.isEmpty ? "未配置路径" : destRaw) (\(modeLabel))"
-                        pathRow(label: "当前上传路径", value: destText, valueColor: .blue)
-                    } else {
-                        pathRow(label: "当前上传路径", value: "不自动上传")
-                    }
+                if let uploadInfo = uploadPathDisplay {
+                    pathRow(label: uploadInfo.label, value: uploadInfo.value, valueColor: uploadInfo.color)
                 }
                 if let workDir = task.workDir, !workDir.isEmpty {
                     pathRow(label: "工作目录", value: workDir)

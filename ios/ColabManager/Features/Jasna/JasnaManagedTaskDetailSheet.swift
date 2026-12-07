@@ -213,6 +213,39 @@ struct JasnaManagedTaskDetailSheet: View {
         .appCard()
     }
 
+    private var uploadPathDisplay: (text: String, isActiveTarget: Bool, isUploaded: Bool)? {
+        if let remote = liveTask.remotePath, !remote.isEmpty {
+            return ("已上传路径: \(remote)", false, true)
+        }
+        guard liveTask.spec.mode == "run" else {
+            return nil
+        }
+        let effMode = (liveTask.effectiveUploadMode ?? liveTask.spec.uploadMode)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        let rawDest: String
+        if let effectiveDest = liveTask.effectiveUploadDest, !effectiveDest.isEmpty {
+            rawDest = effectiveDest
+        } else {
+            rawDest = effMode == "local_dir" ? liveTask.spec.localCopyDir : liveTask.spec.driveDest
+        }
+        let effDest = rawDest.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard liveTask.spec.autoUpload && effMode != "none" else {
+            return ("当前上传路径: 不自动上传", false, false)
+        }
+        let modeLabel: String
+        switch effMode {
+        case "rclone": modeLabel = "rclone"
+        case "drive_mount": modeLabel = "Drive 挂载"
+        case "local_dir": modeLabel = "本机归档"
+        default: modeLabel = effMode
+        }
+        let destText = effDest.isEmpty ? "未配置路径" : effDest
+        let suffix = modeLabel.isEmpty ? "" : " (\(modeLabel))"
+        let pendingNote = (liveTask.assignedNode.isEmpty && liveTask.dispatch.mode == .auto) ? " · 派发后按执行节点生效" : ""
+        return ("当前上传路径: \(destText)\(suffix)\(pendingNote)", true, false)
+    }
+
     private var pathsAndTimingCard: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("路径与时间")
@@ -227,32 +260,15 @@ struct JasnaManagedTaskDetailSheet: View {
                 if let out = liveTask.outputPath, !out.isEmpty {
                     Text("输出路径: \(out)")
                 }
-                if let remote = liveTask.remotePath, !remote.isEmpty {
-                    Text("已上传路径: \(remote)").foregroundColor(AppTheme.readableTint(.indigo, for: colorScheme))
-                } else if liveTask.spec.mode == "run" {
-                    let effMode = (liveTask.effectiveUploadMode ?? liveTask.spec.uploadMode)
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
-                        .lowercased()
-                    let effDest = (liveTask.effectiveUploadDest?.isEmpty == false
-                        ? liveTask.effectiveUploadDest!
-                        : (effMode == "local_dir" ? liveTask.spec.localCopyDir : liveTask.spec.driveDest))
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
-                    if liveTask.spec.autoUpload && effMode != "none" {
-                        let modeLabel: String = {
-                            switch effMode {
-                            case "rclone": return "rclone"
-                            case "drive_mount": return "Drive 挂载"
-                            case "local_dir": return "本机归档"
-                            default: return effMode
-                            }
-                        }()
-                        let destText = effDest.isEmpty ? "未配置路径" : effDest
-                        let suffix = modeLabel.isEmpty ? "" : " (\(modeLabel))"
-                        let pendingNote = (liveTask.assignedNode.isEmpty && liveTask.dispatch.mode == .auto) ? " · 派发后按执行节点生效" : ""
-                        Text("当前上传路径: \(destText)\(suffix)\(pendingNote)")
+                if let uploadInfo = uploadPathDisplay {
+                    if uploadInfo.isUploaded {
+                        Text(uploadInfo.text)
+                            .foregroundColor(AppTheme.readableTint(.indigo, for: colorScheme))
+                    } else if uploadInfo.isActiveTarget {
+                        Text(uploadInfo.text)
                             .foregroundColor(AppTheme.readableTint(.blue, for: colorScheme))
                     } else {
-                        Text("当前上传路径: 不自动上传")
+                        Text(uploadInfo.text)
                     }
                 }
                 Text("创建: \(liveTask.createdAt)")

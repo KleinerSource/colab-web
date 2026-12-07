@@ -23,6 +23,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  AccountSummary,
   ManagedTask,
   SessionInfo,
   TaskPoolSnapshot,
@@ -30,6 +31,11 @@ import type {
 import { getSessionKey } from './AccountBadge';
 import { TaskStageProgress } from './TaskStageProgress';
 import { CardActionButton } from './ui/CardActionButton';
+import {
+  getSessionRuntimeStats,
+  resolveSessionMaxRuntimeHours,
+  type SessionRuntimeStats,
+} from '../utils/runtime';
 import {
   formatCompactModelLabel,
   formatDispatchModeLabel,
@@ -56,6 +62,7 @@ import {
 interface JasnaTaskCenterPanelProps {
   taskPool: TaskPoolSnapshot | null;
   sessions: SessionInfo[];
+  accounts?: AccountSummary[];
   loading?: boolean;
   busyTaskId?: string;
   onRefresh: () => void;
@@ -86,6 +93,7 @@ type HistoryFilter = 'all' | 'succeeded' | 'failed' | 'cancelled';
 export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
   taskPool,
   sessions,
+  accounts = [],
   loading = false,
   busyTaskId = '',
   onRefresh,
@@ -108,6 +116,7 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
   const [historyFilter, setHistoryFilter] = useState<HistoryFilter>('all');
   const [historyNodeFilter, setHistoryNodeFilter] = useState<string>('all');
   const [dispatchPickerByTask, setDispatchPickerByTask] = useState<Record<string, string>>({});
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   const tasks = taskPool?.tasks || [];
   const nodes = taskPool?.nodes || [];
@@ -129,6 +138,62 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
     () => tasks.filter((t) => t.state === 'running' || t.state === 'dispatching'),
     [tasks],
   );
+
+  const sessionMap = useMemo(() => {
+    const map = new Map<string, SessionInfo>();
+    for (const s of sessions) {
+      map.set(getSessionKey(s), s);
+      if ((!s.account_id || s.account_id === 'default') && s.name) {
+        map.set(s.name, s);
+      }
+    }
+    return map;
+  }, [sessions]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const getColabReclaimStats = (nodeKey?: string): SessionRuntimeStats | null => {
+    if (!nodeKey) return null;
+    const sess = sessionMap.get(nodeKey);
+    if (
+      !sess ||
+      !sess.created_at ||
+      (sess.provider && sess.provider !== 'colab') ||
+      sess.capabilities?.has_runtime_limit === false
+    ) {
+      return null;
+    }
+    return getSessionRuntimeStats(
+      sess.created_at,
+      nowMs,
+      0,
+      resolveSessionMaxRuntimeHours(sess, accounts),
+      sess.account_subscription_tier,
+    );
+  };
+
+  const renderReclaimBadge = (stats: SessionRuntimeStats, compactHeight = true) => {
+    const toneCls =
+      stats.inFinalCountdown || stats.level === 'critical'
+        ? 'border-rose-500/35 bg-rose-500/15 text-rose-500 dark:text-rose-400'
+        : stats.level === 'warning'
+        ? 'border-amber-500/35 bg-amber-500/15 text-amber-600 dark:text-amber-400'
+        : 'border-slate-300/80 dark:border-slate-700 bg-slate-100/80 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300';
+    return (
+      <span
+        title={`预计 ${stats.expiresAtText} 回收（上限 ${stats.maxRuntimeHours}h）`}
+        className={`inline-flex items-center justify-center gap-1 ${
+          compactHeight ? 'h-5 px-1.5 rounded' : 'h-[22px] px-1.5 rounded'
+        } border text-[10px] leading-none font-mono tabular-nums whitespace-nowrap shrink-0 ${toneCls}`}
+      >
+        <Trash2 className="w-2.5 h-2.5 shrink-0" />
+        <span>{stats.remainingText}</span>
+      </span>
+    );
+  };
 
   const sortedNodes = useMemo(
     () => sortNodeCandidatesForOverview(nodes, runningTasks),
@@ -857,12 +922,36 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                     <span className="truncate" title={gpuText || undefined}>
                       {gpuText || '待探测 GPU'}
                     </span>
-                    <span
-                      className={`shrink-0 ${isDiskLow ? 'text-amber-400' : ''}`}
-                      title={diskTooltip}
-                    >
-                      {diskLabel}
-                    </span>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {(() => {
+                        const nodeReclaim =
+                          !node.provider || node.provider === 'colab'
+                            ? getColabReclaimStats(node.node_key)
+                            : null;
+                        if (!nodeReclaim) return null;
+                        const textCls =
+                          nodeReclaim.inFinalCountdown || nodeReclaim.level === 'critical'
+                            ? 'text-rose-400'
+                            : nodeReclaim.level === 'warning'
+                            ? 'text-amber-400'
+                            : 'text-slate-400';
+                        return (
+                          <span
+                            className={`inline-flex items-center gap-1 font-mono tabular-nums ${textCls}`}
+                            title={`预计 ${nodeReclaim.expiresAtText} 回收（上限 ${nodeReclaim.maxRuntimeHours}h）`}
+                          >
+                            <Trash2 className="w-3 h-3 shrink-0" />
+                            <span>{nodeReclaim.remainingText}</span>
+                          </span>
+                        );
+                      })()}
+                      <span
+                        className={`shrink-0 ${isDiskLow ? 'text-amber-400' : ''}`}
+                        title={diskTooltip}
+                      >
+                        {diskLabel}
+                      </span>
+                    </div>
                   </div>
                   {node.online && gpuList.length > 0 && (
                     <div className="grid grid-cols-2 gap-2 pt-0.5">
@@ -1009,6 +1098,7 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
           <div className="grid gap-2.5 [grid-template-columns:repeat(auto-fill,minmax(min(100%,380px),1fr))]">
             {runningTasks.map((mt) => {
               const adapted = managedTaskToJasnaStatus(mt);
+              const colabReclaim = getColabReclaimStats(mt.assigned_node);
               return (
                 <div
                   key={mt.id}
@@ -1049,6 +1139,7 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                             节点独立
                           </span>
                         )}
+                        {colabReclaim && renderReclaimBadge(colabReclaim, false)}
                       </div>
                     </div>
                     <div

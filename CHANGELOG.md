@@ -2,6 +2,18 @@
 
 本项目所有重要版本变更均记录在此文件中。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，版本号遵循语义化版本规范。
 
+## [0.9.10] - 2026-12-07
+
+### 新增与改进
+
+- **为 Colab 设备运行中任务及节点环境管理展示简易剩余回收时长（Web + iOS）**：
+  - **Web（[`JasnaTaskCenterPanel.tsx`](web/src/components/JasnaTaskCenterPanel.tsx)、[`JasnaStudio.tsx`](web/src/pages/JasnaStudio.tsx)）**：在任务中心「运行中的任务」卡片、算力节点概览卡片以及「节点环境管理」标题栏与单节点运行中任务卡片中，为 Colab 设备新增「垃圾桶图标 + 简易剩余回收时长」徽章（无进度条与多余文案，支持按剩余比例/最后 30m 预警变色及悬停查看预计回收时刻）。
+  - **iOS（[`JasnaTaskCenterComponents.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCenterComponents.swift)、[`JasnaTaskCenterView.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCenterView.swift)、[`JasnaEnvCardView.swift`](ios/ColabManager/Features/Jasna/JasnaEnvCardView.swift)、[`JasnaTaskCardView.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCardView.swift)、[`JasnaStudioView.swift`](ios/ColabManager/Features/Jasna/JasnaStudioView.swift)）**：新增轻量 `ColabReclaimTimeBadge` 组件，在运行中任务卡片、算力节点状态卡片及节点环境管理卡片顶部统一展示垃圾桶图标与剩余回收时长。
+- **为每个 Colab 设备（含孤立实例）添加官网地址直达与一键复制（后端 + Web + iOS）**：
+  - **后端（[`registry.go`](internal/nodes/registry.go)、[`nodes_test.go`](internal/nodes/nodes_test.go)）**：在 `normalizeColabSessions` 中为缺少 `connect_url` 但具备 `endpoint` 的 Colab 会话兜底回填 `colab.BuildConnectURL("", endpoint)`，并补充 `TestNormalizeColabSessionsBackfillsConnectURL` 单元测试。
+  - **Web（[`AccountBadge.tsx`](web/src/components/AccountBadge.tsx)、[`Devices.tsx`](web/src/pages/Devices.tsx)、[`Dashboard.tsx`](web/src/pages/Dashboard.tsx)、[`Workbench.tsx`](web/src/pages/Workbench.tsx)、[`Terminal.tsx`](web/src/pages/Terminal.tsx)）**：新增共享辅助函数 `getColabConnectURL` 与 `getColabConnectTooltip`；在节点管理列表（常规与孤立实例）与右侧详情面板（含一键复制直达地址与所属账号提示）、总览算力节点矩阵、Notebook 工作台及终端页面工具栏均增加「Colab 官网 / 官网」直达入口。
+  - **iOS（[`SessionModels.swift`](ios/ColabManager/Core/Models/SessionModels.swift)、[`DeviceDetailView.swift`](ios/ColabManager/Features/Devices/DeviceDetailView.swift)、[`DevicesView.swift`](ios/ColabManager/Features/Devices/DevicesView.swift)、[`DashboardView.swift`](ios/ColabManager/Features/Dashboard/DashboardView.swift)、[`WorkbenchView.swift`](ios/ColabManager/Features/More/Workbench/WorkbenchView.swift)、[`TerminalContainerView.swift`](ios/ColabManager/Features/Terminal/TerminalContainerView.swift)、[`ModelDecodingTests.swift`](ios/ColabManagerTests/ModelDecodingTests.swift)）**：新增 `supportsColabURL` / `resolvedColabConnectURLString` / `colabConnectURL` 计算属性与单元测试；在设备详情页快捷操作区（支持打开与复制）、设备列表右滑与长按菜单、孤立实例操作胶囊、总览设备行右侧 Safari 入口、工作台目标设备区及终端菜单中统一提供 Colab 官网直达，本机与 SSH 节点自动隐藏。
+
 ## [0.9.9] - 2026-12-07
 
 ### 缺陷修复
@@ -13,6 +25,9 @@
 
 ### 体验优化与改进
 
+- **任务详情展示当前生效上传路径（后端 + Web + iOS）**：
+  - [`pool_models.go`](internal/jasna/pool_models.go)、[`scheduler.go`](internal/jasna/scheduler.go)、[`manager.go`](internal/jasna/manager.go)：为 `ManagedTask` 新增 `effective_upload_mode` 与 `effective_upload_dest` 字段，在 `BuildSnapshot`、`GetManagedTask`、`UpdateTask`、`SyncNodeOverview` 及 `SyncActiveTasksUploadConfig` 中按执行节点与任务实时配置解析并同步当前上传目标，并在 [`scheduler_test.go`](internal/jasna/scheduler_test.go) 补充测试。
+  - [`JasnaTaskDetailModal.tsx`](web/src/components/JasnaTaskDetailModal.tsx)、[`JasnaManagedTaskDetailSheet.swift`](ios/ColabManager/Features/Jasna/JasnaManagedTaskDetailSheet.swift)、[`JasnaTaskDetailSheet.swift`](ios/ColabManager/Features/Jasna/JasnaTaskDetailSheet.swift)：在「路径与时间」详情区域展示「当前上传路径」（区分 `rclone` / `Drive 挂载` / `本机归档` 或「不自动上传」），上传完成后显示「已上传路径」。
 - **精简日志弹窗操作并优化日志行数切换栏响应式显示（Web + iOS）**：
   - [`JasnaTaskLogsSheet.swift`](ios/ColabManager/Features/Jasna/JasnaTaskLogsSheet.swift)、[`JasnaStudio.tsx`](web/src/pages/JasnaStudio.tsx)：移除 App 与网页任务日志弹窗顶部的「停止任务」按钮，避免查看日志时误触中断任务（停止入口仍保留在任务卡片与详情操作栏中）。
   - [`Modal.tsx`](web/src/components/ui/Modal.tsx)、[`JasnaStudio.tsx`](web/src/pages/JasnaStudio.tsx)、[`VideoDownloadPanel.tsx`](web/src/components/VideoDownloadPanel.tsx)：为弹窗标题区与右侧操作区增加自适应换行（`flex-wrap`）及 `whitespace-nowrap`，确保窄屏下 `200行 / 500行 / 1000行 / 全部` 切换栏不会被标题或多余按钮挤出可视范围。

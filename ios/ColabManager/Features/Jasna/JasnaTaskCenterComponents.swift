@@ -286,9 +286,34 @@ struct TaskCenterKPIStrip: View {
     }
 }
 
+struct ColabReclaimTimeBadge: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    let createdAt: String
+    var maxRuntimeHours: Int? = nil
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 30)) { context in
+            if let stats = SessionRuntimeStats.compute(createdAt: createdAt, maxRuntimeHours: maxRuntimeHours, now: context.date) {
+                let tint: Color = (stats.inFinalCountdown || stats.level == .critical)
+                    ? .red
+                    : (stats.level == .warning ? .orange : .secondary)
+                StatusBadge(
+                    text: stats.remainingText,
+                    color: tint,
+                    icon: "trash",
+                    compact: true
+                )
+            }
+        }
+    }
+}
+
 struct TaskCenterNodeCard: View {
     @Environment(\.colorScheme) private var colorScheme
     let node: NodeScheduleCandidate
+    var colabCreatedAt: String? = nil
+    var colabMaxRuntimeHours: Int? = nil
     let onSelect: () -> Void
 
     private var badge: (label: String, color: Color) {
@@ -372,10 +397,16 @@ struct TaskCenterNodeCard: View {
                 )
             }
 
-            Text(gpuText)
-                .font(.caption2)
-                .foregroundColor(.secondary)
-                .lineLimit(1)
+            HStack(spacing: 6) {
+                Text(gpuText)
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                if let createdAt = colabCreatedAt, !createdAt.isEmpty {
+                    ColabReclaimTimeBadge(createdAt: createdAt, maxRuntimeHours: colabMaxRuntimeHours)
+                }
+            }
 
             if node.online, let gpuMetrics = TaskCenterHelpers.gpuAggregateMetrics(node.gpus) {
                 let utilPct = Int(gpuMetrics.utilPercent.rounded())
@@ -730,6 +761,8 @@ struct RunningManagedTaskCard: View {
     @Environment(\.colorScheme) private var colorScheme
 
     let task: ManagedTask
+    var colabCreatedAt: String? = nil
+    var colabMaxRuntimeHours: Int? = nil
     let isBusy: Bool
     let onOpenDetail: () -> Void
     let onOpenLogs: () -> Void
@@ -823,6 +856,9 @@ struct RunningManagedTaskCard: View {
                     }
                     if task.external {
                         StatusBadge(text: "节点独立", color: .orange, compact: true)
+                    }
+                    if let createdAt = colabCreatedAt, !createdAt.isEmpty {
+                        ColabReclaimTimeBadge(createdAt: createdAt, maxRuntimeHours: colabMaxRuntimeHours)
                     }
                 }
 
@@ -1151,6 +1187,8 @@ struct QueuedManagedTaskCard: View {
 
 struct HistoryManagedTaskCard: View {
     let task: ManagedTask
+    var colabCreatedAt: String? = nil
+    var colabMaxRuntimeHours: Int? = nil
     let isBusy: Bool
     let onOpenDetail: () -> Void
     let onResumeInPlace: () -> Void

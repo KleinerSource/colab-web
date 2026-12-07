@@ -2,6 +2,7 @@ import SwiftUI
 
 struct DashboardView: View {
     @EnvironmentObject private var store: AppStore
+    @Environment(\.openURL) private var openURL
 
     @State private var selectedJobForLog: Job?
     @State private var showServerProfiles = false
@@ -425,69 +426,104 @@ struct DashboardView: View {
         } else {
             VStack(spacing: 0) {
                 ForEach(Array(visibleActive.enumerated()), id: \.element.id) { idx, sess in
-                    NavigationLink {
-                        DeviceDetailView(session: sess)
-                    } label: {
-                        HStack(spacing: 12) {
-                            IconBadgeTile(
-                                icon: sess.isLocalNode ? "desktopcomputer" : (sess.isSSHNode ? "server.rack" : "cpu.fill"),
-                                color: sess.isLocalNode ? .green : (sess.isSSHNode ? .cyan : .accentColor),
-                                size: 36,
-                                cornerRadius: 10
-                            )
+                    HStack(spacing: 0) {
+                        NavigationLink {
+                            DeviceDetailView(session: sess)
+                        } label: {
+                            HStack(spacing: 12) {
+                                IconBadgeTile(
+                                    icon: sess.isLocalNode ? "desktopcomputer" : (sess.isSSHNode ? "server.rack" : "cpu.fill"),
+                                    color: sess.isLocalNode ? .green : (sess.isSSHNode ? .cyan : .accentColor),
+                                    size: 36,
+                                    cornerRadius: 10
+                                )
 
-                            VStack(alignment: .leading, spacing: 3) {
-                                HStack(spacing: 6) {
-                                    Text(sess.name)
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundColor(.primary)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack(spacing: 6) {
+                                        Text(sess.name)
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundColor(.primary)
+                                            .lineLimit(1)
+                                            .truncationMode(.tail)
+                                            .layoutPriority(1)
+                                        ProviderBadgeView(session: sess, compact: true)
+                                        if !sess.isSSHNode && !sess.isLocalNode && !sess.accelerator.isEmpty {
+                                            StatusBadge(text: sess.accelerator, color: .orange, compact: true)
+                                        }
+                                    }
+                                    let portSuffix = (sess.port ?? 22) != 22 ? ":\(String(sess.port ?? 22))" : ""
+                                    let sshSub = sess.host?.isEmpty == false
+                                        ? "\(sess.user ?? "root")@\(sess.host!)\(portSuffix) · \(sess.hardware)"
+                                        : sess.hardware
+                                    Text(sess.isSSHNode ? sshSub : "\(sess.hardware) · \(sess.osInfo ?? (sess.shape.isEmpty ? "standard" : sess.shape))")
+                                        .font(.caption)
+                                        .foregroundColor(.secondary)
                                         .lineLimit(1)
                                         .truncationMode(.tail)
-                                        .layoutPriority(1)
-                                    ProviderBadgeView(session: sess, compact: true)
-                                    if !sess.isSSHNode && !sess.isLocalNode && !sess.accelerator.isEmpty {
-                                        StatusBadge(text: sess.accelerator, color: .orange, compact: true)
+                                }
+                                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+
+                                Spacer(minLength: 6)
+
+                                VStack(alignment: .trailing, spacing: 4) {
+                                    StatusBadge(
+                                        text: sess.status.isEmpty ? "UNKNOWN" : sess.status,
+                                        color: sess.connectionError?.isEmpty == false ? .red : (sess.status.uppercased() == "BUSY" ? .orange : .green),
+                                        compact: true,
+                                        dot: true
+                                    )
+                                    if let kMeta = sess.colabKernelDisplayMeta(),
+                                       kMeta.isMismatch || (kMeta.isRuntimeAPI && kMeta.tone == .active) {
+                                        StatusBadge(
+                                            text: kMeta.compactText,
+                                            color: kMeta.tone == .mismatch ? .red : .blue,
+                                            compact: true
+                                        )
                                     }
                                 }
-                                let portSuffix = (sess.port ?? 22) != 22 ? ":\(String(sess.port ?? 22))" : ""
-                                let sshSub = sess.host?.isEmpty == false
-                                    ? "\(sess.user ?? "root")@\(sess.host!)\(portSuffix) · \(sess.hardware)"
-                                    : sess.hardware
-                                Text(sess.isSSHNode ? sshSub : "\(sess.hardware) · \(sess.osInfo ?? (sess.shape.isEmpty ? "standard" : sess.shape))")
-                                    .font(.caption)
+                                Image(systemName: "chevron.right")
+                                    .font(.caption2.weight(.semibold))
                                     .foregroundColor(.secondary)
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
                             }
-                            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-
-                            Spacer(minLength: 6)
-
-                            VStack(alignment: .trailing, spacing: 4) {
-                                StatusBadge(
-                                    text: sess.status.isEmpty ? "UNKNOWN" : sess.status,
-                                    color: sess.connectionError?.isEmpty == false ? .red : (sess.status.uppercased() == "BUSY" ? .orange : .green),
-                                    compact: true,
-                                    dot: true
-                                )
-                                if let kMeta = sess.colabKernelDisplayMeta(),
-                                   kMeta.isMismatch || (kMeta.isRuntimeAPI && kMeta.tone == .active) {
-                                    StatusBadge(
-                                        text: kMeta.compactText,
-                                        color: kMeta.tone == .mismatch ? .red : .blue,
-                                        compact: true
-                                    )
-                                }
-                            }
-                            Image(systemName: "chevron.right")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundColor(.secondary)
+                            .padding(.leading, 14)
+                            .padding(.trailing, sess.colabConnectURL == nil ? 14 : 6)
+                            .padding(.vertical, 12)
+                            .contentShape(Rectangle())
                         }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 12)
-                        .contentShape(Rectangle())
+                        .buttonStyle(.plain)
+
+                        if let colabURL = sess.colabConnectURL {
+                            Button {
+                                openURL(colabURL)
+                            } label: {
+                                Image(systemName: "safari")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundColor(.orange)
+                                    .frame(width: 32, height: 32)
+                                    .background(Color.orange.opacity(0.12))
+                                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                            .padding(.trailing, 12)
+                            .accessibilityLabel("打开 Colab 官网")
+                        }
                     }
-                    .buttonStyle(.plain)
+                    .contextMenu {
+                        if let colabURL = sess.colabConnectURL {
+                            Button {
+                                openURL(colabURL)
+                            } label: {
+                                Label("打开 Colab 官网", systemImage: "safari")
+                            }
+                            Button {
+                                UIPasteboard.general.string = colabURL.absoluteString
+                                HapticManager.notify(.success)
+                                store.showToast(.success, title: "已复制 Colab 官网地址")
+                            } label: {
+                                Label("复制 Colab 官网地址", systemImage: "doc.on.doc")
+                            }
+                        }
+                    }
 
                     if idx < visibleActive.count - 1 {
                         Divider().padding(.leading, 62)

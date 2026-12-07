@@ -283,6 +283,9 @@ func normalizeColabSessions(list []colab.SessionInfo) []colab.SessionInfo {
 		if out[i].WorkDir == "" {
 			out[i].WorkDir = "/content"
 		}
+		if strings.TrimSpace(out[i].ConnectURL) == "" && strings.TrimSpace(out[i].Endpoint) != "" {
+			out[i].ConnectURL = colab.BuildConnectURL("", out[i].Endpoint)
+		}
 	}
 	return out
 }

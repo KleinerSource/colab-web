@@ -265,6 +265,30 @@ struct SessionInfo: Codable, Identifiable, Hashable {
 
     var hasRuntimeLimit: Bool { effectiveCapabilities.hasRuntimeLimit }
     var supportsDriveMount: Bool { effectiveCapabilities.supportsDriveMount }
+    var supportsColabURL: Bool {
+        effectiveCapabilities.supportsColabUrl && isColabNode
+    }
+
+    var resolvedColabConnectURLString: String? {
+        guard supportsColabURL else { return nil }
+        let direct = connectUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !direct.isEmpty {
+            return direct
+        }
+        let ep = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !ep.isEmpty else { return nil }
+        let backendPath = "/tun/m/\(ep)"
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-._~")
+        let dbu = backendPath.addingPercentEncoding(withAllowedCharacters: allowed) ?? backendPath
+        return "https://colab.research.google.com/notebooks/empty.ipynb?dbu=\(dbu)#datalabBackendUrl=https://colab.research.google.com\(backendPath)"
+    }
+
+    var colabConnectURL: URL? {
+        guard let raw = resolvedColabConnectURLString else { return nil }
+        return URL(string: raw)
+    }
+
     var effectiveMaxRuntimeHours: Int {
         if let maxRuntimeHours, maxRuntimeHours > 0 {
             return maxRuntimeHours

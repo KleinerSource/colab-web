@@ -1,8 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Download, FileUp, Image as ImageIcon, Loader2, Play, Plus, Square, Trash2 } from 'lucide-react';
+import { Download, ExternalLink, FileUp, Image as ImageIcon, Loader2, Play, Plus, Square, Trash2 } from 'lucide-react';
 import { api, subscribeJobStream } from '../api/client';
 import type { AccountSummary, HealthInfo, Job, LogLine, NavTab, SessionInfo, WizardSource } from '../types';
-import { getSessionKey, isAccountReadyForColab, isColabSession } from '../components/AccountBadge';
+import {
+  getColabConnectTooltip,
+  getColabConnectURL,
+  getSessionKey,
+  isAccountReadyForColab,
+  isColabSession,
+} from '../components/AccountBadge';
 import { NodeSelect } from '../components/NodeSelect';
 import { NodeRequiredEmptyState } from '../components/NodeRequiredEmptyState';
 import { pushRoute } from '../utils/router';
@@ -164,6 +170,8 @@ export const Workbench: React.FC<WorkbenchProps> = ({
   };
 
   const isRunning = runningJob?.status === 'running' || runningJob?.status === 'pending';
+  const selectedSessionObj = activeSessions.find((s) => getSessionKey(s) === session) || null;
+  const colabUrl = getColabConnectURL(selectedSessionObj);
 
   return (
     <div className="w-full space-y-5">
@@ -188,6 +196,18 @@ export const Workbench: React.FC<WorkbenchProps> = ({
                 pushRoute('workbench', next || undefined, true);
               }}
             />
+
+            {colabUrl && (
+              <a
+                href={colabUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                title={getColabConnectTooltip(selectedSessionObj)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium border border-orange-500/40 bg-orange-500/10 text-orange-600 dark:text-orange-400 hover:bg-orange-500/20"
+              >
+                <ExternalLink className="w-3.5 h-3.5" /> Colab 官网
+              </a>
+            )}
 
             {isRunning ? (
               <button

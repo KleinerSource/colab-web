@@ -184,6 +184,9 @@ struct JasnaEnvCardView: View {
                             compact: true
                         )
                     }
+                    if hasRuntimeLimit, let createdAt = sessionCreatedAt, !createdAt.isEmpty {
+                        ColabReclaimTimeBadge(createdAt: createdAt, maxRuntimeHours: sessionMaxRuntimeHours)
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 

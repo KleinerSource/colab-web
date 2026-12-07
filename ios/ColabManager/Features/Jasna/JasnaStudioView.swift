@@ -1152,6 +1152,8 @@ struct JasnaStudioView: View {
             isResuming: resumingTaskIds.contains(task.id),
             showInferenceTag: showInferenceTag,
             isDeleting: deletingTaskIds.contains(task.id),
+            colabCreatedAt: (selectedSessionObj?.hasRuntimeLimit ?? false) ? selectedSessionObj?.createdAt : nil,
+            colabMaxRuntimeHours: resolvedSessionMaxRuntimeHours,
             onOpenDetail: {
                 if let matched = (store.taskPool?.tasks ?? []).first(where: { mt in
                     if let poolId = task.poolTaskId, !poolId.isEmpty, mt.id == poolId {

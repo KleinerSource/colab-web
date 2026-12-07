@@ -4486,3 +4486,143 @@ func TestSchedulerDoesNotReplayActiveWorkerInPlaceRetryingTask(t *testing.T) {
 		t.Fatalf("expected 1 re-dispatch after scheduler-parked retry cooldown expired, got %d", submitCount.Load())
 	}
 }
+
+func TestManagedTaskEffectiveUploadPathEnrichmentAndSync(t *testing.T) {
+	tmp := t.TempDir()
+	store, err := config.NewStore(filepath.Join(tmp, "config.json"), config.AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	reg := nodes.NewRegistry(store, nil)
+	defer reg.Shutdown()
+	runner := &spyRunner{}
+	mgr := NewManager(runner, store, nil, nil)
+	mgr.SetRegistry(reg)
+	defer mgr.Shutdown()
+
+	node, err := store.AddSSHNode(config.SSHNodeConfig{
+		Name:    "Upload Host",
+		Enabled: true,
+		Host:    "10.0.0.198",
+		JasnaOverride: &config.AccountJasnaOverride{
+			UploadMode: "rclone",
+			DriveDest:  "gdrive:Jasna/node198",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	nodeKey := nodes.FormatSSHNodeKey(node.ID)
+	nowISO := time.Now().UTC().Format(time.RFC3339)
+
+	// 1. Auto-upload task using node defaults resolves node-level rclone destination in BuildSnapshot.
+	mgr.poolStore.AddBatch([]ManagedTask{{
+		ID:          "mt_up_auto",
+		Title:       "run-auto",
+		InputSource: "url",
+		Spec: TaskSpec{
+			Mode:       "run",
+			Model:      "ltx-undistilled",
+			AutoUpload: true,
+			UploadMode: "",
+		},
+		Dispatch:     DispatchPolicy{Mode: DispatchModePinned, TargetNode: nodeKey},
+		State:        StatePending,
+		AssignedNode: nodeKey,
+		CreatedAt:    nowISO,
+		UpdatedAt:    nowISO,
+	}})
+
+	// 2. Trial task & disabled upload task always report none / empty dest.
+	mgr.poolStore.AddBatch([]ManagedTask{{
+		ID:          "mt_up_trial",
+		Title:       "trial-task",
+		InputSource: "url",
+		Spec: TaskSpec{
+			Mode:       "trial",
+			Model:      "ltx-undistilled",
+			AutoUpload: true,
+			UploadMode: "rclone",
+			DriveDest:  "gdrive:ignored",
+		},
+		Dispatch:     DispatchPolicy{Mode: DispatchModePinned, TargetNode: nodeKey},
+		State:        StatePending,
+		AssignedNode: nodeKey,
+		CreatedAt:    nowISO,
+		UpdatedAt:    nowISO,
+	}, {
+		ID:          "mt_up_disabled",
+		Title:       "no-upload",
+		InputSource: "url",
+		Spec: TaskSpec{
+			Mode:       "run",
+			Model:      "ltx-undistilled",
+			AutoUpload: false,
+		},
+		Dispatch:     DispatchPolicy{Mode: DispatchModePinned, TargetNode: nodeKey},
+		State:        StatePending,
+		AssignedNode: nodeKey,
+		CreatedAt:    nowISO,
+		UpdatedAt:    nowISO,
+	}})
+
+	snap := mgr.scheduler.BuildSnapshot(context.Background())
+	byID := map[string]ManagedTask{}
+	for _, tk := range snap.Tasks {
+		byID[tk.ID] = tk
+	}
+	if tk := byID["mt_up_auto"]; tk.EffectiveUploadMode != "rclone" || tk.EffectiveUploadDest != "gdrive:Jasna/node198" {
+		t.Fatalf("expected node upload target resolved, got mode=%q dest=%q", tk.EffectiveUploadMode, tk.EffectiveUploadDest)
+	}
+	if tk := byID["mt_up_trial"]; tk.EffectiveUploadMode != "none" || tk.EffectiveUploadDest != "" {
+		t.Fatalf("expected trial upload none/empty, got mode=%q dest=%q", tk.EffectiveUploadMode, tk.EffectiveUploadDest)
+	}
+	if tk := byID["mt_up_disabled"]; tk.EffectiveUploadMode != "none" || tk.EffectiveUploadDest != "" {
+		t.Fatalf("expected disabled upload none/empty, got mode=%q dest=%q", tk.EffectiveUploadMode, tk.EffectiveUploadDest)
+	}
+
+	// 3. Running task receives live updated upload path from SyncNodeOverview.
+	mgr.poolStore.AddBatch([]ManagedTask{{
+		ID:           "mt_up_live",
+		Title:        "live-task",
+		InputSource:  "url",
+		Spec:         TaskSpec{Mode: "run", Model: "ltx-undistilled", AutoUpload: true},
+		Dispatch:     DispatchPolicy{Mode: DispatchModeAuto},
+		State:        StateRunning,
+		AssignedNode: nodeKey,
+		RemoteTaskID: "jasna_live_1",
+		Stage:        "processing",
+		CreatedAt:    nowISO,
+		UpdatedAt:    nowISO,
+	}})
+
+	ov := &DeviceOverview{
+		Session:       nodeKey,
+		MaxConcurrent: 1,
+		GPUs:          []GPUStatus{{Index: 0, Name: "RTX 4090", MemTotalMB: 24576}},
+		Env:           EnvStatus{JasnaInstalled: true, Activated: true, WorkerReady: true, WorkerVersion: minWorkerVersionForStaging, DiskFreeGB: 100},
+		Tasks: []TaskStatus{{
+			ID:           "jasna_live_1",
+			PoolTaskID:   "mt_up_live",
+			Mode:         "run",
+			Stage:        "processing",
+			TmuxAlive:    true,
+			AutoUpload:   true,
+			UploadMode:   "local_dir",
+			LocalCopyDir: "/mnt/archive/exports",
+			StartedAt:    nowISO,
+			UpdatedAt:    nowISO,
+		}},
+	}
+	mgr.scheduler.SyncNodeOverview(nodeKey, ov)
+
+	liveGot, ok := mgr.GetManagedTask("mt_up_live")
+	if !ok {
+		t.Fatal("missing mt_up_live")
+	}
+	if liveGot.EffectiveUploadMode != "local_dir" || liveGot.EffectiveUploadDest != "/mnt/archive/exports" {
+		t.Fatalf("expected live upload path synced to ManagedTask, got mode=%q dest=%q", liveGot.EffectiveUploadMode, liveGot.EffectiveUploadDest)
+	}
+}

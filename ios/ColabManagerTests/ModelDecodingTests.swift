@@ -450,4 +450,66 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertNil(legacySession.colabKernelStatus)
         XCTAssertNil(legacySession.colabKernelDisplayMeta(now: now))
     }
+
+    func testSessionColabConnectURLResolution() throws {
+        let decoder = JSONDecoder()
+
+        let explicit = try decoder.decode(SessionInfo.self, from: """
+        {
+          "key": "acc::gpu-t4",
+          "provider": "colab",
+          "name": "gpu-t4",
+          "endpoint": "m-s-abc",
+          "status": "IDLE",
+          "is_orphan": false,
+          "connect_url": "https://colab.research.google.com/notebooks/empty.ipynb?dbu=%2Ftun%2Fm%2Fm-s-abc#datalabBackendUrl=https://colab.research.google.com/tun/m/m-s-abc"
+        }
+        """.data(using: .utf8)!)
+        XCTAssertEqual(
+            explicit.colabConnectURL?.absoluteString,
+            "https://colab.research.google.com/notebooks/empty.ipynb?dbu=%2Ftun%2Fm%2Fm-s-abc#datalabBackendUrl=https://colab.research.google.com/tun/m/m-s-abc"
+        )
+
+        let orphanFallback = try decoder.decode(SessionInfo.self, from: """
+        {
+          "key": "acc::orphan::m-s-xyz",
+          "provider": "colab",
+          "name": "?",
+          "endpoint": "m-s-xyz",
+          "status": "ACTIVE",
+          "is_orphan": true,
+          "connect_url": ""
+        }
+        """.data(using: .utf8)!)
+        XCTAssertEqual(
+            orphanFallback.colabConnectURL?.absoluteString,
+            "https://colab.research.google.com/notebooks/empty.ipynb?dbu=%2Ftun%2Fm%2Fm-s-xyz#datalabBackendUrl=https://colab.research.google.com/tun/m/m-s-xyz"
+        )
+
+        let sshNode = try decoder.decode(SessionInfo.self, from: """
+        {
+          "key": "ssh::node1",
+          "provider": "ssh",
+          "name": "node1",
+          "endpoint": "m-s-ignored",
+          "status": "ONLINE",
+          "is_orphan": false,
+          "connect_url": "https://colab.research.google.com/ignored",
+          "capabilities": { "supports_colab_url": false }
+        }
+        """.data(using: .utf8)!)
+        XCTAssertNil(sshNode.colabConnectURL)
+
+        let localNode = try decoder.decode(SessionInfo.self, from: """
+        {
+          "key": "local::host",
+          "provider": "local",
+          "name": "local-gpu",
+          "endpoint": "",
+          "status": "ONLINE",
+          "is_orphan": false
+        }
+        """.data(using: .utf8)!)
+        XCTAssertNil(localNode.colabConnectURL)
+    }
 }

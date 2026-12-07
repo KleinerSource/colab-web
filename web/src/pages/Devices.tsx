@@ -7,8 +7,10 @@ import {
   Clock,
   Cloud,
   Code2,
+  Copy,
   Cpu,
   Edit3,
+  ExternalLink,
   Film,
   FolderOpen,
   HardDrive,
@@ -48,6 +50,8 @@ import type {
 import {
   AccountBadge,
   getAccountDotClass,
+  getColabConnectTooltip,
+  getColabConnectURL,
   getSessionKey,
   isAccountReadyForColab,
   isColabSession,
@@ -1014,6 +1018,7 @@ export const Devices: React.FC<DevicesProps> = ({
                     )
                   : null;
                 const kernelMeta = getColabKernelBadgeMeta(s, nowMs);
+                const colabUrl = getColabConnectURL(s);
                 return (
                   <div
                     key={`${sessionKey}-${s.endpoint}`}
@@ -1147,6 +1152,17 @@ export const Devices: React.FC<DevicesProps> = ({
                               )}
                               纳管启用
                             </button>
+                            {colabUrl && (
+                              <a
+                                href={colabUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                title={getColabConnectTooltip(s)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-orange-500/15 hover:bg-orange-500/25 text-orange-600 dark:text-orange-400 text-xs font-medium"
+                              >
+                                <ExternalLink className="w-3.5 h-3.5" /> Colab 官网
+                              </a>
+                            )}
                             <button
                               type="button"
                               onClick={() => void handleStop(s)}
@@ -1196,6 +1212,17 @@ export const Devices: React.FC<DevicesProps> = ({
                             >
                               <ShieldCheck className="w-3.5 h-3.5" /> 预检
                             </button>
+                            {colabUrl && (
+                              <a
+                                href={colabUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                title={getColabConnectTooltip(s)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-orange-500/15 hover:bg-orange-500/25 text-orange-600 dark:text-orange-400 text-xs font-medium"
+                              >
+                                <ExternalLink className="w-3.5 h-3.5" /> Colab 官网
+                              </a>
+                            )}
                             {((s.capabilities?.supports_restart_kernel ?? s.capabilities?.can_restart_kernel) ||
                               s.provider !== 'local' ||
                               (s.capabilities?.supports_stop ?? s.capabilities?.can_stop)) && (
@@ -1280,6 +1307,54 @@ export const Devices: React.FC<DevicesProps> = ({
               </button>
             )}
           </div>
+
+          {(() => {
+            const selectedColabUrl = getColabConnectURL(selectedSession);
+            if (!selectedSession || !selectedColabUrl) return null;
+            const subLabel = selectedSession.account_email || selectedSession.endpoint;
+            return (
+              <div className="rounded-xl border border-orange-500/25 bg-orange-500/5 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="min-w-0">
+                  <div className="font-semibold text-orange-600 dark:text-orange-400">Colab 官网直达</div>
+                  {subLabel && (
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono truncate" title={subLabel}>
+                      {subLabel}
+                    </div>
+                  )}
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(selectedColabUrl);
+                        pushToast({ type: 'success', title: '已复制 Colab 官网直达地址' });
+                      } catch (err) {
+                        pushToast({
+                          type: 'error',
+                          title: '复制地址失败',
+                          detail: err instanceof Error ? err.message : String(err),
+                        });
+                      }
+                    }}
+                    title="复制 Colab 官网直达地址"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 font-medium cursor-pointer"
+                  >
+                    <Copy className="w-3.5 h-3.5" /> 复制地址
+                  </button>
+                  <a
+                    href={selectedColabUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title={getColabConnectTooltip(selectedSession)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-orange-500/15 hover:bg-orange-500/25 text-orange-600 dark:text-orange-400 font-semibold"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" /> 打开官网
+                  </a>
+                </div>
+              </div>
+            );
+          })()}
 
           {!selectedSession ? (
             <div className="text-xs text-slate-500 py-10 text-center">选择一台算力节点后将自动获取硬件遥测信息</div>

@@ -3,6 +3,7 @@ import SwiftUI
 struct DeviceDetailView: View {
     @EnvironmentObject private var store: AppStore
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
 
     let session: SessionInfo
 
@@ -107,6 +108,28 @@ struct DeviceDetailView: View {
                     showPreflightSheet = true
                 } label: {
                     Label("Jasna 环境预检 (Preflight)", systemImage: "checkmark.shield")
+                }
+            }
+
+            if let colabURL = currentSession.colabConnectURL {
+                HStack(spacing: 10) {
+                    Button {
+                        openURL(colabURL)
+                    } label: {
+                        Label("打开 Colab 官网", systemImage: "safari")
+                            .foregroundColor(.orange)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    Button {
+                        UIPasteboard.general.string = colabURL.absoluteString
+                        HapticManager.notify(.success)
+                        store.showToast(.success, title: "已复制 Colab 官网地址")
+                    } label: {
+                        Image(systemName: "doc.on.doc")
+                            .foregroundColor(.secondary)
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("复制 Colab 官网地址")
                 }
             }
 

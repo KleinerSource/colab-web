@@ -9,6 +9,7 @@ struct EnvPair: Identifiable {
 
 struct WorkbenchView: View {
     @EnvironmentObject private var store: AppStore
+    @Environment(\.openURL) private var openURL
 
     @State private var selectedSession = ""
     @State private var code = """
@@ -29,6 +30,10 @@ struct WorkbenchView: View {
 
     private var activeSessions: [SessionInfo] {
         store.filteredActiveSessions.filter { $0.isColabNode }
+    }
+
+    private var selectedSessionObj: SessionInfo? {
+        activeSessions.first(where: { $0.apiKey == selectedSession })
     }
 
     var body: some View {
@@ -53,6 +58,14 @@ struct WorkbenchView: View {
                             capability: .workbench,
                             emptyPlaceholder: "暂无可用 Colab 设备"
                         )
+                        if let colabURL = selectedSessionObj?.colabConnectURL {
+                            Button {
+                                openURL(colabURL)
+                            } label: {
+                                Label("打开 Colab 官网", systemImage: "safari")
+                                    .foregroundColor(.orange)
+                            }
+                        }
                     }
 
                     Section {

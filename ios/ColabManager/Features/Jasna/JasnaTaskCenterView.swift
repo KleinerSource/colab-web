@@ -299,7 +299,14 @@ struct JasnaTaskCenterView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     EqualHeightHStack(spacing: 10) {
                         ForEach(sortedNodes) { node in
-                            TaskCenterNodeCard(node: node) {
+                            let colabMeta = (!node.provider.isEmpty && node.provider.lowercased() != "colab")
+                                ? nil
+                                : colabRuntimeMeta(for: node.nodeKey)
+                            TaskCenterNodeCard(
+                                node: node,
+                                colabCreatedAt: colabMeta?.createdAt,
+                                colabMaxRuntimeHours: colabMeta?.maxRuntimeHours
+                            ) {
                                 onSelectNodeManage(node.nodeKey)
                             }
                         }
@@ -341,8 +348,11 @@ struct JasnaTaskCenterView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     SectionHeaderRow(title: "运行中的任务", count: runningTasks.count)
                     ForEach(runningTasks) { mt in
+                        let colabMeta = mt.assignedNode.isEmpty ? nil : colabRuntimeMeta(for: mt.assignedNode)
                         RunningManagedTaskCard(
                             task: mt,
+                            colabCreatedAt: colabMeta?.createdAt,
+                            colabMaxRuntimeHours: colabMeta?.maxRuntimeHours,
                             isBusy: busyTaskId == mt.id,
                             onOpenDetail: { onSelectTask(mt) },
                             onOpenLogs: { onOpenLogs(mt) },
@@ -651,6 +661,30 @@ struct JasnaTaskCenterView: View {
             try await store.api.reorderManagedTasks(taskIds: ids)
         }
         optimisticQueueIds = nil
+    }
+
+    private func colabRuntimeMeta(for nodeKey: String) -> (createdAt: String, maxRuntimeHours: Int?)? {
+        guard !nodeKey.isEmpty,
+              let sess = store.sessions.first(where: {
+                  $0.apiKey == nodeKey || (($0.accountId ?? "").isEmpty && $0.name == nodeKey)
+              }),
+              sess.hasRuntimeLimit,
+              let createdAt = sess.createdAt,
+              !createdAt.isEmpty else {
+            return nil
+        }
+        let maxHours: Int? = {
+            if let h = sess.maxRuntimeHours, h > 0 { return h }
+            if let tier = sess.accountSubscriptionTier, !tier.isEmpty {
+                return SessionRuntimeStats.maxRuntimeHours(for: tier)
+            }
+            if let accId = sess.accountId,
+               let acc = store.accounts.first(where: { $0.id == accId }) {
+                return SessionRuntimeStats.maxRuntimeHours(for: acc.subscriptionTier)
+            }
+            return nil
+        }()
+        return (createdAt: createdAt, maxRuntimeHours: maxHours)
     }
 
     private func runAction(_ id: String, _ work: () async throws -> Void) async {

@@ -640,10 +640,16 @@ export function managedTaskToJasnaStatus(mt: ManagedTask): JasnaTaskStatus {
     output_pattern: mt.spec.output_pattern,
     gpu_index: mt.assigned_gpu || mt.spec.gpu_index,
     auto_upload: mt.spec.auto_upload,
-    upload_mode: mt.spec.upload_mode,
-    local_copy_dir: mt.spec.local_copy_dir,
+    upload_mode: mt.effective_upload_mode || mt.spec.upload_mode,
+    local_copy_dir:
+      mt.effective_upload_mode === 'local_dir' && mt.effective_upload_dest
+        ? mt.effective_upload_dest
+        : mt.spec.local_copy_dir,
     upload_suffix: mt.spec.upload_suffix,
-    drive_dest: mt.spec.drive_dest,
+    drive_dest:
+      (mt.effective_upload_mode === 'rclone' || mt.effective_upload_mode === 'drive_mount') && mt.effective_upload_dest
+        ? mt.effective_upload_dest
+        : mt.spec.drive_dest,
     remote_path: mt.remote_path,
     total_items: mt.total_items,
     completed_items: mt.completed_items,

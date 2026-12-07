@@ -224,3 +224,25 @@ func TestRegistryListNodesAndEmitSnapshotPreserveColabOnErrorAndInvalidation(t *
 		t.Fatalf("expected ListNodes to fall back to cached Colab session on CLI error, got %+v", listAfterErr)
 	}
 }
+
+func TestNormalizeColabSessionsBackfillsConnectURL(t *testing.T) {
+	explicit := "https://colab.research.google.com/notebooks/empty.ipynb?custom=1"
+	got := normalizeColabSessions([]colab.SessionInfo{
+		{Name: "gpu-t4", Endpoint: "m-s-abc123", ConnectURL: ""},
+		{Name: "gpu-a100", Endpoint: "m-s-xyz789", ConnectURL: explicit},
+		{Name: "no-ep", Endpoint: "", ConnectURL: ""},
+	})
+	if len(got) != 3 {
+		t.Fatalf("expected 3 normalized sessions, got %d", len(got))
+	}
+	wantBackfill := colab.BuildConnectURL("", "m-s-abc123")
+	if got[0].ConnectURL != wantBackfill {
+		t.Fatalf("expected backfilled ConnectURL %q, got %q", wantBackfill, got[0].ConnectURL)
+	}
+	if got[1].ConnectURL != explicit {
+		t.Fatalf("expected explicit ConnectURL %q preserved, got %q", explicit, got[1].ConnectURL)
+	}
+	if got[2].ConnectURL != "" {
+		t.Fatalf("expected empty ConnectURL when endpoint is empty, got %q", got[2].ConnectURL)
+	}
+}

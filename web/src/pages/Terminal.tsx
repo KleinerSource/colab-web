@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  ExternalLink,
   KeyRound,
   PanelRightClose,
   PanelRightOpen,
@@ -15,7 +16,14 @@ import {
 import { api, subscribeJasnaStream } from '../api/client';
 import { formatCompactModelLabel } from '../constants/jasna';
 import type { AccountSummary, HealthInfo, JasnaOverview, NavTab, SessionInfo, SSHTunnelStatus, WizardSource } from '../types';
-import { AccountBadge, getSessionKey, isAccountReadyForColab, ProviderBadge } from '../components/AccountBadge';
+import {
+  AccountBadge,
+  getColabConnectTooltip,
+  getColabConnectURL,
+  getSessionKey,
+  isAccountReadyForColab,
+  ProviderBadge,
+} from '../components/AccountBadge';
 import { FileManagerPanel } from '../components/FileManagerPanel';
 import { NodeSelect } from '../components/NodeSelect';
 import { NodeRequiredEmptyState } from '../components/NodeRequiredEmptyState';
@@ -228,6 +236,7 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
   const isColabActiveSession = Boolean(
     activeSessionObj && (!activeSessionObj.provider || activeSessionObj.provider === 'colab')
   );
+  const activeColabUrl = getColabConnectURL(activeSessionObj);
   const connected = activeTab?.status === 'connected';
   const connecting = activeTab?.status === 'connecting';
   const filesSession = session || selectedNode;
@@ -646,6 +655,18 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
             >
               <KeyRound className="w-3.5 h-3.5 text-amber-400" /> 本地 SSH / VS Code
             </button>
+          )}
+
+          {activeColabUrl && activeTab && sessionExists && (
+            <a
+              href={activeColabUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              title={getColabConnectTooltip(activeSessionObj)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border border-orange-500/40 bg-orange-500/10 text-orange-600 dark:text-orange-400 hover:bg-orange-500/20"
+            >
+              <ExternalLink className="w-3.5 h-3.5" /> Colab 官网
+            </a>
           )}
         </div>
       </div>

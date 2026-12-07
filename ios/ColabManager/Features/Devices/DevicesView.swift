@@ -3,6 +3,7 @@ import SwiftUI
 struct DevicesView: View {
     @EnvironmentObject private var store: AppStore
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.openURL) private var openURL
 
     @State private var selectedJob: Job?
     @State private var confirmStopSession: SessionInfo?
@@ -185,6 +186,16 @@ struct DevicesView: View {
                                         }
                                         .tint(.blue)
                                     }
+                                    .swipeActions(edge: .leading, allowsFullSwipe: false) {
+                                        if let colabURL = sess.colabConnectURL {
+                                            Button {
+                                                openURL(colabURL)
+                                            } label: {
+                                                Label("官网", systemImage: "safari")
+                                            }
+                                            .tint(.orange)
+                                        }
+                                    }
                                     .contextMenu {
                                         Button {
                                             store.openJasna(session: sess.apiKey)
@@ -200,6 +211,20 @@ struct DevicesView: View {
                                             store.openTerminal(session: sess.apiKey)
                                         } label: {
                                             Label("打开终端", systemImage: "terminal")
+                                        }
+                                        if let colabURL = sess.colabConnectURL {
+                                            Button {
+                                                openURL(colabURL)
+                                            } label: {
+                                                Label("打开 Colab 官网", systemImage: "safari")
+                                            }
+                                            Button {
+                                                UIPasteboard.general.string = colabURL.absoluteString
+                                                HapticManager.notify(.success)
+                                                store.showToast(.success, title: "已复制 Colab 官网地址")
+                                            } label: {
+                                                Label("复制 Colab 官网地址", systemImage: "doc.on.doc")
+                                            }
                                         }
                                         if sess.effectiveCapabilities.supportsRestartKernel || sess.effectiveCapabilities.supportsStop {
                                             Divider()
@@ -261,6 +286,22 @@ struct DevicesView: View {
                                                 confirmStopSession = sess
                                             } label: {
                                                 Label("释放", systemImage: "trash")
+                                            }
+                                        }
+                                        .contextMenu {
+                                            if let colabURL = sess.colabConnectURL {
+                                                Button {
+                                                    openURL(colabURL)
+                                                } label: {
+                                                    Label("打开 Colab 官网", systemImage: "safari")
+                                                }
+                                                Button {
+                                                    UIPasteboard.general.string = colabURL.absoluteString
+                                                    HapticManager.notify(.success)
+                                                    store.showToast(.success, title: "已复制 Colab 官网地址")
+                                                } label: {
+                                                    Label("复制 Colab 官网地址", systemImage: "doc.on.doc")
+                                                }
                                             }
                                         }
                                 }
@@ -464,6 +505,21 @@ struct DevicesView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(busySession == sess.apiKey)
+
+                if let colabURL = sess.colabConnectURL {
+                    Button {
+                        openURL(colabURL)
+                    } label: {
+                        Label("官网", systemImage: "safari")
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(AppTheme.readableTint(.orange, for: colorScheme).opacity(0.14))
+                            .foregroundColor(AppTheme.readableTint(.orange, for: colorScheme))
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
 
                 Button {
                     confirmStopSession = sess

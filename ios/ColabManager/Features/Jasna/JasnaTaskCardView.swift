@@ -11,6 +11,8 @@ struct JasnaTaskCardView: View {
     let isResuming: Bool
     var showInferenceTag: Bool = false
     var isDeleting: Bool = false
+    var colabCreatedAt: String? = nil
+    var colabMaxRuntimeHours: Int? = nil
     let onOpenDetail: () -> Void
     let onOpenLogs: () -> Void
     let onCancel: () -> Void
@@ -233,6 +235,10 @@ struct JasnaTaskCardView: View {
 
                 ForEach(inlineBadges) { item in
                     StatusBadge(text: item.text, color: item.color, icon: item.icon, compact: true)
+                }
+
+                if task.isActive, let createdAt = colabCreatedAt, !createdAt.isEmpty {
+                    ColabReclaimTimeBadge(createdAt: createdAt, maxRuntimeHours: colabMaxRuntimeHours)
                 }
 
                 Spacer(minLength: 6)

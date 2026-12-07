@@ -79,6 +79,31 @@ export function isColabSession(s: Pick<SessionInfo, 'provider'>): boolean {
   return !s.provider || s.provider === 'colab';
 }
 
+export function getColabConnectURL(
+  s?: Pick<SessionInfo, 'provider' | 'endpoint' | 'connect_url' | 'capabilities'> | null
+): string {
+  if (!s) return '';
+  if (s.capabilities?.supports_colab_url === false) return '';
+  if (!isColabSession(s)) return '';
+  const direct = s.connect_url?.trim();
+  if (direct) return direct;
+  const ep = s.endpoint?.trim();
+  if (!ep) return '';
+  const backendPath = `/tun/m/${ep}`;
+  return `https://colab.research.google.com/notebooks/empty.ipynb?dbu=${encodeURIComponent(backendPath)}#datalabBackendUrl=https://colab.research.google.com${backendPath}`;
+}
+
+export function getColabConnectTooltip(
+  s?: Pick<SessionInfo, 'account_email' | 'account_name'> | null
+): string {
+  const acctSuffix = s?.account_email
+    ? `（${s.account_email}）`
+    : s?.account_name
+    ? `（${s.account_name}）`
+    : '';
+  return `在 Google Colab 官网直达当前实例${acctSuffix}`;
+}
+
 export function isAccountReadyForColab(acc: AccountSummary): boolean {
   if (!acc.enabled) return false;
   if (acc.healthy === true) return true;

@@ -366,6 +366,8 @@ struct ManagedTask: Codable, Identifiable, Equatable, Hashable {
     let tmuxAlive: Bool
     let outputPath: String?
     let remotePath: String?
+    let effectiveUploadMode: String?
+    let effectiveUploadDest: String?
     let totalItems: Int
     let completedItems: Int
     let failedItems: Int
@@ -420,6 +422,8 @@ struct ManagedTask: Codable, Identifiable, Equatable, Hashable {
         case tmuxAlive = "tmux_alive"
         case outputPath = "output_path"
         case remotePath = "remote_path"
+        case effectiveUploadMode = "effective_upload_mode"
+        case effectiveUploadDest = "effective_upload_dest"
         case totalItems = "total_items"
         case completedItems = "completed_items"
         case failedItems = "failed_items"
@@ -477,6 +481,8 @@ struct ManagedTask: Codable, Identifiable, Equatable, Hashable {
         tmuxAlive = try c.decodeIfPresent(Bool.self, forKey: .tmuxAlive) ?? false
         outputPath = try c.decodeIfPresent(String.self, forKey: .outputPath)
         remotePath = try c.decodeIfPresent(String.self, forKey: .remotePath)
+        effectiveUploadMode = try c.decodeIfPresent(String.self, forKey: .effectiveUploadMode)
+        effectiveUploadDest = try c.decodeIfPresent(String.self, forKey: .effectiveUploadDest)
         totalItems = try c.decodeIfPresent(Int.self, forKey: .totalItems) ?? 0
         completedItems = try c.decodeIfPresent(Int.self, forKey: .completedItems) ?? 0
         failedItems = try c.decodeIfPresent(Int.self, forKey: .failedItems) ?? 0

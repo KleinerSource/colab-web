@@ -228,7 +228,32 @@ struct JasnaManagedTaskDetailSheet: View {
                     Text("输出路径: \(out)")
                 }
                 if let remote = liveTask.remotePath, !remote.isEmpty {
-                    Text("Google Drive: \(remote)").foregroundColor(AppTheme.readableTint(.indigo, for: colorScheme))
+                    Text("已上传路径: \(remote)").foregroundColor(AppTheme.readableTint(.indigo, for: colorScheme))
+                } else if liveTask.spec.mode == "run" {
+                    let effMode = (liveTask.effectiveUploadMode ?? liveTask.spec.uploadMode)
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                        .lowercased()
+                    let effDest = (liveTask.effectiveUploadDest?.isEmpty == false
+                        ? liveTask.effectiveUploadDest!
+                        : (effMode == "local_dir" ? liveTask.spec.localCopyDir : liveTask.spec.driveDest))
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    if liveTask.spec.autoUpload && effMode != "none" {
+                        let modeLabel: String = {
+                            switch effMode {
+                            case "rclone": return "rclone"
+                            case "drive_mount": return "Drive 挂载"
+                            case "local_dir": return "本机归档"
+                            default: return effMode
+                            }
+                        }()
+                        let destText = effDest.isEmpty ? "未配置路径" : effDest
+                        let suffix = modeLabel.isEmpty ? "" : " (\(modeLabel))"
+                        let pendingNote = (liveTask.assignedNode.isEmpty && liveTask.dispatch.mode == .auto) ? " · 派发后按执行节点生效" : ""
+                        Text("当前上传路径: \(destText)\(suffix)\(pendingNote)")
+                            .foregroundColor(AppTheme.readableTint(.blue, for: colorScheme))
+                    } else {
+                        Text("当前上传路径: 不自动上传")
+                    }
                 }
                 Text("创建: \(liveTask.createdAt)")
                 if let fin = liveTask.finishedAt, !fin.isEmpty {

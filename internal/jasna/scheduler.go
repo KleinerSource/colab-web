@@ -1509,6 +1509,7 @@ func (s *Scheduler) executeDispatch(taskID, nodeKey, nodeName, provider string) 
 		t.ProgressText = launched.ProgressText
 		t.TmuxAlive = launched.TmuxAlive
 		t.OutputPath = launched.OutputPath
+		applyEffectiveUploadFromTaskStatus(t, *launched)
 		t.TotalItems = launched.TotalItems
 		t.Items = append([]TaskItemStatus(nil), launched.Items...)
 		t.CurrentItemIndex = launched.CurrentItemIndex
@@ -2039,6 +2040,7 @@ func (s *Scheduler) reconcileSucceededRemoteTasksForNode(nodeKey string, ov *Dev
 			if rt.RemotePath != "" {
 				t.RemotePath = rt.RemotePath
 			}
+			applyEffectiveUploadFromTaskStatus(t, rt)
 			if rt.TotalItems > 0 {
 				t.TotalItems = rt.TotalItems
 				t.CompletedItems = rt.CompletedItems
@@ -2147,6 +2149,7 @@ func (s *Scheduler) reconcileActiveRemoteTasksForNode(nodeKey string, ov *Device
 			if rt.RemotePath != "" {
 				t.RemotePath = rt.RemotePath
 			}
+			applyEffectiveUploadFromTaskStatus(t, rt)
 			t.TotalItems = rt.TotalItems
 			t.CompletedItems = rt.CompletedItems
 			t.FailedItems = rt.FailedItems
@@ -2368,6 +2371,8 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 			prevMode := t.Spec.Mode
 			prevStage := t.Stage
 			prevLastStage := t.LastStage
+			prevUploadMode := t.EffectiveUploadMode
+			prevUploadDest := t.EffectiveUploadDest
 			prevStartedAt := t.StartedAt
 			prevJasnaStartedAt := t.JasnaStartedAt
 			prevDispatchedAt := t.DispatchedAt
@@ -2404,6 +2409,7 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 			if rt.RemotePath != "" {
 				t.RemotePath = rt.RemotePath
 			}
+			applyEffectiveUploadFromTaskStatus(t, rt)
 			t.TotalItems = rt.TotalItems
 			t.CompletedItems = rt.CompletedItems
 			t.FailedItems = rt.FailedItems
@@ -2525,8 +2531,13 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 				}
 				return true
 			}
-			if t.Stage != prevStage || math.Abs(t.Progress-prevProgress) >= 0.1 || t.ProgressText != prevText {
-				progressChanged = true
+			if t.Stage != prevStage || math.Abs(t.Progress-prevProgress) >= 0.1 || t.ProgressText != prevText ||
+				t.EffectiveUploadMode != prevUploadMode || t.EffectiveUploadDest != prevUploadDest {
+				if t.EffectiveUploadMode != prevUploadMode || t.EffectiveUploadDest != prevUploadDest {
+					stateChanged = true
+				} else {
+					progressChanged = true
+				}
 				return true
 			}
 			return false
@@ -3369,6 +3380,7 @@ func buildExternalManagedTask(node NodeScheduleCandidate, rt TaskStatus) Managed
 	if outPath == "" {
 		outPath = rt.OutputDir
 	}
+	extUploadMode, extUploadDest := effectiveUploadFromTaskStatus(rt)
 
 	mt := ManagedTask{
 		ID:               externalNodeTaskID(node.NodeKey, rt.ID),
@@ -3410,10 +3422,12 @@ func buildExternalManagedTask(node NodeScheduleCandidate, rt TaskStatus) Managed
 		ProgressText:     progressText,
 		NeedsConfirm:     rt.NeedsConfirm,
 		ConfirmPrompt:    rt.ConfirmPrompt,
-		TmuxAlive:        rt.TmuxAlive,
-		OutputPath:       outPath,
-		RemotePath:       rt.RemotePath,
-		TotalItems:       rt.TotalItems,
+		TmuxAlive:           rt.TmuxAlive,
+		OutputPath:          outPath,
+		RemotePath:          rt.RemotePath,
+		EffectiveUploadMode: extUploadMode,
+		EffectiveUploadDest: extUploadDest,
+		TotalItems:          rt.TotalItems,
 		CompletedItems:   rt.CompletedItems,
 		FailedItems:      rt.FailedItems,
 		CurrentItemIndex: rt.CurrentItemIndex,
@@ -3584,6 +3598,9 @@ func (s *Scheduler) BuildSnapshot(ctx context.Context) TaskPoolSnapshot {
 	tasks := make([]ManagedTask, 0, len(poolTasks)+len(extTasks))
 	tasks = append(tasks, poolTasks...)
 	tasks = append(tasks, extTasks...)
+	for i := range tasks {
+		s.enrichManagedTaskUploadTarget(&tasks[i])
+	}
 	sortManagedTasksForList(tasks)
 	sortNodeCandidatesForOverview(nodesList, tasks)
 
@@ -4182,6 +4199,8 @@ func (s *Scheduler) UpdateTask(ctx context.Context, id string, req UpdateManaged
 				t.ProgressText = ""
 				t.OutputPath = ""
 				t.RemotePath = ""
+				t.EffectiveUploadMode = ""
+				t.EffectiveUploadDest = ""
 				if t.State == StatePending || t.State == StatePaused {
 					t.AssignedNode = ""
 					t.AssignedNodeName = ""
@@ -4196,11 +4215,99 @@ func (s *Scheduler) UpdateTask(ctx context.Context, id string, req UpdateManaged
 	if err != nil {
 		return nil, err
 	}
+	s.enrichManagedTaskUploadTarget(&updated)
 	s.emitSnapshot(true)
 	if updated.State == StatePending {
 		s.Nudge()
 	}
 	return &updated, nil
+}
+
+func effectiveUploadFromTaskStatus(rt TaskStatus) (string, string) {
+	if strings.EqualFold(strings.TrimSpace(rt.Mode), "trial") {
+		return "none", ""
+	}
+	mode := strings.ToLower(strings.TrimSpace(rt.UploadMode))
+	if !rt.AutoUpload || mode == "" || mode == "none" {
+		return "none", ""
+	}
+	switch mode {
+	case "local_dir":
+		return "local_dir", strings.TrimSpace(rt.LocalCopyDir)
+	case "rclone", "drive_mount":
+		return mode, strings.TrimSpace(rt.DriveDest)
+	default:
+		return "none", ""
+	}
+}
+
+func applyEffectiveUploadFromTaskStatus(t *ManagedTask, rt TaskStatus) {
+	if t == nil {
+		return
+	}
+	mode, dest := effectiveUploadFromTaskStatus(rt)
+	t.EffectiveUploadMode = mode
+	t.EffectiveUploadDest = dest
+}
+
+func (s *Scheduler) enrichManagedTaskUploadTarget(t *ManagedTask) {
+	if t == nil {
+		return
+	}
+	if strings.EqualFold(strings.TrimSpace(t.Spec.Mode), "trial") {
+		t.EffectiveUploadMode = "none"
+		t.EffectiveUploadDest = ""
+		return
+	}
+	specMode := strings.ToLower(strings.TrimSpace(t.Spec.UploadMode))
+	if !t.Spec.AutoUpload || specMode == "none" {
+		t.EffectiveUploadMode = "none"
+		t.EffectiveUploadDest = ""
+		return
+	}
+	if strings.TrimSpace(t.EffectiveUploadMode) != "" && strings.TrimSpace(t.EffectiveUploadDest) != "" {
+		return
+	}
+
+	targetNode := strings.TrimSpace(t.AssignedNode)
+	if targetNode == "" && t.Dispatch.Mode == DispatchModePinned {
+		targetNode = strings.TrimSpace(t.Dispatch.TargetNode)
+	}
+
+	var cfg config.JasnaConfig
+	if s != nil && s.mgr != nil {
+		if targetNode != "" {
+			cfg = s.mgr.sessionJasnaConfig(targetNode)
+		} else if s.mgr.store != nil {
+			cfg = s.mgr.store.Get().Jasna
+		}
+	}
+
+	cfg.AutoUpload = t.Spec.AutoUpload
+	if specMode != "" {
+		cfg.UploadMode = specMode
+	}
+	if dd := strings.TrimSpace(t.Spec.DriveDest); dd != "" {
+		if strings.EqualFold(strings.TrimSpace(cfg.UploadMode), "drive_mount") {
+			cfg.DriveMountDir = dd
+		} else {
+			cfg.DriveDest = dd
+		}
+	}
+	if ld := strings.TrimSpace(t.Spec.LocalCopyDir); ld != "" {
+		cfg.LocalCopyDir = ld
+	}
+
+	eff := resolveEffectiveSessionUpload(targetNode, cfg)
+	t.EffectiveUploadMode = eff.UploadMode
+	switch eff.UploadMode {
+	case "local_dir":
+		t.EffectiveUploadDest = eff.LocalCopyDir
+	case "rclone", "drive_mount":
+		t.EffectiveUploadDest = eff.DriveDest
+	default:
+		t.EffectiveUploadDest = ""
+	}
 }
 
 // PauseTask pauses a pending task so it stays in local storage without being dispatched.

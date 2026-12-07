@@ -1254,6 +1254,8 @@ export interface ManagedTask {
   tmux_alive: boolean;
   output_path?: string;
   remote_path?: string;
+  effective_upload_mode?: 'rclone' | 'drive_mount' | 'local_dir' | 'none' | '';
+  effective_upload_dest?: string;
   total_items?: number;
   completed_items?: number;
   failed_items?: number;

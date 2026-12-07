@@ -4351,6 +4351,9 @@ func (m *Manager) SyncActiveTasksUploadConfig(ctx context.Context, session strin
 		if m.taskStore != nil {
 			m.taskStore.UpdateTasksUploadConfig(session, updatedIDs, eff.AutoUpload, eff.UploadMode, eff.DriveDest, eff.LocalCopyDir, eff.UploadSuffix)
 		}
+		if broadcastOv != nil && m.scheduler != nil {
+			m.scheduler.SyncNodeOverview(session, broadcastOv)
+		}
 		if hub != nil {
 			if broadcastOv != nil {
 				hub.broadcast(SessionStreamEvent{Type: "overview", Overview: broadcastOv})
@@ -5004,6 +5007,9 @@ func (m *Manager) PublishManagedTasks(ctx context.Context, req PublishTasksReque
 func (m *Manager) GetManagedTask(id string) (ManagedTask, bool) {
 	if m.poolStore != nil {
 		if t, ok := m.poolStore.Get(id); ok {
+			if m.scheduler != nil {
+				m.scheduler.enrichManagedTaskUploadTarget(&t)
+			}
 			return t, true
 		}
 	}

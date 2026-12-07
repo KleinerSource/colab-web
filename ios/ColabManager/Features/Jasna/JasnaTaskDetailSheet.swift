@@ -524,10 +524,25 @@ struct JasnaTaskDetailSheet: View {
                     pathRow(label: "输出路径", value: out)
                 }
                 if let remote = task.remotePath, !remote.isEmpty {
-                    pathRow(label: "Google Drive", value: remote, valueColor: .indigo)
-                } else if task.autoUpload && task.mode == "run" {
-                    let destText = (task.driveDest ?? "").isEmpty ? task.uploadMode : "\(task.uploadMode) -> \(task.driveDest ?? "")"
-                    pathRow(label: "自动上传", value: destText)
+                    pathRow(label: "已上传路径", value: remote, valueColor: .indigo)
+                } else if task.mode == "run" {
+                    let modeLow = task.uploadMode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    if task.autoUpload && !modeLow.isEmpty && modeLow != "none" {
+                        let destRaw = (modeLow == "local_dir" ? (task.localCopyDir ?? "") : (task.driveDest ?? ""))
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        let modeLabel: String = {
+                            switch modeLow {
+                            case "rclone": return "rclone"
+                            case "drive_mount": return "Drive 挂载"
+                            case "local_dir": return "本机归档"
+                            default: return modeLow
+                            }
+                        }()
+                        let destText = "\(destRaw.isEmpty ? "未配置路径" : destRaw) (\(modeLabel))"
+                        pathRow(label: "当前上传路径", value: destText, valueColor: .blue)
+                    } else {
+                        pathRow(label: "当前上传路径", value: "不自动上传")
+                    }
                 }
                 if let workDir = task.workDir, !workDir.isEmpty {
                     pathRow(label: "工作目录", value: workDir)

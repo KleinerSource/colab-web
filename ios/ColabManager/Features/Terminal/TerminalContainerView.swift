@@ -14,6 +14,7 @@ struct TerminalTabItem: Identifiable, Equatable {
 
 struct TerminalContainerView: View {
     @EnvironmentObject private var store: AppStore
+    @Environment(\.openURL) private var openURL
 
     @State private var selectedSession: String = ""
     @State private var tabs: [TerminalTabItem] = []
@@ -120,6 +121,13 @@ struct TerminalContainerView: View {
                                 ctrl.focusTerminal()
                             } label: {
                                 Label("呼出键盘", systemImage: "keyboard")
+                            }
+                            if let colabURL = selectedSessionObj?.colabConnectURL {
+                                Button {
+                                    openURL(colabURL)
+                                } label: {
+                                    Label("打开 Colab 官网", systemImage: "safari")
+                                }
                             }
                             Divider()
                             Button {

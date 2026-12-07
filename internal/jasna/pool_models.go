@@ -124,9 +124,11 @@ type ManagedTask struct {
 	NeedsConfirm     bool             `json:"needs_confirm,omitempty"`
 	ConfirmPrompt    string           `json:"confirm_prompt,omitempty"`
 	TmuxAlive        bool             `json:"tmux_alive"`
-	OutputPath       string           `json:"output_path,omitempty"`
-	RemotePath       string           `json:"remote_path,omitempty"`
-	TotalItems       int              `json:"total_items,omitempty"`
+	OutputPath          string `json:"output_path,omitempty"`
+	RemotePath          string `json:"remote_path,omitempty"`
+	EffectiveUploadMode string `json:"effective_upload_mode,omitempty"`
+	EffectiveUploadDest string `json:"effective_upload_dest,omitempty"`
+	TotalItems          int    `json:"total_items,omitempty"`
 	CompletedItems   int              `json:"completed_items,omitempty"`
 	FailedItems      int              `json:"failed_items,omitempty"`
 	CurrentItemIndex int              `json:"current_item_index,omitempty"`

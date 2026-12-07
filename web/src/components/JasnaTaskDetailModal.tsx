@@ -171,6 +171,29 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
         : '-');
     const resolvedOutputPath = task?.output_path || managedTask.output_path || task?.output_dir || '';
     const resolvedRemotePath = task?.remote_path || managedTask.remote_path || '';
+    const effectiveUploadMode = (
+      task?.upload_mode ||
+      managedTask.effective_upload_mode ||
+      spec.upload_mode ||
+      ''
+    ).toLowerCase();
+    const effectiveAutoUpload =
+      spec.mode === 'run' &&
+      (task ? task.auto_upload : spec.auto_upload) &&
+      effectiveUploadMode !== 'none';
+    const effectiveUploadDest =
+      (task && task.mode === 'run' && task.auto_upload
+        ? task.upload_mode === 'local_dir'
+          ? task.local_copy_dir
+          : task.drive_dest
+        : '') ||
+      managedTask.effective_upload_dest ||
+      (effectiveUploadMode === 'local_dir' ? spec.local_copy_dir : spec.drive_dest) ||
+      '';
+    const uploadChannelLabel =
+      effectiveUploadMode && effectiveUploadMode !== 'none'
+        ? formatUploadModeLabel(effectiveUploadMode)
+        : '';
     const activeStepDetail =
       (liveDisplayTask.stages || []).find((s) => s.status === 'active')?.detail ||
       liveDisplayTask.progress_text;
@@ -469,12 +492,28 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
                     {resolvedOutputPath}
                   </div>
                 )}
-                {resolvedRemotePath && (
+                {resolvedRemotePath ? (
                   <div className="text-indigo-400">
-                    <span className="text-slate-500">Google Drive: </span>
+                    <span className="text-slate-500">已上传路径: </span>
                     {resolvedRemotePath}
                   </div>
-                )}
+                ) : spec.mode === 'run' ? (
+                  effectiveAutoUpload ? (
+                    <div className="text-sky-600 dark:text-sky-400">
+                      <span className="text-slate-500">当前上传路径: </span>
+                      {effectiveUploadDest || '未配置路径'}
+                      {uploadChannelLabel ? ` (${uploadChannelLabel})` : ''}
+                      {!managedTask.assigned_node && managedTask.dispatch.mode === 'auto'
+                        ? ' · 派发后按执行节点生效'
+                        : ''}
+                    </div>
+                  ) : (
+                    <div className="text-slate-500">
+                      <span className="text-slate-500">当前上传路径: </span>
+                      不自动上传
+                    </div>
+                  )
+                ) : null}
                 {task && !task.local_only && (
                   <div>
                     <span className="text-slate-500">tmux 会话: </span>
@@ -937,12 +976,25 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
                   {task.output_path || task.output_dir}
                 </div>
               )}
-              {task.remote_path && (
+              {task.remote_path ? (
                 <div className="text-indigo-400">
-                  <span className="text-slate-500">Google Drive: </span>
+                  <span className="text-slate-500">已上传路径: </span>
                   {task.remote_path}
                 </div>
-              )}
+              ) : task.mode === 'run' ? (
+                task.auto_upload && task.upload_mode && task.upload_mode !== 'none' ? (
+                  <div className="text-sky-600 dark:text-sky-400">
+                    <span className="text-slate-500">当前上传路径: </span>
+                    {(task.upload_mode === 'local_dir' ? task.local_copy_dir : task.drive_dest) || '未配置路径'} (
+                    {formatUploadModeLabel(task.upload_mode)})
+                  </div>
+                ) : (
+                  <div className="text-slate-500">
+                    <span className="text-slate-500">当前上传路径: </span>
+                    不自动上传
+                  </div>
+                )
+              ) : null}
               {!task.local_only && (
                 <div>
                   <span className="text-slate-500">tmux 会话: </span>

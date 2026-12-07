@@ -27,6 +27,8 @@ import type { AccountSummary, HealthInfo, HistorySessionSummary, Job, SessionInf
 import {
   AccountBadge,
   getAccountDotClass,
+  getColabConnectTooltip,
+  getColabConnectURL,
   getSessionKey,
   getSubscriptionTierMeta,
   isAccountReadyForColab,
@@ -545,6 +547,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 : null;
               const hwSummary = [s.hardware, s.os_info || s.shape].filter(Boolean).join(' · ') || '-';
               const kernelMeta = getColabKernelBadgeMeta(s, nowMs);
+              const colabUrl = getColabConnectURL(s);
               return (
                 <div
                   key={`${sessionKey}-${s.endpoint}`}
@@ -685,6 +688,17 @@ export const Dashboard: React.FC<DashboardProps> = ({
                           )}
                           纳管启用
                         </button>
+                        {colabUrl && (
+                          <a
+                            href={colabUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title={getColabConnectTooltip(s)}
+                            className="inline-flex items-center gap-1 text-xs px-2.5 py-1.5 rounded-lg bg-orange-500/15 text-orange-600 dark:text-orange-400 hover:bg-orange-500/25 font-medium"
+                          >
+                            <ExternalLink className="w-3.5 h-3.5" /> 官网
+                          </a>
+                        )}
                         <button
                           type="button"
                           onClick={() => void handleStopSession(s)}
@@ -730,6 +744,17 @@ export const Dashboard: React.FC<DashboardProps> = ({
                           >
                             <Code2 className="w-3.5 h-3.5 text-sky-500 dark:text-sky-400" /> 工作台
                           </button>
+                        )}
+                        {colabUrl && (
+                          <a
+                            href={colabUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title={getColabConnectTooltip(s)}
+                            className="inline-flex items-center gap-1 text-xs px-2.5 py-1.5 rounded-lg bg-orange-500/15 text-orange-600 dark:text-orange-400 hover:bg-orange-500/25 font-medium"
+                          >
+                            <ExternalLink className="w-3.5 h-3.5" /> 官网
+                          </a>
                         )}
                         {(s.capabilities?.supports_stop ?? s.capabilities?.can_stop) && (
                           <button

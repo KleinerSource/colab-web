@@ -2184,6 +2184,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
         <JasnaTaskCenterPanel
           taskPool={effectiveTaskPool}
           sessions={manageableSessions}
+          accounts={accounts}
           loading={loadingTaskPool}
           busyTaskId={busyPoolTaskId}
           onRefresh={() => void fetchTaskPool(false, true)}
@@ -2258,6 +2259,21 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                     '在线就绪'
                   )}
                 </span>
+                {isColabNode && runtimeStats && (
+                  <span
+                    title={`预计 ${runtimeStats.expiresAtText} 回收（上限 ${runtimeStats.maxRuntimeHours}h）`}
+                    className={`inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full border font-mono tabular-nums shrink-0 ${
+                      runtimeStats.inFinalCountdown || runtimeStats.level === 'critical'
+                        ? 'border-rose-500/35 bg-rose-500/15 text-rose-400'
+                        : runtimeStats.level === 'warning'
+                        ? 'border-amber-500/35 bg-amber-500/15 text-amber-400'
+                        : 'border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    <Trash2 className="w-2.5 h-2.5 shrink-0" />
+                    <span>{runtimeStats.remainingText}</span>
+                  </span>
+                )}
                 <span
                   className="text-[11px] text-slate-400 font-mono truncate max-w-full flex items-center gap-1.5"
                   title={
@@ -3261,10 +3277,27 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                         </div>
 
                         <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-200/70 dark:border-slate-800/80 text-[11px]">
-                          <span className="inline-flex items-center gap-1 font-mono text-slate-400 whitespace-nowrap shrink-0">
-                            <Clock className="w-3 h-3 shrink-0" />
-                            {formatTaskDuration(t.duration_sec)}
-                          </span>
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <span className="inline-flex items-center gap-1 font-mono text-slate-400 whitespace-nowrap shrink-0">
+                              <Clock className="w-3 h-3 shrink-0" />
+                              {formatTaskDuration(t.duration_sec)}
+                            </span>
+                            {isColabNode && runtimeStats && (
+                              <span
+                                title={`预计 ${runtimeStats.expiresAtText} 回收（上限 ${runtimeStats.maxRuntimeHours}h）`}
+                                className={`inline-flex items-center gap-1 font-mono tabular-nums whitespace-nowrap shrink-0 ${
+                                  runtimeStats.inFinalCountdown || runtimeStats.level === 'critical'
+                                    ? 'text-rose-400'
+                                    : runtimeStats.level === 'warning'
+                                    ? 'text-amber-400'
+                                    : 'text-slate-400'
+                                }`}
+                              >
+                                <Trash2 className="w-3 h-3 shrink-0" />
+                                <span>{runtimeStats.remainingText}</span>
+                              </span>
+                            )}
+                          </div>
                           <div className="flex items-center gap-1.5 shrink-0" onClick={(e) => e.stopPropagation()}>
                             {t.needs_confirm && (
                               <CardActionButton

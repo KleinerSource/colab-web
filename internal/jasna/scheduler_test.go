@@ -5173,6 +5173,103 @@ func TestEvaluateNodesBlocksColabBelowDeviceDispatchRemainingHours(t *testing.T)
 	if sshCand.ColabDispatchBlocked || !sshCand.EligibleForRun {
 		t.Fatalf("expected SSH node unaffected by Colab dispatch thresholds, got %+v", sshCand)
 	}
+
+	// Busy Colab node with low remaining time must stay eligible_for_run (free_slots=0 -> 满负荷)
+	// without triggering ColabDispatchBlocked or "剩余时间不足" reason, while still blocking extra dispatches.
+	if err := os.WriteFile(sessFile, []byte(`{
+		"g4-low":{"name":"g4-low","endpoint":"m-s-g4low"},
+		"l4-ok":{"name":"l4-ok","endpoint":"m-s-l4ok"},
+		"l4-low":{"name":"l4-low","endpoint":"m-s-l4low"},
+		"l4-busy":{"name":"l4-busy","endpoint":"m-s-l4busy"},
+		"l4-over":{"name":"l4-over","endpoint":"m-s-l4over"}
+	}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := colab.AppendSessionCreatedEvent(tmp, "l4-busy", "m-s-l4busy", "GPU", "L4", "Standard", now.Add(-23*time.Hour-15*time.Minute), "test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := colab.AppendSessionCreatedEvent(tmp, "l4-over", "m-s-l4over", "GPU", "L4", "Standard", now.Add(-23*time.Hour-20*time.Minute), "test"); err != nil {
+		t.Fatal(err)
+	}
+	colabRunner.setSessions(
+		"[g4-low] m-s-g4low | Hardware: G4 | Shape: Standard | Variant: GPU\n"+
+			"[l4-ok] m-s-l4ok | Hardware: L4 | Shape: Standard | Variant: GPU\n"+
+			"[l4-low] m-s-l4low | Hardware: L4 | Shape: Standard | Variant: GPU\n"+
+			"[l4-busy] m-s-l4busy | Hardware: L4 | Shape: Standard | Variant: GPU\n"+
+			"[l4-over] m-s-l4over | Hardware: L4 | Shape: Standard | Variant: GPU\n",
+		"[g4-low] m-s-g4low | Hardware: G4 | Shape: Standard | Variant: GPU | Status: IDLE\n"+
+			"[l4-ok] m-s-l4ok | Hardware: L4 | Shape: Standard | Variant: GPU | Status: IDLE\n"+
+			"[l4-low] m-s-l4low | Hardware: L4 | Shape: Standard | Variant: GPU | Status: IDLE\n"+
+			"[l4-busy] m-s-l4busy | Hardware: L4 | Shape: Standard | Variant: GPU | Status: IDLE\n"+
+			"[l4-over] m-s-l4over | Hardware: L4 | Shape: Standard | Variant: GPU | Status: IDLE\n",
+	)
+	if _, err := colabSvc.ListSessionsWithOptions(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	mgr.mu.Lock()
+	mgr.overviewCache["l4-busy"] = overviewCacheEntry{
+		data: &DeviceOverview{
+			Session:       "l4-busy",
+			MaxConcurrent: 1,
+			GPUs:          []GPUStatus{{Index: 0, Name: "NVIDIA L4", UtilPercent: 89, MemUsedMB: 2970, MemTotalMB: 23034}},
+			Env: EnvStatus{
+				JasnaInstalled:   true,
+				Activated:        true,
+				RcloneInstalled:  true,
+				RcloneConfigured: true,
+				DiskFreeGB:       80,
+				ActiveSlots:      1,
+			},
+			Tasks: []TaskStatus{{
+				ID:        "jasna_busy01",
+				Mode:      "run",
+				Stage:     "denoising",
+				TmuxAlive: true,
+				StartedAt: now.UTC().Format(time.RFC3339),
+			}},
+		},
+		fetchedAt: now,
+	}
+	mgr.overviewCache["l4-over"] = overviewCacheEntry{
+		data: &DeviceOverview{
+			Session:       "l4-over",
+			MaxConcurrent: 1,
+			GPUs:          []GPUStatus{{Index: 0, Name: "NVIDIA L4", UtilPercent: 95, MemUsedMB: 21000, MemTotalMB: 23034}},
+			Env: EnvStatus{
+				JasnaInstalled:   true,
+				Activated:        true,
+				RcloneInstalled:  true,
+				RcloneConfigured: true,
+				DiskFreeGB:       80,
+			},
+		},
+		fetchedAt: now,
+	}
+	mgr.mu.Unlock()
+
+	cands2 := mgr.scheduler.EvaluateNodes(context.Background())
+	byKey2 := make(map[string]NodeScheduleCandidate, len(cands2))
+	for _, c := range cands2 {
+		byKey2[c.NodeKey] = c
+	}
+
+	l4Busy := byKey2["l4-busy"]
+	if l4Busy.ColabDispatchBlocked || !l4Busy.EligibleForRun || l4Busy.FreeSlots != 0 || l4Busy.ActiveSlots != 1 || l4Busy.ColabDispatchMinHours != 1.0 {
+		t.Fatalf("expected busy l4-busy to report 满负荷 state (eligible_for_run=true, free_slots=0, colab_dispatch_blocked=false), got %+v", l4Busy)
+	}
+	for _, r := range l4Busy.IneligibleReasons {
+		if strings.Contains(r, "剩余时间不足") {
+			t.Fatalf("expected busy l4-busy not to emit low-remaining-time reason, got %v", l4Busy.IneligibleReasons)
+		}
+	}
+	if ok, _ := checkNodeEligibleForTaskWithForce(l4Busy, ManagedTask{Spec: TaskSpec{Mode: "run", UploadMode: "none"}}, config.JasnaConfig{}, true); ok {
+		t.Fatal("expected checkNodeEligibleForTaskWithForce to still reject force-dispatching to low-remaining-time busy Colab node")
+	}
+
+	l4Over := byKey2["l4-over"]
+	if l4Over.ColabDispatchBlocked || !l4Over.EligibleForRun || l4Over.FreeSlots != 0 {
+		t.Fatalf("expected GPU-overloaded l4-over to report 满负荷 state rather than 暂停, got %+v", l4Over)
+	}
 }
 
 func TestSchedulerFreesComputeSlotDuringUploadAndDispatchesNextTask(t *testing.T) {

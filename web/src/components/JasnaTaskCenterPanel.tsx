@@ -764,7 +764,7 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
             算力节点就绪概览（点击节点进入环境管理）
           </div>
           <span className="text-[11px] text-slate-500">
-            仅「已就绪」节点参与自动调度；未部署 Jasna / 未激活节点不可调度
+            仅「已就绪」节点参与自动调度；未部署 / 未激活 / 暂停节点不可调度
           </span>
         </div>
         {nodes.length === 0 ? (
@@ -815,9 +815,22 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
               const runningLabel =
                 node.running_task_label ||
                 (nodeRunningCount > 1 ? `修复中 (${nodeRunningCount})` : '修复中');
+              const isPaused = badge.label === '暂停';
+              const badgeTooltip =
+                badge.label === '暂停'
+                  ? node.colab_dispatch_block_reason ||
+                    node.ineligible_reasons?.[0] ||
+                    '剩余时间不足，暂停派发新任务'
+                  : badge.label === '未就绪'
+                  ? node.ineligible_reasons?.join('；') || '节点暂未就绪'
+                  : badge.label === '满负荷'
+                  ? node.ineligible_reasons?.join('；') || '算力满负荷'
+                  : undefined;
               const showExtraReason =
                 !isDeploying &&
                 !deployFailed &&
+                !isPaused &&
+                !node.colab_dispatch_blocked &&
                 ((!node.eligible_for_run && badge.label === '未就绪') ||
                   (badge.label === '满负荷' && !isRunningRepair)) &&
                 Boolean(node.ineligible_reasons && node.ineligible_reasons.length > 0);
@@ -900,6 +913,8 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                       ? 'border-emerald-500/45'
                       : isFullLoad
                       ? 'border-amber-500/35'
+                      : isPaused
+                      ? 'border-amber-500/30'
                       : 'border-slate-200 dark:border-slate-800'
                   }`}
                 >
@@ -930,8 +945,17 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                           </span>
                         ) : null
                       )}
-                      <span className={`inline-flex items-center justify-center h-5 px-2 rounded-full border text-[10px] leading-none whitespace-nowrap shrink-0 ${badge.cls}`}>
-                        {badge.label}
+                      <span className="relative inline-flex group/badge shrink-0" title={badgeTooltip}>
+                        <span
+                          className={`inline-flex items-center justify-center h-5 px-2 rounded-full border text-[10px] leading-none whitespace-nowrap shrink-0 ${badge.cls}`}
+                        >
+                          {badge.label}
+                        </span>
+                        {badgeTooltip && (
+                          <span className="pointer-events-none opacity-0 group-hover/badge:opacity-100 transition-opacity duration-150 absolute right-0 bottom-full mb-1.5 z-30 w-max max-w-[260px] whitespace-normal rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-[11px] leading-snug text-slate-700 dark:text-slate-200 shadow-lg">
+                            {badgeTooltip}
+                          </span>
+                        )}
                       </span>
                     </div>
                   </div>

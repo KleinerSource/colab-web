@@ -751,30 +751,6 @@ func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 		}
 
 		cand.LicenseCooldownUntil = ""
-		if strings.EqualFold(provider, "colab") {
-			gpuNames := make([]string, 0, len(cand.GPUs))
-			for _, g := range cand.GPUs {
-				if strings.TrimSpace(g.Name) != "" {
-					gpuNames = append(gpuNames, g.Name)
-				}
-			}
-			deviceType := config.ResolveColabDeviceType(sess.Accelerator, sess.Hardware, sess.Variant, gpuNames...)
-			cand.ColabDeviceType = deviceType
-			if remHours, _, ok := resolveColabRemainingHours(sess, appCfg, now); ok {
-				remRounded := math.Round(remHours*100) / 100
-				cand.ColabRemainingHours = &remRounded
-				if minHours := appCfg.ColabDispatchMinRemainingHours[deviceType]; minHours > 0 && remHours < minHours {
-					cand.ColabDispatchMinHours = minHours
-					cand.ColabDispatchBlocked = true
-					cand.ColabDispatchBlockReason = fmt.Sprintf(
-						"%s 剩余时间不足（剩 %s < 派发下限 %sh），暂停派发新任务",
-						deviceType,
-						formatRemainingHoursCN(remHours),
-						formatCompactFloat(minHours),
-					)
-				}
-			}
-		}
 
 		// Base completeness checks
 		var trialReasons []string
@@ -811,6 +787,57 @@ func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 			trialReasons = append(trialReasons, cdReason)
 		}
 
+		// Compute base available compute slots before applying idle-only Colab remaining time pause.
+		baseFreeSlots := 0
+		if cand.JasnaInstalled && !cand.DeployBusy && !inLicenseCooldown {
+			baseFreeSlots = max(0, autoLimit-cand.ActiveSlots)
+			if len(gpus) == 1 {
+				if isGPUOverloadedAndLowVRAM(gpus[0]) {
+					baseFreeSlots = 0
+				}
+			} else if len(gpus) > 1 {
+				idleGPUs := 0
+				for _, g := range gpus {
+					if busyGPUCounts[strconv.Itoa(g.Index)] == 0 && !isGPUOverloadedAndLowVRAM(g) {
+						idleGPUs++
+					}
+				}
+				availGPUs := max(0, idleGPUs-unknownGPUSlots)
+				if availGPUs < baseFreeSlots {
+					baseFreeSlots = availGPUs
+				}
+			}
+		}
+
+		if strings.EqualFold(provider, "colab") {
+			gpuNames := make([]string, 0, len(cand.GPUs))
+			for _, g := range cand.GPUs {
+				if strings.TrimSpace(g.Name) != "" {
+					gpuNames = append(gpuNames, g.Name)
+				}
+			}
+			deviceType := config.ResolveColabDeviceType(sess.Accelerator, sess.Hardware, sess.Variant, gpuNames...)
+			cand.ColabDeviceType = deviceType
+			if remHours, _, ok := resolveColabRemainingHours(sess, appCfg, now); ok {
+				remRounded := math.Round(remHours*100) / 100
+				cand.ColabRemainingHours = &remRounded
+				if minHours := appCfg.ColabDispatchMinRemainingHours[deviceType]; minHours > 0 && remHours < minHours {
+					cand.ColabDispatchMinHours = minHours
+					// Only mark idle, unblocked, and non-overloaded Colab nodes as paused due to low remaining time.
+					// Running or overloaded nodes remain eligible_for_run with free_slots=0 so UI displays 满负荷 instead of 暂停/未就绪.
+					if cand.Online && cand.OverviewReady && cand.JasnaInstalled && !cand.DeployBusy && !inLicenseCooldown && cand.ActiveSlots == 0 && baseFreeSlots > 0 {
+						cand.ColabDispatchBlocked = true
+						cand.ColabDispatchBlockReason = fmt.Sprintf(
+							"%s 剩余时间不足（剩 %s < 派发下限 %sh），暂停派发新任务",
+							deviceType,
+							formatRemainingHoursCN(remHours),
+							formatCompactFloat(minHours),
+						)
+					}
+				}
+			}
+		}
+
 		if cand.ColabDispatchBlocked && cand.ColabDispatchBlockReason != "" {
 			trialReasons = append(trialReasons, cand.ColabDispatchBlockReason)
 		}
@@ -824,26 +851,10 @@ func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 		cand.IneligibleReasons = runReasons
 		cand.EligibleForRun = cand.Online && cand.OverviewReady && cand.JasnaInstalled && cand.Activated && !cand.DeployBusy && !inLicenseCooldown && !cand.ColabDispatchBlocked && len(runReasons) == 0
 
-		if !cand.JasnaInstalled || cand.DeployBusy || inLicenseCooldown || cand.ColabDispatchBlocked {
+		if cand.ColabDispatchBlocked {
 			cand.FreeSlots = 0
 		} else {
-			cand.FreeSlots = max(0, autoLimit-cand.ActiveSlots)
-			if len(gpus) == 1 {
-				if isGPUOverloadedAndLowVRAM(gpus[0]) {
-					cand.FreeSlots = 0
-				}
-			} else if len(gpus) > 1 {
-				idleGPUs := 0
-				for _, g := range gpus {
-					if busyGPUCounts[strconv.Itoa(g.Index)] == 0 && !isGPUOverloadedAndLowVRAM(g) {
-						idleGPUs++
-					}
-				}
-				availGPUs := max(0, idleGPUs-unknownGPUSlots)
-				if availGPUs < cand.FreeSlots {
-					cand.FreeSlots = availGPUs
-				}
-			}
+			cand.FreeSlots = baseFreeSlots
 		}
 		if cand.EligibleForRun && cand.FreeSlots == 0 {
 			if ok, gpuReason := checkGPUHealthForDispatch(gpus, "", cand.BusyGPUs, false); !ok {
@@ -1019,6 +1030,18 @@ func checkNodeEligibleForTaskWithForce(cand NodeScheduleCandidate, task ManagedT
 			reason = "Colab 剩余时间低于派发下限，暂停派发新任务"
 		}
 		return false, reason
+	}
+	if cand.ColabDispatchMinHours > 0 && cand.ColabRemainingHours != nil && *cand.ColabRemainingHours < cand.ColabDispatchMinHours {
+		deviceType := strings.TrimSpace(cand.ColabDeviceType)
+		if deviceType == "" {
+			deviceType = "Colab"
+		}
+		return false, fmt.Sprintf(
+			"%s 剩余时间不足（剩 %s < 派发下限 %sh），暂停派发新任务",
+			deviceType,
+			formatRemainingHoursCN(*cand.ColabRemainingHours),
+			formatCompactFloat(cand.ColabDispatchMinHours),
+		)
 	}
 	if task.Spec.Mode != "trial" && !cand.Activated {
 		return false, "未在线激活"

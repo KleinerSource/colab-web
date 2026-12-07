@@ -90,4 +90,30 @@ final class JasnaTaskCenterTests: XCTestCase {
         XCTAssertEqual(legacySingleDiskNode.resolvedStorageDisk?.compactValueText, "剩9G")
         XCTAssertTrue(legacySingleDiskNode.isDiskLow)
     }
+
+    func testNodeReadinessBadgeStates() throws {
+        let nodes = try decodeJSON([NodeScheduleCandidate].self, json: """
+        [
+          {"node_key": "colab::busy", "name": "gpu-568", "provider": "colab", "online": true, "overview_ready": true, "jasna_installed": true, "activated": true, "eligible_for_run": true, "active_slots": 1, "free_slots": 0, "colab_device_type": "L4", "colab_remaining_hours": 7.93, "colab_dispatch_min_hours": 10.0, "colab_dispatch_blocked": false},
+          {"node_key": "colab::paused", "name": "gpu-569", "provider": "colab", "online": true, "overview_ready": true, "jasna_installed": true, "activated": true, "eligible_for_run": false, "free_slots": 0, "colab_device_type": "L4", "colab_remaining_hours": 7.93, "colab_dispatch_min_hours": 10.0, "colab_dispatch_blocked": true, "colab_dispatch_block_reason": "L4 剩余时间不足（剩 7小时55分 < 派发下限 10h），暂停派发新任务"},
+          {"node_key": "colab::cooldown", "name": "gpu-570", "provider": "colab", "online": true, "overview_ready": true, "jasna_installed": true, "activated": true, "eligible_for_run": false, "free_slots": 0, "license_cooldown_until": "2026-12-07T15:00:00Z"},
+          {"node_key": "colab::unact", "name": "gpu-571", "provider": "colab", "online": true, "overview_ready": true, "jasna_installed": true, "activated": false, "eligible_for_run": false, "free_slots": 0},
+          {"node_key": "colab::undeploy", "name": "gpu-572", "provider": "colab", "online": true, "overview_ready": true, "jasna_installed": false, "activated": false, "eligible_for_run": false, "free_slots": 0},
+          {"node_key": "colab::ready", "name": "gpu-573", "provider": "colab", "online": true, "overview_ready": true, "jasna_installed": true, "activated": true, "eligible_for_run": true, "free_slots": 1}
+        ]
+        """)
+
+        XCTAssertEqual(nodes.map { TaskCenterHelpers.readinessBadge($0).label }, [
+            "满负荷",
+            "暂停",
+            "未就绪",
+            "未激活",
+            "未部署",
+            "已就绪",
+        ])
+        XCTAssertTrue(nodes[1].colabDispatchBlocked)
+        XCTAssertEqual(nodes[1].colabDeviceType, "L4")
+        XCTAssertEqual(nodes[1].colabDispatchMinHours ?? 0, 10.0, accuracy: 0.01)
+        XCTAssertEqual(nodes[2].licenseCooldownUntil, "2026-12-07T15:00:00Z")
+    }
 }

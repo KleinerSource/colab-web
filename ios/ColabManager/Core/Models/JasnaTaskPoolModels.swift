@@ -579,6 +579,12 @@ struct NodeScheduleCandidate: Codable, Identifiable, Equatable, Hashable {
     let eligibleForRun: Bool
     let eligibleForTrial: Bool
     let ineligibleReasons: [String]
+    let licenseCooldownUntil: String?
+    let colabDeviceType: String?
+    let colabRemainingHours: Double?
+    let colabDispatchMinHours: Double?
+    let colabDispatchBlocked: Bool
+    let colabDispatchBlockReason: String?
     let score: Double
 
     enum CodingKeys: String, CodingKey {
@@ -629,6 +635,12 @@ struct NodeScheduleCandidate: Codable, Identifiable, Equatable, Hashable {
         case eligibleForRun = "eligible_for_run"
         case eligibleForTrial = "eligible_for_trial"
         case ineligibleReasons = "ineligible_reasons"
+        case licenseCooldownUntil = "license_cooldown_until"
+        case colabDeviceType = "colab_device_type"
+        case colabRemainingHours = "colab_remaining_hours"
+        case colabDispatchMinHours = "colab_dispatch_min_hours"
+        case colabDispatchBlocked = "colab_dispatch_blocked"
+        case colabDispatchBlockReason = "colab_dispatch_block_reason"
         case score
     }
 
@@ -681,6 +693,12 @@ struct NodeScheduleCandidate: Codable, Identifiable, Equatable, Hashable {
         eligibleForRun = try c.decodeIfPresent(Bool.self, forKey: .eligibleForRun) ?? false
         eligibleForTrial = try c.decodeIfPresent(Bool.self, forKey: .eligibleForTrial) ?? false
         ineligibleReasons = try c.decodeIfPresent([String].self, forKey: .ineligibleReasons) ?? []
+        licenseCooldownUntil = try c.decodeIfPresent(String.self, forKey: .licenseCooldownUntil)
+        colabDeviceType = try c.decodeIfPresent(String.self, forKey: .colabDeviceType)
+        colabRemainingHours = try c.decodeIfPresent(Double.self, forKey: .colabRemainingHours)
+        colabDispatchMinHours = try c.decodeIfPresent(Double.self, forKey: .colabDispatchMinHours)
+        colabDispatchBlocked = try c.decodeIfPresent(Bool.self, forKey: .colabDispatchBlocked) ?? false
+        colabDispatchBlockReason = try c.decodeIfPresent(String.self, forKey: .colabDispatchBlockReason)
         score = try c.decodeIfPresent(Double.self, forKey: .score) ?? 0
     }
 

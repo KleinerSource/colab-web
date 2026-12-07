@@ -121,8 +121,11 @@ enum TaskCenterHelpers {
         if node.deployBusy || node.deployStage == "deploying" { return ("部署中", .blue) }
         if node.deployStage == "failed" && !node.jasnaInstalled { return ("部署失败", .red) }
         if !node.overviewReady { return ("探测中", .blue) }
-        if !node.jasnaInstalled { return ("未部署 Jasna", .red) }
+        if !node.jasnaInstalled { return ("未部署", .red) }
         if !node.activated { return ("未激活", .orange) }
+        if node.colabDispatchBlocked && (node.licenseCooldownUntil ?? "").isEmpty {
+            return ("暂停", .orange)
+        }
         if node.eligibleForRun { return node.freeSlots > 0 ? ("已就绪", .green) : ("满负荷", .orange) }
         return ("未就绪", .red)
     }
@@ -319,6 +322,8 @@ struct TaskCenterNodeCard: View {
     var colabMaxRuntimeHours: Double? = nil
     let onSelect: () -> Void
 
+    @State private var showBadgeReasonPopover = false
+
     private var badge: (label: String, color: Color) {
         TaskCenterHelpers.readinessBadge(node)
     }
@@ -353,6 +358,25 @@ struct TaskCenterNodeCard: View {
 
     private var isFullLoad: Bool {
         node.eligibleForRun && node.freeSlots <= 0
+    }
+
+    private var isPaused: Bool {
+        badge.label == "暂停"
+    }
+
+    private var pauseReasonText: String? {
+        let reason = (node.colabDispatchBlockReason ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !reason.isEmpty { return reason }
+        let fallback = (node.ineligibleReasons.first ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return fallback.isEmpty ? nil : fallback
+    }
+
+    private var cardBorderTint: Color? {
+        if isDeploying { return .blue }
+        if deployFailed && !node.jasnaInstalled { return .red }
+        if isRunningTask { return .green }
+        if isFullLoad || isPaused { return .orange }
+        return nil
     }
 
     private var runningTaskBadgeLabel: String {
@@ -419,7 +443,7 @@ struct TaskCenterNodeCard: View {
 
     var body: some View {
         let gpuText = TaskCenterHelpers.gpuSummary(node.gpus, fallbackCount: node.gpuCount)
-        let cardTint: Color? = isDeploying ? .blue : ((deployFailed && !node.jasnaInstalled) ? .red : (isRunningTask ? .green : (isFullLoad ? .orange : nil)))
+        let cardTint = cardBorderTint
 
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 6) {
@@ -448,12 +472,46 @@ struct TaskCenterNodeCard: View {
                         )
                     }
                 }
-                StatusBadge(
-                    text: badge.label,
-                    color: badge.color,
-                    compact: true,
-                    dot: node.eligibleForRun && node.freeSlots > 0
-                )
+                if isPaused, let reason = pauseReasonText {
+                    Button {
+                        HapticManager.selection()
+                        showBadgeReasonPopover = true
+                    } label: {
+                        StatusBadge(
+                            text: badge.label,
+                            color: badge.color,
+                            compact: true,
+                            dot: false
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .popover(isPresented: $showBadgeReasonPopover, arrowEdge: .top) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 5) {
+                                Image(systemName: "pause.circle.fill")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundColor(.orange)
+                                Text("暂停派发原因")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundColor(.primary)
+                            }
+                            Text(reason)
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(12)
+                        .frame(minWidth: 200, maxWidth: 280, alignment: .leading)
+                        .modifier(PopoverTooltipAdaptation())
+                    }
+                } else {
+                    StatusBadge(
+                        text: badge.label,
+                        color: badge.color,
+                        compact: true,
+                        dot: node.eligibleForRun && node.freeSlots > 0
+                    )
+                }
             }
 
             HStack(spacing: 6) {
@@ -582,9 +640,9 @@ struct TaskCenterNodeCard: View {
                         tint: .red
                     )
                 }
-            } else if node.eligibleForRun {
+            } else if node.eligibleForRun || isPaused {
                 let ver = node.jasnaVersion?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                let showOverloadReason = isFullLoad && !isRunningTask && !node.ineligibleReasons.isEmpty
+                let showOverloadReason = node.eligibleForRun && isFullLoad && !isRunningTask && !node.ineligibleReasons.isEmpty
                 if showOverloadReason || !ver.isEmpty {
                     VStack(alignment: .leading, spacing: 4) {
                         if showOverloadReason {

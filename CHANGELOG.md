@@ -2,6 +2,16 @@
 
 本项目所有重要版本变更均记录在此文件中。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，版本号遵循语义化版本规范。
 
+## [0.9.16] - 2026-12-07
+
+### 缺陷修复
+
+- **修复运行中/满载的 Colab 节点因剩余时间低于派发下限而误显示为「未就绪」及底部黄色警告的问题（后端 + Web + iOS）**：
+  - **后端调度与状态分离（[`scheduler.go`](internal/jasna/scheduler.go)、[`scheduler_test.go`](internal/jasna/scheduler_test.go)）**：先计算基础可用槽位与 GPU/显存过载状态，仅当节点处于空闲且未冷却、未过载时才将低剩余时间标记为 `colab_dispatch_blocked`（暂停派发）；任务运行中或插槽满/GPU 显存过载的节点保持 `eligible_for_run = true` 与 `free_slots = 0`（展示为「满负荷」），同时保留 `checkNodeEligibleForTaskWithForce` 对低剩余时间节点的兜底派发拦截。
+  - **Web 节点状态徽标与悬停提示（[`jasna.ts`](web/src/constants/jasna.ts)、[`JasnaTaskCenterPanel.tsx`](web/src/components/JasnaTaskCenterPanel.tsx)）**：明确区分「满负荷 / 暂停 / 未就绪 / 未激活 / 未部署 / 已就绪」6 种状态徽标与排序；移除卡片底部「剩余时间不足」黄色提示行，改为悬停「暂停 / 未就绪 / 满负荷」徽标时通过浮层显示完整原因。
+  - **iOS 节点模型解码与徽标弹窗（[`JasnaTaskPoolModels.swift`](ios/ColabManager/Core/Models/JasnaTaskPoolModels.swift)、[`JasnaTaskCenterComponents.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCenterComponents.swift)、[`JasnaTaskCenterTests.swift`](ios/ColabManagerTests/JasnaTaskCenterTests.swift)）**：新增 `license_cooldown_until` 与 `colab_dispatch_*` 字段解码，统一 6 种就绪徽标状态；「暂停」卡片底部不再显示黄色警告，改为点击「暂停」徽标弹出原因说明，并新增节点状态单测。
+- **进度条配色调整**：仅在整任务总剩余时间上保留蓝色高亮（[`TaskStageProgress.tsx`](web/src/components/TaskStageProgress.tsx)、[`JasnaTaskCenterComponents.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCenterComponents.swift)）。
+
 ## [0.9.15] - 2026-12-07
 
 ### 缺陷修复

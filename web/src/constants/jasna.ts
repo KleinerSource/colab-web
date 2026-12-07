@@ -708,7 +708,7 @@ export function getNodeReadinessBadge(node: NodeScheduleCandidate): {
   }
   if (!node.jasna_installed) {
     return {
-      label: '未部署 Jasna',
+      label: '未部署',
       cls: 'border-rose-500/30 bg-rose-500/15 text-rose-600 dark:text-rose-400',
     };
   }
@@ -716,6 +716,12 @@ export function getNodeReadinessBadge(node: NodeScheduleCandidate): {
     return {
       label: '未激活',
       cls: 'border-amber-500/30 bg-amber-500/15 text-amber-600 dark:text-amber-400',
+    };
+  }
+  if (node.colab_dispatch_blocked && !node.license_cooldown_until) {
+    return {
+      label: '暂停',
+      cls: 'border-amber-500/35 bg-amber-500/15 text-amber-600 dark:text-amber-400',
     };
   }
   if (node.eligible_for_run) {
@@ -770,6 +776,11 @@ export function sortNodeCandidatesForOverview(
     const ra = getNodeOverviewSortRank(a, raCount);
     const rb = getNodeOverviewSortRank(b, rbCount);
     if (ra !== rb) return ra - rb;
+    if (ra === 3) {
+      const aPaused = Boolean(a.colab_dispatch_blocked && !a.license_cooldown_until);
+      const bPaused = Boolean(b.colab_dispatch_blocked && !b.license_cooldown_until);
+      if (aPaused !== bPaused) return aPaused ? -1 : 1;
+    }
     if ((ra === 0 || ra === 3) && raCount !== rbCount) return rbCount - raCount;
     if (ra === 1 && (a.free_slots ?? 0) !== (b.free_slots ?? 0)) {
       return (b.free_slots ?? 0) - (a.free_slots ?? 0);

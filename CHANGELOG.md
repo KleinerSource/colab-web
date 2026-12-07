@@ -2,6 +2,14 @@
 
 本项目所有重要版本变更均记录在此文件中。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，版本号遵循语义化版本规范。
 
+## [0.9.20] - 2026-12-07
+
+### 缺陷修复
+
+- **修复目录批处理模式（`dir`）未将 `output_format`（`.mp4` / `.mkv`）透传至 Jasna 的问题（[`task.go`](cmd/colab-worker/task.go)、[`parser.go`](internal/jasna/parser.go)、[`main.go`](cmd/colab-worker/main.go)、[`worker_linux_amd64.gz`](internal/workerbin/worker_linux_amd64.gz)）**：
+  - 升级 `colab-worker` 至 `2.6.10` 并重建内嵌 Linux Worker 二进制；新增 `resolveDirOutputPattern` 将目标容器后缀拼入 `--output-pattern`（如 `{original}-LTX.mkv`），并统一同步 `computeSpecSignature`、`buildJasnaArgs` 与 `scanDirItems`，同时防止模板中已显式携带 `.mp4`/`.mkv` 时在 `dir` 与 `batch` 模式下重复追加扩展名。
+- **移除 `UITabBar` 多余的 `compactAppearance` 配置**：清理 iOS 底部导航栏冗余外观配置，保持与 `0.9.19` 透明穿透修复一致。
+
 ## [0.9.19] - 2026-12-07
 
 ### 缺陷修复

@@ -546,6 +546,29 @@ func verifyDoneSHA256(shaFile, outputFile string) bool {
 	return strings.EqualFold(parts[0], actual) && ffprobeHasVideo(outputFile)
 }
 
+func resolveDirOutputPattern(pattern, outFmt string) string {
+	pat := strings.TrimSpace(pattern)
+	if pat == "" {
+		pat = "{original}-LTX"
+	}
+	if !strings.Contains(pat, "{original}") {
+		pat = "{original}-" + pat
+	}
+	pat = strings.TrimLeft(strings.TrimSpace(pat), ".")
+	if pat == "" {
+		pat = "{original}-LTX"
+	}
+	lower := strings.ToLower(pat)
+	if (strings.HasSuffix(lower, ".mp4") || strings.HasSuffix(lower, ".mkv")) && len(pat) > 4 {
+		return pat
+	}
+	ext := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(outFmt)), ".")
+	if ext != "mkv" && ext != "mp4" {
+		ext = "mp4"
+	}
+	return pat + "." + ext
+}
+
 func computeSpecSignature(m *TaskManifest, inputPath, outputPath, curTarget string, isDir bool) string {
 	ltxFastInt := 0
 	if m.LTXFast {
@@ -556,10 +579,7 @@ func computeSpecSignature(m *TaskManifest, inputPath, outputPath, curTarget stri
 		ltxLargeInt = 1
 	}
 	if isDir {
-		pat := m.OutputPattern
-		if pat == "" {
-			pat = "{original}-LTX"
-		}
+		pat := resolveDirOutputPattern(m.OutputPattern, m.OutputFormat)
 		parts := []string{
 			"dir", m.Mode, inputPath, outputPath, pat, m.Model, "cuda:0", m.Codec,
 			fmt.Sprintf("%d", m.CQ), fmt.Sprintf("%d", ltxFastInt), fmt.Sprintf("%d", ltxLargeInt),
@@ -690,6 +710,56 @@ func formatJasnaCommandForLog(jasnaBin string, jasnaArgs []string, gpuIdx string
 		return fmt.Sprintf("CUDA_VISIBLE_DEVICES=%s %s", formatJasnaArgForLog(gpu), cmdLine)
 	}
 	return cmdLine
+}
+
+func buildJasnaArgs(m *TaskManifest, taskID, inputPath, outputPath, jobWork, markerPath, jobDir, selfExe string, isDir bool) []string {
+	jasnaArgs := []string{
+		"--input", inputPath,
+		"--output", outputPath,
+		"--device", "cuda:0",
+		"--restoration-model-name", m.Model,
+		"--codec", m.Codec,
+		"--cq", fmt.Sprintf("%d", m.CQ),
+		"--working-directory", jobWork,
+		"--log-level", "info",
+	}
+	if isDir {
+		jasnaArgs = append(jasnaArgs, "--output-pattern", resolveDirOutputPattern(m.OutputPattern, m.OutputFormat))
+	}
+	if strings.HasPrefix(m.Model, "ltx") {
+		jasnaArgs = append(jasnaArgs,
+			"--ltx-overlap", fmt.Sprintf("%d", m.LTXOverlap),
+			"--ltx-vae-encoder", m.LTXVAEEncoder,
+			"--ltx-vae-decoder", m.LTXVAEDecoder,
+			"--ltx-seed", fmt.Sprintf("%d", m.LTXSeed),
+		)
+		if m.LTXFast {
+			jasnaArgs = append(jasnaArgs, "--ltx-fast")
+		}
+		if m.LTXLargeCanvas {
+			jasnaArgs = append(jasnaArgs, "--ltx-large-canvas")
+		}
+		if m.Mode == "trial" {
+			jasnaArgs = append(jasnaArgs, "--ltx-trial")
+		}
+	}
+	if m.Upscale != "" && m.Upscale != "none" {
+		jasnaArgs = append(jasnaArgs, "--upscale", m.Upscale, "--upscale-height", fmt.Sprintf("%d", m.UpscaleHeight))
+	}
+	if m.EncoderSettings != "" {
+		jasnaArgs = append(jasnaArgs, "--encoder-settings", m.EncoderSettings)
+	}
+
+	if isDir {
+		tsvPath := filepath.Join(jobDir, "exported.tsv")
+		hookCmd := fmt.Sprintf("%s post-export-hook --task-id %s --marker %s --exported-tsv %s --input {input} --output {output}",
+			shellQuote(selfExe), shellQuote(taskID), shellQuote(markerPath), shellQuote(tsvPath))
+		jasnaArgs = append(jasnaArgs, "--post-export-video-command", hookCmd)
+	} else {
+		hookCmd := fmt.Sprintf("%s post-export-hook --marker %s", shellQuote(selfExe), shellQuote(markerPath))
+		jasnaArgs = append(jasnaArgs, "--post-export-video-command", hookCmd)
+	}
+	return jasnaArgs
 }
 
 func runJasnaProcessWithHook(m *TaskManifest, taskID, inputPath, outputPath string, isDir bool, logBoth func(string), logLineRaw func(string, byte), onJasnaLaunch func(time.Time)) ([]string, string, int, error) {
@@ -865,57 +935,8 @@ func runJasnaProcessWithHook(m *TaskManifest, taskID, inputPath, outputPath stri
 	markerPath := filepath.Join(jobDir, "export.ok")
 	_ = os.Remove(markerPath)
 
-	jasnaArgs := []string{
-		"--input", inputPath,
-		"--output", outputPath,
-		"--device", "cuda:0",
-		"--restoration-model-name", m.Model,
-		"--codec", m.Codec,
-		"--cq", fmt.Sprintf("%d", m.CQ),
-		"--working-directory", jobWork,
-		"--log-level", "info",
-	}
-	if isDir {
-		pat := m.OutputPattern
-		if pat == "" {
-			pat = "{original}-LTX"
-		}
-		jasnaArgs = append(jasnaArgs, "--output-pattern", pat)
-	}
-	if strings.HasPrefix(m.Model, "ltx") {
-		jasnaArgs = append(jasnaArgs,
-			"--ltx-overlap", fmt.Sprintf("%d", m.LTXOverlap),
-			"--ltx-vae-encoder", m.LTXVAEEncoder,
-			"--ltx-vae-decoder", m.LTXVAEDecoder,
-			"--ltx-seed", fmt.Sprintf("%d", m.LTXSeed),
-		)
-		if m.LTXFast {
-			jasnaArgs = append(jasnaArgs, "--ltx-fast")
-		}
-		if m.LTXLargeCanvas {
-			jasnaArgs = append(jasnaArgs, "--ltx-large-canvas")
-		}
-		if m.Mode == "trial" {
-			jasnaArgs = append(jasnaArgs, "--ltx-trial")
-		}
-	}
-	if m.Upscale != "" && m.Upscale != "none" {
-		jasnaArgs = append(jasnaArgs, "--upscale", m.Upscale, "--upscale-height", fmt.Sprintf("%d", m.UpscaleHeight))
-	}
-	if m.EncoderSettings != "" {
-		jasnaArgs = append(jasnaArgs, "--encoder-settings", m.EncoderSettings)
-	}
-
 	self := selfExePath()
-	if isDir {
-		tsvPath := filepath.Join(jobDir, "exported.tsv")
-		hookCmd := fmt.Sprintf("%s post-export-hook --task-id %s --marker %s --exported-tsv %s --input {input} --output {output}",
-			shellQuote(self), shellQuote(taskID), shellQuote(markerPath), shellQuote(tsvPath))
-		jasnaArgs = append(jasnaArgs, "--post-export-video-command", hookCmd)
-	} else {
-		hookCmd := fmt.Sprintf("%s post-export-hook --marker %s", shellQuote(self), shellQuote(markerPath))
-		jasnaArgs = append(jasnaArgs, "--post-export-video-command", hookCmd)
-	}
+	jasnaArgs := buildJasnaArgs(m, taskID, inputPath, outputPath, jobWork, markerPath, jobDir, self, isDir)
 
 	latestLog := filepath.Join(jobDir, "latest.log")
 	if mode == "trial" {
@@ -2909,20 +2930,12 @@ func scanDirItems(st *TaskStatus, inDir, outDir, pattern, outFmt, stPath string)
 		} else {
 			base := filepath.Base(full)
 			stem := strings.TrimSuffix(base, filepath.Ext(base))
-			pat := pattern
-			if pat == "" {
-				pat = "{original}-LTX"
-			}
-			var outName string
-			if strings.Contains(pat, "{original}") {
-				outName = strings.ReplaceAll(pat, "{original}", stem)
-			} else {
-				outName = stem + "-" + pat
-			}
+			resolvedPat := resolveDirOutputPattern(pattern, outFmt)
+			outName := strings.ReplaceAll(resolvedPat, "{original}", stem)
 			items = append(items, TaskItemStatus{
 				Index:      idx,
 				InputPath:  full,
-				OutputPath: filepath.Join(outDir, outName+"."+outFmt),
+				OutputPath: filepath.Join(outDir, outName),
 				Stage:      "pending",
 				Progress:   0,
 			})

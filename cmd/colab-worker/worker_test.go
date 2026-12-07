@@ -306,6 +306,29 @@ func TestComputeSpecSignatureDeterministic(t *testing.T) {
 	if sig3 == sig1 {
 		t.Fatalf("expected signature to change when CQ changes")
 	}
+
+	inDir := filepath.Join(tmp, "in_dir")
+	outDir := filepath.Join(tmp, "out_dir")
+	dirM := &TaskManifest{
+		Mode:          "run",
+		Model:         "ltx-undistilled",
+		Codec:         "hevc",
+		CQ:            20,
+		OutputPattern: "{original}-LTX",
+		OutputFormat:  "mp4",
+		LTXOverlap:    17,
+		LTXVAEEncoder: "auto",
+		LTXVAEDecoder: "auto",
+		LTXSeed:       20260923,
+		Upscale:       "none",
+		UpscaleHeight: 1080,
+	}
+	dirSigMP4 := computeSpecSignature(dirM, inDir, outDir, curTarget, true)
+	dirM.OutputFormat = "mkv"
+	dirSigMKV := computeSpecSignature(dirM, inDir, outDir, curTarget, true)
+	if dirSigMP4 == dirSigMKV {
+		t.Fatalf("expected dir spec signature to differ between mp4 and mkv")
+	}
 }
 
 func TestSelfExePathStripsDeletedAndPrefersCanonical(t *testing.T) {
@@ -3382,5 +3405,81 @@ func TestIsTaskOccupyingComputeSlot(t *testing.T) {
 	}
 	if isTaskOccupyingComputeSlot(dirDone) {
 		t.Fatalf("expected dir task with no remaining inference items not to occupy compute slot")
+	}
+}
+
+func TestResolveDirOutputPatternAndBuildJasnaArgs(t *testing.T) {
+	cases := []struct {
+		pattern string
+		outFmt  string
+		want    string
+	}{
+		{"", "mp4", "{original}-LTX.mp4"},
+		{"{original}-LTX", "mkv", "{original}-LTX.mkv"},
+		{"{original}-LTX", "", "{original}-LTX.mp4"},
+		{"{original}-LTX", "webm", "{original}-LTX.mp4"},
+		{"custom", "mkv", "{original}-custom.mkv"},
+		{"{original}.v2", "mkv", "{original}.v2.mkv"},
+		{"{original}_fixed.mkv", "mp4", "{original}_fixed.mkv"},
+	}
+	for _, tc := range cases {
+		if got := resolveDirOutputPattern(tc.pattern, tc.outFmt); got != tc.want {
+			t.Fatalf("resolveDirOutputPattern(%q, %q) = %q, want %q", tc.pattern, tc.outFmt, got, tc.want)
+		}
+	}
+
+	m := &TaskManifest{
+		Mode:          "run",
+		Model:         "ltx-undistilled",
+		Codec:         "hevc",
+		CQ:            20,
+		OutputPattern: "{original}-LTX",
+		OutputFormat:  "mkv",
+		LTXOverlap:    17,
+		LTXVAEEncoder: "auto",
+		LTXVAEDecoder: "auto",
+		LTXSeed:       20260923,
+	}
+	args := buildJasnaArgs(m, "jasna_dir1", "/mnt/in", "/mnt/out", "/tmp/work", "/tmp/export.ok", "/tmp/job", "/tmp/colab-worker", true)
+	foundPat := ""
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] == "--output-pattern" {
+			foundPat = args[i+1]
+			break
+		}
+	}
+	if foundPat != "{original}-LTX.mkv" {
+		t.Fatalf("expected dir mode --output-pattern {original}-LTX.mkv, got %q (args=%v)", foundPat, args)
+	}
+}
+
+func TestScanDirItemsUsesResolvedOutputPattern(t *testing.T) {
+	tmp := t.TempDir()
+	inDir := filepath.Join(tmp, "in")
+	outDir := filepath.Join(tmp, "out")
+	if err := os.MkdirAll(inDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(inDir, "clip01.mp4"), []byte("video"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stPath := filepath.Join(tmp, "status.json")
+
+	stMKV := &TaskStatus{}
+	scanDirItems(stMKV, inDir, outDir, "{original}-LTX", "mkv", stPath)
+	if len(stMKV.Items) != 1 || stMKV.Items[0].OutputPath != filepath.Join(outDir, "clip01-LTX.mkv") {
+		t.Fatalf("expected mkv output path, got %+v", stMKV.Items)
+	}
+
+	stDefaultFmt := &TaskStatus{}
+	scanDirItems(stDefaultFmt, inDir, outDir, "", "", stPath)
+	if len(stDefaultFmt.Items) != 1 || stDefaultFmt.Items[0].OutputPath != filepath.Join(outDir, "clip01-LTX.mp4") {
+		t.Fatalf("expected fallback mp4 output path, got %+v", stDefaultFmt.Items)
+	}
+
+	stExplicit := &TaskStatus{}
+	scanDirItems(stExplicit, inDir, outDir, "{original}_fixed.mkv", "mp4", stPath)
+	if len(stExplicit.Items) != 1 || stExplicit.Items[0].OutputPath != filepath.Join(outDir, "clip01_fixed.mkv") {
+		t.Fatalf("expected explicit extension without doubling, got %+v", stExplicit.Items)
 	}
 }

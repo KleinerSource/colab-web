@@ -941,6 +941,9 @@ func TestApplyOutputPatternAndBatchProgress(t *testing.T) {
 	if got := ApplyOutputPattern("{original}_fixed", "clip", "mkv"); got != "clip_fixed.mkv" {
 		t.Fatalf("unexpected custom ApplyOutputPattern output: %q", got)
 	}
+	if got := ApplyOutputPattern("{original}_fixed.mkv", "clip", "mp4"); got != "clip_fixed.mkv" {
+		t.Fatalf("expected explicit extension in pattern not to double, got: %q", got)
+	}
 	if pat := DefaultOutputPattern("trial"); pat != "{original}-LTX" {
 		t.Fatalf("unexpected unified DefaultOutputPattern: %q", pat)
 	}

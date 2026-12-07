@@ -1809,6 +1809,10 @@ func ApplyOutputPattern(pattern, stem, ext string) string {
 	if base == "" {
 		base = stem + "-LTX"
 	}
+	lower := strings.ToLower(base)
+	if (strings.HasSuffix(lower, ".mp4") || strings.HasSuffix(lower, ".mkv")) && len(base) > 4 {
+		return base
+	}
 	ext = strings.TrimPrefix(strings.ToLower(strings.TrimSpace(ext)), ".")
 	if ext != "mkv" && ext != "mp4" {
 		ext = "mp4"

@@ -126,8 +126,9 @@ type ManagedTask struct {
 	TmuxAlive        bool             `json:"tmux_alive"`
 	OutputPath          string `json:"output_path,omitempty"`
 	RemotePath          string `json:"remote_path,omitempty"`
-	EffectiveUploadMode string `json:"effective_upload_mode,omitempty"`
-	EffectiveUploadDest string `json:"effective_upload_dest,omitempty"`
+	EffectiveUploadMode   string  `json:"effective_upload_mode,omitempty"`
+	EffectiveUploadDest   string  `json:"effective_upload_dest,omitempty"`
+	EffectiveUploadSuffix *string `json:"effective_upload_suffix,omitempty"`
 	TotalItems          int    `json:"total_items,omitempty"`
 	CompletedItems   int              `json:"completed_items,omitempty"`
 	FailedItems      int              `json:"failed_items,omitempty"`

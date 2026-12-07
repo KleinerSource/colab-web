@@ -797,6 +797,60 @@ export function sortNodeCandidatesForOverview(
   });
 }
 
+function compareTaskTimestampAsc(aRaw?: string, bRaw?: string): number {
+  const a = (aRaw || '').trim();
+  const b = (bRaw || '').trim();
+  if (!a && !b) return 0;
+  if (!a) return 1;
+  if (!b) return -1;
+  const msA = Date.parse(a);
+  const msB = Date.parse(b);
+  if (Number.isFinite(msA) && Number.isFinite(msB)) {
+    if (msA !== msB) return msA - msB;
+  } else {
+    const cmp = a.localeCompare(b);
+    if (cmp !== 0) return cmp;
+  }
+  return 0;
+}
+
+export function sortRunningTasksForDisplay<
+  T extends { id: string; dispatched_at?: string; started_at?: string; created_at?: string },
+>(tasks: T[]): T[] {
+  if (tasks.length <= 1) return tasks;
+  return [...tasks].sort((a, b) => {
+    const aPrimary = a.dispatched_at?.trim() || a.started_at?.trim() || a.created_at?.trim() || '';
+    const bPrimary = b.dispatched_at?.trim() || b.started_at?.trim() || b.created_at?.trim() || '';
+    const primaryCmp = compareTaskTimestampAsc(aPrimary, bPrimary);
+    if (primaryCmp !== 0) return primaryCmp;
+
+    const startedCmp = compareTaskTimestampAsc(a.started_at, b.started_at);
+    if (startedCmp !== 0) return startedCmp;
+
+    const createdCmp = compareTaskTimestampAsc(a.created_at, b.created_at);
+    if (createdCmp !== 0) return createdCmp;
+
+    return (a.id || '').localeCompare(b.id || '');
+  });
+}
+
+export function sortActiveStatusTasksForDisplay<
+  T extends { id: string; started_at?: string; created_at?: string },
+>(tasks: T[]): T[] {
+  if (tasks.length <= 1) return tasks;
+  return [...tasks].sort((a, b) => {
+    const aPrimary = a.started_at?.trim() || a.created_at?.trim() || '';
+    const bPrimary = b.started_at?.trim() || b.created_at?.trim() || '';
+    const primaryCmp = compareTaskTimestampAsc(aPrimary, bPrimary);
+    if (primaryCmp !== 0) return primaryCmp;
+
+    const createdCmp = compareTaskTimestampAsc(a.created_at, b.created_at);
+    if (createdCmp !== 0) return createdCmp;
+
+    return (a.id || '').localeCompare(b.id || '');
+  });
+}
+
 export function formatCompactModelLabel(model?: string, modelLabel?: string): string {
   const raw = (modelLabel || '').trim();
   if (raw) {

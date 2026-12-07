@@ -79,6 +79,52 @@ interface JasnaTaskDetailModalProps {
   onOpenManagedLogs?: (id: string) => void;
 }
 
+export function resolveUploadTargetDisplayPath(
+  destDir: string,
+  outputPath: string,
+  uploadSuffix: string,
+  inputSource?: string,
+  outputDir?: string,
+): string {
+  const cleanDest = destDir.trim().replace(/\/+$/, '');
+  if (!cleanDest) return '';
+  if (inputSource === 'batch' || inputSource === 'dir') {
+    return cleanDest;
+  }
+  const cleanOut = outputPath.trim().replace(/[\\/]+$/, '');
+  const cleanOutDir = (outputDir || '').trim().replace(/[\\/]+$/, '');
+  if (!cleanOut || (cleanOutDir && cleanOut === cleanOutDir)) {
+    return cleanDest;
+  }
+  const lastSep = Math.max(cleanOut.lastIndexOf('/'), cleanOut.lastIndexOf('\\'));
+  const baseName = lastSep >= 0 ? cleanOut.slice(lastSep + 1) : cleanOut;
+  if (!baseName || baseName === '.' || baseName === '..') {
+    return cleanDest;
+  }
+
+  let uploadName = baseName;
+  const rawSuf = uploadSuffix.trim();
+  if (rawSuf) {
+    const suf = rawSuf.startsWith('.') ? rawSuf : `.${rawSuf}`;
+    if (baseName !== suf && baseName.endsWith(suf)) {
+      uploadName = baseName;
+    } else if (baseName.startsWith('.') && !baseName.slice(1).includes('.')) {
+      uploadName = `${baseName}${suf}`;
+    } else {
+      const dot = baseName.lastIndexOf('.');
+      uploadName = dot >= 0 ? `${baseName.slice(0, dot)}${suf}` : `${baseName}${suf}`;
+    }
+  }
+
+  if (cleanDest.endsWith(`/${uploadName}`) || cleanDest.endsWith(`:${uploadName}`)) {
+    return cleanDest;
+  }
+  if (cleanDest.endsWith(':')) {
+    return `${cleanDest}${uploadName}`;
+  }
+  return `${cleanDest}/${uploadName}`;
+}
+
 export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
   task,
   managedTask = null,
@@ -193,6 +239,18 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
       managedTask.effective_upload_dest ||
       (effectiveUploadMode === 'local_dir' ? spec.local_copy_dir : spec.drive_dest) ||
       '';
+    const effectiveUploadSuffix = task
+      ? task.upload_suffix ?? ''
+      : managedTask.effective_upload_suffix !== undefined
+        ? managedTask.effective_upload_suffix
+        : spec.upload_suffix ?? '';
+    const effectiveUploadDisplayPath = resolveUploadTargetDisplayPath(
+      effectiveUploadDest,
+      resolvedOutputPath,
+      effectiveUploadSuffix,
+      managedTask.input_source,
+      task?.output_dir,
+    );
     const uploadChannelLabel =
       effectiveUploadMode && effectiveUploadMode !== 'none'
         ? formatUploadModeLabel(effectiveUploadMode)
@@ -504,7 +562,7 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
                   effectiveAutoUpload ? (
                     <div className="text-sky-600 dark:text-sky-400">
                       <span className="text-slate-500">当前上传路径: </span>
-                      {effectiveUploadDest || '未配置路径'}
+                      {effectiveUploadDisplayPath || '未配置路径'}
                       {uploadChannelLabel ? ` (${uploadChannelLabel})` : ''}
                       {!managedTask.assigned_node && managedTask.dispatch.mode === 'auto'
                         ? ' · 派发后按执行节点生效'
@@ -991,8 +1049,14 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
                 task.auto_upload && task.upload_mode && task.upload_mode !== 'none' ? (
                   <div className="text-sky-600 dark:text-sky-400">
                     <span className="text-slate-500">当前上传路径: </span>
-                    {(task.upload_mode === 'local_dir' ? task.local_copy_dir : task.drive_dest) || '未配置路径'} (
-                    {formatUploadModeLabel(task.upload_mode)})
+                    {resolveUploadTargetDisplayPath(
+                      (task.upload_mode === 'local_dir' ? task.local_copy_dir : task.drive_dest) || '',
+                      task.output_path || '',
+                      task.upload_suffix || '',
+                      task.input_source,
+                      task.output_dir,
+                    ) || '未配置路径'}{' '}
+                    ({formatUploadModeLabel(task.upload_mode)})
                   </div>
                 ) : (
                   <div className="text-slate-500">

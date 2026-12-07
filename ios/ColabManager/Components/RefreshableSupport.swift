@@ -3,7 +3,17 @@ import UIKit
 
 /// Anchors the enclosing `UIScrollView` so vertical pull-to-refresh always bounces,
 /// including on short/empty content and on iOS 16.0–16.3 where `.scrollBounceBehavior` is unavailable.
-struct AlwaysBounceVerticalAnchor: UIViewRepresentable {
+struct AlwaysBounceVerticalAnchor: View {
+    var body: some View {
+        if #available(iOS 16.4, *) {
+            EmptyView()
+        } else {
+            LegacyAlwaysBounceVerticalAnchor()
+        }
+    }
+}
+
+private struct LegacyAlwaysBounceVerticalAnchor: UIViewRepresentable {
     func makeUIView(context: Context) -> AnchorView {
         AnchorView()
     }
@@ -13,6 +23,8 @@ struct AlwaysBounceVerticalAnchor: UIViewRepresentable {
     }
 
     final class AnchorView: UIView {
+        private weak var configuredScrollView: UIScrollView?
+
         override init(frame: CGRect) {
             super.init(frame: frame)
             backgroundColor = .clear
@@ -35,6 +47,9 @@ struct AlwaysBounceVerticalAnchor: UIViewRepresentable {
         }
 
         func configureEnclosingScrollView() {
+            if let existing = configuredScrollView, existing.bounces && existing.alwaysBounceVertical {
+                return
+            }
             var cursor = superview
             while let view = cursor {
                 if let scrollView = view as? UIScrollView {
@@ -44,6 +59,7 @@ struct AlwaysBounceVerticalAnchor: UIViewRepresentable {
                     if !scrollView.alwaysBounceVertical {
                         scrollView.alwaysBounceVertical = true
                     }
+                    configuredScrollView = scrollView
                     break
                 }
                 cursor = view.superview

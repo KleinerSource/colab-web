@@ -240,7 +240,14 @@ struct JasnaManagedTaskDetailSheet: View {
         case "local_dir": modeLabel = "本机归档"
         default: modeLabel = effMode
         }
-        let destText = effDest.isEmpty ? "未配置路径" : effDest
+        let effSuffix = liveTask.effectiveUploadSuffix ?? liveTask.spec.uploadSuffix
+        let resolvedDest = JasnaUploadPathFormatter.resolveTargetPath(
+            destDir: effDest,
+            outputPath: liveTask.outputPath,
+            uploadSuffix: effSuffix,
+            inputSource: liveTask.inputSource
+        )
+        let destText = resolvedDest.isEmpty ? "未配置路径" : resolvedDest
         let suffix = modeLabel.isEmpty ? "" : " (\(modeLabel))"
         let pendingNote = (liveTask.assignedNode.isEmpty && liveTask.dispatch.mode == "auto") ? " · 派发后按执行节点生效" : ""
         return ("当前上传路径: \(destText)\(suffix)\(pendingNote)", true, false)

@@ -290,7 +290,25 @@ struct JasnaTaskCardView: View {
     }
 
     private var activeProgressPanel: some View {
-        VStack(alignment: .leading, spacing: 7) {
+        let sub = parsedSub
+        let metrics: TaskProgressMetrics? = task.isActive
+            ? (JasnaHelpers.parseTaskProgressMetrics(sub.cleaned) ?? JasnaHelpers.parseTaskProgressMetrics(task.progressText))
+            : nil
+        let isTqdm = metrics?.isTqdmStyle == true
+        let etaInfo: TaskRemainingTimeInfo? = isTqdm ? {
+            if let detail = activeStep?.detail,
+               let info = JasnaHelpers.parseTaskRemainingTime(detail, stage: task.stage, model: task.model) {
+                return info
+            }
+            return JasnaHelpers.parseTaskRemainingTime(task.progressText, stage: task.stage, model: task.model)
+        }() : nil
+        let cleanedDetail = isTqdm ? "" : JasnaHelpers.cleanProgressDetail(
+            sub.cleaned,
+            currentItemName: effectiveCurrentItemName,
+            hasFileIndicator: hasFileIndicator
+        )
+
+        return VStack(alignment: .leading, spacing: 7) {
             if let curName = effectiveCurrentItemName, !curName.isEmpty {
                 let totalCount = max(task.totalItems, task.items?.count ?? 0)
                 let curIndex = max(1, task.currentItemIndex + 1)
@@ -314,11 +332,11 @@ struct JasnaTaskCardView: View {
                 )
             }
 
-            if let metrics = progressMetrics, metrics.isTqdmStyle {
-                TaskProgressMetricsLineView(metrics: metrics, etaInfo: remainingTimeInfo)
+            if let metrics = metrics, isTqdm {
+                TaskProgressMetricsLineView(metrics: metrics, etaInfo: etaInfo)
                     .frame(maxWidth: .infinity, alignment: .leading)
-            } else if !cleanedDetailText.isEmpty {
-                Text(cleanedDetailText)
+            } else if !cleanedDetail.isEmpty {
+                Text(cleanedDetail)
                     .font(.caption2.monospaced())
                     .foregroundColor(.secondary)
                     .lineLimit(3)

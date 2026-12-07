@@ -304,10 +304,10 @@ final class AppStore: ObservableObject {
     }
 
     func applySettingsConfig(_ cfg: AppConfig) {
-        if cfg.colabRuntimeHoursPro > 0 {
+        if cfg.colabRuntimeHoursPro > 0 && abs(colabRuntimeHoursPro - cfg.colabRuntimeHoursPro) > 1e-9 {
             colabRuntimeHoursPro = cfg.colabRuntimeHoursPro
         }
-        if cfg.colabRuntimeHoursProPlus > 0 {
+        if cfg.colabRuntimeHoursProPlus > 0 && abs(colabRuntimeHoursProPlus - cfg.colabRuntimeHoursProPlus) > 1e-9 {
             colabRuntimeHoursProPlus = cfg.colabRuntimeHoursProPlus
         }
     }
@@ -422,8 +422,8 @@ final class AppStore: ObservableObject {
             }
             if lastReadLogSeq != effective {
                 lastReadLogSeq = effective
+                UserDefaults.standard.set(NSNumber(value: effective), forKey: lastReadSeqDefaultsKey)
             }
-            UserDefaults.standard.set(NSNumber(value: effective), forKey: lastReadSeqDefaultsKey)
         }
 
         if let serverReadSeqs = readSeqs {
@@ -433,8 +433,8 @@ final class AppStore: ObservableObject {
             merged.formUnion(pendingSingleReadSeqs)
             if readLogSeqs != merged {
                 readLogSeqs = merged
+                persistReadLogSeqs()
             }
-            persistReadLogSeqs()
         } else {
             let filtered = readLogSeqs.filter { $0 > lastReadLogSeq }
             if filtered.count != readLogSeqs.count {
@@ -693,8 +693,12 @@ final class AppStore: ObservableObject {
         }
         let localTask = Task<Void, Never> {
             if let localRes = try? await api.getLocalNode() {
-                localNodeConfig = localRes.node
-                localNodeSupported = localRes.supported
+                if localNodeConfig != localRes.node {
+                    localNodeConfig = localRes.node
+                }
+                if localNodeSupported != localRes.supported {
+                    localNodeSupported = localRes.supported
+                }
             }
         }
         let sshTask = Task<Void, Never> {
@@ -713,7 +717,7 @@ final class AppStore: ObservableObject {
             }
         }
         let tpTask = Task<Void, Never> {
-            if let tp = try? await api.listManagedTasks(), taskPool != tp {
+            if let tp = try? await api.listManagedTasks(), taskPool?.hasSameContent(as: tp) != true {
                 taskPool = tp
             }
         }
@@ -733,8 +737,8 @@ final class AppStore: ObservableObject {
         }
 
         let h = await hTask.value
-        if let h, localNodeConfig == nil {
-            localNodeSupported = h.localNodeSupported ?? localNodeSupported
+        if let h, localNodeConfig == nil, let supported = h.localNodeSupported, localNodeSupported != supported {
+            localNodeSupported = supported
         }
 
         if h?.colabEnabled ?? colabEnabled {
@@ -814,8 +818,12 @@ final class AppStore: ObservableObject {
         async let sshTask = try? api.listSSHNodes()
         let (localRes, sshRes) = await (localTask, sshTask)
         if let localRes = localRes {
-            localNodeConfig = localRes.node
-            localNodeSupported = localRes.supported
+            if localNodeConfig != localRes.node {
+                localNodeConfig = localRes.node
+            }
+            if localNodeSupported != localRes.supported {
+                localNodeSupported = localRes.supported
+            }
         }
         if let sshRes = sshRes, sshNodes != sshRes {
             sshNodes = sshRes
@@ -974,7 +982,7 @@ final class AppStore: ObservableObject {
                         case .accounts(let payload):
                             self.applyAccountsList(payload)
                         case .taskPool(let snap):
-                            if self.taskPool != snap {
+                            if self.taskPool?.hasSameContent(as: snap) != true {
                                 self.taskPool = snap
                             }
                         case .logsSnapshot(let snap):
@@ -1191,7 +1199,7 @@ final class AppStore: ObservableObject {
 
     func refreshTaskPool(refresh: Bool = false) async {
         guard isAuthenticated else { return }
-        if let snap = try? await api.listManagedTasks(refresh: refresh), taskPool != snap {
+        if let snap = try? await api.listManagedTasks(refresh: refresh), taskPool?.hasSameContent(as: snap) != true {
             taskPool = snap
         }
     }

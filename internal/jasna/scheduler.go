@@ -2510,6 +2510,7 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 			prevLastStage := t.LastStage
 			prevUploadMode := t.EffectiveUploadMode
 			prevUploadDest := t.EffectiveUploadDest
+			prevUploadSuffix := t.EffectiveUploadSuffix
 			prevStartedAt := t.StartedAt
 			prevJasnaStartedAt := t.JasnaStartedAt
 			prevDispatchedAt := t.DispatchedAt
@@ -2669,13 +2670,15 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 				return true
 			}
 			if t.Stage != prevStage || math.Abs(t.Progress-prevProgress) >= 0.1 || t.ProgressText != prevText ||
-				t.EffectiveUploadMode != prevUploadMode || t.EffectiveUploadDest != prevUploadDest {
+				t.EffectiveUploadMode != prevUploadMode || t.EffectiveUploadDest != prevUploadDest ||
+				!equalStringPtr(t.EffectiveUploadSuffix, prevUploadSuffix) {
 				prevWasUploadOnly := strings.EqualFold(prevStage, "uploading") ||
 					(strings.EqualFold(prevStage, "retrying") && strings.EqualFold(prevLastStage, "uploading"))
 				if t.State == StateRunning && prevStage != "" && t.Stage != prevStage && !prevWasUploadOnly && isManagedTaskUploadOnly(*t) {
 					stateChanged = true
 					freedSlot = true
-				} else if t.EffectiveUploadMode != prevUploadMode || t.EffectiveUploadDest != prevUploadDest {
+				} else if t.EffectiveUploadMode != prevUploadMode || t.EffectiveUploadDest != prevUploadDest ||
+					!equalStringPtr(t.EffectiveUploadSuffix, prevUploadSuffix) {
 					stateChanged = true
 				} else {
 					progressChanged = true
@@ -3622,6 +3625,11 @@ func buildExternalManagedTask(node NodeScheduleCandidate, rt TaskStatus) Managed
 		outPath = rt.OutputDir
 	}
 	extUploadMode, extUploadDest := effectiveUploadFromTaskStatus(rt)
+	var extUploadSuffix *string
+	if extUploadMode != "none" {
+		s := strings.TrimSpace(rt.UploadSuffix)
+		extUploadSuffix = &s
+	}
 
 	mt := ManagedTask{
 		ID:               externalNodeTaskID(node.NodeKey, rt.ID),
@@ -3666,8 +3674,9 @@ func buildExternalManagedTask(node NodeScheduleCandidate, rt TaskStatus) Managed
 		TmuxAlive:           rt.TmuxAlive,
 		OutputPath:          outPath,
 		RemotePath:          rt.RemotePath,
-		EffectiveUploadMode: extUploadMode,
-		EffectiveUploadDest: extUploadDest,
+		EffectiveUploadMode:   extUploadMode,
+		EffectiveUploadDest:   extUploadDest,
+		EffectiveUploadSuffix: extUploadSuffix,
 		TotalItems:          rt.TotalItems,
 		CompletedItems:   rt.CompletedItems,
 		FailedItems:      rt.FailedItems,
@@ -4442,6 +4451,7 @@ func (s *Scheduler) UpdateTask(ctx context.Context, id string, req UpdateManaged
 				t.RemotePath = ""
 				t.EffectiveUploadMode = ""
 				t.EffectiveUploadDest = ""
+				t.EffectiveUploadSuffix = nil
 				if t.State == StatePending || t.State == StatePaused {
 					t.AssignedNode = ""
 					t.AssignedNodeName = ""
@@ -4482,6 +4492,16 @@ func effectiveUploadFromTaskStatus(rt TaskStatus) (string, string) {
 	}
 }
 
+func equalStringPtr(a, b *string) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return *a == *b
+}
+
 func applyEffectiveUploadFromTaskStatus(t *ManagedTask, rt TaskStatus) {
 	if t == nil {
 		return
@@ -4489,6 +4509,12 @@ func applyEffectiveUploadFromTaskStatus(t *ManagedTask, rt TaskStatus) {
 	mode, dest := effectiveUploadFromTaskStatus(rt)
 	t.EffectiveUploadMode = mode
 	t.EffectiveUploadDest = dest
+	if mode != "none" {
+		suf := strings.TrimSpace(rt.UploadSuffix)
+		t.EffectiveUploadSuffix = &suf
+	} else {
+		t.EffectiveUploadSuffix = nil
+	}
 }
 
 func (s *Scheduler) enrichManagedTaskUploadTarget(t *ManagedTask) {
@@ -4498,15 +4524,21 @@ func (s *Scheduler) enrichManagedTaskUploadTarget(t *ManagedTask) {
 	if strings.EqualFold(strings.TrimSpace(t.Spec.Mode), "trial") {
 		t.EffectiveUploadMode = "none"
 		t.EffectiveUploadDest = ""
+		t.EffectiveUploadSuffix = nil
 		return
 	}
 	specMode := strings.ToLower(strings.TrimSpace(t.Spec.UploadMode))
 	if !t.Spec.AutoUpload || specMode == "none" {
 		t.EffectiveUploadMode = "none"
 		t.EffectiveUploadDest = ""
+		t.EffectiveUploadSuffix = nil
 		return
 	}
 	if strings.TrimSpace(t.EffectiveUploadMode) != "" && strings.TrimSpace(t.EffectiveUploadDest) != "" {
+		if t.EffectiveUploadSuffix == nil {
+			suf := strings.TrimSpace(t.Spec.UploadSuffix)
+			t.EffectiveUploadSuffix = &suf
+		}
 		return
 	}
 
@@ -4548,6 +4580,15 @@ func (s *Scheduler) enrichManagedTaskUploadTarget(t *ManagedTask) {
 		t.EffectiveUploadDest = eff.DriveDest
 	default:
 		t.EffectiveUploadDest = ""
+	}
+	if eff.UploadMode != "none" {
+		suf := strings.TrimSpace(eff.UploadSuffix)
+		if t.Spec.UploadSuffix != "" {
+			suf = strings.TrimSpace(t.Spec.UploadSuffix)
+		}
+		t.EffectiveUploadSuffix = &suf
+	} else {
+		t.EffectiveUploadSuffix = nil
 	}
 }
 

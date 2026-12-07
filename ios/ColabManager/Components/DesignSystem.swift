@@ -60,18 +60,7 @@ struct AppCardModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        content
-            .padding(padding)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                ZStack {
-                    shape.fill(AppTheme.cardBackground)
-                    if let tint = tint {
-                        shape.fill(tint.opacity(colorScheme == .dark ? 0.08 : 0.07))
-                    }
-                }
-            )
-            .clipShape(shape)
+        cardBase(content: content, shape: shape)
             .overlay(
                 shape.strokeBorder(
                     tint != nil
@@ -80,7 +69,71 @@ struct AppCardModifier: ViewModifier {
                     lineWidth: colorScheme == .dark ? (tint != nil ? 0.75 : 0.5) : (tint != nil ? 1.0 : 0.67)
                 )
             )
-            .shadow(color: colorScheme == .dark ? .clear : Color.black.opacity(0.04), radius: 3, x: 0, y: 1)
+    }
+
+    @ViewBuilder
+    private func cardBase(content: Content, shape: RoundedRectangle) -> some View {
+        let base = content
+            .padding(padding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(cardBackground(shape: shape))
+
+        if padding == 0 {
+            base.clipShape(shape)
+        } else {
+            base
+        }
+    }
+
+    @ViewBuilder
+    private func cardBackground(shape: RoundedRectangle) -> some View {
+        if colorScheme == .dark {
+            if let tint = tint {
+                ZStack {
+                    shape.fill(AppTheme.cardBackground)
+                    shape.fill(tint.opacity(0.08))
+                }
+            } else {
+                shape.fill(AppTheme.cardBackground)
+            }
+        } else {
+            if let tint = tint {
+                ZStack {
+                    shape
+                        .fill(AppTheme.cardBackground)
+                        .shadow(color: Color.black.opacity(0.04), radius: 3, x: 0, y: 1)
+                    shape.fill(tint.opacity(0.07))
+                }
+            } else {
+                shape
+                    .fill(AppTheme.cardBackground)
+                    .shadow(color: Color.black.opacity(0.04), radius: 3, x: 0, y: 1)
+            }
+        }
+    }
+}
+
+struct RoundedCornerShape: InsettableShape {
+    var radius: CGFloat
+    var corners: UIRectCorner
+    var insetAmount: CGFloat = 0
+
+    func inset(by amount: CGFloat) -> some InsettableShape {
+        var copy = self
+        copy.insetAmount += amount
+        return copy
+    }
+
+    func path(in rect: CGRect) -> Path {
+        let insetRect = rect.insetBy(dx: insetAmount, dy: insetAmount)
+        guard insetRect.width > 0, insetRect.height > 0 else { return Path() }
+        let effectiveRadius = max(0, radius - insetAmount)
+        let path = UIBezierPath(
+            roundedRect: insetRect,
+            byRoundingCorners: corners,
+            cornerRadii: CGSize(width: effectiveRadius, height: effectiveRadius)
+        )
+        return Path(path.cgPath)
     }
 }
 
@@ -97,8 +150,24 @@ extension View {
 // MARK: - FlowLayout (iOS 16.0+)
 
 struct FlowLayout: Layout {
+    struct Cache {
+        var width: CGFloat? = nil
+        var hasBoundedWidth: Bool = false
+        var count: Int = 0
+        var size: CGSize = .zero
+        var frames: [CGRect] = []
+    }
+
     var horizontalSpacing: CGFloat = 6
     var verticalSpacing: CGFloat = 6
+
+    func makeCache(subviews: Subviews) -> Cache {
+        Cache()
+    }
+
+    func updateCache(_ cache: inout Cache, subviews: Subviews) {
+        cache = Cache()
+    }
 
     private func sanitized(_ value: CGFloat) -> CGFloat {
         (value.isFinite && value > 0) ? value : 0
@@ -149,10 +218,35 @@ struct FlowLayout: Layout {
         return (CGSize(width: finalWidth, height: totalHeight), frames)
     }
 
+    private func resolveLayout(
+        maxWidth: CGFloat,
+        hasBoundedWidth: Bool,
+        subviews: Subviews,
+        cache: inout Cache
+    ) -> (size: CGSize, frames: [CGRect]) {
+        let widthMatches: Bool = {
+            if !hasBoundedWidth {
+                return !cache.hasBoundedWidth
+            }
+            guard cache.hasBoundedWidth, let cachedWidth = cache.width else { return false }
+            return abs(cachedWidth - maxWidth) < 0.25
+        }()
+        if cache.count == subviews.count && widthMatches && cache.frames.count == subviews.count {
+            return (cache.size, cache.frames)
+        }
+        let computed = arrange(maxWidth: maxWidth, hasBoundedWidth: hasBoundedWidth, subviews: subviews)
+        cache.width = hasBoundedWidth ? maxWidth : nil
+        cache.hasBoundedWidth = hasBoundedWidth
+        cache.count = subviews.count
+        cache.size = computed.size
+        cache.frames = computed.frames
+        return computed
+    }
+
     func sizeThatFits(
         proposal: ProposedViewSize,
         subviews: Subviews,
-        cache: inout ()
+        cache: inout Cache
     ) -> CGSize {
         guard !subviews.isEmpty else { return .zero }
 
@@ -166,20 +260,30 @@ struct FlowLayout: Layout {
             maxWidth = .greatestFiniteMagnitude
         }
 
-        return arrange(maxWidth: maxWidth, hasBoundedWidth: hasBoundedWidth, subviews: subviews).size
+        return resolveLayout(
+            maxWidth: maxWidth,
+            hasBoundedWidth: hasBoundedWidth,
+            subviews: subviews,
+            cache: &cache
+        ).size
     }
 
     func placeSubviews(
         in bounds: CGRect,
         proposal: ProposedViewSize,
         subviews: Subviews,
-        cache: inout ()
+        cache: inout Cache
     ) {
         guard !subviews.isEmpty else { return }
 
         let hasBoundedWidth = bounds.width.isFinite && bounds.width > 0
         let maxWidth = hasBoundedWidth ? bounds.width : .greatestFiniteMagnitude
-        let layout = arrange(maxWidth: maxWidth, hasBoundedWidth: hasBoundedWidth, subviews: subviews)
+        let layout = resolveLayout(
+            maxWidth: maxWidth,
+            hasBoundedWidth: hasBoundedWidth,
+            subviews: subviews,
+            cache: &cache
+        )
 
         for (index, subview) in subviews.enumerated() where index < layout.frames.count {
             let frame = layout.frames[index]
@@ -193,48 +297,73 @@ struct FlowLayout: Layout {
 }
 
 struct EqualHeightHStack: Layout {
+    struct Cache {
+        var sizes: [CGSize] = []
+        var totalWidth: CGFloat = 0
+        var maxHeight: CGFloat = 0
+    }
+
     var spacing: CGFloat = 10
+
+    func makeCache(subviews: Subviews) -> Cache {
+        Cache()
+    }
+
+    func updateCache(_ cache: inout Cache, subviews: Subviews) {
+        cache = Cache()
+    }
 
     private func sanitized(_ value: CGFloat) -> CGFloat {
         (value.isFinite && value > 0) ? value : 0
     }
 
-    func sizeThatFits(
-        proposal: ProposedViewSize,
-        subviews: Subviews,
-        cache: inout ()
-    ) -> CGSize {
-        guard !subviews.isEmpty else { return .zero }
-
+    private func measure(subviews: Subviews, cache: inout Cache) {
+        if cache.sizes.count == subviews.count {
+            return
+        }
+        var sizes: [CGSize] = []
+        sizes.reserveCapacity(subviews.count)
         var totalWidth: CGFloat = 0
         var maxHeight: CGFloat = 0
         for (idx, subview) in subviews.enumerated() {
             let size = subview.sizeThatFits(.unspecified)
+            sizes.append(size)
             totalWidth += sanitized(size.width)
             maxHeight = max(maxHeight, sanitized(size.height))
             if idx > 0 {
                 totalWidth += spacing
             }
         }
-        return CGSize(width: sanitized(totalWidth), height: sanitized(maxHeight))
+        cache.sizes = sizes
+        cache.totalWidth = sanitized(totalWidth)
+        cache.maxHeight = sanitized(maxHeight)
+    }
+
+    func sizeThatFits(
+        proposal: ProposedViewSize,
+        subviews: Subviews,
+        cache: inout Cache
+    ) -> CGSize {
+        guard !subviews.isEmpty else { return .zero }
+        measure(subviews: subviews, cache: &cache)
+        return CGSize(width: cache.totalWidth, height: cache.maxHeight)
     }
 
     func placeSubviews(
         in bounds: CGRect,
         proposal: ProposedViewSize,
         subviews: Subviews,
-        cache: inout ()
+        cache: inout Cache
     ) {
         guard !subviews.isEmpty else { return }
 
-        let sizes = subviews.map { $0.sizeThatFits(.unspecified) }
-        let naturalMaxHeight = sizes.map { sanitized($0.height) }.max() ?? 0
+        measure(subviews: subviews, cache: &cache)
         let targetHeight = (bounds.height.isFinite && bounds.height > 0)
-            ? max(bounds.height, naturalMaxHeight)
-            : naturalMaxHeight
+            ? max(bounds.height, cache.maxHeight)
+            : cache.maxHeight
 
         var currentX = bounds.minX
-        for (subview, size) in zip(subviews, sizes) {
+        for (subview, size) in zip(subviews, cache.sizes) {
             let w = sanitized(size.width)
             subview.place(
                 at: CGPoint(x: currentX, y: bounds.minY),
@@ -585,6 +714,26 @@ struct IconBadgeTile: View {
 
 // MARK: - Linear Progress Track
 
+struct ProgressCapsuleFillShape: Shape {
+    var fraction: Double
+    var minWidth: CGFloat
+
+    var animatableData: Double {
+        get { fraction }
+        set { fraction = newValue }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        guard fraction > 0, rect.width > 0, rect.height > 0 else {
+            return Path()
+        }
+        let clamped = min(1.0, max(0.0, fraction))
+        let fillWidth = min(rect.width, max(minWidth, rect.width * clamped))
+        let fillRect = CGRect(x: rect.minX, y: rect.minY, width: fillWidth, height: rect.height)
+        return Path(roundedRect: fillRect, cornerRadius: rect.height / 2, style: .continuous)
+    }
+}
+
 struct LinearProgressTrack: View {
     @Environment(\.colorScheme) private var colorScheme
     let progress: Double
@@ -596,22 +745,18 @@ struct LinearProgressTrack: View {
     }
 
     var body: some View {
-        GeometryReader { geo in
-            let fillWidth = clamped > 0 ? max(height, geo.size.width * clamped) : 0
-            ZStack(alignment: .leading) {
-                Capsule()
-                    .fill(Color.primary.opacity(colorScheme == .dark ? 0.09 : 0.13))
-                Capsule()
-                    .fill(
-                        LinearGradient(
-                            colors: [tint.opacity(0.85), tint],
-                            startPoint: .leading,
-                            endPoint: .trailing
-                        )
+        ZStack {
+            Capsule()
+                .fill(Color.primary.opacity(colorScheme == .dark ? 0.09 : 0.13))
+            ProgressCapsuleFillShape(fraction: clamped, minWidth: height)
+                .fill(
+                    LinearGradient(
+                        colors: [tint.opacity(0.85), tint],
+                        startPoint: .leading,
+                        endPoint: .trailing
                     )
-                    .frame(width: min(geo.size.width, fillWidth))
-                    .animation(.easeInOut(duration: 0.25), value: clamped)
-            }
+                )
+                .animation(.easeInOut(duration: 0.25), value: clamped)
         }
         .frame(height: height)
     }

@@ -1263,6 +1263,7 @@ export interface ManagedTask {
   remote_path?: string;
   effective_upload_mode?: 'rclone' | 'drive_mount' | 'local_dir' | 'none' | '';
   effective_upload_dest?: string;
+  effective_upload_suffix?: string;
   total_items?: number;
   completed_items?: number;
   failed_items?: number;

@@ -116,4 +116,58 @@ final class JasnaTaskCenterTests: XCTestCase {
         XCTAssertEqual(nodes[1].colabDispatchMinHours ?? 0, 10.0, accuracy: 0.01)
         XCTAssertEqual(nodes[2].licenseCooldownUntil, "2026-12-07T15:00:00Z")
     }
+
+    func testTaskPoolSnapshotHasSameContentIgnoresUpdatedAt() throws {
+        let jsonA = """
+        {
+          "tasks": [
+            {"id": "t1", "title": "clip_01", "state": "running", "progress": 50.0, "spec": {"mode": "run", "model": "ltx"}, "updated_at": "2026-12-07T06:00:00Z"}
+          ],
+          "summary": {"total": 1, "pending": 0, "paused": 0, "dispatching": 0, "running": 1, "succeeded": 0, "failed": 0, "cancelled": 0, "ready_nodes": 1, "total_nodes": 1, "free_slots": 0},
+          "nodes": [],
+          "updated_at": "2026-12-07T06:00:01Z"
+        }
+        """
+        let jsonB = """
+        {
+          "tasks": [
+            {"id": "t1", "title": "clip_01", "state": "running", "progress": 50.0, "spec": {"mode": "run", "model": "ltx"}, "updated_at": "2026-12-07T06:00:00Z"}
+          ],
+          "summary": {"total": 1, "pending": 0, "paused": 0, "dispatching": 0, "running": 1, "succeeded": 0, "failed": 0, "cancelled": 0, "ready_nodes": 1, "total_nodes": 1, "free_slots": 0},
+          "nodes": [],
+          "updated_at": "2026-12-07T06:00:05Z"
+        }
+        """
+        let jsonC = """
+        {
+          "tasks": [
+            {"id": "t1", "title": "clip_01", "state": "running", "progress": 60.0, "spec": {"mode": "run", "model": "ltx"}, "updated_at": "2026-12-07T06:00:00Z"}
+          ],
+          "summary": {"total": 1, "pending": 0, "paused": 0, "dispatching": 0, "running": 1, "succeeded": 0, "failed": 0, "cancelled": 0, "ready_nodes": 1, "total_nodes": 1, "free_slots": 0},
+          "nodes": [],
+          "updated_at": "2026-12-07T06:00:05Z"
+        }
+        """
+
+        let snapA = try decodeJSON(TaskPoolSnapshot.self, json: jsonA)
+        let snapB = try decodeJSON(TaskPoolSnapshot.self, json: jsonB)
+        let snapC = try decodeJSON(TaskPoolSnapshot.self, json: jsonC)
+
+        XCTAssertNotEqual(snapA, snapB)
+        XCTAssertTrue(snapA.hasSameContent(as: snapB))
+        XCTAssertFalse(snapA.hasSameContent(as: snapC))
+    }
+
+    func testSortedRunningTasksPlacesNewlyDispatchedLast() throws {
+        let tasks = try decodeJSON([ManagedTask].self, json: """
+        [
+          {"id": "mt_new", "title": "new.mp4", "state": "dispatching", "assigned_node": "gpu-568", "created_at": "2026-12-07T06:00:00Z", "dispatched_at": "2026-12-07T07:02:00Z", "updated_at": "2026-12-07T07:02:00Z"},
+          {"id": "mt_ext", "title": "ext.mp4", "state": "running", "assigned_node": "gpu-198", "created_at": "2026-12-07T06:50:00Z", "dispatched_at": "", "started_at": "2026-12-07T06:55:00Z", "updated_at": "2026-12-07T07:01:00Z"},
+          {"id": "mt_old", "title": "old.mp4", "state": "running", "assigned_node": "gpu-693", "created_at": "2026-12-07T02:00:00Z", "dispatched_at": "2026-12-07T02:01:00Z", "started_at": "2026-12-07T02:01:10Z", "updated_at": "2026-12-07T07:00:00Z"}
+        ]
+        """)
+
+        let sorted = TaskCenterHelpers.sortedRunningTasks(tasks)
+        XCTAssertEqual(sorted.map(\.id), ["mt_old", "mt_ext", "mt_new"])
+    }
 }

@@ -28,7 +28,7 @@ struct DashboardView: View {
 
     private var rootContent: some View {
         ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
+                LazyVStack(alignment: .leading, spacing: 14) {
                     if store.activeSessions.isEmpty {
                         zeroNodeGuideCard
                     }

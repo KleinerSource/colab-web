@@ -4573,14 +4573,18 @@ func TestManagedTaskEffectiveUploadPathEnrichmentAndSync(t *testing.T) {
 	for _, tk := range snap.Tasks {
 		byID[tk.ID] = tk
 	}
-	if tk := byID["mt_up_auto"]; tk.EffectiveUploadMode != "rclone" || tk.EffectiveUploadDest != "gdrive:Jasna/node198" {
-		t.Fatalf("expected node upload target resolved, got mode=%q dest=%q", tk.EffectiveUploadMode, tk.EffectiveUploadDest)
+	if tk := byID["mt_up_auto"]; tk.EffectiveUploadMode != "rclone" || tk.EffectiveUploadDest != "gdrive:Jasna/node198" || tk.EffectiveUploadSuffix == nil || *tk.EffectiveUploadSuffix != ".bin" {
+		gotSuf := "<nil>"
+		if tk.EffectiveUploadSuffix != nil {
+			gotSuf = *tk.EffectiveUploadSuffix
+		}
+		t.Fatalf("expected node upload target resolved, got mode=%q dest=%q suffix=%s", tk.EffectiveUploadMode, tk.EffectiveUploadDest, gotSuf)
 	}
-	if tk := byID["mt_up_trial"]; tk.EffectiveUploadMode != "none" || tk.EffectiveUploadDest != "" {
-		t.Fatalf("expected trial upload none/empty, got mode=%q dest=%q", tk.EffectiveUploadMode, tk.EffectiveUploadDest)
+	if tk := byID["mt_up_trial"]; tk.EffectiveUploadMode != "none" || tk.EffectiveUploadDest != "" || tk.EffectiveUploadSuffix != nil {
+		t.Fatalf("expected trial upload none/empty, got mode=%q dest=%q suffix=%v", tk.EffectiveUploadMode, tk.EffectiveUploadDest, tk.EffectiveUploadSuffix)
 	}
-	if tk := byID["mt_up_disabled"]; tk.EffectiveUploadMode != "none" || tk.EffectiveUploadDest != "" {
-		t.Fatalf("expected disabled upload none/empty, got mode=%q dest=%q", tk.EffectiveUploadMode, tk.EffectiveUploadDest)
+	if tk := byID["mt_up_disabled"]; tk.EffectiveUploadMode != "none" || tk.EffectiveUploadDest != "" || tk.EffectiveUploadSuffix != nil {
+		t.Fatalf("expected disabled upload none/empty, got mode=%q dest=%q suffix=%v", tk.EffectiveUploadMode, tk.EffectiveUploadDest, tk.EffectiveUploadSuffix)
 	}
 
 	// 3. Running task receives live updated upload path from SyncNodeOverview.
@@ -4611,6 +4615,7 @@ func TestManagedTaskEffectiveUploadPathEnrichmentAndSync(t *testing.T) {
 			TmuxAlive:    true,
 			AutoUpload:   true,
 			UploadMode:   "local_dir",
+			UploadSuffix: ".zip",
 			LocalCopyDir: "/mnt/archive/exports",
 			StartedAt:    nowISO,
 			UpdatedAt:    nowISO,
@@ -4622,8 +4627,17 @@ func TestManagedTaskEffectiveUploadPathEnrichmentAndSync(t *testing.T) {
 	if !ok {
 		t.Fatal("missing mt_up_live")
 	}
-	if liveGot.EffectiveUploadMode != "local_dir" || liveGot.EffectiveUploadDest != "/mnt/archive/exports" {
-		t.Fatalf("expected live upload path synced to ManagedTask, got mode=%q dest=%q", liveGot.EffectiveUploadMode, liveGot.EffectiveUploadDest)
+	if liveGot.EffectiveUploadMode != "local_dir" || liveGot.EffectiveUploadDest != "/mnt/archive/exports" ||
+		liveGot.EffectiveUploadSuffix == nil || *liveGot.EffectiveUploadSuffix != ".zip" {
+		t.Fatalf("expected live upload path synced to ManagedTask, got mode=%q dest=%q suffix=%v",
+			liveGot.EffectiveUploadMode, liveGot.EffectiveUploadDest, liveGot.EffectiveUploadSuffix)
+	}
+
+	ov.Tasks[0].UploadSuffix = ""
+	mgr.scheduler.SyncNodeOverview(nodeKey, ov)
+	liveGot2, ok := mgr.GetManagedTask("mt_up_live")
+	if !ok || liveGot2.EffectiveUploadSuffix == nil || *liveGot2.EffectiveUploadSuffix != "" {
+		t.Fatalf("expected live empty upload suffix synced to ManagedTask, got %v", liveGot2.EffectiveUploadSuffix)
 	}
 }
 

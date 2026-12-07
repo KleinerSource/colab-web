@@ -117,6 +117,7 @@ import {
   isMultiGPUCapableNode,
   parseTaskProgressMetrics,
   parseTaskRemainingTime,
+  sortActiveStatusTasksForDisplay,
   stripStagePrefix,
   summarizeTaskTarget,
 } from '../constants/jasna';
@@ -875,7 +876,10 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
 
   // Derived task lists
   const activeTasks = useMemo(
-    () => (overview?.tasks || []).filter((t) => ACTIVE_TASK_STAGES.has(t.stage)),
+    () =>
+      sortActiveStatusTasksForDisplay(
+        (overview?.tasks || []).filter((t) => ACTIVE_TASK_STAGES.has(t.stage)),
+      ),
     [overview?.tasks]
   );
 

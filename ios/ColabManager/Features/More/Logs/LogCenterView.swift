@@ -250,8 +250,9 @@ struct LogCenterView: View {
     }
 
     private var eventsPane: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
+        let visibleEntries = displayedEntries
+        return ScrollView {
+            LazyVStack(alignment: .leading, spacing: 12) {
                 LogCombinedFilterBar(
                     counts: counts,
                     levelFilter: $levelFilter,
@@ -269,7 +270,7 @@ struct LogCenterView: View {
                         Spacer()
                     }
                     .padding(.vertical, 40)
-                } else if displayedEntries.isEmpty {
+                } else if visibleEntries.isEmpty {
                     EmptyStateView(
                         icon: onlyUnread ? "checkmark.circle" : "bell.slash",
                         title: onlyUnread ? "暂无未读通知" : "暂无匹配日志",
@@ -279,7 +280,7 @@ struct LogCenterView: View {
                     )
                     .padding(.top, 20)
                 } else {
-                    ForEach(displayedEntries) { entry in
+                    ForEach(visibleEntries) { entry in
                         let entryUnread = store.isLogUnread(entry)
                         LogEntryCardView(
                             entry: entry,
@@ -603,6 +604,7 @@ private struct LogEntryCardView: View {
                     .foregroundColor(lvl.color)
                     .font(.subheadline.weight(.semibold))
                     .padding(.top, 1)
+                    .opacity(isUnread ? 1.0 : 0.60)
                     .accessibilityLabel(lvl.label)
 
                 VStack(alignment: .leading, spacing: 3) {
@@ -633,6 +635,7 @@ private struct LogEntryCardView: View {
                     StatusBadge(text: sessName, color: .indigo, icon: "server.rack", compact: true)
                 }
             }
+            .opacity(isUnread ? 1.0 : 0.65)
 
             if let detail = entry.detail, !detail.isEmpty {
                 if isExpanded {
@@ -696,9 +699,9 @@ private struct LogEntryCardView: View {
                 }
             }
             .foregroundColor(.accentColor)
+            .opacity(isUnread ? 1.0 : 0.72)
         }
         .appCard(tint: isUnread ? lvl.color : nil)
-        .opacity(isUnread ? 1.0 : 0.55)
     }
 }
 
@@ -708,6 +711,20 @@ private struct CliRawLogsView: View {
     @State private var lines: [String] = []
     @State private var query = ""
     @State private var loading = false
+
+    private var lineChunks: [String] {
+        guard !lines.isEmpty else { return [] }
+        let chunkSize = 40
+        var result: [String] = []
+        result.reserveCapacity((lines.count + chunkSize - 1) / chunkSize)
+        var start = 0
+        while start < lines.count {
+            let end = min(start + chunkSize, lines.count)
+            result.append(lines[start..<end].joined(separator: "\n"))
+            start = end
+        }
+        return result
+    }
 
     var body: some View {
         VStack(spacing: 10) {
@@ -745,14 +762,19 @@ private struct CliRawLogsView: View {
                     )
                 }
             } else {
+                let chunks = lineChunks
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text(lines.joined(separator: "\n"))
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundColor(.green)
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(12)
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(chunks.enumerated()), id: \.offset) { idx, chunk in
+                            Text(chunk)
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundColor(.green)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 12)
+                                .padding(.top, idx == 0 ? 12 : 0)
+                                .padding(.bottom, idx == chunks.count - 1 ? 12 : 0)
+                        }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(AlwaysBounceVerticalAnchor())

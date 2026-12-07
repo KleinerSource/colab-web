@@ -63,6 +63,10 @@ func cloneManagedTask(src ManagedTask) ManagedTask {
 	if src.Attempts != nil {
 		cp.Attempts = append([]TaskAttempt(nil), src.Attempts...)
 	}
+	if src.EffectiveUploadSuffix != nil {
+		sufCopy := *src.EffectiveUploadSuffix
+		cp.EffectiveUploadSuffix = &sufCopy
+	}
 	return cp
 }
 

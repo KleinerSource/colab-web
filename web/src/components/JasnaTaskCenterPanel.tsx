@@ -50,6 +50,7 @@ import {
   isNodeLocalManagedTask,
   managedTaskToJasnaStatus,
   sortNodeCandidatesForOverview,
+  sortRunningTasksForDisplay,
 } from '../constants/jasna';
 import {
   formatStorageCompactGB,
@@ -140,7 +141,10 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
   };
 
   const runningTasks = useMemo(
-    () => tasks.filter((t) => t.state === 'running' || t.state === 'dispatching'),
+    () =>
+      sortRunningTasksForDisplay(
+        tasks.filter((t) => t.state === 'running' || t.state === 'dispatching'),
+      ),
     [tasks],
   );
 

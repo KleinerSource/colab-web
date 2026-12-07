@@ -36,22 +36,23 @@ struct JasnaTaskCenterView: View {
     @State private var taskPendingCancel: ManagedTask?
     @State private var taskPendingDelete: ManagedTask?
 
+    private struct DerivedState {
+        let runningTasks: [ManagedTask]
+        let sortedNodes: [NodeScheduleCandidate]
+        let pendingDeployCount: Int
+        let queuedTasks: [ManagedTask]
+        let displayedQueuedTasks: [ManagedTask]
+        let readyRunNodes: [NodeScheduleCandidate]
+        let readyTrialNodes: [NodeScheduleCandidate]
+        let allTerminalTasks: [ManagedTask]
+        let historyNodes: [(key: String, name: String)]
+        let filteredHistoryTasks: [ManagedTask]
+        let nodeNamesByKey: [String: String]
+        let colabRuntimeByNode: [String: (createdAt: String, maxRuntimeHours: Double?)]
+    }
+
     private var pool: TaskPoolSnapshot {
         store.taskPool ?? TaskPoolSnapshot()
-    }
-
-    private var sortedNodes: [NodeScheduleCandidate] {
-        TaskCenterHelpers.sortedNodes(pool.nodes, runningTasks: runningTasks)
-    }
-
-    private var pendingDeployCount: Int {
-        pool.nodes.filter {
-            $0.online && $0.overviewReady && !$0.jasnaInstalled && !$0.deployBusy && $0.deployStage != "queued" && $0.deployStage != "deploying"
-        }.count
-    }
-
-    private var runningTasks: [ManagedTask] {
-        pool.tasks.filter { $0.state == .running || $0.state == .dispatching }
     }
 
     private var queuedTasks: [ManagedTask] {
@@ -60,53 +61,168 @@ struct JasnaTaskCenterView: View {
             .sorted { $0.queueOrder < $1.queueOrder }
     }
 
-    private var displayedQueuedTasks: [ManagedTask] {
-        let base = queuedTasks
-        guard let order = optimisticQueueIds, !order.isEmpty else { return base }
-        let byId = Dictionary(uniqueKeysWithValues: base.map { ($0.id, $0) })
-        var ordered = order.compactMap { byId[$0] }
-        let seen = Set(ordered.map(\.id))
-        for mt in base where !seen.contains(mt.id) {
-            ordered.append(mt)
-        }
-        return ordered
-    }
+    private func buildDerivedState() -> DerivedState {
+        let snapshot = pool
+        var running: [ManagedTask] = []
+        var queued: [ManagedTask] = []
+        var terminal: [ManagedTask] = []
 
-    private var allTerminalTasks: [ManagedTask] {
-        pool.tasks.filter { $0.state.isTerminal }
-    }
-
-    private var historyNodes: [(key: String, name: String)] {
-        var seen: [String: String] = [:]
-        var order: [String] = []
-        for mt in allTerminalTasks where !mt.assignedNode.isEmpty {
-            if seen[mt.assignedNode] == nil {
-                seen[mt.assignedNode] = mt.assignedNodeName.isEmpty ? mt.assignedNode : mt.assignedNodeName
-                order.append(mt.assignedNode)
+        for mt in snapshot.tasks {
+            if mt.state == .running || mt.state == .dispatching {
+                running.append(mt)
+            } else if mt.state == .pending || mt.state == .paused {
+                queued.append(mt)
+            } else if mt.state.isTerminal {
+                terminal.append(mt)
             }
         }
-        return order.map { ($0, seen[$0] ?? $0) }
-    }
+        running = TaskCenterHelpers.sortedRunningTasks(running)
+        queued.sort { $0.queueOrder < $1.queueOrder }
 
-    private var filteredHistoryTasks: [ManagedTask] {
-        TaskCenterHelpers.filterHistoryTasks(
-            pool.tasks,
-            stateFilter: historyFilter,
-            nodeFilter: historyNodeFilter,
-            query: historySearchText
+        let sortedNodes = TaskCenterHelpers.sortedNodes(snapshot.nodes, runningTasks: running)
+        var pendingDeployCount = 0
+        var readyRunNodes: [NodeScheduleCandidate] = []
+        var readyTrialNodes: [NodeScheduleCandidate] = []
+        var nodeNamesByKey: [String: String] = [:]
+        nodeNamesByKey.reserveCapacity(sortedNodes.count)
+
+        for node in sortedNodes {
+            nodeNamesByKey[node.nodeKey] = node.name
+            if node.online && node.overviewReady && !node.jasnaInstalled && !node.deployBusy && node.deployStage != "queued" && node.deployStage != "deploying" {
+                pendingDeployCount += 1
+            }
+            if node.eligibleForRun {
+                readyRunNodes.append(node)
+            }
+            if node.eligibleForTrial {
+                readyTrialNodes.append(node)
+            }
+        }
+
+        let displayedQueued: [ManagedTask]
+        if workspaceTab == .activeQueue, let order = optimisticQueueIds, !order.isEmpty {
+            let byId = Dictionary(uniqueKeysWithValues: queued.map { ($0.id, $0) })
+            var ordered = order.compactMap { byId[$0] }
+            let seen = Set(ordered.map(\.id))
+            for mt in queued where !seen.contains(mt.id) {
+                ordered.append(mt)
+            }
+            displayedQueued = ordered
+        } else {
+            displayedQueued = queued
+        }
+
+        var colabRuntimeByNode: [String: (createdAt: String, maxRuntimeHours: Double?)] = [:]
+        let proHours = store.colabRuntimeHoursPro
+        let proPlusHours = store.colabRuntimeHoursProPlus
+        var accountTierById: [String: String] = [:]
+        accountTierById.reserveCapacity(store.accounts.count)
+        for acc in store.accounts {
+            if let tier = acc.subscriptionTier {
+                accountTierById[acc.id] = tier
+            }
+        }
+        for sess in store.sessions where sess.hasRuntimeLimit {
+            guard let createdAt = sess.createdAt, !createdAt.isEmpty else { continue }
+            let maxHours: Double? = {
+                if let h = sess.maxRuntimeHours, h > 0 { return h }
+                if let tier = sess.accountSubscriptionTier, !tier.isEmpty {
+                    return SessionRuntimeStats.maxRuntimeHours(
+                        for: tier,
+                        proHours: proHours,
+                        proPlusHours: proPlusHours
+                    )
+                }
+                if let accId = sess.accountId, let tier = accountTierById[accId] {
+                    return SessionRuntimeStats.maxRuntimeHours(
+                        for: tier,
+                        proHours: proHours,
+                        proPlusHours: proPlusHours
+                    )
+                }
+                return proHours
+            }()
+            let meta = (createdAt: createdAt, maxRuntimeHours: maxHours)
+            if !sess.apiKey.isEmpty {
+                colabRuntimeByNode[sess.apiKey] = meta
+            }
+            if (sess.accountId ?? "").isEmpty && !sess.name.isEmpty && colabRuntimeByNode[sess.name] == nil {
+                colabRuntimeByNode[sess.name] = meta
+            }
+        }
+
+        var historyNodes: [(key: String, name: String)] = []
+        var filteredHistoryTasks: [ManagedTask] = []
+        if workspaceTab == .history {
+            var seenHistoryNodes: [String: String] = [:]
+            var historyNodeOrder: [String] = []
+            for mt in terminal where !mt.assignedNode.isEmpty {
+                let resolvedName = mt.assignedNodeName.isEmpty ? mt.assignedNode : mt.assignedNodeName
+                if nodeNamesByKey[mt.assignedNode] == nil && !mt.assignedNodeName.isEmpty {
+                    nodeNamesByKey[mt.assignedNode] = mt.assignedNodeName
+                }
+                if seenHistoryNodes[mt.assignedNode] == nil {
+                    seenHistoryNodes[mt.assignedNode] = resolvedName
+                    historyNodeOrder.append(mt.assignedNode)
+                }
+            }
+            historyNodes = historyNodeOrder.map { ($0, seenHistoryNodes[$0] ?? $0) }
+            filteredHistoryTasks = TaskCenterHelpers.filterHistoryTasks(
+                terminal,
+                stateFilter: historyFilter,
+                nodeFilter: historyNodeFilter,
+                query: historySearchText
+            )
+        }
+
+        return DerivedState(
+            runningTasks: running,
+            sortedNodes: sortedNodes,
+            pendingDeployCount: pendingDeployCount,
+            queuedTasks: queued,
+            displayedQueuedTasks: displayedQueued,
+            readyRunNodes: readyRunNodes,
+            readyTrialNodes: readyTrialNodes,
+            allTerminalTasks: terminal,
+            historyNodes: historyNodes,
+            filteredHistoryTasks: filteredHistoryTasks,
+            nodeNamesByKey: nodeNamesByKey,
+            colabRuntimeByNode: colabRuntimeByNode
         )
     }
 
     private var taskCenterStack: some View {
-        LazyVStack(alignment: .leading, spacing: 14) {
-            overviewDashboardCard
-            nodeReadinessSection
-            workspaceTabBar
+        let state = buildDerivedState()
+        return LazyVStack(alignment: .leading, spacing: 10) {
+            overviewDashboardCard(pendingDeployCount: state.pendingDeployCount)
+            nodeReadinessSection(sortedNodes: state.sortedNodes, colabMetaByNode: state.colabRuntimeByNode)
+            workspaceTabBar(
+                activeTotal: state.runningTasks.count + state.queuedTasks.count,
+                terminalCount: state.allTerminalTasks.count
+            )
             if workspaceTab == .activeQueue {
-                activeWorkspaceContent
+                activeWorkspaceContent(state: state)
             } else {
-                historyWorkspaceContent
+                historyWorkspaceContent(state: state)
             }
+        }
+        .onDrop(of: [UTType.plainText], isTargeted: nil) { _ in
+            guard draggingQueuedTaskId != nil else { return false }
+            let finalIds = optimisticQueueIds ?? state.displayedQueuedTasks.map(\.id)
+            let moved = hasMovedDuringDrag
+            withAnimation(.easeOut(duration: 0.2)) {
+                activeDragToken = nil
+                draggingQueuedTaskId = nil
+                hasMovedDuringDrag = false
+            }
+            if moved {
+                Task { @MainActor in
+                    await commitQueuedReorder(finalIds)
+                }
+            } else {
+                optimisticQueueIds = nil
+            }
+            return true
         }
     }
 
@@ -184,7 +300,7 @@ struct JasnaTaskCenterView: View {
         }
     }
 
-    private var overviewDashboardCard: some View {
+    private func overviewDashboardCard(pendingDeployCount: Int) -> some View {
         VStack(alignment: .leading, spacing: 11) {
             HStack(alignment: .center, spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -270,7 +386,10 @@ struct JasnaTaskCenterView: View {
         .appCard(padding: 13)
     }
 
-    private var nodeReadinessSection: some View {
+    private func nodeReadinessSection(
+        sortedNodes: [NodeScheduleCandidate],
+        colabMetaByNode: [String: (createdAt: String, maxRuntimeHours: Double?)]
+    ) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             SectionHeaderRow(title: "算力节点状态", count: sortedNodes.count) {
                 if !sortedNodes.isEmpty {
@@ -315,7 +434,7 @@ struct JasnaTaskCenterView: View {
                         ForEach(sortedNodes) { node in
                             let colabMeta = (!node.provider.isEmpty && node.provider.lowercased() != "colab")
                                 ? nil
-                                : colabRuntimeMeta(for: node.nodeKey)
+                                : colabMetaByNode[node.nodeKey]
                             TaskCenterNodeCard(
                                 node: node,
                                 colabCreatedAt: colabMeta?.createdAt,
@@ -331,18 +450,17 @@ struct JasnaTaskCenterView: View {
         }
     }
 
-    private var workspaceTabBar: some View {
-        let activeTotal = runningTasks.count + queuedTasks.count
-        return Picker("任务视图", selection: $workspaceTab) {
+    private func workspaceTabBar(activeTotal: Int, terminalCount: Int) -> some View {
+        Picker("任务视图", selection: $workspaceTab) {
             Text("活跃队列 (\(activeTotal))").tag(WorkspaceTab.activeQueue)
-            Text("历史记录 (\(allTerminalTasks.count))").tag(WorkspaceTab.history)
+            Text("历史记录 (\(terminalCount))").tag(WorkspaceTab.history)
         }
         .pickerStyle(.segmented)
     }
 
     @ViewBuilder
-    private var activeWorkspaceContent: some View {
-        if runningTasks.isEmpty && queuedTasks.isEmpty {
+    private func activeWorkspaceContent(state: DerivedState) -> some View {
+        if state.runningTasks.isEmpty && state.queuedTasks.isEmpty {
             VStack(spacing: 12) {
                 IconBadgeTile(icon: "tray.and.arrow.down", color: .accentColor, size: 42, cornerRadius: 12)
                 Text("当前没有运行或排队中的任务")
@@ -358,234 +476,203 @@ struct JasnaTaskCenterView: View {
             .frame(maxWidth: .infinity)
             .appCard(padding: 20)
         } else {
-            if !runningTasks.isEmpty {
-                VStack(alignment: .leading, spacing: 8) {
-                    SectionHeaderRow(title: "运行中的任务", count: runningTasks.count)
-                    ForEach(runningTasks) { mt in
-                        let colabMeta = mt.assignedNode.isEmpty ? nil : colabRuntimeMeta(for: mt.assignedNode)
-                        RunningManagedTaskCard(
-                            task: mt,
-                            colabCreatedAt: colabMeta?.createdAt,
-                            colabMaxRuntimeHours: colabMeta?.maxRuntimeHours,
-                            isBusy: busyTaskId == mt.id,
-                            onOpenDetail: { onSelectTask(mt) },
-                            onOpenLogs: { onOpenLogs(mt) },
-                            onConfirm: {
-                                Task { await runAction(mt.id) { try await store.api.confirmManagedTask(id: mt.id, answer: "y") } }
-                            },
-                            onRequestStop: {
-                                taskPendingStop = mt
-                            }
-                        )
-                    }
+            if !state.runningTasks.isEmpty {
+                SectionHeaderRow(title: "运行中的任务", count: state.runningTasks.count)
+                ForEach(state.runningTasks) { mt in
+                    let colabMeta = mt.assignedNode.isEmpty ? nil : state.colabRuntimeByNode[mt.assignedNode]
+                    RunningManagedTaskCard(
+                        task: mt,
+                        colabCreatedAt: colabMeta?.createdAt,
+                        colabMaxRuntimeHours: colabMeta?.maxRuntimeHours,
+                        isBusy: busyTaskId == mt.id,
+                        onOpenDetail: { onSelectTask(mt) },
+                        onOpenLogs: { onOpenLogs(mt) },
+                        onConfirm: {
+                            Task { await runAction(mt.id) { try await store.api.confirmManagedTask(id: mt.id, answer: "y") } }
+                        },
+                        onRequestStop: {
+                            taskPendingStop = mt
+                        }
+                    )
                 }
             }
 
-            if !displayedQueuedTasks.isEmpty {
-                VStack(alignment: .leading, spacing: 8) {
-                    SectionHeaderRow(title: "待调度队列", count: displayedQueuedTasks.count) {
-                        if displayedQueuedTasks.count > 1 {
-                            Text("长按操作或拖动排序")
-                                .font(.caption2)
-                                .foregroundColor(.secondary)
-                        }
-                    }
-                    let currentIds = displayedQueuedTasks.map(\.id)
-                    ForEach(Array(displayedQueuedTasks.enumerated()), id: \.element.id) { idx, mt in
-                        queuedCardRow(idx: idx, mt: mt, currentIds: currentIds)
+            if !state.displayedQueuedTasks.isEmpty {
+                SectionHeaderRow(title: "待调度队列", count: state.displayedQueuedTasks.count) {
+                    if state.displayedQueuedTasks.count > 1 {
+                        Text("长按操作或拖动排序")
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
                     }
                 }
-                .onDrop(of: [UTType.plainText], isTargeted: nil) { _ in
-                    let finalIds = optimisticQueueIds ?? displayedQueuedTasks.map(\.id)
-                    let moved = hasMovedDuringDrag
-                    withAnimation(.easeOut(duration: 0.2)) {
-                        activeDragToken = nil
-                        draggingQueuedTaskId = nil
-                        hasMovedDuringDrag = false
-                    }
-                    if moved {
-                        Task { @MainActor in
-                            await commitQueuedReorder(finalIds)
-                        }
-                    } else {
-                        optimisticQueueIds = nil
-                    }
-                    return true
+                .padding(.top, state.runningTasks.isEmpty ? 0 : 4)
+                let currentIds = state.displayedQueuedTasks.map(\.id)
+                ForEach(Array(state.displayedQueuedTasks.enumerated()), id: \.element.id) { idx, mt in
+                    queuedCardRow(idx: idx, mt: mt, currentIds: currentIds, state: state)
                 }
             }
         }
     }
 
     @ViewBuilder
-    private var historyWorkspaceContent: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass")
-                    .font(.caption.weight(.medium))
-                    .foregroundColor(.secondary)
-                TextField("搜索标题、模型或执行节点...", text: $historySearchText)
-                    .font(.subheadline)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                if !historySearchText.isEmpty {
-                    Button {
-                        historySearchText = ""
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.subheadline)
-                            .foregroundColor(.secondary)
+    private func historyWorkspaceContent(state: DerivedState) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.caption.weight(.medium))
+                .foregroundColor(.secondary)
+            TextField("搜索标题、模型或执行节点...", text: $historySearchText)
+                .font(.subheadline)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            if !historySearchText.isEmpty {
+                Button {
+                    historySearchText = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(AppTheme.cardBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(AppTheme.hairlineBorder(for: colorScheme), lineWidth: 0.5)
+        )
+
+        HStack(spacing: 8) {
+            HStack(spacing: 6) {
+                ForEach(TaskCenterHistoryFilter.allCases) { f in
+                    let selected = historyFilter == f
+                    ActionPillButton(
+                        title: f.rawValue,
+                        tint: f == .failed ? .red : .accentColor,
+                        variant: selected ? .primary : .neutral,
+                        size: .mini
+                    ) {
+                        historyFilter = f
                     }
-                    .buttonStyle(.plain)
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
-            .background(AppTheme.cardBackground)
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(AppTheme.hairlineBorder(for: colorScheme), lineWidth: 0.5)
-            )
+            Spacer(minLength: 0)
 
-            HStack(spacing: 8) {
-                HStack(spacing: 6) {
-                    ForEach(TaskCenterHistoryFilter.allCases) { f in
-                        let selected = historyFilter == f
-                        ActionPillButton(
-                            title: f.rawValue,
-                            tint: f == .failed ? .red : .accentColor,
-                            variant: selected ? .primary : .neutral,
-                            size: .mini
-                        ) {
-                            historyFilter = f
+            if state.historyNodes.count > 1 || historyNodeFilter != "all" {
+                Menu {
+                    Button {
+                        historyNodeFilter = "all"
+                    } label: {
+                        HStack {
+                            Text("全部节点")
+                            if historyNodeFilter == "all" {
+                                Image(systemName: "checkmark")
+                            }
                         }
                     }
-                }
-                Spacer(minLength: 0)
-
-                if historyNodes.count > 1 || historyNodeFilter != "all" {
-                    Menu {
+                    Divider()
+                    ForEach(state.historyNodes, id: \.key) { item in
                         Button {
-                            historyNodeFilter = "all"
+                            historyNodeFilter = item.key
                         } label: {
                             HStack {
-                                Text("全部节点")
-                                if historyNodeFilter == "all" {
+                                Text(item.name)
+                                if historyNodeFilter == item.key {
                                     Image(systemName: "checkmark")
                                 }
                             }
                         }
-                        Divider()
-                        ForEach(historyNodes, id: \.key) { item in
-                            Button {
-                                historyNodeFilter = item.key
-                            } label: {
-                                HStack {
-                                    Text(item.name)
-                                    if historyNodeFilter == item.key {
-                                        Image(systemName: "checkmark")
-                                    }
-                                }
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "server.rack")
-                                .font(.caption2)
-                            Text(historyNodeFilter == "all" ? "节点" : (resolveNodeName(historyNodeFilter) ?? "节点"))
-                                .font(.caption.weight(.medium))
-                                .lineLimit(1)
-                            Image(systemName: "chevron.down")
-                                .font(.system(size: 9, weight: .semibold))
-                        }
-                        .foregroundColor(historyNodeFilter == "all" ? .secondary : .accentColor)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 6)
-                        .background(AppTheme.cardBackground)
-                        .clipShape(Capsule())
-                        .overlay(
-                            Capsule()
-                                .strokeBorder(AppTheme.hairlineBorder(for: colorScheme), lineWidth: 0.5)
-                        )
                     }
-                }
-            }
-
-            if filteredHistoryTasks.isEmpty {
-                VStack(spacing: 8) {
-                    Image(systemName: "clock.arrow.circlepath")
-                        .font(.title3)
-                        .foregroundColor(.secondary)
-                    Text(allTerminalTasks.isEmpty ? "暂无历史执行记录" : "当前筛选条件下无匹配记录")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                    if historyFilter != .all || historyNodeFilter != "all" || !historySearchText.isEmpty {
-                        ActionPillButton(title: "重置筛选", tint: .accentColor, variant: .neutral, size: .compact) {
-                            historyFilter = .all
-                            historyNodeFilter = "all"
-                            historySearchText = ""
-                        }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "server.rack")
+                            .font(.caption2)
+                        Text(historyNodeFilter == "all" ? "节点" : (resolveNodeName(historyNodeFilter, from: state.nodeNamesByKey) ?? "节点"))
+                            .font(.caption.weight(.medium))
+                            .lineLimit(1)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 9, weight: .semibold))
                     }
-                }
-                .frame(maxWidth: .infinity)
-                .appCard(padding: 18)
-            } else {
-                ForEach(filteredHistoryTasks) { mt in
-                    HistoryManagedTaskCard(
-                        task: mt,
-                        isBusy: busyTaskId == mt.id,
-                        onOpenDetail: { onSelectTask(mt) },
-                        onResumeInPlace: {
-                            Task {
-                                await runAction(mt.id) {
-                                    _ = try await store.api.retryManagedTask(
-                                        id: mt.id,
-                                        payload: RetryManagedTaskRequest(mode: "resume_in_place")
-                                    )
-                                }
-                            }
-                        },
-                        onRedispatch: {
-                            Task {
-                                await runAction(mt.id) {
-                                    _ = try await store.api.retryManagedTask(
-                                        id: mt.id,
-                                        payload: RetryManagedTaskRequest(mode: "redispatch")
-                                    )
-                                }
-                            }
-                        },
-                        onClone: { onCloneTask(mt) },
-                        onRequestDelete: { taskPendingDelete = mt }
+                    .foregroundColor(historyNodeFilter == "all" ? .secondary : .accentColor)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 6)
+                    .background(AppTheme.cardBackground)
+                    .clipShape(Capsule())
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(AppTheme.hairlineBorder(for: colorScheme), lineWidth: 0.5)
                     )
                 }
             }
         }
+
+        if state.filteredHistoryTasks.isEmpty {
+            VStack(spacing: 8) {
+                Image(systemName: "clock.arrow.circlepath")
+                    .font(.title3)
+                    .foregroundColor(.secondary)
+                Text(state.allTerminalTasks.isEmpty ? "暂无历史执行记录" : "当前筛选条件下无匹配记录")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                if historyFilter != .all || historyNodeFilter != "all" || !historySearchText.isEmpty {
+                    ActionPillButton(title: "重置筛选", tint: .accentColor, variant: .neutral, size: .compact) {
+                        historyFilter = .all
+                        historyNodeFilter = "all"
+                        historySearchText = ""
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .appCard(padding: 18)
+        } else {
+            ForEach(state.filteredHistoryTasks) { mt in
+                HistoryManagedTaskCard(
+                    task: mt,
+                    isBusy: busyTaskId == mt.id,
+                    onOpenDetail: { onSelectTask(mt) },
+                    onResumeInPlace: {
+                        Task {
+                            await runAction(mt.id) {
+                                _ = try await store.api.retryManagedTask(
+                                    id: mt.id,
+                                    payload: RetryManagedTaskRequest(mode: "resume_in_place")
+                                )
+                            }
+                        }
+                    },
+                    onRedispatch: {
+                        Task {
+                            await runAction(mt.id) {
+                                _ = try await store.api.retryManagedTask(
+                                    id: mt.id,
+                                    payload: RetryManagedTaskRequest(mode: "redispatch")
+                                )
+                            }
+                        }
+                    },
+                    onClone: { onCloneTask(mt) },
+                    onRequestDelete: { taskPendingDelete = mt }
+                )
+            }
+        }
     }
 
-    private func readyNodesForMode(_ mode: String) -> [NodeScheduleCandidate] {
-        sortedNodes.filter { mode == "trial" ? $0.eligibleForTrial : $0.eligibleForRun }
-    }
-
-    private func resolveNodeName(_ key: String) -> String? {
+    private func resolveNodeName(_ key: String, from map: [String: String]) -> String? {
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        if let hit = pool.nodes.first(where: { $0.nodeKey == trimmed }) {
-            return hit.name
-        }
-        if let hit = allTerminalTasks.first(where: { $0.assignedNode == trimmed && !$0.assignedNodeName.isEmpty }) {
-            return hit.assignedNodeName
-        }
-        return trimmed
+        return map[trimmed] ?? trimmed
     }
 
     @ViewBuilder
-    private func queuedCardRow(idx: Int, mt: ManagedTask, currentIds: [String]) -> some View {
+    private func queuedCardRow(idx: Int, mt: ManagedTask, currentIds: [String], state: DerivedState) -> some View {
+        let readyNodes = mt.spec.mode == "trial" ? state.readyTrialNodes : state.readyRunNodes
         let card = QueuedManagedTaskCard(
             task: mt,
             index: idx,
-            readyNodes: readyNodesForMode(mt.spec.mode),
-            resolvedTargetName: resolveNodeName(mt.dispatch.targetNode),
+            readyNodes: readyNodes,
+            resolvedTargetName: resolveNodeName(mt.dispatch.targetNode, from: state.nodeNamesByKey),
             isBusy: busyTaskId == mt.id,
             onOpenDetail: { onSelectTask(mt) },
             onTogglePause: {
@@ -675,38 +762,6 @@ struct JasnaTaskCenterView: View {
             try await store.api.reorderManagedTasks(taskIds: ids)
         }
         optimisticQueueIds = nil
-    }
-
-    private func colabRuntimeMeta(for nodeKey: String) -> (createdAt: String, maxRuntimeHours: Double?)? {
-        guard !nodeKey.isEmpty,
-              let sess = store.sessions.first(where: {
-                  $0.apiKey == nodeKey || (($0.accountId ?? "").isEmpty && $0.name == nodeKey)
-              }),
-              sess.hasRuntimeLimit,
-              let createdAt = sess.createdAt,
-              !createdAt.isEmpty else {
-            return nil
-        }
-        let maxHours: Double? = {
-            if let h = sess.maxRuntimeHours, h > 0 { return h }
-            if let tier = sess.accountSubscriptionTier, !tier.isEmpty {
-                return SessionRuntimeStats.maxRuntimeHours(
-                    for: tier,
-                    proHours: store.colabRuntimeHoursPro,
-                    proPlusHours: store.colabRuntimeHoursProPlus
-                )
-            }
-            if let accId = sess.accountId,
-               let acc = store.accounts.first(where: { $0.id == accId }) {
-                return SessionRuntimeStats.maxRuntimeHours(
-                    for: acc.subscriptionTier,
-                    proHours: store.colabRuntimeHoursPro,
-                    proPlusHours: store.colabRuntimeHoursProPlus
-                )
-            }
-            return store.colabRuntimeHoursPro
-        }()
-        return (createdAt: createdAt, maxRuntimeHours: maxHours)
     }
 
     private func runAction(_ id: String, _ work: () async throws -> Void) async {

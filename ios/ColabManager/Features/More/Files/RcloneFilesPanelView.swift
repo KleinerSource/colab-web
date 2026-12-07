@@ -22,6 +22,7 @@ func formatRcloneBytesCompact(_ bytes: Int64) -> String {
 }
 
 struct RcloneFilesPanelView: View {
+    @Environment(\.colorScheme) private var colorScheme
     @EnvironmentObject private var store: AppStore
 
     let session: String
@@ -89,26 +90,30 @@ struct RcloneFilesPanelView: View {
     var body: some View {
         VStack(spacing: 0) {
             ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    quotaCard
-                    navigationControls
-                    breadcrumbStrip
-                    if let opLabel = busyOpLabel {
-                        HStack(spacing: 8) {
-                            ProgressView()
-                                .controlSize(.small)
-                            Text(opLabel)
-                                .font(.caption.weight(.medium))
-                                .foregroundColor(.primary)
-                                .lineLimit(1)
-                            Spacer()
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        quotaCard
+                        navigationControls
+                        breadcrumbStrip
+                        if let opLabel = busyOpLabel {
+                            HStack(spacing: 8) {
+                                ProgressView()
+                                    .controlSize(.small)
+                                Text(opLabel)
+                                    .font(.caption.weight(.medium))
+                                    .foregroundColor(.primary)
+                                    .lineLimit(1)
+                                Spacer()
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(Color.accentColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+                            .transition(.move(edge: .top).combined(with: .opacity))
                         }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .background(Color.accentColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
-                        .transition(.move(edge: .top).combined(with: .opacity))
                     }
-                    directoryContentCard
+                    .padding(.bottom, 12)
+
+                    directoryContentSection
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 10)
@@ -474,82 +479,111 @@ struct RcloneFilesPanelView: View {
         .animation(.easeInOut(duration: 0.16), value: loading || busyOp)
     }
 
-    private var directoryContentCard: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            if loading && result == nil {
-                HStack(spacing: 8) {
-                    ProgressView()
-                    Text("正在加载云盘目录（首次缺省时会自动部署 rclone）...")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+    @ViewBuilder
+    private var directoryContentSection: some View {
+        if loading && result == nil {
+            HStack(spacing: 8) {
+                ProgressView()
+                Text("正在加载云盘目录（首次缺省时会自动部署 rclone）...")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .center)
+            .padding(.vertical, 36)
+            .appCard(padding: 0)
+        } else if !errorMsg.isEmpty {
+            VStack(spacing: 10) {
+                Text(errorMsg)
+                    .font(.caption)
+                    .foregroundColor(.red)
+                    .multilineTextAlignment(.center)
+                HStack(spacing: 10) {
+                    Button("添加 / 管理云盘") {
+                        remoteManagerInitialTab = .add
+                        showRemoteManager = true
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.green)
+                    Button("重新加载") {
+                        Task { await loadDirectory(path: currentPath.isEmpty ? breadcrumbs.remote : currentPath, forceAbout: true) }
+                    }
+                    .buttonStyle(.bordered)
                 }
-                .frame(maxWidth: .infinity, alignment: .center)
-                .padding(.vertical, 36)
-            } else if !errorMsg.isEmpty {
-                VStack(spacing: 10) {
-                    Text(errorMsg)
-                        .font(.caption)
-                        .foregroundColor(.red)
-                        .multilineTextAlignment(.center)
-                    HStack(spacing: 10) {
-                        Button("添加 / 管理云盘") {
-                            remoteManagerInitialTab = .add
-                            showRemoteManager = true
+            }
+            .frame(maxWidth: .infinity)
+            .padding(20)
+            .appCard(padding: 0)
+        } else if let res = result, !res.exists {
+            VStack(spacing: 10) {
+                Image(systemName: "folder.badge.questionmark")
+                    .font(.title2)
+                    .foregroundStyle(.secondary)
+                Text("目录 \(res.path) 尚未创建")
+                    .font(.caption.weight(.semibold))
+                Text("可直接创建此目录以便将本地文件复制到此处，或先返回远端根目录查看已有文件。")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                HStack(spacing: 10) {
+                    if res.path != breadcrumbs.remote {
+                        Button("立即创建此目录") {
+                            Task { await createCurrentMissingDir(res.path) }
                         }
                         .buttonStyle(.borderedProminent)
                         .tint(.green)
-                        Button("重新加载") {
-                            Task { await loadDirectory(path: currentPath.isEmpty ? breadcrumbs.remote : currentPath, forceAbout: true) }
-                        }
-                        .buttonStyle(.bordered)
+                        .disabled(busyOp)
                     }
-                }
-                .frame(maxWidth: .infinity)
-                .padding(20)
-            } else if let res = result, !res.exists {
-                VStack(spacing: 10) {
-                    Image(systemName: "folder.badge.questionmark")
-                        .font(.title2)
-                        .foregroundStyle(.secondary)
-                    Text("目录 \(res.path) 尚未创建")
-                        .font(.caption.weight(.semibold))
-                    Text("可直接创建此目录以便将本地文件复制到此处，或先返回远端根目录查看已有文件。")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                    HStack(spacing: 10) {
-                        if res.path != breadcrumbs.remote {
-                            Button("立即创建此目录") {
-                                Task { await createCurrentMissingDir(res.path) }
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .tint(.green)
-                            .disabled(busyOp)
-                        }
-                        Button("前往 \(breadcrumbs.remote) 根目录") {
-                            Task { await loadDirectory(path: breadcrumbs.remote, forceAbout: false) }
-                        }
-                        .buttonStyle(.bordered)
+                    Button("前往 \(breadcrumbs.remote) 根目录") {
+                        Task { await loadDirectory(path: breadcrumbs.remote, forceAbout: false) }
                     }
+                    .buttonStyle(.bordered)
                 }
-                .frame(maxWidth: .infinity)
-                .padding(24)
-            } else if filteredEntries.isEmpty {
+            }
+            .frame(maxWidth: .infinity)
+            .padding(24)
+            .appCard(padding: 0)
+        } else {
+            let visibleEntries = filteredEntries
+            if visibleEntries.isEmpty {
                 Text(searchQuery.isEmpty ? "当前目录为空" : "未找到匹配的文件或目录")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .center)
                     .padding(.vertical, 36)
+                    .appCard(padding: 0)
             } else {
-                ForEach(Array(filteredEntries.enumerated()), id: \.element.id) { idx, entry in
-                    entryRow(entry)
-                    if idx < filteredEntries.count - 1 {
-                        Divider().opacity(0.4)
+                let totalCount = visibleEntries.count
+                ForEach(Array(visibleEntries.enumerated()), id: \.element.id) { idx, entry in
+                    let isFirst = idx == 0
+                    let isLast = idx == totalCount - 1
+                    let corners: UIRectCorner = {
+                        if isFirst && isLast { return .allCorners }
+                        if isFirst { return [.topLeft, .topRight] }
+                        if isLast { return [.bottomLeft, .bottomRight] }
+                        return []
+                    }()
+                    let rowShape = RoundedCornerShape(
+                        radius: (isFirst || isLast) ? AppTheme.cardRadius : 0,
+                        corners: corners
+                    )
+
+                    VStack(spacing: 0) {
+                        entryRow(entry)
+                        if !isLast {
+                            Divider().opacity(0.4)
+                        }
                     }
+                    .background(AppTheme.cardBackground)
+                    .clipShape(rowShape)
+                    .overlay(
+                        rowShape.strokeBorder(
+                            AppTheme.hairlineBorder(for: colorScheme),
+                            lineWidth: colorScheme == .dark ? 0.5 : 0.67
+                        )
+                    )
                 }
             }
         }
-        .appCard(padding: 0)
     }
 
     private func entryRow(_ entry: RcloneEntry) -> some View {
@@ -961,19 +995,6 @@ struct RcloneFilesPanelView: View {
     }
 
     private static func formatModTime(_ raw: String) -> String {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let d = f.date(from: raw) {
-            let out = DateFormatter()
-            out.dateFormat = "yyyy-MM-dd HH:mm"
-            return out.string(from: d)
-        }
-        let f2 = ISO8601DateFormatter()
-        if let d = f2.date(from: raw) {
-            let out = DateFormatter()
-            out.dateFormat = "yyyy-MM-dd HH:mm"
-            return out.string(from: d)
-        }
-        return raw
+        DateFormatters.formatYearMonthDayHourMinute(raw)
     }
 }

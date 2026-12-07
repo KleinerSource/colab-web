@@ -451,7 +451,7 @@ struct RemoteVideoPickerSheet: View {
                                                 .foregroundStyle(mode == .directory ? .secondary : .primary)
                                                 .lineLimit(1)
                                             if let size = entry.size {
-                                                Text(ByteCountFormatter.string(fromByteCount: size, countStyle: .file))
+                                                Text(DateFormatters.formatBytes(size))
                                                     .font(.caption2)
                                                     .foregroundStyle(.secondary)
                                             }

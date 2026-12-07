@@ -574,4 +574,128 @@ final class ModelDecodingTests: XCTestCase {
         """.data(using: .utf8)!)
         XCTAssertNil(localNode.colabConnectURL)
     }
+
+    func testManagedTaskEffectiveUploadSuffixAndPathFormatter() throws {
+        let decoder = JSONDecoder()
+        let task = try decoder.decode(ManagedTask.self, from: """
+        {
+          "id": "mt_upload_fmt",
+          "title": "wanz-834",
+          "input_source": "url",
+          "spec": {
+            "mode": "run",
+            "model": "ltx-undistilled",
+            "auto_upload": true,
+            "upload_mode": "drive_mount",
+            "upload_suffix": ".bin"
+          },
+          "dispatch": { "mode": "auto" },
+          "state": "running",
+          "output_path": "/root/jasna-work/outputs/wanz-834-LTX-a943b7f7.mp4",
+          "effective_upload_mode": "drive_mount",
+          "effective_upload_dest": "/content/drive/MyDrive/Jasna/output",
+          "effective_upload_suffix": "",
+          "created_at": "2026-12-07T00:23:26Z",
+          "updated_at": "2026-12-07T05:23:26Z"
+        }
+        """.data(using: .utf8)!)
+        XCTAssertEqual(task.effectiveUploadSuffix, "")
+
+        XCTAssertEqual(
+            JasnaUploadPathFormatter.resolveTargetPath(
+                destDir: "/content/drive/MyDrive/Jasna/output",
+                outputPath: task.outputPath,
+                uploadSuffix: task.effectiveUploadSuffix,
+                inputSource: task.inputSource
+            ),
+            "/content/drive/MyDrive/Jasna/output/wanz-834-LTX-a943b7f7.mp4"
+        )
+        XCTAssertEqual(
+            JasnaUploadPathFormatter.resolveTargetPath(
+                destDir: "/root/jasna-archive/",
+                outputPath: "/root/jasna-work/outputs/wanz-834-LTX-a943b7f7.mp4",
+                uploadSuffix: ".zip",
+                inputSource: "url"
+            ),
+            "/root/jasna-archive/wanz-834-LTX-a943b7f7.zip"
+        )
+        XCTAssertEqual(
+            JasnaUploadPathFormatter.resolveTargetPath(
+                destDir: "gdrive:",
+                outputPath: "/root/jasna-work/outputs/wanz-834-LTX-a943b7f7.mp4",
+                uploadSuffix: "bin",
+                inputSource: "remote"
+            ),
+            "gdrive:wanz-834-LTX-a943b7f7.bin"
+        )
+        XCTAssertEqual(
+            JasnaUploadPathFormatter.resolveTargetPath(
+                destDir: "gdrive:Jasna/output",
+                outputPath: "/root/jasna-work/outputs/wanz-834-LTX-a943b7f7.mp4",
+                uploadSuffix: "",
+                inputSource: "remote"
+            ),
+            "gdrive:Jasna/output/wanz-834-LTX-a943b7f7.mp4"
+        )
+        XCTAssertEqual(
+            JasnaUploadPathFormatter.resolveTargetPath(
+                destDir: "/content/drive/MyDrive/Jasna/output",
+                outputPath: "/root/jasna-work/outputs/batch_out",
+                outputDir: "/root/jasna-work/outputs/batch_out",
+                uploadSuffix: ".zip",
+                inputSource: "batch"
+            ),
+            "/content/drive/MyDrive/Jasna/output"
+        )
+    }
+
+    func testDateFormattersCachingAndFormatting() {
+        let fractional = DateFormatters.parseISO8601("2026-12-07T06:30:15.123Z")
+        let basic = DateFormatters.parseISO8601("2026-12-07T06:30:15Z")
+        XCTAssertNotNil(fractional)
+        XCTAssertNotNil(basic)
+        XCTAssertNil(DateFormatters.parseISO8601("   "))
+        XCTAssertEqual(DateFormatters.formatRelative(nil), "-")
+        XCTAssertEqual(DateFormatters.formatRelative("invalid-date"), "-")
+        XCTAssertNotEqual(DateFormatters.formatRelative("2026-12-07T06:30:15Z"), "-")
+        XCTAssertEqual(DateFormatters.formatBytes(nil), "-")
+        XCTAssertNotEqual(DateFormatters.formatBytes(2048), "-")
+        XCTAssertEqual(DateFormatters.formatYearMonthDayHourMinute("raw-text"), "raw-text")
+        XCTAssertFalse(DateFormatters.formatYearMonthDayHourMinute("2026-12-07T06:30:15Z").isEmpty)
+    }
+
+    func testJasnaHelpersParsingAndCleaning() {
+        let sub = JasnaHelpers.parseSubStage("子阶段 2/4 推理中 45%")
+        XCTAssertEqual(sub.ratio, "2/4")
+        XCTAssertEqual(sub.cleaned, "推理中 45%")
+
+        let cleaned = JasnaHelpers.cleanProgressDetail(
+            "[推理修复] 批量 1/3 · clip_01.mp4 (45%) | 12.5 it/s",
+            currentItemName: "clip_01",
+            hasFileIndicator: true
+        )
+        XCTAssertEqual(cleaned, "阶段 45% | 12.5 it/s")
+
+        let cleanedWithExt = JasnaHelpers.cleanProgressDetail(
+            "第 2/5 个 clip_02.mov | 编码中",
+            currentItemName: "clip_02.mov",
+            hasFileIndicator: true
+        )
+        XCTAssertEqual(cleanedWithExt, "编码中")
+
+        let err = JasnaHelpers.cleanErrorMessage("=== [COLAB_STAGE:uploading] === [2026-12-07T06:00:00Z] 上传超时")
+        XCTAssertEqual(err, "上传超时")
+
+        let metrics = JasnaHelpers.parseTaskProgressMetrics("进度 12/20 | 1.85 step/s | 00:42<00:28 | run 03:10 left")
+        XCTAssertEqual(metrics?.stepRatio, "12/20")
+        XCTAssertEqual(metrics?.speedLabel, "1.85 step/s")
+        XCTAssertEqual(metrics?.stageElapsedLabel, "42秒")
+        XCTAssertEqual(metrics?.stageRemainingLabel, "28秒")
+        XCTAssertEqual(metrics?.runRemainingLabel, "3分10秒")
+        XCTAssertTrue(metrics?.isTqdmStyle == true)
+
+        let eta = JasnaHelpers.parseTaskRemainingTime("45%| 12/20 [00:42<00:28, 1.85 step/s] | run 03:10 left", stage: "processing", model: "ltx-undistilled")
+        XCTAssertEqual(eta?.isWholeRun, true)
+        XCTAssertEqual(eta?.primaryLabel, "剩余 3分10秒")
+    }
 }

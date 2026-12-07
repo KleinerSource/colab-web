@@ -1277,10 +1277,93 @@ enum JasnaHelpers {
         }
     }
 
+    private static let subStageRegex = try? NSRegularExpression(pattern: #"^子阶段\s*(\d+/\d+)\s*"#)
+    private static let stagePrefixRegex = try? NSRegularExpression(
+        pattern: #"^\[(?:拉取影片|在线激活|检测扫描|VAE\s*编码|试用推理|AI\s*推理|AI\s*修复|推理修复|试用测速|超分增强|合成导出|编码导出|上传\s*GD)\]\s*(?:[:：|·•]\s*)?"#
+    )
+    private static let batchPrefixRegex = try? NSRegularExpression(pattern: #"^批量\s*\d+\s*/\s*\d+\s*(?:[·•|:]\s*)?"#)
+    private static let nthItemPrefixRegex = try? NSRegularExpression(pattern: #"^第\s*\d+\s*/\s*\d+\s*个\s*(?:[·•|:]\s*)?"#)
+    private static let pctPrefixRegex = try? NSRegularExpression(pattern: #"^\((\d+(?:\.\d+)?%)\)\s*(?:\|\s*)?"#)
+    private static let sepPrefixRegex = try? NSRegularExpression(pattern: #"^[|·•:]\s*"#)
+    private static let errorStagePrefixRegex = try? NSRegularExpression(pattern: #"^(?:===\s*\[COLAB_STAGE:[^\]]+\]\s*===\s*)+"#)
+    private static let errorTimestampPrefixRegex = try? NSRegularExpression(pattern: #"^\[\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}:\d{2}[^\]]*\]\s*"#)
+    private static let colonDurationRegex = try? NSRegularExpression(
+        pattern: #"^(?:(\d+)d\s+)?(\d+):(\d{2})(?::(\d{2}))?$"#,
+        options: [.caseInsensitive]
+    )
+    private static let unitDurationRegex = try? NSRegularExpression(
+        pattern: #"^(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$"#,
+        options: [.caseInsensitive]
+    )
+    private static let runLeftRegex = try? NSRegularExpression(
+        pattern: #"\brun\s+((?:\d+d\s+)?\d+:\d{2}(?::\d{2})?)\s+left\b"#,
+        options: [.caseInsensitive]
+    )
+    private static let stageRemLtRegex = try? NSRegularExpression(
+        pattern: #"<\s*((?:\d+d\s+)?\d+:\d{2}(?::\d{2})?)(?=[,\s\]|]|$)"#,
+        options: [.caseInsensitive]
+    )
+    private static let etaRemRegex = try? NSRegularExpression(
+        pattern: #"(?:\bETA|剩余)\s+((?:\d+d\s+)?\d+:\d{2}(?::\d{2})?|(?:\d+d)?(?:\d+h)?(?:\d+m)?(?:\d+s)?)"#,
+        options: [.caseInsensitive]
+    )
+    private static let stepRatioRegex = try? NSRegularExpression(
+        pattern: #"(?:^|[|\s])(?:进度|步数|帧)?\s*(\d[\d,]*\s*/\s*\d[\d,]*)(?=$|[\s|,\]:\]])"#
+    )
+    private static let inferenceRateRegex = try? NSRegularExpression(
+        pattern: #"(\d+(?:\.\d+)?)\s*(steps?/s|s/steps?|it/s|s/it|frames?/s|fps|f/s)\b"#,
+        options: [.caseInsensitive]
+    )
+    private static let transferRateRegex = try? NSRegularExpression(
+        pattern: #"(\d+(?:\.\d+)?)\s*([KMGTP]i?B/s)\b"#,
+        options: [.caseInsensitive]
+    )
+    private static let elapsedRemPairRegex = try? NSRegularExpression(
+        pattern: #"((?:\d+d\s+)?\d+:\d{2}(?::\d{2})?)\s*<\s*((?:\d+d\s+)?\d+:\d{2}(?::\d{2})?)(?=[,\s\]:|]|$)"#,
+        options: [.caseInsensitive]
+    )
+
+    private static func isASCIIAlnum(_ ch: Character) -> Bool {
+        guard let scalar = ch.unicodeScalars.first, ch.unicodeScalars.count == 1 else { return false }
+        let v = scalar.value
+        return (v >= 48 && v <= 57) || (v >= 65 && v <= 90) || (v >= 97 && v <= 122)
+    }
+
+    private static func stripLeadingItemName(_ rawName: String, from remaining: String) -> String? {
+        guard remaining.hasPrefix(rawName) else { return nil }
+        var idx = remaining.index(remaining.startIndex, offsetBy: rawName.count)
+
+        let hasExt: Bool = {
+            guard let dotIdx = rawName.lastIndex(of: ".") else { return false }
+            let ext = rawName[rawName.index(after: dotIdx)...]
+            return !ext.isEmpty && ext.count <= 8 && ext.allSatisfy { $0.isLetter || $0.isNumber }
+        }()
+
+        if !hasExt, idx < remaining.endIndex, remaining[idx] == "." {
+            var extCursor = remaining.index(after: idx)
+            var extCount = 0
+            while extCursor < remaining.endIndex && extCount < 8 && isASCIIAlnum(remaining[extCursor]) {
+                extCursor = remaining.index(after: extCursor)
+                extCount += 1
+            }
+            if extCount >= 1 {
+                idx = extCursor
+            }
+        }
+
+        if idx < remaining.endIndex {
+            let nextChar = remaining[idx]
+            let isBoundary = nextChar.isWhitespace || nextChar == "(" || nextChar == "|" || nextChar == "·" || nextChar == "•" || nextChar == ":"
+            guard isBoundary else { return nil }
+        }
+
+        return String(remaining[idx...]).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     static func parseSubStage(_ text: String?) -> (ratio: String, cleaned: String) {
         let raw = (text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !raw.isEmpty,
-              let regex = try? NSRegularExpression(pattern: #"^子阶段\s*(\d+/\d+)\s*"#),
+              let regex = subStageRegex,
               let match = regex.firstMatch(in: raw, range: NSRange(raw.startIndex..., in: raw)),
               let ratioRange = Range(match.range(at: 1), in: raw),
               let fullRange = Range(match.range(at: 0), in: raw) else {
@@ -1295,8 +1378,7 @@ enum JasnaHelpers {
         var remaining = (text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !remaining.isEmpty else { return "" }
 
-        let stagePrefixPattern = #"^\[(?:拉取影片|在线激活|检测扫描|VAE\s*编码|试用推理|AI\s*推理|AI\s*修复|推理修复|试用测速|超分增强|合成导出|编码导出|上传\s*GD)\]\s*(?:[:：|·•]\s*)?"#
-        if let stageRegex = try? NSRegularExpression(pattern: stagePrefixPattern),
+        if let stageRegex = stagePrefixRegex,
            let match = stageRegex.firstMatch(in: remaining, range: NSRange(remaining.startIndex..., in: remaining)),
            let range = Range(match.range(at: 0), in: remaining) {
             remaining = String(remaining[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1305,12 +1387,8 @@ enum JasnaHelpers {
         guard hasFileIndicator else { return remaining }
 
         var didStrip = false
-        let prefixPatterns = [
-            #"^批量\s*\d+\s*/\s*\d+\s*(?:[·•|:]\s*)?"#,
-            #"^第\s*\d+\s*/\s*\d+\s*个\s*(?:[·•|:]\s*)?"#
-        ]
-        for pattern in prefixPatterns {
-            if let regex = try? NSRegularExpression(pattern: pattern),
+        for regex in [batchPrefixRegex, nthItemPrefixRegex] {
+            if let regex,
                let match = regex.firstMatch(in: remaining, range: NSRange(remaining.startIndex..., in: remaining)),
                let range = Range(match.range(at: 0), in: remaining) {
                 remaining = String(remaining[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1319,25 +1397,14 @@ enum JasnaHelpers {
             }
         }
 
-        if let rawName = currentItemName?.trimmingCharacters(in: .whitespacesAndNewlines), !rawName.isEmpty {
-            let escapedName = NSRegularExpression.escapedPattern(for: rawName)
-            let hasExt: Bool = {
-                guard let dotIdx = rawName.lastIndex(of: ".") else { return false }
-                let ext = String(rawName[rawName.index(after: dotIdx)...])
-                return !ext.isEmpty && ext.count <= 8 && ext.allSatisfy { $0.isLetter || $0.isNumber }
-            }()
-            let extPart = hasExt ? "" : #"(?:\.[A-Za-z0-9]{1,8})?"#
-            let namePattern = "^" + escapedName + extPart + #"(?=$|[\s(|·•:])"#
-            if let regex = try? NSRegularExpression(pattern: namePattern),
-               let match = regex.firstMatch(in: remaining, range: NSRange(remaining.startIndex..., in: remaining)),
-               let range = Range(match.range(at: 0), in: remaining) {
-                remaining = String(remaining[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
-                didStrip = true
-            }
+        if let rawName = currentItemName?.trimmingCharacters(in: .whitespacesAndNewlines), !rawName.isEmpty,
+           let stripped = stripLeadingItemName(rawName, from: remaining) {
+            remaining = stripped
+            didStrip = true
         }
 
         if didStrip {
-            if let pctRegex = try? NSRegularExpression(pattern: #"^\((\d+(?:\.\d+)?%)\)\s*(?:\|\s*)?"#),
+            if let pctRegex = pctPrefixRegex,
                let match = pctRegex.firstMatch(in: remaining, range: NSRange(remaining.startIndex..., in: remaining)),
                let pctRange = Range(match.range(at: 1), in: remaining),
                let fullRange = Range(match.range(at: 0), in: remaining) {
@@ -1345,7 +1412,7 @@ enum JasnaHelpers {
                 let rest = String(remaining[fullRange.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
                 return rest.isEmpty ? "阶段 \(pct)" : "阶段 \(pct) | \(rest)"
             }
-            if let sepRegex = try? NSRegularExpression(pattern: #"^[|·•:]\s*"#),
+            if let sepRegex = sepPrefixRegex,
                let match = sepRegex.firstMatch(in: remaining, range: NSRange(remaining.startIndex..., in: remaining)),
                let range = Range(match.range(at: 0), in: remaining) {
                 remaining = String(remaining[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1376,14 +1443,12 @@ enum JasnaHelpers {
         let trimmed = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "" }
         var cleaned = trimmed
-        let stagePattern = #"^(?:===\s*\[COLAB_STAGE:[^\]]+\]\s*===\s*)+"#
-        if let regex = try? NSRegularExpression(pattern: stagePattern),
+        if let regex = errorStagePrefixRegex,
            let match = regex.firstMatch(in: cleaned, range: NSRange(cleaned.startIndex..., in: cleaned)),
            let range = Range(match.range(at: 0), in: cleaned) {
             cleaned = String(cleaned[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        let tsPattern = #"^\[\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}:\d{2}[^\]]*\]\s*"#
-        if let regex = try? NSRegularExpression(pattern: tsPattern),
+        if let regex = errorTimestampPrefixRegex,
            let match = regex.firstMatch(in: cleaned, range: NSRange(cleaned.startIndex..., in: cleaned)),
            let range = Range(match.range(at: 0), in: cleaned) {
             cleaned = String(cleaned[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1445,7 +1510,7 @@ enum JasnaHelpers {
         let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !s.isEmpty else { return nil }
 
-        if let regex = try? NSRegularExpression(pattern: #"^(?:(\d+)d\s+)?(\d+):(\d{2})(?::(\d{2}))?$"#, options: [.caseInsensitive]),
+        if let regex = colonDurationRegex,
            let match = regex.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) {
             let days: Double = {
                 guard let r = Range(match.range(at: 1), in: s) else { return 0 }
@@ -1466,7 +1531,7 @@ enum JasnaHelpers {
             return total > 0 ? total : nil
         }
 
-        if let regex = try? NSRegularExpression(pattern: #"^(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$"#, options: [.caseInsensitive]),
+        if let regex = unitDurationRegex,
            let match = regex.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) {
             var hasAny = false
             let val: (Int) -> Double = { idx in
@@ -1486,20 +1551,20 @@ enum JasnaHelpers {
         guard !text.isEmpty else { return nil }
 
         var runRemainingSec: Double?
-        if let regex = try? NSRegularExpression(pattern: #"\brun\s+((?:\d+d\s+)?\d+:\d{2}(?::\d{2})?)\s+left\b"#, options: [.caseInsensitive]),
+        if let regex = runLeftRegex,
            let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
            let r = Range(match.range(at: 1), in: text) {
             runRemainingSec = parseDurationTokenToSec(String(text[r]))
         }
 
         var stageRemainingSec: Double?
-        if let regex = try? NSRegularExpression(pattern: #"<\s*((?:\d+d\s+)?\d+:\d{2}(?::\d{2})?)(?=[,\s\]|]|$)"#, options: [.caseInsensitive]),
+        if let regex = stageRemLtRegex,
            let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
            let r = Range(match.range(at: 1), in: text) {
             stageRemainingSec = parseDurationTokenToSec(String(text[r]))
         }
         if stageRemainingSec == nil,
-           let regex = try? NSRegularExpression(pattern: #"(?:\bETA|剩余)\s+((?:\d+d\s+)?\d+:\d{2}(?::\d{2})?|(?:\d+d)?(?:\d+h)?(?:\d+m)?(?:\d+s)?)"#, options: [.caseInsensitive]),
+           let regex = etaRemRegex,
            let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
            let r = Range(match.range(at: 1), in: text) {
             stageRemainingSec = parseDurationTokenToSec(String(text[r]))
@@ -1551,7 +1616,7 @@ enum JasnaHelpers {
         guard !text.isEmpty else { return nil }
 
         var stepRatio: String?
-        if let regex = try? NSRegularExpression(pattern: #"(?:^|[|\s])(?:进度|步数|帧)?\s*(\d[\d,]*\s*/\s*\d[\d,]*)(?=$|[\s|,\]:\]])"#),
+        if let regex = stepRatioRegex,
            let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
            let r = Range(match.range(at: 1), in: text) {
             stepRatio = String(text[r]).replacingOccurrences(of: " ", with: "")
@@ -1559,7 +1624,7 @@ enum JasnaHelpers {
 
         var speedLabel: String?
         var isInferenceRate = false
-        if let regex = try? NSRegularExpression(pattern: #"(\d+(?:\.\d+)?)\s*(steps?/s|s/steps?|it/s|s/it|frames?/s|fps|f/s)\b"#, options: [.caseInsensitive]),
+        if let regex = inferenceRateRegex,
            let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
            let rNum = Range(match.range(at: 1), in: text),
            let rUnit = Range(match.range(at: 2), in: text) {
@@ -1573,7 +1638,7 @@ enum JasnaHelpers {
             case "s/it": speedLabel = "\(numStr) s/it"
             default: speedLabel = "\(numStr) fps"
             }
-        } else if let regex = try? NSRegularExpression(pattern: #"(\d+(?:\.\d+)?)\s*([KMGTP]i?B/s)\b"#, options: [.caseInsensitive]),
+        } else if let regex = transferRateRegex,
                   let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
                   let rNum = Range(match.range(at: 1), in: text),
                   let rUnit = Range(match.range(at: 2), in: text) {
@@ -1582,7 +1647,7 @@ enum JasnaHelpers {
 
         var stageElapsedLabel: String?
         var stageRemainingLabel: String?
-        if let regex = try? NSRegularExpression(pattern: #"((?:\d+d\s+)?\d+:\d{2}(?::\d{2})?)\s*<\s*((?:\d+d\s+)?\d+:\d{2}(?::\d{2})?)(?=[,\s\]:|]|$)"#, options: [.caseInsensitive]),
+        if let regex = elapsedRemPairRegex,
            let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
            let rElapsed = Range(match.range(at: 1), in: text),
            let rRem = Range(match.range(at: 2), in: text) {
@@ -1597,7 +1662,7 @@ enum JasnaHelpers {
         }
 
         var runRemainingLabel: String?
-        if let regex = try? NSRegularExpression(pattern: #"\brun\s+((?:\d+d\s+)?\d+:\d{2}(?::\d{2})?)\s+left\b"#, options: [.caseInsensitive]),
+        if let regex = runLeftRegex,
            let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
            let r = Range(match.range(at: 1), in: text),
            let runSec = parseDurationTokenToSec(String(text[r])) {

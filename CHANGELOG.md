@@ -2,7 +2,24 @@
 
 本项目所有重要版本变更均记录在此文件中。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，版本号遵循语义化版本规范。
 
+## [0.9.17] - 2026-12-07
+
+### 性能优化
+
+- **全面排查并优化 iOS App 列表滚动卡顿问题**：
+  - **恢复长列表懒加载虚拟化**：消除 [`JasnaStudioView.swift`](ios/ColabManager/Features/Jasna/JasnaStudioView.swift) 与 [`JasnaTaskCenterView.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCenterView.swift) 中的双层嵌套 `LazyVStack` 与中间非懒加载 `VStack` 包裹；将 [`LogCenterView.swift`](ios/ColabManager/Features/More/Logs/LogCenterView.swift)、[`DashboardView.swift`](ios/ColabManager/Features/Dashboard/DashboardView.swift) 与 [`RcloneFilesPanelView.swift`](ios/ColabManager/Features/More/Files/RcloneFilesPanelView.swift) 升级为 `LazyVStack` 按需渲染；对 [`JasnaTaskLogsSheet.swift`](ios/ColabManager/Features/Jasna/JasnaTaskLogsSheet.swift) 与 CLI 日志长文本按 40 行分块渲染，并将 [`FileManagerView.swift`](ios/ColabManager/Features/More/Files/FileManagerView.swift) 目录排序提前至加载完成时单次执行。
+  - **消除离屏渲染与多轮布局开销**：在 [`DesignSystem.swift`](ios/ColabManager/Components/DesignSystem.swift) 中将浅色模式阴影下沉至背景实色层并按需裁剪圆角，新增 `RoundedCornerShape` 供云盘列表逐行按需裁剪；移除 [`LogCenterView.swift`](ios/ColabManager/Features/More/Logs/LogCenterView.swift) 已读日志整卡半透明合成；为 `FlowLayout` 与 `EqualHeightHStack` 实现 `Layout` 尺寸缓存；使用轻量 `ProgressCapsuleFillShape` 替换 `LinearProgressTrack` 与 `StageSegmentBar`（[`JasnaTaskCenterComponents.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCenterComponents.swift)）中的 `GeometryReader`；[`RefreshableSupport.swift`](ios/ColabManager/Components/RefreshableSupport.swift) 在 iOS 16.4+ 跳过冗余 `UIViewRepresentable` 并缓存查找到的 `UIScrollView`。
+  - **缓存主线程格式化器与正则对象**：[`SystemModels.swift`](ios/ColabManager/Core/Models/SystemModels.swift) 中的 `DateFormatters` 改为线程安全复用 `RelativeDateTimeFormatter`、`ByteCountFormatter` 与 `DateFormatter` 并缓存 ISO8601 解析结果；[`JasnaModels.swift`](ios/ColabManager/Core/Models/JasnaModels.swift) 预编译 `JasnaHelpers` 全部常量正则并用纯 Swift 匹配替代动态文件名正则；同步清理 [`RcloneFilesPanelView.swift`](ios/ColabManager/Features/More/Files/RcloneFilesPanelView.swift) 与 [`RemoteVideoPickerSheet.swift`](ios/ColabManager/Features/Jasna/RemoteVideoPickerSheet.swift) 的临时格式化器创建，消除卡片渲染重复解析。
+  - **抑制无效全局重绘与优化 SSE 解析**：为 `TaskPoolSnapshot` 增加忽略 `updatedAt` 的内容比对 [`JasnaTaskPoolModels.swift`](ios/ColabManager/Core/Models/JasnaTaskPoolModels.swift)，配合 [`AppStore.swift`](ios/ColabManager/Core/State/AppStore.swift) 赋值守卫与 [`JasnaStudioView.swift`](ios/ColabManager/Features/Jasna/JasnaStudioView.swift) 在任务中心模式下暂停单节点后台流，避免无关状态刷新打断滚动；[`SSEClient.swift`](ios/ColabManager/Core/Network/SSEClient.swift) 由逐字节异步迭代改为基于 `URLSessionDataDelegate` 的分块解析。
+  - **补充单元测试**：在 [`ModelDecodingTests.swift`](ios/ColabManagerTests/ModelDecodingTests.swift) 与 [`JasnaTaskCenterTests.swift`](ios/ColabManagerTests/JasnaTaskCenterTests.swift) 中新增 `DateFormatters`、`JasnaHelpers` 与 `TaskPoolSnapshot.hasSameContent(as:)` 单元测试。
+
 ## [0.9.16] - 2026-12-07
+
+### 界面与体验优化
+
+- **任务详情中的「当前上传路径」完整展示目标文件名（后端 + Web + iOS）**：
+  - **后端透传生效后缀（[`pool_models.go`](internal/jasna/pool_models.go)、[`task_pool_store.go`](internal/jasna/task_pool_store.go)、[`scheduler.go`](internal/jasna/scheduler.go)）**：`ManagedTask` 新增 `effective_upload_suffix` 字段并在 `SyncNodeOverview` 与 `enrichManagedTaskUploadTarget` 中实时同步。
+  - **Web 与 iOS 完整路径拼接（[`JasnaTaskDetailModal.tsx`](web/src/components/JasnaTaskDetailModal.tsx)、[`types/index.ts`](web/src/types/index.ts)、[`JasnaTaskPoolModels.swift`](ios/ColabManager/Core/Models/JasnaTaskPoolModels.swift)、[`JasnaManagedTaskDetailSheet.swift`](ios/ColabManager/Features/Jasna/JasnaManagedTaskDetailSheet.swift)、[`JasnaTaskDetailSheet.swift`](ios/ColabManager/Features/Jasna/JasnaTaskDetailSheet.swift)）**：单视频任务的「当前上传路径」自动拼接与「实际输出路径」一致的输出文件名并应用当前生效的重命名后缀（如 `.zip`/`.bin`），`batch`/`dir` 批量任务保留目标目录展示。
 
 ### 缺陷修复
 
@@ -10,6 +27,7 @@
   - **后端调度与状态分离（[`scheduler.go`](internal/jasna/scheduler.go)、[`scheduler_test.go`](internal/jasna/scheduler_test.go)）**：先计算基础可用槽位与 GPU/显存过载状态，仅当节点处于空闲且未冷却、未过载时才将低剩余时间标记为 `colab_dispatch_blocked`（暂停派发）；任务运行中或插槽满/GPU 显存过载的节点保持 `eligible_for_run = true` 与 `free_slots = 0`（展示为「满负荷」），同时保留 `checkNodeEligibleForTaskWithForce` 对低剩余时间节点的兜底派发拦截。
   - **Web 节点状态徽标与悬停提示（[`jasna.ts`](web/src/constants/jasna.ts)、[`JasnaTaskCenterPanel.tsx`](web/src/components/JasnaTaskCenterPanel.tsx)）**：明确区分「满负荷 / 暂停 / 未就绪 / 未激活 / 未部署 / 已就绪」6 种状态徽标与排序；移除卡片底部「剩余时间不足」黄色提示行，改为悬停「暂停 / 未就绪 / 满负荷」徽标时通过浮层显示完整原因。
   - **iOS 节点模型解码与徽标弹窗（[`JasnaTaskPoolModels.swift`](ios/ColabManager/Core/Models/JasnaTaskPoolModels.swift)、[`JasnaTaskCenterComponents.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCenterComponents.swift)、[`JasnaTaskCenterTests.swift`](ios/ColabManagerTests/JasnaTaskCenterTests.swift)）**：新增 `license_cooldown_until` 与 `colab_dispatch_*` 字段解码，统一 6 种就绪徽标状态；「暂停」卡片底部不再显示黄色警告，改为点击「暂停」徽标弹出原因说明，并新增节点状态单测。
+- **「运行中的任务」排序调整为新派发/新启动任务排在最后（Web + iOS）**：[`jasna.ts`](web/src/constants/jasna.ts)、[`JasnaTaskCenterPanel.tsx`](web/src/components/JasnaTaskCenterPanel.tsx)、[`JasnaStudio.tsx`](web/src/pages/JasnaStudio.tsx)、[`JasnaTaskCenterComponents.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCenterComponents.swift)、[`JasnaTaskCenterView.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCenterView.swift)、[`JasnaStudioView.swift`](ios/ColabManager/Features/Jasna/JasnaStudioView.swift) 统一按派发/启动时间升序排列运行中任务（先运行在前、新派发在后）。
 - **进度条配色调整**：仅在整任务总剩余时间上保留蓝色高亮（[`TaskStageProgress.tsx`](web/src/components/TaskStageProgress.tsx)、[`JasnaTaskCenterComponents.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCenterComponents.swift)）。
 
 ## [0.9.15] - 2026-12-07

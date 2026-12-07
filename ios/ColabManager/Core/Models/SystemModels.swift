@@ -269,6 +269,10 @@ struct SystemLogsResponse: Codable {
 }
 
 enum DateFormatters {
+    private static let lock = NSLock()
+    private static let maxIsoParseCacheCount = 512
+    private static var isoParseCache: [String: Date] = [:]
+
     private static let isoWithFractional: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -293,27 +297,74 @@ enum DateFormatters {
         return f
     }()
 
-    static func parseISO8601(_ raw: String?) -> Date? {
-        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+    private static let yearMonthDayHourMinute: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd HH:mm"
+        return f
+    }()
+
+    private static let relativeFormatter: RelativeDateTimeFormatter = {
+        let f = RelativeDateTimeFormatter()
+        f.unitsStyle = .short
+        return f
+    }()
+
+    private static let byteCountFormatter: ByteCountFormatter = {
+        let f = ByteCountFormatter()
+        f.countStyle = .file
+        return f
+    }()
+
+    private static func parseISO8601Locked(_ raw: String?) -> Date? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
             return nil
         }
-        return isoWithFractional.date(from: raw) ?? isoBasic.date(from: raw)
+        if let cached = isoParseCache[trimmed] {
+            return cached
+        }
+        guard let parsed = isoWithFractional.date(from: trimmed) ?? isoBasic.date(from: trimmed) else {
+            return nil
+        }
+        if isoParseCache.count >= maxIsoParseCacheCount {
+            isoParseCache.removeAll(keepingCapacity: true)
+        }
+        isoParseCache[trimmed] = parsed
+        return parsed
+    }
+
+    static func parseISO8601(_ raw: String?) -> Date? {
+        lock.lock()
+        defer { lock.unlock() }
+        return parseISO8601Locked(raw)
     }
 
     static func formatShort(_ raw: String?) -> String {
-        guard let d = parseISO8601(raw) else { return "-" }
+        lock.lock()
+        defer { lock.unlock() }
+        guard let d = parseISO8601Locked(raw) else { return "-" }
         return shortDisplay.string(from: d)
     }
 
     static func formatMonthDayHourMinute(_ date: Date) -> String {
-        monthDayHourMinute.string(from: date)
+        lock.lock()
+        defer { lock.unlock() }
+        return monthDayHourMinute.string(from: date)
+    }
+
+    static func formatYearMonthDayHourMinute(_ raw: String?) -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let d = parseISO8601Locked(raw) else {
+            return raw ?? "-"
+        }
+        return yearMonthDayHourMinute.string(from: d)
     }
 
     static func formatRelative(_ raw: String?) -> String {
-        guard let d = parseISO8601(raw) else { return "-" }
-        let formatter = RelativeDateTimeFormatter()
-        formatter.unitsStyle = .short
-        return formatter.localizedString(for: d, relativeTo: Date())
+        lock.lock()
+        defer { lock.unlock() }
+        guard let d = parseISO8601Locked(raw) else { return "-" }
+        return relativeFormatter.localizedString(for: d, relativeTo: Date())
     }
 
     static func formatDuration(_ sec: Double?) -> String {
@@ -329,8 +380,8 @@ enum DateFormatters {
 
     static func formatBytes(_ bytes: Int64?) -> String {
         guard let bytes = bytes, bytes >= 0 else { return "-" }
-        let bcf = ByteCountFormatter()
-        bcf.countStyle = .file
-        return bcf.string(fromByteCount: bytes)
+        lock.lock()
+        defer { lock.unlock() }
+        return byteCountFormatter.string(fromByteCount: bytes)
     }
 }

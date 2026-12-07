@@ -191,16 +191,21 @@ struct JasnaTaskLogsSheet: View {
                 Divider()
 
                 ScrollViewReader { scrollProxy in
+                    let content = viewMode == 0
+                        ? (logs?.logText ?? (loading ? "正在加载日志..." : "暂无日志输出"))
+                        : (logs?.paneText?.isEmpty == false ? logs?.paneText ?? "" : "Tmux 会话暂无快照或已结束")
+                    let chunks = chunkedLogLines(content)
                     ScrollView {
-                        VStack(alignment: .leading, spacing: 0) {
-                            let content = viewMode == 0
-                                ? (logs?.logText ?? (loading ? "正在加载日志..." : "暂无日志输出"))
-                                : (logs?.paneText?.isEmpty == false ? logs?.paneText ?? "" : "Tmux 会话暂无快照或已结束")
-                            Text(content)
-                                .font(.system(size: 11.5, design: .monospaced))
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(12)
-                                .textSelection(.enabled)
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            ForEach(Array(chunks.enumerated()), id: \.offset) { idx, chunk in
+                                Text(chunk)
+                                    .font(.system(size: 11.5, design: .monospaced))
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.horizontal, 12)
+                                    .padding(.top, idx == 0 ? 12 : 0)
+                                    .padding(.bottom, idx == chunks.count - 1 ? 12 : 0)
+                                    .textSelection(.enabled)
+                            }
                             Color.clear
                                 .frame(height: 1)
                                 .id("log_bottom")
@@ -331,10 +336,12 @@ struct JasnaTaskLogsSheet: View {
                         retryDelaySec = 1
                         switch evt {
                         case .taskLogs(let res):
-                            logs = res
+                            if logs != res {
+                                logs = res
+                            }
                             loading = false
                         case .downloadLogs(let res):
-                            logs = JasnaTaskLogs(
+                            let next = JasnaTaskLogs(
                                 taskId: res.batchId,
                                 tmuxAlive: res.tmuxAlive,
                                 stage: res.stage,
@@ -345,6 +352,9 @@ struct JasnaTaskLogsSheet: View {
                                 logText: res.logText,
                                 paneText: res.paneText
                             )
+                            if logs != next {
+                                logs = next
+                            }
                             loading = false
                         case .done:
                             streamDone = true
@@ -365,6 +375,21 @@ struct JasnaTaskLogsSheet: View {
                 retryDelaySec = min(6, retryDelaySec * 2)
             }
         }
+    }
+
+    private func chunkedLogLines(_ text: String, chunkSize: Int = 40) -> [String] {
+        guard !text.isEmpty else { return [""] }
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        guard lines.count > chunkSize else { return [text] }
+        var chunks: [String] = []
+        chunks.reserveCapacity((lines.count + chunkSize - 1) / chunkSize)
+        var start = 0
+        while start < lines.count {
+            let end = min(start + chunkSize, lines.count)
+            chunks.append(lines[start..<end].joined(separator: "\n"))
+            start = end
+        }
+        return chunks
     }
 
     private func loadLogs(silent: Bool = false) async {

@@ -506,7 +506,14 @@ struct JasnaTaskDetailSheet: View {
         case "local_dir": modeLabel = "本机归档"
         default: modeLabel = modeLow
         }
-        let destText = "\(destRaw.isEmpty ? "未配置路径" : destRaw) (\(modeLabel))"
+        let resolvedDest = JasnaUploadPathFormatter.resolveTargetPath(
+            destDir: destRaw,
+            outputPath: task.outputPath,
+            outputDir: task.outputDir,
+            uploadSuffix: task.uploadSuffix,
+            inputSource: task.inputSource
+        )
+        let destText = "\(resolvedDest.isEmpty ? "未配置路径" : resolvedDest) (\(modeLabel))"
         return ("当前上传路径", destText, .blue)
     }
 

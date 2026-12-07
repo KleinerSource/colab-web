@@ -51,6 +51,70 @@ enum TaskCenterHelpers {
         }
     }
 
+    private static func nonEmptyTimestamp(_ raw: String?) -> String? {
+        let trimmed = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    private static func runningTaskSortTime(_ raw: String?) -> TimeInterval? {
+        guard let clean = nonEmptyTimestamp(raw) else { return nil }
+        return DateFormatters.parseISO8601(clean)?.timeIntervalSince1970
+    }
+
+    private static func compareTimestampAscending(_ lhsRaw: String?, _ rhsRaw: String?) -> ComparisonResult {
+        let lhs = nonEmptyTimestamp(lhsRaw)
+        let rhs = nonEmptyTimestamp(rhsRaw)
+        switch (lhs, rhs) {
+        case (nil, nil):
+            return .orderedSame
+        case (nil, _):
+            return .orderedDescending
+        case (_, nil):
+            return .orderedAscending
+        case let (l?, r?):
+            if let lt = runningTaskSortTime(l), let rt = runningTaskSortTime(r) {
+                if lt != rt {
+                    return lt < rt ? .orderedAscending : .orderedDescending
+                }
+                return .orderedSame
+            }
+            return l.compare(r)
+        }
+    }
+
+    static func sortedRunningTasks(_ tasks: [ManagedTask]) -> [ManagedTask] {
+        guard tasks.count > 1 else { return tasks }
+        return tasks.sorted { lhs, rhs in
+            let lPrimary = nonEmptyTimestamp(lhs.dispatchedAt) ?? nonEmptyTimestamp(lhs.startedAt) ?? nonEmptyTimestamp(lhs.createdAt)
+            let rPrimary = nonEmptyTimestamp(rhs.dispatchedAt) ?? nonEmptyTimestamp(rhs.startedAt) ?? nonEmptyTimestamp(rhs.createdAt)
+            let primaryCmp = compareTimestampAscending(lPrimary, rPrimary)
+            if primaryCmp != .orderedSame { return primaryCmp == .orderedAscending }
+
+            let startedCmp = compareTimestampAscending(lhs.startedAt, rhs.startedAt)
+            if startedCmp != .orderedSame { return startedCmp == .orderedAscending }
+
+            let createdCmp = compareTimestampAscending(lhs.createdAt, rhs.createdAt)
+            if createdCmp != .orderedSame { return createdCmp == .orderedAscending }
+
+            return lhs.id < rhs.id
+        }
+    }
+
+    static func sortedActiveStatusTasks(_ tasks: [JasnaTaskStatus]) -> [JasnaTaskStatus] {
+        guard tasks.count > 1 else { return tasks }
+        return tasks.sorted { lhs, rhs in
+            let lPrimary = nonEmptyTimestamp(lhs.startedAt) ?? nonEmptyTimestamp(lhs.createdAt)
+            let rPrimary = nonEmptyTimestamp(rhs.startedAt) ?? nonEmptyTimestamp(rhs.createdAt)
+            let primaryCmp = compareTimestampAscending(lPrimary, rPrimary)
+            if primaryCmp != .orderedSame { return primaryCmp == .orderedAscending }
+
+            let createdCmp = compareTimestampAscending(lhs.createdAt, rhs.createdAt)
+            if createdCmp != .orderedSame { return createdCmp == .orderedAscending }
+
+            return lhs.id < rhs.id
+        }
+    }
+
     static func batchDeploySortRank(_ node: NodeScheduleCandidate) -> Int {
         let isDeploying = node.deployBusy || node.deployStage == "queued" || node.deployStage == "deploying"
         if node.online && !node.jasnaInstalled && !isDeploying { return 0 }
@@ -691,24 +755,19 @@ private struct StageSegmentBar: View {
     }
 
     var body: some View {
-        GeometryReader { geo in
-            let rawWidth = geo.size.width * clamped
-            let fillWidth = clamped > 0 ? max(height, rawWidth) : 0
-            ZStack(alignment: .leading) {
-                Capsule()
-                    .fill(trackColor)
-                if fillWidth > 0 {
-                    Capsule()
-                        .fill(
-                            LinearGradient(
-                                colors: [fillColor.opacity(0.88), fillColor],
-                                startPoint: .leading,
-                                endPoint: .trailing
-                            )
+        ZStack {
+            Capsule()
+                .fill(trackColor)
+            if clamped > 0 {
+                ProgressCapsuleFillShape(fraction: clamped, minWidth: height)
+                    .fill(
+                        LinearGradient(
+                            colors: [fillColor.opacity(0.88), fillColor],
+                            startPoint: .leading,
+                            endPoint: .trailing
                         )
-                        .frame(width: min(geo.size.width, fillWidth))
-                        .animation(.easeInOut(duration: 0.25), value: clamped)
-                }
+                    )
+                    .animation(.easeInOut(duration: 0.25), value: clamped)
             }
         }
         .frame(height: height)
@@ -923,8 +982,8 @@ struct RunningManagedTaskCard: View {
         )
     }
 
-    private var detailText: String {
-        if let metrics = progressMetrics, metrics.isTqdmStyle {
+    private func detailText(metrics: TaskProgressMetrics?) -> String {
+        if let metrics = metrics, metrics.isTqdmStyle {
             let summary = metrics.compactSummary
             if !summary.isEmpty {
                 return summary
@@ -947,6 +1006,10 @@ struct RunningManagedTaskCard: View {
     var body: some View {
         let durationText = TaskCenterHelpers.formatDuration(task.durationSec)
         let runningTint: Color = task.state == .dispatching ? .blue : .green
+        let metrics = progressMetrics
+        let isTqdm = metrics?.isTqdmStyle == true
+        let etaInfo = isTqdm ? remainingTimeInfo : nil
+        let resolvedDetail = isTqdm ? "" : detailText(metrics: metrics)
 
         VStack(alignment: .leading, spacing: 11) {
             VStack(alignment: .leading, spacing: 8) {
@@ -1002,14 +1065,14 @@ struct RunningManagedTaskCard: View {
                 }
 
                 HStack(alignment: .top, spacing: 6) {
-                    if let metrics = progressMetrics, metrics.isTqdmStyle {
-                        TaskProgressMetricsLineView(metrics: metrics, etaInfo: remainingTimeInfo)
+                    if let metrics = metrics, metrics.isTqdmStyle {
+                        TaskProgressMetricsLineView(metrics: metrics, etaInfo: etaInfo)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     } else {
                         Text(
-                            detailText.isEmpty
+                            resolvedDetail.isEmpty
                                 ? stageLabel
-                                : (task.stages.isEmpty ? "\(stageLabel) | \(detailText)" : detailText)
+                                : (task.stages.isEmpty ? "\(stageLabel) | \(resolvedDetail)" : resolvedDetail)
                         )
                         .font(.caption)
                         .foregroundColor(.secondary)

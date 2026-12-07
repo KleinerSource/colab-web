@@ -73,59 +73,190 @@ enum JasnaLogStreamEvent {
     case error(String)
 }
 
+private final class SSEDataStreamSession: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let continuation: AsyncThrowingStream<SSEEvent, Error>.Continuation
+    private let lock = NSLock()
+    private var parser = SSEParser()
+    private var lineBuffer = Data()
+    private var statusCode: Int = 200
+    private var isErrorResponse = false
+    private var errorData = Data()
+    private var isFinished = false
+    private var session: URLSession?
+    private var task: URLSessionDataTask?
+
+    init(continuation: AsyncThrowingStream<SSEEvent, Error>.Continuation) {
+        self.continuation = continuation
+        super.init()
+    }
+
+    func start(request: URLRequest) {
+        let config = URLSessionConfiguration.default
+        let queue = OperationQueue()
+        queue.name = "com.colabweb.manager.sse"
+        queue.maxConcurrentOperationCount = 1
+        let urlSession = URLSession(configuration: config, delegate: self, delegateQueue: queue)
+        let dataTask = urlSession.dataTask(with: request)
+        lock.lock()
+        let alreadyFinished = isFinished
+        if !alreadyFinished {
+            self.session = urlSession
+            self.task = dataTask
+        }
+        lock.unlock()
+        if alreadyFinished {
+            urlSession.invalidateAndCancel()
+        } else {
+            dataTask.resume()
+        }
+    }
+
+    func cancel() {
+        lock.lock()
+        let alreadyFinished = isFinished
+        isFinished = true
+        let activeTask = task
+        let activeSession = session
+        task = nil
+        session = nil
+        lineBuffer.removeAll(keepingCapacity: false)
+        errorData.removeAll(keepingCapacity: false)
+        lock.unlock()
+
+        if !alreadyFinished {
+            continuation.finish()
+        }
+        activeTask?.cancel()
+        activeSession?.invalidateAndCancel()
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            lock.lock()
+            statusCode = http.statusCode
+            isErrorResponse = true
+            lock.unlock()
+        }
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        var eventsToYield: [SSEEvent] = []
+        var terminalError: Error?
+        var shouldFinishError = false
+
+        lock.lock()
+        if isFinished {
+            lock.unlock()
+            return
+        }
+        if isErrorResponse {
+            if errorData.count < 16384 {
+                let remaining = 16384 - errorData.count
+                errorData.append(data.prefix(remaining))
+            }
+            if errorData.count >= 16384 {
+                terminalError = APIClient.parseServerError(status: statusCode, data: errorData)
+                isFinished = true
+                shouldFinishError = true
+                task = nil
+                self.session = nil
+            }
+        } else {
+            var searchStart = data.startIndex
+            while searchStart < data.endIndex {
+                if let newlineIndex = data[searchStart...].firstIndex(of: 0x0A) {
+                    let chunkSlice = data[searchStart..<newlineIndex]
+                    let line: String
+                    if lineBuffer.isEmpty {
+                        line = String(data: chunkSlice, encoding: .utf8) ?? ""
+                    } else {
+                        lineBuffer.append(contentsOf: chunkSlice)
+                        line = String(data: lineBuffer, encoding: .utf8) ?? ""
+                        lineBuffer.removeAll(keepingCapacity: true)
+                    }
+                    if let evt = parser.feedLine(line) {
+                        eventsToYield.append(evt)
+                    }
+                    searchStart = data.index(after: newlineIndex)
+                } else {
+                    lineBuffer.append(contentsOf: data[searchStart...])
+                    break
+                }
+            }
+        }
+        lock.unlock()
+
+        for evt in eventsToYield {
+            continuation.yield(evt)
+        }
+        if shouldFinishError, let terminalError {
+            continuation.finish(throwing: terminalError)
+            dataTask.cancel()
+            session.invalidateAndCancel()
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        var eventsToYield: [SSEEvent] = []
+        var terminalError: Error?
+
+        lock.lock()
+        if isFinished {
+            lock.unlock()
+            return
+        }
+        isFinished = true
+        self.task = nil
+        self.session = nil
+
+        if isErrorResponse {
+            terminalError = APIClient.parseServerError(status: statusCode, data: errorData)
+        } else if let error {
+            if !error.isRequestCancellation {
+                terminalError = error
+            }
+        } else {
+            if !lineBuffer.isEmpty {
+                let line = String(data: lineBuffer, encoding: .utf8) ?? ""
+                lineBuffer.removeAll(keepingCapacity: false)
+                if let evt = parser.feedLine(line) {
+                    eventsToYield.append(evt)
+                }
+            }
+            if let trailing = parser.flush() {
+                eventsToYield.append(trailing)
+            }
+        }
+        lineBuffer.removeAll(keepingCapacity: false)
+        errorData.removeAll(keepingCapacity: false)
+        lock.unlock()
+
+        for evt in eventsToYield {
+            continuation.yield(evt)
+        }
+        if let terminalError {
+            continuation.finish(throwing: terminalError)
+        } else {
+            continuation.finish()
+        }
+        session.finishTasksAndInvalidate()
+    }
+}
+
 enum SSEClient {
     static func streamRawEvents(request: URLRequest) -> AsyncThrowingStream<SSEEvent, Error> {
         AsyncThrowingStream { continuation in
-            let task = Task {
-                do {
-                    let (bytes, response) = try await URLSession.shared.bytes(for: request)
-                    if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-                        var errData = Data()
-                        for try await byte in bytes {
-                            errData.append(byte)
-                            if errData.count >= 16384 { break }
-                        }
-                        throw APIClient.parseServerError(status: http.statusCode, data: errData)
-                    }
-
-                    var parser = SSEParser()
-                    var lineBuffer = Data()
-
-                    for try await byte in bytes {
-                        if Task.isCancelled { break }
-                        if byte == 0x0A { // '\n'
-                            let line = String(data: lineBuffer, encoding: .utf8) ?? ""
-                            lineBuffer.removeAll(keepingCapacity: true)
-                            if let evt = parser.feedLine(line) {
-                                continuation.yield(evt)
-                            }
-                        } else {
-                            lineBuffer.append(byte)
-                        }
-                    }
-
-                    if !lineBuffer.isEmpty {
-                        let line = String(data: lineBuffer, encoding: .utf8) ?? ""
-                        if let evt = parser.feedLine(line) {
-                            continuation.yield(evt)
-                        }
-                    }
-                    if let trailing = parser.flush() {
-                        continuation.yield(trailing)
-                    }
-                    continuation.finish()
-                } catch {
-                    if !Task.isCancelled {
-                        continuation.finish(throwing: error)
-                    } else {
-                        continuation.finish()
-                    }
-                }
-            }
-
+            let streamSession = SSEDataStreamSession(continuation: continuation)
             continuation.onTermination = { _ in
-                task.cancel()
+                streamSession.cancel()
             }
+            streamSession.start(request: request)
         }
     }
 

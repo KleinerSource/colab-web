@@ -368,6 +368,7 @@ struct ManagedTask: Codable, Identifiable, Equatable, Hashable {
     let remotePath: String?
     let effectiveUploadMode: String?
     let effectiveUploadDest: String?
+    let effectiveUploadSuffix: String?
     let totalItems: Int
     let completedItems: Int
     let failedItems: Int
@@ -424,6 +425,7 @@ struct ManagedTask: Codable, Identifiable, Equatable, Hashable {
         case remotePath = "remote_path"
         case effectiveUploadMode = "effective_upload_mode"
         case effectiveUploadDest = "effective_upload_dest"
+        case effectiveUploadSuffix = "effective_upload_suffix"
         case totalItems = "total_items"
         case completedItems = "completed_items"
         case failedItems = "failed_items"
@@ -483,6 +485,7 @@ struct ManagedTask: Codable, Identifiable, Equatable, Hashable {
         remotePath = try c.decodeIfPresent(String.self, forKey: .remotePath)
         effectiveUploadMode = try c.decodeIfPresent(String.self, forKey: .effectiveUploadMode)
         effectiveUploadDest = try c.decodeIfPresent(String.self, forKey: .effectiveUploadDest)
+        effectiveUploadSuffix = try c.decodeIfPresent(String.self, forKey: .effectiveUploadSuffix)
         totalItems = try c.decodeIfPresent(Int.self, forKey: .totalItems) ?? 0
         completedItems = try c.decodeIfPresent(Int.self, forKey: .completedItems) ?? 0
         failedItems = try c.decodeIfPresent(Int.self, forKey: .failedItems) ?? 0
@@ -527,6 +530,73 @@ struct ManagedTask: Codable, Identifiable, Equatable, Hashable {
         if inputSource == "remote" || inputSource == "dir" { return true }
         if inputItem?.source == "remote" { return true }
         return inputItems.contains(where: { $0.source == "remote" })
+    }
+}
+
+enum JasnaUploadPathFormatter {
+    static func resolveTargetPath(
+        destDir: String,
+        outputPath: String?,
+        outputDir: String? = nil,
+        uploadSuffix: String?,
+        inputSource: String?
+    ) -> String {
+        var cleanDest = destDir.trimmingCharacters(in: .whitespacesAndNewlines)
+        while cleanDest.hasSuffix("/") {
+            cleanDest.removeLast()
+        }
+        guard !cleanDest.isEmpty else { return "" }
+        let srcLow = (inputSource ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if srcLow == "batch" || srcLow == "dir" {
+            return cleanDest
+        }
+
+        var cleanOut = (outputPath ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        while cleanOut.hasSuffix("/") || cleanOut.hasSuffix("\\") {
+            cleanOut.removeLast()
+        }
+        var cleanOutDir = (outputDir ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        while cleanOutDir.hasSuffix("/") || cleanOutDir.hasSuffix("\\") {
+            cleanOutDir.removeLast()
+        }
+        guard !cleanOut.isEmpty, cleanOutDir.isEmpty || cleanOut != cleanOutDir else {
+            return cleanDest
+        }
+
+        let baseName: String
+        if let sepIdx = cleanOut.lastIndex(where: { $0 == "/" || $0 == "\\" }) {
+            baseName = String(cleanOut[cleanOut.index(after: sepIdx)...])
+        } else {
+            baseName = cleanOut
+        }
+        guard !baseName.isEmpty, baseName != ".", baseName != ".." else {
+            return cleanDest
+        }
+
+        let uploadName: String
+        let rawSuf = (uploadSuffix ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !rawSuf.isEmpty {
+            let suf = rawSuf.hasPrefix(".") ? rawSuf : "." + rawSuf
+            if baseName != suf && baseName.hasSuffix(suf) {
+                uploadName = baseName
+            } else if baseName.hasPrefix(".") && !baseName.dropFirst().contains(".") {
+                uploadName = baseName + suf
+            } else if let dotIdx = baseName.lastIndex(of: ".") {
+                uploadName = String(baseName[..<dotIdx]) + suf
+            } else {
+                uploadName = baseName + suf
+            }
+        } else {
+            uploadName = baseName
+        }
+
+        if cleanDest.hasSuffix("/" + uploadName) || cleanDest.hasSuffix(":" + uploadName) {
+            return cleanDest
+        }
+        if cleanDest.hasSuffix(":") {
+            return cleanDest + uploadName
+        }
+        return cleanDest + "/" + uploadName
     }
 }
 
@@ -940,6 +1010,12 @@ struct TaskPoolSnapshot: Codable, Equatable {
         summary = try c.decodeIfPresent(TaskPoolSummary.self, forKey: .summary) ?? TaskPoolSummary()
         nodes = try c.decodeIfPresent([NodeScheduleCandidate].self, forKey: .nodes) ?? []
         updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt) ?? ""
+    }
+
+    func hasSameContent(as other: TaskPoolSnapshot) -> Bool {
+        tasks == other.tasks &&
+            summary == other.summary &&
+            nodes == other.nodes
     }
 }
 

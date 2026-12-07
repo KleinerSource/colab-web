@@ -137,7 +137,9 @@ struct JasnaStudioView: View {
     }
 
     private var activeTasks: [JasnaTaskStatus] {
-        (overview?.tasks ?? []).filter { $0.isActive }
+        TaskCenterHelpers.sortedActiveStatusTasks(
+            (overview?.tasks ?? []).filter { $0.isActive }
+        )
     }
 
     private var waitingTasks: [JasnaTaskStatus] {
@@ -231,7 +233,7 @@ struct JasnaStudioView: View {
 
     private var mainContent: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 12) {
                 Picker("工作区模式", selection: $workspaceMode) {
                     Text("任务中心").tag(0)
                     Text("节点管理").tag(1)
@@ -280,10 +282,12 @@ struct JasnaStudioView: View {
                     )
                     .padding(.top, 24)
                 } else {
-                    deviceAndEnvSection
-                    activeAndWaitingTasksSection
-                    historyAndDownloadsSection
-                    tmuxSessionsSection
+                    LazyVStack(alignment: .leading, spacing: 12) {
+                        deviceAndEnvSection
+                        activeAndWaitingTasksSection
+                        historyAndDownloadsSection
+                        tmuxSessionsSection
+                    }
                 }
             }
             .padding(.horizontal, 16)
@@ -390,7 +394,11 @@ struct JasnaStudioView: View {
             }
             .onChange(of: workspaceMode) { nextMode in
                 if nextMode == 0 {
+                    streamTask?.cancel()
+                    streamTask = nil
                     Task { await store.refreshTaskPool() }
+                } else {
+                    startStreaming()
                 }
             }
             .onChange(of: selectedSession) { _ in
@@ -400,7 +408,9 @@ struct JasnaStudioView: View {
                 rcloneQuota = nil
                 selectedDetailTarget = nil
                 selectedDownloadDetailTarget = nil
-                startStreaming()
+                if workspaceMode == 1 {
+                    startStreaming()
+                }
             }
             .onChange(of: overview?.env.rcloneConfigured) { configured in
                 if configured == true, rcloneQuota == nil {
@@ -409,7 +419,9 @@ struct JasnaStudioView: View {
             }
             .onChange(of: autoPoll) { enabled in
                 if enabled {
-                    startStreaming()
+                    if workspaceMode == 1 {
+                        startStreaming()
+                    }
                 } else {
                     streamTask?.cancel()
                 }
@@ -420,8 +432,7 @@ struct JasnaStudioView: View {
                 } else if phase == .active {
                     if workspaceMode == 0 {
                         Task { await store.refreshTaskPool() }
-                    }
-                    if autoPoll {
+                    } else if autoPoll {
                         startStreaming()
                     }
                 }
@@ -1291,9 +1302,12 @@ struct JasnaStudioView: View {
 
     private func startStreaming() {
         streamTask?.cancel()
+        streamTask = nil
         let targetSession = selectedSession
-        guard autoPoll && sessionExists && !targetSession.isEmpty else {
-            streamTask = Task { await loadConfig() }
+        guard workspaceMode == 1 && autoPoll && sessionExists && !targetSession.isEmpty else {
+            if cfgMeta == nil {
+                streamTask = Task { await loadConfig() }
+            }
             return
         }
 
@@ -1305,7 +1319,7 @@ struct JasnaStudioView: View {
             var consecutiveFailures = 0
 
             while !Task.isCancelled {
-                guard autoPoll && sessionExists && selectedSession == targetSession else { break }
+                guard workspaceMode == 1 && autoPoll && sessionExists && selectedSession == targetSession else { break }
                 do {
                     let req = try store.api.jasnaStreamRequest(session: targetSession)
                     for try await evt in SSEClient.streamJasna(request: req) {

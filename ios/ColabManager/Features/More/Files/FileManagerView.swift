@@ -80,13 +80,16 @@ struct FileManagerView: View {
         activeSessions.first(where: { $0.apiKey == selectedSession })
     }
 
-    private var filteredEntries: [FileEntry] {
-        let base = entries.sorted { a, b in
+    private static func sortedEntries(_ items: [FileEntry]) -> [FileEntry] {
+        items.sorted { a, b in
             if a.isDir != b.isDir { return a.isDir }
             return a.name.localizedStandardCompare(b.name) == .orderedAscending
         }
-        guard !searchText.isEmpty else { return base }
-        return base.filter { $0.name.localizedCaseInsensitiveContains(searchText) }
+    }
+
+    private var filteredEntries: [FileEntry] {
+        guard !searchText.isEmpty else { return entries }
+        return entries.filter { $0.name.localizedCaseInsensitiveContains(searchText) }
     }
 
     var body: some View {
@@ -353,23 +356,24 @@ struct FileManagerView: View {
                                     }
                                 }
 
+                                let visibleEntries = filteredEntries
                                 if loading && entries.isEmpty {
                                     HStack {
                                         ProgressView()
                                         Text("正在加载目录...")
                                             .foregroundColor(.secondary)
                                     }
-                                } else if filteredEntries.isEmpty {
+                                } else if visibleEntries.isEmpty {
                                     Text("目录为空或无匹配项")
                                         .foregroundColor(.secondary)
                                 } else {
-                                    ForEach(filteredEntries) { entry in
+                                    ForEach(visibleEntries) { entry in
                                         fileRow(entry)
                                             .tag(entry.path)
                                     }
                                 }
                             } footer: {
-                                if !filteredEntries.isEmpty {
+                                if !entries.isEmpty {
                                     Text("点击文件夹进入目录，长按项目打开全部操作菜单")
                                         .font(.caption2)
                                         .foregroundColor(.secondary)
@@ -1001,7 +1005,7 @@ struct FileManagerView: View {
             guard gen == loadGeneration else { return }
             withAnimation(.easeInOut(duration: 0.16)) {
                 currentPath = res.path
-                entries = res.entries
+                entries = Self.sortedEntries(res.entries)
             }
         } catch {
             guard gen == loadGeneration else { return }

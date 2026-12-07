@@ -2,6 +2,14 @@
 
 本项目所有重要版本变更均记录在此文件中。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，版本号遵循语义化版本规范。
 
+## [0.9.22] - 2026-12-07
+
+### 界面与体验优化
+
+- **记忆「创建 Colab 设备」表单中的加速器规格与重试参数偏好（Web + iOS）**：
+  - **Web（[`ColabDeviceCreateForm.tsx`](web/src/components/ColabDeviceCreateForm.tsx)、[`CreateDeviceModal.tsx`](web/src/components/CreateDeviceModal.tsx)、[`SetupWizardModal.tsx`](web/src/components/SetupWizardModal.tsx)）**：通过 `localStorage`（`colab_create_device_prefs_v1`）持久化用户主动选择的 `hardware`、`retryInterval` 与 `maxRetries`，在新建设备弹窗与引导向导打开时自动校验钳制并回填，同时确保账号权限受限触发的自动回退不会覆盖已记忆的规格偏好。
+  - **iOS（[`ColabDeviceCreateFormView.swift`](ios/ColabManager/Features/Devices/ColabDeviceCreateFormView.swift)）**：通过 `UserDefaults`（`colab.create.hardwarePresetID`、`colab.create.retryIntervalSec`、`colab.create.maxRetries`）持久化与回填对应偏好，自动作用于新建设备页与引导向导，并同样隔离账号受限回退对记忆值的覆盖。
+
 ## [0.9.21] - 2026-12-07
 
 ### 缺陷修复

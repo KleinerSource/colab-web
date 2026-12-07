@@ -34,6 +34,60 @@ export const DEFAULT_COLAB_CREATE_VALUES: Omit<ColabDeviceCreateValues, 'account
   maxRetries: 0,
 };
 
+export const COLAB_CREATE_PREFS_STORAGE_KEY = 'colab_create_device_prefs_v1';
+
+type ColabCreatePrefs = Pick<ColabDeviceCreateValues, 'hardware' | 'retryInterval' | 'maxRetries'>;
+
+function clampRetryInterval(value: unknown, fallback: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  return Math.max(5, Math.min(300, Math.floor(value)));
+}
+
+function clampMaxRetries(value: unknown, fallback: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  return Math.max(0, Math.min(100, Math.floor(value)));
+}
+
+export function loadColabCreateDefaults(): Omit<ColabDeviceCreateValues, 'accountId'> {
+  try {
+    const raw = localStorage.getItem(COLAB_CREATE_PREFS_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_COLAB_CREATE_VALUES };
+    const parsed = JSON.parse(raw) as Partial<ColabCreatePrefs> | null;
+    if (!parsed || typeof parsed !== 'object') return { ...DEFAULT_COLAB_CREATE_VALUES };
+    const hardware =
+      typeof parsed.hardware === 'string' && HARDWARE_PRESETS.some((p) => p.id === parsed.hardware)
+        ? parsed.hardware
+        : DEFAULT_COLAB_CREATE_VALUES.hardware;
+    const retryInterval = clampRetryInterval(parsed.retryInterval, DEFAULT_COLAB_CREATE_VALUES.retryInterval);
+    const maxRetries = clampMaxRetries(parsed.maxRetries, DEFAULT_COLAB_CREATE_VALUES.maxRetries);
+    return {
+      ...DEFAULT_COLAB_CREATE_VALUES,
+      hardware,
+      retryInterval,
+      maxRetries,
+    };
+  } catch {
+    return { ...DEFAULT_COLAB_CREATE_VALUES };
+  }
+}
+
+export function saveColabCreatePrefs(prefs: ColabCreatePrefs): void {
+  try {
+    const hardware =
+      typeof prefs.hardware === 'string' && HARDWARE_PRESETS.some((p) => p.id === prefs.hardware)
+        ? prefs.hardware
+        : DEFAULT_COLAB_CREATE_VALUES.hardware;
+    const payload: ColabCreatePrefs = {
+      hardware,
+      retryInterval: clampRetryInterval(prefs.retryInterval, DEFAULT_COLAB_CREATE_VALUES.retryInterval),
+      maxRetries: clampMaxRetries(prefs.maxRetries, DEFAULT_COLAB_CREATE_VALUES.maxRetries),
+    };
+    localStorage.setItem(COLAB_CREATE_PREFS_STORAGE_KEY, JSON.stringify(payload));
+  } catch {
+    // Ignore storage quota or private mode errors
+  }
+}
+
 export interface ColabDeviceCreateFormProps {
   values: ColabDeviceCreateValues;
   onChange: React.Dispatch<React.SetStateAction<ColabDeviceCreateValues>>;
@@ -194,7 +248,14 @@ export const ColabDeviceCreateForm: React.FC<ColabDeviceCreateFormProps> = ({
         </label>
         <HardwareSelector
           selected={values.hardware}
-          onSelect={(hw) => onChange((prev) => ({ ...prev, hardware: hw }))}
+          onSelect={(hw) => {
+            saveColabCreatePrefs({
+              hardware: hw,
+              retryInterval: values.retryInterval,
+              maxRetries: values.maxRetries,
+            });
+            onChange((prev) => ({ ...prev, hardware: hw }));
+          }}
           balance={effectiveBalance}
           subscriptionTier={effectiveTier}
           subscriptionTierSource={effectiveTierSource}
@@ -259,7 +320,14 @@ export const ColabDeviceCreateForm: React.FC<ColabDeviceCreateFormProps> = ({
                     key={sec}
                     type="button"
                     disabled={submitting}
-                    onClick={() => onChange((prev) => ({ ...prev, retryInterval: sec }))}
+                    onClick={() => {
+                      saveColabCreatePrefs({
+                        hardware: values.hardware,
+                        retryInterval: sec,
+                        maxRetries: values.maxRetries,
+                      });
+                      onChange((prev) => ({ ...prev, retryInterval: sec }));
+                    }}
                     className={`px-2.5 py-1 rounded-lg border font-mono cursor-pointer ${
                       values.retryInterval === sec
                         ? 'border-amber-500 bg-amber-500/20 text-amber-600 dark:text-amber-400 font-semibold'
@@ -277,6 +345,11 @@ export const ColabDeviceCreateForm: React.FC<ColabDeviceCreateFormProps> = ({
                   value={values.retryInterval}
                   onChange={(e) => {
                     const num = Math.max(5, Math.min(300, Math.floor(Number(e.target.value) || 15)));
+                    saveColabCreatePrefs({
+                      hardware: values.hardware,
+                      retryInterval: num,
+                      maxRetries: values.maxRetries,
+                    });
                     onChange((prev) => ({ ...prev, retryInterval: num }));
                   }}
                   className="w-16 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1 font-mono focus:outline-none focus:ring-2 focus:ring-amber-500/50"
@@ -295,6 +368,11 @@ export const ColabDeviceCreateForm: React.FC<ColabDeviceCreateFormProps> = ({
                 value={values.maxRetries}
                 onChange={(e) => {
                   const num = Math.max(0, Math.min(100, Math.floor(Number(e.target.value) || 0)));
+                  saveColabCreatePrefs({
+                    hardware: values.hardware,
+                    retryInterval: values.retryInterval,
+                    maxRetries: num,
+                  });
                   onChange((prev) => ({ ...prev, maxRetries: num }));
                 }}
                 className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1 font-mono focus:outline-none focus:ring-2 focus:ring-amber-500/50"

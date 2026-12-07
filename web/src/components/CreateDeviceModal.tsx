@@ -6,7 +6,7 @@ import type { AccountSummary, Job, UsageInfo } from '../types';
 import { isAccountReadyForColab } from './AccountBadge';
 import {
   ColabDeviceCreateForm,
-  DEFAULT_COLAB_CREATE_VALUES,
+  loadColabCreateDefaults,
   type ColabDeviceCreateValues,
 } from './ColabDeviceCreateForm';
 import { useToast } from './Toast';
@@ -48,7 +48,7 @@ export const CreateDeviceModal: React.FC<CreateDeviceModalProps> = ({
 
   const [values, setValues] = useState<ColabDeviceCreateValues>(() => ({
     accountId: resolvePreferredAccount(),
-    ...DEFAULT_COLAB_CREATE_VALUES,
+    ...loadColabCreateDefaults(),
   }));
   const [submitting, setSubmitting] = useState(false);
 
@@ -58,7 +58,7 @@ export const CreateDeviceModal: React.FC<CreateDeviceModalProps> = ({
     } else {
       setValues({
         accountId: resolvePreferredAccount(),
-        ...DEFAULT_COLAB_CREATE_VALUES,
+        ...loadColabCreateDefaults(),
       });
     }
   }, [open, initialAccountId, defaultAccountId]);

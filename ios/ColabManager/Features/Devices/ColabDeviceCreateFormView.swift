@@ -12,6 +12,41 @@ struct ColabDeviceCreateDraft: Equatable {
 
     static let retryIntervalPresets: [Int] = [10, 15, 30, 60]
 
+    private static let presetDefaultsKey = "colab.create.hardwarePresetID"
+    private static let retryIntervalDefaultsKey = "colab.create.retryIntervalSec"
+    private static let maxRetriesDefaultsKey = "colab.create.maxRetries"
+
+    init(useRemembered: Bool = true) {
+        guard useRemembered else { return }
+        let defaults = UserDefaults.standard
+        if let savedID = defaults.string(forKey: Self.presetDefaultsKey),
+           let matched = HardwarePreset.all.first(where: { $0.id == savedID }) {
+            selectedPresetID = matched.id
+            category = matched.category
+        }
+        if defaults.object(forKey: Self.retryIntervalDefaultsKey) != nil {
+            let raw = defaults.integer(forKey: Self.retryIntervalDefaultsKey)
+            retryIntervalSec = max(5, min(300, raw))
+        }
+        if defaults.object(forKey: Self.maxRetriesDefaultsKey) != nil {
+            let raw = defaults.integer(forKey: Self.maxRetriesDefaultsKey)
+            maxRetries = max(0, min(100, raw))
+        }
+    }
+
+    static func saveRememberedPresetID(_ presetID: String) {
+        guard HardwarePreset.all.contains(where: { $0.id == presetID }) else { return }
+        UserDefaults.standard.set(presetID, forKey: presetDefaultsKey)
+    }
+
+    static func saveRememberedRetryInterval(_ sec: Int) {
+        UserDefaults.standard.set(max(5, min(300, sec)), forKey: retryIntervalDefaultsKey)
+    }
+
+    static func saveRememberedMaxRetries(_ count: Int) {
+        UserDefaults.standard.set(max(0, min(100, count)), forKey: maxRetriesDefaultsKey)
+    }
+
     var selectedPreset: HardwarePreset {
         HardwarePreset.preset(for: selectedPresetID)
     }
@@ -271,6 +306,12 @@ struct ColabDeviceCreateFormSections: View {
         .onChange(of: selectedAccount) { nextAccount in
             draft.enforceRestrictions(for: nextAccount)
         }
+        .onChange(of: draft.retryIntervalSec) { nextSec in
+            ColabDeviceCreateDraft.saveRememberedRetryInterval(nextSec)
+        }
+        .onChange(of: draft.maxRetries) { nextMax in
+            ColabDeviceCreateDraft.saveRememberedMaxRetries(nextMax)
+        }
     }
 }
 
@@ -431,6 +472,7 @@ private struct HardwarePresetPickerSheet: View {
                                 restrictionReason: restriction,
                                 runtimeHoursText: formatRuntimeHours(selectedAccount?.balance, preset.avgCU),
                                 onSelect: {
+                                    ColabDeviceCreateDraft.saveRememberedPresetID(preset.id)
                                     draft.selectedPresetID = preset.id
                                     draft.category = preset.category
                                     draft.enforceRestrictions(for: selectedAccount)

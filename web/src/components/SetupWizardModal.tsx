@@ -44,7 +44,7 @@ import {
 import { AccountAuthForm } from './AddAccountModal';
 import {
   ColabDeviceCreateForm,
-  DEFAULT_COLAB_CREATE_VALUES,
+  loadColabCreateDefaults,
   type ColabDeviceCreateValues,
 } from './ColabDeviceCreateForm';
 import { LocalNodeForm } from './LocalNodeForm';
@@ -109,7 +109,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
   // Colab Create step state (shared form values)
   const [colabValues, setColabValues] = useState<ColabDeviceCreateValues>(() => ({
     accountId: '',
-    ...DEFAULT_COLAB_CREATE_VALUES,
+    ...loadColabCreateDefaults(),
   }));
   const [creatingColab, setCreatingColab] = useState(false);
   const [activeJob, setActiveJob] = useState<Job | null>(null);
@@ -158,7 +158,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
     setShowPreflight(false);
     setColabValues((prev) => ({
       ...prev,
-      ...DEFAULT_COLAB_CREATE_VALUES,
+      ...loadColabCreateDefaults(),
     }));
 
     if (initialSource === 'local') {

@@ -132,65 +132,35 @@ func TestSelectIdleColabSessionsForAutoRelease(t *testing.T) {
 	}
 
 	disabledCfg := config.DefaultConfig()
-	disabledCfg.Accounts = []config.AccountProfile{
-		{
-			ID:                               "acc_ultra",
-			Enabled:                          true,
-			ColabDispatchMinRemainingMinutes: map[string]int{"G4": 240},
-		},
-		{
-			ID:                               "acc_pro",
-			Enabled:                          true,
-			ColabDispatchMinRemainingMinutes: map[string]int{"L4": 45},
-		},
-	}
+	disabledCfg.ColabDispatchMinRemainingMinutesProPlus = map[string]int{"G4": 240}
+	disabledCfg.ColabDispatchMinRemainingMinutesPro = map[string]int{"L4": 45}
 	if got := selectIdleColabSessionsForAutoRelease(sessions, disabledCfg, now, gpuNamesByKey); len(got) != 0 {
-		t.Fatalf("expected no candidates when no account device auto-release is enabled, got %+v", got)
+		t.Fatalf("expected no candidates when no tier device auto-release is enabled, got %+v", got)
 	}
 
-	// Ultra has G4=240m auto-release ON; Pro has L4=45m auto-release OFF and G4 unset.
+	// Pro+ has G4=240m auto-release ON; Pro has L4=45m auto-release OFF and G4 unset.
 	cfgUltraOnly := config.DefaultConfig()
-	cfgUltraOnly.Accounts = []config.AccountProfile{
-		{
-			ID:                               "acc_ultra",
-			Enabled:                          true,
-			ColabDispatchMinRemainingMinutes: map[string]int{"G4": 240},
-			ColabAutoReleaseIdleDevices:      map[string]bool{"G4": true, "T4": true},
-		},
-		{
-			ID:                               "acc_pro",
-			Enabled:                          true,
-			ColabDispatchMinRemainingMinutes: map[string]int{"L4": 45},
-			ColabAutoReleaseIdleDevices:      map[string]bool{"T4": true},
-		},
-	}
+	cfgUltraOnly.ColabDispatchMinRemainingMinutesProPlus = map[string]int{"G4": 240}
+	cfgUltraOnly.ColabAutoReleaseIdleDevicesProPlus = map[string]bool{"G4": true, "T4": true}
+	cfgUltraOnly.ColabDispatchMinRemainingMinutesPro = map[string]int{"L4": 45}
+	cfgUltraOnly.ColabAutoReleaseIdleDevicesPro = map[string]bool{"T4": true}
 	gotUltra := selectIdleColabSessionsForAutoRelease(sessions, cfgUltraOnly, now, gpuNamesByKey)
 	if len(gotUltra) != 2 ||
 		gotUltra[0].TargetKey != "acc_ultra::g4-low" || gotUltra[0].DeviceType != "G4" || gotUltra[0].ThresholdMinutes != 240 ||
 		gotUltra[1].TargetKey != "acc_ultra::g4-from-gpu-name" || gotUltra[1].DeviceType != "G4" || gotUltra[1].ThresholdMinutes != 240 {
-		t.Fatalf("expected only acc_ultra idle G4 sessions with threshold 240m (and acc_pro fresh G4 untouched), got %+v", gotUltra)
+		t.Fatalf("expected only Pro+ idle G4 sessions with threshold 240m (and Pro fresh G4 untouched), got %+v", gotUltra)
 	}
 
 	// Enable Pro L4=45m auto-release too; Pro's freshly created G4 (235m left) must still NOT be selected.
 	cfgBoth := config.DefaultConfig()
-	cfgBoth.Accounts = []config.AccountProfile{
-		{
-			ID:                               "acc_ultra",
-			Enabled:                          true,
-			ColabDispatchMinRemainingMinutes: map[string]int{"G4": 240},
-			ColabAutoReleaseIdleDevices:      map[string]bool{"G4": true, "T4": true},
-		},
-		{
-			ID:                               "acc_pro",
-			Enabled:                          true,
-			ColabDispatchMinRemainingMinutes: map[string]int{"L4": 45},
-			ColabAutoReleaseIdleDevices:      map[string]bool{"L4": true, "T4": true},
-		},
-	}
+	cfgBoth.ColabDispatchMinRemainingMinutesProPlus = map[string]int{"G4": 240}
+	cfgBoth.ColabAutoReleaseIdleDevicesProPlus = map[string]bool{"G4": true, "T4": true}
+	cfgBoth.ColabDispatchMinRemainingMinutesPro = map[string]int{"L4": 45}
+	cfgBoth.ColabAutoReleaseIdleDevicesPro = map[string]bool{"L4": true, "T4": true}
 	gotBoth := selectIdleColabSessionsForAutoRelease(sessions, cfgBoth, now, gpuNamesByKey)
 	if len(gotBoth) != 3 ||
 		gotBoth[2].TargetKey != "acc_pro::l4-low" || gotBoth[2].DeviceType != "L4" || gotBoth[2].ThresholdMinutes != 45 {
-		t.Fatalf("expected acc_ultra G4 + acc_pro L4 (45m) low-remaining idle sessions, got %+v", gotBoth)
+		t.Fatalf("expected Pro+ G4 + Pro L4 (45m) low-remaining idle sessions, got %+v", gotBoth)
 	}
 }
 
@@ -233,9 +203,9 @@ func TestMaybeAutoReleaseIdleColabSessionsStopsEligibleIdleDevice(t *testing.T) 
 	}
 	defer store.Close()
 
-	if _, err := store.UpdateAccount(config.DefaultSystemAccountID, func(a *config.AccountProfile) {
-		a.ColabDispatchMinRemainingMinutes = map[string]int{"T4": 45}
-		a.ColabAutoReleaseIdleDevices = map[string]bool{"T4": true}
+	if _, err := store.Update(func(c *config.AppConfig) {
+		c.ColabDispatchMinRemainingMinutesPro = map[string]int{"T4": 45}
+		c.ColabAutoReleaseIdleDevicesPro = map[string]bool{"T4": true}
 	}); err != nil {
 		t.Fatal(err)
 	}

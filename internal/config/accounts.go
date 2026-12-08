@@ -72,10 +72,8 @@ type AccountProfile struct {
 	HTTPProxy         string                `json:"http_proxy,omitempty"`
 	HTTPSProxy        string                `json:"https_proxy,omitempty"`
 	NoProxy           string                `json:"no_proxy,omitempty"`
-	AlertLowBalance                  *float64              `json:"alert_low_balance,omitempty"`
-	ColabDispatchMinRemainingMinutes map[string]int        `json:"colab_dispatch_min_remaining_minutes,omitempty"`
-	ColabAutoReleaseIdleDevices      map[string]bool       `json:"colab_auto_release_idle_devices,omitempty"`
-	JasnaOverride                    *AccountJasnaOverride `json:"jasna_override,omitempty"`
+	AlertLowBalance *float64              `json:"alert_low_balance,omitempty"`
+	JasnaOverride   *AccountJasnaOverride `json:"jasna_override,omitempty"`
 	Notes             string                `json:"notes,omitempty"`
 	CreatedAt         time.Time             `json:"created_at,omitempty"`
 }
@@ -223,8 +221,6 @@ func cloneAccount(src AccountProfile) AccountProfile {
 		v := *src.AlertLowBalance
 		cp.AlertLowBalance = &v
 	}
-	cp.ColabDispatchMinRemainingMinutes = cloneIntMap(src.ColabDispatchMinRemainingMinutes)
-	cp.ColabAutoReleaseIdleDevices = cloneBoolMap(src.ColabAutoReleaseIdleDevices)
 	cp.JasnaOverride = cloneJasnaOverride(src.JasnaOverride)
 	return cp
 }
@@ -278,93 +274,10 @@ func normalizeAccountProfile(acc AccountProfile, idx int) (AccountProfile, bool)
 		v := 0.0
 		acc.AlertLowBalance = &v
 	}
-	acc.ColabDispatchMinRemainingMinutes = NormalizeColabDispatchMinRemainingMinutes(acc.ColabDispatchMinRemainingMinutes)
-	acc.ColabAutoReleaseIdleDevices = NormalizeColabAutoReleaseIdleDevices(acc.ColabAutoReleaseIdleDevices)
 
 	acc.JasnaOverride = nil
 
 	return acc, true
-}
-
-// ColabDispatchMinRemainingMinutesForDevice returns the per-account dispatch min remaining minutes for deviceType (0 if unrestricted).
-func (a AccountProfile) ColabDispatchMinRemainingMinutesForDevice(deviceType string) int {
-	key := NormalizeColabDeviceTypeKey(deviceType)
-	if key == "" {
-		return 0
-	}
-	mins := a.ColabDispatchMinRemainingMinutes[key]
-	if mins <= 0 {
-		return 0
-	}
-	return mins
-}
-
-// ColabAutoReleaseThresholdMinutesForDevice returns the remaining-minutes threshold and enabled status for idle auto-release of deviceType.
-func (a AccountProfile) ColabAutoReleaseThresholdMinutesForDevice(deviceType string) (int, bool) {
-	key := NormalizeColabDeviceTypeKey(deviceType)
-	if key == "" || !a.ColabAutoReleaseIdleDevices[key] {
-		return 0, false
-	}
-	mins := a.ColabDispatchMinRemainingMinutes[key]
-	if mins <= 0 {
-		return 0, false
-	}
-	return mins, true
-}
-
-// HasAnyColabAutoReleaseIdleEnabled reports whether this account has at least one device type with both auto-release enabled and a positive dispatch threshold.
-func (a AccountProfile) HasAnyColabAutoReleaseIdleEnabled() bool {
-	for key, enabled := range a.ColabAutoReleaseIdleDevices {
-		if !enabled {
-			continue
-		}
-		if a.ColabDispatchMinRemainingMinutes[key] > 0 {
-			return true
-		}
-	}
-	return false
-}
-
-// FindAccountForPolicy performs an exact account lookup by ID (defaulting empty ID to DefaultSystemAccountID) without falling back to other accounts.
-func (c AppConfig) FindAccountForPolicy(accountID string) (AccountProfile, bool) {
-	id := strings.ToLower(strings.TrimSpace(accountID))
-	if id == "" {
-		id = DefaultSystemAccountID
-	}
-	for _, acc := range c.Accounts {
-		if acc.ID == id {
-			return cloneAccount(acc), true
-		}
-	}
-	return AccountProfile{}, false
-}
-
-// ColabDispatchMinRemainingMinutesForAccountDevice returns the configured dispatch min remaining minutes for accountID and deviceType (0 if none).
-func (c AppConfig) ColabDispatchMinRemainingMinutesForAccountDevice(accountID, deviceType string) int {
-	acc, ok := c.FindAccountForPolicy(accountID)
-	if !ok {
-		return 0
-	}
-	return acc.ColabDispatchMinRemainingMinutesForDevice(deviceType)
-}
-
-// ColabAutoReleaseThresholdMinutesForAccountDevice returns the idle auto-release threshold in minutes and enabled status for accountID and deviceType.
-func (c AppConfig) ColabAutoReleaseThresholdMinutesForAccountDevice(accountID, deviceType string) (int, bool) {
-	acc, ok := c.FindAccountForPolicy(accountID)
-	if !ok {
-		return 0, false
-	}
-	return acc.ColabAutoReleaseThresholdMinutesForDevice(deviceType)
-}
-
-// HasAnyColabAutoReleaseIdleEnabled reports whether any configured account has at least one device type with idle auto-release enabled.
-func (c AppConfig) HasAnyColabAutoReleaseIdleEnabled() bool {
-	for _, acc := range c.Accounts {
-		if acc.HasAnyColabAutoReleaseIdleEnabled() {
-			return true
-		}
-	}
-	return false
 }
 
 func normalizeAccountsConfig(cfg *AppConfig) {

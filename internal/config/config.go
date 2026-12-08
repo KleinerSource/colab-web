@@ -135,9 +135,13 @@ type AppConfig struct {
 	NoProxy                   string           `json:"no_proxy"`
 	AlertLowBalance           float64          `json:"alert_low_balance"`
 	RuntimeAlertIntervalHours int              `json:"runtime_alert_interval_hours"`
-	ColabRuntimeHoursPro     float64 `json:"colab_runtime_hours_pro"`
-	ColabRuntimeHoursProPlus float64 `json:"colab_runtime_hours_pro_plus"`
-	AutoRefreshSec           int     `json:"auto_refresh_sec"`
+	ColabRuntimeHoursPro                    float64         `json:"colab_runtime_hours_pro"`
+	ColabRuntimeHoursProPlus                float64         `json:"colab_runtime_hours_pro_plus"`
+	ColabDispatchMinRemainingMinutesPro     map[string]int  `json:"colab_dispatch_min_remaining_minutes_pro,omitempty"`
+	ColabDispatchMinRemainingMinutesProPlus map[string]int  `json:"colab_dispatch_min_remaining_minutes_pro_plus,omitempty"`
+	ColabAutoReleaseIdleDevicesPro          map[string]bool `json:"colab_auto_release_idle_devices_pro,omitempty"`
+	ColabAutoReleaseIdleDevicesProPlus      map[string]bool `json:"colab_auto_release_idle_devices_pro_plus,omitempty"`
+	AutoRefreshSec                          int             `json:"auto_refresh_sec"`
 	Language                  string           `json:"language"`
 	DefaultAccountID          string                           `json:"default_account_id,omitempty"`
 	Accounts                  []AccountProfile                 `json:"accounts,omitempty"`
@@ -515,6 +519,87 @@ func ResolveColabDeviceType(accelerator, hardware, variant string, gpuNames ...s
 	return "CPU"
 }
 
+// Colab subscription policy tier keys used for dispatch minimum remaining & idle auto-release rules.
+const (
+	ColabTierPro     = "pro"
+	ColabTierProPlus = "pro_plus"
+)
+
+// ResolveColabPolicyTier maps a Colab account subscription tier string to the canonical policy bucket ("pro_plus" for Ultra/Pro+, "pro" for Pro/Pay-As-You-Go/Free/unknown).
+func ResolveColabPolicyTier(subscriptionTier string) string {
+	switch strings.ToLower(strings.TrimSpace(subscriptionTier)) {
+	case ColabTierProPlus, "pro+", "proplus", "ultra", "google_ai_ultra":
+		return ColabTierProPlus
+	default:
+		return ColabTierPro
+	}
+}
+
+// ColabDispatchMinRemainingMinutesForTierDevice returns the configured dispatch min remaining minutes for subscriptionTier and deviceType (0 if unrestricted).
+func (c AppConfig) ColabDispatchMinRemainingMinutesForTierDevice(subscriptionTier, deviceType string) int {
+	key := NormalizeColabDeviceTypeKey(deviceType)
+	if key == "" {
+		return 0
+	}
+	var src map[string]int
+	if ResolveColabPolicyTier(subscriptionTier) == ColabTierProPlus {
+		src = c.ColabDispatchMinRemainingMinutesProPlus
+	} else {
+		src = c.ColabDispatchMinRemainingMinutesPro
+	}
+	mins := src[key]
+	if mins <= 0 {
+		return 0
+	}
+	return mins
+}
+
+// ColabAutoReleaseThresholdMinutesForTierDevice returns the idle auto-release threshold in minutes and enabled status for subscriptionTier and deviceType.
+func (c AppConfig) ColabAutoReleaseThresholdMinutesForTierDevice(subscriptionTier, deviceType string) (int, bool) {
+	key := NormalizeColabDeviceTypeKey(deviceType)
+	if key == "" {
+		return 0, false
+	}
+	var toggles map[string]bool
+	var limits map[string]int
+	if ResolveColabPolicyTier(subscriptionTier) == ColabTierProPlus {
+		toggles = c.ColabAutoReleaseIdleDevicesProPlus
+		limits = c.ColabDispatchMinRemainingMinutesProPlus
+	} else {
+		toggles = c.ColabAutoReleaseIdleDevicesPro
+		limits = c.ColabDispatchMinRemainingMinutesPro
+	}
+	if !toggles[key] {
+		return 0, false
+	}
+	mins := limits[key]
+	if mins <= 0 {
+		return 0, false
+	}
+	return mins, true
+}
+
+// HasAnyColabAutoReleaseIdleEnabled reports whether either policy tier has at least one device type with idle auto-release enabled and a positive threshold.
+func (c AppConfig) HasAnyColabAutoReleaseIdleEnabled() bool {
+	hasEnabled := func(toggles map[string]bool, limits map[string]int) bool {
+		for rawKey, enabled := range toggles {
+			if !enabled {
+				continue
+			}
+			key := NormalizeColabDeviceTypeKey(rawKey)
+			if key == "" {
+				continue
+			}
+			if limits[key] > 0 {
+				return true
+			}
+		}
+		return false
+	}
+	return hasEnabled(c.ColabAutoReleaseIdleDevicesPro, c.ColabDispatchMinRemainingMinutesPro) ||
+		hasEnabled(c.ColabAutoReleaseIdleDevicesProPlus, c.ColabDispatchMinRemainingMinutesProPlus)
+}
+
 func cloneIntMap(src map[string]int) map[string]int {
 	if len(src) == 0 {
 		return nil
@@ -663,6 +748,10 @@ func normalizeConfig(cfg *AppConfig) {
 	}
 	cfg.ColabRuntimeHoursPro = NormalizeColabRuntimeHours(cfg.ColabRuntimeHoursPro, DefaultColabRuntimeHoursPro)
 	cfg.ColabRuntimeHoursProPlus = NormalizeColabRuntimeHours(cfg.ColabRuntimeHoursProPlus, DefaultColabRuntimeHoursProPlus)
+	cfg.ColabDispatchMinRemainingMinutesPro = NormalizeColabDispatchMinRemainingMinutes(cfg.ColabDispatchMinRemainingMinutesPro)
+	cfg.ColabDispatchMinRemainingMinutesProPlus = NormalizeColabDispatchMinRemainingMinutes(cfg.ColabDispatchMinRemainingMinutesProPlus)
+	cfg.ColabAutoReleaseIdleDevicesPro = NormalizeColabAutoReleaseIdleDevices(cfg.ColabAutoReleaseIdleDevicesPro)
+	cfg.ColabAutoReleaseIdleDevicesProPlus = NormalizeColabAutoReleaseIdleDevices(cfg.ColabAutoReleaseIdleDevicesProPlus)
 	if cfg.AutoRefreshSec < 0 {
 		cfg.AutoRefreshSec = 0
 	}
@@ -925,6 +1014,10 @@ func Sanitized(cfg AppConfig) AppConfig {
 		copy(presets, cfg.Jasna.TaskPresets)
 		cfg.Jasna.TaskPresets = presets
 	}
+	cfg.ColabDispatchMinRemainingMinutesPro = cloneIntMap(cfg.ColabDispatchMinRemainingMinutesPro)
+	cfg.ColabDispatchMinRemainingMinutesProPlus = cloneIntMap(cfg.ColabDispatchMinRemainingMinutesProPlus)
+	cfg.ColabAutoReleaseIdleDevicesPro = cloneBoolMap(cfg.ColabAutoReleaseIdleDevicesPro)
+	cfg.ColabAutoReleaseIdleDevicesProPlus = cloneBoolMap(cfg.ColabAutoReleaseIdleDevicesProPlus)
 	if cfg.Accounts != nil {
 		accs := cloneAccounts(cfg.Accounts)
 		for i := range accs {
@@ -977,6 +1070,10 @@ func cloneAppConfig(cfg AppConfig) AppConfig {
 		copy(presets, cfg.Jasna.TaskPresets)
 		cfg.Jasna.TaskPresets = presets
 	}
+	cfg.ColabDispatchMinRemainingMinutesPro = cloneIntMap(cfg.ColabDispatchMinRemainingMinutesPro)
+	cfg.ColabDispatchMinRemainingMinutesProPlus = cloneIntMap(cfg.ColabDispatchMinRemainingMinutesProPlus)
+	cfg.ColabAutoReleaseIdleDevicesPro = cloneBoolMap(cfg.ColabAutoReleaseIdleDevicesPro)
+	cfg.ColabAutoReleaseIdleDevicesProPlus = cloneBoolMap(cfg.ColabAutoReleaseIdleDevicesProPlus)
 	cfg.Accounts = cloneAccounts(cfg.Accounts)
 	cfg.ColabSessionOverrides = cloneColabSessionOverrides(cfg.ColabSessionOverrides)
 	cfg.LocalNode.JasnaOverride = cloneJasnaOverride(cfg.LocalNode.JasnaOverride)

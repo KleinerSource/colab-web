@@ -47,8 +47,6 @@ struct AccountSummary: Codable, Identifiable, Equatable, Hashable {
     let httpsProxy: String?
     let noProxy: String?
     let alertLowBalance: Double?
-    let colabDispatchMinRemainingMinutes: [String: Int]
-    let colabAutoReleaseIdleDevices: [String: Bool]
     let jasnaOverride: AccountJasnaOverride?
     let notes: String?
     let createdAt: String?
@@ -88,8 +86,6 @@ struct AccountSummary: Codable, Identifiable, Equatable, Hashable {
         case httpsProxy = "https_proxy"
         case noProxy = "no_proxy"
         case alertLowBalance = "alert_low_balance"
-        case colabDispatchMinRemainingMinutes = "colab_dispatch_min_remaining_minutes"
-        case colabAutoReleaseIdleDevices = "colab_auto_release_idle_devices"
         case jasnaOverride = "jasna_override"
         case notes
         case createdAt = "created_at"
@@ -130,8 +126,6 @@ struct AccountSummary: Codable, Identifiable, Equatable, Hashable {
         httpsProxy = try c.decodeIfPresent(String.self, forKey: .httpsProxy)
         noProxy = try c.decodeIfPresent(String.self, forKey: .noProxy)
         alertLowBalance = try c.decodeIfPresent(Double.self, forKey: .alertLowBalance)
-        colabDispatchMinRemainingMinutes = try c.decodeIfPresent([String: Int].self, forKey: .colabDispatchMinRemainingMinutes) ?? [:]
-        colabAutoReleaseIdleDevices = try c.decodeIfPresent([String: Bool].self, forKey: .colabAutoReleaseIdleDevices) ?? [:]
         jasnaOverride = try c.decodeIfPresent(AccountJasnaOverride.self, forKey: .jasnaOverride)
         notes = try c.decodeIfPresent(String.self, forKey: .notes)
         createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt)
@@ -278,8 +272,6 @@ struct OAuthExchangeRequest: Encodable {
     let httpsProxy: String?
     let noProxy: String?
     let alertLowBalance: Double?
-    let colabDispatchMinRemainingMinutes: [String: Int]
-    let colabAutoReleaseIdleDevices: [String: Bool]
     let jasnaOverride: AccountJasnaOverride?
     let notes: String?
     let setDefault: Bool?
@@ -294,8 +286,6 @@ struct OAuthExchangeRequest: Encodable {
         case httpsProxy = "https_proxy"
         case noProxy = "no_proxy"
         case alertLowBalance = "alert_low_balance"
-        case colabDispatchMinRemainingMinutes = "colab_dispatch_min_remaining_minutes"
-        case colabAutoReleaseIdleDevices = "colab_auto_release_idle_devices"
         case jasnaOverride = "jasna_override"
         case notes
         case setDefault = "set_default"
@@ -335,8 +325,6 @@ struct CreateAccountRequest: Encodable {
     let httpsProxy: String?
     let noProxy: String?
     let alertLowBalance: Double?
-    let colabDispatchMinRemainingMinutes: [String: Int]
-    let colabAutoReleaseIdleDevices: [String: Bool]
     let jasnaOverride: AccountJasnaOverride?
     let notes: String?
     let setDefault: Bool?
@@ -353,8 +341,6 @@ struct CreateAccountRequest: Encodable {
         case httpsProxy = "https_proxy"
         case noProxy = "no_proxy"
         case alertLowBalance = "alert_low_balance"
-        case colabDispatchMinRemainingMinutes = "colab_dispatch_min_remaining_minutes"
-        case colabAutoReleaseIdleDevices = "colab_auto_release_idle_devices"
         case jasnaOverride = "jasna_override"
         case notes
         case setDefault = "set_default"
@@ -371,8 +357,6 @@ struct UpdateAccountRequest: Encodable {
     var noProxy: String?
     var alertLowBalance: Double?
     var clearAlertLowBalance: Bool?
-    var colabDispatchMinRemainingMinutes: [String: Int]?
-    var colabAutoReleaseIdleDevices: [String: Bool]?
     var jasnaOverride: AccountJasnaOverride?
     var clearJasnaOverride: Bool?
     var clearRcloneConfig: Bool?
@@ -390,8 +374,6 @@ struct UpdateAccountRequest: Encodable {
         case noProxy = "no_proxy"
         case alertLowBalance = "alert_low_balance"
         case clearAlertLowBalance = "clear_alert_low_balance"
-        case colabDispatchMinRemainingMinutes = "colab_dispatch_min_remaining_minutes"
-        case colabAutoReleaseIdleDevices = "colab_auto_release_idle_devices"
         case jasnaOverride = "jasna_override"
         case clearJasnaOverride = "clear_jasna_override"
         case clearRcloneConfig = "clear_rclone_config"

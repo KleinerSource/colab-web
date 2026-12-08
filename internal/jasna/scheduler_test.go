@@ -5170,10 +5170,13 @@ func TestEvaluateNodesBlocksColabBelowDeviceDispatchRemainingHours(t *testing.T)
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.UpdateAccount(config.DefaultSystemAccountID, func(a *config.AccountProfile) {
-		a.ColabDispatchMinRemainingMinutes = map[string]int{
+	if _, err := store.Update(func(c *config.AppConfig) {
+		c.ColabDispatchMinRemainingMinutesProPlus = map[string]int{
 			"G4": 240,
 			"L4": 60,
+		}
+		c.ColabDispatchMinRemainingMinutesPro = map[string]int{
+			"L4": 20,
 		}
 	}); err != nil {
 		t.Fatal(err)
@@ -5184,9 +5187,6 @@ func TestEvaluateNodesBlocksColabBelowDeviceDispatchRemainingHours(t *testing.T)
 		Enabled:         true,
 		AuthType:        config.AuthTypeADCFile,
 		CredentialsPath: filepath.Join(tmp, "acc_pro_creds.json"),
-		ColabDispatchMinRemainingMinutes: map[string]int{
-			"L4": 20,
-		},
 	})
 	if err != nil {
 		t.Fatal(err)

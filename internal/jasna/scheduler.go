@@ -818,14 +818,10 @@ func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 			}
 			deviceType := config.ResolveColabDeviceType(sess.Accelerator, sess.Hardware, sess.Variant, gpuNames...)
 			cand.ColabDeviceType = deviceType
-			accountID := strings.TrimSpace(sess.AccountID)
-			if accountID == "" {
-				accountID = strings.TrimSpace(cand.AccountID)
-			}
 			if remHours, _, ok := resolveColabRemainingHours(sess, appCfg, now); ok {
 				remRounded := math.Round(remHours*100) / 100
 				cand.ColabRemainingHours = &remRounded
-				if minMins := appCfg.ColabDispatchMinRemainingMinutesForAccountDevice(accountID, deviceType); minMins > 0 && remHours*60.0 < float64(minMins) {
+				if minMins := appCfg.ColabDispatchMinRemainingMinutesForTierDevice(sess.AccountSubscriptionTier, deviceType); minMins > 0 && remHours*60.0 < float64(minMins) {
 					cand.ColabDispatchMinMinutes = minMins
 					cand.ColabDispatchMinHours = math.Round((float64(minMins)/60.0)*100) / 100
 					// Only mark idle, unblocked, and non-overloaded Colab nodes as paused due to low remaining time.

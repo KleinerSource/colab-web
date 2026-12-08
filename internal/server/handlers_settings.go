@@ -35,9 +35,13 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		config.AppConfig
-		ColabRuntimeHoursPro     *float64 `json:"colab_runtime_hours_pro"`
-		ColabRuntimeHoursProPlus *float64 `json:"colab_runtime_hours_pro_plus"`
-		ClearTelegramToken       bool     `json:"clear_telegram_token"`
+		ColabRuntimeHoursPro                    *float64         `json:"colab_runtime_hours_pro"`
+		ColabRuntimeHoursProPlus                *float64         `json:"colab_runtime_hours_pro_plus"`
+		ColabDispatchMinRemainingMinutesPro     *map[string]int  `json:"colab_dispatch_min_remaining_minutes_pro"`
+		ColabDispatchMinRemainingMinutesProPlus *map[string]int  `json:"colab_dispatch_min_remaining_minutes_pro_plus"`
+		ColabAutoReleaseIdleDevicesPro          *map[string]bool `json:"colab_auto_release_idle_devices_pro"`
+		ColabAutoReleaseIdleDevicesProPlus      *map[string]bool `json:"colab_auto_release_idle_devices_pro_plus"`
+		ClearTelegramToken                      bool             `json:"clear_telegram_token"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "无效的配置 JSON", "")
@@ -54,6 +58,42 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		v := *body.ColabRuntimeHoursProPlus
 		if math.IsNaN(v) || math.IsInf(v, 0) || v < config.MinColabRuntimeHours || v > config.MaxColabRuntimeHours {
 			writeError(w, http.StatusBadRequest, "Pro+ / Ultra 回收时长必须在 0.5 到 72 小时之间", "")
+			return
+		}
+	}
+	var validatedDispatchPro map[string]int
+	if body.ColabDispatchMinRemainingMinutesPro != nil {
+		var valErr error
+		validatedDispatchPro, valErr = config.ValidateColabDispatchMinRemainingMinutes(*body.ColabDispatchMinRemainingMinutesPro)
+		if valErr != nil {
+			writeError(w, http.StatusBadRequest, valErr.Error(), "")
+			return
+		}
+	}
+	var validatedDispatchProPlus map[string]int
+	if body.ColabDispatchMinRemainingMinutesProPlus != nil {
+		var valErr error
+		validatedDispatchProPlus, valErr = config.ValidateColabDispatchMinRemainingMinutes(*body.ColabDispatchMinRemainingMinutesProPlus)
+		if valErr != nil {
+			writeError(w, http.StatusBadRequest, valErr.Error(), "")
+			return
+		}
+	}
+	var validatedAutoReleasePro map[string]bool
+	if body.ColabAutoReleaseIdleDevicesPro != nil {
+		var valErr error
+		validatedAutoReleasePro, valErr = config.ValidateColabAutoReleaseIdleDevices(*body.ColabAutoReleaseIdleDevicesPro)
+		if valErr != nil {
+			writeError(w, http.StatusBadRequest, valErr.Error(), "")
+			return
+		}
+	}
+	var validatedAutoReleaseProPlus map[string]bool
+	if body.ColabAutoReleaseIdleDevicesProPlus != nil {
+		var valErr error
+		validatedAutoReleaseProPlus, valErr = config.ValidateColabAutoReleaseIdleDevices(*body.ColabAutoReleaseIdleDevicesProPlus)
+		if valErr != nil {
+			writeError(w, http.StatusBadRequest, valErr.Error(), "")
 			return
 		}
 	}
@@ -85,6 +125,18 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if body.ColabRuntimeHoursProPlus != nil {
 			c.ColabRuntimeHoursProPlus = *body.ColabRuntimeHoursProPlus
+		}
+		if body.ColabDispatchMinRemainingMinutesPro != nil {
+			c.ColabDispatchMinRemainingMinutesPro = validatedDispatchPro
+		}
+		if body.ColabDispatchMinRemainingMinutesProPlus != nil {
+			c.ColabDispatchMinRemainingMinutesProPlus = validatedDispatchProPlus
+		}
+		if body.ColabAutoReleaseIdleDevicesPro != nil {
+			c.ColabAutoReleaseIdleDevicesPro = validatedAutoReleasePro
+		}
+		if body.ColabAutoReleaseIdleDevicesProPlus != nil {
+			c.ColabAutoReleaseIdleDevicesProPlus = validatedAutoReleaseProPlus
 		}
 		c.AutoRefreshSec = body.AutoRefreshSec
 		c.Language = body.Language

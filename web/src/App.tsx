@@ -899,7 +899,6 @@ const AppInner: React.FC = () => {
               setLogsInitialSubTab(subTab);
               navigate('logs');
             }}
-            onOpenAccounts={() => navigate('accounts')}
           />
         )}
       </Layout>

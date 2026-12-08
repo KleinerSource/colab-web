@@ -32,6 +32,7 @@ struct SettingsView: View {
     @State private var showLocalNodeSheet = false
     @State private var showRecordsSheet = false
     @State private var showDisabledColabDetails = false
+    @State private var selectedPolicyTier: String = "pro_plus"
 
     @State private var proxyDraft = ProxyDraft()
 
@@ -499,17 +500,213 @@ struct SettingsView: View {
 
     @ViewBuilder
     private var colabDispatchAndReleaseSection: some View {
-        Section {
-            Button {
-                store.navigateTo(.accounts)
-            } label: {
-                Label("前往 Colab 账号管理配置", systemImage: "person.2.badge.gearshape")
+        if let cfg = Binding($draftConfig) {
+            let isProPlusTier = selectedPolicyTier == "pro_plus"
+            let limits = isProPlusTier
+                ? cfg.wrappedValue.colabDispatchMinRemainingMinutesProPlus
+                : cfg.wrappedValue.colabDispatchMinRemainingMinutesPro
+            let ruleCount = limits.values.filter { $0 > 0 }.count
+            let tierMaxHours = isProPlusTier
+                ? (cfg.wrappedValue.colabRuntimeHoursProPlus > 0 ? cfg.wrappedValue.colabRuntimeHoursProPlus : SessionRuntimeStats.proPlusColabRuntimeHours)
+                : (cfg.wrappedValue.colabRuntimeHoursPro > 0 ? cfg.wrappedValue.colabRuntimeHoursPro : SessionRuntimeStats.standardColabRuntimeHours)
+            let tierMaxMinutes = Int((tierMaxHours * 60.0).rounded())
+
+            Section {
+                Picker("套餐档位", selection: $selectedPolicyTier) {
+                    Text("Pro+ / Ultra").tag("pro_plus")
+                    Text("Pro 及其他").tag("pro")
+                }
+                .pickerStyle(.segmented)
+
+                HStack {
+                    Text(isProPlusTier
+                         ? "参考上限 \(SessionRuntimeStats.formatRuntimeHours(tierMaxHours)) 小时 · 适用 Ultra / Pro+"
+                         : "参考上限 \(SessionRuntimeStats.formatRuntimeHours(tierMaxHours)) 小时 · 适用 Pro / PAYG / Free")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                    Spacer()
+                    if ruleCount > 0 {
+                        Button("清空当前档位") {
+                            clearCurrentTierPolicies(cfg: cfg, isProPlusTier: isProPlusTier)
+                        }
+                        .font(.caption2)
+                        .foregroundColor(.red)
+                        .buttonStyle(.borderless)
+                    }
+                }
+
+                ForEach(SessionRuntimeStats.colabDispatchLimitDeviceTypes, id: \.id) { item in
+                    tierDispatchPolicyRow(
+                        id: item.id,
+                        subtitle: item.subtitle,
+                        isProPlusTier: isProPlusTier,
+                        tierMaxMinutes: tierMaxMinutes,
+                        cfg: cfg
+                    )
+                }
+            } header: {
+                Text("派发保护与空闲自动释放（按等级自动识别）")
+            } footer: {
+                Text("系统按设备所属账号订阅等级（Ultra / Pro+ 与 Pro / 其他）自动匹配策略，支持最小 1 分钟精度调节（0 时 0 分表示不限制），点击右上角「保存配置」后生效。")
             }
-        } header: {
-            Text("派发保护与空闲自动释放")
-        } footer: {
-            Text("不同套餐账号回收时长不同（如 Ultra 24 小时、Pro 4 小时），任务派发下限与空闲自动释放现已改为按账号独立配置，并支持精确到分钟的阈值调节。")
         }
+    }
+
+    private func updateTierDeviceMinutes(
+        _ deviceType: String,
+        hours: Int,
+        minutes: Int,
+        isProPlusTier: Bool,
+        cfg: Binding<AppConfig>
+    ) {
+        let safeH = max(0, min(Int(SessionRuntimeStats.maxColabRuntimeHours), hours))
+        let safeM = safeH >= Int(SessionRuntimeStats.maxColabRuntimeHours) ? 0 : max(0, min(59, minutes))
+        let total = safeH * 60 + safeM
+        if isProPlusTier {
+            if total <= 0 {
+                cfg.wrappedValue.colabDispatchMinRemainingMinutesProPlus.removeValue(forKey: deviceType)
+                cfg.wrappedValue.colabAutoReleaseIdleDevicesProPlus.removeValue(forKey: deviceType)
+            } else {
+                cfg.wrappedValue.colabDispatchMinRemainingMinutesProPlus[deviceType] = total
+            }
+        } else {
+            if total <= 0 {
+                cfg.wrappedValue.colabDispatchMinRemainingMinutesPro.removeValue(forKey: deviceType)
+                cfg.wrappedValue.colabAutoReleaseIdleDevicesPro.removeValue(forKey: deviceType)
+            } else {
+                cfg.wrappedValue.colabDispatchMinRemainingMinutesPro[deviceType] = total
+            }
+        }
+    }
+
+    private func clearCurrentTierPolicies(cfg: Binding<AppConfig>, isProPlusTier: Bool) {
+        if isProPlusTier {
+            cfg.wrappedValue.colabDispatchMinRemainingMinutesProPlus.removeAll()
+            cfg.wrappedValue.colabAutoReleaseIdleDevicesProPlus.removeAll()
+        } else {
+            cfg.wrappedValue.colabDispatchMinRemainingMinutesPro.removeAll()
+            cfg.wrappedValue.colabAutoReleaseIdleDevicesPro.removeAll()
+        }
+    }
+
+    @ViewBuilder
+    private func tierDispatchPolicyRow(
+        id: String,
+        subtitle: String,
+        isProPlusTier: Bool,
+        tierMaxMinutes: Int,
+        cfg: Binding<AppConfig>
+    ) -> some View {
+        let limits = isProPlusTier
+            ? cfg.wrappedValue.colabDispatchMinRemainingMinutesProPlus
+            : cfg.wrappedValue.colabDispatchMinRemainingMinutesPro
+        let releases = isProPlusTier
+            ? cfg.wrappedValue.colabAutoReleaseIdleDevicesProPlus
+            : cfg.wrappedValue.colabAutoReleaseIdleDevicesPro
+        let totalMins = max(0, limits[id] ?? 0)
+        let hoursPart = min(Int(SessionRuntimeStats.maxColabRuntimeHours), totalMins / 60)
+        let minsPart = hoursPart >= Int(SessionRuntimeStats.maxColabRuntimeHours) ? 0 : (totalMins % 60)
+        let hasLimit = totalMins > 0
+        let autoReleaseOn = hasLimit && (releases[id] ?? false)
+        let exceedsCap = hasLimit && totalMins >= tierMaxMinutes
+
+        let hoursBinding = Binding<Int>(
+            get: { hoursPart },
+            set: { nextH in
+                updateTierDeviceMinutes(id, hours: nextH, minutes: minsPart, isProPlusTier: isProPlusTier, cfg: cfg)
+            }
+        )
+        let minutesBinding = Binding<Int>(
+            get: { minsPart },
+            set: { nextM in
+                updateTierDeviceMinutes(id, hours: hoursPart, minutes: nextM, isProPlusTier: isProPlusTier, cfg: cfg)
+            }
+        )
+        let autoReleaseBinding = Binding<Bool>(
+            get: { autoReleaseOn },
+            set: { next in
+                if isProPlusTier {
+                    if next && hasLimit {
+                        cfg.wrappedValue.colabAutoReleaseIdleDevicesProPlus[id] = true
+                    } else {
+                        cfg.wrappedValue.colabAutoReleaseIdleDevicesProPlus.removeValue(forKey: id)
+                    }
+                } else {
+                    if next && hasLimit {
+                        cfg.wrappedValue.colabAutoReleaseIdleDevicesPro[id] = true
+                    } else {
+                        cfg.wrappedValue.colabAutoReleaseIdleDevicesPro.removeValue(forKey: id)
+                    }
+                }
+            }
+        )
+
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(id)
+                        .font(.subheadline.weight(.semibold).monospaced())
+                    Text(subtitle)
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                }
+                Spacer()
+                Text(hasLimit ? "< \(SessionRuntimeStats.formatMinutesCN(totalMins)) 停发" : "不限制")
+                    .font(.caption.monospacedDigit())
+                    .foregroundColor(exceedsCap ? .red : (hasLimit ? .orange : .secondary))
+                if hasLimit {
+                    Button("清空") {
+                        updateTierDeviceMinutes(id, hours: 0, minutes: 0, isProPlusTier: isProPlusTier, cfg: cfg)
+                    }
+                    .font(.caption2)
+                    .foregroundColor(.red)
+                    .buttonStyle(.borderless)
+                }
+            }
+
+            HStack(spacing: 12) {
+                Picker("小时", selection: hoursBinding) {
+                    ForEach(0...Int(SessionRuntimeStats.maxColabRuntimeHours), id: \.self) { h in
+                        Text("\(h) 时").tag(h)
+                    }
+                }
+                .pickerStyle(.menu)
+                .labelsHidden()
+
+                Picker("分钟", selection: minutesBinding) {
+                    ForEach(0..<60, id: \.self) { m in
+                        Text("\(m) 分").tag(m)
+                    }
+                }
+                .pickerStyle(.menu)
+                .labelsHidden()
+                .disabled(hoursPart >= Int(SessionRuntimeStats.maxColabRuntimeHours))
+
+                Spacer()
+            }
+
+            if exceedsCap {
+                Label(
+                    "已达当前档位回收上限（\(SessionRuntimeStats.formatMinutesCN(tierMaxMinutes))），设备创建后可能立即停发\(autoReleaseOn ? "或被自动释放" : "")",
+                    systemImage: "exclamationmark.triangle.fill"
+                )
+                .font(.caption2)
+                .foregroundColor(.red)
+            }
+
+            Toggle(isOn: autoReleaseBinding) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("空闲自动释放")
+                        .font(.caption.weight(.medium))
+                    Text(hasLimit ? "剩余低于 \(SessionRuntimeStats.formatMinutesCN(totalMins)) 且空闲时释放" : "需先设置停发时长")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                }
+            }
+            .disabled(!hasLimit)
+            .opacity(hasLimit ? 1.0 : 0.5)
+        }
+        .padding(.vertical, 2)
     }
 
     private var colabDiagnosticsSection: some View {

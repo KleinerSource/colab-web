@@ -332,20 +332,6 @@ struct AccountsView: View {
                     }
                 }
                 .font(.caption)
-
-                let activePolicies = acc.colabDispatchMinRemainingMinutes
-                    .filter { $0.value > 0 }
-                    .sorted { $0.key < $1.key }
-                if !activePolicies.isEmpty {
-                    let summary = activePolicies.map { item -> String in
-                        let autoRel = acc.colabAutoReleaseIdleDevices[item.key] == true
-                        return "\(item.key)<\(SessionRuntimeStats.formatMinutesShort(item.value))\(autoRel ? "释放" : "停发")"
-                    }.joined(separator: " · ")
-                    Label(summary, systemImage: "shield.lefthalf.filled")
-                        .font(.caption2.monospaced())
-                        .foregroundColor(.orange)
-                        .lineLimit(2)
-                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())

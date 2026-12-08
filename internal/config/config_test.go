@@ -791,75 +791,74 @@ func TestColabDispatchLimitsAndAutoReleaseConfigNormalization(t *testing.T) {
 		t.Fatal("expected HasAnyColabAutoReleaseIdleEnabled default false")
 	}
 
-	if _, err := store.UpdateAccount(DefaultSystemAccountID, func(a *AccountProfile) {
-		a.ColabDispatchMinRemainingMinutes = map[string]int{
+	if ResolveColabPolicyTier("pro_plus") != ColabTierProPlus ||
+		ResolveColabPolicyTier("ultra") != ColabTierProPlus ||
+		ResolveColabPolicyTier("PRO") != ColabTierPro ||
+		ResolveColabPolicyTier("free") != ColabTierPro ||
+		ResolveColabPolicyTier("") != ColabTierPro {
+		t.Fatal("unexpected ResolveColabPolicyTier mapping")
+	}
+
+	if _, err := store.Update(func(c *AppConfig) {
+		c.ColabDispatchMinRemainingMinutesProPlus = map[string]int{
 			"g4": 240,
-			"l4": 45,
+			"l4": 60,
 			"t4": 0, // dropped
 		}
-		a.ColabAutoReleaseIdleDevices = map[string]bool{
+		c.ColabAutoReleaseIdleDevicesProPlus = map[string]bool{
 			"g4": true,
 			"l4": false, // dropped
 			"t4": true,
 		}
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	if _, err := store.AddAccount(AccountProfile{
-		ID:      "acc_pro",
-		Name:    "Pro Account",
-		Enabled: true,
-		ColabDispatchMinRemainingMinutes: map[string]int{
+		c.ColabDispatchMinRemainingMinutesPro = map[string]int{
 			"l4": 35,
-		},
-		ColabAutoReleaseIdleDevices: map[string]bool{
+		}
+		c.ColabAutoReleaseIdleDevicesPro = map[string]bool{
 			"l4": true,
-		},
+		}
 	}); err != nil {
 		t.Fatal(err)
 	}
 
 	cfg := store.Get()
-	defaultAcc, ok := cfg.FindAccountForPolicy(DefaultSystemAccountID)
-	if !ok {
-		t.Fatal("expected default account found")
+	if cfg.ColabDispatchMinRemainingMinutesProPlus["G4"] != 240 || cfg.ColabDispatchMinRemainingMinutesProPlus["L4"] != 60 {
+		t.Fatalf("unexpected normalized Pro+ dispatch limits: %+v", cfg.ColabDispatchMinRemainingMinutesProPlus)
 	}
-	if defaultAcc.ColabDispatchMinRemainingMinutes["G4"] != 240 || defaultAcc.ColabDispatchMinRemainingMinutes["L4"] != 45 {
-		t.Fatalf("unexpected normalized default account dispatch limits: %+v", defaultAcc.ColabDispatchMinRemainingMinutes)
+	if _, exists := cfg.ColabDispatchMinRemainingMinutesProPlus["T4"]; exists {
+		t.Fatalf("expected zero threshold T4 to be dropped, got %+v", cfg.ColabDispatchMinRemainingMinutesProPlus)
 	}
-	if _, exists := defaultAcc.ColabDispatchMinRemainingMinutes["T4"]; exists {
-		t.Fatalf("expected zero threshold T4 to be dropped, got %+v", defaultAcc.ColabDispatchMinRemainingMinutes)
+	if !cfg.ColabAutoReleaseIdleDevicesProPlus["G4"] || !cfg.ColabAutoReleaseIdleDevicesProPlus["T4"] {
+		t.Fatalf("expected G4 and T4 enabled in ColabAutoReleaseIdleDevicesProPlus, got %+v", cfg.ColabAutoReleaseIdleDevicesProPlus)
 	}
-	if !defaultAcc.ColabAutoReleaseIdleDevices["G4"] || !defaultAcc.ColabAutoReleaseIdleDevices["T4"] {
-		t.Fatalf("expected G4 and T4 enabled in ColabAutoReleaseIdleDevices, got %+v", defaultAcc.ColabAutoReleaseIdleDevices)
-	}
-	if _, exists := defaultAcc.ColabAutoReleaseIdleDevices["L4"]; exists {
-		t.Fatalf("expected false L4 to be dropped from ColabAutoReleaseIdleDevices, got %+v", defaultAcc.ColabAutoReleaseIdleDevices)
+	if _, exists := cfg.ColabAutoReleaseIdleDevicesProPlus["L4"]; exists {
+		t.Fatalf("expected false L4 to be dropped from ColabAutoReleaseIdleDevicesProPlus, got %+v", cfg.ColabAutoReleaseIdleDevicesProPlus)
 	}
 	if !cfg.HasAnyColabAutoReleaseIdleEnabled() {
 		t.Fatal("expected HasAnyColabAutoReleaseIdleEnabled true")
 	}
-	if th, ok := cfg.ColabAutoReleaseThresholdMinutesForAccountDevice(DefaultSystemAccountID, "g4"); !ok || th != 240 {
-		t.Fatalf("expected default G4 threshold 240m (ok=true), got %d (ok=%v)", th, ok)
+	if th, ok := cfg.ColabAutoReleaseThresholdMinutesForTierDevice("pro_plus", "g4"); !ok || th != 240 {
+		t.Fatalf("expected Pro+ G4 threshold 240m (ok=true), got %d (ok=%v)", th, ok)
 	}
-	if th, ok := cfg.ColabAutoReleaseThresholdMinutesForAccountDevice(DefaultSystemAccountID, "L4"); ok || th != 0 {
-		t.Fatalf("expected default L4 auto-release disabled (switch off), got %d (ok=%v)", th, ok)
+	if th, ok := cfg.ColabAutoReleaseThresholdMinutesForTierDevice("ultra", "g4"); !ok || th != 240 {
+		t.Fatalf("expected Ultra alias G4 threshold 240m (ok=true), got %d (ok=%v)", th, ok)
 	}
-	if th, ok := cfg.ColabAutoReleaseThresholdMinutesForAccountDevice(DefaultSystemAccountID, "T4"); ok || th != 0 {
-		t.Fatalf("expected default T4 auto-release disabled (no dispatch threshold), got %d (ok=%v)", th, ok)
+	if th, ok := cfg.ColabAutoReleaseThresholdMinutesForTierDevice("pro_plus", "L4"); ok || th != 0 {
+		t.Fatalf("expected Pro+ L4 auto-release disabled (switch off), got %d (ok=%v)", th, ok)
 	}
-	// Verify per-account isolation & no cross-account fallback.
-	if th := cfg.ColabDispatchMinRemainingMinutesForAccountDevice("acc_pro", "G4"); th != 0 {
-		t.Fatalf("expected acc_pro G4 dispatch limit 0, got %d", th)
+	if th, ok := cfg.ColabAutoReleaseThresholdMinutesForTierDevice("pro_plus", "T4"); ok || th != 0 {
+		t.Fatalf("expected Pro+ T4 auto-release disabled (no dispatch threshold), got %d (ok=%v)", th, ok)
 	}
-	if th, ok := cfg.ColabAutoReleaseThresholdMinutesForAccountDevice("acc_pro", "L4"); !ok || th != 35 {
-		t.Fatalf("expected acc_pro L4 threshold 35m (ok=true), got %d (ok=%v)", th, ok)
+	// Verify tier isolation: Pro+ rules must NOT affect Pro/Free/unknown tier accounts.
+	if th := cfg.ColabDispatchMinRemainingMinutesForTierDevice("pro", "G4"); th != 0 {
+		t.Fatalf("expected Pro G4 dispatch limit 0, got %d", th)
 	}
-	if _, ok := cfg.FindAccountForPolicy("nonexistent_acc"); ok {
-		t.Fatal("expected FindAccountForPolicy not to fall back to default for unknown account ID")
+	if th := cfg.ColabDispatchMinRemainingMinutesForTierDevice("", "G4"); th != 0 {
+		t.Fatalf("expected unknown tier G4 dispatch limit 0, got %d", th)
 	}
-	if th := cfg.ColabDispatchMinRemainingMinutesForAccountDevice("nonexistent_acc", "G4"); th != 0 {
-		t.Fatalf("expected unknown account G4 threshold 0, got %d", th)
+	if th, ok := cfg.ColabAutoReleaseThresholdMinutesForTierDevice("pro", "L4"); !ok || th != 35 {
+		t.Fatalf("expected Pro L4 threshold 35m (ok=true), got %d (ok=%v)", th, ok)
+	}
+	if th := cfg.ColabDispatchMinRemainingMinutesForTierDevice("free", "L4"); th != 35 {
+		t.Fatalf("expected free tier (Pro/Standard group) L4 dispatch limit 35m, got %d", th)
 	}
 }

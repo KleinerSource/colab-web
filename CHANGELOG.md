@@ -2,6 +2,16 @@
 
 本项目所有重要版本变更均记录在此文件中。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，版本号遵循语义化版本规范。
 
+## [0.9.26] - 2026-12-08
+
+### 架构调整与缺陷修复
+
+- **Colab 任务派发下限与空闲自动释放重构为按账号订阅等级自动识别（后端 + Web + iOS）**：
+  - **后端配置、调度与自动释放（[`config.go`](internal/config/config.go)、[`accounts.go`](internal/config/accounts.go)、[`handlers_settings.go`](internal/server/handlers_settings.go)、[`handlers_accounts.go`](internal/server/handlers_accounts.go)、[`scheduler.go`](internal/jasna/scheduler.go)、[`auto_release.go`](internal/server/auto_release.go)）**：从账号个人配置中移除独立阈值字段，改为全局系统设置下按套餐档位分层的分钟级策略（`colab_dispatch_min_remaining_minutes_pro` / `_pro_plus` 与 `colab_auto_release_idle_devices_pro` / `_pro_plus`）；通过 `ResolveColabPolicyTier` 根据设备所属账号订阅等级自动匹配「Pro+ / Ultra」或「Pro 及其他」规则，同步更新对应配置、服务端、调度器与自动释放单元测试（[`config_test.go`](internal/config/config_test.go)、[`server_test.go`](internal/server/server_test.go)、[`auto_release_test.go`](internal/server/auto_release_test.go)、[`scheduler_test.go`](internal/jasna/scheduler_test.go)）。
+  - **Web 系统设置分级配置与账号页精简（[`Settings.tsx`](web/src/pages/Settings.tsx)、[`App.tsx`](web/src/App.tsx)、[`types/index.ts`](web/src/types/index.ts)、[`client.ts`](web/src/api/client.ts)、[`EditAccountModal.tsx`](web/src/components/EditAccountModal.tsx)、[`Accounts.tsx`](web/src/pages/Accounts.tsx)）**：在「系统设置 → Colab 配置」直接提供「Pro+ / Ultra 档位」与「Pro 及其他档位」切换卡片及 6 机型分钟级下限 / 空闲自动释放开关与上限警告，并移除账号编辑弹窗和卡片中的独立阈值配置。
+- **修复 GitHub Actions iOS Unsigned IPA 编译报错并同步系统设置 UI（[`AccountModels.swift`](ios/ColabManager/Core/Models/AccountModels.swift)、[`SettingsModels.swift`](ios/ColabManager/Core/Models/SettingsModels.swift)、[`SettingsView.swift`](ios/ColabManager/Features/More/Settings/SettingsView.swift)、[`EditAccountSheet.swift`](ios/ColabManager/Features/More/Accounts/EditAccountSheet.swift)、[`AccountsView.swift`](ios/ColabManager/Features/More/Accounts/AccountsView.swift)、[`ModelDecodingTests.swift`](ios/ColabManagerTests/ModelDecodingTests.swift)）**：
+  - 从 `AccountSummary`、`OAuthExchangeRequest`、`CreateAccountRequest` 与 `UpdateAccountRequest` 移除多余字段（修复 `AddAccountSheet.swift` 在 `xcodebuild` 中的缺失参数编译失败），并在 `SettingsModels` / `SettingsView` 补齐按套餐等级分档的分钟级派发保护与空闲自动释放控制及解码单元测试。
+
 ## [0.9.25] - 2026-12-08
 
 ### 界面与体验优化

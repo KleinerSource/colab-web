@@ -21,6 +21,7 @@ const (
 type autoReleaseCandidate struct {
 	TargetKey        string
 	AccountID        string
+	SubscriptionTier string
 	DeviceType       string
 	RemainingHours   float64
 	ThresholdMinutes int
@@ -90,7 +91,7 @@ func selectIdleColabSessionsForAutoRelease(sessions []colab.SessionInfo, cfg con
 			}
 		}
 		deviceType := config.ResolveColabDeviceType(sess.Accelerator, sess.Hardware, sess.Variant, gpuNames...)
-		thresholdMins, enabled := cfg.ColabAutoReleaseThresholdMinutesForAccountDevice(accountID, deviceType)
+		thresholdMins, enabled := cfg.ColabAutoReleaseThresholdMinutesForTierDevice(sess.AccountSubscriptionTier, deviceType)
 		if !enabled {
 			continue
 		}
@@ -104,6 +105,7 @@ func selectIdleColabSessionsForAutoRelease(sessions []colab.SessionInfo, cfg con
 		out = append(out, autoReleaseCandidate{
 			TargetKey:        targetKey,
 			AccountID:        accountID,
+			SubscriptionTier: sess.AccountSubscriptionTier,
 			DeviceType:       deviceType,
 			RemainingHours:   remHours,
 			ThresholdMinutes: thresholdMins,
@@ -224,7 +226,7 @@ func (s *Server) runAutoReleaseCandidate(cand autoReleaseCandidate) {
 	}()
 
 	latestCfg := s.store.Get()
-	latestThresholdMins, enabled := latestCfg.ColabAutoReleaseThresholdMinutesForAccountDevice(cand.AccountID, cand.DeviceType)
+	latestThresholdMins, enabled := latestCfg.ColabAutoReleaseThresholdMinutesForTierDevice(cand.SubscriptionTier, cand.DeviceType)
 	if !enabled || cand.RemainingHours*60.0 >= float64(latestThresholdMins) {
 		return
 	}

@@ -324,7 +324,7 @@ struct AppUpdateSheet: View {
                             size: .compact
                         ) {
                             store.ignoreUpdate(release)
-                            store.showToast(.info, title: "已忽略 \(release.tagName)", detail: "可在「系统设置 -> 应用更新」恢复提示")
+                            store.showToast(.info, title: "已忽略 \(release.tagName)", detail: "可在「更多 -> 应用更新」恢复提示")
                             dismiss()
                         }
                     }

@@ -16,6 +16,9 @@
 - **精简 Jasna 历史任务卡片路径展示（Web + iOS）**：
   - **Web 端（[`JasnaTaskCenterPanel.tsx`](web/src/components/JasnaTaskCenterPanel.tsx)、[`JasnaStudio.tsx`](web/src/pages/JasnaStudio.tsx)）**：历史任务卡片存在上传目录（`remote_path`）时仅显示「上传目录」并隐藏「输出路径」，仅当未配置或无上传目录时回退显示「输出路径」（或本地保留提示），同时保留点击进入任务详情弹窗查看完整输出路径与诊断信息。
   - **iOS 端（[`JasnaTaskCenterComponents.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCenterComponents.swift)、[`JasnaTaskCardView.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCardView.swift)）**：`HistoryManagedTaskCard` 与已完成正式修复任务卡片同步改为存在 `remotePath` 时仅显示「上传目录」，无上传目录时仅显示「输出路径」。
+- **将 iOS 端「应用更新」移出系统设置并优化保存按钮可用状态（[`AppUpdateView.swift`](ios/ColabManager/Features/More/Settings/AppUpdateView.swift)、[`MoreHubView.swift`](ios/ColabManager/Features/More/MoreHubView.swift)、[`SettingsView.swift`](ios/ColabManager/Features/More/Settings/SettingsView.swift)、[`NavigationTabModels.swift`](ios/ColabManager/Core/Models/NavigationTabModels.swift)、[`AppUpdateSheet.swift`](ios/ColabManager/Features/More/Settings/AppUpdateSheet.swift)）**：
+  - 拆分出独立的「应用更新」页面 `AppUpdateView` 并常驻收纳于「更多功能 → 应用更新」分区（整合版本展示、手动检查更新、自动检查开关、GitHub 仓库/镜像加速前缀与忽略版本恢复），同时移除「系统设置」内的更新分区与「有更新」徽标；
+  - 在 `SettingsView` 中新增 `initialConfig` / `initialProxyDraft` 基线比对（`hasUnsavedRemoteChanges`），仅当后端配置、代理或清除 Token 选项实际发生变更时才允许点击右上角「保存配置」按钮。
 
 ## [0.9.26] - 2026-12-08
 

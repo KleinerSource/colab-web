@@ -96,7 +96,7 @@ enum AppTab: String, Codable, CaseIterable, Identifiable, Hashable {
         case .packages: return "pip 依赖安装与 Drive 挂载指引"
         case .history: return "审计记录与日志导出"
         case .servers: return "管理多个 Jasna Studio 服务实例"
-        case .settings: return "算力提供方、应用更新、代理与通知"
+        case .settings: return "算力提供方、代理与通知"
         case .more: return "查看其余功能与底部导航栏排序"
         }
     }

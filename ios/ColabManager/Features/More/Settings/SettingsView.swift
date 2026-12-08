@@ -21,6 +21,7 @@ struct SettingsView: View {
 
     @State private var activeGroup: SettingsGroup = .app
     @State private var settingsMeta: SettingsResponse?
+    @State private var initialConfig: AppConfig?
     @State private var draftConfig: AppConfig?
     @State private var localDraft: LocalNodeConfig?
     @State private var savingLocalNode = false
@@ -34,7 +35,34 @@ struct SettingsView: View {
     @State private var showDisabledColabDetails = false
     @State private var selectedPolicyTier: String = "pro_plus"
 
+    @State private var initialProxyDraft = ProxyDraft()
     @State private var proxyDraft = ProxyDraft()
+
+    private func normalizedRemoteConfig(_ cfg: AppConfig) -> AppConfig {
+        var norm = cfg
+        norm.colabEnabled = cfg.colabEnabled ?? false
+        norm.httpProxy = ""
+        norm.httpsProxy = ""
+        norm.noProxy = ""
+        norm.colabDispatchMinRemainingMinutesPro = cfg.colabDispatchMinRemainingMinutesPro.filter { $0.value > 0 }
+        norm.colabDispatchMinRemainingMinutesProPlus = cfg.colabDispatchMinRemainingMinutesProPlus.filter { $0.value > 0 }
+        norm.colabAutoReleaseIdleDevicesPro = cfg.colabAutoReleaseIdleDevicesPro.filter { $0.value }
+        norm.colabAutoReleaseIdleDevicesProPlus = cfg.colabAutoReleaseIdleDevicesProPlus.filter { $0.value }
+        return norm
+    }
+
+    private var hasUnsavedRemoteChanges: Bool {
+        guard let draft = draftConfig, let initial = initialConfig else {
+            return false
+        }
+        if clearTelegramToken {
+            return true
+        }
+        if proxyDraft != initialProxyDraft {
+            return true
+        }
+        return normalizedRemoteConfig(draft) != normalizedRemoteConfig(initial)
+    }
 
     private var showLocalNodeSection: Bool {
         store.localNodeSupported || localDraft?.enabled == true || store.localNodeConfig?.enabled == true
@@ -52,7 +80,6 @@ struct SettingsView: View {
                 switch activeGroup {
                 case .app:
                     localPreferencesSection
-                    appUpdateSection
                     proxySection
                     telegramSection
                 case .ssh:
@@ -88,7 +115,7 @@ struct SettingsView: View {
                             Text("保存配置").fontWeight(.semibold)
                         }
                     }
-                    .disabled(saving || draftConfig == nil)
+                    .disabled(saving || draftConfig == nil || !hasUnsavedRemoteChanges)
                 }
             }
         }
@@ -149,81 +176,6 @@ struct SettingsView: View {
                 in: 0...120,
                 step: 5
             )
-        }
-    }
-
-    private var appUpdateSection: some View {
-        Section("应用更新") {
-            LabeledContent("当前版本", value: AppVersion.current.displayString)
-
-            if let rel = store.availableUpdate {
-                Button {
-                    store.showAppUpdateSheet = true
-                } label: {
-                    HStack(spacing: 8) {
-                        Label("发现新版本 \(rel.displayVersion)", systemImage: "arrow.down.app.fill")
-                            .foregroundColor(.blue)
-                        Spacer()
-                        StatusBadge(text: "更新", color: .blue, compact: true, dot: true)
-                    }
-                }
-            } else if let rel = store.latestCheckedRelease {
-                Button {
-                    store.showAppUpdateSheet = true
-                } label: {
-                    HStack {
-                        Text("最新构建")
-                            .foregroundColor(.primary)
-                        Spacer()
-                        Text(rel.displayVersion)
-                            .font(.caption.monospaced())
-                            .foregroundColor(.secondary)
-                    }
-                }
-            }
-
-            Button {
-                Task { await store.checkAppUpdate(manual: true) }
-            } label: {
-                HStack {
-                    Label("检查应用更新", systemImage: "arrow.triangle.2.circlepath")
-                    if store.isCheckingAppUpdate {
-                        Spacer()
-                        ProgressView()
-                    }
-                }
-            }
-            .disabled(store.isCheckingAppUpdate)
-
-            Toggle("启动时自动检查更新", isOn: $store.preferences.autoCheckAppUpdate)
-
-            DisclosureGroup("更新源与加速设置（高级）") {
-                TextField("GitHub 仓库 (owner/repo)", text: $store.preferences.updateGitHubRepo)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .keyboardType(.URL)
-
-                TextField("IPA 下载加速前缀 (可选，留空直连)", text: $store.preferences.updateMirrorPrefix)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .keyboardType(.URL)
-
-                Text("例如 https://gh-proxy.com/，留空直连 GitHub")
-                    .font(.caption2)
-                    .foregroundColor(.secondary)
-
-                if !store.preferences.ignoredUpdateTag.isEmpty {
-                    Button {
-                        store.clearIgnoredUpdate()
-                        store.showToast(.info, title: "已恢复新版本提示")
-                    } label: {
-                        Label(
-                            "恢复已忽略版本提示 (\(store.preferences.ignoredUpdateTag))",
-                            systemImage: "bell.badge"
-                        )
-                    }
-                }
-            }
         }
     }
 
@@ -726,13 +678,16 @@ struct SettingsView: View {
         localDraft = store.localNodeConfig ?? LocalNodeConfig()
         if let res = try? await store.api.getSettings() {
             settingsMeta = res
+            initialConfig = res.persisted
             draftConfig = res.persisted
+            clearTelegramToken = false
             store.applySettingsConfig(res.config)
             proxyDraft.sync(
                 httpProxy: res.persisted.httpProxy,
                 httpsProxy: res.persisted.httpsProxy,
                 noProxy: res.persisted.noProxy
             )
+            initialProxyDraft = proxyDraft
         }
         sshKeyStatus = try? await store.api.listSSHKeys()
     }
@@ -754,6 +709,7 @@ struct SettingsView: View {
         do {
             let updated = try await store.api.updateSettings(draft, clearTelegramToken: clearTelegramToken)
             settingsMeta = updated
+            initialConfig = updated.persisted
             draftConfig = updated.persisted
             store.applySettingsConfig(updated.config)
             proxyDraft.sync(
@@ -761,6 +717,7 @@ struct SettingsView: View {
                 httpsProxy: updated.persisted.httpsProxy,
                 noProxy: updated.persisted.noProxy
             )
+            initialProxyDraft = proxyDraft
             clearTelegramToken = false
             store.showToast(.success, title: "后端设置已保存")
             await store.refreshAll()

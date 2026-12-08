@@ -16,8 +16,8 @@ struct MoreHubView: View {
     var body: some View {
         NavigationStack {
             List {
-                if store.hasUnignoredUpdate, let rel = store.availableUpdate {
-                    Section("应用更新") {
+                Section("应用更新") {
+                    if store.hasUnignoredUpdate, let rel = store.availableUpdate {
                         Button {
                             store.showAppUpdateSheet = true
                         } label: {
@@ -39,6 +39,39 @@ struct MoreHubView: View {
                             }
                             .padding(.vertical, 2)
                         }
+                    }
+
+                    NavigationLink {
+                        AppUpdateView()
+                    } label: {
+                        HStack(spacing: 12) {
+                            IconBadgeTile(
+                                icon: store.hasUnignoredUpdate ? "arrow.triangle.2.circlepath" : "arrow.down.app.fill",
+                                color: .blue,
+                                size: 32,
+                                cornerRadius: 8
+                            )
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(store.hasUnignoredUpdate ? "更新设置与检查" : "应用更新")
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundColor(.primary)
+                                    .lineLimit(1)
+                                Text(store.hasUnignoredUpdate
+                                     ? "自动检查更新、镜像加速与忽略版本管理"
+                                     : "当前版本 \(AppVersion.current.displayString) · 检查更新与加速源")
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 6)
+                            if !store.hasUnignoredUpdate {
+                                Text(AppVersion.current.displayString)
+                                    .font(.caption.monospaced())
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                        .padding(.vertical, 2)
                     }
                 }
 
@@ -323,24 +356,12 @@ struct MoreHubView: View {
             }
             .padding(.vertical, 2)
         case .settings:
-            HStack(spacing: 12) {
-                IconBadgeTile(icon: tab.menuIcon, color: tab.accentColor, size: 32, cornerRadius: 8)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(tab.menuTitle)
-                        .font(.subheadline.weight(.medium))
-                        .foregroundColor(.primary)
-                        .lineLimit(1)
-                    Text(tab.subtitle)
-                        .font(.caption2)
-                        .foregroundColor(.secondary)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 6)
-                if store.hasUnignoredUpdate {
-                    StatusBadge(text: "有更新", color: .orange, compact: true, dot: true)
-                }
-            }
-            .padding(.vertical, 2)
+            menuRow(
+                icon: tab.menuIcon,
+                color: tab.accentColor,
+                title: tab.menuTitle,
+                subtitle: tab.subtitle
+            )
         case .more:
             EmptyView()
         }

@@ -616,7 +616,7 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
             {/* Full Local TaskSpec Parameter Grid */}
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3 space-y-2">
               <div className="text-xs font-semibold text-slate-700 dark:text-slate-300">本地持久化任务参数 (TaskSpec)</div>
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11px]">
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2 text-[11px]">
                 <div className="rounded-lg bg-white dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 px-2.5 py-1.5">
                   <div className="text-slate-500">模型</div>
                   <div className="font-mono text-slate-800 dark:text-slate-200 truncate">{spec.model}</div>

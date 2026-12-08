@@ -305,7 +305,7 @@ export const SSHNodeForm: React.FC<SSHNodeFormProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className={`grid grid-cols-1 ${form.auth_type === 'password' ? 'md:grid-cols-3' : 'sm:grid-cols-2'} gap-3`}>
             <div>
               <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">SSH 认证方式</label>
               <select
@@ -330,35 +330,34 @@ export const SSHNodeForm: React.FC<SSHNodeFormProps> = ({
                 <option value="insecure">不校验主机密钥 (仅内网测试)</option>
               </select>
             </div>
-          </div>
-
-          {form.auth_type === 'password' && (
-            <div>
-              <div className="flex items-center justify-between mb-1">
-                <label className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                  SSH 密码 {editing?.has_password && !clearPassword ? '（已保存，留空保持不变）' : ''}
-                </label>
-                {editing?.has_password && (
-                  <label className="flex items-center gap-1.5 text-xs text-rose-600 dark:text-rose-400 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={clearPassword}
-                      onChange={(e) => setClearPassword(e.target.checked)}
-                      className={CHECKBOX_CLASS}
-                    />
-                    清除已保存密码
+            {form.auth_type === 'password' && (
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="text-xs font-medium text-slate-500 dark:text-slate-400 truncate">
+                    SSH 密码{editing?.has_password && !clearPassword ? '（已保存）' : ''}
                   </label>
-                )}
+                  {editing?.has_password && (
+                    <label className="flex items-center gap-1 text-[11px] text-rose-600 dark:text-rose-400 cursor-pointer shrink-0">
+                      <input
+                        type="checkbox"
+                        checked={clearPassword}
+                        onChange={(e) => setClearPassword(e.target.checked)}
+                        className={CHECKBOX_CLASS}
+                      />
+                      清除
+                    </label>
+                  )}
+                </div>
+                <input
+                  type="password"
+                  value={form.password || ''}
+                  onChange={(e) => setForm((p) => ({ ...p, password: e.target.value }))}
+                  placeholder={editing?.has_password ? '留空沿用已保存密码' : '输入 SSH 登录密码'}
+                  className={INPUT_CLASS}
+                />
               </div>
-              <input
-                type="password"
-                value={form.password || ''}
-                onChange={(e) => setForm((p) => ({ ...p, password: e.target.value }))}
-                placeholder={editing?.has_password ? '留空沿用已保存密码' : '输入 SSH 登录密码'}
-                className={INPUT_CLASS}
-              />
-            </div>
-          )}
+            )}
+          </div>
 
           {form.auth_type === 'key_file' && (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -481,8 +480,23 @@ export const SSHNodeForm: React.FC<SSHNodeFormProps> = ({
           )}
 
           <div className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-3">
-            <div className="text-xs font-semibold text-slate-600 dark:text-slate-300">运行配置（可选）</div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-semibold text-slate-600 dark:text-slate-300">运行配置（可选）</div>
+              {showEnabledToggle ? (
+                <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={form.enabled ?? true}
+                    onChange={(e) => setForm((p) => ({ ...p, enabled: e.target.checked }))}
+                    className={CHECKBOX_CLASS}
+                  />
+                  启用该算力节点
+                </label>
+              ) : (
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">保存后将立即启用并接入算力节点</span>
+              )}
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
               <div>
                 <label className="block text-xs text-slate-500 dark:text-slate-400 mb-1">默认 GPU 索引 (可选)</label>
                 <input
@@ -506,6 +520,16 @@ export const SSHNodeForm: React.FC<SSHNodeFormProps> = ({
                   <option value={3}>3 个并发槽位</option>
                 </select>
               </div>
+              <div>
+                <label className="block text-xs text-slate-500 dark:text-slate-400 mb-1">备注说明 (可选)</label>
+                <input
+                  type="text"
+                  value={form.notes || ''}
+                  onChange={(e) => setForm((p) => ({ ...p, notes: e.target.value }))}
+                  placeholder="机房位置、卡型说明等"
+                  className={INPUT_SM_CLASS}
+                />
+              </div>
             </div>
 
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3.5 text-xs">
@@ -528,34 +552,6 @@ export const SSHNodeForm: React.FC<SSHNodeFormProps> = ({
                 onTest={handleTestProxy}
                 testing={proxyTesting}
               />
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
-              <div>
-                <label className="block text-xs text-slate-500 dark:text-slate-400 mb-1">备注说明 (可选)</label>
-                <input
-                  type="text"
-                  value={form.notes || ''}
-                  onChange={(e) => setForm((p) => ({ ...p, notes: e.target.value }))}
-                  placeholder="机房位置、卡型说明等"
-                  className={INPUT_SM_CLASS}
-                />
-              </div>
-              <div className="pt-4">
-                {showEnabledToggle ? (
-                  <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-200 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={form.enabled ?? true}
-                      onChange={(e) => setForm((p) => ({ ...p, enabled: e.target.checked }))}
-                      className={CHECKBOX_CLASS}
-                    />
-                    启用该算力节点
-                  </label>
-                ) : (
-                  <span className="text-[11px] text-slate-500 dark:text-slate-400">保存后将立即启用并接入算力节点</span>
-                )}
-              </div>
             </div>
           </div>
 

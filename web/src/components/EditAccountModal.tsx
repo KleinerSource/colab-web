@@ -173,8 +173,8 @@ export const EditAccountModal: React.FC<EditAccountModalProps> = ({
       icon={<UserCog className="w-5 h-5 text-amber-500" />}
       maxWidth="4xl"
     >
-      <form onSubmit={handleSubmit} className="space-y-5">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+      <form onSubmit={handleSubmit} className="space-y-4">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
             <div>
               <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">显示名称</label>
               <input
@@ -190,9 +190,7 @@ export const EditAccountModal: React.FC<EditAccountModalProps> = ({
               <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">标签色标</label>
               <AccountColorPicker value={color} onChange={setColor} />
             </div>
-          </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-center">
             <div>
               <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
                 低余额预警阈值 <span className="text-slate-400">(留空继承全局)</span>
@@ -207,11 +205,24 @@ export const EditAccountModal: React.FC<EditAccountModalProps> = ({
                 className={`${INPUT_CLASS} font-mono`}
               />
             </div>
+          </div>
 
-            <label className="flex items-center justify-between p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 cursor-pointer mt-3 sm:mt-0">
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-3.5 items-center">
+            <div className="md:col-span-7">
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">备注</label>
+              <input
+                type="text"
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+                placeholder="可选：记录套餐类型、到期日或用途"
+                className={INPUT_SM_CLASS}
+              />
+            </div>
+
+            <label className="md:col-span-5 flex items-center justify-between px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 cursor-pointer md:mt-5">
               <div>
                 <div className="text-xs font-semibold">启用该账号</div>
-                <div className="text-[11px] text-slate-500">停用后停止后台轮询并释放 SSH 隧道</div>
+                <div className="text-[11px] text-slate-500">停用后停止轮询并释放 SSH 隧道</div>
               </div>
               <input
                 type="checkbox"
@@ -244,17 +255,6 @@ export const EditAccountModal: React.FC<EditAccountModalProps> = ({
               testing={testingProxy}
               testLabel="测试连通性"
               testButtonVariant="pill"
-            />
-          </div>
-
-          <div>
-            <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">备注</label>
-            <input
-              type="text"
-              value={notes}
-              onChange={(e) => setNotes(e.target.value)}
-              placeholder="可选：记录套餐类型、到期日或用途"
-              className={INPUT_SM_CLASS}
             />
           </div>
 

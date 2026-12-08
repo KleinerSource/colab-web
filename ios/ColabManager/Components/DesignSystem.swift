@@ -900,3 +900,33 @@ struct InfoTooltipBadge: View {
         }
     }
 }
+
+struct HelpTooltipButton: View {
+    let title: String
+    let message: String
+    var tint: Color = .secondary
+
+    @State private var isPresented = false
+
+    var body: some View {
+        Button {
+            HapticManager.selection()
+            isPresented = true
+        } label: {
+            Image(systemName: "questionmark.circle")
+                .font(.caption.weight(.medium))
+                .foregroundColor(tint == .secondary ? .secondary : tint)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .popover(isPresented: $isPresented, attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
+            PopoverTooltipCard(
+                title: title,
+                message: message,
+                icon: "questionmark.circle",
+                tint: tint
+            )
+        }
+    }
+}

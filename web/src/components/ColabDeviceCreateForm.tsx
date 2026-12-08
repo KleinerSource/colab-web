@@ -169,82 +169,85 @@ export const ColabDeviceCreateForm: React.FC<ColabDeviceCreateFormProps> = ({
 
   return (
     <form onSubmit={onSubmit} className="space-y-4">
-      {accounts.length > 0 && (
-        <div>
-          <div className="flex items-center justify-between gap-2 mb-1.5">
-            <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-              所属 Google 账号
-            </label>
-            {selectedAccount && (
-              <AccountBadge
-                name={selectedAccount.name}
-                color={selectedAccount.color}
-                email={selectedAccount.email}
-                compact
-              />
+      <div className={`grid grid-cols-1 ${accounts.length > 0 ? 'md:grid-cols-2' : ''} gap-3.5 items-start`}>
+        {accounts.length > 0 && (
+          <div>
+            <div className="flex items-center justify-between gap-2 mb-1.5">
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                所属 Google 账号
+              </label>
+              {selectedAccount && (
+                <AccountBadge
+                  name={selectedAccount.name}
+                  color={selectedAccount.color}
+                  email={selectedAccount.email}
+                  compact
+                />
+              )}
+            </div>
+            {selectableAccounts.length === 0 ? (
+              <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-600 dark:text-rose-400">
+                当前没有可用的 Google 账号，请先添加或启用账号后再创建 Colab 设备。
+              </div>
+            ) : (
+              <select
+                value={values.accountId}
+                onChange={(e) => onChange((prev) => ({ ...prev, accountId: e.target.value }))}
+                disabled={submitting}
+                className={SELECT_CLASS}
+              >
+                {selectableAccounts.map((acc) => {
+                  const accUsage = usage?.accounts?.find((u) => u.account_id === acc.id);
+                  const bal = accUsage?.balance ?? acc.balance;
+                  const tierMeta = getSubscriptionTierMeta(
+                    accUsage?.subscription_tier ?? acc.subscription_tier,
+                    accUsage?.subscription_tier_source ?? acc.subscription_tier_source,
+                  );
+                  const parts = [acc.name];
+                  if (tierMeta) parts.push(tierMeta.label);
+                  if (acc.email) parts.push(acc.email);
+                  if (bal !== undefined) parts.push(`${bal.toFixed(1)} CU`);
+                  if (acc.is_default || acc.id === defaultAccountId) parts.push('默认');
+                  if (!isAccountReadyForColab(acc)) parts.push('待验证');
+                  return (
+                    <option key={acc.id} value={acc.id}>
+                      {parts.join(' · ')}
+                    </option>
+                  );
+                })}
+              </select>
             )}
           </div>
-          {selectableAccounts.length === 0 ? (
-            <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-600 dark:text-rose-400">
-              当前没有可用的 Google 账号，请先添加或启用账号后再创建 Colab 设备。
-            </div>
-          ) : (
-            <select
-              value={values.accountId}
-              onChange={(e) => onChange((prev) => ({ ...prev, accountId: e.target.value }))}
-              disabled={submitting}
-              className={SELECT_CLASS}
-            >
-              {selectableAccounts.map((acc) => {
-                const accUsage = usage?.accounts?.find((u) => u.account_id === acc.id);
-                const bal = accUsage?.balance ?? acc.balance;
-                const tierMeta = getSubscriptionTierMeta(
-                  accUsage?.subscription_tier ?? acc.subscription_tier,
-                  accUsage?.subscription_tier_source ?? acc.subscription_tier_source,
-                );
-                const parts = [acc.name];
-                if (tierMeta) parts.push(tierMeta.label);
-                if (acc.email) parts.push(acc.email);
-                if (bal !== undefined) parts.push(`${bal.toFixed(1)} CU`);
-                if (acc.is_default || acc.id === defaultAccountId) parts.push('默认');
-                if (!isAccountReadyForColab(acc)) parts.push('待验证');
-                return (
-                  <option key={acc.id} value={acc.id}>
-                    {parts.join(' · ')}
-                  </option>
-                );
-              })}
-            </select>
-          )}
-          {hasAnyRestriction && (
-            <div className="mt-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-700 dark:text-amber-300 flex items-center gap-2">
-              <Lock className="w-3.5 h-3.5 shrink-0" />
-              <span>
-                {effectiveTier === 'free'
-                  ? '当前账号为免费版，已限制仅可创建允许的设备规格（不支持 High-RAM 与受限高阶 GPU/TPU）。'
-                  : `已按当前账号权限限制可选设备${effectiveEligibleGpus?.length ? `（可用 GPU：${effectiveEligibleGpus.join(' · ')}）` : ''}。`}
-              </span>
-            </div>
-          )}
+        )}
+
+        <div>
+          <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+            设备会话名称{' '}
+            <span className="font-normal text-slate-400">
+              (可选，留空默认 {defaultNamePrefix}-xxx)
+            </span>
+          </label>
+          <input
+            type="text"
+            value={values.name}
+            onChange={(e) => onChange((prev) => ({ ...prev, name: e.target.value }))}
+            placeholder={`例如：${defaultNamePrefix}-01（留空自动生成 ${defaultNamePrefix}-xxx）`}
+            disabled={submitting}
+            className={INPUT_CLASS}
+          />
+        </div>
+      </div>
+
+      {accounts.length > 0 && hasAnyRestriction && (
+        <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-700 dark:text-amber-300 flex items-center gap-2">
+          <Lock className="w-3.5 h-3.5 shrink-0" />
+          <span>
+            {effectiveTier === 'free'
+              ? '当前账号为免费版，已限制仅可创建允许的设备规格（不支持 High-RAM 与受限高阶 GPU/TPU）。'
+              : `已按当前账号权限限制可选设备${effectiveEligibleGpus?.length ? `（可用 GPU：${effectiveEligibleGpus.join(' · ')}）` : ''}。`}
+          </span>
         </div>
       )}
-
-      <div>
-        <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-          设备会话名称{' '}
-          <span className="font-normal text-slate-400">
-            (可选，留空默认 {defaultNamePrefix}-xxx)
-          </span>
-        </label>
-        <input
-          type="text"
-          value={values.name}
-          onChange={(e) => onChange((prev) => ({ ...prev, name: e.target.value }))}
-          placeholder={`例如：${defaultNamePrefix}-01（留空自动生成 ${defaultNamePrefix}-xxx）`}
-          disabled={submitting}
-          className={INPUT_CLASS}
-        />
-      </div>
 
       <div>
         <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-2">
@@ -271,28 +274,29 @@ export const ColabDeviceCreateForm: React.FC<ColabDeviceCreateFormProps> = ({
         />
       </div>
 
-      <div className="flex items-center justify-between p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60">
-        <div className="flex items-center gap-3">
-          <MemoryStick className="w-5 h-5 text-indigo-500 dark:text-indigo-400 shrink-0" />
-          <div>
-            <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">高内存规格 (--high-mem)</div>
-            <div className={`text-[11px] ${highMemRestriction ? 'text-amber-600 dark:text-amber-400' : 'text-slate-500 dark:text-slate-400'}`}>
-              {preset.singleShape
-                ? `${preset.label} (${preset.realModel}) 仅提供单一内存规格，CLI 将自动忽略此参数`
-                : highMemRestriction || '申请 High-RAM 大内存实例（需要 Colab Pro / Pro+ 权限，费率略高）'}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-stretch">
+        <label className="lg:col-span-5 flex items-start justify-between gap-3 p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 cursor-pointer">
+          <div className="flex items-start gap-2.5">
+            <MemoryStick className="w-5 h-5 text-indigo-500 dark:text-indigo-400 shrink-0 mt-0.5" />
+            <div>
+              <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">高内存规格 (--high-mem)</div>
+              <div className={`text-[11px] mt-0.5 ${highMemRestriction ? 'text-amber-600 dark:text-amber-400' : 'text-slate-500 dark:text-slate-400'}`}>
+                {preset.singleShape
+                  ? `${preset.label} (${preset.realModel}) 仅提供单一内存规格，CLI 将自动忽略此参数`
+                  : highMemRestriction || '申请 High-RAM 大内存实例（需要 Colab Pro / Pro+ 权限，费率略高）'}
+              </div>
             </div>
           </div>
-        </div>
-        <input
-          type="checkbox"
-          checked={preset.singleShape || Boolean(highMemRestriction) ? false : values.highMem}
-          disabled={submitting || preset.singleShape || Boolean(highMemRestriction)}
-          onChange={(e) => onChange((prev) => ({ ...prev, highMem: e.target.checked }))}
-          className={`${CHECKBOX_CLASS} disabled:opacity-40`}
-        />
-      </div>
+          <input
+            type="checkbox"
+            checked={preset.singleShape || Boolean(highMemRestriction) ? false : values.highMem}
+            disabled={submitting || preset.singleShape || Boolean(highMemRestriction)}
+            onChange={(e) => onChange((prev) => ({ ...prev, highMem: e.target.checked }))}
+            className={`${CHECKBOX_CLASS} mt-0.5 disabled:opacity-40`}
+          />
+        </label>
 
-      <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-4 space-y-3">
+        <div className="lg:col-span-7 rounded-xl border border-amber-500/30 bg-amber-500/5 p-3.5 space-y-3">
         <label className="flex items-start justify-between gap-3 cursor-pointer">
           <div className="flex items-start gap-2.5">
             <RefreshCw className="w-4 h-4 text-amber-500 mt-0.5 shrink-0" />
@@ -384,6 +388,7 @@ export const ColabDeviceCreateForm: React.FC<ColabDeviceCreateFormProps> = ({
             </div>
           </div>
         )}
+        </div>
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-200 dark:border-slate-800">

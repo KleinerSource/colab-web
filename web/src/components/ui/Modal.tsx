@@ -26,6 +26,13 @@ export interface ModalProps {
   headerExtra?: React.ReactNode;
   footer?: React.ReactNode;
   maxWidth?: ModalMaxWidth;
+  expandedMaxWidth?: ModalMaxWidth;
+  sidePanel?: React.ReactNode;
+  sidePanelOpen?: boolean;
+  sidePanelTitle?: React.ReactNode;
+  sidePanelSubtitle?: React.ReactNode;
+  sidePanelExtra?: React.ReactNode;
+  sidePanelClassName?: string;
   zIndexClass?: string;
   busy?: boolean;
   closeOnBackdrop?: boolean;
@@ -46,6 +53,13 @@ export const Modal: React.FC<ModalProps> = ({
   headerExtra,
   footer,
   maxWidth = '3xl',
+  expandedMaxWidth = '7xl',
+  sidePanel,
+  sidePanelOpen = false,
+  sidePanelTitle,
+  sidePanelSubtitle,
+  sidePanelExtra,
+  sidePanelClassName = 'lg:w-[560px]',
   zIndexClass = 'z-50',
   busy = false,
   closeOnBackdrop = true,
@@ -70,6 +84,9 @@ export const Modal: React.FC<ModalProps> = ({
 
   if (!open) return null;
 
+  const isSideOpen = Boolean(sidePanel && sidePanelOpen);
+  const activeMaxWidth = isSideOpen ? expandedMaxWidth : maxWidth;
+
   return (
     <div
       className={`fixed inset-0 ${zIndexClass} flex items-center justify-center ${OVERLAY_BACKDROP_CLASS} p-3 sm:p-4`}
@@ -82,7 +99,7 @@ export const Modal: React.FC<ModalProps> = ({
       }}
     >
       <div
-        className={`w-full ${MAX_WIDTH_CLASSES[maxWidth]} max-h-[92dvh] flex flex-col rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden text-slate-900 dark:text-slate-100 ${panelClassName}`}
+        className={`w-full ${MAX_WIDTH_CLASSES[activeMaxWidth]} max-h-[92dvh] flex flex-col rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden text-slate-900 dark:text-slate-100 transition-[max-width] duration-200 ease-out ${panelClassName}`}
       >
         <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-2 px-5 py-4 border-b border-slate-200 dark:border-slate-800 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -106,13 +123,47 @@ export const Modal: React.FC<ModalProps> = ({
           </div>
         </div>
 
-        <div
-          ref={bodyRef}
-          onScroll={onBodyScroll}
-          className={`flex-1 min-h-0 overflow-y-auto ${bodyClassName}`}
-        >
-          {children}
-        </div>
+        {isSideOpen ? (
+          <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
+            <div
+              ref={bodyRef}
+              onScroll={onBodyScroll}
+              className={`flex-1 min-w-0 min-h-0 overflow-y-auto ${bodyClassName}`}
+            >
+              {children}
+            </div>
+            <aside
+              className={`lg:shrink-0 border-t lg:border-t-0 lg:border-l border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/45 flex flex-col min-h-0 max-h-[45dvh] lg:max-h-none ${sidePanelClassName}`}
+            >
+              {(sidePanelTitle || sidePanelSubtitle || sidePanelExtra) && (
+                <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-start justify-between gap-2 shrink-0 bg-white/60 dark:bg-slate-900/50">
+                  <div className="min-w-0">
+                    {sidePanelTitle && (
+                      <div className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate">
+                        {sidePanelTitle}
+                      </div>
+                    )}
+                    {sidePanelSubtitle && (
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                        {sidePanelSubtitle}
+                      </div>
+                    )}
+                  </div>
+                  {sidePanelExtra && <div className="shrink-0">{sidePanelExtra}</div>}
+                </div>
+              )}
+              <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3.5">{sidePanel}</div>
+            </aside>
+          </div>
+        ) : (
+          <div
+            ref={bodyRef}
+            onScroll={onBodyScroll}
+            className={`flex-1 min-h-0 overflow-y-auto ${bodyClassName}`}
+          >
+            {children}
+          </div>
+        )}
 
         {footer && (
           <div className="px-5 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 shrink-0">

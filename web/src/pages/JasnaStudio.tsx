@@ -5430,7 +5430,7 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
                     );
                   };
                   return (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                       {effectiveSupportsWorkDir ? (
                         <div>
                           <div className="flex items-center justify-between gap-2 mb-1">
@@ -5552,7 +5552,7 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
                       </div>
 
                       {effectiveSupportsGPUIndex && (
-                        <div className="sm:col-span-2">
+                        <div>
                           <label className="block font-semibold mb-1">默认 CUDA GPU (gpu_index，仅当前节点生效)</label>
                           <input
                             value={gpuIndex}
@@ -5570,7 +5570,11 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
               {/* Section 2: Upload & Output Suffix */}
               <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-3">
                 <div className="font-semibold text-sm">输出归档通道与文件后缀</div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div
+                  className={`grid grid-cols-1 sm:grid-cols-2 ${
+                    effectiveUploadMode === 'local_dir' ? 'lg:grid-cols-3' : ''
+                  } gap-3`}
+                >
                   <div>
                     <div className="flex items-center justify-between gap-2 mb-1">
                       <label className="font-semibold">默认上传 / 归档通道 (upload_mode)</label>
@@ -5671,7 +5675,7 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
                   </div>
 
                   {effectiveUploadMode === 'local_dir' && (
-                    <div className="sm:col-span-2 space-y-1.5">
+                    <div className="space-y-1.5">
                       <div className="flex items-center justify-between gap-2">
                         <label className="font-semibold">本地归档目录 (local_copy_dir)</label>
                         {localCopyDirCustom ? (

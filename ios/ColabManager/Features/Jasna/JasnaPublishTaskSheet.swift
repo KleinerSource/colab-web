@@ -970,16 +970,31 @@ struct JasnaPublishTaskSheet: View {
                     .font(.caption.weight(.semibold))
                     .foregroundColor(.secondary)
 
-                Picker("视频编码器", selection: $codec) {
+                Picker(selection: $codec) {
                     ForEach(JasnaCodecOption.all) { opt in
                         Text(opt.label).tag(opt.value)
                     }
+                } label: {
+                    HStack(spacing: 6) {
+                        Text("视频编码器")
+                        HelpTooltipButton(
+                            title: "视频编码 (--codec)",
+                            message: "\(codecOption.desc)；对比：HEVC 均衡省体积（全卡通用）；H.264 兼容性最佳但文件大 30–50%；AV1 压缩率最高但仅 L4 / G4 / RTX 40·50 支持",
+                            tint: codec == "av1" ? .orange : .secondary
+                        )
+                    }
                 }
-                Text(codecOption.desc)
-                    .font(.caption2)
-                    .foregroundColor(.secondary)
 
-                Stepper("画质 CQ: \(cq)（推荐 \(cqGuide.recommendedRange)）", value: $cq, in: 1...codecOption.maxCq)
+                Stepper(value: $cq, in: 1...codecOption.maxCq) {
+                    HStack(spacing: 6) {
+                        Text("画质 CQ: \(cq)（推荐 \(cqGuide.recommendedRange)）")
+                        HelpTooltipButton(
+                            title: "CQ 质量（推荐 \(cqGuide.recommendedRange)）",
+                            message: "\(cqGuide.text)；各编码参考区间：HEVC 18–22（18 精修 / 20 均衡）、H.264 18–21、AV1 24–30",
+                            tint: cqGuide.status == .optimal ? .secondary : .orange
+                        )
+                    }
+                }
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
                         ForEach(codecOption.quickCqs) { q in
@@ -996,14 +1011,18 @@ struct JasnaPublishTaskSheet: View {
                     }
                     .padding(.vertical, 2)
                 }
-                Text(cqGuide.text)
-                    .font(.caption2)
-                    .foregroundColor(cqGuide.status == .optimal ? .secondary : .orange)
 
-                TextField("自定义编码参数（如 preset=p6，勿含空格）", text: $encoderSettings)
-                    .font(.caption.monospaced())
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
+                HStack(spacing: 6) {
+                    TextField("自定义编码参数（如 preset=p6，勿含空格）", text: $encoderSettings)
+                        .font(.caption.monospaced())
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    HelpTooltipButton(
+                        title: "自定义编码参数 (--encoder-settings)",
+                        message: "透传底层编码器参数（NVENC：p1 最快 → p7 压缩率最高，推荐 preset=p5 或 preset=p6）；多个参数用英文逗号分隔且严禁含空格（如 preset=p6,rc-lookahead=32）",
+                        tint: encoderSettingsError == nil ? .secondary : .orange
+                    )
+                }
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
                         ForEach(JasnaEncoderSettingsPreset.all) { p in
@@ -1024,81 +1043,116 @@ struct JasnaPublishTaskSheet: View {
                     Text(encErr)
                         .font(.caption2)
                         .foregroundColor(.red)
-                } else {
-                    Text("透传编码器参数（NVENC：p1 最快 → p7 压缩率最高，推荐 preset=p5/p6；多个参数用逗号分隔且勿含空格）。")
-                        .font(.caption2)
-                        .foregroundColor(.secondary)
                 }
 
                 Text("2. LTX 推理细节\(isLtxModel ? "" : "（当前模型为 BasicVSR++，暂不生效）")")
                     .font(.caption.weight(.semibold))
                     .foregroundColor(isLtxModel ? .secondary : .orange)
 
-                Picker("Overlap 重叠帧", selection: $ltxOverlap) {
+                Picker(selection: $ltxOverlap) {
                     ForEach(JasnaLTXOverlapOption.all) { opt in
                         Text(opt.label).tag(opt.value)
                     }
-                }
-                .opacity(isLtxModel ? 1.0 : 0.6)
-                Text(overlapOption.desc)
-                    .font(.caption2)
-                    .foregroundColor(.secondary)
-                    .opacity(isLtxModel ? 1.0 : 0.6)
-
-                Picker("VAE Encoder", selection: $vaeEncoder) {
-                    ForEach(JasnaLTXVAEOption.all) { opt in
-                        Text(opt.label).tag(opt.value)
+                } label: {
+                    HStack(spacing: 6) {
+                        Text("Overlap 重叠帧")
+                        HelpTooltipButton(
+                            title: "Overlap 重叠帧 (--ltx-overlap)",
+                            message: "\(overlapOption.desc)；17 帧默认最快；快切或高速动作镜头若边界闪烁可升至 33 帧；41/49 帧耗时明显上升"
+                        )
                     }
                 }
                 .opacity(isLtxModel ? 1.0 : 0.6)
-                Picker("VAE Decoder", selection: $vaeDecoder) {
+
+                Picker(selection: $vaeEncoder) {
                     ForEach(JasnaLTXVAEOption.all) { opt in
                         Text(opt.label).tag(opt.value)
                     }
+                } label: {
+                    HStack(spacing: 6) {
+                        Text("VAE Encoder")
+                        HelpTooltipButton(
+                            title: "VAE 编码器 (Encoder)",
+                            message: "\(JasnaAdvancedParamAdvisor.autoVaeResolutionText(model: model))；full 最锐利最慢；half 均衡；max 为最快速度模式（略柔和，非最高画质）",
+                            tint: vaeEncoder == "max" ? .orange : .secondary
+                        )
+                    }
                 }
                 .opacity(isLtxModel ? 1.0 : 0.6)
-                Text("\(JasnaAdvancedParamAdvisor.autoVaeResolutionText(model: model))；full 最锐利最慢，max 为最快速度（略柔和）。")
-                    .font(.caption2)
-                    .foregroundColor(.secondary)
-                    .opacity(isLtxModel ? 1.0 : 0.6)
 
-                Toggle("LTX Fast 快速模式 (--ltx-fast)", isOn: $ltxFast)
-                    .opacity(isLtxModel ? 1.0 : 0.6)
-                Text("推理步提速约 1.4×（整体约快 10%），仅限 RTX 50 / Blackwell（如 G4）；T4/L4 开启会失败。")
-                    .font(.caption2)
-                    .foregroundColor(ltxFast ? .orange : .secondary)
-                    .opacity(isLtxModel ? 1.0 : 0.6)
+                Picker(selection: $vaeDecoder) {
+                    ForEach(JasnaLTXVAEOption.all) { opt in
+                        Text(opt.label).tag(opt.value)
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Text("VAE Decoder")
+                        HelpTooltipButton(
+                            title: "VAE 解码器 (Decoder)",
+                            message: "\(JasnaAdvancedParamAdvisor.autoVaeResolutionText(model: model))；full 最锐利最慢；half 均衡；max 为最快速度模式（略柔和，非最高画质）",
+                            tint: vaeDecoder == "max" ? .orange : .secondary
+                        )
+                    }
+                }
+                .opacity(isLtxModel ? 1.0 : 0.6)
 
-                Toggle("LTX Large Canvas 大画幅 (--ltx-large-canvas)", isOn: $ltxLargeCanvas)
-                    .opacity(isLtxModel ? 1.0 : 0.6)
-                Text("增强特写/大面积遮挡与 4K 画面细节，耗时约增至 2–3×；需约 ≥ 9 GB 空闲显存（推荐 L4 / G4）。")
-                    .font(.caption2)
-                    .foregroundColor(.secondary)
-                    .opacity(isLtxModel ? 1.0 : 0.6)
+                Toggle(isOn: $ltxFast) {
+                    HStack(spacing: 6) {
+                        Text("LTX Fast 快速模式 (--ltx-fast)")
+                        HelpTooltipButton(
+                            title: "--ltx-fast（NVFP4 极速量化）",
+                            message: "推理步提速约 1.4×（整体约快 10%），细节略有妥协；仅限 RTX 50 / Blackwell（如 Colab G4），T4 / L4 开启会报错失败",
+                            tint: ltxFast ? .orange : .secondary
+                        )
+                    }
+                }
+                .opacity(isLtxModel ? 1.0 : 0.6)
+
+                Toggle(isOn: $ltxLargeCanvas) {
+                    HStack(spacing: 6) {
+                        Text("LTX Large Canvas 大画幅 (--ltx-large-canvas)")
+                        HelpTooltipButton(
+                            title: "--ltx-large-canvas（大画幅上下文）",
+                            message: "增强特写/大面积遮挡与 4K 画面细节，耗时约增至 2–3×；需约 ≥ 9 GB 空闲显存（推荐 L4 24GB / G4 96GB），不足片段会自动回退标准画布"
+                        )
+                    }
+                }
+                .opacity(isLtxModel ? 1.0 : 0.6)
 
                 Text("3. 超分增强参数")
                     .font(.caption.weight(.semibold))
                     .foregroundColor(.secondary)
 
-                Picker("超分算法", selection: $upscale) {
+                Picker(selection: $upscale) {
                     ForEach(JasnaUpscaleOption.all) { opt in
                         Text(opt.label).tag(opt.value)
                     }
+                } label: {
+                    HStack(spacing: 6) {
+                        Text("超分算法")
+                        HelpTooltipButton(
+                            title: "超分算法 (--upscale)",
+                            message: "\(upscaleOption.desc)；原片 1080p+ 保持 none；追求速度选 span；追求精细纹理选 realplksr；rtx-super-res 需较新驱动",
+                            tint: upscale == "rtx-super-res" ? .orange : .secondary
+                        )
+                    }
                 }
-                Text(upscaleOption.desc)
-                    .font(.caption2)
-                    .foregroundColor(.secondary)
 
-                Picker("目标高度", selection: $upscaleHeight) {
+                Picker(selection: $upscaleHeight) {
                     ForEach(JasnaUpscaleHeightOption.all) { opt in
                         Text(opt.label).tag(opt.value)
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Text("目标高度")
+                        HelpTooltipButton(
+                            title: "超分目标高度 (--upscale-height)",
+                            message: upscale == "none" ? "未开启超分（none）时此项不会下发；选择 span / realplksr / rtx-super-res 后生效" : upscaleHeightOption.desc
+                        )
                     }
                 }
                 .disabled(upscale == "none")
                 .opacity(upscale == "none" ? 0.5 : 1.0)
-                Text(upscale == "none" ? "未开启超分时目标高度不生效。" : upscaleHeightOption.desc)
-                    .font(.caption2)
-                    .foregroundColor(.secondary)
 
                 Text("输出路径、暂存目录与磁盘安全检查均由执行节点配置自动决定。")
                     .font(.caption2)

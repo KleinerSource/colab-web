@@ -182,7 +182,7 @@ export const LocalNodeForm: React.FC<LocalNodeFormProps> = ({
         </div>
       )}
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         <div>
           <label className="block text-slate-500 dark:text-slate-400 mb-1">显示名称</label>
           <input
@@ -214,6 +214,9 @@ export const LocalNodeForm: React.FC<LocalNodeFormProps> = ({
             <option value={3}>3 个并发槽位</option>
           </select>
         </div>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
         <div>
           <label className="block text-slate-500 dark:text-slate-400 mb-1">工作目录 (work_dir)</label>
           <input
@@ -233,7 +236,7 @@ export const LocalNodeForm: React.FC<LocalNodeFormProps> = ({
           />
         </div>
         <div>
-          <label className="block text-slate-500 dark:text-slate-400 mb-1">下载输入目录 (download_dir，留空自动在 work_dir/inputs)</label>
+          <label className="block text-slate-500 dark:text-slate-400 mb-1">下载目录 (download_dir)</label>
           <input
             value={form.download_dir || ''}
             onChange={(e) => setForm({ ...form, download_dir: e.target.value })}
@@ -241,8 +244,8 @@ export const LocalNodeForm: React.FC<LocalNodeFormProps> = ({
             className={`${INPUT_SM_CLASS} font-mono`}
           />
         </div>
-        <div className="sm:col-span-2 lg:col-span-3">
-          <label className="block text-slate-500 dark:text-slate-400 mb-1">成品输出目录 (output_dir，留空自动在 work_dir/outputs)</label>
+        <div>
+          <label className="block text-slate-500 dark:text-slate-400 mb-1">输出目录 (output_dir)</label>
           <input
             value={form.output_dir || ''}
             onChange={(e) => setForm({ ...form, output_dir: e.target.value })}

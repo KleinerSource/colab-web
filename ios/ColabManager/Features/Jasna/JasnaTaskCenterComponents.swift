@@ -1486,38 +1486,24 @@ struct HistoryManagedTaskCard: View {
                             .font(.caption2)
                             .foregroundColor(.red)
                             .lineLimit(2)
-                    } else if let remote = task.remotePath, !remote.isEmpty {
+                    } else if let remote = task.remotePath?.trimmingCharacters(in: .whitespacesAndNewlines), !remote.isEmpty {
                         Text("上传目录: \(remote)")
                             .font(.caption2.monospaced())
                             .foregroundColor(.indigo)
                             .lineLimit(1)
                             .truncationMode(.middle)
-                        if let out = task.outputPath, !out.isEmpty {
-                            Text("输出路径: \(out)")
-                                .font(.caption2.monospaced())
-                                .foregroundColor(.secondary)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                        }
+                    } else if let out = task.outputPath?.trimmingCharacters(in: .whitespacesAndNewlines), !out.isEmpty {
+                        Text("输出路径: \(out)")
+                            .font(.caption2.monospaced())
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
                     } else if isLocalOnlyUpload {
                         Text("上传目录: 仅保留本地（未上传云端）")
                             .font(.caption2.monospaced().weight(.semibold))
                             .foregroundColor(.red)
                             .lineLimit(1)
                             .truncationMode(.tail)
-                        if let out = task.outputPath, !out.isEmpty {
-                            Text("输出路径: \(out)")
-                                .font(.caption2.monospaced())
-                                .foregroundColor(.secondary)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                        }
-                    } else if let out = task.outputPath, !out.isEmpty {
-                        Text("输出路径: \(out)")
-                            .font(.caption2.monospaced())
-                            .foregroundColor(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)

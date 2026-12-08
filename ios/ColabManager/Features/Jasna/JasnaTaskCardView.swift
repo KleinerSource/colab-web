@@ -278,21 +278,8 @@ struct JasnaTaskCardView: View {
                 }
             }
 
-            if let target = targetPath, !target.isEmpty {
-                HStack(spacing: 5) {
-                    Image(systemName: task.inputSource == "dir" ? "folder" : "film")
-                        .font(.caption2)
-                        .foregroundColor(.secondary)
-                    Text(target)
-                        .font(.caption.monospaced())
-                        .foregroundColor(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-            }
-
             if !task.isActive && task.mode == "run" {
-                if let remote = task.remotePath, !remote.isEmpty {
+                if let remote = task.remotePath?.trimmingCharacters(in: .whitespacesAndNewlines), !remote.isEmpty {
                     HStack(spacing: 5) {
                         Image(systemName: "icloud.and.arrow.up")
                             .font(.caption2)
@@ -300,6 +287,17 @@ struct JasnaTaskCardView: View {
                         Text("上传目录: \(remote)")
                             .font(.caption2.monospaced())
                             .foregroundColor(.indigo)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                } else if let out = task.outputPath?.trimmingCharacters(in: .whitespacesAndNewlines), !out.isEmpty {
+                    HStack(spacing: 5) {
+                        Image(systemName: task.inputSource == "dir" ? "folder" : "film")
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                        Text("输出路径: \(out)")
+                            .font(.caption2.monospaced())
+                            .foregroundColor(.secondary)
                             .lineLimit(1)
                             .truncationMode(.middle)
                     }
@@ -314,6 +312,28 @@ struct JasnaTaskCardView: View {
                             .lineLimit(1)
                             .truncationMode(.tail)
                     }
+                } else if let target = targetPath, !target.isEmpty {
+                    HStack(spacing: 5) {
+                        Image(systemName: task.inputSource == "dir" ? "folder" : "film")
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                        Text(target)
+                            .font(.caption.monospaced())
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                }
+            } else if let target = targetPath, !target.isEmpty {
+                HStack(spacing: 5) {
+                    Image(systemName: task.inputSource == "dir" ? "folder" : "film")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                    Text(target)
+                        .font(.caption.monospaced())
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
                 }
             }
         }

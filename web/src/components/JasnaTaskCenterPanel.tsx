@@ -1403,11 +1403,13 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
               const targetNode = dispatchPickerByTask[mt.id] ?? '';
               const effUploadMode = (mt.effective_upload_mode || mt.spec.upload_mode || '').trim().toLowerCase();
               const isFormalRun = mt.spec.mode === 'run';
+              const uploadPath = (mt.remote_path || '').trim();
+              const outputPath = (mt.output_path || '').trim();
               const isLocalOnly =
                 isFormalRun &&
-                !mt.remote_path &&
+                !uploadPath &&
                 (mt.state === 'succeeded' || !mt.spec.auto_upload || effUploadMode === 'none');
-              const detailLine = mt.error || mt.remote_path || mt.output_path || '';
+              const detailLine = mt.error || uploadPath || outputPath || '';
               return (
                 <div
                   key={mt.id}
@@ -1477,27 +1479,27 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                         {mt.error ? (
                           <div className="truncate text-rose-500 dark:text-rose-400">{mt.error}</div>
                         ) : isFormalRun ? (
-                          <>
+                          uploadPath ? (
                             <div className="truncate">
                               <span className="text-slate-500 font-sans">上传目录: </span>
-                              {mt.remote_path ? (
-                                <span className="text-indigo-500 dark:text-indigo-400">{mt.remote_path}</span>
-                              ) : (
-                                <span className="text-rose-600 dark:text-rose-400 font-semibold font-sans">
-                                  仅保留本地（未上传云端）
-                                </span>
-                              )}
+                              <span className="text-indigo-500 dark:text-indigo-400">{uploadPath}</span>
                             </div>
-                            {mt.output_path && (
-                              <div className="truncate text-[10px] text-slate-400">
-                                <span className="text-slate-500 font-sans">输出路径: </span>
-                                {mt.output_path}
-                              </div>
-                            )}
-                          </>
+                          ) : outputPath ? (
+                            <div className="truncate text-slate-400">
+                              <span className="text-slate-500 font-sans">输出路径: </span>
+                              {outputPath}
+                            </div>
+                          ) : isLocalOnly ? (
+                            <div className="truncate">
+                              <span className="text-slate-500 font-sans">上传目录: </span>
+                              <span className="text-rose-600 dark:text-rose-400 font-semibold font-sans">
+                                仅保留本地（未上传云端）
+                              </span>
+                            </div>
+                          ) : null
                         ) : (
                           <div className="truncate text-slate-400">
-                            {mt.output_path || '试用测速（不生成成品）'}
+                            {outputPath || '试用测速（不生成成品）'}
                           </div>
                         )}
                       </div>

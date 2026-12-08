@@ -2,6 +2,14 @@
 
 本项目所有重要版本变更均记录在此文件中。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，版本号遵循语义化版本规范。
 
+## [0.9.27] - 2026-12-08
+
+### 界面优化
+
+- **精简 Jasna 历史任务卡片路径展示（Web + iOS）**：
+  - **Web 端（[`JasnaTaskCenterPanel.tsx`](web/src/components/JasnaTaskCenterPanel.tsx)、[`JasnaStudio.tsx`](web/src/pages/JasnaStudio.tsx)）**：历史任务卡片存在上传目录（`remote_path`）时仅显示「上传目录」并隐藏「输出路径」，仅当未配置或无上传目录时回退显示「输出路径」（或本地保留提示），同时保留点击进入任务详情弹窗查看完整输出路径与诊断信息。
+  - **iOS 端（[`JasnaTaskCenterComponents.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCenterComponents.swift)、[`JasnaTaskCardView.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCardView.swift)）**：`HistoryManagedTaskCard` 与已完成正式修复任务卡片同步改为存在 `remotePath` 时仅显示「上传目录」，无上传目录时仅显示「输出路径」。
+
 ## [0.9.26] - 2026-12-08
 
 ### 架构调整与缺陷修复

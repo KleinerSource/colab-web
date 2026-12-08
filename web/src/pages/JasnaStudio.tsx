@@ -3634,17 +3634,21 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                   if (entry.kind === 'inference') {
                     const t = entry.task;
                     const sm = getTaskStageMeta(t);
+                    const uploadPath = (t.remote_path || '').trim();
+                    const outputPath = (t.output_path || '').trim();
                     const isLocalOnly =
                       t.mode === 'run' &&
-                      !t.remote_path &&
+                      !uploadPath &&
                       (t.stage === 'succeeded' ||
                         !t.auto_upload ||
                         (t.upload_mode || '').toLowerCase() === 'none');
-                    const targetText = t.remote_path
-                      ? `上传目录: ${t.remote_path}`
+                    const targetText = uploadPath
+                      ? `上传目录: ${uploadPath}`
+                      : outputPath
+                      ? `输出路径: ${outputPath}`
                       : isLocalOnly
                       ? '上传目录: 仅保留本地（未上传云端）'
-                      : t.output_path || summarizeTaskTarget(t);
+                      : summarizeTaskTarget(t);
                     const isBatchOrDir =
                       t.input_source === 'batch' || t.input_source === 'dir' || (t.total_items ?? 0) > 1;
                     const isDeletingThis = deletingRecordKey === `inf:${t.id}`;
@@ -3710,10 +3714,15 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                               </span>
                             </div>
                             <div className="space-y-0.5 text-[11px] font-mono min-w-0">
-                              {t.remote_path ? (
-                                <div className="truncate" title={t.remote_path}>
+                              {uploadPath ? (
+                                <div className="truncate" title={uploadPath}>
                                   <span className="text-slate-500 font-sans">上传目录: </span>
-                                  <span className="text-indigo-500 dark:text-indigo-400">{t.remote_path}</span>
+                                  <span className="text-indigo-500 dark:text-indigo-400">{uploadPath}</span>
+                                </div>
+                              ) : outputPath ? (
+                                <div className="truncate text-slate-500" title={outputPath}>
+                                  <span className="font-sans">输出路径: </span>
+                                  {outputPath}
                                 </div>
                               ) : isLocalOnly ? (
                                 <div className="truncate" title={targetText}>
@@ -3725,12 +3734,6 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                               ) : (
                                 <div className="truncate text-slate-500" title={targetText}>
                                   {targetText}
-                                </div>
-                              )}
-                              {(t.remote_path || isLocalOnly) && t.output_path && (
-                                <div className="truncate text-slate-500 text-[10px]" title={t.output_path}>
-                                  <span className="font-sans">输出路径: </span>
-                                  {t.output_path}
                                 </div>
                               )}
                             </div>

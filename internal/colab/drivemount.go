@@ -34,17 +34,27 @@ type DriveMountState struct {
 	UpdatedAt string `json:"updated_at"`
 }
 
+const (
+	defaultDriveMountStartingTimeout = 90 * time.Second
+	defaultDriveMountMountingTimeout = 120 * time.Second
+	driveMountRunningMarker          = "automation(drivemount)"
+)
+
 type activeDriveMount struct {
-	mu            sync.Mutex
-	state         DriveMountState
-	cancel        context.CancelFunc
-	stdinW        *io.PipeWriter
-	confirmed     bool
-	sawAuthPrompt bool
-	authReadyCh   chan struct{}
-	endpoint      string
-	deadline      time.Time
-	done          chan struct{}
+	mu                sync.Mutex
+	state             DriveMountState
+	cancel            context.CancelFunc
+	stdinW            *io.PipeWriter
+	confirmed         bool
+	sawAuthPrompt     bool
+	manualCancelled   bool
+	timedOutReason    string
+	authReadyCh       chan struct{}
+	endpoint          string
+	startedAt         time.Time
+	mountingStartedAt time.Time
+	deadline          time.Time
+	done              chan struct{}
 }
 
 var reDriveAuthURL = regexp.MustCompile(`https://[^\s"'<>]+`)
@@ -91,6 +101,9 @@ func (m *activeDriveMount) triggerConfirm() (DriveMountState, bool, error) {
 	}
 	m.confirmed = true
 	m.state.Stage = "mounting"
+	if m.mountingStartedAt.IsZero() {
+		m.mountingStartedAt = time.Now()
+	}
 	m.state.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 	out := m.state
 	m.mu.Unlock()
@@ -126,6 +139,9 @@ func (m *activeDriveMount) appendLine(line string) {
 	if strings.Contains(low, "authorizing vm") || strings.Contains(low, "credentials propagated") || strings.Contains(low, "resuming mount") {
 		if m.state.Stage != "succeeded" && m.state.Stage != "failed" && m.state.Stage != "cancelled" {
 			m.state.Stage = "mounting"
+			if m.mountingStartedAt.IsZero() {
+				m.mountingStartedAt = time.Now()
+			}
 		}
 	}
 	if u := reDriveAuthURL.FindString(clean); u != "" {
@@ -153,6 +169,51 @@ func (m *activeDriveMount) appendLine(line string) {
 	m.state.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 }
 
+func (m *activeDriveMount) abort(reason string, manual bool) bool {
+	if m == nil {
+		return false
+	}
+	m.mu.Lock()
+	stage := m.state.Stage
+	if stage != "starting" && stage != "awaiting_auth" && stage != "mounting" {
+		m.mu.Unlock()
+		return false
+	}
+	if manual {
+		m.manualCancelled = true
+		m.state.Stage = "cancelled"
+		if reason != "" {
+			m.state.Error = reason
+		}
+		m.state.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	} else if reason != "" && m.timedOutReason == "" {
+		m.timedOutReason = reason
+	}
+	w := m.stdinW
+	m.stdinW = nil
+	cancel := m.cancel
+	m.mu.Unlock()
+
+	if w != nil {
+		_ = w.CloseWithError(context.Canceled)
+	}
+	if cancel != nil {
+		cancel()
+	}
+	return true
+}
+
+func latestDriveOutputLine(output string) string {
+	lines := strings.Split(strings.TrimSpace(output), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		trimmed := strings.TrimSpace(lines[i])
+		if trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
 func normalizeDriveMountPath(raw string) string {
 	p := NormalizeRemotePath(raw)
 	if p == "/content" || p == "/" {
@@ -178,6 +239,7 @@ func (s *Service) StartDriveMount(session, mountPath string, onMounted func()) (
 		endpoint = strings.TrimSpace(localMap[ref.SessionName].Endpoint)
 	}
 
+	var prevJob *activeDriveMount
 	s.driveMu.Lock()
 	if s.driveMounts == nil {
 		s.driveMounts = make(map[string]*activeDriveMount)
@@ -188,8 +250,13 @@ func (s *Service) StartDriveMount(session, mountPath string, onMounted func()) (
 			s.driveMu.Unlock()
 			return st, nil
 		}
+		prevJob = existing
+		if st.Stage == "starting" || st.Stage == "awaiting_auth" || st.Stage == "mounting" {
+			existing.abort("Google Drive 授权或挂载超时，已自动中止", false)
+		}
 	}
 
+	now := time.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	pr, pw := io.Pipe()
 	job := &activeDriveMount{
@@ -198,13 +265,14 @@ func (s *Service) StartDriveMount(session, mountPath string, onMounted func()) (
 			Session:   key,
 			MountPath: targetPath,
 			Stage:     "starting",
-			UpdatedAt: time.Now().UTC().Format(time.RFC3339),
+			UpdatedAt: now.UTC().Format(time.RFC3339),
 		},
 		cancel:      cancel,
 		stdinW:      pw,
 		authReadyCh: make(chan struct{}, 1),
 		endpoint:    endpoint,
-		deadline:    time.Now().Add(10 * time.Minute),
+		startedAt:   now,
+		deadline:    now.Add(10 * time.Minute),
 		done:        make(chan struct{}),
 	}
 	s.driveMounts[key] = job
@@ -214,22 +282,41 @@ func (s *Service) StartDriveMount(session, mountPath string, onMounted func()) (
 	go func() {
 		defer close(job.done)
 		defer func() {
-			if s.bridge != nil {
-				s.bridge.clearYield(key)
+			if s.isCurrentDriveMount(key, job) {
+				if s.bridge != nil {
+					s.bridge.clearYield(key)
+				}
+				s.SyncKernelBridge(key)
 			}
-			s.SyncKernelBridge(key)
 		}()
 		defer s.EmitSessionsSnapshot()
 		defer cancel()
 		defer func() { _ = pw.Close() }()
 		defer func() { _ = pr.Close() }()
 
+		if prevJob != nil && prevJob.done != nil {
+			waitTimer := time.NewTimer(2 * time.Second)
+			select {
+			case <-prevJob.done:
+			case <-waitTimer.C:
+			case <-ctx.Done():
+			}
+			waitTimer.Stop()
+		}
+
 		go s.watchDriveAuthStatus(ctx, job, ref.AccountID, endpoint)
+		go s.watchDriveMountStageTimeout(ctx, job, ref)
 
 		s.YieldKernelBridge(ctx, key, 60*time.Second)
+		s.interruptStaleDriveMountKernelIfBusy(ctx, ref)
 		res, runErr := s.runner.RunStream(
 			ctx,
-			RunOptions{AccountID: ref.AccountID, Stdin: pr, DetachTTY: true},
+			RunOptions{
+				AccountID:    ref.AccountID,
+				Stdin:        pr,
+				DetachTTY:    true,
+				EnvOverrides: driveMountSubprocessEnvOverrides(),
+			},
 			func(_ string, line string) {
 				job.appendLine(line)
 			},
@@ -237,24 +324,49 @@ func (s *Service) StartDriveMount(session, mountPath string, onMounted func()) (
 		)
 
 		job.mu.Lock()
-		wasCancelled := job.state.Stage == "cancelled" || errors.Is(ctx.Err(), context.Canceled)
+		wasManualCancelled := job.manualCancelled || job.state.Stage == "cancelled"
+		timedOutReason := job.timedOutReason
 		job.stdinW = nil
-		job.mu.Unlock()
-
-		if wasCancelled {
-			job.mu.Lock()
+		if wasManualCancelled {
 			job.state.Stage = "cancelled"
 			if job.state.Error == "" {
 				job.state.Error = "已取消挂载"
 			}
 			job.state.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 			job.mu.Unlock()
+			if s.isCurrentDriveMount(key, job) {
+				s.clearStaleDriveMountRunningFlag(ref)
+			}
 			return
 		}
+		if timedOutReason != "" {
+			job.state.Stage = "failed"
+			job.state.Mounted = false
+			job.state.Error = timedOutReason
+			job.state.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+			job.mu.Unlock()
+			if s.isCurrentDriveMount(key, job) {
+				s.clearStaleDriveMountRunningFlag(ref)
+			}
+			return
+		}
+		if errors.Is(ctx.Err(), context.Canceled) {
+			job.state.Stage = "cancelled"
+			if job.state.Error == "" {
+				job.state.Error = "已取消挂载"
+			}
+			job.state.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+			job.mu.Unlock()
+			if s.isCurrentDriveMount(key, job) {
+				s.clearStaleDriveMountRunningFlag(ref)
+			}
+			return
+		}
+		job.mu.Unlock()
 
 		mounted := strings.Contains(res.Stdout, "Mounted at") || strings.Contains(strings.ToLower(res.Stdout), "already mounted at")
 		if !mounted && runErr == nil {
-			checkCtx, checkCancel := context.WithTimeout(context.Background(), 12*time.Second)
+			checkCtx, checkCancel := context.WithTimeout(ctx, 12*time.Second)
 			ok, _, _ := s.CheckDriveStatus(checkCtx, session, targetPath)
 			checkCancel()
 			mounted = ok
@@ -262,6 +374,25 @@ func (s *Service) StartDriveMount(session, mountPath string, onMounted func()) (
 
 		if mounted {
 			job.mu.Lock()
+			if job.manualCancelled || job.state.Stage == "cancelled" {
+				job.mu.Unlock()
+				if s.isCurrentDriveMount(key, job) {
+					s.clearStaleDriveMountRunningFlag(ref)
+				}
+				return
+			}
+			if job.timedOutReason != "" {
+				reason := job.timedOutReason
+				job.state.Stage = "failed"
+				job.state.Mounted = false
+				job.state.Error = reason
+				job.state.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+				job.mu.Unlock()
+				if s.isCurrentDriveMount(key, job) {
+					s.clearStaleDriveMountRunningFlag(ref)
+				}
+				return
+			}
 			job.state.Stage = "succeeded"
 			job.state.Mounted = true
 			job.state.Error = ""
@@ -293,11 +424,24 @@ func (s *Service) StartDriveMount(session, mountPath string, onMounted func()) (
 		}
 
 		job.mu.Lock()
+		if job.manualCancelled || job.state.Stage == "cancelled" {
+			job.mu.Unlock()
+			if s.isCurrentDriveMount(key, job) {
+				s.clearStaleDriveMountRunningFlag(ref)
+			}
+			return
+		}
+		if job.timedOutReason != "" {
+			errMsg = job.timedOutReason
+		}
 		job.state.Stage = "failed"
 		job.state.Mounted = false
 		job.state.Error = errMsg
 		job.state.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 		job.mu.Unlock()
+		if s.isCurrentDriveMount(key, job) {
+			s.clearStaleDriveMountRunningFlag(ref)
+		}
 	}()
 
 	return job.snapshot(), nil
@@ -624,6 +768,182 @@ func (s *Service) probeDriveAuthViaPython(ctx context.Context, acc config.Accoun
 	return out.Success, nil
 }
 
+func (s *Service) isCurrentDriveMount(key string, job *activeDriveMount) bool {
+	if s == nil || job == nil {
+		return false
+	}
+	s.driveMu.Lock()
+	cur := s.driveMounts[key]
+	s.driveMu.Unlock()
+	return cur == job
+}
+
+func (s *Service) driveMountStageTimeouts() (startingTimeout, mountingTimeout time.Duration) {
+	startingTimeout = defaultDriveMountStartingTimeout
+	mountingTimeout = defaultDriveMountMountingTimeout
+	if s != nil {
+		if s.driveMountStartingTimeout > 0 {
+			startingTimeout = s.driveMountStartingTimeout
+		}
+		if s.driveMountMountingTimeout > 0 {
+			mountingTimeout = s.driveMountMountingTimeout
+		}
+	}
+	return startingTimeout, mountingTimeout
+}
+
+func (s *Service) interruptDriveMountKernel(ctx context.Context, ref SessionRef) {
+	if s == nil {
+		return
+	}
+	if s.driveMountInterruptHook != nil {
+		s.driveMountInterruptHook(ctx, ref)
+		return
+	}
+	if _, isExec := s.runner.(*ExecRunner); !isExec || s.store == nil {
+		return
+	}
+	acc := s.resolveAccount(ref.AccountID)
+	sessPath := s.resolveSessionFilePath(acc.ID)
+	localMap, err := loadLocalSessions(sessPath)
+	if err != nil {
+		return
+	}
+	loc, exists := localMap[ref.SessionName]
+	if !exists || strings.TrimSpace(loc.URL) == "" || strings.TrimSpace(loc.Token) == "" {
+		return
+	}
+	_ = s.interruptRuntimeKernel(ctx, acc, loc.URL, loc.Token, loc.KernelID)
+}
+
+func (s *Service) interruptStaleDriveMountKernelIfBusy(ctx context.Context, ref SessionRef) {
+	if s == nil || s.store == nil {
+		return
+	}
+	_, isExec := s.runner.(*ExecRunner)
+	if !isExec && s.driveMountInterruptHook == nil {
+		return
+	}
+	acc := s.resolveAccount(ref.AccountID)
+	sessPath := s.resolveSessionFilePath(acc.ID)
+	localMap, err := loadLocalSessions(sessPath)
+	if err != nil {
+		return
+	}
+	loc, exists := localMap[ref.SessionName]
+	if !exists {
+		return
+	}
+	isStaleDriveMount := strings.TrimSpace(loc.Running) == driveMountRunningMarker
+	if !isStaleDriveMount {
+		if lastExec := parseLastExecutionTuple(loc.LastExecution); lastExec != nil && strings.TrimSpace(lastExec.File) == "automation:drivemount" {
+			isStaleDriveMount = true
+		}
+	}
+	if !isStaleDriveMount {
+		return
+	}
+	if !isExec {
+		intCtx, intCancel := context.WithTimeout(ctx, 2*time.Second)
+		s.interruptDriveMountKernel(intCtx, ref)
+		intCancel()
+		return
+	}
+	if strings.TrimSpace(loc.URL) == "" || strings.TrimSpace(loc.Token) == "" {
+		return
+	}
+	probeCtx, probeCancel := context.WithTimeout(ctx, 2*time.Second)
+	probe := s.probeKernelForAccount(probeCtx, acc, loc.URL, loc.Token)
+	probeCancel()
+	if !probe.OK || (probe.Status != ColabKernelStatusBusy && probe.Status != ColabKernelStatusStarting) {
+		return
+	}
+	intCtx, intCancel := context.WithTimeout(ctx, 2*time.Second)
+	s.interruptDriveMountKernel(intCtx, ref)
+	intCancel()
+}
+
+func (s *Service) clearStaleDriveMountRunningFlag(ref SessionRef) {
+	if s == nil || s.store == nil {
+		return
+	}
+	_ = clearLocalSessionRunningIfMatch(s.resolveSessionFilePath(ref.AccountID), ref.SessionName, driveMountRunningMarker)
+}
+
+func (s *Service) watchDriveMountStageTimeout(ctx context.Context, job *activeDriveMount, ref SessionRef) {
+	if job == nil {
+		return
+	}
+	startingTimeout, mountingTimeout := s.driveMountStageTimeouts()
+	minTimeout := startingTimeout
+	if mountingTimeout < minTimeout {
+		minTimeout = mountingTimeout
+	}
+	pollEvery := minTimeout / 4
+	if pollEvery > time.Second {
+		pollEvery = time.Second
+	}
+	if pollEvery < 10*time.Millisecond {
+		pollEvery = 10 * time.Millisecond
+	}
+
+	ticker := time.NewTicker(pollEvery)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-job.done:
+			return
+		case <-ticker.C:
+			var reason string
+			job.mu.Lock()
+			stage := job.state.Stage
+			startedAt := job.startedAt
+			mountingStartedAt := job.mountingStartedAt
+			lastLine := latestDriveOutputLine(job.state.Output)
+			switch stage {
+			case "starting":
+				if !startedAt.IsZero() && time.Since(startedAt) >= startingTimeout {
+					secs := int(startingTimeout.Round(time.Second).Seconds())
+					if secs < 1 {
+						secs = 1
+					}
+					reason = fmt.Sprintf("连接设备或等待 Google Drive 授权响应超时（%d 秒），已自动中止该挂载进程并中断远端内核，请重试（若持续超时请先重启内核或检查代理）", secs)
+				}
+			case "mounting":
+				if !mountingStartedAt.IsZero() && time.Since(mountingStartedAt) >= mountingTimeout {
+					secs := int(mountingTimeout.Round(time.Second).Seconds())
+					if secs < 1 {
+						secs = 1
+					}
+					reason = fmt.Sprintf("写入凭证并挂载 Google Drive 超时（%d 秒），已自动中止该挂载进程并中断远端内核，请重试", secs)
+				}
+			}
+			job.mu.Unlock()
+
+			if reason == "" {
+				continue
+			}
+			if lastLine != "" {
+				if len(lastLine) > 160 {
+					lastLine = lastLine[:160] + "..."
+				}
+				reason += "；最后输出: " + lastLine
+			}
+			if job.abort(reason, false) {
+				go func() {
+					intCtx, intCancel := context.WithTimeout(context.Background(), 3*time.Second)
+					s.interruptDriveMountKernel(intCtx, ref)
+					intCancel()
+				}()
+			}
+			return
+		}
+	}
+}
+
 // CancelDriveMount aborts any active `colab drivemount` flow for the session.
 func (s *Service) CancelDriveMount(session string) DriveMountState {
 	ref, err := s.parseRef(session)
@@ -636,31 +956,40 @@ func (s *Service) CancelDriveMount(session string) DriveMountState {
 	job := s.driveMounts[key]
 	s.driveMu.Unlock()
 	if job == nil {
+		s.clearStaleDriveMountRunningFlag(ref)
 		return DriveMountState{Session: key, MountPath: "/content/drive", Stage: "idle"}
 	}
 
-	job.mu.Lock()
-	if job.state.Stage == "starting" || job.state.Stage == "awaiting_auth" || job.state.Stage == "mounting" {
-		job.state.Stage = "cancelled"
-		job.state.Error = "已手动取消挂载"
-		job.state.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
-	}
-	w := job.stdinW
-	cancel := job.cancel
-	out := job.state
-	job.mu.Unlock()
+	wasActive := job.abort("已手动取消挂载", true)
+	out := job.snapshot()
 
-	if w != nil {
-		_ = w.CloseWithError(context.Canceled)
-	}
-	if cancel != nil {
-		cancel()
-	}
 	if s.bridge != nil {
 		s.bridge.clearYield(key)
 	}
 	s.SyncKernelBridge(key)
 	s.EmitSessionsSnapshot()
+
+	if wasActive {
+		go func() {
+			intCtx, intCancel := context.WithTimeout(context.Background(), 4*time.Second)
+			s.interruptDriveMountKernel(intCtx, ref)
+			intCancel()
+			if job.done != nil {
+				waitTimer := time.NewTimer(3 * time.Second)
+				select {
+				case <-job.done:
+				case <-waitTimer.C:
+				}
+				waitTimer.Stop()
+			}
+			if s.isCurrentDriveMount(key, job) {
+				s.clearStaleDriveMountRunningFlag(ref)
+			}
+			s.EmitSessionsSnapshot()
+		}()
+	} else if s.isCurrentDriveMount(key, job) {
+		s.clearStaleDriveMountRunningFlag(ref)
+	}
 	return out
 }
 

@@ -329,10 +329,13 @@ type Service struct {
 	createdMu           sync.RWMutex
 	sessionCreatedCache map[string]time.Time
 
-	driveMu               sync.Mutex
-	driveMounts           map[string]*activeDriveMount
-	driveAuthProber       func(ctx context.Context, accountID, endpoint string) (bool, error)
-	driveAuthPollInterval time.Duration
+	driveMu                   sync.Mutex
+	driveMounts               map[string]*activeDriveMount
+	driveAuthProber           func(ctx context.Context, accountID, endpoint string) (bool, error)
+	driveAuthPollInterval     time.Duration
+	driveMountStartingTimeout time.Duration
+	driveMountMountingTimeout time.Duration
+	driveMountInterruptHook   func(ctx context.Context, ref SessionRef)
 
 	hookMu                sync.RWMutex
 	onSessionsChanged     func([]SessionInfo)
@@ -1498,6 +1501,9 @@ func (s *Service) StopSession(ctx context.Context, rawSession string) (string, e
 	if err != nil {
 		return "", err
 	}
+	if s.activeDriveMountLabel(ref.StorageKey()) != "" {
+		s.CancelDriveMount(ref.StorageKey())
+	}
 	s.yieldKernelBridgeNoInterrupt(ctx, ref.StorageKey(), 30*time.Second)
 	res, err := s.runner.Run(ctx, RunOptions{AccountID: ref.AccountID}, "stop", "-s", ref.SessionName)
 	s.InvalidateSessionsForAccount(ref.AccountID)
@@ -1567,6 +1573,9 @@ func (s *Service) RestartKernel(ctx context.Context, rawSession string) (string,
 	ref, err := s.parseRef(rawSession)
 	if err != nil {
 		return "", err
+	}
+	if s.activeDriveMountLabel(ref.StorageKey()) != "" {
+		s.CancelDriveMount(ref.StorageKey())
 	}
 	s.YieldKernelBridge(ctx, ref.StorageKey(), 20*time.Second)
 	res, err := s.runner.Run(ctx, RunOptions{AccountID: ref.AccountID}, "restart-kernel", "-s", ref.SessionName)

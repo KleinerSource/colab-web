@@ -15,6 +15,9 @@
   - 缩短 10 小时内 Colab 回收剩余时长至小时+分钟粒度（如 `1h 5m`，[`runtime.ts`](web/src/utils/runtime.ts)、[`SessionModels.swift`](ios/ColabManager/Core/Models/SessionModels.swift)），避免与任务总剩时间对比产生歧义；
   - 在任务总剩时间与所属 Colab 节点剩余回收时长之间实时比对，按余量分层高亮「总剩 / 剩余」文字及图标：当「回收剩余时间 < 任务总剩时间」时标红提示完成前被回收风险，当「余量不足 20 分钟（0 ≤ 回收剩余时间 - 任务总剩时间 < 20 分钟）」时标橙预警（[`jasna.ts`](web/src/constants/jasna.ts)、[`TaskStageProgress.tsx`](web/src/components/TaskStageProgress.tsx)、[`JasnaTaskCenterPanel.tsx`](web/src/components/JasnaTaskCenterPanel.tsx)、[`JasnaStudio.tsx`](web/src/pages/JasnaStudio.tsx)、[`JasnaTaskDetailModal.tsx`](web/src/components/JasnaTaskDetailModal.tsx)、[`JasnaModels.swift`](ios/ColabManager/Core/Models/JasnaModels.swift)、[`JasnaTaskCenterComponents.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCenterComponents.swift)、[`JasnaTaskCardView.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCardView.swift)）。
 - **移除 iOS「更多功能 → 应用更新」行副标题冗余版本号（[`MoreHubView.swift`](ios/ColabManager/Features/More/MoreHubView.swift)）**：仅保留右侧版本号展示。
+- **修复 Colab Google Drive 直连挂载部分场景下长期卡在「正在连接设备并检测授权状态」且无法取消的问题（后端 + Web + iOS）**：
+  - **后端超时防卡死与远端内核中断（[`drivemount.go`](internal/colab/drivemount.go)、[`state.go`](internal/colab/state.go)、[`service.go`](internal/colab/service.go)、[`proc_other.go`](internal/colab/proc_other.go)、[`proc_windows.go`](internal/colab/proc_windows.go)、[`drivemount_test.go`](internal/colab/drivemount_test.go)）**：为 `starting`（90 秒）与 `mounting`（120 秒）阶段增加独立超时中止及远端内核中断保护；`CancelDriveMount`、停止设备及重启内核联动中断远端 Colab 内核并清理 `sessions.json` 中残留的 `automation(drivemount)` 标记，新发起挂载前主动检测并中断残留堵塞内核；完善 Unix `-pgid` 进程组强杀并屏蔽无头环境下 `webbrowser` 阻塞，旧任务退场不覆写新任务 `yield` 与取消态；
+  - **Web 与 iOS 取消竞态修复与反馈增强（[`DriveMountWidget.tsx`](web/src/components/DriveMountWidget.tsx)、[`DriveMountSection.swift`](ios/ColabManager/Components/DriveMountSection.swift)）**：引入轮询代数校验防止取消后过期状态响应覆写 UI，补充「取消中...」状态与显式错误提示、等待计时及最新 CLI 输出单行展示。
 
 ## [0.9.28] - 2026-12-08
 

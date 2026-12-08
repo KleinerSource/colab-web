@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Check, CheckCircle2, Copy, ExternalLink, HardDrive, Loader2 } from 'lucide-react';
 import { api } from '../api/client';
 import type { DriveMountState } from '../types';
@@ -27,12 +27,25 @@ export const DriveMountWidget: React.FC<DriveMountWidgetProps> = ({
   const { pushToast } = useToast();
   const [mountState, setMountState] = useState<DriveMountState | null>(null);
   const [mountBusy, setMountBusy] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+  const [elapsedSec, setElapsedSec] = useState(0);
   const [copiedAuthUrl, setCopiedAuthUrl] = useState(false);
   const pollRef = useRef<number | null>(null);
+  const pollEpochRef = useRef(0);
   const onMountedRef = useRef(onMounted);
   const sessionRef = useRef(session);
   const notifiedJobIdRef = useRef<string | null>(null);
   const unmountedRef = useRef(false);
+
+  const latestOutputLine = useMemo(() => {
+    const raw = mountState?.output?.trim();
+    if (!raw) return '';
+    const lines = raw
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    return lines.length > 0 ? lines[lines.length - 1] : '';
+  }, [mountState?.output]);
 
   useEffect(() => {
     onMountedRef.current = onMounted;
@@ -43,6 +56,7 @@ export const DriveMountWidget: React.FC<DriveMountWidgetProps> = ({
   }, [session]);
 
   const stopPoll = useCallback(() => {
+    pollEpochRef.current += 1;
     if (pollRef.current !== null) {
       window.clearInterval(pollRef.current);
       pollRef.current = null;
@@ -81,10 +95,17 @@ export const DriveMountWidget: React.FC<DriveMountWidgetProps> = ({
     (targetSession: string) => {
       stopPoll();
       if (!targetSession) return;
+      const pollEpoch = pollEpochRef.current;
       pollRef.current = window.setInterval(async () => {
         try {
           const res = await api.getDriveMountStatus(targetSession);
-          if (unmountedRef.current || sessionRef.current !== targetSession) return;
+          if (
+            unmountedRef.current ||
+            sessionRef.current !== targetSession ||
+            pollEpoch !== pollEpochRef.current
+          ) {
+            return;
+          }
           applyPolledState(res.state, true);
         } catch {
           // ignore transient poll error
@@ -96,14 +117,24 @@ export const DriveMountWidget: React.FC<DriveMountWidgetProps> = ({
 
   useEffect(() => {
     setMountState(null);
+    setCancelling(false);
+    setElapsedSec(0);
     notifiedJobIdRef.current = null;
     stopPoll();
     if (!session) return;
     const reqSession = session;
+    const reqEpoch = pollEpochRef.current;
     api
       .getDriveMountStatus(reqSession)
       .then((res) => {
-        if (unmountedRef.current || sessionRef.current !== reqSession || !res.state) return;
+        if (
+          unmountedRef.current ||
+          sessionRef.current !== reqSession ||
+          reqEpoch !== pollEpochRef.current ||
+          !res.state
+        ) {
+          return;
+        }
         applyPolledState(res.state, false);
         if (isActiveMountStage(res.state.stage)) {
           startPoll(reqSession);
@@ -113,14 +144,35 @@ export const DriveMountWidget: React.FC<DriveMountWidgetProps> = ({
   }, [session, applyPolledState, startPoll, stopPoll]);
 
   const isRunning = isActiveMountStage(mountState?.stage);
+  const isWaitingStage = mountState?.stage === 'starting' || mountState?.stage === 'mounting';
+
+  useEffect(() => {
+    if (!isWaitingStage) {
+      setElapsedSec(0);
+      return;
+    }
+    setElapsedSec(0);
+    const timerId = window.setInterval(() => {
+      setElapsedSec((prev) => prev + 1);
+    }, 1000);
+    return () => window.clearInterval(timerId);
+  }, [isWaitingStage, mountState?.id, mountState?.stage]);
 
   useEffect(() => {
     if (!mounted || !isRunning || !session || pollRef.current !== null) return;
     const reqSession = session;
+    const reqEpoch = pollEpochRef.current;
     api
       .getDriveMountStatus(reqSession)
       .then((res) => {
-        if (unmountedRef.current || sessionRef.current !== reqSession || !res.state) return;
+        if (
+          unmountedRef.current ||
+          sessionRef.current !== reqSession ||
+          reqEpoch !== pollEpochRef.current ||
+          !res.state
+        ) {
+          return;
+        }
         applyPolledState(res.state, true);
         if (isActiveMountStage(res.state.stage)) {
           startPoll(reqSession);
@@ -132,10 +184,18 @@ export const DriveMountWidget: React.FC<DriveMountWidgetProps> = ({
   const handleStart = async () => {
     if (!session) return;
     const reqSession = session;
+    pollEpochRef.current += 1;
+    const reqEpoch = pollEpochRef.current;
     setMountBusy(true);
     try {
       const { state } = await api.startDriveMount(reqSession, mountPath || '/content/drive');
-      if (unmountedRef.current || sessionRef.current !== reqSession) return;
+      if (
+        unmountedRef.current ||
+        sessionRef.current !== reqSession ||
+        reqEpoch !== pollEpochRef.current
+      ) {
+        return;
+      }
       if (state.stage !== 'succeeded') {
         notifiedJobIdRef.current = null;
       }
@@ -150,17 +210,27 @@ export const DriveMountWidget: React.FC<DriveMountWidgetProps> = ({
         detail: err instanceof Error ? err.message : String(err),
       });
     } finally {
-      setMountBusy(false);
+      if (!unmountedRef.current) {
+        setMountBusy(false);
+      }
     }
   };
 
   const handleConfirm = async () => {
     if (!session) return;
     const reqSession = session;
+    pollEpochRef.current += 1;
+    const reqEpoch = pollEpochRef.current;
     setMountBusy(true);
     try {
       const res = await api.confirmDriveMount(reqSession);
-      if (unmountedRef.current || sessionRef.current !== reqSession) return;
+      if (
+        unmountedRef.current ||
+        sessionRef.current !== reqSession ||
+        reqEpoch !== pollEpochRef.current
+      ) {
+        return;
+      }
       applyPolledState(res.state, true);
       if (isActiveMountStage(res.state.stage)) {
         startPoll(reqSession);
@@ -172,18 +242,39 @@ export const DriveMountWidget: React.FC<DriveMountWidgetProps> = ({
         detail: err instanceof Error ? err.message : String(err),
       });
     } finally {
-      setMountBusy(false);
+      if (!unmountedRef.current) {
+        setMountBusy(false);
+      }
     }
   };
 
   const handleCancel = async () => {
+    if (cancelling || !session) return;
+    const reqSession = session;
     stopPoll();
-    if (!session) return;
+    const cancelEpoch = pollEpochRef.current;
+    setCancelling(true);
     try {
-      const res = await api.cancelDriveMount(session);
-      setMountState(res.state);
-    } catch {
-      // ignore cancel error
+      const res = await api.cancelDriveMount(reqSession);
+      if (
+        unmountedRef.current ||
+        sessionRef.current !== reqSession ||
+        cancelEpoch !== pollEpochRef.current
+      ) {
+        return;
+      }
+      applyPolledState(res.state, false);
+      pushToast({ type: 'info', title: '已取消 Google Drive 挂载' });
+    } catch (err) {
+      pushToast({
+        type: 'error',
+        title: '取消挂载失败',
+        detail: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      if (!unmountedRef.current) {
+        setCancelling(false);
+      }
     }
   };
 
@@ -206,22 +297,32 @@ export const DriveMountWidget: React.FC<DriveMountWidgetProps> = ({
         {isRunning && (
           <button
             type="button"
+            disabled={cancelling}
             onClick={handleCancel}
-            className="px-2.5 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 text-xs text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 text-xs text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-50"
           >
-            取消挂载
+            {cancelling && <Loader2 className="w-3 h-3 animate-spin" />}
+            {cancelling ? '取消中...' : '取消挂载'}
           </button>
         )}
       </div>
 
-      {(mountState?.stage === 'starting' || mountState?.stage === 'mounting') && (
-        <div className="rounded-xl border border-sky-500/30 bg-sky-500/10 px-2.5 py-1.5 text-[11px] text-sky-700 dark:text-sky-300 flex items-center gap-1.5">
-          <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-          <span>
-            {mountState.stage === 'starting'
-              ? '正在连接设备并检测 Google Drive 授权状态...'
-              : `已检测到授权完成，正在写入凭证并挂载 ${mountState.mount_path || mountPath}...`}
-          </span>
+      {isWaitingStage && (
+        <div className="rounded-xl border border-sky-500/30 bg-sky-500/10 px-2.5 py-1.5 text-[11px] text-sky-700 dark:text-sky-300 space-y-1">
+          <div className="flex items-center gap-1.5">
+            <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+            <span>
+              {mountState?.stage === 'starting'
+                ? `正在连接设备并检测 Google Drive 授权状态...${elapsedSec > 0 ? `（${elapsedSec}s）` : ''}`
+                : `已检测到授权完成，正在写入凭证并挂载 ${mountState?.mount_path || mountPath}...${elapsedSec > 0 ? `（${elapsedSec}s）` : ''}`}
+              {mountState?.stage === 'starting' && elapsedSec >= 20 ? ' · 如长时间无响应，可点击「取消挂载」中止并重试' : ''}
+            </span>
+          </div>
+          {latestOutputLine && (
+            <div className="pl-5 text-[10px] font-mono text-sky-700/80 dark:text-sky-300/80 truncate" title={latestOutputLine}>
+              最新日志：{latestOutputLine}
+            </div>
+          )}
         </div>
       )}
 
@@ -272,6 +373,12 @@ export const DriveMountWidget: React.FC<DriveMountWidgetProps> = ({
         <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] text-emerald-700 dark:text-emerald-300 inline-flex items-center gap-1.5">
           <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
           <span>Drive 已挂载就绪：{mountState.mount_path}</span>
+        </div>
+      )}
+
+      {mountState?.stage === 'cancelled' && (
+        <div className="rounded-xl border border-slate-300/80 dark:border-slate-700 bg-slate-100/80 dark:bg-slate-800/60 px-2.5 py-1.5 text-[11px] text-slate-600 dark:text-slate-300">
+          已取消挂载，可重新点击上方按钮发起
         </div>
       )}
 

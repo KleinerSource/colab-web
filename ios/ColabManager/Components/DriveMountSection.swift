@@ -12,8 +12,21 @@ struct DriveMountSection: View {
 
     @State private var mountState: DriveMountState?
     @State private var isBusy = false
+    @State private var isCancelling = false
     @State private var pollTask: Task<Void, Never>?
+    @State private var pollGeneration = 0
     @State private var notifiedMountID: String?
+
+    private var latestOutputLine: String? {
+        guard let raw = mountState?.output?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else {
+            return nil
+        }
+        return raw
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .last(where: { !$0.isEmpty })
+    }
 
     private func isActiveStage(_ stage: String?) -> Bool {
         guard let stage else { return false }
@@ -44,10 +57,11 @@ struct DriveMountSection: View {
                 .disabled(isBusy || isRunning || session.isEmpty)
 
                 if isRunning {
-                    Button("取消", role: .destructive) {
+                    Button(isCancelling ? "取消中..." : "取消", role: .destructive) {
                         Task { await cancelMount() }
                     }
                     .font(.caption.weight(.medium))
+                    .disabled(isCancelling)
                 }
             }
 
@@ -94,17 +108,32 @@ struct DriveMountSection: View {
             }
 
             if mountState?.stage == "starting" || mountState?.stage == "mounting" {
-                HStack(spacing: 6) {
-                    ProgressView()
-                        .controlSize(.small)
-                    Text(
-                        mountState?.stage == "starting"
-                            ? "正在发起 drive.mount('\(mountPath)')..."
-                            : "已检测到授权，正在写入凭证并完成挂载..."
-                    )
-                    .font(.caption)
-                    .foregroundColor(.blue)
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text(
+                            mountState?.stage == "starting"
+                                ? "正在连接设备并检测 Google Drive 授权状态..."
+                                : "已检测到授权，正在写入凭证并完成挂载..."
+                        )
+                        .font(.caption)
+                        .foregroundColor(.blue)
+                    }
+                    if let line = latestOutputLine {
+                        Text("最新日志：\(line)")
+                            .font(.caption2.monospaced())
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
                 }
+            }
+
+            if mountState?.stage == "cancelled" {
+                Text("已取消挂载，可重新发起")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
             }
 
             if mountState?.stage == "succeeded" {
@@ -124,6 +153,7 @@ struct DriveMountSection: View {
         }
         .onChange(of: session) { _ in
             stopPoll()
+            isCancelling = false
             mountState = nil
             notifiedMountID = nil
             Task { await loadStatus() }
@@ -138,7 +168,9 @@ struct DriveMountSection: View {
         }
     }
 
+    @MainActor
     private func stopPoll() {
+        pollGeneration += 1
         pollTask?.cancel()
         pollTask = nil
     }
@@ -164,7 +196,10 @@ struct DriveMountSection: View {
     @MainActor
     private func loadStatus() async {
         guard !session.isEmpty else { return }
-        if let state = try? await store.api.driveMountStatus(session: session) {
+        let reqSession = session
+        let reqGen = pollGeneration
+        if let state = try? await store.api.driveMountStatus(session: reqSession) {
+            guard reqSession == session, reqGen == pollGeneration else { return }
             applyState(state, notifyOnSuccess: false)
             if isActiveStage(state.stage) {
                 startPoll()
@@ -175,10 +210,14 @@ struct DriveMountSection: View {
     @MainActor
     private func startMount() async {
         guard !session.isEmpty else { return }
+        let reqSession = session
+        pollGeneration += 1
+        let reqGen = pollGeneration
         isBusy = true
         defer { isBusy = false }
         do {
-            let state = try await store.api.startDriveMount(session: session, mountPath: mountPath)
+            let state = try await store.api.startDriveMount(session: reqSession, mountPath: mountPath)
+            guard reqSession == session, reqGen == pollGeneration else { return }
             if state.stage != "succeeded" {
                 notifiedMountID = nil
             }
@@ -194,10 +233,14 @@ struct DriveMountSection: View {
     @MainActor
     private func confirmMount() async {
         guard !session.isEmpty else { return }
+        let reqSession = session
+        pollGeneration += 1
+        let reqGen = pollGeneration
         isBusy = true
         defer { isBusy = false }
         do {
-            let state = try await store.api.confirmDriveMount(session: session)
+            let state = try await store.api.confirmDriveMount(session: reqSession)
+            guard reqSession == session, reqGen == pollGeneration else { return }
             applyState(state, notifyOnSuccess: true)
             if isActiveStage(state.stage) {
                 startPoll()
@@ -209,25 +252,40 @@ struct DriveMountSection: View {
 
     @MainActor
     private func cancelMount() async {
+        guard !isCancelling, !session.isEmpty else { return }
+        let reqSession = session
         stopPoll()
-        guard !session.isEmpty else { return }
-        if let state = try? await store.api.cancelDriveMount(session: session) {
-            mountState = state
+        let cancelGen = pollGeneration
+        isCancelling = true
+        defer { isCancelling = false }
+        do {
+            let state = try await store.api.cancelDriveMount(session: reqSession)
+            guard reqSession == session, cancelGen == pollGeneration else { return }
+            applyState(state, notifyOnSuccess: false)
+            store.showToast(.info, title: "已取消 Google Drive 挂载")
+        } catch {
+            store.showToast(.error, title: "取消挂载失败", detail: error.localizedDescription)
         }
     }
 
+    @MainActor
     private func startPoll() {
         stopPoll()
         let activeSession = session
+        let pollGen = pollGeneration
         pollTask = Task {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 1_200_000_000)
                 if Task.isCancelled { break }
                 guard let state = try? await store.api.driveMountStatus(session: activeSession) else { continue }
-                await MainActor.run {
+                let shouldContinue = await MainActor.run { () -> Bool in
+                    guard self.session == activeSession, self.pollGeneration == pollGen else {
+                        return false
+                    }
                     self.applyState(state, notifyOnSuccess: true)
+                    return isActiveStage(state.stage)
                 }
-                if !isActiveStage(state.stage) {
+                if !shouldContinue {
                     break
                 }
             }

@@ -125,6 +125,31 @@ func upsertLocalSession(path string, state localSessionState) error {
 	return saveLocalSessionsAtomic(path, sessions)
 }
 
+func clearLocalSessionRunningIfMatch(path, sessionName, expectedRunning string) error {
+	name := strings.TrimSpace(sessionName)
+	expected := strings.TrimSpace(expectedRunning)
+	if strings.TrimSpace(path) == "" || name == "" || expected == "" {
+		return nil
+	}
+	localSessionsFileMu.Lock()
+	defer localSessionsFileMu.Unlock()
+
+	sessions, err := loadLocalSessions(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	st, ok := sessions[name]
+	if !ok || strings.TrimSpace(st.Running) != expected {
+		return nil
+	}
+	st.Running = ""
+	sessions[name] = st
+	return saveLocalSessionsAtomic(path, sessions)
+}
+
 func deleteLocalSessionByEndpoint(path, endpoint string) ([]string, error) {
 	ep := strings.TrimSpace(endpoint)
 	if strings.TrimSpace(path) == "" || ep == "" {

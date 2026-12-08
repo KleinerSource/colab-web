@@ -34,3 +34,7 @@ func configureSubprocessCancel(cmd *exec.Cmd) {
 }
 
 func detachSubprocessTTY(_ *exec.Cmd) {}
+
+func driveMountSubprocessEnvOverrides() map[string]string {
+	return nil
+}

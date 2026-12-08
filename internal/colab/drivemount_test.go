@@ -376,3 +376,201 @@ func TestProbeDriveCredentialsPropagationHTTP(t *testing.T) {
 		t.Fatalf("second probe expected (true, 200, nil), got (%v, %d, %v)", granted2, status2, err)
 	}
 }
+
+type hangingDriveMountRunner struct {
+	hangFirst atomic.Bool
+	calls     atomic.Int32
+}
+
+func (r *hangingDriveMountRunner) BuildCommandArgs(args ...string) []string { return args }
+func (r *hangingDriveMountRunner) BuildCommandArgsForAccount(_ string, args ...string) []string {
+	return args
+}
+
+func (r *hangingDriveMountRunner) Run(ctx context.Context, opts RunOptions, args ...string) (RunResult, error) {
+	return RunResult{}, nil
+}
+
+func (r *hangingDriveMountRunner) RunStream(ctx context.Context, opts RunOptions, onLine StreamCallback, args ...string) (RunResult, error) {
+	n := r.calls.Add(1)
+	if r.hangFirst.Load() && n == 1 {
+		onLine("stdout", "[colab] Mounting Google Drive to '/content/drive' on g4...")
+		<-ctx.Done()
+		return RunResult{ExitCode: -1}, ctx.Err()
+	}
+	onLine("stdout", "Mounted at /content/drive")
+	return RunResult{Stdout: "Mounted at /content/drive\n"}, nil
+}
+
+func TestStartDriveMountStartingTimeoutAbortsAndInterruptsKernel(t *testing.T) {
+	tmp := t.TempDir()
+	sessionsPath := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessionsPath, []byte(`{"g4":{"name":"g4","endpoint":"m-s-test"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "webcfg.json"), config.AppOverrides{
+		SessionConfigPath: sessionsPath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	runner := &hangingDriveMountRunner{}
+	runner.hangFirst.Store(true)
+	svc := NewService(runner, store)
+	svc.driveMountStartingTimeout = 80 * time.Millisecond
+	var interruptCalls atomic.Int32
+	svc.driveMountInterruptHook = func(_ context.Context, ref SessionRef) {
+		if ref.SessionName == "g4" {
+			interruptCalls.Add(1)
+		}
+	}
+	defer svc.Shutdown()
+
+	if _, err := svc.StartDriveMount("g4", "/content/drive", nil); err != nil {
+		t.Fatalf("StartDriveMount failed: %v", err)
+	}
+
+	var failed DriveMountState
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		cur := svc.GetDriveMountStatus("g4")
+		if cur.Stage == "failed" {
+			failed = cur
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if failed.Stage != "failed" || !strings.Contains(failed.Error, "超时") {
+		t.Fatalf("expected failed timeout state, got %+v", svc.GetDriveMountStatus("g4"))
+	}
+
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && interruptCalls.Load() == 0 {
+		time.Sleep(15 * time.Millisecond)
+	}
+	if interruptCalls.Load() == 0 {
+		t.Fatalf("expected driveMountInterruptHook to be called on starting timeout")
+	}
+
+	if _, err := svc.StartDriveMount("g4", "/content/drive", nil); err != nil {
+		t.Fatalf("retry StartDriveMount failed: %v", err)
+	}
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		cur := svc.GetDriveMountStatus("g4")
+		if cur.Stage == "succeeded" && cur.Mounted {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for retry StartDriveMount to succeed, last=%+v", svc.GetDriveMountStatus("g4"))
+}
+
+func TestCancelDriveMountInterruptsKernelAndAllowsImmediateRestart(t *testing.T) {
+	tmp := t.TempDir()
+	sessionsPath := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessionsPath, []byte(`{"g4":{"name":"g4","endpoint":"m-s-test"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "webcfg.json"), config.AppOverrides{
+		SessionConfigPath: sessionsPath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	runner := &hangingDriveMountRunner{}
+	runner.hangFirst.Store(true)
+	svc := NewService(runner, store)
+	var interruptCalls atomic.Int32
+	svc.driveMountInterruptHook = func(_ context.Context, ref SessionRef) {
+		if ref.SessionName == "g4" {
+			interruptCalls.Add(1)
+		}
+	}
+	defer svc.Shutdown()
+
+	if _, err := svc.StartDriveMount("g4", "/content/drive", nil); err != nil {
+		t.Fatalf("StartDriveMount failed: %v", err)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && runner.calls.Load() == 0 {
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	st := svc.CancelDriveMount("g4")
+	if st.Stage != "cancelled" {
+		t.Fatalf("expected immediate cancelled state, got %+v", st)
+	}
+
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && interruptCalls.Load() == 0 {
+		time.Sleep(15 * time.Millisecond)
+	}
+	if interruptCalls.Load() == 0 {
+		t.Fatalf("expected driveMountInterruptHook to be called on CancelDriveMount")
+	}
+
+	var mounted atomic.Int32
+	if _, err := svc.StartDriveMount("g4", "/content/drive", func() { mounted.Add(1) }); err != nil {
+		t.Fatalf("restart StartDriveMount failed: %v", err)
+	}
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		cur := svc.GetDriveMountStatus("g4")
+		if cur.Stage == "succeeded" && cur.Mounted && mounted.Load() == 1 {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for immediate restart StartDriveMount to succeed, last=%+v", svc.GetDriveMountStatus("g4"))
+}
+
+func TestCancelDriveMountClearsStaleRunningInSessionsJSON(t *testing.T) {
+	tmp := t.TempDir()
+	sessionsPath := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessionsPath, []byte(`{"g4":{"name":"g4","endpoint":"m-s-test","running":"automation(drivemount)"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "webcfg.json"), config.AppOverrides{
+		SessionConfigPath: sessionsPath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	runner := &hangingDriveMountRunner{}
+	runner.hangFirst.Store(true)
+	svc := NewService(runner, store)
+	svc.driveMountInterruptHook = func(_ context.Context, _ SessionRef) {}
+	defer svc.Shutdown()
+
+	if _, err := svc.StartDriveMount("g4", "/content/drive", nil); err != nil {
+		t.Fatalf("StartDriveMount failed: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && runner.calls.Load() == 0 {
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	st := svc.CancelDriveMount("g4")
+	if st.Stage != "cancelled" {
+		t.Fatalf("expected cancelled state, got %+v", st)
+	}
+
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		m, loadErr := loadLocalSessions(sessionsPath)
+		if loadErr == nil && strings.TrimSpace(m["g4"].Running) == "" {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	m, _ := loadLocalSessions(sessionsPath)
+	t.Fatalf("expected stale running marker cleared from sessions.json, got %q", m["g4"].Running)
+}

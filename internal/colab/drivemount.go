@@ -9,8 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"mime/multipart"
 	"net/http"
+	"net/http/cookiejar"
 	"net/url"
 	"os/exec"
 	"regexp"
@@ -23,15 +25,16 @@ import (
 
 // DriveMountState tracks an interactive or automatic `colab drivemount` execution on a session VM.
 type DriveMountState struct {
-	ID        string `json:"id"`
-	Session   string `json:"session"`
-	MountPath string `json:"mount_path"`
-	Stage     string `json:"stage"` // idle | starting | awaiting_auth | mounting | succeeded | failed | cancelled
-	AuthURL   string `json:"auth_url,omitempty"`
-	Output    string `json:"output,omitempty"`
-	Error     string `json:"error,omitempty"`
-	Mounted   bool   `json:"mounted"`
-	UpdatedAt string `json:"updated_at"`
+	ID             string `json:"id"`
+	Session        string `json:"session"`
+	MountPath      string `json:"mount_path"`
+	Stage          string `json:"stage"` // idle | starting | awaiting_auth | mounting | succeeded | failed | cancelled
+	AuthURL        string `json:"auth_url,omitempty"`
+	AuthProbeError string `json:"auth_probe_error,omitempty"`
+	Output         string `json:"output,omitempty"`
+	Error          string `json:"error,omitempty"`
+	Mounted        bool   `json:"mounted"`
+	UpdatedAt      string `json:"updated_at"`
 }
 
 const (
@@ -50,6 +53,7 @@ type activeDriveMount struct {
 	manualCancelled   bool
 	timedOutReason    string
 	authReadyCh       chan struct{}
+	probeTriggerCh    chan struct{}
 	endpoint          string
 	startedAt         time.Time
 	mountingStartedAt time.Time
@@ -101,6 +105,7 @@ func (m *activeDriveMount) triggerConfirm() (DriveMountState, bool, error) {
 	}
 	m.confirmed = true
 	m.state.Stage = "mounting"
+	m.state.AuthProbeError = ""
 	if m.mountingStartedAt.IsZero() {
 		m.mountingStartedAt = time.Now()
 	}
@@ -139,25 +144,29 @@ func (m *activeDriveMount) appendLine(line string) {
 	if strings.Contains(low, "authorizing vm") || strings.Contains(low, "credentials propagated") || strings.Contains(low, "resuming mount") {
 		if m.state.Stage != "succeeded" && m.state.Stage != "failed" && m.state.Stage != "cancelled" {
 			m.state.Stage = "mounting"
+			m.state.AuthProbeError = ""
 			if m.mountingStartedAt.IsZero() {
 				m.mountingStartedAt = time.Now()
 			}
 		}
 	}
-	if u := reDriveAuthURL.FindString(clean); u != "" {
-		u = strings.TrimRight(u, ".,;)")
-		uLow := strings.ToLower(u)
-		if m.sawAuthPrompt ||
-			strings.Contains(uLow, "accounts.google.com") ||
-			strings.Contains(uLow, "oauth") ||
-			strings.Contains(uLow, "colab.research.google.com") {
-			m.state.AuthURL = u
-			if !m.confirmed && m.state.Stage != "succeeded" && m.state.Stage != "failed" && m.state.Stage != "cancelled" {
-				m.state.Stage = "awaiting_auth"
-				if m.authReadyCh != nil {
-					select {
-					case m.authReadyCh <- struct{}{}:
-					default:
+	if !strings.Contains(low, "connecting to ") {
+		if u := reDriveAuthURL.FindString(clean); u != "" {
+			u = strings.TrimRight(u, ".,;)")
+			uLow := strings.ToLower(u)
+			isBareColabRoot := strings.TrimRight(uLow, "/") == "https://colab.research.google.com"
+			if !isBareColabRoot &&
+				(strings.Contains(uLow, "accounts.google.com") ||
+					strings.Contains(uLow, "oauth") ||
+					m.sawAuthPrompt) {
+				m.state.AuthURL = u
+				if !m.confirmed && m.state.Stage != "succeeded" && m.state.Stage != "failed" && m.state.Stage != "cancelled" {
+					m.state.Stage = "awaiting_auth"
+					if m.authReadyCh != nil {
+						select {
+						case m.authReadyCh <- struct{}{}:
+						default:
+						}
 					}
 				}
 			}
@@ -182,6 +191,7 @@ func (m *activeDriveMount) abort(reason string, manual bool) bool {
 	if manual {
 		m.manualCancelled = true
 		m.state.Stage = "cancelled"
+		m.state.AuthProbeError = ""
 		if reason != "" {
 			m.state.Error = reason
 		}
@@ -267,11 +277,12 @@ func (s *Service) StartDriveMount(session, mountPath string, onMounted func()) (
 			Stage:     "starting",
 			UpdatedAt: now.UTC().Format(time.RFC3339),
 		},
-		cancel:      cancel,
-		stdinW:      pw,
-		authReadyCh: make(chan struct{}, 1),
-		endpoint:    endpoint,
-		startedAt:   now,
+		cancel:         cancel,
+		stdinW:         pw,
+		authReadyCh:    make(chan struct{}, 1),
+		probeTriggerCh: make(chan struct{}, 1),
+		endpoint:       endpoint,
+		startedAt:      now,
 		deadline:    now.Add(10 * time.Minute),
 		done:        make(chan struct{}),
 	}
@@ -304,7 +315,7 @@ func (s *Service) StartDriveMount(session, mountPath string, onMounted func()) (
 			waitTimer.Stop()
 		}
 
-		go s.watchDriveAuthStatus(ctx, job, ref.AccountID, endpoint)
+		go s.watchDriveAuthStatus(ctx, job, ref, endpoint)
 		go s.watchDriveMountStageTimeout(ctx, job, ref)
 
 		s.YieldKernelBridge(ctx, key, 60*time.Second)
@@ -329,6 +340,7 @@ func (s *Service) StartDriveMount(session, mountPath string, onMounted func()) (
 		job.stdinW = nil
 		if wasManualCancelled {
 			job.state.Stage = "cancelled"
+			job.state.AuthProbeError = ""
 			if job.state.Error == "" {
 				job.state.Error = "已取消挂载"
 			}
@@ -341,6 +353,7 @@ func (s *Service) StartDriveMount(session, mountPath string, onMounted func()) (
 		}
 		if timedOutReason != "" {
 			job.state.Stage = "failed"
+			job.state.AuthProbeError = ""
 			job.state.Mounted = false
 			job.state.Error = timedOutReason
 			job.state.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
@@ -352,6 +365,7 @@ func (s *Service) StartDriveMount(session, mountPath string, onMounted func()) (
 		}
 		if errors.Is(ctx.Err(), context.Canceled) {
 			job.state.Stage = "cancelled"
+			job.state.AuthProbeError = ""
 			if job.state.Error == "" {
 				job.state.Error = "已取消挂载"
 			}
@@ -394,6 +408,7 @@ func (s *Service) StartDriveMount(session, mountPath string, onMounted func()) (
 				return
 			}
 			job.state.Stage = "succeeded"
+			job.state.AuthProbeError = ""
 			job.state.Mounted = true
 			job.state.Error = ""
 			job.state.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
@@ -435,6 +450,7 @@ func (s *Service) StartDriveMount(session, mountPath string, onMounted func()) (
 			errMsg = job.timedOutReason
 		}
 		job.state.Stage = "failed"
+		job.state.AuthProbeError = ""
 		job.state.Mounted = false
 		job.state.Error = errMsg
 		job.state.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
@@ -493,7 +509,34 @@ func (s *Service) ConfirmDriveMount(session string) (DriveMountState, error) {
 	return st, nil
 }
 
-func (s *Service) watchDriveAuthStatus(ctx context.Context, job *activeDriveMount, accountID, endpoint string) {
+// TriggerDriveAuthProbe wakes up any active awaiting_auth probe immediately (e.g. when returning to the app/tab).
+func (s *Service) TriggerDriveAuthProbe(session string) {
+	if s == nil {
+		return
+	}
+	ref, err := s.parseRef(session)
+	if err != nil {
+		return
+	}
+	key := ref.StorageKey()
+
+	s.driveMu.Lock()
+	job := s.driveMounts[key]
+	s.driveMu.Unlock()
+	if job == nil || job.probeTriggerCh == nil {
+		return
+	}
+	st := job.snapshot()
+	if st.Stage != "awaiting_auth" || job.isConfirmed() {
+		return
+	}
+	select {
+	case job.probeTriggerCh <- struct{}{}:
+	default:
+	}
+}
+
+func (s *Service) watchDriveAuthStatus(ctx context.Context, job *activeDriveMount, ref SessionRef, endpoint string) {
 	if job == nil || job.authReadyCh == nil {
 		return
 	}
@@ -509,8 +552,70 @@ func (s *Service) watchDriveAuthStatus(ctx context.Context, job *activeDriveMoun
 	if interval <= 0 {
 		interval = 2 * time.Second
 	}
+	minTriggerGap := interval / 2
+	if minTriggerGap > 800*time.Millisecond {
+		minTriggerGap = 800 * time.Millisecond
+	}
+
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
+
+	var (
+		lastProbeAt     time.Time
+		consecutiveErrs int
+		lastLoggedErr   string
+	)
+
+	setProbeErr := func(msg string) {
+		job.mu.Lock()
+		changed := job.state.Stage == "awaiting_auth" && job.state.AuthProbeError != msg
+		if job.state.Stage == "awaiting_auth" {
+			job.state.AuthProbeError = msg
+			if changed {
+				job.state.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+			}
+		}
+		job.mu.Unlock()
+		if changed {
+			s.EmitSessionsSnapshot()
+		}
+	}
+
+	runProbe := func() bool {
+		st := job.snapshot()
+		if st.Stage != "awaiting_auth" || job.isConfirmed() {
+			return false
+		}
+		lastProbeAt = time.Now()
+		probeCtx, probeCancel := context.WithTimeout(ctx, 15*time.Second)
+		granted, err := s.probeDriveAuthGranted(probeCtx, ref, endpoint)
+		probeCancel()
+		if err != nil {
+			errText := strings.TrimSpace(err.Error())
+			consecutiveErrs++
+			if consecutiveErrs == 1 || errText != lastLoggedErr {
+				lastLoggedErr = errText
+				log.Printf("[drivemount] session=%s auto-auth probe error: %v", job.state.Session, err)
+			}
+			if consecutiveErrs >= 3 {
+				if len(errText) > 180 {
+					errText = errText[:180] + "..."
+				}
+				setProbeErr(errText)
+			}
+			return true
+		}
+
+		consecutiveErrs = 0
+		lastLoggedErr = ""
+		setProbeErr("")
+		if granted {
+			log.Printf("[drivemount] session=%s auto-auth granted, confirming mount", job.state.Session)
+			_, _, _ = job.triggerConfirm()
+			return false
+		}
+		return true
+	}
 
 	for {
 		select {
@@ -519,59 +624,128 @@ func (s *Service) watchDriveAuthStatus(ctx context.Context, job *activeDriveMoun
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			st := job.snapshot()
-			if st.Stage != "awaiting_auth" || job.isConfirmed() {
+			if !runProbe() {
 				return
 			}
-			probeCtx, probeCancel := context.WithTimeout(ctx, 10*time.Second)
-			granted, err := s.probeDriveAuthGranted(probeCtx, accountID, endpoint)
-			probeCancel()
-			if err == nil && granted {
-				_, _, _ = job.triggerConfirm()
+		case <-job.probeTriggerCh:
+			if !lastProbeAt.IsZero() && time.Since(lastProbeAt) < minTriggerGap {
+				continue
+			}
+			if !runProbe() {
 				return
 			}
 		}
 	}
 }
 
-func (s *Service) probeDriveAuthGranted(ctx context.Context, accountID, endpoint string) (bool, error) {
-	if s.driveAuthProber != nil {
-		return s.driveAuthProber(ctx, accountID, endpoint)
+func parsePropagationJSON(body []byte, dst any) error {
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 {
+		return errors.New("empty response body")
 	}
-	if strings.TrimSpace(endpoint) == "" || s.store == nil {
+	candidates := make([][]byte, 0, 4)
+	if stripped := stripXSSIPrefix(trimmed); len(stripped) > 0 {
+		candidates = append(candidates, stripped)
+	}
+	candidates = append(candidates, trimmed)
+	if idx := bytes.IndexByte(trimmed, '\n'); idx >= 0 {
+		if tail := bytes.TrimSpace(trimmed[idx+1:]); len(tail) > 0 {
+			candidates = append(candidates, tail)
+		}
+	}
+	if idx := bytes.LastIndexByte(trimmed, '\n'); idx >= 0 {
+		if tail := bytes.TrimSpace(trimmed[idx+1:]); len(tail) > 0 {
+			candidates = append(candidates, tail)
+		}
+	}
+	var lastErr error
+	for _, cand := range candidates {
+		if err := json.Unmarshal(cand, dst); err != nil {
+			lastErr = err
+			continue
+		}
+		return nil
+	}
+	if lastErr == nil {
+		lastErr = errors.New("invalid json payload")
+	}
+	return lastErr
+}
+
+func (s *Service) probeDriveAuthGranted(ctx context.Context, ref SessionRef, endpoint string) (bool, error) {
+	if s.driveAuthProber != nil {
+		return s.driveAuthProber(ctx, ref.AccountID, endpoint)
+	}
+	if s.store == nil {
 		return false, nil
 	}
 	if _, isExec := s.runner.(*ExecRunner); !isExec {
 		return false, nil
 	}
 
-	acc := s.store.ResolveAccount(accountID)
+	acc := s.store.ResolveAccount(ref.AccountID)
+	ep := strings.TrimSpace(endpoint)
+	if ep == "" && strings.TrimSpace(ref.SessionName) != "" {
+		if localMap, err := loadLocalSessions(s.resolveSessionFilePath(acc.ID)); err == nil {
+			ep = strings.TrimSpace(localMap[ref.SessionName].Endpoint)
+		}
+	}
+	if ep == "" {
+		return false, errors.New("未找到会话 endpoint")
+	}
+
 	baseURL, tokenURL := s.resolveOrphanAPIBases()
 	cache := s.getAccountCache(acc.ID)
 	httpClient, tok, creds, hasFileCreds, err := s.getAuthorizedHTTPClientAndToken(ctx, acc)
 	if hasFileCreds {
-		if err != nil {
-			return false, err
+		if err == nil {
+			granted, status, probeErr := probeDriveCredentialsPropagationHTTP(ctx, httpClient, baseURL, ep, tok)
+			if status == http.StatusUnauthorized {
+				cache.setAccessToken("", time.Time{})
+				freshTok, freshExp, refErr := refreshAccessTokenWithCreds(ctx, httpClient, tokenURL, creds)
+				if refErr == nil && freshTok != "" {
+					cache.setAccessToken(freshTok, freshExp)
+					granted, status, probeErr = probeDriveCredentialsPropagationHTTP(ctx, httpClient, baseURL, ep, freshTok)
+				} else if refErr != nil {
+					probeErr = refErr
+				}
+			}
+			if probeErr == nil {
+				return granted, nil
+			}
+			if acc.AuthType == config.AuthTypeSystemDefault &&
+				(status == http.StatusUnauthorized || strings.Contains(strings.ToLower(probeErr.Error()), "401")) {
+				if pyGranted, pyErr := s.probeDriveAuthViaPython(ctx, acc, ep, baseURL); pyErr == nil {
+					return pyGranted, nil
+				}
+			}
+			return granted, probeErr
 		}
-		granted, status, probeErr := probeDriveCredentialsPropagationHTTP(ctx, httpClient, baseURL, endpoint, tok)
-		if status == http.StatusUnauthorized {
-			cache.setAccessToken("", time.Time{})
-			freshTok, freshExp, refErr := refreshAccessTokenWithCreds(ctx, httpClient, tokenURL, creds)
-			if refErr == nil && freshTok != "" {
-				cache.setAccessToken(freshTok, freshExp)
-				granted, _, probeErr = probeDriveCredentialsPropagationHTTP(ctx, httpClient, baseURL, endpoint, freshTok)
+		if acc.AuthType == config.AuthTypeSystemDefault {
+			if pyGranted, pyErr := s.probeDriveAuthViaPython(ctx, acc, ep, baseURL); pyErr == nil {
+				return pyGranted, nil
 			}
 		}
-		return granted, probeErr
+		return false, err
 	}
 
-	return s.probeDriveAuthViaPython(ctx, acc, endpoint, baseURL)
+	return s.probeDriveAuthViaPython(ctx, acc, ep, baseURL)
 }
 
 func probeDriveCredentialsPropagationHTTP(ctx context.Context, httpClient *http.Client, baseURL, endpoint, accessToken string) (bool, int, error) {
+	var probeClient *http.Client
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 10 * time.Second}
+		probeClient = &http.Client{Timeout: 10 * time.Second}
+	} else {
+		cp := *httpClient
+		probeClient = &cp
 	}
+	if probeClient.Jar == nil {
+		if jar, jarErr := cookiejar.New(nil); jarErr == nil {
+			probeClient.Jar = jar
+		}
+	}
+
 	epURL := fmt.Sprintf(
 		"%s/tun/m/credentials-propagation/%s?authuser=0&authtype=dfs_ephemeral&version=2&dryrun=true&propagate=true&record=false",
 		strings.TrimRight(baseURL, "/"),
@@ -586,7 +760,7 @@ func probeDriveCredentialsPropagationHTTP(ctx context.Context, httpClient *http.
 	getReq.Header.Set("Accept", "application/json")
 	getReq.Header.Set("X-Colab-Client-Agent", "colab-cli")
 
-	getResp, err := httpClient.Do(getReq)
+	getResp, err := probeClient.Do(getReq)
 	if err != nil {
 		return false, 0, err
 	}
@@ -602,7 +776,7 @@ func probeDriveCredentialsPropagationHTTP(ctx context.Context, httpClient *http.
 	var tokenPayload struct {
 		Token string `json:"token"`
 	}
-	if err := json.Unmarshal(stripXSSIPrefix(getBody), &tokenPayload); err != nil {
+	if err := parsePropagationJSON(getBody, &tokenPayload); err != nil {
 		return false, getResp.StatusCode, err
 	}
 	if strings.TrimSpace(tokenPayload.Token) == "" {
@@ -628,7 +802,7 @@ func probeDriveCredentialsPropagationHTTP(ctx context.Context, httpClient *http.
 	postReq.Header.Set("X-Colab-Client-Agent", "colab-cli")
 	postReq.Header.Set("X-Goog-Colab-Token", tokenPayload.Token)
 
-	postResp, err := httpClient.Do(postReq)
+	postResp, err := probeClient.Do(postReq)
 	if err != nil {
 		return false, 0, err
 	}
@@ -637,14 +811,43 @@ func probeDriveCredentialsPropagationHTTP(ctx context.Context, httpClient *http.
 	if readErr != nil {
 		return false, postResp.StatusCode, readErr
 	}
+	if postResp.StatusCode == http.StatusUnauthorized {
+		return false, postResp.StatusCode, errors.New("credentials-propagation POST HTTP 401")
+	}
+	if postResp.StatusCode != http.StatusOK {
+		snippet := strings.TrimSpace(string(stripXSSIPrefix(postBody)))
+		if len(snippet) > 200 {
+			snippet = snippet[:200] + "..."
+		}
+		if snippet == "" {
+			return false, postResp.StatusCode, fmt.Errorf("credentials-propagation POST HTTP %d", postResp.StatusCode)
+		}
+		return false, postResp.StatusCode, fmt.Errorf("credentials-propagation POST HTTP %d: %s", postResp.StatusCode, snippet)
+	}
 
 	var propPayload struct {
-		Success bool `json:"success"`
+		Success                 bool   `json:"success"`
+		UnauthorizedRedirectURI string `json:"unauthorized_redirect_uri"`
+		Error                   string `json:"error"`
+		Message                 string `json:"message"`
 	}
-	if err := json.Unmarshal(stripXSSIPrefix(postBody), &propPayload); err != nil {
+	if err := parsePropagationJSON(postBody, &propPayload); err != nil {
 		return false, postResp.StatusCode, err
 	}
-	return propPayload.Success, postResp.StatusCode, nil
+	if propPayload.Success {
+		return true, postResp.StatusCode, nil
+	}
+	if strings.TrimSpace(propPayload.UnauthorizedRedirectURI) != "" {
+		return false, postResp.StatusCode, nil
+	}
+	detail := strings.TrimSpace(propPayload.Error)
+	if detail == "" {
+		detail = strings.TrimSpace(propPayload.Message)
+	}
+	if detail != "" {
+		return false, postResp.StatusCode, fmt.Errorf("credentials-propagation 返回失败: %s", detail)
+	}
+	return false, postResp.StatusCode, errors.New("credentials-propagation 返回未授权且无重定向链接")
 }
 
 const colabDriveAuthProbePythonHelper = `
@@ -684,6 +887,11 @@ if auth_mode == "adc":
     if not creds or not creds.valid:
         if creds and creds.refresh_token:
             creds.refresh(Request())
+    if creds and getattr(creds, "requires_scopes", False):
+        try:
+            creds = creds.with_scopes(list(PUBLIC_SCOPES))
+        except Exception:
+            pass
 else:
     token_json = None
     try:
@@ -695,7 +903,7 @@ else:
             token_json = f.read()
     if not token_json:
         sys.exit(2)
-    creds = Credentials.from_authorized_user_info(json.loads(token_json), PUBLIC_SCOPES)
+    creds = Credentials.from_authorized_user_info(json.loads(token_json))
     if not creds.valid:
         if creds.expired and creds.refresh_token:
             creds.refresh(Request())
@@ -703,7 +911,7 @@ else:
             sys.exit(2)
 
 if not creds or not endpoint:
-    print(json.dumps({"success": False}))
+    print(json.dumps({"success": False, "status": 0, "has_redirect": False, "error": "missing credentials or endpoint"}))
     sys.exit(0)
 
 sess = AuthorizedSession(creds)
@@ -720,7 +928,7 @@ r1 = sess.get(url, params=params, headers={"Accept": "application/json", "X-Cola
 d1 = parse_json_body(r1.text)
 tok = d1.get("token") if r1.status_code == 200 else None
 if not tok:
-    print(json.dumps({"success": False}))
+    print(json.dumps({"success": False, "status": int(r1.status_code), "has_redirect": False, "error": f"GET HTTP {r1.status_code}"}))
     sys.exit(0)
 r2 = sess.post(
     url,
@@ -730,7 +938,13 @@ r2 = sess.post(
     timeout=10,
 )
 d2 = parse_json_body(r2.text)
-print(json.dumps({"success": bool(d2.get("success"))}))
+success = bool(d2.get("success"))
+has_redirect = bool(d2.get("unauthorized_redirect_uri"))
+err_msg = ""
+if not success and not has_redirect:
+    detail = d2.get("error") or d2.get("message") or ""
+    err_msg = str(detail).strip()[:200] if isinstance(detail, str) and detail.strip() else f"POST HTTP {r2.status_code}"
+print(json.dumps({"success": success, "status": int(r2.status_code), "has_redirect": has_redirect, "error": err_msg}))
 `
 
 func (s *Service) probeDriveAuthViaPython(ctx context.Context, acc config.AccountProfile, endpoint, baseURL string) (bool, error) {
@@ -747,6 +961,8 @@ func (s *Service) probeDriveAuthViaPython(ctx context.Context, acc config.Accoun
 	}
 	authMode := s.store.ResolveAccountAuthMode(acc.ID)
 	cmd := exec.CommandContext(ctx, pyBin, "-", authMode, endpoint, baseURL)
+	cmd.WaitDelay = 2 * time.Second
+	configureSubprocessCancel(cmd)
 	cmd.Env = s.store.BuildSubprocessEnvForAccount(acc.ID)
 	cmd.Stdin = strings.NewReader(colabDriveAuthProbePythonHelper)
 	var stdout, stderr bytes.Buffer
@@ -760,12 +976,21 @@ func (s *Service) probeDriveAuthViaPython(ctx context.Context, acc config.Accoun
 		return false, fmt.Errorf("探测 Drive 授权状态失败: %s", msg)
 	}
 	var out struct {
-		Success bool `json:"success"`
+		Success     bool   `json:"success"`
+		Status      int    `json:"status"`
+		HasRedirect bool   `json:"has_redirect"`
+		Error       string `json:"error"`
 	}
 	if err := json.Unmarshal(bytes.TrimSpace(stdout.Bytes()), &out); err != nil {
 		return false, err
 	}
-	return out.Success, nil
+	if out.Success {
+		return true, nil
+	}
+	if strings.TrimSpace(out.Error) != "" {
+		return false, errors.New(strings.TrimSpace(out.Error))
+	}
+	return false, nil
 }
 
 func (s *Service) isCurrentDriveMount(key string, job *activeDriveMount) bool {

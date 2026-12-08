@@ -594,8 +594,10 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ mount_path: mountPath }),
     }),
-  getDriveMountStatus: (session: string) =>
-    request<{ state: DriveMountState }>(`/api/sessions/${encodeURIComponent(session)}/drivemount/status`),
+  getDriveMountStatus: (session: string, probe = false) =>
+    request<{ state: DriveMountState }>(
+      `/api/sessions/${encodeURIComponent(session)}/drivemount/status${probe ? '?probe=1' : ''}`
+    ),
   confirmDriveMount: (session: string) =>
     request<{ state: DriveMountState }>(`/api/sessions/${encodeURIComponent(session)}/drivemount/confirm`, {
       method: 'POST',

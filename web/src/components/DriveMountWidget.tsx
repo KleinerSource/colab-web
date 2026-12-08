@@ -181,6 +181,40 @@ export const DriveMountWidget: React.FC<DriveMountWidgetProps> = ({
       .catch(() => {});
   }, [mounted, isRunning, session, applyPolledState, startPoll]);
 
+  useEffect(() => {
+    if (mountState?.stage !== 'awaiting_auth' || !session) return;
+    const reqSession = session;
+    const triggerImmediateProbe = () => {
+      if (unmountedRef.current || sessionRef.current !== reqSession) return;
+      const reqEpoch = pollEpochRef.current;
+      api
+        .getDriveMountStatus(reqSession, true)
+        .then((res) => {
+          if (
+            unmountedRef.current ||
+            sessionRef.current !== reqSession ||
+            reqEpoch !== pollEpochRef.current ||
+            !res.state
+          ) {
+            return;
+          }
+          applyPolledState(res.state, true);
+        })
+        .catch(() => {});
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        triggerImmediateProbe();
+      }
+    };
+    window.addEventListener('focus', triggerImmediateProbe);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener('focus', triggerImmediateProbe);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [mountState?.stage, session, applyPolledState]);
+
   const handleStart = async () => {
     if (!session) return;
     const reqSession = session;
@@ -335,6 +369,11 @@ export const DriveMountWidget: React.FC<DriveMountWidgetProps> = ({
             <Loader2 className="w-3 h-3 animate-spin shrink-0" />
             <span>正在自动监听授权状态，请在浏览器点击「允许」，授权完成后将自动继续挂载并关闭向导</span>
           </div>
+          {mountState.auth_probe_error && (
+            <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-2 py-1 text-[10px] text-amber-700 dark:text-amber-300">
+              自动检测暂不可用（{mountState.auth_probe_error}），完成授权后请点击下方「已授权未继续？手动检测」
+            </div>
+          )}
           <div className="flex flex-wrap items-center gap-2">
             <a
               href={mountState.auth_url}

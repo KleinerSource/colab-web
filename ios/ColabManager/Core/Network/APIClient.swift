@@ -992,10 +992,11 @@ final class APIClient {
         return res.state
     }
 
-    func driveMountStatus(session: String) async throws -> DriveMountState {
+    func driveMountStatus(session: String, probe: Bool = false) async throws -> DriveMountState {
         struct Resp: Codable { let state: DriveMountState }
         let seg = Self.encodePathSegment(session)
-        let res: Resp = try await request("/api/sessions/\(seg)/drivemount/status", timeout: 15)
+        let suffix = probe ? "?probe=1" : ""
+        let res: Resp = try await request("/api/sessions/\(seg)/drivemount/status\(suffix)", timeout: 15)
         return res.state
     }
 

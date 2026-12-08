@@ -4,6 +4,7 @@ import UIKit
 struct DriveMountSection: View {
     @EnvironmentObject private var store: AppStore
     @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var scenePhase
 
     let session: String
     var mountPath: String = "/content/drive"
@@ -76,6 +77,11 @@ struct DriveMountSection: View {
                         Text("正在自动监听授权状态，浏览器点击「允许」后将自动继续挂载...")
                             .font(.caption2)
                             .foregroundColor(.secondary)
+                    }
+                    if let probeErr = mountState?.authProbeError, !probeErr.isEmpty {
+                        Text("自动检测暂不可用（\(probeErr)），授权完成后可点击「手动继续」")
+                            .font(.caption2)
+                            .foregroundColor(.orange)
                     }
                     HStack(spacing: 8) {
                         Button("打开授权页") {
@@ -165,6 +171,19 @@ struct DriveMountSection: View {
         }
         .onDisappear {
             stopPoll()
+        }
+        .onChange(of: scenePhase) { phase in
+            guard phase == .active, mountState?.stage == "awaiting_auth", !session.isEmpty else { return }
+            let reqSession = session
+            let reqGen = pollGeneration
+            Task {
+                if let state = try? await store.api.driveMountStatus(session: reqSession, probe: true) {
+                    await MainActor.run {
+                        guard reqSession == session, reqGen == pollGeneration else { return }
+                        applyState(state, notifyOnSuccess: true)
+                    }
+                }
+            }
         }
     }
 

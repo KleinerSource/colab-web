@@ -11,6 +11,10 @@
   - **Web 端（[`ColabDeviceCreateForm.tsx`](web/src/components/ColabDeviceCreateForm.tsx)）**：设备会话名称提示与占位符随当前所选硬件规格动态显示（如 `g4-xxx`）；
   - **iOS 端（[`ColabDeviceCreateFormView.swift`](ios/ColabManager/Features/Devices/ColabDeviceCreateFormView.swift)）**：`ColabDeviceCreateDraft` 初始默认名称与未手动修改前切换硬件规格时自动同步为 `<设备类型>-xxx`（如 `g4-a3f`），且不会覆盖用户手工输入的自定义名称。
 - **优化 Web 端 Google Drive 挂载就绪卡片单行布局（[`JasnaStudio.tsx`](web/src/pages/JasnaStudio.tsx)）**：将「`/content/drive` 挂载盘直连挂载已就绪」提示条与「查看 / 重新挂载」按钮整合为紧凑单行左右对齐展示。
+- **优化任务「总剩」时间与 Colab 回收时间精度展示及风险分层预警（Web + iOS）**：
+  - 缩短 10 小时内 Colab 回收剩余时长至小时+分钟粒度（如 `1h 5m`，[`runtime.ts`](web/src/utils/runtime.ts)、[`SessionModels.swift`](ios/ColabManager/Core/Models/SessionModels.swift)），避免与任务总剩时间对比产生歧义；
+  - 在任务总剩时间与所属 Colab 节点剩余回收时长之间实时比对，按余量分层高亮「总剩 / 剩余」文字及图标：当「回收剩余时间 < 任务总剩时间」时标红提示完成前被回收风险，当「余量不足 20 分钟（0 ≤ 回收剩余时间 - 任务总剩时间 < 20 分钟）」时标橙预警（[`jasna.ts`](web/src/constants/jasna.ts)、[`TaskStageProgress.tsx`](web/src/components/TaskStageProgress.tsx)、[`JasnaTaskCenterPanel.tsx`](web/src/components/JasnaTaskCenterPanel.tsx)、[`JasnaStudio.tsx`](web/src/pages/JasnaStudio.tsx)、[`JasnaTaskDetailModal.tsx`](web/src/components/JasnaTaskDetailModal.tsx)、[`JasnaModels.swift`](ios/ColabManager/Core/Models/JasnaModels.swift)、[`JasnaTaskCenterComponents.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCenterComponents.swift)、[`JasnaTaskCardView.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCardView.swift)）。
+- **移除 iOS「更多功能 → 应用更新」行副标题冗余版本号（[`MoreHubView.swift`](ios/ColabManager/Features/More/MoreHubView.swift)）**：仅保留右侧版本号展示。
 
 ## [0.9.28] - 2026-12-08
 

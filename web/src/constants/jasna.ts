@@ -330,6 +330,8 @@ export interface TaskProgressMetrics {
   stageElapsedLabel?: string;
   stageRemainingLabel?: string;
   runRemainingLabel?: string;
+  stageRemainingSec?: number;
+  runRemainingSec?: number;
   isInferenceRate: boolean;
   isTqdmStyle: boolean;
 }
@@ -384,12 +386,16 @@ export function parseTaskProgressMetrics(progressText?: string): TaskProgressMet
 
   let stageElapsedLabel: string | undefined;
   let stageRemainingLabel: string | undefined;
+  let stageRemainingSec: number | undefined;
   const tqdmTimeMatch = text.match(
     /((?:\d+d\s+)?\d+:\d{2}(?::\d{2})?)\s*<\s*((?:\d+d\s+)?\d+:\d{2}(?::\d{2})?)(?=[,\s\]:|]|$)/i,
   );
   if (tqdmTimeMatch) {
     const elapsedSec = parseDurationTokenToSec(tqdmTimeMatch[1]);
     const remSec = parseDurationTokenToSec(tqdmTimeMatch[2]);
+    if (typeof remSec === 'number' && remSec > 0) {
+      stageRemainingSec = remSec;
+    }
     const eFmt = formatRemainingDuration(elapsedSec);
     const rFmt = formatRemainingDuration(remSec);
     if (eFmt) stageElapsedLabel = eFmt;
@@ -397,9 +403,13 @@ export function parseTaskProgressMetrics(progressText?: string): TaskProgressMet
   }
 
   let runRemainingLabel: string | undefined;
+  let runRemainingSec: number | undefined;
   const runMatch = text.match(/\brun\s+((?:\d+d\s+)?\d+:\d{2}(?::\d{2})?)\s+left\b/i);
   if (runMatch && runMatch[1]) {
     const runSec = parseDurationTokenToSec(runMatch[1]);
+    if (typeof runSec === 'number' && runSec > 0) {
+      runRemainingSec = runSec;
+    }
     const rFmt = formatRemainingDuration(runSec);
     if (rFmt) runRemainingLabel = rFmt;
   }
@@ -422,6 +432,8 @@ export function parseTaskProgressMetrics(progressText?: string): TaskProgressMet
     stageElapsedLabel,
     stageRemainingLabel,
     runRemainingLabel,
+    stageRemainingSec,
+    runRemainingSec,
     isInferenceRate,
     isTqdmStyle,
   };

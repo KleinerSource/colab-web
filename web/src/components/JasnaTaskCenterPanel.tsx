@@ -1312,7 +1312,12 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                     </div>
                   </div>
 
-                  <TaskStageProgress task={adapted} compact />
+                  <TaskStageProgress
+                    task={adapted}
+                    compact
+                    colabRemainingSec={colabReclaim ? colabReclaim.remainingMs / 1000 : undefined}
+                    colabRemainingText={colabReclaim?.remainingText}
+                  />
 
                   {mt.needs_confirm && (
                     <div

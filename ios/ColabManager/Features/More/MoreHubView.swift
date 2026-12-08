@@ -58,7 +58,7 @@ struct MoreHubView: View {
                                     .lineLimit(1)
                                 Text(store.hasUnignoredUpdate
                                      ? "自动检查更新、镜像加速与忽略版本管理"
-                                     : "当前版本 \(AppVersion.current.displayString) · 检查更新与加速源")
+                                     : "检查更新、自动检测与镜像加速源")
                                     .font(.caption2)
                                     .foregroundColor(.secondary)
                                     .lineLimit(1)

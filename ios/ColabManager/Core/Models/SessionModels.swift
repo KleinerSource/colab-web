@@ -518,9 +518,13 @@ struct SessionRuntimeStats: Equatable {
 
     static func formatDurationCompact(_ sec: TimeInterval) -> String {
         if sec <= 0 { return "0m" }
-        if sec >= 3600 { return "\(Int(floor(sec / 3600)))h" }
         if sec < 60 { return "< 1m" }
-        return "\(Int(floor(sec / 60)))m"
+        let totalMinutes = Int(floor(sec / 60))
+        let hours = totalMinutes / 60
+        let minutes = totalMinutes % 60
+        if hours == 0 { return "\(minutes)m" }
+        if hours < 10 && minutes > 0 { return "\(hours)h \(minutes)m" }
+        return "\(hours)h"
     }
 
     static func compute(

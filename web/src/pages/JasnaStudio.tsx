@@ -3513,6 +3513,10 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                             <TaskProgressMetricsLine
                               metrics={progressMetrics}
                               etaInfo={etaInfo}
+                              colabRemainingSec={
+                                isColabNode && runtimeStats ? runtimeStats.remainingMs / 1000 : undefined
+                              }
+                              colabRemainingText={isColabNode ? runtimeStats?.remainingText : undefined}
                               rawTitle={t.progress_text || undefined}
                               className="text-[11px] text-slate-500"
                             />

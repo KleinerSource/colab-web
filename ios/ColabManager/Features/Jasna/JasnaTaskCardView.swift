@@ -391,8 +391,24 @@ struct JasnaTaskCardView: View {
             }
 
             if let metrics = metrics, isTqdm {
-                TaskProgressMetricsLineView(metrics: metrics, etaInfo: etaInfo)
+                if let createdAt = colabCreatedAt, !createdAt.isEmpty {
+                    TimelineView(.periodic(from: .now, by: 30)) { context in
+                        let colabRemSec = SessionRuntimeStats.compute(
+                            createdAt: createdAt,
+                            maxRuntimeHours: colabMaxRuntimeHours,
+                            now: context.date
+                        )?.remainingSec
+                        TaskProgressMetricsLineView(
+                            metrics: metrics,
+                            etaInfo: etaInfo,
+                            colabRemainingSec: colabRemSec
+                        )
+                    }
                     .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    TaskProgressMetricsLineView(metrics: metrics, etaInfo: etaInfo)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
             } else if !cleanedDetail.isEmpty {
                 Text(cleanedDetail)
                     .font(.caption2.monospaced())

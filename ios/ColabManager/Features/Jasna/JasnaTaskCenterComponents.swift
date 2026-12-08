@@ -870,11 +870,49 @@ struct TaskProgressMetricsLineView: View {
     @Environment(\.colorScheme) private var colorScheme
     let metrics: TaskProgressMetrics
     var etaInfo: TaskRemainingTimeInfo? = nil
+    var colabRemainingSec: TimeInterval? = nil
 
     private var hasDistinctRunRemaining: Bool {
         metrics.runRemainingLabel != nil
             && metrics.stageRemainingLabel != nil
             && metrics.runRemainingLabel != metrics.stageRemainingLabel
+    }
+
+    private var effectiveRunRemainingSec: Double? {
+        if let r = metrics.runRemainingSec, r > 0 { return r }
+        if let r = etaInfo?.runRemainingSec, r > 0 { return r }
+        if let eta = etaInfo, eta.isWholeRun, eta.primarySec > 0 { return eta.primarySec }
+        return nil
+    }
+
+    private static let colabReclaimWarnMarginSec: Double = 20 * 60
+
+    private var reclaimMarginSec: Double? {
+        guard let colabRem = colabRemainingSec, colabRem.isFinite,
+              let runRem = effectiveRunRemainingSec else {
+            return nil
+        }
+        return colabRem - runRem
+    }
+
+    private var exceedsColabReclaim: Bool {
+        guard let margin = reclaimMarginSec else { return false }
+        return margin < 0
+    }
+
+    private var nearColabReclaim: Bool {
+        guard let margin = reclaimMarginSec else { return false }
+        return margin >= 0 && margin < Self.colabReclaimWarnMarginSec
+    }
+
+    private var totalRemainingTint: Color {
+        if exceedsColabReclaim { return .red }
+        if nearColabReclaim { return .orange }
+        return .cyan
+    }
+
+    private var totalRemainingWeight: Font.Weight {
+        (exceedsColabReclaim || nearColabReclaim) ? .semibold : .medium
     }
 
     var body: some View {
@@ -911,16 +949,16 @@ struct TaskProgressMetricsLineView: View {
                     Image(systemName: "clock")
                     Text("总剩 \(runRem)")
                 }
-                .font(.caption2.monospaced().weight(.medium))
-                .foregroundColor(AppTheme.readableTint(.cyan, for: colorScheme))
+                .font(.caption2.monospaced().weight(totalRemainingWeight))
+                .foregroundColor(AppTheme.readableTint(totalRemainingTint, for: colorScheme))
                 .fixedSize(horizontal: true, vertical: false)
             } else if let runRem = metrics.runRemainingLabel {
                 HStack(spacing: 2) {
                     Image(systemName: "clock")
                     Text("剩余 \(runRem)")
                 }
-                .font(.caption2.monospaced().weight(.medium))
-                .foregroundColor(AppTheme.readableTint(.cyan, for: colorScheme))
+                .font(.caption2.monospaced().weight(totalRemainingWeight))
+                .foregroundColor(AppTheme.readableTint(totalRemainingTint, for: colorScheme))
                 .fixedSize(horizontal: true, vertical: false)
             } else if let stageRem = metrics.stageRemainingLabel {
                 if let eta = etaInfo, eta.isWholeRun {
@@ -928,8 +966,8 @@ struct TaskProgressMetricsLineView: View {
                         Image(systemName: "clock")
                         Text(eta.primaryLabel)
                     }
-                    .font(.caption2.monospaced().weight(.medium))
-                    .foregroundColor(AppTheme.readableTint(.cyan, for: colorScheme))
+                    .font(.caption2.monospaced().weight(totalRemainingWeight))
+                    .foregroundColor(AppTheme.readableTint(totalRemainingTint, for: colorScheme))
                     .fixedSize(horizontal: true, vertical: false)
                 } else {
                     Text("本阶段剩 \(stageRem)")
@@ -943,8 +981,8 @@ struct TaskProgressMetricsLineView: View {
                         Image(systemName: "clock")
                         Text(eta.primaryLabel)
                     }
-                    .font(.caption2.monospaced().weight(.medium))
-                    .foregroundColor(AppTheme.readableTint(.cyan, for: colorScheme))
+                    .font(.caption2.monospaced().weight(totalRemainingWeight))
+                    .foregroundColor(AppTheme.readableTint(totalRemainingTint, for: colorScheme))
                     .fixedSize(horizontal: true, vertical: false)
                 } else {
                     Text(eta.primaryLabel)
@@ -1078,8 +1116,24 @@ struct RunningManagedTaskCard: View {
 
                 HStack(alignment: .top, spacing: 6) {
                     if let metrics = metrics, metrics.isTqdmStyle {
-                        TaskProgressMetricsLineView(metrics: metrics, etaInfo: etaInfo)
+                        if let createdAt = colabCreatedAt, !createdAt.isEmpty {
+                            TimelineView(.periodic(from: .now, by: 30)) { context in
+                                let colabRemSec = SessionRuntimeStats.compute(
+                                    createdAt: createdAt,
+                                    maxRuntimeHours: colabMaxRuntimeHours,
+                                    now: context.date
+                                )?.remainingSec
+                                TaskProgressMetricsLineView(
+                                    metrics: metrics,
+                                    etaInfo: etaInfo,
+                                    colabRemainingSec: colabRemSec
+                                )
+                            }
                             .frame(maxWidth: .infinity, alignment: .leading)
+                        } else {
+                            TaskProgressMetricsLineView(metrics: metrics, etaInfo: etaInfo)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
                     } else {
                         Text(
                             resolvedDetail.isEmpty

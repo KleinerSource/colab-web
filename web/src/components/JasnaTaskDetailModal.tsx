@@ -265,6 +265,15 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
         })
       : null;
 
+    const assignedNodeCand = managedTask.assigned_node
+      ? nodeCandidates.find((n) => n.node_key === managedTask.assigned_node)
+      : undefined;
+    const detailColabRemSec =
+      assignedNodeCand?.colab_remaining_hours !== undefined &&
+      assignedNodeCand.colab_remaining_hours !== null
+        ? assignedNodeCand.colab_remaining_hours * 3600
+        : undefined;
+
     return (
       <Modal
         open
@@ -508,7 +517,11 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
           </div>
         }
       >
-        <TaskStageProgress task={liveDisplayTask} showPercent={false} />
+        <TaskStageProgress
+          task={liveDisplayTask}
+          showPercent={false}
+          colabRemainingSec={detailColabRemSec}
+        />
 
         {managedTask.wait_reason && isQueued && (
           <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">

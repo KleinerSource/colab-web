@@ -12,6 +12,8 @@ import {
 export interface TaskProgressMetricsLineProps {
   metrics: TaskProgressMetrics;
   etaInfo?: TaskRemainingTimeInfo | null;
+  colabRemainingSec?: number | null;
+  colabRemainingText?: string;
   rawTitle?: string;
   prefixLabel?: string;
   className?: string;
@@ -20,6 +22,8 @@ export interface TaskProgressMetricsLineProps {
 export const TaskProgressMetricsLine: React.FC<TaskProgressMetricsLineProps> = ({
   metrics,
   etaInfo,
+  colabRemainingSec,
+  colabRemainingText,
   rawTitle,
   prefixLabel,
   className = '',
@@ -28,6 +32,34 @@ export const TaskProgressMetricsLine: React.FC<TaskProgressMetricsLineProps> = (
     Boolean(metrics.runRemainingLabel) &&
     Boolean(metrics.stageRemainingLabel) &&
     metrics.runRemainingLabel !== metrics.stageRemainingLabel;
+
+  const COLAB_RECLAIM_WARN_MARGIN_SEC = 20 * 60;
+  const effectiveRunRemainingSec =
+    (metrics.runRemainingSec && metrics.runRemainingSec > 0 ? metrics.runRemainingSec : undefined) ??
+    (etaInfo?.runRemainingSec && etaInfo.runRemainingSec > 0 ? etaInfo.runRemainingSec : undefined) ??
+    (etaInfo?.isWholeRun && etaInfo.primarySec > 0 ? etaInfo.primarySec : undefined);
+  const reclaimMarginSec =
+    colabRemainingSec !== undefined &&
+    colabRemainingSec !== null &&
+    Number.isFinite(colabRemainingSec) &&
+    effectiveRunRemainingSec !== undefined
+      ? colabRemainingSec - effectiveRunRemainingSec
+      : undefined;
+  const exceedsColabReclaim = reclaimMarginSec !== undefined && reclaimMarginSec < 0;
+  const nearColabReclaim =
+    reclaimMarginSec !== undefined &&
+    reclaimMarginSec >= 0 &&
+    reclaimMarginSec < COLAB_RECLAIM_WARN_MARGIN_SEC;
+  const totalRemToneCls = exceedsColabReclaim
+    ? 'font-semibold text-rose-600 dark:text-rose-400'
+    : nearColabReclaim
+      ? 'font-semibold text-amber-600 dark:text-amber-400'
+      : 'font-medium text-sky-600 dark:text-sky-400';
+  const totalRemTooltip = exceedsColabReclaim
+    ? `${etaInfo?.tooltip ? `${etaInfo.tooltip} · ` : ''}超过 Colab 预计回收剩余时间${colabRemainingText ? ` (${colabRemainingText})` : ''}，任务可能在完成前被回收`
+    : nearColabReclaim
+      ? `${etaInfo?.tooltip ? `${etaInfo.tooltip} · ` : ''}距 Colab 预计回收剩余时间不足 20 分钟${colabRemainingText ? `（节点剩 ${colabRemainingText}）` : ''}，请注意回收风险`
+      : etaInfo?.tooltip;
 
   return (
     <div
@@ -64,8 +96,8 @@ export const TaskProgressMetricsLine: React.FC<TaskProgressMetricsLineProps> = (
             本阶段剩 {metrics.stageRemainingLabel}
           </span>
           <span
-            title={etaInfo?.tooltip}
-            className="inline-flex items-center gap-0.5 font-medium text-sky-600 dark:text-sky-400 tabular-nums whitespace-nowrap"
+            title={totalRemTooltip}
+            className={`inline-flex items-center gap-0.5 ${totalRemToneCls} tabular-nums whitespace-nowrap`}
           >
             <Clock className="w-3 h-3 shrink-0" />
             总剩 {metrics.runRemainingLabel}
@@ -73,8 +105,8 @@ export const TaskProgressMetricsLine: React.FC<TaskProgressMetricsLineProps> = (
         </>
       ) : metrics.runRemainingLabel ? (
         <span
-          title={etaInfo?.tooltip}
-          className="inline-flex items-center gap-0.5 font-medium text-sky-600 dark:text-sky-400 tabular-nums whitespace-nowrap"
+          title={totalRemTooltip}
+          className={`inline-flex items-center gap-0.5 ${totalRemToneCls} tabular-nums whitespace-nowrap`}
         >
           <Clock className="w-3 h-3 shrink-0" />
           剩余 {metrics.runRemainingLabel}
@@ -82,8 +114,8 @@ export const TaskProgressMetricsLine: React.FC<TaskProgressMetricsLineProps> = (
       ) : metrics.stageRemainingLabel ? (
         etaInfo?.isWholeRun ? (
           <span
-            title={etaInfo.tooltip}
-            className="inline-flex items-center gap-0.5 font-medium text-sky-600 dark:text-sky-400 tabular-nums whitespace-nowrap"
+            title={totalRemTooltip}
+            className={`inline-flex items-center gap-0.5 ${totalRemToneCls} tabular-nums whitespace-nowrap`}
           >
             <Clock className="w-3 h-3 shrink-0" />
             {etaInfo.primaryLabel}
@@ -96,8 +128,8 @@ export const TaskProgressMetricsLine: React.FC<TaskProgressMetricsLineProps> = (
       ) : etaInfo ? (
         etaInfo.isWholeRun ? (
           <span
-            title={etaInfo.tooltip}
-            className="inline-flex items-center gap-0.5 font-medium text-sky-600 dark:text-sky-400 tabular-nums whitespace-nowrap"
+            title={totalRemTooltip}
+            className={`inline-flex items-center gap-0.5 ${totalRemToneCls} tabular-nums whitespace-nowrap`}
           >
             <Clock className="w-3 h-3 shrink-0" />
             {etaInfo.primaryLabel}
@@ -117,6 +149,8 @@ export interface TaskStageProgressProps {
   compact?: boolean;
   showStepper?: boolean;
   showPercent?: boolean;
+  colabRemainingSec?: number | null;
+  colabRemainingText?: string;
 }
 
 const STAGE_THEME: Record<string, { bar: string; activePill: string; text: string }> = {
@@ -393,6 +427,8 @@ export const TaskStageProgress: React.FC<TaskStageProgressProps> = ({
   compact = false,
   showStepper = true,
   showPercent = false,
+  colabRemainingSec,
+  colabRemainingText,
 }) => {
   const providedStages = task.stages || [];
   const stages = providedStages.length > 0 ? providedStages : buildFallbackStages(task);
@@ -488,6 +524,8 @@ export const TaskStageProgress: React.FC<TaskStageProgressProps> = ({
           <TaskProgressMetricsLine
             metrics={progressMetrics}
             etaInfo={etaInfo}
+            colabRemainingSec={colabRemainingSec}
+            colabRemainingText={colabRemainingText}
             rawTitle={detailText}
             prefixLabel={showStepPrefix && activeStep ? activeStep.label : undefined}
           />

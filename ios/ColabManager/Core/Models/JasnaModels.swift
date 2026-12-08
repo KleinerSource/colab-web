@@ -1647,6 +1647,7 @@ enum JasnaHelpers {
 
         var stageElapsedLabel: String?
         var stageRemainingLabel: String?
+        var stageRemainingSec: Double?
         if let regex = elapsedRemPairRegex,
            let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
            let rElapsed = Range(match.range(at: 1), in: text),
@@ -1656,16 +1657,19 @@ enum JasnaHelpers {
                 if !fmt.isEmpty { stageElapsedLabel = fmt }
             }
             if let remSec = parseDurationTokenToSec(String(text[rRem])) {
+                if remSec > 0 { stageRemainingSec = remSec }
                 let fmt = formatRemainingDuration(remSec)
                 if !fmt.isEmpty { stageRemainingLabel = fmt }
             }
         }
 
         var runRemainingLabel: String?
+        var runRemainingSec: Double?
         if let regex = runLeftRegex,
            let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
            let r = Range(match.range(at: 1), in: text),
            let runSec = parseDurationTokenToSec(String(text[r])) {
+            if runSec > 0 { runRemainingSec = runSec }
             let fmt = formatRemainingDuration(runSec)
             if !fmt.isEmpty { runRemainingLabel = fmt }
         }
@@ -1683,6 +1687,8 @@ enum JasnaHelpers {
             stageElapsedLabel: stageElapsedLabel,
             stageRemainingLabel: stageRemainingLabel,
             runRemainingLabel: runRemainingLabel,
+            stageRemainingSec: stageRemainingSec,
+            runRemainingSec: runRemainingSec,
             isInferenceRate: isInferenceRate,
             isTqdmStyle: isTqdmStyle
         )
@@ -1705,6 +1711,8 @@ struct TaskProgressMetrics {
     let stageElapsedLabel: String?
     let stageRemainingLabel: String?
     let runRemainingLabel: String?
+    var stageRemainingSec: Double? = nil
+    var runRemainingSec: Double? = nil
     let isInferenceRate: Bool
     let isTqdmStyle: Bool
 

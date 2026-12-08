@@ -340,6 +340,9 @@ struct JasnaTaskDetailSheet: View {
                     if let remote = task.remotePath, !remote.isEmpty {
                         return "已上传: \(remote)"
                     }
+                    if task.mode == "run" {
+                        return "全部阶段已完成 · 仅保留本地（未上传）"
+                    }
                     return "全部阶段已完成"
                 }
                 if task.stage == "queued" {
@@ -488,14 +491,14 @@ struct JasnaTaskDetailSheet: View {
 
     private var uploadPathDisplay: (label: String, value: String, color: Color)? {
         if let remote = task.remotePath, !remote.isEmpty {
-            return ("已上传路径", remote, .indigo)
+            return ("上传目录 (已上传)", remote, .indigo)
         }
         guard task.mode == "run" else {
             return nil
         }
         let modeLow = task.uploadMode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard task.autoUpload && !modeLow.isEmpty && modeLow != "none" else {
-            return ("当前上传路径", "不自动上传", .primary)
+        guard task.autoUpload && !modeLow.isEmpty && modeLow != "none" && task.stage != "succeeded" else {
+            return ("上传目录", "仅保留本地（未上传云端）", .red)
         }
         let destRaw = (modeLow == "local_dir" ? (task.localCopyDir ?? "") : (task.driveDest ?? ""))
             .trimmingCharacters(in: .whitespacesAndNewlines)

@@ -1401,6 +1401,12 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
             {historyTasks.map((mt) => {
               const readyList = readyNodesForMode(mt.spec.mode);
               const targetNode = dispatchPickerByTask[mt.id] ?? '';
+              const effUploadMode = (mt.effective_upload_mode || mt.spec.upload_mode || '').trim().toLowerCase();
+              const isFormalRun = mt.spec.mode === 'run';
+              const isLocalOnly =
+                isFormalRun &&
+                !mt.remote_path &&
+                (mt.state === 'succeeded' || !mt.spec.auto_upload || effUploadMode === 'none');
               const detailLine = mt.error || mt.remote_path || mt.output_path || '';
               return (
                 <div
@@ -1454,6 +1460,11 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                       <span className="inline-flex items-center justify-center h-5 px-1.5 rounded border border-indigo-500/30 bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 text-[10px] leading-none whitespace-nowrap">
                         {formatCompactModelLabel(mt.spec.model, mt.spec.model_label)}
                       </span>
+                      {isLocalOnly && (
+                        <span className="inline-flex items-center justify-center h-5 px-1.5 rounded border border-rose-500/35 bg-rose-500/12 text-rose-600 dark:text-rose-400 text-[10px] leading-none font-semibold whitespace-nowrap">
+                          仅保留本地
+                        </span>
+                      )}
                       {mt.external && (
                         <span className="inline-flex items-center justify-center h-5 px-1.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30 text-[10px] leading-none whitespace-nowrap">
                           节点独立
@@ -1461,17 +1472,34 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                       )}
                     </div>
 
-                    <div className="flex items-center justify-between gap-2 text-[11px] min-w-0">
-                      <div className="font-mono truncate text-slate-400 min-w-0 flex-1" title={detailLine}>
-                        {detailLine ? (
-                          mt.error ? (
-                            <span className="text-rose-400">{mt.error}</span>
-                          ) : mt.remote_path ? (
-                            <span className="text-indigo-400">GD: {mt.remote_path}</span>
-                          ) : (
-                            mt.output_path
-                          )
-                        ) : null}
+                    <div className="flex items-end justify-between gap-2 text-[11px] min-w-0">
+                      <div className="font-mono min-w-0 flex-1 space-y-0.5" title={detailLine}>
+                        {mt.error ? (
+                          <div className="truncate text-rose-500 dark:text-rose-400">{mt.error}</div>
+                        ) : isFormalRun ? (
+                          <>
+                            <div className="truncate">
+                              <span className="text-slate-500 font-sans">上传目录: </span>
+                              {mt.remote_path ? (
+                                <span className="text-indigo-500 dark:text-indigo-400">{mt.remote_path}</span>
+                              ) : (
+                                <span className="text-rose-600 dark:text-rose-400 font-semibold font-sans">
+                                  仅保留本地（未上传云端）
+                                </span>
+                              )}
+                            </div>
+                            {mt.output_path && (
+                              <div className="truncate text-[10px] text-slate-400">
+                                <span className="text-slate-500 font-sans">输出路径: </span>
+                                {mt.output_path}
+                              </div>
+                            )}
+                          </>
+                        ) : (
+                          <div className="truncate text-slate-400">
+                            {mt.output_path || '试用测速（不生成成品）'}
+                          </div>
+                        )}
                       </div>
                       <div className="flex items-center gap-2 shrink-0 text-[10px]">
                         {(mt.attempts?.length ?? 0) > 1 && (

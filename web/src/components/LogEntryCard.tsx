@@ -64,6 +64,31 @@ function getDetailLineCount(detail: string): number {
   return trimmed.split(/\r?\n/).length;
 }
 
+function isLocalOnlyHighlight(text: string): boolean {
+  return text.includes('仅保留本地');
+}
+
+function renderHighlightedDetail(detail: string): React.ReactNode {
+  const lines = detail.split(/\r?\n/);
+  return lines.map((line, idx) => {
+    const isLast = idx === lines.length - 1;
+    if (isLocalOnlyHighlight(line)) {
+      return (
+        <span key={idx} className="text-rose-600 dark:text-rose-400 font-semibold">
+          {line}
+          {!isLast ? '\n' : ''}
+        </span>
+      );
+    }
+    return (
+      <React.Fragment key={idx}>
+        {line}
+        {!isLast ? '\n' : ''}
+      </React.Fragment>
+    );
+  });
+}
+
 export interface LogEntryCardProps {
   entry: ActivityLogEntry;
   isUnread: boolean;
@@ -93,6 +118,7 @@ export const LogEntryCard: React.FC<LogEntryCardProps> = ({
     ? LOG_TARGET_TAB_LABELS[targetTab] || (compact ? '查看详情' : '查看关联页')
     : '';
   const detailText = entry.detail?.trim() || '';
+  const isLocalOnlyNotice = isLocalOnlyHighlight(entry.title) || isLocalOnlyHighlight(detailText);
   const canExpand = isDetailExpandable(detailText, compact);
   const lineCount = getDetailLineCount(detailText);
 
@@ -132,6 +158,11 @@ export const LogEntryCard: React.FC<LogEntryCardProps> = ({
               <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-200/70 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
                 {getLogCategoryLabel(entry.category)}
               </span>
+              {isLocalOnlyNotice && (
+                <span className="text-[10px] px-1.5 py-0.5 rounded border border-rose-500/35 bg-rose-500/12 text-rose-600 dark:text-rose-400 font-semibold">
+                  仅保留本地
+                </span>
+              )}
               {entry.account_name && (
                 <AccountBadge name={entry.account_name} color={entry.account_color} compact />
               )}
@@ -146,14 +177,18 @@ export const LogEntryCard: React.FC<LogEntryCardProps> = ({
               <div className="pt-0.5">
                 {expanded && canExpand ? (
                   <div className="rounded-lg bg-slate-100 dark:bg-slate-950/90 border border-slate-200 dark:border-slate-800 p-2 text-[11px] font-mono text-slate-700 dark:text-slate-300 whitespace-pre-wrap [overflow-wrap:anywhere] max-h-52 overflow-y-auto select-text">
-                    {detailText}
+                    {renderHighlightedDetail(detailText)}
                   </div>
                 ) : canExpand ? (
                   <button
                     type="button"
                     onClick={onToggleExpand}
                     title="点击展开详情"
-                    className="w-full text-left flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 transition-colors cursor-pointer group"
+                    className={`w-full text-left flex items-center justify-between gap-2 text-[11px] transition-colors cursor-pointer group ${
+                      isLocalOnlyNotice
+                        ? 'text-rose-600 dark:text-rose-400 font-medium hover:text-rose-700 dark:hover:text-rose-300'
+                        : 'text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
+                    }`}
                   >
                     <span className="truncate">{detailText}</span>
                     {lineCount > 1 && (
@@ -163,7 +198,13 @@ export const LogEntryCard: React.FC<LogEntryCardProps> = ({
                     )}
                   </button>
                 ) : (
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                  <div
+                    className={`text-[11px] truncate ${
+                      isLocalOnlyHighlight(detailText)
+                        ? 'text-rose-600 dark:text-rose-400 font-semibold'
+                        : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
                     {detailText}
                   </div>
                 )}
@@ -270,6 +311,11 @@ export const LogEntryCard: React.FC<LogEntryCardProps> = ({
                 <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
                   {getLogCategoryLabel(entry.category)}
                 </span>
+                {isLocalOnlyNotice && (
+                  <span className="px-1.5 py-0.5 rounded border border-rose-500/35 bg-rose-500/12 text-rose-600 dark:text-rose-400 font-semibold">
+                    仅保留本地
+                  </span>
+                )}
                 {entry.account_name && (
                   <AccountBadge name={entry.account_name} color={entry.account_color} compact />
                 )}
@@ -301,14 +347,18 @@ export const LogEntryCard: React.FC<LogEntryCardProps> = ({
           <div className="pl-7">
             {expanded && canExpand ? (
               <pre className="rounded-xl bg-slate-50 dark:bg-slate-950/90 border border-slate-200 dark:border-slate-800 p-3 text-xs font-mono text-slate-700 dark:text-slate-300 whitespace-pre-wrap [overflow-wrap:anywhere] max-h-60 overflow-y-auto select-text">
-                {detailText}
+                {renderHighlightedDetail(detailText)}
               </pre>
             ) : canExpand ? (
               <button
                 type="button"
                 onClick={onToggleExpand}
                 title="点击展开详情"
-                className="w-full text-left flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 transition-colors cursor-pointer group"
+                className={`w-full text-left flex items-center justify-between gap-2 text-xs transition-colors cursor-pointer group ${
+                  isLocalOnlyNotice
+                    ? 'text-rose-600 dark:text-rose-400 font-medium hover:text-rose-700 dark:hover:text-rose-300'
+                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
+                }`}
               >
                 <span className="truncate">{detailText}</span>
                 {lineCount > 1 && (
@@ -318,7 +368,13 @@ export const LogEntryCard: React.FC<LogEntryCardProps> = ({
                 )}
               </button>
             ) : (
-              <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
+              <div
+                className={`text-xs truncate ${
+                  isLocalOnlyHighlight(detailText)
+                    ? 'text-rose-600 dark:text-rose-400 font-semibold'
+                    : 'text-slate-500 dark:text-slate-400'
+                }`}
+              >
                 {detailText}
               </div>
             )}

@@ -103,6 +103,15 @@ struct JasnaTaskCardView: View {
         task.outputPath ?? task.inputPath ?? task.outputDir ?? task.inputDir ?? task.videoURL
     }
 
+    private var isLocalOnlyUpload: Bool {
+        guard task.mode == "run" else { return false }
+        let hasRemote = !(task.remotePath ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if hasRemote { return false }
+        if task.stage == "succeeded" { return true }
+        let modeLow = task.uploadMode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return !task.isActive && (!task.autoUpload || modeLow == "none")
+    }
+
     private var secondaryBadges: [HeaderBadgeItem] {
         var result: [HeaderBadgeItem] = []
         if !task.isActive {
@@ -119,6 +128,9 @@ struct JasnaTaskCardView: View {
         }
         if task.localOnly == true {
             result.append(HeaderBadgeItem(id: "local", text: "本地存档", color: .secondary))
+        }
+        if isLocalOnlyUpload {
+            result.append(HeaderBadgeItem(id: "local_only_upload", text: "仅保留本地", color: .red, icon: "exclamationmark.triangle.fill"))
         }
         if task.isBatch {
             let prefix = task.inputSource == "dir" ? "目录" : "队列"
@@ -276,6 +288,32 @@ struct JasnaTaskCardView: View {
                         .foregroundColor(.secondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
+                }
+            }
+
+            if !task.isActive && task.mode == "run" {
+                if let remote = task.remotePath, !remote.isEmpty {
+                    HStack(spacing: 5) {
+                        Image(systemName: "icloud.and.arrow.up")
+                            .font(.caption2)
+                            .foregroundColor(.indigo)
+                        Text("上传目录: \(remote)")
+                            .font(.caption2.monospaced())
+                            .foregroundColor(.indigo)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                } else if isLocalOnlyUpload {
+                    HStack(spacing: 5) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.caption2)
+                            .foregroundColor(.red)
+                        Text("上传目录: 仅保留本地（未上传云端）")
+                            .font(.caption2.monospaced().weight(.semibold))
+                            .foregroundColor(.red)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
                 }
             }
         }

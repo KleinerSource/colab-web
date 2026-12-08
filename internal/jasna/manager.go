@@ -3884,6 +3884,8 @@ func (m *Manager) checkAndNotifyTransitions(session string, tasks []TaskStatus) 
 		}
 		isTrial := strings.EqualFold(strings.TrimSpace(t.Mode), "trial")
 		if t.Stage == "succeeded" {
+			remotePath := strings.TrimSpace(t.RemotePath)
+			isLocalOnly := !isTrial && remotePath == ""
 			var detail string
 			if isTrial {
 				if t.TotalItems > 0 {
@@ -3892,21 +3894,31 @@ func (m *Manager) checkAndNotifyTransitions(session string, tasks []TaskStatus) 
 					detail = "模式: 试用测速（不生成成品文件）"
 				}
 			} else {
-				detail = "输出文件: " + t.OutputPath
 				if t.TotalItems > 0 {
 					detail = fmt.Sprintf("完成部数: %d/%d\n输出目录: %s", t.CompletedItems, t.TotalItems, t.OutputPath)
+				} else {
+					detail = "输出文件: " + t.OutputPath
+				}
+				if remotePath != "" {
+					detail += "\n上传目录: " + remotePath
+				} else {
+					detail += "\n上传目录: 仅保留本地（未上传云端）"
 				}
 			}
 			if t.DurationSec > 0 {
 				detail += "\n总耗时: " + FormatDurationCN(t.DurationSec)
 			}
+			eventLevel := eventlog.LevelSuccess
 			doneTitle := fmt.Sprintf("Jasna 视频修复完成 · %s", label)
 			if isTrial {
 				doneTitle = fmt.Sprintf("Jasna 试用测速完成 · %s", label)
+			} else if isLocalOnly {
+				eventLevel = eventlog.LevelWarning
+				doneTitle = fmt.Sprintf("⚠️ [仅保留本地] Jasna 视频修复完成 · %s", label)
 			}
 			if hook != nil {
 				hook(eventlog.Entry{
-					Level:     eventlog.LevelSuccess,
+					Level:     eventLevel,
 					Category:  eventlog.CategoryJasna,
 					Action:    "jasna.done",
 					Title:     doneTitle,
@@ -3915,13 +3927,13 @@ func (m *Manager) checkAndNotifyTransitions(session string, tasks []TaskStatus) 
 					TargetID:  t.ID,
 					TargetTab: "jasna",
 				})
-				if !isTrial && t.RemotePath != "" {
+				if !isTrial && remotePath != "" {
 					hook(eventlog.Entry{
 						Level:     eventlog.LevelSuccess,
 						Category:  eventlog.CategoryJasna,
 						Action:    "jasna.uploaded",
 						Title:     fmt.Sprintf("Jasna 成品已上传 · %s", label),
-						Detail:    "目标路径: " + t.RemotePath,
+						Detail:    "上传目录: " + remotePath,
 						Session:   session,
 						TargetID:  t.ID,
 						TargetTab: "jasna",
@@ -3932,10 +3944,12 @@ func (m *Manager) checkAndNotifyTransitions(session string, tasks []TaskStatus) 
 				doneKind := "done"
 				if isTrial {
 					doneKind = "trial_done"
+				} else if isLocalOnly {
+					doneKind = "done_local_only"
 				}
 				m.notifier.NotifyJasnaEvent(doneKind, session, t.ID, label, detail)
-				if !isTrial && t.RemotePath != "" {
-					m.notifier.NotifyJasnaEvent("uploaded", session, t.ID, label, t.RemotePath)
+				if !isTrial && remotePath != "" {
+					m.notifier.NotifyJasnaEvent("uploaded", session, t.ID, label, remotePath)
 				}
 			}
 		} else {

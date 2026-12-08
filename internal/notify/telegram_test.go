@@ -666,3 +666,62 @@ func TestNotifyJasnaRunAndTrialEventsAndNodeLabels(t *testing.T) {
 		t.Fatalf("unexpected colab trial_failed text: %q", t3)
 	}
 }
+
+func TestNotifyJasnaLocalOnlyReminder(t *testing.T) {
+	n, msgs, mu := setupMockTelegram(t, nil)
+	_, err := n.store.Update(func(c *config.AppConfig) {
+		c.Telegram.NotifyJasnaDone = true
+		c.Telegram.NotifyJasnaUploaded = true
+		c.SSHNodes = []config.SSHNodeConfig{{
+			ID:      "gpu_box",
+			Name:    "4090服务器",
+			Enabled: true,
+			Host:    "10.0.0.2",
+			Port:    22,
+			User:    "root",
+		}}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Colab local-only completion emits red marker, [仅保留本地 · 未上传], upload dir line, and Colab reclamation reminder
+	n.NotifyJasnaEvent("done_local_only", "default::colab_g4", "mt_local1", "LTX Top Quality · clip.mp4",
+		"节点: colab_g4\n输出文件: /content/out/clip.mp4\n上传目录: 仅保留本地（未上传云端）\n总耗时: 2分10秒")
+	waitForMsgCount(t, msgs, mu, 1)
+
+	// 2. SSH local-only completion emits red marker and non-Colab reminder without duplicating node line
+	n.NotifyJasnaEvent("done_local_only", "ssh::gpu_box", "mt_local2", "LTX Top Quality · clip2.mp4",
+		"节点: 4090服务器\n输出文件: /root/out/clip2.mp4\n上传目录: 仅保留本地（未上传云端）")
+	waitForMsgCount(t, msgs, mu, 2)
+
+	// 3. Multiline uploaded run formats structured lines cleanly
+	n.NotifyJasnaEvent("done", "ssh::gpu_box", "mt_up1", "LTX Top Quality · clip3.mp4",
+		"节点: 4090服务器\n输出文件: /root/out/clip3.mp4\n上传目录: r2:bucket/clip3.mp4\n总耗时: 1分5秒")
+	waitForMsgCount(t, msgs, mu, 3)
+
+	mu.Lock()
+	defer mu.Unlock()
+	colabText, _ := (*msgs)[0].Body["text"].(string)
+	if !strings.Contains(colabText, "🔴") ||
+		!strings.Contains(colabText, "[仅保留本地 · 未上传]") ||
+		!strings.Contains(colabText, "上传目录") ||
+		!strings.Contains(colabText, "仅保留本地（未上传云端）") ||
+		!strings.Contains(colabText, "设备回收后将丢失") {
+		t.Fatalf("unexpected Colab done_local_only notification text: %q", colabText)
+	}
+
+	sshText, _ := (*msgs)[1].Body["text"].(string)
+	if !strings.Contains(sshText, "🔴") ||
+		!strings.Contains(sshText, "[仅保留本地 · 未上传]") ||
+		!strings.Contains(sshText, "请确认保存位置") ||
+		strings.Contains(sshText, "• 节点：4090服务器") {
+		t.Fatalf("unexpected SSH done_local_only notification text: %q", sshText)
+	}
+
+	uploadedDoneText, _ := (*msgs)[2].Body["text"].(string)
+	if !strings.Contains(uploadedDoneText, "• 上传目录：<code>r2:bucket/clip3.mp4</code>") ||
+		strings.Contains(uploadedDoneText, "[仅保留本地") {
+		t.Fatalf("unexpected multiline done notification text: %q", uploadedDoneText)
+	}
+}

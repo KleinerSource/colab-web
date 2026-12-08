@@ -917,6 +917,70 @@ func (n *TelegramNotifier) CheckSessionRuntimes(sessions []colab.SessionInfo) []
 	return triggered
 }
 
+func isLocalOrSSHNodeSession(rawSession string) bool {
+	if nk, err := nodes.ParseNodeKey(rawSession); err == nil {
+		return nk.Provider == nodes.ProviderLocal || nk.Provider == nodes.ProviderSSH
+	}
+	return false
+}
+
+func formatJasnaDetailHTML(eventKind, shortSession, detail string) string {
+	trimmed := strings.TrimSpace(detail)
+	if trimmed == "" {
+		return ""
+	}
+	if !strings.Contains(trimmed, "\n") {
+		if eventKind == "uploaded" && !strings.HasPrefix(trimmed, "目标路径:") && !strings.HasPrefix(trimmed, "上传目录:") {
+			return "\n• 上传目录：<code>" + html.EscapeString(truncateText(trimmed, 500)) + "</code>"
+		}
+		return "\n• 详情：" + html.EscapeString(truncateText(trimmed, 500))
+	}
+
+	lines := strings.Split(truncateText(trimmed, 700), "\n")
+	var b strings.Builder
+	for _, rawLine := range lines {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		if shortSession != "" && (line == "节点: "+shortSession || line == "节点："+shortSession) {
+			continue
+		}
+		if strings.Contains(line, "仅保留本地") {
+			b.WriteString("\n• 🔴 <b>")
+			b.WriteString(html.EscapeString(line))
+			b.WriteString("</b>")
+			continue
+		}
+		sepIdx := strings.IndexAny(line, ":：")
+		if sepIdx > 0 && sepIdx <= 18 {
+			k := strings.TrimSpace(line[:sepIdx])
+			v := strings.TrimSpace(line[sepIdx+1:])
+			if strings.HasPrefix(line[sepIdx:], "：") {
+				v = strings.TrimSpace(strings.TrimPrefix(line[sepIdx:], "："))
+			}
+			switch k {
+			case "输出文件", "输出目录", "上传目录":
+				b.WriteString("\n• ")
+				b.WriteString(html.EscapeString(k))
+				b.WriteString("：<code>")
+				b.WriteString(html.EscapeString(v))
+				b.WriteString("</code>")
+				continue
+			case "总耗时", "模式", "完成部数", "节点":
+				b.WriteString("\n• ")
+				b.WriteString(html.EscapeString(k))
+				b.WriteString("：")
+				b.WriteString(html.EscapeString(v))
+				continue
+			}
+		}
+		b.WriteString("\n• ")
+		b.WriteString(html.EscapeString(line))
+	}
+	return b.String()
+}
+
 // NotifyJasnaEvent sends notifications for Jasna LTX task completion, failure, or Drive upload completion.
 func (n *TelegramNotifier) NotifyJasnaEvent(eventKind, session, taskID, modelLabel, detail string) {
 	cfg := n.store.Get()
@@ -935,6 +999,10 @@ func (n *TelegramNotifier) NotifyJasnaEvent(eventKind, session, taskID, modelLab
 		allowed = tg.NotifyJasnaDone
 		eventType = "jasna_done"
 		header = "🎬 <b>Jasna LTX 视频修复完成</b>"
+	case "done_local_only":
+		allowed = tg.NotifyJasnaDone
+		eventType = "jasna_done"
+		header = "🎬 <b>Jasna LTX 视频修复完成</b>  🔴 <b>[仅保留本地 · 未上传]</b>"
 	case "trial_done":
 		allowed = tg.NotifyJasnaDone
 		eventType = "jasna_trial_done"
@@ -972,12 +1040,20 @@ func (n *TelegramNotifier) NotifyJasnaEvent(eventKind, session, taskID, modelLab
 		html.EscapeString(taskID),
 		html.EscapeString(modelLabel),
 	)
-	if strings.TrimSpace(detail) != "" {
-		msg += "\n• 详情：" + html.EscapeString(truncateText(detail, 500))
+	msg += formatJasnaDetailHTML(eventKind, shortSession, detail)
+	if eventKind == "done_local_only" {
+		if !isLocalOrSSHNodeSession(session) {
+			msg += "\n⚠️ <b>提醒：成品仅保存在节点本地，未上传至云端，设备回收后将丢失，请及时手动下载或备份！</b>"
+		} else {
+			msg += "\n⚠️ <b>提醒：成品仅保存在节点本地，未上传至云端，请确认保存位置。</b>"
+		}
 	}
 	msg += "\n• 时间：" + time.Now().Format("2006-01-02 15:04:05")
 
 	title := fmt.Sprintf("%s (%s)", modelLabel, shortSession)
+	if eventKind == "done_local_only" {
+		title = fmt.Sprintf("[仅保留本地] %s (%s)", modelLabel, shortSession)
+	}
 	n.dispatchAsync(cfg, eventType, title, msg)
 }
 

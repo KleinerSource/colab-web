@@ -3632,7 +3632,17 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                   if (entry.kind === 'inference') {
                     const t = entry.task;
                     const sm = getTaskStageMeta(t);
-                    const targetText = t.remote_path ? `GD: ${t.remote_path}` : t.output_path || summarizeTaskTarget(t);
+                    const isLocalOnly =
+                      t.mode === 'run' &&
+                      !t.remote_path &&
+                      (t.stage === 'succeeded' ||
+                        !t.auto_upload ||
+                        (t.upload_mode || '').toLowerCase() === 'none');
+                    const targetText = t.remote_path
+                      ? `上传目录: ${t.remote_path}`
+                      : isLocalOnly
+                      ? '上传目录: 仅保留本地（未上传云端）'
+                      : t.output_path || summarizeTaskTarget(t);
                     const isBatchOrDir =
                       t.input_source === 'batch' || t.input_source === 'dir' || (t.total_items ?? 0) > 1;
                     const isDeletingThis = deletingRecordKey === `inf:${t.id}`;
@@ -3682,6 +3692,11 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                                   {t.completed_items ?? 0}/{t.total_items || t.items?.length || 0}
                                 </span>
                               )}
+                              {isLocalOnly && (
+                                <span className="px-1.5 py-0.5 rounded border border-rose-500/35 bg-rose-500/12 text-rose-600 dark:text-rose-400 text-[10px] font-semibold">
+                                  仅保留本地
+                                </span>
+                              )}
                               {t.local_only && (
                                 <span className="px-1.5 py-0.5 rounded bg-slate-700/40 text-slate-400 text-[10px]">
                                   本地存档
@@ -3692,8 +3707,30 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                                 {formatTaskDuration(t.duration_sec)}
                               </span>
                             </div>
-                            <div className="text-[11px] text-slate-500 font-mono truncate" title={targetText}>
-                              {targetText}
+                            <div className="space-y-0.5 text-[11px] font-mono min-w-0">
+                              {t.remote_path ? (
+                                <div className="truncate" title={t.remote_path}>
+                                  <span className="text-slate-500 font-sans">上传目录: </span>
+                                  <span className="text-indigo-500 dark:text-indigo-400">{t.remote_path}</span>
+                                </div>
+                              ) : isLocalOnly ? (
+                                <div className="truncate" title={targetText}>
+                                  <span className="text-slate-500 font-sans">上传目录: </span>
+                                  <span className="text-rose-600 dark:text-rose-400 font-semibold font-sans">
+                                    仅保留本地（未上传云端）
+                                  </span>
+                                </div>
+                              ) : (
+                                <div className="truncate text-slate-500" title={targetText}>
+                                  {targetText}
+                                </div>
+                              )}
+                              {(t.remote_path || isLocalOnly) && t.output_path && (
+                                <div className="truncate text-slate-500 text-[10px]" title={t.output_path}>
+                                  <span className="font-sans">输出路径: </span>
+                                  {t.output_path}
+                                </div>
+                              )}
                             </div>
                           </div>
 

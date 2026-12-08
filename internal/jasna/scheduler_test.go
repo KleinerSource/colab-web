@@ -3812,6 +3812,69 @@ func TestNotifyManagedTerminalRunAndTrialLogsAndTelegram(t *testing.T) {
 	if strings.Contains(joinedTG, "gdrive:should-not-upload") {
 		t.Fatalf("trial task must not emit upload notification: %q", joinedTG)
 	}
+
+	// (d) Pooled formal run configured as local-only (AutoUpload:false, UploadMode:"none", RemotePath:"")
+	// must emit a warning-level jasna.done event with [仅保留本地] + 上传目录: 仅保留本地, and Telegram done_local_only reminder.
+	mgr.poolStore.AddBatch([]ManagedTask{{
+		ID:               "mt_local_only_run",
+		Title:            "local-clip.mp4",
+		InputSource:      "url",
+		InputItem:        &TaskInputItem{Source: "url", URL: "https://cdn.example.com/local-clip.mp4"},
+		Spec:             TaskSpec{Mode: "run", Model: "ltx-undistilled", ModelLabel: "LTX Top Quality", AutoUpload: false, UploadMode: "none"},
+		Dispatch:         DispatchPolicy{Mode: DispatchModePinned, TargetNode: "default::259bf0"},
+		State:            StateRunning,
+		AssignedNode:     "default::259bf0",
+		AssignedNodeName: "259bf0",
+		AssignedProvider: "colab",
+		RemoteTaskID:     "jasna_local01",
+		Stage:            "exporting",
+		StartedAt:        startedAt,
+		CreatedAt:        nowISO,
+		UpdatedAt:        nowISO,
+	}})
+	mgr.scheduler.SyncNodeOverview("default::259bf0", &DeviceOverview{
+		Session: "default::259bf0",
+		Env:     EnvStatus{JasnaInstalled: true, Activated: true},
+		Tasks: []TaskStatus{{
+			ID:         "jasna_local01",
+			PoolTaskID: "mt_local_only_run",
+			Mode:       "run",
+			Stage:      "succeeded",
+			Progress:   100,
+			OutputPath: "/content/outputs/local-clip.mp4",
+			StartedAt:  startedAt,
+			FinishedAt: finishedAt,
+			UpdatedAt:  finishedAt,
+		}},
+	})
+	waitTG(5)
+
+	evMu.Lock()
+	localEvs := append([]eventlog.Entry(nil), events...)
+	evMu.Unlock()
+	if len(localEvs) != 5 {
+		t.Fatalf("expected 5 total events (no jasna.uploaded for local-only), got %d: %+v", len(localEvs), localEvs)
+	}
+	lastEv := localEvs[4]
+	if lastEv.Action != "jasna.done" ||
+		lastEv.Level != eventlog.LevelWarning ||
+		!strings.Contains(lastEv.Title, "[仅保留本地]") ||
+		!strings.Contains(lastEv.Detail, "上传目录: 仅保留本地") {
+		t.Fatalf("expected warning jasna.done with [仅保留本地] detail, got %+v", lastEv)
+	}
+
+	tgMu.Lock()
+	localTG := gotTG
+	if len(tgTexts) >= 5 {
+		localTG = append([]string(nil), tgTexts...)
+	}
+	tgMu.Unlock()
+	if len(localTG) != 5 ||
+		!strings.Contains(localTG[4], "🔴") ||
+		!strings.Contains(localTG[4], "[仅保留本地 · 未上传]") ||
+		!strings.Contains(localTG[4], "设备回收后将丢失") {
+		t.Fatalf("expected done_local_only Telegram push with red alert and Colab reminder, got %+v", localTG)
+	}
 }
 
 func TestSchedulerOnlyRequeuesUnfinishedTasksWhenDeviceDeletedNotTempOffline(t *testing.T) {

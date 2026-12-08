@@ -554,12 +554,12 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
                   </div>
                 )}
                 {resolvedRemotePath ? (
-                  <div className="text-indigo-400">
-                    <span className="text-slate-500">已上传路径: </span>
+                  <div className="text-indigo-500 dark:text-indigo-400">
+                    <span className="text-slate-500">上传目录 (已上传): </span>
                     {resolvedRemotePath}
                   </div>
                 ) : spec.mode === 'run' ? (
-                  effectiveAutoUpload ? (
+                  effectiveAutoUpload && managedTask.state !== 'succeeded' ? (
                     <div className="text-sky-600 dark:text-sky-400">
                       <span className="text-slate-500">当前上传路径: </span>
                       {effectiveUploadDisplayPath || '未配置路径'}
@@ -569,9 +569,11 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
                         : ''}
                     </div>
                   ) : (
-                    <div className="text-slate-500">
-                      <span className="text-slate-500">当前上传路径: </span>
-                      不自动上传
+                    <div>
+                      <span className="text-slate-500">上传目录: </span>
+                      <span className="text-rose-600 dark:text-rose-400 font-semibold">
+                        仅保留本地（未上传云端）
+                      </span>
                     </div>
                   )
                 ) : null}
@@ -636,8 +638,12 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
                 <div className="rounded-lg bg-white dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 px-2.5 py-1.5">
                   <div className="text-slate-500">上传 & 清理</div>
                   <div className="font-mono text-slate-800 dark:text-slate-200 truncate">
-                    {spec.auto_upload ? spec.upload_mode || '按节点配置' : '不自动上传'} ·{' '}
-                    {spec.cleanup_staged_input ? '清理暂存' : '保留暂存'}
+                    {!spec.auto_upload || effectiveUploadMode === 'none' ? (
+                      <span className="text-rose-600 dark:text-rose-400 font-semibold">仅保留本地</span>
+                    ) : (
+                      spec.upload_mode || '按节点配置'
+                    )}{' '}
+                    · {spec.cleanup_staged_input ? '清理暂存' : '保留暂存'}
                   </div>
                 </div>
                 <div className="rounded-lg bg-white dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 px-2.5 py-1.5">
@@ -1041,12 +1047,12 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
                 </div>
               )}
               {task.remote_path ? (
-                <div className="text-indigo-400">
-                  <span className="text-slate-500">已上传路径: </span>
+                <div className="text-indigo-500 dark:text-indigo-400">
+                  <span className="text-slate-500">上传目录 (已上传): </span>
                   {task.remote_path}
                 </div>
               ) : task.mode === 'run' ? (
-                task.auto_upload && task.upload_mode && task.upload_mode !== 'none' ? (
+                task.auto_upload && task.upload_mode && task.upload_mode !== 'none' && task.stage !== 'succeeded' ? (
                   <div className="text-sky-600 dark:text-sky-400">
                     <span className="text-slate-500">当前上传路径: </span>
                     {resolveUploadTargetDisplayPath(
@@ -1059,9 +1065,11 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
                     ({formatUploadModeLabel(task.upload_mode)})
                   </div>
                 ) : (
-                  <div className="text-slate-500">
-                    <span className="text-slate-500">当前上传路径: </span>
-                    不自动上传
+                  <div>
+                    <span className="text-slate-500">上传目录: </span>
+                    <span className="text-rose-600 dark:text-rose-400 font-semibold">
+                      仅保留本地（未上传云端）
+                    </span>
                   </div>
                 )
               ) : null}
@@ -1107,7 +1115,11 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
               <div className="rounded-lg bg-white dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 px-2.5 py-1.5">
                 <div className="text-slate-500">上传通道</div>
                 <div className="font-mono text-slate-800 dark:text-slate-200 truncate">
-                  {task.auto_upload ? formatUploadModeLabel(task.upload_mode) : '不自动上传'}
+                  {!task.auto_upload || (task.upload_mode || '').toLowerCase() === 'none' ? (
+                    <span className="text-rose-600 dark:text-rose-400 font-semibold">仅保留本地</span>
+                  ) : (
+                    formatUploadModeLabel(task.upload_mode)
+                  )}
                 </div>
               </div>
               <div className="rounded-lg bg-white dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 px-2.5 py-1.5">

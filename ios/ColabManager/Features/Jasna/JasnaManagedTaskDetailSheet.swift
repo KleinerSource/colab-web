@@ -213,9 +213,9 @@ struct JasnaManagedTaskDetailSheet: View {
         .appCard()
     }
 
-    private var uploadPathDisplay: (text: String, isActiveTarget: Bool, isUploaded: Bool)? {
+    private var uploadPathDisplay: (text: String, isActiveTarget: Bool, isUploaded: Bool, isLocalOnly: Bool)? {
         if let remote = liveTask.remotePath, !remote.isEmpty {
-            return ("已上传路径: \(remote)", false, true)
+            return ("上传目录 (已上传): \(remote)", false, true, false)
         }
         guard liveTask.spec.mode == "run" else {
             return nil
@@ -230,8 +230,8 @@ struct JasnaManagedTaskDetailSheet: View {
             rawDest = effMode == "local_dir" ? liveTask.spec.localCopyDir : liveTask.spec.driveDest
         }
         let effDest = rawDest.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard liveTask.spec.autoUpload && effMode != "none" else {
-            return ("当前上传路径: 不自动上传", false, false)
+        guard liveTask.spec.autoUpload && effMode != "none" && liveTask.state != .succeeded else {
+            return ("上传目录: 仅保留本地（未上传云端）", false, false, true)
         }
         let modeLabel: String
         switch effMode {
@@ -250,7 +250,7 @@ struct JasnaManagedTaskDetailSheet: View {
         let destText = resolvedDest.isEmpty ? "未配置路径" : resolvedDest
         let suffix = modeLabel.isEmpty ? "" : " (\(modeLabel))"
         let pendingNote = (liveTask.assignedNode.isEmpty && liveTask.dispatch.mode == "auto") ? " · 派发后按执行节点生效" : ""
-        return ("当前上传路径: \(destText)\(suffix)\(pendingNote)", true, false)
+        return ("当前上传路径: \(destText)\(suffix)\(pendingNote)", true, false, false)
     }
 
     private var pathsAndTimingCard: some View {
@@ -274,6 +274,10 @@ struct JasnaManagedTaskDetailSheet: View {
                     } else if uploadInfo.isActiveTarget {
                         Text(uploadInfo.text)
                             .foregroundColor(AppTheme.readableTint(.blue, for: colorScheme))
+                    } else if uploadInfo.isLocalOnly {
+                        Text(uploadInfo.text)
+                            .foregroundColor(.red)
+                            .fontWeight(.semibold)
                     } else {
                         Text(uploadInfo.text)
                     }
@@ -315,8 +319,20 @@ struct JasnaManagedTaskDetailSheet: View {
                 }
                 GridRow {
                     Text("上传与清理").foregroundColor(.secondary)
-                    let uploadLabel = !s.autoUpload ? "不上传" : (s.uploadMode.isEmpty ? "按节点配置" : s.uploadMode)
-                    Text("\(uploadLabel) | \(s.cleanupStagedInput ? "自动清理暂存" : "保留暂存")").font(.caption.monospaced())
+                    let effModeLow = (liveTask.effectiveUploadMode ?? s.uploadMode).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    let cleanupLabel = s.cleanupStagedInput ? "自动清理暂存" : "保留暂存"
+                    if !s.autoUpload || effModeLow == "none" {
+                        HStack(spacing: 0) {
+                            Text("仅保留本地")
+                                .foregroundColor(.red)
+                                .fontWeight(.semibold)
+                            Text(" | \(cleanupLabel)")
+                        }
+                        .font(.caption.monospaced())
+                    } else {
+                        let uploadLabel = s.uploadMode.isEmpty ? "按节点配置" : s.uploadMode
+                        Text("\(uploadLabel) | \(cleanupLabel)").font(.caption.monospaced())
+                    }
                 }
                 GridRow {
                     Text("路径策略").foregroundColor(.secondary)

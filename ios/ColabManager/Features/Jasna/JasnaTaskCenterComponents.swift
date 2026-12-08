@@ -1391,6 +1391,17 @@ struct HistoryManagedTaskCard: View {
         }
     }
 
+    private var isLocalOnlyUpload: Bool {
+        guard task.spec.mode == "run" else { return false }
+        let hasRemote = !(task.remotePath ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if hasRemote { return false }
+        if task.state == .succeeded { return true }
+        let effMode = (task.effectiveUploadMode ?? task.spec.uploadMode)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        return !task.spec.autoUpload || effMode == "none"
+    }
+
     var body: some View {
         let meta = stateMeta
         let durationText = TaskCenterHelpers.formatDuration(task.durationSec)
@@ -1457,6 +1468,14 @@ struct HistoryManagedTaskCard: View {
                             color: .indigo,
                             compact: true
                         )
+                        if isLocalOnlyUpload {
+                            StatusBadge(
+                                text: "仅保留本地",
+                                color: .red,
+                                icon: "exclamationmark.triangle.fill",
+                                compact: true
+                            )
+                        }
                         if !durationText.isEmpty {
                             StatusBadge(text: durationText, color: .secondary, icon: "clock", compact: true)
                         }
@@ -1468,13 +1487,33 @@ struct HistoryManagedTaskCard: View {
                             .foregroundColor(.red)
                             .lineLimit(2)
                     } else if let remote = task.remotePath, !remote.isEmpty {
-                        Text("GD: \(remote)")
+                        Text("上传目录: \(remote)")
                             .font(.caption2.monospaced())
                             .foregroundColor(.indigo)
                             .lineLimit(1)
                             .truncationMode(.middle)
+                        if let out = task.outputPath, !out.isEmpty {
+                            Text("输出路径: \(out)")
+                                .font(.caption2.monospaced())
+                                .foregroundColor(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                    } else if isLocalOnlyUpload {
+                        Text("上传目录: 仅保留本地（未上传云端）")
+                            .font(.caption2.monospaced().weight(.semibold))
+                            .foregroundColor(.red)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        if let out = task.outputPath, !out.isEmpty {
+                            Text("输出路径: \(out)")
+                                .font(.caption2.monospaced())
+                                .foregroundColor(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
                     } else if let out = task.outputPath, !out.isEmpty {
-                        Text(out)
+                        Text("输出路径: \(out)")
                             .font(.caption2.monospaced())
                             .foregroundColor(.secondary)
                             .lineLimit(1)

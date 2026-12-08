@@ -61,7 +61,19 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             {item.type === 'info' && <Info className="w-5 h-5 text-sky-500 dark:text-sky-400 shrink-0 mt-0.5" />}
             <div className="flex-1 min-w-0">
               <div className="text-sm font-medium">{item.title}</div>
-              {item.detail && <div className="text-xs opacity-80 mt-0.5 break-words">{item.detail}</div>}
+              {item.detail && (
+                <div className="text-xs opacity-90 mt-0.5 break-words whitespace-pre-line">
+                  {item.detail.split(/\r?\n/).map((line, idx, arr) => (
+                    <span
+                      key={idx}
+                      className={line.includes('仅保留本地') ? 'text-rose-600 dark:text-rose-400 font-semibold' : undefined}
+                    >
+                      {line}
+                      {idx < arr.length - 1 ? '\n' : ''}
+                    </span>
+                  ))}
+                </div>
+              )}
               {item.actionLabel && item.onAction && (
                 <button
                   type="button"

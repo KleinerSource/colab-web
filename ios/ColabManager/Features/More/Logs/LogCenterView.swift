@@ -594,6 +594,25 @@ private struct LogEntryCardView: View {
     var onMarkRead: (() -> Void)? = nil
     let onNavigate: (String, String?) -> Void
 
+    private var isLocalOnlyNotice: Bool {
+        entry.title.contains("仅保留本地") || (entry.detail?.contains("仅保留本地") ?? false)
+    }
+
+    @ViewBuilder
+    private func highlightedDetailText(_ detail: String) -> some View {
+        let lines = detail.components(separatedBy: .newlines)
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                Text(line)
+                    .font(.caption.monospaced())
+                    .fontWeight(line.contains("仅保留本地") ? .semibold : .regular)
+                    .foregroundColor(line.contains("仅保留本地") ? .red : .primary)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+
     var body: some View {
         let lvl = entry.logLevel
         let jumpLabel = ActivityLogCategory.targetLabel(for: entry.targetTab)
@@ -628,6 +647,9 @@ private struct LogEntryCardView: View {
 
             FlowLayout(horizontalSpacing: 6, verticalSpacing: 6) {
                 StatusBadge(text: entry.categoryLabel, color: .secondary, compact: true)
+                if isLocalOnlyNotice {
+                    StatusBadge(text: "仅保留本地", color: .red, icon: "exclamationmark.triangle.fill", compact: true)
+                }
                 if let acctName = entry.accountName, !acctName.isEmpty {
                     AccountBadgeView(name: acctName, colorKey: entry.accountColor, compact: true)
                 }
@@ -639,10 +661,7 @@ private struct LogEntryCardView: View {
 
             if let detail = entry.detail, !detail.isEmpty {
                 if isExpanded {
-                    Text(detail)
-                        .font(.caption.monospaced())
-                        .foregroundColor(.primary)
-                        .textSelection(.enabled)
+                    highlightedDetailText(detail)
                         .padding(10)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(AppTheme.insetBackground)
@@ -651,7 +670,8 @@ private struct LogEntryCardView: View {
                     Button(action: onToggleExpand) {
                         Text(detail)
                             .font(.caption)
-                            .foregroundColor(.secondary)
+                            .fontWeight(detail.contains("仅保留本地") ? .medium : .regular)
+                            .foregroundColor(detail.contains("仅保留本地") ? .red : .secondary)
                             .lineLimit(1)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }

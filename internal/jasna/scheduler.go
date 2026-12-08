@@ -3397,6 +3397,8 @@ func (s *Scheduler) notifyManagedTerminal(t ManagedTask) {
 	isTrial := strings.EqualFold(strings.TrimSpace(t.Spec.Mode), "trial")
 	switch t.State {
 	case StateSucceeded:
+		remotePath := strings.TrimSpace(t.RemotePath)
+		isLocalOnly := !isTrial && remotePath == ""
 		var detail string
 		if isTrial {
 			if t.TotalItems > 0 {
@@ -3405,32 +3407,44 @@ func (s *Scheduler) notifyManagedTerminal(t ManagedTask) {
 				detail = fmt.Sprintf("节点: %s\n模式: 试用测速（不生成成品文件）", t.AssignedNodeName)
 			}
 		} else {
-			detail = "节点: " + t.AssignedNodeName + "\n输出文件: " + t.OutputPath
 			if t.TotalItems > 0 {
 				detail = fmt.Sprintf("节点: %s\n完成部数: %d/%d\n输出目录: %s", t.AssignedNodeName, t.CompletedItems, t.TotalItems, t.OutputPath)
+			} else {
+				detail = fmt.Sprintf("节点: %s\n输出文件: %s", t.AssignedNodeName, t.OutputPath)
+			}
+			if remotePath != "" {
+				detail += "\n上传目录: " + remotePath
+			} else {
+				detail += "\n上传目录: 仅保留本地（未上传云端）"
 			}
 		}
 		if t.DurationSec > 0 {
 			detail += "\n总耗时: " + FormatDurationCN(t.DurationSec)
 		}
+		eventLevel := eventlog.LevelSuccess
 		doneTitle := fmt.Sprintf("Jasna 视频修复完成 · %s (%s)", t.Title, label)
 		if isTrial {
 			doneTitle = fmt.Sprintf("Jasna 试用测速完成 · %s (%s)", t.Title, label)
+		} else if isLocalOnly {
+			eventLevel = eventlog.LevelWarning
+			doneTitle = fmt.Sprintf("⚠️ [仅保留本地] Jasna 视频修复完成 · %s (%s)", t.Title, label)
 		}
-		s.recordPoolEvent(eventlog.LevelSuccess, "jasna.done",
+		s.recordPoolEvent(eventLevel, "jasna.done",
 			doneTitle, detail, t.AssignedNode, t.ID)
-		if !isTrial && t.RemotePath != "" {
+		if !isTrial && remotePath != "" {
 			s.recordPoolEvent(eventlog.LevelSuccess, "jasna.uploaded",
-				fmt.Sprintf("Jasna 成品已上传 · %s", t.Title), "目标路径: "+t.RemotePath, t.AssignedNode, t.ID)
+				fmt.Sprintf("Jasna 成品已上传 · %s", t.Title), "上传目录: "+remotePath, t.AssignedNode, t.ID)
 		}
 		if s.mgr.notifier != nil {
 			doneKind := "done"
 			if isTrial {
 				doneKind = "trial_done"
+			} else if isLocalOnly {
+				doneKind = "done_local_only"
 			}
 			s.mgr.notifier.NotifyJasnaEvent(doneKind, t.AssignedNode, t.ID, label+" · "+t.Title, detail)
-			if !isTrial && t.RemotePath != "" {
-				s.mgr.notifier.NotifyJasnaEvent("uploaded", t.AssignedNode, t.ID, label+" · "+t.Title, t.RemotePath)
+			if !isTrial && remotePath != "" {
+				s.mgr.notifier.NotifyJasnaEvent("uploaded", t.AssignedNode, t.ID, label+" · "+t.Title, remotePath)
 			}
 		}
 	case StateFailed, StatePaused:

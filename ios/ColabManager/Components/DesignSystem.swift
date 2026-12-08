@@ -774,6 +774,73 @@ struct PopoverTooltipAdaptation: ViewModifier {
     }
 }
 
+struct PopoverTooltipCard: View {
+    let title: String
+    let message: String
+    var icon: String = "info.circle"
+    var tint: Color = .secondary
+
+    private var formattedMessage: String {
+        var text = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        text = text.replacingOccurrences(of: "暂无可用节点：", with: "暂无可用节点：\n")
+        text = text.replacingOccurrences(of: "暂无可用节点: ", with: "暂无可用节点:\n")
+        text = text.replacingOccurrences(of: "；", with: "\n")
+        text = text.replacingOccurrences(of: "; ", with: "\n")
+        return text
+    }
+
+    private var useScrollableLayout: Bool {
+        let lines = formattedMessage.split(separator: "\n", omittingEmptySubsequences: false).count
+        return formattedMessage.count > 280 || lines > 9
+    }
+
+    private var tooltipHeader: some View {
+        HStack(spacing: 5) {
+            Image(systemName: icon)
+                .font(.caption.weight(.semibold))
+                .foregroundColor(tint == .secondary ? .blue : tint)
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .foregroundColor(.primary)
+        }
+    }
+
+    private var tooltipMessageText: some View {
+        Text(formattedMessage)
+            .font(.caption)
+            .foregroundColor(.secondary)
+            .lineSpacing(3)
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    var body: some View {
+        Group {
+            if useScrollableLayout {
+                VStack(alignment: .leading, spacing: 8) {
+                    tooltipHeader
+                    ScrollView(.vertical, showsIndicators: true) {
+                        tooltipMessageText
+                    }
+                }
+                .padding(14)
+                .frame(width: 260, height: 220, alignment: .topLeading)
+            } else {
+                VStack(alignment: .leading, spacing: 6) {
+                    tooltipHeader
+                    tooltipMessageText
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 14)
+                .frame(width: 248, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .modifier(PopoverTooltipAdaptation())
+    }
+}
+
 struct InfoTooltipBadge: View {
     @Environment(\.colorScheme) private var colorScheme
 
@@ -823,24 +890,13 @@ struct InfoTooltipBadge: View {
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .popover(isPresented: $isPresented, arrowEdge: .top) {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 5) {
-                    Image(systemName: icon)
-                        .font(.caption.weight(.semibold))
-                        .foregroundColor(tint == .secondary ? .blue : tint)
-                    Text(title)
-                        .font(.caption.weight(.semibold))
-                        .foregroundColor(.primary)
-                }
-                Text(message)
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(12)
-            .frame(minWidth: 200, maxWidth: 280, alignment: .leading)
-            .modifier(PopoverTooltipAdaptation())
+        .popover(isPresented: $isPresented, attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
+            PopoverTooltipCard(
+                title: title,
+                message: message,
+                icon: icon,
+                tint: tint
+            )
         }
     }
 }

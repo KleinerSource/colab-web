@@ -466,6 +466,12 @@ struct DashboardView: View {
                                         if !sess.isSSHNode && !sess.isLocalNode && !sess.accelerator.isEmpty {
                                             StatusBadge(text: sess.accelerator, color: .orange, compact: true)
                                         }
+                                        if sess.hasRuntimeLimit, let createdAt = sess.createdAt, !createdAt.isEmpty {
+                                            ColabReclaimTimeBadge(
+                                                createdAt: createdAt,
+                                                maxRuntimeHours: store.resolvedMaxRuntimeHours(for: sess)
+                                            )
+                                        }
                                     }
                                     let portSuffix = (sess.port ?? 22) != 22 ? ":\(String(sess.port ?? 22))" : ""
                                     let sshSub = sess.host?.isEmpty == false

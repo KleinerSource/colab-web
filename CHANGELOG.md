@@ -2,6 +2,17 @@
 
 本项目所有重要版本变更均记录在此文件中。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，版本号遵循语义化版本规范。
 
+## [0.9.24] - 2026-12-08
+
+### 缺陷修复
+
+- **补齐 iOS 端算力节点、节点详情与总览页的 Colab 回收时间显示（[`AppStore.swift`](ios/ColabManager/Core/State/AppStore.swift)、[`DevicesView.swift`](ios/ColabManager/Features/Devices/DevicesView.swift)、[`DeviceDetailView.swift`](ios/ColabManager/Features/Devices/DeviceDetailView.swift)、[`DashboardView.swift`](ios/ColabManager/Features/Dashboard/DashboardView.swift)）**：
+  - 在 `AppStore` 中新增 `resolvedMaxRuntimeHours(for:)`，按会话 `maxRuntimeHours`、账号订阅等级与全局 Pro/Pro+ 时长配置统一解析 Colab 运行上限；
+  - 在「算力节点」列表页（在线算力节点与孤立实例）为 Colab 设备新增 `DeviceReclaimRuntimeView`，实时展示剩余使用时间、预计回收时间点及颜色进度条；在「节点详情」的「节点元数据」分区同步展示剩余使用时间进度条、预计回收时间与创建时间，并在「总览」在线算力节点行补齐 `ColabReclaimTimeBadge`。
+- **修复 iOS 端提示气泡文案截断及等待调度胶囊文案误判（[`DesignSystem.swift`](ios/ColabManager/Components/DesignSystem.swift)、[`JasnaTaskCenterComponents.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCenterComponents.swift)）**：
+  - 抽取自适应高度与固定宽度的 `PopoverTooltipCard`，按节点分号自动折行并对超长说明启用局部纵向滚动，修复 `.popover` 弹出后因宽度收缩重排导致的上下内容裁剪问题；
+  - 调整 `QueuedTaskCard.shortWaitReasonLabel(_:isErrorPaused:)` 匹配优先级，当等待原因属于「暂无可用节点」但节点附带「暂停派发新任务」说明时正确显示为「暂无可用节点」，避免误标为「失败已暂停」。
+
 ## [0.9.23] - 2026-12-08
 
 ### 新增功能与体验优化

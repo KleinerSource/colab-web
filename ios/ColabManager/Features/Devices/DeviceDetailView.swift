@@ -2,6 +2,7 @@ import SwiftUI
 
 struct DeviceDetailView: View {
     @EnvironmentObject private var store: AppStore
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
 
@@ -462,10 +463,50 @@ struct DeviceDetailView: View {
             if let exp = currentSession.tokenExpiresAt {
                 LabeledContent("Token 过期", value: DateFormatters.formatShort(exp))
             }
+            if currentSession.hasRuntimeLimit, let createdAt = currentSession.createdAt, !createdAt.isEmpty {
+                TimelineView(.periodic(from: .now, by: 30)) { context in
+                    if let stats = SessionRuntimeStats.compute(
+                        createdAt: createdAt,
+                        maxRuntimeHours: store.resolvedMaxRuntimeHours(for: currentSession),
+                        now: context.date
+                    ) {
+                        detailRuntimeRows(stats, createdAt: createdAt)
+                    }
+                }
+            }
             if let endpoint = session.endpoint.isEmpty ? nil : session.endpoint {
                 LabeledContent("Endpoint", value: endpoint)
             }
         }
+    }
+
+    @ViewBuilder
+    private func detailRuntimeRows(_ stats: SessionRuntimeStats, createdAt: String) -> some View {
+        let tintColor: Color = {
+            if stats.inFinalCountdown || stats.level == .critical { return .red }
+            if stats.level == .warning { return .orange }
+            return .green
+        }()
+        let readableTint = AppTheme.readableTint(tintColor, for: colorScheme)
+
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Text("剩余使用时间")
+                    .foregroundColor(.primary)
+                Spacer()
+                Text(stats.remainingText)
+                    .font(.subheadline.weight(.semibold).monospacedDigit())
+                    .foregroundColor(readableTint)
+            }
+            LinearProgressTrack(progress: stats.remainingProgress, tint: tintColor, height: 5)
+        }
+        .padding(.vertical, 2)
+
+        LabeledContent(
+            "预计回收时间",
+            value: "\(stats.expiresAtText)（上限 \(SessionRuntimeStats.formatRuntimeHours(stats.maxRuntimeHours))h）"
+        )
+        LabeledContent("创建时间", value: DateFormatters.formatShort(createdAt))
     }
 
     private var dangerZoneSection: some View {

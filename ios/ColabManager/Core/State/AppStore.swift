@@ -1199,6 +1199,30 @@ final class AppStore: ObservableObject {
         preferences.ignoredUpdateTag = ""
     }
 
+    func resolvedMaxRuntimeHours(for session: SessionInfo) -> Double? {
+        guard session.hasRuntimeLimit else { return nil }
+        if let h = session.maxRuntimeHours, h > 0 {
+            return h
+        }
+        if let tier = session.accountSubscriptionTier, !tier.isEmpty {
+            return SessionRuntimeStats.maxRuntimeHours(
+                for: tier,
+                proHours: colabRuntimeHoursPro,
+                proPlusHours: colabRuntimeHoursProPlus
+            )
+        }
+        if let accId = session.accountId,
+           let tier = accounts.first(where: { $0.id == accId })?.subscriptionTier,
+           !tier.isEmpty {
+            return SessionRuntimeStats.maxRuntimeHours(
+                for: tier,
+                proHours: colabRuntimeHoursPro,
+                proPlusHours: colabRuntimeHoursProPlus
+            )
+        }
+        return colabRuntimeHoursPro
+    }
+
     func refreshTaskPool(refresh: Bool = false) async {
         guard isAuthenticated else { return }
         if let snap = try? await api.listManagedTasks(refresh: refresh), taskPool?.hasSameContent(as: snap) != true {

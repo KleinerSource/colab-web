@@ -549,24 +549,13 @@ struct TaskCenterNodeCard: View {
                         )
                     }
                     .buttonStyle(.plain)
-                    .popover(isPresented: $showBadgeReasonPopover, arrowEdge: .top) {
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack(spacing: 5) {
-                                Image(systemName: "pause.circle.fill")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundColor(.orange)
-                                Text("暂停派发原因")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundColor(.primary)
-                            }
-                            Text(reason)
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        .padding(12)
-                        .frame(minWidth: 200, maxWidth: 280, alignment: .leading)
-                        .modifier(PopoverTooltipAdaptation())
+                    .popover(isPresented: $showBadgeReasonPopover, attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
+                        PopoverTooltipCard(
+                            title: "暂停派发原因",
+                            message: reason,
+                            icon: "pause.circle.fill",
+                            tint: .orange
+                        )
                     }
                 } else {
                     StatusBadge(
@@ -1169,21 +1158,27 @@ struct QueuedManagedTaskCard: View {
         return !readyNodes.isEmpty
     }
 
-    private func shortWaitReasonLabel(_ reason: String) -> String {
+    private func shortWaitReasonLabel(_ reason: String, isErrorPaused: Bool) -> String {
+        if isErrorPaused {
+            return "失败已暂停"
+        }
         if reason.contains("激活码") || reason.contains("未满 15 分钟") {
             return "等待激活码释放"
         }
-        if reason.contains("暂停") || reason.contains("失败") || reason.contains("报错") {
+        if reason.contains("暂无") || reason.contains("无可用") || reason.contains("没有可用") {
+            return "暂无可用节点"
+        }
+        if reason.contains("失败") || reason.contains("报错") {
             return "失败已暂停"
         }
         if reason.contains("自动重试") {
             return "自动重试中"
         }
-        if reason.contains("暂无") || reason.contains("无可用") || reason.contains("没有可用") {
-            return "暂无可用节点"
-        }
         if reason.contains("槽位") || reason.contains("运行中") || reason.contains("并发") {
             return "等待空闲算力"
+        }
+        if reason.contains("暂停") {
+            return task.state == .paused ? "任务已暂停" : "等待原因"
         }
         return "等待原因"
     }
@@ -1275,7 +1270,7 @@ struct QueuedManagedTaskCard: View {
             HStack(spacing: 8) {
                 if let reason = task.waitReason, !reason.isEmpty {
                     InfoTooltipBadge(
-                        label: shortWaitReasonLabel(reason),
+                        label: shortWaitReasonLabel(reason, isErrorPaused: isErrorPaused),
                         title: isErrorPaused ? "暂停原因" : "等待调度原因",
                         message: reason,
                         icon: isErrorPaused ? "exclamationmark.triangle.fill" : "info.circle",

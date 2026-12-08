@@ -487,6 +487,12 @@ struct DevicesView: View {
                         .font(.caption2)
                         .foregroundColor(.secondary)
                         .lineLimit(1)
+                    if sess.hasRuntimeLimit, let createdAt = sess.createdAt, !createdAt.isEmpty {
+                        DeviceReclaimRuntimeView(
+                            createdAt: createdAt,
+                            maxRuntimeHours: store.resolvedMaxRuntimeHours(for: sess)
+                        )
+                    }
                 }
                 .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
 
@@ -593,6 +599,12 @@ struct DevicesView: View {
                         .foregroundColor(.secondary)
                         .lineLimit(1)
                         .truncationMode(.tail)
+                }
+                if sess.hasRuntimeLimit, let createdAt = sess.createdAt, !createdAt.isEmpty {
+                    DeviceReclaimRuntimeView(
+                        createdAt: createdAt,
+                        maxRuntimeHours: store.resolvedMaxRuntimeHours(for: sess)
+                    )
                 }
                 if let kMeta = sess.colabKernelDisplayMeta() {
                     StatusBadge(
@@ -785,5 +797,46 @@ struct DevicesView: View {
         } catch {
             store.showToast(.error, title: "释放失败", detail: error.localizedDescription)
         }
+    }
+}
+
+private struct DeviceReclaimRuntimeView: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let createdAt: String
+    var maxRuntimeHours: Double? = nil
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 30)) { context in
+            if let stats = SessionRuntimeStats.compute(createdAt: createdAt, maxRuntimeHours: maxRuntimeHours, now: context.date) {
+                runtimeContent(stats)
+            }
+        }
+    }
+
+    private func runtimeContent(_ stats: SessionRuntimeStats) -> some View {
+        let tintColor: Color = {
+            if stats.inFinalCountdown || stats.level == .critical { return .red }
+            if stats.level == .warning { return .orange }
+            return .green
+        }()
+        let readableTint = AppTheme.readableTint(tintColor, for: colorScheme)
+
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 4) {
+                Image(systemName: "trash")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundColor(readableTint)
+                Text("剩余 \(stats.remainingText)")
+                    .font(.caption2.weight(.semibold).monospacedDigit())
+                    .foregroundColor(readableTint)
+                Text("· 预计 \(stats.expiresAtText) 回收")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            LinearProgressTrack(progress: stats.remainingProgress, tint: tintColor, height: 3.5)
+        }
+        .padding(.top, 1)
     }
 }

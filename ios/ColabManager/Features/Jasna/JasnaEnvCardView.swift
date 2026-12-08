@@ -123,7 +123,7 @@ struct JasnaEnvCardView: View {
         let envDriveMounted = nodeProvider == "colab" && overview.env.driveMounted
         switch mode {
         case "none":
-            return ("本地保留 (不上传)", .green, "internaldrive")
+            return ("本地保留 (不上传)", .red, "internaldrive")
         case "local_dir":
             return ("本地目录归档", .green, "folder.fill")
         case "rclone":

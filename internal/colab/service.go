@@ -329,8 +329,10 @@ type Service struct {
 	createdMu           sync.RWMutex
 	sessionCreatedCache map[string]time.Time
 
-	driveMu     sync.Mutex
-	driveMounts map[string]*activeDriveMount
+	driveMu               sync.Mutex
+	driveMounts           map[string]*activeDriveMount
+	driveAuthProber       func(ctx context.Context, accountID, endpoint string) (bool, error)
+	driveAuthPollInterval time.Duration
 
 	hookMu                sync.RWMutex
 	onSessionsChanged     func([]SessionInfo)

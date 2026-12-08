@@ -1,16 +1,24 @@
 package colab
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"mime/multipart"
+	"net/http"
+	"net/url"
+	"os/exec"
 	"regexp"
 	"strings"
 	"sync"
 	"time"
+
+	"jasna-studio/internal/config"
 )
 
 // DriveMountState tracks an interactive or automatic `colab drivemount` execution on a session VM.
@@ -33,6 +41,8 @@ type activeDriveMount struct {
 	stdinW        *io.PipeWriter
 	confirmed     bool
 	sawAuthPrompt bool
+	authReadyCh   chan struct{}
+	endpoint      string
 	deadline      time.Time
 	done          chan struct{}
 }
@@ -56,6 +66,39 @@ func (m *activeDriveMount) isExpired() bool {
 	dl := m.deadline
 	m.mu.Unlock()
 	return !dl.IsZero() && time.Now().After(dl)
+}
+
+func (m *activeDriveMount) isConfirmed() bool {
+	m.mu.Lock()
+	c := m.confirmed
+	m.mu.Unlock()
+	return c
+}
+
+// triggerConfirm writes a newline to the awaiting `colab drivemount` stdin pipe once.
+// It returns (state, didSend, err) and is safe for concurrent manual + automatic triggers.
+func (m *activeDriveMount) triggerConfirm() (DriveMountState, bool, error) {
+	m.mu.Lock()
+	st := m.state
+	w := m.stdinW
+	if st.Stage == "succeeded" || st.Stage == "failed" || st.Stage == "cancelled" || w == nil {
+		m.mu.Unlock()
+		return st, false, errors.New("挂载流程已结束或当前无需确认，请查看最新状态")
+	}
+	if m.confirmed {
+		m.mu.Unlock()
+		return st, false, nil
+	}
+	m.confirmed = true
+	m.state.Stage = "mounting"
+	m.state.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	out := m.state
+	m.mu.Unlock()
+
+	go func() {
+		_, _ = io.WriteString(w, "\n")
+	}()
+	return out, true, nil
 }
 
 func (m *activeDriveMount) appendLine(line string) {
@@ -95,10 +138,16 @@ func (m *activeDriveMount) appendLine(line string) {
 			m.state.AuthURL = u
 			if !m.confirmed && m.state.Stage != "succeeded" && m.state.Stage != "failed" && m.state.Stage != "cancelled" {
 				m.state.Stage = "awaiting_auth"
+				if m.authReadyCh != nil {
+					select {
+					case m.authReadyCh <- struct{}{}:
+					default:
+					}
+				}
 			}
 		}
 	}
-	if strings.Contains(clean, "Mounted at") {
+	if strings.Contains(clean, "Mounted at") || strings.Contains(low, "already mounted at") {
 		m.state.Mounted = true
 	}
 	m.state.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
@@ -124,6 +173,10 @@ func (s *Service) StartDriveMount(session, mountPath string, onMounted func()) (
 
 	targetPath := normalizeDriveMountPath(mountPath)
 	key := ref.StorageKey()
+	endpoint := ""
+	if localMap, err := loadLocalSessions(s.resolveSessionFilePath(ref.AccountID)); err == nil {
+		endpoint = strings.TrimSpace(localMap[ref.SessionName].Endpoint)
+	}
 
 	s.driveMu.Lock()
 	if s.driveMounts == nil {
@@ -147,10 +200,12 @@ func (s *Service) StartDriveMount(session, mountPath string, onMounted func()) (
 			Stage:     "starting",
 			UpdatedAt: time.Now().UTC().Format(time.RFC3339),
 		},
-		cancel:   cancel,
-		stdinW:   pw,
-		deadline: time.Now().Add(10 * time.Minute),
-		done:     make(chan struct{}),
+		cancel:      cancel,
+		stdinW:      pw,
+		authReadyCh: make(chan struct{}, 1),
+		endpoint:    endpoint,
+		deadline:    time.Now().Add(10 * time.Minute),
+		done:        make(chan struct{}),
 	}
 	s.driveMounts[key] = job
 	s.driveMu.Unlock()
@@ -169,10 +224,12 @@ func (s *Service) StartDriveMount(session, mountPath string, onMounted func()) (
 		defer func() { _ = pw.Close() }()
 		defer func() { _ = pr.Close() }()
 
+		go s.watchDriveAuthStatus(ctx, job, ref.AccountID, endpoint)
+
 		s.YieldKernelBridge(ctx, key, 60*time.Second)
 		res, runErr := s.runner.RunStream(
 			ctx,
-			RunOptions{AccountID: ref.AccountID, Stdin: pr},
+			RunOptions{AccountID: ref.AccountID, Stdin: pr, DetachTTY: true},
 			func(_ string, line string) {
 				job.appendLine(line)
 			},
@@ -195,7 +252,7 @@ func (s *Service) StartDriveMount(session, mountPath string, onMounted func()) (
 			return
 		}
 
-		mounted := strings.Contains(res.Stdout, "Mounted at")
+		mounted := strings.Contains(res.Stdout, "Mounted at") || strings.Contains(strings.ToLower(res.Stdout), "already mounted at")
 		if !mounted && runErr == nil {
 			checkCtx, checkCancel := context.WithTimeout(context.Background(), 12*time.Second)
 			ok, _, _ := s.CheckDriveStatus(checkCtx, session, targetPath)
@@ -260,7 +317,14 @@ func (s *Service) GetDriveMountStatus(session string) DriveMountState {
 	if job == nil {
 		return DriveMountState{Session: key, MountPath: "/content/drive", Stage: "idle"}
 	}
-	return job.snapshot()
+	st := job.snapshot()
+	if job.isExpired() && (st.Stage == "starting" || st.Stage == "awaiting_auth" || st.Stage == "mounting") {
+		st.Stage = "failed"
+		if st.Error == "" {
+			st.Error = "Google Drive 授权或挂载超时，请重新发起"
+		}
+	}
+	return st
 }
 
 // ConfirmDriveMount sends Enter to an awaiting `colab drivemount` process so credentials propagate into the VM.
@@ -278,23 +342,286 @@ func (s *Service) ConfirmDriveMount(session string) (DriveMountState, error) {
 		return DriveMountState{}, errors.New("当前没有正在等待授权确认的挂载任务，请重新点击「一键挂载 Drive 到当前设备」")
 	}
 
-	job.mu.Lock()
-	st := job.state
-	w := job.stdinW
-	if st.Stage == "succeeded" || st.Stage == "failed" || st.Stage == "cancelled" || w == nil {
-		job.mu.Unlock()
-		return st, errors.New("挂载流程已结束或当前无需确认，请查看最新状态")
+	st, _, confirmErr := job.triggerConfirm()
+	if confirmErr != nil {
+		return st, confirmErr
 	}
-	job.confirmed = true
-	job.state.Stage = "mounting"
-	job.state.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
-	out := job.state
-	job.mu.Unlock()
+	return st, nil
+}
 
-	go func() {
-		_, _ = io.WriteString(w, "\n")
-	}()
-	return out, nil
+func (s *Service) watchDriveAuthStatus(ctx context.Context, job *activeDriveMount, accountID, endpoint string) {
+	if job == nil || job.authReadyCh == nil {
+		return
+	}
+	select {
+	case <-job.authReadyCh:
+	case <-job.done:
+		return
+	case <-ctx.Done():
+		return
+	}
+
+	interval := s.driveAuthPollInterval
+	if interval <= 0 {
+		interval = 2 * time.Second
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-job.done:
+			return
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			st := job.snapshot()
+			if st.Stage != "awaiting_auth" || job.isConfirmed() {
+				return
+			}
+			probeCtx, probeCancel := context.WithTimeout(ctx, 10*time.Second)
+			granted, err := s.probeDriveAuthGranted(probeCtx, accountID, endpoint)
+			probeCancel()
+			if err == nil && granted {
+				_, _, _ = job.triggerConfirm()
+				return
+			}
+		}
+	}
+}
+
+func (s *Service) probeDriveAuthGranted(ctx context.Context, accountID, endpoint string) (bool, error) {
+	if s.driveAuthProber != nil {
+		return s.driveAuthProber(ctx, accountID, endpoint)
+	}
+	if strings.TrimSpace(endpoint) == "" || s.store == nil {
+		return false, nil
+	}
+	if _, isExec := s.runner.(*ExecRunner); !isExec {
+		return false, nil
+	}
+
+	acc := s.store.ResolveAccount(accountID)
+	baseURL, tokenURL := s.resolveOrphanAPIBases()
+	cache := s.getAccountCache(acc.ID)
+	httpClient, tok, creds, hasFileCreds, err := s.getAuthorizedHTTPClientAndToken(ctx, acc)
+	if hasFileCreds {
+		if err != nil {
+			return false, err
+		}
+		granted, status, probeErr := probeDriveCredentialsPropagationHTTP(ctx, httpClient, baseURL, endpoint, tok)
+		if status == http.StatusUnauthorized {
+			cache.setAccessToken("", time.Time{})
+			freshTok, freshExp, refErr := refreshAccessTokenWithCreds(ctx, httpClient, tokenURL, creds)
+			if refErr == nil && freshTok != "" {
+				cache.setAccessToken(freshTok, freshExp)
+				granted, _, probeErr = probeDriveCredentialsPropagationHTTP(ctx, httpClient, baseURL, endpoint, freshTok)
+			}
+		}
+		return granted, probeErr
+	}
+
+	return s.probeDriveAuthViaPython(ctx, acc, endpoint, baseURL)
+}
+
+func probeDriveCredentialsPropagationHTTP(ctx context.Context, httpClient *http.Client, baseURL, endpoint, accessToken string) (bool, int, error) {
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: 10 * time.Second}
+	}
+	epURL := fmt.Sprintf(
+		"%s/tun/m/credentials-propagation/%s?authuser=0&authtype=dfs_ephemeral&version=2&dryrun=true&propagate=true&record=false",
+		strings.TrimRight(baseURL, "/"),
+		url.PathEscape(strings.TrimSpace(endpoint)),
+	)
+
+	getReq, err := http.NewRequestWithContext(ctx, http.MethodGet, epURL, nil)
+	if err != nil {
+		return false, 0, err
+	}
+	getReq.Header.Set("Authorization", "Bearer "+accessToken)
+	getReq.Header.Set("Accept", "application/json")
+	getReq.Header.Set("X-Colab-Client-Agent", "colab-cli")
+
+	getResp, err := httpClient.Do(getReq)
+	if err != nil {
+		return false, 0, err
+	}
+	getBody, readErr := io.ReadAll(io.LimitReader(getResp.Body, 1<<20))
+	_ = getResp.Body.Close()
+	if readErr != nil {
+		return false, getResp.StatusCode, readErr
+	}
+	if getResp.StatusCode != http.StatusOK {
+		return false, getResp.StatusCode, fmt.Errorf("credentials-propagation GET HTTP %d", getResp.StatusCode)
+	}
+
+	var tokenPayload struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(stripXSSIPrefix(getBody), &tokenPayload); err != nil {
+		return false, getResp.StatusCode, err
+	}
+	if strings.TrimSpace(tokenPayload.Token) == "" {
+		return false, getResp.StatusCode, errors.New("credentials-propagation missing xsrf token")
+	}
+
+	var formBuf bytes.Buffer
+	mw := multipart.NewWriter(&formBuf)
+	if err := mw.WriteField("file_id", "empty.ipynb"); err != nil {
+		return false, 0, err
+	}
+	if err := mw.Close(); err != nil {
+		return false, 0, err
+	}
+
+	postReq, err := http.NewRequestWithContext(ctx, http.MethodPost, epURL, &formBuf)
+	if err != nil {
+		return false, 0, err
+	}
+	postReq.Header.Set("Content-Type", mw.FormDataContentType())
+	postReq.Header.Set("Authorization", "Bearer "+accessToken)
+	postReq.Header.Set("Accept", "application/json")
+	postReq.Header.Set("X-Colab-Client-Agent", "colab-cli")
+	postReq.Header.Set("X-Goog-Colab-Token", tokenPayload.Token)
+
+	postResp, err := httpClient.Do(postReq)
+	if err != nil {
+		return false, 0, err
+	}
+	postBody, readErr := io.ReadAll(io.LimitReader(postResp.Body, 1<<20))
+	_ = postResp.Body.Close()
+	if readErr != nil {
+		return false, postResp.StatusCode, readErr
+	}
+
+	var propPayload struct {
+		Success bool `json:"success"`
+	}
+	if err := json.Unmarshal(stripXSSIPrefix(postBody), &propPayload); err != nil {
+		return false, postResp.StatusCode, err
+	}
+	return propPayload.Success, postResp.StatusCode, nil
+}
+
+const colabDriveAuthProbePythonHelper = `
+import json, os, sys, warnings
+from urllib.parse import quote
+from unittest.mock import patch
+
+auth_mode = (sys.argv[1] if len(sys.argv) > 1 else "oauth2").strip().lower()
+endpoint = (sys.argv[2] if len(sys.argv) > 2 else "").strip()
+base_url = (sys.argv[3] if len(sys.argv) > 3 else "https://colab.research.google.com").strip().rstrip("/")
+
+import google.auth
+from google.auth import _cloud_sdk
+from google.auth.transport.requests import AuthorizedSession, Request
+from google.oauth2.credentials import Credentials
+from colab_cli.auth import PUBLIC_SCOPES, _get_token_from_keyring, LEGACY_TOKEN_PATH
+
+def parse_json_body(text):
+    text = text or ""
+    for candidate in (text, text.split("\n", 1)[-1], text.rsplit("\n", 1)[-1]):
+        candidate = candidate.strip()
+        if not candidate:
+            continue
+        try:
+            data = json.loads(candidate)
+            if isinstance(data, dict):
+                return data
+        except Exception:
+            continue
+    return {}
+
+creds = None
+if auth_mode == "adc":
+    with warnings.catch_warnings(), patch.object(_cloud_sdk, "get_project_id", return_value="colab-cli"):
+        warnings.filterwarnings("ignore", message=r"Your application has authenticated using end user credentials.*", category=UserWarning)
+        creds, _ = google.auth.default(scopes=list(PUBLIC_SCOPES))
+    if not creds or not creds.valid:
+        if creds and creds.refresh_token:
+            creds.refresh(Request())
+else:
+    token_json = None
+    try:
+        token_json = _get_token_from_keyring()
+    except Exception:
+        token_json = None
+    if not token_json and os.path.exists(LEGACY_TOKEN_PATH):
+        with open(LEGACY_TOKEN_PATH, "r", encoding="utf-8") as f:
+            token_json = f.read()
+    if not token_json:
+        sys.exit(2)
+    creds = Credentials.from_authorized_user_info(json.loads(token_json), PUBLIC_SCOPES)
+    if not creds.valid:
+        if creds.expired and creds.refresh_token:
+            creds.refresh(Request())
+        else:
+            sys.exit(2)
+
+if not creds or not endpoint:
+    print(json.dumps({"success": False}))
+    sys.exit(0)
+
+sess = AuthorizedSession(creds)
+url = f"{base_url}/tun/m/credentials-propagation/{quote(endpoint, safe='')}"
+params = {
+    "authuser": "0",
+    "authtype": "dfs_ephemeral",
+    "version": "2",
+    "dryrun": "true",
+    "propagate": "true",
+    "record": "false",
+}
+r1 = sess.get(url, params=params, headers={"Accept": "application/json", "X-Colab-Client-Agent": "colab-cli"}, timeout=10)
+d1 = parse_json_body(r1.text)
+tok = d1.get("token") if r1.status_code == 200 else None
+if not tok:
+    print(json.dumps({"success": False}))
+    sys.exit(0)
+r2 = sess.post(
+    url,
+    params=params,
+    headers={"Accept": "application/json", "X-Colab-Client-Agent": "colab-cli", "X-Goog-Colab-Token": tok},
+    files={"file_id": (None, "empty.ipynb")},
+    timeout=10,
+)
+d2 = parse_json_body(r2.text)
+print(json.dumps({"success": bool(d2.get("success"))}))
+`
+
+func (s *Service) probeDriveAuthViaPython(ctx context.Context, acc config.AccountProfile, endpoint, baseURL string) (bool, error) {
+	if s == nil || s.store == nil {
+		return false, errors.New("service store unavailable")
+	}
+	colabBin, err := s.store.ResolveColabBin()
+	if err != nil {
+		return false, err
+	}
+	pyBin := resolveColabPython(colabBin)
+	if pyBin == "" {
+		return false, errors.New("未找到 colab-cli Python 运行环境")
+	}
+	authMode := s.store.ResolveAccountAuthMode(acc.ID)
+	cmd := exec.CommandContext(ctx, pyBin, "-", authMode, endpoint, baseURL)
+	cmd.Env = s.store.BuildSubprocessEnvForAccount(acc.ID)
+	cmd.Stdin = strings.NewReader(colabDriveAuthProbePythonHelper)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if runErr := cmd.Run(); runErr != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = runErr.Error()
+		}
+		return false, fmt.Errorf("探测 Drive 授权状态失败: %s", msg)
+	}
+	var out struct {
+		Success bool `json:"success"`
+	}
+	if err := json.Unmarshal(bytes.TrimSpace(stdout.Bytes()), &out); err != nil {
+		return false, err
+	}
+	return out.Success, nil
 }
 
 // CancelDriveMount aborts any active `colab drivemount` flow for the session.

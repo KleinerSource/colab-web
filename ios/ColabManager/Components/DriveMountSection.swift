@@ -13,10 +13,15 @@ struct DriveMountSection: View {
     @State private var mountState: DriveMountState?
     @State private var isBusy = false
     @State private var pollTask: Task<Void, Never>?
+    @State private var notifiedMountID: String?
+
+    private func isActiveStage(_ stage: String?) -> Bool {
+        guard let stage else { return false }
+        return stage == "starting" || stage == "awaiting_auth" || stage == "mounting"
+    }
 
     private var isRunning: Bool {
-        guard let stage = mountState?.stage else { return false }
-        return stage == "starting" || stage == "awaiting_auth" || stage == "mounting"
+        isActiveStage(mountState?.stage)
     }
 
     var body: some View {
@@ -48,11 +53,18 @@ struct DriveMountSection: View {
 
             if mountState?.stage == "awaiting_auth", let authUrl = mountState?.authUrl, !authUrl.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("需要 Google Drive 授权（两步完成）")
+                    Text("需要 Google Drive 授权（完成后自动继续）")
                         .font(.caption.weight(.semibold))
                         .foregroundColor(.blue)
+                    HStack(spacing: 6) {
+                        ProgressView()
+                            .controlSize(.mini)
+                        Text("正在自动监听授权状态，浏览器点击「允许」后将自动继续挂载...")
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                    }
                     HStack(spacing: 8) {
-                        Button("1. 打开授权页") {
+                        Button("打开授权页") {
                             if let url = URL(string: authUrl) {
                                 openURL(url)
                             }
@@ -67,11 +79,11 @@ struct DriveMountSection: View {
                         .buttonStyle(.bordered)
                         .controlSize(.small)
 
-                        Button("2. 我已授权") {
+                        Button("手动继续") {
                             Task { await confirmMount() }
                         }
-                        .buttonStyle(.borderedProminent)
-                        .tint(.green)
+                        .buttonStyle(.bordered)
+                        .tint(.secondary)
                         .controlSize(.small)
                         .disabled(isBusy)
                     }
@@ -88,7 +100,7 @@ struct DriveMountSection: View {
                     Text(
                         mountState?.stage == "starting"
                             ? "正在发起 drive.mount('\(mountPath)')..."
-                            : "正在写入凭证并完成挂载..."
+                            : "已检测到授权，正在写入凭证并完成挂载..."
                     )
                     .font(.caption)
                     .foregroundColor(.blue)
@@ -113,7 +125,13 @@ struct DriveMountSection: View {
         .onChange(of: session) { _ in
             stopPoll()
             mountState = nil
+            notifiedMountID = nil
             Task { await loadStatus() }
+        }
+        .onChange(of: mounted) { isMountedNow in
+            if isMountedNow && isRunning && pollTask == nil {
+                Task { await loadStatus() }
+            }
         }
         .onDisappear {
             stopPoll()
@@ -126,10 +144,31 @@ struct DriveMountSection: View {
     }
 
     @MainActor
+    private func applyState(_ state: DriveMountState, notifyOnSuccess: Bool) {
+        mountState = state
+        if state.stage == "succeeded" {
+            stopPoll()
+            if notifyOnSuccess && notifiedMountID != state.id {
+                notifiedMountID = state.id
+                store.showToast(.success, title: "Google Drive 已挂载到 \(state.mountPath)")
+                onMounted?(state.mountPath)
+            }
+        } else if state.stage == "failed" || state.stage == "cancelled" || state.stage == "idle" {
+            stopPoll()
+            if state.stage == "failed", notifyOnSuccess, let err = state.error, !err.isEmpty {
+                store.showToast(.error, title: "Google Drive 挂载失败", detail: err)
+            }
+        }
+    }
+
+    @MainActor
     private func loadStatus() async {
         guard !session.isEmpty else { return }
         if let state = try? await store.api.driveMountStatus(session: session) {
-            mountState = state
+            applyState(state, notifyOnSuccess: false)
+            if isActiveStage(state.stage) {
+                startPoll()
+            }
         }
     }
 
@@ -140,11 +179,11 @@ struct DriveMountSection: View {
         defer { isBusy = false }
         do {
             let state = try await store.api.startDriveMount(session: session, mountPath: mountPath)
-            mountState = state
-            if state.stage == "succeeded" {
-                store.showToast(.success, title: "Google Drive 已挂载到 \(state.mountPath)")
-                onMounted?(state.mountPath)
-            } else if state.stage == "starting" || state.stage == "awaiting_auth" || state.stage == "mounting" {
+            if state.stage != "succeeded" {
+                notifiedMountID = nil
+            }
+            applyState(state, notifyOnSuccess: true)
+            if isActiveStage(state.stage) {
                 startPoll()
             }
         } catch {
@@ -159,12 +198,8 @@ struct DriveMountSection: View {
         defer { isBusy = false }
         do {
             let state = try await store.api.confirmDriveMount(session: session)
-            mountState = state
-            if state.stage == "succeeded" {
-                stopPoll()
-                store.showToast(.success, title: "Google Drive 已挂载到 \(state.mountPath)")
-                onMounted?(state.mountPath)
-            } else {
+            applyState(state, notifyOnSuccess: true)
+            if isActiveStage(state.stage) {
                 startPoll()
             }
         } catch {
@@ -183,26 +218,16 @@ struct DriveMountSection: View {
 
     private func startPoll() {
         stopPoll()
+        let activeSession = session
         pollTask = Task {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 1_200_000_000)
                 if Task.isCancelled { break }
-                guard let state = try? await store.api.driveMountStatus(session: session) else { continue }
+                guard let state = try? await store.api.driveMountStatus(session: activeSession) else { continue }
                 await MainActor.run {
-                    self.mountState = state
+                    self.applyState(state, notifyOnSuccess: true)
                 }
-                if state.stage == "succeeded" {
-                    await MainActor.run {
-                        self.store.showToast(.success, title: "Google Drive 已挂载到 \(state.mountPath)")
-                        self.onMounted?(state.mountPath)
-                    }
-                    break
-                } else if state.stage == "failed" || state.stage == "cancelled" || state.stage == "idle" {
-                    if state.stage == "failed", let err = state.error, !err.isEmpty {
-                        await MainActor.run {
-                            self.store.showToast(.error, title: "Google Drive 挂载失败", detail: err)
-                        }
-                    }
+                if !isActiveStage(state.stage) {
                     break
                 }
             }

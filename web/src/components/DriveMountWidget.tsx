@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, CheckCircle2, Copy, ExternalLink, HardDrive, Loader2 } from 'lucide-react';
 import { api } from '../api/client';
 import type { DriveMountState } from '../types';
@@ -13,6 +13,9 @@ export interface DriveMountWidgetProps {
   compact?: boolean;
 }
 
+const isActiveMountStage = (stage?: DriveMountState['stage']): boolean =>
+  stage === 'starting' || stage === 'awaiting_auth' || stage === 'mounting';
+
 export const DriveMountWidget: React.FC<DriveMountWidgetProps> = ({
   session,
   mountPath = '/content/drive',
@@ -26,68 +29,119 @@ export const DriveMountWidget: React.FC<DriveMountWidgetProps> = ({
   const [mountBusy, setMountBusy] = useState(false);
   const [copiedAuthUrl, setCopiedAuthUrl] = useState(false);
   const pollRef = useRef<number | null>(null);
+  const onMountedRef = useRef(onMounted);
+  const sessionRef = useRef(session);
+  const notifiedJobIdRef = useRef<string | null>(null);
+  const unmountedRef = useRef(false);
 
-  const stopPoll = () => {
+  useEffect(() => {
+    onMountedRef.current = onMounted;
+  }, [onMounted]);
+
+  useEffect(() => {
+    sessionRef.current = session;
+  }, [session]);
+
+  const stopPoll = useCallback(() => {
     if (pollRef.current !== null) {
       window.clearInterval(pollRef.current);
       pollRef.current = null;
     }
-  };
+  }, []);
 
   useEffect(() => {
-    return () => stopPoll();
-  }, [session]);
+    unmountedRef.current = false;
+    return () => {
+      unmountedRef.current = true;
+      stopPoll();
+    };
+  }, [stopPoll]);
+
+  const applyPolledState = useCallback(
+    (state: DriveMountState, notifyOnSuccess: boolean) => {
+      setMountState(state);
+      if (state.stage === 'succeeded') {
+        stopPoll();
+        if (notifyOnSuccess && notifiedJobIdRef.current !== state.id) {
+          notifiedJobIdRef.current = state.id;
+          pushToast({ type: 'success', title: `Google Drive 已挂载到 ${state.mount_path}` });
+          onMountedRef.current?.(state.mount_path);
+        }
+      } else if (state.stage === 'failed' || state.stage === 'cancelled' || state.stage === 'idle') {
+        stopPoll();
+        if (state.stage === 'failed' && notifyOnSuccess && state.error) {
+          pushToast({ type: 'error', title: '挂载失败', detail: state.error });
+        }
+      }
+    },
+    [pushToast, stopPoll]
+  );
+
+  const startPoll = useCallback(
+    (targetSession: string) => {
+      stopPoll();
+      if (!targetSession) return;
+      pollRef.current = window.setInterval(async () => {
+        try {
+          const res = await api.getDriveMountStatus(targetSession);
+          if (unmountedRef.current || sessionRef.current !== targetSession) return;
+          applyPolledState(res.state, true);
+        } catch {
+          // ignore transient poll error
+        }
+      }, 1200);
+    },
+    [applyPolledState, stopPoll]
+  );
 
   useEffect(() => {
     setMountState(null);
+    notifiedJobIdRef.current = null;
     stopPoll();
     if (!session) return;
+    const reqSession = session;
     api
-      .getDriveMountStatus(session)
+      .getDriveMountStatus(reqSession)
       .then((res) => {
-        if (res.state) setMountState(res.state);
+        if (unmountedRef.current || sessionRef.current !== reqSession || !res.state) return;
+        applyPolledState(res.state, false);
+        if (isActiveMountStage(res.state.stage)) {
+          startPoll(reqSession);
+        }
       })
       .catch(() => {});
-  }, [session]);
+  }, [session, applyPolledState, startPoll, stopPoll]);
 
-  const startPoll = () => {
-    stopPoll();
-    pollRef.current = window.setInterval(async () => {
-      try {
-        const res = await api.getDriveMountStatus(session);
-        setMountState(res.state);
-        if (res.state.stage === 'succeeded') {
-          stopPoll();
-          pushToast({ type: 'success', title: `Google Drive 已挂载到 ${res.state.mount_path}` });
-          onMounted?.(res.state.mount_path);
-        } else if (res.state.stage === 'failed' || res.state.stage === 'cancelled' || res.state.stage === 'idle') {
-          stopPoll();
-          if (res.state.stage === 'failed' && res.state.error) {
-            pushToast({ type: 'error', title: '挂载失败', detail: res.state.error });
-          }
+  const isRunning = isActiveMountStage(mountState?.stage);
+
+  useEffect(() => {
+    if (!mounted || !isRunning || !session || pollRef.current !== null) return;
+    const reqSession = session;
+    api
+      .getDriveMountStatus(reqSession)
+      .then((res) => {
+        if (unmountedRef.current || sessionRef.current !== reqSession || !res.state) return;
+        applyPolledState(res.state, true);
+        if (isActiveMountStage(res.state.stage)) {
+          startPoll(reqSession);
         }
-      } catch {
-        // ignore transient poll error
-      }
-    }, 1200);
-  };
-
-  const isRunning =
-    mountState?.stage === 'starting' ||
-    mountState?.stage === 'awaiting_auth' ||
-    mountState?.stage === 'mounting';
+      })
+      .catch(() => {});
+  }, [mounted, isRunning, session, applyPolledState, startPoll]);
 
   const handleStart = async () => {
     if (!session) return;
+    const reqSession = session;
     setMountBusy(true);
     try {
-      const { state } = await api.startDriveMount(session, mountPath || '/content/drive');
-      setMountState(state);
-      if (state.stage === 'succeeded') {
-        pushToast({ type: 'success', title: `Google Drive 已挂载到 ${state.mount_path}` });
-        onMounted?.(state.mount_path);
-      } else if (state.stage === 'starting' || state.stage === 'awaiting_auth' || state.stage === 'mounting') {
-        startPoll();
+      const { state } = await api.startDriveMount(reqSession, mountPath || '/content/drive');
+      if (unmountedRef.current || sessionRef.current !== reqSession) return;
+      if (state.stage !== 'succeeded') {
+        notifiedJobIdRef.current = null;
+      }
+      applyPolledState(state, true);
+      if (isActiveMountStage(state.stage)) {
+        startPoll(reqSession);
       }
     } catch (err) {
       pushToast({
@@ -102,14 +156,14 @@ export const DriveMountWidget: React.FC<DriveMountWidgetProps> = ({
 
   const handleConfirm = async () => {
     if (!session) return;
+    const reqSession = session;
     setMountBusy(true);
     try {
-      const res = await api.confirmDriveMount(session);
-      setMountState(res.state);
-      if (res.state.stage === 'succeeded') {
-        stopPoll();
-        pushToast({ type: 'success', title: `Google Drive 已挂载到 ${res.state.mount_path}` });
-        onMounted?.(res.state.mount_path);
+      const res = await api.confirmDriveMount(reqSession);
+      if (unmountedRef.current || sessionRef.current !== reqSession) return;
+      applyPolledState(res.state, true);
+      if (isActiveMountStage(res.state.stage)) {
+        startPoll(reqSession);
       }
     } catch (err) {
       pushToast({
@@ -160,9 +214,26 @@ export const DriveMountWidget: React.FC<DriveMountWidgetProps> = ({
         )}
       </div>
 
+      {(mountState?.stage === 'starting' || mountState?.stage === 'mounting') && (
+        <div className="rounded-xl border border-sky-500/30 bg-sky-500/10 px-2.5 py-1.5 text-[11px] text-sky-700 dark:text-sky-300 flex items-center gap-1.5">
+          <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+          <span>
+            {mountState.stage === 'starting'
+              ? '正在连接设备并检测 Google Drive 授权状态...'
+              : `已检测到授权完成，正在写入凭证并挂载 ${mountState.mount_path || mountPath}...`}
+          </span>
+        </div>
+      )}
+
       {mountState?.stage === 'awaiting_auth' && mountState.auth_url && (
         <div className="rounded-xl border border-sky-500/35 bg-sky-500/10 p-2.5 space-y-2 text-[11px]">
-          <div className="font-semibold text-sky-700 dark:text-sky-300">需要 Google Drive 授权（两步完成）</div>
+          <div className="font-semibold text-sky-700 dark:text-sky-300">
+            需要 Google Drive 授权（完成后将自动继续挂载）
+          </div>
+          <div className="flex items-center gap-1.5 text-sky-700/90 dark:text-sky-300/90">
+            <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+            <span>正在自动监听授权状态，请在浏览器点击「允许」，授权完成后将自动继续挂载并关闭向导</span>
+          </div>
           <div className="flex flex-wrap items-center gap-2">
             <a
               href={mountState.auth_url}
@@ -170,7 +241,7 @@ export const DriveMountWidget: React.FC<DriveMountWidgetProps> = ({
               rel="noreferrer"
               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-500 text-slate-950 font-semibold hover:bg-sky-400"
             >
-              <ExternalLink className="w-3 h-3" /> 1. 打开授权页
+              <ExternalLink className="w-3 h-3" /> 打开授权页
             </a>
             <button
               type="button"
@@ -189,9 +260,9 @@ export const DriveMountWidget: React.FC<DriveMountWidgetProps> = ({
               type="button"
               disabled={mountBusy}
               onClick={handleConfirm}
-              className="px-2.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold cursor-pointer disabled:opacity-50"
+              className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white/80 dark:bg-slate-900/80 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-50"
             >
-              2. 已完成授权，继续挂载
+              已授权未继续？手动检测
             </button>
           </div>
         </div>

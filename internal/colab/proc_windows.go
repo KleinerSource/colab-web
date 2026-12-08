@@ -32,3 +32,5 @@ func configureSubprocessCancel(cmd *exec.Cmd) {
 		return cmd.Process.Kill()
 	}
 }
+
+func detachSubprocessTTY(_ *exec.Cmd) {}

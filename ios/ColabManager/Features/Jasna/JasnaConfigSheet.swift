@@ -58,6 +58,8 @@ struct JasnaConfigSheet: View {
     @State private var testResultMessage: String = ""
     @State private var localDriveMounted = false
     @State private var activeWizard: ChannelWizardKind? = nil
+    @State private var driveWizardOpenedUnmounted = false
+    @State private var driveWizardAutoCloseTask: Task<Void, Never>? = nil
     @State private var showRemoteManagerSheet = false
     @State private var selectedOAuthProvider = "drive"
 
@@ -158,22 +160,22 @@ struct JasnaConfigSheet: View {
         return sub.isEmpty ? "Jasna/output" : sub
     }
 
-    private var modalStatusBadgeMeta: (text: String, ready: Bool) {
+    private var modalStatusBadgeMeta: (text: String, color: Color) {
         switch effectiveUploadMode {
         case "none":
-            return ("仅节点本地保留", true)
+            return ("仅节点本地保留", .red)
         case "local_dir":
-            return ("本地目录归档", true)
+            return ("本地目录归档", .green)
         case "rclone":
-            return rcloneConfiguredNow ? ("rclone 已就绪", true) : ("rclone 凭证未就绪", false)
+            return rcloneConfiguredNow ? ("rclone 已就绪", .green) : ("rclone 凭证未就绪", .orange)
         case "drive_mount":
             return isDriveMountedNow
-                ? ("/content/drive 已挂载", true)
-                : ("Drive 未挂载（需先直连挂载）", false)
+                ? ("/content/drive 已挂载", .green)
+                : ("Drive 未挂载（需先直连挂载）", .orange)
         default:
-            if rcloneConfiguredNow { return ("rclone 已就绪", true) }
-            if isDriveMountedNow { return ("/content/drive 已挂载", true) }
-            return ("上传凭证未就绪", false)
+            if rcloneConfiguredNow { return ("rclone 已就绪", .green) }
+            if isDriveMountedNow { return ("/content/drive 已挂载", .green) }
+            return ("上传凭证未就绪", .orange)
         }
     }
 
@@ -288,7 +290,7 @@ struct JasnaConfigSheet: View {
                             let modalBadge = modalStatusBadgeMeta
                             StatusBadge(
                                 text: modalBadge.text,
-                                color: modalBadge.ready ? .green : .orange,
+                                color: modalBadge.color,
                                 compact: true
                             )
                         }
@@ -876,6 +878,7 @@ struct JasnaConfigSheet: View {
                         ) { _ in
                             localDriveMounted = true
                             onOverviewUpdated?()
+                            scheduleDriveWizardAutoClose()
                         }
                     } else {
                         Text("请先选择并启动在线设备后再进行挂载。")
@@ -883,7 +886,7 @@ struct JasnaConfigSheet: View {
                             .foregroundStyle(.secondary)
                     }
                     if isDriveMountedNow {
-                        Label("\(Self.driveMountRoot) 已挂载就绪！点击右上角「完成」即可配置扩展目录。", systemImage: "checkmark.circle.fill")
+                        Label("\(Self.driveMountRoot) 已挂载就绪，正在自动返回节点配置...", systemImage: "checkmark.circle.fill")
                             .font(.caption)
                             .foregroundColor(.green)
                     }
@@ -891,6 +894,19 @@ struct JasnaConfigSheet: View {
             }
             .navigationTitle("Google Drive 直连挂载向导")
             .navigationBarTitleDisplayMode(.inline)
+            .onAppear {
+                driveWizardOpenedUnmounted = !isDriveMountedNow
+            }
+            .onDisappear {
+                driveWizardAutoCloseTask?.cancel()
+                driveWizardAutoCloseTask = nil
+                driveWizardOpenedUnmounted = false
+            }
+            .onChange(of: isDriveMountedNow) { mountedNow in
+                if mountedNow && driveWizardOpenedUnmounted {
+                    scheduleDriveWizardAutoClose()
+                }
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") { activeWizard = nil }
@@ -1058,6 +1074,20 @@ struct JasnaConfigSheet: View {
         driveMountSubpath = res.supportsDriveMount ? Self.extractDriveMountSubpath(res.config.driveMountDir) : ""
         driveChunkSize = res.config.driveChunkSize
         driveTransfers = res.config.driveTransfers
+    }
+
+    private func scheduleDriveWizardAutoClose() {
+        driveWizardAutoCloseTask?.cancel()
+        driveWizardAutoCloseTask = Task {
+            try? await Task.sleep(nanoseconds: 650_000_000)
+            if Task.isCancelled { return }
+            await MainActor.run {
+                if activeWizard == .driveMount {
+                    activeWizard = nil
+                }
+                driveWizardAutoCloseTask = nil
+            }
+        }
     }
 
     private func loadNodeConfig() async {

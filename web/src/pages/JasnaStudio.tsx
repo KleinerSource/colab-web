@@ -2952,7 +2952,9 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                         className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full leading-4 font-medium cursor-pointer transition-colors ${
                           initialProbing
                             ? 'bg-slate-700/40 text-slate-400 hover:bg-slate-700/60'
-                            : badge.ready
+                            : badge.tone === 'rose'
+                            ? 'bg-rose-500/15 text-rose-500 dark:text-rose-400 hover:bg-rose-500/25'
+                            : badge.tone === 'emerald'
                             ? 'bg-emerald-500/15 text-emerald-400 hover:bg-emerald-500/25'
                             : 'bg-amber-500/15 text-amber-400 hover:bg-amber-500/25'
                         }`}
@@ -4491,25 +4493,25 @@ function resolveUploadBadgeMeta(
   rcloneReady: boolean,
   driveMounted: boolean,
   compact = false
-): { text: string; ready: boolean } {
+): { text: string; ready: boolean; tone: 'emerald' | 'amber' | 'rose' } {
   const mode = (uploadMode || '').trim().toLowerCase();
   switch (mode) {
     case 'none':
-      return { text: compact ? '本地保留 (不上传)' : '仅节点本地保留', ready: true };
+      return { text: compact ? '本地保留 (不上传)' : '仅节点本地保留', ready: true, tone: 'rose' };
     case 'local_dir':
-      return { text: '本地目录归档', ready: true };
+      return { text: '本地目录归档', ready: true, tone: 'emerald' };
     case 'rclone':
       return rcloneReady
-        ? { text: compact ? 'rclone 就绪' : 'rclone 已就绪', ready: true }
-        : { text: compact ? 'rclone 未配置' : 'rclone 凭证未就绪', ready: false };
+        ? { text: compact ? 'rclone 就绪' : 'rclone 已就绪', ready: true, tone: 'emerald' }
+        : { text: compact ? 'rclone 未配置' : 'rclone 凭证未就绪', ready: false, tone: 'amber' };
     case 'drive_mount':
       return driveMounted
-        ? { text: compact ? 'Drive 已挂载' : '/content/drive 已挂载', ready: true }
-        : { text: compact ? 'Drive 未挂载' : 'Drive 未挂载（需先完成直连挂载）', ready: false };
+        ? { text: compact ? 'Drive 已挂载' : '/content/drive 已挂载', ready: true, tone: 'emerald' }
+        : { text: compact ? 'Drive 未挂载' : 'Drive 未挂载（需先完成直连挂载）', ready: false, tone: 'amber' };
     default:
-      if (rcloneReady) return { text: compact ? 'rclone 就绪' : 'rclone 已就绪', ready: true };
-      if (driveMounted) return { text: compact ? 'Drive 已挂载' : '/content/drive 已挂载', ready: true };
-      return { text: compact ? '上传未配置' : '上传凭证未就绪', ready: false };
+      if (rcloneReady) return { text: compact ? 'rclone 就绪' : 'rclone 已就绪', ready: true, tone: 'emerald' };
+      if (driveMounted) return { text: compact ? 'Drive 已挂载' : '/content/drive 已挂载', ready: true, tone: 'emerald' };
+      return { text: compact ? '上传未配置' : '上传凭证未就绪', ready: false, tone: 'amber' };
   }
 }
 
@@ -4647,6 +4649,8 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [mountedInModal, setMountedInModal] = useState(false);
   const [activeWizard, setActiveWizard] = useState<'rclone' | 'drive_mount' | null>(null);
+  const driveWizardOpenedUnmountedRef = useRef(false);
+  const driveWizardAutoCloseTimerRef = useRef<number | null>(null);
   const [remoteManagerOpen, setRemoteManagerOpen] = useState(false);
   const [remoteManagerInitialTab, setRemoteManagerInitialTab] = useState<'list' | 'add' | 'raw'>('add');
   const openRcloneConfigUI = (preferredTab: 'list' | 'add' | 'raw' = 'add') => {
@@ -4660,7 +4664,23 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
   const [oauthAuthProvider, setOauthAuthProvider] = useState('drive');
   const rcloneFileInputRef = useRef<HTMLInputElement | null>(null);
 
+  const clearDriveWizardAutoClose = useCallback(() => {
+    if (driveWizardAutoCloseTimerRef.current !== null) {
+      window.clearTimeout(driveWizardAutoCloseTimerRef.current);
+      driveWizardAutoCloseTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleDriveWizardAutoClose = useCallback(() => {
+    clearDriveWizardAutoClose();
+    driveWizardAutoCloseTimerRef.current = window.setTimeout(() => {
+      driveWizardAutoCloseTimerRef.current = null;
+      setActiveWizard((cur) => (cur === 'drive_mount' ? null : cur));
+    }, 650);
+  }, [clearDriveWizardAutoClose]);
+
   useEffect(() => {
+    clearDriveWizardAutoClose();
     setMountedInModal(false);
     setActiveWizard(null);
     setRcloneConfigText('');
@@ -4669,7 +4689,7 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
     setRcloneConfigPath('');
     setRcloneConfigLoadErr('');
     setClearRclone(false);
-  }, [session]);
+  }, [session, clearDriveWizardAutoClose]);
 
   const applyResponseToForm = useCallback((res: SessionJasnaConfigResponse) => {
     setNodeCfg(res);
@@ -4721,6 +4741,26 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
   const driveMountBlocked = effectiveSupportsDriveMount && !driveMounted && effectiveUploadMode === 'drive_mount';
   const rcloneGateBlocked = effectiveUploadMode === 'rclone' && !rcloneConfiguredNow;
   const channelGateBlocked = driveMountBlocked || rcloneGateBlocked;
+
+  useEffect(() => {
+    if (activeWizard === 'drive_mount') {
+      driveWizardOpenedUnmountedRef.current = !driveMounted;
+    } else {
+      driveWizardOpenedUnmountedRef.current = false;
+      clearDriveWizardAutoClose();
+    }
+    return () => {
+      clearDriveWizardAutoClose();
+    };
+    // Intentionally capture initial mounted state only when activeWizard transitions to drive_mount.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeWizard, clearDriveWizardAutoClose]);
+
+  useEffect(() => {
+    if (activeWizard === 'drive_mount' && driveMounted && driveWizardOpenedUnmountedRef.current) {
+      scheduleDriveWizardAutoClose();
+    }
+  }, [activeWizard, driveMounted, scheduleDriveWizardAutoClose]);
 
   const availableRcloneRemotes = useMemo(() => {
     const pasted = extractRcloneRemotes(rcloneConfigText);
@@ -5129,7 +5169,9 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
                     return (
                       <span
                         className={`px-2 py-0.5 rounded-full font-medium ${
-                          modalStatusBadge.ready
+                          modalStatusBadge.tone === 'rose'
+                            ? 'bg-rose-500/15 text-rose-500 dark:text-rose-400'
+                            : modalStatusBadge.tone === 'emerald'
                             ? 'bg-emerald-500/15 text-emerald-400'
                             : 'bg-amber-500/15 text-amber-400'
                         }`}
@@ -5951,6 +5993,7 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
             onMounted={() => {
               setMountedInModal(true);
               onOverviewRefresh?.();
+              scheduleDriveWizardAutoClose();
             }}
           />
         ) : (
@@ -5961,7 +6004,7 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
 
         {driveMounted && (
           <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/10 p-3 text-[11px] text-emerald-600 dark:text-emerald-300">
-            {DRIVE_MOUNT_ROOT} 已挂载就绪！点击右下角「完成并配置扩展目录」，即可选择扩展子目录（例如 <code className="font-mono">/MyDrive/Jasna/output</code>）。
+            {DRIVE_MOUNT_ROOT} 已挂载就绪！正在自动返回节点配置卡片以配置扩展目录（例如 <code className="font-mono">/MyDrive/Jasna/output</code>）...
           </div>
         )}
       </div>

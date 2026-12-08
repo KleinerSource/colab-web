@@ -25,6 +25,7 @@ type RunOptions struct {
 	ExtraArgs    []string
 	IgnoreState  bool
 	EnvOverrides map[string]string
+	DetachTTY    bool
 }
 
 func mergeSubprocessEnv(base []string, overrides map[string]string) []string {
@@ -185,6 +186,9 @@ func (r *ExecRunner) Run(ctx context.Context, opts RunOptions, args ...string) (
 	cmd := exec.CommandContext(ctx, bin, fullArgs...)
 	cmd.WaitDelay = 3 * time.Second
 	configureSubprocessCancel(cmd)
+	if opts.DetachTTY {
+		detachSubprocessTTY(cmd)
+	}
 	cmd.Env = mergeSubprocessEnv(r.store.BuildSubprocessEnvForAccount(opts.AccountID), opts.EnvOverrides)
 	if opts.WorkDir != "" {
 		cmd.Dir = opts.WorkDir
@@ -247,6 +251,9 @@ func (r *ExecRunner) RunStream(ctx context.Context, opts RunOptions, onLine Stre
 	cmd := exec.CommandContext(ctx, bin, fullArgs...)
 	cmd.WaitDelay = 3 * time.Second
 	configureSubprocessCancel(cmd)
+	if opts.DetachTTY {
+		detachSubprocessTTY(cmd)
+	}
 	cmd.Env = mergeSubprocessEnv(r.store.BuildSubprocessEnvForAccount(opts.AccountID), opts.EnvOverrides)
 	if opts.WorkDir != "" {
 		cmd.Dir = opts.WorkDir

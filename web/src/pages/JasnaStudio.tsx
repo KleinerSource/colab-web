@@ -4209,7 +4209,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
         open={logsOpen && logsKind !== 'download'}
         onClose={() => setLogsOpen(false)}
         zIndexClass="z-[60]"
-        maxWidth="4xl"
+        maxWidth="6xl"
         icon={<Activity className="w-4 h-4 text-sky-500" />}
         title={`处理日志与终端实时输出 (${logsTargetId || currentLogId})`}
         subtitle={
@@ -4329,7 +4329,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
       <Modal
         open={downloadModalOpen}
         onClose={() => setDownloadModalOpen(false)}
-        maxWidth="2xl"
+        maxWidth="4xl"
         title="独立批量视频下载（仅保存到指定目录）"
         icon={<Download className="w-4 h-4 text-sky-500" />}
         bodyClassName="p-4 sm:p-5"
@@ -4426,7 +4426,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
       <Modal
         open={preflightOpen && sessionExists}
         onClose={() => setPreflightOpen(false)}
-        maxWidth="4xl"
+        maxWidth="5xl"
         icon={<ShieldCheck className="w-4 h-4 text-sky-500" />}
         title={
           <div className="flex items-center gap-2 min-w-0">
@@ -4454,7 +4454,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
           setActivateModalOpen(false);
           setInlineLicenseCode('');
         }}
-        maxWidth="md"
+        maxWidth="lg"
         icon={<KeyRound className="w-4 h-4 text-amber-500" />}
         title={
           <div className="flex items-center gap-2 min-w-0">
@@ -4512,7 +4512,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
       <Modal
         open={diskFileModal !== null}
         onClose={() => setDiskFileModal(null)}
-        maxWidth="5xl"
+        maxWidth="6xl"
         zIndexClass="z-50"
         bodyClassName="p-3 sm:p-4"
         icon={
@@ -5250,7 +5250,7 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
       <Modal
         open
         onClose={onClose}
-        maxWidth="3xl"
+        maxWidth="5xl"
         busy={saving || testing}
         closeOnEsc={!activeWizard}
         icon={<KeyRound className="w-5 h-5 text-amber-500" />}
@@ -6073,7 +6073,7 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
     <Modal
       open={activeWizard === 'rclone'}
       onClose={() => setActiveWizard(null)}
-      maxWidth="2xl"
+      maxWidth="4xl"
       zIndexClass="z-[65]"
       closeOnBackdrop={false}
       icon={<CloudUpload className="w-5 h-5 text-sky-400" />}
@@ -6302,7 +6302,7 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
     <Modal
       open={activeWizard === 'drive_mount' && effectiveSupportsDriveMount}
       onClose={() => setActiveWizard(null)}
-      maxWidth="xl"
+      maxWidth="3xl"
       zIndexClass="z-[65]"
       closeOnBackdrop={false}
       icon={<HardDrive className="w-5 h-5 text-amber-400" />}

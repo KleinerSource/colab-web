@@ -577,7 +577,7 @@ export const RcloneRemoteManagerModal: React.FC<RcloneRemoteManagerModalProps> =
     <Modal
       open={open}
       onClose={onClose}
-      maxWidth="3xl"
+      maxWidth="5xl"
       zIndexClass="z-[65]"
       closeOnBackdrop={false}
       icon={<Cloud className="w-5 h-5 text-emerald-500" />}

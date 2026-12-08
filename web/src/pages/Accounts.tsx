@@ -525,7 +525,7 @@ export const AccountsPage: React.FC<AccountsPageProps> = ({
       <Modal
         open={Boolean(errorAccount?.last_error)}
         onClose={() => setErrorAccountId(null)}
-        maxWidth="lg"
+        maxWidth="3xl"
         title="账号诊断错误详情"
         subtitle={
           errorAccount

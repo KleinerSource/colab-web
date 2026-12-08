@@ -3,7 +3,7 @@ import { X } from 'lucide-react';
 
 export const OVERLAY_BACKDROP_CLASS = 'bg-black/65';
 
-export type ModalMaxWidth = 'md' | 'lg' | 'xl' | '2xl' | '3xl' | '4xl' | '5xl' | '6xl';
+export type ModalMaxWidth = 'md' | 'lg' | 'xl' | '2xl' | '3xl' | '4xl' | '5xl' | '6xl' | '7xl';
 
 const MAX_WIDTH_CLASSES: Record<ModalMaxWidth, string> = {
   md: 'max-w-md',
@@ -14,6 +14,7 @@ const MAX_WIDTH_CLASSES: Record<ModalMaxWidth, string> = {
   '4xl': 'max-w-4xl',
   '5xl': 'max-w-5xl',
   '6xl': 'max-w-6xl',
+  '7xl': 'max-w-7xl',
 };
 
 export interface ModalProps {
@@ -44,7 +45,7 @@ export const Modal: React.FC<ModalProps> = ({
   icon,
   headerExtra,
   footer,
-  maxWidth = '2xl',
+  maxWidth = '3xl',
   zIndexClass = 'z-50',
   busy = false,
   closeOnBackdrop = true,
@@ -81,7 +82,7 @@ export const Modal: React.FC<ModalProps> = ({
       }}
     >
       <div
-        className={`w-full ${MAX_WIDTH_CLASSES[maxWidth]} max-h-[90dvh] flex flex-col rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden text-slate-900 dark:text-slate-100 ${panelClassName}`}
+        className={`w-full ${MAX_WIDTH_CLASSES[maxWidth]} max-h-[92dvh] flex flex-col rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden text-slate-900 dark:text-slate-100 ${panelClassName}`}
       >
         <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-2 px-5 py-4 border-b border-slate-200 dark:border-slate-800 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">

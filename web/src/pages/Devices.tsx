@@ -1791,7 +1791,7 @@ export const Devices: React.FC<DevicesProps> = ({
         onClose={() => setPreflightSession(null)}
         title={`节点环境预检 — ${preflightSession || ''}`}
         icon={<ShieldCheck className="w-5 h-5 text-sky-500" />}
-        maxWidth="4xl"
+        maxWidth="5xl"
       >
         {preflightSession && <PreflightPanel session={preflightSession} />}
       </Modal>

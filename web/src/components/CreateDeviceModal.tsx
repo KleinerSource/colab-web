@@ -110,7 +110,7 @@ export const CreateDeviceModal: React.FC<CreateDeviceModalProps> = ({
       title={CREATE_COLAB_DEVICE_LABEL}
       subtitle="提交后立即关闭弹窗在后台执行，不阻塞您继续操作其他页面"
       icon={<Cloud className="w-5 h-5 text-amber-500" />}
-      maxWidth="3xl"
+      maxWidth="5xl"
     >
       <ColabDeviceCreateForm
         values={values}

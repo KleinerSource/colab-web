@@ -8,7 +8,8 @@
 
 - **优化「高级编码 / LTX / 超分参数」说明信息、兼容性提示与推荐配套方案（Web + iOS）**：
   - **结构化参数元数据与校验顾问（[`jasna.ts`](web/src/constants/jasna.ts)、[`JasnaModels.swift`](ios/ColabManager/Core/Models/JasnaModels.swift)、[`JasnaTaskCenterTests.swift`](ios/ColabManagerTests/JasnaTaskCenterTests.swift)）**：新增编码器（`hevc` / `h264` / `av1`）、动态 CQ 推荐区间与快捷档位、Overlap 重叠帧（`17`–`49`）、VAE `auto/full/half/max` 真实语义（明确 `max` 为极速模式且展示当前模型下 `auto` 解析结果）、超分算法（`none` / `span` / `realplksr` / `rtx-super-res`）与目标高度说明，以及 `--encoder-settings` 无空格格式校验与动态硬件/模型配套提示；
-  - **6 套一键推荐配套方案与分层表单（[`JasnaCreateTaskModal.tsx`](web/src/components/JasnaCreateTaskModal.tsx)、[`JasnaPublishTaskSheet.swift`](ios/ColabManager/Features/Jasna/JasnaPublishTaskSheet.swift)）**：折叠栏展示当前参数摘要与配套预警标签，展开后提供「日常均衡」「极致画质」「G4 / RTX 50 极速」「老片超分 1080p」「精修 + 4K 超分」「省时批量」一键套用（并附带推荐模型与显卡说明），按「视频编码与画质 / LTX 推理细节 / 超分增强参数」三段重构布局，对 `basicvsrpp` 弱化显示未生效的 LTX 参数并在未开启超分时禁用目标高度选择。
+  - **6 套一键推荐配套方案与分层表单（[`JasnaCreateTaskModal.tsx`](web/src/components/JasnaCreateTaskModal.tsx)、[`JasnaPublishTaskSheet.swift`](ios/ColabManager/Features/Jasna/JasnaPublishTaskSheet.swift)）**：折叠栏展示当前参数摘要与配套预警标签，将顶部「参数预设」改为紧凑下拉菜单选择；展开后通过卡片选择网格提供 6 套「推荐配套参数方案」（点击一键填充并附带模型/显卡建议），按「视频编码与画质 / LTX 推理细节 / 超分增强参数」三段重构布局，统一编码器快捷 CQ 档位数量（3 项等宽不折行）、补充 Overlap/VAE 对齐子标签与说明最小行高，消除切换选项导致的动态换行、截断与基线跳动。
+- **面向桌面端分辨率分级加宽 Web 模态框与日志抽屉（[`Modal.tsx`](web/src/components/ui/Modal.tsx)、[`JasnaStudio.tsx`](web/src/pages/JasnaStudio.tsx) 等全站弹窗组件）**：为通用 `Modal` 补充 `7xl` 宽度档位、将默认宽度提升至 `3xl`（高度上限提升至 `92dvh`），并按内容密度将日志/在线编辑器/文件浏览（`5xl`–`6xl`）、任务发布/节点配置/预检/向导（`5xl`）、账号与节点表单/诊断详情（`3xl`–`4xl`）及日志通知抽屉（`max-w-xl`）分级加宽，充分适配 1024×768 至 1920×1080+ 桌面屏幕。
 
 ## [0.9.29] - 2026-12-08
 

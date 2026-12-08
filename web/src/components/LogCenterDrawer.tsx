@@ -115,7 +115,7 @@ export const LogCenterDrawer: React.FC<LogCenterDrawerProps> = ({
   return (
     <div className="fixed inset-0 z-50 flex justify-end">
       <div className={`fixed inset-0 ${OVERLAY_BACKDROP_CLASS}`} onClick={onClose} />
-      <aside className="relative z-10 w-full max-w-md h-full bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col">
+      <aside className="relative z-10 w-full max-w-xl h-full bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col">
         {/* Header */}
         <div className="px-4 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">

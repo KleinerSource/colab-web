@@ -941,7 +941,6 @@ export const JASNA_CODEC_OPTIONS: readonly JasnaCodecOption[] = [
       { value: 18, tag: '精修' },
       { value: 20, tag: '推荐' },
       { value: 22, tag: '均衡' },
-      { value: 24, tag: '省体积' },
     ],
   },
   {
@@ -952,7 +951,7 @@ export const JASNA_CODEC_OPTIONS: readonly JasnaCodecOption[] = [
     maxCq: 51,
     recommendedRange: '18–21',
     quickCqs: [
-      { value: 18, tag: '高画质' },
+      { value: 18, tag: '精修' },
       { value: 20, tag: '推荐' },
       { value: 22, tag: '省体积' },
     ],
@@ -965,7 +964,7 @@ export const JASNA_CODEC_OPTIONS: readonly JasnaCodecOption[] = [
     maxCq: 63,
     recommendedRange: '24–30',
     quickCqs: [
-      { value: 24, tag: '高画质' },
+      { value: 24, tag: '精修' },
       { value: 27, tag: '推荐' },
       { value: 30, tag: '省体积' },
     ],
@@ -984,25 +983,25 @@ export const JASNA_LTX_VAE_OPTIONS = [
   {
     value: 'auto',
     label: 'auto（按模型自动）',
-    shortLabel: 'auto',
+    shortLabel: 'auto · 自动',
     desc: 'ltx-basic 自动设为 Enc=half / Dec=max；其余 LTX 默认 Enc=full / Dec=full',
   },
   {
     value: 'full',
     label: 'full（最高锐度 · 最慢）',
-    shortLabel: 'full',
+    shortLabel: 'full · 最锐利',
     desc: '保留最完整纹理与高频锐度，但编解码耗时最长',
   },
   {
     value: 'half',
     label: 'half（速度画质均衡）',
-    shortLabel: 'half',
+    shortLabel: 'half · 均衡',
     desc: '比 full 明显提速，通常仅带来极轻微细节差异',
   },
   {
     value: 'max',
     label: 'max（最快速度 · 略柔和）',
-    shortLabel: 'max',
+    shortLabel: 'max · 最快/柔',
     desc: '注意：max 表示极速/激进模式而非最高画质，画面纹理会略柔和',
   },
 ] as const;

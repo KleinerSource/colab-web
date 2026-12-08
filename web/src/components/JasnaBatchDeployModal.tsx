@@ -13,6 +13,7 @@ import type {
 import { useToast } from './Toast';
 import { formatGPUSummary, getNodeReadinessBadge } from '../constants/jasna';
 import { Modal } from './ui/Modal';
+import { HelpTooltip } from './ui/HelpTooltip';
 
 interface JasnaBatchDeployModalProps {
   nodes: NodeScheduleCandidate[];
@@ -319,7 +320,7 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
       title="批量部署 Jasna 与公共配置"
       subtitle="多选或全选算力节点一键部署并同步公共安装/输出路径配置。"
       icon={<Rocket className="w-5 h-5 text-amber-500" />}
-      maxWidth="3xl"
+      maxWidth="5xl"
       busy={submitting || savingDefaults}
       bodyClassName="p-0"
       footer={
@@ -398,7 +399,7 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
                 当前暂无已添加的算力节点，请先通过「添加节点向导」接入本机 GPU、SSH 服务器或 Colab 设备。
               </div>
             ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-52 overflow-y-auto pr-1">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-52 overflow-y-auto pr-1">
                 {nodes.map((n) => {
                   const checked = selectedSet.has(n.node_key);
                   const badge = getNodeReadinessBadge(n);
@@ -468,20 +469,21 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
 
             {applyConfig && (
               <div className="space-y-3 pt-1">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                   <div>
-                    <label className="block font-semibold mb-1">
-                      节点工作目录 (work_dir)
-                    </label>
+                    <div className="flex items-center gap-1.5 mb-1">
+                      <label className="font-semibold">节点工作目录 (work_dir)</label>
+                      <HelpTooltip
+                        title="work_dir 适用范围"
+                        content={<p>仅本机与 SSH 节点生效；Colab 节点固定为 /content。</p>}
+                      />
+                    </div>
                     <input
                       value={workDir}
                       onChange={(e) => setWorkDir(e.target.value)}
                       placeholder="~/jasna-work"
                       className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 font-mono"
                     />
-                    <p className="mt-1 text-[10px] text-slate-500">
-                      本机与 SSH 节点生效，Colab 固定为 /content
-                    </p>
                   </div>
                   <div>
                     <label className="block font-semibold mb-1">Jasna 安装目录 (jasna_root)</label>
@@ -514,7 +516,11 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div
+                  className={`grid grid-cols-1 sm:grid-cols-2 ${
+                    uploadMode === 'local_dir' ? 'lg:grid-cols-4' : 'lg:grid-cols-3'
+                  } gap-3`}
+                >
                   <div>
                     <label className="block font-semibold mb-1">默认上传 / 归档通道</label>
                     <select
@@ -544,9 +550,6 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
                       />
                     </div>
                   )}
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block font-semibold mb-1">指定 Jasna 版本号 (留空=最新)</label>
                     <input
@@ -571,114 +574,115 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
                   </div>
                 </div>
 
-                <label className="flex items-start gap-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 p-2.5 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={autoUpgradeWorker}
-                    onChange={(e) => setAutoUpgradeWorker(e.target.checked)}
-                    className="mt-0.5 rounded border-slate-400 text-sky-500 focus:ring-sky-500"
-                  />
-                  <div className="space-y-0.5">
-                    <div className="font-semibold text-slate-900 dark:text-slate-100">
-                      自动升级远端 Worker (<span className="font-mono">colab-worker</span>)
-                    </div>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      关闭后，兼容版本的远端 Worker 改为手动升级；低于最低兼容版本或缺失时仍会自动升级。
-                    </p>
-                  </div>
-                </label>
-
-                {/* One-shot rclone.conf uniform push (only available when upload_mode === 'rclone') */}
-                {uploadMode === 'rclone' && (
-                  <div className="rounded-xl border border-sky-500/30 bg-sky-500/5 p-3.5 space-y-2.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <label className="flex items-center gap-2 font-semibold text-slate-800 dark:text-slate-200 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={syncRcloneConfig}
-                          onChange={(e) => setSyncRcloneConfig(e.target.checked)}
-                          className="accent-amber-500"
-                        />
-                        同步 <code className="font-mono">rclone.conf</code> 到所选节点
-                      </label>
-                      <div className="flex items-center gap-2">
-                        <input
-                          ref={rcloneFileInputRef}
-                          type="file"
-                          accept=".conf,.txt,text/plain"
-                          className="hidden"
-                          onChange={handleRcloneFileChange}
-                        />
-                        <button
-                          type="button"
-                          onClick={() => rcloneFileInputRef.current?.click()}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                        >
-                          <Upload className="w-3 h-3" /> 导入 .conf
-                        </button>
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                  <label className="flex items-start gap-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 p-2.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={autoUpgradeWorker}
+                      onChange={(e) => setAutoUpgradeWorker(e.target.checked)}
+                      className="mt-0.5 rounded border-slate-400 text-sky-500 focus:ring-sky-500"
+                    />
+                    <div className="space-y-0.5">
+                      <div className="font-semibold text-slate-900 dark:text-slate-100">
+                        自动升级远端 Worker (<span className="font-mono">colab-worker</span>)
                       </div>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        关闭后，兼容版本的远端 Worker 改为手动升级；低于最低兼容版本或缺失时仍会自动升级。
+                      </p>
                     </div>
+                  </label>
 
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      一键部署所选节点时会自动安装 <code className="font-mono">rclone</code> 组件；勾选此项可从本机导入已有 <code className="font-mono">rclone.conf</code> 统一下发，未填写时可稍后在各节点通过交互式授权配置。
-                    </p>
-
-                    {syncRcloneConfig && (
-                      <textarea
-                        rows={3}
-                        value={rcloneConfig}
-                        onChange={(e) => {
-                          setRcloneConfig(e.target.value);
-                        }}
-                        placeholder={'[gdrive]\ntype = drive\nscope = drive\ntoken = {"access_token":"..."}'}
-                        spellCheck={false}
-                        className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-950 text-slate-100 p-2.5 font-mono text-[11px]"
-                      />
-                    )}
-                  </div>
-                )}
+                  {uploadMode === 'rclone' && (
+                    <div className="rounded-xl border border-sky-500/30 bg-sky-500/5 p-3 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <label className="flex items-center gap-2 font-semibold text-slate-800 dark:text-slate-200 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={syncRcloneConfig}
+                            onChange={(e) => setSyncRcloneConfig(e.target.checked)}
+                            className="accent-amber-500"
+                          />
+                          同步 <code className="font-mono">rclone.conf</code> 到所选节点
+                        </label>
+                        <div className="flex items-center gap-2">
+                          <input
+                            ref={rcloneFileInputRef}
+                            type="file"
+                            accept=".conf,.txt,text/plain"
+                            className="hidden"
+                            onChange={handleRcloneFileChange}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => rcloneFileInputRef.current?.click()}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                          >
+                            <Upload className="w-3 h-3" /> 导入 .conf
+                          </button>
+                        </div>
+                      </div>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        部署时会自动安装 <code className="font-mono">rclone</code>；勾选可统一下发 <code className="font-mono">rclone.conf</code>，留空可稍后授权配置。
+                      </p>
+                      {syncRcloneConfig && (
+                        <textarea
+                          rows={3}
+                          value={rcloneConfig}
+                          onChange={(e) => {
+                            setRcloneConfig(e.target.value);
+                          }}
+                          placeholder={'[gdrive]\ntype = drive\nscope = drive\ntoken = {"access_token":"..."}'}
+                          spellCheck={false}
+                          className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-950 text-slate-100 p-2.5 font-mono text-[11px]"
+                        />
+                      )}
+                    </div>
+                  )}
+                </div>
               </div>
             )}
           </div>
 
-          <div className="space-y-2">
-            <label className="flex items-center gap-2 text-slate-700 dark:text-slate-300 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={downloadWeights}
-                onChange={(e) => setDownloadWeights(e.target.checked)}
-                className="accent-amber-500"
-              />
-              部署阶段同步预下载 LTX 模型权重（支持断点续传与单阶段重试）
-            </label>
-            {downloadWeights && (
-              <div className="pl-5 flex flex-wrap items-center gap-2">
-                <span className="text-[11px] text-slate-500 dark:text-slate-400">权重下载方式:</span>
-                <select
-                  value={weightDownloadMethod}
-                  onChange={(e) =>
-                    setWeightDownloadMethod(
-                      e.target.value as 'auto' | 'chunked' | 'aria2c' | 'hf_cli' | 'official'
-                    )
-                  }
-                  className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-[11px] text-slate-700 dark:text-slate-200 cursor-pointer"
-                >
-                  <option value="auto">自动加速（并发分段优先 + 官方校验）</option>
-                  <option value="chunked">并发分段直连引擎 (防单连接限速)</option>
-                  <option value="aria2c">aria2c 多线程 (需节点已安装)</option>
-                  <option value="hf_cli">hf-cli / huggingface-cli</option>
-                  <option value="official">官方 Jasna 原生下载</option>
-                </select>
-              </div>
-            )}
-            <label className="flex items-center gap-2 text-slate-700 dark:text-slate-300 cursor-pointer">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3 space-y-2">
+              <label className="flex items-center gap-2 text-slate-700 dark:text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={downloadWeights}
+                  onChange={(e) => setDownloadWeights(e.target.checked)}
+                  className="accent-amber-500"
+                />
+                <span>部署阶段同步预下载 LTX 模型权重（支持断点续传与单阶段重试）</span>
+              </label>
+              {downloadWeights && (
+                <div className="pl-5 flex flex-wrap items-center gap-2">
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">权重下载方式:</span>
+                  <select
+                    value={weightDownloadMethod}
+                    onChange={(e) =>
+                      setWeightDownloadMethod(
+                        e.target.value as 'auto' | 'chunked' | 'aria2c' | 'hf_cli' | 'official'
+                      )
+                    }
+                    className="flex-1 min-w-[180px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-[11px] text-slate-700 dark:text-slate-200 cursor-pointer"
+                  >
+                    <option value="auto">自动加速（并发分段优先 + 官方校验）</option>
+                    <option value="chunked">并发分段直连引擎 (防单连接限速)</option>
+                    <option value="aria2c">aria2c 多线程 (需节点已安装)</option>
+                    <option value="hf_cli">hf-cli / huggingface-cli</option>
+                    <option value="official">官方 Jasna 原生下载</option>
+                  </select>
+                </div>
+              )}
+            </div>
+            <label className="flex items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3 text-slate-700 dark:text-slate-300 cursor-pointer">
               <input
                 type="checkbox"
                 checked={updateExisting}
                 onChange={(e) => setUpdateExisting(e.target.checked)}
                 className="accent-amber-500"
               />
-              对已部署 Jasna 的所选节点同步检查升级 (<code className="font-mono">update</code>)
+              <span>对已部署 Jasna 的所选节点同步检查升级 (<code className="font-mono">update</code>)</span>
             </label>
           </div>
       </form>

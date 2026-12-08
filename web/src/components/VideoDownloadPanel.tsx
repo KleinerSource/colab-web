@@ -338,7 +338,7 @@ export const DownloadLogsModal: React.FC<DownloadLogsModalProps> = ({
           : undefined
       }
       icon={<CheckCircle2 className="w-4 h-4 text-sky-500" />}
-      maxWidth="4xl"
+      maxWidth="5xl"
       zIndexClass="z-[60]"
       bodyClassName="p-4 bg-slate-950 font-mono text-xs space-y-4"
       bodyRef={bodyRef}

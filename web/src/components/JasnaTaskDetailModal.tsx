@@ -278,7 +278,7 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
       <Modal
         open
         onClose={onClose}
-        maxWidth="3xl"
+        maxWidth="5xl"
         bodyClassName="p-4 sm:p-5 space-y-4"
         icon={<Film className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />}
         title={managedTask.title || formatCompactModelLabel(spec.model, spec.model_label)}
@@ -818,7 +818,7 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
     <Modal
       open
       onClose={onClose}
-      maxWidth="3xl"
+      maxWidth="5xl"
       bodyClassName="p-4 sm:p-5 space-y-4"
       icon={<Film className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />}
       title={formatCompactModelLabel(task.model, task.model_label)}

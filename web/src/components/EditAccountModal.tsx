@@ -171,7 +171,7 @@ export const EditAccountModal: React.FC<EditAccountModalProps> = ({
         </span>
       }
       icon={<UserCog className="w-5 h-5 text-amber-500" />}
-      maxWidth="2xl"
+      maxWidth="4xl"
     >
       <form onSubmit={handleSubmit} className="space-y-5">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">

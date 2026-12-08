@@ -321,7 +321,7 @@ export const LocalNodeModal: React.FC<LocalNodeModalProps> = ({
       title="配置本机 Linux GPU 节点 (local::host)"
       subtitle="配置宿主机工作目录、Jasna 路径、GPU 索引与独立出口代理"
       icon={<Cpu className="w-5 h-5 text-emerald-500" />}
-      maxWidth="2xl"
+      maxWidth="4xl"
     >
       <LocalNodeForm
         initialNode={initialNode}

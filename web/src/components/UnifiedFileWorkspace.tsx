@@ -737,7 +737,7 @@ export const UnifiedFileWorkspace: React.FC<UnifiedFileWorkspaceProps> = ({
         open={transferDialog !== null}
         onClose={() => setTransferDialog(null)}
         busy={submittingTransfer}
-        maxWidth="md"
+        maxWidth="xl"
         title={
           transferDialog?.direction === 'local_to_rclone'
             ? '复制 / 移动本地文件到 rclone 云盘'

@@ -63,7 +63,7 @@ export const SSHConfigModal: React.FC<SSHConfigModalProps> = ({ session, onClose
       title={`SSH 与 IDE 远程连接配置 (${session || ''})`}
       subtitle="支持 OpenSSH ProxyCommand、VS Code Remote-SSH 与 Cursor"
       icon={<Terminal className="w-5 h-5 text-emerald-500" />}
-      maxWidth="2xl"
+      maxWidth="4xl"
     >
       {!bundle ? (
         <div className="text-sm text-slate-500 dark:text-slate-400 py-8 text-center">正在生成配置...</div>

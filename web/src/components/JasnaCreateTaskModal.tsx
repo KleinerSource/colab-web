@@ -41,6 +41,7 @@ import type {
 import { parseUrlLines as parseHttpUrlLines } from '../utils/urlList';
 import { useToast } from './Toast';
 import { RemoteVideoPickerModal } from './RemoteVideoPickerModal';
+import { HelpTooltip } from './ui/HelpTooltip';
 import { Modal } from './ui/Modal';
 import {
   deriveStemFromPath,
@@ -1019,7 +1020,7 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
       <Modal
         open={open}
         onClose={onClose}
-        maxWidth="3xl"
+        maxWidth="5xl"
         busy={submitting}
         closeOnBackdrop={!videoPickerOpen}
         closeOnEsc={!videoPickerOpen}
@@ -1177,7 +1178,7 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
                   {sortedNodeCandidates.length === 0 ? (
                     <div className="text-[11px] text-slate-500 py-2">暂无已配置的在线算力节点</div>
                   ) : (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-36 overflow-y-auto">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5 max-h-36 overflow-y-auto">
                       {sortedNodeCandidates.map((n) => {
                         const disabled = !n.jasna_installed;
                         const checked = !disabled && candidateNodes.includes(n.node_key);
@@ -1307,10 +1308,12 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
                     )}
                   </div>
                   {effectiveTargetSessionKey && (
-                    <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white/70 dark:bg-slate-900/60 px-2.5 py-1.5 text-[11px] font-mono text-slate-400 space-y-0.5">
-                      <div>节点工作目录: {nodeWorkBase}</div>
-                      <div>节点暂存/输入目录: {nodeDownloadDir}</div>
-                      <div>节点输出目录: {nodeOutputDir || `${nodeWorkBase}/jasna-jobs/<task>`}</div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white/70 dark:bg-slate-900/60 px-2.5 py-1.5 text-[11px] font-mono text-slate-400">
+                      <div className="truncate" title={nodeWorkBase}>工作目录: {nodeWorkBase}</div>
+                      <div className="truncate" title={nodeDownloadDir}>暂存目录: {nodeDownloadDir}</div>
+                      <div className="truncate" title={nodeOutputDir || `${nodeWorkBase}/jasna-jobs/<task>`}>
+                        输出目录: {nodeOutputDir || `${nodeWorkBase}/jasna-jobs/<task>`}
+                      </div>
                     </div>
                   )}
                 </div>
@@ -1328,72 +1331,78 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
 
             {/* Presets Bar */}
             {!isEditing && (
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3 space-y-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <span className="font-semibold flex items-center gap-1.5 text-slate-700 dark:text-slate-300">
-                    <Bookmark className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-                    参数预设
-                  </span>
-                </div>
-
-                {presets.length > 0 && (
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {presets.map((p) => (
-                      <button
-                        key={p.id}
-                        type="button"
-                        onClick={() => applyPresetFields(p)}
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs cursor-pointer transition-colors ${
-                          selectedPresetId === p.id
-                            ? 'border-amber-500/60 bg-amber-500/20 text-amber-700 dark:text-amber-300 font-semibold'
-                            : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:border-amber-500/40'
-                        }`}
-                      >
-                        <span>{p.name}</span>
-                        <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
-                          {p.model} · .{p.output_format}
-                        </span>
-                      </button>
-                    ))}
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 px-3 py-2.5">
+                <div className="flex flex-col lg:flex-row lg:items-center gap-2 text-xs">
+                  <div className="lg:w-[44%] flex items-center gap-2 min-w-0">
+                    <span className="font-semibold flex items-center gap-1.5 text-slate-700 dark:text-slate-300 shrink-0 whitespace-nowrap">
+                      <Bookmark className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                      参数预设
+                    </span>
+                    <select
+                      value={selectedPresetId}
+                      disabled={presets.length === 0}
+                      onChange={(e) => {
+                        const nextId = e.target.value;
+                        if (!nextId) {
+                          setSelectedPresetId('');
+                          setPresetNameInput('');
+                          return;
+                        }
+                        const target = presets.find((p) => p.id === nextId);
+                        if (target) applyPresetFields(target);
+                      }}
+                      className={`flex-1 min-w-0 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs ${
+                        presets.length === 0 ? 'opacity-60 cursor-not-allowed text-slate-400' : 'text-slate-800 dark:text-slate-200'
+                      }`}
+                    >
+                      <option value="">
+                        {presets.length > 0 ? '选择已保存预设（不套用）' : '暂无已保存预设'}
+                      </option>
+                      {presets.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name} ({p.model} · .{p.output_format})
+                        </option>
+                      ))}
+                    </select>
                   </div>
-                )}
 
-                <div className="flex flex-wrap items-center gap-2 text-xs">
-                  <input
-                    value={presetNameInput}
-                    onChange={(e) => setPresetNameInput(e.target.value)}
-                    placeholder="输入预设名称（如：LTX 最高画质 + rclone）"
-                    className="flex-1 min-w-[180px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs"
-                  />
-                  <button
-                    type="button"
-                    disabled={savingPreset || !cfgMeta}
-                    onClick={() => void handleSaveNewPreset()}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-500/20 text-amber-300 hover:bg-amber-500/30 border border-amber-500/30 text-xs font-medium disabled:opacity-40 cursor-pointer"
-                  >
-                    {savingPreset ? <Loader2 className="w-3 h-3 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
-                    保存为新预设
-                  </button>
-                  {selectedPresetId && (
-                    <>
-                      <button
-                        type="button"
-                        disabled={savingPreset || !cfgMeta}
-                        onClick={() => void handleUpdateSelectedPreset()}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-sky-500/15 text-sky-400 hover:bg-sky-500/25 border border-sky-500/30 text-xs font-medium disabled:opacity-40 cursor-pointer"
-                      >
-                        <CheckCircle2 className="w-3.5 h-3.5" /> 更新
-                      </button>
-                      <button
-                        type="button"
-                        disabled={savingPreset || !cfgMeta}
-                        onClick={() => void handleDeleteSelectedPreset()}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-500/15 text-rose-400 hover:bg-rose-500/25 border border-rose-500/30 text-xs font-medium disabled:opacity-40 cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" /> 删除
-                      </button>
-                    </>
-                  )}
+                  <div className="lg:flex-1 flex flex-wrap sm:flex-nowrap items-center gap-1.5 min-w-0">
+                    <input
+                      value={presetNameInput}
+                      onChange={(e) => setPresetNameInput(e.target.value)}
+                      placeholder="输入预设名称（如：LTX 最高画质 + rclone）"
+                      className="flex-1 min-w-[140px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs"
+                    />
+                    <button
+                      type="button"
+                      disabled={savingPreset || !cfgMeta}
+                      onClick={() => void handleSaveNewPreset()}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-500/20 text-amber-300 hover:bg-amber-500/30 border border-amber-500/30 text-xs font-medium disabled:opacity-40 cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      {savingPreset ? <Loader2 className="w-3 h-3 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
+                      保存为新预设
+                    </button>
+                    {selectedPresetId && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={savingPreset || !cfgMeta}
+                          onClick={() => void handleUpdateSelectedPreset()}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-sky-500/15 text-sky-400 hover:bg-sky-500/25 border border-sky-500/30 text-xs font-medium disabled:opacity-40 cursor-pointer whitespace-nowrap shrink-0"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" /> 更新
+                        </button>
+                        <button
+                          type="button"
+                          disabled={savingPreset || !cfgMeta}
+                          onClick={() => void handleDeleteSelectedPreset()}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-500/15 text-rose-400 hover:bg-rose-500/25 border border-rose-500/30 text-xs font-medium disabled:opacity-40 cursor-pointer whitespace-nowrap shrink-0"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" /> 删除
+                        </button>
+                      </>
+                    )}
+                  </div>
                 </div>
               </div>
             )}
@@ -1671,137 +1680,162 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
               </div>
             )}
 
-            {/* Model / Format / Upload */}
-            <div className="divide-y divide-slate-200 dark:divide-slate-800 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/40 px-3 sm:px-4">
-              <div className="py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-                <div className="min-w-0 flex-1">
-                  <div className="text-xs font-medium text-slate-500">处理模型</div>
-                  <div className="text-[11px] text-slate-400 mt-0.5">
-                    {JASNA_MODELS.find((m) => m.value === model)?.desc || '官方推理模型'}
+            {/* Model / Format / Upload & Automation */}
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/40 p-3.5 space-y-3">
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-start">
+                <div className="md:col-span-5 space-y-1">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-xs font-medium text-slate-600 dark:text-slate-300">处理模型</span>
+                    <HelpTooltip
+                      title="处理模型说明"
+                      content={
+                        <p>
+                          {JASNA_MODELS.find((m) => m.value === model)?.desc || '官方推理模型'}
+                        </p>
+                      }
+                    />
+                  </div>
+                  <select
+                    value={model}
+                    onChange={(e) => setModel(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-semibold"
+                  >
+                    {JASNA_MODELS.map((m) => (
+                      <option key={m.value} value={m.value} disabled={mode === 'trial' && !m.value.startsWith('ltx')}>
+                        {m.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="md:col-span-3 space-y-1">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-xs font-medium text-slate-600 dark:text-slate-300">输出格式</span>
+                    <HelpTooltip
+                      title="输出文件名预览"
+                      content={<p className="font-mono break-all">{previewOutputName}</p>}
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-1 rounded-lg bg-slate-200/70 dark:bg-slate-900 p-0.5 text-xs">
+                    {(['mp4', 'mkv'] as const).map((fmtOpt) => (
+                      <button
+                        key={fmtOpt}
+                        type="button"
+                        onClick={() => setOutputFormat(fmtOpt)}
+                        className={`px-2.5 py-1.5 rounded-md font-mono font-semibold cursor-pointer text-center ${
+                          outputFormat === fmtOpt ? 'bg-emerald-500 text-slate-950' : 'text-slate-500'
+                        }`}
+                      >
+                        .{fmtOpt}
+                      </button>
+                    ))}
                   </div>
                 </div>
-                <select
-                  value={model}
-                  onChange={(e) => setModel(e.target.value)}
-                  className="w-full sm:w-auto rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-semibold shrink-0"
-                >
-                  {JASNA_MODELS.map((m) => (
-                    <option key={m.value} value={m.value} disabled={mode === 'trial' && !m.value.startsWith('ltx')}>
-                      {m.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
 
-              <div className="py-3 flex flex-wrap items-center justify-between gap-2">
-                <div className="min-w-0 flex-1">
-                  <div className="text-xs font-medium text-slate-500">输出格式</div>
-                  <div className="text-[11px] font-mono text-slate-400 mt-0.5 break-all">{previewOutputName}</div>
-                </div>
-                <div className="flex items-center gap-1 rounded-lg bg-slate-200/70 dark:bg-slate-900 p-0.5 text-xs shrink-0">
-                  {(['mp4', 'mkv'] as const).map((fmtOpt) => (
-                    <button
-                      key={fmtOpt}
-                      type="button"
-                      onClick={() => setOutputFormat(fmtOpt)}
-                      className={`px-2.5 py-1 rounded-md font-mono font-semibold cursor-pointer ${
-                        outputFormat === fmtOpt ? 'bg-emerald-500 text-slate-950' : 'text-slate-500'
-                      }`}
-                    >
-                      .{fmtOpt}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="py-3 flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <div className="text-xs font-medium text-slate-500">自动归档 / 上传成品</div>
-                  {mode === 'run' && (
-                    <div className="text-[11px] text-slate-400 mt-0.5">
-                      {autoUpload
-                        ? '按执行节点自身配置的上传 / 归档通道与目录执行（不在任务中配置路径或 Drive 挂载）'
-                        : '仅保留在执行节点自身的输出目录'}
-                    </div>
-                  )}
-                </div>
-                <div className="flex items-center gap-2">
+                <div className="md:col-span-4 space-y-1">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-xs font-medium text-slate-600 dark:text-slate-300">自动归档 / 上传成品</span>
+                    <HelpTooltip
+                      title="成品上传与归档策略"
+                      content={
+                        <p>
+                          {mode === 'trial'
+                            ? 'trial 试用测速模式仅做短暂测速校验，不上传或归档。'
+                            : autoUpload
+                            ? '按执行节点自身配置的上传 / 归档通道与目录执行（不在任务中配置路径或 Drive 挂载）。'
+                            : '关闭后导出成品仅保留在执行节点自身的输出目录。'}
+                        </p>
+                      }
+                    />
+                  </div>
                   {mode === 'trial' ? (
-                    <span className="text-xs text-slate-500">trial 模式不上传</span>
+                    <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-100/70 dark:bg-slate-900/60 px-3 py-1.5 text-xs text-slate-500 text-center">
+                      trial 模式不上传
+                    </div>
                   ) : (
                     <button
                       type="button"
                       onClick={() => setAutoUpload((v) => !v)}
-                      className={`text-xs font-semibold px-2.5 py-1 rounded-lg cursor-pointer ${
-                        autoUpload ? 'bg-emerald-500/15 text-emerald-500' : 'bg-slate-700/30 text-slate-400'
+                      className={`w-full text-xs font-semibold px-3 py-1.5 rounded-lg cursor-pointer border transition-colors ${
+                        autoUpload
+                          ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-600 dark:text-emerald-400'
+                          : 'bg-slate-200/60 dark:bg-slate-900 border-slate-300 dark:border-slate-700 text-slate-500 dark:text-slate-400'
                       }`}
                     >
-                      {autoUpload ? '已启用' : '未启用'}
+                      {autoUpload ? '已启用（按执行节点配置）' : '未启用（仅保留节点输出目录）'}
                     </button>
                   )}
                 </div>
               </div>
-            </div>
 
-            {autoUpload && mode === 'run' && (
-              <div className="space-y-2">
-                <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 px-3 py-2">
-                  <span className="text-xs font-medium text-slate-500 shrink-0">上传前修改后缀</span>
-                  <input
-                    value={uploadSuffix}
-                    onChange={(e) => setUploadSuffix(e.target.value)}
-                    placeholder="留空不修改，如 .bin / .dat"
-                    spellCheck={false}
-                    className={`flex-1 min-w-[140px] rounded-lg border bg-white dark:bg-slate-900 px-2.5 py-1 text-xs font-mono ${
-                      uploadSuffixErr ? 'border-rose-500/70' : 'border-slate-300 dark:border-slate-700'
-                    }`}
-                  />
-                  <div className="flex items-center gap-1 rounded-lg bg-slate-200/70 dark:bg-slate-900 p-0.5 text-[11px] shrink-0">
-                    {UPLOAD_SUFFIX_PRESETS.map((preset) => {
-                      const active =
-                        preset.value === ''
-                          ? uploadSuffix.trim() === ''
-                          : normalizeUploadSuffix(uploadSuffix) === preset.value;
-                      return (
-                        <button
-                          key={preset.label}
-                          type="button"
-                          onClick={() => setUploadSuffix(preset.value)}
-                          className={`px-2 py-0.5 rounded-md font-mono font-semibold cursor-pointer ${
-                            active ? 'bg-emerald-500 text-slate-950' : 'text-slate-500 hover:text-slate-300'
-                          }`}
-                        >
-                          {preset.label}
-                        </button>
-                      );
-                    })}
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-center pt-2.5 border-t border-slate-200 dark:border-slate-800">
+                {autoUpload && mode === 'run' && (
+                  <div className="lg:col-span-7 space-y-1">
+                    <div className="flex flex-wrap sm:flex-nowrap items-center gap-1.5">
+                      <span className="text-xs font-medium text-slate-500 shrink-0 whitespace-nowrap">上传前修改后缀</span>
+                      <input
+                        value={uploadSuffix}
+                        onChange={(e) => setUploadSuffix(e.target.value)}
+                        placeholder="留空不修改，如 .bin"
+                        spellCheck={false}
+                        className={`flex-1 min-w-[100px] rounded-lg border bg-white dark:bg-slate-900 px-2.5 py-1 text-xs font-mono ${
+                          uploadSuffixErr ? 'border-rose-500/70' : 'border-slate-300 dark:border-slate-700'
+                        }`}
+                      />
+                      <div className="flex items-center gap-1 rounded-lg bg-slate-200/70 dark:bg-slate-900 p-0.5 text-[11px] shrink-0">
+                        {UPLOAD_SUFFIX_PRESETS.map((preset) => {
+                          const active =
+                            preset.value === ''
+                              ? uploadSuffix.trim() === ''
+                              : normalizeUploadSuffix(uploadSuffix) === preset.value;
+                          return (
+                            <button
+                              key={preset.label}
+                              type="button"
+                              onClick={() => setUploadSuffix(preset.value)}
+                              className={`px-2 py-0.5 rounded-md font-mono font-semibold cursor-pointer whitespace-nowrap ${
+                                active ? 'bg-emerald-500 text-slate-950' : 'text-slate-500 hover:text-slate-300'
+                              }`}
+                            >
+                              {preset.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                    {uploadSuffixErr && (
+                      <p className="text-[11px] text-rose-500">{uploadSuffixErr}</p>
+                    )}
                   </div>
+                )}
+
+                <div
+                  className={`${
+                    autoUpload && mode === 'run' ? 'lg:col-span-5 lg:justify-end' : 'lg:col-span-12'
+                  } flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-slate-600 dark:text-slate-300`}
+                >
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap">
+                    <input
+                      type="checkbox"
+                      checked={cleanupStagedInput}
+                      onChange={(e) => setCleanupStagedInput(e.target.checked)}
+                      className="accent-amber-500"
+                    />
+                    <span>完成后自动清理暂存源视频</span>
+                  </label>
+                  {dispatchMode !== 'pinned' && (
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap">
+                      <input
+                        type="checkbox"
+                        checked={allowAutoReassign}
+                        onChange={(e) => setAllowAutoReassign(e.target.checked)}
+                        className="accent-amber-500"
+                      />
+                      <span>节点故障时自动改派重试</span>
+                    </label>
+                  )}
                 </div>
               </div>
-            )}
-
-            {/* Automation toggles */}
-            <div className="flex flex-wrap items-center gap-4 text-xs text-slate-300 px-1">
-              <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={cleanupStagedInput}
-                  onChange={(e) => setCleanupStagedInput(e.target.checked)}
-                  className="accent-amber-500"
-                />
-                <span>完成后自动清理临时拉取的源视频</span>
-              </label>
-              {dispatchMode !== 'pinned' && (
-                <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={allowAutoReassign}
-                    onChange={(e) => setAllowAutoReassign(e.target.checked)}
-                    className="accent-amber-500"
-                  />
-                  <span>节点离线或派发失败时自动切换其他节点重试</span>
-                </label>
-              )}
             </div>
 
             {/* Advanced Options */}
@@ -1811,13 +1845,16 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
                 onClick={() => setAdvancedOpen((v) => !v)}
                 className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/40 cursor-pointer"
               >
-                <div className="flex flex-wrap items-center gap-2 min-w-0">
-                  <span className="font-semibold shrink-0">高级编码 / LTX / 超分参数</span>
-                  <span className="text-[11px] font-mono font-normal text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-900/90 border border-slate-200/80 dark:border-slate-800 rounded-md px-2 py-0.5 truncate max-w-full">
+                <div className="flex items-center gap-2 min-w-0 flex-1 overflow-hidden">
+                  <span className="font-semibold shrink-0 whitespace-nowrap">高级编码 / LTX / 超分参数</span>
+                  <span
+                    title={advancedSummaryText}
+                    className="min-w-0 truncate text-[11px] font-mono font-normal text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-900/90 border border-slate-200/80 dark:border-slate-800 rounded-md px-2 py-0.5"
+                  >
                     {advancedSummaryText}
                   </span>
                   {(encoderSettingsErr || advancedTips.some((t) => t.level === 'warning')) && (
-                    <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-amber-600 dark:text-amber-400 bg-amber-500/10 border border-amber-500/30 rounded-full px-1.5 py-0.5 shrink-0">
+                    <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-amber-600 dark:text-amber-400 bg-amber-500/10 border border-amber-500/30 rounded-full px-1.5 py-0.5 shrink-0 whitespace-nowrap">
                       <AlertTriangle className="w-3 h-3" />
                       注意配套
                     </span>
@@ -1828,7 +1865,7 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
 
               {advancedOpen && (
                 <div className="p-3 sm:p-4 border-t border-slate-200 dark:border-slate-800 space-y-4 text-xs bg-slate-50/40 dark:bg-slate-950/30">
-                  {/* A. Companion Bundles */}
+                  {/* A. Companion Bundles (Cards) */}
                   <div className="space-y-2">
                     <div className="flex flex-wrap items-center justify-between gap-1.5">
                       <div className="flex items-center gap-1.5 font-semibold text-slate-800 dark:text-slate-200">
@@ -1847,30 +1884,32 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
                             key={bundle.id}
                             type="button"
                             onClick={() => applyCompanionBundle(bundle)}
-                            className={`text-left rounded-xl border p-2.5 transition-colors cursor-pointer ${
+                            className={`flex flex-col justify-between h-full text-left rounded-xl border p-2.5 transition-colors cursor-pointer ${
                               isActive
                                 ? 'border-amber-500/70 bg-amber-500/10 ring-1 ring-amber-500/30'
                                 : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 hover:border-slate-300 dark:hover:border-slate-700'
                             }`}
                           >
-                            <div className="flex items-center justify-between gap-1.5">
-                              <span className="font-semibold text-slate-900 dark:text-slate-100 truncate">
-                                {bundle.name}
-                              </span>
-                              <span
-                                className={`text-[10px] px-1.5 py-0.5 rounded-full font-semibold shrink-0 ${
-                                  isActive
-                                    ? 'bg-amber-500 text-slate-950'
-                                    : 'bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
-                                }`}
-                              >
-                                {isActive ? '已应用' : bundle.badge}
-                              </span>
+                            <div>
+                              <div className="flex items-center justify-between gap-1.5">
+                                <span className="font-semibold text-slate-900 dark:text-slate-100 truncate">
+                                  {bundle.name}
+                                </span>
+                                <span
+                                  className={`text-[10px] px-1.5 py-0.5 rounded-full font-semibold shrink-0 whitespace-nowrap ${
+                                    isActive
+                                      ? 'bg-amber-500 text-slate-950'
+                                      : 'bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                                  }`}
+                                >
+                                  {isActive ? '已应用' : bundle.badge}
+                                </span>
+                              </div>
+                              <div className="text-[11px] font-mono text-slate-600 dark:text-slate-300 mt-1 leading-snug">
+                                {bundle.summary}
+                              </div>
                             </div>
-                            <div className="text-[11px] font-mono text-slate-600 dark:text-slate-300 mt-1 leading-snug">
-                              {bundle.summary}
-                            </div>
-                            <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-1 leading-snug">
+                            <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-1.5 leading-snug">
                               {bundle.companionHint}
                             </div>
                           </button>
@@ -1913,11 +1952,25 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
                       </span>
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div className="space-y-1">
-                        <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
-                          视频编码 (--codec)
-                        </label>
+                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-start">
+                      <div className="lg:col-span-3 space-y-1">
+                        <div className="flex items-center gap-1.5">
+                          <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                            视频编码 (--codec)
+                          </label>
+                          <HelpTooltip
+                            title="视频编码 (--codec)"
+                            tone={codec === 'av1' ? 'warning' : 'default'}
+                            content={
+                              <>
+                                <p>{selectedCodecMeta.desc}</p>
+                                <p className="text-slate-400">
+                                  对比：HEVC 均衡省体积（全卡通用）；H.264 兼容性最佳但文件大 30–50%；AV1 压缩率最高但仅 L4 / G4 / RTX 40·50 支持。
+                                </p>
+                              </>
+                            }
+                          />
+                        </div>
                         <select
                           value={codec}
                           onChange={(e) => {
@@ -1933,21 +1986,32 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
                             </option>
                           ))}
                         </select>
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
-                          {selectedCodecMeta.desc}
-                        </p>
                       </div>
 
-                      <div className="space-y-1">
-                        <div className="flex items-center justify-between gap-2">
-                          <label className="text-[11px] font-medium text-slate-600 dark:text-slate-300">
-                            CQ 质量 (--cq，范围 1–{selectedCodecMeta.maxCq})
-                          </label>
-                          <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                      <div className="lg:col-span-4 space-y-1">
+                        <div className="flex items-center justify-between gap-1.5">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <label className="text-[11px] font-medium text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                              CQ 质量 (1–{selectedCodecMeta.maxCq})
+                            </label>
+                            <HelpTooltip
+                              title={`CQ 质量（推荐 ${cqGuidance.recommendedRange}）`}
+                              tone={cqGuidance.status === 'optimal' ? 'default' : 'warning'}
+                              content={
+                                <>
+                                  <p>{cqGuidance.text}</p>
+                                  <p className="text-slate-400">
+                                    各编码参考区间：HEVC 18–22（18 精修 / 20 均衡）、H.264 18–21、AV1 24–30。
+                                  </p>
+                                </>
+                              }
+                            />
+                          </div>
+                          <span className="text-[10px] text-slate-500 dark:text-slate-400 whitespace-nowrap">
                             推荐 {cqGuidance.recommendedRange}
                           </span>
                         </div>
-                        <div className="flex flex-wrap items-center gap-1.5">
+                        <div className="flex items-center gap-1">
                           <input
                             type="number"
                             min={1}
@@ -1958,15 +2022,15 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
                               const maxCQ = selectedCodecMeta.maxCq;
                               setCq(!Number.isFinite(rawVal) || rawVal <= 0 ? 20 : Math.min(maxCQ, Math.max(1, Math.round(rawVal))));
                             }}
-                            className="w-20 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 py-1.5 font-mono"
+                            className="w-14 shrink-0 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-1.5 py-1.5 font-mono text-center"
                           />
-                          <div className="flex flex-wrap items-center gap-1">
+                          <div className="flex-1 min-w-0 grid grid-cols-3 gap-1">
                             {selectedCodecMeta.quickCqs.map((q) => (
                               <button
                                 key={q.value}
                                 type="button"
                                 onClick={() => setCq(q.value)}
-                                className={`px-2 py-1 rounded-md text-[11px] font-mono cursor-pointer border transition-colors ${
+                                className={`px-1 py-1.5 rounded-lg text-[11px] font-mono whitespace-nowrap text-center cursor-pointer border transition-colors ${
                                   cq === q.value
                                     ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-600 dark:text-emerald-400 font-semibold'
                                     : 'border-slate-200 dark:border-slate-800 bg-slate-100/80 dark:bg-slate-950 text-slate-600 dark:text-slate-400 hover:border-slate-300 dark:hover:border-slate-700'
@@ -1977,60 +2041,66 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
                             ))}
                           </div>
                         </div>
-                        <p
-                          className={`text-[11px] leading-snug ${
-                            cqGuidance.status === 'optimal'
-                              ? 'text-slate-500 dark:text-slate-400'
-                              : 'text-amber-600 dark:text-amber-400'
-                          }`}
-                        >
-                          {cqGuidance.text}
-                        </p>
                       </div>
-                    </div>
 
-                    <div className="space-y-1.5">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <label className="text-[11px] font-medium text-slate-600 dark:text-slate-300">
-                          自定义编码参数 (--encoder-settings)
-                        </label>
-                        <div className="flex flex-wrap items-center gap-1">
-                          {JASNA_ENCODER_SETTINGS_PRESETS.map((p) => {
-                            const active = encoderSettings.trim() === p.value;
-                            return (
-                              <button
-                                key={p.label}
-                                type="button"
-                                title={p.hint}
-                                onClick={() => setEncoderSettings(p.value)}
-                                className={`px-2 py-0.5 rounded-md text-[10px] font-mono cursor-pointer border transition-colors ${
-                                  active
-                                    ? 'bg-amber-500/15 border-amber-500/50 text-amber-700 dark:text-amber-300 font-semibold'
-                                    : 'border-slate-200 dark:border-slate-800 bg-slate-100/80 dark:bg-slate-950 text-slate-600 dark:text-slate-400 hover:border-slate-300 dark:hover:border-slate-700'
-                                }`}
-                              >
-                                {p.label}
-                              </button>
-                            );
-                          })}
+                      <div className="lg:col-span-5 space-y-1">
+                        <div className="flex items-center justify-between gap-1.5">
+                          <div className="flex items-center gap-1 min-w-0">
+                            <label className="text-[11px] font-medium text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                              自定义编码参数
+                            </label>
+                            <HelpTooltip
+                              title="自定义编码参数 (--encoder-settings)"
+                              tone={encoderSettingsErr ? 'warning' : 'default'}
+                              content={
+                                <>
+                                  <p>
+                                    透传给底层编码器（如 NVENC）：p1 最快 → p7 压缩效率最高，日常推荐{' '}
+                                    <span className="font-mono text-amber-300">preset=p5</span> 或{' '}
+                                    <span className="font-mono text-amber-300">preset=p6</span>。
+                                  </p>
+                                  <p className="text-slate-400">
+                                    多个参数请用英文逗号分隔且严禁含空格，例如 preset=p6,rc-lookahead=32。
+                                  </p>
+                                </>
+                              }
+                            />
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            {JASNA_ENCODER_SETTINGS_PRESETS.map((p) => {
+                              const active = encoderSettings.trim() === p.value;
+                              const shortBtn = p.value === '' ? '默认' : p.value.replace('preset=', '');
+                              return (
+                                <button
+                                  key={p.label}
+                                  type="button"
+                                  title={p.hint}
+                                  onClick={() => setEncoderSettings(p.value)}
+                                  className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono whitespace-nowrap cursor-pointer border transition-colors ${
+                                    active
+                                      ? 'bg-amber-500/15 border-amber-500/50 text-amber-700 dark:text-amber-300 font-semibold'
+                                      : 'border-slate-200 dark:border-slate-800 bg-slate-100/80 dark:bg-slate-950 text-slate-600 dark:text-slate-400 hover:border-slate-300 dark:hover:border-slate-700'
+                                  }`}
+                                >
+                                  {shortBtn}
+                                </button>
+                              );
+                            })}
+                          </div>
                         </div>
+                        <input
+                          value={encoderSettings}
+                          onChange={(e) => setEncoderSettings(e.target.value)}
+                          placeholder="留空默认；如 preset=p6,rc-lookahead=32（勿含空格）"
+                          spellCheck={false}
+                          className={`w-full rounded-lg border bg-slate-50 dark:bg-slate-950 px-2.5 py-1.5 font-mono ${
+                            encoderSettingsErr ? 'border-rose-500/80 focus:outline-none ring-1 ring-rose-500/30' : 'border-slate-300 dark:border-slate-700'
+                          }`}
+                        />
+                        {encoderSettingsErr && (
+                          <p className="text-[11px] text-rose-500">{encoderSettingsErr}</p>
+                        )}
                       </div>
-                      <input
-                        value={encoderSettings}
-                        onChange={(e) => setEncoderSettings(e.target.value)}
-                        placeholder="留空使用默认；多个参数用英文逗号分隔且勿含空格，如 preset=p6,rc-lookahead=32"
-                        spellCheck={false}
-                        className={`w-full rounded-lg border bg-slate-50 dark:bg-slate-950 px-2.5 py-1.5 font-mono ${
-                          encoderSettingsErr ? 'border-rose-500/80 focus:outline-none ring-1 ring-rose-500/30' : 'border-slate-300 dark:border-slate-700'
-                        }`}
-                      />
-                      {encoderSettingsErr ? (
-                        <p className="text-[11px] text-rose-500">{encoderSettingsErr}</p>
-                      ) : (
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
-                          透传底层编码器（如 NVENC）：<span className="font-mono">p1</span> 最快 → <span className="font-mono">p7</span> 压缩效率最高，日常推荐 <span className="font-mono">preset=p5</span> 或 <span className="font-mono">preset=p6</span>；严禁含空格。
-                        </p>
-                      )}
                     </div>
                   </div>
 
@@ -2046,11 +2116,24 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
                     </div>
 
                     <div className={`space-y-3 ${!isLtxModel ? 'opacity-60' : ''}`}>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                         <div className="space-y-1">
-                          <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
-                            Overlap 重叠帧 (--ltx-overlap)
-                          </label>
+                          <div className="flex items-center gap-1.5">
+                            <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                              Overlap 重叠帧 (--ltx-overlap)
+                            </label>
+                            <HelpTooltip
+                              title="Overlap 重叠帧 (--ltx-overlap)"
+                              content={
+                                <>
+                                  <p>{selectedOverlapMeta.desc}</p>
+                                  <p className="text-slate-400">
+                                    17 帧为官方默认且最快；快切或高速动作镜头若边界闪烁可升至 33 帧；41/49 帧耗时明显上升。
+                                  </p>
+                                </>
+                              }
+                            />
+                          </div>
                           <select
                             value={ltxOverlap}
                             onChange={(e) => setLtxOverlap(Number(e.target.value))}
@@ -2062,96 +2145,133 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
                               </option>
                             ))}
                           </select>
-                          <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
-                            {selectedOverlapMeta.desc}
-                          </p>
                         </div>
 
                         <div className="space-y-1">
-                          <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
-                            VAE 编解码模式 (Encoder / Decoder)
-                          </label>
-                          <div className="grid grid-cols-2 gap-1.5">
-                            <div>
-                              <span className="block text-[10px] text-slate-400 mb-0.5">Encoder 编码器</span>
-                              <select
-                                value={vaeEncoder}
-                                onChange={(e) => setVaeEncoder(e.target.value)}
-                                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2 py-1.5"
-                              >
-                                {JASNA_LTX_VAE_OPTIONS.map((v) => (
-                                  <option key={v.value} value={v.value}>
-                                    {v.label}
-                                  </option>
-                                ))}
-                              </select>
-                            </div>
-                            <div>
-                              <span className="block text-[10px] text-slate-400 mb-0.5">Decoder 解码器</span>
-                              <select
-                                value={vaeDecoder}
-                                onChange={(e) => setVaeDecoder(e.target.value)}
-                                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2 py-1.5"
-                              >
-                                {JASNA_LTX_VAE_OPTIONS.map((v) => (
-                                  <option key={v.value} value={v.value}>
-                                    {v.label}
-                                  </option>
-                                ))}
-                              </select>
-                            </div>
+                          <div className="flex items-center gap-1.5">
+                            <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                              VAE 编码器 (Encoder)
+                            </label>
+                            <HelpTooltip
+                              title="VAE 编码器 (Encoder)"
+                              tone={vaeEncoder === 'max' ? 'warning' : 'default'}
+                              content={
+                                <>
+                                  <p>{autoVaeText}</p>
+                                  <p className="text-slate-400">
+                                    full 最锐利最慢；half 速度与画质均衡；max 表示最快速度模式（略柔和），并非最高画质。
+                                  </p>
+                                </>
+                              }
+                            />
                           </div>
-                          <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
-                            {autoVaeText}；<span className="text-slate-700 dark:text-slate-300">full</span> 最锐利最慢，<span className="text-slate-700 dark:text-slate-300">max</span> 为最快速度（画面略柔和）。
-                          </p>
+                          <select
+                            value={vaeEncoder}
+                            onChange={(e) => setVaeEncoder(e.target.value)}
+                            className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 py-1.5"
+                          >
+                            {JASNA_LTX_VAE_OPTIONS.map((v) => (
+                              <option key={v.value} value={v.value}>
+                                {v.shortLabel}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <div className="space-y-1">
+                          <div className="flex items-center gap-1.5">
+                            <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                              VAE 解码器 (Decoder)
+                            </label>
+                            <HelpTooltip
+                              title="VAE 解码器 (Decoder)"
+                              tone={vaeDecoder === 'max' ? 'warning' : 'default'}
+                              content={
+                                <>
+                                  <p>{autoVaeText}</p>
+                                  <p className="text-slate-400">
+                                    full 最锐利最慢；half 速度与画质均衡；max 表示最快速度模式（略柔和），并非最高画质。
+                                  </p>
+                                </>
+                              }
+                            />
+                          </div>
+                          <select
+                            value={vaeDecoder}
+                            onChange={(e) => setVaeDecoder(e.target.value)}
+                            className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 py-1.5"
+                          >
+                            {JASNA_LTX_VAE_OPTIONS.map((v) => (
+                              <option key={v.value} value={v.value}>
+                                {v.shortLabel}
+                              </option>
+                            ))}
+                          </select>
                         </div>
                       </div>
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                         <label
-                          className={`flex items-start gap-2.5 rounded-xl border p-2.5 cursor-pointer transition-colors ${
+                          className={`flex items-center justify-between gap-2.5 rounded-xl border px-3 py-2 cursor-pointer transition-colors ${
                             ltxFast
                               ? 'border-amber-500/50 bg-amber-500/10'
                               : 'border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 hover:border-slate-300 dark:hover:border-slate-700'
                           }`}
                         >
-                          <input
-                            type="checkbox"
-                            checked={ltxFast}
-                            onChange={(e) => setLtxFast(e.target.checked)}
-                            className="mt-0.5 accent-amber-500"
-                          />
-                          <div className="space-y-0.5">
-                            <div className="font-semibold text-slate-800 dark:text-slate-200">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <input
+                              type="checkbox"
+                              checked={ltxFast}
+                              onChange={(e) => setLtxFast(e.target.checked)}
+                              className="accent-amber-500 shrink-0"
+                            />
+                            <span className="font-semibold text-slate-800 dark:text-slate-200 truncate">
                               <span className="font-mono">--ltx-fast</span>（NVFP4 极速量化）
-                            </div>
-                            <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
-                              推理步提速约 1.4×（整体约快 10%），细节略有妥协；<strong>仅限 RTX 50 / Blackwell（如 Colab G4）</strong>，T4/L4 开启会失败。
-                            </p>
+                            </span>
                           </div>
+                          <HelpTooltip
+                            title="--ltx-fast（NVFP4 极速量化）"
+                            tone={ltxFast ? 'warning' : 'default'}
+                            content={
+                              <>
+                                <p>推理步提速约 1.4×（整体约快 10%），细节略有妥协。</p>
+                                <p className="text-amber-300">
+                                  硬件限制：仅支持 RTX 50 / Blackwell（如 Colab G4），T4 / L4 / RTX 40 开启会报错失败。
+                                </p>
+                              </>
+                            }
+                          />
                         </label>
 
                         <label
-                          className={`flex items-start gap-2.5 rounded-xl border p-2.5 cursor-pointer transition-colors ${
+                          className={`flex items-center justify-between gap-2.5 rounded-xl border px-3 py-2 cursor-pointer transition-colors ${
                             ltxLargeCanvas
                               ? 'border-sky-500/50 bg-sky-500/10'
                               : 'border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 hover:border-slate-300 dark:hover:border-slate-700'
                           }`}
                         >
-                          <input
-                            type="checkbox"
-                            checked={ltxLargeCanvas}
-                            onChange={(e) => setLtxLargeCanvas(e.target.checked)}
-                            className="mt-0.5 accent-amber-500"
-                          />
-                          <div className="space-y-0.5">
-                            <div className="font-semibold text-slate-800 dark:text-slate-200">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <input
+                              type="checkbox"
+                              checked={ltxLargeCanvas}
+                              onChange={(e) => setLtxLargeCanvas(e.target.checked)}
+                              className="accent-amber-500 shrink-0"
+                            />
+                            <span className="font-semibold text-slate-800 dark:text-slate-200 truncate">
                               <span className="font-mono">--ltx-large-canvas</span>（大画幅上下文）
-                            </div>
-                            <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
-                              增强特写/大面积遮挡与 4K 画面细节，但耗时约增至 2–3×；需约 ≥9 GB 空闲显存（推荐 L4 24GB / G4 96GB）。
-                            </p>
+                            </span>
                           </div>
+                          <HelpTooltip
+                            title="--ltx-large-canvas（大画幅上下文）"
+                            content={
+                              <>
+                                <p>显著增强特写/大面积遮挡与 4K 画面细节，但耗时约增至 2–3×。</p>
+                                <p className="text-slate-400">
+                                  显存要求：需约 ≥ 9 GB 空闲显存（推荐 L4 24GB / G4 96GB），显存不足片段会自动回退标准画布。
+                                </p>
+                              </>
+                            }
+                          />
                         </label>
                       </div>
                     </div>
@@ -2170,9 +2290,23 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div className="space-y-1">
-                        <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
-                          超分算法 (--upscale)
-                        </label>
+                        <div className="flex items-center gap-1.5">
+                          <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                            超分算法 (--upscale)
+                          </label>
+                          <HelpTooltip
+                            title="超分算法 (--upscale)"
+                            tone={upscale === 'rtx-super-res' ? 'warning' : 'default'}
+                            content={
+                              <>
+                                <p>{selectedUpscaleMeta.desc}</p>
+                                <p className="text-slate-400">
+                                  选型建议：原片 1080p+ 保持 none；追求速度选 span；追求精细纹理选 realplksr（建议 L4/G4 + 低 CQ）；rtx-super-res 需较新驱动。
+                                </p>
+                              </>
+                            }
+                          />
+                        </div>
                         <select
                           value={upscale}
                           onChange={(e) => setUpscale(e.target.value)}
@@ -2184,15 +2318,24 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
                             </option>
                           ))}
                         </select>
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
-                          {selectedUpscaleMeta.desc}
-                        </p>
                       </div>
 
                       <div className="space-y-1">
-                        <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
-                          超分目标高度 (--upscale-height)
-                        </label>
+                        <div className="flex items-center gap-1.5">
+                          <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                            超分目标高度 (--upscale-height)
+                          </label>
+                          <HelpTooltip
+                            title="超分目标高度 (--upscale-height)"
+                            content={
+                              <p>
+                                {upscale === 'none'
+                                  ? '当前未开启超分（none），此项不会下发；选择 span / realplksr / rtx-super-res 后生效。'
+                                  : selectedUpscaleHeightMeta.desc}
+                              </p>
+                            }
+                          />
+                        </div>
                         <select
                           value={upscaleHeight}
                           disabled={upscale === 'none'}
@@ -2207,11 +2350,6 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
                             </option>
                           ))}
                         </select>
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
-                          {upscale === 'none'
-                            ? '当前未开启超分（none），此项不会下发；选择 span / realplksr / rtx-super-res 后生效。'
-                            : selectedUpscaleHeightMeta.desc}
-                        </p>
                       </div>
                     </div>
                   </div>

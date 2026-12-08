@@ -650,7 +650,7 @@ export const SSHNodeModal: React.FC<SSHNodeModalProps> = ({ open, editing, onClo
       title={editing ? `编辑私有 SSH 服务器 (${editing.id})` : '添加私有 Linux GPU 服务器'}
       subtitle="支持 Ubuntu / Debian 等标准 Linux NVIDIA GPU 主机，免 Colab 直接部署与运行 Jasna"
       icon={<Server className="w-5 h-5 text-sky-500" />}
-      maxWidth="2xl"
+      maxWidth="4xl"
     >
       <SSHNodeForm
         editing={editing}

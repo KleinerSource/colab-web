@@ -433,25 +433,23 @@ struct JasnaPublishTaskSheet: View {
 
     private var presetsSection: some View {
         Section {
-            if !presets.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(presets) { preset in
-                            let isSelected = selectedPresetId == preset.id
-                            ActionPillButton(
-                                title: "\(preset.name) · \(preset.model)",
-                                icon: isSelected ? "checkmark.circle.fill" : "bookmark",
-                                tint: .orange,
-                                variant: isSelected ? .primary : .neutral,
-                                size: .compact
-                            ) {
-                                applyPreset(preset)
-                            }
-                        }
+            Picker("选择预设", selection: Binding(
+                get: { selectedPresetId },
+                set: { nextId in
+                    if nextId.isEmpty {
+                        selectedPresetId = ""
+                        presetNameInput = ""
+                    } else if let target = presets.first(where: { $0.id == nextId }) {
+                        applyPreset(target)
                     }
-                    .padding(.vertical, 2)
+                }
+            )) {
+                Text(presets.isEmpty ? "暂无已保存预设" : "不使用预设").tag("")
+                ForEach(presets) { preset in
+                    Text("\(preset.name) · \(preset.model) (.\(preset.outputFormat))").tag(preset.id)
                 }
             }
+            .disabled(presets.isEmpty)
 
             TextField("输入预设名称（如：G4 高画质 + .bin）", text: $presetNameInput)
                 .textInputAutocapitalization(.never)
@@ -887,38 +885,69 @@ struct JasnaPublishTaskSheet: View {
 
         return Section("编码与高级参数") {
             DisclosureGroup(isExpanded: $advancedOpen) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("推荐配套参数方案（一键套用）")
-                        .font(.caption.weight(.semibold))
-                        .foregroundColor(.secondary)
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Label("推荐配套参数方案（点击套用）", systemImage: "sparkles")
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(.secondary)
+                        Spacer()
+                    }
                     ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
+                        HStack(alignment: .top, spacing: 10) {
                             ForEach(JasnaAdvancedCompanionPreset.all) { preset in
                                 let isActive = activeCompanionPreset?.id == preset.id
-                                ActionPillButton(
-                                    title: preset.name,
-                                    icon: isActive ? "checkmark.circle.fill" : "sparkles",
-                                    tint: .orange,
-                                    variant: isActive ? .primary : .neutral,
-                                    size: .compact
-                                ) {
+                                Button {
                                     applyCompanionPreset(preset)
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 5) {
+                                        HStack(spacing: 6) {
+                                            Text(preset.name)
+                                                .font(.caption.weight(.semibold))
+                                                .foregroundColor(.primary)
+                                                .lineLimit(1)
+                                            Spacer(minLength: 4)
+                                            Text(isActive ? "已应用" : preset.badge)
+                                                .font(.caption2.weight(.semibold))
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 2)
+                                                .background(
+                                                    Capsule().fill(isActive ? Color.orange : Color.secondary.opacity(0.16))
+                                                )
+                                                .foregroundColor(isActive ? .white : .secondary)
+                                        }
+                                        Text(preset.summary)
+                                            .font(.caption2.monospaced())
+                                            .foregroundColor(.primary.opacity(0.85))
+                                            .multilineTextAlignment(.leading)
+                                            .lineLimit(2)
+                                        Spacer(minLength: 0)
+                                        Text(preset.companionHint)
+                                            .font(.caption2)
+                                            .foregroundColor(.secondary)
+                                            .multilineTextAlignment(.leading)
+                                            .lineLimit(2)
+                                    }
+                                    .padding(10)
+                                    .frame(width: 224, height: 108, alignment: .topLeading)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                            .fill(isActive ? Color.orange.opacity(0.12) : Color.secondary.opacity(0.08))
+                                    )
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                            .stroke(isActive ? Color.orange.opacity(0.75) : Color.secondary.opacity(0.22), lineWidth: isActive ? 1.5 : 1)
+                                    )
                                 }
+                                .buttonStyle(.plain)
                             }
                         }
                         .padding(.vertical, 2)
                     }
-                    if let activePreset = activeCompanionPreset {
-                        Text("\(activePreset.summary)\n\(activePreset.companionHint)")
-                            .font(.caption2)
-                            .foregroundColor(.orange)
-                    } else {
-                        Text("点击上方方案可一键填充编码、LTX 与超分配套参数，不会改动模型或输入源。")
-                            .font(.caption2)
-                            .foregroundColor(.secondary)
-                    }
+                    Text("选择推荐卡片可一键填充编码、LTX 与超分配套参数，不会改动模型或输入源。")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
                 }
-                .padding(.vertical, 2)
+                .padding(.vertical, 4)
 
                 if !tips.isEmpty {
                     VStack(alignment: .leading, spacing: 4) {

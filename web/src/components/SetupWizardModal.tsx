@@ -366,7 +366,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
       title="算力节点创建向导"
       subtitle="先添加算力节点（本机/SSH 直连，或 Colab 先登账号再建设备），随后即可部署与使用 Jasna"
       icon={<Sparkles className="w-5 h-5 text-amber-500" />}
-      maxWidth="3xl"
+      maxWidth="5xl"
       bodyClassName="p-0"
       footer={
         autoOpened && step !== 'ready' ? (

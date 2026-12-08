@@ -191,7 +191,7 @@ export function TerminalModal({
             ? 'w-[98vw] max-w-none h-[95dvh]'
             : showFilesPane
             ? 'w-[95vw] max-w-[1440px] h-[88dvh] sm:h-[85vh]'
-            : 'w-full max-w-5xl h-[86dvh] sm:h-[82vh]'
+            : 'w-full max-w-6xl h-[88dvh] sm:h-[85vh]'
         }`}
       >
         <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 bg-white dark:bg-slate-900">

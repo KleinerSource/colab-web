@@ -1254,8 +1254,7 @@ struct JasnaCodecOption: Identifiable, Hashable {
             quickCqs: [
                 JasnaQuickCQOption(value: 18, tag: "精修"),
                 JasnaQuickCQOption(value: 20, tag: "推荐"),
-                JasnaQuickCQOption(value: 22, tag: "均衡"),
-                JasnaQuickCQOption(value: 24, tag: "省体积")
+                JasnaQuickCQOption(value: 22, tag: "均衡")
             ]
         ),
         JasnaCodecOption(
@@ -1266,7 +1265,7 @@ struct JasnaCodecOption: Identifiable, Hashable {
             maxCq: 51,
             recommendedRange: "18–21",
             quickCqs: [
-                JasnaQuickCQOption(value: 18, tag: "高画质"),
+                JasnaQuickCQOption(value: 18, tag: "精修"),
                 JasnaQuickCQOption(value: 20, tag: "推荐"),
                 JasnaQuickCQOption(value: 22, tag: "省体积")
             ]
@@ -1279,7 +1278,7 @@ struct JasnaCodecOption: Identifiable, Hashable {
             maxCq: 63,
             recommendedRange: "24–30",
             quickCqs: [
-                JasnaQuickCQOption(value: 24, tag: "高画质"),
+                JasnaQuickCQOption(value: 24, tag: "精修"),
                 JasnaQuickCQOption(value: 27, tag: "推荐"),
                 JasnaQuickCQOption(value: 30, tag: "省体积")
             ]

@@ -569,7 +569,7 @@ export const AddAccountModal: React.FC<AddAccountModalProps> = ({
           : '每个新增账号均使用独立的凭据文件与 sessions.json，支持多号并发控制'
       }
       icon={<KeyRound className="w-5 h-5 text-amber-500" />}
-      maxWidth="2xl"
+      maxWidth="4xl"
     >
       <AccountAuthForm
         reauthAccount={reauthAccount}

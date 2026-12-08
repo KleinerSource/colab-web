@@ -380,7 +380,7 @@ export const TransferQueuePanel: React.FC<TransferQueuePanelProps> = ({
             </span>
           ) : undefined
         }
-        maxWidth="3xl"
+        maxWidth="5xl"
         headerExtra={
           logModalJob && (
             <button

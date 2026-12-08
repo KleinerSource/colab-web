@@ -1118,7 +1118,7 @@ export const RcloneFilesPanel: React.FC<RcloneFilesPanelProps> = ({
         open={modal !== null}
         onClose={() => setModal(null)}
         busy={busyOp}
-        maxWidth="md"
+        maxWidth="lg"
         zIndexClass={modalZIndexClass}
         title={modal?.type === 'mkdir' ? '新建云盘文件夹' : `重命名云盘条目: ${modal?.entry.name || ''}`}
       >

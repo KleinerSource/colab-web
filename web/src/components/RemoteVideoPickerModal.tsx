@@ -354,7 +354,7 @@ export const RemoteVideoPickerModal: React.FC<RemoteVideoPickerModalProps> = ({
     <Modal
       open={open}
       onClose={onClose}
-      maxWidth="3xl"
+      maxWidth="5xl"
       bodyClassName="p-0 flex flex-col min-h-0"
       icon={<FolderOpen className="w-4 h-4 text-amber-500" />}
       title={

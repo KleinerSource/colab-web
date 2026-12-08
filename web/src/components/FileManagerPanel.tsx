@@ -1418,7 +1418,7 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
         onClose={() => setEditingPath(null)}
         title="在线编辑"
         subtitle={<span className="font-mono">{editingPath}</span>}
-        maxWidth="3xl"
+        maxWidth="6xl"
         zIndexClass={modalZIndexClass}
         headerExtra={
           <button
@@ -1477,7 +1477,7 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
       open={modal !== null}
       onClose={() => setModal(null)}
       busy={busyOp}
-      maxWidth="md"
+      maxWidth="lg"
       zIndexClass={modalZIndexClass}
       title={
         modal?.type === 'rename'

@@ -2,6 +2,14 @@
 
 本项目所有重要版本变更均记录在此文件中。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，版本号遵循语义化版本规范。
 
+## [0.9.30] - 2026-12-09
+
+### 功能与体验优化
+
+- **优化「高级编码 / LTX / 超分参数」说明信息、兼容性提示与推荐配套方案（Web + iOS）**：
+  - **结构化参数元数据与校验顾问（[`jasna.ts`](web/src/constants/jasna.ts)、[`JasnaModels.swift`](ios/ColabManager/Core/Models/JasnaModels.swift)、[`JasnaTaskCenterTests.swift`](ios/ColabManagerTests/JasnaTaskCenterTests.swift)）**：新增编码器（`hevc` / `h264` / `av1`）、动态 CQ 推荐区间与快捷档位、Overlap 重叠帧（`17`–`49`）、VAE `auto/full/half/max` 真实语义（明确 `max` 为极速模式且展示当前模型下 `auto` 解析结果）、超分算法（`none` / `span` / `realplksr` / `rtx-super-res`）与目标高度说明，以及 `--encoder-settings` 无空格格式校验与动态硬件/模型配套提示；
+  - **6 套一键推荐配套方案与分层表单（[`JasnaCreateTaskModal.tsx`](web/src/components/JasnaCreateTaskModal.tsx)、[`JasnaPublishTaskSheet.swift`](ios/ColabManager/Features/Jasna/JasnaPublishTaskSheet.swift)）**：折叠栏展示当前参数摘要与配套预警标签，展开后提供「日常均衡」「极致画质」「G4 / RTX 50 极速」「老片超分 1080p」「精修 + 4K 超分」「省时批量」一键套用（并附带推荐模型与显卡说明），按「视频编码与画质 / LTX 推理细节 / 超分增强参数」三段重构布局，对 `basicvsrpp` 弱化显示未生效的 LTX 参数并在未开启超分时禁用目标高度选择。
+
 ## [0.9.29] - 2026-12-08
 
 ### 功能与体验优化

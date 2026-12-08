@@ -918,3 +918,454 @@ export function stripStagePrefix(text?: string, stageLabel?: string): string {
   out = out.replace(KNOWN_STAGE_PREFIX_RE, '').trim();
   return out;
 }
+
+export interface JasnaCodecOption {
+  value: 'hevc' | 'h264' | 'av1';
+  label: string;
+  shortLabel: string;
+  desc: string;
+  maxCq: number;
+  recommendedRange: string;
+  quickCqs: Array<{ value: number; tag: string }>;
+}
+
+export const JASNA_CODEC_OPTIONS: readonly JasnaCodecOption[] = [
+  {
+    value: 'hevc',
+    label: 'HEVC / H.265 (推荐)',
+    shortLabel: 'HEVC',
+    desc: '体积小画质高，T4 / L4 / G4 均支持 NVENC 硬件编码',
+    maxCq: 51,
+    recommendedRange: '18–22',
+    quickCqs: [
+      { value: 18, tag: '精修' },
+      { value: 20, tag: '推荐' },
+      { value: 22, tag: '均衡' },
+      { value: 24, tag: '省体积' },
+    ],
+  },
+  {
+    value: 'h264',
+    label: 'H.264 / AVC (高兼容)',
+    shortLabel: 'H.264',
+    desc: '老设备与网页播放器兼容性最佳，同画质下文件体积比 HEVC 大约 30–50%',
+    maxCq: 51,
+    recommendedRange: '18–21',
+    quickCqs: [
+      { value: 18, tag: '高画质' },
+      { value: 20, tag: '推荐' },
+      { value: 22, tag: '省体积' },
+    ],
+  },
+  {
+    value: 'av1',
+    label: 'AV1 (Ada / Blackwell)',
+    shortLabel: 'AV1',
+    desc: '压缩率最高，但仅 L4 / G4 / RTX 40·50 支持硬件编码（T4 不支持）',
+    maxCq: 63,
+    recommendedRange: '24–30',
+    quickCqs: [
+      { value: 24, tag: '高画质' },
+      { value: 27, tag: '推荐' },
+      { value: 30, tag: '省体积' },
+    ],
+  },
+] as const;
+
+export const JASNA_LTX_OVERLAP_OPTIONS = [
+  { value: 17, label: '17 帧（默认 · 最快）', desc: '官方默认，速度快，适合大多数镜头与静止码段' },
+  { value: 25, label: '25 帧（轻度增强）', desc: '轻微增加片段过渡帧，适合动作稍快镜头' },
+  { value: 33, label: '33 帧（防闪烁推荐）', desc: '提升时间连贯性，减少快切/抖动处边界闪烁，耗时略增' },
+  { value: 41, label: '41 帧（高连贯）', desc: '进一步减少高速运动闪烁，推理耗时明显增加' },
+  { value: 49, label: '49 帧（最高重叠）', desc: '最高时间平滑度，耗时显著增加，仅剧烈运动长镜头建议' },
+] as const;
+
+export const JASNA_LTX_VAE_OPTIONS = [
+  {
+    value: 'auto',
+    label: 'auto（按模型自动）',
+    shortLabel: 'auto',
+    desc: 'ltx-basic 自动设为 Enc=half / Dec=max；其余 LTX 默认 Enc=full / Dec=full',
+  },
+  {
+    value: 'full',
+    label: 'full（最高锐度 · 最慢）',
+    shortLabel: 'full',
+    desc: '保留最完整纹理与高频锐度，但编解码耗时最长',
+  },
+  {
+    value: 'half',
+    label: 'half（速度画质均衡）',
+    shortLabel: 'half',
+    desc: '比 full 明显提速，通常仅带来极轻微细节差异',
+  },
+  {
+    value: 'max',
+    label: 'max（最快速度 · 略柔和）',
+    shortLabel: 'max',
+    desc: '注意：max 表示极速/激进模式而非最高画质，画面纹理会略柔和',
+  },
+] as const;
+
+export const JASNA_UPSCALE_OPTIONS = [
+  {
+    value: 'none',
+    label: 'none（不超分 · 原分辨率）',
+    desc: '仅修复原分辨率内容；原片已为 1080p+ 且清晰时建议保持不超分',
+  },
+  {
+    value: 'span',
+    label: 'span（快速轻量超分）',
+    desc: '速度最快，NVIDIA / AMD 通用，适合老片轻度拉高至 1080p/1440p',
+  },
+  {
+    value: 'realplksr',
+    label: 'realplksr（精细纹理超分）',
+    desc: '细节还原与去压缩噪点最强但耗时显著更高，建议搭配 L4/G4 与低 CQ',
+  },
+  {
+    value: 'rtx-super-res',
+    label: 'rtx-super-res（RTX 硬件超分）',
+    desc: '调用 NVIDIA RTX 视频超分硬件加速极快，仅限 RTX 显卡且需较新驱动（Linux ≥ 580 / Win ≥ 610）',
+  },
+] as const;
+
+export const JASNA_UPSCALE_HEIGHT_OPTIONS = [
+  { value: 1080, label: '1080p（FHD · 性价比首选）', desc: '适合 480p–720p 标清老片提升至主流全高清' },
+  { value: 1440, label: '1440p（2K · 清晰均衡）', desc: '适合 720p–1080p 片源适度增强观感，体积增幅可控' },
+  { value: 2160, label: '2160p（4K · 高耗时高体积）', desc: '超分耗时与输出体积大幅上升，建议配合较低 CQ（18–20）与高配显卡' },
+] as const;
+
+export const JASNA_ENCODER_SETTINGS_PRESETS = [
+  { label: '默认留空', value: '', hint: '交由 Jasna 默认参数' },
+  { label: 'p4 快速', value: 'preset=p4', hint: 'NVENC 较快导出' },
+  { label: 'p5 均衡', value: 'preset=p5', hint: 'NVENC 速度/压缩均衡' },
+  { label: 'p6 高质量', value: 'preset=p6', hint: 'NVENC 高质量导出（推荐）' },
+  { label: 'p7 极限', value: 'preset=p7', hint: 'NVENC 最高压缩效率，导出较慢' },
+] as const;
+
+export interface JasnaAdvancedParamValues {
+  codec: string;
+  cq: number;
+  ltx_overlap: number;
+  ltx_vae_encoder: string;
+  ltx_vae_decoder: string;
+  ltx_fast: boolean;
+  ltx_large_canvas: boolean;
+  upscale: string;
+  upscale_height: number;
+  encoder_settings: string;
+}
+
+export interface JasnaAdvancedCompanionBundle {
+  id: string;
+  name: string;
+  badge: string;
+  summary: string;
+  companionHint: string;
+  params: JasnaAdvancedParamValues;
+}
+
+export const JASNA_ADVANCED_COMPANION_BUNDLES: readonly JasnaAdvancedCompanionBundle[] = [
+  {
+    id: 'balanced',
+    name: '日常均衡（默认推荐）',
+    badge: '通用',
+    summary: 'HEVC · CQ 20 · Ovlp 17 · VAE auto · 不超分',
+    companionHint: '配套建议：模型 ltx / ltx-4step · 显卡 T4 / L4 / G4',
+    params: {
+      codec: 'hevc',
+      cq: 20,
+      ltx_overlap: 17,
+      ltx_vae_encoder: 'auto',
+      ltx_vae_decoder: 'auto',
+      ltx_fast: false,
+      ltx_large_canvas: false,
+      upscale: 'none',
+      upscale_height: 1080,
+      encoder_settings: '',
+    },
+  },
+  {
+    id: 'cinema',
+    name: '极致画质（特写 / 大码）',
+    badge: '高画质',
+    summary: 'HEVC · CQ 18 · Ovlp 33 · VAE full · Large Canvas · p6',
+    companionHint: '配套建议：模型 ltx-undistilled / ltx-8step · 显卡 L4 (24GB) / G4 (96GB)',
+    params: {
+      codec: 'hevc',
+      cq: 18,
+      ltx_overlap: 33,
+      ltx_vae_encoder: 'full',
+      ltx_vae_decoder: 'full',
+      ltx_fast: false,
+      ltx_large_canvas: true,
+      upscale: 'none',
+      upscale_height: 1080,
+      encoder_settings: 'preset=p6',
+    },
+  },
+  {
+    id: 'blackwell_fast',
+    name: 'G4 / RTX 50 极速',
+    badge: 'Blackwell',
+    summary: 'HEVC · CQ 19 · Ovlp 17 · VAE auto · --ltx-fast · p5',
+    companionHint: '配套建议：模型 ltx-undistilled / ltx-8step · 仅限 Blackwell（G4 / RTX 50）',
+    params: {
+      codec: 'hevc',
+      cq: 19,
+      ltx_overlap: 17,
+      ltx_vae_encoder: 'auto',
+      ltx_vae_decoder: 'auto',
+      ltx_fast: true,
+      ltx_large_canvas: false,
+      upscale: 'none',
+      upscale_height: 1080,
+      encoder_settings: 'preset=p5',
+    },
+  },
+  {
+    id: 'upscale_1080',
+    name: '老片超分 1080p',
+    badge: '超分',
+    summary: 'HEVC · CQ 19 · Ovlp 25 · VAE auto · span 1080p · p5',
+    companionHint: '配套建议：模型 ltx / ltx-8step · 适合 480p–720p 片源 · 显卡 L4 / G4',
+    params: {
+      codec: 'hevc',
+      cq: 19,
+      ltx_overlap: 25,
+      ltx_vae_encoder: 'auto',
+      ltx_vae_decoder: 'auto',
+      ltx_fast: false,
+      ltx_large_canvas: false,
+      upscale: 'span',
+      upscale_height: 1080,
+      encoder_settings: 'preset=p5',
+    },
+  },
+  {
+    id: 'upscale_4k_pro',
+    name: '精修 + 4K 超分',
+    badge: '4K',
+    summary: 'HEVC · CQ 18 · Ovlp 33 · VAE full · Large · realplksr 4K · p6',
+    companionHint: '配套建议：模型 ltx-undistilled · 推荐 G4 / 高配卡（耗时较长）',
+    params: {
+      codec: 'hevc',
+      cq: 18,
+      ltx_overlap: 33,
+      ltx_vae_encoder: 'full',
+      ltx_vae_decoder: 'full',
+      ltx_fast: false,
+      ltx_large_canvas: true,
+      upscale: 'realplksr',
+      upscale_height: 2160,
+      encoder_settings: 'preset=p6',
+    },
+  },
+  {
+    id: 'fast_batch',
+    name: '省时批量（T4 推荐）',
+    badge: '省时',
+    summary: 'HEVC · CQ 22 · Ovlp 17 · VAE half · 不超分 · p4',
+    companionHint: '配套建议：模型 ltx / ltx-basic · 适合 T4 省时长队列批量处理',
+    params: {
+      codec: 'hevc',
+      cq: 22,
+      ltx_overlap: 17,
+      ltx_vae_encoder: 'half',
+      ltx_vae_decoder: 'half',
+      ltx_fast: false,
+      ltx_large_canvas: false,
+      upscale: 'none',
+      upscale_height: 1080,
+      encoder_settings: 'preset=p4',
+    },
+  },
+] as const;
+
+const ENCODER_SETTINGS_SAFE_RE = /^[A-Za-z0-9_=.,:-]{0,128}$/;
+
+export function validateEncoderSettings(raw: string): string | null {
+  const s = raw.trim();
+  if (!s) return null;
+  if (s.length > 128) {
+    return '自定义编码参数长度不能超过 128 个字符';
+  }
+  if (/\s/.test(s)) {
+    return '不能包含空格，多个参数请使用英文逗号分隔（如 preset=p6,rc-lookahead=32）';
+  }
+  if (!ENCODER_SETTINGS_SAFE_RE.test(s)) {
+    return '仅支持字母、数字及 _ = . , : - 字符（例如 preset=p5）';
+  }
+  return null;
+}
+
+export function getCqGuidance(
+  codec: string,
+  cq: number
+): { recommendedRange: string; status: 'optimal' | 'high_bitrate' | 'low_quality'; text: string } {
+  const norm = (codec || 'hevc').toLowerCase();
+  if (norm === 'av1') {
+    if (cq < 22) {
+      return {
+        recommendedRange: '24–30',
+        status: 'high_bitrate',
+        text: 'AV1 推荐 CQ 24–30；当前偏低，体积显著增大但肉眼提升有限',
+      };
+    }
+    if (cq > 34) {
+      return {
+        recommendedRange: '24–30',
+        status: 'low_quality',
+        text: 'AV1 推荐 CQ 24–30；当前偏高，暗部与细节可能出现涂抹/块效应',
+      };
+    }
+    return {
+      recommendedRange: '24–30',
+      status: 'optimal',
+      text: '数值越小画质越好体积越大；AV1 常用甜点区间 24–30（27 为默认均衡）',
+    };
+  }
+  if (norm === 'h264') {
+    if (cq < 16) {
+      return {
+        recommendedRange: '18–21',
+        status: 'high_bitrate',
+        text: 'H.264 推荐 CQ 18–21；当前偏低，输出文件会明显偏大',
+      };
+    }
+    if (cq > 25) {
+      return {
+        recommendedRange: '18–21',
+        status: 'low_quality',
+        text: 'H.264 推荐 CQ 18–21；当前偏高，可能损失修复后的精细纹理',
+      };
+    }
+    return {
+      recommendedRange: '18–21',
+      status: 'optimal',
+      text: '数值越小画质越好体积越大；H.264 推荐 18–21（20 为默认均衡）',
+    };
+  }
+  if (cq < 16) {
+    return {
+      recommendedRange: '18–22',
+      status: 'high_bitrate',
+      text: 'HEVC 推荐 CQ 18–22；当前偏低，体积显著增大且收益递减',
+    };
+  }
+  if (cq > 26) {
+    return {
+      recommendedRange: '18–22',
+      status: 'low_quality',
+      text: 'HEVC 推荐 CQ 18–22；当前偏高，可能产生压缩模糊或色带',
+    };
+  }
+  return {
+    recommendedRange: '18–22',
+    status: 'optimal',
+    text: '数值越小画质越好体积越大；HEVC 推荐 18–22（18 精修 / 20 均衡）',
+  };
+}
+
+export function getAutoVaeResolutionText(model: string): string {
+  const m = (model || '').toLowerCase();
+  if (!m.startsWith('ltx')) {
+    return '仅 LTX 系列模型使用 VAE 编解码精度设置';
+  }
+  if (m === 'ltx-basic') {
+    return '当前模型为 ltx-basic：auto 将自动解析为 Encoder=half、Decoder=max';
+  }
+  return `当前模型 (${model})：auto 将自动解析为 Encoder=full、Decoder=full`;
+}
+
+export interface JasnaAdvancedParamTip {
+  level: 'warning' | 'info';
+  text: string;
+}
+
+export function getAdvancedParamTips(
+  params: JasnaAdvancedParamValues & { model: string }
+): JasnaAdvancedParamTip[] {
+  const tips: JasnaAdvancedParamTip[] = [];
+  const modelLow = (params.model || '').toLowerCase();
+  const isLtx = modelLow.startsWith('ltx');
+
+  if (!isLtx) {
+    tips.push({
+      level: 'info',
+      text: '当前选择 BasicVSR++，所有 LTX 专属参数（Overlap / VAE / --fast / --large-canvas）均不会传递给 Jasna。',
+    });
+  } else {
+    if (params.ltx_fast) {
+      tips.push({
+        level: 'warning',
+        text: '已开启 --ltx-fast（NVFP4）：仅支持 RTX 50 / Blackwell 架构显卡（如 Colab G4），在 T4 / L4 / RTX 40 上运行会报错失败。',
+      });
+    }
+    if (params.ltx_large_canvas) {
+      tips.push({
+        level: 'info',
+        text: '已开启 --ltx-large-canvas：需约 ≥ 9 GB 空闲显存（推荐 L4 24GB / G4 96GB），耗时约增至 2–3×；显存不足的片段会自动回退标准画布。',
+      });
+    }
+    if (params.ltx_vae_encoder === 'max' || params.ltx_vae_decoder === 'max') {
+      tips.push({
+        level: 'info',
+        text: '提示：VAE 中的 max 代表「最快速度模式」（略柔和），而非最高画质；追求最高锐度请选 full 或 auto。',
+      });
+    }
+    if (params.ltx_overlap >= 41) {
+      tips.push({
+        level: 'info',
+        text: `Overlap 设为 ${params.ltx_overlap} 帧会明显增加推理耗时；常规片源通常 17 或 33 帧即可。`,
+      });
+    }
+  }
+
+  if (params.codec === 'av1') {
+    tips.push({
+      level: 'warning',
+      text: 'AV1 硬件编码需要 Ada / Blackwell 显卡（L4 / G4 / RTX 40·50），T4 节点不支持 AV1 NVENC。',
+    });
+  }
+
+  if (params.upscale === 'rtx-super-res') {
+    tips.push({
+      level: 'warning',
+      text: 'rtx-super-res 仅支持 NVIDIA RTX 显卡且依赖较新驱动（Linux ≥ 580 / Windows ≥ 610），若节点驱动过旧请改用 span 或 realplksr。',
+    });
+  } else if (params.upscale === 'realplksr' && params.upscale_height >= 2160) {
+    tips.push({
+      level: 'info',
+      text: 'realplksr + 2160p 4K 超分耗时与文件体积均大幅上升，建议配合较低 CQ（18–20）并优先调度到 L4 / G4 节点。',
+    });
+  }
+
+  return tips;
+}
+
+export function formatAdvancedSummary(
+  params: JasnaAdvancedParamValues & { model?: string }
+): string {
+  const codecUpper = (params.codec || 'hevc').toUpperCase();
+  const isLtx = !params.model || params.model.toLowerCase().startsWith('ltx');
+  const parts: string[] = [`${codecUpper} CQ${params.cq}`];
+  if (isLtx) {
+    parts.push(`Ovlp ${params.ltx_overlap}`);
+    const enc = params.ltx_vae_encoder || 'auto';
+    const dec = params.ltx_vae_decoder || 'auto';
+    parts.push(enc === dec ? `VAE ${enc}` : `VAE ${enc}/${dec}`);
+    if (params.ltx_fast) parts.push('fast');
+    if (params.ltx_large_canvas) parts.push('large-canvas');
+  }
+  if (params.upscale && params.upscale !== 'none') {
+    parts.push(`${params.upscale} ${params.upscale_height}p`);
+  } else {
+    parts.push('不超分');
+  }
+  if (params.encoder_settings.trim()) {
+    parts.push(params.encoder_settings.trim());
+  }
+  return parts.join(' · ');
+}

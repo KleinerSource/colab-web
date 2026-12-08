@@ -96,6 +96,43 @@ struct JasnaPublishTaskSheet: View {
         return validateUploadSuffix(uploadSuffix)
     }
 
+    private var encoderSettingsError: String? {
+        JasnaAdvancedParamAdvisor.validateEncoderSettings(encoderSettings)
+    }
+
+    private var currentAdvancedParamValues: JasnaAdvancedParamValues {
+        JasnaAdvancedParamValues(
+            codec: codec,
+            cq: cq,
+            ltxOverlap: ltxOverlap,
+            ltxVaeEncoder: vaeEncoder,
+            ltxVaeDecoder: vaeDecoder,
+            ltxFast: ltxFast,
+            ltxLargeCanvas: ltxLargeCanvas,
+            upscale: upscale,
+            upscaleHeight: upscaleHeight,
+            encoderSettings: encoderSettings.trimmingCharacters(in: .whitespacesAndNewlines)
+        )
+    }
+
+    private var activeCompanionPreset: JasnaAdvancedCompanionPreset? {
+        JasnaAdvancedCompanionPreset.all.first { $0.params == currentAdvancedParamValues }
+    }
+
+    private func applyCompanionPreset(_ preset: JasnaAdvancedCompanionPreset) {
+        let p = preset.params
+        codec = p.codec
+        cq = p.cq
+        ltxOverlap = p.ltxOverlap
+        vaeEncoder = p.ltxVaeEncoder
+        vaeDecoder = p.ltxVaeDecoder
+        ltxFast = p.ltxFast
+        ltxLargeCanvas = p.ltxLargeCanvas
+        upscale = p.upscale
+        upscaleHeight = p.upscaleHeight
+        encoderSettings = p.encoderSettings
+    }
+
     private var isEditing: Bool { editTask != nil }
     private var editingNodeLocal: Bool { editTask?.usesNodeLocalInput == true }
 
@@ -276,6 +313,7 @@ struct JasnaPublishTaskSheet: View {
     private var canSubmit: Bool {
         if submitting { return false }
         if uploadSuffixError != nil { return false }
+        if encoderSettingsError != nil { return false }
         if isEditing { return true }
         if dispatchMode == .pinned && targetNode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return false
@@ -837,51 +875,213 @@ struct JasnaPublishTaskSheet: View {
     }
 
     private var advancedParamsSection: some View {
-        Section("编码与高级参数") {
-            DisclosureGroup("编码器 / 超分 / LTX 细节", isExpanded: $advancedOpen) {
+        let currentValues = currentAdvancedParamValues
+        let tips = JasnaAdvancedParamAdvisor.companionTips(model: model, params: currentValues)
+        let summaryText = JasnaAdvancedParamAdvisor.compactSummary(model: model, params: currentValues)
+        let codecOption = JasnaCodecOption.option(for: codec)
+        let cqGuide = JasnaAdvancedParamAdvisor.cqGuidance(codec: codec, cq: cq)
+        let overlapOption = JasnaLTXOverlapOption.option(for: ltxOverlap)
+        let upscaleOption = JasnaUpscaleOption.option(for: upscale)
+        let upscaleHeightOption = JasnaUpscaleHeightOption.option(for: upscaleHeight)
+        let isLtxModel = model.lowercased().hasPrefix("ltx")
+
+        return Section("编码与高级参数") {
+            DisclosureGroup(isExpanded: $advancedOpen) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("推荐配套参数方案（一键套用）")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(.secondary)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(JasnaAdvancedCompanionPreset.all) { preset in
+                                let isActive = activeCompanionPreset?.id == preset.id
+                                ActionPillButton(
+                                    title: preset.name,
+                                    icon: isActive ? "checkmark.circle.fill" : "sparkles",
+                                    tint: .orange,
+                                    variant: isActive ? .primary : .neutral,
+                                    size: .compact
+                                ) {
+                                    applyCompanionPreset(preset)
+                                }
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                    if let activePreset = activeCompanionPreset {
+                        Text("\(activePreset.summary)\n\(activePreset.companionHint)")
+                            .font(.caption2)
+                            .foregroundColor(.orange)
+                    } else {
+                        Text("点击上方方案可一键填充编码、LTX 与超分配套参数，不会改动模型或输入源。")
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                    }
+                }
+                .padding(.vertical, 2)
+
+                if !tips.isEmpty {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(tips) { tip in
+                            HStack(alignment: .top, spacing: 6) {
+                                Image(systemName: tip.level == .warning ? "exclamationmark.triangle.fill" : "info.circle.fill")
+                                    .font(.caption2)
+                                    .foregroundColor(tip.level == .warning ? .orange : .blue)
+                                    .padding(.top, 2)
+                                Text(tip.text)
+                                    .font(.caption2)
+                                    .foregroundColor(tip.level == .warning ? .orange : .secondary)
+                            }
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+
+                Text("1. 视频编码与画质")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(.secondary)
+
                 Picker("视频编码器", selection: $codec) {
-                    Text("HEVC (H.265)").tag("hevc")
-                    Text("H.264").tag("h264")
-                    Text("AV1").tag("av1")
-                }
-                Stepper("画质 CQ: \(cq)", value: $cq, in: 1...(codec == "av1" ? 63 : 51))
-                Picker("超分放大", selection: $upscale) {
-                    Text("不超分 (none)").tag("none")
-                    Text("SPAN").tag("span")
-                    Text("RealPLKSR").tag("realplksr")
-                    Text("RTX Super Res").tag("rtx-super-res")
-                }
-                if upscale != "none" {
-                    Picker("目标高度", selection: $upscaleHeight) {
-                        Text("1080p").tag(1080)
-                        Text("1440p").tag(1440)
-                        Text("2160p").tag(2160)
+                    ForEach(JasnaCodecOption.all) { opt in
+                        Text(opt.label).tag(opt.value)
                     }
                 }
-                Toggle("LTX Fast 快速模式", isOn: $ltxFast)
-                Toggle("LTX Large Canvas 大画幅", isOn: $ltxLargeCanvas)
-                Picker("LTX Overlap", selection: $ltxOverlap) {
-                    ForEach([17, 25, 33, 41, 49], id: \.self) { overlap in
-                        Text("\(overlap) 帧").tag(overlap)
+                Text(codecOption.desc)
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+
+                Stepper("画质 CQ: \(cq)（推荐 \(cqGuide.recommendedRange)）", value: $cq, in: 1...codecOption.maxCq)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(codecOption.quickCqs) { q in
+                            let active = cq == q.value
+                            ActionPillButton(
+                                title: "\(q.value) \(q.tag)",
+                                tint: .green,
+                                variant: active ? .primary : .neutral,
+                                size: .compact
+                            ) {
+                                cq = q.value
+                            }
+                        }
                     }
+                    .padding(.vertical, 2)
                 }
-                Picker("VAE Encoder", selection: $vaeEncoder) {
-                    ForEach(["auto", "full", "half", "max"], id: \.self) { opt in
-                        Text(opt).tag(opt)
-                    }
-                }
-                Picker("VAE Decoder", selection: $vaeDecoder) {
-                    ForEach(["auto", "full", "half", "max"], id: \.self) { opt in
-                        Text(opt).tag(opt)
-                    }
-                }
-                TextField("自定义编码参数", text: $encoderSettings)
+                Text(cqGuide.text)
+                    .font(.caption2)
+                    .foregroundColor(cqGuide.status == .optimal ? .secondary : .orange)
+
+                TextField("自定义编码参数（如 preset=p6，勿含空格）", text: $encoderSettings)
                     .font(.caption.monospaced())
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-                Text("输出路径、暂存目录与磁盘安全检查均由执行节点配置自动决定。")
-                    .font(.caption)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(JasnaEncoderSettingsPreset.all) { p in
+                            let active = encoderSettings.trimmingCharacters(in: .whitespacesAndNewlines) == p.value
+                            ActionPillButton(
+                                title: p.label,
+                                tint: .orange,
+                                variant: active ? .primary : .neutral,
+                                size: .compact
+                            ) {
+                                encoderSettings = p.value
+                            }
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+                if let encErr = encoderSettingsError {
+                    Text(encErr)
+                        .font(.caption2)
+                        .foregroundColor(.red)
+                } else {
+                    Text("透传编码器参数（NVENC：p1 最快 → p7 压缩率最高，推荐 preset=p5/p6；多个参数用逗号分隔且勿含空格）。")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                }
+
+                Text("2. LTX 推理细节\(isLtxModel ? "" : "（当前模型为 BasicVSR++，暂不生效）")")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(isLtxModel ? .secondary : .orange)
+
+                Picker("Overlap 重叠帧", selection: $ltxOverlap) {
+                    ForEach(JasnaLTXOverlapOption.all) { opt in
+                        Text(opt.label).tag(opt.value)
+                    }
+                }
+                .opacity(isLtxModel ? 1.0 : 0.6)
+                Text(overlapOption.desc)
+                    .font(.caption2)
                     .foregroundColor(.secondary)
+                    .opacity(isLtxModel ? 1.0 : 0.6)
+
+                Picker("VAE Encoder", selection: $vaeEncoder) {
+                    ForEach(JasnaLTXVAEOption.all) { opt in
+                        Text(opt.label).tag(opt.value)
+                    }
+                }
+                .opacity(isLtxModel ? 1.0 : 0.6)
+                Picker("VAE Decoder", selection: $vaeDecoder) {
+                    ForEach(JasnaLTXVAEOption.all) { opt in
+                        Text(opt.label).tag(opt.value)
+                    }
+                }
+                .opacity(isLtxModel ? 1.0 : 0.6)
+                Text("\(JasnaAdvancedParamAdvisor.autoVaeResolutionText(model: model))；full 最锐利最慢，max 为最快速度（略柔和）。")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+                    .opacity(isLtxModel ? 1.0 : 0.6)
+
+                Toggle("LTX Fast 快速模式 (--ltx-fast)", isOn: $ltxFast)
+                    .opacity(isLtxModel ? 1.0 : 0.6)
+                Text("推理步提速约 1.4×（整体约快 10%），仅限 RTX 50 / Blackwell（如 G4）；T4/L4 开启会失败。")
+                    .font(.caption2)
+                    .foregroundColor(ltxFast ? .orange : .secondary)
+                    .opacity(isLtxModel ? 1.0 : 0.6)
+
+                Toggle("LTX Large Canvas 大画幅 (--ltx-large-canvas)", isOn: $ltxLargeCanvas)
+                    .opacity(isLtxModel ? 1.0 : 0.6)
+                Text("增强特写/大面积遮挡与 4K 画面细节，耗时约增至 2–3×；需约 ≥ 9 GB 空闲显存（推荐 L4 / G4）。")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+                    .opacity(isLtxModel ? 1.0 : 0.6)
+
+                Text("3. 超分增强参数")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(.secondary)
+
+                Picker("超分算法", selection: $upscale) {
+                    ForEach(JasnaUpscaleOption.all) { opt in
+                        Text(opt.label).tag(opt.value)
+                    }
+                }
+                Text(upscaleOption.desc)
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+
+                Picker("目标高度", selection: $upscaleHeight) {
+                    ForEach(JasnaUpscaleHeightOption.all) { opt in
+                        Text(opt.label).tag(opt.value)
+                    }
+                }
+                .disabled(upscale == "none")
+                .opacity(upscale == "none" ? 0.5 : 1.0)
+                Text(upscale == "none" ? "未开启超分时目标高度不生效。" : upscaleHeightOption.desc)
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+
+                Text("输出路径、暂存目录与磁盘安全检查均由执行节点配置自动决定。")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("高级编码 / LTX / 超分参数")
+                    Text(summaryText)
+                        .font(.caption2.monospaced())
+                        .foregroundColor(.secondary)
+                        .lineLimit(2)
+                }
             }
         }
     }
@@ -1190,6 +1390,11 @@ struct JasnaPublishTaskSheet: View {
 
         if let err = uploadSuffixError {
             store.showToast(.error, title: "上传后缀格式无效", detail: err)
+            return
+        }
+        if let encErr = encoderSettingsError {
+            advancedOpen = true
+            store.showToast(.error, title: "自定义编码参数格式无效", detail: encErr)
             return
         }
         if mode == "trial" && !model.hasPrefix("ltx") {

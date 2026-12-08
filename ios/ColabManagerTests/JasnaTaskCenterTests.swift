@@ -170,4 +170,51 @@ final class JasnaTaskCenterTests: XCTestCase {
         let sorted = TaskCenterHelpers.sortedRunningTasks(tasks)
         XCTAssertEqual(sorted.map(\.id), ["mt_old", "mt_ext", "mt_new"])
     }
+
+    func testAdvancedParamAdvisorValidationAndTips() {
+        XCTAssertNil(JasnaAdvancedParamAdvisor.validateEncoderSettings(""))
+        XCTAssertNil(JasnaAdvancedParamAdvisor.validateEncoderSettings("preset=p6,rc-lookahead=32"))
+        XCTAssertNotNil(JasnaAdvancedParamAdvisor.validateEncoderSettings("preset=p6 rc-lookahead=32"))
+        XCTAssertNotNil(JasnaAdvancedParamAdvisor.validateEncoderSettings("preset=p6;rm"))
+
+        let riskyParams = JasnaAdvancedParamValues(
+            codec: "av1",
+            cq: 24,
+            ltxOverlap: 41,
+            ltxVaeEncoder: "max",
+            ltxVaeDecoder: "auto",
+            ltxFast: true,
+            ltxLargeCanvas: true,
+            upscale: "rtx-super-res",
+            upscaleHeight: 1440,
+            encoderSettings: "preset=p5"
+        )
+        let tipIds = JasnaAdvancedParamAdvisor.companionTips(model: "ltx-undistilled", params: riskyParams).map(\.id)
+        XCTAssertTrue(tipIds.contains("ltx_fast"))
+        XCTAssertTrue(tipIds.contains("ltx_large_canvas"))
+        XCTAssertTrue(tipIds.contains("vae_max"))
+        XCTAssertTrue(tipIds.contains("high_overlap"))
+        XCTAssertTrue(tipIds.contains("codec_av1"))
+        XCTAssertTrue(tipIds.contains("rtx_super_res"))
+
+        let basicParams = JasnaAdvancedParamValues(
+            codec: "hevc",
+            cq: 18,
+            ltxOverlap: 17,
+            ltxVaeEncoder: "auto",
+            ltxVaeDecoder: "auto",
+            ltxFast: true,
+            ltxLargeCanvas: false,
+            upscale: "realplksr",
+            upscaleHeight: 2160,
+            encoderSettings: ""
+        )
+        let basicTipIds = JasnaAdvancedParamAdvisor.companionTips(model: "basicvsrpp", params: basicParams).map(\.id)
+        XCTAssertTrue(basicTipIds.contains("non_ltx"))
+        XCTAssertFalse(basicTipIds.contains("ltx_fast"))
+        XCTAssertTrue(basicTipIds.contains("realplksr_4k"))
+
+        let summary = JasnaAdvancedParamAdvisor.compactSummary(model: "basicvsrpp", params: basicParams)
+        XCTAssertEqual(summary, "HEVC CQ18 · realplksr 2160p")
+    }
 }

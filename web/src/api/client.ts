@@ -32,6 +32,7 @@ import type {
   LogLine,
   ManagedTask,
   NodeRcloneConfigResponse,
+  NodeScheduleCandidate,
   NotificationRecord,
   OAuthExchangeResponse,
   OAuthStartResponse,
@@ -1100,6 +1101,17 @@ export const api = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
+    }),
+  setJasnaNodeDispatchState: (nodeKey: string, disabled: boolean) =>
+    request<{
+      node_key: string;
+      disabled: boolean;
+      node: NodeScheduleCandidate;
+      snapshot: TaskPoolSnapshot;
+    }>('/api/jasna/nodes/dispatch-state', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ node_key: nodeKey, disabled }),
     }),
 };
 

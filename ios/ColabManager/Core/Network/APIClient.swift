@@ -1708,6 +1708,11 @@ final class APIClient {
         return try await request("/api/jasna/nodes/batch-deploy", method: "POST", body: payload, timeout: 60)
     }
 
+    func setJasnaNodeDispatchState(nodeKey: String, disabled: Bool) async throws -> SetNodeDispatchStateResponse {
+        let payload = SetNodeDispatchStateRequest(nodeKey: nodeKey, disabled: disabled)
+        return try await request("/api/jasna/nodes/dispatch-state", method: "POST", body: payload, timeout: 20)
+    }
+
     // MARK: - Independent Batch Downloads
 
     func listDownloads(session: String, force: Bool = false) async throws -> [DownloadBatchStatus] {

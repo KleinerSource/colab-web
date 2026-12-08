@@ -1338,6 +1338,7 @@ export interface NodeScheduleCandidate {
   running_task_label?: string;
   eligible_for_run: boolean;
   eligible_for_trial: boolean;
+  dispatch_disabled?: boolean;
   ineligible_reasons?: string[];
   license_cooldown_until?: string;
   colab_device_type?: string;

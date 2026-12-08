@@ -9,6 +9,7 @@ import {
   FileText,
   GripVertical,
   HardDrive,
+  Loader2,
   Monitor,
   Pause,
   Play,
@@ -70,10 +71,12 @@ interface JasnaTaskCenterPanelProps {
   colabRuntimeLimits?: ColabRuntimeLimits;
   loading?: boolean;
   busyTaskId?: string;
+  togglingNodeKey?: string | null;
   onRefresh: () => void;
   onOpenCreate: () => void;
   onOpenBatchDeploy: () => void;
   onOpenNodeManage: (nodeKey: string) => void;
+  onToggleNodeDispatch?: (nodeKey: string, disabled: boolean) => void | Promise<void>;
   onSelectTask: (task: ManagedTask) => void;
   onOpenLogs: (taskId: string) => void;
   onEditTask: (task: ManagedTask) => void;
@@ -102,10 +105,12 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
   colabRuntimeLimits,
   loading = false,
   busyTaskId = '',
+  togglingNodeKey = null,
   onRefresh,
   onOpenCreate,
   onOpenBatchDeploy,
   onOpenNodeManage,
+  onToggleNodeDispatch,
   onSelectTask,
   onOpenLogs,
   onEditTask,
@@ -819,9 +824,13 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
               const runningLabel =
                 node.running_task_label ||
                 (nodeRunningCount > 1 ? `修复中 (${nodeRunningCount})` : '修复中');
+              const isManuallyDisabled = Boolean(node.dispatch_disabled);
+              const isTogglingNode = togglingNodeKey === node.node_key;
               const isPaused = badge.label === '暂停';
               const badgeTooltip =
-                badge.label === '暂停'
+                badge.label === '已停用'
+                  ? node.ineligible_reasons?.[0] || '节点已手动停用（停止接收新任务）'
+                  : badge.label === '暂停'
                   ? node.colab_dispatch_block_reason ||
                     node.ineligible_reasons?.[0] ||
                     '剩余时间不足，暂停派发新任务'
@@ -834,6 +843,7 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                 !isDeploying &&
                 !deployFailed &&
                 !isPaused &&
+                !isManuallyDisabled &&
                 !node.colab_dispatch_blocked &&
                 ((!node.eligible_for_run && badge.label === '未就绪') ||
                   (badge.label === '满负荷' && !isRunningRepair)) &&
@@ -897,10 +907,17 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                   )
                 : null;
               return (
-                <button
+                <div
                   key={node.node_key}
-                  type="button"
+                  role="button"
+                  tabIndex={0}
                   onClick={() => onOpenNodeManage(node.node_key)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      onOpenNodeManage(node.node_key);
+                    }
+                  }}
                   title={
                     node.deploy_error
                       ? node.deploy_error
@@ -913,6 +930,8 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                       ? 'border-sky-500/40'
                       : deployFailed && !node.jasna_installed
                       ? 'border-rose-500/40'
+                      : isManuallyDisabled
+                      ? 'border-rose-500/35'
                       : isRunningRepair
                       ? 'border-emerald-500/45'
                       : isFullLoad
@@ -1163,7 +1182,45 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                       {node.ineligible_reasons![0]}
                     </div>
                   ) : null}
-                </button>
+                  {onToggleNodeDispatch && (
+                    <div
+                      className="flex items-center justify-between gap-2 pt-1.5 mt-auto border-t border-slate-200/60 dark:border-slate-800/70"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <span
+                        className={`text-[10px] truncate ${
+                          isManuallyDisabled
+                            ? 'text-rose-500 dark:text-rose-400 font-medium'
+                            : 'text-slate-500'
+                        }`}
+                      >
+                        {isManuallyDisabled ? '已停止接收新任务' : '允许接收任务下发'}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={isTogglingNode}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void onToggleNodeDispatch(node.node_key, !isManuallyDisabled);
+                        }}
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-medium shrink-0 cursor-pointer disabled:opacity-50 ${
+                          isManuallyDisabled
+                            ? 'border-emerald-500/35 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/25'
+                            : 'border-rose-500/30 bg-rose-500/10 text-rose-600 dark:text-rose-400 hover:bg-rose-500/20'
+                        }`}
+                      >
+                        {isTogglingNode ? (
+                          <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                        ) : isManuallyDisabled ? (
+                          <Play className="w-2.5 h-2.5 fill-current" />
+                        ) : (
+                          <Pause className="w-2.5 h-2.5" />
+                        )}
+                        <span>{isManuallyDisabled ? '启用' : '停用'}</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
               );
             })}
           </div>

@@ -204,6 +204,7 @@ type NodeScheduleCandidate struct {
 	RunningTaskLabel  string      `json:"running_task_label,omitempty"`
 	EligibleForRun           bool     `json:"eligible_for_run"`
 	EligibleForTrial         bool     `json:"eligible_for_trial"`
+	DispatchDisabled         bool     `json:"dispatch_disabled,omitempty"`
 	IneligibleReasons        []string `json:"ineligible_reasons,omitempty"`
 	LicenseCooldownUntil     string   `json:"license_cooldown_until,omitempty"`
 	ColabDeviceType          string   `json:"colab_device_type,omitempty"`

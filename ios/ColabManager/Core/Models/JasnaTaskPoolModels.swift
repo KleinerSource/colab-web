@@ -648,6 +648,7 @@ struct NodeScheduleCandidate: Codable, Identifiable, Equatable, Hashable {
     let runningTaskLabel: String
     let eligibleForRun: Bool
     let eligibleForTrial: Bool
+    let dispatchDisabled: Bool
     let ineligibleReasons: [String]
     let licenseCooldownUntil: String?
     let colabDeviceType: String?
@@ -705,6 +706,7 @@ struct NodeScheduleCandidate: Codable, Identifiable, Equatable, Hashable {
         case runningTaskLabel = "running_task_label"
         case eligibleForRun = "eligible_for_run"
         case eligibleForTrial = "eligible_for_trial"
+        case dispatchDisabled = "dispatch_disabled"
         case ineligibleReasons = "ineligible_reasons"
         case licenseCooldownUntil = "license_cooldown_until"
         case colabDeviceType = "colab_device_type"
@@ -764,6 +766,7 @@ struct NodeScheduleCandidate: Codable, Identifiable, Equatable, Hashable {
         runningTaskLabel = try c.decodeIfPresent(String.self, forKey: .runningTaskLabel) ?? ""
         eligibleForRun = try c.decodeIfPresent(Bool.self, forKey: .eligibleForRun) ?? false
         eligibleForTrial = try c.decodeIfPresent(Bool.self, forKey: .eligibleForTrial) ?? false
+        dispatchDisabled = try c.decodeIfPresent(Bool.self, forKey: .dispatchDisabled) ?? false
         ineligibleReasons = try c.decodeIfPresent([String].self, forKey: .ineligibleReasons) ?? []
         licenseCooldownUntil = try c.decodeIfPresent(String.self, forKey: .licenseCooldownUntil)
         colabDeviceType = try c.decodeIfPresent(String.self, forKey: .colabDeviceType)
@@ -1242,5 +1245,37 @@ struct BatchDeployNodesResponse: Codable {
         failed = try c.decodeIfPresent(Int.self, forKey: .failed) ?? 0
         queued = try c.decodeIfPresent(Bool.self, forKey: .queued) ?? false
         results = try c.decodeIfPresent([BatchDeployNodeResult].self, forKey: .results) ?? []
+    }
+}
+
+struct SetNodeDispatchStateRequest: Encodable {
+    let nodeKey: String
+    let disabled: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case nodeKey = "node_key"
+        case disabled
+    }
+}
+
+struct SetNodeDispatchStateResponse: Decodable {
+    let nodeKey: String
+    let disabled: Bool
+    let node: NodeScheduleCandidate?
+    let snapshot: TaskPoolSnapshot?
+
+    enum CodingKeys: String, CodingKey {
+        case nodeKey = "node_key"
+        case disabled
+        case node
+        case snapshot
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        nodeKey = try c.decodeIfPresent(String.self, forKey: .nodeKey) ?? ""
+        disabled = try c.decodeIfPresent(Bool.self, forKey: .disabled) ?? false
+        node = try c.decodeIfPresent(NodeScheduleCandidate.self, forKey: .node)
+        snapshot = try c.decodeIfPresent(TaskPoolSnapshot.self, forKey: .snapshot)
     }
 }

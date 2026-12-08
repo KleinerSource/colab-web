@@ -4,6 +4,13 @@
 
 ## [0.9.27] - 2026-12-08
 
+### 新增功能
+
+- **支持在「节点环境管理」与「任务中心」手动启用/停用算力节点（后端 + Web + iOS）**：
+  - **后端持久化与调度拦截（[`pool_models.go`](internal/jasna/pool_models.go)、[`task_pool_store.go`](internal/jasna/task_pool_store.go)、[`scheduler.go`](internal/jasna/scheduler.go)、[`manager.go`](internal/jasna/manager.go)、[`server.go`](internal/server/server.go)、[`handlers_task_pool.go`](internal/server/handlers_task_pool.go)）**：新增 `POST /api/jasna/nodes/dispatch-state` 接口，在 `TaskPoolStore` 中持久化 `disabled_nodes` 并在调度评价与 `DispatchNow` 手动派发阶段拦截已停用节点（停止接收新任务，已运行中任务不受影响），同步补充存储、调度与 HTTP 单元测试；
+  - **Web 端环境管理与任务中心（[`JasnaStudio.tsx`](web/src/pages/JasnaStudio.tsx)、[`JasnaTaskCenterPanel.tsx`](web/src/components/JasnaTaskCenterPanel.tsx)、[`JasnaCreateTaskModal.tsx`](web/src/components/JasnaCreateTaskModal.tsx)、[`constants/jasna.ts`](web/src/constants/jasna.ts)、[`client.ts`](web/src/api/client.ts)、[`types/index.ts`](web/src/types/index.ts)）**：在「节点环境管理」头部及任务中心节点卡片新增「停用节点 / 启用节点」操作按钮与「已停用」警示状态显示；
+  - **iOS 端同步接入（[`JasnaStudioView.swift`](ios/ColabManager/Features/Jasna/JasnaStudioView.swift)、[`JasnaEnvCardView.swift`](ios/ColabManager/Features/Jasna/JasnaEnvCardView.swift)、[`JasnaTaskCenterComponents.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCenterComponents.swift)、[`JasnaTaskCenterView.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCenterView.swift)、[`JasnaPublishTaskSheet.swift`](ios/ColabManager/Features/Jasna/JasnaPublishTaskSheet.swift)、[`JasnaTaskPoolModels.swift`](ios/ColabManager/Core/Models/JasnaTaskPoolModels.swift)、[`APIClient.swift`](ios/ColabManager/Core/Network/APIClient.swift)、[`ModelDecodingTests.swift`](ios/ColabManagerTests/ModelDecodingTests.swift)）**：环境卡片操作栏新增启停按钮与停用提示横幅，任务中心节点卡片支持长按快捷菜单及状态气泡提示，并补充解码单元测试。
+
 ### 界面优化
 
 - **精简 Jasna 历史任务卡片路径展示（Web + iOS）**：

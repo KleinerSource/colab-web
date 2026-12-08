@@ -321,6 +321,47 @@ func (s *Server) handleJasnaNodesReadiness(w http.ResponseWriter, r *http.Reques
 	})
 }
 
+type setJasnaNodeDispatchStateRequest struct {
+	NodeKey  string `json:"node_key"`
+	Disabled bool   `json:"disabled"`
+}
+
+func (s *Server) handleSetJasnaNodeDispatchState(w http.ResponseWriter, r *http.Request) {
+	if !s.requireJasna(w) {
+		return
+	}
+	var req setJasnaNodeDispatchStateRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "无效的节点状态更新请求体", "")
+		return
+	}
+	cleanKey := strings.TrimSpace(req.NodeKey)
+	if cleanKey == "" {
+		writeError(w, http.StatusBadRequest, "节点标识不能为空", "")
+		return
+	}
+	node, snap, err := s.jasna.SetNodeDispatchDisabled(r.Context(), cleanKey, req.Disabled)
+	if err != nil {
+		writeCLIError(w, http.StatusBadRequest, err)
+		return
+	}
+	nodeLabel := strings.TrimSpace(node.Name)
+	if nodeLabel == "" {
+		nodeLabel = cleanKey
+	}
+	if req.Disabled {
+		s.recordEvent(eventlog.LevelWarning, eventlog.CategoryJasna, "jasna.node_dispatch_disabled", fmt.Sprintf("手动停用节点 %s 任务派发", nodeLabel), "已停止向该节点下发新任务（运行中任务不受影响）", cleanKey, "", "jasna")
+	} else {
+		s.recordEvent(eventlog.LevelInfo, eventlog.CategoryJasna, "jasna.node_dispatch_enabled", fmt.Sprintf("恢复启用节点 %s 任务派发", nodeLabel), "已恢复向该节点下发新任务", cleanKey, "", "jasna")
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"node_key": cleanKey,
+		"disabled": req.Disabled,
+		"node":     node,
+		"snapshot": snap,
+	})
+}
+
 type batchDeployNodesRequest struct {
 	Nodes             []string `json:"nodes"`
 	Update            bool     `json:"update,omitempty"`

@@ -64,6 +64,7 @@ struct JasnaStudioView: View {
         store.activatingJasnaSessions.contains(selectedSession)
     }
     @State private var upgradingWorker = false
+    @State private var togglingDispatch = false
     @State private var confirmUpdate = false
     @State private var taskPendingCancel: JasnaTaskStatus?
     @State private var taskPendingDelete: JasnaTaskStatus?
@@ -87,6 +88,10 @@ struct JasnaStudioView: View {
     @State private var workspaceMode: Int = 0
     @State private var publishTarget: JasnaPublishSheetTarget?
     @State private var selectedManagedTask: ManagedTask?
+
+    private var currentNodeDispatchDisabled: Bool {
+        store.taskPool?.nodes.first(where: { $0.nodeKey == selectedSession })?.dispatchDisabled ?? false
+    }
 
     private var activeSessions: [SessionInfo] {
         var result: [SessionInfo] = []
@@ -899,6 +904,11 @@ struct JasnaStudioView: View {
                 },
                 onRetryDeployStage: { stage in
                     Task { await deploy(update: false, stage: stage) }
+                },
+                dispatchDisabled: currentNodeDispatchDisabled,
+                togglingDispatch: togglingDispatch,
+                onToggleDispatch: {
+                    Task { await toggleCurrentNodeDispatch() }
                 }
             )
         } else if loading {
@@ -1472,6 +1482,29 @@ struct JasnaStudioView: View {
             await loadOverview(silent: true, isPullRefresh: true)
         } catch {
             store.showToast(.error, title: "升级 Worker 失败", detail: error.localizedDescription)
+        }
+    }
+
+    private func toggleCurrentNodeDispatch() async {
+        guard sessionExists, !togglingDispatch else { return }
+        let nextDisabled = !currentNodeDispatchDisabled
+        togglingDispatch = true
+        defer { togglingDispatch = false }
+        do {
+            let resp = try await store.api.setJasnaNodeDispatchState(nodeKey: selectedSession, disabled: nextDisabled)
+            if let snap = resp.snapshot {
+                store.taskPool = snap
+            } else {
+                await store.refreshTaskPool()
+            }
+            let label = selectedSessionObj?.name ?? selectedSession
+            store.showToast(
+                .success,
+                title: nextDisabled ? "已停用节点「\(label)」" : "已启用节点「\(label)」",
+                detail: nextDisabled ? "已停止向该节点下发新任务，运行中任务不受影响" : "已恢复向该节点下发新任务"
+            )
+        } catch {
+            store.showToast(.error, title: nextDisabled ? "停用节点失败" : "启用节点失败", detail: error.localizedDescription)
         }
     }
 

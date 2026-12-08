@@ -1088,6 +1088,8 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
                             : !n.overview_ready && n.online
                             ? '探测中 (不可选)'
                             : '未部署 Jasna (不可选)'
+                          : n.dispatch_disabled
+                          ? '已停用'
                           : n.eligible_for_run
                           ? (n.free_slots ?? 0) > 0
                             ? '已就绪'
@@ -1156,6 +1158,8 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
                               : !n.overview_ready && n.online
                               ? '探测中 (不可选)'
                               : '未部署 Jasna (不可选)'
+                            : n.dispatch_disabled
+                            ? '已停用'
                             : n.eligible_for_run
                             ? (n.free_slots ?? 0) > 0
                               ? '已就绪'

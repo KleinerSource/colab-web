@@ -5660,3 +5660,133 @@ func TestPollOnlineSessionsDoesNotDeadlockWithColabActivityProvider(t *testing.T
 		t.Fatalf("expected vanished session overviewCache to be purged, got %+v", cached)
 	}
 }
+
+func TestSchedulerManualNodeDispatchDisableAndReenable(t *testing.T) {
+	tmp := t.TempDir()
+	sessionsPath := filepath.Join(tmp, "sessions.json")
+	_ = os.WriteFile(sessionsPath, []byte(`{"g4-ctrl":{"name":"g4-ctrl","endpoint":"ep-ctrl"}}`), 0o600)
+	store, err := config.NewStore(filepath.Join(tmp, "cfg.json"), config.AppOverrides{SessionConfigPath: sessionsPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if _, err := store.Update(func(c *config.AppConfig) {
+		c.Jasna.MaxConcurrent = 2
+		c.Jasna.AutoUpload = false
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var dispatchedCount int
+	var mu sync.Mutex
+	spy := &spyRunner{
+		onRun: func(args []string, script string) (colab.RunResult, error) {
+			if strings.Contains(script, workerReadySentinel) {
+				return colab.RunResult{Stdout: workerReadySentinel + "\n"}, nil
+			}
+			if strings.Contains(script, "task-submit") {
+				mu.Lock()
+				dispatchedCount++
+				idx := dispatchedCount
+				mu.Unlock()
+				return colab.RunResult{
+					Stdout: fmt.Sprintf(`%s{"id":"jasna_ctrl%03d","stage":"queued","model":"ltx-undistilled"}`+"\n", submitSentinel, idx),
+				}, nil
+			}
+			return colab.RunResult{}, nil
+		},
+	}
+
+	mgr := NewManager(spy, store, nil, nil)
+	mgr.mu.Lock()
+	mgr.workerReady["g4-ctrl"] = workerbin.SHA256()
+	mgr.mu.Unlock()
+	defer mgr.Shutdown()
+
+	nowISO := time.Now().UTC().Format(time.RFC3339)
+	mgr.poolStore.AddBatch([]ManagedTask{{
+		ID:          "mt_ctrl_01",
+		Title:       "ctrl-clip.mp4",
+		InputSource: "url",
+		InputItem:   &TaskInputItem{Source: "url", URL: "https://cdn.example.com/ctrl.mp4"},
+		Spec:        TaskSpec{Mode: "run", Model: "ltx-undistilled", AutoUpload: false, UploadMode: "none"},
+		Dispatch:    DispatchPolicy{Mode: DispatchModeAuto},
+		State:       StatePending,
+		CreatedAt:   nowISO,
+		UpdatedAt:   nowISO,
+	}})
+
+	ov := &DeviceOverview{
+		Session:       "g4-ctrl",
+		MaxConcurrent: 2,
+		GPUs:          []GPUStatus{{Index: 0, Name: "NVIDIA L4", MemTotalMB: 24576}},
+		Env: EnvStatus{
+			JasnaInstalled: true,
+			Activated:      true,
+			WorkerReady:    true,
+			WorkerVersion:  "2.6.9",
+			DiskFreeGB:     100,
+			ActiveSlots:    0,
+		},
+	}
+	mgr.mu.Lock()
+	mgr.overviewCache["g4-ctrl"] = overviewCacheEntry{fetchedAt: time.Now(), data: ov}
+	mgr.mu.Unlock()
+
+	// Disable node dispatch -> must mark unavailable and block both auto & manual dispatch
+	cand, snap, err := mgr.SetNodeDispatchDisabled(context.Background(), "g4-ctrl", true)
+	if err != nil {
+		t.Fatalf("SetNodeDispatchDisabled(true) failed: %v", err)
+	}
+	if !cand.DispatchDisabled || cand.EligibleForRun || cand.EligibleForTrial || cand.FreeSlots != 0 || cand.Score != -1 {
+		t.Fatalf("expected disabled candidate to block run/trial and reset slots/score, got %+v", cand)
+	}
+	if len(cand.IneligibleReasons) == 0 || !strings.Contains(cand.IneligibleReasons[0], "已手动停用") {
+		t.Fatalf("expected manual disable reason, got %v", cand.IneligibleReasons)
+	}
+	if snap.Summary.ReadyNodes != 0 || snap.Summary.FreeSlots != 0 {
+		t.Fatalf("expected snapshot summary ready_nodes=0 free_slots=0, got %+v", snap.Summary)
+	}
+
+	mgr.scheduler.runDispatchCycle()
+	mt, _ := mgr.GetManagedTask("mt_ctrl_01")
+	if mt.State != StatePending {
+		t.Fatalf("expected task to stay pending while node disabled, got state=%s reason=%q", mt.State, mt.WaitReason)
+	}
+	if !strings.Contains(mt.WaitReason, "已手动停用") {
+		t.Fatalf("expected wait_reason to mention manual disable, got %q", mt.WaitReason)
+	}
+
+	if _, err := mgr.DispatchNowManagedTask(context.Background(), "mt_ctrl_01", DispatchNowRequest{TargetNode: "g4-ctrl"}); err == nil || !strings.Contains(err.Error(), "已手动停用") {
+		t.Fatalf("expected manual DispatchNow to fail on disabled node, got %v", err)
+	}
+
+	mu.Lock()
+	cntBeforeEnable := dispatchedCount
+	mu.Unlock()
+	if cntBeforeEnable != 0 {
+		t.Fatalf("expected 0 dispatches while node disabled, got %d", cntBeforeEnable)
+	}
+
+	// Re-enable node dispatch -> node becomes eligible again and can receive dispatch
+	candEnabled, _, err := mgr.SetNodeDispatchDisabled(context.Background(), "g4-ctrl", false)
+	if err != nil {
+		t.Fatalf("SetNodeDispatchDisabled(false) failed: %v", err)
+	}
+	if candEnabled.DispatchDisabled || !candEnabled.EligibleForRun || !candEnabled.EligibleForTrial || candEnabled.FreeSlots != 1 || candEnabled.AutoDispatchLimit != 1 {
+		t.Fatalf("expected re-enabled candidate ready with 1 free slot, got %+v", candEnabled)
+	}
+
+	mgr.scheduler.runDispatchCycle()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		mt, _ = mgr.GetManagedTask("mt_ctrl_01")
+		if mt.State == StateRunning && mt.AssignedNode == "g4-ctrl" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if mt.State != StateRunning || mt.AssignedNode != "g4-ctrl" {
+		t.Fatalf("expected mt_ctrl_01 dispatched to g4-ctrl after re-enable, got state=%s node=%q", mt.State, mt.AssignedNode)
+	}
+}

@@ -15,6 +15,7 @@ enum TaskCenterHelpers {
         let isDeploying = node.deployBusy || node.deployStage == "queued" || node.deployStage == "deploying"
         if isDeploying || !node.overviewReady { return 5 }
         if !node.jasnaInstalled { return 6 }
+        if node.dispatchDisabled { return 3 }
         if !node.activated { return 4 }
         if !node.eligibleForRun { return 3 }
         let count = runningCount ?? max(node.runningTaskCount, node.activeSlots)
@@ -185,6 +186,7 @@ enum TaskCenterHelpers {
         if node.deployBusy || node.deployStage == "deploying" { return ("部署中", .blue) }
         if node.deployStage == "failed" && !node.jasnaInstalled { return ("部署失败", .red) }
         if !node.overviewReady { return ("探测中", .blue) }
+        if node.dispatchDisabled { return ("已停用", .red) }
         if !node.jasnaInstalled { return ("未部署", .red) }
         if !node.activated { return ("未激活", .orange) }
         if node.colabDispatchBlocked && (node.licenseCooldownUntil ?? "").isEmpty {
@@ -384,6 +386,7 @@ struct TaskCenterNodeCard: View {
     let node: NodeScheduleCandidate
     var colabCreatedAt: String? = nil
     var colabMaxRuntimeHours: Double? = nil
+    var onToggleDispatch: ((Bool) -> Void)? = nil
     let onSelect: () -> Void
 
     @State private var showBadgeReasonPopover = false
@@ -428,7 +431,15 @@ struct TaskCenterNodeCard: View {
         badge.label == "暂停"
     }
 
+    private var isDisabled: Bool {
+        node.dispatchDisabled
+    }
+
     private var pauseReasonText: String? {
+        if isDisabled {
+            let reason = (node.ineligibleReasons.first ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return reason.isEmpty ? "节点已手动停用（停止接收新任务）" : reason
+        }
         let reason = (node.colabDispatchBlockReason ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if !reason.isEmpty { return reason }
         let fallback = (node.ineligibleReasons.first ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -437,7 +448,7 @@ struct TaskCenterNodeCard: View {
 
     private var cardBorderTint: Color? {
         if isDeploying { return .blue }
-        if deployFailed && !node.jasnaInstalled { return .red }
+        if (deployFailed && !node.jasnaInstalled) || isDisabled { return .red }
         if isRunningTask { return .green }
         if isFullLoad || isPaused { return .orange }
         return nil
@@ -536,7 +547,7 @@ struct TaskCenterNodeCard: View {
                         )
                     }
                 }
-                if isPaused, let reason = pauseReasonText {
+                if (isPaused || isDisabled), let reason = pauseReasonText {
                     Button {
                         HapticManager.selection()
                         showBadgeReasonPopover = true
@@ -551,10 +562,10 @@ struct TaskCenterNodeCard: View {
                     .buttonStyle(.plain)
                     .popover(isPresented: $showBadgeReasonPopover, attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
                         PopoverTooltipCard(
-                            title: "暂停派发原因",
+                            title: isDisabled ? "节点已停用" : "暂停派发原因",
                             message: reason,
                             icon: "pause.circle.fill",
-                            tint: .orange
+                            tint: isDisabled ? .red : .orange
                         )
                     }
                 } else {
@@ -715,7 +726,7 @@ struct TaskCenterNodeCard: View {
                         }
                     }
                 }
-            } else if badge.label == "未就绪", !node.ineligibleReasons.isEmpty {
+            } else if !isDisabled, badge.label == "未就绪", !node.ineligibleReasons.isEmpty {
                 InfoTooltipBadge(
                     label: "未就绪原因",
                     title: "节点暂不可调度",
@@ -730,6 +741,18 @@ struct TaskCenterNodeCard: View {
         .appCard(padding: 12, tint: cardTint)
         .contentShape(Rectangle())
         .onTapGesture(perform: onSelect)
+        .contextMenu {
+            if let onToggleDispatch {
+                Button {
+                    onToggleDispatch(!isDisabled)
+                } label: {
+                    Label(
+                        isDisabled ? "启用节点" : "停用节点",
+                        systemImage: isDisabled ? "play.circle" : "pause.circle"
+                    )
+                }
+            }
+        }
     }
 }
 

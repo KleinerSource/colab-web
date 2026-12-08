@@ -438,7 +438,12 @@ struct JasnaTaskCenterView: View {
                             TaskCenterNodeCard(
                                 node: node,
                                 colabCreatedAt: colabMeta?.createdAt,
-                                colabMaxRuntimeHours: colabMeta?.maxRuntimeHours
+                                colabMaxRuntimeHours: colabMeta?.maxRuntimeHours,
+                                onToggleDispatch: { disabled in
+                                    Task {
+                                        await toggleNodeDispatch(node: node, disabled: disabled)
+                                    }
+                                }
                             ) {
                                 onSelectNodeManage(node.nodeKey)
                             }
@@ -772,6 +777,24 @@ struct JasnaTaskCenterView: View {
             await store.refreshTaskPool()
         } catch {
             store.showToast(.error, title: "操作失败", detail: error.localizedDescription)
+        }
+    }
+
+    private func toggleNodeDispatch(node: NodeScheduleCandidate, disabled: Bool) async {
+        do {
+            let resp = try await store.api.setJasnaNodeDispatchState(nodeKey: node.nodeKey, disabled: disabled)
+            if let snap = resp.snapshot {
+                store.taskPool = snap
+            } else {
+                await store.refreshTaskPool()
+            }
+            store.showToast(
+                .success,
+                title: disabled ? "已停用节点「\(node.name)」" : "已启用节点「\(node.name)」",
+                detail: disabled ? "已停止向该节点下发新任务，运行中任务不受影响" : "已恢复向该节点下发新任务"
+            )
+        } catch {
+            store.showToast(.error, title: disabled ? "停用节点失败" : "启用节点失败", detail: error.localizedDescription)
         }
     }
 }

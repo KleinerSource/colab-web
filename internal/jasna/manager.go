@@ -5339,6 +5339,14 @@ func (m *Manager) EvaluateNodeReadiness(ctx context.Context) []NodeScheduleCandi
 	return m.scheduler.EvaluateNodes(ctx)
 }
 
+// SetNodeDispatchDisabled toggles whether a compute node accepts new task dispatches.
+func (m *Manager) SetNodeDispatchDisabled(ctx context.Context, nodeKey string, disabled bool) (NodeScheduleCandidate, TaskPoolSnapshot, error) {
+	if m.scheduler == nil {
+		return NodeScheduleCandidate{}, TaskPoolSnapshot{}, errors.New("多节点调度器未初始化")
+	}
+	return m.scheduler.SetNodeDispatchDisabled(ctx, nodeKey, disabled)
+}
+
 // EmitTaskPoolSnapshot immediately pushes an updated multi-node task pool snapshot to SSE subscribers.
 func (m *Manager) EmitTaskPoolSnapshot() {
 	if m.scheduler != nil {

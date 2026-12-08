@@ -148,3 +148,45 @@ func TestTaskPoolStoreTerminalEvictionCap(t *testing.T) {
 		t.Fatalf("expected oldest terminal task mt_00000002 to be evicted first")
 	}
 }
+
+func TestTaskPoolStoreDisabledNodesPersistence(t *testing.T) {
+	tmp := t.TempDir()
+	storePath := filepath.Join(tmp, "jasna-task-pool.json")
+	store := NewTaskPoolStore(storePath)
+
+	if store.IsNodeDispatchDisabled("ssh::gpu1") {
+		t.Fatal("expected initial ssh::gpu1 dispatch enabled")
+	}
+	if !store.SetNodeDispatchDisabled("ssh::gpu1", true) {
+		t.Fatal("expected SetNodeDispatchDisabled(true) to report changed")
+	}
+	if store.SetNodeDispatchDisabled("ssh::gpu1", true) {
+		t.Fatal("expected idempotent SetNodeDispatchDisabled(true) to return false")
+	}
+	if !store.IsNodeDispatchDisabled("ssh::gpu1") {
+		t.Fatal("expected ssh::gpu1 disabled")
+	}
+	// Also normalize default-scoped colab key equivalently
+	if !store.SetNodeDispatchDisabled("default::colab1", true) {
+		t.Fatal("expected SetNodeDispatchDisabled on default::colab1 to report changed")
+	}
+	if !store.IsNodeDispatchDisabled("colab1") {
+		t.Fatal("expected normalized lookup for colab1 to report disabled")
+	}
+
+	reloaded := NewTaskPoolStore(storePath)
+	if !reloaded.IsNodeDispatchDisabled("ssh::gpu1") || !reloaded.IsNodeDispatchDisabled("default::colab1") {
+		t.Fatalf("expected disabled nodes to survive reload, got %v", reloaded.ListDisabledNodes())
+	}
+
+	if !reloaded.SetNodeDispatchDisabled("ssh::gpu1", false) {
+		t.Fatal("expected re-enabling ssh::gpu1 to report changed")
+	}
+	reloaded2 := NewTaskPoolStore(storePath)
+	if reloaded2.IsNodeDispatchDisabled("ssh::gpu1") {
+		t.Fatal("expected re-enabled ssh::gpu1 to stay enabled after reload")
+	}
+	if !reloaded2.IsNodeDispatchDisabled("colab1") {
+		t.Fatal("expected colab1 to remain disabled")
+	}
+}

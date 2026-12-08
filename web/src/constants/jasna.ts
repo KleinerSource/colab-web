@@ -706,6 +706,12 @@ export function getNodeReadinessBadge(node: NodeScheduleCandidate): {
       cls: 'border-sky-500/30 bg-sky-500/15 text-sky-600 dark:text-sky-400',
     };
   }
+  if (node.dispatch_disabled) {
+    return {
+      label: '已停用',
+      cls: 'border-rose-500/35 bg-rose-500/15 text-rose-600 dark:text-rose-400',
+    };
+  }
   if (!node.jasna_installed) {
     return {
       label: '未部署',
@@ -750,6 +756,7 @@ export function getNodeOverviewSortRank(node: NodeScheduleCandidate, runningCoun
     node.deploy_stage === 'deploying';
   if (isDeploying || !node.overview_ready) return 5;
   if (!node.jasna_installed) return 6;
+  if (node.dispatch_disabled) return 3;
   if (!node.activated) return 4;
   if (!node.eligible_for_run) return 3;
   if (runningCount > 0) return 0;

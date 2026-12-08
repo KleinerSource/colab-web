@@ -20,6 +20,7 @@ import {
   KeyRound,
   ListOrdered,
   Loader2,
+  Pause,
   Play,
   Plus,
   RefreshCw,
@@ -228,6 +229,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   const [localTaskPool, setLocalTaskPool] = useState<TaskPoolSnapshot | null>(null);
   const [loadingTaskPool, setLoadingTaskPool] = useState(false);
   const [busyPoolTaskId, setBusyPoolTaskId] = useState('');
+  const [togglingNodeKey, setTogglingNodeKey] = useState<string | null>(null);
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [createModalPresetId, setCreateModalPresetId] = useState<string | null>(null);
   const [createModalGpuIndex, setCreateModalGpuIndex] = useState<string>('');
@@ -325,6 +327,11 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   });
   const sessionExists = Boolean(session && manageableSessions.some((s) => getSessionKey(s) === session));
   const selectedSessInfo = manageableSessions.find((s) => getSessionKey(s) === session) || null;
+  const currentNodeCandidate = useMemo(
+    () => effectiveTaskPool?.nodes?.find((n) => n.node_key === session) ?? null,
+    [effectiveTaskPool, session]
+  );
+  const currentNodeDispatchDisabled = Boolean(currentNodeCandidate?.dispatch_disabled);
   const terminalModalSessionInfo = terminalModalTarget
     ? manageableSessions.find((s) => getSessionKey(s) === terminalModalTarget.session) || null
     : null;
@@ -1164,6 +1171,40 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
       '已触发派发'
     );
   };
+
+  const handleToggleNodeDispatch = useCallback(
+    async (nodeKey: string, disabled: boolean) => {
+      if (!nodeKey) return;
+      setTogglingNodeKey(nodeKey);
+      try {
+        const res = await api.setJasnaNodeDispatchState(nodeKey, disabled);
+        if (res.snapshot) {
+          setLocalTaskPool(res.snapshot);
+          onTaskPoolChange?.(res.snapshot);
+        }
+        const label =
+          res.node?.name ||
+          effectiveTaskPool?.nodes?.find((n) => n.node_key === nodeKey)?.name ||
+          nodeKey;
+        pushToast({
+          type: 'success',
+          title: disabled ? `已停用节点「${label}」` : `已启用节点「${label}」`,
+          detail: disabled
+            ? '已停止向该节点下发新任务，正在运行的任务不受影响'
+            : '已恢复向该节点下发新任务',
+        });
+      } catch (err) {
+        pushToast({
+          type: 'error',
+          title: disabled ? '停用节点失败' : '启用节点失败',
+          detail: err instanceof Error ? err.message : String(err),
+        });
+      } finally {
+        setTogglingNodeKey(null);
+      }
+    },
+    [effectiveTaskPool?.nodes, onTaskPoolChange, pushToast]
+  );
 
   const handleCancelManagedTask = async (mt: ManagedTask) => {
     const isQueued = mt.state === 'pending' || mt.state === 'paused';
@@ -2247,10 +2288,12 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
           colabRuntimeLimits={colabRuntimeLimits}
           loading={loadingTaskPool}
           busyTaskId={busyPoolTaskId}
+          togglingNodeKey={togglingNodeKey}
           onRefresh={() => void fetchTaskPool(false, true)}
           onOpenCreate={() => openCreateModal(null)}
           onOpenBatchDeploy={() => setBatchDeployOpen(true)}
           onOpenNodeManage={(nodeKey) => selectNodeSession(nodeKey, true)}
+          onToggleNodeDispatch={handleToggleNodeDispatch}
           onSelectTask={(mt) => setDetailManagedTaskId(mt.id)}
           onOpenLogs={(id) => openManagedLogs(id)}
           onEditTask={openEditManagedModal}
@@ -2326,6 +2369,12 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                     '在线就绪'
                   )}
                 </span>
+                {currentNodeDispatchDisabled && (
+                  <span className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full border border-rose-500/35 bg-rose-500/15 text-rose-600 dark:text-rose-400 font-semibold shrink-0">
+                    <Pause className="w-2.5 h-2.5 shrink-0" />
+                    已停用派发
+                  </span>
+                )}
                 {isColabNode && runtimeStats && (
                   <span
                     title={`剩余 ${runtimeStats.remainingText} · 预计 ${runtimeStats.expiresAtText} 回收（上限 ${formatRuntimeHours(runtimeStats.maxRuntimeHours)}h）`}
@@ -2424,8 +2473,50 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                     )}
                   </>
                 )}
+                <button
+                  type="button"
+                  onClick={() => void handleToggleNodeDispatch(session, !currentNodeDispatchDisabled)}
+                  disabled={togglingNodeKey === session}
+                  title={
+                    currentNodeDispatchDisabled
+                      ? '启用该节点，恢复自动与手动任务下发'
+                      : '停用后停止向该节点下发新任务，正在运行的任务不受影响'
+                  }
+                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 sm:px-2 sm:py-1 rounded-lg text-[11px] font-medium border cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                    currentNodeDispatchDisabled
+                      ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/25'
+                      : 'border-rose-500/35 bg-rose-500/10 text-rose-600 dark:text-rose-400 hover:bg-rose-500/20'
+                  }`}
+                >
+                  {togglingNodeKey === session ? (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  ) : currentNodeDispatchDisabled ? (
+                    <Play className="w-3 h-3 fill-current" />
+                  ) : (
+                    <Pause className="w-3 h-3" />
+                  )}
+                  {currentNodeDispatchDisabled ? '启用节点' : '停用节点'}
+                </button>
               </div>
             </div>
+
+            {currentNodeDispatchDisabled && (
+              <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-xs text-rose-600 dark:text-rose-300 flex flex-wrap items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 min-w-0">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-rose-500 dark:text-rose-400" />
+                  <span>该节点已手动停用，暂停接收新任务下发（当前运行中的任务不受影响）</span>
+                </span>
+                <button
+                  type="button"
+                  disabled={togglingNodeKey === session}
+                  onClick={() => void handleToggleNodeDispatch(session, false)}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border border-emerald-500/40 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/25 text-[11px] font-semibold cursor-pointer disabled:opacity-50 shrink-0"
+                >
+                  <Play className="w-2.5 h-2.5 fill-current" />
+                  立即启用
+                </button>
+              </div>
+            )}
 
             {/* Single Unified Compact Metric Strip + Environment Badges */}
             <div className="rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 px-3 py-2 space-y-2">

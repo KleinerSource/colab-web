@@ -16,17 +16,19 @@ import (
 const maxPersistedPoolTasks = 1000
 
 type persistedTaskPoolFile struct {
-	Version int           `json:"version"`
-	Tasks   []ManagedTask `json:"tasks"`
+	Version       int           `json:"version"`
+	Tasks         []ManagedTask `json:"tasks"`
+	DisabledNodes []string      `json:"disabled_nodes,omitempty"`
 }
 
 // TaskPoolStore persists all ManagedTask configurations, dispatch policies, queue order, and attempt history locally.
 type TaskPoolStore struct {
-	mu        sync.Mutex
-	path      string
-	tasks     map[string]ManagedTask
-	lastBytes []byte
-	onEvict   func([]string)
+	mu            sync.Mutex
+	path          string
+	tasks         map[string]ManagedTask
+	disabledNodes map[string]bool
+	lastBytes     []byte
+	onEvict       func([]string)
 }
 
 // SetEvictHook registers a callback invoked (outside the store lock) when terminal tasks are evicted.
@@ -39,8 +41,9 @@ func (s *TaskPoolStore) SetEvictHook(fn func([]string)) {
 // NewTaskPoolStore loads persisted tasks from filePath (or runs in-memory when filePath is empty).
 func NewTaskPoolStore(filePath string) *TaskPoolStore {
 	s := &TaskPoolStore{
-		path:  strings.TrimSpace(filePath),
-		tasks: make(map[string]ManagedTask),
+		path:          strings.TrimSpace(filePath),
+		tasks:         make(map[string]ManagedTask),
+		disabledNodes: make(map[string]bool),
 	}
 	s.load()
 	return s
@@ -130,6 +133,11 @@ func (s *TaskPoolStore) load() {
 	var file persistedTaskPoolFile
 	if err := json.Unmarshal(data, &file); err != nil {
 		return
+	}
+	for _, rawKey := range file.DisabledNodes {
+		if nk := inFlightKey(rawKey); nk != "" {
+			s.disabledNodes[nk] = true
+		}
 	}
 	now := time.Now()
 	nowISO := now.UTC().Format(time.RFC3339)
@@ -523,12 +531,24 @@ func (s *TaskPoolStore) trimAndPersistLocked() ([]string, func([]string)) {
 	}
 	sortManagedTasksForList(all)
 
+	var disabledList []string
+	if len(s.disabledNodes) > 0 {
+		disabledList = make([]string, 0, len(s.disabledNodes))
+		for k, v := range s.disabledNodes {
+			if v {
+				disabledList = append(disabledList, k)
+			}
+		}
+		sort.Strings(disabledList)
+	}
+
 	if s.path == "" {
 		return evicted, hook
 	}
 	payload, err := json.MarshalIndent(persistedTaskPoolFile{
-		Version: 1,
-		Tasks:   all,
+		Version:       1,
+		Tasks:         all,
+		DisabledNodes: disabledList,
 	}, "", "  ")
 	if err != nil {
 		return evicted, hook
@@ -550,6 +570,71 @@ func (s *TaskPoolStore) trimAndPersistLocked() ([]string, func([]string)) {
 	}
 	s.lastBytes = payload
 	return evicted, hook
+}
+
+// IsNodeDispatchDisabled returns true if the canonical node key is manually disabled from receiving dispatches.
+func (s *TaskPoolStore) IsNodeDispatchDisabled(nodeKey string) bool {
+	if s == nil {
+		return false
+	}
+	nk := inFlightKey(nodeKey)
+	if nk == "" {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.disabledNodes[nk]
+}
+
+// SetNodeDispatchDisabled marks or unmarks a node key as manually disabled from receiving dispatches and persists the state.
+func (s *TaskPoolStore) SetNodeDispatchDisabled(nodeKey string, disabled bool) bool {
+	if s == nil {
+		return false
+	}
+	nk := inFlightKey(nodeKey)
+	if nk == "" {
+		return false
+	}
+	s.mu.Lock()
+	if s.disabledNodes == nil {
+		s.disabledNodes = make(map[string]bool)
+	}
+	cur := s.disabledNodes[nk]
+	if cur == disabled {
+		s.mu.Unlock()
+		return false
+	}
+	if disabled {
+		s.disabledNodes[nk] = true
+	} else {
+		delete(s.disabledNodes, nk)
+	}
+	evicted, hook := s.trimAndPersistLocked()
+	s.mu.Unlock()
+	if hook != nil && len(evicted) > 0 {
+		hook(evicted)
+	}
+	return true
+}
+
+// ListDisabledNodes returns a sorted list of canonical node keys currently disabled from receiving dispatches.
+func (s *TaskPoolStore) ListDisabledNodes() []string {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.disabledNodes) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(s.disabledNodes))
+	for k, v := range s.disabledNodes {
+		if v {
+			out = append(out, k)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // ClearLastBytesForTest resets cached payload bytes (used in unit tests).

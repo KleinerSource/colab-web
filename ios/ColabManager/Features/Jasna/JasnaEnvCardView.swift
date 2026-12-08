@@ -36,6 +36,9 @@ struct JasnaEnvCardView: View {
     var onOpenCloudFiles: (() -> Void)? = nil
     var onOpenDiskFiles: ((JasnaDiskFileTarget) -> Void)? = nil
     var onRetryDeployStage: ((String) -> Void)? = nil
+    var dispatchDisabled: Bool = false
+    var togglingDispatch: Bool = false
+    var onToggleDispatch: (() -> Void)? = nil
 
     @ViewBuilder
     private func diskActionContainer<Content: View>(
@@ -259,6 +262,14 @@ struct JasnaEnvCardView: View {
                     if hasRuntimeLimit, let createdAt = sessionCreatedAt, !createdAt.isEmpty {
                         ColabReclaimTimeBadge(createdAt: createdAt, maxRuntimeHours: sessionMaxRuntimeHours)
                     }
+                    if dispatchDisabled {
+                        StatusBadge(
+                            text: "已停用派发",
+                            color: .red,
+                            icon: "pause.circle.fill",
+                            compact: true
+                        )
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -281,6 +292,10 @@ struct JasnaEnvCardView: View {
 
             if let deploy = overview.deploy, shouldShowDeployBanner {
                 deployBanner(deploy)
+            }
+
+            if dispatchDisabled {
+                dispatchDisabledBanner
             }
 
             Divider().opacity(0.45)
@@ -771,6 +786,44 @@ struct JasnaEnvCardView: View {
         }
     }
 
+    private var dispatchDisabledBanner: some View {
+        HStack(alignment: .center, spacing: 8) {
+            Image(systemName: "pause.circle.fill")
+                .font(.caption.weight(.semibold))
+                .foregroundColor(.red)
+            Text("当前节点已手动停用，暂停接收新任务下发（运行中任务不受影响）")
+                .font(.caption2)
+                .foregroundColor(AppTheme.readableTint(.red, for: colorScheme))
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(Color.red.opacity(colorScheme == .dark ? 0.14 : 0.08))
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(Color.red.opacity(0.28), lineWidth: 0.7)
+        )
+    }
+
+    @ViewBuilder
+    private func dispatchToggleButton(fullWidth: Bool = false) -> some View {
+        if let onToggleDispatch {
+            ActionPillButton(
+                title: dispatchDisabled ? "启用节点" : "停用节点",
+                icon: dispatchDisabled ? "play.circle.fill" : "pause.circle",
+                tint: dispatchDisabled ? .green : .red,
+                variant: dispatchDisabled ? .primary : .tinted,
+                size: .compact,
+                isLoading: togglingDispatch,
+                fullWidth: fullWidth,
+                action: onToggleDispatch
+            )
+            .disabled(togglingDispatch)
+        }
+    }
+
     private var actionBar: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let deploy = overview.deploy, deploy.stage == "deploying" {
@@ -794,6 +847,7 @@ struct JasnaEnvCardView: View {
                             action: onPreflight
                         )
                     }
+                    dispatchToggleButton()
                 }
             } else if !overview.env.jasnaInstalled {
                 let needsWorkerUpgrade = overview.env.workerUpgradePending == true && onUpgradeWorker != nil
@@ -873,6 +927,7 @@ struct JasnaEnvCardView: View {
                         }
                     }
                 }
+                dispatchToggleButton(fullWidth: true)
             } else {
                 FlowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
                     if overview.env.workerUpgradePending == true, let onUpgradeWorker {
@@ -908,6 +963,7 @@ struct JasnaEnvCardView: View {
                             action: onPreflight
                         )
                     }
+                    dispatchToggleButton()
                 }
             }
         }

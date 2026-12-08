@@ -522,8 +522,9 @@ func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 			DownloadDir:   nodeDownloadDir,
 			OutputDir:     nodeOutputDir,
 			MaxConcurrent: hardMaxConc,
-			InFlightSlots: inFlightCopy[nkKey],
-			GPUCount:      sess.GPUCount,
+			InFlightSlots:    inFlightCopy[nkKey],
+			GPUCount:         sess.GPUCount,
+			DispatchDisabled: s.poolStore != nil && s.poolStore.IsNodeDispatchDisabled(nodeKey),
 		}
 		if cand.Name == "" {
 			cand.Name = nodeKey
@@ -754,6 +755,9 @@ func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 
 		// Base completeness checks
 		var trialReasons []string
+		if cand.DispatchDisabled {
+			trialReasons = append(trialReasons, manualNodeDispatchDisabledReason)
+		}
 		if !cand.JasnaInstalled {
 			trialReasons = append(trialReasons, "未部署 Jasna")
 		}
@@ -826,7 +830,7 @@ func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 					cand.ColabDispatchMinHours = math.Round((float64(minMins)/60.0)*100) / 100
 					// Only mark idle, unblocked, and non-overloaded Colab nodes as paused due to low remaining time.
 					// Running or overloaded nodes remain eligible_for_run with free_slots=0 so UI displays 满负荷 instead of 暂停/未就绪.
-					if cand.Online && cand.OverviewReady && cand.JasnaInstalled && !cand.DeployBusy && !inLicenseCooldown && cand.ActiveSlots == 0 && baseFreeSlots > 0 {
+					if cand.Online && cand.OverviewReady && cand.JasnaInstalled && !cand.DeployBusy && !inLicenseCooldown && !cand.DispatchDisabled && cand.ActiveSlots == 0 && baseFreeSlots > 0 {
 						cand.ColabDispatchBlocked = true
 						cand.ColabDispatchBlockReason = fmt.Sprintf(
 							"%s 剩余时间不足（剩 %s < 派发下限 %s），暂停派发新任务",
@@ -843,16 +847,16 @@ func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 			trialReasons = append(trialReasons, cand.ColabDispatchBlockReason)
 		}
 
-		cand.EligibleForTrial = cand.Online && cand.OverviewReady && cand.JasnaInstalled && !cand.DeployBusy && !inLicenseCooldown && !cand.ColabDispatchBlocked && len(trialReasons) == 0
+		cand.EligibleForTrial = cand.Online && cand.OverviewReady && cand.JasnaInstalled && !cand.DeployBusy && !inLicenseCooldown && !cand.DispatchDisabled && !cand.ColabDispatchBlocked && len(trialReasons) == 0
 
 		runReasons := append([]string(nil), trialReasons...)
 		if cand.JasnaInstalled && !cand.Activated {
 			runReasons = append(runReasons, "未在线激活")
 		}
 		cand.IneligibleReasons = runReasons
-		cand.EligibleForRun = cand.Online && cand.OverviewReady && cand.JasnaInstalled && cand.Activated && !cand.DeployBusy && !inLicenseCooldown && !cand.ColabDispatchBlocked && len(runReasons) == 0
+		cand.EligibleForRun = cand.Online && cand.OverviewReady && cand.JasnaInstalled && cand.Activated && !cand.DeployBusy && !inLicenseCooldown && !cand.DispatchDisabled && !cand.ColabDispatchBlocked && len(runReasons) == 0
 
-		if cand.ColabDispatchBlocked {
+		if cand.DispatchDisabled || cand.ColabDispatchBlocked {
 			cand.FreeSlots = 0
 		} else {
 			cand.FreeSlots = baseFreeSlots
@@ -882,7 +886,7 @@ func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 }
 
 func scoreNodeCandidate(c NodeScheduleCandidate) float64 {
-	if !c.Online || !c.OverviewReady || !c.JasnaInstalled || c.DeployBusy {
+	if !c.Online || !c.OverviewReady || !c.JasnaInstalled || c.DeployBusy || c.DispatchDisabled {
 		return -1
 	}
 	bestFreeVRAMGB := 0.0
@@ -1013,6 +1017,9 @@ func checkNodeEligibleForTaskWithForce(cand NodeScheduleCandidate, task ManagedT
 	}
 	if cand.DeployBusy {
 		return false, "正在部署中"
+	}
+	if cand.DispatchDisabled {
+		return false, manualNodeDispatchDisabledReason
 	}
 	if cand.LicenseCooldownUntil != "" {
 		if until, ok := parseTaskTimestamp(cand.LicenseCooldownUntil); ok {
@@ -3984,6 +3991,9 @@ func nodeOverviewSortRank(n NodeScheduleCandidate, runningCount int) int {
 	if !n.JasnaInstalled {
 		return 6
 	}
+	if n.DispatchDisabled {
+		return 3
+	}
 	if !n.Activated {
 		return 4
 	}
@@ -5186,4 +5196,35 @@ func (s *Scheduler) DeleteTask(ctx context.Context, id string) error {
 	}
 	s.emitSnapshot(true)
 	return nil
+}
+
+const manualNodeDispatchDisabledReason = "节点已手动停用（停止接收新任务）"
+
+// SetNodeDispatchDisabled toggles whether a compute node accepts new task dispatches and persists the state.
+func (s *Scheduler) SetNodeDispatchDisabled(ctx context.Context, nodeKey string, disabled bool) (NodeScheduleCandidate, TaskPoolSnapshot, error) {
+	cleanKey := strings.TrimSpace(nodeKey)
+	if cleanKey == "" {
+		return NodeScheduleCandidate{}, TaskPoolSnapshot{}, errors.New("节点标识不能为空")
+	}
+	if s.poolStore != nil {
+		s.poolStore.SetNodeDispatchDisabled(cleanKey, disabled)
+	}
+	s.emitSnapshot(true)
+	if !disabled {
+		s.Nudge()
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	snap := s.BuildSnapshot(ctx)
+	wantKey := inFlightKey(cleanKey)
+	for _, n := range snap.Nodes {
+		if inFlightKey(n.NodeKey) == wantKey {
+			return n, snap, nil
+		}
+	}
+	return NodeScheduleCandidate{
+		NodeKey:          cleanKey,
+		DispatchDisabled: disabled,
+	}, snap, nil
 }

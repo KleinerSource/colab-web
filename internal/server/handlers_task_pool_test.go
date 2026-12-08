@@ -729,3 +729,89 @@ func TestManagedTaskLogsHTTPAndSSEAfterDeviceStopped(t *testing.T) {
 		t.Fatalf("unexpected SSE done log payload: lines=%d", len(strings.Split(sseLogs.LogText, "\n")))
 	}
 }
+
+func TestSetJasnaNodeDispatchStateEndpoint(t *testing.T) {
+	tmp := t.TempDir()
+	store, err := config.NewStore(filepath.Join(tmp, "config.json"), config.AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	_, _ = store.AddSSHNode(config.SSHNodeConfig{
+		ID:      "gpu1",
+		Name:    "GPU-1",
+		Host:    "10.10.0.1",
+		User:    "root",
+		Enabled: true,
+	})
+
+	runner := &mockRunner{}
+	colabSvc := colab.NewService(runner, store)
+	nodeReg := nodes.NewRegistry(store, colabSvc)
+	jasnaMgr := jasna.NewManager(runner, store, nil, nil)
+	jasnaMgr.SetRegistry(nodeReg)
+	defer jasnaMgr.Shutdown()
+
+	srv := New(Options{
+		Store:    store,
+		ColabSvc: colabSvc,
+		NodeReg:  nodeReg,
+		Jasna:    jasnaMgr,
+		EventLog: eventlog.NewStore("", 100),
+	})
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// Empty node_key -> 400
+	badResp, err := http.Post(ts.URL+"/api/jasna/nodes/dispatch-state", "application/json", strings.NewReader(`{"node_key":"","disabled":true}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = badResp.Body.Close()
+	if badResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 on empty node_key, got %d", badResp.StatusCode)
+	}
+
+	// Disable ssh::gpu1 -> 200 OK with disabled=true
+	disResp, err := http.Post(ts.URL+"/api/jasna/nodes/dispatch-state", "application/json", strings.NewReader(`{"node_key":"ssh::gpu1","disabled":true}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer disResp.Body.Close()
+	if disResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on disable node, got %d", disResp.StatusCode)
+	}
+	var disPayload struct {
+		NodeKey  string                      `json:"node_key"`
+		Disabled bool                        `json:"disabled"`
+		Node     jasna.NodeScheduleCandidate `json:"node"`
+		Snapshot jasna.TaskPoolSnapshot      `json:"snapshot"`
+	}
+	if err := json.NewDecoder(disResp.Body).Decode(&disPayload); err != nil {
+		t.Fatal(err)
+	}
+	if disPayload.NodeKey != "ssh::gpu1" || !disPayload.Disabled || !disPayload.Node.DispatchDisabled {
+		t.Fatalf("unexpected disable payload: %+v", disPayload)
+	}
+
+	// Re-enable ssh::gpu1 -> 200 OK with disabled=false
+	enResp, err := http.Post(ts.URL+"/api/jasna/nodes/dispatch-state", "application/json", strings.NewReader(`{"node_key":"ssh::gpu1","disabled":false}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer enResp.Body.Close()
+	if enResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on re-enable node, got %d", enResp.StatusCode)
+	}
+	var enPayload struct {
+		Disabled bool                        `json:"disabled"`
+		Node     jasna.NodeScheduleCandidate `json:"node"`
+	}
+	if err := json.NewDecoder(enResp.Body).Decode(&enPayload); err != nil {
+		t.Fatal(err)
+	}
+	if enPayload.Disabled || enPayload.Node.DispatchDisabled {
+		t.Fatalf("expected disabled=false after re-enable, got %+v", enPayload)
+	}
+}

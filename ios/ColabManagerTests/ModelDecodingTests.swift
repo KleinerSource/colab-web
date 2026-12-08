@@ -107,15 +107,18 @@ final class ModelDecodingTests: XCTestCase {
           ],
           "summary": {"total": 2, "pending": 1, "paused": 0, "dispatching": 0, "running": 1, "succeeded": 0, "failed": 0, "cancelled": 0, "ready_nodes": 1, "total_nodes": 1, "free_slots": 1},
           "nodes": [
-            {"node_key": "local::host", "name": "HostGPU", "provider": "local", "online": true, "overview_ready": true, "jasna_installed": true, "jasna_version": "v1.4.0", "activated": true, "disk_free_gb": 180.5, "gpu_count": 1, "gpus": [{"index": 0, "name": "RTX 4090", "util_percent": 80, "mem_used_mb": 12000, "mem_total_mb": 24576, "temp_c": 65, "power_w": 280}], "active_slots": 1, "auto_dispatch_limit": 2, "max_concurrent": 2, "free_slots": 1, "eligible_for_run": true, "eligible_for_trial": true}
+            {"node_key": "local::host", "name": "HostGPU", "provider": "local", "online": true, "overview_ready": true, "jasna_installed": true, "jasna_version": "v1.4.0", "activated": true, "disk_free_gb": 180.5, "gpu_count": 1, "gpus": [{"index": 0, "name": "RTX 4090", "util_percent": 80, "mem_used_mb": 12000, "mem_total_mb": 24576, "temp_c": 65, "power_w": 280}], "active_slots": 1, "auto_dispatch_limit": 2, "max_concurrent": 2, "free_slots": 1, "eligible_for_run": true, "eligible_for_trial": true},
+            {"node_key": "ssh::gpu2", "name": "GPU2", "provider": "ssh", "online": true, "overview_ready": true, "jasna_installed": true, "activated": true, "dispatch_disabled": true, "eligible_for_run": false, "eligible_for_trial": false, "ineligible_reasons": ["节点已手动停用（停止接收新任务）"]}
           ],
           "updated_at": "2026-12-03T15:00:00Z"
         }
         """.data(using: .utf8)!
         let snap = try JSONDecoder().decode(TaskPoolSnapshot.self, from: json)
         XCTAssertEqual(snap.tasks.count, 2)
-        XCTAssertEqual(snap.nodes.count, 1)
+        XCTAssertEqual(snap.nodes.count, 2)
         XCTAssertEqual(snap.summary.readyNodes, 1)
+        XCTAssertFalse(snap.nodes[0].dispatchDisabled)
+        XCTAssertTrue(snap.nodes[1].dispatchDisabled)
     }
 
     func testDecodeAppConfigWithBackwardCompatDefaults() throws {

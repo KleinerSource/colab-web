@@ -123,6 +123,7 @@ type Manager struct {
 	store        *config.Store
 	taskStore    *TaskStore
 	poolStore    *TaskPoolStore
+	taskLogStore *TaskLogStore
 	scheduler    *Scheduler
 	notifier        *notify.TelegramNotifier
 	eventHook       func(eventlog.Entry)
@@ -162,6 +163,9 @@ type Manager struct {
 	lastActivity           map[string]SessionActivitySummary
 	streamHubs             map[string]*sessionStreamHub
 	sshWatchPaused         map[string]bool
+	taskLogSyncInflight    map[string]*taskLogSyncCall
+	taskLogSyncRetryAfter  map[string]time.Time
+	taskLogSyncSem         chan struct{}
 	openStreamFn         func(ctx context.Context, session, command string) (*sshpool.CommandStream, error)
 	idleGraceOverride    time.Duration
 	bgCtx             context.Context
@@ -179,20 +183,25 @@ func NewManager(runner colab.Runner, store *config.Store, notifier *notify.Teleg
 	}
 	taskStorePath := ""
 	taskPoolPath := ""
+	taskLogDir := ""
 	if store != nil {
 		if dir := strings.TrimSpace(store.ConfigDir()); dir != "" && dir != "." {
 			taskStorePath = filepath.Join(dir, "jasna-tasks.json")
 			taskPoolPath = filepath.Join(dir, "jasna-task-pool.json")
+			taskLogDir = filepath.Join(dir, "jasna-task-logs")
 		}
 	}
 	bgCtx, bgCancel := context.WithCancel(context.Background())
 	ts := NewTaskStore(taskStorePath)
 	ps := NewTaskPoolStore(taskPoolPath)
+	tls := NewTaskLogStore(taskLogDir)
+	ps.SetEvictHook(tls.DeleteManagedBatch)
 	mgr := &Manager{
 		runner:               runner,
 		store:                store,
 		taskStore:            ts,
 		poolStore:            ps,
+		taskLogStore:         tls,
 		notifier:             notifier,
 		logger:               logger,
 		watchedSessions:      make(map[string]struct{}),
@@ -223,6 +232,9 @@ func NewManager(runner colab.Runner, store *config.Store, notifier *notify.Teleg
 		lastActivity:           make(map[string]SessionActivitySummary),
 		streamHubs:             make(map[string]*sessionStreamHub),
 		sshWatchPaused:         make(map[string]bool),
+		taskLogSyncInflight:    make(map[string]*taskLogSyncCall),
+		taskLogSyncRetryAfter:  make(map[string]time.Time),
+		taskLogSyncSem:         make(chan struct{}, 4),
 		bgCtx:                  bgCtx,
 		bgCancel:               bgCancel,
 		stopCh:                 make(chan struct{}),
@@ -3670,6 +3682,15 @@ func (m *Manager) hydrateRawOverview(ctx context.Context, session string, raw ra
 
 	m.checkAndNotifyTransitions(session, ov.Tasks)
 
+	for _, t := range ov.Tasks {
+		if t.LocalOnly || !isTerminalStage(t.Stage) || t.ID == "" {
+			continue
+		}
+		if !m.HasSyncedSessionTaskLog(session, t.ID) || (t.PoolTaskID != "" && !m.HasSyncedManagedTaskLog(t.PoolTaskID)) {
+			m.SyncTaskLogAsync(t.PoolTaskID, session, t.ID)
+		}
+	}
+
 	if ov.ActiveTask != nil || ov.WaitingTaskCount > 0 || (ov.Deploy != nil && ov.Deploy.Stage == "deploying") {
 		m.watchSession(session)
 	}
@@ -3952,8 +3973,7 @@ func (m *Manager) checkAndNotifyTransitions(session string, tasks []TaskStatus) 
 	}
 }
 
-// GetTaskLogs returns the latest log tail and live tmux pane screen capture for `deploy` or a `jasna_*` task.
-func (m *Manager) GetTaskLogs(ctx context.Context, session, taskID string, tailLines int) (*TaskLogsResponse, error) {
+func (m *Manager) fetchRemoteTaskLogs(ctx context.Context, session, taskID string, tailLines int) (*TaskLogsResponse, error) {
 	if err := m.requireOnlineSession(session); err != nil {
 		return nil, err
 	}
@@ -4079,6 +4099,7 @@ func (m *Manager) StartTask(ctx context.Context, session, taskID string) (*TaskS
 	if m.taskStore != nil {
 		m.taskStore.Upsert(updated)
 	}
+	m.ClearSyncedTaskLog(updated.PoolTaskID, session, taskID)
 	m.watchSession(session)
 	m.markOverviewStaleAndRefresh(session, &updated)
 	return &updated, nil
@@ -4242,6 +4263,7 @@ func (m *Manager) DeleteTask(ctx context.Context, session, taskID string) error 
 	if m.taskStore != nil {
 		m.taskStore.Delete(session, taskID)
 	}
+	m.ClearSyncedTaskLog("", session, taskID)
 	if hub != nil {
 		if broadcastOv != nil {
 			hub.broadcast(SessionStreamEvent{Type: "overview", Overview: broadcastOv})
@@ -4298,6 +4320,7 @@ func (m *Manager) ResumeTask(ctx context.Context, session, taskID string) (*Task
 	if m.taskStore != nil {
 		m.taskStore.Upsert(updated)
 	}
+	m.ClearSyncedTaskLog(updated.PoolTaskID, session, taskID)
 	m.watchSession(session)
 	m.markOverviewStaleAndRefresh(session, &updated)
 	return &updated, nil
@@ -4619,6 +4642,7 @@ func (m *Manager) RetryUpload(ctx context.Context, session, taskID string) error
 	if !strings.Contains(res.Stdout, "__RETRY_UPLOAD_STARTED__") {
 		return errors.New("启动重试上传失败")
 	}
+	m.ClearSyncedTaskLog(m.findPoolTaskIDForRemote(session, taskID), session, taskID)
 	m.watchSession(session)
 	m.markOverviewStaleAndRefresh(session, nil)
 	return nil
@@ -5283,60 +5307,6 @@ func (m *Manager) ConfirmManagedTask(ctx context.Context, id, answer string) err
 		return errors.New("该任务尚未分配到执行节点")
 	}
 	return m.SendConfirm(ctx, t.AssignedNode, t.RemoteTaskID, answer)
-}
-
-// GetManagedTaskLogs fetches logs from the assigned node (falling back to local excerpt if offline).
-func (m *Manager) GetManagedTaskLogs(ctx context.Context, id string, tailLines int) (*TaskLogsResponse, error) {
-	t, ok := m.GetManagedTask(id)
-	if !ok {
-		return nil, fmt.Errorf("未找到任务 %q", id)
-	}
-	if t.AssignedNode != "" && t.RemoteTaskID != "" {
-		res, err := m.GetTaskLogs(ctx, t.AssignedNode, t.RemoteTaskID, tailLines)
-		if err == nil {
-			return res, nil
-		}
-		if t.State == StateRunning || t.State == StateDispatching {
-			return nil, err
-		}
-	}
-	logText := t.LogExcerpt
-	if logText == "" && t.Error != "" {
-		logText = "[错误摘要] " + t.Error
-	}
-	return &TaskLogsResponse{
-		TaskID:       t.ID,
-		TmuxAlive:    false,
-		Stage:        t.Stage,
-		Progress:     t.Progress,
-		ProgressText: t.ProgressText,
-		LogText:      logText,
-	}, nil
-}
-
-// SubscribeManagedTaskLogs streams live logs from the task's assigned node.
-func (m *Manager) SubscribeManagedTaskLogs(ctx context.Context, id string, tailLines int) (<-chan LogStreamEvent, error) {
-	t, ok := m.GetManagedTask(id)
-	if !ok {
-		return nil, fmt.Errorf("未找到任务 %q", id)
-	}
-	if t.AssignedNode == "" || t.RemoteTaskID == "" {
-		ch := make(chan LogStreamEvent, 1)
-		ch <- LogStreamEvent{
-			Type: "done",
-			TaskLogs: &TaskLogsResponse{
-				TaskID:       t.ID,
-				TmuxAlive:    false,
-				Stage:        t.Stage,
-				Progress:     t.Progress,
-				ProgressText: t.ProgressText,
-				LogText:      t.LogExcerpt,
-			},
-		}
-		close(ch)
-		return ch, nil
-	}
-	return m.SubscribeTaskLogs(ctx, t.AssignedNode, t.RemoteTaskID, tailLines)
 }
 
 // DeleteManagedTask deletes a finished/failed/cancelled task from local storage.

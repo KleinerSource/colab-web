@@ -884,15 +884,31 @@ func (h *sessionStreamHub) pollAndBroadcastOnceWithData(ctx context.Context, pre
 	return ov, dls
 }
 
-// SubscribeTaskLogs streams real-time task/deploy logs over SSH `logs-watch`, falling back to server-side diff polling.
+// SubscribeTaskLogs streams real-time task/deploy logs over SSH `logs-watch`, falling back to server-side diff polling,
+// and serves locally archived logs immediately for terminal tasks when the node is offline or already synced.
 func (m *Manager) SubscribeTaskLogs(ctx context.Context, session, taskID string, tailLines int) (<-chan LogStreamEvent, error) {
-	if err := m.requireOnlineSession(session); err != nil {
-		return nil, err
-	}
 	if !reTaskID.MatchString(taskID) {
 		return nil, errors.New("无效的任务 ID")
 	}
 	tailLines = NormalizeLogTailLines(tailLines)
+
+	if taskID != "deploy" {
+		if onlineErr := m.requireOnlineSession(session); onlineErr != nil {
+			if localRes, ok := m.loadLocalSessionTaskLogs(session, taskID, tailLines); ok {
+				return staticTaskLogsStream(localRes), nil
+			}
+			return nil, onlineErr
+		}
+		if m.taskStore != nil && m.taskLogStore != nil && !m.isTaskActiveInOverview(session, taskID) {
+			if ts, ok := m.taskStore.Get(session, taskID); ok && isTerminalStage(ts.Stage) && m.HasSyncedSessionTaskLog(session, taskID) {
+				if localRes, ok := m.loadLocalSessionTaskLogs(session, taskID, tailLines); ok {
+					return staticTaskLogsStream(localRes), nil
+				}
+			}
+		}
+	} else if err := m.requireOnlineSession(session); err != nil {
+		return nil, err
+	}
 	return m.subscribeLogsCommon(ctx, session, "task", taskID, tailLines), nil
 }
 
@@ -1030,6 +1046,14 @@ func (m *Manager) runSSHLogsWatch(
 			}
 		} else {
 			if tl, ok := parseTaskFrame(frame.Data); ok {
+				if evtType == "done" && id != "deploy" && tl != nil && !tl.TmuxAlive && isTerminalTaskStage(tl.Stage) && strings.TrimSpace(tl.LogText) != "" {
+					poolTaskID := m.findPoolTaskIDForRemote(session, id)
+					if tailLines == LogTailAll {
+						m.persistSyncedTaskLog(poolTaskID, session, id, tl.LogText)
+					} else {
+						m.SyncTaskLogAsync(poolTaskID, session, id)
+					}
+				}
 				if !send(LogStreamEvent{Type: evtType, TaskLogs: tl}) {
 					return false, true
 				}

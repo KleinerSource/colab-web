@@ -1,6 +1,6 @@
 # Jasna Studio — 视频修复与多节点算力控制台
 
-> 当前版本：**v0.9.22** | 更新记录详见 [CHANGELOG.md](./CHANGELOG.md)
+> 当前版本：**v0.9.23** | 更新记录详见 [CHANGELOG.md](./CHANGELOG.md)
 
 基于 **Go 1.27** 与 **React 19 + TypeScript + Tailwind CSS + xterm.js** 构建的单二进制多节点 GPU 算力与 Jasna LTX 视频修复控制台，支持统一接入 **本机 Linux GPU**、**私有 SSH GPU 服务器**（支持非 root `sudo -i` 提权）以及可选的 **Google Colab CLI (`google-colab-cli 0.8.0+`)** 扩展，在浏览器或移动端一站式管理算力节点、Jasna LTX 推理队列、批量视频下载、远程文件与交互式 SSH 终端。
 

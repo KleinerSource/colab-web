@@ -2201,6 +2201,9 @@ func (s *Scheduler) reconcileSucceededRemoteTasksForNode(nodeKey string, ov *Dev
 		if updatedOK && adopted {
 			changed = true
 			s.notifyManagedTerminal(updated)
+			if s.mgr != nil {
+				s.mgr.SyncTaskLogAsync(updated.ID, updated.AssignedNode, updated.RemoteTaskID)
+			}
 		}
 	}
 	return changed
@@ -2486,6 +2489,9 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 				}
 				if shouldNotifyLost {
 					s.notifyManagedTerminal(updated)
+					if s.mgr != nil {
+						s.mgr.SyncTaskLogAsync(updated.ID, updated.AssignedNode, updated.RemoteTaskID)
+					}
 					freedSlot = true
 				}
 				stateChanged = true
@@ -2696,6 +2702,9 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 			}
 			if shouldNotifyTerminal {
 				s.notifyManagedTerminal(updated)
+				if s.mgr != nil {
+					s.mgr.SyncTaskLogAsync(updated.ID, updated.AssignedNode, updated.RemoteTaskID)
+				}
 			}
 		}
 	}
@@ -2703,18 +2712,52 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 	// Detect state/progress transitions for standalone (non-pool) node tasks on this node.
 	poolTasks := s.poolStore.List()
 	poolByID, poolByNodeRemote := buildPoolTaskLookup(poolTasks)
+	var terminalPoolByID map[string]string
+	var terminalPoolByRemote map[string]string
+	if s.mgr != nil {
+		for _, mt := range poolTasks {
+			if !isManagedTerminalState(mt.State) {
+				continue
+			}
+			if terminalPoolByID == nil {
+				terminalPoolByID = make(map[string]string)
+			}
+			terminalPoolByID[mt.ID] = mt.ID
+			if mt.RemoteTaskID != "" && canonicalSessionKey(mt.AssignedNode) == canonNode {
+				if terminalPoolByRemote == nil {
+					terminalPoolByRemote = make(map[string]string)
+				}
+				terminalPoolByRemote[mt.RemoteTaskID] = mt.ID
+			}
+		}
+	}
 	var sigParts []string
 	var activeExtCount int
 	for _, rt := range ov.Tasks {
 		if rt.LocalOnly {
 			continue
 		}
+		matchedPool := false
 		if rt.PoolTaskID != "" {
 			if _, ok := poolByID[rt.PoolTaskID]; ok {
-				continue
+				matchedPool = true
 			}
 		}
-		if _, ok := poolByNodeRemote[nodeRemotePair{node: canonNode, remoteID: rt.ID}]; ok {
+		if !matchedPool {
+			if _, ok := poolByNodeRemote[nodeRemotePair{node: canonNode, remoteID: rt.ID}]; ok {
+				matchedPool = true
+			}
+		}
+		if matchedPool {
+			if isTerminalStage(rt.Stage) && s.mgr != nil {
+				poolID := terminalPoolByID[rt.PoolTaskID]
+				if poolID == "" {
+					poolID = terminalPoolByRemote[rt.ID]
+				}
+				if poolID != "" && !s.mgr.HasSyncedManagedTaskLog(poolID) {
+					s.mgr.SyncTaskLogAsync(poolID, nodeKey, rt.ID)
+				}
+			}
 			continue
 		}
 		if isRemoteTaskActive(rt) {
@@ -4855,6 +4898,9 @@ func (s *Scheduler) CancelTask(ctx context.Context, id string) (*ManagedTask, er
 		}
 		s.externalTasks[ext.ID] = cloneManagedTask(ext)
 		s.mu.Unlock()
+		if s.mgr != nil {
+			s.mgr.SyncTaskLogAsync("", ext.AssignedNode, ext.RemoteTaskID)
+		}
 		s.emitSnapshot(true)
 		s.Nudge()
 		return &ext, nil
@@ -4887,6 +4933,9 @@ func (s *Scheduler) CancelTask(ctx context.Context, id string) (*ManagedTask, er
 	})
 	if err != nil {
 		return nil, err
+	}
+	if s.mgr != nil && cur.AssignedNode != "" && cur.RemoteTaskID != "" {
+		s.mgr.SyncTaskLogAsync(updated.ID, cur.AssignedNode, cur.RemoteTaskID)
 	}
 	s.emitSnapshot(true)
 	s.Nudge()
@@ -4930,6 +4979,9 @@ func (s *Scheduler) RetryTask(ctx context.Context, id string, req RetryManagedTa
 		}
 		s.externalTasks[ext.ID] = cloneManagedTask(ext)
 		s.mu.Unlock()
+		if s.mgr != nil {
+			s.mgr.ClearSyncedTaskLog("", ext.AssignedNode, ext.RemoteTaskID)
+		}
 		s.emitSnapshot(true)
 		return &ext, nil
 	}
@@ -4965,6 +5017,9 @@ func (s *Scheduler) RetryTask(ctx context.Context, id string, req RetryManagedTa
 		})
 		if err != nil {
 			return nil, err
+		}
+		if s.mgr != nil {
+			s.mgr.ClearSyncedTaskLog(id, cur.AssignedNode, cur.RemoteTaskID)
 		}
 		s.emitSnapshot(true)
 		return &updated, nil
@@ -5040,6 +5095,7 @@ func (s *Scheduler) RetryTask(ctx context.Context, id string, req RetryManagedTa
 		t.HasResumeCache = false
 		t.Error = ""
 		t.ExitCode = 0
+		t.LogExcerpt = ""
 		t.FinishedAt = ""
 		t.DispatchedAt = ""
 		t.StartedAt = ""
@@ -5052,6 +5108,9 @@ func (s *Scheduler) RetryTask(ctx context.Context, id string, req RetryManagedTa
 	})
 	if err != nil {
 		return nil, err
+	}
+	if s.mgr != nil {
+		s.mgr.ClearSyncedTaskLog(id, cur.AssignedNode, cur.RemoteTaskID)
 	}
 
 	s.runDispatchCycle()
@@ -5079,6 +5138,9 @@ func (s *Scheduler) DeleteTask(ctx context.Context, id string) error {
 		s.mu.Lock()
 		delete(s.externalTasks, id)
 		s.mu.Unlock()
+		if s.mgr != nil {
+			s.mgr.ClearSyncedTaskLog("", ext.AssignedNode, ext.RemoteTaskID)
+		}
 		s.emitSnapshot(true)
 		return nil
 	}
@@ -5089,6 +5151,9 @@ func (s *Scheduler) DeleteTask(ctx context.Context, id string) error {
 		_ = s.mgr.DeleteTask(ctx, cur.AssignedNode, cur.RemoteTaskID)
 	}
 	s.poolStore.Delete(id)
+	if s.mgr != nil {
+		s.mgr.ClearSyncedTaskLog(id, cur.AssignedNode, cur.RemoteTaskID)
+	}
 	s.emitSnapshot(true)
 	return nil
 }

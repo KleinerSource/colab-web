@@ -2,6 +2,15 @@
 
 本项目所有重要版本变更均记录在此文件中。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，版本号遵循语义化版本规范。
 
+## [0.9.23] - 2026-12-08
+
+### 新增功能与体验优化
+
+- **已完成任务持久化日志本地同步与离线可查（[`task_log_store.go`](internal/jasna/task_log_store.go)、[`task_logs_sync.go`](internal/jasna/task_logs_sync.go)、[`manager.go`](internal/jasna/manager.go)、[`stream.go`](internal/jasna/stream.go)、[`scheduler.go`](internal/jasna/scheduler.go)、[`handlers_sessions.go`](internal/server/handlers_sessions.go)、[`handlers_nodes.go`](internal/server/handlers_nodes.go)、[`auto_release.go`](internal/server/auto_release.go)）**：
+  - 新增本地持久化任务日志仓库 `TaskLogStore`（落盘至 `<ConfigDir>/jasna-task-logs/`，采用跨平台安全文件名与原子写入，单任务完整日志上限 4 MiB、最多保留 1200 份，并同步回填 `ManagedTask.LogExcerpt` 精简尾部摘要）。
+  - 任务进入终态（成功 / 失败 / 取消）、巡检发现未归档的已完成任务以及停机/删除设备或自动释放前均会自动将远端完整日志同步至本地，并在重跑、续传、删除或历史淘汰时联动清理过期归档。
+  - 更新任务日志 HTTP 与 SSE 流接口（`GetManagedTaskLogs`、`SubscribeManagedTaskLogs`、`GetTaskLogs`、`SubscribeTaskLogs`）：设备被移除、离线或远端 `/tmp` 重置后，Web 与 iOS 仍可直接按指定行数或全部日志查看历史输出（并补充单元测试与 HTTP/SSE 集成测试 [`task_log_store_test.go`](internal/jasna/task_log_store_test.go)、[`task_logs_sync_test.go`](internal/jasna/task_logs_sync_test.go)、[`handlers_task_pool_test.go`](internal/server/handlers_task_pool_test.go)）。
+
 ## [0.9.22] - 2026-12-07
 
 ### 界面与体验优化

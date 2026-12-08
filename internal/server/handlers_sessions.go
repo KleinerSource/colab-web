@@ -77,6 +77,11 @@ func (s *Server) handleSessionStatus(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleStopSession(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
+	if s.jasna != nil {
+		syncCtx, syncCancel := context.WithTimeout(r.Context(), 6*time.Second)
+		s.jasna.SyncTerminalTaskLogsForNode(syncCtx, name)
+		syncCancel()
+	}
 	msg, err := s.colabSvc.StopSession(r.Context(), name)
 	if err != nil {
 		s.recordEvent(eventlog.LevelError, eventlog.CategoryDevice, "device.stop_failed", "停止设备失败", extractErrDetail(err), name, "", "devices")
@@ -113,6 +118,11 @@ func (s *Server) handleStopIdleSessions(w http.ResponseWriter, r *http.Request) 
 	accountID := strings.TrimSpace(r.URL.Query().Get("account"))
 	if accountID == "all" {
 		accountID = ""
+	}
+	if s.jasna != nil {
+		syncCtx, syncCancel := context.WithTimeout(r.Context(), 6*time.Second)
+		s.jasna.SyncTerminalTaskLogsForAllNodes(syncCtx)
+		syncCancel()
 	}
 	stopped, errs, err := s.colabSvc.StopIdleSessions(r.Context(), accountID)
 	if err != nil {

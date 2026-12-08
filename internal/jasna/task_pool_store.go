@@ -26,6 +26,14 @@ type TaskPoolStore struct {
 	path      string
 	tasks     map[string]ManagedTask
 	lastBytes []byte
+	onEvict   func([]string)
+}
+
+// SetEvictHook registers a callback invoked (outside the store lock) when terminal tasks are evicted.
+func (s *TaskPoolStore) SetEvictHook(fn func([]string)) {
+	s.mu.Lock()
+	s.onEvict = fn
+	s.mu.Unlock()
 }
 
 // NewTaskPoolStore loads persisted tasks from filePath (or runs in-memory when filePath is empty).
@@ -151,7 +159,10 @@ func (s *TaskPoolStore) load() {
 	}
 	s.lastBytes = data
 	if recovered {
-		s.trimAndPersistLocked()
+		evicted, hook := s.trimAndPersistLocked()
+		if hook != nil && len(evicted) > 0 {
+			hook(evicted)
+		}
 	}
 }
 
@@ -187,7 +198,6 @@ func (s *TaskPoolStore) Get(id string) (ManagedTask, bool) {
 // AddBatch inserts one or more new ManagedTasks, assigning sequential QueueOrders.
 func (s *TaskPoolStore) AddBatch(tasks []ManagedTask) []ManagedTask {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 
 	maxOrder := 0
 	for _, existing := range s.tasks {
@@ -210,67 +220,87 @@ func (s *TaskPoolStore) AddBatch(tasks []ManagedTask) []ManagedTask {
 		s.tasks[t.ID] = t
 		out = append(out, cloneManagedTask(t))
 	}
-	s.trimAndPersistLocked()
+	evicted, hook := s.trimAndPersistLocked()
+	s.mu.Unlock()
+	if hook != nil && len(evicted) > 0 {
+		hook(evicted)
+	}
 	return out
 }
 
 // Update atomically mutates a single ManagedTask by ID and persists changes.
 func (s *TaskPoolStore) Update(id string, fn func(*ManagedTask) error) (ManagedTask, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 
 	cur, ok := s.tasks[id]
 	if !ok {
+		s.mu.Unlock()
 		return ManagedTask{}, fmt.Errorf("未找到任务 %q", id)
 	}
 	cand := cloneManagedTask(cur)
 	if err := fn(&cand); err != nil {
+		s.mu.Unlock()
 		return ManagedTask{}, err
 	}
 	enrichManagedTaskTiming(&cand, time.Now())
 	s.tasks[id] = cand
-	s.trimAndPersistLocked()
-	return cloneManagedTask(cand), nil
+	evicted, hook := s.trimAndPersistLocked()
+	res := cloneManagedTask(cand)
+	s.mu.Unlock()
+	if hook != nil && len(evicted) > 0 {
+		hook(evicted)
+	}
+	return res, nil
 }
 
-// UpdateIfExists mutates a task if present; returns (task, true, nil) if found.
+// UpdateIfExists mutates a task if present; returns (task, true) if found.
 func (s *TaskPoolStore) UpdateIfExists(id string, fn func(*ManagedTask) bool) (ManagedTask, bool) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 
 	cur, ok := s.tasks[id]
 	if !ok {
+		s.mu.Unlock()
 		return ManagedTask{}, false
 	}
 	cand := cloneManagedTask(cur)
 	changed := fn(&cand)
 	if !changed {
 		enrichManagedTaskTiming(&cand, time.Now())
+		s.mu.Unlock()
 		return cand, true
 	}
 	enrichManagedTaskTiming(&cand, time.Now())
 	s.tasks[id] = cand
-	s.trimAndPersistLocked()
-	return cloneManagedTask(cand), true
+	evicted, hook := s.trimAndPersistLocked()
+	res := cloneManagedTask(cand)
+	s.mu.Unlock()
+	if hook != nil && len(evicted) > 0 {
+		hook(evicted)
+	}
+	return res, true
 }
 
 // Delete removes a ManagedTask from local storage.
 func (s *TaskPoolStore) Delete(id string) (ManagedTask, bool) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	cur, ok := s.tasks[id]
 	if !ok {
+		s.mu.Unlock()
 		return ManagedTask{}, false
 	}
 	delete(s.tasks, id)
-	s.trimAndPersistLocked()
-	return cloneManagedTask(cur), true
+	evicted, hook := s.trimAndPersistLocked()
+	res := cloneManagedTask(cur)
+	s.mu.Unlock()
+	if hook != nil && len(evicted) > 0 {
+		hook(evicted)
+	}
+	return res, true
 }
 
 // ReorderPending applies an explicit queue ordering for pending/paused tasks.
 func (s *TaskPoolStore) ReorderPending(taskIDs []string) ([]string, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 
 	var pending []ManagedTask
 	pendingMap := make(map[string]ManagedTask)
@@ -281,6 +311,7 @@ func (s *TaskPoolStore) ReorderPending(taskIDs []string) ([]string, error) {
 		}
 	}
 	if len(pending) == 0 {
+		s.mu.Unlock()
 		return []string{}, nil
 	}
 	sortPendingQueue(pending)
@@ -311,7 +342,11 @@ func (s *TaskPoolStore) ReorderPending(taskIDs []string) ([]string, error) {
 		t.UpdatedAt = nowISO
 		s.tasks[id] = t
 	}
-	s.trimAndPersistLocked()
+	evicted, hook := s.trimAndPersistLocked()
+	s.mu.Unlock()
+	if hook != nil && len(evicted) > 0 {
+		hook(evicted)
+	}
 	return ordered, nil
 }
 
@@ -457,7 +492,8 @@ func sortManagedTasksForList(list []ManagedTask) {
 	})
 }
 
-func (s *TaskPoolStore) trimAndPersistLocked() {
+func (s *TaskPoolStore) trimAndPersistLocked() ([]string, func([]string)) {
+	var evicted []string
 	if len(s.tasks) > maxPersistedPoolTasks {
 		var terminal []ManagedTask
 		for _, t := range s.tasks {
@@ -475,9 +511,11 @@ func (s *TaskPoolStore) trimAndPersistLocked() {
 		excess := len(s.tasks) - maxPersistedPoolTasks
 		for i := 0; i < len(terminal) && excess > 0; i++ {
 			delete(s.tasks, terminal[i].ID)
+			evicted = append(evicted, terminal[i].ID)
 			excess--
 		}
 	}
+	hook := s.onEvict
 
 	all := make([]ManagedTask, 0, len(s.tasks))
 	for _, t := range s.tasks {
@@ -486,31 +524,32 @@ func (s *TaskPoolStore) trimAndPersistLocked() {
 	sortManagedTasksForList(all)
 
 	if s.path == "" {
-		return
+		return evicted, hook
 	}
 	payload, err := json.MarshalIndent(persistedTaskPoolFile{
 		Version: 1,
 		Tasks:   all,
 	}, "", "  ")
 	if err != nil {
-		return
+		return evicted, hook
 	}
 	payload = append(payload, '\n')
 	if bytes.Equal(payload, s.lastBytes) {
-		return
+		return evicted, hook
 	}
 	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
-		return
+		return evicted, hook
 	}
 	tmpPath := s.path + ".tmp"
 	if err := os.WriteFile(tmpPath, payload, 0o600); err != nil {
-		return
+		return evicted, hook
 	}
 	if err := os.Rename(tmpPath, s.path); err != nil {
 		_ = os.Remove(tmpPath)
-		return
+		return evicted, hook
 	}
 	s.lastBytes = payload
+	return evicted, hook
 }
 
 // ClearLastBytesForTest resets cached payload bytes (used in unit tests).

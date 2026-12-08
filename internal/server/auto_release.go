@@ -244,6 +244,11 @@ func (s *Server) runAutoReleaseCandidate(cand autoReleaseCandidate) {
 		nextCooldown = autoReleaseBusyCooldown
 		return
 	}
+	if s.jasna != nil {
+		syncCtx, syncCancel := context.WithTimeout(ctx, 6*time.Second)
+		s.jasna.SyncTerminalTaskLogsForNode(syncCtx, cand.TargetKey)
+		syncCancel()
+	}
 
 	msg, err := s.colabSvc.StopSession(ctx, cand.TargetKey)
 	if err != nil {

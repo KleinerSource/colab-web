@@ -411,6 +411,12 @@ func (s *Server) handleDeleteSSHNode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "无效的 SSH 节点 ID", "")
 		return
 	}
+	nodeKey := nodes.FormatSSHNodeKey(id)
+	if _, exists := s.store.GetSSHNode(id); exists && s.jasna != nil {
+		syncCtx, syncCancel := context.WithTimeout(r.Context(), 6*time.Second)
+		s.jasna.SyncTerminalTaskLogsForNode(syncCtx, nodeKey)
+		syncCancel()
+	}
 	if err := s.store.DeleteSSHNode(id); err != nil {
 		status := http.StatusBadRequest
 		if strings.Contains(err.Error(), "不存在") {
@@ -419,7 +425,6 @@ func (s *Server) handleDeleteSSHNode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, status, err.Error(), "")
 		return
 	}
-	nodeKey := nodes.FormatSSHNodeKey(id)
 	s.invalidateNodeCaches(nodeKey)
 	s.recordEvent(eventlog.LevelInfo, eventlog.CategoryDevice, "node.ssh_deleted", "已移除私有 SSH 服务器", id, nodeKey, "", "devices")
 	writeJSON(w, http.StatusOK, map[string]any{

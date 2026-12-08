@@ -188,6 +188,30 @@ func (s *TaskStore) TerminalStages() map[string]string {
 	return out
 }
 
+// Get returns a locally persisted TaskStatus for (session, taskID) if present.
+func (s *TaskStore) Get(session, taskID string) (TaskStatus, bool) {
+	if s == nil || session == "" || taskID == "" {
+		return TaskStatus{}, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if t, ok := s.tasks[taskStoreKey(session, taskID)]; ok {
+		EnrichTaskTiming(&t, time.Now())
+		return t, true
+	}
+	wantCanon := canonicalSessionKey(session)
+	if wantCanon != "" {
+		for _, t := range s.tasks {
+			if t.ID == taskID && canonicalSessionKey(t.Session) == wantCanon {
+				EnrichTaskTiming(&t, time.Now())
+				return t, true
+			}
+		}
+	}
+	return TaskStatus{}, false
+}
+
 // Upsert merges and persists a single Jasna task status record.
 func (s *TaskStore) Upsert(task TaskStatus) {
 	if task.ID == "" || task.Session == "" {

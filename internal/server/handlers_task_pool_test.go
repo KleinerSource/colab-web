@@ -5,10 +5,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -531,5 +535,197 @@ func TestNodeEmitSnapshotBroadcastsTaskPoolSSE(t *testing.T) {
 		case <-deadline:
 			t.Fatalf("expected nodeReg.EmitSnapshot() to push updated task_pool SSE frame with IDLE status and GPUCount=2")
 		}
+	}
+}
+
+type taskLogsTestRunner struct {
+	mu      sync.Mutex
+	stopped bool
+	logBody string
+}
+
+func (r *taskLogsTestRunner) BuildCommandArgs(args ...string) []string { return args }
+func (r *taskLogsTestRunner) BuildCommandArgsForAccount(_ string, args ...string) []string {
+	return args
+}
+
+func (r *taskLogsTestRunner) RunStream(ctx context.Context, opts colab.RunOptions, _ colab.StreamCallback, args ...string) (colab.RunResult, error) {
+	return r.Run(ctx, opts, args...)
+}
+
+func (r *taskLogsTestRunner) Run(_ context.Context, opts colab.RunOptions, args ...string) (colab.RunResult, error) {
+	script := ""
+	if opts.Stdin != nil {
+		if raw, err := io.ReadAll(opts.Stdin); err == nil {
+			script = string(raw)
+		}
+	}
+	r.mu.Lock()
+	stopped := r.stopped
+	logBody := r.logBody
+	r.mu.Unlock()
+
+	if len(args) == 0 {
+		return colab.RunResult{}, nil
+	}
+	switch args[0] {
+	case "sessions":
+		if stopped {
+			return colab.RunResult{Stdout: ""}, nil
+		}
+		return colab.RunResult{Stdout: "[dev1] m-s-123 | Hardware: T4 | Shape: Standard | Variant: GPU\n"}, nil
+	case "status":
+		if stopped {
+			return colab.RunResult{Stdout: ""}, nil
+		}
+		return colab.RunResult{Stdout: "[dev1] m-s-123 | Hardware: T4 | Shape: Standard | Variant: GPU | Status: IDLE\n"}, nil
+	case "stop":
+		r.mu.Lock()
+		r.stopped = true
+		r.mu.Unlock()
+		return colab.RunResult{Stdout: "Stopped dev1\n"}, nil
+	case "exec":
+		if strings.Contains(script, "__COLAB_WEB_WORKER_OK__") {
+			return colab.RunResult{Stdout: "__COLAB_WEB_WORKER_OK__\n"}, nil
+		}
+		if strings.Contains(script, "task-logs") {
+			payload, _ := json.Marshal(map[string]any{
+				"tmux_alive": false,
+				"stage":      "succeeded",
+				"mode":       "run",
+				"model":      "ltx-undistilled",
+				"upscale":    "none",
+				"log_text":   logBody,
+				"pane_text":  "",
+			})
+			return colab.RunResult{Stdout: "__COLAB_WEB_JASNA_LOGS__" + string(payload) + "\n"}, nil
+		}
+	}
+	return colab.RunResult{}, nil
+}
+
+func TestManagedTaskLogsHTTPAndSSEAfterDeviceStopped(t *testing.T) {
+	tmp := t.TempDir()
+	sessFile := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessFile, []byte(`{"dev1":{"name":"dev1","endpoint":"m-s-123"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "config.json"), config.AppOverrides{
+		SessionConfigPath: sessFile,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	now := time.Now().UTC().Format(time.RFC3339)
+	poolPayload, _ := json.Marshal(map[string]any{
+		"version": 1,
+		"tasks": []jasna.ManagedTask{
+			{
+				ID:           "mt_http001",
+				Title:        "clip_http.mp4",
+				InputSource:  "url",
+				Spec:         jasna.TaskSpec{Mode: "run", Model: "ltx-undistilled"},
+				Dispatch:     jasna.DispatchPolicy{Mode: jasna.DispatchModeAuto},
+				State:        jasna.StateSucceeded,
+				Stage:        "succeeded",
+				Progress:     100,
+				AssignedNode: "default::dev1",
+				RemoteTaskID: "jasna_cafe1234",
+				CreatedAt:    now,
+				FinishedAt:   now,
+				UpdatedAt:    now,
+			},
+		},
+	})
+	if err := os.WriteFile(filepath.Join(tmp, "jasna-task-pool.json"), poolPayload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var sb strings.Builder
+	for i := 1; i <= 250; i++ {
+		sb.WriteString(fmt.Sprintf("step %d/250 done\n", i))
+	}
+	runner := &taskLogsTestRunner{logBody: strings.TrimSpace(sb.String())}
+	colabSvc := colab.NewService(runner, store)
+	nodeReg := nodes.NewRegistry(store, colabSvc)
+	defer nodeReg.Shutdown()
+	jasnaMgr := jasna.NewManager(runner, store, nil, nil)
+	jasnaMgr.SetRegistry(nodeReg)
+	defer jasnaMgr.Shutdown()
+
+	srv := New(Options{
+		Store:    store,
+		ColabSvc: colabSvc,
+		NodeReg:  nodeReg,
+		Jasna:    jasnaMgr,
+		EventLog: eventlog.NewStore("", 100),
+	})
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// Stop & remove device via HTTP endpoint -> pre-removal sync barrier must persist full log before stop.
+	stopResp, err := http.Post(ts.URL+"/api/sessions/default::dev1/stop", "application/json", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = stopResp.Body.Close()
+	if stopResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on stop session, got %d", stopResp.StatusCode)
+	}
+	// Remove from sessions.json as Colab CLI does after stop.
+	_ = os.WriteFile(sessFile, []byte(`{}`), 0o600)
+
+	// 1. GET /api/jasna/tasks/{id}/logs?tail=all must return 200 OK with all 250 lines.
+	logsResp, err := http.Get(ts.URL + "/api/jasna/tasks/mt_http001/logs?tail=all")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer logsResp.Body.Close()
+	if logsResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on managed task logs after device removed, got %d", logsResp.StatusCode)
+	}
+	var tl jasna.TaskLogsResponse
+	if err := json.NewDecoder(logsResp.Body).Decode(&tl); err != nil {
+		t.Fatal(err)
+	}
+	if len(strings.Split(tl.LogText, "\n")) != 250 || !strings.Contains(tl.LogText, "step 1/250 done") {
+		t.Fatalf("unexpected full archived log over HTTP: lines=%d", len(strings.Split(tl.LogText, "\n")))
+	}
+
+	// 2. GET /api/jasna/tasks/{id}/logs/stream?tail=200 must emit event: done with 200 lines.
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	sseReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/api/jasna/tasks/mt_http001/logs/stream?tail=200", nil)
+	sseResp, err := http.DefaultClient.Do(sseReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sseResp.Body.Close()
+	if sseResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on managed task logs SSE after device removed, got %d", sseResp.StatusCode)
+	}
+
+	scanner := bufio.NewScanner(sseResp.Body)
+	var curEvt, donePayload string
+	for scanner.Scan() {
+		line := scanner.Text()
+		if strings.HasPrefix(line, "event: ") {
+			curEvt = strings.TrimSpace(strings.TrimPrefix(line, "event: "))
+		} else if strings.HasPrefix(line, "data: ") && curEvt == "done" {
+			donePayload = strings.TrimPrefix(line, "data: ")
+			break
+		}
+	}
+	if donePayload == "" {
+		t.Fatalf("expected SSE done event on managed task logs stream after device removed")
+	}
+	var sseLogs jasna.TaskLogsResponse
+	if err := json.Unmarshal([]byte(donePayload), &sseLogs); err != nil {
+		t.Fatal(err)
+	}
+	if len(strings.Split(sseLogs.LogText, "\n")) != 200 || !strings.Contains(sseLogs.LogText, "step 250/250 done") {
+		t.Fatalf("unexpected SSE done log payload: lines=%d", len(strings.Split(sseLogs.LogText, "\n")))
 	}
 }

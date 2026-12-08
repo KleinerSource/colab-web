@@ -228,6 +228,8 @@ export const api = {
     https_proxy?: string;
     no_proxy?: string;
     alert_low_balance?: number | null;
+    colab_dispatch_min_remaining_minutes?: Record<string, number>;
+    colab_auto_release_idle_devices?: Record<string, boolean>;
     jasna_override?: AccountJasnaOverride | null;
     notes?: string;
     set_default?: boolean;
@@ -249,6 +251,8 @@ export const api = {
       no_proxy?: string;
       alert_low_balance?: number | null;
       clear_alert_low_balance?: boolean;
+      colab_dispatch_min_remaining_minutes?: Record<string, number>;
+      colab_auto_release_idle_devices?: Record<string, boolean>;
       jasna_override?: AccountJasnaOverride | null;
       clear_jasna_override?: boolean;
       clear_rclone_config?: boolean;
@@ -290,6 +294,8 @@ export const api = {
     https_proxy?: string;
     no_proxy?: string;
     alert_low_balance?: number | null;
+    colab_dispatch_min_remaining_minutes?: Record<string, number>;
+    colab_auto_release_idle_devices?: Record<string, boolean>;
     jasna_override?: AccountJasnaOverride | null;
     notes?: string;
     set_default?: boolean;

@@ -882,6 +882,7 @@ const AppInner: React.FC = () => {
           <AccountsPage
             accounts={accounts}
             sessions={sessions}
+            colabRuntimeLimits={colabRuntimeLimits}
             onRefreshAccounts={refreshAccountsOnly}
             onOpenCreateForAccount={(accId) => openCreateColab(accId)}
             onOpenWizard={openWizard}
@@ -898,6 +899,7 @@ const AppInner: React.FC = () => {
               setLogsInitialSubTab(subTab);
               navigate('logs');
             }}
+            onOpenAccounts={() => navigate('accounts')}
           />
         )}
       </Layout>

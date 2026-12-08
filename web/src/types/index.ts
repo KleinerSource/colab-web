@@ -199,6 +199,8 @@ export interface AccountSummary {
   https_proxy?: string;
   no_proxy?: string;
   alert_low_balance?: number | null;
+  colab_dispatch_min_remaining_minutes?: Record<string, number>;
+  colab_auto_release_idle_devices?: Record<string, boolean>;
   jasna_override?: AccountJasnaOverride | null;
   notes?: string;
   created_at?: string;
@@ -1035,8 +1037,6 @@ export interface AppConfig {
   runtime_alert_interval_hours: number;
   colab_runtime_hours_pro: number;
   colab_runtime_hours_pro_plus: number;
-  colab_dispatch_min_remaining_hours?: Record<string, number>;
-  colab_auto_release_idle_devices?: Record<string, boolean>;
   auto_refresh_sec: number;
   language: string;
   telegram: TelegramConfig;
@@ -1341,6 +1341,7 @@ export interface NodeScheduleCandidate {
   colab_device_type?: string;
   colab_remaining_hours?: number;
   colab_dispatch_min_hours?: number;
+  colab_dispatch_min_minutes?: number;
   colab_dispatch_blocked?: boolean;
   colab_dispatch_block_reason?: string;
   score: number;

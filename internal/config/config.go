@@ -26,6 +26,7 @@ const (
 	DefaultColabRuntimeHoursProPlus = 24.0
 	MinColabRuntimeHours            = 0.5
 	MaxColabRuntimeHours            = 72.0
+	MaxColabRuntimeMinutes          = int(MaxColabRuntimeHours * 60)
 )
 
 var reColabDeviceTypeKey = regexp.MustCompile(`^[A-Z0-9][A-Z0-9_-]{0,23}$`)
@@ -134,11 +135,9 @@ type AppConfig struct {
 	NoProxy                   string           `json:"no_proxy"`
 	AlertLowBalance           float64          `json:"alert_low_balance"`
 	RuntimeAlertIntervalHours int              `json:"runtime_alert_interval_hours"`
-	ColabRuntimeHoursPro           float64            `json:"colab_runtime_hours_pro"`
-	ColabRuntimeHoursProPlus       float64            `json:"colab_runtime_hours_pro_plus"`
-	ColabDispatchMinRemainingHours map[string]float64 `json:"colab_dispatch_min_remaining_hours,omitempty"`
-	ColabAutoReleaseIdleDevices    map[string]bool    `json:"colab_auto_release_idle_devices,omitempty"`
-	AutoRefreshSec                 int                `json:"auto_refresh_sec"`
+	ColabRuntimeHoursPro     float64 `json:"colab_runtime_hours_pro"`
+	ColabRuntimeHoursProPlus float64 `json:"colab_runtime_hours_pro_plus"`
+	AutoRefreshSec           int     `json:"auto_refresh_sec"`
 	Language                  string           `json:"language"`
 	DefaultAccountID          string                           `json:"default_account_id,omitempty"`
 	Accounts                  []AccountProfile                 `json:"accounts,omitempty"`
@@ -516,11 +515,11 @@ func ResolveColabDeviceType(accelerator, hardware, variant string, gpuNames ...s
 	return "CPU"
 }
 
-func cloneFloat64Map(src map[string]float64) map[string]float64 {
+func cloneIntMap(src map[string]int) map[string]int {
 	if len(src) == 0 {
 		return nil
 	}
-	dst := make(map[string]float64, len(src))
+	dst := make(map[string]int, len(src))
 	for k, v := range src {
 		dst[k] = v
 	}
@@ -538,24 +537,23 @@ func cloneBoolMap(src map[string]bool) map[string]bool {
 	return dst
 }
 
-// NormalizeColabDispatchMinRemainingHours sanitizes per-device-type minimum remaining hour thresholds.
-// Non-positive or non-finite entries are removed; positive entries are clamped to MaxColabRuntimeHours.
-func NormalizeColabDispatchMinRemainingHours(raw map[string]float64) map[string]float64 {
+// NormalizeColabDispatchMinRemainingMinutes sanitizes per-device-type minimum remaining minute thresholds.
+// Non-positive entries are removed; positive entries are clamped to MaxColabRuntimeMinutes.
+func NormalizeColabDispatchMinRemainingMinutes(raw map[string]int) map[string]int {
 	if len(raw) == 0 {
 		return nil
 	}
-	out := make(map[string]float64, len(raw))
+	out := make(map[string]int, len(raw))
 	for rawKey, v := range raw {
 		key := NormalizeColabDeviceTypeKey(rawKey)
-		if key == "" || math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
+		if key == "" || v <= 0 {
 			continue
 		}
-		if v > MaxColabRuntimeHours {
-			v = MaxColabRuntimeHours
+		if v > MaxColabRuntimeMinutes {
+			v = MaxColabRuntimeMinutes
 		}
-		rounded := math.Round(v*100) / 100
-		if prev, ok := out[key]; !ok || rounded > prev {
-			out[key] = rounded
+		if prev, ok := out[key]; !ok || v > prev {
+			out[key] = v
 		}
 	}
 	if len(out) == 0 {
@@ -564,29 +562,47 @@ func NormalizeColabDispatchMinRemainingHours(raw map[string]float64) map[string]
 	return out
 }
 
-// ValidateColabDispatchMinRemainingHours validates user-submitted per-device-type dispatch thresholds.
-func ValidateColabDispatchMinRemainingHours(raw map[string]float64) (map[string]float64, error) {
+// ValidateColabDispatchMinRemainingMinutes validates user-submitted per-device-type dispatch thresholds (in minutes).
+func ValidateColabDispatchMinRemainingMinutes(raw map[string]int) (map[string]int, error) {
 	if len(raw) == 0 {
 		return nil, nil
 	}
-	out := make(map[string]float64, len(raw))
+	out := make(map[string]int, len(raw))
 	for rawKey, v := range raw {
 		key := NormalizeColabDeviceTypeKey(rawKey)
 		if key == "" {
 			return nil, fmt.Errorf("无效的 Colab 设备类型 %q", rawKey)
 		}
-		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > MaxColabRuntimeHours {
-			return nil, fmt.Errorf("%s 停止派发剩余时长必须在 0 到 %.0f 小时之间", key, MaxColabRuntimeHours)
+		if v < 0 || v > MaxColabRuntimeMinutes {
+			return nil, fmt.Errorf("%s 停止派发剩余时长必须在 0 到 %d 分钟（%.0f 小时）之间", key, MaxColabRuntimeMinutes, MaxColabRuntimeHours)
 		}
 		if v == 0 {
 			continue
 		}
-		out[key] = math.Round(v*100) / 100
+		if prev, ok := out[key]; !ok || v > prev {
+			out[key] = v
+		}
 	}
 	if len(out) == 0 {
 		return nil, nil
 	}
 	return out, nil
+}
+
+// FormatColabDurationMinutesCN formats a minute count into a concise Chinese duration label.
+func FormatColabDurationMinutesCN(minutes int) string {
+	if minutes <= 0 {
+		return "0 分钟"
+	}
+	if minutes < 60 {
+		return fmt.Sprintf("%d 分钟", minutes)
+	}
+	h := minutes / 60
+	m := minutes % 60
+	if m == 0 {
+		return fmt.Sprintf("%d 小时", h)
+	}
+	return fmt.Sprintf("%d 小时 %d 分钟", h, m)
 }
 
 // NormalizeColabAutoReleaseIdleDevices sanitizes per-device-type auto-release toggles, preserving enabled canonical device types.
@@ -633,32 +649,6 @@ func ValidateColabAutoReleaseIdleDevices(raw map[string]bool) (map[string]bool, 
 	return out, nil
 }
 
-// ColabAutoReleaseThresholdForDevice returns the remaining-hours threshold and enabled status for idle auto-release of deviceType.
-func (c AppConfig) ColabAutoReleaseThresholdForDevice(deviceType string) (float64, bool) {
-	key := NormalizeColabDeviceTypeKey(deviceType)
-	if key == "" || !c.ColabAutoReleaseIdleDevices[key] {
-		return 0, false
-	}
-	threshold := c.ColabDispatchMinRemainingHours[key]
-	if math.IsNaN(threshold) || math.IsInf(threshold, 0) || threshold <= 0 {
-		return 0, false
-	}
-	return threshold, true
-}
-
-// HasAnyColabAutoReleaseIdleEnabled reports whether at least one device type has both auto-release enabled and a positive dispatch threshold.
-func (c AppConfig) HasAnyColabAutoReleaseIdleEnabled() bool {
-	for key, enabled := range c.ColabAutoReleaseIdleDevices {
-		if !enabled {
-			continue
-		}
-		if threshold := c.ColabDispatchMinRemainingHours[key]; threshold > 0 && !math.IsNaN(threshold) && !math.IsInf(threshold, 0) {
-			return true
-		}
-	}
-	return false
-}
-
 func normalizeConfig(cfg *AppConfig) {
 	if cfg.AuthMode != "adc" && cfg.AuthMode != "oauth2" {
 		cfg.AuthMode = "oauth2"
@@ -673,8 +663,6 @@ func normalizeConfig(cfg *AppConfig) {
 	}
 	cfg.ColabRuntimeHoursPro = NormalizeColabRuntimeHours(cfg.ColabRuntimeHoursPro, DefaultColabRuntimeHoursPro)
 	cfg.ColabRuntimeHoursProPlus = NormalizeColabRuntimeHours(cfg.ColabRuntimeHoursProPlus, DefaultColabRuntimeHoursProPlus)
-	cfg.ColabDispatchMinRemainingHours = NormalizeColabDispatchMinRemainingHours(cfg.ColabDispatchMinRemainingHours)
-	cfg.ColabAutoReleaseIdleDevices = NormalizeColabAutoReleaseIdleDevices(cfg.ColabAutoReleaseIdleDevices)
 	if cfg.AutoRefreshSec < 0 {
 		cfg.AutoRefreshSec = 0
 	}
@@ -968,8 +956,6 @@ func Sanitized(cfg AppConfig) AppConfig {
 		}
 		cfg.SSHNodes = nodes
 	}
-	cfg.ColabDispatchMinRemainingHours = cloneFloat64Map(cfg.ColabDispatchMinRemainingHours)
-	cfg.ColabAutoReleaseIdleDevices = cloneBoolMap(cfg.ColabAutoReleaseIdleDevices)
 	return cfg
 }
 
@@ -995,8 +981,6 @@ func cloneAppConfig(cfg AppConfig) AppConfig {
 	cfg.ColabSessionOverrides = cloneColabSessionOverrides(cfg.ColabSessionOverrides)
 	cfg.LocalNode.JasnaOverride = cloneJasnaOverride(cfg.LocalNode.JasnaOverride)
 	cfg.SSHNodes = cloneSSHNodes(cfg.SSHNodes)
-	cfg.ColabDispatchMinRemainingHours = cloneFloat64Map(cfg.ColabDispatchMinRemainingHours)
-	cfg.ColabAutoReleaseIdleDevices = cloneBoolMap(cfg.ColabAutoReleaseIdleDevices)
 	return cfg
 }
 

@@ -134,8 +134,6 @@ final class ModelDecodingTests: XCTestCase {
           "runtime_alert_interval_hours": 12,
           "colab_runtime_hours_pro": 3.5,
           "colab_runtime_hours_pro_plus": 20.0,
-          "colab_dispatch_min_remaining_hours": {"G4": 4.0, "L4": 1.0},
-          "colab_auto_release_idle_devices": {"G4": true},
           "auto_refresh_sec": 20,
           "language": "zh",
           "telegram": {
@@ -149,10 +147,6 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertEqual(fullCfg.runtimeAlertIntervalHours, 12)
         XCTAssertEqual(fullCfg.colabRuntimeHoursPro, 3.5, accuracy: 0.001)
         XCTAssertEqual(fullCfg.colabRuntimeHoursProPlus, 20.0, accuracy: 0.001)
-        XCTAssertEqual(fullCfg.colabDispatchMinRemainingHours["G4"] ?? 0, 4.0, accuracy: 0.001)
-        XCTAssertEqual(fullCfg.colabDispatchMinRemainingHours["L4"] ?? 0, 1.0, accuracy: 0.001)
-        XCTAssertEqual(fullCfg.colabAutoReleaseIdleDevices["G4"], true)
-        XCTAssertNil(fullCfg.colabAutoReleaseIdleDevices["L4"])
         XCTAssertFalse(fullCfg.telegram.notifyRuntimeAlert)
         XCTAssertTrue(fullCfg.telegram.notifyJasnaDone)
         XCTAssertEqual(fullCfg.alertLowBalance, 15.5, accuracy: 0.001)
@@ -170,8 +164,6 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertEqual(compatCfg.runtimeAlertIntervalHours, 6)
         XCTAssertEqual(compatCfg.colabRuntimeHoursPro, 4.0, accuracy: 0.001)
         XCTAssertEqual(compatCfg.colabRuntimeHoursProPlus, 24.0, accuracy: 0.001)
-        XCTAssertTrue(compatCfg.colabDispatchMinRemainingHours.isEmpty)
-        XCTAssertTrue(compatCfg.colabAutoReleaseIdleDevices.isEmpty)
         XCTAssertTrue(compatCfg.telegram.notifyRuntimeAlert)
         XCTAssertEqual(compatCfg.autoRefreshSec, 15)
     }
@@ -195,6 +187,8 @@ final class ModelDecodingTests: XCTestCase {
           "eligible_gpus": ["H100", "A100", "T4"],
           "ineligible_gpus": [],
           "eligible_tpus": ["V6E1", "V5E1"],
+          "colab_dispatch_min_remaining_minutes": {"G4": 240, "L4": 45},
+          "colab_auto_release_idle_devices": {"G4": true},
           "balance": 500.0,
           "usage_rate_hourly": 1.25,
           "active_assignments": 1,
@@ -207,6 +201,10 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertEqual(acc.subscriptionTierSource, "public_api")
         XCTAssertEqual(acc.eligibleGpus ?? [], ["H100", "A100", "T4"])
         XCTAssertEqual(acc.eligibleTpus ?? [], ["V6E1", "V5E1"])
+        XCTAssertEqual(acc.colabDispatchMinRemainingMinutes["G4"], 240)
+        XCTAssertEqual(acc.colabDispatchMinRemainingMinutes["L4"], 45)
+        XCTAssertEqual(acc.colabAutoReleaseIdleDevices["G4"], true)
+        XCTAssertNil(acc.colabAutoReleaseIdleDevices["L4"])
 
         let legacyAccountJSON = """
         {
@@ -217,6 +215,8 @@ final class ModelDecodingTests: XCTestCase {
         let legacyAcc = try JSONDecoder().decode(AccountSummary.self, from: legacyAccountJSON)
         XCTAssertNil(legacyAcc.subscriptionTier)
         XCTAssertNil(legacyAcc.eligibleGpus)
+        XCTAssertTrue(legacyAcc.colabDispatchMinRemainingMinutes.isEmpty)
+        XCTAssertTrue(legacyAcc.colabAutoReleaseIdleDevices.isEmpty)
 
         let usageJSON = """
         {

@@ -434,8 +434,38 @@ struct SessionRuntimeStats: Equatable {
     static let proPlusColabRuntimeHours: Double = 24.0
     static let minColabRuntimeHours: Double = 0.5
     static let maxColabRuntimeHours: Double = 72.0
+    static let maxColabRuntimeMinutes: Int = Int(maxColabRuntimeHours * 60)
     static let maxColabRuntimeSec: TimeInterval = 24 * 60 * 60
     static let finalAlertLeadSec: TimeInterval = 30 * 60
+
+    static let colabDispatchLimitDeviceTypes: [(id: String, subtitle: String)] = [
+        ("G4", "RTX PRO 6000"),
+        ("L4", "24GB"),
+        ("T4", "16GB"),
+        ("A100", "40/80GB"),
+        ("H100", "80GB"),
+        ("V100", "16GB"),
+    ]
+
+    static func formatMinutesCN(_ minutes: Int) -> String {
+        let safe = max(0, minutes)
+        if safe == 0 { return "0 分钟" }
+        let h = safe / 60
+        let m = safe % 60
+        if h == 0 { return "\(m) 分钟" }
+        if m == 0 { return "\(h) 小时" }
+        return "\(h) 小时 \(m) 分钟"
+    }
+
+    static func formatMinutesShort(_ minutes: Int) -> String {
+        let safe = max(0, minutes)
+        if safe == 0 { return "0m" }
+        let h = safe / 60
+        let m = safe % 60
+        if h == 0 { return "\(m)m" }
+        if m == 0 { return "\(h)h" }
+        return "\(h)h \(m)m"
+    }
 
     let maxRuntimeHours: Double
     let elapsedSec: TimeInterval

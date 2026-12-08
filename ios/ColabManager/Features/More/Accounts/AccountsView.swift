@@ -332,6 +332,20 @@ struct AccountsView: View {
                     }
                 }
                 .font(.caption)
+
+                let activePolicies = acc.colabDispatchMinRemainingMinutes
+                    .filter { $0.value > 0 }
+                    .sorted { $0.key < $1.key }
+                if !activePolicies.isEmpty {
+                    let summary = activePolicies.map { item -> String in
+                        let autoRel = acc.colabAutoReleaseIdleDevices[item.key] == true
+                        return "\(item.key)<\(SessionRuntimeStats.formatMinutesShort(item.value))\(autoRel ? "释放" : "停发")"
+                    }.joined(separator: " · ")
+                    Label(summary, systemImage: "shield.lefthalf.filled")
+                        .font(.caption2.monospaced())
+                        .foregroundColor(.orange)
+                        .lineLimit(2)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
@@ -384,7 +398,7 @@ struct AccountsView: View {
                     Button {
                         presentSheet(.edit(acc))
                     } label: {
-                        Label("编辑配置（代理 / 颜色）", systemImage: "slider.horizontal.3")
+                        Label("编辑配置（策略 / 代理 / 颜色）", systemImage: "slider.horizontal.3")
                     }
 
                     if let err = acc.lastError, !err.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {

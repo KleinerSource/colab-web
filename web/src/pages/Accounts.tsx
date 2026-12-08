@@ -36,10 +36,12 @@ import {
   CREATE_COLAB_BTN_TINTED_CLASS,
   CREATE_COLAB_DEVICE_LABEL,
 } from '../constants/hardware';
+import { formatMinutesShort, type ColabRuntimeLimits } from '../utils/runtime';
 
 interface AccountsPageProps {
   accounts: AccountSummary[];
   sessions: SessionInfo[];
+  colabRuntimeLimits?: ColabRuntimeLimits;
   onRefreshAccounts: () => Promise<void>;
   onOpenCreateForAccount: (accountId?: string) => void;
   onOpenWizard: (source?: WizardSource) => void;
@@ -134,6 +136,7 @@ const AccountErrorBadge: React.FC<AccountErrorBadgeProps> = ({
 export const AccountsPage: React.FC<AccountsPageProps> = ({
   accounts,
   sessions,
+  colabRuntimeLimits,
   onRefreshAccounts,
   onOpenCreateForAccount,
   onOpenWizard,
@@ -402,6 +405,23 @@ export const AccountsPage: React.FC<AccountsPageProps> = ({
                       <Globe className="w-3 h-3" /> 独立代理
                     </span>
                   )}
+                  {Object.entries(acc.colab_dispatch_min_remaining_minutes || {})
+                    .filter(([, mins]) => mins > 0)
+                    .map(([dev, mins]) => {
+                      const autoRel = Boolean(acc.colab_auto_release_idle_devices?.[dev]);
+                      return (
+                        <span
+                          key={dev}
+                          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md font-mono ${
+                            autoRel
+                              ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                              : 'bg-slate-100 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          {dev} &lt;{formatMinutesShort(mins)} {autoRel ? '自动释放' : '停发'}
+                        </span>
+                      );
+                    })}
                   {acc.notes && (
                     <span
                       className="text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-full"
@@ -514,6 +534,7 @@ export const AccountsPage: React.FC<AccountsPageProps> = ({
 
       <EditAccountModal
         account={editTarget}
+        colabRuntimeLimits={colabRuntimeLimits}
         onClose={() => setEditTarget(null)}
         onSaved={() => void onRefreshAccounts()}
       />

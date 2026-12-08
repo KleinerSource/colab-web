@@ -653,6 +653,7 @@ struct NodeScheduleCandidate: Codable, Identifiable, Equatable, Hashable {
     let colabDeviceType: String?
     let colabRemainingHours: Double?
     let colabDispatchMinHours: Double?
+    let colabDispatchMinMinutes: Int?
     let colabDispatchBlocked: Bool
     let colabDispatchBlockReason: String?
     let score: Double
@@ -709,6 +710,7 @@ struct NodeScheduleCandidate: Codable, Identifiable, Equatable, Hashable {
         case colabDeviceType = "colab_device_type"
         case colabRemainingHours = "colab_remaining_hours"
         case colabDispatchMinHours = "colab_dispatch_min_hours"
+        case colabDispatchMinMinutes = "colab_dispatch_min_minutes"
         case colabDispatchBlocked = "colab_dispatch_blocked"
         case colabDispatchBlockReason = "colab_dispatch_block_reason"
         case score
@@ -767,6 +769,7 @@ struct NodeScheduleCandidate: Codable, Identifiable, Equatable, Hashable {
         colabDeviceType = try c.decodeIfPresent(String.self, forKey: .colabDeviceType)
         colabRemainingHours = try c.decodeIfPresent(Double.self, forKey: .colabRemainingHours)
         colabDispatchMinHours = try c.decodeIfPresent(Double.self, forKey: .colabDispatchMinHours)
+        colabDispatchMinMinutes = try c.decodeIfPresent(Int.self, forKey: .colabDispatchMinMinutes)
         colabDispatchBlocked = try c.decodeIfPresent(Bool.self, forKey: .colabDispatchBlocked) ?? false
         colabDispatchBlockReason = try c.decodeIfPresent(String.self, forKey: .colabDispatchBlockReason)
         score = try c.decodeIfPresent(Double.self, forKey: .score) ?? 0

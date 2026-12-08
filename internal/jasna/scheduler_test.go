@@ -5095,10 +5095,6 @@ func TestEvaluateNodesBlocksColabBelowDeviceDispatchRemainingHours(t *testing.T)
 	if _, err := store.Update(func(c *config.AppConfig) {
 		c.ColabRuntimeHoursPro = 4
 		c.ColabRuntimeHoursProPlus = 24
-		c.ColabDispatchMinRemainingHours = map[string]float64{
-			"G4": 4.0,
-			"L4": 1.0,
-		}
 		c.SSHNodes = []config.SSHNodeConfig{
 			{
 				ID:      "ssh-g4",
@@ -5111,21 +5107,71 @@ func TestEvaluateNodesBlocksColabBelowDeviceDispatchRemainingHours(t *testing.T)
 	}); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := store.UpdateAccount(config.DefaultSystemAccountID, func(a *config.AccountProfile) {
+		a.ColabDispatchMinRemainingMinutes = map[string]int{
+			"G4": 240,
+			"L4": 60,
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	accPro, err := store.AddAccount(config.AccountProfile{
+		ID:              "acc_pro",
+		Name:            "Pro Account",
+		Enabled:         true,
+		AuthType:        config.AuthTypeADCFile,
+		CredentialsPath: filepath.Join(tmp, "acc_pro_creds.json"),
+		ColabDispatchMinRemainingMinutes: map[string]int{
+			"L4": 20,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessPro := store.ResolveAccountSessionFilePath(accPro.ID)
+	if err := os.MkdirAll(filepath.Dir(sessPro), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sessPro, []byte(`{
+		"pro-g4-new":{"name":"pro-g4-new","endpoint":"m-s-pro-g4"},
+		"pro-l4-low":{"name":"pro-l4-low","endpoint":"m-s-pro-l4"}
+	}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := colab.AppendSessionCreatedEvent(filepath.Dir(sessPro), "pro-g4-new", "m-s-pro-g4", "GPU", "G4", "Standard", now.Add(-5*time.Minute), "test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := colab.AppendSessionCreatedEvent(filepath.Dir(sessPro), "pro-l4-low", "m-s-pro-l4", "GPU", "L4", "Standard", now.Add(-3*time.Hour-45*time.Minute), "test"); err != nil {
+		t.Fatal(err)
+	}
 
-	colabRunner := &mockReclaimColabRunner{}
-	colabRunner.setSessions(
-		"[g4-low] m-s-g4low | Hardware: G4 | Shape: Standard | Variant: GPU\n"+
-			"[l4-ok] m-s-l4ok | Hardware: L4 | Shape: Standard | Variant: GPU\n"+
-			"[l4-low] m-s-l4low | Hardware: L4 | Shape: Standard | Variant: GPU\n",
-		"[g4-low] m-s-g4low | Hardware: G4 | Shape: Standard | Variant: GPU | Status: IDLE\n"+
-			"[l4-ok] m-s-l4ok | Hardware: L4 | Shape: Standard | Variant: GPU | Status: IDLE\n"+
-			"[l4-low] m-s-l4low | Hardware: L4 | Shape: Standard | Variant: GPU | Status: IDLE\n",
-	)
+	colabRunner := &perAccountReclaimColabRunner{
+		byAccount: map[string][2]string{
+			config.DefaultSystemAccountID: {
+				"[g4-low] m-s-g4low | Hardware: G4 | Shape: Standard | Variant: GPU\n" +
+					"[l4-ok] m-s-l4ok | Hardware: L4 | Shape: Standard | Variant: GPU\n" +
+					"[l4-low] m-s-l4low | Hardware: L4 | Shape: Standard | Variant: GPU\n",
+				"[g4-low] m-s-g4low | Hardware: G4 | Shape: Standard | Variant: GPU | Status: IDLE\n" +
+					"[l4-ok] m-s-l4ok | Hardware: L4 | Shape: Standard | Variant: GPU | Status: IDLE\n" +
+					"[l4-low] m-s-l4low | Hardware: L4 | Shape: Standard | Variant: GPU | Status: IDLE\n",
+			},
+			"acc_pro": {
+				"[pro-g4-new] m-s-pro-g4 | Hardware: G4 | Shape: Standard | Variant: GPU\n" +
+					"[pro-l4-low] m-s-pro-l4 | Hardware: L4 | Shape: Standard | Variant: GPU\n",
+				"[pro-g4-new] m-s-pro-g4 | Hardware: G4 | Shape: Standard | Variant: GPU | Status: IDLE\n" +
+					"[pro-l4-low] m-s-pro-l4 | Hardware: L4 | Shape: Standard | Variant: GPU | Status: IDLE\n",
+			},
+		},
+	}
 	colabSvc := colab.NewService(colabRunner, store)
 	defer colabSvc.Shutdown()
-	colabSvc.SetTierFetcher(func(_ context.Context, _ config.AccountProfile, _ bool) (colab.AccountTierInfo, bool, error) {
+	colabSvc.SetTierFetcher(func(_ context.Context, acc config.AccountProfile, _ bool) (colab.AccountTierInfo, bool, error) {
+		tier := colab.SubscriptionTierProPlus
+		if acc.ID == "acc_pro" {
+			tier = colab.SubscriptionTierPro
+		}
 		return colab.AccountTierInfo{
-			SubscriptionTier:       colab.SubscriptionTierProPlus,
+			SubscriptionTier:       tier,
 			SubscriptionTierSource: colab.TierSourcePublicAPI,
 			EligibleGPUs:           []string{"G4", "L4", "T4"},
 		}, false, nil
@@ -5142,7 +5188,7 @@ func TestEvaluateNodesBlocksColabBelowDeviceDispatchRemainingHours(t *testing.T)
 	defer mgr.Shutdown()
 
 	mgr.mu.Lock()
-	for _, key := range []string{"g4-low", "l4-ok", "l4-low", "ssh::ssh-g4"} {
+	for _, key := range []string{"g4-low", "l4-ok", "l4-low", "acc_pro::pro-g4-new", "acc_pro::pro-l4-low", "ssh::ssh-g4"} {
 		mgr.overviewCache[key] = overviewCacheEntry{
 			data: &DeviceOverview{
 				Session: key,
@@ -5166,8 +5212,8 @@ func TestEvaluateNodesBlocksColabBelowDeviceDispatchRemainingHours(t *testing.T)
 	}
 
 	g4Cand := byKey["g4-low"]
-	if !g4Cand.ColabDispatchBlocked || g4Cand.EligibleForRun || g4Cand.FreeSlots != 0 {
-		t.Fatalf("expected g4-low (<4h) blocked from dispatch, got %+v", g4Cand)
+	if !g4Cand.ColabDispatchBlocked || g4Cand.ColabDispatchMinMinutes != 240 || g4Cand.EligibleForRun || g4Cand.FreeSlots != 0 {
+		t.Fatalf("expected g4-low (<240m) blocked from dispatch, got %+v", g4Cand)
 	}
 	if ok, _ := checkNodeEligibleForTask(g4Cand, ManagedTask{Spec: TaskSpec{Mode: "run", UploadMode: "none"}}, config.JasnaConfig{}); ok {
 		t.Fatal("expected checkNodeEligibleForTask to reject blocked G4 candidate")
@@ -5175,7 +5221,18 @@ func TestEvaluateNodesBlocksColabBelowDeviceDispatchRemainingHours(t *testing.T)
 
 	l4OK := byKey["l4-ok"]
 	if l4OK.ColabDispatchBlocked || !l4OK.EligibleForRun || l4OK.FreeSlots == 0 {
-		t.Fatalf("expected l4-ok (1.5h >= 1h) eligible for dispatch, got %+v", l4OK)
+		t.Fatalf("expected l4-ok (1.5h >= 60m) eligible for dispatch, got %+v", l4OK)
+	}
+
+	// Pro account's fresh G4 (3h55m remaining) must NOT be blocked by default account's 240m G4 threshold.
+	proG4 := byKey["acc_pro::pro-g4-new"]
+	if proG4.ColabDispatchBlocked || !proG4.EligibleForRun || proG4.FreeSlots == 0 || proG4.ColabDispatchMinMinutes != 0 {
+		t.Fatalf("expected acc_pro fresh G4 (3h55m left) eligible when acc_pro has no G4 limit, got %+v", proG4)
+	}
+	// Pro account's L4 with 15m left (< 20m minute-level threshold) MUST be blocked.
+	proL4Low := byKey["acc_pro::pro-l4-low"]
+	if !proL4Low.ColabDispatchBlocked || proL4Low.ColabDispatchMinMinutes != 20 || proL4Low.EligibleForRun || proL4Low.FreeSlots != 0 {
+		t.Fatalf("expected acc_pro L4 (15m < 20m) blocked from dispatch, got %+v", proL4Low)
 	}
 
 	l4Low := byKey["l4-low"]
@@ -5205,7 +5262,7 @@ func TestEvaluateNodesBlocksColabBelowDeviceDispatchRemainingHours(t *testing.T)
 	if err := colab.AppendSessionCreatedEvent(tmp, "l4-over", "m-s-l4over", "GPU", "L4", "Standard", now.Add(-23*time.Hour-20*time.Minute), "test"); err != nil {
 		t.Fatal(err)
 	}
-	colabRunner.setSessions(
+	colabRunner.setAccountSessions(config.DefaultSystemAccountID,
 		"[g4-low] m-s-g4low | Hardware: G4 | Shape: Standard | Variant: GPU\n"+
 			"[l4-ok] m-s-l4ok | Hardware: L4 | Shape: Standard | Variant: GPU\n"+
 			"[l4-low] m-s-l4low | Hardware: L4 | Shape: Standard | Variant: GPU\n"+
@@ -5284,6 +5341,45 @@ func TestEvaluateNodesBlocksColabBelowDeviceDispatchRemainingHours(t *testing.T)
 	if l4Over.ColabDispatchBlocked || !l4Over.EligibleForRun || l4Over.FreeSlots != 0 {
 		t.Fatalf("expected GPU-overloaded l4-over to report 满负荷 state rather than 暂停, got %+v", l4Over)
 	}
+}
+
+type perAccountReclaimColabRunner struct {
+	mu        sync.Mutex
+	byAccount map[string][2]string
+}
+
+func (r *perAccountReclaimColabRunner) BuildCommandArgs(args ...string) []string { return args }
+func (r *perAccountReclaimColabRunner) BuildCommandArgsForAccount(_ string, args ...string) []string {
+	return args
+}
+func (r *perAccountReclaimColabRunner) setAccountSessions(accountID, sessionsOut, statusOut string) {
+	r.mu.Lock()
+	if r.byAccount == nil {
+		r.byAccount = make(map[string][2]string)
+	}
+	r.byAccount[accountID] = [2]string{sessionsOut, statusOut}
+	r.mu.Unlock()
+}
+func (r *perAccountReclaimColabRunner) Run(_ context.Context, opts colab.RunOptions, args ...string) (colab.RunResult, error) {
+	if len(args) > 0 {
+		accID := strings.TrimSpace(opts.AccountID)
+		if accID == "" {
+			accID = config.DefaultSystemAccountID
+		}
+		r.mu.Lock()
+		pair := r.byAccount[accID]
+		r.mu.Unlock()
+		switch args[0] {
+		case "sessions":
+			return colab.RunResult{Stdout: pair[0]}, nil
+		case "status":
+			return colab.RunResult{Stdout: pair[1]}, nil
+		}
+	}
+	return colab.RunResult{}, nil
+}
+func (r *perAccountReclaimColabRunner) RunStream(ctx context.Context, opts colab.RunOptions, _ colab.StreamCallback, args ...string) (colab.RunResult, error) {
+	return r.Run(ctx, opts, args...)
 }
 
 func TestSchedulerFreesComputeSlotDuringUploadAndDispatchesNextTask(t *testing.T) {

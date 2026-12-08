@@ -745,11 +745,21 @@ func TestColabDispatchLimitsAndAutoReleaseConfigNormalization(t *testing.T) {
 	if got := ResolveColabDeviceType("l4", "", ""); got != "L4" {
 		t.Fatalf("expected l4 accelerator to resolve to L4, got %q", got)
 	}
-	if _, err := ValidateColabDispatchMinRemainingHours(map[string]float64{"g4": -1}); err == nil {
+	if _, err := ValidateColabDispatchMinRemainingMinutes(map[string]int{"g4": -1}); err == nil {
 		t.Fatal("expected error for negative dispatch limit")
 	}
-	if _, err := ValidateColabDispatchMinRemainingHours(map[string]float64{"l4": 80}); err == nil {
-		t.Fatal("expected error for dispatch limit > 72h")
+	if _, err := ValidateColabDispatchMinRemainingMinutes(map[string]int{"l4": MaxColabRuntimeMinutes + 1}); err == nil {
+		t.Fatal("expected error for dispatch limit > 72h (4320m)")
+	}
+	validLimits, err := ValidateColabDispatchMinRemainingMinutes(map[string]int{"g4": 240, "l4": 45, "t4": 0, "v100": 1})
+	if err != nil {
+		t.Fatalf("unexpected minutes validation error: %v", err)
+	}
+	if validLimits["G4"] != 240 || validLimits["L4"] != 45 || validLimits["V100"] != 1 {
+		t.Fatalf("unexpected validated dispatch minutes: %+v", validLimits)
+	}
+	if _, exists := validLimits["T4"]; exists {
+		t.Fatalf("expected zero threshold T4 to be dropped, got %+v", validLimits)
 	}
 	if _, err := ValidateColabAutoReleaseIdleDevices(map[string]bool{"bad key!": true}); err == nil {
 		t.Fatal("expected error for invalid device type key")
@@ -761,6 +771,14 @@ func TestColabDispatchLimitsAndAutoReleaseConfigNormalization(t *testing.T) {
 	if !validDevices["G4"] || len(validDevices) != 1 {
 		t.Fatalf("expected normalized map {G4: true}, got %+v", validDevices)
 	}
+	if FormatColabDurationMinutesCN(0) != "0 分钟" ||
+		FormatColabDurationMinutesCN(1) != "1 分钟" ||
+		FormatColabDurationMinutesCN(45) != "45 分钟" ||
+		FormatColabDurationMinutesCN(60) != "1 小时" ||
+		FormatColabDurationMinutesCN(90) != "1 小时 30 分钟" ||
+		FormatColabDurationMinutesCN(240) != "4 小时" {
+		t.Fatalf("unexpected FormatColabDurationMinutesCN outputs")
+	}
 
 	store, err := NewStore(filepath.Join(t.TempDir(), "config.json"), AppOverrides{})
 	if err != nil {
@@ -769,50 +787,79 @@ func TestColabDispatchLimitsAndAutoReleaseConfigNormalization(t *testing.T) {
 	defer store.Close()
 
 	def := store.Get()
-	if len(def.ColabAutoReleaseIdleDevices) != 0 {
-		t.Fatalf("expected ColabAutoReleaseIdleDevices default empty, got %+v", def.ColabAutoReleaseIdleDevices)
-	}
 	if def.HasAnyColabAutoReleaseIdleEnabled() {
 		t.Fatal("expected HasAnyColabAutoReleaseIdleEnabled default false")
 	}
 
-	updated, err := store.Update(func(c *AppConfig) {
-		c.ColabDispatchMinRemainingHours = map[string]float64{
-			"g4": 4,
-			"l4": 1.256,
+	if _, err := store.UpdateAccount(DefaultSystemAccountID, func(a *AccountProfile) {
+		a.ColabDispatchMinRemainingMinutes = map[string]int{
+			"g4": 240,
+			"l4": 45,
 			"t4": 0, // dropped
 		}
-		c.ColabAutoReleaseIdleDevices = map[string]bool{
+		a.ColabAutoReleaseIdleDevices = map[string]bool{
 			"g4": true,
 			"l4": false, // dropped
 			"t4": true,
 		}
-	})
-	if err != nil {
+	}); err != nil {
 		t.Fatal(err)
 	}
-	if updated.ColabDispatchMinRemainingHours["G4"] != 4 || updated.ColabDispatchMinRemainingHours["L4"] != 1.26 {
-		t.Fatalf("unexpected normalized dispatch limits: %+v", updated.ColabDispatchMinRemainingHours)
+
+	if _, err := store.AddAccount(AccountProfile{
+		ID:      "acc_pro",
+		Name:    "Pro Account",
+		Enabled: true,
+		ColabDispatchMinRemainingMinutes: map[string]int{
+			"l4": 35,
+		},
+		ColabAutoReleaseIdleDevices: map[string]bool{
+			"l4": true,
+		},
+	}); err != nil {
+		t.Fatal(err)
 	}
-	if _, exists := updated.ColabDispatchMinRemainingHours["T4"]; exists {
-		t.Fatalf("expected zero threshold T4 to be dropped, got %+v", updated.ColabDispatchMinRemainingHours)
+
+	cfg := store.Get()
+	defaultAcc, ok := cfg.FindAccountForPolicy(DefaultSystemAccountID)
+	if !ok {
+		t.Fatal("expected default account found")
 	}
-	if !updated.ColabAutoReleaseIdleDevices["G4"] || !updated.ColabAutoReleaseIdleDevices["T4"] {
-		t.Fatalf("expected G4 and T4 enabled in ColabAutoReleaseIdleDevices, got %+v", updated.ColabAutoReleaseIdleDevices)
+	if defaultAcc.ColabDispatchMinRemainingMinutes["G4"] != 240 || defaultAcc.ColabDispatchMinRemainingMinutes["L4"] != 45 {
+		t.Fatalf("unexpected normalized default account dispatch limits: %+v", defaultAcc.ColabDispatchMinRemainingMinutes)
 	}
-	if _, exists := updated.ColabAutoReleaseIdleDevices["L4"]; exists {
-		t.Fatalf("expected false L4 to be dropped from ColabAutoReleaseIdleDevices, got %+v", updated.ColabAutoReleaseIdleDevices)
+	if _, exists := defaultAcc.ColabDispatchMinRemainingMinutes["T4"]; exists {
+		t.Fatalf("expected zero threshold T4 to be dropped, got %+v", defaultAcc.ColabDispatchMinRemainingMinutes)
 	}
-	if !updated.HasAnyColabAutoReleaseIdleEnabled() {
+	if !defaultAcc.ColabAutoReleaseIdleDevices["G4"] || !defaultAcc.ColabAutoReleaseIdleDevices["T4"] {
+		t.Fatalf("expected G4 and T4 enabled in ColabAutoReleaseIdleDevices, got %+v", defaultAcc.ColabAutoReleaseIdleDevices)
+	}
+	if _, exists := defaultAcc.ColabAutoReleaseIdleDevices["L4"]; exists {
+		t.Fatalf("expected false L4 to be dropped from ColabAutoReleaseIdleDevices, got %+v", defaultAcc.ColabAutoReleaseIdleDevices)
+	}
+	if !cfg.HasAnyColabAutoReleaseIdleEnabled() {
 		t.Fatal("expected HasAnyColabAutoReleaseIdleEnabled true")
 	}
-	if th, ok := updated.ColabAutoReleaseThresholdForDevice("g4"); !ok || th != 4 {
-		t.Fatalf("expected G4 threshold 4 (ok=true), got %.2f (ok=%v)", th, ok)
+	if th, ok := cfg.ColabAutoReleaseThresholdMinutesForAccountDevice(DefaultSystemAccountID, "g4"); !ok || th != 240 {
+		t.Fatalf("expected default G4 threshold 240m (ok=true), got %d (ok=%v)", th, ok)
 	}
-	if th, ok := updated.ColabAutoReleaseThresholdForDevice("L4"); ok || th != 0 {
-		t.Fatalf("expected L4 disabled (switch off), got %.2f (ok=%v)", th, ok)
+	if th, ok := cfg.ColabAutoReleaseThresholdMinutesForAccountDevice(DefaultSystemAccountID, "L4"); ok || th != 0 {
+		t.Fatalf("expected default L4 auto-release disabled (switch off), got %d (ok=%v)", th, ok)
 	}
-	if th, ok := updated.ColabAutoReleaseThresholdForDevice("T4"); ok || th != 0 {
-		t.Fatalf("expected T4 disabled (no dispatch threshold), got %.2f (ok=%v)", th, ok)
+	if th, ok := cfg.ColabAutoReleaseThresholdMinutesForAccountDevice(DefaultSystemAccountID, "T4"); ok || th != 0 {
+		t.Fatalf("expected default T4 auto-release disabled (no dispatch threshold), got %d (ok=%v)", th, ok)
+	}
+	// Verify per-account isolation & no cross-account fallback.
+	if th := cfg.ColabDispatchMinRemainingMinutesForAccountDevice("acc_pro", "G4"); th != 0 {
+		t.Fatalf("expected acc_pro G4 dispatch limit 0, got %d", th)
+	}
+	if th, ok := cfg.ColabAutoReleaseThresholdMinutesForAccountDevice("acc_pro", "L4"); !ok || th != 35 {
+		t.Fatalf("expected acc_pro L4 threshold 35m (ok=true), got %d (ok=%v)", th, ok)
+	}
+	if _, ok := cfg.FindAccountForPolicy("nonexistent_acc"); ok {
+		t.Fatal("expected FindAccountForPolicy not to fall back to default for unknown account ID")
+	}
+	if th := cfg.ColabDispatchMinRemainingMinutesForAccountDevice("nonexistent_acc", "G4"); th != 0 {
+		t.Fatalf("expected unknown account G4 threshold 0, got %d", th)
 	}
 }

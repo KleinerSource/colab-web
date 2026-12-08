@@ -2,6 +2,15 @@
 
 本项目所有重要版本变更均记录在此文件中。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，版本号遵循语义化版本规范。
 
+## [0.9.25] - 2026-12-08
+
+### 界面与体验优化
+
+- **Colab 任务派发下限与空闲自动释放改为按账号独立配置并支持分钟级精度（后端 + Web + iOS）**：
+  - **后端配置、调度与自动释放（[`config.go`](internal/config/config.go)、[`accounts.go`](internal/config/accounts.go)、[`handlers_settings.go`](internal/server/handlers_settings.go)、[`handlers_accounts.go`](internal/server/handlers_accounts.go)、[`pool_models.go`](internal/jasna/pool_models.go)、[`scheduler.go`](internal/jasna/scheduler.go)、[`auto_release.go`](internal/server/auto_release.go)）**：移除全局 `colab_dispatch_min_remaining_hours` 与 `colab_auto_release_idle_devices`，在各 `AccountProfile` 下新增按机型分钟精度存储的 `colab_dispatch_min_remaining_minutes`（`0–4320` 分钟，最小步进 1 分钟）与 `colab_auto_release_idle_devices`；调度器与空闲自动释放均按设备所属账号精确查找策略（不跨账号回退），避免 Ultra 账号的 4 小时 G4 回收策略误伤 Pro 账号新创建的 4 小时上限设备；
+  - **Web 账号配置与设置页联动（[`EditAccountModal.tsx`](web/src/components/EditAccountModal.tsx)、[`Accounts.tsx`](web/src/pages/Accounts.tsx)、[`Settings.tsx`](web/src/pages/Settings.tsx)、[`hardware.ts`](web/src/constants/hardware.ts)、[`runtime.ts`](web/src/utils/runtime.ts)、[`types/index.ts`](web/src/types/index.ts)、[`client.ts`](web/src/api/client.ts)、[`App.tsx`](web/src/App.tsx)）**：在「编辑账号配置」弹窗中集成 6 机型「小时 + 分钟」双输入控制与「空闲自动释放」开关，实时校验并提示是否已达当前账号回收上限；在账号卡片摘要条展示已启用策略，并将「Colab 设置」原全局区域改为跳转「账号管理」引导卡片；
+  - **iOS 账号编辑与设置页同步（[`EditAccountSheet.swift`](ios/ColabManager/Features/More/Accounts/EditAccountSheet.swift)、[`AccountsView.swift`](ios/ColabManager/Features/More/Accounts/AccountsView.swift)、[`SettingsView.swift`](ios/ColabManager/Features/More/Settings/SettingsView.swift)、[`AccountModels.swift`](ios/ColabManager/Core/Models/AccountModels.swift)、[`SettingsModels.swift`](ios/ColabManager/Core/Models/SettingsModels.swift)、[`SessionModels.swift`](ios/ColabManager/Core/Models/SessionModels.swift)、[`JasnaTaskPoolModels.swift`](ios/ColabManager/Core/Models/JasnaTaskPoolModels.swift)）**：同步支持按账号选择小时/分钟精度阈值与回收上限警告提示，并更新后端与 iOS 单元测试（[`config_test.go`](internal/config/config_test.go)、[`auto_release_test.go`](internal/server/auto_release_test.go)、[`server_test.go`](internal/server/server_test.go)、[`scheduler_test.go`](internal/jasna/scheduler_test.go)、[`ModelDecodingTests.swift`](ios/ColabManagerTests/ModelDecodingTests.swift)）。
+
 ## [0.9.24] - 2026-12-08
 
 ### 缺陷修复

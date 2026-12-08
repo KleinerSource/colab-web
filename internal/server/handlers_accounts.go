@@ -272,9 +272,11 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) {
 		HTTPProxy       string                       `json:"http_proxy"`
 		HTTPSProxy      string                       `json:"https_proxy"`
 		NoProxy         string                       `json:"no_proxy"`
-		AlertLowBalance *float64 `json:"alert_low_balance"`
-		Notes           string   `json:"notes"`
-		SetDefault      bool     `json:"set_default"`
+		AlertLowBalance                  *float64        `json:"alert_low_balance"`
+		ColabDispatchMinRemainingMinutes map[string]int  `json:"colab_dispatch_min_remaining_minutes"`
+		ColabAutoReleaseIdleDevices      map[string]bool `json:"colab_auto_release_idle_devices"`
+		Notes                            string          `json:"notes"`
+		SetDefault                       bool            `json:"set_default"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "无效的账号请求 JSON", "")
@@ -287,6 +289,16 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := config.ValidateProxyURL(body.HTTPSProxy); err != nil {
 		writeError(w, http.StatusBadRequest, "HTTPS 代理配置无效: "+err.Error(), "")
+		return
+	}
+	validatedDispatchLimits, valErr := config.ValidateColabDispatchMinRemainingMinutes(body.ColabDispatchMinRemainingMinutes)
+	if valErr != nil {
+		writeError(w, http.StatusBadRequest, valErr.Error(), "")
+		return
+	}
+	validatedAutoReleaseDevices, valErr := config.ValidateColabAutoReleaseIdleDevices(body.ColabAutoReleaseIdleDevices)
+	if valErr != nil {
+		writeError(w, http.StatusBadRequest, valErr.Error(), "")
 		return
 	}
 
@@ -353,8 +365,10 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) {
 		HTTPProxy:         strings.TrimSpace(body.HTTPProxy),
 		HTTPSProxy:        strings.TrimSpace(body.HTTPSProxy),
 		NoProxy:           strings.TrimSpace(body.NoProxy),
-		AlertLowBalance:   body.AlertLowBalance,
-		Notes:             strings.TrimSpace(body.Notes),
+		AlertLowBalance:                  body.AlertLowBalance,
+		ColabDispatchMinRemainingMinutes: validatedDispatchLimits,
+		ColabAutoReleaseIdleDevices:      validatedAutoReleaseDevices,
+		Notes:                            strings.TrimSpace(body.Notes),
 	})
 	if err != nil {
 		if rawCreds != "" {
@@ -402,11 +416,13 @@ func (s *Server) handleUpdateAccount(w http.ResponseWriter, r *http.Request) {
 		HTTPProxy            *string                      `json:"http_proxy"`
 		HTTPSProxy           *string                      `json:"https_proxy"`
 		NoProxy              *string                      `json:"no_proxy"`
-		AlertLowBalance      *float64 `json:"alert_low_balance"`
-		ClearAlertLowBalance bool     `json:"clear_alert_low_balance"`
-		Notes                *string  `json:"notes"`
-		CredentialsJSON      string                       `json:"credentials_json"`
-		CredentialsPath      *string                      `json:"credentials_path"`
+		AlertLowBalance                  *float64         `json:"alert_low_balance"`
+		ClearAlertLowBalance             bool             `json:"clear_alert_low_balance"`
+		ColabDispatchMinRemainingMinutes *map[string]int  `json:"colab_dispatch_min_remaining_minutes"`
+		ColabAutoReleaseIdleDevices      *map[string]bool `json:"colab_auto_release_idle_devices"`
+		Notes                            *string          `json:"notes"`
+		CredentialsJSON                  string           `json:"credentials_json"`
+		CredentialsPath                  *string          `json:"credentials_path"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "无效的更新请求 JSON", "")
@@ -422,6 +438,24 @@ func (s *Server) handleUpdateAccount(w http.ResponseWriter, r *http.Request) {
 	if body.HTTPSProxy != nil {
 		if err := config.ValidateProxyURL(*body.HTTPSProxy); err != nil {
 			writeError(w, http.StatusBadRequest, "HTTPS 代理配置无效: "+err.Error(), "")
+			return
+		}
+	}
+	var validatedDispatchLimits map[string]int
+	if body.ColabDispatchMinRemainingMinutes != nil {
+		var valErr error
+		validatedDispatchLimits, valErr = config.ValidateColabDispatchMinRemainingMinutes(*body.ColabDispatchMinRemainingMinutes)
+		if valErr != nil {
+			writeError(w, http.StatusBadRequest, valErr.Error(), "")
+			return
+		}
+	}
+	var validatedAutoReleaseDevices map[string]bool
+	if body.ColabAutoReleaseIdleDevices != nil {
+		var valErr error
+		validatedAutoReleaseDevices, valErr = config.ValidateColabAutoReleaseIdleDevices(*body.ColabAutoReleaseIdleDevices)
+		if valErr != nil {
+			writeError(w, http.StatusBadRequest, valErr.Error(), "")
 			return
 		}
 	}
@@ -479,6 +513,12 @@ func (s *Server) handleUpdateAccount(w http.ResponseWriter, r *http.Request) {
 			v := *body.AlertLowBalance
 			acc.AlertLowBalance = &v
 		}
+		if body.ColabDispatchMinRemainingMinutes != nil {
+			acc.ColabDispatchMinRemainingMinutes = validatedDispatchLimits
+		}
+		if body.ColabAutoReleaseIdleDevices != nil {
+			acc.ColabAutoReleaseIdleDevices = validatedAutoReleaseDevices
+		}
 		acc.JasnaOverride = nil
 		if body.Notes != nil {
 			acc.Notes = strings.TrimSpace(*body.Notes)
@@ -512,9 +552,17 @@ func (s *Server) handleUpdateAccount(w http.ResponseWriter, r *http.Request) {
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
-			_, _ = s.colabSvc.ListSessionsWithOptions(ctx, false)
+			if list, listErr := s.colabSvc.ListSessionsWithOptions(ctx, false); listErr == nil {
+				s.maybeAutoReleaseIdleColabSessions(list)
+			}
 			_, _ = s.colabSvc.GetUsageWithOptions(ctx, false)
 		}()
+	}
+	if s.nodeReg != nil {
+		s.nodeReg.RefreshAsync()
+	}
+	if s.jasna != nil {
+		s.jasna.NotifyNodesChanged()
 	}
 	s.broadcastAccountsChanged()
 

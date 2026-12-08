@@ -2,8 +2,29 @@ export const COLAB_RUNTIME_HOURS_STANDARD = 4;
 export const COLAB_RUNTIME_HOURS_PRO_PLUS = 24;
 export const MIN_COLAB_RUNTIME_HOURS = 0.5;
 export const MAX_COLAB_RUNTIME_HOURS = 72;
+export const MAX_COLAB_RUNTIME_MINUTES = MAX_COLAB_RUNTIME_HOURS * 60;
 export const MAX_COLAB_RUNTIME_MS = COLAB_RUNTIME_HOURS_PRO_PLUS * 60 * 60 * 1000;
 export const FINAL_ALERT_LEAD_MS = 30 * 60 * 1000;
+
+export function formatMinutesCN(totalMinutes: number): string {
+  const safe = Math.max(0, Math.round(totalMinutes));
+  if (safe === 0) return '0 分钟';
+  const h = Math.floor(safe / 60);
+  const m = safe % 60;
+  if (h === 0) return `${m} 分钟`;
+  if (m === 0) return `${h} 小时`;
+  return `${h} 小时 ${m} 分钟`;
+}
+
+export function formatMinutesShort(totalMinutes: number): string {
+  const safe = Math.max(0, Math.round(totalMinutes));
+  if (safe === 0) return '0m';
+  const h = Math.floor(safe / 60);
+  const m = safe % 60;
+  if (h === 0) return `${m}m`;
+  if (m === 0) return `${h}h`;
+  return `${h}h ${m}m`;
+}
 
 export interface ColabRuntimeLimits {
   proHours?: number;

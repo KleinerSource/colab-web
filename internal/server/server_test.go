@@ -1392,7 +1392,7 @@ func (m *telemetryBusyMockRunner) RunStream(ctx context.Context, opts colab.RunO
 	return m.Run(ctx, opts, args...)
 }
 
-func TestUpdateSettingsColabDispatchLimitsAndAutoRelease(t *testing.T) {
+func TestUpdateAccountColabDispatchLimitsAndAutoRelease(t *testing.T) {
 	tmp := t.TempDir()
 	store, err := config.NewStore(filepath.Join(tmp, "webcfg.json"), config.AppOverrides{
 		ColabBin:          "nonexistent-colab-binary-for-test",
@@ -1402,6 +1402,14 @@ func TestUpdateSettingsColabDispatchLimitsAndAutoRelease(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.Close()
+
+	if _, err := store.AddAccount(config.AccountProfile{
+		ID:      "acc_pro",
+		Name:    "Pro Account",
+		Enabled: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
 
 	runner := &idleStatusStopMockRunner{}
 	svc := colab.NewService(runner, store)
@@ -1414,61 +1422,73 @@ func TestUpdateSettingsColabDispatchLimitsAndAutoRelease(t *testing.T) {
 	})
 	h := srv.Handler()
 
-	// 1. Valid save with per-device dispatch minimums and per-device idle auto-release enabled.
-	req := httptest.NewRequest(http.MethodPut, "/api/settings", strings.NewReader(`{
-		"auth_mode":"oauth2",
-		"colab_dispatch_min_remaining_hours":{"g4":4,"l4":1},
+	// 1. Valid save on default account with per-device minute thresholds and idle auto-release enabled.
+	req := httptest.NewRequest(http.MethodPut, "/api/accounts/default", strings.NewReader(`{
+		"colab_dispatch_min_remaining_minutes":{"g4":240,"l4":45},
 		"colab_auto_release_idle_devices":{"g4":true,"l4":false}
 	}`))
 	req.Header.Set("Authorization", "Bearer secret-123")
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200 saving valid settings, got %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("expected 200 saving valid account dispatch policy, got %d %s", rec.Code, rec.Body.String())
 	}
-	got := store.Get()
-	if got.ColabDispatchMinRemainingHours["G4"] != 4 || got.ColabDispatchMinRemainingHours["L4"] != 1 {
-		t.Fatalf("expected G4=4, L4=1 dispatch limits, got %+v", got.ColabDispatchMinRemainingHours)
+	gotAcc, ok := store.GetAccount("default")
+	if !ok {
+		t.Fatal("expected default account")
 	}
-	if !got.ColabAutoReleaseIdleDevices["G4"] {
-		t.Fatalf("expected G4 auto-release enabled, got %+v", got.ColabAutoReleaseIdleDevices)
+	if gotAcc.ColabDispatchMinRemainingMinutes["G4"] != 240 || gotAcc.ColabDispatchMinRemainingMinutes["L4"] != 45 {
+		t.Fatalf("expected G4=240m, L4=45m dispatch limits, got %+v", gotAcc.ColabDispatchMinRemainingMinutes)
 	}
-	if _, exists := got.ColabAutoReleaseIdleDevices["L4"]; exists {
-		t.Fatalf("expected false L4 auto-release entry omitted, got %+v", got.ColabAutoReleaseIdleDevices)
+	if !gotAcc.ColabAutoReleaseIdleDevices["G4"] {
+		t.Fatalf("expected G4 auto-release enabled, got %+v", gotAcc.ColabAutoReleaseIdleDevices)
+	}
+	if _, exists := gotAcc.ColabAutoReleaseIdleDevices["L4"]; exists {
+		t.Fatalf("expected false L4 auto-release entry omitted, got %+v", gotAcc.ColabAutoReleaseIdleDevices)
+	}
+	// Verify cross-account isolation: acc_pro must remain empty.
+	if proAcc, ok := store.GetAccount("acc_pro"); !ok || len(proAcc.ColabDispatchMinRemainingMinutes) != 0 || len(proAcc.ColabAutoReleaseIdleDevices) != 0 {
+		t.Fatalf("expected acc_pro dispatch limits unaffected, got %+v", proAcc)
 	}
 
-	// 2. Partial PUT omitting new fields preserves existing values.
-	reqKeep := httptest.NewRequest(http.MethodPut, "/api/settings", strings.NewReader(`{"auth_mode":"oauth2"}`))
+	// 2. Partial PUT omitting policy fields preserves existing values.
+	reqKeep := httptest.NewRequest(http.MethodPut, "/api/accounts/default", strings.NewReader(`{"name":"主账号"}`))
 	reqKeep.Header.Set("Authorization", "Bearer secret-123")
 	recKeep := httptest.NewRecorder()
 	h.ServeHTTP(recKeep, reqKeep)
 	if recKeep.Code != http.StatusOK {
-		t.Fatalf("expected 200 on partial settings save, got %d %s", recKeep.Code, recKeep.Body.String())
+		t.Fatalf("expected 200 on partial account save, got %d %s", recKeep.Code, recKeep.Body.String())
 	}
-	kept := store.Get()
-	if kept.ColabDispatchMinRemainingHours["G4"] != 4 || !kept.ColabAutoReleaseIdleDevices["G4"] {
-		t.Fatalf("expected omitted fields preserved, got %+v", kept)
+	kept, _ := store.GetAccount("default")
+	if kept.ColabDispatchMinRemainingMinutes["G4"] != 240 || !kept.ColabAutoReleaseIdleDevices["G4"] {
+		t.Fatalf("expected omitted policy fields preserved, got %+v", kept)
 	}
 
-	// 3. Invalid device type key returns 400.
-	reqBad := httptest.NewRequest(http.MethodPut, "/api/settings", strings.NewReader(`{"auth_mode":"oauth2","colab_auto_release_idle_devices":{"bad key!":true}}`))
-	reqBad.Header.Set("Authorization", "Bearer secret-123")
-	recBad := httptest.NewRecorder()
-	h.ServeHTTP(recBad, reqBad)
-	if recBad.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 for invalid auto-release device key, got %d %s", recBad.Code, recBad.Body.String())
+	// 3. Invalid device type key or out-of-range minutes returns 400.
+	for _, payload := range []string{
+		`{"colab_auto_release_idle_devices":{"bad key!":true}}`,
+		`{"colab_dispatch_min_remaining_minutes":{"g4":4321}}`,
+		`{"colab_dispatch_min_remaining_minutes":{"g4":-1}}`,
+	} {
+		reqBad := httptest.NewRequest(http.MethodPut, "/api/accounts/default", strings.NewReader(payload))
+		reqBad.Header.Set("Authorization", "Bearer secret-123")
+		recBad := httptest.NewRecorder()
+		h.ServeHTTP(recBad, reqBad)
+		if recBad.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for payload %s, got %d %s", payload, recBad.Code, recBad.Body.String())
+		}
 	}
 
 	// 4. Explicit empty maps clear dispatch limits and auto-release switches.
-	reqClear := httptest.NewRequest(http.MethodPut, "/api/settings", strings.NewReader(`{"auth_mode":"oauth2","colab_dispatch_min_remaining_hours":{},"colab_auto_release_idle_devices":{}}`))
+	reqClear := httptest.NewRequest(http.MethodPut, "/api/accounts/default", strings.NewReader(`{"colab_dispatch_min_remaining_minutes":{},"colab_auto_release_idle_devices":{}}`))
 	reqClear.Header.Set("Authorization", "Bearer secret-123")
 	recClear := httptest.NewRecorder()
 	h.ServeHTTP(recClear, reqClear)
 	if recClear.Code != http.StatusOK {
 		t.Fatalf("expected 200 clearing dispatch limits, got %d %s", recClear.Code, recClear.Body.String())
 	}
-	cleared := store.Get()
-	if len(cleared.ColabDispatchMinRemainingHours) != 0 || len(cleared.ColabAutoReleaseIdleDevices) != 0 {
+	cleared, _ := store.GetAccount("default")
+	if len(cleared.ColabDispatchMinRemainingMinutes) != 0 || len(cleared.ColabAutoReleaseIdleDevices) != 0 {
 		t.Fatalf("expected cleared dispatch limits and auto-release devices, got %+v", cleared)
 	}
 }

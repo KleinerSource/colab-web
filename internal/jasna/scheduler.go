@@ -818,20 +818,25 @@ func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 			}
 			deviceType := config.ResolveColabDeviceType(sess.Accelerator, sess.Hardware, sess.Variant, gpuNames...)
 			cand.ColabDeviceType = deviceType
+			accountID := strings.TrimSpace(sess.AccountID)
+			if accountID == "" {
+				accountID = strings.TrimSpace(cand.AccountID)
+			}
 			if remHours, _, ok := resolveColabRemainingHours(sess, appCfg, now); ok {
 				remRounded := math.Round(remHours*100) / 100
 				cand.ColabRemainingHours = &remRounded
-				if minHours := appCfg.ColabDispatchMinRemainingHours[deviceType]; minHours > 0 && remHours < minHours {
-					cand.ColabDispatchMinHours = minHours
+				if minMins := appCfg.ColabDispatchMinRemainingMinutesForAccountDevice(accountID, deviceType); minMins > 0 && remHours*60.0 < float64(minMins) {
+					cand.ColabDispatchMinMinutes = minMins
+					cand.ColabDispatchMinHours = math.Round((float64(minMins)/60.0)*100) / 100
 					// Only mark idle, unblocked, and non-overloaded Colab nodes as paused due to low remaining time.
 					// Running or overloaded nodes remain eligible_for_run with free_slots=0 so UI displays 满负荷 instead of 暂停/未就绪.
 					if cand.Online && cand.OverviewReady && cand.JasnaInstalled && !cand.DeployBusy && !inLicenseCooldown && cand.ActiveSlots == 0 && baseFreeSlots > 0 {
 						cand.ColabDispatchBlocked = true
 						cand.ColabDispatchBlockReason = fmt.Sprintf(
-							"%s 剩余时间不足（剩 %s < 派发下限 %sh），暂停派发新任务",
+							"%s 剩余时间不足（剩 %s < 派发下限 %s），暂停派发新任务",
 							deviceType,
 							formatRemainingHoursCN(remHours),
-							formatCompactFloat(minHours),
+							config.FormatColabDurationMinutesCN(minMins),
 						)
 					}
 				}
@@ -1031,7 +1036,22 @@ func checkNodeEligibleForTaskWithForce(cand NodeScheduleCandidate, task ManagedT
 		}
 		return false, reason
 	}
-	if cand.ColabDispatchMinHours > 0 && cand.ColabRemainingHours != nil && *cand.ColabRemainingHours < cand.ColabDispatchMinHours {
+	if cand.ColabDispatchMinMinutes > 0 {
+		deviceType := strings.TrimSpace(cand.ColabDeviceType)
+		if deviceType == "" {
+			deviceType = "Colab"
+		}
+		remText := "0分钟"
+		if cand.ColabRemainingHours != nil {
+			remText = formatRemainingHoursCN(*cand.ColabRemainingHours)
+		}
+		return false, fmt.Sprintf(
+			"%s 剩余时间不足（剩 %s < 派发下限 %s），暂停派发新任务",
+			deviceType,
+			remText,
+			config.FormatColabDurationMinutesCN(cand.ColabDispatchMinMinutes),
+		)
+	} else if cand.ColabDispatchMinHours > 0 && cand.ColabRemainingHours != nil && *cand.ColabRemainingHours < cand.ColabDispatchMinHours {
 		deviceType := strings.TrimSpace(cand.ColabDeviceType)
 		if deviceType == "" {
 			deviceType = "Colab"

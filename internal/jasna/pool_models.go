@@ -209,6 +209,7 @@ type NodeScheduleCandidate struct {
 	ColabDeviceType          string   `json:"colab_device_type,omitempty"`
 	ColabRemainingHours      *float64 `json:"colab_remaining_hours,omitempty"`
 	ColabDispatchMinHours    float64  `json:"colab_dispatch_min_hours,omitempty"`
+	ColabDispatchMinMinutes  int      `json:"colab_dispatch_min_minutes,omitempty"`
 	ColabDispatchBlocked     bool     `json:"colab_dispatch_blocked,omitempty"`
 	ColabDispatchBlockReason string   `json:"colab_dispatch_block_reason,omitempty"`
 	Score                    float64  `json:"score"`

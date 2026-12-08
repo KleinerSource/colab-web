@@ -25,6 +25,15 @@ export const CREATE_COLAB_BTN_PRIMARY_CLASS =
 export const CREATE_COLAB_BTN_TINTED_CLASS =
   'border border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-400 hover:bg-amber-500/20 font-semibold transition-colors cursor-pointer';
 
+export const COLAB_DISPATCH_LIMIT_DEVICE_TYPES = [
+  { id: 'G4', label: 'G4', hint: 'RTX PRO 6000' },
+  { id: 'L4', label: 'L4', hint: '24GB' },
+  { id: 'T4', label: 'T4', hint: '16GB' },
+  { id: 'A100', label: 'A100', hint: '40/80GB' },
+  { id: 'H100', label: 'H100', hint: '80GB' },
+  { id: 'V100', label: 'V100', hint: '16GB' },
+] as const;
+
 export const HARDWARE_PRESETS: HardwarePreset[] = [
   {
     id: 'CPU',

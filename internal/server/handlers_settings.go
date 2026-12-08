@@ -35,11 +35,9 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		config.AppConfig
-		ColabRuntimeHoursPro           *float64            `json:"colab_runtime_hours_pro"`
-		ColabRuntimeHoursProPlus       *float64            `json:"colab_runtime_hours_pro_plus"`
-		ColabDispatchMinRemainingHours *map[string]float64 `json:"colab_dispatch_min_remaining_hours"`
-		ColabAutoReleaseIdleDevices    *map[string]bool    `json:"colab_auto_release_idle_devices"`
-		ClearTelegramToken             bool                `json:"clear_telegram_token"`
+		ColabRuntimeHoursPro     *float64 `json:"colab_runtime_hours_pro"`
+		ColabRuntimeHoursProPlus *float64 `json:"colab_runtime_hours_pro_plus"`
+		ClearTelegramToken       bool     `json:"clear_telegram_token"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "无效的配置 JSON", "")
@@ -56,24 +54,6 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		v := *body.ColabRuntimeHoursProPlus
 		if math.IsNaN(v) || math.IsInf(v, 0) || v < config.MinColabRuntimeHours || v > config.MaxColabRuntimeHours {
 			writeError(w, http.StatusBadRequest, "Pro+ / Ultra 回收时长必须在 0.5 到 72 小时之间", "")
-			return
-		}
-	}
-	var validatedDispatchLimits map[string]float64
-	if body.ColabDispatchMinRemainingHours != nil {
-		var valErr error
-		validatedDispatchLimits, valErr = config.ValidateColabDispatchMinRemainingHours(*body.ColabDispatchMinRemainingHours)
-		if valErr != nil {
-			writeError(w, http.StatusBadRequest, valErr.Error(), "")
-			return
-		}
-	}
-	var validatedAutoReleaseDevices map[string]bool
-	if body.ColabAutoReleaseIdleDevices != nil {
-		var valErr error
-		validatedAutoReleaseDevices, valErr = config.ValidateColabAutoReleaseIdleDevices(*body.ColabAutoReleaseIdleDevices)
-		if valErr != nil {
-			writeError(w, http.StatusBadRequest, valErr.Error(), "")
 			return
 		}
 	}
@@ -105,12 +85,6 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if body.ColabRuntimeHoursProPlus != nil {
 			c.ColabRuntimeHoursProPlus = *body.ColabRuntimeHoursProPlus
-		}
-		if body.ColabDispatchMinRemainingHours != nil {
-			c.ColabDispatchMinRemainingHours = validatedDispatchLimits
-		}
-		if body.ColabAutoReleaseIdleDevices != nil {
-			c.ColabAutoReleaseIdleDevices = validatedAutoReleaseDevices
 		}
 		c.AutoRefreshSec = body.AutoRefreshSec
 		c.Language = body.Language

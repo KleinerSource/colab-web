@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"math"
-	"strconv"
 	"strings"
 	"time"
 
@@ -20,11 +19,11 @@ const (
 )
 
 type autoReleaseCandidate struct {
-	TargetKey      string
-	AccountID      string
-	DeviceType     string
-	RemainingHours float64
-	ThresholdHours float64
+	TargetKey        string
+	AccountID        string
+	DeviceType       string
+	RemainingHours   float64
+	ThresholdMinutes int
 }
 
 func selectIdleColabSessionsForAutoRelease(sessions []colab.SessionInfo, cfg config.AppConfig, now time.Time, gpuNamesByKey map[string][]string) []autoReleaseCandidate {
@@ -82,24 +81,32 @@ func selectIdleColabSessionsForAutoRelease(sessions []colab.SessionInfo, cfg con
 		if len(gpuNamesByKey) > 0 {
 			gpuNames = gpuNamesByKey[targetKey]
 		}
+		accountID := strings.TrimSpace(sess.AccountID)
+		if accountID == "" {
+			if ref, parseErr := colab.ParseSessionRef(targetKey, config.DefaultSystemAccountID); parseErr == nil && strings.TrimSpace(ref.AccountID) != "" {
+				accountID = strings.TrimSpace(ref.AccountID)
+			} else {
+				accountID = config.DefaultSystemAccountID
+			}
+		}
 		deviceType := config.ResolveColabDeviceType(sess.Accelerator, sess.Hardware, sess.Variant, gpuNames...)
-		threshold, enabled := cfg.ColabAutoReleaseThresholdForDevice(deviceType)
+		thresholdMins, enabled := cfg.ColabAutoReleaseThresholdMinutesForAccountDevice(accountID, deviceType)
 		if !enabled {
 			continue
 		}
 
 		remHours := maxHours - now.Sub(*sess.CreatedAt).Hours()
-		if remHours >= threshold {
+		if remHours*60.0 >= float64(thresholdMins) {
 			continue
 		}
 
 		seen[targetKey] = struct{}{}
 		out = append(out, autoReleaseCandidate{
-			TargetKey:      targetKey,
-			AccountID:      strings.TrimSpace(sess.AccountID),
-			DeviceType:     deviceType,
-			RemainingHours: remHours,
-			ThresholdHours: threshold,
+			TargetKey:        targetKey,
+			AccountID:        accountID,
+			DeviceType:       deviceType,
+			RemainingHours:   remHours,
+			ThresholdMinutes: thresholdMins,
 		})
 	}
 	return out
@@ -122,12 +129,6 @@ func formatAutoReleaseHours(hours float64) string {
 		return fmt.Sprintf("%d 小时", h)
 	}
 	return fmt.Sprintf("%d 小时 %d 分钟", h, m)
-}
-
-func formatThresholdHours(hours float64) string {
-	s := strconv.FormatFloat(hours, 'f', 2, 64)
-	s = strings.TrimRight(s, "0")
-	return strings.TrimRight(s, ".")
 }
 
 func (s *Server) maybeAutoReleaseIdleColabSessions(sessions []colab.SessionInfo) {
@@ -223,11 +224,11 @@ func (s *Server) runAutoReleaseCandidate(cand autoReleaseCandidate) {
 	}()
 
 	latestCfg := s.store.Get()
-	latestThreshold, enabled := latestCfg.ColabAutoReleaseThresholdForDevice(cand.DeviceType)
-	if !enabled || cand.RemainingHours >= latestThreshold {
+	latestThresholdMins, enabled := latestCfg.ColabAutoReleaseThresholdMinutesForAccountDevice(cand.AccountID, cand.DeviceType)
+	if !enabled || cand.RemainingHours*60.0 >= float64(latestThresholdMins) {
 		return
 	}
-	cand.ThresholdHours = latestThreshold
+	cand.ThresholdMinutes = latestThresholdMins
 	if s.jasna != nil && s.jasna.HasPendingOrActivePoolWork(cand.TargetKey) {
 		nextCooldown = autoReleaseBusyCooldown
 		return
@@ -267,10 +268,10 @@ func (s *Server) runAutoReleaseCandidate(cand autoReleaseCandidate) {
 	}
 
 	nextCooldown = autoReleaseBusyCooldown
-	detail := fmt.Sprintf("机型 %s · 剩余 %s < 阈值 %sh（设备空闲，已自动释放）",
+	detail := fmt.Sprintf("机型 %s · 剩余 %s < 阈值 %s（设备空闲，已自动释放）",
 		cand.DeviceType,
 		formatAutoReleaseHours(cand.RemainingHours),
-		formatThresholdHours(cand.ThresholdHours),
+		config.FormatColabDurationMinutesCN(cand.ThresholdMinutes),
 	)
 	if strings.TrimSpace(msg) != "" {
 		detail += " · " + strings.TrimSpace(msg)
